@@ -178,9 +178,8 @@ class GrepToolInvocation extends BaseToolInvocation<
       return 'allow'; // Default workspace directory
     }
     const workspaceContext = this.config.getWorkspaceContext();
-    const resolvedPath = resolvePath(
-      this.config.getTargetDir(),
-      this.params.path,
+    const resolvedPath = path.resolve(
+      resolvePath(this.config.getTargetDir(), this.params.path),
     );
     if (workspaceContext.isPathWithinWorkspace(resolvedPath)) {
       return 'allow';

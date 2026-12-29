@@ -28,7 +28,9 @@ import type { PermissionDeniedReason } from '../hooks/types.js';
 export type { PermissionDeniedReason } from '../hooks/types.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { getToolCallRepeatKey } from '../tools/tool-call-repeat-key.js';
+import { resolveLspReadPaths } from '../tools/lsp-path.js';
 import { globPatternLeavesRoot } from '../tools/glob-native.js';
+import { getFileReadDefaultPermission } from '../tools/file-read-permission.js';
 import type {
   AnyToolInvocation,
   AutoModeFallbackConfirmation,
@@ -352,6 +354,17 @@ export function shouldForceAutoModeReviewForAllow(
   return hasProtectedShellWrite(command, cwd, isAutoModeProtectedWritePath);
 }
 
+// LSP is allowed by default and can name a second file in a hierarchy item.
+// Evaluate both targets without treating LSP as a Read rule alias.
+function externalLspPaths(config: Config, params: Record<string, unknown>) {
+  return resolveLspReadPaths(
+    params,
+    config.getProjectRoot?.() ?? config.getTargetDir?.() ?? config.getCwd(),
+  ).filter(
+    (target) => getFileReadDefaultPermission(config, target) !== 'allow',
+  );
+}
+
 export async function shouldRequireAutoModeReviewForAllow(
   invocation: Pick<AnyToolInvocation, 'requiresAutoReviewOnAllow'>,
   ctx: PermissionCheckContext,
@@ -361,6 +374,10 @@ export async function shouldRequireAutoModeReviewForAllow(
 ): Promise<boolean> {
   if (invocation.requiresAutoReviewOnAllow?.() === true) {
     return true;
+  }
+
+  if (toolName === ToolNames.LSP && !pmExplicitAllow && !isMcpToolCall(ctx)) {
+    return externalLspPaths(config, ctx.toolParams ?? {}).length > 0;
   }
 
   if (!SHELL_LIKE_TOOL_NAMES.has(toolName)) {
@@ -745,6 +762,24 @@ function isMcpToolCall(ctx: PermissionCheckContext): boolean {
   return ctx.mcpIdentity !== undefined || ctx.toolName.startsWith('mcp__');
 }
 
+function externalReadPaths({
+  ctx,
+  config,
+  toolParams,
+}: EvaluateAutoModeInput): string[] {
+  if (isMcpToolCall(ctx)) return [];
+  if (ctx.toolName === ToolNames.LSP)
+    return externalLspPaths(config, toolParams);
+  if (
+    ctx.filePath &&
+    toolMatchesRuleToolName(ToolNames.READ_FILE, ctx.toolName) &&
+    !config.getWorkspaceContext().isPathWithinWorkspace(ctx.filePath)
+  ) {
+    return [ctx.filePath];
+  }
+  return [];
+}
+
 export function recordAutoModeAllow(
   config: Config,
   toolName: string,
@@ -817,13 +852,7 @@ export async function evaluateAutoMode(
     ) {
       return { via: 'fallback', reason: 'external_write' };
     }
-    const readFilePath = input.ctx.filePath;
-    if (
-      readFilePath &&
-      toolMatchesRuleToolName(ToolNames.READ_FILE, input.ctx.toolName) &&
-      !isMcpToolCall(input.ctx) &&
-      !input.config.getWorkspaceContext().isPathWithinWorkspace(readFilePath)
-    ) {
+    for (const readFilePath of externalReadPaths(input)) {
       if (isProtectedExternalRead(readFilePath, input.ctx.toolName)) {
         return { via: 'fallback', reason: 'external_read' };
       }
@@ -838,7 +867,9 @@ export async function evaluateAutoMode(
     // reach past it, so an escaping pattern needs review like an external read.
     const globPattern = input.toolParams['pattern'];
     const globRoot =
-      readFilePath ?? input.config.getTargetDir?.() ?? input.config.getCwd();
+      input.ctx.filePath ??
+      input.config.getTargetDir?.() ??
+      input.config.getCwd();
     if (
       input.ctx.toolName === ToolNames.GLOB &&
       typeof globPattern === 'string' &&

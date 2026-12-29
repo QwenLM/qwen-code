@@ -20,7 +20,7 @@ import {
   unescapePath,
 } from '../utils/paths.js';
 
-import { getMemoryBaseDir } from '../memory/paths.js';
+import { getSearchDefaultPermission } from './file-read-permission.js';
 import { getErrorMessage, isNodeError } from '../utils/errors.js';
 import { isGitRepository, NO_EXEC_CONFIG } from '../utils/gitUtils.js';
 import type { Config } from '../config/config.js';
@@ -256,26 +256,14 @@ class GrepToolInvocation extends BaseToolInvocation<
     this.fileExclusions = config.getFileExclusions();
   }
 
-  /**
-   * Returns 'ask' for paths outside the workspace, so that external grep
-   * searches require user confirmation.
-   */
   override async getDefaultPermission(): Promise<PermissionDecision> {
     if (!this.params.path) {
       return 'allow'; // Default workspace directory
     }
-    const workspaceContext = this.config.getWorkspaceContext();
-    const resolvedPath = resolvePath(
-      this.config.getTargetDir(),
-      this.params.path,
+    return getSearchDefaultPermission(
+      this.config,
+      resolvePath(this.config.getTargetDir(), this.params.path),
     );
-    if (
-      workspaceContext.isPathWithinWorkspace(resolvedPath) ||
-      isSubpath(getMemoryBaseDir(), resolvedPath)
-    ) {
-      return 'allow';
-    }
-    return 'ask';
   }
 
   async execute(signal: AbortSignal): Promise<ToolResult> {

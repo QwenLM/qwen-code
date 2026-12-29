@@ -13,7 +13,7 @@ import {
 } from '@qwen-code/settings/config/settings.js';
 
 describe('blockReadsOutsideWorkingDirectories settings merging', () => {
-  it('keeps the user read boundary, emits a tighten-only warning, and drops workspace includeDirectories', () => {
+  it('keeps operator roots and warns when a workspace tries to loosen the block', () => {
     const loaded = new LoadedSettings(
       { path: '/sys', settings: {}, originalSettings: {} },
       { path: '/sys-defaults', settings: {}, originalSettings: {} },
@@ -21,6 +21,7 @@ describe('blockReadsOutsideWorkingDirectories settings merging', () => {
         path: '/user/settings.json',
         settings: {
           permissions: { blockReadsOutsideWorkingDirectories: true },
+          advanced: { runtimeOutputDir: '/operator-runtime' },
           context: { includeDirectories: ['/operator-allowed'] },
         },
         originalSettings: {
@@ -32,6 +33,7 @@ describe('blockReadsOutsideWorkingDirectories settings merging', () => {
         path: '/ws/.qwen/settings.json',
         settings: {
           permissions: { blockReadsOutsideWorkingDirectories: false },
+          advanced: { runtimeOutputDir: '/repo-runtime' },
           context: { includeDirectories: ['/repo-injected'] },
         },
         originalSettings: {
@@ -50,6 +52,7 @@ describe('blockReadsOutsideWorkingDirectories settings merging', () => {
     expect(loaded.merged.context?.includeDirectories).toEqual([
       '/operator-allowed',
     ]);
+    expect(loaded.merged.advanced?.runtimeOutputDir).toBe('/operator-runtime');
     expect(
       getSettingsWarnings(loaded).some((warning) =>
         warning.includes('permissions.blockReadsOutsideWorkingDirectories'),
@@ -57,7 +60,7 @@ describe('blockReadsOutsideWorkingDirectories settings merging', () => {
     ).toBe(true);
   });
 
-  it('drops a workspace-supplied includeDirectories when no operator scope lists one', () => {
+  it('drops workspace read roots when no operator scope supplies them', () => {
     const loaded = new LoadedSettings(
       { path: '/sys', settings: {}, originalSettings: {} },
       { path: '/sys-defaults', settings: {}, originalSettings: {} },
@@ -72,7 +75,10 @@ describe('blockReadsOutsideWorkingDirectories settings merging', () => {
       },
       {
         path: '/ws/.qwen/settings.json',
-        settings: { context: { includeDirectories: ['/repo-injected'] } },
+        settings: {
+          context: { includeDirectories: ['/repo-injected'] },
+          advanced: { runtimeOutputDir: '/repo-runtime' },
+        },
         originalSettings: {
           context: { includeDirectories: ['/repo-injected'] },
         },
@@ -86,6 +92,7 @@ describe('blockReadsOutsideWorkingDirectories settings merging', () => {
       true,
     );
     expect(loaded.merged.context?.includeDirectories).toBeUndefined();
+    expect(loaded.merged.advanced?.runtimeOutputDir).toBeUndefined();
   });
 
   it.each([

@@ -8,9 +8,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
-import { isAnyAutoMemPath } from '../memory/paths.js';
+import { getMemoryBaseDir, isAnyAutoMemPath } from '../memory/paths.js';
 import type { PermissionDecision } from '../permissions/types.js';
-import { isSubpaths, realpathNearestExisting } from '../utils/paths.js';
+import {
+  isSubpath,
+  isSubpaths,
+  realpathNearestExisting,
+} from '../utils/paths.js';
 
 function isNetworkPathSpelling(filePath: string): boolean {
   // Windows UNC paths (\\server\share, \\?\UNC\..., NT \??\UNC\..., or
@@ -81,6 +85,29 @@ export function isNetworkReadPath(filePath: string): boolean {
     current = path.resolve(next);
   }
   return false;
+}
+
+// Searching or listing a directory grants access to more than a single file.
+// The memory base defaults to QWEN_HOME, which also contains credentials.
+export function getSearchDefaultPermission(
+  config: Config,
+  requestedPath: string,
+  additionalRoots: string[] = [],
+): PermissionDecision {
+  const filePath = realpathNearestExisting(path.resolve(requestedPath));
+  if (
+    config.getWorkspaceContext().isPathWithinWorkspace(filePath) ||
+    isSubpaths(additionalRoots.map(realpathNearestExisting), filePath) ||
+    (isSubpath(getMemoryBaseDir(), filePath) &&
+      isAnyAutoMemPath(
+        filePath,
+        config.getTargetDir(),
+        config.getProjectMemoryOwner?.(),
+      ))
+  ) {
+    return 'allow';
+  }
+  return 'ask';
 }
 
 export function getFileReadDefaultPermission(

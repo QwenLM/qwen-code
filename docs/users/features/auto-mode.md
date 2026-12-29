@@ -118,7 +118,10 @@ only. Editing the report or running a command there still needs approval.
   `~/.ssh`, `~/.aws`, `~/.qwen` outside Qwen's managed read roots (including
   `settings.json`), shell history files, the home directory itself, filesystem
   roots, and `/proc` still require confirmation. Checks include symlink
-  targets. Network paths such as `/net` and UNC shares outside the working
+  targets. AUTO checks both the file and the call hierarchy item supplied
+  to `lsp`. A `glob` pattern that leaves its search directory needs approval
+  even when a rule allows that directory.
+- Network paths such as `/net` and UNC shares outside the working
   directories prompt in every non-YOLO mode even with an allow rule.
 
 To block external reads in every mode, including YOLO, set this in
@@ -133,8 +136,10 @@ To block external reads in every mode, including YOLO, set this in
 ```
 
 The block takes precedence over allow rules. A `true` value in any loaded,
-trusted scope wins, and workspace-supplied `context.includeDirectories` are
-ignored while the block is active. Add another working directory with
+trusted scope wins. While the block is active, workspace settings for
+`context.includeDirectories` and `advanced.runtimeOutputDir` are ignored.
+Set a custom runtime directory in user or system settings to keep using it.
+Add another working directory with
 `--include-directories` or user/system `context.includeDirectories` to include
 its files. Qwen Code's own file read roots, such as installed skills, saved
 plans, and runtime outputs, stay available. This setting covers the five

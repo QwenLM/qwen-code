@@ -21,6 +21,7 @@
 
 import { isDeepStrictEqual } from 'node:util';
 import type { AnyToolInvocation } from '../tools/tools.js';
+import { resolveLspReadPaths } from '../tools/lsp-path.js';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import { ToolNames } from '../tools/tool-names.js';
@@ -28,7 +29,6 @@ import {
   getFileReadDefaultPermission,
   isNetworkReadPath,
 } from '../tools/file-read-permission.js';
-import { resolveLspFilePath } from '../tools/lsp-path.js';
 import {
   canUsePlanFullAccess,
   getPlanExecutionPolicy,
@@ -182,22 +182,6 @@ export interface PermissionFlowResult {
  *   returns something other than the standard values (e.g. an edge case
  *   in the tool's getDefaultPermission implementation).
  */
-function resolveLspReadPaths(
-  toolParams: Record<string, unknown>,
-  targetDir: string,
-): string[] {
-  const callHierarchyItem = toolParams['callHierarchyItem'] as
-    | { uri?: unknown }
-    | undefined;
-  const paths: string[] = [];
-  for (const raw of [toolParams['filePath'], callHierarchyItem?.uri]) {
-    if (typeof raw !== 'string' || !raw) continue;
-    const resolved = resolveLspFilePath(raw, targetDir);
-    if (resolved) paths.push(resolved);
-  }
-  return paths;
-}
-
 export async function evaluatePermissionFlow(
   config: Config,
   invocation: AnyToolInvocation,
@@ -237,7 +221,10 @@ export async function evaluatePermissionFlow(
         ? [pmCtx.filePath]
         : []
       : toolName === ToolNames.LSP && !invocation.mcpIdentity
-        ? resolveLspReadPaths(matchParams, targetDir)
+        ? resolveLspReadPaths(
+            matchParams,
+            config.getProjectRoot?.() ?? targetDir,
+          )
         : [];
   // Check the canonical target even when the host supplies file IO or a tool
   // would allow the lexical path. No rule or approval mode can lift this block.

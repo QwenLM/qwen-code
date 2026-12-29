@@ -22,11 +22,22 @@ import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import { evaluatePermissionFlow } from '../core/permissionFlow.js';
+import { PermissionManager } from '../permissions/permission-manager.js';
+import {
+  evaluateAutoMode,
+  shouldRequireAutoModeReviewForAllow,
+} from '../permissions/autoMode.js';
+import { FileDiscoveryService } from '../services/fileDiscoveryService.js';
+import { GrepTool } from './grep.js';
+import { RipGrepTool } from './ripGrep.js';
+import { GlobTool } from './glob.js';
+import { LSTool } from './ls.js';
 import type { AnyToolInvocation } from './tools.js';
 import { ToolNames } from './tool-names.js';
 import {
   clearAutoMemoryRootCache,
   getAutoMemoryRoot,
+  getUserAutoMemoryRoot,
 } from '../memory/paths.js';
 import { WorkspaceContext } from '../utils/workspaceContext.js';
 import {
@@ -66,6 +77,9 @@ function makeConfig(overrides: { plansDir?: string } = {}): Config {
   return {
     getWorkspaceContext: () => workspaceContext,
     getTargetDir: () => layout.workspace,
+    getApprovalMode: () => ApprovalMode.AUTO,
+    getFileService: () => new FileDiscoveryService(layout.workspace),
+    getFileExclusions: () => ({ getGlobExcludes: () => [] }),
     getPlansDir: () => overrides.plansDir ?? layout.plansDir,
     storage: {
       getProjectTempDir: () => layout.projectTempDir,
@@ -147,6 +161,160 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+});
+
+describe('AUTO read targets', () => {
+  function withRules(allow: string[], deny: string[]) {
+    const pm = new PermissionManager({
+      getPermissionsAllow: () => allow,
+      getPermissionsAsk: () => [],
+      getPermissionsDeny: () => deny,
+      getProjectRoot: () => layout.workspace,
+      getCwd: () => layout.workspace,
+    });
+    pm.initialize();
+    return Object.assign(makeConfig(), { getPermissionManager: () => pm });
+  }
+
+  async function checkAuto(
+    config: Config,
+    invocation: AnyToolInvocation,
+    name: string,
+    params: Record<string, unknown>,
+  ) {
+    const flow = await evaluatePermissionFlow(config, invocation, name, params);
+    if (flow.finalPermission === 'deny' || flow.requiresUserInteraction) {
+      return flow.finalPermission;
+    }
+    if (
+      flow.finalPermission === 'allow' &&
+      !(await shouldRequireAutoModeReviewForAllow(
+        invocation,
+        flow.pmCtx,
+        name,
+        config,
+        flow.pmExplicitAllow,
+      ))
+    ) {
+      return 'allow';
+    }
+    return evaluateAutoMode({
+      ctx: flow.pmCtx,
+      toolParams: params,
+      forceReview: invocation.requiresAutoReviewOnAllow?.() === true,
+      pmForcedAsk: flow.pmForcedAsk,
+      config,
+      messages: [],
+      signal: new AbortController().signal,
+    });
+  }
+
+  it('keeps the whole Qwen directory out of search and listing grants', async () => {
+    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(layout.memoryBaseDir);
+    const config = makeConfig();
+    for (const tool of [
+      new GrepTool(config),
+      new RipGrepTool(config),
+      new GlobTool(config),
+      new LSTool(config),
+    ]) {
+      const inspect = (root: string) => {
+        const params = { path: root, pattern: 'report' };
+        return checkAuto(config, tool.build(params), tool.name, params);
+      };
+      expect(await inspect(layout.memoryBaseDir)).toEqual({
+        via: 'fallback',
+        reason: 'external_read',
+      });
+      if (!(tool instanceof RipGrepTool)) {
+        expect(await inspect(getUserAutoMemoryRoot())).toBe('allow');
+      }
+      if (tool instanceof LSTool) {
+        expect(await inspect(layout.userSkillsDir)).toBe('allow');
+      }
+    }
+  });
+
+  it.skipIf(skipOnWindows)(
+    'matches a deny rule against the normalized target opened by local reads',
+    async () => {
+      const link = path.join(layout.workspace, 'link');
+      fs.symlinkSync(layout.secretsDir, link, 'dir');
+      const target = path.join(layout.workspace, 'denied');
+      fs.mkdirSync(target);
+      const raw = link + '/../denied';
+      const config = withRules([], ['Read(/denied)']);
+      for (const name of [
+        ToolNames.READ_FILE,
+        ToolNames.ZOOM_IMAGE,
+        ToolNames.GREP,
+        ToolNames.GLOB,
+        ToolNames.LS,
+      ]) {
+        const flow = await evaluatePermissionFlow(
+          config,
+          {
+            getDefaultPermission: async () => 'allow',
+          } as AnyToolInvocation,
+          name,
+          { path: raw, file_path: raw },
+        );
+        expect(flow.pmCtx.filePath).toBe(target);
+        expect(flow.finalPermission).toBe('deny');
+      }
+    },
+  );
+
+  it('reviews a glob leaving a directory covered by a scoped allow rule', async () => {
+    const config = withRules(['Read(/allowed)'], []);
+    fs.mkdirSync(path.join(layout.workspace, 'allowed'));
+    const tool = new GlobTool(config);
+    const params = { path: 'allowed', pattern: '../*.txt' };
+    const invocation = tool.build(params);
+    const flow = await evaluatePermissionFlow(
+      config,
+      invocation,
+      tool.name,
+      params,
+    );
+    expect(flow.pmExplicitAllow).toBe(true);
+    expect(await checkAuto(config, invocation, tool.name, params)).toEqual({
+      via: 'fallback',
+      reason: 'external_read',
+    });
+  });
+
+  it('reviews both protected LSP targets even when the tool defaults to allow', async () => {
+    const config = makeConfig();
+    const sensitive = path.join(layout.memoryBaseDir, 'settings.json');
+    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(layout.memoryBaseDir);
+    const invocation = {
+      getDefaultPermission: async () => 'allow',
+    } as AnyToolInvocation;
+    const inspect = (params: Record<string, unknown>) =>
+      checkAuto(config, invocation, ToolNames.LSP, params);
+    expect(await inspect({ filePath: 'src.ts' })).toBe('allow');
+    const report = { filePath: path.join(layout.base, 'report.ts') };
+    expect(await inspect(report)).toEqual({ via: 'fast-path:non-shell' });
+    Object.assign(config, { requireExternalReadApprovalInAuto: true });
+    expect(await inspect(report)).toEqual({
+      via: 'fallback',
+      reason: 'external_read',
+    });
+    Object.assign(config, { requireExternalReadApprovalInAuto: false });
+    for (const params of [
+      { filePath: sensitive },
+      {
+        filePath: 'src.ts',
+        callHierarchyItem: { uri: pathToFileURL(sensitive).href },
+      },
+    ]) {
+      expect(await inspect(params)).toEqual({
+        via: 'fallback',
+        reason: 'external_read',
+      });
+    }
+  });
 });
 
 describe('blockReadsOutsideWorkingDirectories', () => {

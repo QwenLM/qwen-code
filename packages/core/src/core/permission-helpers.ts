@@ -24,6 +24,7 @@ import { ToolConfirmationOutcome } from '../tools/tools.js';
 import {
   buildPermissionRules,
   normalizeDomainHostname,
+  toolMatchesRuleToolName,
 } from '../permissions/rule-parser.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { resolvePath } from '../utils/paths.js';
@@ -82,6 +83,17 @@ export function buildPermissionCheckContext(
     filePath = path.isAbsolute(toolParams['path'])
       ? toolParams['path']
       : path.resolve(targetDir, toolParams['path']);
+  }
+
+  // Local reads collapse parent segments before opening the target. Otherwise
+  // POSIX rule matching can follow a symlink before applying the same '..'.
+  if (
+    filePath &&
+    !mcpIdentity &&
+    toolMatchesRuleToolName(ToolNames.READ_FILE, toolName) &&
+    path.isAbsolute(filePath)
+  ) {
+    filePath = path.normalize(filePath);
   }
 
   let domain: string | undefined;

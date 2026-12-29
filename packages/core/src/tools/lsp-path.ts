@@ -11,7 +11,7 @@ export function resolveLspFilePath(
   raw: string,
   workspaceRoot: string,
 ): string | undefined {
-  if (raw.startsWith('file://')) {
+  if (raw.toLowerCase().startsWith('file://')) {
     try {
       return fileURLToPath(raw);
     } catch {
@@ -33,4 +33,20 @@ export function resolveLspUri(
   if (raw.startsWith('file://') || raw.includes('://')) return raw;
   const resolved = resolveLspFilePath(raw, workspaceRoot);
   return resolved === undefined ? raw : pathToFileURL(resolved).toString();
+}
+
+export function resolveLspReadPaths(
+  toolParams: Record<string, unknown>,
+  targetDir: string,
+): string[] {
+  const callHierarchyItem = toolParams['callHierarchyItem'] as
+    | { uri?: unknown }
+    | undefined;
+  const paths: string[] = [];
+  for (const raw of [toolParams['filePath'], callHierarchyItem?.uri]) {
+    if (typeof raw !== 'string' || !raw) continue;
+    const resolved = resolveLspFilePath(raw, targetDir);
+    if (resolved) paths.push(resolved);
+  }
+  return paths;
 }

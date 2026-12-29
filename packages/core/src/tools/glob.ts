@@ -15,10 +15,9 @@ import {
   resolveAndValidatePath,
   formatDisplayPath,
   resolvePath,
-  isSubpath,
   unescapePath,
 } from '../utils/paths.js';
-import { getMemoryBaseDir } from '../memory/paths.js';
+import { getSearchDefaultPermission } from './file-read-permission.js';
 import type { Config } from '../config/config.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import {
@@ -153,31 +152,24 @@ class GlobToolInvocation extends BaseToolInvocation<
     return description;
   }
 
-  /**
-   * Returns 'ask' for paths outside the workspace, so that external glob
-   * searches require user confirmation.
-   */
-  override async getDefaultPermission(): Promise<PermissionDecision> {
-    const searchDir = resolvePath(
-      this.config.getTargetDir(),
-      this.params.path ?? '.',
+  override requiresAutoReviewOnAllow(): boolean {
+    // An allow rule for the search directory cannot authorize a pattern
+    // that also searches outside it.
+    return globPatternLeavesRoot(
+      this.params.pattern,
+      path.resolve(
+        resolvePath(this.config.getTargetDir(), this.params.path || '.'),
+      ),
     );
-    // A pattern can reach past the search root even when `path` is omitted or
-    // inside the workspace, so it decides before the root does.
-    if (globPatternLeavesRoot(this.params.pattern, searchDir)) {
-      return 'ask';
-    }
-    if (!this.params.path) {
-      return 'allow'; // Default workspace directory
-    }
-    const workspaceContext = this.config.getWorkspaceContext();
-    if (
-      workspaceContext.isPathWithinWorkspace(searchDir) ||
-      isSubpath(getMemoryBaseDir(), searchDir)
-    ) {
-      return 'allow';
-    }
-    return 'ask';
+  }
+
+  override async getDefaultPermission(): Promise<PermissionDecision> {
+    if (this.requiresAutoReviewOnAllow()) return 'ask';
+    if (!this.params.path) return 'allow';
+    return getSearchDefaultPermission(
+      this.config,
+      resolvePath(this.config.getTargetDir(), this.params.path),
+    );
   }
 
   private async globInDirectory(

@@ -791,6 +791,12 @@ function mergeSettings(
       )
     : ({} as Settings);
 
+  // A repository cannot turn an external directory into a working directory
+  // or a trusted runtime output root while any trusted scope blocks reads.
+  const blockExternalReads = [systemDefaults, user, safeWorkspace, system].some(
+    (scope) => scope.permissions?.blockReadsOutsideWorkingDirectories === true,
+  );
+
   // Settings are merged with the following precedence (last one wins for
   // single values):
   // 1. System Defaults
@@ -802,42 +808,19 @@ function mergeSettings(
     {}, // Start with an empty object
     systemDefaults,
     user,
-    safeWorkspace,
+    blockExternalReads
+      ? stripSettingKeys(safeWorkspace, [
+          { section: 'context', key: 'includeDirectories' },
+          { section: 'advanced', key: 'runtimeOutputDir' },
+        ])
+      : safeWorkspace,
     tagMcpServerScope(system, 'system'),
   ) as Settings;
-  // A scope can tighten this boundary, but cannot lift another scope's block.
-  // When active, drop workspace-supplied context.includeDirectories so a
-  // repository cannot widen the allowed read roots past the operator's block.
-  if (
-    [systemDefaults, user, safeWorkspace, system].some(
-      (scope) =>
-        scope.permissions?.blockReadsOutsideWorkingDirectories === true,
-    )
-  ) {
+  if (blockExternalReads) {
     merged.permissions = {
       ...merged.permissions,
       blockReadsOutsideWorkingDirectories: true,
     };
-    const operatorIncludeDirectories = Array.from(
-      new Set(
-        [systemDefaults, user, system].flatMap((scope) =>
-          Array.isArray(scope.context?.includeDirectories)
-            ? scope.context.includeDirectories
-            : [],
-        ),
-      ),
-    );
-    if (merged.context && typeof merged.context === 'object') {
-      if (operatorIncludeDirectories.length > 0) {
-        merged.context = {
-          ...merged.context,
-          includeDirectories: operatorIncludeDirectories,
-        };
-      } else {
-        const { includeDirectories: _dropped, ...restContext } = merged.context;
-        merged.context = restContext;
-      }
-    }
   }
   const operatorMem0 = [systemDefaults, user, system].reduce<
     NonNullable<Settings['memory']>['mem0'] | null
