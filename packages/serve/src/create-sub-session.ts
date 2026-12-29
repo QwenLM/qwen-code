@@ -3338,23 +3338,25 @@ export function createSubSessionLauncher(
                 'failed';
               let result: string | undefined;
               let lostContact = false;
+              let observationFailed = false;
               try {
-                const completion = await Promise.race([
-                  awaitFirstTurn(
-                    bridge,
-                    sessionId,
-                    promptId,
-                    lastEventId,
-                    sentModeDrainTimeoutMs,
-                    followSignal,
-                    {
-                      requirePromptId: reusing,
-                      onWaitingChange: (waiting) => listed.waiting(waiting),
-                      pendingPermissionIds,
-                    },
-                  ),
-                  turnError,
-                ]);
+                const observation = awaitFirstTurn(
+                  bridge,
+                  sessionId,
+                  promptId,
+                  lastEventId,
+                  sentModeDrainTimeoutMs,
+                  followSignal,
+                  {
+                    requirePromptId: reusing,
+                    onWaitingChange: (waiting) => listed.waiting(waiting),
+                    pendingPermissionIds,
+                  },
+                ).catch((error) => {
+                  observationFailed = true;
+                  throw error;
+                });
+                const completion = await Promise.race([observation, turnError]);
                 status = sentCompletionStatus(completion.stopReason);
                 result = completion.result;
                 lostContact =
@@ -3362,6 +3364,7 @@ export function createSubSessionLauncher(
                   completion.stopReason === 'incomplete';
               } catch {
                 if (followSignal.aborted) status = 'cancelled';
+                else if (observationFailed) lostContact = true;
               } finally {
                 // A failed dispatch settles the record while its stream is open.
                 followAc.abort();

@@ -48,6 +48,69 @@ describe('first-turn sub-session observation', () => {
     },
   );
 
+  it('marks a first-turn observation subscription failure as lost contact', async () => {
+    const fake = makeFakeBridge({ blockAfterEvents: true });
+    const subscribe = fake.bridge.subscribeEvents.bind(fake.bridge);
+    let subscriptions = 0;
+    fake.bridge.subscribeEvents = async function* (sessionId, options) {
+      subscriptions += 1;
+      if (subscriptions === 2) {
+        throw new Error('SubscriberLimitExceededError');
+      }
+      yield* subscribe(sessionId, options);
+    };
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      firstTurnTimeoutMs: 10,
+      sentModeDrainTimeoutMs: 500,
+    });
+
+    const result = await launcher.launch({
+      prompt: 'observation fails',
+      completion: 'first-turn',
+      callerSessionId: 'parent-1',
+    });
+    expect(result.stopReason).toBe('timeout');
+    await vi.waitFor(() =>
+      expect(launcher.listOutgoing('parent-1')[0]).toMatchObject({
+        status: 'failed',
+        lostContact: true,
+      }),
+    );
+    launcher.stop();
+  });
+
+  it('keeps a first-turn dispatch failure as plain failed without lost contact', async () => {
+    const fake = makeFakeBridge({
+      sendPromptRejects: 'API 429 rate limit',
+      blockAfterEvents: true,
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      firstTurnTimeoutMs: 100,
+      sentModeDrainTimeoutMs: 100,
+    });
+
+    await expect(
+      launcher.launch({
+        prompt: 'dispatch fails',
+        completion: 'first-turn',
+        callerSessionId: 'parent-1',
+      }),
+    ).rejects.toThrow(/dispatch failed.*API 429/i);
+    await vi.waitFor(() =>
+      expect(launcher.listOutgoing('parent-1')[0]).toMatchObject({
+        status: 'failed',
+      }),
+    );
+    expect(launcher.listOutgoing('parent-1')[0]).not.toHaveProperty(
+      'lostContact',
+    );
+    launcher.stop();
+  });
+
   it('keeps a genuine first-turn failure as a plain failed terminal state', async () => {
     const fake = makeFakeBridge({
       events: (promptId) => [turnError(promptId, 'turn failed')],
