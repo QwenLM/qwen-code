@@ -388,6 +388,10 @@ final class RuntimeBindingRegistry {
             }
         } catch (RuntimeException | Error failure) {
             release.run();
+            if (failure instanceof RuntimeBrokerException refusal
+                    && "runtime_deployment_evidence_required".equals(refusal.getCode())) {
+                throw refusal;
+            }
             return CompletableFuture.failedFuture(failure);
         }
         // A failed exchange (including timeout or cancellation) cannot prove the Worker stopped.

@@ -847,7 +847,8 @@ class DeploymentEvidenceTest {
             broker.acquire("harness", "session", "bootstrap").toCompletableFuture().join();
             var ordinary = Map.<String, Object>of("kind", "hook-execute", "operationId", "hook",
                     "sessionKey", Map.of("tenantId", "tenant", "workspaceId", "workspace", "sessionId", "harness"));
-            var control = broker.control("harness", "session", ordinary).toCompletableFuture();
+            var control = CompletableFuture.supplyAsync(() -> broker.control("harness", "session", ordinary))
+                    .thenCompose(stage -> stage);
             assertTrue(entered.await(5, TimeUnit.SECONDS));
             var replaced = CompletableFuture.runAsync(() -> evidence.replace(2, null));
             try {
