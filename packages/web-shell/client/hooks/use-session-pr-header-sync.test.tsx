@@ -283,6 +283,19 @@ describe('mergeSessionSummary', () => {
     ).toBe(attestedUrl);
   });
 
+  it('preserves a role when neither side carries a newer status observation', () => {
+    const pr = {
+      number: 42,
+      url: 'https://github.com/example/repo/pull/42',
+      source: 'create' as const,
+    };
+    const prev = makeSummary('s1', { prs: [{ ...pr, role: 'review' }] });
+    const next = makeSummary('s1', { prs: [{ ...pr }] });
+    expect(mergeSessionSummary(prev, next, 'status').prs?.[0]?.role).toBe(
+      'review',
+    );
+  });
+
   it('prevents frozen bind-time /status snapshots from regressing merged/activity/source, handles comment skew, and matches daemon number identity and 10-PR cap', () => {
     const newerCatalogSummary = makeSummary('s1', {
       prs: [

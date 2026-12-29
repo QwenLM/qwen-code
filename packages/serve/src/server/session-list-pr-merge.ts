@@ -21,11 +21,16 @@ export function mergeSummaryPrOverLive(
   ) {
     liveBase.source = p.source;
   }
-  if (p.role === 'review' || p.role === 'verify') liveBase.role = p.role;
+  const role =
+    liveEntry.role === 'review' || liveEntry.role === 'verify'
+      ? liveEntry.role
+      : (p.role ?? liveEntry.role);
+  if (role !== undefined) liveBase.role = role;
+  else delete liveBase.role;
   const deliveryEligible =
     (liveBase.source === 'create' || liveBase.source === 'worktree') &&
-    liveBase.role !== 'review' &&
-    liveBase.role !== 'verify';
+    role !== 'review' &&
+    role !== 'verify';
   const includeDependencies = p.dependsOnPrs !== undefined && deliveryEligible;
   return {
     ...liveBase,

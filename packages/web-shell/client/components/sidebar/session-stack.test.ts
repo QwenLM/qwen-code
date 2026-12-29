@@ -114,6 +114,13 @@ describe('exact PR dependencies', () => {
     ];
     expect(sortSessionStackSiblings(siblings, stacks)).toBe(siblings);
   });
+  it('matches a legacy owner binding without source provenance', () => {
+    const stacks = deriveSessionStacks([
+      session('parent', { prs: [pr(3)] }),
+      session('child', { prs: [downstream] }),
+    ]);
+    expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
+  });
   it('counts duplicate bindings from the same owner once', () => {
     const stacks = deriveSessionStacks([
       session('child', { prs: [downstream] }),

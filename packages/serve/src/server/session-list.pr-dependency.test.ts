@@ -102,6 +102,86 @@ describe('session list explicit PR dependencies', () => {
   const url = 'https://github.com/QwenLM/qwen-code/pull/42';
   const upstream = { number: 3, url: 'https://github.com/a/b/pull/3' };
 
+  it('keeps a live review role when the sidecar uses a URL variant', async () => {
+    const live = summary(0);
+    await persist(live);
+    await writePrSidecar(
+      live,
+      JSON.stringify({
+        prs: [
+          {
+            number: 42,
+            url,
+            createdAt: live.createdAt,
+            source: 'create',
+            dependsOnPrs: [upstream],
+          },
+        ],
+      }),
+    );
+    const { bridge } = bridgeFor([
+      {
+        ...live,
+        prs: [
+          {
+            number: 42,
+            url: `${url}/files`,
+            source: 'create',
+            role: 'review',
+          },
+        ],
+      },
+    ]);
+
+    const result = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      {},
+      { runtimeBaseDir },
+    );
+
+    expect(result.sessions[0]?.prs?.[0]).toEqual(
+      expect.objectContaining({ role: 'review' }),
+    );
+    expect(result.sessions[0]?.prs?.[0]).not.toHaveProperty('dependsOnPrs');
+  });
+
+  it('keeps a stronger live source when the sidecar uses a URL variant', async () => {
+    const live = summary(0);
+    await persist(live);
+    await writePrSidecar(
+      live,
+      JSON.stringify({
+        prs: [
+          {
+            number: 42,
+            url: `${url}/files`,
+            createdAt: live.createdAt,
+            source: 'review',
+          },
+        ],
+      }),
+    );
+    const { bridge } = bridgeFor([
+      {
+        ...live,
+        prs: [{ number: 42, url, source: 'create', state: 'open' }],
+      },
+    ]);
+
+    const result = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      {},
+      { runtimeBaseDir },
+    );
+
+    expect(result.sessions[0]?.prs?.[0]).toMatchObject({
+      url,
+      source: 'create',
+    });
+  });
+
   it('publishes persisted explicit dependencies over stale live metadata', async () => {
     const dependencyUpdatedAt = '2026-12-29T00:00:00.000Z';
     const live = summary(0);

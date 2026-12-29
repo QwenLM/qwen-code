@@ -253,7 +253,11 @@ function mergeSingleStatusPr(
     : (next.issues ?? prev.issues);
   const statusSnapshotIsStale =
     hasPrevObs && (!hasNextObs || prevObsMs > nextObsMs);
-  const role = statusSnapshotIsStale ? prev.role : next.role;
+  const nextProvidesFreshObservation =
+    hasNextObs && (!hasPrevObs || nextObsMs > prevObsMs);
+  const role = statusSnapshotIsStale
+    ? prev.role
+    : (next.role ?? (nextProvidesFreshObservation ? undefined : prev.role));
   const prevDependencyTime = parseTimestampMs(prev.dependsOnPrsUpdatedAt);
   const nextDependencyTime = parseTimestampMs(next.dependsOnPrsUpdatedAt);
   let dependencySource: DaemonSessionPrInfo;

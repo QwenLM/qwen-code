@@ -11,11 +11,7 @@ import type {
 import { canonicalDependencyBindingUrl } from '../../utils/pr-command';
 
 function isDelivery(pr: DaemonSessionPrInfo): boolean {
-  return (
-    (pr.source === 'create' || pr.source === 'worktree') &&
-    pr.role !== 'review' &&
-    pr.role !== 'verify'
-  );
+  return pr.source !== 'review' && pr.role !== 'review' && pr.role !== 'verify';
 }
 
 function dependencyKey(
