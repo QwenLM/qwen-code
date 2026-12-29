@@ -671,12 +671,34 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
         throw new Error('Another Swarm is active in this session.');
       }
       if (params.goal?.trim()) {
-        await this.sendSessionPrompt(
-          coordinatorSessionId,
-          params.goal.trim(),
-          buildCoordinatorActivationPrompt(params.goal),
-          existing.swarmId,
-        );
+        const priorState = (await existing.store.readRoster()).find(
+          (x) => x.name === SWARM_COORDINATOR_NAME,
+        )?.state;
+        await existing.store.updateRoster((members) => {
+          const c = members.find((x) => x.name === SWARM_COORDINATOR_NAME);
+          if (c) {
+            c.state = 'working';
+            c.updatedAt = Date.now();
+          }
+        });
+        try {
+          await this.sendSessionPrompt(
+            coordinatorSessionId,
+            params.goal.trim(),
+            buildCoordinatorActivationPrompt(params.goal),
+            existing.swarmId,
+          );
+        } catch (error) {
+          // A rejected goal must not pin the coordinator 'working': that
+          // masks the stall watchdog and parks its board wakes.
+          await existing.store.updateRoster((members) => {
+            const c = members.find((x) => x.name === SWARM_COORDINATOR_NAME);
+            if (!c || c.state !== 'working' || priorState === undefined) return;
+            c.state = priorState;
+            c.updatedAt = Date.now();
+          });
+          throw error;
+        }
       }
       return existing.store.buildSnapshot(
         { state: 'live' },

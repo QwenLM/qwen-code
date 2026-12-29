@@ -990,6 +990,29 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
     await swarm.stopSwarm('coord');
   });
 
+  it('pins the coordinator only while an activation goal is in flight', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 0 });
+    await swarm.activateSwarm('coord', { swarmId: 'demo' });
+    const coordinator = async () =>
+      (await swarm.getActiveSwarmForSession('coord')!.store.readRoster()).find(
+        (m) => m.name === 'coordinator',
+      )!;
+    expect(await coordinator()).toMatchObject({ state: 'waiting' });
+
+    await swarm.activateSwarm('coord', { goal: 'second goal' });
+    expect(await coordinator()).toMatchObject({ state: 'working' });
+
+    vi.mocked(fake.runtime.bridge.sendPrompt).mockRejectedValueOnce(
+      new Error('queue full'),
+    );
+    await expect(
+      swarm.activateSwarm('coord', { goal: 'rejected goal' }),
+    ).rejects.toThrow('queue full');
+    expect(await coordinator()).toMatchObject({ state: 'working' });
+    await swarm.stopSwarm('coord');
+  });
+
   it('rolls a worker back when its brief is rejected before admission', async () => {
     const fake = createFakeRuntime(tmpDir, workspaceCwd);
     const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 0 });

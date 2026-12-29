@@ -255,7 +255,7 @@ export class SwarmStore {
       addedBy: SWARM_COORDINATOR_NAME,
       agentId: options.sessionId,
       conversationId: options.sessionId,
-      state: 'working',
+      state: 'waiting',
       workspaceMode: 'inherit',
       workspacePath: options.workspaceCwd,
       sessionId: options.sessionId,
