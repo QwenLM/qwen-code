@@ -196,42 +196,10 @@ export function verifyUnitShardReports(moduleDir, shardIndex, totalShards) {
   }
   const expectedSet = new Set(expected);
 
-  const reportsDir = path.join(moduleRoot, 'target', 'surefire-reports');
-  const ran = new Map();
-  const failedClasses = new Set();
-  const tenantResults = new Map();
-
-  for (const file of existsSync(reportsDir) ? readdirSync(reportsDir) : []) {
-    const outerClass = /^TEST-(.+)\.xml$/.exec(file)?.[1].split('$')[0];
-    if (!outerClass) continue;
-    const xml = readFileSync(path.join(reportsDir, file), 'utf8').replace(
-      /<!\[CDATA\[[\s\S]*?\]\]>/g,
-      '',
-    );
-    const count = (tag) =>
-      xml.match(new RegExp(`<${tag}\\b`, 'g'))?.length ?? 0;
-    const totalCases = count('testcase');
-    if (count('failure') > 0 || count('error') > 0) {
-      failedClasses.add(outerClass);
-    }
-    ran.set(outerClass, (ran.get(outerClass) ?? 0) + totalCases);
-
-    if (!TENANT_CASES.has(outerClass) || file !== `TEST-${outerClass}.xml`)
-      continue;
-    const report = xml.replace(/<!--[\s\S]*?-->/g, '');
-    const cases = /<testcase\s+([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g;
-    for (const [, attrs, body = ''] of report.matchAll(cases)) {
-      if (/(?:^|\s)classname="([^"]+)"/.exec(attrs)?.[1] !== outerClass)
-        continue;
-      const name = /(?:^|\s)name="([^"]+)"/.exec(attrs)?.[1];
-      const key = `${outerClass}#${name}`;
-      tenantResults.set(
-        key,
-        !tenantResults.has(key) && !/<(?:skipped|failure|error)\b/.test(body),
-      );
-    }
-  }
-
+  const { ran, failedClasses, tenantResults } = readReports(
+    moduleRoot,
+    TENANT_CASES,
+  );
   const unconfirmed = [];
   for (const [fqcn, names] of TENANT_CASES) {
     if (
@@ -266,6 +234,46 @@ export function verifyUnitShardReports(moduleDir, shardIndex, totalShards) {
   };
 }
 
+function readReports(moduleRoot, requiredCases) {
+  const reportsDir = path.join(moduleRoot, 'target', 'surefire-reports');
+  const ran = new Map();
+  const failedClasses = new Set();
+  const tenantResults = new Map();
+
+  for (const file of existsSync(reportsDir) ? readdirSync(reportsDir) : []) {
+    const outerClass = /^TEST-(.+)\.xml$/.exec(file)?.[1].split('$')[0];
+    if (!outerClass) continue;
+    const xml = readFileSync(path.join(reportsDir, file), 'utf8').replace(
+      /<!\[CDATA\[[\s\S]*?\]\]>/g,
+      '',
+    );
+    const count = (tag) =>
+      xml.match(new RegExp(`<${tag}\\b`, 'g'))?.length ?? 0;
+    const totalCases = count('testcase');
+    if (count('failure') > 0 || count('error') > 0) {
+      failedClasses.add(outerClass);
+    }
+    ran.set(outerClass, (ran.get(outerClass) ?? 0) + totalCases);
+
+    const report = xml.replace(/<!--[\s\S]*?-->/g, '');
+    const cases = /<testcase\s+([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g;
+    for (const [, attrs, body = ''] of report.matchAll(cases)) {
+      const fqcn = /(?:^|\s)classname="([^"]+)"/.exec(attrs)?.[1];
+      if (!requiredCases.has(fqcn)) continue;
+      const name = /(?:^|\s)name="([^"]+)"/.exec(attrs)?.[1];
+      const key = `${fqcn}#${name}`;
+      tenantResults.set(
+        key,
+        file === `TEST-${fqcn}.xml` &&
+          !tenantResults.has(key) &&
+          !/<(?:skipped|failure|error)\b/.test(body),
+      );
+    }
+  }
+
+  return { ran, failedClasses, tenantResults };
+}
+
 function parsePositiveInt(raw, label) {
   if (!/^[1-9]\d*$/.test(String(raw ?? ''))) {
     throw new Error(`Invalid ${label}: ${raw}`);
@@ -275,6 +283,33 @@ function parsePositiveInt(raw, label) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [command, shardArg, totalArg, moduleDir] = process.argv.slice(2);
+  if (command === 'verify-broker' && shardArg && !totalArg) {
+    const broker = 'com.alibaba.qwen.code.runtimebroker';
+    const cases = new Map([
+      [
+        `${broker}.RuntimeBrokerStorageAdmissionTest`,
+        'preCreateBusyPreservesTheOriginalIdentityAcrossRetriesAndBrokerRestart',
+      ],
+      [
+        `${broker}.RuntimeExternalWorkspaceDrainTest`,
+        'lostMandatoryAckNeverStopsAndRetryCommitsReceiptBeforeRetiredCleanup',
+      ],
+    ]);
+    const { tenantResults } = readReports(
+      resolveVerificationModule(shardArg),
+      cases,
+    );
+    for (const [fqcn, name] of cases) {
+      const key = `${fqcn}#${name}`;
+      if (!tenantResults.get(key)) {
+        console.error(`::error::expected one successful Broker case ${key}`);
+        process.exitCode = 1;
+      }
+    }
+    if (process.exitCode) process.exit(1);
+    console.log('Verified both Broker tenant cases');
+    process.exit(0);
+  }
   if (
     !['selector', 'verify'].includes(command) ||
     !shardArg ||
