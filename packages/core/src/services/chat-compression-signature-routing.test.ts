@@ -451,6 +451,7 @@ describe('cold compression signature routing', () => {
       isThoughtSignatureSentOnWire(
         responsesPlaintextPart,
         AuthType.USE_OPENAI_RESPONSES,
+        'https://api.openai.com/v1',
       ),
     ).toBe(false);
     expect(
@@ -555,7 +556,7 @@ describe('cold compression signature routing', () => {
     );
     expect(slimmedOpenAI.stats.thoughtSignaturesStripped).toBe(0);
     expect(slimmedOpenAI.stats.unsentThoughtSignaturesDropped).toBe(1);
-    expect(slimmedOpenAI.stats.thoughtsStripped).toBe(1);
+    expect(slimmedOpenAI.stats.thoughtsStripped).toBe(0);
     expect(slimmedOpenAI.slimmedHistory[0]!.parts).toHaveLength(1);
     expect(slimmedOpenAI.slimmedHistory[0]!.parts![0]!.thoughtSignature).toBe(
       fnPart.thoughtSignature,
@@ -667,6 +668,42 @@ describe('cold compression signature routing', () => {
     expect(slimmed.stats.thoughtsStripped).toBe(0);
   });
 
+  it('does not count a wire-silent empty-text thought as reduced after its unsent signature is stripped', () => {
+    const emptyThought = {
+      text: '',
+      thought: true as const,
+      thoughtSignature: 'gAAAAAB' + 's'.repeat(40_000),
+    };
+    const slimmed = slimCompactionInput(
+      [content('model', emptyThought, { text: 'visible answer' })],
+      undefined,
+      {
+        stripUnsignedThoughts: true,
+        targetAuthType: AuthType.USE_OPENAI,
+      },
+    );
+    expect(slimmed.stats.unsentThoughtSignaturesDropped).toBe(1);
+    expect(slimmed.stats.thoughtsStripped).toBe(0);
+    expect(slimmed.slimmedHistory[0]!.parts).toHaveLength(1);
+    expect(slimmed.slimmedHistory[0]!.parts![0]!.text).toBe('visible answer');
+
+    const nonEmptyThought = {
+      text: 'thinking text',
+      thought: true as const,
+      thoughtSignature: 'gAAAAAB' + 's'.repeat(40_000),
+    };
+    const reduced = slimCompactionInput(
+      [content('model', nonEmptyThought, { text: 'visible answer' })],
+      undefined,
+      {
+        stripUnsignedThoughts: true,
+        targetAuthType: AuthType.USE_OPENAI,
+      },
+    );
+    expect(reduced.stats.unsentThoughtSignaturesDropped).toBe(1);
+    expect(reduced.stats.thoughtsStripped).toBe(1);
+  });
+
   it('keeps usage-derived post-compression accounting when only unsent signatures were dropped', async () => {
     const config = fakeConfig({
       model: 'claude-sonnet-4-6',
@@ -676,15 +713,16 @@ describe('cold compression signature routing', () => {
     const sent = mockSideQuery(config);
     const history = historyWithToolCallSignature('s'.repeat(WINDOW * 4));
 
-    const result = await compress(config, history, 90_000);
+    const result = await compress(config, history, 4_000);
 
     expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
     expect(sent).toHaveLength(1);
     expect(signatureChars(sent[0]!.contents)).toBe(0);
-    // compressionInputTokenCount 3_445 - 1_000 fixed prompt, output 500:
-    // 90_000 - (3_445 - 1_000) + 500 + small restoration overhead.
-    expect(result.info.newTokenCount).toBeGreaterThan(87_000);
-    expect(result.info.newTokenCount).toBeLessThan(89_000);
+    // A wire-aware original count (no unsent signature tokens):
+    // compressionInputTokenCount 3_445 - 1_000 fixed prompt, output 500 ->
+    // 4_000 - (3_445 - 1_000) + 500 + small restoration overhead.
+    expect(result.info.newTokenCount).toBeGreaterThan(1_800);
+    expect(result.info.newTokenCount).toBeLessThan(2_300);
   });
 
   it('sizes a distinct OpenAI compactionModel window guard without billing Anthropic thought signatures', async () => {

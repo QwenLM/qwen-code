@@ -234,6 +234,20 @@ function resolveBoolean(
  * cross-route token estimation and cold-compaction slimming never bill or
  * preserve opaque signatures that the target wire format drops.
  */
+function isOpenAiWireSilentThought(part: Part, authType?: AuthType): boolean {
+  switch (authType) {
+    case AuthType.USE_OPENAI:
+    case AuthType.QWEN_OAUTH:
+    case AuthType.QWEN_SUBSCRIPTION:
+    case AuthType.USE_OPENAI_RESPONSES:
+      // These converters emit nothing for a thought part without non-empty
+      // text once its unsent signature is removed.
+      return typeof part.text !== 'string' || part.text.length === 0;
+    default:
+      return false;
+  }
+}
+
 export function isThoughtSignatureSentOnWire(
   part: Part,
   authType?: AuthType,
@@ -644,9 +658,11 @@ export function slimCompactionInput(
     if (!content.parts || content.parts.length === 0) return content;
 
     let touched = false;
+    let wireSilentThoughtDrops = 0;
     const newParts: Part[] = [];
     for (const source of content.parts) {
       let part = source;
+      let strippedUnsentSignature = false;
       if (content.role === 'model' && source.thoughtSignature) {
         if (options?.stripThoughtSignatures) {
           part = { ...source };
@@ -668,6 +684,7 @@ export function slimCompactionInput(
           // coldInputReduced accounting that `thoughtSignaturesStripped`
           // drives.
           stats.unsentThoughtSignaturesDropped += 1;
+          strippedUnsentSignature = true;
           touched = true;
         }
       }
@@ -683,7 +700,14 @@ export function slimCompactionInput(
           part.thoughtSignature.length > 0
         )
       ) {
-        stats.thoughtsStripped++;
+        if (
+          strippedUnsentSignature &&
+          isOpenAiWireSilentThought(part, options?.targetAuthType)
+        ) {
+          wireSilentThoughtDrops += 1;
+        } else {
+          stats.thoughtsStripped++;
+        }
         touched = true;
         continue;
       }
@@ -701,6 +725,11 @@ export function slimCompactionInput(
 
     if (!touched) return content;
     anyChange = true;
+    // When every part was dropped, the placeholder itself becomes wire
+    // content, so those drops are a real reduction after all.
+    if (wireSilentThoughtDrops > 0 && newParts.length === 0) {
+      stats.thoughtsStripped += wireSilentThoughtDrops;
+    }
     return {
       ...content,
       parts:
