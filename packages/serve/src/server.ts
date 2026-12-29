@@ -173,7 +173,10 @@ import {
 } from './routes/daemon-model-health.js';
 import type { DaemonInbox } from './inbox/collector.js';
 import type { InboxAgentAdapters } from './inbox/daemon-agent.js';
-import { mountDaemonInboxAgent } from './server/daemon-inbox-agent.js';
+import {
+  createInboxExecutorModelPoolBindings,
+  mountDaemonInboxAgent,
+} from './server/daemon-inbox-agent.js';
 import {
   createInboxRuntimeExecutorDeps,
   resolveInboxAuditFilePath,
@@ -3321,8 +3324,10 @@ export function createServeApp(
       deps.managedChildProcesses?.policy.snapshot().mode === 'admit' ||
       deps.managedChildProcesses?.policy.snapshot().mode === 'enforce',
   });
+  const modelRouteHealthTracker =
+    deps.modelRouteHealthTracker ?? new ModelRouteHealthTracker();
   registerDaemonModelHealthRoutes(app, {
-    tracker: deps.modelRouteHealthTracker ?? new ModelRouteHealthTracker(),
+    tracker: modelRouteHealthTracker,
     mutate,
     trustedLoopbackMode,
     resolveConfiguredProviderHealthTargets:
@@ -3363,6 +3368,11 @@ export function createServeApp(
         };
       },
     };
+    const inboxModelPoolBindings = createInboxExecutorModelPoolBindings({
+      modelRouteHealthTracker,
+      getRoutesConfig: shared.config,
+      loadDaemonSettings,
+    });
     const inboxAgentHandle = registerInboxAgentRoutes(app, {
       ...shared,
       events: inbox.current,
@@ -3375,6 +3385,7 @@ export function createServeApp(
         daemonLog,
         promptDeadlineMs: opts.promptDeadlineMs,
         auditFilePath,
+        ...inboxModelPoolBindings.executorDeps,
         ...(deps.repairModelRouter
           ? { repairModelRouter: deps.repairModelRouter }
           : {}),
@@ -3409,6 +3420,7 @@ export function createServeApp(
         auditFilePath,
         executor: inboxAgentHandle.executor,
         adapters: deps.inboxAgentAdapters,
+        ...inboxModelPoolBindings.mountDeps,
         isClosing: () => runtimeStopsClosing,
         requestedSessionIdAdmission,
         userSettings: readRestrictedModelSettings,
@@ -3461,7 +3473,12 @@ export function createServeApp(
   const standby = createServerStandbyWiring({
     enabled: opts.standbyOnly === true,
     deps,
+    opts,
     workspaceRegistry,
+    archiveCoordinator,
+    requestedSessionIdAdmission,
+    sendBridgeError,
+    onFirstTurnSettled: deferredSkillsWatchers.armOnce,
     isClosing: () => runtimeStopsClosing,
     daemonLog,
   });
@@ -4493,6 +4510,7 @@ export function createServeApp(
       ).prWatchDrainNow?.(workspaceCwd, sessionId);
     },
     onFirstTurnSettled: deferredSkillsWatchers.armOnce,
+    ...standby.sessionRouteOptions,
     mutate,
     sendBridgeError,
     getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,

@@ -375,6 +375,8 @@ describe('GitWorktreesDialog force cleanup flow', () => {
     )!;
     expect(forceSection.textContent).toContain('Force-eligible worktrees (1)');
     expect(forceSection.textContent).toContain('dirty-merged');
+    expect(panel.textContent).not.toContain('excluded automatically');
+    expect(panel.textContent).not.toContain('always skipped');
     // The candidate carries its own safety block reason, so the user reads
     // what force is about to discard before opting in.
     expect(forceSection.textContent).toContain('uncommitted changes');

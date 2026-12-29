@@ -689,6 +689,18 @@ export class EventBus {
     return this.subs.size;
   }
 
+  isOnlySubscriber(clientIds: ReadonlySet<string> | undefined): boolean {
+    if (
+      clientIds === undefined ||
+      clientIds.size === 0 ||
+      this.subs.size !== 1
+    ) {
+      return false;
+    }
+    const clientId = this.subs.values().next().value?.clientId;
+    return clientId !== undefined && clientIds.has(clientId);
+  }
+
   retentionSnapshot(): {
     ringCount: number;
     ringBytes: number;
@@ -919,9 +931,18 @@ export class EventBus {
   }
 
   private eventDetailMode: LiveReplayMode = 'full';
+  private publishSuppressed = false;
 
   setEventDetailMode(mode: LiveReplayMode): void {
     this.eventDetailMode = mode;
+  }
+
+  get isPublishSuppressed(): boolean {
+    return this.publishSuppressed;
+  }
+
+  setPublishSuppressed(suppressed: boolean): void {
+    this.publishSuppressed = suppressed;
   }
 
   /**
@@ -962,7 +983,7 @@ export class EventBus {
     // `httpAcpBridge.ts`). Returning undefined keeps callers
     // straightforward; nobody can observe a frame nobody can subscribe
     // to anyway.
-    if (this.closed) return undefined;
+    if (this.closed || this.publishSuppressed) return undefined;
     if (this.onPublish) {
       try {
         this.onPublish(input);

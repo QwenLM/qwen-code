@@ -32,7 +32,7 @@ function deferTaskkill() {
     finish = args[3] as StringExecCallback;
     return new EventEmitter();
   });
-  return () => finish(null, '', '');
+  return (error: Error | null = null) => finish(error, '', '');
 }
 
 describe('Windows process tree teardown', () => {
@@ -154,6 +154,53 @@ describe('Windows process tree teardown', () => {
     },
   );
 
+  it.each([true, false])(
+    'reports an unverified clean exit after taskkill returns 128 only for opted-in adapters (report=%s)',
+    async (reportUnverifiedWindowsTree) => {
+      setPlatform('win32');
+      const child = fakeChild(1234);
+      const tracked = new ProcessRegistry().reserve().attach(child, {
+        ownsProcessTree: true,
+        reportUnverifiedWindowsTree,
+      });
+      const finish = deferTaskkill();
+      const pending = tracked.terminate();
+      child.emit('exit', 0, null);
+      finish(Object.assign(new Error('not found'), { code: 128 }));
+
+      if (reportUnverifiedWindowsTree) {
+        await expect(pending).rejects.toBeInstanceOf(
+          ProcessTreeUnverifiedError,
+        );
+      } else {
+        await expect(pending).resolves.toBeUndefined();
+      }
+      expect(child.kill).not.toHaveBeenCalled();
+      await tracked.registryReleased;
+    },
+  );
+
+  it('accepts synchronous proof even when the pending adapter taskkill returns 128', async () => {
+    setPlatform('win32');
+    const registry = new ProcessRegistry();
+    const child = fakeChild(1234);
+    const tracked = registry.reserve().attach(child, {
+      ownsProcessTree: true,
+      reportUnverifiedWindowsTree: true,
+    });
+    const finish = deferTaskkill();
+    mockSpawnSync.mockReturnValue({ status: 0 });
+    const pending = tracked.terminate();
+    registry.killAllSync();
+    child.emit('exit', 0, null);
+    finish(Object.assign(new Error('not found'), { code: 128 }));
+
+    await expect(pending).resolves.toBeUndefined();
+    expect(mockSpawnSync).toHaveBeenCalledOnce();
+    expect(child.kill).not.toHaveBeenCalled();
+    await tracked.registryReleased;
+  });
+
   it('reports an owned Windows tree whose root already exited without reusing its PID', async () => {
     setPlatform('win32');
     const child = fakeChild(1234);
@@ -270,31 +317,34 @@ describe('Windows process tree teardown', () => {
     expect(child.kill).not.toHaveBeenCalled();
   });
 
-  it('falls back to the direct child when Windows taskkill fails', async () => {
-    setPlatform('win32');
-    const child = fakeChild(1234);
-    mockExecFile.mockImplementation((...args: unknown[]) => {
-      const callback = args[3] as StringExecCallback;
-      callback(errno('EACCES'), '', '');
-      return new EventEmitter();
-    });
-    vi.mocked(child.kill).mockImplementation(() => {
-      child.emit('exit', null, 'SIGKILL');
-      return true;
-    });
-    const tracked = new ProcessRegistry()
-      .reserve()
-      .attach(child, { ownsProcessTree: true });
+  it.each([false, true])(
+    'preserves a hard taskkill failure after direct fallback (report=%s)',
+    async (reportUnverifiedWindowsTree) => {
+      setPlatform('win32');
+      const child = fakeChild(1234);
+      mockExecFile.mockImplementation((...args: unknown[]) => {
+        const callback = args[3] as StringExecCallback;
+        callback(errno('EACCES'), '', '');
+        return new EventEmitter();
+      });
+      vi.mocked(child.kill).mockImplementation(() => {
+        child.emit('exit', null, 'SIGKILL');
+        return true;
+      });
+      const tracked = new ProcessRegistry()
+        .reserve()
+        .attach(child, { ownsProcessTree: true, reportUnverifiedWindowsTree });
 
-    await expect(tracked.terminate()).rejects.toThrow(
-      'process-tree cleanup failed',
-    );
-    await tracked.registryReleased;
-    await expect(tracked.terminate()).rejects.not.toBeInstanceOf(
-      ProcessTreeExitTimeoutError,
-    );
-    expect(child.kill).toHaveBeenCalledWith('SIGKILL');
-  });
+      await expect(tracked.terminate()).rejects.toThrow(
+        'process-tree cleanup failed',
+      );
+      await tracked.registryReleased;
+      await expect(tracked.terminate()).rejects.not.toBeInstanceOf(
+        ProcessTreeExitTimeoutError,
+      );
+      expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+    },
+  );
 
   it.each([true, false])(
     'distinguishes a late Windows exit after taskkill succeeds or fails (success: %s)',

@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitCloneSupervisor;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,6 +28,10 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class WorkspaceGitCloneTest {
     private static final String URL = "https://github.com/example/project.git";
@@ -120,6 +125,43 @@ class WorkspaceGitCloneTest {
         assertThat(jdbc.queryForObject("SELECT workspace_id FROM ma_workspace WHERE state='ACTIVE' AND display_name='Project'",
                 String.class)).isEqualTo(status(id).get("workspaceId"));
         assertThatThrownBy(() -> store.create("t", "a", "Project", key)).isInstanceOf(ManagedAgentException.class);
+    }
+
+    @Test
+    void retriesRejectedReservationButBlocksUnknownDispatch() {
+        var supervisor = mock(LocalGitCloneSupervisor.class);
+        when(supervisor.hostId()).thenReturn("host");
+        when(supervisor.bootId()).thenReturn("boot");
+        var channel = new WorkspaceGitCloneChannel(supervisor, "fixture");
+        journal = new WorkspaceGitJournal(jdbc, new DataSourceTransactionManager(jdbc.getDataSource()), channel::verify);
+        ledger = channel.ledger(journal);
+        String id = start();
+        Path first = destination();
+        var domain = mock(LocalGitCloneSupervisor.Domain.class);
+        when(domain.id()).thenReturn("domain");
+        when(domain.dispatch(any(), any(), any())).thenThrow(new IllegalStateException());
+        when(supervisor.reserve(any())).thenThrow(new IllegalStateException()).thenReturn(domain);
+
+        channel.execute(service, journal, "t", "a", id);
+        verify(supervisor).reserve(first);
+        assertThat(status(id)).containsEntry("state", "failed");
+        var facts = (Map<?, ?>) journal.get("t", "a", id).data().get("evidence");
+        assertThat(facts.containsKey("isolationId")).isFalse();
+        assertThat(((Map<?, ?>) facts.get("proof")).get("kind")).isEqualTo("notDispatched");
+
+        var retry = service.handle("t", "a", Map.of("operation", "cloneRetry", "requestId", "retry", "jobId", id), ledger);
+        String next = (String) retry.get("jobId");
+        var intent = (Map<?, ?>) journal.get("t", "a", next).data().get("intent");
+        Path second = first.resolveSibling((String) intent.get("receiptKey"));
+        channel.execute(service, journal, "t", "a", next);
+        verify(supervisor).reserve(second);
+        verify(domain).dispatch(any(), any(), any());
+        assertThat(second).isNotEqualTo(first).isEmptyDirectory();
+        assertThat(first).isEmptyDirectory();
+        assertThat(status(next)).containsEntry("state", "blocked");
+        assertThatThrownBy(() -> service.handle("t", "a", Map.of("operation", "cloneRetry", "requestId", "again", "jobId", next), ledger))
+                .isInstanceOf(ManagedAgentException.class);
+        assertThat(jdbc.queryForList("SELECT * FROM ma_workspace")).isEmpty();
     }
 
     @Test
@@ -347,6 +389,32 @@ class WorkspaceGitCloneTest {
         } catch (IOException | InterruptedException error) {
             throw new AssertionError(error);
         }
+    }
+
+    @Test
+    void admitsHttpBoundaryCloneNameAcrossLayers() {
+        String name = "a".repeat(127) + "😀";
+        assertThat(name.codePointCount(0, name.length())).isEqualTo(128);
+        var request = new HashMap<String, Object>(START);
+        request.put("name", name);
+        request.put("requestId", "emoji-clone");
+        var job = service.handle("t", "a", request, ledger);
+        assertThat(job).containsEntry("state", "queued");
+        String id = (String) job.get("jobId");
+        service.execute("t", "a", id, ledger, (root, url, progress, cancelled) -> {
+            bind(id);
+            String head = checkout(root, url);
+            stop(id, false);
+            return head;
+        });
+        assertThat(status(id)).containsEntry("state", "succeeded");
+        assertThat(jdbc.queryForObject("SELECT display_name FROM ma_workspace", String.class)).isEqualTo(name);
+
+        var tooLong = new HashMap<String, Object>(request);
+        tooLong.put("name", "a".repeat(128) + "😀");
+        tooLong.put("requestId", "emoji-clone-over");
+        assertThatThrownBy(() -> service.handle("t", "a", tooLong, ledger))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> assertThat(e.getStatus()).isEqualTo(400));
     }
 
     private String start() {

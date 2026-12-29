@@ -192,12 +192,18 @@ function StackSyncPanel({
     [lifecycle, target],
   );
   const stateLabel = t(STATE_LABEL_KEY[lifecycle.state]);
+  const dependencyOnly = lifecycle.dependencyOnly === true;
   const targetName = target.displayName?.trim() || target.sessionId.slice(0, 8);
   // The count belongs in the accessible name and the tooltip, not only in the
   // ellipsized text: a narrow header truncates the visible label first, and
   // `compact` renders no text at all.
   const countSuffix = extraCount > 0 ? ` +${extraCount}` : '';
-  const triggerLabel = `${t('sidebar.stackSync.action')} · ${stateLabel}${countSuffix}`;
+  const panelHeading = dependencyOnly
+    ? stateLabel
+    : t('sidebar.stackSync.action');
+  const triggerLabel = dependencyOnly
+    ? `${stateLabel}${countSuffix}`
+    : `${t('sidebar.stackSync.action')} · ${stateLabel}${countSuffix}`;
 
   const confirm = async () => {
     if (sendingRef.current || !prompt || sent) return;
@@ -247,10 +253,10 @@ function StackSyncPanel({
         align="end"
         collisionPadding={12}
         className={styles.panel}
-        aria-label={t('sidebar.stackSync.action')}
+        aria-label={panelHeading}
         data-testid="session-stack-sync-panel"
       >
-        <div className={styles.heading}>{t('sidebar.stackSync.action')}</div>
+        <div className={styles.heading}>{panelHeading}</div>
         <p
           className={[styles.line, styles.target].join(' ')}
           title={targetName}
@@ -266,7 +272,9 @@ function StackSyncPanel({
               ? t('sidebar.stackSync.summaryStale', {
                   sha: lifecycle.upstreamHeadSha?.slice(0, 8) ?? '',
                 })
-              : t('sidebar.stackSync.summaryBlocked')}
+              : dependencyOnly
+                ? t('sidebar.stackSync.summaryDependencyBlocked')
+                : t('sidebar.stackSync.summaryBlocked')}
         </p>
         {lifecycle.blockedReasons.length > 0 ? (
           <ul className={styles.reasons}>

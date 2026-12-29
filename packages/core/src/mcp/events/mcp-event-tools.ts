@@ -30,6 +30,7 @@ import {
   ToolConfirmationOutcome,
 } from '../../tools/tools.js';
 import { getErrorMessage } from '../../utils/errors.js';
+import { onMcpEventAttendance } from './attendance.js';
 import {
   MAX_READ_BYTES,
   MAX_SUBSCRIPTION_TIMEOUT_MS,
@@ -83,6 +84,7 @@ export function getMcpEventSubscriptions(
     }
   });
   config.onMcpServerConfigChange(() => created.discardInvalidCompleted());
+  onMcpEventAttendance(config, () => created.attended());
   subscriptions = created;
   sessions.set(config, subscriptions);
   return subscriptions;

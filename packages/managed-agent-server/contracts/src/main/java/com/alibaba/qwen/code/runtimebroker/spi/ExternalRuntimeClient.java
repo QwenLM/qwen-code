@@ -18,8 +18,9 @@ public interface ExternalRuntimeClient {
      * <p>GONE alone never replaces a Worker. A provider that has confirmed that the container and all its
      * processes are gone, and that nothing will start or resume under this identity again, adds
      * {@code termination} with exactly {@code provisionRequestId} and {@code runtimeIncarnation} of the original
-     * request, and its own {@code terminationId} of at most 128 characters. The Broker may then start another
-     * Worker on the same durable storage, so a wrong record lets two Workers write to it.
+     * request, and its own {@code terminationId} of at most 128 characters. The answer must not carry
+     * {@code storage}. For a shared Workspace the Broker may then start another Worker on the same durable storage,
+     * so a wrong record lets two Workers write to it. For any other Workspace it refuses the record.
      */
     public CompletionStage<Map<String, Object>> observe(Map<String, Object> request);
 
