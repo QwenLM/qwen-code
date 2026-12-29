@@ -53,10 +53,19 @@ export function RunningTasksOverview({
   const prefix = useId();
   const filter = useRef<HTMLSelectElement>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
+  const confirmRef = useRef<RunningRow | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const current = useRef<AbortController | null>(null);
-  function dismiss() {
+  function arm(next: RunningRow) {
+    confirmRef.current = next;
+    setConfirm(next);
+  }
+  function clearConfirm() {
+    confirmRef.current = undefined;
     setConfirm(undefined);
+  }
+  function dismiss() {
+    clearConfirm();
     trigger.current?.focus();
   }
   const allowed = useRef(canStop);
@@ -64,6 +73,7 @@ export function RunningTasksOverview({
     allowed.current = canStop;
   });
   useEffect(() => {
+    confirmRef.current = undefined;
     setConfirm(undefined);
   }, [search, excluded]);
   useEffect(() => {
@@ -73,7 +83,10 @@ export function RunningTasksOverview({
     const request = new AbortController();
     current.current = request;
     setLoading(true);
+    const hadConfirm = confirmRef.current !== undefined;
+    confirmRef.current = undefined;
     setConfirm(undefined);
+    if (hadConfirm) trigger.current?.focus();
     void loadRunningTasks(
       client,
       workspaces ?? [],
@@ -92,7 +105,7 @@ export function RunningTasksOverview({
     let sent = false;
     if (stop) filter.current?.focus();
     setBusy(true);
-    setConfirm(undefined);
+    clearConfirm();
     setError('');
     try {
       const { task, sessionId } = row;
@@ -126,6 +139,7 @@ export function RunningTasksOverview({
         task,
       );
     } catch (error) {
+      if (!stop && request.signal.aborted) return;
       const code = error instanceof Error && 'code' in error && error.code;
       if (!stop) setError(t('runningTasks.openFailed'));
       else if (!sent) setError(t('runningTasks.changed'));
@@ -177,7 +191,7 @@ export function RunningTasksOverview({
           value={type}
           onChange={(e) => {
             setType(e.target.value);
-            setConfirm(undefined);
+            clearConfirm();
           }}
         >
           <option value="">{t('runningTasks.types')}</option>
@@ -236,6 +250,7 @@ export function RunningTasksOverview({
             </div>
             <Button
               variant="outline"
+              className="aria-disabled:opacity-50"
               aria-describedby={description}
               aria-disabled={loading || busy}
               onClick={() => void act(row, false)}
@@ -248,6 +263,7 @@ export function RunningTasksOverview({
                 <>
                   <Button
                     variant="ghost"
+                    className="aria-disabled:opacity-50"
                     aria-describedby={description}
                     aria-disabled={loading || busy}
                     onClick={(event) => {
@@ -257,7 +273,7 @@ export function RunningTasksOverview({
                         return;
                       }
                       trigger.current = event.currentTarget;
-                      setConfirm(row);
+                      arm(row);
                     }}
                   >
                     {t(

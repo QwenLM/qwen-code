@@ -59,6 +59,25 @@ test('running tasks opens the secondary owner from session overview @smoke', asy
       },
     }),
   );
+  let activeTasks = ['shell', 'monitor'].map((kind) => ({
+    id: `${kind}-task`,
+    kind,
+    ...(kind === 'shell' ? { isBackgrounded: true } : {}),
+    label: 'Check output',
+    status: 'running',
+    startTime: 1000,
+    runtimeMs: 9000,
+  }));
+  const cancels: Array<{ path: string; body: unknown }> = [];
+  await page.route('**/session/parent-beta/tasks/*/cancel', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    const path = new URL(route.request().url()).pathname;
+    cancels.push({ path, body: route.request().postDataJSON() });
+    activeTasks = activeTasks.filter(
+      (task) => !path.endsWith(`/${task.id}/cancel`),
+    );
+    await route.fulfill({ json: { cancelled: true } });
+  });
   await page.route(
     '**/session/parent-beta/tasks?includeWorkflows=true',
     (route) =>
@@ -67,15 +86,7 @@ test('running tasks opens the secondary owner from session overview @smoke', asy
           sessionId,
           v: 1,
           now: 10000,
-          tasks: ['shell', 'monitor'].map((kind) => ({
-            id: `${kind}-task`,
-            kind,
-            ...(kind === 'shell' ? { isBackgrounded: true } : {}),
-            label: 'Check output',
-            status: 'running',
-            startTime: 1000,
-            runtimeMs: 9000,
-          })),
+          tasks: activeTasks.map((task) => ({ ...task })),
         },
       }),
   );
@@ -150,4 +161,22 @@ test('running tasks opens the secondary owner from session overview @smoke', asy
   ).toBeVisible();
   await expect(page).toHaveURL(/\/session\/parent-beta/);
   await expect(page).toHaveURL(/sanitized-ws-beta/);
+
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page
+    .locator('[data-web-shell-sidebar-more]')
+    .getByRole('button', { name: 'Session Overview', exact: true })
+    .click();
+  await page.locator('[data-web-shell-overview-view="runningTasks"]').click();
+  await page.getByLabel('Task type', { exact: true }).selectOption('monitor');
+  await expect(rows).toHaveCount(1);
+  await rows.getByRole('button', { name: 'Stop', exact: true }).click();
+  await rows.getByRole('button', { name: 'Confirm stop' }).click();
+  await expect(rows).toHaveCount(0);
+  expect(cancels).toEqual([
+    {
+      path: '/session/parent-beta/tasks/monitor-task/cancel',
+      body: { kind: 'monitor' },
+    },
+  ]);
 });

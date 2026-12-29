@@ -6,13 +6,16 @@
  */
 import { act, useState, type ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
+import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { expect, it, vi, onTestFinished } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { RunningTasksOverview } from './RunningTasksOverview';
-import { loadRunningTasks, type TaskClient } from './running-tasks';
+import { loadRunningTasks, readTasks, type TaskClient } from './running-tasks';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-const workspaces = ['a', 'b'].map((id) => ({
+type Owner = Awaited<ReturnType<TaskClient['sessionStatus']>>;
+type LiveState = Awaited<ReturnType<TaskClient['getSessionsLiveState']>>;
+const workspaces: DaemonWorkspaceCapability[] = ['a', 'b'].map((id) => ({
   id,
   cwd: `/${id}`,
   trusted: true,
@@ -76,7 +79,11 @@ function fixture() {
   };
   return { members, tasks, client: client as unknown as TaskClient };
 }
-async function mountTasks({ client } = fixture(), scope = workspaces) {
+async function mountTasks(
+  { client } = fixture(),
+  scope: readonly DaemonWorkspaceCapability[] | null = workspaces,
+  options: { search?: string; maxBatchWorkspaces?: number } = {},
+) {
   const host = document.body.appendChild(document.createElement('div'));
   const root = createRoot(host);
   const onOpen = vi.fn();
@@ -87,9 +94,10 @@ async function mountTasks({ client } = fixture(), scope = workspaces) {
         <I18nProvider language="en">
           <TaskPanel
             client={client}
-            workspaces={scope}
+            workspaces={scope ?? undefined}
             excluded={excluded}
-            search=""
+            search={options.search ?? ''}
+            maxBatchWorkspaces={options.maxBatchWorkspaces}
             refreshVersion={refreshVersion}
             canStop={canStop}
             onOpen={onOpen}
@@ -220,34 +228,42 @@ it('distinguishes unavailable owners from cancellation failures', async (ctx) =>
   }
 });
 
-it('rejects changed permissions, duplicated and retyped instances', async (ctx) => {
-  const { client, canStop, click, cleanup } = await mountTasks();
-  ctx.onTestFinished(cleanup);
-  const snap = await client.sessionWorkflowTasks('b');
-  const shell = snap.tasks[1]!;
-  for (const tasks of [
-    [shell, shell],
-    [{ ...shell, kind: 'monitor' }],
-    [shell],
-  ]) {
+it.each(['duplicate', 'retyped', 'permissions'])(
+  'rejects %s stop before cancellation',
+  async (kind) => {
+    const { host, client, canStop, click, buttons, cleanup } =
+      await mountTasks();
+    onTestFinished(cleanup);
+    const snap = await client.sessionWorkflowTasks('b');
+    const shell = snap.tasks[1]!;
     await click(1);
-    vi.mocked(client.sessionWorkflowTasks).mockResolvedValueOnce({
-      ...snap,
-      tasks,
-    } as typeof snap);
-    if (tasks[0] === shell && tasks.length === 1)
-      canStop.mockReturnValue(false);
+    expect(buttons()[1]?.textContent).toBe('Confirm stop');
+    if (kind === 'duplicate')
+      vi.mocked(client.sessionWorkflowTasks).mockResolvedValueOnce({
+        ...snap,
+        tasks: [shell, shell],
+      } as typeof snap);
+    if (kind === 'retyped')
+      vi.mocked(client.sessionWorkflowTasks).mockResolvedValueOnce({
+        ...snap,
+        tasks: [{ ...shell, kind: 'monitor' }],
+      } as typeof snap);
+    if (kind === 'permissions') canStop.mockReturnValue(false);
     await click(1);
-    canStop.mockReturnValue(true);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      'No stop request was sent',
+    );
     expect(client.sessionTaskCancel).not.toHaveBeenCalled();
-  }
-});
+  },
+);
 
 it('does not warn for empty scope or expose a hidden workspace failure', async (ctx) => {
   const empty = await mountTasks(fixture(), []);
   ctx.onTestFinished(empty.cleanup);
   expect(empty.host.querySelector('[role="alert"]')).toBeNull();
-  expect(empty.host.querySelector('[role="status"]')).not.toBeNull();
+  expect(empty.host.querySelector('[role="status"]')?.textContent).toBe(
+    'No tasks currently running',
+  );
   const data = fixture();
   data.members.pop();
   const { host, render, cleanup } = await mountTasks(data);
@@ -582,4 +598,327 @@ it('filters by workspace and type, opens the owner and confirms only the same ru
     'No stop request was sent',
   );
   await act(async () => root.unmount());
+});
+
+it('visually disables row actions while refreshing', async () => {
+  const data = fixture();
+  const { host, client, render, cleanup } = await mountTasks(data);
+  onTestFinished(cleanup);
+  const response = await client.getSessionsLiveState({
+    workspaces: ['a', 'b'],
+  });
+  const gate = Promise.withResolvers<LiveState>();
+  vi.mocked(client.getSessionsLiveState).mockImplementationOnce(
+    () => gate.promise,
+  );
+  await render(1);
+  const buttons = host.querySelectorAll<HTMLButtonElement>(
+    '[data-running-task="shell"] button',
+  );
+  expect(buttons).toHaveLength(2);
+  for (const button of buttons) {
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    expect(button.className).toContain('aria-disabled:opacity-50');
+  }
+  await act(async () => gate.resolve(response));
+  expect(buttons[0]?.getAttribute('aria-disabled')).toBe('false');
+});
+
+it('restores trigger focus when refresh clears an armed stop', async () => {
+  const { buttons, click, render, cleanup } = await mountTasks();
+  onTestFinished(cleanup);
+  const stop = buttons()[1]!;
+  await click(1);
+  expect(document.activeElement).toBe(buttons()[2]);
+  await render(1);
+  expect(document.activeElement).toBe(stop);
+  expect(buttons()).toHaveLength(2);
+});
+
+it('abandons an open silently when refreshed in flight', async () => {
+  const { host, client, onOpen, click, render, cleanup } = await mountTasks();
+  onTestFinished(cleanup);
+  const gate = Promise.withResolvers<Owner>();
+  const owner = await client.sessionStatus('b');
+  vi.mocked(client.sessionStatus).mockImplementationOnce(
+    async () => await gate.promise,
+  );
+  await click(0);
+  await render(1);
+  await act(async () => gate.resolve(owner));
+  expect(onOpen).not.toHaveBeenCalled();
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it.each(['workspace', 'session', 'standalone', 'voice'])(
+  'rejects open after %s ownership change',
+  async (kind) => {
+    const { host, client, onOpen, click, cleanup } = await mountTasks();
+    onTestFinished(cleanup);
+    const owner = await client.sessionStatus('b');
+    const changed =
+      kind === 'workspace'
+        ? { ...owner, workspaceCwd: '/a' }
+        : kind === 'session'
+          ? { ...owner, sessionId: 'other' }
+          : {
+              ...owner,
+              sourceType: kind === 'voice' ? 'qwen-live' : 'standalone',
+            };
+    vi.mocked(client.sessionStatus).mockResolvedValueOnce(changed as Owner);
+    await click(0);
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      'Cannot open session',
+    );
+  },
+);
+
+it('rechecks owner before stop', async () => {
+  const { host, client, click, cleanup } = await mountTasks();
+  onTestFinished(cleanup);
+  const owner = await client.sessionStatus('b');
+  await click(1);
+  vi.mocked(client.sessionStatus).mockResolvedValueOnce({
+    ...owner,
+    workspaceCwd: '/a',
+  } as Owner);
+  await click(1);
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+    'No stop request was sent',
+  );
+  expect(client.sessionTaskCancel).not.toHaveBeenCalled();
+});
+
+it('rejects a task snapshot addressed to another session', async () => {
+  const { client } = fixture();
+  vi.mocked(client.sessionWorkflowTasks).mockResolvedValueOnce({
+    sessionId: 'a',
+    v: 1,
+    now: 0,
+    tasks: [],
+  });
+  await expect(readTasks(client, 'b')).rejects.toThrow('Task owner changed');
+});
+
+it('keeps successful batches when another batch fails', async () => {
+  const { client } = fixture();
+  const response = await client.getSessionsLiveState({
+    workspaces: ['a', 'b'],
+  });
+  vi.mocked(client.getSessionsLiveState).mockReset();
+  vi.mocked(client.getSessionsLiveState)
+    .mockRejectedValueOnce(new Error('batch failed'))
+    .mockResolvedValueOnce(response);
+  const result = await loadRunningTasks(
+    client,
+    workspaces,
+    new AbortController().signal,
+    1,
+  );
+  expect(result.missing).toEqual(['/a']);
+  expect(result.rows.map((row) => row.task.id)).toEqual([
+    'agent-1',
+    'monitor-1',
+    'shell-1',
+  ]);
+});
+
+it('excludes live, ssh and untrusted workspaces from batch queries', async () => {
+  const { client } = fixture();
+  const scope: DaemonWorkspaceCapability[] = [
+    { ...workspaces[0]!, kind: 'live' },
+    { ...workspaces[1]!, ssh: { host: 'remote', directory: '/b' } },
+    { ...workspaces[0]!, trusted: false },
+    { ...workspaces[1]!, id: 'local', cwd: '/local' },
+  ];
+  await loadRunningTasks(client, scope, new AbortController().signal);
+  expect(
+    vi
+      .mocked(client.getSessionsLiveState)
+      .mock.calls.map((call) => call[0].workspaces),
+  ).toEqual([['local']]);
+});
+
+it('bounds concurrent session status reads to four workers', async () => {
+  const { client } = fixture();
+  const base = await client.sessionStatus('b');
+  const sessions = Array.from({ length: 10 }, (_, index) => ({
+    sessionId: `s${index}`,
+    hasActivePrompt: true,
+    hasRunningBackgroundTasks: false,
+  }));
+  vi.mocked(client.getSessionsLiveState).mockResolvedValue({
+    workspaces: [{ workspace: 'a', workspaceId: 'a', cwd: '/a', sessions }],
+  } as unknown as LiveState);
+  let active = 0;
+  let peak = 0;
+  vi.mocked(client.sessionStatus).mockImplementation(async (sessionId) => {
+    active += 1;
+    peak = Math.max(peak, active);
+    await Promise.resolve();
+    active -= 1;
+    return {
+      ...base,
+      sessionId,
+      workspaceCwd: '/a',
+      hasActivePrompt: true,
+      hasRunningBackgroundTasks: false,
+    };
+  });
+  vi.mocked(client.sessionWorkflowTasks).mockImplementation(
+    async (sessionId) => ({
+      sessionId,
+      v: 1 as const,
+      now: 1,
+      tasks: [],
+    }),
+  );
+  const result = await loadRunningTasks(
+    client,
+    [workspaces[0]!],
+    new AbortController().signal,
+  );
+  expect(peak).toBeLessThanOrEqual(4);
+  expect(result).toEqual({ rows: [], missing: [] });
+});
+
+it('renders task-bound scheduled sessions with active prompts', async () => {
+  const { client } = fixture();
+  vi.mocked(client.getSessionsLiveState).mockResolvedValue({
+    workspaces: [
+      {
+        workspace: 'a',
+        workspaceId: 'a',
+        cwd: '/a',
+        sessions: [
+          {
+            sessionId: 'sched',
+            hasActivePrompt: true,
+            hasRunningBackgroundTasks: false,
+          },
+        ],
+      },
+    ],
+  } as unknown as LiveState);
+  vi.mocked(client.sessionStatus).mockResolvedValue({
+    sessionId: 'sched',
+    workspaceCwd: '/a',
+    hasActivePrompt: true,
+    sourceType: 'scheduled_task',
+    sourceId: 'nightly',
+  } as Owner);
+  vi.mocked(client.sessionWorkflowTasks).mockResolvedValue({
+    sessionId: 'sched',
+    v: 1,
+    now: 1,
+    tasks: [],
+  });
+  const result = await loadRunningTasks(
+    client,
+    [workspaces[0]!],
+    new AbortController().signal,
+  );
+  expect(result.missing).toEqual([]);
+  expect(result.rows).toMatchObject([
+    { task: { kind: 'scheduled', id: 'nightly', status: 'running' } },
+  ]);
+});
+
+it('uses activeWorkState evidence and leaves idle sessions quiet', async () => {
+  const data = fixture();
+  const { client } = data;
+  const response = (sessions: unknown[]) =>
+    ({
+      workspaces: [{ workspace: 'a', workspaceId: 'a', cwd: '/a', sessions }],
+    }) as unknown as LiveState;
+  vi.mocked(client.sessionStatus).mockImplementation(
+    async (sessionId) =>
+      ({
+        sessionId,
+        workspaceCwd: '/a',
+        hasActivePrompt: sessionId === 'active',
+        hasRunningBackgroundTasks: false,
+      }) as Owner,
+  );
+  vi.mocked(client.sessionWorkflowTasks).mockImplementation(
+    async (sessionId) => ({
+      sessionId,
+      v: 1 as const,
+      now: 1,
+      tasks: sessionId === 'active' ? [data.tasks[1]!] : [],
+    }),
+  );
+  vi.mocked(client.getSessionsLiveState).mockResolvedValueOnce(
+    response([
+      {
+        sessionId: 'active',
+        hasActivePrompt: false,
+        hasRunningBackgroundTasks: false,
+        activeWorkState: 'active',
+      },
+      {
+        sessionId: 'unknown',
+        hasActivePrompt: false,
+        activeWorkState: 'unknown',
+      },
+    ]),
+  );
+  const result = await loadRunningTasks(
+    client,
+    [workspaces[0]!],
+    new AbortController().signal,
+  );
+  expect(result.rows.map((row) => row.task.id)).toEqual(['shell-1']);
+  expect(result.missing).toEqual(['/a']);
+  vi.mocked(client.getSessionsLiveState).mockResolvedValueOnce(
+    response([
+      { sessionId: 'parked', hasActivePrompt: false, activeWorkState: 'idle' },
+    ]),
+  );
+  vi.mocked(client.sessionStatus).mockClear();
+  expect(
+    await loadRunningTasks(
+      client,
+      [workspaces[0]!],
+      new AbortController().signal,
+    ),
+  ).toEqual({ rows: [], missing: [] });
+  expect(client.sessionStatus).not.toHaveBeenCalled();
+});
+
+it('explains when the daemon lacks scoped live-state support', async () => {
+  const { host, cleanup } = await mountTasks(fixture(), null);
+  onTestFinished(cleanup);
+  expect(host.querySelector('[role="status"]')?.textContent).toBe(
+    'Running tasks are unavailable on this daemon.',
+  );
+});
+
+it('forwards search and batch size, keeps scheduled rows searchable and labels no results', async () => {
+  const searched = await mountTasks(fixture(), workspaces, {
+    search: 'nomatch',
+    maxBatchWorkspaces: 1,
+  });
+  onTestFinished(searched.cleanup);
+  expect(
+    vi
+      .mocked(searched.client.getSessionsLiveState)
+      .mock.calls.map((call) => call[0].workspaces),
+  ).toEqual([['a'], ['b']]);
+  expect(searched.host.querySelector('[role="status"]')?.textContent).toBe(
+    'No results',
+  );
+  const shell = await mountTasks(fixture(), workspaces, { search: 'shell' });
+  onTestFinished(shell.cleanup);
+  expect(shell.host.querySelectorAll('[data-running-task]')).toHaveLength(1);
+  expect(
+    shell.host.querySelector('[data-running-task]')?.textContent,
+  ).toContain('shell-1');
+  const daily = await mountTasks(fixture(), workspaces, { search: 'daily' });
+  onTestFinished(daily.cleanup);
+  expect(daily.host.querySelectorAll('[data-running-task]')).toHaveLength(1);
+  expect(
+    daily.host.querySelector('[data-running-task="scheduled"]'),
+  ).not.toBeNull();
 });

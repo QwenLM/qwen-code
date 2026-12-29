@@ -187,6 +187,8 @@ vi.mock('../../hooks/useOtherWorkspaceSessions', () => ({
 
 vi.mock('../../session-catalog/workspace-session-live-state', () => ({
   useWorkspaceSessionLiveState: () => new Map(),
+  resolveBatchChunkLimit: (configured: number | undefined) =>
+    typeof configured === 'number' && configured >= 1 ? configured : 20,
 }));
 
 vi.mock(
