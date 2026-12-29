@@ -451,7 +451,14 @@ for (const [label, reply] of [
     'worker token',
     () => Response.json({ error: 'device_secret' }, { status: 400 }),
   ],
-  ['oversized body', () => new Response('x'.repeat(8192), { status: 400 })],
+  [
+    'oversized body',
+    () =>
+      Response.json(
+        { error: 'invalid_runner_report', pad: 'x'.repeat(5000) },
+        { status: 400 },
+      ),
+  ],
 ]) {
   test(`rejection detail drops ${label}`, async (t) => {
     const errors = [];

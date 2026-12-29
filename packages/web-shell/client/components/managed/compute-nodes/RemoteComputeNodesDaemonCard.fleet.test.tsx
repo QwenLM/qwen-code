@@ -69,6 +69,7 @@ it('forwards fleetOnly to the daemon card variant', async () => {
     </I18nProvider>,
   );
   expect(await screen.findByText('GitHub Actions')).toBeTruthy();
+  expect(screen.getByText(/GitHub API/)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Pair device' })).toBeNull();
 });
 

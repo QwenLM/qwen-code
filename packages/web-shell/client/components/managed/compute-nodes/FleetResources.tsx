@@ -30,7 +30,7 @@ export function FleetActivity({
   const [, tick] = useState(0);
   const { budget, busyRunners, slotUsage, slots } = fleet.report!.resources;
   const age = Math.max(
-    30_000 - (fleet.remainingMs ?? 0),
+    30_000 - (fleet.remainingMs ?? 30_000),
     30_000 + Date.now() - deadline,
   );
   const active = (ms?: number): ms is number =>
