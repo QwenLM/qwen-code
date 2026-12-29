@@ -1043,4 +1043,118 @@ describe('content-only component degradation', () => {
       });
     }
   });
+
+  it('keeps closeSkillSnapshots pending until the in-flight warm compile finishes', async () => {
+    let releaseWarm!: () => void;
+    let warmStarted!: () => void;
+    const warmStartedPromise = new Promise<void>((resolve) => {
+      warmStarted = resolve;
+    });
+    const runtime = new ManagedExtensionRuntime({
+      ...dependencies(),
+      warmCompile: async () => {
+        warmStarted();
+        await new Promise<void>((resolve) => {
+          releaseWarm = resolve;
+        });
+      },
+    });
+    const archive = await packageArchive('close-drains-warm');
+    await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+
+    runtime.schedulePackageWarm(archive.digest);
+    await warmStartedPromise;
+
+    let closed = false;
+    const closePromise = runtime.closeSkillSnapshots().then(() => {
+      closed = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(closed).toBe(false);
+    releaseWarm();
+    await closePromise;
+    expect(closed).toBe(true);
+  });
+
+  it('skips the warm compile when close lands while prematerialize is in flight', async () => {
+    const warmed: string[] = [];
+    let enteredPrematerialize!: () => void;
+    let releasePrematerialize!: () => void;
+    const enteredPromise = new Promise<void>((resolve) => {
+      enteredPrematerialize = resolve;
+    });
+    const runtime = new ManagedExtensionRuntime({
+      ...dependencies(),
+      warmCompile: async (_directory, digest) => {
+        warmed.push(digest);
+      },
+    });
+    const archive = await packageArchive('close-skips-compile');
+    await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+    const prematerialize = runtime.cache.prematerialize.bind(runtime.cache);
+    vi.spyOn(runtime.cache, 'prematerialize').mockImplementation(
+      async (digest: string) => {
+        enteredPrematerialize();
+        await new Promise<void>((resolve) => {
+          releasePrematerialize = resolve;
+        });
+        return prematerialize(digest);
+      },
+    );
+
+    try {
+      runtime.schedulePackageWarm(archive.digest);
+      await enteredPromise;
+      const closePromise = runtime.closeSkillSnapshots();
+      releasePrematerialize();
+      await closePromise;
+      expect(warmed).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('runs at most four warm compiles at once and drains every queued digest', async () => {
+    const warmed: string[] = [];
+    let inFlight = 0;
+    let peak = 0;
+    let gateOpen = false;
+    let openGate!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      openGate = resolve;
+    });
+    let fourStarted!: () => void;
+    const fourStartedPromise = new Promise<void>((resolve) => {
+      fourStarted = resolve;
+    });
+    const runtime = new ManagedExtensionRuntime({
+      ...dependencies(),
+      warmCompile: async (_directory, digest) => {
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        warmed.push(digest);
+        if (inFlight === 4) fourStarted();
+        if (!gateOpen) await gate;
+        inFlight--;
+      },
+    });
+    const digests: string[] = [];
+    for (let index = 0; index < 6; index++) {
+      const archive = await packageArchive(`warm-cap-${index}`);
+      await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+      digests.push(archive.digest);
+    }
+
+    for (const digest of digests) runtime.schedulePackageWarm(digest);
+    await fourStartedPromise;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(peak).toBe(4);
+
+    gateOpen = true;
+    openGate();
+    await runtime.drainBackgroundWarmups();
+    expect(peak).toBe(4);
+    expect(warmed).toHaveLength(6);
+    await runtime.closeSkillSnapshots();
+  });
 });
