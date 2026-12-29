@@ -110,11 +110,21 @@ export class SDKTestHelper {
           ? (optionsSettings['memory'] as Record<string, unknown>)
           : {};
 
+      const privacySettings =
+        typeof optionsSettings['privacy'] === 'object' &&
+        optionsSettings['privacy'] !== null
+          ? (optionsSettings['privacy'] as Record<string, unknown>)
+          : {};
+
       const settings = {
         ...optionsSettings,
         // Per-key merge: a suite opting back into one flag keeps the other
         // off.
         memory: { ...E2E_MEMORY_SETTINGS_DEFAULTS, ...memorySettings },
+        privacy: {
+          usageStatisticsEnabled: false,
+          ...privacySettings,
+        },
         telemetry: {
           enabled: false, // SDK tests don't need telemetry
         },

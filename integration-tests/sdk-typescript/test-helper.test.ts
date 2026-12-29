@@ -43,4 +43,26 @@ describe('SDKTestHelper settings file', () => {
       enableManagedAutoDream: false,
     });
   });
+
+  it('disables usage statistics by default', async () => {
+    helper = new SDKTestHelper();
+    const dir = await helper.setup('sdk usage stats default off');
+
+    const written = JSON.parse(
+      await readFile(join(dir, '.qwen', 'settings.json'), 'utf-8'),
+    ) as { privacy?: Record<string, unknown> };
+    expect(written.privacy).toEqual({ usageStatisticsEnabled: false });
+  });
+
+  it('lets a suite opt back into usage statistics via settings', async () => {
+    helper = new SDKTestHelper();
+    const dir = await helper.setup('sdk usage stats opted back in', {
+      settings: { privacy: { usageStatisticsEnabled: true } },
+    });
+
+    const written = JSON.parse(
+      await readFile(join(dir, '.qwen', 'settings.json'), 'utf-8'),
+    ) as { privacy?: Record<string, unknown> };
+    expect(written.privacy).toEqual({ usageStatisticsEnabled: true });
+  });
 });
