@@ -1477,8 +1477,11 @@ describe('McpTransportPool', () => {
       expect(drainResolved).toBe(false);
 
       releaseClose();
-      await draining;
+      const result = await draining;
       expect(drainResolved).toBe(true);
+      expect(result.drained).toBe(1);
+      expect(result.forced).toBe(0);
+      expect(result.errors).toEqual([]);
       expect(settling.size).toBe(0);
     });
 
@@ -1655,6 +1658,99 @@ describe('McpTransportPool', () => {
       await shutdown;
       expect(shutdownResolved).toBe(true);
       expect(closeSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not let a hung settling close starve healthy entries during drainAll', async () => {
+      const hungClose = new Promise<void>(() => {});
+      let e2Closed = false;
+      const mockA = mockMcpSuccess();
+      const mockB = mockMcpSuccess();
+      vi.mocked(ClientLib.Client)
+        .mockReturnValueOnce(mockA as unknown as ClientLib.Client)
+        .mockReturnValueOnce(mockB as unknown as ClientLib.Client);
+      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport')
+        .mockReturnValueOnce({
+          close: vi.fn().mockImplementation(() => hungClose),
+        } as unknown as SdkClientStdioLib.StdioClientTransport)
+        .mockReturnValueOnce({
+          close: vi.fn().mockImplementation(async () => {
+            await Promise.resolve();
+            e2Closed = true;
+          }),
+        } as unknown as SdkClientStdioLib.StdioClientTransport);
+
+      const pool = mkPool({ drainDelayMs: 10 });
+      const connA = await acquire(pool, 'srvA', argCfg('-a'), 's1');
+      await acquire(pool, 'srvB', argCfg('-b'), 's1');
+
+      // E1 enters drain_timer shutdown and hangs in settling while E2 is live.
+      connA.release();
+      await vi.advanceTimersByTimeAsync(10);
+
+      const draining = pool.drainAll({ timeoutMs: 50 });
+      await vi.advanceTimersByTimeAsync(50);
+      const result = await draining;
+
+      expect(e2Closed).toBe(true);
+      expect(result.drained).toBe(1);
+      expect(result.forced).toBe(1);
+      expect(result.errors).toEqual([]);
+    });
+
+    it('breaks out of settling wait on timeout, reports forced count, and logs warning once', async () => {
+      const logger = createDebugLogger('MCP_TRANSPORT_POOL');
+      vi.mocked(logger.warn).mockClear();
+
+      const hungClose = new Promise<void>(() => {});
+      mockMcpSuccess();
+      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport').mockReturnValue({
+        close: vi.fn().mockImplementation(() => hungClose),
+      } as unknown as SdkClientStdioLib.StdioClientTransport);
+
+      const pool = mkPool();
+      await acquire(pool, 'srv', new MCPServerConfig('node'), 's1');
+
+      const draining = pool.drainAll({ timeoutMs: 50 });
+      await vi.advanceTimersByTimeAsync(50);
+      const result = await draining;
+
+      expect(result.drained).toBe(0);
+      expect(result.forced).toBe(1);
+      expect(result.errors).toEqual([]);
+
+      const stillRunningWarnings = vi
+        .mocked(logger.warn)
+        .mock.calls.filter(([msg]) =>
+          String(msg).includes('still running after'),
+        );
+      expect(stillRunningWarnings).toHaveLength(1);
+    });
+
+    it('breaks immediately on zero timeoutMs without hanging or spinning', async () => {
+      const logger = createDebugLogger('MCP_TRANSPORT_POOL');
+      vi.mocked(logger.warn).mockClear();
+
+      const hungClose = new Promise<void>(() => {});
+      mockMcpSuccess();
+      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport').mockReturnValue({
+        close: vi.fn().mockImplementation(() => hungClose),
+      } as unknown as SdkClientStdioLib.StdioClientTransport);
+
+      const pool = mkPool();
+      await acquire(pool, 'srv', new MCPServerConfig('node'), 's1');
+
+      const result = await pool.drainAll({ timeoutMs: 0 });
+
+      expect(result.drained).toBe(0);
+      expect(result.forced).toBe(1);
+      expect(result.errors).toEqual([]);
+
+      const stillRunningWarnings = vi
+        .mocked(logger.warn)
+        .mock.calls.filter(([msg]) =>
+          String(msg).includes('still running after'),
+        );
+      expect(stillRunningWarnings).toHaveLength(1);
     });
   });
 

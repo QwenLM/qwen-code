@@ -738,6 +738,47 @@ export class McpTransportPool {
     for (const waits of [...this.sessionWaits.values()]) {
       for (const wait of [...waits]) wait.abort();
     }
+
+    const trackedEntries = new Map<ConnectionId, PoolEntry>();
+    const drained: number[] = [];
+    const errors: Array<{
+      entryIndex: number;
+      serverName: string;
+      error: string;
+    }> = [];
+    const shutdownPromises: Array<Promise<void>> = [];
+
+    const startEntryShutdown = (entry: PoolEntry) => {
+      if (trackedEntries.has(entry.id)) return;
+      trackedEntries.set(entry.id, entry);
+      shutdownPromises.push(
+        entry
+          .forceShutdown(force ? 'manual' : 'drain_timer')
+          .then(() => {
+            drained.push(entry.entryIndex);
+          })
+          .catch((err: unknown) => {
+            errors.push({
+              entryIndex: entry.entryIndex,
+              serverName: entry.serverName,
+              error: redactMcpServerError(
+                entry.serverName,
+                String(err instanceof Error ? err.message : err),
+              ),
+            });
+          }),
+      );
+    };
+
+    // Start shutdown for all currently-known entries BEFORE waiting on
+    // `this.settling`, so a hung background close in `this.settling` cannot
+    // starve healthy entries of the shared `timeoutMs` budget, and entries
+    // whose drain_timer close is already in flight remain accounted for in
+    // `DrainResult` even if they finish and evict themselves during the wait.
+    for (const entry of [...this.entries.values()]) {
+      startEntryShutdown(entry);
+    }
+
     while (this.settling.size > 0) {
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) {
@@ -770,31 +811,13 @@ export class McpTransportPool {
       ]);
       if (timedOut) break;
     }
-    // Snapshot AFTER spawnInFlight settles (or timed out) so any
-    // entry that just got `entries.set` from a completing spawn is
-    // in the list.
-    const entries = [...this.entries.values()];
-    const drained: number[] = [];
-    const errors: Array<{
-      entryIndex: number;
-      serverName: string;
-      error: string;
-    }> = [];
-    const shutdownPromises = entries.map((entry) =>
-      entry
-        .forceShutdown(force ? 'manual' : 'drain_timer')
-        .then(() => drained.push(entry.entryIndex))
-        .catch((err: unknown) => {
-          errors.push({
-            entryIndex: entry.entryIndex,
-            serverName: entry.serverName,
-            error: redactMcpServerError(
-              entry.serverName,
-              String(err instanceof Error ? err.message : err),
-            ),
-          });
-        }),
-    );
+
+    // Pick up any entry that was added to `this.entries` while waiting on
+    // `this.settling` (deduped by id via `trackedEntries`).
+    for (const entry of [...this.entries.values()]) {
+      startEntryShutdown(entry);
+    }
+
     // clear the timer
     // when the shutdown promises win the race (otherwise it stays
     // armed until natural fire — `unref` prevents process hang but
@@ -806,20 +829,30 @@ export class McpTransportPool {
     // moment and clamped to non-negative so a late settle pushing
     // into `drained` after the snapshot can't make `forced` go
     // negative.
-    let drainTimer: ReturnType<typeof setTimeout> | undefined;
-    const remaining = Math.max(0, deadline - Date.now());
-    await Promise.race([
-      Promise.all(shutdownPromises).then(() => {
-        if (drainTimer) clearTimeout(drainTimer);
-      }),
-      new Promise<void>((resolve) => {
-        drainTimer = setTimeout(() => resolve(), remaining);
-        drainTimer.unref?.();
-      }),
-    ]);
+    const remaining = deadline - Date.now();
+    if (shutdownPromises.length > 0 && remaining > 0) {
+      let drainTimer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.all(shutdownPromises).then(() => {
+          if (drainTimer) clearTimeout(drainTimer);
+        }),
+        new Promise<void>((resolve) => {
+          drainTimer = setTimeout(() => resolve(), remaining);
+          drainTimer.unref?.();
+        }),
+      ]);
+    } else if (shutdownPromises.length > 0) {
+      // Budget already exhausted (e.g. timeoutMs <= 0 or settling timed out):
+      // yield a microtask so any already-resolved shutdown promises record
+      // their completion without arming a new timer.
+      await Promise.resolve();
+    }
     const drainedCount = drained.length;
     const errorsCount = errors.length;
-    const forced = Math.max(0, entries.length - drainedCount - errorsCount);
+    const forced = Math.max(
+      0,
+      trackedEntries.size - drainedCount - errorsCount,
+    );
     const errorsCopy = [...errors];
     this.entries.clear();
     this.unpooledIds.clear();
