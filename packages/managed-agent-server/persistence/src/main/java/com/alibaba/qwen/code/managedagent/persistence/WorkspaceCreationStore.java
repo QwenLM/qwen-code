@@ -212,7 +212,7 @@ public class WorkspaceCreationStore {
 
     static String workspaceName(String displayName) {
         String name = displayName == null ? "" : displayName.strip();
-        if (name.isEmpty() || name.length() > 128 || name.codePoints().anyMatch(Character::isISOControl)) {
+        if (!WorkspaceCreationRoots.validDisplayName(name)) {
             throw new ManagedAgentException(400, "invalid_workspace_name",
                     "Workspace name must contain 1-128 characters without control characters.");
         }

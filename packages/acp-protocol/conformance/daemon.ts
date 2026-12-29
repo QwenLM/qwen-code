@@ -302,10 +302,11 @@ export async function startDaemon(
   /** The child's whole answer to a new session. */
   const openSession = (
     requestedId: string = randomUUID(),
+    cwd: string = sandbox.project,
   ): Promise<NewSessionResponse> =>
     settled(
       connection.newSession({
-        cwd: sandbox.project,
+        cwd,
         mcpServers: [],
         _meta: { [REQUESTED_SESSION_ID_META_KEY]: requestedId },
       }),
@@ -337,9 +338,12 @@ export async function startDaemon(
 
     openSession,
 
-    /** Opens a session, under this id as the daemon can ask for one. */
-    newSession: async (requestedId?: string): Promise<string> =>
-      (await openSession(requestedId)).sessionId,
+    /**
+     * Opens a session, under this id as the daemon can ask for one, in the
+     * workspace or in this directory.
+     */
+    newSession: async (requestedId?: string, cwd?: string): Promise<string> =>
+      (await openSession(requestedId, cwd)).sessionId,
 
     /** The child sends the history as updates. */
     async loadSession(sessionId: string): Promise<void> {
