@@ -5392,6 +5392,7 @@ export interface components {
             /** @enum {string} */
             state: "preparing" | "ready" | "failed" | "blocked" | "removing" | "removed";
             revision: number;
+            gitOperations?: components["schemas"]["WebShellGitOperations"];
             errorCode?: string | null;
         };
         WebShellSessionWorktreeCleanupRequest: {
@@ -5783,6 +5784,8 @@ export interface components {
             sessionId: string;
             command: string;
         };
+        /** @description Actor-specific hints for this exact checkout only. Each request rechecks authorization. */
+        WebShellGitOperations: ("preview" | "stage" | "unstage" | "commit" | "refs" | "createBranch" | "addRemote" | "setRemote" | "removeRemote")[];
         WebShellWorkspace: {
             workspaceId: string;
             displayName: string;
@@ -5792,6 +5795,7 @@ export interface components {
             state: "active" | "draining" | "removed";
             /** @description Persisted default working directory for new WebShell Sessions; absent means dot. */
             defaultCwdRelative?: string;
+            gitOperations?: components["schemas"]["WebShellGitOperations"];
             /** @description Current actor owns this active root Workspace; directory discovery rechecks authorization and native storage. */
             canSelectDirectory?: boolean;
         };
