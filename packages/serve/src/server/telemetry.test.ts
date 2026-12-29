@@ -1795,6 +1795,12 @@ describe('Hosted Harness telemetry routes', () => {
     ],
     [
       'POST',
+      '/session/sess-1/user-messages:send-now',
+      'POST /session/:id/user-messages:send-now',
+      'sess-1',
+    ],
+    [
+      'POST',
       '/session/sess-1/actions/act-42/resolve',
       'POST /session/:id/actions/:requestId/resolve',
       'sess-1',
@@ -1842,6 +1848,7 @@ describe('Hosted Harness telemetry routes', () => {
       'POST /side-queries/:id/cancel',
       undefined,
     ],
+    ['GET', '/daemon/logs', 'GET /daemon/logs', undefined],
     ['GET', '/daemon/cleanup', 'GET /daemon/cleanup', undefined],
     ['POST', '/daemon/cleanup', 'POST /daemon/cleanup', undefined],
     [

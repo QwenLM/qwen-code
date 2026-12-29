@@ -41,6 +41,7 @@ import { WORKING_FOLD_MESSAGES_JA } from './components/sidebar/working-fold-mess
 import { DAEMON_STATUS_CONTROLS_MESSAGES_JA } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_JA } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_JA } from './components/dialogs/daemon-cleanup-messages.js';
+import { DAEMON_LOGS_MESSAGES_JA } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_JA } from './typography/font-scale-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_JA } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_JA } from './care-mode/care-mode-messages.js';
@@ -464,6 +465,11 @@ ${v.url}`
   'managed.result.emptyStream': '空の出力（0 バイト）',
   'managed.result.close': '出力を閉じる',
   'managed.result.refresh': '出力を更新',
+  'managed.result.catalog.itemId': '項目 ID',
+  'managed.result.catalog.turnId': 'ターン ID',
+  'managed.result.catalog.reasonCode': '理由コード',
+  'managed.result.catalog.stdoutArtifact': 'stdout アーティファクトあり',
+  'managed.result.catalog.noStdoutArtifact': 'stdout アーティファクトなし',
   'managed.phase.created': '作成済み',
   'managed.creationSkillsFromSettings':
     'スキルページで有効にしたスキルは、新しいマネージドセッションに追加されます。既存のセッションは元のスキルを維持します。',
@@ -803,7 +809,6 @@ ${v.url}`
   'gitWorktrees.unavailable': 'このワークスペースではGitを利用できません',
   'gitWorktrees.empty': 'ワークツリーなし',
   'gitWorktrees.noMatches': '一致するワークツリーがありません',
-  'gitWorktrees.filter': 'パスまたはブランチでフィルター',
   'gitWorktrees.newSession': '新しいワークツリーセッション…',
   'gitWorktrees.main': 'メイン',
   'gitWorktrees.current': 'このワークスペース',
@@ -3600,6 +3605,9 @@ ${v.url}`
   'queue.insertCommandDisabled':
     'ターンの途中にコマンドを挿入することはできません',
   'queue.sendNow': '今すぐ送信',
+  'queue.sendingNow': '送信中...',
+  'queue.sendNowPending':
+    '今すぐ送信をリクエストしました — 現在のステップが受け取れる状態になるのを待っています。',
   'queue.sendAll': '今すぐすべて送信',
   'queue.thisTurn': 'このターン',
   'queue.midTurnCount': (v) => `${v?.count} 件がこのターンで待機中`,
@@ -4579,10 +4587,23 @@ ${v.url}`
   'toolName.exit_plan_mode': '計画の実行を確認',
   'approval.option.executePlan': (v) => `承認して実行 · ${v?.mode}`,
   'approval.option.executeHere': (v) => `このセッションで実行 · ${v?.mode}`,
+  'approval.option.executeHereShort': 'このセッションで実行',
   'approval.planSubSessionFailed':
     'サブセッションの開始を確認できませんでした。ツールの結果を確認してから再試行してください。',
   'approval.option.executeInSubSession': (v) =>
     `新しいサブセッションで実行（計画のみ） · ${v?.mode}`,
+  'approval.option.executeInSubSessionShort': '新サブセッションで実行',
+  'approval.plan.hereDescription':
+    '計画の文脈を保持し、プランモードを終了して実行します',
+  'approval.plan.subSessionDescription':
+    '計画のみを引き継ぎ、親セッションをプランモードのまま維持します',
+  'approval.plan.chooseDestination': '実行先を選択',
+  'approval.plan.chooseMode': '実行承認モード',
+  'approval.plan.chooseModel': 'モデルと思考強度',
+  'approval.plan.switchedToSubSession':
+    '親セッションのモデルを変更しないよう、新しいサブセッションに切り替えました。',
+  'approval.plan.resetModel': '戻す',
+  'approval.plan.noReasoning': '非対応',
   'mode.label.plan': 'プラン',
   'mode.label.default': '承認を求める',
   'mode.label.auto-edit': '自動編集',
@@ -4935,10 +4956,23 @@ ${v.url}`
   'contextUsage.compressUnavailable':
     'コンテキスト圧縮の権限を持つ、接続済みでアイドル状態のセッションが必要です。',
   'contextCompression.result': (v) =>
-    `コンテキストを圧縮しました ${v?.from ?? ''} → ${v?.to ?? ''}`,
+    `コンテキストを圧縮しました · ${v?.from ?? ''} → ${v?.to ?? ''} トークン`,
   'contextCompression.instructionsTruncated': (v) =>
     `圧縮の指示が次の長さに切り詰められました ${v?.max ?? ''} 文字。`,
   'contextCompression.noop': '圧縮は不要です。',
+  'timelineDivider.model': (v) => `モデル · ${v?.to ?? ''}`,
+  'timelineDivider.modelTransition': (v) =>
+    `モデル · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.modelPending': (v) => `モデルを切り替え中 · ${v?.to ?? ''}…`,
+  'timelineDivider.modelPendingTransition': (v) =>
+    `モデルを切り替え中 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffort': (v) => `思考強度 · ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortTransition': (v) =>
+    `思考強度 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortPending': (v) =>
+    `思考強度を変更中 · ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffortPendingTransition': (v) =>
+    `思考強度を変更中 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
   'contextUsage.retry': '再試行',
   'contextUsage.loadError': 'コンテキスト使用量の読み込みに失敗しました。',
   'contextUsage.previousReading':
@@ -6475,6 +6509,7 @@ ${v?.facts ?? ''}`,
   ...OAUTH_SESSION_MESSAGES_JA,
   ...DAEMON_STATUS_MESSAGES_JA,
   ...DAEMON_CLEANUP_MESSAGES_JA,
+  ...DAEMON_LOGS_MESSAGES_JA,
   ...FONT_SCALE_MESSAGES_JA,
   ...WORKSPACE_HOOKS_MESSAGES_JA,
   ...CARE_MODE_MESSAGES_JA,

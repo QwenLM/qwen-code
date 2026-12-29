@@ -161,6 +161,141 @@ test('generated UI server changes select the test that launches the built server
   }
 });
 
+test('Core selection follows launchers, relays, drift reads, and filesystem scans', () => {
+  const core = 'packages/core';
+  const serve = 'packages/serve';
+  const webShell = 'packages/web-shell';
+  const graph = buildImportGraph(repoRoot, { workspaces: [core, serve] });
+
+  // The worker is launched by path with no static importer, so its launcher
+  // edge is what yields a scoped selection instead of the unmapped fallback.
+  const worker = selectAffectedTests(
+    [`${core}/src/utils/filesearch/fzfWorker.ts`],
+    repoRoot,
+    { graph },
+  ).workspaces[core];
+  assert.equal(worker.mode, 'selected');
+  for (const expected of [
+    'utils/filesearch/fzfWorkerHandle.test.ts',
+    'utils/filesearch/fileSearch.test.ts',
+  ]) {
+    assert.ok(worker.files.includes(`${core}/src/${expected}`), expected);
+  }
+
+  // Every path-launched Core entry now resolves to scoped file selection
+  // (no large Config SCC fallback) and reaches its direct launcher/relay test.
+  for (const [source, expected] of [
+    ['code-mode/host.ts', 'code-mode/code-mode.test.ts'],
+    ['code-mode/binding-names.ts', 'code-mode/code-mode.test.ts'],
+    ['sandbox/bwrap-status.ts', 'sandbox/bwrap-relay.test.ts'],
+    ['sandbox/landlock-status.ts', 'sandbox/bwrap-relay.test.ts'],
+    ['sandbox/file-worker.ts', 'sandbox/file-worker-client.test.ts'],
+  ]) {
+    const selection = selectAffectedTests([`${core}/src/${source}`], repoRoot, {
+      graph,
+    }).workspaces[core];
+    assert.equal(selection.mode, 'selected', `${source}: ${selection.reason}`);
+    assert.ok(
+      selection.files.includes(`${core}/src/${expected}`),
+      `${source}: missing ${expected}`,
+    );
+  }
+
+  // Raise the SCC threshold above any remaining component so each launcher,
+  // relay, and cross-package drift-test edge is exercised directly instead of
+  // hidden behind the full-workspace fallback.
+  const noSccGraph = buildImportGraph(repoRoot, {
+    workspaces: [core, webShell],
+    coreSccMinSize: 1000,
+  });
+  for (const [source, ws, expected] of [
+    ['code-mode/host.ts', core, `${core}/src/code-mode/code-mode.test.ts`],
+    [
+      'code-mode/binding-names.ts',
+      core,
+      `${core}/src/code-mode/code-mode.test.ts`,
+    ],
+    [
+      'sandbox/file-worker.ts',
+      core,
+      `${core}/src/sandbox/file-worker-client.test.ts`,
+    ],
+    [
+      'sandbox/bwrap-status.ts',
+      core,
+      `${core}/src/sandbox/bwrap-relay.test.ts`,
+    ],
+    [
+      'sandbox/landlock-status.ts',
+      core,
+      `${core}/src/sandbox/bwrap-relay.test.ts`,
+    ],
+    [
+      'agents/workspace-agents/types.ts',
+      webShell,
+      `${webShell}/client/components/workspace-agents/add-runtime-dialog.drift.test.ts`,
+    ],
+    [
+      'services/session-pr-service.ts',
+      webShell,
+      `${webShell}/client/hooks/use-session-pr-header-sync.cap.test.tsx`,
+    ],
+  ]) {
+    const selection = selectAffectedTests([`${core}/src/${source}`], repoRoot, {
+      graph: noSccGraph,
+    }).workspaces[ws];
+    assert.equal(selection.mode, 'selected', `${source} (${ws})`);
+    assert.ok(selection.files.includes(expected), `${source} -> ${expected}`);
+  }
+
+  // Scanners walk production sources through the filesystem, so no reverse
+  // edge reaches them: scoped edits in any scanned workspace force-run them
+  // in their own workspace.
+  const coreScoped = selectAffectedTests(
+    [`${core}/src/utils/input-history.ts`],
+    repoRoot,
+    { graph },
+  );
+  assert.equal(coreScoped.mode, 'scoped');
+  assert.ok(
+    coreScoped.workspaces[core].files.includes(
+      `${core}/src/managed-runtime/managed-event-envelope.test.ts`,
+    ),
+    'core edit -> envelope scan',
+  );
+  assert.ok(
+    coreScoped.workspaces[serve].files.includes(
+      `${serve}/src/daemon-housekeeping.degradation.test.ts`,
+    ),
+    'core edit -> session stem scan',
+  );
+  assert.ok(
+    !coreScoped.workspaces[serve].files.includes(
+      `${serve}/src/process-env-guard.test.ts`,
+    ),
+    'core edit does not force serve-only process.env guard',
+  );
+
+  const serveScoped = selectAffectedTests(
+    [`${serve}/src/server/request-helpers.ts`],
+    repoRoot,
+    { graph },
+  );
+  assert.equal(serveScoped.mode, 'scoped');
+  assert.ok(
+    serveScoped.workspaces[serve].files.includes(
+      `${serve}/src/process-env-guard.test.ts`,
+    ),
+    'serve edit -> process.env guard',
+  );
+  assert.ok(
+    serveScoped.workspaces[serve].files.includes(
+      `${serve}/src/daemon-housekeeping.degradation.test.ts`,
+    ),
+    'serve edit -> session stem scan',
+  );
+});
+
 test('resolveAffectedWorkspacesForShard fails closed on path traversal or wrong workspace prefix', () => {
   const data = {
     mode: 'scoped',
@@ -417,6 +552,30 @@ test(
         assert.deepEqual(res.calls, [
           'npm run test:ci --workspace=packages/alpha -- --shard=1/2 --passWithNoTests --retry=2',
         ]);
+      }
+
+      // Alpha's manifest omits Core, so its warm cache entry cannot veto
+      // the import graph or the full fallback if the selector failed.
+      for (const selection of [affectedFile, '']) {
+        const res = runLane(selection ? 'core-selected' : 'core-fallback', {
+          GITHUB_EVENT_NAME: 'pull_request',
+          QWEN_CI_AFFECTED_WORKSPACES: 'packages/alpha,packages/core',
+          QWEN_CI_UNIT_TEST_ONLY: '',
+          QWEN_CI_SKIP_STANDALONE_RUNTIMES: '',
+          QWEN_CI_SKIP_WORKFLOW_TESTS: '',
+          QWEN_CI_AFFECTED_TESTS_FILE: selection,
+          QWEN_CI_TEST_CACHE_FILE: cacheFile,
+        });
+        assert.equal(res.status, 0, res.stdout + res.stderr);
+        assert.ok(res.calls.includes('npm run test:standalone:runtimes:ci'));
+        assert.ok(
+          res.calls.includes(
+            selection
+              ? 'npm run test:ci --workspace=packages/alpha -- src/a.test.ts --passWithNoTests --retry=2'
+              : 'npm run test:ci --workspace=packages/alpha -- --shard=1/2 --passWithNoTests --retry=2',
+          ),
+          res.calls.join('\n'),
+        );
       }
 
       // 4. Corrupt cache file fails closed and runs workspace normally.

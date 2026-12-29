@@ -1601,6 +1601,20 @@ export interface DaemonStatusReport {
   /** Present only when requested with `detail=full`. */
   full?: {
     sessions: DaemonStatusReportSession[];
+    processOwnership?: Array<{
+      workspaceCwd: string;
+      pid: number;
+      sampledAt: number;
+      rssBytes?: number;
+      sessionIds: string[];
+      shellRoots?: Array<{
+        sessionId: string;
+        agentId: string | null;
+        callId?: string;
+        pid: number;
+        rssBytes?: number;
+      }>;
+    }>;
     /**
      * Which workspace `full.workspace` diagnostics describe. Present only when
      * requested with `?workspace=`; absent for the default primary read.
@@ -6335,6 +6349,12 @@ export type PermissionOutcome =
 export interface PermissionResponse {
   /** Execution permission displayed when approving a DAC plan. */
   expectedPlanExecutionMode?: string;
+  /** Execution approval mode chosen by the user on the plan approval card. */
+  planExecutionMode?: string;
+  /** Optional model service id chosen by the user for plan sub-session execution. */
+  subSessionModel?: string;
+  /** Optional reasoning effort chosen by the user for plan sub-session execution. */
+  subSessionReasoningEffort?: ReasoningSelection;
   outcome: PermissionOutcome;
   /** Answers to ask_user_question, keyed by its `answerKey`. */
   answers?: Record<string, string>;

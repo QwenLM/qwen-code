@@ -149,7 +149,7 @@ import { ToolNames, canonicalToolName } from '../tools/tool-names.js';
 import { AskUserQuestionTool } from '../tools/askUserQuestion.js';
 import { resolveToolName } from '../permissions/rule-parser.js';
 import { PLAN_EXIT_APPROVED_LLM_CONTENT_PREFIXES } from '../tools/exitPlanMode.js';
-import { approvedPlanRedactionText } from './llm-chat.js';
+import { approvedPlanRedactionText } from './llm-chat-helpers.js';
 import * as fsSync from 'node:fs';
 import {
   collectAvailableSkillEntries,

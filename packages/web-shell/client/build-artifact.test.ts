@@ -953,7 +953,9 @@ describe('build artifact — transcript entry (#11031)', () => {
 
   it('keeps Managed tool-detail transport out of the transcript entry', () => {
     expect(readPackageJavascript()).toContain('/tool-details/get');
+    expect(readPackageJavascript()).toContain('/tool-details/batch-get');
     expect(readTranscriptBundle()).not.toContain('/tool-details/get');
+    expect(readTranscriptBundle()).not.toContain('/tool-details/batch-get');
   });
 
   it('keeps Managed MCP management transport and copy out of the transcript entry', () => {

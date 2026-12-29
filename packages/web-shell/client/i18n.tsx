@@ -38,6 +38,7 @@ import { WORKING_FOLD_MESSAGES_EN } from './components/sidebar/working-fold-mess
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_EN } from './components/dialogs/daemon-cleanup-messages.js';
+import { DAEMON_LOGS_MESSAGES_EN } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_EN } from './typography/font-scale-messages.js';
 import { CHAT_NOISE_MODE_MESSAGES_EN } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_EN } from './components/dialogs/workspace-hooks-messages.js';
@@ -473,6 +474,11 @@ const EN: Messages = {
   'managed.result.emptyStream': 'Empty output (0 bytes)',
   'managed.result.close': 'Close output',
   'managed.result.refresh': 'Refresh output',
+  'managed.result.catalog.itemId': 'Item ID',
+  'managed.result.catalog.turnId': 'Turn ID',
+  'managed.result.catalog.reasonCode': 'Reason code',
+  'managed.result.catalog.stdoutArtifact': 'stdout artifact',
+  'managed.result.catalog.noStdoutArtifact': 'No stdout artifact',
   'managed.phase.created': 'Created',
   'managed.creationSkillsFromSettings':
     'Enabled Skills on the Skills page are added to new Managed sessions. Existing sessions keep their original Skills.',
@@ -743,6 +749,66 @@ const EN: Messages = {
   'branchSelect.local': 'local',
   'gitDiff.title': 'Changes',
   'managed.gitChanges.title': 'Session changes',
+  'managed.gitIndex': 'Stage and commit',
+  'managed.gitRefs': 'Branches and remotes',
+  'managed.gitIndex.commitAria': 'Commit changes',
+  'managed.gitIndex.changes': 'Changes',
+  'managed.gitIndex.updating': 'Updating changes…',
+  'managed.gitIndex.verifyFailed':
+    'Could not verify changes. Refresh to check the current state.',
+  'managed.gitRetry': 'Retry request',
+  'managed.gitIndex.empty': 'No changes.',
+  'managed.gitIndex.stage': 'Stage',
+  'managed.gitIndex.unstage': 'Unstage',
+  'managed.gitIndex.allStaged': 'All staged changes',
+  'managed.gitIndex.previewRequired':
+    'Commit unavailable: complete text preview required.',
+  'managed.gitIndex.authorName': 'Author and committer name',
+  'managed.gitIndex.email': 'Email for this commit',
+  'managed.gitIndex.message': 'Commit message',
+  'managed.gitIndex.confirm':
+    'I confirm all staged changes and this one-time identity.',
+  'managed.gitIndex.commitButton': 'Commit staged changes',
+  'managed.gitRefs.branches': 'Branches',
+  'managed.gitRefs.updating': 'Updating…',
+  'managed.gitRefs.verifyFailed':
+    'Could not verify repository state. Refresh before continuing.',
+  'managed.gitRefs.noAttachedHead':
+    'Branch changes unavailable without an attached HEAD.',
+  'managed.gitRefs.ahead': 'Ahead',
+  'managed.gitRefs.behind': 'Behind',
+  'managed.gitRefs.noUpstream': 'No upstream',
+  'managed.gitRefs.current': 'Current',
+  'managed.gitRefs.inUse': 'In use',
+  'managed.gitRefs.switch': 'Switch',
+  'managed.gitRefs.switchTo': 'Switch to',
+  'managed.gitRefs.createBranch': 'Create branch',
+  'managed.gitRefs.newBranchAria': 'New branch',
+  'managed.gitRefs.branchNamePlaceholder': 'Branch name',
+  'managed.gitRefs.remotes': 'Remotes',
+  'managed.gitRefs.noRemotes': 'No remotes',
+  'managed.gitRefs.removeRemote': 'Remove remote',
+  'managed.gitRefs.urlHidden': 'URL hidden',
+  'managed.gitRefs.remoteName': 'Remote name',
+  'managed.gitRefs.remoteNamePlaceholder': 'New or existing remote name',
+  'managed.gitRefs.githubUrl': 'GitHub URL',
+  'managed.gitRefs.updateRemote': 'Update remote',
+  'managed.gitRefs.addRemote': 'Add remote',
+  'managed.gitCancel': 'Cancel',
+  'managed.gitConfirm': 'Confirm',
+  'managed.gitIndex.nameHelp':
+    '1–128 characters; no edge spaces, dots, quotes, commas, colons, semicolons or backslashes, and no angle brackets or control/bidi characters.',
+  'managed.gitIndex.emailHelp':
+    'Valid email up to 254 characters, without display name or whitespace.',
+  'managed.gitIndex.messageConfirmHelp':
+    'Enter a non-blank message (up to 8192 characters) and select the confirmation box to commit.',
+  'managed.gitRefs.nameUnsupported':
+    'This name is outside the managed Git API grammar and cannot be changed here.',
+  'managed.gitRevoked':
+    'The server rejected permission for one of these write controls. Unpermitted controls are hidden; drafts and retry state are kept.',
+  'managed.gitRecheck': 'Re-check permission',
+  'managed.gitRefs.urlHelp':
+    'Use a GitHub HTTPS URL like https://github.com/owner/repo (no credentials, query or fragment).',
   'managed.gitChanges.download': 'Download patch',
   'managed.gitChanges.preparing': 'Preparing patch…',
   'managed.gitChanges.summary': (v) =>
@@ -818,7 +884,6 @@ const EN: Messages = {
   'gitWorktrees.unavailable': 'Git is not available for this workspace',
   'gitWorktrees.empty': 'No worktrees',
   'gitWorktrees.noMatches': 'No worktrees match',
-  'gitWorktrees.filter': 'Filter by path or branch',
   'gitWorktrees.newSession': 'New worktree session…',
   'gitWorktrees.main': 'main',
   'gitWorktrees.current': 'this workspace',
@@ -3634,6 +3699,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'queue.insertTip': 'Insert into the current turn',
   'queue.insertCommandDisabled': 'Commands cannot be inserted mid-turn',
   'queue.sendNow': 'Send now',
+  'queue.sendingNow': 'Sending...',
+  'queue.sendNowPending':
+    'Send now requested — waiting for the current step before delivering.',
   'queue.sendAll': 'Send all now',
   'queue.thisTurn': 'This turn',
   'queue.midTurnCount': (v) => `${v?.count} queued for this turn`,
@@ -4623,10 +4691,23 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     : ({
         'approval.option.executeHere': (v) =>
           `Run in this session · ${v?.mode}`,
+        'approval.option.executeHereShort': 'Run in this session',
         'approval.planSubSessionFailed':
           'Could not confirm the sub-session launch. Check the tool result before retrying.',
         'approval.option.executeInSubSession': (v) =>
           `Run in new sub-session (plan only) · ${v?.mode}`,
+        'approval.option.executeInSubSessionShort': 'Run in new sub-session',
+        'approval.plan.hereDescription':
+          'Keep planning context and exit Plan mode here',
+        'approval.plan.subSessionDescription':
+          'Plan only; leaves this session in Plan mode',
+        'approval.plan.chooseDestination': 'Choose execution target',
+        'approval.plan.chooseMode': 'Execution approval mode',
+        'approval.plan.chooseModel': 'Model and reasoning effort',
+        'approval.plan.switchedToSubSession':
+          'Switched to a new sub-session to keep this session model unchanged.',
+        'approval.plan.resetModel': 'Reset',
+        'approval.plan.noReasoning': 'Not supported',
       } satisfies Messages)),
   'mode.label.plan': 'Plan',
   'mode.label.default': 'Ask Approval',
@@ -4990,10 +5071,23 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.compressUnavailable':
     'Requires an idle, connected session with permission to compress context.',
   'contextCompression.result': (v) =>
-    `Context compressed ${v?.from ?? ''} → ${v?.to ?? ''}`,
+    `Context compacted · ${v?.from ?? ''} → ${v?.to ?? ''} tokens`,
   'contextCompression.instructionsTruncated': (v) =>
     `Compression instructions were truncated to ${v?.max ?? ''} characters.`,
   'contextCompression.noop': 'No compression needed.',
+  'timelineDivider.model': (v) => `Model · ${v?.to ?? ''}`,
+  'timelineDivider.modelTransition': (v) =>
+    `Model · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.modelPending': (v) => `Switching model · ${v?.to ?? ''}…`,
+  'timelineDivider.modelPendingTransition': (v) =>
+    `Switching model · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffort': (v) => `Thinking Effort · ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortTransition': (v) =>
+    `Thinking Effort · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortPending': (v) =>
+    `Updating Thinking Effort · ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffortPendingTransition': (v) =>
+    `Updating Thinking Effort · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
   'contextUsage.retry': 'Retry',
   'contextUsage.loadError': 'Failed to load context usage.',
   'contextUsage.previousReading':
@@ -6506,6 +6600,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...OAUTH_SESSION_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
   ...DAEMON_CLEANUP_MESSAGES_EN,
+  ...DAEMON_LOGS_MESSAGES_EN,
   ...FONT_SCALE_MESSAGES_EN,
   ...CHAT_NOISE_MODE_MESSAGES_EN,
   ...WORKSPACE_HOOKS_MESSAGES_EN,

@@ -184,4 +184,75 @@ describe('ManagedExtensionCache', () => {
       missing: [digest],
     });
   });
+
+  it('mounts workspace-scoped immutable snapshots without per-session clones and detects or repairs drift', async () => {
+    const { bytes, digest } = await archive();
+    const cachePath = path.join(temporary, 'cache');
+    const cache = new ManagedExtensionCache(cachePath);
+    await cache.upload(digest, Readable.from(bytes));
+
+    const first = await cache.acquireSnapshot(digest);
+    const second = await cache.acquireSnapshot(digest);
+    const expectedSnapshot = path.join(cachePath, 'materialized', digest);
+    expect(first).toBe(expectedSnapshot);
+    expect(second).toBe(expectedSnapshot);
+    expect(cache.isSharedSnapshot(digest, first)).toBe(true);
+    expect(cache.isAnySharedSnapshot(first)).toBe(true);
+    expect(cache.isMaterializedPath(digest, first)).toBe(true);
+
+    // No per-session <digest>-<uuid> clone directories should be created.
+    const topLevelEntries = await fs.readdir(cachePath);
+    expect(
+      topLevelEntries.filter((entry) => entry.startsWith(`${digest}-`)),
+    ).toEqual([]);
+
+    await expect(
+      cache.verifyMaterialized(digest, first),
+    ).resolves.toBeUndefined();
+
+    // Tampering on disk while cached in verifiedTemplates is detected and
+    // repaired directly by acquireSnapshot without a prior verifyMaterialized call.
+    await fs.writeFile(path.join(first, 'skills/script.sh'), 'tampered-direct');
+    const directlyRepaired = await cache.acquireSnapshot(digest);
+    expect(directlyRepaired).toBe(expectedSnapshot);
+    expect(
+      await fs.readFile(
+        path.join(directlyRepaired, 'skills/script.sh'),
+        'utf8',
+      ),
+    ).toBe('echo test');
+
+    // Tampering on disk fails closed during verification and is repaired by acquireSnapshot/restoreMaterialized.
+    await fs.writeFile(path.join(first, 'skills/script.sh'), 'tampered');
+    await expect(cache.verifyMaterialized(digest, first)).rejects.toThrow(
+      'drifted',
+    );
+    const repaired = await cache.acquireSnapshot(digest);
+    expect(repaired).toBe(expectedSnapshot);
+    expect(
+      await fs.readFile(path.join(repaired, 'skills/script.sh'), 'utf8'),
+    ).toBe('echo test');
+
+    // Missing snapshot is repaired at the exact same path by restoreMaterialized.
+    await fs.rm(expectedSnapshot, { recursive: true, force: true });
+    await expect(
+      cache.verifyMaterialized(digest, expectedSnapshot),
+    ).rejects.toThrow();
+    await expect(
+      cache.restoreMaterialized(digest, expectedSnapshot),
+    ).resolves.toBeUndefined();
+    expect(
+      await fs.readFile(
+        path.join(expectedSnapshot, 'skills/script.sh'),
+        'utf8',
+      ),
+    ).toBe('echo test');
+
+    // Corrupting the archive refuses repair without leaving a valid snapshot.
+    await fs.writeFile(path.join(expectedSnapshot, 'skills/script.sh'), 'bad');
+    await fs.writeFile(path.join(cachePath, `${digest}.tar.gz`), 'corrupt');
+    await expect(
+      cache.restoreMaterialized(digest, expectedSnapshot),
+    ).rejects.toThrow('digest');
+  });
 });
