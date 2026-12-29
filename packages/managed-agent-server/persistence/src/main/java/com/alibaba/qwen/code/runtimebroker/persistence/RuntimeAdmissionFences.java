@@ -138,10 +138,21 @@ public final class RuntimeAdmissionFences {
     }
 
     static byte[] requireBindingStorage(Connection connection, String bindingId) throws SQLException {
-        return requireGitAdmission(connection, "SELECT o.holder_id, o.physical_id FROM ma_runtime_binding b LEFT JOIN ma_workspace w"
-                + " ON w.tenant_id = b.tenant_id AND w.workspace_id = b.workspace_id"
-                + " JOIN ma_storage s ON s.tenant_id = b.tenant_id AND s.storage_id = COALESCE(b.storage_id, w.storage_id) AND s.storage_kind = 'LOCAL'"
-                + " JOIN ma_storage_owner o ON o.physical_id = s.physical_id WHERE b.binding_id = ?", bindingId);
+        String tenant, storage, workspace;
+        try (var statement = connection.prepareStatement(
+                "SELECT b.tenant_id, b.storage_id, b.workspace_id FROM ma_runtime_binding b WHERE b.binding_id = ?")) {
+            statement.setQueryTimeout(10);
+            JdbcRepositorySupport.setIdentity(statement, 1, bindingId);
+            try (var rows = statement.executeQuery()) {
+                if (!rows.next()) {
+                    return null;
+                }
+                tenant = rows.getString("tenant_id");
+                storage = rows.getString("storage_id");
+                workspace = rows.getString("workspace_id");
+            }
+        }
+        return lockStoragePair(connection, tenant, storage, workspace);
     }
 
     private static byte[] requireGitAdmission(Connection connection, String sql, String... keys) throws SQLException {

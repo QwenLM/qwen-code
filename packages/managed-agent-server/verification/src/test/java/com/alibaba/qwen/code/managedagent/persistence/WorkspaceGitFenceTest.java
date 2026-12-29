@@ -445,6 +445,12 @@ class WorkspaceGitFenceTest {
         var tool = ToolExecutionRecord.prepared("execution", "key", runtime.getBindingId(), runtime.getGeneration(),
                 session, "runtime", "prompt", "call", "digest", Map.of("sessionId", "runtime", "promptId", "prompt",
                         "callId", "call", "argsDigest", "digest"));
+        var freshTool = ToolExecutionRecord.prepared("fresh-exec", "fresh-key", runtime.getBindingId(), runtime.getGeneration(),
+                session, "runtime", "prompt", "fresh-call", "digest", Map.of("sessionId", "runtime", "promptId", "prompt",
+                        "callId", "fresh-call", "argsDigest", "digest"));
+        jdbc.update("UPDATE ma_storage_owner SET holder_id = ?", StorageOwnerMembership.gitHolder("c".repeat(64)));
+        busy(() -> bindings.admitExecution(sessions, tools, freshTool));
+        jdbc.update("UPDATE ma_storage_owner SET holder_id = NULL");
         String execution = acquire();
         busy(() -> bindings.findOrCreate(request));
         busy(() -> bindings.admitSession(sessions, candidate));
