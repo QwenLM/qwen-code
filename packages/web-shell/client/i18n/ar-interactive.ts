@@ -3292,11 +3292,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localCommand.prsUnsupported':
     'لا تدعم هذه الخدمة الخلفية عرض قائمة طلبات السحب.',
   'prCommand.usage':
-    'الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
+    'الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.noneBound': 'لا توجد طلبات سحب مرتبطة بهذه الجلسة.',
   'prCommand.boundList': (v) => `طلبات السحب المرتبطة: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'مرجع طلب السحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
+    'مرجع طلب السحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.resolveFailed': (v) =>
     `تعذر تحليل طلب السحب #${v?.number ?? ''} عبر gh. مرّر رابط طلب السحب الكامل بدلًا من ذلك.`,
   'prCommand.ghUnavailable':
@@ -4013,14 +4013,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'reasoning.options': 'الخيارات',
   'reasoning.thinking': 'التفكير',
   'reasoning.thinkingOff': 'إيقاف التفكير',
-  'reasoning.effort': 'الجهد',
-  'reasoning.effort.none': 'إيقاف',
-  'reasoning.effort.default': 'تشغيل',
-  'reasoning.effort.low': 'منخفض',
-  'reasoning.effort.medium': 'متوسط',
-  'reasoning.effort.high': 'مرتفع',
-  'reasoning.effort.xhigh': 'فائق الارتفاع',
-  'reasoning.effort.max': 'الأقصى',
   'reasoning.updateFailed': 'فشل تحديث خيارات الاستدلال',
   'model.setFast': 'تعيين النموذج السريع',
   'model.setVoice': 'تعيين نموذج الصوت',

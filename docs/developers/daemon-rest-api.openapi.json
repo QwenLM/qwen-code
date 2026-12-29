@@ -4725,6 +4725,25 @@
               "$ref": "#/components/schemas/SessionIssue"
             }
           },
+          "dependsOnPrs": {
+            "description": "Explicit upstream of this delivery PR. The canonical HTTPS pull URL must match the number and must not identify the delivery itself.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["number", "url"],
+              "properties": {
+                "number": { "type": "integer", "minimum": 1 },
+                "url": {
+                  "type": "string",
+                  "maxLength": 2048,
+                  "pattern": "^https://[\\w.-]+(:[0-9]+)?/[\\w.-]+/[\\w.-]+/pull/[1-9][0-9]*$"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
           "headRefName": {
             "type": "string",
             "minLength": 1,

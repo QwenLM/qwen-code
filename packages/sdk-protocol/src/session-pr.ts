@@ -103,7 +103,7 @@ export interface SessionMetadataInput {
   displayName?: string;
   /** Best-effort initial title for a session without a custom title. */
   initialDisplayName?: string;
-  pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
+  pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity' | 'dependsOnPrs'>;
   /** Remove an existing PR binding from the session. Mutually exclusive with `pr`. */
   unbindPr?: SessionPrUnbindInput;
 }
@@ -430,12 +430,70 @@ function isDaemonSessionPrActivity(
   );
 }
 
+function isValidDependencyHostname(hostname: string): boolean {
+  return (
+    hostname.length > 0 &&
+    hostname.length <= 253 &&
+    hostname
+      .split('.')
+      .every(
+        (label) =>
+          label.length <= 63 &&
+          /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label),
+      )
+  );
+}
+
+function dependencyUrl(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const { number, url } = value as Record<string, unknown>;
+  if (
+    !isBindingUrl(url) ||
+    !Number.isSafeInteger(number) ||
+    !/^https:\/\/[\w.-]+(?::\d+)?\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(
+      url,
+    ) ||
+    !url.endsWith(`/pull/${number}`)
+  )
+    return undefined;
+  try {
+    const parsed = new URL(url);
+    if (parsed.href !== url || !isValidDependencyHostname(parsed.hostname))
+      return undefined;
+    return url.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
 /** Runtime guard for a session PR binding received from the daemon. */
 export function isDaemonSessionPrInfo(
   value: unknown,
 ): value is DaemonSessionPrInfo {
   if (typeof value !== 'object' || value === null) return false;
   const v = value as Record<string, unknown>;
+  const refs = v['dependsOnPrs'];
+  if (refs !== undefined) {
+    if (
+      !Array.isArray(refs) ||
+      refs.length !== 1 ||
+      (v['source'] !== 'create' && v['source'] !== 'worktree') ||
+      v['role'] === 'review' ||
+      v['role'] === 'verify'
+    )
+      return false;
+    const ref = refs[0];
+    if (
+      typeof ref !== 'object' ||
+      ref === null ||
+      Array.isArray(ref) ||
+      Object.keys(ref).length !== 2
+    )
+      return false;
+    const delivery = dependencyUrl(v);
+    const upstream = dependencyUrl(ref);
+    if (!delivery || !upstream || delivery === upstream) return false;
+  }
   return (
     typeof v['number'] === 'number' &&
     Number.isInteger(v['number']) &&

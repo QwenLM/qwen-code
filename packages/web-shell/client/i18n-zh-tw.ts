@@ -3757,11 +3757,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'localCommand.logNoWorkspace': '當前還沒有可用於檢視歷史的工作區。',
   'localCommand.prsNoWorkspace': '當前還沒有可用於檢視拉取請求的工作區。',
   'localCommand.prsUnsupported': '當前 daemon 不支援檢視拉取請求。',
-  'prCommand.usage': '用法：/pr [編號 | url | ~編號 | unbind <編號 | url>]',
+  'prCommand.usage':
+    '用法：/pr [編號 | url | ~編號 | unbind <編號 | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.noneBound': '本會話尚未綁定 PR。',
   'prCommand.boundList': (v) => `已綁定 PR：${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    '無效的 PR 引用。用法：/pr [編號 | url | ~編號 | unbind <編號 | url>]',
+    '無效的 PR 引用。用法：/pr [編號 | url | ~編號 | unbind <編號 | url> | depends <delivery-url> <upstream-url|clear>]',
   'prCommand.resolveFailed': (v) =>
     `無法透過 gh 解析 PR #${v?.number ?? ''}。請改用完整 PR URL。`,
   'prCommand.ghUnavailable':
@@ -4773,10 +4774,23 @@ export const ZH_TW: Record<string, MessageValue> = {
   'contextUsage.compressUnavailable':
     '會話連線正常、空閒且有上下文壓縮權限時可用。',
   'contextCompression.result': (v) =>
-    `上下文已壓縮 ${v?.from ?? ''} → ${v?.to ?? ''}`,
+    `上下文已壓縮 · ${v?.from ?? ''} → ${v?.to ?? ''} tokens`,
   'contextCompression.instructionsTruncated': (v) =>
     `壓縮指令已截斷為 ${v?.max ?? ''} 個字元。`,
   'contextCompression.noop': '無需壓縮。',
+  'timelineDivider.model': (v) => `模型 · ${v?.to ?? ''}`,
+  'timelineDivider.modelTransition': (v) =>
+    `模型 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.modelPending': (v) => `正在切換模型 · ${v?.to ?? ''}…`,
+  'timelineDivider.modelPendingTransition': (v) =>
+    `正在切換模型 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffort': (v) => `思考強度 · ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortTransition': (v) =>
+    `思考強度 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortPending': (v) =>
+    `正在調整思考強度 · ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffortPendingTransition': (v) =>
+    `正在調整思考強度 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
   'contextUsage.retry': '重試',
   'contextUsage.loadError': '上下文使用情況載入失敗。',
   'contextUsage.previousReading': '重新整理失敗，當前顯示先前讀數。',

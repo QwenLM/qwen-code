@@ -68,11 +68,13 @@ export function isBuiltinPrCommand(
  * through to the existing daemon prompt path.
  */
 export function canRunDirectPrCommand(params: {
+  rawArgs?: string;
   sessionContextKind?: string;
   workspaceCwd?: string;
   commands?: ReadonlyArray<Pick<DaemonCommandInfo, 'name' | 'source'>>;
 }): boolean {
-  if (!params.workspaceCwd) return false;
+  if (!params.workspaceCwd || /^\s*depends(?:\s|$)/.test(params.rawArgs ?? ''))
+    return false;
   if (
     params.sessionContextKind !== undefined &&
     params.sessionContextKind !== 'workspace'
@@ -221,9 +223,13 @@ function formatPrListMessage(
     return `${t('prCommand.noneBound')}\n${usage}`;
   }
   const list = prs
-    .map((entry) =>
-      entry.state ? `#${entry.number} (${entry.state})` : `#${entry.number}`,
-    )
+    .map((entry) => {
+      const label = entry.state
+        ? `#${entry.number} (${entry.state})`
+        : `#${entry.number}`;
+      const upstream = entry.dependsOnPrs?.[0];
+      return upstream ? `${label} ${entry.url} → ${upstream.url}` : label;
+    })
     .join(', ');
   return `${t('prCommand.boundList', { list })}\n${usage}`;
 }

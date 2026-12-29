@@ -124,6 +124,26 @@ export type DaemonWorkflowModeStatus =
   | 'ready'
   | 'unsupported';
 
+export type DaemonPendingTimelineChange =
+  | {
+      readonly kind: 'model';
+      readonly sessionId: string;
+      readonly token: number;
+      readonly startedAt?: number;
+      readonly previousModelId?: string;
+      readonly previousModelLabel?: string;
+      readonly modelId: string;
+      readonly modelLabel?: string;
+    }
+  | {
+      readonly kind: 'reasoning_effort';
+      readonly sessionId: string;
+      readonly token: number;
+      readonly startedAt?: number;
+      readonly previous?: string;
+      readonly next: string;
+    };
+
 export interface DaemonConnectionState {
   status: DaemonConnectionStatus;
   followupScope?: string;
@@ -164,6 +184,7 @@ export interface DaemonConnectionState {
   models?: DaemonModelInfo[];
   currentModel?: string;
   reasoning?: DaemonReasoningControls;
+  pendingTimelineChange?: DaemonPendingTimelineChange;
   workflowMode?: DaemonWorkflowMode;
   workflowModeStatus?: DaemonWorkflowModeStatus;
   workflowModePending?: boolean;
@@ -867,7 +888,7 @@ export interface DaemonSessionActions {
   renameSession(displayName: string): Promise<SessionMetadataResult>;
   /** Manually bind a GitHub PR to the current session (supplementary registration). */
   bindSessionPr(
-    pr: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>,
+    pr: Omit<DaemonSessionPrInfo, 'issues' | 'activity' | 'dependsOnPrs'>,
   ): Promise<SessionMetadataResult>;
   /** Explicitly remove a bound GitHub PR from the current session. */
   unbindSessionPr(target: {

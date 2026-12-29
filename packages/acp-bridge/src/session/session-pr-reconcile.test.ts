@@ -149,6 +149,78 @@ describe('AcpSessionBridge.reconcileSessionPrs', () => {
     await bridge.shutdown();
   });
 
+  it('preserves explicit dependencies on a same-PR metadata rebind but drops them for review roles', async () => {
+    const bridge = makeBridge({
+      channelFactory: async () => makeChannel().channel,
+    });
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const url = 'https://github.com/QwenLM/qwen-code/pull/3001';
+    const upstream = { number: 7, url: 'https://github.com/other/repo/pull/7' };
+    bridge.seedSessionPrs?.(session.sessionId, [
+      { number: 3001, url, source: 'create', dependsOnPrs: [upstream] },
+    ]);
+
+    bridge.updateSessionMetadata(session.sessionId, {
+      pr: { number: 3001, url: `${url}/?tab=files`, state: 'open' },
+    });
+    expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([
+      expect.objectContaining({
+        url,
+        state: 'open',
+        source: 'create',
+        dependsOnPrs: [upstream],
+      }),
+    ]);
+
+    bridge.updateSessionMetadata(session.sessionId, {
+      pr: { number: 3001, url, state: 'open', role: 'review' },
+    });
+    expect(bridge.getSessionSummary(session.sessionId).prs?.[0]).toEqual(
+      expect.objectContaining({ role: 'review' }),
+    );
+    expect(
+      bridge.getSessionSummary(session.sessionId).prs?.[0],
+    ).not.toHaveProperty('dependsOnPrs');
+
+    await bridge.closeSession(session.sessionId);
+    await bridge.shutdown();
+  });
+
+  it('notifies when persisted explicit dependencies change or clear', async () => {
+    const bridge = makeBridge({
+      channelFactory: async () => makeChannel().channel,
+    });
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const url = 'https://github.com/QwenLM/qwen-code/pull/3002';
+    const upstream = { number: 8, url: 'https://github.com/other/repo/pull/8' };
+    bridge.seedSessionPrs?.(session.sessionId, [
+      { number: 3002, url, source: 'create' },
+    ]);
+
+    const beforeAdd = bridge.getSessionCatalogVersion().revision;
+    bridge.setSessionPrs?.(session.sessionId, [
+      { number: 3002, url, source: 'create', dependsOnPrs: [upstream] },
+    ]);
+    expect(
+      bridge.getSessionSummary(session.sessionId).prs?.[0]?.dependsOnPrs,
+    ).toEqual([upstream]);
+    const afterAdd = bridge.getSessionCatalogVersion().revision;
+    expect(afterAdd).toBeGreaterThan(beforeAdd);
+
+    bridge.setSessionPrs?.(session.sessionId, [
+      { number: 3002, url, source: 'create' },
+    ]);
+    expect(
+      bridge.getSessionSummary(session.sessionId).prs?.[0],
+    ).not.toHaveProperty('dependsOnPrs');
+    expect(bridge.getSessionCatalogVersion().revision).toBeGreaterThan(
+      afterAdd,
+    );
+
+    await bridge.closeSession(session.sessionId);
+    await bridge.shutdown();
+  });
+
   it('keeps seedSessionPrs no-op when live bindings already exist', async () => {
     const bridge = makeBridge({
       channelFactory: async () => makeChannel().channel,

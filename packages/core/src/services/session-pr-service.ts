@@ -166,6 +166,13 @@ export interface SessionPr {
    * untyped.
    */
   role?: SessionPrRole;
+  dependsOnPrs?: ReadonlyArray<{ number: number; url: string }>;
+  /**
+   * Last explicit dependency set/clear write time, used to order split-pair
+   * merges without changing binding recency (`createdAt`, which autofix
+   * ownership validates against).
+   */
+  dependsOnPrsUpdatedAt?: string;
   /**
    * Issues the PR closes (GitHub's closing references), snapshotted by the
    * daemon timer — never bound by clients. Absent until the first refresh
@@ -616,9 +623,166 @@ function isValidSessionPrCore(
   );
 }
 
+function isValidDependencyHostname(hostname: string): boolean {
+  return (
+    hostname.length > 0 &&
+    hostname.length <= 253 &&
+    hostname
+      .split('.')
+      .every(
+        (label) =>
+          label.length <= 63 &&
+          /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label),
+      )
+  );
+}
+
+type ParsedDependencyRef =
+  | { ok: true; number: number; url: string }
+  | { ok: false; reason: 'malformed' | 'unsupported' };
+
+function parseDependencyRef(value: unknown): ParsedDependencyRef {
+  if (typeof value !== 'string' || value.length > SESSION_PR_URL_MAX_LENGTH)
+    return { ok: false, reason: 'malformed' };
+  if (!/^https?:\/\//i.test(value) || !URL.canParse(value))
+    return { ok: false, reason: 'malformed' };
+  const match =
+    /^https:\/\/[\w.-]+(?::\d+)?\/[\w.-]+\/[\w.-]+\/pull\/([1-9]\d*)$/.exec(
+      value,
+    );
+  if (!match) return { ok: false, reason: 'unsupported' };
+  const parsed = new URL(value);
+  if (parsed.href !== value || !isValidDependencyHostname(parsed.hostname))
+    return { ok: false, reason: 'malformed' };
+  const number = Number(match[1]);
+  if (!Number.isSafeInteger(number)) return { ok: false, reason: 'malformed' };
+  return { ok: true, number, url: value };
+}
+
+function dependencyNumber(url: unknown): number | undefined {
+  const parsed = parseDependencyRef(url);
+  return parsed.ok ? parsed.number : undefined;
+}
+
+function canonicalDependencyBindingUrl(url: string): string | undefined {
+  if (!URL.canParse(url)) return undefined;
+  const parsed = new URL(url);
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
+    return undefined;
+  const match =
+    /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)(?:\/|\.(?:diff|patch)$|$)/i.exec(
+      parsed.pathname,
+    );
+  if (!match) return undefined;
+  return `https://${parsed.host}/${match[1]}/${match[2]}/pull/${match[3]}`.toLowerCase();
+}
+
+function isDelivery(pr: { source?: unknown; role?: unknown }): boolean {
+  return (
+    (pr.source === 'create' || pr.source === 'worktree') &&
+    pr.role !== 'review' &&
+    pr.role !== 'verify'
+  );
+}
+
+function validDependencies(pr: Record<string, unknown>): boolean {
+  const refs = pr['dependsOnPrs'];
+  if (refs === undefined) return true;
+  const url = pr['url'];
+  if (
+    !Array.isArray(refs) ||
+    refs.length !== 1 ||
+    typeof url !== 'string' ||
+    dependencyNumber(url) !== pr['number'] ||
+    !isDelivery(pr)
+  )
+    return false;
+  const ref: unknown = refs[0];
+  return (
+    typeof ref === 'object' &&
+    ref !== null &&
+    Object.keys(ref).length === 2 &&
+    'number' in ref &&
+    'url' in ref &&
+    typeof ref.number === 'number' &&
+    typeof ref.url === 'string' &&
+    dependencyNumber(ref.url) === ref.number &&
+    ref.url.toLowerCase() !== url.toLowerCase()
+  );
+}
+
+export type SessionPrDependencyRefusal =
+  | 'malformed'
+  | 'unsupported'
+  | 'unreadable'
+  | 'not-bound'
+  | 'not-delivery'
+  | 'ambiguous'
+  | 'self'
+  | 'invalid';
+
+export type SessionPrDependencyResult =
+  | { status: 'ok'; pr: SessionPr }
+  | { status: SessionPrDependencyRefusal };
+
+export function setSessionPrDependency(
+  filePath: string,
+  deliveryUrl: string,
+  upstreamUrl: string | null,
+): Promise<SessionPrDependencyResult> {
+  return enqueuePrMutation(filePath, async () => {
+    const deliveryRef = parseDependencyRef(deliveryUrl);
+    if (!deliveryRef.ok) return { status: deliveryRef.reason };
+    let upstreamRef: { number: number; url: string } | undefined;
+    if (upstreamUrl !== null) {
+      const parsed = parseDependencyRef(upstreamUrl);
+      if (!parsed.ok) return { status: parsed.reason };
+      if (
+        canonicalSessionPrUrl(parsed.url) ===
+        canonicalSessionPrUrl(deliveryRef.url)
+      )
+        return { status: 'self' };
+      upstreamRef = parsed;
+    }
+    const read = await readSessionPrsDetailed(filePath);
+    if (read.status === 'invalid') return { status: 'unreadable' };
+    if (read.status === 'absent') return { status: 'not-bound' };
+    const prs = read.prs;
+    const canonicalDeliveryUrl = canonicalDependencyBindingUrl(deliveryRef.url);
+    if (!canonicalDeliveryUrl) return { status: 'invalid' };
+    const matches = prs.filter(
+      (pr) =>
+        pr.number === deliveryRef.number &&
+        canonicalDependencyBindingUrl(pr.url) === canonicalDeliveryUrl,
+    );
+    if (matches.length > 1) return { status: 'ambiguous' };
+    const delivery = matches[0];
+    if (!delivery) return { status: 'not-bound' };
+    if (!isDelivery(delivery)) return { status: 'not-delivery' };
+    if (upstreamRef) {
+      if (dependencyNumber(delivery.url) !== deliveryRef.number)
+        delivery.url = deliveryRef.url;
+      delivery.dependsOnPrs = [
+        { number: upstreamRef.number, url: upstreamRef.url },
+      ];
+    } else delete delivery.dependsOnPrs;
+    const previousDependencyUpdate = sessionPrTime(
+      delivery.dependsOnPrsUpdatedAt,
+    );
+    delivery.dependsOnPrsUpdatedAt = new Date(
+      Number.isFinite(previousDependencyUpdate)
+        ? Math.max(Date.now(), previousDependencyUpdate + 1)
+        : Date.now(),
+    ).toISOString();
+    if (!isValidSessionPr(delivery)) return { status: 'invalid' };
+    await writeSessionPrs(filePath, prs);
+    return { status: 'ok', pr: delivery };
+  });
+}
+
 /** Runtime shape check for one entry (strict — used on write boundaries). */
 function isValidSessionPr(value: unknown): value is SessionPr {
-  if (!isValidSessionPrCore(value)) return false;
+  if (!isValidSessionPrCore(value) || !validDependencies(value)) return false;
   return (
     (value['activity'] === undefined || isValidActivity(value['activity'])) &&
     (value['issues'] === undefined ||
@@ -627,13 +791,19 @@ function isValidSessionPr(value: unknown): value is SessionPr {
       isValidSessionPrRefName(value['headRefName'])) &&
     (value['baseRefName'] === undefined ||
       isValidSessionPrRefName(value['baseRefName'])) &&
-    (value['issuesDropped'] === undefined || value['issuesDropped'] === true)
+    (value['issuesDropped'] === undefined || value['issuesDropped'] === true) &&
+    (value['dependsOnPrsUpdatedAt'] === undefined ||
+      (isDelivery(value) &&
+        typeof value['dependsOnPrsUpdatedAt'] === 'string' &&
+        Number.isFinite(sessionPrTime(value['dependsOnPrsUpdatedAt']))))
   );
 }
 
 export type SessionPrDerivedField = 'activity' | 'issues';
 export type SessionPrDroppedField =
   | SessionPrDerivedField
+  | 'dependsOnPrs'
+  | 'dependsOnPrsUpdatedAt'
   | 'state'
   | 'source'
   | 'headRefName'
@@ -690,6 +860,14 @@ function parseSessionPrListOnRead(
       continue;
     }
     if (!isValidSessionPrIdentity(item)) return null;
+    const badDependsOnPrs =
+      item['dependsOnPrs'] !== undefined && !validDependencies(item);
+    const badDependsOnPrsUpdatedAt =
+      item['dependsOnPrsUpdatedAt'] !== undefined &&
+      (badDependsOnPrs ||
+        !isDelivery(item) ||
+        typeof item['dependsOnPrsUpdatedAt'] !== 'string' ||
+        !Number.isFinite(sessionPrTime(item['dependsOnPrsUpdatedAt'])));
     const badState =
       item['state'] !== undefined && !isValidSessionPrState(item['state']);
     const badSource =
@@ -705,6 +883,8 @@ function parseSessionPrListOnRead(
       item['baseRefName'] !== undefined &&
       !isValidSessionPrRefName(item['baseRefName']);
     if (
+      !badDependsOnPrs &&
+      !badDependsOnPrsUpdatedAt &&
       !badState &&
       !badSource &&
       !badActivity &&
@@ -716,6 +896,14 @@ function parseSessionPrListOnRead(
     }
     const fields: SessionPrDroppedField[] = [];
     const sanitized: Record<string, unknown> = { ...item };
+    if (badDependsOnPrs) {
+      delete sanitized['dependsOnPrs'];
+      fields.push('dependsOnPrs');
+    }
+    if (badDependsOnPrsUpdatedAt) {
+      delete sanitized['dependsOnPrsUpdatedAt'];
+      fields.push('dependsOnPrsUpdatedAt');
+    }
     if (badState) {
       delete sanitized['state'];
       fields.push('state');
@@ -1027,10 +1215,14 @@ export function toSessionPrInfo({
   source,
   activity,
   role,
+  dependsOnPrs,
   issues,
   headRefName,
   baseRefName,
-}: Omit<SessionPr, 'createdAt'>): Omit<SessionPr, 'createdAt'> {
+}: Omit<SessionPr, 'createdAt' | 'dependsOnPrsUpdatedAt'>): Omit<
+  SessionPr,
+  'createdAt' | 'dependsOnPrsUpdatedAt'
+> {
   return {
     number,
     url,
@@ -1038,6 +1230,7 @@ export function toSessionPrInfo({
     ...(source ? { source } : {}),
     ...(activity ? { activity } : {}),
     ...(role ? { role } : {}),
+    ...(dependsOnPrs && isDelivery({ source, role }) ? { dependsOnPrs } : {}),
     ...(issues ? { issues } : {}),
     ...(headRefName ? { headRefName } : {}),
     ...(baseRefName ? { baseRefName } : {}),
@@ -1069,8 +1262,11 @@ export function mergeSessionPrLists(
     // the newer entry wholesale would hand the authority cap a rank-0
     // create binding to evict. Same rule as upsertSessionPr; a different
     // canonical url is another PR and carries nothing across.
+    const entryTime = sessionPrTime(entry.createdAt);
+    const knownTime = sessionPrTime(known.createdAt);
+    const sameInstant = entryTime === knownTime;
     const [newer, older] =
-      entry.createdAt >= known.createdAt ? [entry, known] : [known, entry];
+      entryTime >= knownTime ? [entry, known] : [known, entry];
     const samePr =
       canonicalSessionPrUrl(newer.url) === canonicalSessionPrUrl(older.url);
     const source =
@@ -1084,16 +1280,120 @@ export function mergeSessionPrLists(
     // route writes a newer role-less sidecar), and resurrecting the older
     // half's role here would re-enable instructions the operator removed.
     // Unlike provenance, role has no authority ladder to preserve.
+    // An equal-instant role conflict cannot be ordered; retain a determined
+    // non-delivery role if present so merge direction cannot turn a review or
+    // verify half into a delivery and revive its stale dependencies.
+    const role =
+      samePr && sameInstant
+        ? resolveTiedRole(newer.role, older.role)
+        : newer.role;
+    const mergedDelivery = isDelivery({ source, role });
+    // Dependency writes carry their own update time, independent of binding
+    // createdAt (autofix ownership validates createdAt). Prefer the freshest
+    // explicit dependency state; without markers, preserve the legacy rules:
+    // a newer non-delivery half cannot hold an edge, and an equal-instant tie
+    // retains an edge from the half that carries it.
+    const newerIsDelivery = isDelivery(newer);
+    const olderIsDelivery = isDelivery(older);
+    const newerDependencyTime = newerIsDelivery
+      ? sessionPrTime(newer.dependsOnPrsUpdatedAt)
+      : Number.NEGATIVE_INFINITY;
+    const olderDependencyTime = olderIsDelivery
+      ? sessionPrTime(older.dependsOnPrsUpdatedAt)
+      : Number.NEGATIVE_INFINITY;
+    let dependencySource: SessionPr | undefined =
+      !samePr && isDelivery(newer) ? newer : undefined;
+    if (samePr && mergedDelivery) {
+      if (!newerIsDelivery) {
+        dependencySource = olderIsDelivery ? older : undefined;
+      } else if (!olderIsDelivery) {
+        dependencySource = newer;
+      } else if (
+        Number.isFinite(newerDependencyTime) &&
+        Number.isFinite(olderDependencyTime)
+      ) {
+        if (newerDependencyTime > olderDependencyTime) {
+          dependencySource = newer;
+        } else if (olderDependencyTime > newerDependencyTime) {
+          dependencySource = older;
+        } else {
+          dependencySource = resolveTiedDependencySource(newer, older);
+        }
+      } else if (
+        Number.isFinite(newerDependencyTime) ||
+        Number.isFinite(olderDependencyTime)
+      ) {
+        dependencySource = Number.isFinite(newerDependencyTime) ? newer : older;
+      } else {
+        dependencySource = sameInstant
+          ? resolveTiedDependencySource(newer, older)
+          : newer;
+      }
+    }
+    const dependsOnPrs = dependencySource?.dependsOnPrs;
+    const dependsOnPrsUpdatedAt = dependencySource?.dependsOnPrsUpdatedAt;
+    const url =
+      dependsOnPrs !== undefined && dependencySource === older
+        ? older.url
+        : newer.url;
+    const newerBase = { ...newer };
+    delete newerBase.role;
+    delete newerBase.dependsOnPrs;
+    delete newerBase.dependsOnPrsUpdatedAt;
     byNumber.set(entry.number, {
-      ...newer,
+      ...newerBase,
+      ...(url !== newer.url ? { url } : {}),
       ...(source !== undefined ? { source } : {}),
+      ...(role !== undefined ? { role } : {}),
+      ...(dependsOnPrs ? { dependsOnPrs } : {}),
+      ...(dependsOnPrsUpdatedAt ? { dependsOnPrsUpdatedAt } : {}),
     });
   }
   return capSessionPrListByAuthority(
-    [...byNumber.values()].sort((left, right) =>
-      left.createdAt.localeCompare(right.createdAt),
+    [...byNumber.values()].sort(
+      (left, right) =>
+        sessionPrTime(left.createdAt) - sessionPrTime(right.createdAt),
     ),
   );
+}
+
+function sessionPrTime(createdAt: string | undefined): number {
+  if (createdAt === undefined) return Number.NEGATIVE_INFINITY;
+  const parsed = Date.parse(createdAt);
+  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+}
+
+function resolveTiedRole(
+  newerRole: SessionPrRole | undefined,
+  olderRole: SessionPrRole | undefined,
+): SessionPrRole | undefined {
+  if (newerRole === olderRole) return newerRole;
+  const guarded = [newerRole, olderRole]
+    .filter(
+      (role): role is 'review' | 'verify' =>
+        role === 'review' || role === 'verify',
+    )
+    .sort();
+  return guarded[0];
+}
+
+function dependencyStateKey(pr: SessionPr): string {
+  const ref = pr.dependsOnPrs?.[0];
+  return ref ? `${ref.url.toLowerCase()}#${ref.number}` : '';
+}
+
+function resolveTiedDependencySource(
+  newer: SessionPr,
+  older: SessionPr,
+): SessionPr {
+  const newerHasEdge = newer.dependsOnPrs !== undefined;
+  const olderHasEdge = older.dependsOnPrs !== undefined;
+  if (newerHasEdge && olderHasEdge) {
+    return dependencyStateKey(newer) <= dependencyStateKey(older)
+      ? newer
+      : older;
+  }
+  return newerHasEdge ? newer : older;
 }
 
 // Provenance rank for the tail cap and for source merges. Entries persisted
@@ -1298,13 +1598,20 @@ export function upsertSessionPr(
           : known.source;
     const state = pr.state ?? known?.state;
     const role = pr.role === undefined ? known?.role : (pr.role ?? undefined);
+    const delivery = isDelivery({ source, role });
+    const dependsOnPrs = delivery ? known?.dependsOnPrs : undefined;
+    const dependsOnPrsUpdatedAt = delivery
+      ? known?.dependsOnPrsUpdatedAt
+      : undefined;
     const entry: SessionPr = {
       number: pr.number,
-      url: pr.url,
+      url: dependsOnPrs && known ? known.url : pr.url,
       createdAt: new Date().toISOString(),
       ...(state ? { state } : {}),
       ...(source ? { source } : {}),
       ...(role ? { role } : {}),
+      ...(dependsOnPrs ? { dependsOnPrs } : {}),
+      ...(dependsOnPrsUpdatedAt ? { dependsOnPrsUpdatedAt } : {}),
       ...(known?.activity ? { activity: known.activity } : {}),
       ...(known?.issues ? { issues: known.issues } : {}),
       // A re-bind carries no fetched branch refs either; dropping them would
@@ -1416,6 +1723,10 @@ export function upsertSessionPrs(
         // backfill of the same PR.
         if (candidate.role !== undefined && upgraded.role === undefined) {
           upgraded = { ...upgraded, role: candidate.role };
+          if (!isDelivery(upgraded)) {
+            delete upgraded.dependsOnPrs;
+            delete upgraded.dependsOnPrsUpdatedAt;
+          }
         }
         if (upgraded !== known && isValidSessionPr(upgraded)) {
           next[knownIndex] = upgraded;

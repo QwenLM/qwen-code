@@ -1577,12 +1577,12 @@ export default {
     '没有匹配的托管自动记忆条目：{{query}}',
   'Bind a GitHub pull request to this session':
     '将 GitHub 拉取请求绑定到本会话',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    '用法：/pr [编号 | url | ~编号 | unbind <编号 | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    '用法：/pr [编号 | url | ~编号 | unbind <编号 | url> | depends <delivery-url> <upstream-url|clear>]',
   'No PRs bound to this session.': '本会话尚未绑定 PR。',
   'Bound PRs: {{list}}': '已绑定 PR：{{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    '无效的 PR 引用。用法：/pr [编号 | url | ~编号 | unbind <编号 | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    '无效的 PR 引用。用法：/pr [编号 | url | ~编号 | unbind <编号 | url> | depends <delivery-url> <upstream-url|clear>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     '无法通过 gh 解析 PR #{{number}}。请改用完整 PR URL。',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -3212,4 +3212,17 @@ export default {
     '记忆仅为建议性上下文，并非强制规则。必须强制执行的规则请使用 /permissions。',
   'advisory context only; use /permissions for enforced rules':
     '仅为建议性上下文；强制规则请使用 /permissions',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    '已设置 PR 依赖：{{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}': '已清除 PR 依赖：{{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'PR 依赖仅支持 GitHub HTTPS 拉取请求 URL。',
+  'A PR cannot depend on itself.': 'PR 不能依赖自身。',
+  'Cannot set a dependency on a review or verify PR.':
+    '不能为评审或验证 PR 设置依赖。',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'PR #{{number}} 匹配到多个绑定，无法选择依赖目标。',
+  'Failed to update PR dependency: {{message}}':
+    '更新 PR 依赖失败：{{message}}',
+  'Failed to update PR dependency.': '更新 PR 依赖失败。',
 };

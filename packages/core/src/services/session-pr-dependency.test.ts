@@ -1,0 +1,455 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  mergeSessionPrLists,
+  readSessionPrs,
+  readSessionPrsDetailed,
+  setSessionPrDependency,
+  toSessionPrInfo,
+  upsertSessionPr,
+  upsertSessionPrs,
+  writeSessionPrs,
+} from './session-pr-service.js';
+
+const delivery = {
+  number: 2,
+  url: 'https://github.com/o/r/pull/2',
+  source: 'create' as const,
+  createdAt: '2026-01-01T00:00:00Z',
+};
+const sibling = {
+  ...delivery,
+  number: 3,
+  url: 'https://github.com/o/r/pull/3',
+};
+const upstream = { number: 3, url: 'https://github.com/a/b/pull/3' };
+
+async function expectOk(
+  result: Awaited<ReturnType<typeof setSessionPrDependency>>,
+) {
+  expect(result.status).toBe('ok');
+  if (result.status !== 'ok') throw new Error(`unexpected ${result.status}`);
+  return result.pr;
+}
+
+describe('PR dependency sidecar', () => {
+  let dir: string;
+  let path: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'pr-edge-'));
+    path = join(dir, 'session.pr.json');
+    await writeSessionPrs(path, [delivery, sibling]);
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('edits only the selected binding and clears without rebinding', async () => {
+    const bound = await expectOk(
+      await setSessionPrDependency(path, delivery.url, upstream.url),
+    );
+    expect(bound).toMatchObject({
+      number: 2,
+      url: delivery.url,
+      dependsOnPrs: [upstream],
+    });
+    expect(bound.createdAt).toBe(delivery.createdAt);
+    expect(bound.dependsOnPrsUpdatedAt).toBeDefined();
+    expect(await readSessionPrs(path)).toEqual([bound, sibling]);
+    expect(toSessionPrInfo(bound).dependsOnPrs).toEqual([upstream]);
+    expect(toSessionPrInfo(bound)).not.toHaveProperty('dependsOnPrsUpdatedAt');
+
+    const cleared = await expectOk(
+      await setSessionPrDependency(path, delivery.url, null),
+    );
+    expect(cleared.dependsOnPrs).toBeUndefined();
+    expect(cleared.createdAt).toBe(bound.createdAt);
+    expect(Date.parse(cleared.dependsOnPrsUpdatedAt ?? '')).toBeGreaterThan(
+      Date.parse(bound.dependsOnPrsUpdatedAt ?? ''),
+    );
+    expect(await readSessionPrs(path)).toEqual([cleared, sibling]);
+  });
+  it('omits explicit dependencies from non-delivery projections', () => {
+    const bound = { ...delivery, dependsOnPrs: [upstream] };
+    expect(toSessionPrInfo(bound).dependsOnPrs).toEqual([upstream]);
+    for (const patch of [
+      { source: 'review' as const },
+      { role: 'review' as const },
+      { role: 'verify' as const },
+    ]) {
+      expect(
+        toSessionPrInfo({ ...bound, ...patch }).dependsOnPrs,
+      ).toBeUndefined();
+    }
+  });
+
+  it('keeps the edge across refresh of the same binding only', async () => {
+    const bound = await expectOk(
+      await setSessionPrDependency(path, delivery.url, upstream.url),
+    );
+    expect((await upsertSessionPr(path, delivery)).at(-1)).toMatchObject({
+      dependsOnPrs: [upstream],
+      dependsOnPrsUpdatedAt: bound.dependsOnPrsUpdatedAt,
+    });
+    const rebound = await upsertSessionPr(path, {
+      ...delivery,
+      url: `${delivery.url}/?view=1`,
+    });
+    expect(rebound.at(-1)).toMatchObject({
+      url: delivery.url,
+      dependsOnPrs: [upstream],
+    });
+    await upsertSessionPr(path, {
+      ...delivery,
+      url: 'https://github.com/o/new/pull/2',
+    });
+    expect((await readSessionPrs(path))?.at(-1)?.dependsOnPrs).toBeUndefined();
+  });
+  it('heals a stored URL variant on set and preserves a case-variant stored spelling', async () => {
+    await writeSessionPrs(path, [
+      { ...delivery, url: `${delivery.url}/?view=1` },
+      sibling,
+    ]);
+    const healed = await expectOk(
+      await setSessionPrDependency(path, delivery.url, upstream.url),
+    );
+    expect(healed).toMatchObject({
+      url: delivery.url,
+      dependsOnPrs: [upstream],
+    });
+    expect(await readSessionPrs(path)).toEqual([healed, sibling]);
+
+    const attestedUrl = 'https://github.com/QwenLM/qwen-code/pull/2';
+    await writeSessionPrs(path, [{ ...delivery, url: attestedUrl }, sibling]);
+    const preserved = await expectOk(
+      await setSessionPrDependency(
+        path,
+        'https://github.com/qwenlm/qwen-code/pull/2',
+        upstream.url,
+      ),
+    );
+    expect(preserved.url).toBe(attestedUrl);
+    expect(await readSessionPrs(path)).toEqual([preserved, sibling]);
+  });
+
+  it('matches stored /files, .diff and http bindings while refusing unsupported routes', async () => {
+    await writeSessionPrs(path, [
+      { ...delivery, url: `${delivery.url}/files` },
+      sibling,
+    ]);
+    const files = await expectOk(
+      await setSessionPrDependency(path, delivery.url, upstream.url),
+    );
+    expect(files.url).toBe(delivery.url);
+    expect(files.dependsOnPrs).toEqual([upstream]);
+
+    await writeSessionPrs(path, [
+      { ...delivery, url: `${delivery.url}.diff` },
+      sibling,
+    ]);
+    const diff = await expectOk(
+      await setSessionPrDependency(path, delivery.url, upstream.url),
+    );
+    expect(diff.url).toBe(delivery.url);
+    expect(diff.dependsOnPrs).toEqual([upstream]);
+
+    await writeSessionPrs(path, [
+      { ...delivery, url: 'http://github.com/o/r/pull/2' },
+      sibling,
+    ]);
+    const http = await expectOk(
+      await setSessionPrDependency(path, delivery.url, upstream.url),
+    );
+    expect(http.url).toBe(delivery.url);
+    expect(http.dependsOnPrs).toEqual([upstream]);
+
+    await writeSessionPrs(path, [
+      { ...delivery, url: 'https://github.com/O/R/PULL/2' },
+      sibling,
+    ]);
+    const upper = await expectOk(
+      await setSessionPrDependency(path, delivery.url, upstream.url),
+    );
+    expect(upper.url).toBe(delivery.url);
+    expect(upper.dependsOnPrs).toEqual([upstream]);
+
+    expect(
+      (
+        await setSessionPrDependency(
+          path,
+          delivery.url,
+          'https://gitlab.com/o/r/-/merge_requests/3',
+        )
+      ).status,
+    ).toBe('unsupported');
+    expect(
+      (
+        await setSessionPrDependency(
+          path,
+          'http://github.com/o/r/pull/2',
+          upstream.url,
+        )
+      ).status,
+    ).toBe('unsupported');
+  });
+
+  it('rejects unsafe input, same-number substitutions, review and self', async () => {
+    for (const url of [
+      delivery.url,
+      delivery.url.replace('/o/', '/O/'),
+      'https://user@github.com/o/r/pull/4',
+      'https://GITHUB.COM/o/r/pull/4',
+      'https://github.com./o/r/pull/4',
+      'https://github..com/o/r/pull/4',
+      'https://-github.com/o/r/pull/4',
+      'https://github.com-/o/r/pull/4',
+      'https://github.com:443/o/r/pull/4',
+      upstream.url + '?token=x',
+      upstream.url + '/files',
+      '3',
+    ]) {
+      expect(
+        (await setSessionPrDependency(path, delivery.url, url)).status,
+      ).not.toBe('ok');
+    }
+    expect(
+      (await setSessionPrDependency(path, delivery.url, delivery.url)).status,
+    ).toBe('self');
+    expect(
+      (await setSessionPrDependency(path, upstream.url, delivery.url)).status,
+    ).toBe('not-bound');
+    expect(await readSessionPrs(path)).toEqual([delivery, sibling]);
+    for (const patch of [
+      { source: 'review' as const },
+      { role: 'review' as const },
+      { role: 'verify' as const },
+    ]) {
+      await writeSessionPrs(path, [{ ...delivery, ...patch }]);
+      expect(
+        (await setSessionPrDependency(path, delivery.url, upstream.url)).status,
+      ).toBe('not-delivery');
+    }
+  });
+
+  it('rejects an ambiguous delivery without mutating the sidecar', async () => {
+    const duplicated = [
+      delivery,
+      { ...delivery, url: `${delivery.url}/?view=1` },
+      sibling,
+    ];
+    await writeSessionPrs(path, duplicated);
+    expect(
+      (await setSessionPrDependency(path, delivery.url, upstream.url)).status,
+    ).toBe('ambiguous');
+    expect(await readSessionPrs(path)).toEqual(duplicated);
+  });
+
+  it('serializes independent updates and reports a corrupt sidecar unreadable', async () => {
+    const results = await Promise.all([
+      setSessionPrDependency(path, delivery.url, upstream.url),
+      setSessionPrDependency(path, sibling.url, upstream.url),
+    ]);
+    expect(results.map((result) => result.status)).toEqual(['ok', 'ok']);
+    const prs = await readSessionPrs(path);
+    expect(prs?.map((pr) => [pr.url, pr.dependsOnPrs])).toEqual([
+      [delivery.url, [upstream]],
+      [sibling.url, [upstream]],
+    ]);
+    await writeFile(path, '{');
+    expect(
+      (await setSessionPrDependency(path, delivery.url, null)).status,
+    ).toBe('unreadable');
+    expect(await readSessionPrs(path)).toBeNull();
+  });
+
+  it('keeps the older delivery dependency across a newer non-delivery split half', () => {
+    const older = { ...delivery, dependsOnPrs: [upstream] };
+    const reviewRebind = {
+      ...delivery,
+      createdAt: '2026-01-02T00:00:00Z',
+      source: 'review' as const,
+    };
+    expect(mergeSessionPrLists([older], [reviewRebind])).toEqual([
+      { ...reviewRebind, source: 'create', dependsOnPrs: [upstream] },
+    ]);
+    const variantRebind = { ...reviewRebind, url: `${delivery.url}/?view=1` };
+    expect(mergeSessionPrLists([older], [variantRebind])).toEqual([
+      {
+        ...variantRebind,
+        url: delivery.url,
+        source: 'create',
+        dependsOnPrs: [upstream],
+      },
+    ]);
+    const cleared = {
+      ...delivery,
+      createdAt: '2026-01-02T00:00:00Z',
+      source: 'create' as const,
+    };
+    expect(mergeSessionPrLists([older], [cleared])).toEqual([cleared]);
+  });
+
+  it('preserves a tied split edge and stamps freshness on dependency writes', async () => {
+    const older = { ...delivery, dependsOnPrs: [upstream] };
+    expect(mergeSessionPrLists([older], [delivery])).toEqual([older]);
+    expect(mergeSessionPrLists([delivery], [older])).toEqual([older]);
+    const zulu = {
+      ...delivery,
+      createdAt: '2026-01-01T00:00:00Z',
+      dependsOnPrs: [upstream],
+    };
+    const millis = {
+      ...delivery,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    expect(mergeSessionPrLists([zulu], [millis])[0]?.dependsOnPrs).toEqual([
+      upstream,
+    ]);
+    expect(mergeSessionPrLists([millis], [zulu])[0]?.dependsOnPrs).toEqual([
+      upstream,
+    ]);
+
+    const bound = await expectOk(
+      await setSessionPrDependency(path, delivery.url, upstream.url),
+    );
+    expect(bound.createdAt).toBe(delivery.createdAt);
+    expect(mergeSessionPrLists([bound], [delivery])[0]?.dependsOnPrs).toEqual([
+      upstream,
+    ]);
+    expect(mergeSessionPrLists([delivery], [bound])[0]?.dependsOnPrs).toEqual([
+      upstream,
+    ]);
+    const cleared = await expectOk(
+      await setSessionPrDependency(path, delivery.url, null),
+    );
+    expect(cleared.createdAt).toBe(delivery.createdAt);
+    expect(
+      mergeSessionPrLists([cleared], [bound])[0]?.dependsOnPrs,
+    ).toBeUndefined();
+    expect(
+      mergeSessionPrLists([bound], [cleared])[0]?.dependsOnPrs,
+    ).toBeUndefined();
+    const sameDependencyTime = '2026-12-29T00:00:00.000Z';
+    const edgeHalf = {
+      ...delivery,
+      dependsOnPrs: [upstream],
+      dependsOnPrsUpdatedAt: sameDependencyTime,
+    };
+    const clearHalf = {
+      ...delivery,
+      dependsOnPrsUpdatedAt: sameDependencyTime,
+    };
+    expect(
+      mergeSessionPrLists([clearHalf], [edgeHalf])[0]?.dependsOnPrs,
+    ).toEqual([upstream]);
+    expect(
+      mergeSessionPrLists([edgeHalf], [clearHalf])[0]?.dependsOnPrs,
+    ).toEqual([upstream]);
+    const reviewWithMarker = {
+      ...delivery,
+      createdAt: '2026-01-02T00:00:00Z',
+      source: 'review' as const,
+      dependsOnPrsUpdatedAt: '2026-12-30T00:00:00.000Z',
+    };
+    expect(
+      mergeSessionPrLists([older], [reviewWithMarker])[0]?.dependsOnPrs,
+    ).toEqual([upstream]);
+    const fixedRole = { ...delivery, role: 'fix' as const };
+    expect(
+      mergeSessionPrLists([fixedRole], [delivery])[0]?.role,
+    ).toBeUndefined();
+    expect(
+      mergeSessionPrLists([delivery], [fixedRole])[0]?.role,
+    ).toBeUndefined();
+  });
+
+  it('clears a stored edge when a role demotion lands', async () => {
+    await writeSessionPrs(path, [
+      { ...delivery, dependsOnPrs: [upstream] },
+      sibling,
+    ]);
+    const afterUpsert = await upsertSessionPr(path, {
+      number: delivery.number,
+      url: delivery.url,
+      role: 'verify',
+    });
+    expect(
+      afterUpsert.find((pr) => pr.number === delivery.number),
+    ).toMatchObject({ role: 'verify' });
+    expect(
+      afterUpsert.find((pr) => pr.number === delivery.number)?.dependsOnPrs,
+    ).toBeUndefined();
+
+    await writeSessionPrs(path, [
+      { ...delivery, dependsOnPrs: [upstream] },
+      sibling,
+    ]);
+    const result = await upsertSessionPrs(path, [
+      { number: delivery.number, url: delivery.url, role: 'review' },
+    ]);
+    expect(
+      result.prs.find((pr) => pr.number === delivery.number),
+    ).toMatchObject({ role: 'review' });
+    expect(
+      result.prs.find((pr) => pr.number === delivery.number)?.dependsOnPrs,
+    ).toBeUndefined();
+  });
+
+  it('records malformed and non-delivery edges in droppedSnapshots on read', async () => {
+    const cases: ReadonlyArray<[Record<string, unknown>, string[]]> = [
+      [
+        { ...delivery, dependsOnPrs: [{ ...upstream, number: 4 }] },
+        ['dependsOnPrs'],
+      ],
+      [
+        { ...delivery, role: 'review' as const, dependsOnPrs: [upstream] },
+        ['dependsOnPrs'],
+      ],
+      [
+        { ...delivery, source: 'review' as const, dependsOnPrs: [upstream] },
+        ['dependsOnPrs'],
+      ],
+      [{ ...delivery, dependsOnPrsUpdatedAt: 123 }, ['dependsOnPrsUpdatedAt']],
+      [
+        {
+          ...delivery,
+          dependsOnPrs: [{ ...upstream, number: 4 }],
+          dependsOnPrsUpdatedAt: '2026-01-02T00:00:00.000Z',
+        },
+        ['dependsOnPrs', 'dependsOnPrsUpdatedAt'],
+      ],
+      [
+        {
+          ...delivery,
+          role: 'review' as const,
+          dependsOnPrsUpdatedAt: '2026-01-02T00:00:00.000Z',
+        },
+        ['dependsOnPrsUpdatedAt'],
+      ],
+    ];
+    for (const [bad, fields] of cases) {
+      await writeFile(path, JSON.stringify({ prs: [bad, sibling] }));
+      const detailed = await readSessionPrsDetailed(path);
+      expect(detailed.status).toBe('ok');
+      if (detailed.status !== 'ok') continue;
+      expect(detailed.prs).toEqual([
+        { ...bad, dependsOnPrs: undefined, dependsOnPrsUpdatedAt: undefined },
+        sibling,
+      ]);
+      expect(detailed.prs[0]).not.toHaveProperty('dependsOnPrs');
+      expect(detailed.prs[0]).not.toHaveProperty('dependsOnPrsUpdatedAt');
+      expect(detailed.droppedSnapshots?.[0]).toMatchObject({
+        number: delivery.number,
+        fields,
+      });
+    }
+  });
+});

@@ -75,6 +75,7 @@ import {
   SESSION_PR_LIST_LIMIT,
   canonicalSessionPrUrl,
   readSessionPrsDetailed,
+  sessionPrSourceAuthority,
   toSessionPrInfo,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { readWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
@@ -1409,8 +1410,10 @@ function sidecarToPrInfos(sidecar: readonly SessionPr[]): SessionPrInfo[] {
  * a shell-hook write lands after a GitDialog bind. For `state`, `issues` and
  * `activity` the persisted sidecar wins: the refresh timer rewrites them there, while
  * the live entry is frozen at bind-time — and only for the same PR (same
- * canonical url), whose live spelling (a query, a trailing slash) is kept.
- * A same-numbered entry at a DIFFERENT canonical url is another PR: the
+ * canonical url), whose live spelling (a query, a trailing slash) is kept
+ * unless an explicit dependency edge is published: the wire guard rejects a
+ * non-canonical URL beside an edge, so the sidecar's canonical URL replaces
+ * it in that case. A same-numbered entry at a DIFFERENT canonical url is another PR: the
  * sidecar-only writers (the shell hook, backfill) re-bind without touching
  * the live entry, so the persisted binding wins wholesale and no stale live
  * field survives; when a hand-edited sidecar holds two same-numbered
@@ -1450,21 +1453,43 @@ function mergeSummaryPrs(
     if (!samePr && matchedTwinExists) continue;
     if (consumedLive.has(p.number)) continue;
     consumedLive.add(p.number);
-    ordered.push(
-      samePr
-        ? {
-            ...liveEntry,
-            ...(p.state ? { state: p.state } : {}),
-            ...(p.activity ? { activity: p.activity } : {}),
-            ...(p.issues ? { issues: p.issues } : {}),
-            // Daemon-derived like activity and issues: the sweep writes them
-            // to the sidecar only, so a live binding that never carried them
-            // must still publish what the sweep learned.
-            ...(p.headRefName ? { headRefName: p.headRefName } : {}),
-            ...(p.baseRefName ? { baseRefName: p.baseRefName } : {}),
-          }
-        : p,
-    );
+    if (samePr) {
+      const liveBase = { ...liveEntry };
+      delete liveBase.dependsOnPrs;
+      const effectiveSource =
+        p.source !== undefined &&
+        sessionPrSourceAuthority(p.source) >
+          sessionPrSourceAuthority(liveEntry.source)
+          ? p.source
+          : liveEntry.source;
+      const includeDependencies =
+        p.dependsOnPrs !== undefined &&
+        (effectiveSource === 'create' || effectiveSource === 'worktree') &&
+        liveEntry.role !== 'review' &&
+        liveEntry.role !== 'verify';
+      ordered.push({
+        ...liveBase,
+        ...(includeDependencies
+          ? {
+              dependsOnPrs: p.dependsOnPrs,
+              // The wire guard requires the canonical pull URL beside an
+              // edge; a non-canonical live spelling would drop the binding.
+              url: p.url,
+              source: effectiveSource,
+            }
+          : {}),
+        ...(p.state ? { state: p.state } : {}),
+        ...(p.activity ? { activity: p.activity } : {}),
+        ...(p.issues ? { issues: p.issues } : {}),
+        // Daemon-derived like activity and issues: the sweep writes them
+        // to the sidecar only, so a live binding that never carried them
+        // must still publish what the sweep learned.
+        ...(p.headRefName ? { headRefName: p.headRefName } : {}),
+        ...(p.baseRefName ? { baseRefName: p.baseRefName } : {}),
+      });
+    } else {
+      ordered.push(p);
+    }
   }
   for (const liveEntry of live) {
     // Gate on the PERSISTED size: eviction only happens at the cap, so

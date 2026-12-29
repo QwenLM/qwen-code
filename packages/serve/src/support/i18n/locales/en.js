@@ -1662,12 +1662,12 @@ export default {
     'No managed auto-memory entries matched: {{query}}',
   'Bind a GitHub pull request to this session':
     'Bind a GitHub pull request to this session',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Usage: /pr [number | url | ~number | unbind <number | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'No PRs bound to this session.': 'No PRs bound to this session.',
   'Bound PRs: {{list}}': 'Bound PRs: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -3369,4 +3369,17 @@ export default {
     'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.',
   'advisory context only; use /permissions for enforced rules':
     'advisory context only; use /permissions for enforced rules',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'PR dependency set: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}': 'PR dependency cleared: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'PR dependencies are supported only for GitHub HTTPS pull request URLs.',
+  'A PR cannot depend on itself.': 'A PR cannot depend on itself.',
+  'Cannot set a dependency on a review or verify PR.':
+    'Cannot set a dependency on a review or verify PR.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'Multiple bindings match PR #{{number}}; cannot choose a dependency target.',
+  'Failed to update PR dependency: {{message}}':
+    'Failed to update PR dependency: {{message}}',
+  'Failed to update PR dependency.': 'Failed to update PR dependency.',
 };

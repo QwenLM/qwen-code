@@ -250,7 +250,8 @@ function mergeSingleSessionPr(
 
   return toSessionPrInfo({
     number: live.number,
-    url: live.url,
+    url: sidecar.dependsOnPrs ? sidecar.url : live.url,
+    dependsOnPrs: sidecar.dependsOnPrs,
     ...(state !== undefined ? { state } : {}),
     ...(source !== undefined ? { source } : {}),
     ...(activity !== undefined ? { activity } : {}),

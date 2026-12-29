@@ -696,6 +696,7 @@ import { focusIfFocusLost, useGoalFocusFallback } from './utils/goalFocus';
 import {
   canRunDirectPrCommand,
   dispatchDirectPrCommand,
+  isBuiltinPrCommand,
 } from './utils/pr-command';
 import {
   McpAppHostContext,
@@ -23585,17 +23586,23 @@ export function App({
           if (
             cmd === 'pr' &&
             Boolean(connectionRef.current.sessionId) &&
+            isBuiltinPrCommand(connectionRef.current.commands) &&
+            hasCommandAttachments
+          ) {
+            pushToast('error', t('prCommand.attachmentsUnsupported'));
+            return false;
+          }
+          if (
+            cmd === 'pr' &&
+            Boolean(connectionRef.current.sessionId) &&
             canRunDirectPrCommand({
+              rawArgs: text.slice(match[0].length),
               sessionContextKind: effectiveSessionContext?.kind,
               workspaceCwd:
                 connectionRef.current.workspaceCwd ?? gitDiffWorkspaceCwd,
               commands: connectionRef.current.commands,
             })
           ) {
-            if (hasCommandAttachments) {
-              pushToast('error', t('prCommand.attachmentsUnsupported'));
-              return false;
-            }
             const targetSessionId = connectionRef.current.sessionId;
             const targetWorkspaceCwd =
               connectionRef.current.workspaceCwd ?? gitDiffWorkspaceCwd;
@@ -30062,9 +30069,16 @@ export function App({
                   onOpenAddWorkspace={
                     dynamicWorkspaceRegistrationSupported ||
                     hasRemoteWorkspaceLocation ||
-                    Boolean(managedAgentProvider?.workspaceBinding?.createWorkspace)
+                    Boolean(
+                      managedAgentProvider?.workspaceBinding?.createWorkspace,
+                    )
                       ? handleOpenExistingWorkspace
                       : undefined
+                  }
+                  newWorkspaceLabeled={
+                    managedMode &&
+                    managedSidebarSnapshot?.canCreateWorkspace &&
+                    Boolean(managedAgentProvider?.workspaceBinding?.createWorkspace)
                   }
                   workspaces={workspaces}
                   lockedWorkspaceCwd={lockedWorkspaceCwd}

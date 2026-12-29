@@ -1199,12 +1199,12 @@ export default {
     'Keine verwalteten Auto-Speicher-Einträge gefunden: {{query}}',
   'Bind a GitHub pull request to this session':
     'GitHub-Pull-Request an diese Sitzung binden',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url> | depends <delivery-url> <upstream-url|clear>]',
   'No PRs bound to this session.': 'An diese Sitzung sind keine PRs gebunden.',
   'Bound PRs: {{list}}': 'Gebundene PRs: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Ungültiger PR-Verweis. Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
+    'Ungültiger PR-Verweis. Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url> | depends <delivery-url> <upstream-url|clear>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'PR #{{number}} konnte über gh nicht aufgelöst werden. Geben Sie stattdessen die vollständige PR-URL an.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -2627,4 +2627,20 @@ export default {
     'Leertaste oder d zum Umschalten · Esc zum Zurückgehen',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'Um Hooks hinzuzufügen oder zu ändern, bearbeiten Sie settings.json direkt oder fragen Sie Qwen Code.',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'PR-Abhängigkeit gesetzt: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}':
+    'PR-Abhängigkeit entfernt: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'PR-Abhängigkeiten werden nur für GitHub-HTTPS-Pull-Request-URLs unterstützt.',
+  'A PR cannot depend on itself.':
+    'Ein PR kann nicht von sich selbst abhängen.',
+  'Cannot set a dependency on a review or verify PR.':
+    'Für einen Review- oder Verify-PR kann keine Abhängigkeit gesetzt werden.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'Mehrere Bindungen entsprechen PR #{{number}}; kein Abhängigkeitsziel auswählbar.',
+  'Failed to update PR dependency: {{message}}':
+    'PR-Abhängigkeit konnte nicht aktualisiert werden: {{message}}',
+  'Failed to update PR dependency.':
+    'PR-Abhängigkeit konnte nicht aktualisiert werden.',
 };
