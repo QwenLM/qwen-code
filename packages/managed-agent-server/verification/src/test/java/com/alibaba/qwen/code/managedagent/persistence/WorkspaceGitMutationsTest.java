@@ -14,6 +14,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.TransactionSystemException;
+import org.springframework.transaction.support.DefaultTransactionStatus;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.file.Path;
@@ -41,6 +43,9 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
     private String fault = "";
     private String previewPath = "a b";
     private String operationId;
+    private Execution active;
+    private int begins;
+    private int ends;
 
     @Override
     StorageIdentityReader identities() {
@@ -49,7 +54,21 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
 
     @BeforeEach
     void setupGit() throws Exception {
-        var manager = new DataSourceTransactionManager(jdbc.getDataSource());
+        var manager = new DataSourceTransactionManager(jdbc.getDataSource()) {
+            @Override
+            protected void doCommit(DefaultTransactionStatus status) {
+                if (active != null && (fault.equals("rollback") || fault.equals("lostClaim"))) {
+                    assertThat(holder()).isEqualTo(active.operationId());
+                    assertThat(journal.get("tenant", "actor", active.operationId()).state()).isEqualTo("running");
+                    if (fault.equals("lostClaim")) {
+                        super.doCommit(status);
+                    }
+                    throw new TransactionSystemException("claim commit interrupted");
+                }
+                super.doCommit(status);
+            }
+        };
+        manager.setRollbackOnCommitFailure(true);
         var access = new WorkspaceGitAccess(files, registry, guard, jdbc, manager, (binding, physical) -> {
             if (fault.equals("beforeAdmission") || fault.equals("beforeDispatch") && operationId != null
                     || fault.equals("afterDispatch") && runs > 0) {
@@ -105,6 +124,30 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
     }
 
     @Override
+    public Execution begin(String id, long generation, Host host, WorkspaceGitAccess.Target target) {
+        assertThat(active).isNull();
+        assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+        assertThat(holder()).isNull();
+        assertThat(journal.get("tenant", "actor", id).state()).isEqualTo("pending");
+        assertThat(target.root()).isEqualTo(repo);
+        String executionId = Integer.toHexString(++begins).repeat(32);
+        active = new Execution(fault.equals("wrongOperation") ? "f".repeat(32) : id,
+                fault.equals("wrongGeneration") ? generation + 1 : generation,
+                fault.equals("badExecution") ? "invalid" : executionId,
+                fault.equals("wrongBoot") ? new Host(host.hostId(), "other") : host,
+                fault.equals("prebound") ? "domain" : null);
+        return active;
+    }
+
+    @Override
+    public void end(Execution claim) {
+        assertThat(claim).isSameAs(active);
+        assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+        active = null;
+        ends++;
+    }
+
+    @Override
     public Map<String, Object> inspect(WorkspaceGitAccess.Target target, Map<String, Object> input) {
         assertThat(target.root()).isEqualTo(repo);
         assertThat(input).containsOnlyKeys("operation");
@@ -135,6 +178,7 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
 
     @Override
     public Plan prepare(Execution claim, Path root, Map<String, Object> input) {
+        assertThat(claim).isSameAs(active);
         operationId = claim.operationId();
         assertThat(holder()).isEqualTo(operationId);
         assertThat(checks).isOne();
@@ -159,6 +203,8 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         assertThat(current.generation()).isOne();
         assertThat(current.state()).isEqualTo("running");
         var facts = (Map<?, ?>) current.data().get("evidence");
+        assertThat(facts.get("executionId")).isEqualTo(active.executionId());
+        assertThat(execution).isEqualTo(new Execution(operationId, 1, active.executionId(), host(), "domain"));
         assertThat(facts.get("isolationId")).isEqualTo("domain");
         assertThat(facts.get("before")).isEqualTo(snapshot(input.get("operation"), VERSION));
         assertThat(facts.get("intended")).isEqualTo(snapshot(input.get("operation"), OTHER));
@@ -179,6 +225,7 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
 
     @Override
     public Map<String, Object> proof(Execution execution) {
+        assertThat(execution.executionId()).isEqualTo(active.executionId());
         var proof = new HashMap<String, Object>();
         proof.put("operationId", execution.operationId());
         proof.put("generation", execution.generation());
@@ -258,6 +305,8 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
             });
         }
         assertThat(holder()).isEqualTo(operationId);
+        assertThat(begins).isOne();
+        assertThat(ends).isOne();
         assertThat(runs).isOne();
         assertThat(observations).isEqualTo(Set.of("ambiguous", "partial", "lateDrift", "wrongReply").contains(mode) ? 1 : 0);
     }
@@ -300,6 +349,48 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         }
         assertThat(runs).isZero();
         assertThat(observations).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"wrongOperation", "wrongGeneration", "badExecution", "wrongBoot", "prebound"})
+    void endsInvalidWitnessBeforeClaim(String mode) {
+        var request = request("stage");
+        fault = mode;
+        refused(request, 503);
+        assertThat(ends).isOne();
+        assertThat(holder()).isNull();
+        assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace_git_journal", String.class)).isEqualTo("pending");
+        assertThat(runs).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"rollback", "lostClaim"})
+    void endsWitnessEvenWhenClaimCommitThrows(String mode) {
+        var request = request("stage");
+        fault = mode;
+        refused(request, 503);
+        assertThat(ends).isOne();
+        assertThat(runs).isZero();
+        String id = jdbc.queryForObject("SELECT operation_id FROM ma_workspace_git_journal", String.class);
+        var entry = journal.get("tenant", "actor", id);
+        fault = "";
+        if (mode.equals("rollback")) {
+            assertThat(holder()).isNull();
+            assertThat(entry.state()).isEqualTo("pending");
+            assertThat(entry.generation()).isZero();
+            assertThat(handle(request)).containsEntry("operation", "stage");
+            assertThat(begins).isEqualTo(2);
+            assertThat(ends).isEqualTo(2);
+            assertThat(runs).isOne();
+        } else {
+            assertThat(holder()).isEqualTo(id);
+            assertThat(entry.state()).isEqualTo("running");
+            assertThat(((Map<?, ?>) entry.data().get("evidence")).get("executionId")).isEqualTo("1".repeat(32));
+            assertThatThrownBy(() -> handle(request)).isInstanceOfSatisfying(RuntimeBrokerException.class,
+                    error -> assertThat(error.getCode()).isEqualTo("workspace_busy"));
+            assertThat(begins).isOne();
+            assertThat(runs).isZero();
+        }
     }
 
     @ParameterizedTest

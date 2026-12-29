@@ -10,7 +10,9 @@
 
 `WorkspaceGitMutationsWire` validates closed requests and replies, hashes canonical input via the caller and strips routing fields before worker calls. `WorkspaceGitMutations` authorizes before V15 admission, including replay. Reads recheck before returning a target. Preserve retryable access refusals such as `workspace_busy` before admission and on read recheck. A busy replay does not release a blocked operation's fence or dispatch again. Writes bind intent to physical storage, common repository and worktree. A repeated success returns only the version and head as data; a changed digest cannot reuse the request ID.
 
-Claim and fence acquisition share a transaction. Outside SQL transactions, inspect versions under the exact operation, generation and execution holder. Persist read-only before/intended predictions, recheck authorization and record isolation before a single dispatch. The trusted Runner must recheck capabilities before reservation and versions at write time.
+Before acquiring the fence, `Runner.begin(operationId, generation, host, target)` opens a fresh thread-bound witness. Validate the operation, generation, host and boot, the witness-minted 32-digit lowercase hexadecimal execution ID and absence of isolation. Only this identity goes into the journal, dispatch and stop proof. Never reconstruct a witness from stored data. The separate fence token is only for holder checks and release.
+
+Claim and fence acquisition share a transaction. Always end the original attempt on the same thread, including validation and commit failures. Rollback leaves a pending entry that requires a fresh attempt; loss of a successful commit acknowledgement leaves the running entry fenced without dispatch. Outside SQL transactions, inspect versions under the exact holder. Persist read-only before/intended predictions, recheck authorization and record isolation before a single dispatch. The trusted Runner must recheck capabilities before reservation and versions at write time.
 
 A reply cannot prove termination. Require independent journal verification of `notDispatched` before early failure or `exited` for the sealed tree before observing actual state. Recheck the holder around observation. Only matching success and intended state, or explicit refusal and unchanged state, allow atomic settlement and release. Uncertainty retains exclusion, even if persistence fails and the row remains running. This can require manual reconciliation.
 
@@ -18,7 +20,7 @@ A reply cannot prove termination. Require independent journal verification of `n
 
 Match D23 at admission and on worker replies. Count Unicode code points for commit messages (8,192), identity names (128) and index paths (1,024). Preview, stage, unstage and journal admission share `indexPath`; legacy Git reads still count UTF-16 units. Reject malformed strings and whitespace-only messages, branch labels and upstreams, including non-breaking spaces and BOM. Only refs reads allow dotted remote names up to 254 characters without `..`; remote writes keep the strict 64-character grammar.
 
-D20 and D21 bind the same context digest, physical storage, common repository, checkout, operation, generation and execution. A transient access failure before admission is retryable; after claim it cannot bypass stop verification. D29b does not dispatch `switchBranch` and treats worker conflicts after dispatch as uncertain. Production wiring must supply exclusive-writer checks and an independent stop verifier.
+D20 and D21 bind the same context digest, physical storage, common repository, checkout, operation, generation and fence token. A transient access failure before admission is retryable; after claim it cannot bypass stop verification. D29b does not dispatch `switchBranch` and treats worker conflicts after dispatch as uncertain. Production wiring must supply exclusive-writer checks and an independent stop verifier.
 
 ## Acceptance
 

@@ -26,6 +26,8 @@ public final class WorkspaceGitMutations {
     /**
      * Trusted LOCAL adapter. Require workspaceGitIndex:1 or workspaceGitRefs:1 on the selected worker,
      * including reads. Only input goes on the wire; bind root and cancellation out of band. Never retry.
+     * begin opens a fresh thread-bound witness and returns its own execution ID without isolation.
+     * Never rebuild a witness from the journal. end closes the original attempt even if the claim fails.
      * inspect and prepare are read-only and synchronous (no surviving writers). prepare reserves a fresh
      * empty isolation domain and predicts exact W3 snapshots: head OID and SHA-256 symbolicRef/index/files/refs/config.
      * Refuse if prediction is impossible. No process may start in that domain until run.
@@ -37,8 +39,8 @@ public final class WorkspaceGitMutations {
     public interface Runner {
         Host host();
         Map<String, Object> inspect(Target target, Map<String, Object> input);
-        default void begin(Execution claim, Target target) { }
-        default void end(Execution claim) { }
+        Execution begin(String operationId, long generation, Host host, Target target);
+        void end(Execution claim);
         Plan prepare(Execution claim, Path root, Map<String, Object> input);
         Completion run(Execution execution, Path root, Map<String, Object> input);
         Map<String, Object> proof(Execution execution);
@@ -128,30 +130,34 @@ public final class WorkspaceGitMutations {
     private Entry execute(Entry pending, Target target, WorkspaceGitMutationsWire wire) {
         Host host = runner.host();
         long generation = pending.generation() + 1;
-        var claim = new AtomicReference<Entry>();
-        String id = fence.acquire(target.binding(), target.physicalId(), target.commonId(), target.worktreeId(),
-                pending.operationId(), generation, execution -> {
-                    Entry started = journal.move(pending, "running", Map.of("executionId", execution,
-                            "hostId", host.hostId(), "bootId", host.bootId()), NO_EFFECT);
-                    if (started.generation() != generation) {
-                        throw conflict();
-                    }
-                    claim.set(started);
-                });
-        var start = new Execution(pending.operationId(), generation, id, host, null);
-        runner.begin(start, target);
+        Execution start = runner.begin(pending.operationId(), generation, host, target);
         try {
-            return dispatch(claim.get(), target, wire, start);
+            if (start == null || !pending.operationId().equals(start.operationId()) || generation != start.generation()
+                    || host == null || !host.equals(start.host()) || start.isolationId() != null
+                    || start.executionId() == null || !start.executionId().matches("[0-9a-f]{32}")) {
+                throw unavailable();
+            }
+            var claim = new AtomicReference<Entry>();
+            String fenceId = fence.acquire(target.binding(), target.physicalId(), target.commonId(), target.worktreeId(),
+                    pending.operationId(), generation, ignored -> {
+                        Entry started = journal.move(pending, "running", Map.of("executionId", start.executionId(),
+                                "hostId", host.hostId(), "bootId", host.bootId()), NO_EFFECT);
+                        if (started.generation() != generation) {
+                            throw conflict();
+                        }
+                        claim.set(started);
+                    });
+            return dispatch(claim.get(), target, wire, start, fenceId);
         } finally {
             runner.end(start);
         }
     }
 
-    private Entry dispatch(Entry current, Target target, WorkspaceGitMutationsWire wire, Execution start) {
+    private Entry dispatch(Entry current, Target target, WorkspaceGitMutationsWire wire, Execution start, String fenceId) {
         String tenant = current.tenant();
         String actor = current.actor();
         Runnable recheck = () -> access.recheckHeld(tenant, actor, wire.locator, wire.operation,
-                target.target(), start.operationId(), start.generation(), start.executionId());
+                target.target(), start.operationId(), start.generation(), fenceId);
         Plan plan;
         try {
             recheck.run();
@@ -161,7 +167,7 @@ public final class WorkspaceGitMutations {
             current = journal.move(current, "running", Map.of("before", plan.before(), "intended", plan.intended()), NO_EFFECT);
             recheck.run();
         } catch (RuntimeException rejection) {
-            return reject(current, start, target);
+            return reject(current, start, target, fenceId);
         }
         var execution = new Execution(start.operationId(), start.generation(), start.executionId(), start.host(), plan.isolationId());
         current = journal.move(current, "running", Map.of("isolationId", execution.isolationId()), NO_EFFECT);
@@ -186,10 +192,10 @@ public final class WorkspaceGitMutations {
             journal.move(current, "blocked", observations, NO_EFFECT);
             throw conflict();
         }
-        return settle(current, execution, target, success ? "succeeded" : "failed", observations);
+        return settle(current, fenceId, target, success ? "succeeded" : "failed", observations);
     }
 
-    private Entry reject(Entry current, Execution start, Target target) {
+    private Entry reject(Entry current, Execution start, Target target, String fenceId) {
         Map<String, Object> proof;
         try {
             proof = verified(current, start, "notDispatched");
@@ -197,7 +203,7 @@ public final class WorkspaceGitMutations {
             journal.move(current, "blocked", Map.of(), NO_EFFECT);
             throw conflict();
         }
-        return settle(current, start, target, "failed", Map.of("proof", proof));
+        return settle(current, fenceId, target, "failed", Map.of("proof", proof));
     }
 
     private Map<String, Object> verified(Entry entry, Execution execution, String kind) {
@@ -209,10 +215,10 @@ public final class WorkspaceGitMutations {
         return proof;
     }
 
-    private Entry settle(Entry current, Execution execution, Target target, String state, Map<String, Object> evidence) {
+    private Entry settle(Entry current, String fenceId, Target target, String state, Map<String, Object> evidence) {
         var result = new AtomicReference<Entry>();
         fence.release(target.binding(), target.physicalId(), target.commonId(), target.worktreeId(), current.operationId(),
-                current.generation(), execution.executionId(), () -> result.set(journal.move(current, state, evidence, NO_EFFECT)));
+                current.generation(), fenceId, () -> result.set(journal.move(current, state, evidence, NO_EFFECT)));
         return result.get();
     }
 }
