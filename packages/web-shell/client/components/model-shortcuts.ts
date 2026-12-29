@@ -184,7 +184,9 @@ export function useModelShortcuts(
       items.push({
         ...item,
         section,
-        accessibleName: duplicateLabels.has(item.label) ? item.id : undefined,
+        accessibleName: duplicateLabels.has(item.label)
+          ? item.hostModelId || item.id
+          : undefined,
         toggleFavorite: item.disabled ? undefined : () => update(key, id, true),
       });
     };

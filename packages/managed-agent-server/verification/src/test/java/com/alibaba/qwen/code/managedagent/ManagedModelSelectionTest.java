@@ -497,7 +497,7 @@ class ManagedModelSelectionTest {
         var scoped = json.readTree("{\"workspaceId\":\"ws\",\"selection\":{\"modelId\":\"b\"}}");
         var empty = json.createObjectNode();
         var scope = json.createObjectNode().put("workspaceId", "ws");
-        assertCode(() -> controller.update(owner, personal), "invalid_reasoning_effort");
+        assertCode(() -> controller.update(owner, personal), "unsupported_feature");
         when(harness.supportsReasoningEffort()).thenReturn(true);
         controller.update(owner, personal);
         controller.update(owner, scoped);
@@ -522,7 +522,7 @@ class ManagedModelSelectionTest {
         assertCode(() -> controller.update(owner, missing), "unsupported_model");
         assertCode(() -> controller.update(owner, json.createObjectNode().putNull("selection")), "invalid_request");
         assertCode(() -> controller.update(owner, json.createObjectNode().put("actorId", "other")), "invalid_request");
-        assertCode(() -> controller.update(owner, wrongEffort), "invalid_reasoning_effort");
+        assertCode(() -> controller.update(owner, wrongEffort), "unsupported_reasoning_effort");
         assertThat(controller.query(owner, scope).getBody()).isEqualTo(saved);
         controller.update(owner, json.readTree("{\"selection\":{\"modelId\":\"b\"}}"));
         assertThat(controller.update(owner, scope).getBody()).containsEntry("user", Map.of("modelId", "b"))

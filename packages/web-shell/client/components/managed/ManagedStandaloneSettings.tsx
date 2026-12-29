@@ -7,7 +7,6 @@ import {
   useI18n,
   type WebShellLanguage,
 } from '../../i18n';
-import { useReadAloud } from '../../read-aloud/read-aloud-controller';
 import { ReadAloudSettingsRow } from '../../read-aloud/ReadAloudSettingsRow';
 import { AppearanceSettings } from '../../themes/AppearanceSettings';
 import { FontSizeSettingsControl } from '../../typography/FontSizeSettingsControl';
@@ -42,7 +41,6 @@ export default function ManagedStandaloneSettings({
   onLanguageChange: (language: WebShellLanguage) => void;
 }) {
   const { t, language } = useI18n();
-  const { supported } = useReadAloud();
   const draft = useContext(ManagedSettingsDraftContext);
   const [category, setCategory] = useState('UI');
   const [search, setSearch] = useState('');
@@ -104,7 +102,8 @@ export default function ManagedStandaloneSettings({
               setSearch('');
               setCategory(next);
             };
-            if (next === 'Model' || !draft) action();
+            if ((next === category && !search) || next === 'Model' || !draft)
+              action();
             else draft.guardNavigation(action);
           }}
         />
@@ -141,7 +140,7 @@ export default function ManagedStandaloneSettings({
                 {matches('fontSize') && <FontSizeSettingsControl />}
                 {matches('chatNoiseMode') && <ChatNoiseModeSettingsRow />}
                 {matches('arrowKeyHistory') && <ArrowKeyHistorySettingsRow />}
-                {supported && matches('readAloud') && <ReadAloudSettingsRow />}
+                {matches('readAloud') && <ReadAloudSettingsRow />}
               </>
             )}
           </FieldGroup>

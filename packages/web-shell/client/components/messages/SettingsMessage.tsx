@@ -490,6 +490,7 @@ export function SettingsMessage({
         // link to the current category: there is nothing to switch or discard.
         appliedInitialCategoryRef.current = initialCategory;
         promptedInitialCategoryRef.current = undefined;
+        scopeBeforeNavigationRef.current = undefined;
         return;
       }
       if (promptedInitialCategoryRef.current === initialCategory) return;
@@ -515,6 +516,15 @@ export function SettingsMessage({
       return;
     }
     if (!categories.some((category) => category.id === activeCategory)) {
+      if (
+        initialScope &&
+        initialScope !== scope &&
+        buildCategories(resolveScope(initialScope)).some(
+          (category) => category.id === activeCategory,
+        )
+      ) {
+        return;
+      }
       const preferred =
         initialCategory &&
         categories.some((category) => category.id === initialCategory)
@@ -527,10 +537,14 @@ export function SettingsMessage({
     }
   }, [
     activeCategory,
+    buildCategories,
     categories,
     guardNavigation,
     initialCategory,
+    initialScope,
     onNavigationChange,
+    resolveScope,
+    scope,
     showInitialLoading,
   ]);
 
@@ -958,7 +972,26 @@ export function SettingsMessage({
     };
     if (modelDirtyRef.current) {
       promptedFocusNonceRef.current = focusRequest.nonce;
-      guardNavigation(apply);
+      const previousScope =
+        scopeBeforeNavigationRef.current ??
+        (initialScope && resolveScope(initialScope) !== scope
+          ? scope
+          : undefined);
+      const categoryGuardPending =
+        Boolean(initialCategory) &&
+        initialCategory !== appliedInitialCategoryRef.current;
+      const cancelFocus =
+        !categoryGuardPending && previousScope
+          ? () => {
+              scopeBeforeNavigationRef.current = undefined;
+              setScope(previousScope);
+              onNavigationChange?.({
+                ...(initialCategory ? { category: initialCategory } : {}),
+                scope: previousScope,
+              });
+            }
+          : undefined;
+      guardNavigation(apply, cancelFocus);
       return;
     }
     apply();
@@ -968,7 +1001,9 @@ export function SettingsMessage({
     guardNavigation,
     initialCategory,
     initialScope,
+    onNavigationChange,
     resolveScope,
+    scope,
   ]);
 
   const showAutofixPrCard =

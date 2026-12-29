@@ -24,6 +24,8 @@ export function matchesManagedDefaults(
     t('settings.models.sessionDefaults'),
     t('settings.label.serve.newSessionModel'),
     t('settings.label.serve.newSessionEffort'),
+    t('settings.description.serve.newSessionModel'),
+    t('settings.description.serve.newSessionEffort'),
     'serve.newSessionModel',
     'serve.newSessionEffort',
   ].some((label) => label.toLowerCase().includes(query.trim().toLowerCase()));
@@ -198,7 +200,8 @@ function Preferences({
         if (signal.aborted) return;
         setStatus(
           isUnsupportedModelPreferencesError(error) &&
-            (!workspaceId || !supportedRef.current)
+            !workspaceId &&
+            !supportedRef.current
             ? 'unsupported'
             : 'failed',
         );
@@ -472,7 +475,14 @@ function Preferences({
                   size="sm"
                   variant="outline"
                   disabled={locked}
-                  onClick={() => void save()}
+                  onClick={() => {
+                    const reset = () => void save();
+                    if (draft && draftController) {
+                      draftController.guardNavigation(reset);
+                    } else {
+                      reset();
+                    }
+                  }}
                 >
                   {t('settings.modelPreferences.inherit')}
                 </Button>

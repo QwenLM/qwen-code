@@ -11884,6 +11884,15 @@ export function App({
       // split request: keep its requested panes' restored usage tabs, but
       // still sweep orphans from other sessions.
       const requested = new Set(externalSplitSignature.split('\0'));
+      for (const id of splitSessionIds) {
+        if (id) requested.add(id);
+      }
+      const suppressed = suppressSplitRevertGuardRef.current;
+      if (suppressed) {
+        for (const id of suppressed.split('\0')) {
+          if (id) requested.add(id);
+        }
+      }
       const orphans = Array.from(
         new Set(
           artifactPanelTabsRef.current.flatMap((tab) =>
@@ -19838,7 +19847,7 @@ export function App({
       const switchAction = () => {
         void switchWorkspace(cwd, acceptedWorkspaces);
       };
-      if (!changesTarget) {
+      if (!changesTarget || current.sessionId) {
         switchAction();
         return;
       }
@@ -21091,16 +21100,12 @@ export function App({
           (entry) => entry.primary && entry.trusted !== false,
         )?.cwd;
       if (!targetWorkspaceCwd) return false;
-      return runOrBlock<Promise<boolean>>(
-        () =>
-          createNewSession(
-            { kind: 'workspace', cwd: targetWorkspaceCwd },
-            { gitIntent: { mode: 'worktree' } },
-          ),
-        Promise.resolve(false),
+      return createNewSession(
+        { kind: 'workspace', cwd: targetWorkspaceCwd },
+        { gitIntent: { mode: 'worktree' } },
       );
     },
-    [createNewSession, lockedWorkspaceCwd, runOrBlock],
+    [createNewSession, lockedWorkspaceCwd],
   );
   // Clicking a card in the Session Overview panel switches the current window
   // to that session. loadSidebarSession already closes the panel, so this just
@@ -30331,20 +30336,19 @@ export function App({
                     ) {
                       return false;
                     }
-                    const start = (): Promise<boolean> | boolean => {
-                      if (managedMode && typeof workspaceCwd !== 'string') {
+                    if (managedMode && typeof workspaceCwd !== 'string') {
+                      return runOrBlock<boolean>(() => {
                         setManagedSessionId(undefined);
                         closeMobileDrawer();
                         returnToChat();
                         return true;
-                      }
-                      return createNewSession(
-                        typeof workspaceCwd === 'string'
-                          ? { kind: 'workspace', cwd: workspaceCwd }
-                          : { kind: 'inherit', leaveLive: true },
-                      );
-                    };
-                    return runOrBlock(start, false);
+                      }, false);
+                    }
+                    return createNewSession(
+                      typeof workspaceCwd === 'string'
+                        ? { kind: 'workspace', cwd: workspaceCwd }
+                        : { kind: 'inherit', leaveLive: true },
+                    );
                   }}
                   managedWorkspaces={
                     managedAgentProvider ? (
@@ -30378,10 +30382,7 @@ export function App({
                     void handleCurrentSessionRemoved({ sessionId, workspaceCwd });
                   }}
                   onNewStandaloneSession={() =>
-                    runOrBlock<Promise<boolean> | boolean>(
-                      () => createNewSession({ kind: 'global' }),
-                      false,
-                    )
+                    createNewSession({ kind: 'global' })
                   }
                   standaloneSessionsReloadToken={standaloneSessionsReloadToken}
                   onLoadSession={(

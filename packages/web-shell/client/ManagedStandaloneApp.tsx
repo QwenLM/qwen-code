@@ -5,6 +5,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -46,6 +47,7 @@ import {
 } from './components/messages/image-proxy-auth';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { hasReloadSurvivableDaemonToken } from './config/daemon';
 import { StandaloneContext } from './config/standalone';
 import { FontScaleProvider } from './typography/font-scale-context';
 import {
@@ -473,6 +475,7 @@ export function ManagedStandaloneApp({
                     options={state.gatewayOptions}
                     enableDeploymentUpgrade={state.enableDeploymentUpgrade}
                     language={language}
+                    canReload={!daemonToken || hasReloadSurvivableDaemonToken()}
                     personalWorkerRequester={
                       state.localOpsAvailable ? localOpsRequest : undefined
                     }
@@ -529,11 +532,13 @@ function ManagedGatewaySurface({
   options,
   enableDeploymentUpgrade,
   language,
+  canReload,
   personalWorkerRequester,
 }: {
   options: JavaManagedAgentProviderOptions;
   enableDeploymentUpgrade?: boolean;
   language: WebShellLanguage;
+  canReload: boolean;
   personalWorkerRequester?: WorkerGatewayRequester;
 }) {
   const [sessionId, setSessionId] = useState(selectedGatewaySession);
@@ -546,7 +551,7 @@ function ManagedGatewaySurface({
   const [chosenLanguage, setChosenLanguage] = useState<WebShellLanguage>();
   const activeLanguage = chosenLanguage ?? language;
   const t = useTranslator(activeLanguage);
-  useEffect(() => {
+  useLayoutEffect(() => {
     paintDocument(browser.theme, browser.appearance, careMode);
   }, [browser.theme, browser.appearance, careMode]);
   useEffect(() => {
@@ -572,19 +577,25 @@ function ManagedGatewaySurface({
         value={
           <ErrorBoundary
             label="managed-settings"
-            fallback={
+            fallback={(_error, reset) => (
               <div role="alert" className="space-y-2 p-4 text-sm">
                 <p>{t('managed.settingsLoadFailed')}</p>
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
-                  onClick={() => window.location.reload()}
+                  onClick={() => {
+                    if (canReload) {
+                      window.location.reload();
+                    } else {
+                      reset();
+                    }
+                  }}
                 >
-                  {t('managed.refresh')}
+                  {canReload ? t('managed.refresh') : t('common.retry')}
                 </Button>
               </div>
-            }
+            )}
           >
             <Suspense fallback={<Spinner className="m-4" />}>
               <ManagedStandaloneSettings

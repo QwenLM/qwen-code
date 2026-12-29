@@ -533,25 +533,31 @@ it('keeps a reset entry when the catalog is empty but a saved layer exists', asy
   expect(writes).toEqual([{}]);
   expect(container.querySelector('[role=status]')?.textContent).toBe('Saved');
 });
-it('treats an early missing-route 404 during the initial load as unsupported', async () => {
+it('treats an early missing-route 404 during the initial load as a workspace failure', async () => {
   const pendingUser = Promise.withResolvers<Response>();
+  let workspaceFailed = false;
   await mount(async (url, init) => {
     if (String(url).endsWith('/workspaces/query'))
       return Response.json(workspacesJson());
-    if (JSON.parse(String(init?.body)).workspaceId)
+    if (JSON.parse(String(init?.body)).workspaceId) {
+      workspaceFailed = true;
       return Response.json({ error: { code: 'not_found' } }, { status: 404 });
-    return pendingUser.promise;
+    }
+    return workspaceFailed
+      ? Response.json({ models, user })
+      : pendingUser.promise;
   });
   await settle();
   await choose(0, 'Workspace · Project');
   await settle();
-  expect(container.textContent).toContain('No models available');
-  expect(container.textContent).not.toContain(
-    'Could not load available models.',
-  );
+  expect(container.textContent).toContain('Could not load available models.');
+  expect(container.querySelectorAll('[role=combobox]')).toHaveLength(1);
   await act(async () => {
     pendingUser.resolve(Response.json({ models, user }));
   });
+  await choose(0, 'User');
+  await settle();
+  expect(container.textContent).toContain('Alpha');
 });
 it('treats an early coded workspace 404 during the initial load as a failure', async () => {
   const pendingUser = Promise.withResolvers<Response>();

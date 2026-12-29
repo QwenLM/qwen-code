@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.api;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedModelPreferenceStore;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
@@ -55,8 +56,18 @@ public class ManagedModelPreferenceController {
             }
             var option = models.stream().filter(item -> model.equals(item.modelId())).findFirst()
                     .orElseThrow(() -> new ManagedAgentException(400, "unsupported_model", "Model is unavailable."));
-            if (effort != null && (option.reasoningEfforts() == null || !option.reasoningEfforts().contains(effort))) {
-                throw new ManagedAgentException(400, "invalid_reasoning_effort", "Invalid reasoning effort.");
+            if (effort != null) {
+                if (!SessionModelConfig.isValidReasoningEffort(effort)) {
+                    throw new ManagedAgentException(400, "invalid_reasoning_effort", "Invalid reasoning effort.");
+                }
+                if (!service.queryWebShellSessionOptions(tenantId, actor, "qwen-code").reasoningEffortSupported()) {
+                    throw new ManagedAgentException(409, "unsupported_feature",
+                            "Reasoning effort selection is unavailable.");
+                }
+                if (option.reasoningEfforts() == null || !option.reasoningEfforts().contains(effort)) {
+                    throw new ManagedAgentException(400, "unsupported_reasoning_effort",
+                            "The selected model does not support the requested reasoning effort.");
+                }
             }
             store.update(tenantId, actor, workspace, model, effort);
         } else if (update) {
