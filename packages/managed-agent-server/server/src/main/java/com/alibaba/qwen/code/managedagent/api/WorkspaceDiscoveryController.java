@@ -89,11 +89,12 @@ public class WorkspaceDiscoveryController {
             @RequestBody QueryRequest request) {
         WorkspacePage page = service.list(tenant.tenantId(),
                 tenant.requireActorId(), request.cursor(), request.limit());
-        return noStore(new WebShellPage(page.data().stream()
-                .map(item -> webShellItem(tenant, item)).toList(),
-                page.defaultWorkspace() == null ? null
-                        : webShellItem(tenant, page.defaultWorkspace()), page.hasMore(),
-                page.nextCursor(), new WebShellCapabilities(true, false, creation.enabled(), true,
+        var projected = page.data().stream().map(item -> webShellItem(tenant, item)).toList();
+        WorkspaceSummary defaultWorkspace = page.defaultWorkspace() == null ? null
+                : projected.stream().filter(item -> item.workspaceId().equals(page.defaultWorkspace().workspaceId()))
+                        .findFirst().orElseGet(() -> webShellItem(tenant, page.defaultWorkspace()));
+        return noStore(new WebShellPage(projected, defaultWorkspace, page.hasMore(), page.nextCursor(),
+                new WebShellCapabilities(true, false, creation.enabled(), true,
                         creation.directorySelectionEnabled(), creation.localDirectoryImportEnabled(),
                         settings.getArtifacts().isEnabled() && artifacts.supported(),
                         preview != null && preview.available() ? 1 : null,
@@ -160,15 +161,9 @@ public class WorkspaceDiscoveryController {
 
     private WorkspaceSummary webShellItem(TenantContext tenant, WorkspaceSummary item) {
         String state = item.state().toLowerCase(Locale.ROOT);
-        List<String> operations = List.of();
-        if (gitCapabilities != null && "active".equals(state)) {
-            try {
-                operations = WorkspaceGitCapabilities.sanitize(gitCapabilities.workspace(tenant.tenantId(),
+        List<String> operations = gitCapabilities == null || !"active".equals(state) ? List.of()
+                : WorkspaceGitCapabilities.sanitize(() -> gitCapabilities.workspace(tenant.tenantId(),
                         tenant.requireActorId(), item.workspaceId(), item.defaultCwdRelative()));
-            } catch (RuntimeException exception) {
-                operations = List.of();
-            }
-        }
         return new WorkspaceSummary(item.workspaceId(), item.displayName(), state,
                 item.canCreateSession(), item.defaultCwdRelative(), item.canSelectDirectory(), operations);
     }

@@ -19,6 +19,8 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class WorkspaceGitProjectionTest {
@@ -51,7 +53,7 @@ class WorkspaceGitProjectionTest {
         var first = new WorkspaceSummary("a", "A", "ACTIVE", true);
         var second = new WorkspaceSummary("b", "B", "ACTIVE", true, "src", true);
         when(discovery.list("tenant", "actor", null, 2)).thenReturn(
-                new WorkspaceDiscoveryService.WorkspacePage(List.of(first, second), null, false, null));
+                new WorkspaceDiscoveryService.WorkspacePage(List.of(first, second), second, false, null));
         var shared = new ArrayList<String>();
         when(capabilities.workspace("tenant", "actor", "a", ".")).thenReturn(shared);
         when(capabilities.workspace("tenant", "actor", "b", "src")).thenAnswer(invocation -> {
@@ -61,6 +63,7 @@ class WorkspaceGitProjectionTest {
 
         var page = controller.webShellList(new TenantContext("tenant", "actor"),
                 new WorkspaceDiscoveryController.QueryRequest(null, 2)).getBody();
+        verify(capabilities, times(1)).workspace("tenant", "actor", "b", "src");
         assertThat(json.valueToTree(page.data().getFirst()).has("gitOperations")).isFalse();
         assertThat(page.data().getLast().gitOperations()).containsExactly("preview", "stage");
     }
@@ -95,6 +98,8 @@ class WorkspaceGitProjectionTest {
         when(capabilities.session("tenant", "actor", tree)).thenThrow(new IllegalStateException("provider down"));
         assertThat(json.valueToTree(WorkspaceGitCapabilities.project(capabilities, "actor", session, tree)).has("gitOperations")).isFalse();
         assertThat(tree.withGitOperations(null).gitOperations()).isEmpty();
+        assertThat(WorkspaceGitCapabilities.sanitize(new ArrayList<>(WorkspaceGitCapabilities.ALLOWED_OPERATIONS)))
+                .containsExactlyInAnyOrderElementsOf(WorkspaceGitCapabilities.ALLOWED_OPERATIONS);
     }
 
     @Test

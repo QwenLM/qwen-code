@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Descri
 
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 
 public interface WorkspaceGitCapabilities {
     Set<String> ALLOWED_OPERATIONS = Set.of("preview", "stage", "unstage", "commit", "refs",
@@ -21,6 +22,14 @@ public interface WorkspaceGitCapabilities {
         return operations.stream().filter(op -> op != null && ALLOWED_OPERATIONS.contains(op)).distinct().toList();
     }
 
+    static List<String> sanitize(Supplier<List<String>> lookup) {
+        try {
+            return sanitize(lookup.get());
+        } catch (RuntimeException exception) {
+            return List.of();
+        }
+    }
+
     static Descriptor project(WorkspaceGitCapabilities capabilities, String actor, SessionRecord session, Descriptor tree) {
         if (tree == null) {
             return null;
@@ -33,10 +42,6 @@ public interface WorkspaceGitCapabilities {
                 || !binding.getCwdRelative().equals(tree.cwdRelative())) {
             return clean;
         }
-        try {
-            return clean.withGitOperations(sanitize(capabilities.session(session.tenantId(), actor, clean)));
-        } catch (RuntimeException exception) {
-            return clean;
-        }
+        return clean.withGitOperations(sanitize(() -> capabilities.session(session.tenantId(), actor, clean)));
     }
 }
