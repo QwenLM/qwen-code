@@ -1,0 +1,344 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { expect, test } from './utils/test';
+import {
+  createWebShellDaemonScenario,
+  installMockDaemon,
+} from './utils/mockDaemon';
+
+const CHANNELS_SCENARIO_FEATURES = [
+  'session_events',
+  'session_source_metadata',
+  'channel_management',
+  'workspace_settings',
+];
+
+interface ChannelsMockOptions {
+  startupGate?: Promise<void>;
+  onStartupRequest?: (
+    name: string,
+    body: { expectedRevision?: string; enabled?: boolean },
+  ) => void;
+}
+
+async function installChannelsMock(
+  page: Parameters<typeof installMockDaemon>[0],
+  baseURL: string,
+  options: ChannelsMockOptions = {},
+) {
+  const scenario = createWebShellDaemonScenario({
+    capabilities: { features: CHANNELS_SCENARIO_FEATURES },
+    channelTypes: [
+      { type: 'github', displayName: 'GitHub', manageable: true, fields: [] },
+      {
+        type: 'dingtalk',
+        displayName: 'DingTalk',
+        manageable: true,
+        fields: [],
+      },
+    ],
+  });
+  const daemon = await installMockDaemon(page, scenario, { baseURL });
+  const snapshot: {
+    revision: string;
+    instances: Record<
+      string,
+      {
+        name: string;
+        config: Record<string, unknown>;
+        secrets: Record<string, unknown>;
+        startsWithServe: boolean;
+        runtime: { state: string };
+      }
+    >;
+  } = {
+    revision: 'rev-1',
+    instances: {
+      'gh-bot': {
+        name: 'gh-bot',
+        config: { type: 'github', repository: 'QwenLM/qwen-code' },
+        secrets: {},
+        startsWithServe: true,
+        runtime: { state: 'connected' },
+      },
+      'dingtalk-ops': {
+        name: 'dingtalk-ops',
+        config: { type: 'dingtalk' },
+        secrets: {},
+        startsWithServe: false,
+        runtime: { state: 'stopped' },
+      },
+    },
+  };
+  const eventRequests: Array<{
+    channel: string | null;
+    at: number;
+    type: string | null;
+    limit: string | null;
+  }> = [];
+
+  await page.route('**/channels/events*', async (route) => {
+    const url = new URL(route.request().url());
+    const channel =
+      url.searchParams.get('channels') ?? url.searchParams.get('channel');
+    eventRequests.push({
+      channel,
+      at: Date.now(),
+      type: url.searchParams.get('type'),
+      limit: url.searchParams.get('limit'),
+    });
+    const allEvents = [
+      {
+        at: '2026-12-17T08:10:00.000Z',
+        channel: 'gh-bot',
+        type: 'inbound',
+        outcome: 'accepted',
+        triggerKind: 'mention',
+        repository: 'QwenLM/qwen-code',
+        thread: 'pr:20999',
+        number: 20999,
+        actor: 'wenshao',
+      },
+      {
+        at: '2026-12-17T08:12:00.000Z',
+        channel: 'dingtalk-ops',
+        type: 'poll',
+        outcome: 'ok',
+        durationMs: 42,
+      },
+    ];
+    await route.fulfill({
+      json: {
+        truncated: false,
+        channelLinkMeta: {
+          'gh-bot': { type: 'github', baseUrl: 'https://github.com' },
+        },
+        events: channel
+          ? allEvents.filter((entry) => entry.channel === channel)
+          : allEvents,
+      },
+    });
+  });
+
+  await page.route('**/channels', async (route) => {
+    if (route.request().isNavigationRequest()) {
+      await route.continue();
+      return;
+    }
+    await route.fulfill({ json: snapshot });
+  });
+
+  await page.route('**/channels/*/startup', async (route) => {
+    const url = new URL(route.request().url());
+    const name = decodeURIComponent(url.pathname.split('/').at(-2) ?? '');
+    const body = route.request().postDataJSON() as {
+      expectedRevision?: string;
+      enabled?: boolean;
+    };
+    options.onStartupRequest?.(name, body);
+    if (options.startupGate) await options.startupGate;
+    const instance = snapshot.instances[name];
+    if (!instance) {
+      await route.fulfill({ status: 404, json: { error: 'Not found' } });
+      return;
+    }
+    instance.startsWithServe = Boolean(body.enabled);
+    snapshot.revision = `rev-${Number(snapshot.revision.split('-')[1]) + 1}`;
+    await route.fulfill({ json: { snapshot, instance } });
+  });
+
+  return { daemon, eventRequests };
+}
+
+test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
+  test('folds Channel events out of the sidebar into Channels tabs with card deep-filter and /channel-events route', async ({
+    page,
+    context,
+    baseURL,
+  }) => {
+    const { eventRequests } = await installChannelsMock(page, baseURL!);
+    await page.goto('/?language=en-US');
+
+    const rail = page.locator('[data-web-shell-navigation-rail]');
+    await expect(
+      rail.getByRole('button', { name: 'Channels', exact: true }),
+    ).toBeVisible();
+    await expect(
+      rail.getByRole('button', { name: 'Channel events', exact: true }),
+    ).toHaveCount(0);
+
+    await rail.getByRole('button', { name: 'Channels', exact: true }).click();
+    await expect(page).toHaveURL(/\/channels$/);
+    await expect(page.getByTestId('channels-hub-page')).toBeVisible();
+    await expect(
+      page.getByRole('heading', { name: 'Channels', level: 1 }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole('tab', { name: 'Configuration', selected: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole('tab', { name: 'Activity logs' }),
+    ).toBeVisible();
+    await expect(page.locator('[data-slot="card"] time')).toHaveCount(2);
+    expect(eventRequests.length).toBeGreaterThanOrEqual(1);
+    expect(eventRequests.every(({ channel }) => channel === null)).toBe(true);
+    expect(
+      eventRequests.every(
+        ({ type, limit }) =>
+          type === 'inbound,outbound,poll' && limit === '200',
+      ),
+    ).toBe(true);
+    expect(
+      eventRequests.filter(({ at }) => at - eventRequests[0]!.at < 3000),
+    ).toHaveLength(1);
+
+    // Clicking "Logs" on gh-bot jumps directly to Activity logs filtered to gh-bot.
+    const initialRequests = eventRequests.length;
+    await page
+      .getByRole('button', { name: 'View activity logs for gh-bot' })
+      .click();
+    await expect(page).toHaveURL(/\/channel-events$/);
+    await expect(
+      page.getByRole('tab', { name: 'Activity logs', selected: true }),
+    ).toBeVisible();
+    const list = page.getByTestId('channel-events-list');
+    await expect(list).toBeVisible();
+    await expect(list.locator('li')).toHaveCount(1);
+    const logRequests = eventRequests.slice(initialRequests);
+    expect(logRequests.length).toBeGreaterThanOrEqual(1);
+    expect(logRequests.every(({ channel }) => channel === 'gh-bot')).toBe(true);
+    // Only one h1 (no double panel header) and desktop channel column remains visible.
+    await expect(page.locator('h1')).toHaveCount(1);
+    await expect(page.locator('[data-web-shell-home-column]')).toBeVisible();
+
+    // Direct cold navigation to /channel-events opens ChannelsHubPage on Activity logs.
+    const deepLinkPage = await context.newPage();
+    await installChannelsMock(deepLinkPage, baseURL!);
+    await deepLinkPage.goto('/channel-events?language=en-US');
+    await expect(deepLinkPage.getByTestId('channels-hub-page')).toBeVisible();
+    await expect(
+      deepLinkPage.getByRole('tab', { name: 'Activity logs', selected: true }),
+    ).toBeVisible();
+    await expect(
+      deepLinkPage.getByTestId('channel-events-list').locator('li'),
+    ).toHaveCount(2);
+    await expect(deepLinkPage.locator('h1')).toHaveCount(1);
+    await deepLinkPage.close();
+  });
+
+  test('keeps keyboard focus on More while startup update is pending', async ({
+    page,
+    baseURL,
+  }) => {
+    let releaseStartup!: () => void;
+    const startupGate = new Promise<void>((resolve) => {
+      releaseStartup = resolve;
+    });
+    let startupSeen = false;
+    const startupCalls: Array<{
+      name: string;
+      expectedRevision?: string;
+      enabled?: boolean;
+    }> = [];
+    await installChannelsMock(page, baseURL!, {
+      startupGate,
+      onStartupRequest: (name, body) => {
+        startupSeen = true;
+        startupCalls.push({ name, ...body });
+      },
+    });
+    await page.goto('/channels?language=en-US');
+    const more = page.getByRole('button', {
+      name: 'More actions for gh-bot',
+      exact: true,
+    });
+    await expect(more).toBeVisible();
+    await more.focus();
+    await page.keyboard.press('Enter');
+    const checkbox = page.getByRole('menuitemcheckbox', {
+      name: 'Connect when Qwen Code starts: gh-bot',
+      exact: true,
+    });
+    await expect(checkbox).toBeVisible();
+    await checkbox.focus();
+    await page.keyboard.press('Space');
+    await expect(page.getByRole('menuitemcheckbox')).toHaveCount(0);
+    await expect.poll(() => startupSeen).toBe(true);
+    await expect
+      .poll(() => startupCalls)
+      .toEqual([{ name: 'gh-bot', expectedRevision: 'rev-1', enabled: false }]);
+    const activeLabel = () =>
+      page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
+    await expect.poll(activeLabel).toBe('More actions for gh-bot');
+    await expect(more).toBeEnabled();
+    const reload = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'GET' &&
+        new URL(response.url()).pathname.endsWith('/channels'),
+    );
+    releaseStartup();
+    await reload;
+    await expect.poll(activeLabel).toBe('More actions for gh-bot');
+    await more.click();
+    await expect(checkbox).toHaveAttribute('aria-checked', 'false');
+    await page.keyboard.press('Escape');
+    await expect.poll(activeLabel).toBe('More actions for gh-bot');
+    await page.keyboard.press('Tab');
+    const next = await page.evaluate(() => ({
+      tag: document.activeElement?.tagName,
+      label: document.activeElement?.getAttribute('aria-label'),
+      testId: document.activeElement?.getAttribute('data-testid'),
+      inNav: Boolean(
+        document.activeElement?.closest('[data-web-shell-navigation-rail]'),
+      ),
+    }));
+    expect(next.tag).toBe('INPUT');
+    expect(next.label).toBe('Search platforms or connections');
+    expect(next.inNav).toBe(false);
+    await page.keyboard.press('Tab');
+    const firstPlatform = await page.evaluate(() => ({
+      testId: document.activeElement?.getAttribute('data-testid'),
+    }));
+    expect(firstPlatform.testId).toMatch(/^channel-platform-/);
+  });
+
+  test('renders Channels hub tabs cleanly on mobile without horizontal overflow', async ({
+    browser,
+    baseURL,
+  }) => {
+    const mobileContext = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      baseURL,
+    });
+    const page = await mobileContext.newPage();
+    try {
+      await installChannelsMock(page, baseURL!);
+      await page.goto('/channels?language=en-US');
+      await expect(page.getByTestId('channels-hub-page')).toBeVisible();
+      await expect(
+        page.getByRole('button', { name: 'View activity logs for gh-bot' }),
+      ).toBeVisible();
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth > window.innerWidth,
+        ),
+      ).toBe(false);
+
+      await page.getByRole('tab', { name: 'Activity logs' }).click();
+      await expect(
+        page.getByTestId('channel-events-list').locator('li'),
+      ).toHaveCount(2);
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth > window.innerWidth,
+        ),
+      ).toBe(false);
+    } finally {
+      await mobileContext.close();
+    }
+  });
+});

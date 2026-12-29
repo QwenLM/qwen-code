@@ -125,9 +125,12 @@ export function DesktopConversationsSection() {
 
   return (
     <div className="flex flex-col gap-3">
-      <h3 className="text-sm font-semibold">
-        {t('desktopConversations.title')}
-      </h3>
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="text-sm font-semibold">
+          {t('desktopConversations.title')}
+        </h3>
+        <Badge variant="outline">{t('settings.scope.desktop')}</Badge>
+      </div>
       <p className="text-xs text-muted-foreground">
         {t('desktopConversations.description')}
       </p>

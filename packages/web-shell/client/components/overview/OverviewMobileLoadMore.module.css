@@ -1,0 +1,33 @@
+.loadMoreBar {
+  display: flex;
+  flex-direction: column;
+  padding-block: 10px max(12px, env(safe-area-inset-bottom));
+  padding-inline: 0;
+}
+
+.loadMoreButton {
+  width: 100%;
+  min-height: 44px;
+  height: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 10px;
+  padding-inline: 14px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  touch-action: manipulation;
+}
+
+.progressText {
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

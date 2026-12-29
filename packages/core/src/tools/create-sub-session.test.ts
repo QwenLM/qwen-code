@@ -42,18 +42,53 @@ describe('CreateSubSessionTool on a linked daemon', () => {
     expect(() => tool.build({ prompt: 'p', daemon: 'devbox' })).toThrow(
       'requires "workspace"',
     );
-    expect(() =>
-      tool.build({
-        prompt: 'p',
-        daemon: 'devbox',
-        workspace: 'w',
-        sessionId: 's',
-      }),
-    ).toThrow('cannot be combined with "sessionId"');
+    for (const extra of [
+      { name: 'new' },
+      { model: 'new' },
+      { reasoningEffort: 'low' as const },
+    ]) {
+      expect(() =>
+        tool.build({
+          prompt: 'p',
+          daemon: 'devbox',
+          workspace: 'w',
+          sessionId: 's',
+          ...extra,
+        }),
+      ).toThrow('cannot be combined with "sessionId"');
+    }
     expect(() =>
       tool.build({ prompt: 'p', daemon: 'dev box', workspace: 'w' }),
     ).toThrow('must be a link name');
   });
+
+  it.each(['first-turn', 'sent'] as const)(
+    'includes the remote session in approval and %s dispatch',
+    async (completion) => {
+      const spawner = vi.fn(async () => ({ sessionId: 'child' }));
+      const params = {
+        daemon: 'devbox',
+        workspace: 'repo-b',
+        sessionId: 'child',
+        prompt: 'continue',
+        completion,
+      };
+      const invocation = new CreateSubSessionTool(makeConfig(spawner)).build(
+        params,
+      );
+      const signal = new AbortController().signal;
+      const confirmation = await invocation.getConfirmationDetails(signal);
+      expect(confirmation).toMatchObject({
+        approvalText: expect.stringContaining('Session: "child"'),
+      });
+      await confirmation!.onConfirm(ToolConfirmationOutcome.ProceedOnce);
+      await invocation.execute(signal);
+      expect(spawner).toHaveBeenCalledWith({
+        ...params,
+        workspaceGeneration: 'generation-b',
+      });
+    },
+  );
 
   it('resolves on the daemon, names it for the approver and the classifier, and reports plain text', async () => {
     const spawner = vi.fn(async () => ({
@@ -129,6 +164,40 @@ describe('CreateSubSessionTool on a linked daemon', () => {
 });
 
 describe('CreateSubSessionTool', () => {
+  it.each(['first-turn', 'sent'] as const)(
+    'reports the local checkout for %s',
+    async (completion) => {
+      const spawner = vi.fn(async () => ({
+        sessionId: 'child',
+        workspaceCwd: '/repo',
+        worktreePath: '/repo/.qwen/worktrees/task',
+      }));
+      const tool = new CreateSubSessionTool(makeConfig(spawner));
+      const params = {
+        prompt: 'edit',
+        isolation: 'worktree' as const,
+        completion,
+      };
+      expect(() => tool.build({ ...params, workspace: '/other' })).toThrow(
+        /workspace/,
+      );
+      expect(() => tool.build({ ...params, sessionId: 'existing' })).toThrow(
+        /sessionId/,
+      );
+      expect(tool.toAutoClassifierInput(params)).toMatchObject({
+        isolation: 'worktree',
+      });
+      const result = await tool
+        .build(params)
+        .execute(new AbortController().signal);
+      expect(spawner).toHaveBeenCalledWith(params);
+      expect(result.llmContent).toContain(
+        'qwen-session://child?workspace=%2Frepo',
+      );
+      expect(result.llmContent).toContain('/repo/.qwen/worktrees/task');
+    },
+  );
+
   it('has the correct name', () => {
     expect(new CreateSubSessionTool(makeConfig()).name).toBe(
       'create_sub_session',
@@ -143,6 +212,16 @@ describe('CreateSubSessionTool', () => {
     expect(() => tool.build({ prompt: 'do X', model: 'bad\nmodel' })).toThrow(
       /control characters/,
     );
+  });
+
+  it('rejects an unknown reasoningEffort at validation', () => {
+    const tool = new CreateSubSessionTool(makeConfig());
+    expect(() =>
+      tool.build({
+        prompt: 'do X',
+        reasoningEffort: 'highest',
+      } as never),
+    ).toThrow(/reasoningEffort/);
   });
 
   it('passes a target workspace to the spawner and names it for the approver', async () => {
@@ -908,6 +987,13 @@ describe('CreateSubSessionTool', () => {
     expect(() =>
       tool.build({ prompt: 'p', sessionId: 'kid', name: 'n' }),
     ).toThrow(/cannot be combined/);
+    expect(() =>
+      tool.build({
+        prompt: 'p',
+        sessionId: 'kid',
+        reasoningEffort: 'high',
+      }),
+    ).toThrow(/cannot be combined/);
     spawner.mockRejectedValueOnce(new Error('not yours'));
     const refused = await tool
       .build({ prompt: 'p', sessionId: 'kid' })
@@ -981,30 +1067,41 @@ describe('CreateSubSessionTool', () => {
     }));
     const tool = new CreateSubSessionTool(makeConfig(spawner));
     const res = await tool
-      .build({ prompt: '  summarize  ', model: 'm1', name: 'digest' })
+      .build({
+        prompt: '  summarize  ',
+        model: 'm1',
+        reasoningEffort: 'low',
+        name: 'digest',
+      })
       .execute(new AbortController().signal);
 
     expect(spawner).toHaveBeenCalledWith({
       prompt: 'summarize',
       completion: 'first-turn',
       model: 'm1',
+      reasoningEffort: 'low',
       name: 'digest',
     });
     expect(res.error).toBeUndefined();
     expect(res.llmContent).toContain('the answer');
-    expect(res.llmContent).toContain('sub-1');
+    expect(res.llmContent).toMatch(/^taskId: sub-1$/m);
   });
 
   it('sent: returns immediately with the session id, not a result', async () => {
-    const spawner = vi.fn(async () => ({ sessionId: 'sub-2' }));
+    const spawner = vi.fn(async () => ({ sessionId: 'sub-2', taskId: 't2' }));
     const tool = new CreateSubSessionTool(makeConfig(spawner));
     const res = await tool
-      .build({ prompt: 'go', completion: 'sent' })
+      .build({ prompt: 'go', completion: 'sent', reasoningEffort: 'high' })
       .execute(new AbortController().signal);
 
-    expect(spawner).toHaveBeenCalledWith({ prompt: 'go', completion: 'sent' });
+    expect(spawner).toHaveBeenCalledWith({
+      prompt: 'go',
+      completion: 'sent',
+      reasoningEffort: 'high',
+    });
     expect(res.error).toBeUndefined();
     expect(res.llmContent).toContain('sub-2');
+    expect(res.llmContent).toMatch(/^taskId: t2$/m);
     expect(res.llmContent).toMatch(/did not wait/i);
     expect(res.returnDisplay).toBe('[sub-2](qwen-session://sub-2) started');
   });
@@ -1057,7 +1154,7 @@ describe('CreateSubSessionTool', () => {
 
       expect(res.returnDisplay).toBe('[sub-3](qwen-session://sub-3) timed out');
       expect(res.llmContent).toBe(
-        'Timed out waiting for the first turn of [sub-3](qwen-session://sub-3). It may still be running.' +
+        'Timed out waiting for the first turn of [sub-3](qwen-session://sub-3). It may still be running.\ntaskId: sub-3' +
           (result ? `\n\nPartial output:\n\n${result}` : ''),
       );
     },

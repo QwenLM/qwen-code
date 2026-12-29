@@ -16,10 +16,9 @@ import {
 } from './state.js';
 
 /**
- * Runs one model round per `llm.request`, wrapping the unchanged
- * `runModelRound`. The host's `onModelEvent` fires inside that call, in stream
- * order, exactly as in the procedural loop. Writes only the round's model
- * slot, then reports `llm.settled`.
+ * Runs one model round per `llm.request`, wrapping `runModelRound`. The
+ * host's `onModelEvent` fires inside that call, in stream order. Writes only
+ * the round's model slot, then reports `llm.settled`.
  */
 export class LlmHandler {
   constructor(
@@ -51,7 +50,6 @@ export class LlmHandler {
     const { client, signal, host = {} } = state.input;
     const isFinished = () =>
       state.finished !== undefined || this.store.get(state.runId) !== state;
-    let callSeq = 0;
     const streaming = state.streamingDispatch
       ? {
           onToolCall: (call: ToolCallRequestInfo, attempt: number) => {
@@ -60,7 +58,7 @@ export class LlmHandler {
               this.bus,
               state,
               'llm.tool_call',
-              { round, attempt, seq: callSeq++, call },
+              { round, attempt, call },
               round,
             );
           },
@@ -68,7 +66,6 @@ export class LlmHandler {
             attempt: number,
             reason: 'retry' | 'model_fallback',
           ) => {
-            callSeq = 0;
             publishFor(
               this.bus,
               state,

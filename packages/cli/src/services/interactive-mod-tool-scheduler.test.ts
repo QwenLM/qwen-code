@@ -9,7 +9,7 @@ import {
   getHookExecutionOwner,
 } from '@qwen-code/qwen-code-core/hooks/hook-execution-context.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MockTool } from '@qwen-code/qwen-code-core';
+import { MockTool } from '@qwen-code/qwen-code-core/test-utils/mock-tool.js';
 import type {
   Config,
   CompletedToolCall,

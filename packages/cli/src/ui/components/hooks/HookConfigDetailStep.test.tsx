@@ -10,11 +10,11 @@ import {
   HookEventName,
   HooksConfigSource,
   HookType,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/hooks/types.js';
 import { HookConfigDetailStep } from './HookConfigDetailStep.js';
 import type { HookEventDisplayInfo, HookConfigDisplayInfo } from './types.js';
 
-vi.mock('../../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: vi.fn((key: string) => key),
 }));
 
@@ -22,6 +22,7 @@ vi.mock('../../hooks/useTerminalSize.js', () => ({
   useTerminalSize: vi.fn(() => ({ columns: 100, rows: 24 })),
 }));
 
+const statusReads = vi.hoisted(() => ({ error: 0, warning: 0 }));
 vi.mock('../../semantic-colors.js', () => ({
   theme: {
     text: {
@@ -31,6 +32,16 @@ vi.mock('../../semantic-colors.js', () => ({
     },
     border: {
       default: 'gray',
+    },
+    status: {
+      get error() {
+        statusReads.error += 1;
+        return 'red';
+      },
+      get warning() {
+        statusReads.warning += 1;
+        return 'yellow';
+      },
     },
   },
 }));
@@ -69,6 +80,37 @@ describe('HookConfigDetailStep', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
+
+  it.each(['broken', 'warning'] as const)(
+    'renders %s health, the disabled state and the toggle hint',
+    (status) => {
+      const hookConfig: HookConfigDisplayInfo = {
+        ...createMockHookConfig(),
+        health: { status, message: 'Diagnostic detail' },
+        disabledByList: true,
+      };
+      statusReads.error = 0;
+      statusReads.warning = 0;
+      const { lastFrame } = render(
+        <HookConfigDetailStep
+          hookEvent={createMockHookEvent()}
+          hookConfig={hookConfig}
+        />,
+      );
+      expect(lastFrame()).toContain(`[${status}] Diagnostic detail`);
+      expect(lastFrame()).toContain('disabled (hooks.disabled)');
+      expect(lastFrame()).toContain('Press Space or d to toggle this hook.');
+      // A recoverable warning must paint with the warning token, not the error
+      // token; broken keeps the error token. The disabled Status row reads
+      // warning in both arms, so an error read isolates the health line.
+      expect(statusReads.warning).toBeGreaterThan(0);
+      if (status === 'warning') {
+        expect(statusReads.error).toBe(0);
+      } else {
+        expect(statusReads.error).toBeGreaterThan(0);
+      }
+    },
+  );
 
   it('should render hook details title', () => {
     const hookEvent = createMockHookEvent();

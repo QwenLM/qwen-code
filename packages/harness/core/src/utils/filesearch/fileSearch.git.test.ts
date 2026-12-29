@@ -192,4 +192,60 @@ describe('FileSearch Git integration', () => {
       ),
     ).toContain('IgnoredUntracked.kt');
   });
+
+  it('applies ignore rules and gitignored directories for a symlink-alias workspace root', async () => {
+    const tmpDir = await createTmpDir({
+      real: {
+        '.ignore': '*.generated.ts\n',
+        '.gitignore': 'sub/ignored-dir/\n',
+        sub: {
+          'File.generated.ts': '',
+          'Visible.ts': '',
+          'ignored-dir': {
+            'Hidden.ts': '',
+          },
+        },
+      },
+    });
+    repoRoot = tmpDir;
+    const realRepo = path.join(tmpDir, 'real');
+    const alias = path.join(tmpDir, 'link');
+    await fs.symlink(
+      realRepo,
+      alias,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    await git(realRepo, ['init', '-q']);
+    await git(realRepo, [
+      'add',
+      '.ignore',
+      '.gitignore',
+      'sub/File.generated.ts',
+      'sub/Visible.ts',
+    ]);
+
+    const workspaceAlias = path.join(alias, 'sub');
+    const search = FileSearchFactory.create({
+      projectRoot: workspaceAlias,
+      fileDiscoveryService: new FileDiscoveryService(workspaceAlias, {
+        respectGitIgnore: true,
+        respectBrandIgnore: false,
+      }),
+      ignoreDirs: [],
+      cache: false,
+      cacheTtl: 0,
+      enableRecursiveFileSearch: true,
+      enableFuzzySearch: true,
+      respectGitIgnore: true,
+    });
+
+    await search.initialize();
+
+    const results = await search.search('*');
+    expect(results).toContain('Visible.ts');
+    expect(results).not.toContain('File.generated.ts');
+    expect(results).not.toContain('ignored-dir/');
+    expect(await search.search('File.generated')).toEqual([]);
+    expect(await search.search('ignored-dir')).toEqual([]);
+  });
 });

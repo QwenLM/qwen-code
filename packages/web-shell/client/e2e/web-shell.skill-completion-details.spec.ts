@@ -4,14 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
   replayCompleteEvent,
 } from './utils/mockDaemon';
 
-test('groups Skill commands and keeps Extension details @smoke', async ({
+test('groups Skill commands and keeps Extension details', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 1000 });

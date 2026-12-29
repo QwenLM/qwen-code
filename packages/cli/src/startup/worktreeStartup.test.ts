@@ -43,15 +43,17 @@ import {
   persistStartupWorktreeSidecar,
   WorktreeOwnershipConflictError,
 } from './worktreeStartup.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   readWorktreeSessionMarker,
-  readWorktreeSession,
-  SessionService,
-  Storage,
-  writeRuntimeStatus,
-  writeWorktreeSession,
   writeWorktreeSessionMarker,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  readWorktreeSession,
+  writeWorktreeSession,
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import { writeRuntimeStatus } from '@qwen-code/qwen-code-core/utils/runtimeStatus.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 
 const exec = promisify(execFile);

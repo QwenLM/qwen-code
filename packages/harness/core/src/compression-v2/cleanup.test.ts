@@ -214,4 +214,35 @@ describe('runCompressionCleanup', () => {
     expect(context.input.autoCompactTracking.consecutiveFailures).toBe(0);
     expect(context.input.autoCompactTracking.lastFailureReason).toBeUndefined();
   });
+
+  it('tracks consecutive rapid auto-compact refills and resets on slow or manual compaction', async () => {
+    const context = createContext('auto');
+    // 1st auto-compact establishes baseline (turnsSinceLastAutoCompact -> 0)
+    await runCompressionCleanup(createResult(CompressionStatus.COMPRESSED), context);
+    expect(context.input.autoCompactTracking.consecutiveRapidRefills).toBe(0);
+    expect(context.input.autoCompactTracking.turnsSinceLastAutoCompact).toBe(0);
+
+    // 2nd auto-compact after 1 turn (< 3): rapid refill #1
+    context.input.autoCompactTracking.turnsSinceLastAutoCompact = 1;
+    await runCompressionCleanup(createResult(CompressionStatus.COMPRESSED), context);
+    expect(context.input.autoCompactTracking.consecutiveRapidRefills).toBe(1);
+    expect(context.input.autoCompactTracking.turnsSinceLastAutoCompact).toBe(0);
+
+    // 3rd auto-compact after 2 turns (< 3): rapid refill #2
+    context.input.autoCompactTracking.turnsSinceLastAutoCompact = 2;
+    await runCompressionCleanup(createResult(CompressionStatus.COMPRESSED), context);
+    expect(context.input.autoCompactTracking.consecutiveRapidRefills).toBe(2);
+
+    // Slow refill (>= 3 turns): resets rapid refill counter
+    context.input.autoCompactTracking.turnsSinceLastAutoCompact = 3;
+    await runCompressionCleanup(createResult(CompressionStatus.COMPRESSED), context);
+    expect(context.input.autoCompactTracking.consecutiveRapidRefills).toBe(0);
+
+    // Manual compaction clears rapid-refill tracking completely
+    context.input.autoCompactTracking.consecutiveRapidRefills = 2;
+    context.input.trigger = 'manual';
+    await runCompressionCleanup(createResult(CompressionStatus.COMPRESSED), context);
+    expect(context.input.autoCompactTracking.consecutiveRapidRefills).toBe(0);
+    expect(context.input.autoCompactTracking.turnsSinceLastAutoCompact).toBeUndefined();
+  });
 });

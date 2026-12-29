@@ -206,6 +206,11 @@ class ManagedSessionGuardConvoyIT {
                 renewed.get(30, TimeUnit.SECONDS);
                 authorized.get(30, TimeUnit.SECONDS);
                 blockedAgain.get(30, TimeUnit.SECONDS);
+                // Re-acquiring an established head orders on its Session root,
+                // storage rows and head, so the held guards do not gate it.
+                var reacquired = pool.submit(() -> transactions.execute(ignored -> store.acquireWriter(tenant, "victim", token,
+                        new AcquireWriterRequest(workspace, "writer-victim", 60_000L))));
+                assertThat(reacquired.get(30, TimeUnit.SECONDS).writerGeneration()).isEqualTo(grant.writerGeneration());
 
                 // A record commit orders on its own Session row, which every
                 // lifecycle admission locks before it writes, so a held tenant
@@ -774,12 +779,13 @@ class ManagedSessionGuardConvoyIT {
     }
 
     /**
-     * The writer-acquisition lane takes the placement guard before reading
+     * A first writer acquisition takes the placement guard before reading
      * the drain fence: begin paths insert drain rows only after locking
      * placement, so checking the drain first used to hold its gap lock and
      * deadlock with a lifecycle holding placement. Now the lifecycle side
-     * always completes, the writer fails with the named fence conflict, and
-     * an unrelated Session of the same tenant still acquires (#13800 R1).
+     * always completes, a re-acquisition after the drain fails with the named
+     * fence conflict, and an unrelated Session of the same tenant still
+     * acquires (#13800 R1). A re-acquisition skips the guards (#20962).
      */
     @Test
     void writerAcquisitionOrdersPlacementBeforeTheDrainFence() throws Exception {
@@ -790,8 +796,6 @@ class ManagedSessionGuardConvoyIT {
         String tenant = "tenant-a";
         String workspace = "workspace-a";
         String token = "w".repeat(32);
-        transactions.executeWithoutResult(ignored -> store.acquireWriter(tenant, "victim",
-                token, new AcquireWriterRequest(workspace, "writer-victim", 60_000L)));
 
         // Hold lifecycle's placement guard: the begin path always locks it
         // before inserting a drain row.
@@ -850,13 +854,13 @@ class ManagedSessionGuardConvoyIT {
     /**
      * Writer acquisition must hold the Session root exclusively before an
      * ordinary writer can queue on it. The acquisition pauses after
-     * the acquisition's first root UPSERT, then an ordinary blockRecovery of the
+     * its first root lock, then an ordinary blockRecovery of the
      * same Session queues on the root; releasing the pause must let both
      * complete without an InnoDB deadlock.
      */
     @Test
     void writerAcquisitionHoldsTheSessionRootExclusivelyAgainstOrdinaryWriters() throws Exception {
-        assertNoDeadlockAgainstOrdinaryWriter("INSERT INTO ma_session (",
+        assertNoDeadlockAgainstOrdinaryWriter("SELECT is_publication_retention_registered FROM ma_session",
                 (store, grant) -> store.acquireWriter(TENANT, "victim", TOKEN,
                         new AcquireWriterRequest(WORKSPACE, "writer-victim", 60_000L)));
     }
@@ -869,7 +873,8 @@ class ManagedSessionGuardConvoyIT {
      */
     @Test
     void ordinaryAuthorizationLocksTheSessionRootBeforeTheHead() throws Exception {
-        assertNoDeadlockAgainstOrdinaryWriter("SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns()
+        assertNoDeadlockAgainstOrdinaryWriter("SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns() + ", "
+                        + HeadLiveness.bootLeaseColumn("ma_session_head")
                         + " FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ? FOR UPDATE",
                 (store, grant) -> {
                     store.authorizeOrdinary(TENANT, "victim", TOKEN,

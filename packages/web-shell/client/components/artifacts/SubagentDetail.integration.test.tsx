@@ -47,6 +47,7 @@ const {
   messagesFromBlocks: vi.fn(),
   registrationActions: {
     addArtifact: vi.fn(async () => ({})),
+    getTasks: vi.fn(),
   },
   registrationOwnerGuard: {
     capture: () => ({ isCurrent: () => true }),
@@ -92,8 +93,19 @@ const {
   ] as Message[],
 }));
 
+registrationActions.getTasks.mockImplementation(async () => ({
+  sessionId: connection.sessionId,
+  tasks: [],
+}));
+
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
-  DaemonSessionProvider: ({ children }: { children: ReactNode }) => children,
+  DaemonSessionProvider: ({
+    children,
+    clientId,
+  }: {
+    children: ReactNode;
+    clientId: string;
+  }) => <div data-client={clientId}>{children}</div>,
   useConnection: () => connection,
   useActions: () => registrationActions,
   useDaemonSessionOwnerGuard: () => registrationOwnerGuard,
@@ -308,6 +320,59 @@ async function mountRecoveringDetail(
   return container;
 }
 
+it.each([
+  ['codex', undefined, true],
+  ['explore', undefined, false],
+  ['reviewer', 'codex', true],
+  ['codex', 'acp', false],
+  ['codex', 'in-process', false],
+] as const)(
+  'refreshes only the Codex detail snapshot on completion: %s (%s)',
+  async (name, executor, refreshes) => {
+    vi.useFakeTimers();
+    const { server, availability } = offlineDaemon();
+    const tool = (messages[0] as Extract<Message, { role: 'tool_group' }>)
+      .tools[0];
+    const original = tool.args;
+    tool.args = { ...original, subagent_type: name };
+    const originalOutput = tool.rawOutput;
+    tool.rawOutput = {
+      type: 'task_execution',
+      ...(executor !== undefined ? { executor } : {}),
+    };
+    const sessionId = 'subagent-session';
+    workspaceClient.resolveSubagentSession
+      .mockResolvedValueOnce({ sessionId, status: 'running' })
+      .mockResolvedValueOnce({ sessionId, status: 'running' })
+      .mockResolvedValue({ sessionId, status: 'completed' });
+    try {
+      const node = await mountRecoveringDetail(availability);
+      server.healthy = true;
+      await act(async () => {
+        await availability.check(true);
+        await availability.check(true);
+      });
+      const provider = node.querySelector('[data-client]');
+      expect(provider).not.toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(node.querySelector('[data-client]')).toBe(provider);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(node.querySelector('[data-client]') === provider).toBe(!refreshes);
+      expect(
+        node.querySelector('[data-testid="subagent-transcript"]'),
+      ).not.toBeNull();
+    } finally {
+      tool.args = original;
+      tool.rawOutput = originalOutput;
+      act(() => availability.dispose());
+    }
+  },
+);
+
 it('keeps the transcript while paused and refreshes after an in-flight request crosses recovery', async () => {
   vi.useFakeTimers();
   const { server, availability } = offlineDaemon();
@@ -422,6 +487,7 @@ it('opens subagent and fork transcript outputs in source-scoped panel tabs', asy
   expect(latestMessageListProps.current).toMatchObject({
     activeTurnStartedAt: 40_000,
     catchingUp: true,
+    isChildSession: true,
     turnFileChanges: expect.any(Map),
     turnArtifacts: expect.any(Map),
   });

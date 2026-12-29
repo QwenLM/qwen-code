@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from 'react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import {
@@ -14,6 +20,7 @@ import {
 import { useSessionCatalogQueries } from '../session-catalog/session-catalog-hooks';
 import {
   getSessionCatalogStore,
+  resolveSessionCatalogRouteKind,
   type SessionCatalogQuery,
 } from '../session-catalog/session-catalog-store';
 
@@ -48,37 +55,57 @@ export interface OtherWorkspaceSessionsResult {
    * is scheduled the moment the store becomes active again.
    */
   notReadyCwds: string[];
+  /** The subset of `queriedCwds` whose last catalog fetch settled with an error. */
+  erroredCwds: string[];
+  stale: boolean;
   reload: () => Promise<void>;
 }
 
 const EMPTY: DaemonSessionSummary[] = [];
+const EMPTY_LIVE_STATE_ERRORS: ReadonlyMap<string, Error> = new Map();
+const SERVER_LIVE_STATE_ERRORS = () => EMPTY_LIVE_STATE_ERRORS;
 
 export function useOtherWorkspaceSessions(
   enabled = true,
   pollIntervalMs?: number,
   shouldPollWorkspace?: (workspaceCwd: string) => boolean,
+  sourceType: string = WEB_SHELL_SESSION_SOURCE_TYPE,
 ): OtherWorkspaceSessionsResult {
   const workspace = useWorkspace();
   const client = workspace.client;
+  // The daemon answers an internal Live workspace only on an exact
+  // `sourceType=default` catalog request; every other source gets a permanent
+  // 400 workspace_mismatch, so only the default fan-out may target one.
+  const liveCatalogReadable = sourceType === WEB_SHELL_SESSION_SOURCE_TYPE;
   const targetsKey = JSON.stringify(
     enabled
       ? (workspace.capabilities?.workspaces ?? [])
-          .filter((entry) => !entry.primary && entry.trusted)
+          .filter(
+            (entry) =>
+              !entry.primary &&
+              entry.trusted &&
+              (liveCatalogReadable || entry.kind !== 'live'),
+          )
           .map((entry) => entry.cwd)
       : [],
   );
+  const capabilities = workspace.capabilities;
   const queries = useMemo<SessionCatalogQuery[]>(
     () =>
       (JSON.parse(targetsKey) as string[]).map((workspaceCwd) => ({
-        routeKind: 'legacy',
+        routeKind: resolveSessionCatalogRouteKind(
+          client,
+          capabilities,
+          workspaceCwd,
+        ),
         workspaceCwd,
         options: {
           pageSize: SESSION_LIST_PAGE_SIZE,
           archiveState: 'active',
-          sourceType: WEB_SHELL_SESSION_SOURCE_TYPE,
+          sourceType,
         },
       })),
-    [targetsKey],
+    [capabilities, client, sourceType, targetsKey],
   );
   const snapshots = useSessionCatalogQueries(client, queries, {
     autoLoad: true,
@@ -91,6 +118,20 @@ export function useOtherWorkspaceSessions(
       : {}),
   });
   const reportedErrors = useRef(new Map<string, Error>());
+  const store = useMemo(() => getSessionCatalogStore(client), [client]);
+  const subscribeLiveStateErrors = useCallback(
+    (listener: () => void) => store.subscribeLiveStateErrors(listener),
+    [store],
+  );
+  const getLiveStateErrors = useCallback(
+    () => store.getLiveStateErrors(),
+    [store],
+  );
+  const liveStateErrors = useSyncExternalStore(
+    subscribeLiveStateErrors,
+    getLiveStateErrors,
+    SERVER_LIVE_STATE_ERRORS,
+  );
 
   useEffect(() => {
     const activeCwds = new Set(queries.map((query) => query.workspaceCwd));
@@ -144,6 +185,7 @@ export function useOtherWorkspaceSessions(
       if (!cwd) return;
       const page = snapshot.page;
       const ready =
+        !liveStateErrors.has(cwd) &&
         snapshot.error === undefined &&
         snapshot.stale !== true &&
         page !== undefined &&
@@ -153,12 +195,41 @@ export function useOtherWorkspaceSessions(
       if (!ready) notReady.push(cwd);
     });
     return notReady;
-  }, [enabled, queries, snapshots]);
-  const store = useMemo(() => getSessionCatalogStore(client), [client]);
+  }, [enabled, liveStateErrors, queries, snapshots]);
+  const erroredCwds = useMemo(() => {
+    if (!enabled) return [] as string[];
+    const errored: string[] = [];
+    snapshots.forEach((snapshot, index) => {
+      const cwd = queries[index]?.workspaceCwd;
+      if (cwd && (snapshot.error !== undefined || liveStateErrors.has(cwd))) {
+        errored.push(cwd);
+      }
+    });
+    return errored;
+  }, [enabled, liveStateErrors, queries, snapshots]);
+  const stale = useMemo(
+    () =>
+      enabled &&
+      snapshots.some(
+        (snapshot) =>
+          snapshot.page !== undefined &&
+          snapshot.error !== undefined &&
+          snapshot.loading !== true,
+      ),
+    [enabled, snapshots],
+  );
   const reload = useCallback(async () => {
     if (queries.length === 0) return;
     await Promise.allSettled(queries.map((query) => store.refresh(query)));
   }, [queries, store]);
 
-  return { sessions, loading, queriedCwds, notReadyCwds, reload };
+  return {
+    sessions,
+    loading,
+    queriedCwds,
+    notReadyCwds,
+    erroredCwds,
+    stale,
+    reload,
+  };
 }

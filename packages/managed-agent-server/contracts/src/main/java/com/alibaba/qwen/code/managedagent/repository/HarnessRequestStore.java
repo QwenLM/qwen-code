@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Place
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -40,8 +41,28 @@ public interface HarnessRequestStore {
     public record Key(String tenantId, String requestId) {
     }
 
-    /** {@code delivered} is false only when no poll ever received the item, so its holder never ran it. */
-    public record Outcome(State state, boolean delivered, Reply reply) {
+    /**
+     * {@code delivered} is false only when no poll ever received the item, so its holder never ran it.
+     * {@code queueWaitMillis} and {@code executionMillis} are optional database-clock telemetry timings
+     * excluded from value equality.
+     */
+    public record Outcome(State state, boolean delivered, Reply reply, Long queueWaitMillis, Long executionMillis) {
+        public Outcome(State state, boolean delivered, Reply reply) {
+            this(state, delivered, reply, null, null);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof Outcome that
+                    && state == that.state
+                    && delivered == that.delivered
+                    && Objects.equals(reply, that.reply);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(state, delivered, reply);
+        }
     }
 
     /**

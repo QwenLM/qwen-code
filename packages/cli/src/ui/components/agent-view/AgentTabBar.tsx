@@ -159,12 +159,14 @@ export const AgentTabBar: React.FC = () => {
       <Box marginRight={1}>
         <Text
           bold={activeView === 'main'}
-          dimColor={!isFocused}
+          dimColor={!isFocused && activeView !== 'main'}
           backgroundColor={
-            activeView === 'main' ? theme.border.default : undefined
+            activeView === 'main' ? theme.text.accent : undefined
           }
           color={
-            activeView === 'main' ? theme.text.primary : theme.text.secondary
+            activeView === 'main'
+              ? theme.background.primary
+              : theme.text.secondary
           }
         >
           {' Main '}
@@ -185,9 +187,13 @@ export const AgentTabBar: React.FC = () => {
           <Box key={agentId} marginLeft={1}>
             <Text
               bold={isActive}
-              dimColor={!isFocused}
-              backgroundColor={isActive ? theme.border.default : undefined}
-              color={isActive ? undefined : agent.color || theme.text.secondary}
+              dimColor={!isFocused && !isActive}
+              backgroundColor={isActive ? theme.text.accent : undefined}
+              color={
+                isActive
+                  ? theme.background.primary
+                  : agent.color || theme.text.secondary
+              }
             >
               {` ${agent.modelId} `}
             </Text>

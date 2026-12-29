@@ -360,10 +360,10 @@ public class ManagedArtifactService {
                         }
                     }
                 } catch (IOException error) {
-                    span.setError(error.getClass().getSimpleName(), null);
+                    span.recordSafeError(error);
                     throw error;
                 } catch (RuntimeException error) {
-                    span.setError(error.getClass().getSimpleName(), null);
+                    span.recordSafeError(error);
                     if (response.isCommitted()) {
                         throw new IOException("Artifact stream interrupted", error);
                     }
@@ -377,7 +377,7 @@ public class ManagedArtifactService {
                     }
                     throw unavailable();
                 } catch (Error error) {
-                    span.setError(error.getClass().getSimpleName(), null);
+                    span.recordSafeError(error);
                     throw error;
                 } finally {
                     span.setAttribute("managed_agent.byte_length", sent);

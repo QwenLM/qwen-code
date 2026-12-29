@@ -12,9 +12,16 @@ import {
   type GenerateContentResponseUsageMetadata,
 } from '@google/genai';
 import {
+  context as otelContext,
+  SpanKind,
+  SpanStatusCode,
+  trace,
+} from '@opentelemetry/api';
+import {
   AuthType,
   type ContentGeneratorConfig,
 } from '../core/contentGenerator.js';
+import { isTelemetrySdkInitialized } from '../telemetry/sdk.js';
 import { ManagedSideQueryError } from './managed-side-query.js';
 import { normalizeOpenAiWireBaseUrl } from '../core/openaiContentGenerator/constants.js';
 import { normalizeGeminiBaseUrl } from '../core/llm-content-generator/index.js';
@@ -94,6 +101,67 @@ export function classifyManagedSideQueryResponse(
 
 /** One SDK call; intentionally has no Config, Session, retry loop, or fallback. */
 export async function generateManagedSideQuery(
+  model: ContentGeneratorConfig,
+  request: GenerateContentParameters,
+  signal: AbortSignal,
+  onProgress?: (text: string) => void,
+): Promise<ManagedSideQueryResult> {
+  if (!isTelemetrySdkInitialized()) {
+    return executeManagedSideQuery(model, request, signal, onProgress);
+  }
+  const tracer = trace.getTracer('qwen-code');
+  const span = tracer.startSpan(
+    'qwen-code.llm_request',
+    {
+      kind: SpanKind.CLIENT,
+      attributes: {
+        'gen_ai.operation.name': 'chat',
+        'gen_ai.request.model': request.model,
+        'qwen-code.side_query': true,
+      },
+    },
+    otelContext.active(),
+  );
+  return otelContext.with(
+    trace.setSpan(otelContext.active(), span),
+    async () => {
+      try {
+        const result = await executeManagedSideQuery(
+          model,
+          request,
+          signal,
+          onProgress,
+        );
+        span.setAttribute('managed_agent.outcome', result.outcome);
+        if (result.usage?.promptTokenCount !== undefined) {
+          span.setAttribute(
+            'gen_ai.usage.input_tokens',
+            result.usage.promptTokenCount,
+          );
+        }
+        if (result.usage?.candidatesTokenCount !== undefined) {
+          span.setAttribute(
+            'gen_ai.usage.output_tokens',
+            result.usage.candidatesTokenCount,
+          );
+        }
+        return result;
+      } catch (error) {
+        const errorType = error instanceof Error ? error.name : typeof error;
+        span.setAttribute('error.type', errorType);
+        if (error instanceof ManagedSideQueryError) {
+          span.setAttribute('managed_agent.error_code', error.code);
+        }
+        span.setStatus({ code: SpanStatusCode.ERROR });
+        throw error;
+      } finally {
+        span.end();
+      }
+    },
+  );
+}
+
+async function executeManagedSideQuery(
   model: ContentGeneratorConfig,
   request: GenerateContentParameters,
   signal: AbortSignal,

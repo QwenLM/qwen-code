@@ -81,7 +81,7 @@ function createConfig(): Config {
 }
 
 describe('RootToolRegistry', () => {
-  it('preserves canonical Edit and Write schemas when interactive tools are hidden', () => {
+  it('preserves canonical Edit and Write schemas when interactive tools are hidden', async () => {
     const config = createConfig();
     vi.mocked(config.shouldHideInteractiveTools).mockReturnValue(true);
     const main = new ToolRegistry(config, true);
@@ -89,9 +89,9 @@ describe('RootToolRegistry', () => {
     main.registerTool(new WriteFileTool(config));
     const overlay = new RootToolRegistry(config, main, []);
 
-    const expected = main.getSchema('test-model');
-    expect(overlay.getSchema()).toEqual(expected);
-    expect(overlay.getSchema('test-model')).toEqual(expected);
+    const expected = await main.getSchema('test-model');
+    expect(await overlay.getSchema()).toEqual(expected);
+    expect(await overlay.getSchema('test-model')).toEqual(expected);
     // Edit dropped its read-first wording; Write still carries that paragraph.
     expect(
       expected.find((schema) => schema.name === 'Write')?.description,

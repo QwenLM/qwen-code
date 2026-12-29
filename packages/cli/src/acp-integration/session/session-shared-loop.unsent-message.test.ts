@@ -8,7 +8,6 @@ import {
   createEmptyStream,
   mockChat,
   mockClient,
-  mockConfig,
   mockLlmClient,
   runAcpToolBatchSpy,
   session,
@@ -19,12 +18,11 @@ import { runAgentLoop } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
 
-describe.each([false, true])('unsent round (kernel=%s)', (kernel) => {
+describe('unsent round', () => {
   setupSessionTests();
 
   beforeEach(() => {
     vi.mocked(runAgentLoop).mockClear();
-    mockConfig.isEventBusAgentLoopEnabled = vi.fn().mockReturnValue(kernel);
   });
 
   const input = 'also check the changelog';
@@ -54,7 +52,7 @@ describe.each([false, true])('unsent round (kernel=%s)', (kernel) => {
     });
     vi.mocked(mockClient.extMethod).mockImplementation(async (method) =>
       method === 'craft/drainMidTurnQueue'
-        ? { messages: queued.splice(0), hasQueuedPrompt: false }
+        ? { messages: queued.splice(0) }
         : {},
     );
 
@@ -97,7 +95,7 @@ describe.each([false, true])('unsent round (kernel=%s)', (kernel) => {
   function expectKeptResultsAndInput() {
     expect(runAgentLoop).toHaveBeenCalledTimes(2);
     for (const [options] of vi.mocked(runAgentLoop).mock.calls) {
-      expect(options).toMatchObject({ maxRounds: 1, useEventBus: kernel });
+      expect(options).toMatchObject({ maxRounds: 1 });
     }
     expect(mockChat.addHistory).toHaveBeenCalledWith({
       role: 'user',

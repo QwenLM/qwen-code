@@ -34,6 +34,7 @@ import {
   type Config,
   type OAuthToken,
   type MCPServerConfig,
+  type SessionMcpManager,
   MCPServerStatus,
   MCPOAuthTokenStorage,
   mcpServerRequiresOAuth,
@@ -193,6 +194,202 @@ export function createMcpControlModule(
     return { ok: true, response: { added, removed, errors } };
   }
 
+  /**
+   * `mcp_add_server` — add or replace one dynamic server and re-register only
+   * that name; every other connection stays as it is. Dynamic servers skip the
+   * folder trust check and keep `env` / `headers` / `cwd`, so hosts strip what
+   * their callers may not set.
+   */
+  async function handleMcpAddServer(
+    request: Record<string, unknown>,
+  ): Promise<McpControlResult> {
+    const mcpManager = config.getSessionMcpManager?.();
+    if (!mcpManager) {
+      return {
+        ok: false,
+        error: 'MCP client manager is not available in this session',
+      };
+    }
+    const name = asStringProp(request, 'name');
+    if (!name) return { ok: false, error: '`name` is required' };
+    if (name.startsWith('enterprise_')) {
+      return { ok: false, error: 'The enterprise_ MCP namespace is reserved.' };
+    }
+    if (
+      config
+        .getManagedMcpServers()
+        .some((resource) => resource.originalName === name)
+    ) {
+      return {
+        ok: false,
+        error: `MCP server "${name}" is managed by your organization.`,
+      };
+    }
+    const rawCfg = request['config'];
+    if (
+      typeof rawCfg !== 'object' ||
+      Array.isArray(rawCfg) ||
+      !isNonNullObject(rawCfg)
+    ) {
+      return { ok: false, error: '`config` must be an object' };
+    }
+    if (rawCfg['type'] === 'sdk') {
+      return {
+        ok: false,
+        error: 'SDK-hosted MCP servers cannot be added at runtime',
+      };
+    }
+    const {
+      plugin: _ignoredPlugin,
+      scope: _ignoredScope,
+      ...sanitized
+    } = rawCfg;
+    try {
+      mcpManager.validateMcpServerConfig?.(
+        sanitized as unknown as MCPServerConfig,
+      );
+    } catch (error) {
+      return {
+        ok: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Invalid MCP server configuration',
+      };
+    }
+
+    // Read and write the dynamic map with no await in between, so concurrent
+    // adds cannot overwrite each other.
+    const dynamic = config.getDynamicMcpServers();
+    const previous = dynamic[name];
+    const shadowedSettings = Object.hasOwn(
+      config.getDiskMcpServers() ?? {},
+      name,
+    );
+    config.setDynamicMcpServers({
+      ...dynamic,
+      ...normalizeMcpServerConfigs({
+        [name]: sanitized as unknown as MCPServerConfig,
+      }),
+    });
+    const added = config.getDynamicMcpServers()[name];
+    try {
+      await mcpManager.reloadMcpServers({ serverNames: [name] });
+    } catch (err) {
+      // Put the previous entry back unless another request changed it since.
+      if (isDeepStrictEqual(config.getDynamicMcpServers()[name], added)) {
+        await restoreDynamicMcpServer(mcpManager, name, previous);
+      }
+      return {
+        ok: false,
+        error: `Failed to add MCP server: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+
+    const replaced = previous !== undefined;
+    const status = sessionServerStatus(mcpManager, name, added);
+    const error =
+      status === MCPServerStatus.BLOCKED
+        ? mcpManager.getMcpServerDenyMessage(name)
+        : mcpManager.getLastError?.(name);
+    runLogger.log('[thread-session] mcp_add_server applied', {
+      sessionId: config.getSessionId?.(),
+      name,
+      replaced,
+    });
+    return {
+      ok: true,
+      response: {
+        name,
+        replaced,
+        shadowedSettings,
+        status: getStructuredMcpStatus(name, status),
+        toolCount:
+          status === MCPServerStatus.CONNECTED
+            ? (mcpManager.getClientByName(name)?.getDiscoveredTools().length ??
+              0)
+            : 0,
+        ...(error ? { error } : {}),
+      },
+    };
+  }
+
+  /**
+   * `mcp_remove_server` — drop one dynamic server. A settings server with the
+   * same name comes back in its place.
+   */
+  async function handleMcpRemoveServer(
+    request: Record<string, unknown>,
+  ): Promise<McpControlResult> {
+    const mcpManager = config.getSessionMcpManager?.();
+    if (!mcpManager) {
+      return {
+        ok: false,
+        error: 'MCP client manager is not available in this session',
+      };
+    }
+    const name = asStringProp(request, 'name');
+    if (!name) return { ok: false, error: '`name` is required' };
+
+    const { [name]: removedCfg, ...rest } = config.getDynamicMcpServers();
+    if (!removedCfg) {
+      return {
+        ok: true,
+        response: { name, removed: false, wasShadowingSettings: false },
+      };
+    }
+    const wasShadowingSettings = Object.hasOwn(
+      config.getDiskMcpServers() ?? {},
+      name,
+    );
+    config.setDynamicMcpServers(rest);
+    try {
+      await mcpManager.reloadMcpServers({ serverNames: [name] });
+    } catch (err) {
+      if (!Object.hasOwn(config.getDynamicMcpServers(), name)) {
+        await restoreDynamicMcpServer(mcpManager, name, removedCfg);
+      }
+      return {
+        ok: false,
+        error: `Failed to remove MCP server: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+
+    runLogger.log('[thread-session] mcp_remove_server applied', {
+      sessionId: config.getSessionId?.(),
+      name,
+    });
+    return {
+      ok: true,
+      response: { name, removed: true, wasShadowingSettings },
+    };
+  }
+
+  /**
+   * Puts one dynamic entry back after a failed reload, then reloads that name
+   * again: the failed reload may already have switched the session's server
+   * set before it threw.
+   */
+  async function restoreDynamicMcpServer(
+    mcpManager: SessionMcpManager,
+    name: string,
+    serverCfg: MCPServerConfig | undefined,
+  ): Promise<void> {
+    const { [name]: _current, ...rest } = config.getDynamicMcpServers();
+    config.setDynamicMcpServers(
+      serverCfg ? { ...rest, [name]: serverCfg } : rest,
+    );
+    try {
+      await mcpManager.reloadMcpServers({ serverNames: [name] });
+    } catch (err) {
+      runLogger.warn('[thread-session] MCP rollback reload failed', {
+        sessionId: config.getSessionId?.(),
+        name,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
   /** `mcp_reconnect` — restart a single server. */
   async function handleMcpReconnect(
     request: Record<string, unknown>,
@@ -280,17 +477,9 @@ export function createMcpControlModule(
     )) {
       if (config.getManagedMcpServer(name)?.userVisible === false) continue;
       const { toolOverrides: _toolOverrides, ...statusConfig } = serverCfg;
-      const enabled = mcpManager.isServerEnabled(name);
-      const allowed = enabled && mcpManager.canUseMcpServer(name);
-      const rawStatus = !enabled
-        ? MCPServerStatus.DISABLED
-        : !allowed
-          ? mcpManager.getMcpServerDenyMessage(name)
-            ? MCPServerStatus.BLOCKED
-            : MCPServerStatus.DISCONNECTED
-          : serverCfg.type === 'sdk' && mcpManager.hasSdkClient(name)
-            ? MCPServerStatus.CONNECTED
-            : mcpManager.getServerStatus(name);
+      const allowed =
+        mcpManager.isServerEnabled(name) && mcpManager.canUseMcpServer(name);
+      const rawStatus = sessionServerStatus(mcpManager, name, serverCfg);
       const status = getStructuredMcpStatus(name, rawStatus);
       const lastError = mcpManager.getLastError?.(name);
       const authState = mcpManager.getAuthorizationState?.(name);
@@ -323,12 +512,22 @@ export function createMcpControlModule(
                 ...(meta ? { _meta: meta } : {}),
               };
             }) ?? []);
+      const client =
+        rawStatus === MCPServerStatus.CONNECTED
+          ? mcpManager.getClientByName(name)
+          : undefined;
 
       servers.push({
         name,
         status,
         config: statusConfig,
         tools: allowed ? tools : [],
+        ...(client
+          ? {
+              resourceCount: client.getDiscoveredResources().length,
+              promptCount: client.getDiscoveredPrompts().length,
+            }
+          : {}),
         ...(lastError ? { error: lastError } : {}),
         ...(authState ? { authState } : {}),
         ...(authorization?.state === 'failed'
@@ -698,6 +897,23 @@ export function createMcpControlModule(
     return !!obj && Object.prototype.hasOwnProperty.call(obj, key);
   }
 
+  /** A server's status in this session, before the OAuth `needs-auth` mapping. */
+  function sessionServerStatus(
+    mcpManager: SessionMcpManager,
+    name: string,
+    serverCfg: MCPServerConfig | undefined,
+  ): MCPServerStatus {
+    if (!mcpManager.isServerEnabled(name)) return MCPServerStatus.DISABLED;
+    if (!mcpManager.canUseMcpServer(name)) {
+      return mcpManager.getMcpServerDenyMessage(name)
+        ? MCPServerStatus.BLOCKED
+        : MCPServerStatus.DISCONNECTED;
+    }
+    return serverCfg?.type === 'sdk' && mcpManager.hasSdkClient(name)
+      ? MCPServerStatus.CONNECTED
+      : mcpManager.getServerStatus(name);
+  }
+
   function getStructuredMcpStatus(serverName: string, status: string): string {
     if (
       mcpServerRequiresOAuth.has(serverName) &&
@@ -967,6 +1183,10 @@ export function createMcpControlModule(
     switch (subtype) {
       case 'mcp_set_servers':
         return handleMcpSetServers(request);
+      case 'mcp_add_server':
+        return handleMcpAddServer(request);
+      case 'mcp_remove_server':
+        return handleMcpRemoveServer(request);
       case 'mcp_reconnect':
         return handleMcpReconnect(request);
       case 'mcp_toggle':

@@ -171,7 +171,13 @@ export function useRemoteInputHistory({
           workspaceId: activeTarget.workspaceId,
           ...(ifNoneMatch ? { ifNoneMatch } : {}),
         });
-        if (!isCurrentRequest() || result.notModified) return;
+        if (!isCurrentRequest()) return;
+        if (result.notModified) {
+          // 304 validates the remote ETag, but says nothing about a local write
+          // that previously failed under storage quota/privacy restrictions.
+          history.retryPendingPersistence();
+          return;
+        }
         if (history.getMutationVersion() !== mutationVersion) return;
         if (result.revision) {
           etagRef.current[kind] = `"v1:${result.revision}"`;

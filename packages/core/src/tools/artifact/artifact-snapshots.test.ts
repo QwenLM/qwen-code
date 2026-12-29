@@ -13,6 +13,7 @@ import {
   deleteArtifactSnapshot,
   retainArtifactSnapshot,
   readArtifactSnapshot,
+  releaseArtifactSnapshot,
   saveArtifactSnapshot,
 } from './artifact-snapshots.js';
 import { MAX_ARTIFACT_BYTES } from './html.js';
@@ -113,6 +114,109 @@ describe('saved Artifact versions', () => {
     await expect(
       fs.stat(path.dirname(fileURLToPath(snapshot.url!))),
     ).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each(['references', 'index.html', 'snapshot directory'])(
+    'resumes a recorded release after the last reference is removed (%s)',
+    async (interruptedAt) => {
+      const snapshot = await save('history');
+      const file = await fs.realpath(fileURLToPath(snapshot.url!));
+      const directory = path.dirname(file);
+      const references = path.join(directory, 'references');
+      let started = false;
+      const release = (owner: string) =>
+        releaseArtifactSnapshot(
+          snapshot,
+          runtime,
+          owner,
+          undefined,
+          undefined,
+          {
+            started,
+            markStarted: async () => {
+              started = true;
+            },
+          },
+        );
+      await expect(release('unrelated-session')).resolves.toBe(false);
+      expect(started).toBe(false);
+
+      const unlink = fs.unlink.bind(fs);
+      const rmdir = fs.rmdir.bind(fs);
+      const unlinkSpy = vi
+        .spyOn(fs, 'unlink')
+        .mockImplementation(async (entry) => {
+          if (interruptedAt === 'index.html' && entry === file)
+            throw new Error('interrupted release');
+          return unlink(entry);
+        });
+      const rmdirSpy = vi
+        .spyOn(fs, 'rmdir')
+        .mockImplementation(async (entry, options) => {
+          if (
+            (interruptedAt === 'references' && entry === references) ||
+            (interruptedAt === 'snapshot directory' && entry === directory)
+          ) {
+            throw new Error('interrupted release');
+          }
+          return rmdir(entry, options);
+        });
+      try {
+        await expect(release('owner')).rejects.toThrow('interrupted release');
+        expect(started).toBe(true);
+        if (interruptedAt === 'references') {
+          await expect(fs.readdir(references)).resolves.toEqual([]);
+        }
+      } finally {
+        unlinkSpy.mockRestore();
+        rmdirSpy.mockRestore();
+      }
+      await expect(release('owner')).resolves.toBe(true);
+      await expect(fs.stat(directory)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      await expect(release('owner')).resolves.toBe(true);
+    },
+  );
+
+  it('keeps a new fork reference when resuming a recorded release', async () => {
+    const snapshot = await save('shared');
+    const markStarted = vi.fn(async () => {});
+    const assertOwned = () => {
+      // Losing the source lock after unlinking its reference must be retriable.
+      if (markStarted.mock.calls.length && --remainingChecks === 0)
+        throw new Error('lock lost');
+    };
+    let remainingChecks = 2;
+    await expect(
+      releaseArtifactSnapshot(
+        snapshot,
+        runtime,
+        'owner',
+        undefined,
+        assertOwned,
+        {
+          started: false,
+          markStarted,
+        },
+      ),
+    ).rejects.toThrow('lock lost');
+    await retainArtifactSnapshot(snapshot, runtime, 'fork', 'committed');
+    await expect(
+      releaseArtifactSnapshot(
+        snapshot,
+        runtime,
+        'owner',
+        undefined,
+        undefined,
+        {
+          started: true,
+          markStarted,
+        },
+      ),
+    ).resolves.toBe(true);
+    expect(markStarted).toHaveBeenCalledOnce();
+    await expect(read(snapshot)).resolves.toBe('shared');
   });
 
   it('uses the captured runtime and never collects an untracked legacy snapshot', async () => {

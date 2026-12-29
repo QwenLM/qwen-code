@@ -35,17 +35,20 @@ public class MessageMaterializer {
         this.store = store;
     }
 
-    // Driven by ManagedArtifactConfiguration.messageMaterializerTask on the
-    // dedicated single-thread scheduler at
-    // ManagedAgentSettings.Events.materializeInterval (bound from
-    // application.yml's materialize-interval, 100 ms by default).
-    public void materialize() {
+    /**
+     * One pass, run by {@link MaterializePassTrigger} on the dedicated
+     * single-thread scheduler. Returns whether another pass should follow
+     * soon: a batch ran, so its Session may still hold events past the batch
+     * limit, or the window was saturated.
+     */
+    public boolean materialize() {
         // Saturation means a row sits behind the selection window, so
         // probe one row past the limit rather than inferring it from an
         // exactly-full window.
         List<MaterializationTarget> targets =
                 store.findMaterializationTargets(TARGET_LIMIT + 1);
         boolean saturated = targets.size() > TARGET_LIMIT;
+        boolean ran = false;
         // A session that stopped being a target (caught up or deleted)
         // never fails again; drop its entries so both maps track only live
         // failures. A saturated window is truncated, though, so absence
@@ -80,6 +83,7 @@ public class MessageMaterializer {
                         target.sessionId(), EVENT_LIMIT);
                 failures.remove(key);
                 surfaced.remove(key);
+                ran = true;
             } catch (RuntimeException error) {
                 int next = streak + 1;
                 failures.put(key, next);
@@ -105,6 +109,7 @@ public class MessageMaterializer {
                 }
             }
         }
+        return ran || saturated;
     }
 
     /**

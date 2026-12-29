@@ -15,6 +15,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
@@ -41,6 +42,8 @@ public final class ToolPublicationAdmissionStore {
             JdbcManagedSessionStore sessions, ToolPublicationDataStore data) {
         this.jdbc = Objects.requireNonNull(jdbc);
         this.transactions = new TransactionTemplate(Objects.requireNonNull(manager));
+        // The journal commit joins this transaction and runs at its isolation, so keep commit's READ COMMITTED (#18793).
+        this.transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.sessions = Objects.requireNonNull(sessions);
         this.data = Objects.requireNonNull(data);
         this.transactionSource = manager instanceof DataSourceTransactionManager nativeManager

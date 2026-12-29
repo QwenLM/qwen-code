@@ -170,4 +170,62 @@ describe('Managed result transport', () => {
     expect(close).not.toHaveBeenCalled();
     expect(abort).toHaveBeenCalledOnce();
   });
+
+  it('exposes bounded browser Blob downloads when showSaveFilePicker is absent and omits maxDownloadBytes when a custom sink is supplied', () => {
+    const originalWindow = globalThis.window;
+    const originalDocument = globalThis.document;
+    const originalCreateObjectURL = URL.createObjectURL;
+    try {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: { location: { origin: 'https://app.example' } },
+      });
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: {},
+      });
+      Object.defineProperty(URL, 'createObjectURL', {
+        configurable: true,
+        value: vi.fn(),
+      });
+
+      const fallbackProvider = createJavaManagedAgentProvider({
+        baseUrl: 'https://product.example',
+        fetch: vi.fn<typeof fetch>(),
+      });
+      expect(fallbackProvider.toolResults?.canDownload).toBe(true);
+      expect(fallbackProvider.toolResults?.maxDownloadBytes).toBe(
+        16 * 1024 * 1024,
+      );
+
+      const customProvider = createJavaManagedAgentProvider({
+        baseUrl: 'https://product.example',
+        fetch: vi.fn<typeof fetch>(),
+        saveArtifact: vi.fn(),
+      });
+      expect(customProvider.toolResults?.canDownload).toBe(true);
+      expect(customProvider.toolResults?.maxDownloadBytes).toBeUndefined();
+    } finally {
+      if (originalWindow === undefined) {
+        Reflect.deleteProperty(globalThis, 'window');
+      } else {
+        Object.defineProperty(globalThis, 'window', {
+          configurable: true,
+          value: originalWindow,
+        });
+      }
+      if (originalDocument === undefined) {
+        Reflect.deleteProperty(globalThis, 'document');
+      } else {
+        Object.defineProperty(globalThis, 'document', {
+          configurable: true,
+          value: originalDocument,
+        });
+      }
+      Object.defineProperty(URL, 'createObjectURL', {
+        configurable: true,
+        value: originalCreateObjectURL,
+      });
+    }
+  });
 });

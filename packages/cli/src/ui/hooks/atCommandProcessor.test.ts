@@ -12,13 +12,10 @@ import {
 } from './atCommandProcessor.js';
 import { parseSessionRef } from './session-mention-ref.js';
 import type { Config } from '@qwen-code/qwen-code-core';
-import {
-  FileDiscoveryService,
-  StandardFileSystemService,
-  COMMON_IGNORE_PATTERNS,
-  Storage,
-  // DEFAULT_FILE_EXCLUDES,
-} from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { FileDiscoveryService } from '@qwen-code/qwen-code-core/services/fileDiscoveryService.js';
+import { StandardFileSystemService } from '@qwen-code/qwen-code-core/services/fileSystemService.js';
+import { COMMON_IGNORE_PATTERNS } from '@qwen-code/qwen-code-core/utils/ignorePatterns.js';
 import * as os from 'node:os';
 import { ToolCallStatus } from '../types.js';
 import type { UseHistoryManagerReturn } from './useHistoryManager.js';

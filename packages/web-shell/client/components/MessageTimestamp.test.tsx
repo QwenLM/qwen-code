@@ -3,6 +3,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MessageTimestamp, formatTimestamp } from './MessageTimestamp';
+import {
+  MessageBookmarkButton,
+  TurnBookmarksProvider,
+  useMessageBookmarkAction,
+} from './MessageBookmarkButton';
+import type { Message } from '../adapters/types';
 import { I18nProvider } from '../i18n';
 import { TranscriptRenderModeProvider } from '../transcriptRenderMode';
 import styles from './MessageTimestamp.module.css';
@@ -239,5 +245,126 @@ describe('MessageTimestamp', () => {
     expect(
       container.querySelector('button[aria-label="More message actions"]'),
     ).toBeNull();
+  });
+
+  it('renders a trailing bookmark toggle with active bookmarked state and omits it in document mode', () => {
+    const onToggleBookmark = vi.fn();
+    const ts = new Date(2026, 5, 13, 9, 8, 7).getTime();
+    const unbookmarked = render(
+      <MessageTimestamp
+        timestamp={ts}
+        chatMode
+        copyText="hello"
+        copyTitle="Copy"
+        trailingAction={
+          <MessageBookmarkButton
+            bookmarked={false}
+            onToggleBookmark={onToggleBookmark}
+          />
+        }
+      >
+        <div>body</div>
+      </MessageTimestamp>,
+    );
+    const unbookmarkedRow = unbookmarked.querySelector(
+      '[data-message-chat-actions]',
+    );
+    expect(
+      unbookmarkedRow?.getAttribute('data-has-active-bookmark'),
+    ).toBeNull();
+    const toggleBtn = unbookmarked.querySelector<HTMLButtonElement>(
+      '[data-message-bookmark-toggle]',
+    )!;
+    expect(toggleBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(toggleBtn.getAttribute('aria-label')).toBe('Bookmark');
+    expect(toggleBtn.getAttribute('data-bookmarked')).toBeNull();
+    act(() => toggleBtn.click());
+    expect(onToggleBookmark).toHaveBeenCalledTimes(1);
+
+    const bookmarked = render(
+      <MessageTimestamp
+        chatMode
+        copyText="hello"
+        copyTitle="Copy"
+        trailingAction={
+          <MessageBookmarkButton
+            bookmarked
+            onToggleBookmark={onToggleBookmark}
+          />
+        }
+      >
+        <div>body</div>
+      </MessageTimestamp>,
+    );
+    const actionsRow = bookmarked.querySelector('[data-message-chat-actions]');
+    expect(actionsRow).not.toBeNull();
+    expect(actionsRow?.getAttribute('data-has-active-bookmark')).toBe('true');
+    const activeBtn = bookmarked.querySelector<HTMLButtonElement>(
+      '[data-message-bookmark-toggle]',
+    )!;
+    expect(activeBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(activeBtn.getAttribute('aria-label')).toBe('Bookmark');
+    expect(activeBtn.getAttribute('data-bookmarked')).toBe('true');
+
+    const docMode = render(
+      <TranscriptRenderModeProvider value="document">
+        <MessageTimestamp
+          timestamp={ts}
+          chatMode
+          trailingAction={
+            <MessageBookmarkButton
+              bookmarked
+              onToggleBookmark={onToggleBookmark}
+            />
+          }
+        >
+          <div>body</div>
+        </MessageTimestamp>
+      </TranscriptRenderModeProvider>,
+    );
+    expect(docMode.querySelector('[data-message-bookmark-toggle]')).toBeNull();
+  });
+
+  it('resolves and toggles user turn bookmarks through TurnBookmarksProvider', () => {
+    const onToggle = vi.fn();
+    const userMessage: Message = {
+      id: 'm-1',
+      role: 'user',
+      content: 'hello',
+      timestamp: 1,
+    };
+    function Probe({ enabled }: { enabled: boolean }) {
+      return <>{useMessageBookmarkAction(userMessage, enabled)}</>;
+    }
+    const active = render(
+      <TurnBookmarksProvider
+        value={{
+          bookmarkedTurnIds: new Set(['turn-1']),
+          resolveTurnId: () => 'turn-1',
+          onToggle,
+        }}
+      >
+        <Probe enabled />
+      </TurnBookmarksProvider>,
+    );
+    const button = active.querySelector<HTMLButtonElement>(
+      '[data-message-bookmark-toggle]',
+    )!;
+    expect(button.getAttribute('data-bookmarked')).toBe('true');
+    act(() => button.click());
+    expect(onToggle).toHaveBeenCalledWith('turn-1', userMessage, button);
+
+    const disabled = render(
+      <TurnBookmarksProvider
+        value={{
+          bookmarkedTurnIds: new Set(['turn-1']),
+          resolveTurnId: () => 'turn-1',
+          onToggle,
+        }}
+      >
+        <Probe enabled={false} />
+      </TurnBookmarksProvider>,
+    );
+    expect(disabled.querySelector('[data-message-bookmark-toggle]')).toBeNull();
   });
 });

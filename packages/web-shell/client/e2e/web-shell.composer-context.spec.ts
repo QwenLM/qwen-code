@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { test, expect } from '@playwright/test';
+import { test, expect } from './utils/test';
 import { installMockDaemon } from './utils/mockDaemon';
 import { createGitWorkspaceScenario } from './utils/gitScenario';
 
@@ -25,7 +25,7 @@ test('connected composer context background', async ({ page }, testInfo) => {
   await page.goto('/?theme=light');
   const row = page.locator('[data-web-shell-composer-context-row]');
   await expect(row).toBeVisible();
-  await expect(row).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(row).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   const git = row.locator('[data-testid=git-mode-chip]');
   await expect(git).toHaveCSS('border-top-width', '0px');
   await expect(git).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');

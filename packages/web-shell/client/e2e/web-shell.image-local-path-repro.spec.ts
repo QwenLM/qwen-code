@@ -6,7 +6,7 @@
  * Assertions encode the EXPECTED behavior from the issue, so these tests
  * FAIL on the unfixed code and should PASS once the fix lands.
  */
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,

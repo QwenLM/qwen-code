@@ -64,7 +64,8 @@ export function useAppWorkspaceLiveState(
         connectionSessionId: connection.sessionId,
         connectionSessionContextKind: connection.sessionContext?.kind,
         connectionWorkspaceCwd: connection.workspaceCwd,
-        overviewOpen: activePanel === 'sessions',
+        overviewOpen:
+          activePanel === 'sessions' || activePanel === 'event-inbox',
         lockedWorkspaceCwd,
         getLiveStateUserCount: liveStateCoverage.getUserCount,
         selfRetainedCwds:
@@ -101,6 +102,8 @@ export function useAppWorkspaceLiveState(
         SESSION_LIVE_STATE_BATCH_FEATURE,
       ) && typeof client.getSessionsLiveState === 'function',
     ),
+    maxBatchWorkspaces:
+      connection.capabilities?.limits?.maxSessionLiveStateBatchWorkspaces,
     workspaceCwds: appLiveStateWorkspaceCwds,
     groupWorkspaceCwds: [],
   });

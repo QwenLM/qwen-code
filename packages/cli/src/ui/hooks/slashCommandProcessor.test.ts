@@ -73,6 +73,14 @@ vi.mock('@qwen-code/qwen-code-core/qwen/subscription-session.js', () => ({
   },
 }));
 
+vi.mock('@qwen-code/qwen-code-core/skills/skill-curator.js', () => ({
+  recordAutoSkillUsage: recordAutoSkillUsageMock,
+}));
+
+vi.mock('@qwen-code/qwen-code-core/ide/ide-installer.js', () => ({
+  getIdeInstaller: vi.fn().mockReturnValue(null),
+}));
+
 vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
   const original =
     await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
@@ -271,6 +279,7 @@ describe('useSlashCommandProcessor', () => {
     handleResume: vi.fn(),
     handleBranch: mockHandleBranch,
     openDeleteDialog: vi.fn(),
+    openArtifactsDialog: vi.fn(),
     openDiffDialog: vi.fn(),
     quit: mockSetQuittingMessages,
     setDebugMessage: vi.fn(),
@@ -1056,6 +1065,20 @@ describe('useSlashCommandProcessor', () => {
       });
 
       expect(absPathResult).toBe(false);
+      expect(mockAddItem).not.toHaveBeenCalled();
+    });
+
+    it('should let a slash followed by whitespace fall through to the model', async () => {
+      const result = setupProcessorHook();
+      await waitFor(() => expect(result.current.slashCommands).toBeDefined());
+
+      let actionResult;
+      await act(async () => {
+        actionResult =
+          await result.current.handleSlashCommand('/ 前后别有空格了');
+      });
+
+      expect(actionResult).toBe(false);
       expect(mockAddItem).not.toHaveBeenCalled();
     });
 

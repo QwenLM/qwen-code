@@ -19,7 +19,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--foreground);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -35,7 +35,7 @@
   min-width: 0;
   margin: 4px 0 12px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
 }
 
 .squadNoActionText {
@@ -48,7 +48,7 @@
 .thinkingAuthor {
   flex-shrink: 0;
   color: var(--foreground);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   font-weight: 500;
 }
 
@@ -70,7 +70,9 @@
 
 .messageFooterVisible,
 .message:hover .messageFooter,
-.message:focus-within .messageFooter {
+.message:focus-within .messageFooter,
+.messageFooter:has([data-read-aloud-active='true']),
+.messageFooter:has([data-read-aloud-error]) {
   opacity: 1;
 }
 
@@ -131,10 +133,24 @@
 /* Lucide glyphs fill more of their view box than the built-in copy icons.
    At 13px, a 2.4 stroke matches their ~1.3px visible stroke. */
 .feedbackButton svg,
-.branchButton svg {
+.branchButton svg,
+.readAloudButton svg {
   width: 13px;
   height: 13px;
   stroke-width: 2.4;
+}
+
+.readAloudButtonActive,
+.readAloudButtonActive:hover,
+.readAloudButtonActive:focus-visible {
+  color: var(--agent-blue-400, #335cff);
+}
+
+.readAloudError {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--destructive, #ef4444);
+  margin-inline-start: 4px;
 }
 
 .branchButton svg {
@@ -159,7 +175,7 @@
 }
 
 .footerTime {
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   line-height: 1.4;
   opacity: 0;
   transition: opacity 0.12s ease;
@@ -185,16 +201,16 @@
 
 .thinking .prefix {
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   line-height: 1.5;
 }
 
 .thinkingBody {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   color: var(--muted-foreground);
-  line-height: 1.5;
+  line-height: calc(1.5 * var(--web-shell-leading-scale, 1));
 }
 
 .thinkingBody p,
@@ -258,7 +274,7 @@
   color: var(--muted-foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: inherit;
   opacity: 0;
   pointer-events: none;
@@ -291,8 +307,8 @@
 .translationContent {
   overflow-y: auto;
   color: var(--foreground);
-  font-size: 14px;
-  line-height: 1.55;
+  font-size: var(--web-shell-text-base, 14px);
+  line-height: calc(1.55 * var(--web-shell-leading-scale, 1));
 }
 
 .translationPending {
@@ -317,7 +333,7 @@
   display: flex;
   gap: 12px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
 }
 
 .translationActions {
@@ -368,7 +384,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   font-weight: 400;
 }
 
@@ -488,7 +504,7 @@
   background: none;
   border: none;
   color: color-mix(in srgb, var(--muted-foreground) 72%, transparent);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   cursor: pointer;
   padding: 0 4px;
   margin-block: 2px 0;
@@ -542,8 +558,8 @@
   white-space: pre-wrap;
   word-break: break-word;
   font-family: var(--font-mono);
-  font-size: 14px;
-  line-height: 1.6;
+  font-size: var(--web-shell-text-base, 14px);
+  line-height: var(--web-shell-leading-body, 1.6);
   color: var(--foreground);
   margin: 0;
 }

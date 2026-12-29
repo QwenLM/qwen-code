@@ -28,10 +28,22 @@ export function formatError(error: unknown, fallback: string): string {
     (error as { requestId: string }).requestId.trim().length > 0
       ? (error as { requestId: string }).requestId.trim()
       : undefined;
-  if (requestId && base.length > 0 && !base.includes(requestId)) {
-    return `${base} · Request ID: ${requestId}`;
+  const traceId =
+    error &&
+    typeof error === 'object' &&
+    'traceId' in error &&
+    typeof (error as { traceId?: unknown }).traceId === 'string' &&
+    (error as { traceId: string }).traceId.trim().length > 0
+      ? (error as { traceId: string }).traceId.trim()
+      : undefined;
+  let formatted = base;
+  if (requestId && formatted.length > 0 && !formatted.includes(requestId)) {
+    formatted = `${formatted} · Request ID: ${requestId}`;
   }
-  return base;
+  if (traceId && formatted.length > 0 && !formatted.includes(traceId)) {
+    formatted = `${formatted} · Trace ID: ${traceId}`;
+  }
+  return formatted;
 }
 
 export function isAbortError(error: unknown): boolean {

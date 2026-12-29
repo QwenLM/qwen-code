@@ -32,7 +32,6 @@ export interface LoopBusEventMap {
   'llm.tool_call': {
     round: number;
     attempt: number;
-    seq: number;
     call: ToolCallRequestInfo;
   };
   'llm.settled': LlmSettledData;

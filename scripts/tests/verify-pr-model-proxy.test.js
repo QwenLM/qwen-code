@@ -552,17 +552,20 @@ describe('verify-pr-model-proxy', () => {
         'data: 3\n\n',
         'data: 4\n\n',
         'data: 5\n\n',
+        'data: 6\n\n',
+        'data: 7\n\n',
+        'data: 8\n\n',
       ],
-      chunkDelayMs: 80,
+      chunkDelayMs: 120,
     });
-    const proxy = await startProxy(upstream, { idleTimeoutMs: 300 });
+    const proxy = await startProxy(upstream, { idleTimeoutMs: 800 });
     const res = await fetch(`${proxy}/chat/completions`, chatRequest());
     expect(res.status).toBe(200);
-    // Total delivery (400 ms) outlives the 300 ms window while every gap
-    // (80 ms) stays well inside it: only the per-chunk re-arm keeps this
-    // from being cut, and the 220 ms margin survives a loaded runner.
+    // Total delivery (~960 ms) outlives the 800 ms window while every gap
+    // (120 ms) stays well inside it: only the per-chunk re-arm keeps this
+    // from being cut, and the ~680 ms margin survives a loaded macOS runner.
     expect(await res.text()).toBe(
-      'data: 1\n\ndata: 2\n\ndata: 3\n\ndata: 4\n\ndata: 5\n\n',
+      'data: 1\n\ndata: 2\n\ndata: 3\n\ndata: 4\n\ndata: 5\n\ndata: 6\n\ndata: 7\n\ndata: 8\n\n',
     );
   });
 

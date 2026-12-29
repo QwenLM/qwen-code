@@ -29,15 +29,24 @@ export async function handlePrune(args: PruneArgs = {}) {
       writeStdoutLine(t('No unused extension versions to prune.'));
       return;
     }
-    const verb = args.dryRun ? 'Would prune' : 'Pruned';
     if (result.removedWorkspaceRefs > 0) {
+      const count = String(result.removedWorkspaceRefs);
       writeStdoutLine(
-        `${verb} ${result.removedWorkspaceRefs} stale workspace reference(s).`,
+        args.dryRun
+          ? t('Would prune {{count}} stale workspace reference(s).', { count })
+          : t('Pruned {{count}} stale workspace reference(s).', { count }),
       );
     }
     for (const item of result.pruned) {
+      const params = {
+        name: item.name,
+        slot: item.versionSlot,
+        directory: item.directory,
+      };
       writeStdoutLine(
-        `${verb} ${item.name} (${item.versionSlot}) at ${item.directory}`,
+        args.dryRun
+          ? t('Would prune {{name}} ({{slot}}) at {{directory}}', params)
+          : t('Pruned {{name}} ({{slot}}) at {{directory}}', params),
       );
     }
   } catch (error) {

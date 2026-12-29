@@ -9,18 +9,32 @@ import { BaseAttachment } from './base-attachment.js';
 import type { ModelStreamUserMessage } from '../../provider/modelStreamRequest.js';
 import type {
   AttachmentData,
+  AttachmentMessage,
   AttachmentToolUseContext,
 } from '../types.js';
+import type { Message } from '../../protocol/transcript/message.js';
 import { systemReminder } from '../message-helpers.js';
 
+export type DateChangeMessage = AttachmentMessage & {
+  attachment: DateChangeAttachment;
+};
+
+export function isDateChangeMessage(
+  message: Message | AttachmentMessage,
+): message is DateChangeMessage {
+  return (
+    message.type === 'attachment' && message.attachment.type === 'date_change'
+  );
+}
+
 /**
- * Notifies the LLM that the date has changed since the session started.
+ * Tells the LLM the current local date, initially and whenever it changes.
  */
 export class DateChangeAttachment extends BaseAttachment {
   readonly type = 'date_change' as const;
   declare newDate: string;
   // ISO date string, e.g. "2026-04-13"
-  /** True when this is the first turn of the session (not a day rollover). */
+  /** True when the retained history holds no earlier date announcement. */
   declare isInitial?: boolean;
 
   constructor(data: AttachmentData<DateChangeAttachment>) {
@@ -35,8 +49,8 @@ export class DateChangeAttachment extends BaseAttachment {
     return [
       systemReminder(
         this.isInitial
-          ? `Current date: ${this.newDate}`
-          : `The date has changed. Current date: ${this.newDate}`,
+          ? `Today's date is ${this.newDate}.`
+          : `The date has changed. Today's date is now ${this.newDate}. No need to announce the new date — the user's own clock shows it.`,
       ),
     ];
   }

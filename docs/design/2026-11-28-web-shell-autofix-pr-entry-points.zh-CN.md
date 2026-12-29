@@ -57,7 +57,7 @@ Web Shell 已经具备 `/autofix-pr` 的监视状态展示能力（`GET /autofix
 
 ## 关键设计决策与权衡
 
-1. **默认新建专属会话启动**：每个 daemon 会话最多只能绑定 1 个持久定时任务（`session_already_bound`），且开发会话可能正忙或绑定了多个 PR。新建标题为 `自动修复 PR #<n>` 的专属会话可避免冲突、隔离监视上下文，并完整保留 skill 自身的 `ask_user_question` 安全确认流程。**该决策对会话归属入口（`SessionDetailsTooltip` 与会话更多菜单）已被下方决策 4 取代**；跨会话 PR 列表（`GitHubPrsDialog`、`GitDialog`）与「PR 监视」页仍沿用本决策。
+1. **默认新建专属会话启动**：每个 daemon 会话最多只能绑定 1 个持久定时任务（`session_already_bound`），且开发会话可能正忙或绑定了多个 PR。新建标题为 `监视 PR #<n>` 的专属会话可避免冲突、隔离监视上下文，并完整保留 skill 自身的 `ask_user_question` 安全确认流程。**该决策对会话归属入口（`SessionDetailsTooltip` 与会话更多菜单）已被下方决策 4 取代**；跨会话 PR 列表（`GitHubPrsDialog`、`GitDialog`）与「PR 监视」页仍沿用本决策。
 2. **轻入口一键直发、管理页提供配置弹窗**：悬浮浮层（`SessionDetailsTooltip`）内嵌套带 Portal 的下拉菜单容易触发 hover 失焦关闭竞态，PR 列表也更适合一步直达；需要 `--once`、自定义 `--every`、`--no-reply` 或附加指令的用户可在「PR 监视」页的 `StartAutofixPrDialog` 中配置。
 3. **新会话派发的渲染提交闩锁**：`clearSession()` 对 React 状态的清理是异步提交的；`pendingNewSessionRunRef` 会等待 `connection.sessionId === undefined && !sessionWriteBlocked`，并校验调用序号与目标工作区，确保快速清空不会把 `/autofix-pr` 误发进旧会话。
 4. **会话归属入口统一改为「本会话、就地」派发**（对 `SessionDetailsTooltip` 与会话更多菜单取代决策 1）：这两处入口都直接归属于用户正在其中工作的具体对话，修复就该落在他眼前的检出里，而不是另开一个带独立 worktree 的对话，且悬停会话行/对话顶栏时的按钮应与行尾 `...` 菜单保持一致。因此全新启动向目标会话发送 `--in-place --watch`。有三项后果是刻意接受的：**(a)** 决策 1 的「每会话最多一个持久任务」约束依然成立——若该对话已绑定持久任务，daemon 会拒绝绑定并由 skill 报告，而不是由 UI 静默另开会话。**(b)** in-place 的 `prepare` 要求会话检出就在该 PR 的 head 分支且干净，因此坐在默认分支上的对话会拿到一条说明「先做什么」的拒绝。**(c)** 重启既有监视沿用其记录模式，因为 `prepare --in-place` 拒绝转换 worktree 监视；强行加旗标会死在「先运行 `cleanup`」上，并丢弃这次重启本应保留的状态。跨会话 PR 列表（`GitHubPrsDialog`、`GitDialog`）与「PR 监视」页保持新建专属会话的行为，因此一旦存在监视，所有入口都会沿用其记录模式；在尚无任何监视时，跨会话 PR 列表与会话入口的默认模式不同，监视列表轮询窗口内（PR 监视页与定时任务页为 15 秒，其余对话视图为 60 秒）后点的那个仍可能被 `prepare` 拒绝。

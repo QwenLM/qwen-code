@@ -911,6 +911,143 @@ describe('IdeClient', () => {
       );
     });
   });
+
+  describe('executionSandbox mode', () => {
+    beforeEach(() => {
+      (
+        IdeClient as unknown as {
+          instancePromise: Promise<IdeClient> | null;
+        }
+      ).instancePromise = null;
+      vi.mocked(getIdeProcessInfo).mockClear();
+      vi.mocked(detectIde).mockClear();
+      vi.mocked(StreamableHTTPClientTransport).mockClear();
+      vi.mocked(dns.lookup).mockClear();
+    });
+
+    it('skips host ps process probing while still detecting IDE from lock file', async () => {
+      process.env['TERM_PROGRAM'] = 'vscode';
+      process.env['QWEN_CODE_IDE_SERVER_PORT'] = '8080';
+      mockConfigFile({
+        port: '8080',
+        workspacePath: '/test/workspace',
+        ideInfo: { name: 'vscode', displayName: 'VS Code' },
+      });
+
+      const ideClient = await IdeClient.getInstance({ sandboxed: true });
+
+      expect(getIdeProcessInfo).not.toHaveBeenCalled();
+      expect(detectIde).toHaveBeenCalledWith(
+        { pid: 0, command: '' },
+        { name: 'vscode', displayName: 'VS Code' },
+      );
+      expect(ideClient.getCurrentIde()).toEqual(IDE_DEFINITIONS.vscode);
+    });
+
+    it('restricts connections to localhost HTTP and fails closed when blocked or stdio-only', async () => {
+      inContainer();
+      process.env['QWEN_CODE_IDE_SERVER_PORT'] = '8080';
+      process.env['QWEN_CODE_IDE_SERVER_STDIO_COMMAND'] = 'host-stdio-cmd';
+      mockConfigFile({
+        port: '8080',
+        workspacePath: '/test/workspace',
+      });
+      readdir.mockResolvedValue([]);
+      mockClient.connect.mockRejectedValue(new Error('ECONNREFUSED'));
+
+      const ideClient = await IdeClient.getInstance({ sandboxed: true });
+      await ideClient.connect();
+
+      expect(StreamableHTTPClientTransport).toHaveBeenCalledTimes(1);
+      expect(StreamableHTTPClientTransport).toHaveBeenCalledWith(
+        mcpUrl('8080', '127.0.0.1'),
+        expect.any(Object),
+      );
+      expect(dns.lookup).not.toHaveBeenCalled();
+      expect(statusOf(ideClient)).toBe(IDEConnectionStatus.Disconnected);
+      expect(ideClient.isDiffingEnabled()).toBe(false);
+      await expect(
+        ideClient.openDiff('/test/workspace/file.ts', 'updated'),
+      ).rejects.toThrow('IDE client is not connected.');
+    });
+
+    it('skips workspace-less fallback lock files and unverified env ports', async () => {
+      mockFiles({
+        [lockFile('8080')]: { port: '8080', workspacePath: '/test/workspace' },
+        [lockFile('9090')]: { port: '9090' },
+      });
+      readdir.mockResolvedValue(['8080.lock', '9090.lock']);
+      mockStatFresh('8080.lock');
+      process.env['QWEN_CODE_IDE_WORKSPACE_PATH'] = '/unrelated/workspace';
+      process.env['QWEN_CODE_IDE_SERVER_PORT'] = '7070';
+      mockClient.connect.mockRejectedValue(new Error('ECONNREFUSED'));
+
+      const ideClient = await IdeClient.getInstance({ sandboxed: true });
+      await ideClient.connect();
+
+      expect(StreamableHTTPClientTransport).toHaveBeenCalledTimes(1);
+      expect(StreamableHTTPClientTransport).toHaveBeenCalledWith(
+        mcpUrl('8080'),
+        expect.any(Object),
+      );
+      expect(statusOf(ideClient)).toBe(IDEConnectionStatus.Disconnected);
+    });
+
+    it('blocks IDE workspace trust injection and trust-change notifications', async () => {
+      process.env['QWEN_CODE_IDE_SERVER_PORT'] = '8080';
+      mockConfigFile({
+        port: '8080',
+        workspacePath: '/test/workspace',
+      });
+      const trustListener = vi.fn();
+
+      const ideClient = await IdeClient.getInstance({ sandboxed: true });
+      ideClient.addTrustChangeListener(trustListener);
+      await ideClient.connect();
+
+      const contextHandler = mockClient.setNotificationHandler.mock.calls.find(
+        ([schema]) => schema === IdeContextNotificationSchema,
+      )?.[1] as ((notification: unknown) => void) | undefined;
+      expect(contextHandler).toBeDefined();
+
+      contextHandler?.({
+        jsonrpc: '2.0',
+        method: 'ide/contextUpdate',
+        params: {
+          workspaceState: {
+            isTrusted: true,
+            openFiles: [
+              {
+                path: '/test/workspace/app.ts',
+                timestamp: 100,
+                isActive: true,
+              },
+            ],
+          },
+        },
+      });
+
+      expect(trustListener).not.toHaveBeenCalled();
+      expect(ideContextStore.get()?.workspaceState?.isTrusted).toBeUndefined();
+      expect(
+        ideContextStore.getWorkspaceTrust('/test/workspace'),
+      ).toBeUndefined();
+      expect(ideContextStore.get()?.workspaceState?.openFiles).toHaveLength(1);
+    });
+
+    it('strips pre-existing IDE trust when an existing instance enters sandbox mode', async () => {
+      ideContextStore.set({ workspaceState: { isTrusted: true } }, [
+        '/test/workspace',
+      ]);
+      await IdeClient.getInstance();
+      await IdeClient.getInstance({ sandboxed: true });
+
+      expect(ideContextStore.get()?.workspaceState?.isTrusted).toBeUndefined();
+      expect(
+        ideContextStore.getWorkspaceTrust('/test/workspace'),
+      ).toBeUndefined();
+    });
+  });
 });
 
 describe('getIdeServerHost', () => {

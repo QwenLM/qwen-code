@@ -80,16 +80,16 @@ vi.mock('node:child_process', () => ({
   execFile: vi.fn(),
 }));
 
-// Swap only the logger factory; every other core export is passed through, so
-// the module graph under test keeps resolving exactly as it does in CI.
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    createDebugLogger: () => mockDebugLogger,
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/debugLogger.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/debugLogger.js')
+      >();
+    return { ...actual, createDebugLogger: () => mockDebugLogger };
+  },
+);
 
 // We intentionally do NOT mock node:fs root to avoid breaking indirect
 // dependencies (e.g. debugLogger, symlink) that import from 'node:fs'.
@@ -316,7 +316,7 @@ describe('clipboardUtils', () => {
   let cleanupOldClipboardImages: (dir?: string) => Promise<void>;
   let writeOsc52: (text: string) => boolean;
   let isWaylandSession: () => boolean;
-  let readClipboardText: () => Promise<string | null>;
+  let readClipboardText: typeof import('./clipboardUtils.js').readClipboardText;
 
   beforeEach(async () => {
     // Clean up /tmp/test directory from previous runs to ensure
@@ -664,7 +664,11 @@ describe('clipboardUtils', () => {
       mockExecSync.mockReturnValue(Buffer.from(`/usr/bin/${testCase.tool}`));
       mockClipboard(testCase.types, testCase.payloads);
 
-      await expect(readClipboardText()).resolves.toBe(testCase.expected);
+      const onTooLarge = vi.fn();
+      await expect(readClipboardText(onTooLarge)).resolves.toBe(
+        testCase.expected,
+      );
+      expect(onTooLarge).not.toHaveBeenCalled();
       expect(requestedTypes()).toEqual(testCase.reads);
     });
 
@@ -728,6 +732,16 @@ describe('clipboardUtils', () => {
       expect(result).not.toContain(String.fromCharCode(0xfffd));
     });
 
+    it('accepts a read exactly at the size cap without a warning', async () => {
+      mockExecSync.mockReturnValue(Buffer.from('/usr/bin/wl-paste'));
+      const limit = 16 * 1024 * 1024;
+      mockClipboard(['text/plain'], { 'text/plain': 'x'.repeat(limit) });
+
+      const onTooLarge = vi.fn();
+      expect(await readClipboardText(onTooLarge)).toHaveLength(limit);
+      expect(onTooLarge).not.toHaveBeenCalled();
+    });
+
     it('discards a read that grows past the size cap', async () => {
       mockExecSync.mockReturnValue(Buffer.from('/usr/bin/wl-paste'));
       // One byte past the 16 MiB cap readStdout enforces: the read resolves
@@ -746,7 +760,11 @@ describe('clipboardUtils', () => {
         return bigChild;
       });
 
-      await expect(readClipboardText()).resolves.toBeNull();
+      const onTooLarge = vi.fn();
+      await expect(readClipboardText(onTooLarge)).resolves.toBeNull();
+      expect(onTooLarge).toHaveBeenCalledExactlyOnceWith(
+        'Clipboard text exceeds the 16 MiB limit. Try pasting less text.',
+      );
       expect(bigChild?.kill).toHaveBeenCalled();
     });
 
@@ -797,7 +815,9 @@ describe('clipboardUtils', () => {
         throw new Error('command not found');
       });
 
-      await expect(readClipboardText()).resolves.toBeNull();
+      const onTooLarge = vi.fn();
+      await expect(readClipboardText(onTooLarge)).resolves.toBeNull();
+      expect(onTooLarge).not.toHaveBeenCalled();
       expect(mockSpawn).not.toHaveBeenCalled();
     });
 
@@ -808,7 +828,9 @@ describe('clipboardUtils', () => {
         writable: true,
       });
 
-      await expect(readClipboardText()).resolves.toBeNull();
+      const onTooLarge = vi.fn();
+      await expect(readClipboardText(onTooLarge)).resolves.toBeNull();
+      expect(onTooLarge).not.toHaveBeenCalled();
       expect(mockSpawn).not.toHaveBeenCalled();
     });
   });

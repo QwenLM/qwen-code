@@ -18,18 +18,18 @@ Runtime 在 Turn 在途时被带外终止（空闲回收、平台驱逐、非宿
 
 ## 2. 决定
 
-让 passive takeover 结算"每个待决 Runtime execution 都已终态 abandoned"的 park，即使收养被以 lost 拒绝。在 `recoverHostedRuntimeTurn`：
+被动接管时，即使 Broker 拒绝接管已丢失的运行代次，`recoverHostedRuntimeTurn` 仍能读取待处理执行的持久化结果。
 
 - 包裹 `broker.acquire()`；遇 `runtime_broker_runtime_lost`（503）记录该拒绝并跳过收养，而非抛出。其它任何收养失败原样传播。
-- 在 passive 逐 execution 读取中，若收养被以 lost 拒绝，则**不**向死 Runtime 对账，直接读每个待决 execution 的持久化 status。只接受 `state === 'abandoned'`；任何其它状态、或无法作答的读取，都重抛捕获的 lost 拒绝，使 load 与之前完全一样地 park。
-- 该容忍要求至少有一个待决 execution：若无（全 settled 的 `results_ready` park），则没有 abandoned 围栏可证，重抛捕获的拒绝、load 照旧 park。因此结算范围精确为"一个或多个待决 execution，且每个都终态 abandoned"。
-- 全 abandoned 的 park 把每个 execution 报告为 `known` / `abandoned`，于是 `isCancellationReady` 成立，协调器驱动既有取消，把结算入 journal。该报告绝不 continuation-ready：`isContinuationReady` 还要求每个 execution `settled`，而 abandoned 围栏不是。
+- 逐项读取 Broker 账本。`settled` 保留已确认的执行结果，包括 Harness 尚未写入检查点的结果。`abandoned` 保留结果无法观测的事实。
+- 任一记录缺失、读取失败或尚未终结时，保留原 lost 拒绝。检查点没有待处理执行可供查询时同样处理。
+- 全部执行均取得终态证据后可进入取消结算。恢复报告保留每项执行自身的状态。继续执行仍要求检查点处于 `results_ready` 且每项均已 `settled`。
 
 不改 Broker、控制面、schema 或协议：修复读取的持久化事实已存在，触发的结算就是既有 CANCELLING 车道机制。
 
 ## 3. 保留的不变式
 
-- **不在活 writer 之上结算。** load 仅在待决 execution 全部终态 abandoned 时继续——这是 Broker 仅凭 loss 证据写入的围栏。仍 `UNKNOWN` 的 execution（writer 未证）保留 lost 拒绝与 park。重复执行护栏（#14387 / D7-2）完好：不向丢失 generation 重派任何执行，continuation 仍被 settled-state 要求挡住。
+- **每项待处理执行均需终态证据。** 一条记录只证明该项执行的结果。同批仍有未知结果时整批继续等待。被动加载不会在丢失的运行代次上重新派发。
 - **writer-stop 仍把守重置备。** binding 保持 `LOST`；修复读持久化记录，不释放 binding、不伪造 stop 证据。替换 Runtime 仍仅在 loss **与** stop 证据俱备时置备（重启 / 运维 / 干净 drain）。修复关闭的是无限结算缺口，不是 writer-stop 证明缺口。
 - **诚实结果。** abandoned execution 以 parked-Runtime 结算既有的不可观察结果入 journal，绝非被见证的取消。
 - **收养纪律。** 跳过的收养不获取任何东西，故不欠 lease、不做补偿释放；非 lost 的收养失败路径保留既有传播与欠收养行为。
@@ -39,10 +39,12 @@ Runtime 在 Turn 在途时被带外终止（空闲回收、平台驱逐、非宿
 - 已结算 Turn 的 Session 读作 `ready`（持久化原生终态、无未决工作），但后续需要 Runtime 的 Turn 仍在准入处遇 `runtime_broker_runtime_lost`，按普通有界重试预算失败而非挂起。恢复 tool 执行需要 writer-stop 证据（运维恢复或可信重启）——这是文档化的安全姿态，本修复不改。让平台销毁证明自动产生 stop 证据是 provisioner 专属的后续。
 - wake turn 崩溃善后（`settleCrashedWakeTurnAftermath`）在其自有路径上容忍 released/releasing 收养拒绝；本修复只改 parked-Turn recheck 驱动的 passive takeover。若证明 wake 车道也会卡死，把同样的 lost 容忍对称扩展到 wake 路径是独立后续。
 - H3 后台 execution 按设计在同 boot 丢失时不被放弃；本修复不触碰该规则。
-- 含任何非 abandoned 待决 execution 的 park——包括 ledger 记录已 `settled` 者（kill 落在 broker-settle → harness-fold 窗口）——以及无待决 execution 的全 settled park，都保留 lost 拒绝并照旧 park；lost 分支只接受全 abandoned 的待决 park。两者均非回归（修复前 load 在读任何东西之前就已在 acquire 失败）。settled 结果是被见证的结局，后续可安全地与 `abandoned` 一并接受；本 PR 保持更窄的全 abandoned 范围。
+- `results_ready` 检查点没有待处理执行时，此路径仍返回原 lost 拒绝。
 
 ## 5. 验证
 
-- `hosted-runtime-recovery.test.ts`：收养被以 `runtime_broker_runtime_lost` 拒绝的 passive load，把全 abandoned 的 park 报告为 `known`/`abandoned` 且 drivable（协调器在其上取消），且不欠 lease、不做补偿释放；非 abandoned execution、abandoned/unknown 混合 park、持久化读取故障、以及无待决 execution 的全 settled park，各自保留具体的 lost 拒绝（可重试）。完整 100 例文件通过，含既有 abandoned 区分、收养失败传播、欠收养用例。
-- `DurableRuntimeRecoveryTest.aLostGenerationsAbandonedExecutionStaysReadableWithoutAdoption`（H2）：仅 loss 的回收使 execution `ABANDONED`、binding `LOST`；无内存 Session 的替换 Broker 进程经 `getExecution` 读到 abandoned 记录，而其 acquire 仍失败 `runtime_broker_runtime_lost`、binding 保持 `LOST`。完整 39 例类通过。
+- `hosted-runtime-recovery.test.ts` 覆盖整批 `abandoned`、同批 `settled` 与 `abandoned`、同批含未知执行、状态读取失败，以及检查点没有待处理执行的情况。
+- `DurableRuntimeRecoveryTest.aLostGenerationsAbandonedExecutionStaysReadableWithoutAdoption`（H2）：仅 loss 的回收使 execution `ABANDONED`、binding `LOST`；无内存 Session 的替换 Broker 进程经 `getExecution` 读到 abandoned 记录，而其 acquire 仍失败 `runtime_broker_runtime_lost`、binding 保持 `LOST`。完整 40 例类通过。
+- `DurableRuntimeRecoveryTest.aLostGenerationsSettledExecutionStaysReadableWithoutAdoption`（H2）：同一形态的常见完成路径——记录在 broker 写入后、Harness fold 前 settled，进程随后死亡；仅 loss 的回收不动 `SETTLED` 记录，无内存 Session 的替换 Broker 仍读回 `SETTLED`，而其 acquire 仍失败 `runtime_broker_runtime_lost`。
+- `settled` 记录不会触发重新派发：被动加载从持久化账本读取、不 `reconcile`、不接触已丢失的 Worker；`settled` 与 `abandoned` 混合的批次走取消结算而非 continuation。
 - 仍欠 CI：Linux 真实进程 Hosted/fault 恢复 profile 与 MySQL profile（本改动属恢复相关）；完整 vitest 套件、Checkstyle 与 SpotBugs。本地证据为上述聚焦 TS 文件与聚焦 H2 类。

@@ -80,7 +80,7 @@ class ManagedTracePropagationTest {
                             new JdbcManagedWorkspaceRegistry(jdbc),
                             properties, mock(HarnessRules.class), null,
                             new JdbcManagedSessionSkills(jdbc, mapper, new RequestDigests(), null),
-                            null, null, null, null, null, null, null, tracer);
+                            null, null, null, null, null, null, null, tracer, null);
 
                     TraceContext inbound1 = TraceContext.parse(
                             "00-" + TRACE_ID_1 + "-" + SPAN_ID_1 + "-01", "tenant=alpha");

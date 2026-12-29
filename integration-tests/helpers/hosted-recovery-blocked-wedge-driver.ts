@@ -164,6 +164,15 @@ class WedgeDaemon {
           USERPROFILE: this.root,
           QWEN_HOME: configDir,
           QWEN_CODE_MODELS_DEV_REFRESH: 'off',
+          QWEN_USAGE_STATISTICS_ENABLED: 'false',
+          QWEN_CODE_SYSTEM_SETTINGS_PATH: path.join(
+            this.root,
+            'system-settings.json',
+          ),
+          QWEN_CODE_SYSTEM_DEFAULTS_PATH: path.join(
+            this.root,
+            'system-defaults.json',
+          ),
           QWEN_RUNTIME_DIR: path.join(this.root, 'runtime'),
           OPENAI_API_KEY: 'local-wedge-key',
           OPENAI_BASE_URL: modelUrl,

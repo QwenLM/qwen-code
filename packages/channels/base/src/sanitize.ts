@@ -19,6 +19,30 @@
 export const PROMPT_UNSAFE_INVISIBLES =
   /[\u0080-\u009f\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029\u2800\ud800-\udfff]/gu;
 
+/** Stringify a JSON-RPC error reply for the diagnostic trace. */
+export function describeRpcError(error: unknown): string {
+  try {
+    return JSON.stringify(error) ?? String(error);
+  } catch {
+    return String(error);
+  }
+}
+
+export function formatBindError(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'message' in error &&
+    typeof error.message === 'string' &&
+    error.message.length > 0
+  ) {
+    return error.message;
+  }
+  return describeRpcError(error);
+}
+
 /**
  * The pre-widening invisibles set, kept for PATHS. Adapters store attachments
  * under the original basename (e.g. DingTalk `basename(fileName)`), so the

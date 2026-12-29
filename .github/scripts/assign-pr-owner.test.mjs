@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import {
   chmodSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -77,20 +78,54 @@ describe('assign-pr-owner: pure routing', () => {
     // stay green, so the expected prefixes are spelled out.
     const probes = {
       core: ['packages/core/'],
-      'core-skills': ['packages/core/src/skills/'],
-      'core-memory': ['packages/core/src/memory/'],
       'core-goals': ['packages/core/src/goals/'],
-      'core-telemetry': ['packages/core/src/telemetry/'],
-      'core-extension': ['packages/core/src/extension/'],
       'core-agents': ['packages/core/src/agents/'],
-      'core-config': ['packages/core/src/config/'],
-      'core-runtime': [
-        'packages/core/src/core/',
-        'packages/core/src/services/',
-        'packages/core/src/tools/',
-        'packages/core/src/utils/',
-      ],
       harness: ['packages/harness/', 'packages/qwen/'],
+      ci: ['.github/', 'scripts/', 'integration-tests/'],
+      'acp-bridge': ['packages/acp-bridge/', 'packages/acp-protocol/'],
+      'browser-use': ['packages/browser-use/'],
+      channels: ['packages/channels/'],
+      'cli-acp-integration': [
+        'packages/cli/src/acp-integration/',
+        'packages/serve/src/support/acp-integration/',
+      ],
+      'cli-serve': ['packages/serve/src/', 'packages/serve/src/support/serve/'],
+      'cli-ui': ['packages/cli/src/ui/', 'packages/serve/src/support/ui/'],
+      'cli-opentui': ['packages/cli/src/ui/opentui/'],
+      'core-auth': ['packages/core/src/auth/', 'packages/cli/src/auth/'],
+      'core-config': [
+        'packages/core/src/config/',
+        'packages/cli/src/config/',
+        'packages/serve/src/support/config/',
+        'packages/settings/src/config/',
+      ],
+      'core-core': ['packages/core/src/core/'],
+      'core-extensions': ['packages/core/src/extension/'],
+      'core-hooks': ['packages/core/src/hooks/'],
+      'core-managed-runtime': ['packages/core/src/managed-runtime/'],
+      'core-mcp': ['packages/core/src/mcp/', 'packages/core/src/tools/mcp*'],
+      'core-memory': ['packages/core/src/memory/'],
+      'core-mods': ['packages/core/src/mods/'],
+      'core-providers': [
+        'packages/core/src/providers/',
+        'packages/core/src/models/',
+      ],
+      'core-services': ['packages/core/src/services/'],
+      'core-skills': ['packages/core/src/skills/'],
+      'core-telemetry': ['packages/core/src/telemetry/'],
+      'core-tools': ['packages/core/src/tools/'],
+      'core-utils': ['packages/core/src/utils/'],
+      'cua-driver': ['packages/cua-driver/'],
+      desktop: ['packages/desktop/'],
+      docs: ['docs/'],
+      'managed-agent-server': ['packages/managed-agent-server/'],
+      sdk: [
+        'packages/sdk-typescript/',
+        'packages/sdk-java/',
+        'packages/sdk-python/',
+      ],
+      'vscode-ide-companion': ['packages/vscode-ide-companion/'],
+      'web-shell': ['packages/web-shell/'],
     };
     const mapped = policy.areas.filter((area) => area.paths?.length);
     for (const area of mapped) {
@@ -103,8 +138,9 @@ describe('assign-pr-owner: pure routing', () => {
       );
       for (const prefix of prefixes) {
         assert.equal(
-          matchedAreasByPath(policy, [{ path: `${prefix}routing-probe.ts` }])[0]
-            ?.name,
+          matchedAreasByPath(policy, [
+            { path: `${prefix.replace(/\*$/, '')}routing-probe.ts` },
+          ])[0]?.name,
           area.name,
           `probe under ${prefix} does not route to ${area.name}`,
         );
@@ -115,6 +151,31 @@ describe('assign-pr-owner: pure routing', () => {
       new Set(Object.keys(probes)),
       new Set(mapped.map((area) => area.name)),
     );
+  });
+
+  it('keeps the owners of CLI directories moved to the serve and settings packages', () => {
+    // #19476 moves CLI modules to packages/serve/src/support/<dir> and
+    // packages/settings/src/<dir>; a moved directory must stay with the area
+    // of the CLI directory it came from.
+    for (const area of policy.areas) {
+      for (const prefix of area.paths ?? []) {
+        const dir = /^packages\/cli\/src\/(.+\/)$/.exec(prefix)?.[1];
+        if (!dir) continue;
+        for (const moved of [
+          `packages/serve/src/support/${dir}`,
+          `packages/settings/src/${dir}`,
+        ]) {
+          if (!existsSync(join(repoRoot, moved))) continue;
+          assert.equal(
+            matchedAreasByPath(policy, [
+              { path: `${moved}routing-probe.ts` },
+            ])[0]?.name,
+            area.name,
+            `${moved} does not route to ${area.name}`,
+          );
+        }
+      }
+    }
   });
 
   it('never matches outside the mapped prefixes', () => {
@@ -348,14 +409,17 @@ case "$*" in
       exit "$GH_STUB_EDIT_EXIT"
     fi
     # What the --jq filter prints: one login per assignee after the add.
+    requested=""
     for arg in "$@"; do
       case "$arg" in
-        "assignees[]="*) requested="$(printf '%s' "$arg" | cut -d= -f2)" ;;
+        "assignees[]="*) requested="$requested$(printf '%s' "$arg" | cut -d= -f2)
+" ;;
       esac
     done
     echo 'someone-else'
     case "$GH_STUB_ASSIGN" in
       dropped) ;;
+      partial) echo 'yiliang114' ;;
       lowercase) printf '%s' "$requested" | tr 'A-Z' 'a-z' ;;
       *) printf '%s' "$requested" ;;
     esac
@@ -428,7 +492,7 @@ describe('assign-pr-owner: apply boundary', () => {
     assert.match(stdout, /assigned @DennisYu07/);
     assert.match(stdout, /Selection: draw 0\.5; loads /);
     assert.match(stdout, /DennisYu07:0/);
-    assert.match(stdout, /ZijianZhang989:5/);
+    assert.match(stdout, /zjunothing:5/);
     assert.match(stdout, /; unavailable: none/);
     // `gh pr edit` requests repository.pullRequest.projectCards, which
     // GitHub rejects on the gh builds the ECS runners carry.
@@ -439,8 +503,8 @@ describe('assign-pr-owner: apply boundary', () => {
     const { log, stdout } = runAssign(false, {
       randomValue: 0.9900000000000001,
     });
-    assert.match(log, assignCall('ZijianZhang989'));
-    assert.match(stdout, /assigned @ZijianZhang989 \(5 open\)/);
+    assert.match(log, assignCall('zjunothing'));
+    assert.match(stdout, /assigned @zjunothing \(5 open\)/);
     assert.match(stdout, /Selection: draw 0\.9900000000000001; loads /);
   });
 
@@ -463,7 +527,7 @@ describe('assign-pr-owner: apply boundary', () => {
     );
     assert.match(stdout, /Selection: draw 0\.5; loads /);
     assert.match(stdout, /DennisYu07:0/);
-    assert.match(stdout, /ZijianZhang989:5/);
+    assert.match(stdout, /zjunothing:5/);
     assert.match(stdout, /; unavailable: none/);
     assert.match(stderr, /::warning::GitHub did not add @DennisYu07/);
   });
@@ -550,28 +614,68 @@ describe('assign-pr-owner: apply boundary', () => {
     assert.match(stdout, /skipped — PR head changed during routing/);
   });
 
-  it('falls back to the coarser area when the module owner authored the PR', () => {
-    const module = policy.areas.find((area) => area.name === 'core-skills');
+  it('routes #20705 to managed runtime before serve and generic core', () => {
+    const fileList = [
+      'packages/serve/src/managed-extension-cache.ts',
+      'packages/core/src/managed-runtime/http-managed-session-store.ts',
+      'packages/managed-agent-server/contracts/ExtensionPackages.java',
+    ];
+    const { log, stdout } = runAssign(false, { fileList });
+    assert.match(log, assignCall('doudouOUC'));
+    assert.doesNotMatch(log, /issue list/);
+    assert.match(stdout, /Area: core-managed-runtime/);
+  });
+
+  it('uses different backup orders for CLI UI and OpenTUI', () => {
+    for (const [files, first, second] of [
+      ['packages/cli/src/ui/App.tsx', 'yiliang114', 'chiga0'],
+      ['packages/cli/src/ui/opentui/App.tsx', 'chiga0', 'yiliang114'],
+    ]) {
+      assert.match(runAssign(false, { files }).log, assignCall('qqqys'));
+      const prJson = JSON.stringify({ ...corePr, author: { login: 'qqqys' } });
+      assert.match(runAssign(false, { files, prJson }).log, assignCall(first));
+      assert.match(
+        runAssign(false, { files, prJson, denyLogin: first }).log,
+        assignCall(second),
+      );
+    }
+  });
+
+  it('tries backups in order when the primary authored the PR', () => {
+    const options = {
+      prJson: JSON.stringify({ ...corePr, author: { login: 'doudouOUC' } }),
+      files: 'packages/managed-agent-server/src/Test.java',
+    };
+    assert.match(runAssign(false, options).log, assignCall('wenshao'));
+    assert.match(
+      runAssign(false, { ...options, denyLogin: 'wenshao' }).log,
+      assignCall('yiliang114'),
+    );
+  });
+
+  it('falls back to core only after exhausting the module backup', () => {
     const { log, stdout } = runAssign(false, {
-      prJson: JSON.stringify({
-        ...corePr,
-        author: { login: module.owners[0] },
-      }),
+      prJson: JSON.stringify({ ...corePr, author: { login: 'yiliang114' } }),
+      denyLogin: 'wenshao',
       files: 'packages/core/src/skills/loader.ts',
     });
     assert.match(stdout, /falling back to core/);
     assert.match(log, assignCall('DennisYu07'));
   });
 
-  it('drops an owner who lost push access and falls back to the coarser area', () => {
-    const module = policy.areas.find((area) => area.name === 'core-skills');
-    const { log, stdout } = runAssign(false, {
-      denyLogin: module.owners[0],
-      files: 'packages/core/src/skills/loader.ts',
+  it('assigns both Web Shell owners in one write and excludes the author', () => {
+    const files = 'packages/web-shell/client/index.ts';
+    const { log, stdout } = runAssign(false, { files });
+    assert.match(log, /-f assignees\[\]=yiliang114 -f assignees\[\]=callmeYe/);
+    assert.match(stdout, /assigned @yiliang114, @callmeYe/);
+    const partial = runAssign(false, { files, assignResult: 'partial' });
+    assert.match(partial.stdout, /partial — GitHub did not accept @callmeYe/);
+    const single = runAssign(false, {
+      files,
+      prJson: JSON.stringify({ ...corePr, author: { login: 'callmeYe' } }),
     });
-    assert.match(stdout, /falling back to core/);
-    assert.doesNotMatch(log, assignCall(module.owners[0]));
-    assert.match(log, assignCall('DennisYu07'));
+    assert.match(single.log, assignCall('yiliang114'));
+    assert.doesNotMatch(single.log, /assignees\[\]=callmeYe/);
   });
 
   it('exits without assigning when no owner passes the push-access check', () => {
@@ -646,8 +750,8 @@ describe('assign-pr-owner: apply boundary', () => {
     // the equal-weight draw must still land an owner.
     const { log, stdout, stderr } = runAssign(false, { loadFail: 'always' });
     assert.match(stderr, /Cannot read open-issue load/);
-    assert.match(log, assignCall('chiga0'));
-    assert.match(stdout, /assigned @chiga0/);
+    assert.match(log, assignCall('jifeng'));
+    assert.match(stdout, /assigned @jifeng/);
     const owners = policy.areas.find((area) => area.name === 'core').owners;
     assert.ok(stdout.includes(`; unavailable: ${owners.join(', ')}`));
     for (const owner of owners) assert.ok(stdout.includes(`${owner}:0`));

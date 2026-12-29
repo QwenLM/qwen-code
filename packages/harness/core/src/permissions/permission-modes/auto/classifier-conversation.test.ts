@@ -189,8 +189,12 @@ describe('approval dialogue', () => {
       controller.abort();
       return allow;
     });
-    await cancelled.classify(messages, '', controller.signal);
+    await expect(
+      cancelled.classify(messages, '', controller.signal),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(cancelled.requests).toHaveLength(1);
     await cancelled.classify(messages);
+    expect(cancelled.requests).toHaveLength(2);
     expect(cancelled.requests.at(-1)!.options.history).toEqual([]);
   });
 

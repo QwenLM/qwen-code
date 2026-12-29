@@ -49,7 +49,7 @@ public final class JdbcChannelDeliveryRepository
     }
 
     public void configureTracer(ManagedTracer value) {
-        this.tracer = value;
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
     }
 
     @Override

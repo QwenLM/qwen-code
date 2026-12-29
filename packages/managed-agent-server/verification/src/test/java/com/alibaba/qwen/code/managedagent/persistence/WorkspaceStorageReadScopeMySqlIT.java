@@ -46,7 +46,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.spy;
 
-class WorkspaceStorageReadScopeMySqlIT extends WorkspaceFileStoreTest {
+class WorkspaceStorageReadScopeMySqlIT extends WorkspaceFileStoreFixture {
     private IsolatedManagedSchemaMySqlTestDatabase database;
 
     @Override

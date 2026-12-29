@@ -13,12 +13,17 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { useDaemonHistoryNavigationStore } from '../daemon/session/DaemonSessionProvider';
+import {
+  useDaemonConnection,
+  useDaemonHistoryNavigationStore,
+} from '../daemon/session/DaemonSessionProvider';
+import { WEB_SHELL_HISTORICAL_MAX_PAGES } from '../constants/sessions';
 import {
   transcriptBlocksToLocalizedMessages,
   type Translator,
 } from '../adapters/localizedMessages';
 import type { Message } from '../adapters/types';
+import { enrichModelChangeLabels } from '../utils/timeline-dividers';
 import type {
   ConversationSearchHit,
   ConversationSearchMatch,
@@ -26,6 +31,7 @@ import type {
 
 export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
   const store = useDaemonHistoryNavigationStore();
+  const { models } = useDaemonConnection();
   const state = useSyncExternalStore(
     store.subscribe,
     store.getViewportSnapshot,
@@ -56,6 +62,7 @@ export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
     blockId: string;
     token: number;
     searchMatch?: ConversationSearchMatch;
+    passive?: boolean;
   }>();
   const pinnedPage = useRef<string | undefined>(undefined);
   const range =
@@ -86,9 +93,16 @@ export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
       range?.pageIds.flatMap((id) => state.pages.get(id)?.blocks ?? []) ?? [],
     [range?.pageIds, state.pages],
   );
+  const assumePriorConversation = range !== undefined;
   const messages = useMemo(
-    () => transcriptBlocksToLocalizedMessages(blocks, t),
-    [blocks, t],
+    () =>
+      enrichModelChangeLabels(
+        transcriptBlocksToLocalizedMessages(blocks, t, false, {
+          assumePriorConversation,
+        }),
+        models,
+      ),
+    [assumePriorConversation, blocks, models, t],
   );
   const toolSources = useMemo(() => {
     const sources = new Map<string, string>();
@@ -202,9 +216,14 @@ export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
   );
 
   const continueLive = useCallback(
-    (blockId?: string, searchMatch?: ConversationSearchMatch) => {
+    (
+      blockId?: string,
+      searchMatch?: ConversationSearchMatch,
+      passive = false,
+    ) => {
       returnToLive();
-      if (blockId) setTarget({ blockId, token: intent.current, searchMatch });
+      if (blockId)
+        setTarget({ blockId, token: intent.current, searchMatch, passive });
     },
     [returnToLive],
   );
@@ -212,6 +231,15 @@ export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
   const load = useCallback(
     async (direction: 'older' | 'newer', beforeAdmit?: () => void) => {
       if (loading || boundaryLoading.current || selecting.current || !range)
+        return;
+      // On short pages, read-ahead can reach the next boundary while the
+      // reader still needs the page it would evict. Wait for the next scroll.
+      if (
+        direction === 'newer' &&
+        range.newer.kind === 'loadable' &&
+        range.pageIds.length >= WEB_SHELL_HISTORICAL_MAX_PAGES &&
+        pinnedPage.current === range.pageIds[0]
+      )
         return;
       boundaryLoading.current = true;
       retryAction.current = { direction };

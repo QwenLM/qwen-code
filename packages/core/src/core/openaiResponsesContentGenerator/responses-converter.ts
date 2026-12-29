@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { GenerateContentResponse, FinishReason } from '@google/genai';
+import { GenerateContentResponse, FinishReason } from '../genai-compat.js';
 import type {
   GenerateContentParameters,
   Part,
@@ -365,12 +365,24 @@ function encodeReasoningSignature(
   return JSON.stringify(payload);
 }
 
+function isToolCallOutputItem(item: unknown): boolean {
+  if (!item || typeof item !== 'object') return false;
+  const type = (item as { type?: unknown }).type;
+  return (
+    typeof type === 'string' &&
+    (type === 'function_call' ||
+      type === 'custom_tool_call' ||
+      type.endsWith('_call'))
+  );
+}
+
 /**
  * Tracks accumulated state for a single streaming response from the
  * Responses API. A new instance should be created per response stream.
  */
 export class ResponsesStreamState {
   responseId: string | null = null;
+  toolCallOutput = false;
   private messages = new Map<number, ResponsesMessageMetadata>();
   private reasoningItemIds = new Map<number, string>();
   private reasoningChannels = new Map<
@@ -498,10 +510,12 @@ export class ResponsesStreamState {
     callId: string,
     name: string,
   ): void {
+    this.toolCallOutput = true;
     this.funcCallArgs.set(outputIndex, { id: callId, name, args: '' });
   }
 
   appendFunctionCallArgs(outputIndex: number, delta: string): void {
+    this.toolCallOutput = true;
     const buf = this.funcCallArgs.get(outputIndex);
     if (buf) buf.args += delta;
   }
@@ -535,6 +549,9 @@ export function convertResponsesEventToGemini(
         output_index: number;
         item: ResponsesApiOutputItem;
       };
+      if (isToolCallOutputItem(data.item)) {
+        state.toolCallOutput = true;
+      }
       if (data.item.type === 'function_call') {
         const fc = data.item as ResponsesApiOutputFunctionCall;
         state.initFunctionCall(data.output_index, fc.id, fc.call_id, fc.name);
@@ -608,11 +625,20 @@ export function convertResponsesEventToGemini(
       return null;
     }
 
+    case 'response.function_call_arguments.done':
+    case 'response.custom_tool_call_input.delta':
+    case 'response.custom_tool_call_input.done':
+      state.toolCallOutput = true;
+      return null;
+
     case 'response.output_item.done': {
       const data = event.data as {
         output_index: number;
         item: ResponsesApiOutputItem;
       };
+      if (isToolCallOutputItem(data.item)) {
+        state.toolCallOutput = true;
+      }
       if (data.item.type === 'message') {
         state.updateMessage(data.output_index, data.item);
         return null;
@@ -782,13 +808,19 @@ export function convertResponsesEventToGemini(
       ).output;
       output?.forEach((item, index) => {
         if (item.type === 'message') state.updateMessage(index, item);
+        if (isToolCallOutputItem(item)) state.toolCallOutput = true;
       });
       const envelope = (raw['response'] ?? raw) as {
         id?: string;
         usage?: ResponsesApiUsage;
       };
       if (envelope.id) state.responseId = envelope.id;
-      return makeFinalResponse(model, state, envelope.usage, 'stop');
+      const final = makeFinalResponse(model, state, envelope.usage, 'stop');
+      final.providerCompletion = {
+        explicitFinishReason: true,
+        toolCallOutput: state.toolCallOutput,
+      };
+      return final;
     }
 
     case 'response.failed': {
@@ -819,14 +851,20 @@ export function convertResponsesEventToGemini(
       };
       envelope.output?.forEach((item, index) => {
         if (item.type === 'message') state.updateMessage(index, item);
+        if (isToolCallOutputItem(item)) state.toolCallOutput = true;
       });
       if (envelope.id) state.responseId = envelope.id;
-      return makeFinalResponse(
+      const final = makeFinalResponse(
         model,
         state,
         envelope.usage,
         envelope.incomplete_details?.reason ?? 'max_output_tokens',
       );
+      final.providerCompletion = {
+        explicitFinishReason: false,
+        toolCallOutput: state.toolCallOutput,
+      };
+      return final;
     }
 
     case 'error': {
@@ -914,7 +952,7 @@ function mapFinishReason(reason: string): FinishReason {
     content_filter: FinishReason.SAFETY,
     max_output_tokens: FinishReason.MAX_TOKENS,
   };
-  return mapping[reason] ?? FinishReason.STOP;
+  return mapping[reason] ?? FinishReason.FINISH_REASON_UNSPECIFIED;
 }
 
 // ── Input conversion: Gemini Content[] → Responses API input items ─────

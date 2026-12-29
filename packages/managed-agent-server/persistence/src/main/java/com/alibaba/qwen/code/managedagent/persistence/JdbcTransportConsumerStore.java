@@ -43,12 +43,13 @@ public class JdbcTransportConsumerStore
 
     public Optional<WakeFence> wakeFence(String tenantId, String sessionId) {
         record Row(String status, String workspaceId, String state,
-                long committedSequence, Timestamp leaseUntil, boolean stamped,
+                long committedSequence, Long leaseUntil, Long bootEpoch, Long bootLeaseUntil, boolean stamped,
                 boolean wakePending, long wakeRetryAt) {
         }
         List<Row> rows = jdbc.query(
                         "SELECT s.status, h.workspace_id, h.state, h.committed_sequence,"
-                            + " h.writer_lease_until, h.journal_revision, h.wake_seal_revision,"
+                            + " h.writer_lease_until, h.writer_boot_epoch, " + HeadLiveness.bootLeaseColumn("h") + ","
+                            + " h.journal_revision, h.wake_seal_revision,"
                             + " h.is_wake_pending, h.wake_retry_at FROM ma_session s JOIN ma_session_head h ON"
                             + " h.tenant_id ="
                             + " s.tenant_id AND h.session_id = s.session_id AND h.head_kind ="
@@ -58,7 +59,9 @@ public class JdbcTransportConsumerStore
                         result.getString("workspace_id"),
                         result.getString("state"),
                         result.getLong("committed_sequence"),
-                        ManagedSchemaTime.timestamp(result, "writer_lease_until"),
+                        result.getObject("writer_lease_until", Long.class),
+                        result.getObject("writer_boot_epoch", Long.class),
+                        result.getObject(HeadLiveness.BOOT_LEASE_UNTIL, Long.class),
                         Long.valueOf(result.getLong("journal_revision"))
                                 .equals(result.getObject("wake_seal_revision", Long.class)),
                         result.getInt("is_wake_pending") != 0,
@@ -73,8 +76,7 @@ public class JdbcTransportConsumerStore
         // a SEALED journal is re-acquirable at once, so it holds no writer.
         Timestamp now = databaseNow();
         boolean live = "ACTIVE".equals(row.state())
-                && row.leaseUntil() != null
-                && row.leaseUntil().after(now);
+                && HeadLiveness.live(row.leaseUntil(), row.bootEpoch(), row.bootLeaseUntil(), now.getTime());
         boolean backstopOwned = row.stamped()
                 && (!row.wakePending() || row.wakeRetryAt() > now.getTime());
         return Optional.of(new WakeFence(row.status(), row.workspaceId(),
@@ -97,14 +99,16 @@ public class JdbcTransportConsumerStore
             args.add(writerId);
             args.addAll(chunk);
             jdbc.query(
-                    "SELECT session_id, writer_lease_until FROM ma_session_head WHERE"
+                    "SELECT session_id, writer_lease_until, writer_boot_epoch, "
+                            + HeadLiveness.bootLeaseColumn("ma_session_head") + " FROM ma_session_head WHERE"
                             + " tenant_id = ? AND head_kind = 'MANAGED_SESSION' AND state ="
                             + " 'ACTIVE' AND writer_id = ? AND harness_session_id IN ("
                             + String.join(", ", Collections.nCopies(chunk.size(), "?"))
                             + ")",
                     (RowCallbackHandler) result -> {
-                        Timestamp lease = ManagedSchemaTime.timestamp(result, "writer_lease_until");
-                        if (lease != null && lease.after(now)) {
+                        if (HeadLiveness.live(result.getObject("writer_lease_until", Long.class),
+                                result.getObject("writer_boot_epoch", Long.class),
+                                result.getObject(HeadLiveness.BOOT_LEASE_UNTIL, Long.class), now.getTime())) {
                             held.add(result.getString("session_id"));
                         }
                     }, args.toArray());
