@@ -67,6 +67,7 @@ import {
   detectWorktreeArtifactMarkers,
   type WorktreeArtifactMarkers,
 } from './workspace-git-worktrees-artifacts.js';
+import { registerWorkspaceGitWorktreeArtifactReleaseRoutes } from './workspace-git-worktrees-artifact-release.js';
 
 /**
  * The reason written on the locks that shield other stale registrations for
@@ -488,6 +489,7 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
   },
 ): void {
   registerWorktreePreview(app, deps.workspaceRegistry, countLiveSessionsIn);
+  const strictMutation = deps.mutate({ strict: true });
   app.get('/workspaces/:workspace/git/worktrees', async (req, res) => {
     const route = 'GET /workspaces/:workspace/git/worktrees';
     const runtime = resolveTrustedRuntime(deps.workspaceRegistry, req, res);
@@ -635,9 +637,16 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
     isReadableCheckout,
   });
 
+  registerWorkspaceGitWorktreeArtifactReleaseRoutes(app, {
+    workspaceRegistry: deps.workspaceRegistry,
+    sendBridgeError: deps.sendBridgeError,
+    mutationMiddleware: strictMutation,
+    countLiveSessionsIn,
+  });
+
   app.post(
     '/workspaces/:workspace/git/worktrees/remove',
-    deps.mutate({ strict: true }),
+    strictMutation,
     async (req, res) => {
       const route = 'POST /workspaces/:workspace/git/worktrees/remove';
       const runtime = resolveTrustedRuntime(deps.workspaceRegistry, req, res);
