@@ -61,6 +61,7 @@ const NATIVE_ERRORS: Readonly<Record<string, EnvironmentError>> = {
   ENFILE: ENVIRONMENT_ERRORS.openFilesLimitReached,
   EIO: ENVIRONMENT_ERRORS.filesystemIoFailed,
   ESTALE: ENVIRONMENT_ERRORS.filesystemIoFailed,
+  EXDEV: ENVIRONMENT_ERRORS.filesystemIoFailed,
   ENOMEM: ENVIRONMENT_ERRORS.memoryInsufficient,
   EBUSY: ENVIRONMENT_ERRORS.filesystemBusy,
   ETXTBSY: ENVIRONMENT_ERRORS.filesystemBusy,
@@ -70,6 +71,7 @@ const AMBIGUOUS_FILESYSTEM_CODES = new Set([
   'EPERM',
   'EIO',
   'ESTALE',
+  'EXDEV',
   'EBUSY',
 ]);
 const STORAGE_CODES = new Set(['EDQUOT', 'ENOSPC']);

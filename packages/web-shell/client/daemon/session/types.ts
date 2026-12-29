@@ -60,6 +60,7 @@ import type {
   DaemonTranscriptBlock,
   DaemonTranscriptStore,
   DaemonWorkspaceGitStatus,
+  DaemonWorkspaceNewSessionPolicyPreview,
   DaemonWorkspaceProvidersStatus,
   DaemonStandaloneCreationRecovery,
   DaemonStandaloneWorkingDirectory,
@@ -67,6 +68,10 @@ import type {
   GoalControlRequest,
   GoalSnapshotV2,
   GoalStateResponse,
+  DaemonSessionGoalStageAckRequest,
+  DaemonSessionGoalStagesResponse,
+  DaemonSessionTeamQuery,
+  DaemonSessionTeamResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
@@ -119,6 +124,26 @@ export type DaemonWorkflowModeStatus =
   | 'ready'
   | 'unsupported';
 
+export type DaemonPendingTimelineChange =
+  | {
+      readonly kind: 'model';
+      readonly sessionId: string;
+      readonly token: number;
+      readonly startedAt?: number;
+      readonly previousModelId?: string;
+      readonly previousModelLabel?: string;
+      readonly modelId: string;
+      readonly modelLabel?: string;
+    }
+  | {
+      readonly kind: 'reasoning_effort';
+      readonly sessionId: string;
+      readonly token: number;
+      readonly startedAt?: number;
+      readonly previous?: string;
+      readonly next: string;
+    };
+
 export interface DaemonConnectionState {
   status: DaemonConnectionStatus;
   followupScope?: string;
@@ -159,6 +184,7 @@ export interface DaemonConnectionState {
   models?: DaemonModelInfo[];
   currentModel?: string;
   reasoning?: DaemonReasoningControls;
+  pendingTimelineChange?: DaemonPendingTimelineChange;
   workflowMode?: DaemonWorkflowMode;
   workflowModeStatus?: DaemonWorkflowModeStatus;
   workflowModePending?: boolean;
@@ -170,6 +196,8 @@ export interface DaemonConnectionState {
   tokenUsage?: DaemonTokenUsage;
   /** Authoritative Goal v2 state for the current session. */
   goalState?: GoalSnapshotV2;
+  /** True when `goalState` came from persisted disk state on a `-32601` engine. */
+  goalReadOnly?: boolean;
   backgroundTurn?: DaemonBackgroundTurn;
   /** Live model-retry backoff state; `null` records an SSE clear that supersedes a snapshot. */
   retryStatus?: DaemonConnectionRetryStatus;
@@ -188,6 +216,7 @@ export interface DaemonConnectionState {
   tokenCount?: number;
   contextWindow?: number;
   providers?: DaemonWorkspaceProvidersStatus;
+  newSessionPolicy?: DaemonWorkspaceNewSessionPolicyPreview;
   supportedCommands?: DaemonSessionSupportedCommandsStatus;
   context?: DaemonSessionContextStatus;
   capabilities?: DaemonCapabilities;
@@ -500,6 +529,7 @@ export type AddDaemonSessionNotice = (
 ) => DaemonSessionNotice;
 
 export interface DaemonModelInfo {
+  channelKey?: string;
   id: string;
   baseModelId?: string;
   label: string;
@@ -561,6 +591,9 @@ export interface SendPromptOptions {
   onAdmissionStarted?: () => void;
   /** Caller-generated key used to deduplicate retried prompt admissions. */
   idempotencyKey?: string;
+  /** Tracked prompt link id & edit flag attributed to this prompt send. */
+  promptLinkId?: string;
+  promptLinkEdited?: boolean;
   /** Client-only revalidation, awaited before every HTTP attempt including recovery. */
   beforeDispatch?: (clientId: string | undefined) => void | Promise<void>;
   /**
@@ -695,6 +728,8 @@ export interface DaemonSessionActions {
       | 'inputAnnotations'
       | 'retry'
       | 'idempotencyKey'
+      | 'promptLinkId'
+      | 'promptLinkEdited'
       | 'onAdmissionStarted'
       | 'onAdmitted'
     > & {
@@ -710,7 +745,7 @@ export interface DaemonSessionActions {
       workspaceCwd: string;
       sessionId?: string;
     }) => void | Promise<void>,
-    options?: { reloadProviders?: boolean },
+    options?: { reloadProviders?: boolean; observeConfig?: boolean },
   ): Promise<void>;
 
   setWorkflowMode(requested: boolean): Promise<void>;
@@ -751,12 +786,16 @@ export interface DaemonSessionActions {
        * in the header before the load response lands. Omit when unknown. */
       displayNameHint?: string;
       /**
-       * Hydrated client returned by restoreWorktreeSession. Ownership moves
-       * to this load; the provider consumes its replay instead of loading again.
+       * Hydrated client from a prior load. Ownership moves to this load;
+       * the provider consumes its replay instead of loading again.
        */
       restoredSession?: DaemonSessionClient;
     },
   ): Promise<void>;
+  prepareSessionLoad(
+    sessionId: string,
+    context: Exclude<DaemonProductSessionContext, { kind: 'standalone' }>,
+  ): Promise<{ session: DaemonSessionClient; discard(): Promise<void> }>;
   /**
    * Restore a retained worktree into a hydrated client without binding it to
    * this provider. Pass the result to loadSession, or detach it if navigation
@@ -811,6 +850,7 @@ export interface DaemonSessionActions {
     sessionContext?: DaemonProductSessionContext;
     modelServiceId?: string;
     startupConfig?: CreateSessionRequest['startupConfig'];
+    persistReasoningPreference?: boolean;
     approvalMode?: DaemonApprovalMode;
     planMode?: boolean;
     sourceType?: string;
@@ -938,6 +978,8 @@ export interface DaemonSessionActions {
       signal?: AbortSignal;
       messageId?: string;
       content?: PromptContentBlock[];
+      promptLinkId?: string;
+      promptLinkEdited?: boolean;
       onAdmissionStarted?: () => void;
     },
   ): Promise<DaemonMidTurnMessageResult>;
@@ -994,6 +1036,10 @@ export interface DaemonSessionActions {
     kind: DaemonSessionCancelableTaskKind,
     source?: 'cron' | 'wakeup',
   ): Promise<{ cancelled: boolean }>;
+  retryVideoDownload?(
+    sessionId: string,
+    taskId: string,
+  ): Promise<{ retried: boolean }>;
   controlWorkflowTask(
     taskId: string,
     action: 'pause' | 'resume' | 'retry' | 'rerun' | 'delete-history',
@@ -1015,6 +1061,11 @@ export interface DaemonSessionActions {
     name: string,
   ): Promise<DaemonSessionSavedWorkflowDetail | null>;
   getGoal(): Promise<GoalStateResponse>;
+  getGoalStages(): Promise<DaemonSessionGoalStagesResponse>;
+  getTeam(query?: DaemonSessionTeamQuery): Promise<DaemonSessionTeamResponse>;
+  acknowledgeGoalStage(
+    request?: DaemonSessionGoalStageAckRequest,
+  ): Promise<DaemonSessionGoalStagesResponse | undefined>;
   controlGoal(request: GoalControlRequest): Promise<GoalStateResponse>;
   /**
    * Install a Goal snapshot obtained outside the session action layer — a
@@ -1034,7 +1085,9 @@ export interface DaemonSessionActions {
   addArtifact(
     artifact: DaemonSessionArtifactInput,
   ): Promise<DaemonSessionArtifactMutationResult>;
-  listSources(): Promise<SessionSourcesResult>;
+  listSources(options?: {
+    includeSessions?: boolean;
+  }): Promise<SessionSourcesResult>;
   upsertSource(source: SessionSourceInput): Promise<SessionSourceUpsertResult>;
   removeSource(sourceId: string): Promise<SessionSourceRemoveResult>;
   branchSession(options?: DaemonBranchSessionRequest): Promise<{
@@ -1066,6 +1119,8 @@ export interface DaemonWorkspaceEventSignals {
   agentsVersion: number;
   toolsVersion: number;
   settingsVersion: number;
+  voiceSettingsVersion?: number;
+  modelPreferencesVersion?: number;
   skillsVersion: number;
   lastSkillMutation?: DaemonSkillToggleMutation;
   skillMutationsByCwd?: Record<string, DaemonSkillToggleMutation[]>;

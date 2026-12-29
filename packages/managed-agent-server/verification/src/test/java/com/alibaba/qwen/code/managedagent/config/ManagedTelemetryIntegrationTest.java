@@ -681,6 +681,87 @@ class ManagedTelemetryIntegrationTest {
                 .isNull();
     }
 
+    @Test
+    void componentTimingsTracerWiresIndependentlyAndComposesOverOtel() {
+        ApplicationContextRunner contextRunner = new ApplicationContextRunner()
+                .withUserConfiguration(PropertiesConfiguration.class, ManagedTelemetryConfiguration.class);
+        contextRunner
+                .run(context -> {
+                    assertThat(context.getBean(ManagedTracer.class)).isSameAs(ManagedTracer.NOOP);
+                    assertThat(context.getBeansOfType(OpenTelemetry.class)).isEmpty();
+                });
+
+        contextRunner
+                .withPropertyValues(
+                        "qwen.managed-agent.telemetry.enabled=false",
+                        "qwen.managed-agent.telemetry.session-component-timings-enabled=true")
+                .run(context -> {
+                    ManagedTracer tracer = context.getBean(ManagedTracer.class);
+                    assertThat(tracer).isInstanceOf(ComponentTimingTracer.class);
+                    assertThat(((ComponentTimingTracer) tracer).delegate()).isSameAs(ManagedTracer.NOOP);
+                    assertThat(tracer.isEnabled()).isTrue();
+                    assertThat(context.getBeansOfType(OpenTelemetry.class)).isEmpty();
+
+                    try (var span = tracer.spanBuilder("managed_agent.turn.admit")
+                            .attribute("managed_agent.tenant_id", "tenant-standalone")
+                            .attribute("session.id", "session-standalone")
+                            .start()) {
+                        span.setAttribute("managed_agent.outcome", "ok");
+                    }
+                    var collector = context.getBean(SessionComponentTimingCollector.class);
+                    assertThat(collector.snapshot("tenant-standalone", "session-standalone").recorded())
+                            .isTrue();
+                });
+
+        contextRunner
+                .withPropertyValues(
+                        "qwen.managed-agent.telemetry.enabled=true",
+                        "qwen.managed-agent.telemetry.session-component-timings-enabled=true",
+                        "qwen.managed-agent.telemetry.otlp-endpoint=http://127.0.0.1:4318")
+                .run(context -> {
+                    ManagedTracer tracer = context.getBean(ManagedTracer.class);
+                    assertThat(tracer).isInstanceOf(ComponentTimingTracer.class);
+                    assertThat(((ComponentTimingTracer) tracer).delegate()).isInstanceOf(OtelManagedTracer.class);
+                    assertThat(context.getBeansOfType(OpenTelemetry.class)).hasSize(1);
+                });
+    }
+
+    @Test
+    void traceUrlTemplateValidatesSchemeAndBlocksInjection() {
+        ManagedAgentProperties.Telemetry telemetry = new ManagedAgentProperties.Telemetry();
+        telemetry.validate();
+
+        telemetry.setTraceUrlTemplate("https://traces.example.com/view/{traceId}?tab=waterfall");
+        telemetry.validate();
+        assertThat(ManagedAgentProperties.Telemetry.renderTraceUrl(telemetry.getTraceUrlTemplate(), TRACE_ID))
+                .isEqualTo("https://traces.example.com/view/" + TRACE_ID + "?tab=waterfall");
+        assertThat(ManagedAgentProperties.Telemetry.renderTraceUrl(telemetry.getTraceUrlTemplate(), "0".repeat(32)))
+                .isNull();
+        assertThat(ManagedAgentProperties.Telemetry.renderTraceUrl(telemetry.getTraceUrlTemplate(), "not-hex"))
+                .isNull();
+
+        telemetry.setTraceUrlTemplate("http://127.0.0.1:16686/trace/{traceId}");
+        telemetry.validate();
+
+        for (String bad : List.of(
+                "javascript:alert('{traceId}')",
+                "data:text/html,{traceId}",
+                "file:///etc/passwd/{traceId}",
+                "https://traces.example.com/no-placeholder",
+                "https://traces.example.com/{traceId}/{other}",
+                "https://user:pass@traces.example.com/{traceId}",
+                "https:///missing-host/{traceId}",
+                "{traceId}://traces.example.com/x",
+                "https://traces.example.com/{traceId}<script>",
+                "https://traces.example.com/{traceId}\nX-Injected: 1")) {
+            telemetry.setTraceUrlTemplate(bad);
+            assertThatThrownBy(telemetry::validate)
+                    .as("rejected template: %s", bad)
+                    .isInstanceOf(IllegalStateException.class);
+            assertThat(ManagedAgentProperties.Telemetry.renderTraceUrl(bad, TRACE_ID)).isNull();
+        }
+    }
+
     @Configuration(proxyBeanMethods = false)
     @EnableConfigurationProperties(ManagedAgentProperties.class)
     static class PropertiesConfiguration {

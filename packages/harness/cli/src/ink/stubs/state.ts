@@ -21,29 +21,3 @@ export function getLastInteractionTime(): number {
 export function flushInteractionTime(): void {
   lastInteractionTime = Date.now();
 }
-
-let isScrollDraining = false;
-let scrollTimer: ReturnType<typeof setTimeout> | undefined;
-
-export function markScrollActivity(): void {
-  isScrollDraining = true;
-  if (scrollTimer) clearTimeout(scrollTimer);
-  scrollTimer = setTimeout(() => {
-    isScrollDraining = false;
-  }, 150);
-}
-
-export function getIsScrollDraining(): boolean {
-  return isScrollDraining;
-}
-
-export function waitForScrollIdle(): Promise<void> {
-  if (!isScrollDraining) return Promise.resolve();
-  return new Promise((resolve) => {
-    const check = () => {
-      if (!isScrollDraining) resolve();
-      else setTimeout(check, 50);
-    };
-    check();
-  });
-}

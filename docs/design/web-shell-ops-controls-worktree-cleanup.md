@@ -68,7 +68,7 @@ Each worktree row is classified using its `DaemonGitWorktree`, loaded `DaemonGit
   1. **Preview**: lists every safe target with per-row checkboxes so the operator can deselect individual entries, shows the count of protected/skipped worktrees, and explicitly states `force: false`. While preview is active, the underlying row checkboxes and the bar's top-level cleanup trigger are locked so the preview list remains the single source of truth for the batch.
   2. **Running**: executes `workspaceGitRemoveWorktree(path, { force: false })` with bounded concurrency (`4`), live progress bar/counters, and a **Stop remaining** abort button (in-flight requests finish cleanly; unstarted targets are reported as skipped/aborted).
   3. **Summary**: reports counts for **Removed**, **Skipped**, and **Refused / Failed** (preserving structured daemon refusal codes such as `worktree_dirty`, `worktree_in_use`, `worktree_locked`, `worktree_nested_repository`, plus `directoryRemains` notices), and reloads the worktree list automatically.
-- Existing single-row trash button and its two-step force-remove confirmation (`Remove anyway`) remain unchanged.
+- Existing single-row trash button and its two-step force-remove confirmation (`Remove anyway`) remain unchanged for overridable refusals. A `worktree_in_use` refusal is a hard block: it is explained in place with its counts and warnings and offers Cancel only — no override — because the route refuses it at every force level.
 
 ### 2. Daemon Status Operational Controls (`components/dialogs/daemon-ops/*`)
 

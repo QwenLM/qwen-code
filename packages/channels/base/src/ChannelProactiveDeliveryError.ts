@@ -22,6 +22,17 @@ export class ChannelProactiveDeliveryError extends Error {
   }
 }
 
+export class ChannelProactiveDeliverySizeError extends ChannelProactiveDeliveryError {
+  readonly sizeLimitExceeded = true;
+
+  constructor(
+    message: string,
+    readonly remoteRejection = false,
+  ) {
+    super('permanent', message);
+  }
+}
+
 export function isChannelProactiveDeliveryError(
   error: unknown,
 ): error is ChannelProactiveDeliveryError {

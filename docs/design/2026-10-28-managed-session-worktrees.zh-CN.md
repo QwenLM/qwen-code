@@ -5,8 +5,12 @@
 ## 状态与范围
 
 基于 `32f6713ce6` 实施本机首版。新建主会话可选择独立 Git worktree，默认仍为当前目录。
-支持 macOS/Linux 上 LOCAL 存储、持久化且按 Session 隔离的 local-process Runtime。
-本次不包含 SSH、CSI、重开关闭的会话、自动合并及运行中切换 worktree。
+支持 macOS/Linux 上 LOCAL 存储、持久化且按 Session 隔离的 local-process Runtime；
+SSH_LOCAL 扩展（#21766）进一步支持已配置 Linux/macOS SSH 节点上的 `SSH_LOCAL` 存储，
+配合按 Session 隔离的 `local-process` 或 `ssh-process` worker，远端操作经既有 SSH
+bootstrap 通道在 SQL 事务之外执行（见
+[managed-session-worktrees](../users/managed-session-worktrees.zh-CN.md)）。
+CSI、重开关闭的会话、自动合并及运行中切换 worktree 仍不在本次范围内。
 worktree 隔离编辑目录，不隔离主机权限及共享 Git refs。
 
 ## 所有权与持久化
@@ -52,7 +56,11 @@ cwd 调整限制于自身目标根内。
 
 claim 过期不证明物理进程已停止。Git 结果未知时保留维护占用并进入 blocked，直到既有
 停止证据允许对账。本次不新增 macOS 在 Git 中强杀 JVM 后的自动恢复。
-重新检查不能强制解除占用。
+重新检查不能强制解除占用。在 `SSH_LOCAL` 存储上，只能凭原注册远端节点出具的停止证明
+对账：证明绑定节点 ID、宿主身份、工作树 ID、当前操作 ID（清理操作与工作树 ID 不同）、
+原执行与代次，并确认 bootstrap 进程及其独立进程组中的 Git 写入子进程均已退出；停止
+确认与迟到执行通过原子单步栅栏互斥，已确认停止的步骤永不再获得写入资格；离线
+`maintenance-recovery ssh-reconcile` 流程从该节点取得证明。仅控制面重启永远不被接受。
 
 仅首次 `git worktree add` 正常成功后，才在工作树外强制落盘完成回执，并绑定目录与 Git
 身份。重入及 ready 检查均要求该回执。完成证据缺失、写入不完整或身份不符时，已有目录

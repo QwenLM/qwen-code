@@ -7,6 +7,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
+import { modelChannelKey } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import {
   LoadedSettings,
   SettingScope,
@@ -369,6 +370,12 @@ describe('voice service', () => {
         name: 'Private transcription',
         baseUrl: 'https://voice.example/v1',
         contextWindow: 65536,
+        channelKey: modelChannelKey(
+          'openai',
+          'qwen3-asr-flash',
+          'https://private-user:private-password@voice.example/v1?token=private-query#private-fragment',
+          'DASHSCOPE_API_KEY',
+        ),
         transport: 'qwen-asr-chat',
       },
     ]);

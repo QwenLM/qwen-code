@@ -89,7 +89,8 @@ describe('telemetry/config helpers', () => {
         }),
       ).toBe('http://upper-https:1');
       // Each adjacent pair of the remaining terms is pinned on its own: this
-      // chain mirrors the session's (`packages/cli/src/config/config.ts`), so
+      // chain mirrors the session's
+      // (`packages/serve/src/support/config/config.ts`), so
       // dropping or swapping a middle term has to red here instead of only
       // changing which hosts reach the sanctioned egress.
       expect(

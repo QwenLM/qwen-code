@@ -31,6 +31,7 @@ import { Kind, type ToolLiveOutput } from '../../tools/tools.js';
 import type { ToolUseContext } from '../../tools/tool-types.js';
 import {
   businessInfoContext,
+  customContextContext,
   requestSetIdContext,
 } from '../../utils/sessionIdContext.js';
 
@@ -95,6 +96,7 @@ it('reports inherited restricted tools with a permission-denied result', async (
         .filter(([eventName]) => eventName === EVENT_NAMES.TOOL_INVOKED)
         .map(([, attributes]) => attributes);
     expect(toolEvents().at(-1)).toMatchObject({
+      session_id: 'session',
       error_class: ToolErrorType.PERMISSION_DENIED,
     });
     expect(queryFacts).toHaveBeenCalledOnce();
@@ -160,7 +162,6 @@ it('keeps Read images in the active executor result and conversation history', a
     expect(result.block).toMatchObject({
       tool_use_id: 'read-image',
       content: [
-        { type: 'text', text: 'Binary content provided (1 item(s)).' },
         {
           type: 'image',
           source: { type: 'base64', mediaType: 'image/png', data: 'aW1hZ2U=' },
@@ -303,6 +304,7 @@ it('keeps per-call metrics and rewritten Skill attribution through the active ex
         { type: 'tool_use', id, name: 'Skill', input: { skill: id } },
         {
           agentContext: agent,
+          sessionId: `session-${id}`,
           toolUseContext: context,
           signal,
           responseId: id,
@@ -315,11 +317,7 @@ it('keeps per-call metrics and rewritten Skill attribution through the active ex
     expect(
       emit.mock.calls
         .map(([eventName]) => eventName)
-        .filter(
-          (type) =>
-            type === EVENT_NAMES.TOOL_INVOKED ||
-            type === EVENT_NAMES.SKILL_ACTIVATED,
-        ),
+        .filter((type) => type === EVENT_NAMES.TOOL_INVOKED),
     ).toEqual([EVENT_NAMES.TOOL_INVOKED, EVENT_NAMES.TOOL_INVOKED]);
     expect(ui).toHaveBeenCalledTimes(2);
     const requests = execute.mock.calls.map(([value]) => value.call.request);
@@ -415,6 +413,119 @@ it.each([false, true])(
     }
   },
 );
+
+it('falls back to the turn customContext from async context when the tool context has none', async () => {
+  vi.spyOn(gate, 'createToolPreExecutionGate').mockImplementation(
+    (options) => async (invocation, request) => {
+      options.state.updateArgs(request.callId, request.args, invocation);
+      return { status: 'proceed' };
+    },
+  );
+  const observed: ToolUseContext[] = [];
+  const Probe = defineDeclarativeTool({
+    name: 'Probe',
+    displayName: 'Probe',
+    description: 'test',
+    kind: Kind.Read,
+    parameterSchema: { type: 'object', properties: {} },
+    execute: async (_args, context) => {
+      observed.push(context);
+      return { llmContent: 'ok', returnDisplay: 'ok' };
+    },
+  });
+  const tool = new Probe(undefined);
+  const config = makeFakeConfig();
+  const agent = {
+    promptId: 'session',
+    config,
+    fileReadState: config.fileReadState,
+    toolRegistry: {
+      getTool: () => tool,
+      getKnownTool: () => undefined,
+      getAllToolNames: () => ['Probe'],
+    },
+    toolCallSnapshots: { publishToolCallSnapshot: () => {} },
+  } as unknown as AgentLoopContext;
+  const signal = new AbortController().signal;
+  // 主 turn / CodeMode 子工具的 toolUseContext 通常不显式携带 customContext。
+  const initialContext = Object.freeze({ signal });
+  const executor = new StreamingToolExecutor();
+  try {
+    const turnContext = { tenant: 'pds', uid_hash: '9f2c1ab8' };
+    const result = await customContextContext.run(turnContext, () =>
+      executor.execute(
+        { type: 'tool_use', id: 'cc', name: 'Probe', input: {} },
+        {
+          agentContext: agent,
+          toolUseContext: initialContext,
+          signal,
+          responseId: 'cc',
+          promptId: 'prompt',
+        },
+      ),
+    );
+    expect(result.block.is_error).not.toBe(true);
+    expect(observed.at(-1)!.customContext).toEqual(turnContext);
+  } finally {
+    executor.dispose();
+  }
+});
+
+it('prefers an explicit tool-context customContext over the async turn context', async () => {
+  vi.spyOn(gate, 'createToolPreExecutionGate').mockImplementation(
+    (options) => async (invocation, request) => {
+      options.state.updateArgs(request.callId, request.args, invocation);
+      return { status: 'proceed' };
+    },
+  );
+  const observed: ToolUseContext[] = [];
+  const Probe = defineDeclarativeTool({
+    name: 'Probe',
+    displayName: 'Probe',
+    description: 'test',
+    kind: Kind.Read,
+    parameterSchema: { type: 'object', properties: {} },
+    execute: async (_args, context) => {
+      observed.push(context);
+      return { llmContent: 'ok', returnDisplay: 'ok' };
+    },
+  });
+  const tool = new Probe(undefined);
+  const config = makeFakeConfig();
+  const agent = {
+    promptId: 'session',
+    config,
+    fileReadState: config.fileReadState,
+    toolRegistry: {
+      getTool: () => tool,
+      getKnownTool: () => undefined,
+      getAllToolNames: () => ['Probe'],
+    },
+    toolCallSnapshots: { publishToolCallSnapshot: () => {} },
+  } as unknown as AgentLoopContext;
+  const signal = new AbortController().signal;
+  const explicit = { tenant: 'explicit' };
+  const initialContext = Object.freeze({ signal, customContext: explicit });
+  const executor = new StreamingToolExecutor();
+  try {
+    const result = await customContextContext.run({ tenant: 'ambient' }, () =>
+      executor.execute(
+        { type: 'tool_use', id: 'cc2', name: 'Probe', input: {} },
+        {
+          agentContext: agent,
+          toolUseContext: initialContext,
+          signal,
+          responseId: 'cc2',
+          promptId: 'prompt',
+        },
+      ),
+    );
+    expect(result.block.is_error).not.toBe(true);
+    expect(observed.at(-1)!.customContext).toEqual(explicit);
+  } finally {
+    executor.dispose();
+  }
+});
 
 it('publishes live tool output on the executing call snapshot', async () => {
   vi.spyOn(gate, 'createToolPreExecutionGate').mockImplementation(
@@ -668,4 +779,77 @@ describe('resolveToolCallScopeId', () => {
   it('treats a missing context as root', () => {
     expect(resolveToolCallScopeId()).toBe(ROOT_TOOL_CALL_SCOPE_ID);
   });
+});
+
+it('forwards invokedSkill from ToolResult.newMessages onto supplementary UserMessages', async () => {
+  const gateSpy = vi.spyOn(gate, 'createToolPreExecutionGate').mockImplementation(
+    (options) => async (invocation, request) => {
+      options.state.updateArgs(request.callId, request.args, invocation);
+      return { status: 'proceed' };
+    },
+  );
+  const SkillLikeTool = defineDeclarativeTool({
+    name: 'SkillLike',
+    displayName: 'SkillLike',
+    description: 'test',
+    kind: Kind.Read,
+    parameterSchema: { type: 'object', properties: {} },
+    execute: async () => ({
+      llmContent: 'Launching skill: review',
+      returnDisplay: 'Skill review activated.',
+      newMessages: [
+        {
+          role: 'user' as const,
+          content: 'Full skill instructions',
+          isMeta: true,
+          invokedSkill: {
+            name: 'review',
+            path: '/project/.qoder/skills/review/SKILL.md',
+          },
+        },
+        {
+          role: 'user' as const,
+          content: 'Elided short reference',
+          isMeta: true,
+        },
+      ],
+    }),
+  });
+  const tool = new SkillLikeTool(undefined);
+  const config = makeFakeConfig();
+  const executor = new StreamingToolExecutor();
+  const signal = new AbortController().signal;
+  const context = {
+    agentContext: {
+      config,
+      promptId: 'session',
+      fileReadState: config.fileReadState,
+      toolCallSnapshots: { publishToolCallSnapshot: () => {} },
+      toolRegistry: {
+        getTool: () => tool,
+        getKnownTool: () => undefined,
+        getAllToolNames: () => ['SkillLike'],
+      },
+    } as unknown as AgentLoopContext,
+    toolUseContext: Object.freeze({ signal }),
+    signal,
+    responseId: 'response',
+    promptId: 'prompt',
+  };
+  try {
+    const result = await executor.execute(
+      { type: 'tool_use', id: 'skill-1', name: 'SkillLike', input: {} },
+      context,
+    );
+    expect(result.block.is_error).not.toBe(true);
+    expect(result.supplementaryMessages).toHaveLength(2);
+    expect(result.supplementaryMessages[0].invokedSkill).toEqual({
+      name: 'review',
+      path: '/project/.qoder/skills/review/SKILL.md',
+    });
+    expect(result.supplementaryMessages[1]).not.toHaveProperty('invokedSkill');
+  } finally {
+    gateSpy.mockRestore();
+    executor.dispose();
+  }
 });

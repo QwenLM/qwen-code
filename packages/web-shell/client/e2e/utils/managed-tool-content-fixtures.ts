@@ -219,10 +219,15 @@ export async function readFirstSavedFile(page: Page) {
   );
 }
 
-export async function openOutputPanel(page: Page, apiOrigin?: string) {
+export async function openOutputPanel(
+  page: Page,
+  apiOrigin?: string,
+  options?: { shadow?: boolean },
+) {
   const api = apiOrigin ? `&api=${encodeURIComponent(apiOrigin)}` : '';
+  const shadow = options?.shadow ? '&shadow=1' : '';
   await page.goto(
-    `/e2e/fixtures/managed-tool-content.html?session=${SESSION_ID}&theme=light${api}`,
+    `/e2e/fixtures/managed-tool-content.html?session=${SESSION_ID}&theme=light${api}${shadow}`,
   );
   const toolHeader = page.getByRole('button', { name: 'Shell', exact: true });
   await expect(toolHeader).toBeVisible();

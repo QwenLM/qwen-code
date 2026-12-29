@@ -20,7 +20,7 @@ import {
   STAGED_WRITE_META_KEY,
   parseSameHostStagingCapability,
   writeStagedPayload,
-} from './same-host-staging.js';
+} from './utils/same-host-staging.js';
 import {
   SERVE_STATUS_EXT_METHODS,
   type ServeSessionWorkflowTaskStatus,

@@ -878,6 +878,15 @@ export class WorkflowRunRegistry {
     return [...this.starting.keys()];
   }
 
+  /** Reserved background starts not yet registered, for on-demand task lists. */
+  listStartingBackgroundRunIds(): string[] {
+    const ids: string[] = [];
+    for (const [runId, controller] of this.starting) {
+      if (this.backgroundStarts.has(controller)) ids.push(runId);
+    }
+    return ids;
+  }
+
   /**
    * Cancel a run that has been reserved but not yet registered. Aborts
    * the reserved controller only — the reservation itself is the
@@ -1768,6 +1777,22 @@ export class WorkflowRunRegistry {
     if (this.starting.size > 0) return true;
     for (const entry of this.entries.values()) {
       if (entry.status === 'running' || entry.status === 'pausing') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Active backgrounded workflows only; foreground runs stay out of summaries. */
+  hasRunningBackgroundEntries(): boolean {
+    for (const controller of this.starting.values()) {
+      if (this.backgroundStarts.has(controller)) return true;
+    }
+    for (const entry of this.entries.values()) {
+      if (
+        entry.isBackgrounded &&
+        (entry.status === 'running' || entry.status === 'pausing')
+      ) {
         return true;
       }
     }

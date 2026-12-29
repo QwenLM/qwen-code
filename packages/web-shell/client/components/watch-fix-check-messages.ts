@@ -18,6 +18,14 @@ export const WATCH_FIX_CHECK_MESSAGES_EN: Record<string, MessageEntry> = {
   'watchFix.checks.expand': 'Expand unchanged watch checks',
   'watchFix.checks.collapse': 'Collapse unchanged watch checks',
 };
+export const WATCH_FIX_CHECK_MESSAGES_JA: Record<string, MessageEntry> = {
+  'watchFix.checks.unchanged': (v) => {
+    const count = Number(v?.['count'] ?? 0);
+    return `PR #${v?.['pr'] ?? ''} · 変更なしのウォッチチェック ${count} 件`;
+  },
+  'watchFix.checks.expand': '変更のないウォッチチェックを展開',
+  'watchFix.checks.collapse': '変更のないウォッチチェックを折りたたむ',
+};
 
 export const WATCH_FIX_CHECK_MESSAGES_ZH: Record<string, MessageEntry> = {
   'watchFix.checks.unchanged': (v) =>

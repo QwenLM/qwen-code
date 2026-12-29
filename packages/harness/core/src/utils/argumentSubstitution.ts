@@ -104,48 +104,91 @@ export function substituteArguments(
   appendIfNoPlaceholder = true,
   argumentNames: string[] = [],
 ): string {
-  // undefined/null means no args provided - return content unchanged
-  // empty string is a valid input that should replace placeholders with empty
-  if (args === undefined || args === null) {
+  return substituteArgumentPlaceholders(content, args, {
+    appendIfNoPlaceholder,
+    argumentNames,
+  });
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function substituteArgumentPlaceholders(
+  content: string,
+  args: string | undefined,
+  {
+    appendIfNoPlaceholder,
+    argumentNames,
+    preserveMissingArguments = false,
+    resolveVariable,
+  }: {
+    appendIfNoPlaceholder: boolean;
+    argumentNames: string[];
+    preserveMissingArguments?: boolean;
+    resolveVariable?: (token: string) => string;
+  },
+): string {
+  const hasArgs = args !== undefined && args !== null;
+  if (!hasArgs && !preserveMissingArguments) {
     return content;
   }
 
-  const parsedArgs = parseArguments(args);
-  const originalContent = content;
+  const rawArgs = args ?? '';
+  const parsedArgs = parseArguments(rawArgs);
 
-  // Replace named arguments (e.g., $foo, $bar) with their values
-  // Named arguments map to positions: argumentNames[0] -> parsedArgs[0], etc.
-  for (let i = 0; i < argumentNames.length; i++) {
-    const name = argumentNames[i];
-    if (!name) continue;
-
-    // Match $name but not $name[...] or $nameXxx (word chars)
-    // Also ensure we match word boundaries to avoid partial matches
-    content = content.replace(
-      new RegExp(`\\$${name}(?![\\[\\w])`, 'g'),
-      parsedArgs[i] ?? '',
-    );
+  const namedIndices = new Map<string, number>();
+  for (const [index, name] of argumentNames.entries()) {
+    if (name && !namedIndices.has(name)) namedIndices.set(name, index);
   }
 
-  // Replace indexed arguments ($ARGUMENTS[0], $ARGUMENTS[1], etc.)
-  content = content.replace(/\$ARGUMENTS\[(\d+)\]/g, (_, indexStr: string) => {
-    const index = parseInt(indexStr, 10);
-    return parsedArgs[index] ?? '';
-  });
+  // Match declared names before shorter placeholders such as $ARGUMENTS.
+  const namedAlternation = [...namedIndices.keys()]
+    .sort((a, b) => b.length - a.length)
+    .map(escapeRegExp)
+    .join('|');
 
-  // Replace shorthand indexed arguments ($0, $1, etc.)
-  content = content.replace(/\$(\d+)(?!\w)/g, (_, indexStr: string) => {
-    const index = parseInt(indexStr, 10);
-    return parsedArgs[index] ?? '';
-  });
+  const positional = /\$ARGUMENTS\[(\d+)\]|\$(\d+)(?!\w)|\$ARGUMENTS(?!\w)/g;
+  const patterns = [positional.source];
+  if (namedAlternation)
+    patterns.unshift(`\\$(?:${namedAlternation})(?![\\[\\w])`);
+  if (resolveVariable) {
+    patterns.unshift(
+      escapeRegExp('~/${' + ENV_SKILL_USER_CONFIG_DIR + '}'),
+      /\$\{[a-zA-Z_]\w*\}/.source,
+    );
+  }
+  const pattern = new RegExp(patterns.join('|'), 'g');
 
-  // Replace $ARGUMENTS with the full arguments string
-  content = content.replaceAll('$ARGUMENTS', args);
+  // Match all placeholders in one pass so substituted values containing $... are never re-expanded.
+  let hadPlaceholder = false;
+  content = content.replace(
+    pattern,
+    (placeholder: string, indexed?: string, shorthand?: string) => {
+      if (
+        resolveVariable &&
+        (placeholder.startsWith('${') || placeholder.startsWith('~/'))
+      ) {
+        return resolveVariable(placeholder);
+      }
+      const position = indexed ?? shorthand;
+      const index =
+        position === undefined
+          ? namedIndices.get(placeholder.slice(1))
+          : Number(position);
+      if (index === undefined) {
+        hadPlaceholder = true;
+        return rawArgs;
+      }
+      const value = parsedArgs[index];
+      if (value === undefined && preserveMissingArguments) return placeholder;
+      hadPlaceholder = true;
+      return value ?? '';
+    },
+  );
 
-  // If no placeholders were found and appendIfNoPlaceholder is true, append
-  // But only if args is non-empty (empty string means command invoked with no args)
-  if (content === originalContent && appendIfNoPlaceholder && args) {
-    content = content + `\n\nARGUMENTS: ${args}`;
+  if (!hadPlaceholder && appendIfNoPlaceholder && rawArgs) {
+    content += `\n\nARGUMENTS: ${rawArgs}`;
   }
 
   return content;
@@ -154,7 +197,7 @@ export function substituteArguments(
 /**
  * Full skill body substitution: argument placeholders + environment variables.
  *
- * Combines {@link substituteArguments} with branded skill directory, session,
+ * Expands arguments along with branded skill directory, session,
  * and configuration directory placeholders. Qwen uses `${QWEN_CONFIG_DIR}` and
  * `${QWEN_USER_CONFIG_DIR}`; other builds use their configured brand prefix.
  * A complete branded user path resolves through the effective user config root
@@ -181,29 +224,31 @@ export function substituteSkillBody(
   },
 ): string {
   const argumentNames = (skill.arguments ?? []).map((a) => a.name);
-  let result = substituteArguments(skill.body, opts.args, true, argumentNames);
-  result = result.replaceAll('${' + ENV_SKILL_DIR + '}', () => opts.skillDir);
-  result = result.replaceAll(
-    '${' + ENV_SKILL_SESSION_ID + '}',
-    () => opts.sessionId,
-  );
-  result = result.replaceAll('~/${' + ENV_SKILL_USER_CONFIG_DIR + '}', () =>
-    getUserConfigDisplayPath(),
-  );
-  result = result.replaceAll(
-    '${' + ENV_SKILL_CONFIG_DIR + '}',
-    () => CONFIG_DIR,
-  );
-  result = result.replaceAll(
-    '${' + ENV_SKILL_USER_CONFIG_DIR + '}',
-    () => GLOBAL_CONFIG_DIR,
-  );
-  if (opts.pluginPath) {
-    result = substitutePluginVariables(result, {
-      path: opts.pluginPath,
-      pluginId: opts.pluginId,
-      sessionId: opts.sessionId,
-    });
-  }
-  return result;
+  return substituteArgumentPlaceholders(skill.body, opts.args, {
+    appendIfNoPlaceholder: true,
+    argumentNames,
+    preserveMissingArguments: true,
+    resolveVariable(token) {
+      switch (token) {
+        case '${' + ENV_SKILL_DIR + '}':
+          return opts.skillDir;
+        case '${' + ENV_SKILL_SESSION_ID + '}':
+          return opts.sessionId;
+        case '~/${' + ENV_SKILL_USER_CONFIG_DIR + '}':
+          return getUserConfigDisplayPath();
+        case '${' + ENV_SKILL_CONFIG_DIR + '}':
+          return CONFIG_DIR;
+        case '${' + ENV_SKILL_USER_CONFIG_DIR + '}':
+          return GLOBAL_CONFIG_DIR;
+        default:
+          return opts.pluginPath
+            ? substitutePluginVariables(token, {
+                path: opts.pluginPath,
+                pluginId: opts.pluginId,
+                sessionId: opts.sessionId,
+              })
+            : token;
+      }
+    },
+  });
 }

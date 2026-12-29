@@ -60,6 +60,7 @@ export interface AutoMemoryDreamResult {
   shortenedEntries?: number;
   deferredEntries?: number;
   keywordBackfilled: number;
+  reviewedUserTopics?: number;
   compactionReport?: DreamCompactionReport;
   /**
    * True when the on-disk corpus changed in ways the reported counters do
@@ -80,12 +81,14 @@ export interface DreamSnapshotEntry {
   type?: AutoMemoryType;
   keywordCount: number;
   valid: boolean;
+  mtimeMs?: number;
 }
 
 export async function snapshotDreamFiles(
   memoryRoot: string,
   scope: 'project' | 'user' = 'project',
   owner?: ProjectMemoryOwner,
+  includeMtime = false,
 ): Promise<Map<string, DreamSnapshotEntry>> {
   // Enumerate through the trusted helper every other memory scanner uses: a
   // directory named `*.md` or an unreadable file must not fail the whole
@@ -103,7 +106,9 @@ export async function snapshotDreamFiles(
   await Promise.all(
     files.map(async ({ relativePath, resolvedPath }) => {
       let content: string;
+      let mtimeMs: number | undefined;
       try {
+        if (includeMtime) mtimeMs = (await fs.stat(resolvedPath)).mtimeMs;
         content = await fs.readFile(resolvedPath, 'utf-8');
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
@@ -124,6 +129,7 @@ export async function snapshotDreamFiles(
         parsed = null;
       }
       snapshot.set(relativePath, {
+        mtimeMs,
         content,
         bodyChars: parsed?.body.length,
         type: parsed?.type,

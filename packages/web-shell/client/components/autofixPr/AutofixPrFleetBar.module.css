@@ -19,13 +19,17 @@
 .filterGroup {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: stretch;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .filterChip {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   min-height: 44px;
   padding: 6px 12px;
@@ -42,6 +46,10 @@
     background-color 120ms ease,
     border-color 120ms ease,
     color 120ms ease;
+}
+
+.filterChip > svg {
+  flex-shrink: 0;
 }
 
 .filterChip:focus-visible {
@@ -77,14 +85,17 @@
 
 .countPill {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
   min-width: 20px;
+  min-height: 20px;
   padding: 1px 6px;
   border-radius: 999px;
   background: color-mix(in srgb, currentColor 12%, transparent);
   font-size: 12px;
   font-weight: 600;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
 }
 
@@ -121,7 +132,14 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 8px;
+  gap: 8px 12px;
+}
+
+.selectionSummary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
 .selectionCount {
@@ -140,6 +158,13 @@
 
 .touchControl {
   min-height: 44px;
+}
+
+.primaryAction:disabled {
+  border-color: var(--border);
+  background: color-mix(in srgb, var(--muted) 75%, var(--background));
+  color: var(--muted-foreground);
+  opacity: 0.85;
 }
 
 .modeSegment {
@@ -182,37 +207,37 @@
   outline-offset: -2px;
 }
 
-.modeOption:disabled,
-.auditToggle:disabled {
+.modeOption:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
 
-.auditToggle {
-  display: inline-flex;
-  align-items: center;
+.controlButton {
   gap: 6px;
-  min-height: 44px;
-  padding: 0 12px;
+  padding-inline: 12px;
   border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--background);
-  color: var(--muted-foreground);
   font-size: 13px;
   font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
 }
 
-.auditToggleActive {
+.controlButtonActive {
   border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
   background: color-mix(in srgb, var(--primary) 12%, var(--background));
   color: var(--primary);
 }
 
-.auditToggle:focus-visible {
-  outline: 2px solid var(--ring, var(--primary));
-  outline-offset: 2px;
+.controlButton:disabled {
+  border-color: var(--border);
+  background: color-mix(in srgb, var(--muted) 45%, var(--background));
+  color: var(--muted-foreground);
+  opacity: 0.85;
+}
+
+.controlHint {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.35;
 }
 
 .notice {
@@ -351,22 +376,116 @@
   }
 
   .filterGroup {
+    width: 100%;
     flex-wrap: nowrap;
     overflow-x: auto;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none !important;
+    scrollbar-color: transparent transparent !important;
+    scroll-padding-inline: 12px;
+  }
+
+  .filterGroup.filterGroup::-webkit-scrollbar {
+    display: none !important;
+    width: 0 !important;
+    height: 0 !important;
+    background: transparent !important;
+  }
+
+  .filterGroup[data-scroll-fade='end'] {
+    -webkit-mask-image: linear-gradient(
+      to right,
+      #000 0,
+      #000 calc(100% - 28px),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to right,
+      #000 0,
+      #000 calc(100% - 28px),
+      transparent 100%
+    );
+  }
+
+  .filterGroup[data-scroll-fade='start'] {
+    -webkit-mask-image: linear-gradient(
+      to right,
+      transparent 0,
+      #000 28px,
+      #000 100%
+    );
+    mask-image: linear-gradient(to right, transparent 0, #000 28px, #000 100%);
+  }
+
+  .filterGroup[data-scroll-fade='both'] {
+    -webkit-mask-image: linear-gradient(
+      to right,
+      transparent 0,
+      #000 28px,
+      #000 calc(100% - 28px),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to right,
+      transparent 0,
+      #000 28px,
+      #000 calc(100% - 28px),
+      transparent 100%
+    );
+  }
+
+  :global([dir='rtl']) .filterGroup[data-scroll-fade='end'] {
+    -webkit-mask-image: linear-gradient(
+      to left,
+      #000 0,
+      #000 calc(100% - 28px),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to left,
+      #000 0,
+      #000 calc(100% - 28px),
+      transparent 100%
+    );
+  }
+
+  :global([dir='rtl']) .filterGroup[data-scroll-fade='start'] {
+    -webkit-mask-image: linear-gradient(
+      to left,
+      transparent 0,
+      #000 28px,
+      #000 100%
+    );
+    mask-image: linear-gradient(to left, transparent 0, #000 28px, #000 100%);
   }
 
   .selectionRow {
-    gap: 4px;
+    gap: 4px 8px;
+  }
+
+  .selectionSummary {
+    margin-inline-end: auto;
   }
 
   .selectionRow .touchControl {
-    padding-inline: 6px;
+    padding-inline: 10px;
+    font-size: var(--web-shell-text-xs, 12px);
   }
 
   .controlsRow {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     align-items: stretch;
+    gap: 6px;
+  }
+
+  .controlsRow[data-control-columns='2'] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .controlsRow[data-control-columns='1'] {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .controlsRow > [data-testid='watch-fleet-watch-all'],
@@ -382,11 +501,17 @@
     flex: 1 1 0;
   }
 
-  .auditToggle {
+  .controlButton {
+    width: 100%;
+    min-width: 0;
     justify-content: center;
+    padding-inline: 6px;
+    gap: 4px;
+    font-size: var(--web-shell-text-xs, 12px);
   }
 
-  .controlsRow > .auditToggle:last-child {
-    grid-column: 1 / -1;
+  .controlButton > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }

@@ -189,6 +189,30 @@
   color: var(--error-color, #ef4444);
 }
 
+.verificationCard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.25));
+  border-left-width: 3px;
+  border-radius: 6px;
+  background: var(--background);
+  min-width: 0;
+}
+
+.verificationCardSuccess {
+  border-left-color: var(--success-color, #22c55e);
+}
+
+.verificationCardWarning {
+  border-left-color: var(--warning-color, #f59e0b);
+}
+
+.verificationCardDanger {
+  border-left-color: var(--error-color, #ef4444);
+}
+
 .reportsList {
   display: flex;
   flex-direction: column;

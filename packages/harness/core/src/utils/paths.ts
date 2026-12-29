@@ -670,6 +670,89 @@ export function resolveToRealPath(pathStr: string): string {
   return robustRealpath(path.resolve(rewritePosixDrivePath(resolvedPath)));
 }
 
+/**
+ * Async counterpart of resolveToRealPath. The sanitizing rules and the
+ * fs-touch-unsafe guard MUST stay in lockstep with the sync version; only the
+ * filesystem calls move to fs.promises so the daemon event loop is not blocked
+ * by a slow network filesystem.
+ */
+export async function resolveToRealPathAsync(
+  pathStr: string,
+): Promise<string> {
+  assertValidPathString(pathStr);
+  let resolvedPath = pathStr;
+
+  try {
+    if (resolvedPath.startsWith('file://')) {
+      resolvedPath = fileURLToPath(resolvedPath);
+    }
+
+    // SECURITY: decoding must not manufacture a network path that the caller's
+    // shape check never saw — `%5C%5Cserver%5Cshare` decodes to a UNC path.
+    const decoded = decodeURIComponent(resolvedPath);
+    if (!isNetworkShapedPath(decoded) || isNetworkShapedPath(resolvedPath)) {
+      resolvedPath = decoded;
+    }
+  } catch {
+    // Ignore error (e.g. malformed URI), keep path from previous step
+  }
+
+  if (isFsTouchUnsafePath(resolvedPath)) {
+    return resolvedPath;
+  }
+
+  return robustRealpathAsync(
+    path.resolve(rewritePosixDrivePath(resolvedPath)),
+  );
+}
+
+function isMissingOrDirectoryError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error.code === 'ENOENT' || error.code === 'EISDIR')
+  );
+}
+
+async function robustRealpathAsync(
+  p: string,
+  visited = new Set<string>(),
+): Promise<string> {
+  const key = process.platform === 'win32' ? p.toLowerCase() : p;
+  if (visited.has(key)) {
+    throw new Error(`Infinite recursion detected in robustRealpathAsync: ${p}`);
+  }
+  visited.add(key);
+  try {
+    // Use the non-native form for the same reason as the sync version: native
+    // realpath prefixes results with a device namespace on Windows.
+    return await fs.promises.realpath(p);
+  } catch (e: unknown) {
+    if (isMissingOrDirectoryError(e)) {
+      try {
+        const stat = await fs.promises.lstat(p);
+        if (stat.isSymbolicLink()) {
+          const target = await fs.promises.readlink(p);
+          const resolvedTarget = path.resolve(path.dirname(p), target);
+          return robustRealpathAsync(resolvedTarget, visited);
+        }
+      } catch (lstatError: unknown) {
+        if (!isMissingOrDirectoryError(lstatError)) {
+          throw lstatError;
+        }
+      }
+      const parent = path.dirname(p);
+      if (parent === p) return p;
+      return path.join(
+        await robustRealpathAsync(parent, visited),
+        path.basename(p),
+      );
+    }
+    throw e;
+  }
+}
+
 function robustRealpath(p: string, visited = new Set<string>()): string {
   const key = process.platform === 'win32' ? p.toLowerCase() : p;
   if (visited.has(key)) {

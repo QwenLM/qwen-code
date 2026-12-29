@@ -591,7 +591,7 @@ test('creates and deletes a typed Channel configuration @smoke', async ({
     ]);
 });
 
-test('shows Qwen Live sessions in Tasks and excludes them from Channels @smoke', async ({
+test('shows Qwen Live sessions in Tasks and excludes them from Channels', async ({
   page,
 }, testInfo) => {
   const workspaceCwd = '/tmp/qwen-web-shell-e2e';
@@ -686,7 +686,7 @@ test('shows Qwen Live sessions in Tasks and excludes them from Channels @smoke',
   ).toBeVisible();
 });
 
-test('edits GitHub bound-session action templates on demand and toggles fullscreen @smoke', async ({
+test('edits GitHub bound-session action templates on demand and toggles fullscreen', async ({
   page,
 }, testInfo) => {
   const workspaceCwd = '/tmp/qwen-web-shell-e2e';
@@ -1082,7 +1082,7 @@ test('configures a WeChat channel with in-browser QR login', async ({
   expect(cancels).toBe(0);
 });
 
-test('lists a configured Email channel and hides its inert group controls @smoke', async ({
+test('lists a configured Email channel and hides its inert group controls', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -1622,7 +1622,7 @@ async function configureWebhook(
   expect(errors).toEqual([]);
 }
 
-test('configures a Generic Webhook endpoint and preserves secrets in the selected workspace @smoke', async ({
+test('configures a Generic Webhook endpoint and preserves secrets in the selected workspace', async ({
   page,
 }, testInfo) => {
   await configureWebhook(page, testInfo, {

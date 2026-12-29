@@ -689,6 +689,21 @@
   flex: 1 1 0%;
 }
 
+/* The shelf sits below the list, so move the floating panel clearance to
+   the bottom of the entire transcript while the shelf is present. */
+.content:has([data-web-shell-result-shelf]) {
+  padding-bottom: var(--web-shell-bottom-panel-inset, 0px);
+}
+
+.content:has([data-web-shell-result-shelf]) [data-web-shell-message-list] {
+  --web-shell-bottom-panel-inset: 0px;
+}
+
+.content:has(+ .footer > .scrollToBottomLayer) [data-web-shell-result-shelf] {
+  /* The 34px scroll button floats 10px above the footer. */
+  margin-bottom: 44px;
+}
+
 .appChatEmpty .content {
   flex: 0 0 auto;
   overflow: visible;
@@ -897,6 +912,42 @@
   contain: none;
   flex: 0 0 auto;
   overflow: visible;
+}
+
+.appChatEmpty[data-web-shell-welcome-layout='bottom-composer'] .chatPane {
+  justify-content: flex-start;
+  overflow: hidden;
+}
+
+.appChatEmpty[data-web-shell-welcome-layout='bottom-composer'] .chatViewWrap {
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.appChatEmpty[data-web-shell-welcome-layout='bottom-composer'] .content {
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding-top: 24px;
+  padding-bottom: 16px;
+}
+
+/* `.content`'s only layout child is `.listFrame` (`flex: 1`), so aligning
+   `.content` itself can never move the welcome header — the header is a row
+   inside `.list`, which is the real scroll container. `safe` keeps the header's
+   top reachable once it grows taller than the pane; the plain fallback matches
+   what `.listWithWelcomeHeader` already ships for the mobile empty state. */
+.appChatEmpty[data-web-shell-welcome-layout='bottom-composer']
+  .content
+  [data-web-shell-message-list] {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  justify-content: safe center;
 }
 
 .appChatEmpty .chatViewWithApproval {
@@ -1633,6 +1684,48 @@
   white-space: nowrap;
 }
 
+.queuedShellBadge {
+  display: inline-flex;
+  width: 20px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  color: var(--primary);
+  font-family: var(--font-mono);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 700;
+  line-height: 1;
+}
+
+.queuedShellCommandEdit {
+  display: inline-flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-align: start;
+}
+
+.queuedShellCommandEdit:hover .queuedPromptText,
+.queuedShellCommandEdit:focus-visible .queuedPromptText {
+  text-decoration: underline;
+}
+
+.queuedShellCommandEdit:disabled {
+  cursor: default;
+}
+
 .queuedPromptImages {
   display: inline-flex;
   align-items: center;
@@ -1693,7 +1786,18 @@
   white-space: nowrap;
 }
 
+.queuedPromptNotice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline-start: 24px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 18px;
+  color: var(--secondary-foreground);
+}
+
 .queuedPromptSpinner {
+  flex-shrink: 0;
   width: 10px;
   height: 10px;
   border: 1.5px solid currentColor;

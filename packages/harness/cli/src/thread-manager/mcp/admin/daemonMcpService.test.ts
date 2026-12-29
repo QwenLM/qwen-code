@@ -10,6 +10,7 @@ import type { SettingsService } from '@qwen-code/resource';
 import { DaemonMcpAuthorization } from './authorization.js';
 import { DaemonMcpService } from './daemonMcpService.js';
 import type { McpPoolDiff } from './poolSync.js';
+import { ProjectPoolSync } from './projectPoolSync.js';
 
 // The service's own job is orchestration; the parts it composes are faked.
 const order = vi.hoisted(() => [] as string[]);
@@ -26,7 +27,7 @@ vi.mock('./writes.js', async (importOriginal) => ({
   },
   deleteUserMcpServer: async () => {
     order.push('write');
-    return { configVersion: 'v2', deleted: 'a' };
+    return { configVersion: 'v2', deleted: 'a', config: { url: 'https://a.example/mcp' } };
   },
 }));
 vi.mock('./poolSync.js', () => ({
@@ -44,8 +45,8 @@ vi.mock('@qwen-code/core', async (importOriginal) => ({
     async getCredentials(name: string) {
       return fakes.credentials.has(name) ? {} : null;
     }
-    async getAllCredentials() {
-      return new Map([...fakes.credentials].map((name) => [name, {}]));
+    credentialKey(name: string) {
+      return `${name}|endpoint`;
     }
     async deleteCredentials(name: string) {
       order.push(`credentials:${name}`);
@@ -58,10 +59,6 @@ vi.mock('@qwen-code/core', async (importOriginal) => ({
     }
     static forServer(_name: string, _config: unknown) {
       return new this();
-    }
-    static async deleteCredentialsByServerName(name: string) {
-      order.push(`credentials:${name}`);
-      fakes.credentials.delete(name);
     }
   },
 }));
@@ -101,12 +98,16 @@ afterEach(() => {
 });
 
 describe('DaemonMcpService', () => {
-  it('rejects project-level listing for now', async () => {
+  it('forwards all cwds to project listing', async () => {
     const { service } = setup();
+    const result = { configs: [], servers: [], invalidEntries: [] };
+    const list = vi
+      .spyOn(ProjectPoolSync.prototype, 'list')
+      .mockResolvedValue(result);
+    const cwds = ['/repo-a', '/repo-b'];
 
-    await expect(service.list({ cwds: ['/repo'] })).rejects.toMatchObject({
-      code: 'UNSUPPORTED',
-    });
+    await expect(service.list({ cwds })).resolves.toEqual(result);
+    expect(list).toHaveBeenCalledExactlyOnceWith(cwds);
   });
 
   it('starts a session refresh after a write and returns the persisted batch', async () => {
@@ -193,6 +194,24 @@ describe('DaemonMcpService', () => {
       sessions: [outcome],
       sessionsSettled: true,
     });
+  });
+
+  it('routes project IDs to project resolution for management operations', async () => {
+    const { service } = setup();
+    const projectId = '0123456789abcdef';
+
+    await expect(service.reconnect(projectId)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    await expect(
+      service.reload({ serverIds: [projectId] }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(service.callTool(projectId, 'ping', {})).rejects.toMatchObject(
+      { code: 'NOT_FOUND' },
+    );
+    await expect(
+      service.auth({ action: 'cancel', serverId: projectId }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
   it('stops waiting for sessions after the bound', async () => {

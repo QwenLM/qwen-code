@@ -170,6 +170,9 @@ export function mergeCompactToolGroups(
     const sourceRecordIds = [
       ...new Set(run.flatMap((member) => member.sourceRecordIds ?? [])),
     ];
+    const omittedArtifacts = run.flatMap(
+      (member) => member.omittedArtifacts ?? [],
+    );
     result.push({
       // Synthetic id so the aggregated group never collides with an original
       // message key: React then remounts instead of carrying the expanded
@@ -179,6 +182,7 @@ export function mergeCompactToolGroups(
       tools,
       ...(thoughts.length > 0 ? { thoughts } : {}),
       ...(sourceRecordIds.length > 0 ? { sourceRecordIds } : {}),
+      ...(omittedArtifacts.length > 0 ? { omittedArtifacts } : {}),
       timestamp: run[0]!.timestamp,
     });
     i = lastRunIdx + 1;

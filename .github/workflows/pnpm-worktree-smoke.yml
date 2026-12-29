@@ -50,6 +50,8 @@ on:
       - 'scripts/prepare.js'
       - 'scripts/pnpm-package.js'
       - 'scripts/setup-worktree.js'
+  schedule:
+    - cron: '29 16 * * *' # 00:29 Asia/Shanghai
   workflow_dispatch:
 
 concurrency:
@@ -57,7 +59,7 @@ concurrency:
   # silently erase the only post-merge witness of a regression. Key pushes by
   # commit SHA because GitHub keeps only one pending run per group and cancels
   # an older queued run regardless of cancel-in-progress.
-  group: "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}"
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 
 permissions:
@@ -68,17 +70,16 @@ jobs:
     name: 'Install (${{ matrix.os }})'
     # Throughput policy, not a security boundary: pull_request runs the PR's
     # own workflow file. Only the ubuntu-latest leg shifts onto the persistent
-    # ECS pool for trusted PRs, pushes and dispatches; macOS, Windows,
+    # ECS pool for trusted PRs, pushes, dispatches and nightlies; macOS, Windows,
     # untrusted forks, fork repositories and kill-switch runs keep matrix.os.
     runs-on: '${{ (matrix.os == ''ubuntu-latest'' && github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request'' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || matrix.os }}'
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - 'ubuntu-latest'
-          - 'macos-latest'
-          - 'windows-latest'
+        os: >-
+          ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - name: 'Isolate runner HOME (self-hosted)'
         if: "${{ runner.environment == 'self-hosted' }}"

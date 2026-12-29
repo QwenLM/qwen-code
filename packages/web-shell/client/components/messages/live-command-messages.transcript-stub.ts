@@ -10,4 +10,5 @@ export const LIVE_COMMAND_MESSAGES = {
   'zh-TW': {},
   ru: {},
   ar: {},
+  ja: {},
 };

@@ -835,12 +835,13 @@ describe('qwen-autofix workflow', () => {
       const launchIdx = argStart;
       expect(execIdx).toBeGreaterThan(launchIdx);
     }
-    // Five clean children: the two deferred-findings upserts, the two
+    // Six clean children: the two deferred-findings upserts, the two
     // verification-gate launches (the gate runs after the agent step's
-    // branch code, so its bash must inherit nothing at all), and the
-    // finalize step's PAT-touching body (R9-1: BASH_FUNC imports close
-    // only inside an env -i child).
-    expect(workflowWithScripts.split('/usr/bin/env -i \\').length - 1).toBe(5);
+    // branch code, so its bash must inherit nothing at all), the post-gate
+    // repair step (which carries UPSTREAM_OPENAI_API_KEY), and the finalize
+    // step's PAT-touching body (R9-1: BASH_FUNC imports close only inside an
+    // env -i child).
+    expect(workflowWithScripts.split('/usr/bin/env -i \\').length - 1).toBe(6);
     // R5-6: the failure-path child is near-verbatim of run_deferred_upsert's
     // child — tie their shared security scaffold together so drift in one is
     // caught. Compare the allow-list + prelude (everything up to where the

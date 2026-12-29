@@ -1243,6 +1243,36 @@ describe('InProcessBackend', () => {
       await b.cleanup();
     });
 
+    it('keeps an agent server the allow-list dropped configured, with the allow-list as its reason', async () => {
+      const parent = mockConfig();
+      (parent as Record<string, unknown>)['getMcpServers'] = vi
+        .fn()
+        .mockReturnValue({});
+      (parent as Record<string, unknown>)['getMcpServerNames'] = vi
+        .fn()
+        .mockReturnValue([]);
+      (parent as Record<string, unknown>)['getAllowedMcpServers'] = vi
+        .fn()
+        .mockReturnValue(['some-other-server']);
+      parent.createToolRegistry.mockResolvedValue(createMockToolRegistry());
+
+      const b = await backendOn(
+        parent,
+        createSpawnConfig('agent-all-excluded', {
+          mcpServers: { probe: { command: 'node-probe' } },
+        }),
+      );
+
+      const agentContext = lastCoreCall(true)
+        .runtimeContext as unknown as Config;
+      expect(agentContext.getMcpServerNames()).toEqual(['probe']);
+      expect(agentContext.getMcpServerUnavailableReason('probe')).toBe(
+        'not_allowed',
+      );
+
+      await b.cleanup();
+    });
+
     it.each([
       ['absent', undefined],
       ['empty', {}],

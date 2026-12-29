@@ -85,6 +85,96 @@ describe('live-monitor-model', () => {
     expect(deriveLiveMonitorStatus({})).toBe('idle');
   });
 
+  it('offers turn stop only when a foreground turn is cancelable', () => {
+    const cards = deriveLiveMonitorCards(
+      [
+        makeSession('bg-approval', {
+          isWaitingForPermission: true,
+          hasRunningBackgroundTasks: true,
+          hasActivePrompt: true,
+          backgroundTurn: {
+            kind: 'peer',
+            taskId: 'message',
+            turnId: 't',
+            startedAt: 1,
+          },
+          pendingPromptCount: 0,
+        }),
+        makeSession('fg-approval', {
+          isWaitingForPermission: true,
+          hasActivePrompt: true,
+          hasRunningBackgroundTasks: true,
+        }),
+        makeSession('queued-only', {
+          hasActivePrompt: false,
+          pendingPromptCount: 1,
+        }),
+      ],
+      { standaloneLabel: 'Standalone' },
+    );
+    expect(
+      cards.find((card) => card.sessionId === 'bg-approval'),
+    ).toMatchObject({
+      status: 'needsApproval',
+      canCancel: false,
+      hasBackgroundTasks: true,
+    });
+    expect(
+      cards.find((card) => card.sessionId === 'fg-approval'),
+    ).toMatchObject({ status: 'needsApproval', canCancel: true });
+    expect(
+      cards.find((card) => card.sessionId === 'queued-only'),
+    ).toMatchObject({ status: 'running', canCancel: true });
+  });
+
+  it('counts and filters live tasks independently of the turn status', () => {
+    const cards = deriveLiveMonitorCards(
+      [
+        makeSession('mixed', {
+          hasActivePrompt: true,
+          hasRunningBackgroundTasks: true,
+        }),
+        makeSession('waiting', {
+          isWaitingForPermission: true,
+          hasRunningBackgroundTasks: true,
+        }),
+        makeSession('only', {
+          hasRunningBackgroundTasks: true,
+          hasActivePrompt: false,
+          pendingPromptCount: 0,
+          activeWorkState: 'active',
+        }),
+        makeSession('turn', {
+          backgroundTurn: {
+            kind: 'peer',
+            taskId: 'message',
+            turnId: 't',
+            startedAt: 1,
+          },
+        }),
+      ],
+      { standaloneLabel: 'Standalone' },
+    );
+    expect(summarizeLiveMonitorCounts(cards)).toMatchObject({
+      background: 3,
+      running: 1,
+    });
+    expect(cards.find((card) => card.sessionId === 'only')).toMatchObject({
+      status: 'background',
+      canCancel: false,
+    });
+    const filtered = filterLiveMonitorCards(cards, {
+      viewMode: 'background',
+      includeIdle: true,
+      searchQuery: '',
+    });
+    expect(filtered.map((card) => card.sessionId)).toEqual([
+      'waiting',
+      'mixed',
+      'only',
+    ]);
+  });
+
   it('computes queued prompt count without double-counting the active turn', () => {
     expect(
       deriveQueuedPromptCount({ hasActivePrompt: true, pendingPromptCount: 3 }),

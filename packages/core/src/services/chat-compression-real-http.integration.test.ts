@@ -85,6 +85,7 @@ function createFakeChat(history: Content[]): LlmChat {
   return {
     getHistory: vi.fn((_curated?: boolean) => history),
     getHistoryShallow: vi.fn((_curated?: boolean) => history),
+    peekHistory: vi.fn(() => history),
     setHistory: vi.fn(),
     getTools: vi.fn(() => []),
     getSystemInstruction: vi.fn(() => undefined),

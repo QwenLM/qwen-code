@@ -14,9 +14,10 @@ export const REPOSITORY_CONTEXT_VERSION = 1 as const;
 // so both read the same constants instead of keeping lockstep copies that can
 // drift. MAX_ARRAY_ITEMS carries headroom over this repository's committed
 // review-context manifest, whose merged relatedPaths expansion already
-// resolves more files than the old 128 bound allowed — a calibration sitting
-// exactly at the repository's own worst case breaks on the next landed file.
-export const MAX_ARRAY_ITEMS = 256;
+// resolves more files than the earlier 128 and 256 bounds allowed — a
+// calibration sitting exactly at the repository's own worst case breaks on the
+// next landed file.
+export const MAX_ARRAY_ITEMS = 512;
 const MAX_PROVIDER_LENGTH = 64;
 export const MAX_LABEL_LENGTH = 120;
 export const MAX_TOKEN_LENGTH = 160;

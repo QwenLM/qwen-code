@@ -35,13 +35,11 @@ export function useTurnTooltipEnabled(): boolean {
 
 export function TurnSummaryTooltip({
   children,
-  executionDetailText,
-  metricsDetailText,
+  text,
   forceOpen = false,
 }: {
   children: ReactNode;
-  executionDetailText: string;
-  metricsDetailText: string;
+  text: string;
   forceOpen?: boolean;
 }) {
   const [hoverOpen, setHoverOpen] = useState(false);
@@ -51,21 +49,12 @@ export function TurnSummaryTooltip({
       <TooltipTrigger asChild>{children}</TooltipTrigger>
       <TooltipContent
         side="top"
-        align="start"
+        align="center"
         sideOffset={6}
-        className={`flex-col items-start gap-1 max-w-[min(420px,calc(100vw-2rem))] px-2.5 py-2 ${tooltipStyles.summaryTooltip}`}
+        className={`max-w-[calc(100vw-2rem)] px-2.5 py-1.5 ${tooltipStyles.summaryTooltip}`}
         data-turn-summary-tooltip
       >
-        {executionDetailText && (
-          <span className={tooltipStyles.summaryTooltipPrimary}>
-            {executionDetailText}
-          </span>
-        )}
-        {metricsDetailText && (
-          <span className={tooltipStyles.summaryTooltipSecondary}>
-            {metricsDetailText}
-          </span>
-        )}
+        <span className={tooltipStyles.summaryTooltipText}>{text}</span>
       </TooltipContent>
     </Tooltip>
   );

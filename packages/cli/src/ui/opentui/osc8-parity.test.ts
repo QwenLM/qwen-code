@@ -161,4 +161,16 @@ describe('osc8-parity re-exported primitives', () => {
     );
     expect(labelMayDeceive('https://evil.com', 'https://evil.com')).toBe(false);
   });
+
+  it('unescapes non-dollar punctuation escapes in link labels before OSC 8 wrapping', () => {
+    const out = renderMarkdownLink(
+      String.raw`Fix \[bug\] \_x\_ \&amp;`,
+      'https://example.com',
+      true,
+    );
+    expect(out.wrapped).toBe(true);
+    expect(out.text).toBe(
+      `${osc8Open('https://example.com')}Fix [bug] _x_ &amp;${osc8Close()}`,
+    );
+  });
 });

@@ -461,9 +461,11 @@ async function readDirectory(
   signal?: AbortSignal,
 ): Promise<{ contentParts: Part[]; info: FileReadInfo }> {
   signal?.throwIfAborted();
+  const permissionManager = config.getPermissionManager?.();
   const structure = await getFolderStructure(directoryPath, {
     fileService: config.getFileService(),
     fileFilteringOptions: config.getFileFilteringOptions(),
+    ...(permissionManager ? { permissionManager } : {}),
   });
   signal?.throwIfAborted();
 

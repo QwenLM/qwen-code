@@ -238,6 +238,16 @@ public interface RuntimeTransport {
                 false));
     }
 
+    /**
+     * Asks the Runtime to give up an invocation that it does not know because its process was replaced. Completes with
+     * the identity of the evidence once everything of the previous process is gone and the Runtime refuses the
+     * invocation for good, or with null when it cannot prove that.
+     */
+    public default CompletionStage<String> fence(RuntimeLease lease,
+            RuntimeSession session, Map<String, Object> reference) {
+        return CompletableFuture.completedFuture(null);
+    }
+
     public CompletionStage<Boolean> release(RuntimeLease lease,
             RuntimeSession session);
 

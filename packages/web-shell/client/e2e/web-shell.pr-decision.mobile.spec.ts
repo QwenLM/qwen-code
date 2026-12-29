@@ -178,7 +178,7 @@ test('makes a self-contained mobile PR decision and refreshes through daemon @sm
 
   const primary = sheet.locator('[data-web-shell-session-pr-primary="ci"]');
   await expect(primary).toBeVisible();
-  await expect(primary).toContainText('CI failing (2)');
+  await expect(primary).toContainText('Checks failing (2)');
   await expect(primary.locator('a')).toHaveCount(0);
   const details = sheet.locator('[data-web-shell-pr-attention-details]');
   await expect(details.locator('[data-pr-signal="ci"]')).toHaveCount(0);
@@ -235,7 +235,7 @@ test('makes a self-contained mobile PR decision and refreshes through daemon @sm
   await expect(
     sheet.getByRole('link', { name: 'Pull Request #44 · Merged' }),
   ).toBeVisible();
-  await expect(sheet).toContainText('CI failing (3)');
+  await expect(sheet).toContainText('Checks failing (3)');
   await expect(sheet).toContainText('CI / types');
   await expect(sheet).toContainText('Remote head ccccccc');
   await expect(sheet).not.toContainText('Remote head aaaaaaa');
@@ -250,7 +250,7 @@ test('makes a self-contained mobile PR decision and refreshes through daemon @sm
   await expect(
     sheet.locator('[data-web-shell-session-pr-refresh-error]'),
   ).not.toContainText('/workspaces/');
-  await expect(sheet).toContainText('CI failing (3)');
+  await expect(sheet).toContainText('Checks failing (3)');
   await expect(sheet).toContainText('Remote head ccccccc');
   await expect(sheet).toBeVisible();
   expect(scenario.sessions[0]!.prs).toHaveLength(2);
@@ -272,7 +272,7 @@ test('makes a self-contained mobile PR decision and refreshes through daemon @sm
   });
 });
 
-test('promotes remaining open PR when latest PRs are merged and collapses terminal PRs in mobile sheet @smoke', async ({
+test('promotes remaining open PR when latest PRs are merged and collapses terminal PRs in mobile sheet', async ({
   page,
 }, testInfo) => {
   const observedAt = new Date().toISOString();
@@ -357,7 +357,9 @@ test('promotes remaining open PR when latest PRs are merged and collapses termin
   await badge.tap();
   const sheet = page.locator('[data-web-shell-session-action-sheet]');
   await expect(sheet).toBeVisible();
-  await expect(sheet.locator(`a[href="${prUrl}"]`)).toBeVisible();
+  await expect(
+    sheet.locator(`[data-web-shell-session-pr-open-console="17417"]`),
+  ).toBeVisible();
 
   // Active PR #17417 is immediately visible at the top; 2 terminal PRs collapse.
   const groups = sheet.locator('[data-web-shell-session-pr-group]');

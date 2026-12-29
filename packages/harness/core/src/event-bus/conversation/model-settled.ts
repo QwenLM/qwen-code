@@ -33,7 +33,9 @@ import { CONTENT_FILTERED_MESSAGE } from '../../core/query-event.js';
 import { resolveHookAfterResult } from '../../core/query-hook-continuation.js';
 import {
   buildMalformedToolUseRecoveryState,
-  buildMaxOutputTokensEscalationState,
+  getEscalatedMaxOutputTokens,
+  getOutputLimitScene,
+  outputLimitRecoverySkipReason,
   buildMaxOutputTokensRecoveryState,
   buildPromptTooLongRecoveryState,
   shouldRecoverFromMaxOutputTokens,
@@ -96,10 +98,7 @@ export async function handleLlmSettled(
   round: QueryRound,
 ): Promise<void> {
   const result = round.modelResult!;
-  if (
-    result.outcome === 'failed' &&
-    result.failure !== 'max_tokens_escalatable'
-  ) {
+  if (result.outcome === 'failed') {
     await handleFailedRequest(ctx, round, result);
     return;
   }
@@ -193,33 +192,36 @@ async function handleFailedRequest(
 
   const err = result.error;
   if (isPromptTooLongError(err)) {
-    // 0. Try PTL truncation — drop oldest API-round groups to shed tokens.
-    const promptTooLongRecoveryState = buildPromptTooLongRecoveryState({
-      state: state.runtime,
-      error: err,
-    });
-    const recovery = promptTooLongRecoveryState
-      ? ({ reason: 'ptl' } as const)
-      : options.compressionPipeline &&
-          !state.runtime.hasAttemptedReactiveCompact
-        ? ({ reason: 'reactive_compact', cause: err } as const)
-        : undefined;
-    if (recovery) {
-      if (promptTooLongRecoveryState) {
+    // Let the summarizer see the original constraints before dropping any
+    // rounds. A second overflow uses the bounded truncation budget.
+    let recovery:
+      | { reason: 'reactive_compact' | 'ptl'; cause?: unknown }
+      | undefined;
+    if (
+      options.compressionPipeline &&
+      !state.runtime.hasAttemptedReactiveCompact
+    ) {
+      recovery = { reason: 'reactive_compact', cause: err };
+    } else {
+      const truncated = buildPromptTooLongRecoveryState({
+        state: state.runtime,
+        error: err,
+      });
+      if (truncated) {
         runLogger.debug(
           `[AgentLoop] PTL truncation recovery: rebuilding state to trim context`,
         );
-        state.runtime = promptTooLongRecoveryState;
+        state.runtime = truncated;
+        recovery = { reason: 'ptl' };
       }
+    }
+    if (recovery) {
       if (needsTools) {
         ctx.cancelTools('request_failed');
         ctx.afterTools({ kind: 'release_then_request', ...recovery });
         return;
       }
-      await ctx.request(
-        recovery.reason,
-        'cause' in recovery ? recovery.cause : undefined,
-      );
+      await ctx.request(recovery.reason, recovery.cause);
       return;
     }
   }
@@ -318,11 +320,102 @@ export async function finishRequestError(
   // Keep the original Provider failure; hosts own presentation.
   await ctx.finish({
     reason: 'error',
+    ...(err instanceof MaxOutputTokensError
+      ? { modelStopReason: 'max_tokens' as const }
+      : {}),
     ...(isModelRefusal ? { modelStopReason: 'refusal' as const } : {}),
     error: toError(err),
     ...getModelRequestIds(err),
     ...ctx.terminalBase(settled.nextTurnCount),
   });
+}
+
+/** 工具轮在结果落入历史后调用，确保提额续跑不会重放已执行工具。 */
+export async function recoverOutputTokenLimit(
+  ctx: ConversationContext,
+): Promise<boolean> {
+  const { state } = ctx;
+  const settled = state.flow.settled!;
+  if (
+    state.control.abort.signal.aborted ||
+    settled.interrupted ||
+    !shouldRecoverFromMaxOutputTokens(settled.modelMessage?.stopReason ?? null)
+  )
+    return false;
+
+  const resolution = settled.result.prepared.model!.resolution;
+  const currentLimit = resolution.config.context?.maxOutputTokens;
+  const scene = getOutputLimitScene(settled.modelMessage);
+  const skipReason = outputLimitRecoverySkipReason(
+    state.input.selectInput.overrideSelection?.config?.context?.maxOutputTokens ??
+      state.input.config.getCliMaxOutputTokens(),
+    state.runtime.outputTokenEscalation !== undefined,
+    currentLimit,
+  );
+  const nextLimit =
+    skipReason === undefined ? getEscalatedMaxOutputTokens(currentLimit) : null;
+  if (nextLimit !== null) {
+    const recovery = buildMaxOutputTokensRecoveryState({
+      state: state.runtime,
+      promptId: state.input.params.promptId,
+      permissionMode: state.input.params.permissionMode,
+      abandonedToolCalls: settled.modelMessage?.abandonedToolCalls,
+      escalation: {
+        modelKey: resolution.model.key,
+        previousLimit: currentLimit!,
+        scene,
+        limit: nextLimit,
+      },
+    });
+    runLogger.log(
+      '[AgentLoop] Output token escalation',
+      recovery.outputTokenEscalation,
+    );
+    const recoveryMessage = getPendingUserMessage(recovery);
+    if (recoveryMessage) ctx.emit(recoveryMessage);
+    state.runtime = recovery;
+    state.cumulativeResponseText = '';
+    if (settled.toolUseBlocks.length === 0) ctx.reportLoopIteration(0);
+    await ctx.request('escalation');
+    return true;
+  }
+
+  const error = new MaxOutputTokensError();
+  const errorType = classifyStopFailureError(error);
+  ctx.emit(
+    createAssistantAPIErrorMessage({
+      content: error.message,
+      error: errorType,
+      errorDetails: error.message,
+      displayErrorCode: error.code,
+      errorFallbackMessage: error.message,
+    }),
+  );
+  await ctx.fireStopFailure(
+    errorType,
+    {
+      errorDetails: error.message,
+      lastAssistantMessage: settled.responseText || undefined,
+    },
+    settled.canonicalModelKey,
+  );
+  logLoopFinished({
+    sessionId: state.input.sessionId,
+    promptId: state.input.params.promptId,
+    loopId: settled.loopId,
+    requestIndex: state.requestIndex,
+    reason: 'max_output_tokens',
+    data: { output_token_escalation: state.runtime.outputTokenEscalation },
+  });
+  if (settled.toolUseBlocks.length === 0) ctx.reportLoopIteration(0);
+  await ctx.finish({
+    reason: 'error',
+    modelStopReason: 'max_tokens',
+    error,
+    requestId: settled.modelRequestId,
+    ...ctx.terminalBase(settled.nextTurnCount),
+  });
+  return true;
 }
 
 async function handleResponse(
@@ -366,20 +459,6 @@ async function handleResponse(
     if (!malformedToolUse) {
       state.runtime = { ...state.runtime, malformedToolUseRetryCount: 0 };
     }
-  }
-
-  if (result.failure === 'max_tokens_escalatable') {
-    runLogger.debug(
-      `[AgentLoop] max-output-tokens escalation: ${state.runtime.maxOutputTokensOverride ?? state.model?.initialMaxOutputTokens} → ${result.nextMaxOutputTokens}, retrying`,
-    );
-    state.runtime = buildMaxOutputTokensEscalationState({
-      state: state.runtime,
-      nextMaxOutputTokens: result.nextMaxOutputTokens!,
-    });
-    state.cumulativeResponseText = '';
-    ctx.reportLoopIteration(toolUseBlocks.length);
-    await ctx.request('escalation');
-    return;
   }
 
   for (const assistantMessage of assistantMessages) ctx.emit(assistantMessage);
@@ -474,6 +553,9 @@ async function handleResponse(
       await ctx.finish({
         reason: interrupted.failure.kind === 'abort' ? 'abort' : 'error',
         ...(isRefusal ? { modelStopReason: 'refusal' as const } : {}),
+        ...(interrupted.failure.error instanceof MaxOutputTokensError
+          ? { modelStopReason: 'max_tokens' as const }
+          : {}),
         error: toError(interrupted.failure.error),
         ...ctx.terminalBase(nextTurnCount),
       });
@@ -585,81 +667,13 @@ async function handleResponse(
   state.runtime = stateAfterAssistantBase;
   state.cumulativeResponseText += responseText;
 
-  if (toolUseBlocks.length === 0) {
-    // Recovery path: if truncated by max_tokens, inject a continuation prompt
-    // so the model can resume; the current recovery count bounds it.
-    if (
-      !cancelled.aborted &&
-      !interrupted &&
-      shouldRecoverFromMaxOutputTokens(modelMessage.stopReason ?? null)
-    ) {
-      const recoveryState = buildMaxOutputTokensRecoveryState({
-        state: stateAfterAssistantBase,
-        promptId,
-        permissionMode,
-        abandonedToolCalls: modelMessage.abandonedToolCalls,
-      });
-      if (recoveryState) {
-        runLogger.debug(
-          `[AgentLoop] max-output-tokens continuation: injecting resume prompt (recovery #${stateAfterAssistantBase.maxOutputTokensRecoveryCount ?? 0})`,
-        );
-        const recoveryMessage = getPendingUserMessage(recoveryState);
-        if (recoveryMessage) ctx.emit(recoveryMessage);
-        state.runtime = recoveryState;
-        state.cumulativeResponseText = '';
-        ctx.reportLoopIteration(toolUseBlocks.length);
-        await ctx.request('truncation');
-        return;
-      }
-
-      // 恢复预算耗尽后必须失败结算，不能落入无工具调用的成功出口。
-      const error = new MaxOutputTokensError();
-      const errorType = classifyStopFailureError(error);
-      ctx.emit(
-        createAssistantAPIErrorMessage({
-          content: error.message,
-          error: errorType,
-          errorDetails: error.message,
-          displayErrorCode: error.code,
-          errorFallbackMessage: error.message,
-        }),
-      );
-      await ctx.fireStopFailure(
-        errorType,
-        {
-          errorDetails: error.message,
-          lastAssistantMessage: responseText || undefined,
-        },
-        canonicalModelKey,
-      );
-      logLoopFinished({
-        sessionId: sid,
-        promptId,
-        loopId: settled.loopId,
-        requestIndex: state.requestIndex,
-        reason: 'max_output_tokens',
-        data: {
-          stop_reason: modelMessage.stopReason,
-          recovery_count: stateAfterAssistantBase.maxOutputTokensRecoveryCount,
-        },
-      });
-      ctx.reportLoopIteration(toolUseBlocks.length);
-      await ctx.finish({
-        reason: 'error',
-        modelStopReason: 'max_tokens',
-        error,
-        requestId: modelRequestId,
-        ...ctx.terminalBase(nextTurnCount),
-      });
-      return;
-    }
-  }
+  if (toolUseBlocks.length === 0 && (await recoverOutputTokenLimit(ctx)))
+    return;
 
   // Reset max-output-tokens state after the recovery escape hatch.
   const stateAfterAssistant: QueryRuntimeState = {
     ...stateAfterAssistantBase,
     maxOutputTokensOverride: undefined,
-    maxOutputTokensRecoveryCount: 0,
   };
   state.runtime = stateAfterAssistant;
   settled.stateAfterAssistant = stateAfterAssistant;

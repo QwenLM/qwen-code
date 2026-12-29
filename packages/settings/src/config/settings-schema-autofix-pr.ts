@@ -55,6 +55,19 @@ export const AUTOFIX_PR_SETTINGS_SCHEMA = {
         'Maximum fix pushes an /autofix-pr watch may make (default 20, bounded 1..100).',
       showInDialog: false,
     },
+    autoCompressBeforeRound: {
+      type: 'boolean',
+      label: 'Autofix PR Auto-Compress Before Round',
+      category: 'Advanced',
+      requiresRestart: false,
+      default: false,
+      description:
+        'Automatically compress session context before starting a new PR ' +
+        'autofix round when the session is idle and context usage reaches ' +
+        'autofixPr.autoCompressContextRatio (hot-reloaded without restarting ' +
+        'the daemon).',
+      showInDialog: false,
+    },
     autoCompressContextRatio: {
       type: 'number',
       label: 'Autofix PR Auto-Compress Context Ratio',

@@ -81,8 +81,9 @@ export function fetchTurnIndexPageDeduped(
   fetcher: (
     opts?: DaemonSessionTurnIndexPageOptions,
   ) => Promise<DaemonSessionTurnIndexPage>,
+  workspaceKey = '',
 ): Promise<DaemonSessionTurnIndexPage> {
-  const key = `turnIndex:${sessionId}:${options?.start ?? ''}:${options?.limit ?? ''}:${options?.snapshot ?? ''}:${options?.chapterTimeZone ?? ''}:${options?.clientId ?? ''}`;
+  const key = `turnIndex:${workspaceKey}:${sessionId}:${options?.start ?? ''}:${options?.limit ?? ''}:${options?.snapshot ?? ''}:${options?.chapterTimeZone ?? ''}:${options?.clientId ?? ''}:${options?.includeBookmarks ? '1' : '0'}`;
   return dedupInFlight(owner, key, () => fetcher(options));
 }
 
@@ -145,8 +146,15 @@ export function fetchSessionStatsFromSessionDeduped(
 
 export function fetchSessionSourcesDeduped(
   session: DaemonSessionClient,
+  includeSessions = false,
 ): ReturnType<DaemonSessionClient['listSources']> {
-  return dedupInFlight(session, 'sources', () => session.listSources());
+  // A source_changed event can arrive while the previous read is in flight.
+  const key = `sources:${includeSessions}:${session.lastEventId ?? ''}`;
+  return dedupInFlight(session, key, () =>
+    includeSessions
+      ? session.listSources({ includeSessions })
+      : session.listSources(),
+  );
 }
 
 export function fetchSessionArtifactsDeduped(

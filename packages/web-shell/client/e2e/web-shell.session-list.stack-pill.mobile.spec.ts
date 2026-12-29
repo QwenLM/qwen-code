@@ -7,7 +7,7 @@ import {
   resolveBaseURL,
 } from './visuals/harness';
 
-test('Stacked child rows keep ink breathing room after the position pill @smoke', async ({
+test('Stacked child rows keep ink breathing room after the position pill', async ({
   page,
 }, testInfo) => {
   const scenario = createSessionListDensityScenario();

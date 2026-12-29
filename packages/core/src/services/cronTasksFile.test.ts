@@ -10,12 +10,14 @@ import {
   addCronTask,
   annotateCronRunSession,
   appendCronRun,
+  cronTaskAutoRemovalId,
   cronTaskDeliveryFields,
   cronTaskSessionDeletionId,
   cronTaskLegacyDeletionId,
   generateCronTaskId,
   getCronFilePath,
   getCronTaskDeliveries,
+  isCronDeliveryCurrent,
   isCronTaskDeletionObservationIntact,
   MAX_SCHEDULED_TASK_DELIVERIES,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
@@ -720,6 +722,41 @@ describe('cronTasksFile', () => {
 
       expect(await removal).toBe(1);
       expect(await readIds()).toEqual(['keep']);
+    });
+  });
+
+  describe('isCronDeliveryCurrent', () => {
+    const target = { channelName: 'dingtalk', type: 'user' as const, id: 'u1' };
+    const task = makeTask({
+      sessionId: 'session-1',
+      delivery: { kind: 'channel', target },
+    });
+    const isCurrent = () =>
+      isCronDeliveryCurrent(tmpDir, 'session-1', task.id, [target]);
+    const remove = (deletionIds: string[]) =>
+      updateCronTasks(tmpDir, () => [], { deletionIds });
+
+    it.each([
+      ['its owner', JSON.stringify(['session-1', task.id]), false],
+      ['its bare id', cronTaskLegacyDeletionId(task.id), false],
+      ['its session', cronTaskSessionDeletionId('session-1'), false],
+      ['another owner', JSON.stringify(['session-2', task.id]), true],
+    ])(
+      'honors a deletion by %s recorded after the automatic removal',
+      async (_by, deletionId, expected) => {
+        await writeCronTasks(tmpDir, [task]);
+        await remove(cronTaskAutoRemovalId(task));
+        expect(await isCurrent()).toBe(true);
+        await remove([deletionId]);
+        expect(await isCurrent()).toBe(expected);
+      },
+    );
+
+    it('ignores a deletion older than the automatic removal', async () => {
+      await remove([cronTaskLegacyDeletionId(task.id)]);
+      await writeCronTasks(tmpDir, [task]);
+      await remove(cronTaskAutoRemovalId(task));
+      expect(await isCurrent()).toBe(true);
     });
   });
 

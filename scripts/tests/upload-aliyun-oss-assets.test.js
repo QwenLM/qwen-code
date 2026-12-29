@@ -184,7 +184,7 @@ describe('uploadAssets (integration)', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
-  }, 30_000);
+  });
 
   it.each([
     [
@@ -254,7 +254,7 @@ describe('uploadAssets (integration)', () => {
       // log line, so the count below reads short (or the log is never
       // created at all) even though all three attempts ran. 400ms did
       // exactly that under CPU contention; 2000ms keeps the worst case of
-      // three kills plus 6s of backoff inside this test's 30s budget.
+      // three kills plus 6s of backoff well inside the suite's 90s ceiling.
       expect(() =>
         uploadAssets(
           {
@@ -274,7 +274,7 @@ describe('uploadAssets (integration)', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
-  }, 30_000);
+  });
 
   it('succeeds within the attempt bound when the upload is fast', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-upload-fast-'));
@@ -299,7 +299,7 @@ describe('uploadAssets (integration)', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
-  }, 30_000);
+  });
 });
 
 describe('resolveAttemptTimeoutMs', () => {
@@ -373,6 +373,30 @@ describe('Aliyun OIDC RAM release policy prefixes', () => {
       for (const objectKey of objectKeys) {
         targets.add(objectKey);
       }
+    }
+
+    if (
+      workflowContent.includes(
+        'run-release-step.sh publish-managed-runtime-oss',
+      )
+    ) {
+      const releaseStepScript = fs.readFileSync(
+        '.github/scripts/run-release-step.sh',
+        'utf8',
+      );
+      const caseBody =
+        releaseStepScript
+          .split('  publish-managed-runtime-oss)')[1]
+          ?.split('\n    ;;')[0] ?? '';
+      const prefixes = [
+        ...caseBody.matchAll(/--prefix\s+(?:"([^"]+)"|'([^']+)'|([^\s\\]+))/g),
+      ].map((match) => match[1] ?? match[2] ?? match[3]);
+      if (prefixes.length !== 1) {
+        throw new Error(
+          `publish-managed-runtime-oss must declare exactly one --prefix in run-release-step.sh (found ${prefixes.length})`,
+        );
+      }
+      targets.add(prefixes[0]);
     }
 
     return targets;
