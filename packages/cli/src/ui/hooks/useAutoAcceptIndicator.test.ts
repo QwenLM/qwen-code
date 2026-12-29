@@ -30,15 +30,10 @@ import { SettingScope, type LoadedSettings } from '../../config/settings.js';
 
 vi.mock('./useKeypress.js');
 
-vi.mock('@qwen-code/qwen-code-core', async () => {
-  const actualServerModule = (await vi.importActual(
-    '@qwen-code/qwen-code-core',
-  )) as Record<string, unknown>;
-  return {
-    ...actualServerModule,
-    Config: vi.fn(),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core', async () => ({
+  ...(await import('@qwen-code/qwen-code-core/config/approval-mode.js')),
+  Config: vi.fn(),
+}));
 
 interface MockConfigInstanceShape {
   getApprovalMode: Mock<() => ApprovalMode>;

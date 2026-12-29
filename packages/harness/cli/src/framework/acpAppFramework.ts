@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { processMcpSelection } from '../config/mcpSelection.js';
 import { AsyncInitializer } from './asyncInitializer.js';
 import { AppFramework, type FrameworkInitInput } from './appFramework.js';
 import {
@@ -136,6 +137,7 @@ export class AcpAppFramework extends AppFramework {
           modelTransportManager: this.modelTransportManager!.get(),
           customProviderManager: this.customProviderManager!.get(),
           mcpManager: this.mcpManager!.get(),
+          mcpSelection: processMcpSelection(this.input.argv),
           queryEventRuntime: this.queryEventRuntime!.get(),
         });
       },
@@ -305,7 +307,10 @@ export class AcpAppFramework extends AppFramework {
         this.assertStarting();
         const manager = this.createMcpManager();
         return initializeMcp(manager, {
-          userServers: collectUserMcpRegistrations(this.input.settings),
+          userServers: collectUserMcpRegistrations(
+            this.input.settings,
+            this.input.argv,
+          ),
           signal: this.signal,
         });
       },

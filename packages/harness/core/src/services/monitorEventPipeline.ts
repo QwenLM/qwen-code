@@ -35,7 +35,7 @@ export class MonitorEventPipeline {
   private lastRefillAt: number;
   private suppressedEvents = 0;
   private overloadStartedAt: number | undefined;
-  private lastSuppressedAt: number | undefined;
+  private lastBatchAt: number | undefined;
   private stopped = false;
 
   constructor(private readonly options: MonitorEventPipelineOptions) {
@@ -75,7 +75,7 @@ export class MonitorEventPipeline {
     }
   }
 
-  flush(includeIncompleteLine: boolean): void {
+  flush(includeIncompleteLine: boolean, emit = this.options.emitEvent): void {
     this.cancelScheduledFlush?.();
     this.cancelScheduledFlush = undefined;
 
@@ -90,13 +90,17 @@ export class MonitorEventPipeline {
     if (event.length > MAX_EVENT_BATCH_CHARS) {
       event = `${event.slice(0, MAX_EVENT_BATCH_CHARS)}\n...(truncated)`;
     }
-    this.deliver(event);
+    this.deliver(event, emit);
   }
 
-  close(): void {
+  isClosed(): boolean {
+    return this.stopped;
+  }
+
+  close(emit = this.options.emitEvent): void {
     if (this.stopped) return;
     try {
-      this.flush(true);
+      this.flush(true, emit);
     } finally {
       this.dispose();
     }
@@ -116,10 +120,18 @@ export class MonitorEventPipeline {
     this.pendingLines = [];
   }
 
-  private deliver(event: string): void {
+  private deliver(event: string, emit: (event: string) => void): void {
     if (this.stopped) return;
     const now = this.now();
     this.refillTokens(now);
+    if (
+      this.tokens === TOKEN_CAPACITY ||
+      (this.lastBatchAt !== undefined &&
+        now - this.lastBatchAt > TOKEN_REFILL_MS * 3)
+    ) {
+      this.overloadStartedAt = undefined;
+    }
+    this.lastBatchAt = now;
 
     if (this.tokens > 0) {
       this.tokens--;
@@ -128,24 +140,17 @@ export class MonitorEventPipeline {
           `[${this.suppressedEvents} events suppressed — output rate too high. Consider using TaskStop to restart this monitor with a more selective filter.]`,
         );
         this.suppressedEvents = 0;
-        if (
-          this.lastSuppressedAt !== undefined &&
-          now - this.lastSuppressedAt > TOKEN_REFILL_MS * 3
-        ) {
-          this.overloadStartedAt = undefined;
-        }
       }
-      this.options.emitEvent(event);
+      emit(event);
       return;
     }
 
     this.suppressedEvents++;
-    this.lastSuppressedAt = now;
     this.overloadStartedAt ??= now;
     if (now - this.overloadStartedAt > OVERLOAD_STOP_MS) {
       this.dispose();
       this.options.emitHousekeeping(
-        `[Monitor stopped — your script produced too much output (${this.suppressedEvents} events suppressed over ${Math.round((now - this.overloadStartedAt) / 1000)}s). Write a new monitor command that filters more aggressively — a tighter grep --line-buffered pattern or a wrapper script that only emits the specific events you need.]`,
+        `[Monitor stopped — too much output (${this.suppressedEvents} events suppressed over ${Math.round((now - this.overloadStartedAt) / 1000)}s). Restart with a more selective source.]`,
       );
       this.options.stopForOverload();
     }

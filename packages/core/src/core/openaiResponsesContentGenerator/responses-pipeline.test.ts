@@ -5,6 +5,7 @@
  */
 
 import {
+  assert,
   describe,
   it,
   expect,
@@ -1771,6 +1772,35 @@ describe('ResponsesPipeline', () => {
   it('mergeStreamResponses([]) returns an empty candidates array, not undefined', () => {
     const merged = mergeStreamResponses([]);
     expect(merged.candidates).toEqual([]);
+  });
+
+  it('recovers a text follow-up by replacing only rejected tool audio', async () => {
+    const message =
+      'only text, image and inline PDF Responses content is supported';
+    const body = JSON.stringify({ error: { message } });
+    fetchMock.mockResolvedValueOnce(errorResponse(400, body));
+    mockResponse(DONE);
+    const result = fnResponse('read_file', { output: 'media' }, 'c1');
+    result.functionResponse!.parts = [
+      { inlineData: { mimeType: 'audio/wav', data: 'YQ==' } },
+      { inlineData: { mimeType: 'image/png', data: 'Yg==' } },
+    ];
+    await streamed(pipe({ modalities: { image: true, audio: true } }), {
+      model: 'gpt-5',
+      contents: [
+        content('model', fnCall('read_file', {}, 'c1')),
+        content('user', result),
+        userText('continue'),
+      ],
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const expected = sentBody();
+    const media = expected.input[2];
+    assert(media?.type === 'message' && Array.isArray(media.content));
+    expect(media.content[1]?.type).toBe('input_audio');
+    expect(media.content[2]?.type).toBe('input_image');
+    media.content[1] = { type: 'input_text', text: '[Audio unsupported.]' };
+    expect(sentBody(1)).toEqual(expected);
   });
 
   // Issue #9452: an already-persisted session replays prior-turn reasoning

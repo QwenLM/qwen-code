@@ -349,6 +349,22 @@ public final class ToolExecutionRecord {
                 authorizedDispatchGeneration, authorizedBindingVersion);
     }
 
+    /**
+     * Gives up an unknown outcome on evidence of the same Runtime generation: the process that ran the call and
+     * everything it started are gone, and the current process refuses the call.
+     */
+    public ToolExecutionRecord abandonFenced(String evidenceId, Instant time) {
+        if (state != State.UNKNOWN) {
+            throw new IllegalArgumentException("Only an UNKNOWN execution can be abandoned on a fence");
+        }
+        return new ToolExecutionRecord(executionCallId, idempotencyKey,
+                bindingId, runtimeGeneration, harnessSessionId, runtimeSessionId,
+                turnId, toolCallId, requestDigest, reference, State.ABANDONED,
+                null, null, lastSequence, cancelRequested, dispatchOwner,
+                dispatchLeaseUntil, dispatchGeneration, version, null,
+                time, evidenceId, authorizedDispatchGeneration, authorizedBindingVersion);
+    }
+
     public boolean isSettled() {
         return state == State.SETTLED;
     }

@@ -1,23 +1,18 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
-import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 
 import javax.sql.DataSource;
 
-/** The same business contracts against a separate real MySQL database per test. */
+@Execution(ExecutionMode.SAME_THREAD)
 public class ManagedSchemaBusinessMySqlIT extends ManagedSchemaBusinessStoreTest {
-    private IsolatedManagedSchemaMySqlTestDatabase database;
+    @RegisterExtension
+    static final ManagedSchemaMySqlDatabase database = new ManagedSchemaMySqlDatabase();
 
     @Override
     protected DataSource dataSource() {
-        database = new IsolatedManagedSchemaMySqlTestDatabase();
-        return database.source();
-    }
-
-    @AfterEach
-    void removeOwnedDatabase() {
-        if (database != null) {
-            database.close();
-        }
+        return database.initializedSource();
     }
 }

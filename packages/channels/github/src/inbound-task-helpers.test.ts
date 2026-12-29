@@ -6,6 +6,8 @@ import {
   inboundTaskSourceKey,
   isInboundTaskRecord,
   isRecoverableInboundTask,
+  mergeFanoutSlots,
+  normalizeInboundTaskSource,
   pruneCommentTimes,
   RECOVERY_YIELD_BUDGET,
   selectLegacyBoundTargets,
@@ -51,6 +53,57 @@ describe('inbound-task-helpers', () => {
       ).toBeUndefined();
       expect(admits).not.toHaveBeenCalled();
     });
+  });
+
+  describe('normalizeInboundTaskSource', () => {
+    it.each([
+      ['single comment', '42', ['C_42'], 'human-mention', 'automated'],
+      [
+        'one aggregate member',
+        'agg:abc',
+        ['C_42'],
+        'human-mention',
+        'automated',
+      ],
+      [
+        'mixed aggregate',
+        'agg:abc',
+        ['C_42', 'C_43'],
+        'human-mention',
+        'human-mention',
+      ],
+      ['unmarked legacy comment', '42', ['C_42'], undefined, undefined],
+    ] as const)(
+      'only corrects an attributable stored CI message (%s)',
+      (_label, messageId, dispatchedComments, inputSource, expected) => {
+        const task: InboundTaskRecord = {
+          version: 1,
+          id: 'ci-task',
+          createdAt: '2026-07-01T00:00:00.000Z',
+          updatedAt: '2026-07-01T00:00:00.000Z',
+          state: 'accepted',
+          issueNumber: 42,
+          source: { chatId: 'owner/repo', messageId },
+          envelope: {
+            channelName: 'test-github',
+            senderId: 'patrol',
+            senderName: 'Patrol',
+            chatId: 'owner/repo',
+            messageId,
+            text: 'please check',
+            isGroup: true,
+            isMentioned: true,
+            isReplyToBot: false,
+            ...(inputSource ? { inputSource } : {}),
+          },
+          dedupe: { dispatchedComments: [...dispatchedComments] },
+        };
+
+        expect(
+          normalizeInboundTaskSource(task, 'PaTrOl').envelope?.inputSource,
+        ).toBe(expected);
+      },
+    );
   });
 
   describe('yieldToEventLoop', () => {
@@ -217,6 +270,16 @@ describe('inbound-task-helpers', () => {
         }),
       ).toBe(true);
       expect(isInboundTaskRecord({ ...valid, envelope })).toBe(true);
+      const legacyTask = {
+        ...valid,
+        envelope: { ...envelope, automated: true },
+      };
+      if (!isInboundTaskRecord(legacyTask))
+        throw new Error('Legacy task was rejected');
+      expect(normalizeInboundTaskSource(legacyTask).envelope).toEqual({
+        ...envelope,
+        inputSource: 'automated',
+      });
       // Out-of-vocabulary roles fail closed: an admitted 'reviw' role would
       // never match markFanoutSlotCompleted, leaving the slot reconstructable.
       expect(
@@ -337,6 +400,48 @@ describe('inbound-task-helpers', () => {
       expect(
         inboundTaskSourceKey({ ...base, source: { chatId: 'owner/repo' } }),
       ).toBe('owner/repo||');
+    });
+  });
+
+  describe('mergeFanoutSlots', () => {
+    const prev = [
+      { sessionId: 'old-fixer', role: 'fix' as const, completed: true },
+      { sessionId: 'old-reviewer', role: 'review' as const },
+    ];
+
+    it('stamps the finished mark onto the session the role re-resolves to', () => {
+      // The mark travels with the ROLE, so the rebound session inherits it and
+      // the old session entry is superseded rather than duplicated.
+      expect(
+        mergeFanoutSlots(prev, [{ sessionId: 'fixer-F', role: 'fix' }]),
+      ).toEqual([{ sessionId: 'fixer-F', role: 'fix', completed: true }]);
+    });
+
+    it('carries a finished absent-role slot and drops an unfinished one', () => {
+      expect(
+        mergeFanoutSlots(prev, [{ sessionId: 'reviewer-R', role: 'review' }]),
+      ).toEqual([
+        { sessionId: 'reviewer-R', role: 'review' },
+        { sessionId: 'old-fixer', role: 'fix', completed: true },
+      ]);
+    });
+
+    it('keys the untyped group by its undefined role, not by session', () => {
+      const untyped = [
+        { sessionId: 'old-plain', completed: true },
+        { sessionId: 'old-typed', role: 'fix' as const },
+      ];
+      expect(mergeFanoutSlots(untyped, [{ sessionId: 'new-plain' }])).toEqual([
+        { sessionId: 'new-plain', completed: true },
+      ]);
+    });
+
+    it('does not mark a re-resolved slot whose role never finished', () => {
+      expect(
+        mergeFanoutSlots(prev, [
+          { sessionId: 'reviewer-R', role: 'review' },
+        ])[0],
+      ).toEqual({ sessionId: 'reviewer-R', role: 'review' });
     });
   });
 });

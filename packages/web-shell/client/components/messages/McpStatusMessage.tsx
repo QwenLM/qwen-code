@@ -122,7 +122,10 @@ function statusDisplay(
     case 'connected':
       return {
         icon: '✓',
-        text: t('mcp.status.connected'),
+        text:
+          server.transportState === 'standby'
+            ? t('mcp.status.standby')
+            : t('mcp.status.connected'),
         className: styles.success,
       };
     case 'connecting':
@@ -165,7 +168,9 @@ function serverGroupLabel(
   server: DaemonWorkspaceMcpServerStatus,
   t: ReturnType<typeof useI18n>['t'],
 ): string {
-  return server.extensionName ? t('mcp.extensionMcp') : t('mcp.userMcp');
+  if (server.extensionName) return t('mcp.extensionMcp');
+  if (server.configOrigin === 'bundled') return t('mcp.source.bundled');
+  return t('mcp.userMcp');
 }
 
 function sourceLabel(
@@ -188,6 +193,9 @@ function sourceLabel(
   }
   if (server.configOrigin === 'extension' || server.extensionName) {
     return t('mcp.source.extension');
+  }
+  if (server.configOrigin === 'bundled') {
+    return t('mcp.source.bundled');
   }
   return t('mcp.source.user');
 }
@@ -288,6 +296,28 @@ function schemaSummary(
           </div>
         );
       })}
+    </div>
+  );
+}
+
+export function McpStatusSnapshot({
+  message,
+}: {
+  message: SerializedMcpStatusMessage;
+}) {
+  const { t } = useI18n();
+  const servers = message.status.servers ?? [];
+  if (!servers.length) return <div>{t('mcp.empty')}</div>;
+  return (
+    <div>
+      <strong>MCP</strong>
+      <ul>
+        {servers.map((server) => (
+          <li key={server.name}>
+            {server.name} — {statusDisplay(server, t).text}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -402,6 +432,7 @@ export function McpStatusMessage({
       selectedServer.configOrigin === 'extension' ||
       selectedServer.source === 'extension' ||
       Boolean(selectedServer.extensionName);
+    const bundledServer = selectedServer.configOrigin === 'bundled';
     if (!extensionManaged || selectedServer.disabled) {
       actions.push({
         id: selectedServer.disabled ? 'enable' : 'disable',
@@ -410,7 +441,7 @@ export function McpStatusMessage({
           : t('mcp.action.disable'),
       });
     }
-    if (!selectedServer.disabled && !awaitingApproval) {
+    if (!selectedServer.disabled && !awaitingApproval && !bundledServer) {
       actions.push({
         id: 'authenticate',
         label: selectedServer.hasOAuthTokens

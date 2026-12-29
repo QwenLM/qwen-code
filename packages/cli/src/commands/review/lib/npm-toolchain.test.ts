@@ -447,6 +447,15 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
     const wsDir = join(root, 'packages', 'app');
     const localHelperDir = join(root, 'vendor', 'local-helper');
     const lockListedDir = join(root, 'extra', 'lock-pkg');
+    const peer = 'vendor/node_modules/peer';
+    const linked = 'vendor/node_modules/linked';
+    const installed = 'vendor/node_modules/installed';
+    const manifest = (dir: string) => join(root, dir, 'package.json');
+    const raw = JSON.stringify({ scripts: { prepare: 'echo prepare' } });
+    for (const dir of [peer, linked, installed]) {
+      mkdirSync(join(root, dir), { recursive: true });
+      writeFileSync(manifest(dir), raw);
+    }
     mkdirSync(wsDir, { recursive: true });
     mkdirSync(localHelperDir, { recursive: true });
     mkdirSync(lockListedDir, { recursive: true });
@@ -455,6 +464,7 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
         name: 'ws-root',
         version: '1.0.0',
         private: true,
+        peerDependencies: { peer: `file:${peer}` },
         workspaces: ['packages/*'],
         scripts: { prepare: 'echo root-prepare', build: 'echo build' },
       },
@@ -505,6 +515,12 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
         packages: {
           '': { name: 'ws-root' },
           'packages/app': { name: '@ws/app' },
+          'node_modules/linked': {
+            link: true,
+            resolved: `./extra/../${linked}`,
+          },
+          [linked]: { version: '1.0.0' },
+          [installed]: { version: '1.0.0' },
           'extra/lock-pkg': { name: 'lock-pkg' },
         },
       }),
@@ -516,6 +532,7 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
       wsHasScripts: boolean;
       helperHasScripts: boolean;
       lockPkgHasScripts: boolean;
+      nodeModulesWithScripts: string[];
     }> = [];
 
     const report = npmToolchainAdapter.run({
@@ -530,6 +547,9 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
           (JSON.parse(readFileSync(p, 'utf8')) as Record<string, unknown>);
         observedScripts.push({
           kind,
+          nodeModulesWithScripts: [peer, linked, installed].filter((dir) =>
+            hasScripts(manifest(dir)),
+          ),
           rootHasScripts: hasScripts(join(root, 'package.json')),
           wsHasScripts: hasScripts(join(wsDir, 'package.json')),
           helperHasScripts: hasScripts(join(localHelperDir, 'package.json')),
@@ -553,6 +573,7 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
     // During online Phase 1 (`kind === 'install'`), NO local package.json has `scripts`.
     expect(observedScripts[0]).toEqual({
       kind: 'install',
+      nodeModulesWithScripts: [installed],
       rootHasScripts: false,
       wsHasScripts: false,
       helperHasScripts: false,
@@ -561,11 +582,15 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
     // Before offline Phase 2 (`kind === 'build'`), ALL are restored intact.
     expect(observedScripts[1]).toEqual({
       kind: 'build',
+      nodeModulesWithScripts: [peer, linked, installed],
       rootHasScripts: true,
       wsHasScripts: true,
       helperHasScripts: true,
       lockPkgHasScripts: true,
     });
+    for (const dir of [peer, linked, installed]) {
+      expect(readFileSync(manifest(dir), 'utf8')).toBe(raw);
+    }
     expect(readFileSync(join(root, 'package.json'), 'utf8')).toBe(rootManifest);
     expect(readFileSync(join(wsDir, 'package.json'), 'utf8')).toBe(wsManifest);
     expect(readFileSync(join(localHelperDir, 'package.json'), 'utf8')).toBe(

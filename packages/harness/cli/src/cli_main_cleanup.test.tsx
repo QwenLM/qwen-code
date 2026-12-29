@@ -148,7 +148,7 @@ vi.mock('./utils/cleanup.js', async (importOriginal) => {
     registerCleanup: vi.fn(),
     registerSessionEndCleanup: vi.fn(),
     registerSyncCleanup: vi.fn(),
-    registerTelemetryConfig: vi.fn(),
+    registerExitConfig: vi.fn(),
     runExitCleanupWithTimeout: vi.fn().mockResolvedValue(true),
   };
 });
@@ -170,7 +170,6 @@ vi.mock('./utils/sessions.js', () => ({
   deleteSession: vi.fn().mockResolvedValue(undefined),
   listSessions: vi.fn().mockResolvedValue(undefined),
 }));
-
 
 describe('qwen.tsx main function cleanup', () => {
   beforeEach(() => {

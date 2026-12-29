@@ -322,6 +322,47 @@ class JdbcPlacementGuardTest {
         }
     }
 
+    @Test
+    void commonMountPathDoesNotFenceIndependentRegisteredExternalStorage() throws Exception {
+        verifyExternalPlacement(Fixture.h2());
+    }
+
+    static void verifyExternalPlacement(DataSource source) throws Exception {
+        Fixture fixture = new Fixture(source);
+        var jdbc = new JdbcTemplate(source);
+        var registry = new ExternalStorageRegistrationStore(jdbc, new DataSourceTransactionManager(source));
+        String mountRoot = "/mnt/workspace/w";
+        for (String alias : List.of("first", "second")) {
+            registry.registerExternalStorage("tenant", alias, new ExternalStorageRegistration(
+                    new ExternalStorageRegistration.ExternalStorageIdentity("host", "backing-" + alias, 1),
+                    new ExternalStorageRegistration.StorageAlias(alias, "/" + alias, mountRoot, "workspace")));
+        }
+        registry.registerEphemeralWorkspace("tenant", "ephemeral", new EphemeralWorkspaceRegistration(
+                "host", "ephemeral", mountRoot, 1));
+        fixture.history(externalRequest("first", "1", mountRoot), RuntimeBindingRecord.State.DRAINING, true, true, 1);
+        fixture.decrypts.set(0);
+
+        fixture.assertBlocked(externalRequest("first", "2", mountRoot));
+        assertEquals("alias_conflict", assertThrows(RuntimeBrokerException.class,
+                () -> registry.registerExternalStorage("tenant", "rename-first", new ExternalStorageRegistration(
+                        new ExternalStorageRegistration.ExternalStorageIdentity("host", "backing-first", 2),
+                        new ExternalStorageRegistration.StorageAlias("renamed", "/renamed", mountRoot, "workspace")))).getCode());
+        fixture.bindings.requestStorageFence("tenant", "first", "retire-first");
+        fixture.assertBlocked(externalRequest("unregistered", "1", mountRoot));
+        fixture.assertBlocked(request("tenant", "ephemeral", mountRoot, "ephemeral", "external-workspace"));
+        fixture.assertBlocked(request("tenant", "second", mountRoot, "second", "local-process"));
+        assertNotNull(fixture.bindings.findOrCreate(externalRequest("second", "1", mountRoot)));
+        assertEquals(0, fixture.decrypts.get());
+        assertTrue(fixture.bindings.isStorageFenced("tenant", "first", "retire-first"));
+        assertEquals("DRAINING", jdbc.queryForObject(
+                "SELECT binding_state FROM ma_runtime_binding WHERE binding_id = 'history'", String.class));
+    }
+
+    private static RuntimeProvisionRequest externalRequest(String alias, String generation, String cwd) {
+        var scope = new RuntimeScope("tenant", alias, generation, cwd, "sha256:" + "a".repeat(64), "workspace");
+        return new RuntimeProvisionRequest(scope, null, "external-workspace", alias);
+    }
+
     private static RuntimeProvisionRequest request(String tenant, String workspace, String cwd,
             String storage, String kind) {
         RuntimeScope scope = new RuntimeScope(tenant, workspace, "1", cwd,

@@ -16,6 +16,10 @@ import {
   type FileHistorySnapshot,
 } from './fileHistoryService.js';
 import { remapSessionArtifactPayloadForFork } from './session-artifact-persistence.js';
+import {
+  slimUiTelemetryEventForPersistence,
+  type PersistableUiTelemetryEvent,
+} from './ui-telemetry-persistence-slim.js';
 
 export function remapForkPromptId(
   promptId: string,
@@ -34,14 +38,18 @@ export function remapSnapshotPromptId(
   sourceSessionId: string,
   newSessionId: string,
 ): FileHistorySnapshot {
-  return {
-    ...snapshot,
-    promptId: remapForkPromptId(
-      snapshot.promptId,
-      sourceSessionId,
-      newSessionId,
-    ),
-  };
+  const remap = (id: string) =>
+    remapForkPromptId(id, sourceSessionId, newSessionId);
+  const fork = { ...snapshot, promptId: remap(snapshot.promptId) };
+  if (snapshot.rewinds) {
+    fork.rewinds = Object.fromEntries(
+      Object.entries(snapshot.rewinds).map(([file, rewind]) => [
+        file,
+        { ...rewind, targetPromptId: remap(rewind.targetPromptId) },
+      ]),
+    );
+  }
+  return fork;
 }
 
 function remapFileHistorySnapshotPayload(
@@ -146,7 +154,7 @@ export function remapSystemPayloadForFork(
     if (remapEventPrompt || typeof adjustment?.promptId === 'string') {
       return {
         ...(payload ?? {}),
-        uiEvent: {
+        uiEvent: slimUiTelemetryEventForPersistence({
           ...payload?.uiEvent,
           ...(remapEventPrompt
             ? {
@@ -161,7 +169,15 @@ export function remapSystemPayloadForFork(
                 },
               }
             : {}),
-        },
+        } as unknown as PersistableUiTelemetryEvent),
+      } as unknown as ChatRecord['systemPayload'];
+    }
+    if (payload?.uiEvent && typeof payload.uiEvent === 'object') {
+      return {
+        ...payload,
+        uiEvent: slimUiTelemetryEventForPersistence(
+          payload.uiEvent as unknown as PersistableUiTelemetryEvent,
+        ),
       } as unknown as ChatRecord['systemPayload'];
     }
     return payload as ChatRecord['systemPayload'];

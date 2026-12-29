@@ -23,11 +23,14 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.ArgumentPreparedStatementSetter;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -60,15 +63,23 @@ public class ManagedNativeJournalSnapshots {
     private final TransactionTemplate isolated;
     private final ToolPublicationRetentionStore retention;
 
-    public ManagedNativeJournalSnapshots(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc, JdbcManagedSessionStore sessions, @Qualifier("managedAgentObjectMapper") ObjectMapper json) {
+    public ManagedNativeJournalSnapshots(JdbcTemplate jdbc, JdbcManagedSessionStore sessions, ObjectMapper json) {
+        this(jdbc, sessions, json, new DataSourceTransactionManager(jdbc.getDataSource()));
+    }
+
+    @Autowired
+    public ManagedNativeJournalSnapshots(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            JdbcManagedSessionStore sessions, @Qualifier("managedAgentObjectMapper") ObjectMapper json,
+            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager manager) {
+        PlatformTransactionManager resolved = manager != null
+                ? manager : new DataSourceTransactionManager(jdbc.getDataSource());
         this.jdbc = jdbc;
         this.sessions = sessions;
         this.json = json;
-        var manager = new DataSourceTransactionManager(jdbc.getDataSource());
-        this.isolated = new TransactionTemplate(manager);
+        this.isolated = new TransactionTemplate(resolved);
         this.isolated.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.isolated.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
-        this.retention = new ToolPublicationRetentionStore(jdbc, manager);
+        this.retention = new ToolPublicationRetentionStore(jdbc, resolved);
     }
 
     public record PublishRequest(

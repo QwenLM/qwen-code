@@ -246,6 +246,49 @@ const dream = (
 });
 
 describe('useBackgroundTaskView', () => {
+  it('keeps paused and unknown video outcomes distinct from failures', () => {
+    const { config } = makeConfig({
+      agents: () => [],
+      shells: () => [],
+      monitors: () => [],
+    });
+    const phases = [
+      'paused',
+      'submission_unknown',
+      'failed',
+      'running',
+      'completed',
+    ];
+    Object.assign(config, {
+      getVideoTaskManager: () => ({
+        list: () =>
+          [...phases, 'completed', 'failed', 'download_failed'].map(
+            (phase, index) => ({
+              taskId: index < phases.length ? phase : String(index),
+              canRetry: phase === 'download_failed',
+              phase,
+              active: phase === 'running',
+              createdAt: 100 - index,
+            }),
+          ),
+        subscribe: () => () => {},
+      }),
+    });
+    const { result } = renderHook(() => useBackgroundTaskView(config));
+    const status = Object.fromEntries(
+      result.current.entries.map((entry) => [entryId(entry), entry.status]),
+    );
+    expect(status).toEqual({
+      paused: 'paused',
+      submission_unknown: 'paused',
+      '5': 'completed',
+      '7': 'failed',
+      failed: 'failed',
+      running: 'running',
+      completed: 'completed',
+    });
+  });
+
   it('returns empty entries when config is null', () => {
     const { result } = renderHook(() => useBackgroundTaskView(null));
     expect(result.current.entries).toEqual([]);

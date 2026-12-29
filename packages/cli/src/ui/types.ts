@@ -137,6 +137,8 @@ export interface CompressionProps {
    */
   originalTokenCountIsEstimated?: boolean;
   newTokenCountIsEstimated?: boolean;
+  /** Allowlisted API error detail when compression failed due to an API error. */
+  apiErrorDetail?: string;
 }
 
 /**

@@ -108,6 +108,8 @@ export interface ImportServiceOptions {
     input: MemoryImportModelInput,
     signal: AbortSignal,
   ) => Promise<MemoryImportBatchProposal>;
+  shutdownSignal?: AbortSignal;
+  onWorkerStart?: (worker: Promise<void>) => void;
 }
 const exists = async (file: string) =>
   fs.lstat(file).then(
@@ -293,6 +295,9 @@ export class MemoryImportService {
   constructor(private readonly options: ImportServiceOptions) {
     this.owner = digest(path.resolve(options.projectRoot));
   }
+  private isStopped(): boolean {
+    return this.options.shutdownSignal?.aborted === true;
+  }
   private async readState<T>(file: string): Promise<T> {
     const relative = path.relative(this.base, path.dirname(file));
     if (relative.startsWith('..') || path.isAbsolute(relative))
@@ -439,7 +444,8 @@ export class MemoryImportService {
     const dir = this.taskDir(id);
     return this.locked(
       path.join(this.state, 'admission', this.owner),
-      async () => {
+      async (signal) => {
+        signal.throwIfAborted();
         this.options.assertActive();
         if (await exists(path.join(dir, 'task.json'))) {
           const task = await this.readState<StoredTask>(
@@ -452,6 +458,8 @@ export class MemoryImportService {
           this.kick(id);
           return publicTask(task);
         }
+        signal.throwIfAborted();
+        this.options.assertActive();
         await privateDirectory(dir, this.base);
         await writeJson(path.join(dir, 'source.json'), { sections: selected });
         const now = new Date().toISOString();
@@ -478,10 +486,11 @@ export class MemoryImportService {
         this.kick(id);
         return publicTask(task);
       },
+      this.options.shutdownSignal,
     );
   }
   private kick(id: string): void {
-    if (this.workers.has(id)) return;
+    if (this.isStopped() || this.workers.has(id)) return;
     // A worker owns its task lock independently of submit's admission lock.
     const worker = heldLocks
       .exit(() => this.run(id))
@@ -493,22 +502,27 @@ export class MemoryImportService {
         this.controllers.delete(id);
       });
     this.workers.set(id, worker);
+    this.options.onWorkerStart?.(worker);
   }
   async recover(): Promise<void> {
+    if (this.isStopped()) return;
     this.options.assertActive();
     const root = path.join(this.state, 'batches', this.owner);
     if (!(await exists(root))) return;
     await this.assertRuntimeOutsideGit();
     await privateDirectory(root, this.base);
+    if (this.isStopped()) return;
     for (const id of (await fs.readdir(root)).filter((id) =>
       /^[a-f0-9]{64}$/.test(id),
     )) {
+      if (this.isStopped()) return;
       // Isolate a damaged batch: one unreadable task must not stop the
       // recovery of its siblings. The damaged batch stays on disk for an
       // explicit retry/status call to report.
       const task = await this.readState<StoredTask>(
         path.join(this.taskDir(id), 'task.json'),
       ).catch(() => undefined);
+      if (this.isStopped()) return;
       if (task && (task.status === 'running' || task.status === 'queued'))
         this.kick(id);
     }
@@ -581,22 +595,30 @@ export class MemoryImportService {
     // the race and failed items stay unpromoted.
     await this.workers.get(id);
     const dir = this.taskDir(id);
-    const result = await this.locked(dir, async () => {
-      const task = await this.readState<StoredTask>(
-        path.join(dir, 'task.json'),
-      );
-      if (task.status === 'completed') return publicTask(task);
-      await fs.rm(path.join(dir, 'cancel.json'), { force: true });
-      for (const item of task.items)
-        if (item.status === 'failed') {
-          item.status = 'pending';
-          delete item.reason;
-        }
-      task.status = 'queued';
-      task.updatedAt = new Date().toISOString();
-      await writeJson(path.join(dir, 'task.json'), task);
-      return publicTask(task);
-    });
+    const result = await this.locked(
+      dir,
+      async (signal) => {
+        signal.throwIfAborted();
+        this.options.assertActive();
+        const task = await this.readState<StoredTask>(
+          path.join(dir, 'task.json'),
+        );
+        if (task.status === 'completed') return publicTask(task);
+        signal.throwIfAborted();
+        this.options.assertActive();
+        await fs.rm(path.join(dir, 'cancel.json'), { force: true });
+        for (const item of task.items)
+          if (item.status === 'failed') {
+            item.status = 'pending';
+            delete item.reason;
+          }
+        task.status = 'queued';
+        task.updatedAt = new Date().toISOString();
+        await writeJson(path.join(dir, 'task.json'), task);
+        return publicTask(task);
+      },
+      this.options.shutdownSignal,
+    );
     this.kick(id);
     return result;
   }
@@ -608,16 +630,22 @@ export class MemoryImportService {
     const dir = this.taskDir(id);
     const controller = new AbortController();
     this.controllers.set(id, controller);
+    const runSignal = this.options.shutdownSignal
+      ? AbortSignal.any([controller.signal, this.options.shutdownSignal])
+      : controller.signal;
     await this.locked(
       dir,
       async (signal) => {
+        if (this.isStopped()) return;
         const task = await this.readState<StoredTask>(
           path.join(dir, 'task.json'),
         );
-        if (!['queued', 'running'].includes(task.status)) return;
+        if (this.isStopped() || !['queued', 'running'].includes(task.status))
+          return;
         const source = await this.readState<RetainedSource>(
           path.join(dir, 'source.json'),
         );
+        if (this.isStopped()) return;
         if (!task.usage) {
           task.usage = { modelCalls: 0, reservedTokens: 0 };
           task.budget = { maxCalls: 0, maxReservedTokens: 0 };
@@ -632,6 +660,7 @@ export class MemoryImportService {
           if (item.status !== 'pending') continue;
           if (await exists(path.join(dir, 'cancel.json'))) controller.abort();
           if (controller.signal.aborted) break;
+          if (this.isStopped()) return;
           try {
             this.options.assertActive();
             Object.assign(
@@ -653,11 +682,13 @@ export class MemoryImportService {
                   if (await exists(path.join(dir, 'cancel.json')))
                     controller.abort();
                   controller.signal.throwIfAborted();
+                  signal.throwIfAborted();
                   this.options.assertActive();
                 },
               ),
             );
           } catch (error) {
+            if (this.isStopped()) return;
             if (controller.signal.aborted) break;
             item.status = 'failed';
             item.reason =
@@ -666,9 +697,11 @@ export class MemoryImportService {
                 ? error.message
                 : 'Import could not finish. Existing memories were preserved; retry after resolving runtime, model or storage availability.';
           }
+          if (this.isStopped()) return;
           task.updatedAt = new Date().toISOString();
           await writeJson(path.join(dir, 'task.json'), task);
         }
+        if (this.isStopped()) return;
         task.status = controller.signal.aborted
           ? 'cancelled'
           : task.items.some((item) => item.status === 'failed')
@@ -677,7 +710,7 @@ export class MemoryImportService {
         task.updatedAt = new Date().toISOString();
         await writeJson(path.join(dir, 'task.json'), task);
       },
-      controller.signal,
+      runSignal,
     );
   }
   private async prepareProposal(

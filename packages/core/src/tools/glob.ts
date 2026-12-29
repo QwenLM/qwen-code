@@ -19,7 +19,7 @@ import {
   unescapePath,
 } from '../utils/paths.js';
 import { getMemoryBaseDir } from '../memory/paths.js';
-import { type Config } from '../config/config.js';
+import type { Config } from '../config/config.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import {
   DEFAULT_FILE_FILTERING_OPTIONS,
@@ -36,10 +36,26 @@ import {
   type GlobDirectoryReply,
   type GlobPath,
 } from './glob-search.js';
+import { searchGlobDirectoryContainedNative } from './glob-contained-native.js';
 import { searchGlobDirectoryNative } from './glob-native.js';
 export type { GlobPath } from './glob-search.js';
 
 const debugLogger = createDebugLogger('GLOB');
+
+type GlobSearchWorkerFactory = (
+  filename: string | URL,
+  options: { workerData: unknown },
+) => Worker;
+
+let createGlobSearchWorker: GlobSearchWorkerFactory = (filename, options) =>
+  new Worker(filename, options);
+
+export function setGlobSearchWorkerFactoryForTesting(
+  factory?: GlobSearchWorkerFactory,
+): void {
+  createGlobSearchWorker =
+    factory ?? ((filename, options) => new Worker(filename, options));
+}
 
 const MAX_FILE_COUNT = 100;
 const MAX_GLOB_COLLECTED_ENTRIES = MAX_FILE_COUNT * 10;
@@ -172,7 +188,17 @@ class GlobToolInvocation extends BaseToolInvocation<
     };
     const timeoutMs = this.executionTimeoutMs;
     if (timeoutMs === undefined) {
-      if (this.config.getUseRipgrep?.() ?? true) {
+      if (this.containmentRoot !== undefined) {
+        const containedNativeResult = await searchGlobDirectoryContainedNative(
+          options,
+          this.fileService,
+          signal,
+          undefined,
+        );
+        if (containedNativeResult !== null) {
+          return containedNativeResult;
+        }
+      } else if (this.config.getUseRipgrep?.() ?? true) {
         const nativeResult = await searchGlobDirectoryNative(
           options,
           this.fileService,
@@ -187,6 +213,24 @@ class GlobToolInvocation extends BaseToolInvocation<
     }
 
     signal.throwIfAborted();
+    const deadline = Date.now() + timeoutMs;
+    const containedNativeResult = await searchGlobDirectoryContainedNative(
+      options,
+      this.fileService,
+      signal,
+      timeoutMs,
+    );
+    if (containedNativeResult !== null) {
+      return containedNativeResult;
+    }
+
+    const remainingTimeoutMs = deadline - Date.now();
+    if (remainingTimeoutMs <= 0) {
+      throw new Error(
+        `Glob search exceeded ${timeoutMs / 1000} seconds. Narrow the pattern or path and retry.`,
+      );
+    }
+
     // A timer on the matching thread cannot interrupt a backtracking regexp.
     const workerFile = path.join(
       resolveBundleDir(import.meta.url),
@@ -201,7 +245,7 @@ class GlobToolInvocation extends BaseToolInvocation<
             )}`,
           )
         : workerFile;
-    const worker = new Worker(workerEntry, { workerData: options });
+    const worker = createGlobSearchWorker(workerEntry, { workerData: options });
     let timer: ReturnType<typeof setTimeout> | undefined;
     let onAbort = () => {};
     try {
@@ -230,7 +274,7 @@ class GlobToolInvocation extends BaseToolInvocation<
                   `Glob search exceeded ${timeoutMs / 1000} seconds. Narrow the pattern or path and retry.`,
                 ),
               ),
-            timeoutMs,
+            remainingTimeoutMs,
           );
           signal.addEventListener('abort', onAbort, { once: true });
           if (signal.aborted) onAbort();

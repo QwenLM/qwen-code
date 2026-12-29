@@ -16,14 +16,22 @@ import {
   HARNESS_MODEL_START_PHASES,
   HARNESS_TURN_COMPLETE_BOUNDARY,
 } from './managed-harness-checkpoint.js';
-import { ManagedSessionMessageProjection } from './managed-session-message-projection.js';
+import {
+  ManagedSessionMessageProjection,
+  type ManagedCompactionSkipOption,
+  type ProjectedManagedTurnRecords,
+} from './managed-session-message-projection.js';
 import { buildSessionHistoryFromConversation } from '../services/session-api-history.js';
 import {
   MANAGED_MESSAGE_INLINE_BYTES,
   publishManagedMessageBody,
 } from './managed-message-chunks.js';
 import type { ManagedSessionDurableRef } from './managed-session-records.js';
-import type { ManagedSessionResourceStore } from './managed-session-storage.js';
+import type { ManagedSessionEventOutline } from './managed-session-event-log.js';
+import type {
+  ManagedSessionAppendOptions,
+  ManagedSessionResourceStore,
+} from './managed-session-storage.js';
 import { getManagedSessionDiagnostics } from './managed-session-diagnostics.js';
 import type { ManagedInvocationObservation } from './managed-execution-diagnostics.js';
 
@@ -40,6 +48,7 @@ const CARRIED_SYSTEM_SUBTYPES = new Set([
   'microcompaction',
   'memory_catalog_snapshot',
   'permission_context_snapshot',
+  'input_rejected',
   'slash_command',
   'at_command',
   'ui_telemetry',
@@ -152,6 +161,7 @@ export class ManagedSessionRecordSink {
   async write(
     record: ChatRecord,
     diagnostics?: readonly ManagedInvocationObservation[],
+    options?: ManagedSessionAppendOptions,
   ): Promise<void> {
     if (!this.canCarry(record)) {
       throw new ManagedSessionUnmappedRecordError(record);
@@ -193,6 +203,7 @@ export class ManagedSessionRecordSink {
       },
       { record, diagnostics },
       this.actor(),
+      options,
     );
   }
 
@@ -343,9 +354,17 @@ export class ManagedSessionRecordSink {
     ) {
       throw new ManagedSessionUnmappedRecordError(record);
     }
+    const usage = getManagedSessionDiagnostics(this.authority)?.turnUsage(
+      turnId,
+    );
     const resultRef = await this.resources.publish(
       'managed-turn-result',
-      Buffer.from(JSON.stringify(record), 'utf8'),
+      Buffer.from(
+        JSON.stringify(
+          usage ? { ...record, systemPayload: { ...payload, usage } } : record,
+        ),
+        'utf8',
+      ),
     );
     const actor = this.actor();
     const held = actor.activation;
@@ -523,8 +542,19 @@ export class ManagedSessionRecordSink {
     this.projection.rememberBody(ref, body);
   }
 
-  projectModelRecords(throughSequence?: number): Promise<ChatRecord[]> {
-    return this.projection.projectModelRecords(throughSequence);
+  projectModelRecords(
+    throughSequence?: number,
+    options?: { fromLastCompaction?: ManagedCompactionSkipOption },
+  ): Promise<ChatRecord[]> {
+    return this.projection.projectModelRecords(throughSequence, options);
+  }
+
+  projectTurnRecords(
+    throughSequence?: number,
+    events?: readonly ManagedSessionEventOutline[],
+    options?: { fromLastCompaction?: ManagedCompactionSkipOption },
+  ): Promise<ProjectedManagedTurnRecords> {
+    return this.projection.projectTurnRecords(throughSequence, events, options);
   }
 
   async projectModelHistory(
@@ -533,7 +563,9 @@ export class ManagedSessionRecordSink {
       includeRecord?: (record: ChatRecord) => boolean;
     } = {},
   ) {
-    const records = await this.projectModelRecords(options.throughSequence);
+    const records = await this.projectModelRecords(options.throughSequence, {
+      fromLastCompaction: true,
+    });
     return buildSessionHistoryFromConversation({
       messages: options.includeRecord
         ? records.filter(

@@ -16,7 +16,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
@@ -39,11 +41,10 @@ public class JdbcWakeRecoveryStore
     private static final int MAX_PROOF_JSON_BYTES = 256 * 1024;
     private static final Set<String> SOURCES = Set.of("monitor", "channel", "child_agent",
             "workflow", "automation", "session_message", "loop", "pr_event");
-    private static final int JOURNAL_PAGE = 1;
-    private static final int PROOF_PAGES = 32;
+    private static final int PROOF_REVISIONS = 32;
     static final long RETRY_MS = 30_000;
     private static final String UNOWNED = " (h.state = 'SEALED' OR (h.state = 'ACTIVE'"
-            + " AND (h.writer_lease_until IS NULL OR h.writer_lease_until <= " + ManagedSchemaTime.SQL_NOW + ")))";
+            + " AND (h.writer_lease_until IS NULL OR " + HeadLiveness.writerLapsed("h") + ")))";
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
     private final ReentrantLock cacheLock = new ReentrantLock();
@@ -51,9 +52,16 @@ public class JdbcWakeRecoveryStore
     private JdbcJournalPacks packs;
     private LongSupplier nowMillis = System::currentTimeMillis;
 
-    public JdbcWakeRecoveryStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
+    public JdbcWakeRecoveryStore(JdbcTemplate jdbc) {
+        this(jdbc, new DataSourceTransactionManager(Objects.requireNonNull(jdbc.getDataSource())));
+    }
+
+    @Autowired
+    public JdbcWakeRecoveryStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager manager) {
         this.jdbc = jdbc;
-        transactions = new TransactionTemplate(new DataSourceTransactionManager(Objects.requireNonNull(jdbc.getDataSource())));
+        this.transactions = new TransactionTemplate(manager != null
+                ? manager : new DataSourceTransactionManager(Objects.requireNonNull(jdbc.getDataSource())));
     }
 
     @Autowired(required = false)
@@ -64,6 +72,9 @@ public class JdbcWakeRecoveryStore
     /** Test hook: the clock the not-yet-due loop exemption compares against. */
     void setNowMillis(LongSupplier nowMillis) {
         this.nowMillis = nowMillis;
+    }
+
+    private record RevisionSize(long revision, long byteLength) {
     }
 
     private record Chunk(String workspaceId, long revision, long firstSequence,
@@ -206,40 +217,43 @@ public class JdbcWakeRecoveryStore
         long revision = proof.revision;
         long sequence = proof.sequence;
         try {
-            for (int pages = 0; revision < candidate.journalRevision() && pages < PROOF_PAGES; pages++) {
+            int scanned = 0;
+            while (revision < candidate.journalRevision() && scanned < PROOF_REVISIONS) {
+                int window = (int) Math.min(candidate.journalRevision() - revision, PROOF_REVISIONS - scanned);
+                int batchLimit = selectJournalBatchLimit(candidate, revision, window);
                 List<Chunk> page = jdbc.query("SELECT workspace_id, journal_revision, first_sequence,"
                                 + " last_sequence, event_count, record_encoding, record_bytes, byte_length,"
                                 + " record_digest FROM ma_session_journal_tx WHERE tenant_id = ?"
                                 + " AND session_id = ? AND journal_revision > ? AND journal_revision <= ?"
                                 + " ORDER BY journal_revision LIMIT ?",
-                        (row, index) -> {
-                            byte[] bytes = row.getBytes("record_bytes");
-                            if (bytes == null && packs != null) {
-                                bytes = packs.resolveBytes(candidate.tenantId(), candidate.sessionId(),
-                                        row.getLong("journal_revision"), row.getString("record_digest"),
-                                        row.getLong("byte_length"));
-                            }
-                            return new Chunk(row.getString("workspace_id"), row.getLong("journal_revision"),
-                                    row.getLong("first_sequence"), row.getLong("last_sequence"), row.getInt("event_count"),
-                                    row.getString("record_encoding"), bytes,
-                                    row.getLong("byte_length"), row.getString("record_digest"));
-                        },
-                        candidate.tenantId(), candidate.sessionId(), revision, candidate.journalRevision(), JOURNAL_PAGE);
-                if (page.isEmpty()) {
+                        (row, index) -> new Chunk(row.getString("workspace_id"), row.getLong("journal_revision"),
+                                row.getLong("first_sequence"), row.getLong("last_sequence"), row.getInt("event_count"),
+                                row.getString("record_encoding"), row.getBytes("record_bytes"),
+                                row.getLong("byte_length"), row.getString("record_digest")),
+                        candidate.tenantId(), candidate.sessionId(), revision, revision + batchLimit, batchLimit);
+                if (page.size() != batchLimit) {
                     throw corrupt();
                 }
                 for (Chunk chunk : page) {
                     if (chunk.revision() != ++revision || !candidate.workspaceId().equals(chunk.workspaceId())
-                            || !"identity".equals(chunk.encoding()) || chunk.bytes() == null
-                            || chunk.bytes().length != chunk.byteLength()
+                            || !"identity".equals(chunk.encoding())
                             || chunk.byteLength() < 1
                             || chunk.byteLength() > ManagedSessionStoreModels.MAX_TRANSACTION_BYTES
-                            || !DigestUtils.sha256Hex(chunk.bytes()).equals(chunk.digest())
                             || chunk.eventCount() < 0
                             || chunk.eventCount() > ManagedSessionStoreModels.MAX_TRANSACTION_EVENTS) {
                         throw corrupt();
                     }
-                    String[] lines = new String(chunk.bytes(), StandardCharsets.UTF_8).split("\n");
+                    byte[] bytes = chunk.bytes();
+                    if (bytes == null && packs != null) {
+                        bytes = packs.resolveBytes(candidate.tenantId(), candidate.sessionId(),
+                                chunk.revision(), chunk.digest(), chunk.byteLength());
+                    }
+                    if (bytes == null
+                            || bytes.length != chunk.byteLength()
+                            || !DigestUtils.sha256Hex(bytes).equals(chunk.digest())) {
+                        throw corrupt();
+                    }
+                    String[] lines = new String(bytes, StandardCharsets.UTF_8).split("\n");
                     if (lines.length < chunk.eventCount()
                             || chunk.eventCount() > 0 && chunk.firstSequence() != sequence + 1) {
                         throw corrupt();
@@ -290,6 +304,7 @@ public class JdbcWakeRecoveryStore
                         throw corrupt();
                     }
                 }
+                scanned += page.size();
             }
             proof.revision = revision;
             proof.sequence = sequence;
@@ -369,6 +384,38 @@ public class JdbcWakeRecoveryStore
             cacheLock.unlock();
         }
         return proof.complete ? Optional.of(true) : Optional.empty();
+    }
+
+    private int selectJournalBatchLimit(Candidate candidate, long afterRevision, int window) {
+        if (window <= 1) {
+            return 1;
+        }
+        List<RevisionSize> sizes = jdbc.query("SELECT journal_revision, byte_length"
+                        + " FROM ma_session_journal_tx WHERE tenant_id = ?"
+                        + " AND session_id = ? AND journal_revision > ? AND journal_revision <= ?"
+                        + " ORDER BY journal_revision LIMIT ?",
+                (row, index) -> new RevisionSize(row.getLong("journal_revision"), row.getLong("byte_length")),
+                candidate.tenantId(), candidate.sessionId(), afterRevision, candidate.journalRevision(), window);
+        if (sizes.size() != window) {
+            throw corrupt();
+        }
+        long expectedRevision = afterRevision + 1;
+        long selectedBytes = 0;
+        int selectedCount = 0;
+        for (RevisionSize size : sizes) {
+            if (size.revision() != expectedRevision++
+                    || size.byteLength() < 1
+                    || size.byteLength() > ManagedSessionStoreModels.MAX_TRANSACTION_BYTES) {
+                throw corrupt();
+            }
+            if (selectedCount > 0 && selectedBytes + size.byteLength()
+                    > ManagedSessionStoreModels.MAX_TRANSACTION_BYTES) {
+                break;
+            }
+            selectedBytes += size.byteLength();
+            selectedCount++;
+        }
+        return selectedCount;
     }
 
     private boolean canResume(Candidate candidate) {

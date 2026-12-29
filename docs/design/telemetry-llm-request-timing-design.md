@@ -71,15 +71,17 @@ These gaps make `qwen-code.llm_request` the least informative span in the trace 
 
 ### D1 — TTFT semantic: "first chunk containing user-visible content"
 
-TTFT measures wall-clock from the attempt's **first request dispatch** to the **first stream chunk that contains user-visible output**. A chunk is "user-visible" if any normalized `Part` in `candidates[0].content.parts` is one of:
+TTFT measures wall-clock from the attempt's **first request dispatch** to the **first stream chunk that contains user-visible output**. A chunk is "user-visible" if it carries a tool-call preparation, or if any normalized `Part` in any candidate's `content.parts` — not only `candidates[0]` — is one of:
 
 - `text` with non-empty string
 - `functionCall` (tool use)
-- `inlineData` (image, binary)
-- `executableCode`
-- `thought` / reasoning content (whatever the provider surfaces — Gemini's `thought`, Anthropic's `<thinking>` block, OpenAI o1 reasoning chunk)
+- `inlineData` / `fileData` (image, audio, binary blob, or media file reference)
+- `executableCode` / `codeExecutionResult` (sandbox / code-execution responses)
+- `thought` / reasoning content (whatever the provider surfaces — Gemini's `thought`, Anthropic's `<thinking>` block, OpenAI o1 reasoning chunk), including an opaque `encrypted_content` reasoning payload but excluding a signature-only thought part that carries neither text nor an encrypted payload
 
-Chunks containing only `role` metadata or only `usageMetadata` (final usage-summary chunk) do not trigger TTFT.
+Chunks containing only `role` metadata, only `usageMetadata` (final usage-summary chunk), only a finish reason, or only signature-only / empty non-thought parts do not trigger TTFT. A `thought: true` part with no text is the deliberate exception: providers open a reasoning channel with an empty first delta, and reasoning counts as output.
+
+The predicate is `hasUserVisibleContent` in `packages/core/src/core/loggingContentGenerator/streamContentDetection.ts`, and it drives both `ttft_ms` and `gen_ai.response.time_to_first_chunk`.
 
 **Why not "first stream event of any kind" (claude-code's choice)**: claude-code measures TTFT at `message_start`, an Anthropic-specific metadata event that fires 50–300ms before any actual content. Their internal `headlessProfiler.ts` already separates `time_to_first_response_ms` for the "user saw something" semantic, acknowledging the distinction. qwen-code spans multiple providers (Anthropic, OpenAI, Gemini, Qwen) — picking the metadata-event semantic means TTFT for Anthropic is fundamentally different from TTFT for OpenAI (which has no analogous metadata-only first event). The user-visible-content semantic is uniform across all 4 providers and matches "time-to-first-token" literally.
 

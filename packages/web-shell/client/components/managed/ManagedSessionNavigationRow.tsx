@@ -1,8 +1,12 @@
-import type { CSSProperties, ReactNode } from 'react';
+import { useContext, type CSSProperties, type ReactNode } from 'react';
+import { ManagedSheetContext } from './ManagedStandaloneSidebar';
 import { useI18n } from '../../i18n';
 import { formatDateTime } from '../../utils/formatDateTime';
 import { SessionDetailsTooltip } from '../sidebar/SessionDetailsTooltip';
-import { measureSessionTitleScroll } from '../sidebar/sessionTitleScroll';
+import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
+import { SessionRow, SessionTitle } from '../../sidebar-core/SessionRow';
+import { SessionActionsSlot } from '../../sidebar-core/SessionActions';
+import { SessionPrBadge } from '../SessionPrBadge';
 import styles from '../sidebar/WebShellSidebar.module.css';
 import { ManagedWorktreeStatus } from './ManagedSessionWorktrees';
 import {
@@ -24,8 +28,25 @@ export function ManagedSessionNavigationRow({
   actions?: ReactNode;
 }) {
   const { t } = useI18n();
+  const touch = useContext(ManagedSheetContext);
+  const statusLabel = t(
+    session.lifecycleStatus && session.lifecycleStatus !== 'active'
+      ? `managed.sessionState.${session.lifecycleStatus}`
+      : `managed.phase.${session.phase}`,
+  );
   const running = isManagedSessionRunning(session.phase);
   const label = session.title || session.sessionId;
+  const attention = [
+    !active &&
+      session.pendingApproval === true &&
+      t('sidebar.waitingForApproval'),
+    !active && session.pendingQuestion === true && t('sidebar.userInputNeeded'),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const title = (
+    <SessionTitle label={label} snippet={touch ? statusLabel : undefined} />
+  );
   const folder = session.workspace
     ? `${workspaceLabel || session.workspace.workspaceId}${session.workspace.cwdRelative === '.' ? '' : ` / ${session.workspace.cwdRelative}`}`
     : t('sidebar.noWorkspace');
@@ -45,23 +66,28 @@ export function ManagedSessionNavigationRow({
         new Date(session.updatedAt || session.createdAt).toISOString(),
       )}
       completedUnread={false}
-      statusLabel={t(
-        session.lifecycleStatus && session.lifecycleStatus !== 'active'
-          ? `managed.sessionState.${session.lifecycleStatus}`
-          : `managed.phase.${session.phase}`,
-      )}
+      statusLabel={statusLabel}
       details={
         session.worktree && (
           <ManagedWorktreeStatus worktree={session.worktree} />
         )
       }
     >
-      <div
-        className={`${styles.sessionRow} ${active ? styles.currentSession : ''} ${running ? styles.runningSession : ''}`}
+      <SessionRow
+        active={active}
+        running={running}
+        className={attention ? styles.sessionRowTwoLine : undefined}
         data-managed-session-id={session.sessionId}
-        role="button"
-        tabIndex={0}
-        aria-current={active ? 'page' : undefined}
+        status={
+          running && (
+            <SessionStatusIcon
+              kind="running"
+              label={t('sidebar.running')}
+              rowHooks
+              hasActivePrompt
+            />
+          )
+        }
         onClick={onSelect}
         onKeyDown={(event) => {
           if (event.key === 'Enter' || event.key === ' ') {
@@ -69,20 +95,20 @@ export function ManagedSessionNavigationRow({
             onSelect();
           }
         }}
-        onMouseEnter={(event) => measureSessionTitleScroll(event.currentTarget)}
-        onFocus={(event) => measureSessionTitleScroll(event.currentTarget)}
       >
-        <span className={styles.sessionStatusSlot} aria-hidden="true">
-          {running && (
-            <span
-              className={`${styles.sessionStatusDot} ${styles.sessionStatusDotRunning}`}
-              data-web-shell-session-running
-            />
-          )}
-        </span>
-        <span className={styles.sessionText} data-web-shell-session-title>
-          <span className={styles.sessionTextInner}>{label}</span>
-        </span>
+        {attention ? (
+          <span className="flex min-w-0 flex-1 flex-col">
+            {title}
+            <span className="text-xs font-medium text-foreground [overflow-wrap:anywhere]">
+              {attention}
+            </span>
+          </span>
+        ) : (
+          title
+        )}
+        {session.prs && session.prs.length > 0 && (
+          <SessionPrBadge prs={session.prs} />
+        )}
         <div
           className={styles.sessionMetaSlot}
           style={
@@ -91,24 +117,9 @@ export function ManagedSessionNavigationRow({
             } as CSSProperties
           }
         >
-          {running && (
-            <span
-              className={styles.sessionLoading}
-              role="status"
-              aria-label={t('sidebar.running')}
-            />
-          )}
-          {actions && (
-            <div
-              className={styles.sessionActions}
-              onClick={(event) => event.stopPropagation()}
-              onKeyDown={(event) => event.stopPropagation()}
-            >
-              {actions}
-            </div>
-          )}
+          {actions && <SessionActionsSlot>{actions}</SessionActionsSlot>}
         </div>
-      </div>
+      </SessionRow>
     </SessionDetailsTooltip>
   );
 }

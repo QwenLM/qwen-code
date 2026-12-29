@@ -6,9 +6,14 @@
  */
 
 import { act } from 'react';
+import { I18nProvider } from '../i18n';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { WelcomeSuggestions } from './WelcomeSuggestions';
+import {
+  FirstTaskSuggestions,
+  useFirstTaskSuggestions,
+  WelcomeSuggestions,
+} from './WelcomeSuggestions';
 
 const WORKSPACE = {
   id: 'ws-a',
@@ -32,7 +37,153 @@ afterEach(() => {
 });
 
 describe('WelcomeSuggestions', () => {
-  it('renders rows with decorative icons, inline descriptions, tooltips, and invokes onSelect', () => {
+  it('requires a matching first-use signal and retires it on session entry', () => {
+    function Probe({
+      sessionId,
+      fresh,
+      cwd,
+    }: {
+      sessionId?: string;
+      fresh?: true;
+      cwd?: string;
+    }) {
+      const render = useFirstTaskSuggestions(
+        {
+          status: 'connected',
+          capabilities: {
+            v: 1,
+            mode: 'http-bridge',
+            features: [],
+            modelServices: [],
+            firstTaskAvailable: fresh,
+            workspaces: [{ ...WORKSPACE, primary: true, trusted: true }],
+          },
+        },
+        sessionId,
+        cwd,
+      );
+      return render ? 'available' : null;
+    }
+    act(() => root.render(<Probe cwd={WORKSPACE.cwd} />));
+    expect(container.textContent).toBe('');
+    act(() => root.render(<Probe fresh cwd="/other" />));
+    expect(container.textContent).toBe('');
+    act(() => root.render(<Probe fresh cwd={WORKSPACE.cwd} />));
+    expect(container.textContent).toBe('available');
+    act(() => root.render(<Probe fresh sessionId="s1" />));
+    act(() => root.render(<Probe fresh cwd={WORKSPACE.cwd} />));
+    expect(container.textContent).toBe('');
+  });
+
+  it('requires a connected status and an eligible primary workspace', () => {
+    const workspace = { ...WORKSPACE, primary: true, trusted: true };
+    function Probe({
+      status,
+      entry,
+    }: {
+      status: 'connected' | 'connecting';
+      entry: typeof workspace & {
+        ssh?: { host: string; directory: string };
+        kind?: 'live';
+      };
+    }) {
+      const render = useFirstTaskSuggestions(
+        {
+          status,
+          capabilities: {
+            v: 1,
+            mode: 'http-bridge',
+            features: [],
+            modelServices: [],
+            firstTaskAvailable: true,
+            workspaces: [entry],
+          },
+        },
+        undefined,
+        WORKSPACE.cwd,
+      );
+      return render ? 'available' : null;
+    }
+    act(() => root.render(<Probe status="connecting" entry={workspace} />));
+    expect(container.textContent).toBe('');
+    for (const entry of [
+      { ...workspace, primary: false },
+      { ...workspace, trusted: false },
+      { ...workspace, ssh: { host: 'devbox', directory: '/repo' } },
+      { ...workspace, kind: 'live' as const },
+    ]) {
+      act(() => root.render(<Probe status="connected" entry={entry} />));
+      expect(container.textContent).toBe('');
+    }
+    act(() => root.render(<Probe status="connected" entry={workspace} />));
+    expect(container.textContent).toBe('available');
+  });
+
+  it('keeps the first-task renderer stable across rerenders for the same workspace', () => {
+    const capabilities = {
+      v: 1,
+      mode: 'http-bridge',
+      features: [],
+      modelServices: [],
+      firstTaskAvailable: true as const,
+      workspaces: [{ ...WORKSPACE, primary: true, trusted: true }],
+    };
+    const renderers: Array<unknown> = [];
+    function Probe({ tick }: { tick: number }) {
+      const render = useFirstTaskSuggestions(
+        { status: 'connected', capabilities },
+        undefined,
+        WORKSPACE.cwd,
+      );
+      renderers.push(render);
+      return <span>{tick}</span>;
+    }
+    act(() => root.render(<Probe tick={0} />));
+    act(() => root.render(<Probe tick={1} />));
+    expect(typeof renderers[0]).toBe('function');
+    expect(renderers[1]).toBe(renderers[0]);
+  });
+
+  it('only fills an editor that is still empty when clicked', () => {
+    const editor = {
+      hasInput: vi.fn(() => false),
+      getText: vi.fn(() => ''),
+      isShellMode: vi.fn(() => false),
+      setText: vi.fn(),
+    };
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <FirstTaskSuggestions workspace={WORKSPACE} editor={editor} />
+        </I18nProvider>,
+      ),
+    );
+    const buttons = container.querySelectorAll('button');
+    expect(buttons).toHaveLength(2);
+    act(() => {
+      editor.getText.mockReturnValueOnce(' ');
+      buttons[0]!.click();
+      editor.hasInput.mockReturnValueOnce(true);
+      buttons[0]!.click();
+      editor.isShellMode.mockReturnValueOnce(true);
+      buttons[1]!.click();
+    });
+    expect(editor.setText).not.toHaveBeenCalled();
+    act(() => {
+      buttons[0]!.click();
+      buttons[1]!.click();
+    });
+    expect(editor.setText).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining('main files'),
+    );
+    expect(editor.setText).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining('locally'),
+    );
+  });
+
+  it('renders suggestion buttons with decorative icons and inline descriptions', () => {
     const onSelect = vi.fn();
     const suggestions = [
       {
@@ -63,16 +214,13 @@ describe('WelcomeSuggestions', () => {
     const buttons = Array.from(container.querySelectorAll('button'));
     expect(buttons).toHaveLength(2);
 
-    expect(buttons[0]?.getAttribute('title')).toBe(
-      'Start with a plan — Align on implementation before writing code',
-    );
     expect(buttons[0]?.textContent).toBe(
       'Start with a plan Align on implementation before writing code',
     );
-    expect(buttons[1]?.getAttribute('title')).toBe('Debug an issue');
     expect(buttons[1]?.textContent).toBe('Debug an issue');
 
     for (const button of buttons) {
+      expect(button.hasAttribute('title')).toBe(false);
       const icon = button.querySelector('svg');
       expect(icon).not.toBeNull();
       expect(icon?.getAttribute('aria-hidden')).toBe('true');

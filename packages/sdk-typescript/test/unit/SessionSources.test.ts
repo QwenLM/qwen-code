@@ -1,5 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
+import { DaemonSessionClient } from '../../src/daemon/DaemonSessionClient.js';
+import type {
+  SessionSourceInput,
+  SessionSourceLocator,
+} from '../../src/daemon/types.js';
 import {
   asKnownDaemonEvent,
   reduceDaemonSessionEvent,
@@ -41,19 +46,46 @@ describe('session sources', () => {
     await client.listSessionSources('session/1', 'client-1');
     await client.upsertSessionSource('session/1', input, 'client-1');
     await client.removeSessionSource('session/1', 'source/1', 'client-1');
+    const parent = new DaemonSessionClient({
+      client,
+      session: {
+        sessionId: 'session/1',
+        workspaceCwd: '/project',
+        attached: true,
+        clientId: 'client-1',
+      },
+    });
+    await parent.listSources({ includeSessions: true });
+    const external = {
+      title: 'Review',
+      locator: {
+        type: 'session',
+        scope: 'external',
+        targetKey: 'reviewer',
+        sessionId: 'review-42',
+      },
+      acceptedAt: '2026-01-01T12:00:00.000Z',
+    } as const;
+    await parent.upsertSource(external);
+    expectTypeOf<
+      Extract<SessionSourceInput['locator'], { type: 'session' }>
+    >().toEqualTypeOf<Extract<SessionSourceLocator, { scope: 'external' }>>();
     expect(transport.fetch).not.toHaveBeenCalled();
     expect(calls.map((call) => call.url)).toEqual([
       'http://daemon/session/session%2F1/sources',
       'http://daemon/session/session%2F1/sources',
       'http://daemon/session/session%2F1/sources/source%2F1',
+      'http://daemon/session/session%2F1/sources?includeSessions=true',
+      'http://daemon/session/session%2F1/sources',
     ]);
     expect(
       calls.map((call) =>
         new Headers(call.init?.headers).get('x-qwen-client-id'),
       ),
-    ).toEqual(['client-1', 'client-1', 'client-1']);
+    ).toEqual(Array(5).fill('client-1'));
     expect(calls[1]?.init?.body).toBe(JSON.stringify(input));
     expect(calls[2]?.init?.method).toBe('DELETE');
+    expect(calls[4]?.init?.body).toBe(JSON.stringify(external));
   });
 
   it('recognizes invalidation and never creates conversation bubbles', () => {

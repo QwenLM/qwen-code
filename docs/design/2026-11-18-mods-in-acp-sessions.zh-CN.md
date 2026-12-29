@@ -61,7 +61,7 @@ ACP 宿主不触发 `ui.render`、`prompt.submit`、`tool.call` 和 `tool.check`
 
 一个 ACP 进程承载多个会话，每个会话有自己的 Config。每个 ACP 会话拥有一个 Mod 会话，随会话创建，在它的 Config 关闭之前关闭。客户端再次 load 或 resume 一个仍在运行的会话时，沿用它的 Mod 会话，所以 `session.start` 不会触发两次。从磁盘加载的会话得到一个新的 Mod 会话。
 
-加载 Mod 不拖慢 `newSession` 或 `loadSession`；prompt 会等加载完成后才开始 turn。Mod 加载失败时，会话用一个说明失败原因的错误拒绝每个 prompt。终端和 headless 运行同样失败即关闭，而不是在没有用户装的 Mod 的情况下继续运行。
+加载 Mod 不拖慢 `newSession` 或 `loadSession`；prompt 会等加载完成后才开始 turn。某个 Mod 加载失败时，会话报告并跳过它，带着其余的 Mod 继续运行，与终端和 headless 运行一致。如果 Mod 初始化整体失败，例如 worker 死亡，会话用一个说明失败原因的错误拒绝每个 prompt。
 
 ### 宿主形态
 
@@ -83,7 +83,7 @@ ACP 用自己的旧循环或共享 agent 循环运行 prompt。共享循环交�
 
 - core 运行时（真实 QuickJS worker）：不触发工具事件的宿主跳过 `tool.call` hook 并写诊断，`$.session.version()` 不列出工具事件。
 - Mod 会话：使用 ACP 宿主时在 ACP 模式下加载，不触发 prompt 和工具事件，不声明 surface，日志经宿主回调发出，不写 stderr；不在 ACP 模式时，ACP 宿主什么都不加载。进程范围的计数与会话不同时，它的上下文数字仍取自会话自己的 chat。
-- ACP Mod 会话：设置关闭时不创建；日志行用会话的 ACP id 发出，`/clear` 换了 Config 的 id 之后也是；加载失败后每个 prompt 都被拒绝；旧循环的流被读成内容、重试和带用量的 finish；turn 结束时分为正常、失败或中止。
+- ACP Mod 会话：设置关闭时不创建；日志行用会话的 ACP id 发出，`/clear` 换了 Config 的 id 之后也是；没能加载的 Mod 会被报告，其余的照常运行；整体加载失败后每个 prompt 都被拒绝；旧循环的流被读成内容、重试和带用量的 finish；turn 结束时分为正常、失败或中止。
 - daemon 把 `mod-log` 转发为 `mod_log` 帧，丢弃格式错误的或不属于它的。
 
 一个集成测试用假模型服务器，通过 ACP 运行构建后的 CLI，旧循环和共享循环各跑一遍。一个 Mod hook 了 `tool.call`，在 `session.start`、`turn.start` 和 `session.end` 写日志，在 `turn.complete` 中调用 `$.model.complete`、读写 `$.store`，并用模块变量给 turn 计数。第一个会话的第二个 prompt 先读一个文件再回答，所以它的 turn 跨两个模型响应。同一进程里的两个会话各自按顺序收到诊断、自己的 `session.start`、自己的 turn 和自己的计数；`/clear` 结束第一个会话的 Mod 会话。

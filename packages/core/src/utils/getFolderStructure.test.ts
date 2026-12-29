@@ -9,6 +9,7 @@ import fsPromises from 'node:fs/promises';
 import * as os from 'node:os';
 import { getFolderStructure } from './getFolderStructure.js';
 import { FileDiscoveryService } from '../services/fileDiscoveryService.js';
+import { PermissionManager } from '../permissions/permission-manager.js';
 import * as path from 'node:path';
 
 describe('getFolderStructure', () => {
@@ -303,6 +304,90 @@ describe('getFolderStructure', () => {
       expect(structure).toContain('ignored.txt');
       // node_modules is still ignored by default
       expect(structure).toContain(`node_modules${path.sep}...`);
+    });
+  });
+
+  describe('with permissionManager Read deny rules', () => {
+    it('omits denied nested subtrees and denied individual files while listing allowed siblings', async () => {
+      await createTestFiles(
+        ['public', 'readme.txt'],
+        ['allowed', 'visible.txt'],
+        ['allowed', 'secret.env'],
+        ['allowed', 'private', 'nested', 'top-secret.txt'],
+      );
+
+      const permissionManager = new PermissionManager({
+        getProjectRoot: () => testRootDir,
+        getCwd: () => testRootDir,
+        getPermissionsAllow: () => [],
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => [
+          'Read(./allowed/private/**)',
+          'Read(./allowed/secret.env)',
+        ],
+      });
+      permissionManager.initialize();
+
+      const structure = await getFolderStructure(testRootDir, {
+        maxItems: 50,
+        permissionManager,
+      });
+
+      expect(structure).toContain('readme.txt');
+      expect(structure).toContain('visible.txt');
+      expect(structure).not.toContain('secret.env');
+      expect(structure).not.toContain('top-secret.txt');
+      expect(structure).not.toContain(`private${path.sep}`);
+    });
+
+    it('omits all children when the requested root directory itself is Read-denied', async () => {
+      await createTestFiles(
+        ['private', 'secret.txt'],
+        ['private', 'nested', 'hidden.txt'],
+      );
+
+      const permissionManager = new PermissionManager({
+        getProjectRoot: () => testRootDir,
+        getCwd: () => testRootDir,
+        getPermissionsAllow: () => [],
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => ['Read(./private/**)'],
+      });
+      permissionManager.initialize();
+
+      const structure = await getFolderStructure(
+        path.join(testRootDir, 'private'),
+        { maxItems: 50, permissionManager },
+      );
+
+      expect(structure).not.toContain('secret.txt');
+      expect(structure).not.toContain('hidden.txt');
+      expect(structure).not.toContain(`nested${path.sep}`);
+    });
+
+    it('omits directories denied by direct ListFiles(...) rules', async () => {
+      await createTestFiles(
+        ['public', 'readme.txt'],
+        ['restricted', 'secret.txt'],
+      );
+
+      const permissionManager = new PermissionManager({
+        getProjectRoot: () => testRootDir,
+        getCwd: () => testRootDir,
+        getPermissionsAllow: () => [],
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => ['ListFiles(./restricted)'],
+      });
+      permissionManager.initialize();
+
+      const structure = await getFolderStructure(testRootDir, {
+        maxItems: 50,
+        permissionManager,
+      });
+
+      expect(structure).toContain('readme.txt');
+      expect(structure).not.toContain(`restricted${path.sep}`);
+      expect(structure).not.toContain('secret.txt');
     });
   });
 });

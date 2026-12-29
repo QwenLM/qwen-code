@@ -7,8 +7,15 @@ import com.alibaba.qwen.code.daemon.HostedHarnessClient;
 import com.alibaba.qwen.code.daemon.StreamHarnessEvents;
 import com.alibaba.qwen.code.managedagent.adapters.artifact.AliyunObjectStoreClient;
 import com.alibaba.qwen.code.managedagent.api.AuthenticatedTenantActor;
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.ImportMetadata;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Manifest;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Target;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.SourceEvent;
+import com.alibaba.qwen.code.managedagent.extensions.ManagedExtensionPackageService;
+import com.alibaba.qwen.code.managedagent.harness.HarnessPoolConnector;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ProjectedEvent;
@@ -16,9 +23,11 @@ import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.session.HarnessEventProjector;
+import com.alibaba.qwen.code.managedagent.session.HarnessWorkPoll;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.HttpServer;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.Filter;
 import jakarta.servlet.http.HttpServletRequest;
@@ -32,6 +41,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.ReflectionUtils;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -44,15 +54,20 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.Principal;
+import java.sql.Timestamp;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntSupplier;
@@ -248,6 +263,78 @@ public final class HostedGateTestSupport {
         return out.toString();
     }
 
+    /** The Session stream's committed public events, in sequence. */
+    static List<Map<String, Object>> sessionLedger(JdbcTemplate jdbc,
+            String tenant, String session) {
+        return jdbc.queryForList("SELECT schema_version, projection_version,"
+                + " sequence_id, CAST(event_id AS CHAR) AS event_id,"
+                + " CAST(session_id AS CHAR) AS session_id,"
+                + " CAST(turn_id AS CHAR) AS turn_id,"
+                + " CAST(item_id AS CHAR) AS item_id,"
+                + " CAST(content_part_id AS CHAR) AS content_part_id,"
+                + " event_type, gmt_create, data_json, is_terminal"
+                + " FROM ma_public_event WHERE tenant_id = ? AND"
+                + " session_id = ? AND stream_kind = 'SESSION' AND"
+                + " stream_id = '' ORDER BY sequence_id", tenant, session);
+    }
+
+    /**
+     * One ledger row exactly as the surface serves it: snake_case and seconds
+     * publicly, camelCase and milliseconds on the WebShell, nulls omitted.
+     */
+    static JsonNode servedEvent(Map<String, Object> row, String surface)
+            throws IOException {
+        boolean web = "webshell".equals(surface);
+        Object created = row.get("gmt_create");
+        long millis = created instanceof Timestamp stamp
+                ? stamp.getTime()
+                : ((Number) created).longValue();
+        Map<String, Object> fields = new LinkedHashMap<>();
+        fields.put("schema_version", row.get("schema_version"));
+        fields.put("projection_version", row.get("projection_version"));
+        fields.put("sequence", row.get("sequence_id"));
+        fields.put("event_id", row.get("event_id"));
+        fields.put("session_id", row.get("session_id"));
+        fields.put("turn_id", row.get("turn_id"));
+        fields.put("item_id", row.get("item_id"));
+        fields.put("content_part_id", row.get("content_part_id"));
+        fields.put("type", row.get("event_type"));
+        fields.put("created_at", web ? millis : millis / 1000);
+        fields.put("data", JSON.readTree(row.get("data_json").toString()));
+        Object terminal = row.get("is_terminal");
+        fields.put("terminal", terminal instanceof Boolean flag ? flag
+                : ((Number) terminal).intValue() != 0);
+        ObjectNode node = JSON.createObjectNode();
+        fields.forEach((key, value) -> {
+            if (value != null) {
+                node.set(web ? camel(key) : key, JSON.valueToTree(value));
+            }
+        });
+        return JSON.readTree(JSON.writeValueAsString(node));
+    }
+
+    static List<JsonNode> evidenceEvents(Path evidence, String kind)
+            throws IOException {
+        if (!Files.exists(evidence)) {
+            return List.of();
+        }
+        List<JsonNode> result = new ArrayList<>();
+        for (String line : Files.readAllLines(evidence)) {
+            JsonNode event = JSON.readTree(line);
+            if (kind.equals(event.path("event").asText())) {
+                result.add(event);
+            }
+        }
+        return result;
+    }
+
+    static String turnStatus(JdbcTemplate jdbc, String tenant, String session,
+            String turn) {
+        return jdbc.queryForObject("SELECT status FROM ma_turn WHERE"
+                + " tenant_id = ? AND session_id = ? AND turn_id = ?",
+                String.class, tenant, session, turn);
+    }
+
     // Keep a newly admitted close invisible until the fixture owns its claim.
     static OperationRecord admitAndClaimClose(TransactionTemplate transactions,
             ManagedAgentStore store, String tenant, String sessionId,
@@ -365,6 +452,112 @@ public final class HostedGateTestSupport {
                 projected.type(), projected.data(), projected.terminal(),
                 key);
         return key;
+    }
+
+    /** Publishes the package in {@code source} through a Harness and returns the pin a new Session selects. */
+    static Pin publishExtension(ConfigurableApplicationContext spring, String tenant, String workspace, Path source)
+            throws Exception {
+        Path archive = source.resolveSibling(source.getFileName() + ".tar.gz");
+        List<String> command = new ArrayList<>(List.of("tar", "-czf", archive.toString(), "-C", source.toString()));
+        try (var entries = Files.list(source)) {
+            entries.map(entry -> entry.getFileName().toString()).sorted().forEach(command::add);
+        }
+        ProcessBuilder archiveCommand = new ProcessBuilder(command);
+        archiveCommand.environment().put("COPYFILE_DISABLE", "1");
+        Process tar = archiveCommand.start();
+        assertThat(tar.waitFor(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(tar.exitValue()).isZero();
+        String digest;
+        try (var input = Files.newInputStream(archive)) {
+            digest = DigestUtils.sha256Hex(input);
+        }
+        String platform = "Linux".equals(System.getProperty("os.name")) ? "linux" : "darwin";
+        Map<String, Object> scope = Map.of("tenantId", tenant, "workspaceId", workspace,
+                "actorKey", DigestUtils.sha256Hex("actor"));
+        var envelope = new LinkedHashMap<String, Object>(scope);
+        envelope.put("input", JSON.convertValue(new ImportMetadata("extension", new Target(platform, "any"), digest, 1, null),
+                JSON.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class)));
+        var service = spring.getBean(ManagedExtensionPackageService.class);
+        Map<String, byte[]> linkObjects = new ConcurrentHashMap<>();
+        HttpServer linkServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        linkServer.createContext("/", exchange -> {
+            try (exchange) {
+                String key = exchange.getRequestURI().getRawPath().replaceFirst("^/", "");
+                if ("GET".equals(exchange.getRequestMethod())) {
+                    byte[] data = linkObjects.get(key);
+                    if (data == null) {
+                        exchange.sendResponseHeaders(404, -1);
+                        return;
+                    }
+                    exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
+                    exchange.sendResponseHeaders(200, data.length);
+                    exchange.getResponseBody().write(data);
+                } else if ("PUT".equals(exchange.getRequestMethod())) {
+                    byte[] data = exchange.getRequestBody().readAllBytes();
+                    linkObjects.put(key, data);
+                    exchange.sendResponseHeaders(200, -1);
+                } else {
+                    exchange.sendResponseHeaders(405, -1);
+                }
+            }
+        });
+        linkServer.start();
+        try {
+            int linkPort = linkServer.getAddress().getPort();
+            var linkStore = new ToolPublicationObjectStore() {
+                @Override
+                public void putIfAbsent(String key, byte[] bytes) {
+                    linkObjects.putIfAbsent(key, bytes);
+                }
+
+                @Override
+                public URI presign(String key, String method, Instant expiresAt) {
+                    return URI.create("http://127.0.0.1:" + linkPort + "/" + key);
+                }
+
+                @Override
+                public InputStream open(String key) {
+                    byte[] bytes = linkObjects.get(key);
+                    if (bytes == null) {
+                        throw new IllegalStateException("Missing staged object " + key);
+                    }
+                    return new ByteArrayInputStream(bytes);
+                }
+
+                @Override
+                public InputStream openRange(String key, long offset, long length, Runnable guard) {
+                    guard.run();
+                    byte[] bytes = linkObjects.get(key);
+                    return new ByteArrayInputStream(bytes, (int) offset, (int) length);
+                }
+
+                @Override
+                public void deleteIfPresent(String key) {
+                    linkObjects.remove(key);
+                }
+
+                @Override
+                public void validateConfiguration() {
+                }
+            };
+            ((HarnessPoolConnector) connectorOwning(spring.getBean(HarnessConnector.class)))
+                    .usePackagePreparationLinks(linkStore, 120_000L);
+            spring.getBean(HarnessWorkPoll.class)
+                    .usePackagePreparationLinks(linkStore);
+            try (var input = Files.newInputStream(archive);
+                    var prepared = spring.getBean(HarnessConnector.class).preparePackage(envelope, input)) {
+                JsonNode tree = JSON.valueToTree(prepared.descriptor());
+                String preparedDigest = tree.path("packageDigest").asText();
+                Manifest manifest = service.decodeManifest(Base64.getUrlEncoder().withoutPadding()
+                        .encodeToString(JSON.writeValueAsBytes(tree.get("manifest"))));
+                var published = service.publish(tenant, "actor", workspace, null,
+                        preparedDigest, source.getFileName().toString(), manifest, prepared.archive());
+                assertThat(published.state()).isEqualTo("settled");
+                return new Pin(published.extensionId(), published.revision(), published.packageDigest(), null);
+            }
+        } finally {
+            linkServer.stop(0);
+        }
     }
 
     // The 16 tool-publication property lines the publication fixtures tune.

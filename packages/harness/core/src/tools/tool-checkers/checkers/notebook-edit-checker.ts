@@ -13,7 +13,10 @@
  * entry so every checker is a standalone file.
  */
 
-import { checkWriteToolInput, logCheckedPaths } from '../file-check-flow.js';
+import {
+  checkWriteToolInputAsync,
+  logCheckedPathsAsync,
+} from '../file-check-flow.js';
 import type { HostToolChecker } from '../rule-precedence.js';
 import { NOTEBOOK_EDIT_TOOL_NAME } from '../../tool-names.js';
 import {
@@ -25,20 +28,23 @@ export function createNotebookEditToolChecker(
   deps: InternalPathDeps = qwenInternalPathDeps,
 ): HostToolChecker {
   return {
-    check: (input, context) => {
+    check: async (input, context) => {
       const ctx = {
         ...context,
         internalPaths:
-          context.internalPaths ?? deps.resolve({ cwd: context.cwd }),
+          context.internalPaths ??
+          (deps.resolveAsync
+            ? await deps.resolveAsync({ cwd: context.cwd })
+            : deps.resolve({ cwd: context.cwd })),
       };
-      logCheckedPaths(
+      const resolved = await logCheckedPathsAsync(
         NOTEBOOK_EDIT_TOOL_NAME,
         input,
         ctx,
         ['notebook_path'],
         'notebook_path',
       );
-      return checkWriteToolInput(input, ctx);
+      return checkWriteToolInputAsync(input, ctx, resolved);
     },
   };
 }

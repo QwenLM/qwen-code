@@ -38,10 +38,9 @@ public final class WorkspaceExecutionProfile {
     public static final String EXTERNAL_SHELL_CAPABILITY_DIGEST =
             "sha256:3c5d6034815a24441f8ba119e7f6f81baa09686d4bbfd7bbf3ce75837be2f840";
     /**
-     * The external Shell resource-handle version, reserved for the follow-up
-     * Broker half (#17474). Nothing mints or accepts it yet: both external
-     * placements currently write version 1 and are distinguished by their
-     * capability digests, which every binding and attestation compares.
+     * The external Shell resource-handle version. Separate from the files
+     * handle version (1) so a handle minted for one profile cannot be adopted
+     * as the other, even though both name the same provider and storage.
      */
     public static final int EXTERNAL_SHELL_HANDLE_VERSION = 2;
 
@@ -164,5 +163,15 @@ public final class WorkspaceExecutionProfile {
         return isExternalWorkspaceRequest(request)
                 && isExternalShell(request.getScope().getCapabilityDigest())
                 && "session".equals(request.getScope().getIsolationClass());
+    }
+
+    /**
+     * Whether an external placement moves foreground Tool v3 Shell captures
+     * through the Broker-owned pull lane ({@code ExternalShellPublication})
+     * instead of installing control-plane publication credentials on the worker.
+     */
+    public static boolean usesExternalBrokerPull(RuntimeProvisionRequest request) {
+        return isExternalShellRequest(request)
+                || isExternalWorkspaceExecutionRequest(request);
     }
 }

@@ -41,14 +41,14 @@ PR #19323 通过让 `SessionTranscriptReader.readRestoreProjection` 统一走 `g
 
 ### 为何选用有界磁盘缓存而非 ACP/HTTP IPC
 
-| 评估维度                                              | 有界磁盘缓存（采用）                                                                 | Daemon ↔ 子进程 IPC / ACP `_meta`                    |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------- |
-| daemon → 子进程（`turn-index` → `load`）              | 直接支持                                                                             | 需新增 ACP `_meta` 或本机回环拉取路由                 |
-| 子进程 → daemon（`load` → `turn-index`/`transcript`） | 直接支持                                                                             | 需经 ACP 响应或回调回传数 MB 载荷                     |
-| 子进程重启与 daemon 重启复用                          | 自动保留                                                                             | 进程重启即失效                                        |
-| 独立 CLI `--resume` 复用                              | 自动受益                                                                             | 不适用                                                |
-| `Config.initialize()` 持有 writer lease 期间多次读取  | 无协议耦合、天然兼容                                                                 | 与 lease 获取及 Managed 日志修复重试深度耦合          |
-| 改动面                                                | 纯 TS 集中在 `packages/core` + `serve/routes/session.ts` 5 处 `runtime.trusted` 接线 | 横跨 `core`、`acp-bridge`、`acp-integration`、`serve` |
+| 评估维度                                              | 有界磁盘缓存（采用）                                                                                   | Daemon ↔ 子进程 IPC / ACP `_meta`                    |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
+| daemon → 子进程（`turn-index` → `load`）              | 直接支持                                                                                               | 需新增 ACP `_meta` 或本机回环拉取路由                 |
+| 子进程 → daemon（`load` → `turn-index`/`transcript`） | 直接支持                                                                                               | 需经 ACP 响应或回调回传数 MB 载荷                     |
+| 子进程重启与 daemon 重启复用                          | 自动保留                                                                                               | 进程重启即失效                                        |
+| 独立 CLI `--resume` 复用                              | 自动受益                                                                                               | 不适用                                                |
+| `Config.initialize()` 持有 writer lease 期间多次读取  | 无协议耦合、天然兼容                                                                                   | 与 lease 获取及 Managed 日志修复重试深度耦合          |
+| 改动面                                                | 纯 TS 集中在 `packages/core` + `serve/routes/session/transcript-routes.ts` 5 处 `runtime.trusted` 接线 | 横跨 `core`、`acp-bridge`、`acp-integration`、`serve` |
 
 ### 紧凑 JSON v1 实测基准
 
@@ -98,7 +98,7 @@ PR #19323 通过让 `SessionTranscriptReader.readRestoreProjection` 统一走 `g
 
 ### 安全与故障边界不变量
 
-1. **不可信次级工作区**：`SessionTranscriptReader` 构造函数新增可选参数 `options?: { allowPersistedIndexCache?: boolean }`（默认 `true`），`SessionServiceOptions` 亦透传该选项，`packages/cli/src/serve/workspace-runtime-storage.ts` 中的 `createWorkspaceRuntimeSessionService` 始终按 `runtime.trusted` 推导传入 `allowPersistedIndexCache: runtime.trusted`，并与 `packages/cli/src/serve/routes/session.ts` 中 5 处 daemon-local 读取入口保持一致；为 `false` 时对持久化缓存目录执行零 `stat`/`open`/`mkdir`。
+1. **不可信次级工作区**：`SessionTranscriptReader` 构造函数新增可选参数 `options?: { allowPersistedIndexCache?: boolean }`（默认 `true`），`SessionServiceOptions` 亦透传该选项，`packages/cli/src/serve/workspace-runtime-storage.ts` 中的 `createWorkspaceRuntimeSessionService` 始终按 `runtime.trusted` 推导传入 `allowPersistedIndexCache: runtime.trusted`，并与 `packages/cli/src/serve/routes/session/transcript-routes.ts` 中 5 处**显式接线**的 daemon-local 读取入口保持一致；为 `false` 时对持久化缓存目录执行零 `stat`/`open`/`mkdir`。还有第六处 daemon-local 构造**未**按标志位接线：`turn-chapter-title` 路由在 `packages/cli/src/serve/routes/session.ts` 中以 `new SessionTranscriptReader(runtime.workspaceCwd)` 构造、不传选项，因此取默认值 `true`，在缓存路径上并非惰性跳过；该处不变量成立靠的是路由级早退——`!runtime.trusted` 时先回 `{ title: null }`，在构造 reader 之前返回。因此这份枚举横跨三个文件：`session/transcript-routes.ts` 中 5 处标志位接线、`routes/session.ts` 中 1 处受守卫保护的构造，以及 `same-host-bridge-options.ts` 中 1 处按次读取构造（`readLocalTranscriptPage`），其标志来自 bridge 的信任闭包而非 `runtime.trusted`。
 2. **符号链接防御**：对 `cache/` 与 `cache/transcript-index/` 采用 `lstat`-before-`mkdir` 与 `realpath` 归属包含校验，读路径显式 `lstat` 校验普通文件（覆盖 Windows 下 `O_NOFOLLOW === 0`），并在读（`O_RDONLY | O_NOFOLLOW`）与临时/锁文件创建（`O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW`，权限 `0o600`）时加 `O_NOFOLLOW`。
 3. **零原文、零鉴权结论、零正文泄露**：持久化文件仅包含物理字节偏移元数据与单向 `prefixSha256` 摘要（绝不写入 SHA-256 中间状态尾缓冲、消息正文或已解码 Managed 投影）。每次恢复（包括 `'disk_hit'`）仍在缓存之外执行 `validateFirstRecord` 归属校验，并在返回前执行 `assertIndexSnapshotUnchanged`（`allowAppend = false`）。
 4. **篡改与损坏 fail-closed**：解析前先对第 2 行做整行 SHA-256 验签，连保持合法枚举类型的单字段篡改也会被拦截；任何头/正文不一致、版本号不符、`filePath`/`dev`/`ino`/`snapshotSize`/`lastUpdated`/`est` 失配、越界偏移（`offset + length > snapshotSize`）、悬空 UUID 引用或读取异常均返回 `undefined` 并透明回退到 `buildIndex`。

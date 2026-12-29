@@ -7,6 +7,7 @@ import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { Folder, PinIcon, Server } from 'lucide-react';
 import { useDaemonTargetOptional } from '../../config/daemon-target';
 import { WorkspaceMenu } from '../sidebar/WorkspaceMenu';
+import { useTouchSidebarActions } from '../sidebar/use-touch-sidebar-actions';
 import { useWorkspaceRemoval } from './useWorkspaceRemoval';
 import { WorkspaceRemovalDialog } from './WorkspaceRemovalDialog';
 import {
@@ -24,7 +25,10 @@ import {
 import { useI18n } from '../../i18n';
 import { measureSessionTitleScroll } from '../sidebar/sessionTitleScroll';
 import { WorkspaceSection } from '../sidebar/WorkspaceSection';
-import { resolveSessionSort } from '../sidebar/SessionSortMenu';
+import {
+  resolveSessionSortState,
+  type SessionSort,
+} from '../sidebar/SessionSortMenu';
 import sectionStyles from '../sidebar/WorkspaceSection.module.css';
 import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
 import { HostLabel } from './HostLabel';
@@ -135,22 +139,30 @@ function useOpenHostedWorkspaceFlow(): (
 export function OtherHostProjects({
   onOpenHostSession,
   rankOf,
+  foldWorking = false,
 }: {
   onOpenHostSession?: OpenHostSessionHandler;
   rankOf?: (origin: string) => number;
+  foldWorking?: boolean;
 }) {
   const enabled = useContext(WorkspaceHostsEnabled);
   return enabled ? (
-    <OtherHosts onOpenHostSession={onOpenHostSession} rankOf={rankOf} />
+    <OtherHosts
+      onOpenHostSession={onOpenHostSession}
+      rankOf={rankOf}
+      foldWorking={foldWorking}
+    />
   ) : null;
 }
 
 function OtherHosts({
   onOpenHostSession,
   rankOf,
+  foldWorking = false,
 }: {
   onOpenHostSession?: OpenHostSessionHandler;
   rankOf?: (origin: string) => number;
+  foldWorking?: boolean;
 }) {
   const origin = useCurrentHostOrigin();
   const origins = useOtherOrigins(origin);
@@ -171,6 +183,7 @@ function OtherHosts({
           }
           onOpenHostSession={onOpenHostSession}
           order={rankOf?.(hostOrigin)}
+          foldWorking={foldWorking}
         />
       ))}
     </div>
@@ -184,23 +197,21 @@ function FanoutHostGroup({
   saved,
   onOpenHostSession,
   order,
+  foldWorking = false,
 }: {
   origin: string;
   saved: WorkspaceHost['workspaces'];
   onOpenHostSession?: OpenHostSessionHandler;
   /** Flex paint order inside the ranked host list (#13727). */
   order?: number;
+  foldWorking?: boolean;
 }) {
   const { t } = useI18n();
   const { workspaces, features, status, generation, refresh } =
     useHostCapabilities(origin);
   // The sidebar's preference is per host, so a group must read its own value
-  // and only ask for question ordering when that host advertises it.
-  const sortBy =
-    features?.includes('session_last_user_prompt_sort') ||
-    features?.includes('session_recency_sort')
-      ? resolveSessionSort(origin, features)
-      : undefined;
+  // and only ask for a non-default ordering when that host advertises it.
+  const { requestSort: sortBy } = resolveSessionSortState(origin, features);
   const openHostWorkspace = useOpenHostedWorkspaceFlow();
   // Workspace removal runs over the host's own client: it is catalog
   // management with the user's own per-origin token, distinct from the
@@ -269,6 +280,7 @@ function FanoutHostGroup({
               workspace={workspace}
               generation={generation}
               sortBy={sortBy}
+              foldWorking={foldWorking}
               onOpenHostSession={onOpenHostSession}
               onRemoveWorkspace={removal.request}
             />
@@ -302,17 +314,20 @@ function LiveHostWorkspace({
   workspace,
   generation,
   sortBy,
+  foldWorking = false,
   onOpenHostSession,
   onRemoveWorkspace,
 }: {
   origin: string;
   workspace: DaemonWorkspaceCapability;
   generation: number;
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+  sortBy?: SessionSort;
+  foldWorking?: boolean;
   onOpenHostSession?: OpenHostSessionHandler;
   onRemoveWorkspace?: (workspace: DaemonWorkspaceCapability) => void;
 }) {
   const { t } = useI18n();
+  const { isTouchActions } = useTouchSidebarActions();
   const openSession = (session: DaemonSessionSummary) => {
     if (onOpenHostSession) {
       onOpenHostSession(origin, session.sessionId, workspace.cwd);
@@ -336,6 +351,7 @@ function LiveHostWorkspace({
       loadErrorLabel={t('sidebar.loadFailed')}
       untitledSessionLabel={t('sidebar.untitledSession')}
       sortBy={sortBy}
+      foldWorking={foldWorking}
       organizationEnabled={false}
       channelGroupingEnabled={false}
       ungroupedLabel={t('sidebar.groupUngrouped')}
@@ -347,6 +363,7 @@ function LiveHostWorkspace({
                 workspace={workspace}
                 actions={{ remove: () => onRemoveWorkspace(workspace) }}
                 triggerClassName={sectionStyles.workspaceHeaderAction}
+                touchFriendly={isTouchActions}
               />
             )
           : undefined

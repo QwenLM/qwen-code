@@ -47,6 +47,7 @@ export type ConversationScreen = 'prompt' | 'transcript';
 
 export interface ModelNextActionSuggestions {
   id: number;
+  sessionId?: string;
   promptId: string;
   items: readonly string[];
 }
@@ -136,6 +137,7 @@ export interface UIState {
   currentWittyPhrase: string | undefined;
   conversationKey: number;
   conversationScreen: ConversationScreen;
+  showAllInTranscript?: boolean;
   activeHooks: ActiveHook[];
   messageQueue: string[];
   queueErrorMessage: string | null;
@@ -173,7 +175,6 @@ export interface UIState {
   updateInfo: UpdateObject | null;
   extensionsUpdateState: Map<string, ExtensionUpdateState>;
   activeShellId: number | undefined;
-  showDebugProfiler: boolean;
   showFullTodos: boolean;
   customDialog: React.ReactNode | null;
   fullScreenDialog: React.ReactNode | null;

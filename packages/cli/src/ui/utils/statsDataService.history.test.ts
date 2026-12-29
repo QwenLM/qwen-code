@@ -9,12 +9,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { SessionMetrics } from '@qwen-code/qwen-code-core';
+import { localDateKey } from '@qwen-code/qwen-code-core/services/usage-dashboard-service.js';
 import {
-  localDateKey,
   loadUsageHistory,
   persistSessionUsage,
   _resetReplayCacheForTest,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/usageHistoryService.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   loadStatsData,

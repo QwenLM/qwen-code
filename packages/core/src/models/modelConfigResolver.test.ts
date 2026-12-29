@@ -918,3 +918,30 @@ describe('Qwen Subscription model resolution', () => {
     expect(result.sources['timeout'].envKey).toBe('QWEN_CODE_API_TIMEOUT_MS');
   });
 });
+
+describe('resolveModelConfig baseUrl context window gating (#13415)', () => {
+  it('uses the 256K Qwen family window instead of commercial 1M for local OpenAI-compatible endpoints', () => {
+    const localResult = resolveModelConfig({
+      authType: AuthType.USE_OPENAI,
+      cli: {
+        model: 'Qwen/Qwen3.6-35B-A3B-Q4_K_M',
+        baseUrl: 'http://127.0.0.1:8080/v1',
+        apiKey: 'local-key',
+      },
+      env: {},
+    });
+    expect(localResult.config.contextWindowSize).toBe(262_144);
+    expect(localResult.sources['contextWindowSize'].kind).toBe('computed');
+
+    const dashscopeResult = resolveModelConfig({
+      authType: AuthType.USE_OPENAI,
+      cli: {
+        model: 'qwen3.7-plus',
+        baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        apiKey: 'dashscope-key',
+      },
+      env: {},
+    });
+    expect(dashscopeResult.config.contextWindowSize).toBe(1_000_000);
+  });
+});

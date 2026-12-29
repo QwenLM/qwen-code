@@ -52,7 +52,6 @@ class HarnessCoordinatorEventIngestTest {
 
     @Test
     void handsAFreshSubmissionToTheHarnessWithoutOpeningAStream() {
-        when(harness.supportsEventIngest()).thenReturn(true);
         when(ingestSubmit()).thenReturn(new Admission(4, "epoch-1"));
         when(store.recordAdmissionHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(), eq("epoch-1"),
                 eq(4L), eq("harness:boot-1"), any(Duration.class))).thenReturn(true);
@@ -64,12 +63,10 @@ class HarnessCoordinatorEventIngestTest {
         verify(store, never()).recordAdmission(anyString(), anyString(), anyString(), anyString(), anyString(),
                 anyLong());
         verify(store, never()).releaseTurnLease(anyString(), anyString(), anyString(), anyString());
-        verify(harness, never()).stream(anyString(), anyString(), anyLong(), anyString());
     }
 
     @Test
     void cancelsAndHandsOffATurnCancelledBeforeAdmissionThroughThePullHolder() {
-        when(harness.supportsEventIngest()).thenReturn(true);
         when(harness.pullHolderBoot("tenant", "session")).thenReturn("boot-1");
         when(ingestSubmit()).thenReturn(new Admission(4, "epoch-1"));
         when(store.findTurn("tenant", "session", "turn"))
@@ -86,12 +83,10 @@ class HarnessCoordinatorEventIngestTest {
                 eq("harness:boot-1"), eq(Duration.ofSeconds(60)));
         verify(harness).pushEvents(eq("tenant"), eq("session"), eq("boot-1"), eq("turn"), eq("prompt"), eq("epoch-1"),
                 eq(4L), anyLong());
-        verify(harness, never()).stream(anyString(), anyString(), anyLong(), anyString());
     }
 
     @Test
-    void neverFallsBackToStreamWhenIngestIsSupportedWithoutAPullHolder() {
-        when(harness.supportsEventIngest()).thenReturn(true);
+    void retriesViaPlacementWaitWhenNoPullHolderRemainsAfterAdmission() {
         when(harness.pullHolderBoot("tenant", "session")).thenReturn(null);
         when(ingestSubmit()).thenReturn(new Admission(4, "epoch-1"));
         when(store.findTurn("tenant", "session", "turn"))
@@ -100,25 +95,9 @@ class HarnessCoordinatorEventIngestTest {
         dispatch();
 
         verify(harness).cancel("tenant", "session");
-        verify(harness, never()).stream(anyString(), anyString(), anyLong(), anyString());
-    }
-
-    @Test
-    void streamsOnlyWhenIngestIsUnsupported() {
-        when(harness.supportsEventIngest()).thenReturn(false);
-        when(harness.submit("tenant", "session", "prompt", INPUT, DIGEST)).thenReturn(new Admission(4, "epoch-1"));
-        when(store.findTurn("tenant", "session", "turn"))
-                .thenReturn(Optional.of(claimed), Optional.of(turn("RUNNING", "epoch-1", 4L)));
-        when(harness.stream("tenant", "session", 4, "epoch-1")).thenThrow(new IllegalStateException("stop"));
-
-        dispatch();
-
-        verify(store).recordAdmission(eq("tenant"), eq("session"), eq("turn"), anyString(), eq("epoch-1"), eq(4L));
-        verify(store, never()).recordAdmissionHandOff(anyString(), anyString(), anyString(), anyString(),
-                anyString(), anyLong(), anyString(), any(Duration.class));
-        verify(harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString(), anyString(),
-                any(BooleanSupplier.class));
-        verify(harness).stream("tenant", "session", 4, "epoch-1");
+        verify(store).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"), anyString(), anyLong(), eq(true));
+        verify(harness, never()).pushEvents(anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyLong(), anyLong());
     }
 
     @Test
@@ -128,7 +107,6 @@ class HarnessCoordinatorEventIngestTest {
         AtomicBoolean renews = new AtomicBoolean(true);
         when(store.renewTurn(eq("tenant"), eq("session"), eq("turn"), anyString(), any(Duration.class)))
                 .thenAnswer(invocation -> renews.get());
-        when(harness.supportsEventIngest()).thenReturn(true);
         List<Boolean> leased = new CopyOnWriteArrayList<>();
         when(ingestSubmit()).thenAnswer(invocation -> {
             BooleanSupplier lease = invocation.getArgument(6);
@@ -159,7 +137,7 @@ class HarnessCoordinatorEventIngestTest {
     }
 
     private void dispatch(ManagedAgentProperties properties) {
-        HarnessCoordinator coordinator = new HarnessCoordinator(store, harness, new HarnessEventProjector(),
+        HarnessCoordinator coordinator = new HarnessCoordinator(store, harness,
                 mock(RuntimeWarmer.class), CoordinatorTestSupport.directExecutor(), Clock.systemUTC(),
                 properties);
         try {

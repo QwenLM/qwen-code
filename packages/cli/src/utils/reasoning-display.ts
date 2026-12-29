@@ -4,17 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
-import type { SubscriptionThinkingStrength } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
-
-export function formatReasoningEffortBudget(
-  effort: ReasoningEffort,
-  thinkingStrength?: SubscriptionThinkingStrength,
-): string | undefined {
-  const budget = thinkingStrength?.find(
-    (entry) => entry.level === effort,
-  )?.budget_tokens;
-  return budget === undefined
-    ? undefined
-    : `${budget.toLocaleString('en-US')} tokens`;
-}
+// Moved to the serve package (#19476); the old path keeps working for its
+// importers. Mock the module at its new path.
+export * from '@qwen-code/serve/support/utils/reasoning-display.js';

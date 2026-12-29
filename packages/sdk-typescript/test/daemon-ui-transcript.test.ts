@@ -1,14 +1,65 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  appendLocalUserTranscriptMessage,
   createDaemonTranscriptState,
+  estimateDaemonTranscriptBlockBytes,
   findDaemonRewindUserBlock,
   reduceDaemonTranscriptEvents,
   selectUnrecognizedDiagnostics,
   UNRECOGNIZED_DIAGNOSTICS_LIMIT,
+  updateLocalUserTranscriptMessage,
 } from '../src/daemon/ui/transcript.js';
 import type { DaemonUiEvent } from '../src/daemon/ui/types.js';
 import { matchTurnEvent } from '../src/daemon/DaemonClient.js';
 import { normalizeDaemonEvent } from '../src/daemon/ui/normalizer.js';
+
+describe('MCP cancellation', () => {
+  it.each([
+    [true, true, 'cancelled'],
+    [true, false, 'failed'],
+    [false, true, 'cancelled'],
+    [false, false, 'failed'],
+  ] as const)(
+    'prompt first %s, cancelled result %s yields %s',
+    (promptFirst, wasCancelled, expected) => {
+      const frame = (status: string) =>
+        normalizeDaemonEvent({
+          v: 1,
+          type: 'session_update',
+          data: {
+            update: {
+              sessionUpdate:
+                status === 'failed' ? 'tool_call_update' : 'tool_call',
+              toolCallId: 'call',
+              status,
+              _meta: {
+                toolName: 'mcp__browser__click',
+                ...(status === 'failed' && wasCancelled
+                  ? { wasCancelled }
+                  : {}),
+              },
+              rawOutput: { status: 'cancelled' },
+            },
+          },
+        });
+      const stop = normalizeDaemonEvent({
+        v: 1,
+        type: 'prompt_cancelled',
+        data: {},
+      });
+      expect(stop[0]?.type).toBe('prompt.cancelled');
+      const result = frame('failed');
+      const state = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState(),
+        [
+          ...frame('in_progress'),
+          ...(promptFirst ? [...stop, ...result] : [...result, ...stop]),
+        ],
+      );
+      expect(state.blocks[0]).toMatchObject({ kind: 'tool', status: expected });
+    },
+  );
+});
 
 describe('daemon transcript rewind', () => {
   it('projects a Stop hook notice outside the assistant answer and its branch anchor', () => {
@@ -1442,7 +1493,7 @@ describe('tool name carried only by the lifecycle metadata', () => {
     expect(completed.blocks[0]).toMatchObject({
       kind: 'tool',
       toolName: 'read_file',
-      title: 'read_file',
+      title: 'Tool',
       status: 'completed',
     });
   });
@@ -1482,8 +1533,12 @@ describe('tool name carried only by the lifecycle metadata', () => {
     const parked = Object.keys(state.pendingToolNameByCallId);
     expect(parked).toHaveLength(256);
     // Oldest first: `call-0` is evicted, the newest entry survives.
-    expect(state.pendingToolNameByCallId['call-0']).toBeUndefined();
-    expect(state.pendingToolNameByCallId['call-256']).toBe('read_file');
+    expect(
+      state.pendingToolNameByCallId[JSON.stringify([null, 'call-0'])],
+    ).toBeUndefined();
+    expect(
+      state.pendingToolNameByCallId[JSON.stringify([null, 'call-256'])],
+    ).toBe('read_file');
     // Parking a name must never create a card on its own.
     expect(state.blocks).toHaveLength(0);
   });
@@ -1666,5 +1721,95 @@ describe('incremental trimmed tool and permission eviction', () => {
     expect(fast.toolBlockByCallId['call-c']).toBe('__trimmed_tool_block__');
     expect(fast.toolBlockByCallId['plan-1']).not.toBe('__trimmed_tool_block__');
     expect(fast.toolBlockByCallId).toEqual(oracle.toolBlockByCallId);
+  });
+});
+
+describe('updateLocalUserTranscriptMessage', () => {
+  it('replaces files on an existing local user block and adjusts retainedBytes', () => {
+    const seed = createDaemonTranscriptState();
+    const withUser = appendLocalUserTranscriptMessage(seed, 'hello', {
+      files: [
+        {
+          name: 'a.txt',
+          mimeType: 'text/plain',
+          text: 'hi',
+          data: new Blob(['hi']),
+        },
+      ],
+    });
+    const blockId = withUser.blocks[0]!.id;
+    const beforeBytes = withUser.retainedBytes;
+    const updated = updateLocalUserTranscriptMessage(withUser, blockId, {
+      files: [
+        {
+          name: 'a.txt',
+          mimeType: 'text/plain',
+          text: 'hi',
+          attachmentId: 'att-1',
+        },
+      ],
+    });
+    expect(updated).not.toBe(withUser);
+    expect(updated.blocks[0]).toMatchObject({
+      kind: 'user',
+      text: 'hello',
+      files: [
+        {
+          name: 'a.txt',
+          mimeType: 'text/plain',
+          text: 'hi',
+          attachmentId: 'att-1',
+        },
+      ],
+    });
+    expect(
+      (updated.blocks[0] as { files?: Array<{ data?: unknown }> }).files?.[0]
+        ?.data,
+    ).toBeUndefined();
+    const expectedDelta =
+      estimateDaemonTranscriptBlockBytes(updated.blocks[0]!) -
+      estimateDaemonTranscriptBlockBytes(withUser.blocks[0]!);
+    expect(updated.retainedBytes).toBe(beforeBytes + expectedDelta);
+    expect(withUser.blocks[0]).toMatchObject({
+      files: [
+        {
+          name: 'a.txt',
+          mimeType: 'text/plain',
+          text: 'hi',
+          data: expect.any(Blob),
+        },
+      ],
+    });
+  });
+
+  it('returns the same state when blockId is missing or not a user block', () => {
+    const seed = createDaemonTranscriptState();
+    const withUser = appendLocalUserTranscriptMessage(seed, 'hello');
+    expect(
+      updateLocalUserTranscriptMessage(withUser, 'missing', { files: [] }),
+    ).toBe(withUser);
+    const withAssistant = reduceDaemonTranscriptEvents(withUser, [
+      { type: 'assistant.text.delta', text: 'reply' },
+    ]);
+    const assistantId = withAssistant.blocks.find(
+      (b) => b.kind === 'assistant',
+    )!.id;
+    expect(
+      updateLocalUserTranscriptMessage(withAssistant, assistantId, {
+        files: [],
+      }),
+    ).toBe(withAssistant);
+  });
+
+  it('clears files when patch.files is an empty array', () => {
+    const seed = createDaemonTranscriptState();
+    const withUser = appendLocalUserTranscriptMessage(seed, 'hello', {
+      files: [{ name: 'a.txt', mimeType: 'text/plain', text: 'hi' }],
+    });
+    const blockId = withUser.blocks[0]!.id;
+    const cleared = updateLocalUserTranscriptMessage(withUser, blockId, {
+      files: [],
+    });
+    expect((cleared.blocks[0] as { files?: unknown }).files).toBeUndefined();
   });
 });

@@ -1743,7 +1743,7 @@ describe('App session callbacks', () => {
       const second = deferred<{ stopReason: 'end_turn' }>();
       mockSessionActions.sendPrompt.mockReturnValueOnce(second.promise);
       await act(async () => compress.click());
-      expect(panel.textContent).toContain('Compressing…');
+      expect(panel.textContent).toContain('Compressing context…');
       expect(panel.querySelector('[class*="percentage"]')?.textContent).toBe(
         '90.0%',
       );
@@ -1763,7 +1763,7 @@ describe('App session callbacks', () => {
       );
       expect(panel.querySelector('[role="alert"]')?.textContent).toContain(
         outcome === 'failed'
-          ? 'Compression failed. You can try again.'
+          ? 'Compression failed: second compression failed'
           : 'Compression completed, but usage could not be refreshed.',
       );
       expect(
@@ -1776,8 +1776,8 @@ describe('App session callbacks', () => {
       mockSessionActions.sendPrompt.mockReturnValueOnce(retry.promise);
       await act(async () => compress.click());
       expect(panel.querySelector('[role="alert"]')).toBeNull();
-      expect(panel.querySelector('[role="status"]')?.textContent).toBe(
-        'Compressing…',
+      expect(panel.querySelector('[role="status"]')?.textContent).toContain(
+        'Compressing context…',
       );
       await act(async () => retry.resolve({ stopReason: 'cancelled' }));
       expect(panel.querySelector('[role="status"]')?.textContent).toBe(
@@ -1889,7 +1889,7 @@ describe('App session callbacks', () => {
       );
       expect(document.body.textContent).toContain(
         outcome === 'failed'
-          ? 'Compression failed.'
+          ? 'Compression failed: compression failed'
           : outcome === 'cancelled'
             ? 'Cancellation requested. Refresh to check current usage.'
             : '30.0%',
@@ -1951,7 +1951,7 @@ describe('App session callbacks', () => {
           silent: true,
           syncCounters: true,
         });
-        expect(document.body.textContent).not.toContain('Compression failed.');
+        expect(document.body.textContent).not.toContain('Compression failed');
       }
     },
   );
@@ -2008,7 +2008,7 @@ describe('App session callbacks', () => {
       });
       expect(document.body.textContent).toContain(
         outcome === 'failed'
-          ? 'Compression failed.'
+          ? 'Compression failed: compression failed'
           : 'Compression completed, but usage could not be refreshed.',
       );
       const splitProps = { ...props, splitSessionIds: ['session-1'] };

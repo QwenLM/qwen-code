@@ -1,8 +1,10 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AuthorizeLifecycleRequest;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 
 import javax.sql.DataSource;
 
@@ -13,24 +15,19 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@Execution(ExecutionMode.SAME_THREAD)
 class JournalLockContractMySqlIT extends JournalLockContractTest {
-    private IsolatedManagedSchemaMySqlTestDatabase database;
+    @RegisterExtension
+    static final ManagedSchemaMySqlDatabase database = new ManagedSchemaMySqlDatabase();
 
     @Override
     protected DataSource dataSource() {
-        database = new IsolatedManagedSchemaMySqlTestDatabase();
-        return database.source();
-    }
-
-    @AfterEach
-    void closeDatabase() {
-        if (database != null) {
-            database.close();
-        }
+        return database.initializedSource();
     }
 
     @Test
-    void readOnlyAuthorizationAndApprovalDoNotWaitOnLockedSessionHeadOrConfigRows() throws Exception {
+    void readOnlyAuthorizationApprovalAndEmptyClaimCheckDoNotWaitOnLockedSessionHeadOrConfigRows()
+            throws Exception {
         var jdbc = new ManagedSchemaJdbcTemplate(trace);
         jdbc.update("UPDATE ma_session SET agent_id = 'qwen-code', workspace_id = 'workspace' WHERE tenant_id = ?",
                 TENANT);
@@ -55,6 +52,9 @@ class JournalLockContractMySqlIT extends JournalLockContractTest {
                         () -> proxy.approvalSelection(TENANT, SESSION, TOKEN, request))
                         .get(5, TimeUnit.SECONDS);
                 assertThat(selection).containsEntry("mode", "yolo").containsEntry("revision", 0L);
+                assertThat(CompletableFuture.supplyAsync(
+                        () -> proxy.ordinaryClaimFindsNothing(TENANT, SESSION, TOKEN, request))
+                        .get(5, TimeUnit.SECONDS)).isTrue();
             } finally {
                 holder.rollback();
             }

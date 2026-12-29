@@ -101,9 +101,8 @@ const LEGACY_TOOL_NAMES: ReadonlyMap<string, string | undefined> = new Map([
   ['LspTool', undefined],
   ['autofix_pr', undefined],
   ['AutofixPr', undefined],
-  ['create_sub_session', undefined],
-  ['CreateSubSession', undefined],
-  ['CreateSubSessionTool', undefined],
+  ['CreateSubSession', 'create_sub_session'],
+  ['CreateSubSessionTool', 'create_sub_session'],
   ['team_create', undefined],
   ['TeamCreate', undefined],
   ['team_delete', undefined],
@@ -136,6 +135,8 @@ const LEGACY_TOOL_NAMES: ReadonlyMap<string, string | undefined> = new Map([
   ['ProposeGoalTool', undefined],
   ['display_image', undefined],
   ['DisplayImage', undefined],
+  ['prune_tool_result', undefined],
+  ['PruneToolResult', undefined],
   ['omni_downsample_image', undefined],
   ['DownsampleImage', undefined],
   ['omni_downscale_video', undefined],
@@ -168,6 +169,23 @@ const LEGACY_TOOL_NAMES: ReadonlyMap<string, string | undefined> = new Map([
   ['RecallMediaMemory', undefined],
 ]);
 
+/** Settings paths that name tools by rule (`Name` or `Name(specifier)`). */
+export const LEGACY_TOOL_RULE_LISTS = [
+  ['permissions', 'allow'],
+  ['permissions', 'ask'],
+  ['permissions', 'deny'],
+  ['tools', 'core'],
+  ['tools', 'exclude'],
+] as const;
+
+/** Hook events whose matcher is tested against a tool name. */
+export const LEGACY_TOOL_HOOK_EVENTS = [
+  'PreToolUse',
+  'PostToolUse',
+  'PostToolUseFailure',
+  'PermissionRequest',
+] as const;
+
 /** Each 0.28 name with its new name, if any. */
 export const LEGACY_TOOL_ENTRIES: ReadonlyArray<
   readonly [string, string | undefined]
@@ -184,4 +202,83 @@ export function describeLegacyToolName(rule: string): string | undefined {
   return replacement
     ? `\`${name}\` is a 0.28 tool name; use \`${replacement}\` instead.`
     : `\`${name}\` is a 0.28 tool name and is not supported in this version.`;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// The kernel tests a matcher as an unanchored regular expression against tool
+// names, or by exact name when it is not one. A 0.28 name is reported when the
+// matcher matches all of it but not the tool that replaced it, or, for a
+// removed tool, no current tool at all. So `search` (an MCP tool) passes, as it
+// matches only part of `grep_search`, and `^(run_shell_command|Bash)$` passes,
+// as it still fires on Bash.
+function describeLegacyMatcherWithBuiltins(
+  matcher: string,
+  builtinToolNames: readonly string[],
+): string[] {
+  let regex: RegExp;
+  let whole: RegExp;
+  try {
+    regex = new RegExp(matcher);
+    whole = new RegExp(`^(?:${matcher})$`);
+  } catch {
+    const problem = describeLegacyToolName(matcher);
+    return problem ? [problem] : [];
+  }
+  const matchesCurrent = builtinToolNames.some((tool) => regex.test(tool));
+  return LEGACY_TOOL_ENTRIES.filter(
+    ([name, replacement]) =>
+      whole.test(name) &&
+      (replacement ? !regex.test(replacement) : !matchesCurrent),
+  ).map(([name]) => {
+    const problem = describeLegacyToolName(name)!;
+    // `Task`, `Shell` and `Goal` also match current tools, which a new
+    // matcher may mean.
+    const sharing = builtinToolNames.filter((tool) => tool.includes(name));
+    return sharing.length > 0
+      ? `${problem} To match ${sharing.map((tool) => `\`${tool}\``).join(', ')}, name ${sharing.length > 1 ? 'them' : 'it'} instead.`
+      : problem;
+  });
+}
+
+/**
+ * Lists every place in one settings layer that names a 0.28 tool, given the
+ * current builtin tool names (or a strict subset for a core-free superset gate).
+ */
+export function findLegacyToolNamesInSettingsWithBuiltins(
+  settings: unknown,
+  builtinToolNames: readonly string[],
+): string[] {
+  const problems: string[] = [];
+  if (!isPlainRecord(settings)) return problems;
+
+  for (const [section, key] of LEGACY_TOOL_RULE_LISTS) {
+    const parent = settings[section];
+    const rules = isPlainRecord(parent) ? parent[key] : undefined;
+    if (!Array.isArray(rules)) continue;
+    rules.forEach((rule, index) => {
+      if (typeof rule !== 'string') return;
+      const problem = describeLegacyToolName(rule);
+      if (problem) problems.push(`${section}.${key}[${index}]: ${problem}`);
+    });
+  }
+
+  const hooks = settings['hooks'];
+  if (!isPlainRecord(hooks)) return problems;
+  for (const event of LEGACY_TOOL_HOOK_EVENTS) {
+    const entries = hooks[event];
+    if (!Array.isArray(entries)) continue;
+    entries.forEach((entry, index) => {
+      if (!isPlainRecord(entry) || typeof entry['matcher'] !== 'string') return;
+      for (const problem of describeLegacyMatcherWithBuiltins(
+        entry['matcher'],
+        builtinToolNames,
+      )) {
+        problems.push(`hooks.${event}[${index}].matcher: ${problem}`);
+      }
+    });
+  }
+  return problems;
 }

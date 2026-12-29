@@ -15,6 +15,7 @@ import {
   getToolSummaryDescription,
   localizeToolDisplayName,
   sanitizeControlChars,
+  truncateText,
   TOOL_DISPLAY_NAMES,
 } from './toolFormatting';
 import { getTranslator } from '../../i18n';
@@ -147,6 +148,15 @@ describe('toolFormatting', () => {
       );
     });
 
+    it('escapes bidi marks while preserving joiners and zero-width formatting text', () => {
+      expect(sanitizeControlChars('a\u061cb\u200ec\u200fd')).toBe(
+        'a\\u061cb\\u200ec\\u200fd',
+      );
+      expect(sanitizeControlChars('👩\u200d💻')).toBe('👩\u200d💻');
+      expect(sanitizeControlChars('می\u200cخواهم')).toBe('می\u200cخواهم');
+      expect(sanitizeControlChars('a\u200bb\ufeffc')).toBe('a\u200bb\ufeffc');
+    });
+
     it('leaves ordinary text, tabs, and newlines untouched', () => {
       expect(sanitizeControlChars('git log --oneline')).toBe(
         'git log --oneline',
@@ -236,6 +246,15 @@ describe('toolFormatting', () => {
         '/workspace/project',
       ),
     ).toBe('pwd');
+  });
+
+  it('omits the plan placeholder but keeps descriptive tool titles', () => {
+    const plan = tool({ toolName: 'exit_plan_mode', title: 'Plan:' });
+    expect(getToolSummaryDescription(plan)).toBe('');
+    expect(getToolDescription({ ...plan, title: 'Plan: Add tests' })).toBe(
+      'Plan: Add tests',
+    );
+    expect(getToolDescription(tool({ title: 'Plan:' }))).toBe('Plan:');
   });
 
   it('names Generated UI calls by their card title', () => {
@@ -711,6 +730,7 @@ describe('toolFormatting', () => {
     it('translates known tool names in Chinese', () => {
       const t = getTranslator('zh-CN');
       expect(localizeToolDisplayName('todo_write', t)).toBe('任务清单');
+      expect(localizeToolDisplayName('exit_plan_mode', t)).toBe('确认执行计划');
       expect(localizeToolDisplayName('run_shell_command', t)).toBe('运行命令');
       expect(localizeToolDisplayName('read_file', t)).toBe('读取文件');
       expect(localizeToolDisplayName('agent', t)).toBe('智能体');
@@ -920,4 +940,10 @@ it('reports launch failure before the tool status catches up', () => {
       }),
     ),
   ).toBe('subagent.failed');
+});
+
+it('truncates text without splitting surrogate pairs', () => {
+  expect(truncateText(`${'a'.repeat(118)}😀tail`, 120)).toBe(
+    `${'a'.repeat(118)}😀t...`,
+  );
 });

@@ -17,6 +17,7 @@ const debugLogger = createDebugLogger('GIT_BRANCHES');
 const execFileAsync = promisify(execFile);
 
 const GIT_TIMEOUT_MS = 30_000;
+const GIT_MAX_BUFFER = 10 * 1024 * 1024;
 const MAX_RECENT_BRANCHES = 20;
 const MAX_REFLOG_ENTRIES = 200;
 
@@ -108,6 +109,7 @@ export const GIT_METADATA_RESTORE_KEYS = [
   'GIT_COMMITTER_DATE',
   'GIT_SSL_CAINFO',
   'GIT_SSL_CAPATH',
+  'GIT_CEILING_DIRECTORIES',
 ] as const;
 const GIT_METADATA_KEYS = new Set(
   GIT_METADATA_RESTORE_KEYS.map((key) => key.toLowerCase()),
@@ -285,7 +287,7 @@ export function runGitCapture(
   cwd: string,
   args: string[],
   env?: Readonly<Record<string, string | undefined>>,
-  maxBuffer: number = 10 * 1024 * 1024,
+  maxBuffer: number = GIT_MAX_BUFFER,
 ): Promise<{ stdout: string; stderr: string }> {
   return execFileAsync('git', args, {
     cwd,
@@ -308,31 +310,38 @@ export function runGit(
 
 const SEPARATOR = '\x00';
 
-const BRANCH_AND_TAG_FORMAT =
-  '%(refname)%00%(refname:short)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(committerdate:unix)%00%(subject)%00%(symref)%00%(push:short)%00%(push:track,nobracket)%00%(creatordate:unix)';
+const LOCAL_BRANCH_FORMAT =
+  '%(refname)%00%(refname:short)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(committerdate:unix)%00%(subject)%00%(symref)%00%(push:short)%00%(push:track,nobracket)%00';
+
+// Remote branches and tags never have HEAD, upstream, or push tracking info in
+// Git; omitting those atoms avoids evaluating tracking fields across thousands
+// of remote/tag refs while keeping the exact 11-field NUL layout for parsing.
+const REMOTE_AND_TAG_FORMAT =
+  '%(refname)%00%(refname:short)%00%00%00%00%(committerdate:unix)%00%(subject)%00%(symref)%00%00%00%(creatordate:unix)';
 
 const COMBINED_REFS_MAX_BUFFER = 32 * 1024 * 1024;
 
 /**
  * List all local branches, remote branches, tags, and recent branches for
- * the repository at `cwd`. Uses a single `git for-each-ref` call across
- * heads, remotes, and tags plus `git reflog` for recency.
+ * the repository at `cwd`. Runs local-branch tracking and remote/tag ref
+ * listing in parallel alongside `git reflog` for recency.
  */
 export async function fetchGitBranches(
   cwd: string,
   env?: Readonly<Record<string, string | undefined>>,
 ): Promise<GitBranchesResult> {
-  // Single defining probe across local branches, remote branches, and tags:
-  // fails fast with git's "not a git repository" error outside a repo and
-  // collapses four subprocesses (`rev-parse` + three `for-each-ref` calls)
-  // into one.
-  const [refsRaw, reflogRaw] = await Promise.all([
+  const [localRaw, remoteAndTagsRaw, reflogRaw] = await Promise.all([
+    runGit(
+      cwd,
+      ['for-each-ref', `--format=${LOCAL_BRANCH_FORMAT}`, 'refs/heads/'],
+      env,
+      COMBINED_REFS_MAX_BUFFER,
+    ),
     runGit(
       cwd,
       [
         'for-each-ref',
-        `--format=${BRANCH_AND_TAG_FORMAT}`,
-        'refs/heads/',
+        `--format=${REMOTE_AND_TAG_FORMAT}`,
         'refs/remotes/',
         'refs/tags/',
       ],
@@ -346,6 +355,10 @@ export async function fetchGitBranches(
     ).catch(() => ''),
   ]);
 
+  const refsRaw =
+    localRaw && remoteAndTagsRaw
+      ? `${localRaw}\n${remoteAndTagsRaw}`
+      : localRaw || remoteAndTagsRaw;
   const { local, remote, tags, headFromRefs } = parseForEachRefOutput(refsRaw);
 
   let head = headFromRefs ?? '';
@@ -1135,6 +1148,111 @@ interface StashRestore {
   output: string;
 }
 
+async function applyAutoStash(
+  cwd: string,
+  sha: string,
+  env?: Readonly<Record<string, string | undefined>>,
+): Promise<void> {
+  const git = (...args: string[]) => runGit(cwd, args, env);
+  const [base, staged] = (
+    await git('rev-parse', `${sha}^1^{tree}`, `${sha}^2^{tree}`)
+  )
+    .trim()
+    .split('\n');
+  // Even with a private index, stash apply --index runs a reset that
+  // changes ORIG_HEAD and the HEAD reflog. Restore the two trees separately.
+  const apply = ['-c', 'stash.index=false', 'stash', 'apply', '--quiet', sha];
+  if (base === staged) {
+    await git(...apply);
+    return;
+  }
+
+  // Hold Git's index lock across the check and the replacement so a
+  // concurrent git add cannot be overwritten.
+  const index = (
+    await git('rev-parse', '--path-format=absolute', '--git-path', 'index')
+  ).trimEnd();
+  const lock = `${index}.lock`;
+  await fs.promises.copyFile(index, lock, fs.constants.COPYFILE_EXCL);
+  let conflict: unknown;
+  try {
+    const changed = await git(
+      'diff-index',
+      '--cached',
+      '--name-only',
+      '--ignore-submodules=none',
+      'HEAD',
+      '--',
+    );
+    if (changed) throw new Error('the index changed after the auto-stash');
+
+    const withIndex = (...args: string[]) =>
+      execFileAsync('git', args, {
+        cwd,
+        env: { ...gitEnv(env), GIT_INDEX_FILE: lock },
+        timeout: GIT_TIMEOUT_MS,
+        maxBuffer: GIT_MAX_BUFFER,
+      });
+    const mergeBase = `${sha}^1`;
+    const sides = ['HEAD', `${sha}^2`];
+    let indexTree: string;
+    try {
+      indexTree = await git(
+        'merge-tree',
+        '--write-tree',
+        `--merge-base=${mergeBase}`,
+        ...sides,
+      );
+    } catch (err) {
+      // Git before 2.40 rejects --merge-base. Only accept merges that
+      // need no file-level conflict resolution on those versions.
+      if (exitCode(err) !== 129) throw err;
+      await withIndex(
+        'read-tree',
+        '-i',
+        '-m',
+        '--trivial',
+        '--aggressive',
+        mergeBase,
+        ...sides,
+      );
+      indexTree = (await withIndex('write-tree')).stdout;
+      await fs.promises.copyFile(index, lock);
+    }
+
+    // A merge resolved to HEAD can still be waiting for its commit.
+    await refuseOperationInProgress(cwd, env, 'restore staged changes');
+    try {
+      await withIndex(...apply);
+    } catch (err) {
+      // Keep unmerged entries so commit-all cannot stage conflict markers.
+      // A quiet probe avoids buffering every conflict in a large merge.
+      const unmerged = await withIndex(
+        'diff-index',
+        '--cached',
+        '--quiet',
+        '--diff-filter=U',
+        'HEAD',
+        '--',
+      ).then(
+        () => false,
+        (probeError: unknown) => {
+          if (exitCode(probeError) !== 1) throw probeError;
+          return true;
+        },
+      );
+      if (!unmerged) throw err;
+      conflict = err;
+    }
+    if (!conflict) await withIndex('read-tree', '-i', '-m', indexTree.trim());
+    await fs.promises.rename(lock, index);
+  } catch (err) {
+    await fs.promises.rm(lock, { force: true });
+    throw err;
+  }
+  if (conflict) throw conflict;
+}
+
 /**
  * Restore and drop the auto-stash by identity. Never `stash pop`: it takes
  * whatever sits on top of `refs/stash`, which the user's terminal may have
@@ -1155,9 +1273,25 @@ async function restoreStash(
   // the pull's own output; keep the restore silent unless something is off.
   let output = '';
   try {
-    await runGit(cwd, ['stash', 'apply', sha], env);
+    await applyAutoStash(cwd, sha, env);
   } catch (err) {
-    return { restored: false, output: gitDetail(err) };
+    // --quiet also suppresses conflict messages. Both apply paths leave
+    // the unmerged entries in the real index by the time we get here.
+    output = gitDetail(err);
+    const e = err as { stdout?: string; stderr?: string };
+    if (exitCode(err) === 1 && !e.stdout && !e.stderr) {
+      try {
+        const paths = await runGit(
+          cwd,
+          ['diff', '--cached', '--name-only', '--diff-filter=U', '--'],
+          env,
+        );
+        if (paths) output = `CONFLICT: ${paths.trimEnd()}`;
+      } catch (listError) {
+        output = `stash apply failed and unmerged paths could not be listed:\n${gitDetail(listError)}`;
+      }
+    }
+    return { restored: false, output };
   }
   let entries: StashEntry[];
   try {

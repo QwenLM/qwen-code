@@ -134,14 +134,18 @@ describe('coreTools snapshots', () => {
     const description = getActivateSkillDeclaration().description;
 
     expect(description).toContain(
-      'Available skills appear in system-reminder messages with one-line descriptions',
+      'Available skills appear in a system-reminder listing with one-line descriptions',
     );
     expect(description).toContain('call this tool first');
     expect(description).toContain(
-      'Only invoke skills from the available listing',
+      'Only names from the listing (or that the user typed explicitly) are valid.',
     );
     expect(description).not.toContain('BLOCKING REQUIREMENT');
-    expect(description).not.toContain('Directory-scoped skills');
-    expect(description).not.toContain('task notification');
+    expect(description).toContain(
+      'Directory-scoped skills are listed with a path prefix (`apps/web:deploy`)',
+    );
+    expect(description).toContain(
+      'its result arrives later as a task notification',
+    );
   });
 });

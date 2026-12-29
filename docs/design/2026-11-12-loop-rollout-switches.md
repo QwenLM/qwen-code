@@ -2,7 +2,7 @@
 
 [English](2026-11-12-loop-rollout-switches.md) | [简体中文](2026-11-12-loop-rollout-switches.zh-CN.md)
 
-- **Status**: slice 1 (nightly legs) merged as #17050; slice 2 (per-surface defaults) merged as #17055, its schema-default step done with the headless default flip; slice 3 not started; slice 4 delivered by #17172.
+- **Status**: slice 1 (nightly legs) merged as #17050; slice 2 (per-surface defaults) merged as #17055, its schema-default step done with the headless default flip; slice 3 merged as #17256; slice 4 delivered by #17172. #17045 block K has since removed both switches, their per-surface defaults and slice 3's loop visibility: headless, ACP, both TUIs and AgentCore run on the kernel, and speculation and the Hosted Harness send their model round through the shared loop.
 - **Tracker**: #17045, block B. The ladder, the rollout rules and the capability ledger belong to the unified-loop design (`2026-10-23-unified-agent-loop.md`), the event-bus design (`2026-11-11-event-bus-agent-loop.md`) and block A of #17045; this document designs only the switch mechanics and signals that block B owns.
 - **Checked at**: upstream `acc07c2eb0` (2026-11-12).
 

@@ -10,6 +10,7 @@ import { act, forwardRef, useImperativeHandle } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { DAEMON_APPROVAL_MODES } from '../test/sidebarHarness';
 import { I18nProvider } from '../i18n';
+import { TOUCH_SIDEBAR_MEDIA_QUERY } from './sidebar/use-touch-sidebar-actions';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -18,11 +19,14 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 // and the connection-loss Reconnect control, split out of the oversized
 // ChatPane suite with the same mock seams that suite uses.
 let connectionState: any;
+let latestChatEditorProps: any;
 let streamingStateValue: string;
 let pendingPermission: any;
 let blocksState: any[] = [];
 let messagesState: any[];
+let latestTranscriptProps: any;
 let sessionHasActivePromptValue: boolean;
+let paneWorkspaceContext: any;
 
 const loadSession = vi.fn(async () => {});
 const catalogController = {
@@ -55,6 +59,7 @@ const daemonActions = {
     usage: { totalTokens: 1200, contextWindowSize: 8192 },
   })),
   bindSessionPr: vi.fn(async () => ({ sessionId: 'sess-1', prs: [] })),
+  unbindSessionPr: vi.fn(async () => ({ sessionId: 'sess-1', prs: [] })),
 };
 const paneWorkspaceClient = {
   workspaceByCwd: vi.fn(() => ({
@@ -178,22 +183,35 @@ vi.mock('../monitorDetailsContext', async () => {
   };
 });
 
-vi.mock('./TranscriptViewport', () => ({
-  TranscriptViewport: forwardRef(function MockTranscriptViewport(
-    props: any,
-    ref: any,
-  ) {
-    useImperativeHandle(ref, () => ({
-      scrollToBottom: transcriptScrollToBottom,
-    }));
-    return (
-      <div data-testid="pane-messages">
-        {props.messages.length}
-        {props.tailContent}
-      </div>
-    );
-  }),
-}));
+vi.mock('./TranscriptViewport', async () => {
+  const { UserMessage } = await import('./messages/UserMessage');
+  return {
+    TranscriptViewport: forwardRef(function MockTranscriptViewport(
+      props: any,
+      ref: any,
+    ) {
+      latestTranscriptProps = props;
+      useImperativeHandle(ref, () => ({
+        scrollToBottom: transcriptScrollToBottom,
+      }));
+      return (
+        <div data-testid="pane-messages">
+          {props.messages.length}
+          {props.messages.map((message: any) =>
+            message?.sentFrom ? (
+              <UserMessage
+                key={message.id}
+                content={message.content}
+                sentFrom={message.sentFrom}
+              />
+            ) : null,
+          )}
+          {props.tailContent}
+        </div>
+      );
+    }),
+  };
+});
 
 vi.mock('./StreamingStatus', () => ({
   StreamingStatus: () => null,
@@ -248,7 +266,8 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
 });
 
 vi.mock('./ChatEditor', () => ({
-  ChatEditor: forwardRef(function MockChatEditor(_props: any, ref: any) {
+  ChatEditor: forwardRef(function MockChatEditor(props: any, ref: any) {
+    latestChatEditorProps = props;
     useImperativeHandle(ref, () => ({
       insertText: vi.fn(),
       focus: vi.fn(),
@@ -283,6 +302,16 @@ vi.mock('./messages/AskUserQuestion', () => ({
   ),
 }));
 
+vi.mock(
+  '../daemon/workspace/DaemonWorkspaceProvider',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('../daemon/workspace/DaemonWorkspaceProvider')
+    >()),
+    useOptionalDaemonWorkspace: () => paneWorkspaceContext,
+  }),
+);
+
 const { ChatPane } = await import('./ChatPane');
 
 let root: Root | null = null;
@@ -301,8 +330,10 @@ beforeEach(() => {
   streamingStateValue = 'idle';
   pendingPermission = null;
   blocksState = [];
+  latestTranscriptProps = undefined;
   messagesState = [{ id: 'm1', role: 'user', content: 'hi' }];
   sessionHasActivePromptValue = false;
+  paneWorkspaceContext = undefined;
   loadSession.mockReset();
   loadSession.mockResolvedValue(undefined);
   transcriptScrollToBottom.mockClear();
@@ -339,6 +370,41 @@ function rerender(props: Record<string, unknown> = {}): void {
 }
 
 describe('ChatPane split header and reconnect', () => {
+  it('deliberately omits user shell card actions in panes without shell dispatch', () => {
+    messagesState = [
+      {
+        id: 'sh1',
+        role: 'user_shell',
+        command: 'pwd',
+        output: '/w',
+        status: 'completed',
+        exitCode: 0,
+      },
+    ];
+    render();
+    expect(
+      latestTranscriptProps?.messages?.some(
+        (message: { role?: string }) => message.role === 'user_shell',
+      ),
+    ).toBe(true);
+    expect(latestTranscriptProps?.userShellActions).toBeUndefined();
+  });
+
+  it('shows the /compress argument hint on the daemon path', () => {
+    connectionState.commands = [
+      { name: 'compress', source: 'builtin-command' },
+    ];
+    render();
+    expect(
+      latestChatEditorProps.commands.find(
+        (c: { name: string }) => c.name === 'compress',
+      ),
+    ).toMatchObject({
+      argumentHint: '[focus instructions]',
+      autoSubmit: false,
+    });
+  });
+
   it('surfaces a connection-loss banner with a working Reconnect button that guards double-clicks and reports failures', async () => {
     let settleFirst!: () => void;
     let rejectFirst!: (err: Error) => void;
@@ -384,9 +450,9 @@ describe('ChatPane split header and reconnect', () => {
     expect(reconnect().textContent).toContain('Reconnecting…');
     // Disabling the focused button (and later unmounting the banner) must not
     // drop focus to <body>: it is parked on the pane instead.
-    expect(document.activeElement).toBe(
-      container!.querySelector('[data-testid="chat-pane"]'),
-    );
+    const pane = container!.querySelector('[data-testid="chat-pane"]');
+    expect(pane?.hasAttribute('data-web-shell-chat-pane')).toBe(true);
+    expect(document.activeElement).toBe(pane);
 
     // A second click while in-flight (even dispatched directly bypassing native
     // disabled filtering) must not race a duplicate loadSession call.
@@ -516,10 +582,303 @@ describe('ChatPane split header and reconnect', () => {
     expect(onOpenInChat).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the newest duplicate for the PR chip in binding order', () => {
+    render({
+      sessionSummary: {
+        sessionId: 's-duplicate-pr',
+        prs: [
+          {
+            number: 601,
+            url: 'https://github.com/o/r/pull/601',
+            state: 'open',
+          },
+          {
+            number: 602,
+            url: 'https://github.com/o/r/pull/602',
+            state: 'open',
+          },
+          {
+            number: 601,
+            url: 'https://github.com/o/r/pull/601/',
+            state: 'merged',
+          },
+        ],
+      },
+    });
+    expect(
+      container!.querySelector('[data-testid="pane-meta-pr"]')?.textContent,
+    ).toBe('#601');
+    expect(
+      container!.querySelector(
+        '[data-testid="pane-meta-pr"] svg.lucide-git-merge',
+      ),
+    ).not.toBeNull();
+  });
+
   it('omits the Open in chat button when onOpenInChat is not provided', () => {
     render();
     expect(
       container!.querySelector('[data-testid="pane-open-in-chat"]'),
     ).toBeNull();
+  });
+
+  describe('header SessionDetailsTooltip touch tap-to-inspect', () => {
+    let originalMatchMedia: typeof window.matchMedia;
+
+    beforeEach(() => {
+      originalMatchMedia = window.matchMedia;
+    });
+
+    afterEach(() => {
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    });
+
+    function installTouchMatchMedia(initialMatches: boolean) {
+      let coarseMatches = initialMatches;
+      const listeners = new Set<(event: MediaQueryListEvent) => void>();
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: vi.fn((query: string) => ({
+          matches: query === TOUCH_SIDEBAR_MEDIA_QUERY ? coarseMatches : false,
+          media: query,
+          addEventListener: (
+            _type: string,
+            cb: (event: MediaQueryListEvent) => void,
+          ) => {
+            if (query === TOUCH_SIDEBAR_MEDIA_QUERY) listeners.add(cb);
+          },
+          removeEventListener: (
+            _type: string,
+            cb: (event: MediaQueryListEvent) => void,
+          ) => {
+            if (query === TOUCH_SIDEBAR_MEDIA_QUERY) listeners.delete(cb);
+          },
+        })),
+      });
+      return {
+        setCoarse(next: boolean) {
+          coarseMatches = next;
+          for (const cb of listeners) {
+            cb({ matches: next } as MediaQueryListEvent);
+          }
+        },
+      };
+    }
+
+    const sessionSummary = {
+      sessionId: 'sess-touch-details-42',
+      createdAt: '2026-01-01T00:00:00Z',
+      workspaceCwd: '/work/touch-repo',
+      worktree: {
+        branch: 'feat/touch-header',
+        slug: 'touch-header',
+        path: '/work/touch-repo',
+      },
+      prs: [
+        {
+          number: 420,
+          url: 'https://github.com/o/r/pull/420',
+          state: 'open' as const,
+        },
+      ],
+    };
+
+    it('opens and toggles header session details on tap when pointer is coarse', () => {
+      installTouchMatchMedia(true);
+      render({
+        title: 'Touch Pane',
+        workspaceCwd: '/work/touch-repo',
+        sessionSummary,
+      });
+
+      const trigger = container!.querySelector<HTMLButtonElement>(
+        'button[data-web-shell-pane-title-trigger]',
+      );
+      expect(trigger).not.toBeNull();
+      expect(trigger!.getAttribute('aria-label')).toBe(
+        'Details for Touch Pane',
+      );
+      expect(trigger!.getAttribute('data-slot')).toBe('popover-trigger');
+      expect(
+        container!.querySelector('[data-slot="popover-anchor"]'),
+      ).toBeNull();
+      expect(
+        document.querySelector('[data-web-shell-session-details-content]'),
+      ).toBeNull();
+
+      act(() => {
+        trigger!.click();
+      });
+
+      const dialog = document.querySelector(
+        '[data-web-shell-session-details-content]',
+      );
+      expect(dialog).not.toBeNull();
+      expect(dialog!.textContent).toContain('Touch Pane');
+      expect(dialog!.textContent).toContain('feat/touch-header');
+      expect(dialog!.textContent).toContain('#420');
+      expect(dialog!.textContent).toContain('sess-touch-details-42');
+
+      act(() => {
+        trigger!.click();
+      });
+      expect(
+        document.querySelector('[data-web-shell-session-details-content]'),
+      ).toBeNull();
+    });
+
+    it('keeps the non-interactive hover span anchor on desktop and reacts to pointer media changes', () => {
+      const media = installTouchMatchMedia(false);
+      render({
+        title: 'Hybrid Pane',
+        workspaceCwd: '/work/touch-repo',
+        sessionSummary,
+      });
+
+      expect(
+        container!.querySelector('button[data-web-shell-pane-title-trigger]'),
+      ).toBeNull();
+      const anchor = container!.querySelector<HTMLElement>(
+        '[data-slot="popover-anchor"]',
+      );
+      expect(anchor).not.toBeNull();
+      expect(anchor!.tagName).toBe('SPAN');
+
+      act(() => {
+        anchor!.click();
+      });
+      expect(
+        document.querySelector('[data-web-shell-session-details-content]'),
+      ).toBeNull();
+
+      act(() => {
+        media.setCoarse(true);
+      });
+      const trigger = container!.querySelector<HTMLButtonElement>(
+        'button[data-web-shell-pane-title-trigger]',
+      );
+      expect(trigger).not.toBeNull();
+      act(() => {
+        trigger!.click();
+      });
+      expect(
+        document.querySelector('[data-web-shell-session-details-content]'),
+      ).not.toBeNull();
+
+      act(() => {
+        trigger!.click();
+        media.setCoarse(false);
+      });
+      expect(
+        container!.querySelector('button[data-web-shell-pane-title-trigger]'),
+      ).toBeNull();
+      expect(
+        container!.querySelector('[data-slot="popover-anchor"]'),
+      ).not.toBeNull();
+    });
+  });
+
+  it('hides the transcript compact action in a read-only pane', () => {
+    paneWorkspaceContext = {
+      baseUrl: 'https://pane.example/daemon/proxy',
+      token: 'tok',
+      workspaceCwd: '/primary',
+      client: paneWorkspaceClient,
+    };
+    connectionState = {
+      ...connectionState,
+      capabilities: { features: ['session_transcript_compact'] },
+      transcriptTooLarge: { sessionId: 'sess-1', message: 'too large' },
+    };
+
+    render();
+    expect(
+      container!.querySelector('[data-testid="transcript-too-large-compact"]'),
+    ).not.toBeNull();
+
+    // A read-only pane must not offer an action that rewrites the persisted
+    // transcript; the card and its non-mutating escape actions stay.
+    rerender({ readOnly: true });
+    expect(
+      container!.querySelector('[data-testid="transcript-too-large-notice"]'),
+    ).not.toBeNull();
+    expect(
+      container!.querySelector('[data-testid="transcript-too-large-compact"]'),
+    ).toBeNull();
+    expect(
+      container!.querySelector('[data-testid="transcript-too-large-reopen"]'),
+    ).not.toBeNull();
+  });
+
+  it('renders and opens sender markers inside the pane sender context', () => {
+    messagesState = [
+      {
+        id: 'm1',
+        role: 'user',
+        content: 'hi',
+        sentFrom: {
+          type: 'source',
+          sessionId: 'parent-1',
+          workspaceCwd: '/w',
+          title: 'Parent title',
+        },
+      },
+    ];
+    const onOpenSession = Object.assign(vi.fn(), { canOpen: () => true });
+    render({
+      sessionSummary: {
+        sessionId: 'sess-1',
+        parentSessionId: 'parent-1',
+        workspaceCwd: '/w',
+      },
+      workspaceCwd: '/w',
+      onOpenSession,
+    });
+    const pill = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-user-sent-from]',
+    );
+    expect(pill?.tagName).toBe('BUTTON');
+    expect(pill?.textContent).toContain('Parent session · Parent title');
+    act(() => pill?.click());
+    expect(onOpenSession).toHaveBeenCalledWith({
+      sessionId: 'parent-1',
+      workspaceCwd: '/w',
+      title: 'Parent title',
+    });
+  });
+
+  it('keeps a daemon-link pane sender static despite a host opener', () => {
+    messagesState = [
+      {
+        id: 'm1',
+        role: 'user',
+        content: 'hi',
+        sentFrom: {
+          type: 'source',
+          sessionId: 'caller-1',
+          workspaceCwd: '/w',
+          title: 'Caller',
+        },
+      },
+    ];
+    const onOpenSession = Object.assign(vi.fn(), { canOpen: () => true });
+    render({
+      sessionSummary: {
+        sessionId: 'sess-1',
+        parentSessionId: 'daemon-link:grant-1:caller-1',
+        workspaceCwd: '/w',
+      },
+      workspaceCwd: '/w',
+      onOpenSession,
+    });
+    const pill = container!.querySelector('[data-web-shell-user-sent-from]');
+    expect(pill?.tagName).toBe('DIV');
+    act(() => (pill as HTMLElement | null)?.click());
+    expect(onOpenSession).not.toHaveBeenCalled();
   });
 });

@@ -82,6 +82,11 @@ export function StartAutofixPrDialog({
   const [workspaceCwd, setWorkspaceCwd] = useState<string | undefined>(
     initialCwd,
   );
+  useEffect(() => {
+    if (!workspaceCwd || !workspaces.some((ws) => ws.cwd === workspaceCwd)) {
+      setWorkspaceCwd(initialCwd);
+    }
+  }, [initialCwd, workspaceCwd, workspaces]);
   const [prInput, setPrInput] = useState('');
   const [mode, setMode] = useState<AutofixPrStartMode>('watch');
   const [everyInput, setEveryInput] = useState('2');
@@ -209,6 +214,7 @@ export function StartAutofixPrDialog({
         : undefined;
     const prTarget =
       parsed.kind === 'url' ? parsed.url : (matchedPr?.url ?? parsed.number);
+    const resolvedPrUrl = parsed.kind === 'url' ? parsed.url : matchedPr?.url;
 
     const prompt = buildAutofixPrStartCommand({
       pr: prTarget,
@@ -223,6 +229,7 @@ export function StartAutofixPrDialog({
     try {
       await onStart({
         prompt,
+        ...(resolvedPrUrl ? { prUrl: resolvedPrUrl } : {}),
         ...(workspaceCwd ? { workspaceCwd } : {}),
         sessionTitle: t('autofixPr.sessionTitle', { number: parsed.number }),
       });

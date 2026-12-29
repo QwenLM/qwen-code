@@ -2,7 +2,7 @@
 
 [English](2026-10-23-unified-agent-loop.md) | [简体中文](2026-10-23-unified-agent-loop.zh-CN.md)
 
-- **状态**：已在 #15343 中通过。headless（PR 1，#15369）、ACP（PR 2，#15509–#16190）、Ink TUI（PR 3，#16206–#16704）与 OpenTUI（PR 4，#16743–#16820）的迁移均已合入；各 surface 的默认开启按[迁移计划](#迁移计划)中的阶梯进行，headless 是第一个。PR 5（AgentCore）正在进行：5a（#16880）、5b（#17035）和 5c（#17059）已合入。其余步骤在 #17045 中跟踪；它留出的工作由后续 issue #17284 承载。PR 6a（speculation 的模型轮，#17029）已合入，PR 6b 记录了 speculation 保留自有工具步的决策（#17324），speculation 的模型轮也已默认运行在共享 loop 上（PR 6c 的翻转），Hosted Harness 的模型轮同样如此。headless、AgentCore、Ink TUI 和 OpenTUI 已删除各自的当前 loop（第 5 步）；该设置对 ACP 会话已不再生效，它的当前 loop 等单测都运行在共享 loop 上之后删除。
+- **状态**：已在 #15343 中通过。headless（PR 1，#15369）、ACP（PR 2，#15509–#16190）、Ink TUI（PR 3，#16206–#16704）与 OpenTUI（PR 4，#16743–#16820）的迁移均已合入；各 surface 的默认开启按[迁移计划](#迁移计划)中的阶梯进行，headless 是第一个。PR 5（AgentCore）正在进行：5a（#16880）、5b（#17035）和 5c（#17059）已合入。其余步骤在 #17045 中跟踪；它留出的工作由后续 issue #17284 承载。PR 6a（speculation 的模型轮，#17029）已合入，PR 6b 记录了 speculation 保留自有工具步的决策（#17324），speculation 的模型轮也已运行在共享 loop 上（PR 6c），Hosted Harness 的模型轮同样如此，两者都已删除各自的当前轮次。headless、AgentCore、Ink TUI、OpenTUI 和 ACP 已删除各自的当前 loop（第 5 步）。随后 K 块删除了内核取代的部分：共享 loop 的过程式路径、`experimental.unifiedAgentLoop` 与 `experimental.eventBusAgentLoop` 两个设置及其环境变量，以及 loop 路径标记。headless、ACP、两个 TUI 和 AgentCore 现在只运行在事件总线内核上；speculation 和 Hosted Harness 通过共享 loop 发送模型轮。本文描述为 ACP stop 策略的 Todo Stop Guard 在此之后已移除：ACP 仍传入一个策略，但它不会让这一轮继续，只上报回复的用量，并让 prompt 保留它取到的输入。
 - **日期**：2026-10-23，基于 upstream `779a4d5d0d`。
 - **相关**：
   - 跟踪 issue #15327，剩余步骤、灰度和能力台账的跟踪 issue #17045，以及承载其留出工作的后续 issue #17284；
@@ -200,7 +200,7 @@ stop 点是 loop 的一步：先运行 Stop hook；只有部分入口才有的�
 - 策略返回用于继续的请求时，链条按发送 Stop hook 续发的方式发送它（`Hook` 类型，沿用这一轮的 prompt id，并有自己的工具预算）；策略什么都不返回时，询问下一个策略；
 - Stop hook 的拦截上限结束这一轮时，链条通知各策略（`onStopHookCap`），不再询问它们。
 
-ACP 只传入一个策略：Todo Stop Guard。当前轮次的后台结果和中途排队的输入不再在 stop 点让这一轮继续：ACP 仍在工具边界吸收它们，否则它们开启下一轮，即后台通知轮次或宿主的下一个 prompt。其他入口不传策略，行为不变。
+ACP 只传入一个策略：Todo Stop Guard。当前轮次的后台结果和中途排队的输入不再在 stop 点让这一轮继续：ACP 仍在工具边界吸收它们，否则它们开启下一轮，即后台通知轮次或宿主的下一个 prompt。其他入口不传策略，行为不变。Todo Stop Guard 后来已移除；ACP 仍传入的策略不会让这一轮继续。
 
 ### 设置
 
@@ -297,7 +297,7 @@ ACP 这边只负责翻译 scheduler 的状态变化：
 
 ### ACP 的 stop 点迁到 client 的链上（PR 2c-1）
 
-PR 2c-1 把 PR 2a 所迁轮次的 stop 点迁到 client 的链上。只有尚未迁移的轮次还保留 ACP 的 Stop 循环。
+PR 2c-1 把 PR 2a 所迁轮次的 stop 点迁到 client 的链上。只有尚未迁移的轮次还保留 ACP 的 Stop 循环。本节描述的 Todo Stop Guard 后来已移除。
 
 | ACP 现在的 Stop 循环                                                                  | 设置开启后                                                                                                                                              |
 | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -349,7 +349,7 @@ PR 2c-3 让 ACP 的 Goal 轮次使用共享模型轮、共享工具批和 client
 
 模型轮的请求进入历史后，就算模型已经开始，这由 chat 的推送计数判断；runtime 续写也在这时标记为已送达，早于 client 可能结束这一轮的时刻。
 
-模型轮在响应结束时取到的输入，和现在一样在这个轮次内答复。因此 Todo Stop Guard 为这样的输入让位时，ACP 结束这个模型轮的 signal，而不是让 client 结束这个 Goal 轮次，下一个模型轮在同一个 permit 下答复这条输入。Stop hook 达到上限、Goal 已经暂停之后，仍要答复已取到输入的模型轮在 Goal 之外运行。
+模型轮在响应结束时取到的输入，和现在一样在这个轮次内答复。因此 Todo Stop Guard 为这样的输入让位时，ACP 结束这个模型轮的 signal，而不是让 client 结束这个 Goal 轮次，下一个模型轮在同一个 permit 下答复这条输入。Stop hook 达到上限、Goal 已经暂停之后，仍要答复已取到输入的模型轮在 Goal 之外运行。Todo Stop Guard 后来已移除，改由 ACP 仍传入的策略为这样的输入让位。
 
 这一步对 core 的改动：`userTurnRecordedByHost` 也覆盖 `Goal` 模型轮，表示宿主已经记录了它的消息；stop policy 的续发请求保留原请求的 Goal 字段，因此在同一个 permit 下运行。
 
@@ -364,15 +364,24 @@ prompt 循环里的共享模型轮改为三个循环共用的方法。prompt 循
 | cron     | `Cron` 模型轮；和其他界面一样，由 client 重置这一轮的记忆状态、加上它的系统提醒和 todo 提醒并召回记忆；ACP 和现在一样在请求进入历史后记录 prompt |
 | 后台通知 | `Notification` 模型轮；ACP 和现在一样记录通知、加上它的系统提醒和 todo 提醒，并在每个响应结束后把它作为一条后台消息显示                          |
 
-两类轮次都在 Stop hook 之后运行 Todo Stop Guard 作为 stop 策略。排队的输入和现在一样不会打断它们的响应，在工具边界取入；在 stop 点它不再让通知轮次继续，而是启动下一轮，和 PR 2c-1 以来的 prompt 一样。cron 轮次保留 ACP 的交互 span；通知轮次在 ACP 一侧没有 span，改用 client 的。
+两类轮次都在 Stop hook 之后运行 Todo Stop Guard 作为 stop 策略。排队的输入和现在一样不会打断它们的响应，在工具边界取入；在 stop 点它不再让通知轮次继续，而是启动下一轮，和 PR 2c-1 以来的 prompt 一样。cron 轮次保留 ACP 的交互 span；通知轮次在 ACP 一侧没有 span，改用 client 的。Todo Stop Guard 后来已移除；两类轮次仍带一个 stop 策略，但它不会让轮次继续。
 
 这一步对 core 的改动：`userTurnRecordedByHost` 也覆盖 `Cron` 和 `Notification` 发送，表示由宿主记录 prompt 或通知。
+
+Goal 占用模型期间，client 只接受带 Goal 精确轮次许可的轮次。因此 cron 或通知轮次和 CLI 上一样，作为 Goal 排队的下一轮运行：每个模型轮都带这一轮的许可，cron 或通知的 prompt 取代这一轮的续跑 prompt。这一轮不会标记为已送达，所以模型还没看到的目标变更仍由下一次续跑告知；这一轮也像 Goal 轮次一样收尾：用户取消会暂停 Goal，新 prompt 会接过许可，在第一条请求之前离开的轮次会释放许可。Goal 队列即将启动续跑时，如果有 cron 触发或后台结果在等待，等待的轮次先接过这一轮。否则每次续跑都会先拿到会话锁，结果要到 Goal 停下后才会送达，通常是在无进展上限暂停 Goal 之后。没有排队的轮次可接时，例如 Goal 正在验证、恢复或被搁置，这一轮会等下一轮，或等 Goal 不再占用模型；Goal 状态变化会唤醒它。恢复会话时，在 Goal 恢复完成之前启动的轮次读不到 Goal，和以前一样不带许可发送。ACP 为这类轮次写入的 cron prompt 或通知记录不带 Goal 轮次上下文，CLI 的 client 写入的记录则带；这一轮的工具结果带有它。其他会话发来的 peer 消息走同一个通知队列，因此同样会接过 Goal 的下一轮；CLI 则把 peer 消息留在输入队列中，直到 Goal 不再处于 active 状态。旧循环不变。
 
 #17045 的第 3 步让 ACP 轮次的每次模型请求和它的工具批在一次 `runAgentLoop` 调用中运行，prompt、Goal、cron 和后台通知轮次都是如此，与两个 TUI 相同。同时开启 `experimental.eventBusAgentLoop` 时，调用走事件总线内核。轮次仍通过会话的回调报告每个事件，之后做什么仍由轮次决定。工具批在 `onRoundEnd` 中等待，直到轮次交出会话的调度器、历史中已应答的调用、这一批自己的工具 signal、启动检查和结果回调；与之前相同，工具批自己记录它的结果。轮次如果在交接之前离开（因为模型轮结束了轮次，或轮次被取消），就在它的 `finally` 中关闭这一轮的调用，工具批随之跳过。工具批的工具在交接时的 async 上下文中运行，其中带有轮次的 prompt ID、todo 工作链和整轮模型覆盖。模型轮仍在排队输入会中止的 signal 下运行：排队输入会截断响应，或在 stop 点把轮次留给会话。内核把这两种情况都当作取消，模型轮的结束方式与过程式 loop 相同，都在上限之内。这个 signal 只在没有调用的响应前后中止，所以工具批运行时它只会随轮次一起中止，只有被取消的轮次的工具批才可能触及上限。被 UserPromptSubmit 拦下的 prompt 的第一轮不发送任何内容，也在它自己的一次调用中运行。从 PR 2d 起，带 live tools 的会话和只读的 Agent Host 会话也走共享工具批。ACP 对拍套件把每个场景在两个设置都开启时再跑一次，并按 prompt ID 把事件总线适配器的日志与会话的轮次对应起来。
 
 Managed 会话之外，内核上被取消的轮次会越过收尾上限等待正在执行的工具批，和过程式 loop 一样，这样批内工具仍在运行时下一条提示不会开始。取消仍然达到收尾上限时（例如在 Managed 会话中），ACP 对已结算的工具响应应用输出预算，并只记录一次。这条路径使用已有的输出和恢复文件。尚未完成的调用由现有的历史修复处理。客户端恢复读取后，已结算调用的工具卡片更新可以继续发送。即使这些更新或审批处理仍在等待，ACP 也会释放轮次。
 
-第 5 步分两部分让 ACP 离开它的当前 loop。先让 `experimental.unifiedAgentLoop` 及其环境变量对 ACP 会话不再生效：各类轮次都运行在共享 loop 上，对拍套件比较共享 loop 与内核。当前 loop 的代码暂时保留，因为会话的不少单测通过不带该开关的测试配置仍会走到它；这些单测都运行在共享 loop 上之后再删除。
+第 5 步分两部分让 ACP 离开它的当前 loop。先让 `experimental.unifiedAgentLoop` 及其环境变量对 ACP 会话不再生效：各类轮次都运行在共享 loop 上，对拍套件比较共享 loop 与内核。随后会话的单测迁到共享 loop 上，当前 loop 的代码随之删除：它自己的 chat 发送（连同其中的压缩和会话 token 检查）、Stop hook 循环及其续写、它自己的 MessageDisplay hook 派发，以及它为 Mod 和重试状态读取模型流的代码。会话自己的工具步保留，用于它在模型轮之外运行的调用：daemon 重启后恢复的 `ask_user_question` 调用，以及来自 MCP App 的工具调用。单测固定了以下此前没有列出的差异：
+
+- 会话 token 上限拦下 Todo Stop Guard 的续写时，Guard 的续写提示先显示、这次尝试先用掉，上限才拦下请求；当前 loop 先检查上限；
+- 会话 token 上限在 Stop hook 续写发出之前拦下它时，续写的文本不写入历史，与 CLI 相同；
+- 被更新的 prompt 取代、但响应仍然完成的轮次，记录的结果文本为空，而不是它流式输出的文本；
+- 同时带有内容和 `error` 的工具结果，发给模型的是该错误的消息，与 CLI 相同，而不是内容；它的失败更新带有失败 hook 的 artifact，但不带工具自己的 artifact；
+- 工具抛出拒绝或超时以外的类型化错误时，span 以 tool exception 结束，审批记为来自系统的 error；调用在权限检查之前就失败时（例如未知工具），span 同样以 tool exception 结束；当前 loop 对两者都以 tool error 结束，前者不记审批；
+- PermissionRequest hook 替换了输入、目标是命名工作区的 `create_sub_session` 调用，如果审批模式在它的权限检查之后从 default 切换为 YOLO，会被拒绝，与不带替换的同一调用一致；当前 loop 会启动它。
 
 ### Ink TUI 迁到共享 loop（PR 3）
 
@@ -543,7 +552,7 @@ headless 套件把每个子代理场景在两个设置都开启时再跑一次�
 
 ### speculation 迁到共享 loop（PR 6）
 
-speculation 的 `runSpeculativeLoop`（`speculation.ts`）在用户确认前，用带写时复制文件隔离的 forked `LlmChat` 预先运行被接受的建议。它在该 chat 上发出每一轮并自行解析 chunk，再把这一轮的调用交给自己的工具门（boundary/redirect）并直接执行，不经过 scheduler。PR 6a 只迁移模型轮：开启设置时，`runSpeculationModelRound` 经 `turnModelRound(chat, model, { throwErrors: true })` 在 `runModelRound` 上发出，并从这一轮的事件重建可见文本与 function-call parts；工具门、直接执行、overlay 写入与 boundary 处理均不变。`throwErrors` 使失败的请求继续 reject，从而 `startSpeculation` 置 `aborted` 并清理 overlay，与 raw-chunk 路径一致。
+speculation 的 `runSpeculativeLoop`（`speculation.ts`）在用户确认前，用带写时复制文件隔离的 forked `LlmChat` 预先运行被接受的建议。它在该 chat 上发出每一轮并自行解析 chunk，再把这一轮的调用交给自己的工具门（boundary/redirect）并直接执行，不经过 scheduler。PR 6a 只迁移模型轮：开启设置时，`runSpeculationModelRound` 经 `turnModelRound(chat, model, { throwErrors: true })` 在 `runModelRound` 上发出，并从这一轮的事件重建可见文本与 function-call parts；工具门、直接执行、overlay 写入与 boundary 处理均不变。`throwErrors` 使失败的请求继续 reject，从而 `startSpeculation` 置 `aborted` 并清理 overlay，与原先的 raw-chunk 路径一致。
 
 | speculation 现状                                      | 开启设置后                                                           |
 | ----------------------------------------------------- | -------------------------------------------------------------------- |
@@ -554,7 +563,9 @@ speculation 的 `runSpeculativeLoop`（`speculation.ts`）在用户确认前，�
 | 无 name 的 function call 被丢弃                       | 同样丢弃：守卫读原始 name，而非 `Turn` 的 `undefined_tool_name` 占位 |
 | 请求不带 abort 信号；取消时返回迭代器                 | 请求带上 abort 信号，取消同时中止在飞请求                            |
 
-`speculation.test.ts` 的单元套件以设置开/关各跑一次纯文本轮、单调用、双调用批与 thought part，比较所得的历史、工具执行与状态；分支标记钉住共享轮仅在开启设置时运行。事件接缝测试覆盖全新重试、不带标志的重试、续传重试、模型回退、失败请求（两臂均 aborted 且清理 overlay）、无 name 调用、无 id 调用、双文本 part 的 chunk，以及请求体（先是建议、后是工具结果）、prompt id 与 abort 信号。speculation 在集成对拍套件中没有条目：它的门槛是单元对拍套件（[PR 6b 决策](2026-11-15-speculation-tool-step.zh-CN.md)，#17324）。
+`speculation.test.ts` 的单元套件跑纯文本轮、单调用、双调用批与 thought part，钉住所得的历史、工具执行与状态。事件接缝测试覆盖全新重试、不带标志的重试、续传重试、模型回退、失败请求（aborted 且清理 overlay）、无 name 调用、无 id 调用、双文本 part 的 chunk，以及请求体（先是建议、后是工具结果）、prompt id 与 abort 信号。speculation 在集成对拍套件中没有条目：它的门槛是单元对拍套件（[PR 6b 决策](2026-11-15-speculation-tool-step.zh-CN.md)，#17324）。
+
+第 5 步删除 speculation 的 raw-chunk 轮次：每一轮都运行在共享 loop 上，`experimental.unifiedAgentLoop` 对 speculation 不再生效。原先比较两种轮次的用例改为对共享轮断言固定的期望值，分支标记随它钉住的开关一起删除；对共享轮做的变异检查在这一改动前后抓到的变异相同。
 
 ## 迁移计划
 
@@ -672,7 +683,7 @@ PR 6b 是 speculation 的工具步决策（保留自有工具步）；PR 6c 是�
 - 模型报错；
 - 拦截 prompt 的 UserPromptSubmit hook；
 - 拦截一次的 Stop hook，以及一直拦截到上限的 Stop hook；
-- Todo Stop Guard 在还有未完成 todo 时继续，直到用完尝试次数；
+- Todo Stop Guard 在还有未完成 todo 时继续，直到用完尝试次数（已随该 Guard 移除）；
 - 一个 Goal：第一次续写自行停下，第二次续写提出 Goal 已完成，verifier 接受；
 - 一个后台 shell：它的结果在 prompt 结束后到达，启动一个通知轮次。
 

@@ -22,8 +22,7 @@
  *   6. Image metadata annotation message
  */
 
-import path from 'node:path';
-import { getSkillListingConfig } from '../attachments/generators/skill-generators.js';
+import { getSkillListingConfigFor } from '../attachments/generators/skill-generators.js';
 import { getModelVisibleSkillsForTools } from '../workflows/workflow-skills.js';
 import { randomUUID } from 'node:crypto';
 import { getBusinessInfoFromContext } from '../utils/sessionIdContext.js';
@@ -43,7 +42,10 @@ import {
 } from '../protocol/transcript/conversions.js';
 import { getAttachmentMessages } from '../attachments/get-attachments.js';
 import { createAttachmentMessage } from '../attachments/factory.js';
-import type { AttachmentMessage } from '../attachments/types.js';
+import {
+  isToolDeclaredForAttachment,
+  type AttachmentMessage,
+} from '../attachments/types.js';
 import { snapshotAttachmentDeltaState } from '../attachments/transcript-state.js';
 import { SKILL_TOOL_NAME } from '../tools/tool-names.js';
 import { HookEventName, truncateHookOutput } from '../hooks/types.js';
@@ -54,7 +56,7 @@ import {
   maybeResizeAndDownsampleImageBuffer,
   createImageMetadataText,
 } from '../utils/imageReader.js';
-import { extractUserVisiblePromptText } from '../utils/promptTextUtils.js';
+import { extractHookPromptText } from '../utils/promptTextUtils.js';
 
 import {
   filterOrphanedImages,
@@ -422,9 +424,7 @@ async function processUserInputWithBaseline(
     );
 
     if (hasImages) {
-      // Session images directory: <projectTempDir>/images/<sessionId>/
-      const projectTempDir = config.storage.getProjectTempDir();
-      const sessionImagesDir = path.join(projectTempDir, 'images', sessionId);
+      const sessionImagesDir = config.storage.getSessionImagesDir(sessionId);
 
       // Ordered by [Image #N] appearance in the input string
       const orderedIds =
@@ -469,7 +469,7 @@ async function processUserInputWithBaseline(
     }
   }
 
-  const userVisibleInputString = extractUserVisiblePromptText(normalizedInput);
+  const hookInputString = extractHookPromptText(normalizedInput);
 
   // Combined metadata for Stage 6
   const allImageMetadataTexts = [
@@ -592,7 +592,7 @@ async function processUserInputWithBaseline(
     return finalizeInputResult(
       result,
       allImageMetadataTexts,
-      userVisibleInputString,
+      hookInputString,
       promptId,
       hookImageUrls,
       hasImageInput,
@@ -647,8 +647,21 @@ async function processUserInputWithBaseline(
           'selected_skills cannot be combined with a handled slash command. Send the slash-prefixed text as literal prompt input instead.',
         );
       }
+      // Keep the directory note separate from the cached skill body and
+      // from attachmentInput, which is scanned for user mentions.
+      const notes = slashResult.skillActivations?.flatMap((activation) =>
+        activation.scopedVariantReminder
+          ? [createUserMessage(activation.scopedVariantReminder, { isMeta: true })]
+          : [],
+      );
       result = await addPostSlashAttachmentsIfNeeded({
-        slashResult: { ...slashResult, handledSlashCommand: true },
+        slashResult: {
+          ...slashResult,
+          handledSlashCommand: true,
+          messages: slashResult.shouldQuery && notes?.length
+            ? [...slashResult.messages, ...notes]
+            : slashResult.messages,
+        },
         fallbackInputString: inputString,
         preExpansionInput: _preExpansionInput ?? inputString,
         skipAttachments,
@@ -698,7 +711,7 @@ async function processUserInputWithBaseline(
   return finalizeInputResult(
     result,
     allImageMetadataTexts,
-    userVisibleInputString,
+    hookInputString,
     promptId,
     hookImageUrls,
     hasImageInput,
@@ -861,16 +874,24 @@ async function collectAttachmentMessages({
   }
 
   await config.preparePendingSessionTools?.(context.signal, 'request');
+  const model = externalContext?.effectiveModel ?? config.getModel();
+  const attachmentSources = {
+    ...externalContext,
+    effectiveModel: model,
+    toolRegistry: externalContext?.toolRegistry ?? config.getToolRegistry(),
+  };
+  const skills = getModelVisibleSkillsForTools(
+    config,
+    isToolDeclaredForAttachment(attachmentSources, SKILL_TOOL_NAME)
+      ? [SKILL_TOOL_NAME]
+      : [],
+  );
+
   return getAttachmentMessages(
     inputString,
     attachmentCtx,
     [], // queuedCommands are handled at the query() layer, not here.
-    getModelVisibleSkillsForTools(
-      config,
-      config.getToolRegistry().hasToolEnabled(SKILL_TOOL_NAME)
-        ? [SKILL_TOOL_NAME]
-        : [],
-    ),
+    skills,
     {
       signal: context.signal,
       isMainThread: querySource === 'tui',
@@ -884,14 +905,16 @@ async function collectAttachmentMessages({
       ),
       // ACP does not inherit new interactive/session policies implicitly.
       ultracodeRegularUserPrompt: querySource !== 'acp' && isRegularUserPrompt,
-      skillListingConfig: await getSkillListingConfig(config),
+      skillListingConfig: await getSkillListingConfigFor(skills, config, {
+        model,
+      }),
       diagnostics: {
         sessionId: context.sessionId,
         turnId: promptId,
         phase: forceTextPrompt ? 'input.slash_fallthrough' : 'input.pre_route',
       },
     },
-    externalContext,
+    attachmentSources,
     config.planStateManager,
     context.messages,
   );

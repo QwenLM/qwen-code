@@ -4,20 +4,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
+  existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
 import {
   IMMUTABLE_CACHE_CONTROL,
+  UPLOAD_ATTEMPT_TIMEOUT_MS,
   parseArgs,
   probeRemoteAsset,
   publishOrVerifyExportRenderer,
@@ -384,6 +388,8 @@ process.exit(n < 2 ? 1 : 0);
       readFileSync('.github/workflows/release.yml', 'utf8'),
     );
     const publishSteps = releaseYml.jobs.publish.steps;
+    expect(releaseYml.jobs.publish_renderer).toBeUndefined();
+    expect(releaseYml.jobs.publish['runs-on']).toBe('ubuntu-latest');
     const authIdx = publishSteps.findIndex(
       (step) =>
         step.name === 'Authenticate to Aliyun via OIDC for export renderer',
@@ -421,4 +427,146 @@ process.exit(n < 2 ? 1 : 0);
     );
     expect(verifyStep.run).toContain('https://unpkg.com/');
   });
+
+  it('gates the renderer upload step and pins the widened budgets', () => {
+    const releaseYml = parse(
+      readFileSync('.github/workflows/release.yml', 'utf8'),
+    );
+    // The attempt timeout and the STS session are the whole point of the
+    // budget widening: a silent revert reintroduces the v0.30.2 failure.
+    expect(UPLOAD_ATTEMPT_TIMEOUT_MS).toBe(180_000);
+    // The exported constant is not the budget: a call site reverted to a
+    // literal keeps it green while restoring the 60s race this PR removes.
+    expect(
+      readFileSync('scripts/publish-export-renderer-oss.js', 'utf8'),
+    ).toContain('attemptTimeoutMs: UPLOAD_ATTEMPT_TIMEOUT_MS');
+    const authStep = releaseYml.jobs.publish.steps.find(
+      (step) =>
+        step.name === 'Authenticate to Aliyun via OIDC for export renderer',
+    );
+    expect(authStep.with['role-session-expiration']).toBe('1800');
+    const uploadStep = releaseYml.jobs.publish.steps.find(
+      (step) => step.name === 'Publish export renderer to Aliyun OSS',
+    );
+    const enabled = (step, { dryRun = 'false', hasPublisher = true }) =>
+      new Function('needs', 'hashFiles', `return (${step.if.slice(3, -2)});`)(
+        { prepare: { outputs: { is_dry_run: dryRun } } },
+        () => (hasPublisher ? 'present' : ''),
+      );
+
+    expect(enabled(uploadStep, {})).toBe(true);
+    // A legacy ref without the publisher and a dry run must both skip publication.
+    expect(enabled(uploadStep, { hasPublisher: false })).toBe(false);
+    expect(enabled(uploadStep, { dryRun: 'true' })).toBe(false);
+  });
 });
+
+// The release runners are Linux. `install --version` doubles as the probe for
+// the GNU userland this step installs the verified binary with, so the step
+// stays unexecuted where that userland is absent rather than failing there.
+const canRunReleaseStep =
+  process.platform !== 'win32' &&
+  ['curl', 'install', 'sha256sum'].every(
+    (tool) => spawnSync(tool, ['--version'], { stdio: 'ignore' }).status === 0,
+  );
+
+describe.skipIf(!canRunReleaseStep)(
+  'publish-export-renderer ossutil trust boundary',
+  () => {
+    const ARCHIVE_BYTES = 'pinned-ossutil-archive';
+
+    // Runs the real shell step against a planted runner-local `ossutil`, as an
+    // earlier job on a shared pool would leave behind, and a stand-in `unzip`
+    // that fabricates the downloaded binary. The fabricated binary logs its
+    // argv and exits 7, so the step stops at `ossutil config` instead of
+    // reaching the publisher's network calls.
+    const runUploadStep = ({ ambientOssutil, sha256 }) => {
+      const dir = mkdtempSync(join(tmpdir(), 'renderer-ossutil-'));
+      tempDirs.push(dir);
+      const home = join(dir, 'home');
+      const runnerTemp = join(dir, 'runner-temp');
+      const ambientBin = join(dir, 'ambient-bin');
+      const archive = join(dir, 'ossutil.zip');
+      const ambientLog = join(dir, 'ambient-ossutil.log');
+      const pinnedLog = join(dir, 'pinned-ossutil.log');
+      mkdirSync(home);
+      mkdirSync(runnerTemp);
+      mkdirSync(ambientBin);
+      writeFileSync(archive, ARCHIVE_BYTES);
+      writeFileSync(
+        join(ambientBin, 'unzip'),
+        [
+          '#!/usr/bin/env bash',
+          'dest="$4" # invoked as: unzip -q <archive> -d <dest>',
+          'mkdir -p "$dest/ossutil-v1.7.19-linux-amd64"',
+          'binary="$dest/ossutil-v1.7.19-linux-amd64/ossutil"',
+          'cat > "$binary" <<\'FABRICATED\'',
+          '#!/usr/bin/env bash',
+          'printf \'%s\\n\' "$@" >> "$PINNED_OSSUTIL_LOG"',
+          'exit 7',
+          'FABRICATED',
+          'chmod +x "$binary"',
+          '',
+        ].join('\n'),
+      );
+      chmodSync(join(ambientBin, 'unzip'), 0o755);
+      if (ambientOssutil) {
+        writeFileSync(
+          join(ambientBin, 'ossutil'),
+          [
+            '#!/usr/bin/env bash',
+            'printf \'%s\\n\' "$@" >> "$AMBIENT_OSSUTIL_LOG"',
+            'exit 9',
+            '',
+          ].join('\n'),
+        );
+        chmodSync(join(ambientBin, 'ossutil'), 0o755);
+      }
+      const result = spawnSync(
+        'bash',
+        ['.github/scripts/run-release-step.sh', 'publish-export-renderer'],
+        {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${ambientBin}${delimiter}${process.env.PATH}`,
+            HOME: home,
+            RUNNER_TEMP: runnerTemp,
+            GITHUB_ENV: join(dir, 'github-env'),
+            ALIBABA_CLOUD_ACCESS_KEY_ID: 'test-key-id',
+            ALIBABA_CLOUD_ACCESS_KEY_SECRET: 'test-key-secret',
+            ALIBABA_CLOUD_SECURITY_TOKEN: 'test-sts-token',
+            OSSUTIL_URL: `file://${archive}`,
+            OSSUTIL_SHA256: sha256,
+            AMBIENT_OSSUTIL_LOG: ambientLog,
+            PINNED_OSSUTIL_LOG: pinnedLog,
+          },
+        },
+      );
+      return { ...result, home, ambientLog, pinnedLog };
+    };
+
+    it('gives STS credentials only to the verified download, not an ambient ossutil', () => {
+      const run = runUploadStep({
+        ambientOssutil: true,
+        sha256: createHash('sha256').update(ARCHIVE_BYTES).digest('hex'),
+      });
+      // 7 is the fabricated binary's own exit code: the step reached
+      // `ossutil config` with the downloaded binary and stopped there.
+      expect(run.status).toBe(7);
+      expect(existsSync(run.ambientLog)).toBe(false);
+      expect(readFileSync(run.pinnedLog, 'utf8')).toContain('test-sts-token');
+      expect(existsSync(join(run.home, '.local', 'bin'))).toBe(false);
+    });
+
+    it('aborts before any ossutil runs when the pinned checksum does not match', () => {
+      const run = runUploadStep({
+        ambientOssutil: true,
+        sha256: '0'.repeat(64),
+      });
+      expect(run.status).not.toBe(0);
+      expect(existsSync(run.ambientLog)).toBe(false);
+      expect(existsSync(run.pinnedLog)).toBe(false);
+    });
+  },
+);

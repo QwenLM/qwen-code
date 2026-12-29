@@ -24,11 +24,9 @@ vi.mock(
   }),
 );
 
-import {
-  EVENT_API_RESPONSE,
-  SessionService,
-  uiTelemetryService,
-} from '@qwen-code/qwen-code-core';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { EVENT_API_RESPONSE } from '@qwen-code/qwen-code-core/telemetry/constants.js';
+import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import type {
   Config,
   ResumedSessionData,
@@ -79,6 +77,7 @@ interface FakeConfigCalls {
   swapBegin: number;
   swapCommit: number;
   swapAbort: number;
+  droppedWatchTasks: string[];
 }
 
 function createFakeConfig(options?: {
@@ -95,6 +94,7 @@ function createFakeConfig(options?: {
     swapBegin: 0,
     swapCommit: 0,
     swapAbort: 0,
+    droppedWatchTasks: [],
   };
   // Stable registry objects so tests can flip their behavior live.
   const backgroundTaskRegistry = {
@@ -159,6 +159,9 @@ function createFakeConfig(options?: {
     startNewSession: (sessionId: string, sessionData?: unknown) => {
       calls.startNewSession.push([sessionId, sessionData]);
     },
+    dropSessionWatchTasks: (sessionId: string) => {
+      calls.droppedWatchTasks.push(sessionId);
+    },
     getDebugLogger: () => ({ warn: () => {} }),
     getSessionService: () => ({
       loadSession: async () => emptySession(),
@@ -166,6 +169,7 @@ function createFakeConfig(options?: {
       findSessionTitlesByPrefix: async () => [],
       renameSession: async () => true,
       removeSession: async () => true,
+      getSessionTitle: () => undefined,
     }),
   } as unknown as Config;
   return { config, calls };
@@ -248,6 +252,22 @@ describe('handleResumeSession', () => {
       .calls[0]?.[0] as Array<{ type: string }>;
     // The replay always ends with the done event.
     expect(replay.at(-1)?.type).toBe('done');
+  });
+
+  it('shows the title a SessionStart hook gave the resumed session', async () => {
+    const { config } = createFakeConfig();
+    Object.assign(config, {
+      getGeminiClient: () => ({
+        initialize: async () => {
+          vi.mocked(SessionService.prototype.getSessionTitle).mockReturnValue(
+            'Hooked',
+          );
+        },
+      }),
+    });
+    const host = createFakeHost(config);
+    await handleResumeSession(host, 'target-session');
+    expect(host.setSessionName).toHaveBeenCalledWith('Hooked');
   });
 
   it('still completes the swap when usage persistence fails', async () => {
@@ -549,6 +569,7 @@ describe('handleBranchSession', () => {
       renameSession,
       removeSession: vi.fn(async () => true),
       findSessionTitlesByPrefix: async () => [],
+      getSessionTitle: () => undefined,
     };
     (
       config as unknown as { getSessionService: () => unknown }
@@ -587,6 +608,24 @@ describe('handleBranchSession', () => {
     expect(infos.length).toBe(2);
     expect(infos[0].text).toContain('You are now in the branch');
     expect(infos[1].text).toContain('/resume old-session');
+  });
+
+  it('shows the title a SessionStart hook gave the branch', async () => {
+    const { config } = createFakeConfig();
+    const service = config.getSessionService();
+    let title: string | undefined;
+    Object.assign(service, { getSessionTitle: () => title });
+    vi.spyOn(config, 'getSessionService').mockReturnValue(service);
+    Object.assign(config, {
+      getGeminiClient: () => ({
+        initialize: async () => {
+          title = 'Hooked';
+        },
+      }),
+    });
+    const host = createFakeHost(config);
+    await handleBranchSession(host, 'my-branch');
+    expect(host.setSessionName).toHaveBeenLastCalledWith('Hooked');
   });
 
   it('removes the fork and reports the failure when the title write fails', async () => {
@@ -731,4 +770,85 @@ describe('failed switch Mod ownership recovery', () => {
       }
     },
   );
+});
+
+describe('watch tasks across a session switch', () => {
+  beforeEach(() => {
+    vi.spyOn(
+      SessionService.prototype,
+      'assertLegacySessionExecution',
+    ).mockImplementation(() => {});
+    vi.spyOn(SessionService.prototype, 'loadSession').mockResolvedValue(
+      emptySession() as never,
+    );
+    vi.spyOn(SessionService.prototype, 'getSessionTitle').mockReturnValue('T');
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('drops the departing session watch tasks once the switch commits', async () => {
+    // Left armed, the probe would keep delivering rounds into a session the
+    // listing gate refuses, and the round that would delete it never runs.
+    const { config, calls } = createFakeConfig();
+    const host = createFakeHost(config);
+
+    await handleResumeSession(host, 'target-session');
+
+    expect(calls.droppedWatchTasks).toEqual(['old-session']);
+  });
+
+  it('keeps them when the switch rolls back to the departing session', async () => {
+    // The rollback returns to the session that owns the watch: dropping at
+    // the core swap would silently stop it.
+    const { config, calls } = createFakeConfig({ failClientInitialize: true });
+    const host = createFakeHost(config);
+
+    await handleResumeSession(host, 'target-session');
+
+    expect(calls.startNewSession.at(-1)?.[0]).toBe('old-session');
+    expect(calls.droppedWatchTasks).toEqual([]);
+  });
+});
+
+describe('watch tasks across a branch switch and a same-id resume', () => {
+  beforeEach(() => {
+    vi.spyOn(
+      SessionService.prototype,
+      'assertLegacySessionExecution',
+    ).mockImplementation(() => {});
+    vi.spyOn(SessionService.prototype, 'loadSession').mockResolvedValue(
+      emptySession() as never,
+    );
+    vi.spyOn(SessionService.prototype, 'getSessionTitle').mockReturnValue('T');
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('drops the departing session watch tasks once a branch commits', async () => {
+    const { config, calls } = createFakeConfig();
+    const host = createFakeHost(config);
+
+    await handleBranchSession(host);
+
+    expect(calls.droppedWatchTasks).toEqual(['old-session']);
+  });
+
+  it('keeps them when a branch rolls back to the departing session', async () => {
+    const { config, calls } = createFakeConfig({ failClientInitialize: true });
+    const host = createFakeHost(config);
+
+    await handleBranchSession(host);
+
+    expect(calls.startNewSession.at(-1)?.[0]).toBe('old-session');
+    expect(calls.droppedWatchTasks).toEqual([]);
+  });
+
+  it('keeps its own watch tasks when resuming the session already current', async () => {
+    // Not a lifecycle transition: the confirmed watch survives, so cancelling
+    // its task would stop a live watch while the skill stays listed.
+    const { config, calls } = createFakeConfig();
+    const host = createFakeHost(config);
+
+    await handleResumeSession(host, 'old-session');
+
+    expect(calls.droppedWatchTasks).toEqual([]);
+  });
 });

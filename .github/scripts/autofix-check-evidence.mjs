@@ -58,7 +58,11 @@ export function selectJobs(checks, maxJobs = MAX_JOBS) {
     }
     const name = String(check?.name ?? '');
     const workflowName = String(check?.workflowName ?? '');
-    if (workflowName === 'Qwen Autofix' && !name.startsWith('review-address')) {
+    if (
+      (workflowName === 'Qwen Autofix' && !name.startsWith('review-address')) ||
+      (workflowName === 'Qwen Autofix PR' &&
+        !name.startsWith('autofix / review-address'))
+    ) {
       continue;
     }
     // External commit statuses carry no job URL; they stay name-only.

@@ -116,6 +116,7 @@ public final class WorkspaceMigrationStore {
         transaction.executeWithoutResult(status -> {
             lockAuthority();
             guard.migrationSource(tenant, storage, revision, fence);
+            StorageOwnerMembership.rejectGitHolder(jdbc, LocalStorageOwners.key(jdbc, tenant, storage), " FOR UPDATE");
             requireCommittedAdmissionState();
             var raced = row(true);
             if (raced != null) {
@@ -411,7 +412,7 @@ public final class WorkspaceMigrationStore {
                 break;
             }
         }
-        check(!existsIn(reader, "SELECT 1 FROM ma_session s JOIN ma_session_head h ON h.tenant_id = s.tenant_id AND h.session_id = s.session_id AND s.is_publication_retention_registered = 1 WHERE s.tenant_id = ? AND s.workspace_storage_id = ? AND h.state = 'ACTIVE' AND (h.writer_lease_until IS NULL OR h.writer_lease_until > " + ManagedSchemaTime.SQL_NOW + ")"),
+        check(!existsIn(reader, "SELECT 1 FROM ma_session s JOIN ma_session_head h ON h.tenant_id = s.tenant_id AND h.session_id = s.session_id AND s.is_publication_retention_registered = 1 WHERE s.tenant_id = ? AND s.workspace_storage_id = ? AND h.state = 'ACTIVE' AND (h.writer_lease_until IS NULL OR " + HeadLiveness.writerLive("h") + ")"),
                 "migration_writer_active");
     }
 

@@ -1,9 +1,18 @@
 package com.alibaba.qwen.code.managedagent.contracts.telemetry;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationStorageException;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorkspaceException;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceException;
+
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -67,6 +76,49 @@ public interface ManagedTracer {
         }
     }
 
+    /**
+     * Extracts a safe, low-cardinality domain error code from a contract exception without
+     * exposing raw exception messages or payloads.
+     */
+    static String errorCodeOf(Throwable error) {
+        Throwable cause = unwrapFailure(error);
+        if (cause == null) {
+            return null;
+        }
+        String code = null;
+        if (cause instanceof ManagedAgentException failure) {
+            code = failure.getCode();
+        } else if (cause instanceof RuntimeBrokerException failure) {
+            code = failure.getCode();
+        } else if (cause instanceof ChildWorkspaceException failure) {
+            code = failure.code();
+        } else if (cause instanceof WorkspaceException failure) {
+            code = failure.getCode();
+        } else if (cause instanceof HarnessHttpFailure failure) {
+            code = failure.getErrorCode();
+            if (code == null || code.isBlank()) {
+                code = "harness_http_" + failure.getStatusCode();
+            }
+        } else if (cause instanceof ToolPublicationStorageException failure && failure.getReason() != null) {
+            code = failure.getReason().name().toLowerCase(Locale.ROOT);
+        }
+        if (code == null || code.isBlank()) {
+            return null;
+        }
+        String trimmed = code.trim();
+        return trimmed.length() > 128 ? trimmed.substring(0, 128) : trimmed;
+    }
+
+    /** Unwraps async wrapper exceptions ({@link CompletionException}, {@link ExecutionException}). */
+    static Throwable unwrapFailure(Throwable error) {
+        Throwable current = error;
+        while ((current instanceof CompletionException || current instanceof ExecutionException)
+                && current.getCause() != null) {
+            current = current.getCause();
+        }
+        return current;
+    }
+
     SpanBuilder spanBuilder(String name);
 
     Runnable wrap(Runnable task);
@@ -108,13 +160,16 @@ public interface ManagedTracer {
         /** Starts the span without activating a thread-local scope, for async completion chains. */
         SpanHandle startDetached();
 
-        /** Runs the work in the span. A failure is recorded by type only: its message may quote a payload. */
+        /**
+         * Runs the work in the span. A failure is recorded by exception type and safe low-cardinality
+         * error code only: its message may quote a payload.
+         */
         default <T> T call(Function<SpanHandle, T> work) {
             try (SpanScope span = start()) {
                 try {
                     return work.apply(span);
                 } catch (RuntimeException | Error failure) {
-                    span.setError(failure.getClass().getSimpleName(), null);
+                    span.recordSafeError(failure);
                     throw failure;
                 }
             }
@@ -134,6 +189,23 @@ public interface ManagedTracer {
         SpanHandle setAttribute(String key, boolean value);
 
         SpanHandle recordError(Throwable error);
+
+        /**
+         * Marks the span as failed using exception class name and safe low-cardinality domain
+         * error code only, omitting raw exception messages and stack traces.
+         */
+        default SpanHandle recordSafeError(Throwable error) {
+            Throwable cause = ManagedTracer.unwrapFailure(error);
+            if (cause == null) {
+                return this;
+            }
+            SpanHandle handle = setError(cause.getClass().getSimpleName(), null);
+            String code = ManagedTracer.errorCodeOf(cause);
+            if (code != null) {
+                return handle.setAttribute("managed_agent.error_code", code);
+            }
+            return handle;
+        }
 
         SpanHandle setError(String errorType, String message);
 

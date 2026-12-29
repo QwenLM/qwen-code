@@ -12,6 +12,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
@@ -162,6 +163,7 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public boolean hasPendingUnaddressed() {
         return !jdbc.queryForList("SELECT id FROM ma_harness_request WHERE holder_boot_id IS NULL AND state = 'PENDING'"
                 + " AND deadline > " + NOW + " LIMIT 1", Long.class).isEmpty();
@@ -198,6 +200,8 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    // A single conditional UPDATE needs no transaction around it.
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public boolean reply(String tenant, String requestId, String bootId, Reply reply) {
         return jdbc.update(UPDATE_BY_KEY + " SET state = 'ANSWERED', reply_status = ?,"
                 + " reply_headers_json = ?, reply_body = ?, gmt_modified = " + NOW
@@ -207,19 +211,37 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    // Waiting callers poll this; a single read needs no transaction around it.
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public Outcome find(String tenant, String requestId) {
-        var rows = jdbc.query("SELECT state, delivered_at, reply_status, reply_headers_json, reply_body"
+        var rows = jdbc.query("SELECT state, delivered_at, reply_status, reply_headers_json, reply_body,"
+                + " gmt_create, gmt_modified"
                 + " FROM ma_harness_request WHERE tenant_id = ? AND request_id = ?",
                 (row, index) -> {
                     State state = State.valueOf(row.getString(1));
+                    long deliveredValue = row.getLong(2);
+                    Long deliveredAt = row.wasNull() ? null : deliveredValue;
+                    long createdAt = row.getLong(6);
+                    long modifiedAt = row.getLong(7);
                     Reply reply = state == State.ANSWERED
                             ? new Reply(row.getInt(3), headers(row.getString(4)), row.getBytes(5)) : null;
-                    return new Outcome(state, row.getObject(2) != null, reply);
+                    Long queueWaitMillis = null;
+                    if (deliveredAt != null) {
+                        queueWaitMillis = Math.max(0L, deliveredAt - createdAt);
+                    } else if (state == State.EXPIRED) {
+                        queueWaitMillis = Math.max(0L, modifiedAt - createdAt);
+                    }
+                    Long executionMillis = null;
+                    if (deliveredAt != null && (state == State.ANSWERED || state == State.EXPIRED)) {
+                        executionMillis = Math.max(0L, modifiedAt - deliveredAt);
+                    }
+                    return new Outcome(state, deliveredAt != null, reply, queueWaitMillis, executionMillis);
                 }, tenant, requestId);
         return rows.isEmpty() ? null : rows.getFirst();
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public long remainingMillis(String tenant, String requestId) {
         var rows = jdbc.query("SELECT deadline, " + NOW + " FROM ma_harness_request WHERE tenant_id = ? AND request_id = ?",
                 (row, index) -> row.getLong(1) - row.getLong(2), tenant, requestId);
@@ -227,26 +249,28 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    // The holder-wait tick runs every 10 ms; its reads need no transaction around them.
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public Set<Key> findOpen(Collection<Key> keys) {
         List<Key> all = List.copyOf(keys);
         Set<Key> open = new HashSet<>();
         for (int from = 0; from < all.size(); from += BATCH) {
             List<Key> batch = all.subList(from, Math.min(all.size(), from + BATCH));
-            List<Object> arguments = new ArrayList<>(batch.size() * 2);
-            batch.forEach(key -> {
-                arguments.add(key.tenantId());
-                arguments.add(key.requestId());
-            });
-            // OR equality groups keep the optimizer on the business key; a wide row-constructor IN may not.
+            Map<String, List<String>> ids = new HashMap<>();
+            batch.forEach(key -> ids.computeIfAbsent(key.tenantId(), tenant -> new ArrayList<>()).add(key.requestId()));
+            List<Object> arguments = new ArrayList<>(batch.size() + ids.size());
+            // Per-tenant IN lists keep the optimizer on the business key; a wide row-constructor IN may not.
             jdbc.query("SELECT tenant_id, request_id FROM ma_harness_request WHERE (state = 'PENDING' OR state = 'DELIVERED')"
-                    + " AND (" + String.join(" OR ", Collections.nCopies(batch.size(), "(tenant_id = ? AND request_id = ?)"))
-                    + ")", (RowCallbackHandler) row -> open.add(new Key(row.getString(1), row.getString(2))),
+                    + " AND " + AgentStoreRows.keysByTenant("tenant_id", "request_id", ids, arguments),
+                    (RowCallbackHandler) row -> open.add(new Key(row.getString(1), row.getString(2))),
                     arguments.toArray());
         }
         return open;
     }
 
     @Override
+    // The work poll ticks every 10 ms; a single read needs no transaction around it.
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public Set<String> findPendingBoots(Collection<String> bootIds, Collection<String> full) {
         if (bootIds.isEmpty()) {
             return Set.of();

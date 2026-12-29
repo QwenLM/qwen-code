@@ -40,6 +40,10 @@ import {
 import type { ExtensionInstallMetadata } from '../config/config.js';
 import { parseMaxTurns } from '../subagents/agent-frontmatter-schema.js';
 import { parseManagedMcpRecipe } from './managed-mcp-recipe.js';
+import {
+  parseSkillStates,
+  resolveSkillDefaultEnabled,
+} from './skill-states.js';
 
 export const MANAGED_PACKAGE_COMPILER_VERSION = 1;
 export const MANAGED_PACKAGE_MAX_ARCHIVE_BYTES = 100 * 1024 * 1024;
@@ -50,7 +54,8 @@ export type ManagedPackageComponent =
   | 'context'
   | 'mcp'
   | 'hooks'
-  | 'settings';
+  | 'settings'
+  | 'workflows';
 export interface ManagedPackageTarget {
   platform: 'linux' | 'darwin';
   arch: 'arm64' | 'x64' | 'any';
@@ -153,6 +158,8 @@ export interface ManagedPackageContributions {
   mcpServers: Record<string, unknown>;
   hooks: Record<string, unknown>;
   settings: Array<{ name: string; envVar: string; sensitive?: boolean }>;
+  /** The package has workflows. No Runtime runs them yet. */
+  workflows?: true;
 }
 export interface CompiledManagedPackage {
   manifest: ManagedPackageManifest;
@@ -306,10 +313,15 @@ async function rawConfig(
     const raw = await readObject(root, 'gemini-extension.json');
     rejectFields(
       raw,
-      ['lspServers', 'channels', 'workflows', 'executor', 'outputStyles'],
+      ['lspServers', 'channels', 'executor', 'outputStyles'],
       'gemini-extension.json',
     );
-    return { ...raw, ...convertGeminiToQwenConfig(root) };
+    const converted: Record<string, unknown> = {
+      ...raw,
+      ...convertGeminiToQwenConfig(root),
+    };
+    delete converted['skillStates'];
+    return converted;
   }
   const pluginFile = files.includes('.claude-plugin/plugin.json')
     ? '.claude-plugin/plugin.json'
@@ -320,7 +332,7 @@ async function rawConfig(
     const raw = await readObject(root, pluginFile);
     rejectFields(
       raw,
-      ['lspServers', 'channels', 'workflows', 'outputStyles', 'executor'],
+      ['lspServers', 'channels', 'outputStyles', 'executor'],
       pluginFile,
     );
     const config: Record<string, unknown> = {
@@ -336,6 +348,7 @@ async function rawConfig(
       'settings',
       'mcpServers',
       'hooks',
+      'workflows',
     ])
       if (raw[key] !== undefined) config[key] = raw[key];
     return config;
@@ -351,10 +364,16 @@ async function rawConfig(
       ]);
     rejectFields(
       raw,
-      ['lspServers', 'channels', 'workflows', 'executor', 'outputStyles'],
+      ['lspServers', 'channels', 'executor', 'outputStyles'],
       'plugin.json',
     );
-    return { ...raw, name: raw['name'], version: raw['version'] ?? '1.0.0' };
+    const converted: Record<string, unknown> = {
+      ...raw,
+      name: raw['name'],
+      version: raw['version'] ?? '1.0.0',
+    };
+    delete converted['skillStates'];
+    return converted;
   }
   throw new ManagedPackageCompatibilityError(['extension manifest missing']);
 }
@@ -382,6 +401,39 @@ function selectedFiles(
   );
 }
 
+function selectedSkillFiles(
+  files: readonly string[],
+  roots: readonly string[],
+): string[] {
+  const fileSet = new Set(files);
+  const selected = new Set<string>();
+  for (const root of roots) {
+    if (fileSet.has(root)) {
+      if (root.endsWith('/SKILL.md')) selected.add(root);
+      continue;
+    }
+    // A root with its own SKILL.md is one Skill directory, so the manifests
+    // below it are passive assets; only a root without one is a container of
+    // direct child Skills. Both shapes look the same on disk, so the root
+    // manifest deliberately wins over direct children.
+    const direct = `${root}/SKILL.md`;
+    if (fileSet.has(direct)) {
+      selected.add(direct);
+      continue;
+    }
+    const prefix = `${root}/`;
+    for (const file of files) {
+      if (!file.startsWith(prefix) || !file.endsWith('/SKILL.md')) continue;
+      const relative = file.slice(prefix.length);
+      const slash = relative.indexOf('/');
+      if (slash > 0 && relative.slice(slash) === '/SKILL.md') {
+        selected.add(file);
+      }
+    }
+  }
+  return files.filter((file) => selected.has(file));
+}
+
 function strings(value: unknown, field: string): string[] | undefined {
   if (value === undefined) return undefined;
   const entries =
@@ -399,6 +451,65 @@ function strings(value: unknown, field: string): string[] | undefined {
   return (entries as string[]).map(
     (entry) => resolveBuiltinToolName(entry) ?? entry,
   );
+}
+
+export function hydrateManagedPackageContributions(
+  contributions: ManagedPackageContributions,
+  options: {
+    extensionPath: string;
+    workspaceDirectory?: string;
+    environment?: Readonly<Record<string, string>>;
+  },
+): ManagedPackageContributions {
+  const environment: Readonly<Record<string, string>> = {
+    ...options.environment,
+    extensionPath: options.extensionPath,
+    CLAUDE_PLUGIN_ROOT: options.extensionPath,
+    QWEN_EXTENSION_ROOT: options.extensionPath,
+    workspacePath: options.workspaceDirectory ?? '',
+    workspaceFolder: options.workspaceDirectory ?? '',
+    pathSeparator: '/',
+    '/': '/',
+  };
+  const hydrate = (value: unknown): unknown => {
+    if (typeof value === 'string')
+      return value.replace(/\$\{([^}]+)\}/g, (_, variable: string) => {
+        if (!Object.hasOwn(environment, variable))
+          throw new ManagedPackageCompatibilityError([
+            `setting ${variable}: required`,
+          ]);
+        return environment[variable];
+      });
+    if (Array.isArray(value)) return value.map(hydrate);
+    if (value && typeof value === 'object')
+      return Object.fromEntries(
+        Object.entries(value).map(([key, item]) => [key, hydrate(item)]),
+      );
+    return value;
+  };
+  const mcpServers = Object.fromEntries(
+    Object.entries(contributions.mcpServers).map(([name, recipe]) => {
+      const { description, includeTools, ...transport } = object(
+        recipe,
+        'mcpServer',
+      );
+      const hydrated = hydrate(transport) as Record<string, unknown>;
+      return [
+        name,
+        parseManagedMcpRecipe({
+          ...hydrated,
+          ...(description === undefined ? {} : { description }),
+          ...(includeTools === undefined ? {} : { includeTools }),
+        }),
+      ];
+    }),
+  );
+  const hooks = hydrate(contributions.hooks) as Record<string, unknown>;
+  return {
+    ...contributions,
+    mcpServers,
+    hooks,
+  };
 }
 
 export async function compileManagedExtensionPackage(
@@ -440,16 +551,26 @@ export async function compileManagedExtensionPackage(
   }
   rejectFields(
     config,
-    ['lspServers', 'channels', 'workflows', 'executor', 'outputStyles'],
+    ['lspServers', 'channels', 'executor', 'outputStyles'],
     'manifest',
   );
-  if (files.some((file) => /^(?:workflows|channels|lsp)\//.test(file)))
+  if (files.some((file) => /^(?:channels|lsp)\//.test(file)))
     throw new ManagedPackageCompatibilityError([
       'package contains unsupported executable components',
     ]);
   const name = text(config['name'], 'name', 128);
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name))
     throw new ManagedPackageCompatibilityError(['name: invalid identity']);
+  let skillStates: Record<string, boolean> | undefined;
+  if (config['skillStates'] !== undefined) {
+    try {
+      skillStates = parseSkillStates(config['skillStates']);
+    } catch (error) {
+      throw new ManagedPackageCompatibilityError([
+        `skillStates: ${error instanceof Error ? error.message : 'invalid'}`,
+      ]);
+    }
+  }
   const contributions: ManagedPackageContributions = {
     skills: [],
     commands: [],
@@ -459,10 +580,11 @@ export async function compileManagedExtensionPackage(
     hooks: {},
     settings: [],
   };
-  for (const file of selectedFiles(
+  const discoveredSkillNames = new Set<string>();
+  for (const file of selectedSkillFiles(
     files,
     resourceRoots(config, 'skills', 'skills'),
-  ).filter((file) => file.endsWith('/SKILL.md'))) {
+  )) {
     const content = await readText(root, file);
     let skill: ReturnType<typeof parseManagedSkillContent>;
     try {
@@ -474,8 +596,15 @@ export async function compileManagedExtensionPackage(
         ]);
       throw error;
     }
+    const qualifiedName = qualifySkillName(name, skill.name);
+    if (discoveredSkillNames.has(qualifiedName))
+      throw new ManagedPackageCompatibilityError([
+        'duplicate component identity',
+      ]);
+    discoveredSkillNames.add(qualifiedName);
+    if (!resolveSkillDefaultEnabled(skillStates, skill.name)) continue;
     contributions.skills.push({
-      name: qualifySkillName(name, skill.name),
+      name: qualifiedName,
       description: skill.description,
       body: skill.body,
       assetDirectory: path.posix.dirname(file),
@@ -673,53 +802,13 @@ export async function compileManagedExtensionPackage(
     });
   }
   if (options.resolveRecipes !== false) {
-    const environment: Readonly<Record<string, string>> = {
-      ...options.environment,
+    const hydrated = hydrateManagedPackageContributions(contributions, {
       extensionPath: root,
-      CLAUDE_PLUGIN_ROOT: root,
-      QWEN_EXTENSION_ROOT: root,
-      workspacePath: options.workspaceDirectory ?? '',
-      workspaceFolder: options.workspaceDirectory ?? '',
-      pathSeparator: '/',
-      '/': '/',
-    };
-    const hydrate = (value: unknown): unknown => {
-      if (typeof value === 'string')
-        return value.replace(/\$\{([^}]+)\}/g, (_, variable: string) => {
-          if (!Object.hasOwn(environment, variable))
-            throw new ManagedPackageCompatibilityError([
-              `setting ${variable}: required`,
-            ]);
-          return environment[variable];
-        });
-      if (Array.isArray(value)) return value.map(hydrate);
-      if (value && typeof value === 'object')
-        return Object.fromEntries(
-          Object.entries(value).map(([key, item]) => [key, hydrate(item)]),
-        );
-      return value;
-    };
-    contributions.mcpServers = Object.fromEntries(
-      Object.entries(contributions.mcpServers).map(([name, recipe]) => {
-        const { description, includeTools, ...transport } = object(
-          recipe,
-          'mcpServer',
-        );
-        const hydrated = hydrate(transport) as Record<string, unknown>;
-        return [
-          name,
-          parseManagedMcpRecipe({
-            ...hydrated,
-            ...(description === undefined ? {} : { description }),
-            ...(includeTools === undefined ? {} : { includeTools }),
-          }),
-        ];
-      }),
-    );
-    contributions.hooks = hydrate(contributions.hooks) as Record<
-      string,
-      unknown
-    >;
+      workspaceDirectory: options.workspaceDirectory,
+      environment: options.environment,
+    });
+    contributions.mcpServers = hydrated.mcpServers;
+    contributions.hooks = hydrated.hooks;
   }
   for (const entries of [
     contributions.skills,
@@ -732,7 +821,7 @@ export async function compileManagedExtensionPackage(
       ]);
   }
   if (
-    contributions.skills.length > 256 ||
+    discoveredSkillNames.size > 256 ||
     contributions.agents.length > 64 ||
     Object.keys(contributions.mcpServers).length > 16 ||
     contributions.settings.length > 128
@@ -740,14 +829,21 @@ export async function compileManagedExtensionPackage(
     throw new ManagedPackageCompatibilityError([
       'component catalog limit exceeded',
     ]);
+  if (
+    config['workflows'] == null
+      ? files.some((file) => /^workflows\/[^/]+\.js$/.test(file))
+      : hasValue(config['workflows'])
+  )
+    contributions.workflows = true;
   const components: ManagedPackageComponent[] = [];
-  if (contributions.skills.length) components.push('skills');
+  if (discoveredSkillNames.size > 0) components.push('skills');
   if (contributions.commands.length) components.push('commands');
   if (contributions.agents.length) components.push('agents');
   if (contributions.context.length) components.push('context');
   if (Object.keys(contributions.mcpServers).length) components.push('mcp');
   if (Object.keys(contributions.hooks).length) components.push('hooks');
   if (contributions.settings.length) components.push('settings');
+  if (contributions.workflows) components.push('workflows');
   return {
     manifest: {
       schemaVersion: 1,
@@ -781,6 +877,7 @@ export async function prepareManagedExtensionPackage(
     target: ManagedPackageTarget;
     destination: string;
     signal?: AbortSignal;
+    onCompiled?: (compiled: CompiledManagedPackage, files: string[]) => void;
   },
 ): Promise<{
   archivePath: string;
@@ -905,8 +1002,9 @@ export async function prepareManagedExtensionPackage(
         portable: true,
         noMtime: true,
       },
-      files.sort(),
+      [...files].sort(),
     );
+    options.onCompiled?.(compiled, files);
     if ((await fs.stat(archivePath)).size > MANAGED_PACKAGE_MAX_ARCHIVE_BYTES)
       throw new ManagedPackageCompatibilityError([
         'compressed package limit exceeded',
