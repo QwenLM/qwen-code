@@ -12,7 +12,9 @@ import {
 } from './session-cwd-sidecar.js';
 
 export interface CwdMarkerSyncInput {
-  storage: { getProjectDir?: () => string } | undefined;
+  storage:
+    | { getProjectDir?: () => string; getProjectRoot?: () => string }
+    | undefined;
   sessionId: string;
   cwd: string;
   cachedKey: string | undefined;
@@ -33,11 +35,17 @@ export function syncSessionCwdMarker(
   if (!storage || typeof storage.getProjectDir !== 'function') {
     return input.cachedKey;
   }
+  const storageRoot =
+    typeof storage.getProjectRoot === 'function'
+      ? storage.getProjectRoot()
+      : undefined;
+  const projectRoot =
+    storageRoot && storageRoot !== input.cwd ? storageRoot : undefined;
   const chatsDir = path.join(storage.getProjectDir(), 'chats');
   const filePath = sessionCwdSidecarPath(chatsDir, input.sessionId);
-  const key = `${filePath}\0${input.cwd}`;
+  const key = `${filePath}\0${input.cwd}\0${projectRoot ?? ''}`;
   if (input.cachedKey === key) return input.cachedKey;
-  if (writeSessionCwdSidecar(filePath, input.cwd)) return key;
+  if (writeSessionCwdSidecar(filePath, input.cwd, projectRoot)) return key;
   removeSessionCwdSidecar(filePath);
   return undefined;
 }

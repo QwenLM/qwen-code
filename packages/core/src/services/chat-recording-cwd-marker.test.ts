@@ -138,4 +138,39 @@ describe('syncSessionCwdMarker', () => {
     expect(key).toBeUndefined();
     expect(readSessionCwdSidecar(filePath)).toBeUndefined();
   });
+
+  it('persists storage projectRoot when distinct from cwd and omits it when identical', () => {
+    const filePath = sessionCwdSidecarPath(path.join(dir, 'chats'), sessionId);
+    const subCwd = '/workspace/demo/sessions/s1';
+    const anchoredStorage = {
+      getProjectDir: () => dir,
+      getProjectRoot: () => cwd,
+    };
+    const keyWithRoot = syncSessionCwdMarker({
+      storage: anchoredStorage,
+      sessionId,
+      cwd: subCwd,
+      cachedKey: undefined,
+      managed: false,
+    });
+    expect(keyWithRoot).toBeDefined();
+    expect(readSessionCwdSidecar(filePath)).toEqual({
+      version: 1,
+      cwd: subCwd,
+      projectRoot: cwd,
+    });
+
+    const keyEqual = syncSessionCwdMarker({
+      storage: anchoredStorage,
+      sessionId,
+      cwd,
+      cachedKey: keyWithRoot,
+      managed: false,
+    });
+    expect(keyEqual).not.toBe(keyWithRoot);
+    expect(readSessionCwdSidecar(filePath)).toEqual({
+      version: 1,
+      cwd,
+    });
+  });
 });

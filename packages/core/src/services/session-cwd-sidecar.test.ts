@@ -22,6 +22,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  copySessionCwdSidecar,
+  cwdSidecarMatchesProject,
   MAX_SESSION_CWD_SIDECAR_BYTES,
   moveSessionCwdSidecar,
   readSessionCwdSidecar,
@@ -30,6 +32,7 @@ import {
   sessionCwdSidecarPathForTranscript,
   writeSessionCwdSidecar,
 } from './session-cwd-sidecar.js';
+import { getProjectHash } from '../utils/paths.js';
 
 describe('session cwd sidecar', () => {
   let dir: string;
@@ -198,5 +201,96 @@ describe('session cwd sidecar', () => {
     expect(renameCalled).toBe(false);
     expect(existsSync(to)).toBe(false);
     expect(readFileSync(victim, 'utf8')).toBe('victim');
+  });
+
+  it('round-trips optional projectRoot, preserves it on copy, and clears it on rewrite', () => {
+    const filePath = sessionCwdSidecarPath(dir, sessionId);
+    const subCwd = '/workspace/demo/sessions/s1';
+    expect(writeSessionCwdSidecar(filePath, subCwd, cwd)).toBe(true);
+    expect(readSessionCwdSidecar(filePath)).toEqual({
+      version: 1,
+      cwd: subCwd,
+      projectRoot: cwd,
+    });
+
+    // Equal projectRoot is omitted so plain sessions stay compact.
+    expect(writeSessionCwdSidecar(filePath, cwd, cwd)).toBe(true);
+    expect(readSessionCwdSidecar(filePath)).toEqual({ version: 1, cwd });
+
+    // Malformed projectRoot is rejected fail-closed on write and read.
+    expect(writeSessionCwdSidecar(filePath, subCwd, 'relative/root')).toBe(
+      false,
+    );
+    writeFileSync(
+      filePath,
+      JSON.stringify({ version: 1, cwd: subCwd, projectRoot: 'relative' }),
+      'utf8',
+    );
+    expect(readSessionCwdSidecar(filePath)).toBeUndefined();
+
+    // Copy preserves projectRoot; move with rewriteCwd clears it.
+    expect(writeSessionCwdSidecar(filePath, subCwd, cwd)).toBe(true);
+    const copyId = '660e8400-e29b-41d4-a716-446655440000';
+    expect(copySessionCwdSidecar(dir, sessionId, copyId)).toBe(true);
+    expect(readSessionCwdSidecar(sessionCwdSidecarPath(dir, copyId))).toEqual({
+      version: 1,
+      cwd: subCwd,
+      projectRoot: cwd,
+    });
+    const moved = sessionCwdSidecarPath(dir, 'moved');
+    moveSessionCwdSidecar(filePath, moved, '/workspace/other');
+    expect(readSessionCwdSidecar(moved)).toEqual({
+      version: 1,
+      cwd: '/workspace/other',
+    });
+  });
+
+  it('matches subdirectory and relocated cwd against projectRoot while rejecting other projects', () => {
+    const projectRoot = path.join(dir, 'ws');
+    const subA = path.join(projectRoot, 'sessions', 'a');
+    const subB = path.join(projectRoot, 'sessions', 'b');
+    const sibling = path.join(dir, 'ws-other', 'sessions', 'a');
+    const projectHash = getProjectHash(projectRoot);
+
+    expect(
+      cwdSidecarMatchesProject(
+        { version: 1, cwd: subA, projectRoot },
+        subA,
+        projectHash,
+        getProjectHash,
+      ),
+    ).toBe(true);
+    expect(
+      cwdSidecarMatchesProject(
+        { version: 1, cwd: subB, projectRoot },
+        subA,
+        projectHash,
+        getProjectHash,
+      ),
+    ).toBe(true);
+    expect(
+      cwdSidecarMatchesProject(
+        { version: 1, cwd: subA, projectRoot },
+        sibling,
+        projectHash,
+        getProjectHash,
+      ),
+    ).toBe(false);
+    expect(
+      cwdSidecarMatchesProject(
+        { version: 1, cwd: subA, projectRoot: path.join(dir, 'other') },
+        subA,
+        projectHash,
+        getProjectHash,
+      ),
+    ).toBe(false);
+    expect(
+      cwdSidecarMatchesProject(
+        { version: 1, cwd: subA },
+        subA,
+        projectHash,
+        getProjectHash,
+      ),
+    ).toBe(false);
   });
 });

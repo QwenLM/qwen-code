@@ -267,6 +267,7 @@ import {
 } from './session-branch-sidecar.js';
 import {
   copySessionCwdSidecar,
+  cwdSidecarMatchesProject,
   readSessionCwdSidecar,
   removeSessionCwdSidecar,
   sessionCwdSidecarPath,
@@ -1382,6 +1383,26 @@ export class SessionService {
       const repoRoot = recordCwd.substring(0, markerIdx);
       if (getProjectHash(repoRoot) === this.projectHash) {
         return true;
+      }
+    }
+
+    if (SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
+      for (const state of ['active', 'archived'] as const) {
+        const cwdSidecar = readSessionCwdSidecar(
+          this.sourceSidecarPath(
+            sessionCwdSidecarPath(this.getChatsDirForState(state), sessionId),
+          ),
+        );
+        if (
+          cwdSidecarMatchesProject(
+            cwdSidecar,
+            recordCwd,
+            this.projectHash,
+            getProjectHash,
+          )
+        ) {
+          return true;
+        }
       }
     }
 

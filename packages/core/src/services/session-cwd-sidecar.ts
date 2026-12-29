@@ -22,6 +22,12 @@ import { openSyncNoFollow } from '../utils/no-follow-open.js';
 export interface SessionCwdSidecar {
   version: 1;
   cwd: string;
+  /**
+   * Storage anchor (`config.storage.getProjectRoot()`) when distinct from
+   * `cwd`, e.g. sessions launched in a workspace subdirectory via
+   * `workingDir` / `initialCwd`.
+   */
+  projectRoot?: string;
 }
 
 export const SESSION_CWD_SIDECAR_SUFFIX = '.cwd.json';
@@ -76,27 +82,100 @@ export function readSessionCwdSidecar(
   if (typeof parsed !== 'object' || parsed === null) return undefined;
   const record = parsed as Record<string, unknown>;
   const cwd = typeof record['cwd'] === 'string' ? record['cwd'].trim() : '';
-  if (record['version'] !== 1 || cwd.length === 0 || !path.isAbsolute(cwd)) {
+  if (
+    record['version'] !== 1 ||
+    cwd.length === 0 ||
+    cwd.includes('\0') ||
+    !path.isAbsolute(cwd)
+  ) {
     return undefined;
+  }
+  const rawProjectRoot = record['projectRoot'];
+  if (rawProjectRoot !== undefined) {
+    const projectRoot =
+      typeof rawProjectRoot === 'string' ? rawProjectRoot.trim() : '';
+    if (
+      projectRoot.length === 0 ||
+      projectRoot.includes('\0') ||
+      !path.isAbsolute(projectRoot)
+    ) {
+      return undefined;
+    }
+    return { version: 1, cwd, projectRoot };
   }
   return { version: 1, cwd };
 }
 
+function isLexicalSubpath(child: string, root: string): boolean {
+  const rel = path.relative(path.resolve(root), path.resolve(child));
+  return (
+    rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
+  );
+}
+
+/**
+ * Checks whether a persisted cwd sidecar anchors `recordCwd` to the project
+ * identified by `projectHash`. Accepts an exact match on the sidecar's `cwd`
+ * or a `recordCwd` contained under `sidecar.projectRoot` (after an in-place
+ * subdirectory relocation) while rejecting cross-workspace collisions.
+ */
+export function cwdSidecarMatchesProject(
+  sidecar: SessionCwdSidecar | undefined,
+  recordCwd: string,
+  projectHash: string,
+  hashOf: (dir: string) => string,
+): boolean {
+  if (!sidecar?.projectRoot) return false;
+  if (hashOf(sidecar.projectRoot) !== projectHash) return false;
+  if (hashOf(sidecar.cwd) === hashOf(recordCwd)) return true;
+  if (!path.isAbsolute(recordCwd)) return false;
+  if (isLexicalSubpath(recordCwd, sidecar.projectRoot)) return true;
+  try {
+    const realRoot = fs.realpathSync(sidecar.projectRoot);
+    if (realRoot !== sidecar.projectRoot) {
+      return isLexicalSubpath(recordCwd, realRoot);
+    }
+  } catch {
+    // Non-existent project root falls back to lexical check above.
+  }
+  return false;
+}
+
 /** Best-effort: a failed marker write must not fail transcript persistence. */
-export function writeSessionCwdSidecar(filePath: string, cwd: string): boolean {
+export function writeSessionCwdSidecar(
+  filePath: string,
+  cwd: string,
+  projectRoot?: string,
+): boolean {
   const normalized = cwd.trim();
-  if (normalized.length === 0 || !path.isAbsolute(normalized)) return false;
+  if (
+    normalized.length === 0 ||
+    normalized.includes('\0') ||
+    !path.isAbsolute(normalized)
+  )
+    return false;
+  let normalizedProjectRoot: string | undefined;
+  if (projectRoot !== undefined) {
+    const trimmed = projectRoot.trim();
+    if (
+      trimmed.length === 0 ||
+      trimmed.includes('\0') ||
+      !path.isAbsolute(trimmed)
+    )
+      return false;
+    if (trimmed !== normalized) {
+      normalizedProjectRoot = trimmed;
+    }
+  }
   try {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    atomicWriteFileSync(
-      filePath,
-      `${JSON.stringify(
-        { version: 1, cwd: normalized } satisfies SessionCwdSidecar,
-        null,
-        2,
-      )}\n`,
-      { mode: 0o600, noFollow: true },
-    );
+    const payload: SessionCwdSidecar = normalizedProjectRoot
+      ? { version: 1, cwd: normalized, projectRoot: normalizedProjectRoot }
+      : { version: 1, cwd: normalized };
+    atomicWriteFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, {
+      mode: 0o600,
+      noFollow: true,
+    });
     return true;
   } catch {
     return false;
@@ -115,6 +194,7 @@ export function copySessionCwdSidecar(
   return writeSessionCwdSidecar(
     sessionCwdSidecarPath(chatsDir, targetSessionId),
     source.cwd,
+    source.projectRoot,
   );
 }
 
