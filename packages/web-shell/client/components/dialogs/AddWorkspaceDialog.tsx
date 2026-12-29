@@ -1469,15 +1469,7 @@ export function AddWorkspaceDialog({
                                   event.preventDefault();
                                   acceptSuggestion(suggestion);
                                 }}
-                                onMouseMove={(event) => {
-                                  // Scrolling can move an option under a stationary pointer.
-                                  if (
-                                    !coarsePointer ||
-                                    event.movementX ||
-                                    event.movementY
-                                  )
-                                    setHighlight(index);
-                                }}
+                                onMouseMove={() => setHighlight(index)}
                               >
                                 {browseDirectories && (
                                   <FolderOpenIcon
