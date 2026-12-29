@@ -161,7 +161,7 @@ describe('WorkspaceGitState', () => {
     { branch: 'main', detached: false },
     { branch: null, detached: true },
   ])(
-    'keeps Git counts when direct HEAD lookup fails (detached=$detached)',
+    'keeps Git counts across reflog events when direct HEAD lookup fails (detached=$detached)',
     async ({ branch, detached }) => {
       resolveBranchNameMock.mockResolvedValue(undefined);
       watchRepoBranchMock.mockResolvedValue(() => {});
@@ -180,6 +180,9 @@ describe('WorkspaceGitState', () => {
         staged: 2,
         computedAt: expect.any(Number),
       });
+      const [, onChange] = watchRepoBranchMock.mock.calls[0];
+      onChange();
+      await Promise.resolve();
       await expect(state.getStatus('/workspace', bridge)).resolves.toEqual(
         first,
       );

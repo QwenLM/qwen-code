@@ -226,7 +226,7 @@ export class WorkspaceGitState {
       // so bracket the read with HEAD checks, reusing the initial entry read.
       const branchAtStart = firstRefresh
         ? entry.branch
-        : await this.refreshBranch(workspaceCwd, entry, bridge, entry.branch);
+        : await this.refreshBranch(workspaceCwd, entry, bridge);
       const previous = entry.branch;
       const status = await getGitWorkingTreeStatus(workspaceCwd);
       if (!status) return;
@@ -305,7 +305,7 @@ export class WorkspaceGitState {
     workspaceCwd: string,
     entry: WorkspaceGitEntry,
     bridge: WorkspaceEventPublisher,
-    fallback?: string | null,
+    fallback: string | null | undefined = entry.branch,
   ): Promise<string | undefined> {
     const previous = entry.branch;
     const head = await resolveBranchName(workspaceCwd);
