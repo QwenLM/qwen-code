@@ -46,7 +46,7 @@ const child: ChildUnderTest = {
     );
     return {
       ...qwen('--acp'),
-      env: { ...env, QWEN_TELEMETRY_DISABLED: '1' },
+      env: { ...env, QWEN_TELEMETRY_DISABLED: '1', QWEN_AGENT_TEAMS: '1' },
     };
   },
   toolCalls: {
@@ -60,6 +60,17 @@ const child: ChildUnderTest = {
       input: { command: input.command, run_in_background: true },
     }),
     promptLater: (input) => ({ name: 'CronCreate', input: { ...input } }),
+    startTeammate: ({ name, prompt }) => ({
+      name: 'Agent',
+      input: { name, prompt, description: `Starts ${name}` },
+    }),
+    createSubSession: (input) => ({ name: 'create_sub_session', input }),
+    listSubSessions: () => ({ name: 'list_sub_sessions', input: {} }),
+    waitForSubSessions: (input) => ({ name: 'wait_sub_sessions', input }),
+    readSession: ({ sessionId, cursor }) => ({
+      name: 'read_session',
+      input: { session_id: sessionId, cursor },
+    }),
   },
   unsupported: {
     capabilities: {
@@ -94,12 +105,16 @@ const child: ChildUnderTest = {
       [SERVE_CONTROL_EXT_METHODS.retryVideoDownload]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionWorkflowTaskAction]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow]: NOT_YET,
+      [SERVE_STATUS_EXT_METHODS.sessionAgents]: NOT_YET,
+      [SERVE_STATUS_EXT_METHODS.sessionAgentTrace]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.workspaceAgentGenerate]: NOT_YET,
     },
     childToDaemonRequests: {
       [MID_TURN_GOAL_HANDOFF_METHOD]: NOT_YET,
       [PUBLISH_VIDEO_ARTIFACT_METHOD]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.createCurrentSessionScheduledTask]: NOT_YET,
       [WORKFLOW_ANCESTOR_TRUST_METHOD]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.updateAutofixWatch]: NOT_YET,
     },
     childToDaemonNotifications: {
       [CHILD_NOTIFICATIONS.promptSuggestion]: NOT_YET,
