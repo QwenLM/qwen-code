@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { basename, dirname, relative } from 'node:path';
-import { BaseSequencer, type TestSpecification } from 'vitest/node';
+import { basename, dirname, relative, resolve } from 'node:path';
+import { BaseSequencer, parseCLI, type TestSpecification } from 'vitest/node';
 import timings from './linux-unit-weights.json' with { type: 'json' };
 
 const weights: Record<string, number> = timings;
@@ -19,9 +19,85 @@ function packagesBase(root: string): string {
   return dirname(root);
 }
 
+const contracts = {
+  serve: {
+    file: 'src/hosted-harness-session.resident-scope.test.ts',
+    names: [
+      'header session before passive load at epoch 1',
+      'initial tenant before passive load at epoch 1',
+      'initial workspace before passive load at epoch 1',
+      'header session before passive load at epoch 2',
+      'initial workspace before passive load at epoch 2',
+    ].map((row) => `Hosted Harness resident scope > checks ${row}`),
+  },
+  core: {
+    file: 'src/managed-runtime/http-managed-session-store.settlement-recovery.test.ts',
+    names: ['matching', 'tenantId', 'workspaceId', 'sessionId'].map(
+      (field) =>
+        `HTTP Managed Session store settlement recovery regressions (#14674) > cold load ownership > checks the cold genesis key before replay: ${field}`,
+    ),
+  },
+};
+
 class LinuxUnitSequencer extends BaseSequencer {
+  private get contract() {
+    const workspace = basename(this.ctx.config.root);
+    if (
+      process.env['GITHUB_JOB'] === 'test' &&
+      (workspace === 'serve' || workspace === 'core')
+    ) {
+      return contracts[workspace];
+    }
+    return undefined;
+  }
+
+  // Vitest sorts after sharding, including when the lane preselected files.
+  override async sort(files: TestSpecification[]) {
+    const contract = this.contract;
+    if (contract) {
+      const path = resolve(this.ctx.config.root, contract.file);
+      const spec = files.find((file) => file.moduleId === path);
+      if (spec) {
+        this.ctx.onClose(() => {
+          const report = spec.testModule;
+          const tests = report ? [...report.children.allTests()] : [];
+          const missing = contract.names.filter((name) => {
+            const matches = tests.filter((test) => test.fullName === name);
+            return (
+              matches.length !== 1 || matches[0].result().state !== 'passed'
+            );
+          });
+          if (
+            report?.moduleId !== path ||
+            report.state() !== 'passed' ||
+            missing.length
+          ) {
+            console.error(
+              `Unconfirmed tenant contract: ${contract.file}`,
+              missing,
+            );
+            process.exitCode = 1;
+          } else {
+            console.log(
+              `Tenant contract: ${contract.file} (${contract.names.length} passed)`,
+            );
+          }
+        });
+      }
+    }
+    return super.sort(files);
+  }
+
   override async shard(files: TestSpecification[]) {
     const { root, shard } = this.ctx.config;
+    const contract = this.contract;
+    if (
+      contract &&
+      !files.some((file) => file.moduleId === resolve(root, contract.file)) &&
+      !parseCLI(['vitest', ...process.argv.slice(2)]).filter.length
+    ) {
+      throw new Error(`Missing tenant contract: ${contract.file}`);
+    }
     if (!shard || shard.count < 2) return super.shard(files);
 
     // Every runner must compute the same plan, even with different checkout
