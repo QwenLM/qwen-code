@@ -413,3 +413,57 @@ test('a successful response resets the rate-limit failure ladder', async (t) => 
     `expected the first rate-limit step, got ${delay}ms`,
   );
 });
+
+async function retrySeconds(t, fields) {
+  const f = await managerFixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const messages = [];
+  t.mock.method(console, 'log', (message) => messages.push(message));
+  let manager;
+  manager = createManager(f.config, {
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('generate-jitconfig'))
+      )
+        throw Object.assign(new Error('gh failed (exit 1, HTTP 403)'), fields);
+      return f.command(program, args, options);
+    },
+    async sleep() {
+      manager.stop();
+    },
+  });
+  await manager.start();
+  const match = /retrying in (\d+)s/.exec(messages.join(' '));
+  assert.ok(match, messages.join(' '));
+  return Number(match[1]);
+}
+
+for (const [label, fields, min, max] of [
+  [
+    'an explicit rate-limit 403 with a stale reset',
+    { status: 403, remaining: 100, reset: 0, limitMessage: true },
+    15,
+    30,
+  ],
+  [
+    'a Core-exhausted 403 with a stale reset',
+    { status: 403, remaining: 0, reset: 0 },
+    15,
+    30,
+  ],
+  [
+    'a Retry-After: 0 rate-limit 403 with a stale reset',
+    { status: 403, remaining: 100, reset: 0, retry: 0 },
+    15,
+    30,
+  ],
+  ['a permission-only 403', { status: 403, remaining: 100 }, 5, 10],
+])
+  test(`${label} keeps the expected retry ladder`, async (t) => {
+    const seconds = await retrySeconds(t, fields);
+    assert.ok(
+      seconds >= min && seconds <= max,
+      `expected ${min}-${max}s, got ${seconds}s`,
+    );
+  });

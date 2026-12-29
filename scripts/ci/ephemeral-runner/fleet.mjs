@@ -176,6 +176,12 @@ export async function runFleet(
     while (!signal.aborted) {
       if (state === 'draining' && !completion) await reconcile();
       if (signal.aborted) break;
+      // The wait can consume most of the previous lease; re-arm before the
+      // probe so the bounded probe and request still fit inside it.
+      if (state === 'running') {
+        clearTimeout(lease);
+        lease = setTimeout(drain, interval + timeout);
+      }
       const started = performance.now();
       const reported = state;
       let reportBy = Infinity;

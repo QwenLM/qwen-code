@@ -483,6 +483,44 @@ for (const [reason, reply] of [
   });
 }
 
+test('a slow probe within its bound does not trip the report lease', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(Date, 'now', () => now);
+  let probes = 0;
+  let waits = 0;
+  let stoppedDuringReport;
+  const f = fixture(undefined, undefined, config, {
+    probe: async () => {
+      probes += 1;
+      if (probes === 2) {
+        now += 6000;
+        t.mock.timers.tick(6000);
+      }
+      return [
+        { bavail: 100, bsize: 4096, blocks: 10 },
+        'MemAvailable: 1024 kB\n',
+      ];
+    },
+  });
+  await f.run([true, true], async (ms) => {
+    waits += 1;
+    if (waits === 1) {
+      now += ms;
+      t.mock.timers.tick(ms);
+    } else {
+      stoppedDuringReport = f.events.includes('stop');
+      if (stoppedDuringReport) f.managers[0]?.();
+      f.shutdown.abort();
+    }
+  });
+  assert.equal(f.requests.length, 2);
+  assert.equal(probes, 2);
+  assert.equal(stoppedDuringReport, false);
+  assert.equal(JSON.parse(f.requests[1].body).runner.state, 'running');
+});
+
 test('a stalled report cannot extend the running manager lease', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture();

@@ -1839,10 +1839,17 @@ export function createManager(config, dependencies = {}) {
               // still escalates instead of restarting from the base delay.
               consecutiveFailures += 1;
               const retryAt = error.retryAt ?? error.cause?.retryAt;
+              const rateLimited = [error, error.cause].some(
+                (cause) =>
+                  cause?.status === 429 ||
+                  cause?.limitMessage === true ||
+                  cause?.remaining === 0 ||
+                  (cause?.status === 403 && cause?.retry !== undefined),
+              );
               const delay =
                 retryAt > Date.now()
                   ? retryAt - Date.now()
-                  : backoffDelay(consecutiveFailures, error.status === 429);
+                  : backoffDelay(consecutiveFailures, rateLimited);
               if (!stallAlerted && Date.now() - stalledSince >= stallAlertMs) {
                 stallAlerted = true;
                 log(
