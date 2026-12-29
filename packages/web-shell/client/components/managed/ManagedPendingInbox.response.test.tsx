@@ -543,7 +543,7 @@ it('steps back on Escape in the detail and closes the Inbox from the list', asyn
 });
 
 it('ignores Escape during IME composition in the detail', async () => {
-  const { open } = setup();
+  const { open, respond } = setup();
   await open();
   for (const configure of [
     (event: KeyboardEvent) =>
@@ -557,10 +557,13 @@ it('ignores Escape during IME composition in the detail', async () => {
       cancelable: true,
     });
     configure(event);
+    const option = button('Yes, allow once');
+    option.focus();
     await act(async () => {
-      document.activeElement!.dispatchEvent(event);
+      option.dispatchEvent(event);
     });
     expect(event.defaultPrevented).toBe(false);
+    expect(respond).not.toHaveBeenCalled();
     expect(document.querySelector('[role="dialog"]')).toBeTruthy();
     expect(button('Yes, allow once')).toBeTruthy();
   }
