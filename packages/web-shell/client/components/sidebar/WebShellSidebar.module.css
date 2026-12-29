@@ -944,6 +944,10 @@ button.livePendingSession:hover {
   cursor: pointer;
 }
 
+.projectsHeaderStatic {
+  cursor: default;
+}
+
 .projectsHeaderToggle svg,
 .liveWorkspaceHeader > svg:last-child,
 .projectsHeaderAction svg {

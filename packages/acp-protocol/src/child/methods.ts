@@ -85,6 +85,7 @@ export const SERVE_CONTROL_EXT_METHODS = {
   /** Record a daemon-side model call (Live, voice) as session API usage. */
   sessionModelUsage: 'qwen/control/session/model-usage',
   sessionBackgroundNotification: 'qwen/control/session/background_notification',
+  sessionUserMessageAccepted: 'qwen/control/session/user_message_accepted',
   sessionRecoveredShellsDelivered:
     'qwen/control/session/recovered-shells-delivered',
   /**
