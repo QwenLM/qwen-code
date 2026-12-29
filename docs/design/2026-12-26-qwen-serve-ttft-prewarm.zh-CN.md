@@ -65,7 +65,7 @@
 
 ### PR-2：L1 预编译扩展索引与 `POST /qwen/control/compiled-index/reload`
 
-- 新增只读内存目录 `SharedCompiledExtensionCatalog`（`packages/core/src/extension/compiled-extension-catalog.ts`），解析 schema v1 `compiled-index.current.json`（安全跟随相对软链、强制 `realpath` 根目录边界校验、兼容 `staticToolSchemas: null`，并按需从 `casPath` 水合完整 MCP/Hook 定义）。
+- 新增只读内存目录 `SharedCompiledExtensionCatalog`（`packages/core/src/extension/compiled-extension-catalog.ts`），解析 schema v1 `compiled-index.current.json` 的纯 CAS 指针条目 `{ name, version, sha256, casPath }`（安全跟随相对软链、强制 `realpath` 根目录边界与 `basename === sha256` 校验）。索引中的 `skills`、`mcpServers` 与 `hooks` 均为可选字段：未提供或为 `null` 时由 `hydrateExt()` 在 `qwen-code` 内部统一解析 `qwen-extension.json`、`hooks/hooks.json` 与 `<cas>/skills`（与 `ExtensionManager` 保持 1:1 一致，含安装残留过滤、单技能解析失败跳过并标记 `skillsDiscoveryHasErrors`、`O_NOFOLLOW` 防逃逸与 `attachLazySkillBody`），并直接从已加载定义派生 `hookSummaries` 与 MCP 服务键列表（单一解析器防漂移，同时向后兼容预填索引字段）。
 - 新增主监听 Bearer 鉴权的 `POST /qwen/control/compiled-index/reload`（路由归属：**process-global**）：先校验再原子交换内存指针，保存最新索引路径供停泊 Standby 绑定帧下发，并通过 `SERVE_CONTROL_EXT_METHODS` 通知已活 ACP 子进程热切（不重启 ACP，失败时回滚已通知子进程），成功返回 `200 { accepted: true, rev }`。
 - 当扩展 pin 匹配时，从 L1 目录直接水合 `ExtensionManager`、`SkillManager`、Hook 与静态 MCP 元数据并写入 `workspaceSessionCache`；在 `--standby-only` 下置 `features.compiledExtensionIndexV1 = true`。
 
