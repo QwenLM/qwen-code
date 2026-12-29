@@ -76,10 +76,15 @@ function isActiveBinding(state?: string) {
   return state === undefined || state === 'open' || state === 'draft';
 }
 
+type LayerPr = Pick<
+  DaemonGitHubPullRequest,
+  'state' | 'headRefName' | 'baseRefName'
+>;
+
 function resolveLayer(
   sessions: readonly DaemonSessionSummary[],
   url: string,
-  pr: DaemonGitHubPullRequest | DaemonGitHubPrDecision,
+  pr: LayerPr,
   listedPrs: readonly DaemonGitHubPullRequest[],
 ) {
   if (pr.state !== 'open' && pr.state !== 'draft') return;
@@ -318,14 +323,11 @@ export function PrDiffLinks({
   const url = parsed.url.toLowerCase();
   const matchingDecision =
     decision && decisionIdentity?.url.toLowerCase() === url ? decision : null;
-  const current = matchingDecision
-    ? {
-        ...pr,
-        ...matchingDecision,
-        headRefName: matchingDecision.headRefName ?? pr.headRefName,
-        baseRefName: matchingDecision.baseRefName ?? pr.baseRefName,
-      }
-    : pr;
+  const current: LayerPr = {
+    state: matchingDecision?.state ?? pr.state,
+    headRefName: matchingDecision?.headRefName ?? pr.headRefName,
+    baseRefName: matchingDecision?.baseRefName ?? pr.baseRefName,
+  };
   const layer = sessions
     ? resolveLayer(
         sessions.filter((s) => s.workspaceCwd === workspaceCwd),
