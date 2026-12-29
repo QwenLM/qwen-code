@@ -88,6 +88,33 @@ describe('mergeSessionSummary', () => {
     expect(cleared.branch).toBeUndefined();
   });
 
+  it('applies explicit dependency clears from /status and drops non-delivery edges', () => {
+    const upstream = { number: 3, url: 'https://github.com/a/b/pull/3' };
+    const base = {
+      number: 42,
+      url: 'https://github.com/example/repo/pull/42',
+      source: 'create' as const,
+    };
+    const prev = makeSummary('s1', {
+      prs: [{ ...base, dependsOnPrs: [upstream] }],
+    });
+    const cleared = mergeSessionSummary(
+      prev,
+      makeSummary('s1', { prs: [base] }),
+      'status',
+    );
+    expect(cleared.prs?.[0]).not.toHaveProperty('dependsOnPrs');
+
+    const review = mergeSessionSummary(
+      prev,
+      makeSummary('s1', {
+        prs: [{ ...base, role: 'review', dependsOnPrs: [upstream] }],
+      }),
+      'status',
+    );
+    expect(review.prs?.[0]).not.toHaveProperty('dependsOnPrs');
+  });
+
   it('prevents frozen bind-time /status snapshots from regressing merged/activity/source, handles comment skew, and matches daemon number identity and 10-PR cap', () => {
     const newerCatalogSummary = makeSummary('s1', {
       prs: [

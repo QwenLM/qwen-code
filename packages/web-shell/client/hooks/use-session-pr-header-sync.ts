@@ -238,7 +238,14 @@ function mergeSingleStatusPr(
   const issues = usedPrevBase
     ? (prev.issues ?? next.issues)
     : (next.issues ?? prev.issues);
-  return {
+  const role = next.role ?? prev.role;
+  const dependsOnPrs =
+    (source === 'create' || source === 'worktree') &&
+    role !== 'review' &&
+    role !== 'verify'
+      ? next.dependsOnPrs
+      : undefined;
+  const merged: DaemonSessionPrInfo = {
     ...prev,
     ...next,
     ...(state !== undefined ? { state } : {}),
@@ -246,6 +253,9 @@ function mergeSingleStatusPr(
     ...(source !== undefined ? { source } : {}),
     ...(issues !== undefined ? { issues } : {}),
   };
+  if (dependsOnPrs === undefined) delete merged.dependsOnPrs;
+  else merged.dependsOnPrs = dependsOnPrs;
+  return merged;
 }
 
 /**
