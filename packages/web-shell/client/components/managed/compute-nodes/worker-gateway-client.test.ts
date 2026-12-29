@@ -8,7 +8,9 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   COMPUTE_NODES_MESSAGES_EN,
   COMPUTE_NODES_MESSAGES_ZH,
+  COMPUTE_NODES_MESSAGES_ZH_TW,
   formatWorkerGatewayError,
+  getComputeNodesMessages,
 } from './compute-nodes-messages';
 import {
   WorkerGatewayClientError,
@@ -435,6 +437,14 @@ describe('worker-gateway-client', () => {
   it('keeps EN and ZH message catalogs symmetric and formats helper outputs', () => {
     expect(Object.keys(COMPUTE_NODES_MESSAGES_ZH).sort()).toEqual(
       Object.keys(COMPUTE_NODES_MESSAGES_EN).sort(),
+    );
+    expect(Object.keys(COMPUTE_NODES_MESSAGES_ZH_TW).sort()).toEqual(
+      Object.keys(COMPUTE_NODES_MESSAGES_EN).sort(),
+    );
+    expect(getComputeNodesMessages('zh-CN').title).toBe('远端计算节点');
+    expect(getComputeNodesMessages('zh-TW').title).toBe('遠端計算節點');
+    expect(getComputeNodesMessages('en').title).toBe(
+      COMPUTE_NODES_MESSAGES_EN.title,
     );
     expect(formatCapacityBytes(16 * 1024 * 1024 * 1024)).toBe('16.0 GiB');
     expect(formatCapacityBytes(512 * 1024 * 1024)).toBe('512 MiB');

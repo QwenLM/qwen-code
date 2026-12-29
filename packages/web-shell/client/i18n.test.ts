@@ -1610,6 +1610,17 @@ describe('web-shell zh-TW locale', () => {
     expect(tw('userMessage.automatic.title')).toBe('自動觸發');
     expect(tw('sidebar.liveVoicePending')).toBe('語音通話');
     expect(tw('memory.savedIn', { path: '/w' })).toBe('已儲存於 /w');
+    expect(getTranslator('zh-CN')('memory.menu')).toBe('记忆');
+    expect(tw('memory.menu')).toBe('記憶');
+    expect(getTranslator('zh-CN')('managed.install.skillsTitle')).toBe(
+      '托管技能',
+    );
+    expect(tw('managed.install.skillsTitle')).toBe('託管技能');
+  });
+
+  it('covers every Simplified Chinese catalog key in Traditional Chinese', () => {
+    const missing = Object.keys(ZH).filter((key) => !(key in ZH_TW));
+    expect(missing).toEqual([]);
   });
 
   it('names the column axis 欄, the row axis 行 and the machine 電腦', () => {
