@@ -3176,7 +3176,9 @@ export class LlmChat {
         ? originalTokenCountOverride.isEstimated
         : options?.precomputedEffectiveTokens !== undefined ||
           this.promptCountIsEstimateDerived();
-    const activeAuthType = this.config.getContentGeneratorConfig?.()?.authType;
+    const activeConfig = this.config.getContentGeneratorConfig?.();
+    const activeAuthType = activeConfig?.authType;
+    const activeBaseUrl = activeConfig?.baseUrl;
     const originalTokenCount =
       originalTokenCountOverride !== undefined
         ? originalTokenCountOverride.count
@@ -3190,6 +3192,7 @@ export class LlmChat {
                 .imageTokenEstimate,
               undefined,
               activeAuthType,
+              activeBaseUrl,
             ))
           : this.lastPromptTokenCount;
     debugLogger.debug(
@@ -3285,6 +3288,7 @@ export class LlmChat {
               .imageTokenEstimate,
             undefined,
             activeAuthType,
+            activeBaseUrl,
           ),
         );
         const window =
@@ -3392,12 +3396,15 @@ export class LlmChat {
     // Use the same estimator on both sides so the NOOP gate compares
     // apples to apples. The API-authoritative lastPromptTokenCount is
     // then adjusted by the estimated delta — never replaced wholesale.
-    const activeAuthType = this.config.getContentGeneratorConfig?.()?.authType;
+    const activeConfig = this.config.getContentGeneratorConfig?.();
+    const activeAuthType = activeConfig?.authType;
+    const activeBaseUrl = activeConfig?.baseUrl;
     const beforeEstimate = estimateContentTokens(
       this.history,
       undefined,
       undefined,
       activeAuthType,
+      activeBaseUrl,
     );
     const projectRoot = this.config.getProjectRoot();
     const targetDir = this.config.getTargetDir?.() ?? projectRoot;
@@ -3426,6 +3433,7 @@ export class LlmChat {
       undefined,
       undefined,
       activeAuthType,
+      activeBaseUrl,
     );
 
     if (afterEstimate >= beforeEstimate) {
@@ -3770,6 +3778,7 @@ export class LlmChat {
     const cgConfigForThresholds =
       routeConfig ?? this.config.getContentGeneratorConfig();
     const requestAuthType = cgConfigForThresholds?.authType;
+    const requestBaseUrl = cgConfigForThresholds?.baseUrl;
     const parsedEnvMaxTokensForClamp = parsePositiveIntegerEnvValue(
       process.env['QWEN_CODE_MAX_OUTPUT_TOKENS'],
     );
@@ -3976,6 +3985,7 @@ export class LlmChat {
             imageTokenEstimate,
             conservative,
             requestAuthType,
+            requestBaseUrl,
           );
         };
         // A non-finite aggregate budget disables the whole send guard. Both
@@ -3987,6 +3997,7 @@ export class LlmChat {
           requestRouteKey,
           contextWindowForClamp,
           requestAuthType,
+          requestBaseUrl,
         );
         let toolOutputBudget =
           batchBudget !== undefined && !Number.isFinite(batchBudget)
@@ -5547,6 +5558,7 @@ export class LlmChat {
                           .imageTokenEstimate,
                         undefined,
                         retryRoute.cgConfig?.authType ?? requestAuthType,
+                        retryRoute.cgConfig?.baseUrl ?? requestBaseUrl,
                       )
                     : (retryRoute.cgConfig?.contextWindowSize ??
                       DEFAULT_TOKEN_LIMIT));
@@ -6120,6 +6132,7 @@ export class LlmChat {
                 self.config.getChatCompression(),
               ).imageTokenEstimate,
               authType: retryRoute.cgConfig?.authType ?? requestAuthType,
+              baseUrl: retryRoute.cgConfig?.baseUrl ?? requestBaseUrl,
               getRecoveryContents: () => {
                 self.history.push(recoveryUserContent);
                 const contents = self.getRequestHistoryForRoute(
@@ -7229,6 +7242,7 @@ export class LlmChat {
     routeKey: string,
     contextWindow: number | undefined,
     authType?: AuthType,
+    baseUrl?: string,
   ): number | undefined {
     const anchor = this.toolBudgetUsageAnchor;
     const baseChars = this.config.getTruncateToolOutputThreshold?.();
@@ -7274,6 +7288,7 @@ export class LlmChat {
         .imageTokenEstimate,
       true,
       authType,
+      baseUrl,
     );
     const remainingTokens =
       (auto - projectedTokens) / CONSERVATIVE_NEW_CONTENT_SAFETY_FACTOR;

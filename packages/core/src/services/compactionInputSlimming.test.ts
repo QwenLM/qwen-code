@@ -776,6 +776,7 @@ describe('compactionInputSlimming', () => {
         textPartsTruncated: 0,
         thoughtsStripped: 0,
         thoughtSignaturesStripped: 0,
+        unsentThoughtSignaturesDropped: 0,
         foldedToolCalls: 0,
       });
     });

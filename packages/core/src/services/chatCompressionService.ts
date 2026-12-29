@@ -840,6 +840,7 @@ export class ChatCompressionService {
                 slimmingConfig.imageTokenEstimate,
                 false,
                 contentGeneratorConfig.authType,
+                contentGeneratorConfig.baseUrl,
               )
             : originalTokenCount;
       if (effectiveTokens < auto) {
@@ -1042,6 +1043,7 @@ export class ChatCompressionService {
         slimmingConfig.imageTokenEstimate,
         undefined,
         contentGeneratorConfig.authType,
+        contentGeneratorConfig.baseUrl,
       ) <= Math.min(COMPACT_MAX_OUTPUT_TOKENS, contextLimit / 5);
     const retainedTail = preserveTail ? candidateTail : [];
     if (preserveTail) markApiHistoryPrompt(retainedTail[0], retainedPromptId);
@@ -1061,6 +1063,7 @@ export class ChatCompressionService {
       slimmingConfig.imageTokenEstimate,
       undefined,
       contentGeneratorConfig.authType,
+      contentGeneratorConfig.baseUrl,
     );
 
     // Lazy: the cold fallback input is slimmed on demand. The original
@@ -1070,6 +1073,7 @@ export class ChatCompressionService {
     let coldToolCallsFolded = Boolean(opts.repetitiveToolCalls);
     let stripThoughtSignatures = false;
     let coldAuthType: AuthType | undefined = contentGeneratorConfig.authType;
+    let coldBaseUrl: string | undefined = contentGeneratorConfig.baseUrl;
     const slimColdInput = (capText: boolean) =>
       slimCompactionInput(sideQueryHistory, undefined, {
         ...(capText
@@ -1078,6 +1082,7 @@ export class ChatCompressionService {
         stripUnsignedThoughts: true,
         stripThoughtSignatures,
         ...(coldAuthType !== undefined ? { targetAuthType: coldAuthType } : {}),
+        ...(coldBaseUrl !== undefined ? { targetBaseUrl: coldBaseUrl } : {}),
         foldCompletedToolCalls: coldToolCallsFolded,
       });
     let coldInput: ReturnType<typeof slimCompactionInput> | undefined;
@@ -1110,6 +1115,7 @@ export class ChatCompressionService {
           slimmingConfig.imageTokenEstimate,
           undefined,
           coldAuthType,
+          coldBaseUrl,
         ) + Math.ceil(systemInstruction.length / CHARS_PER_TOKEN));
     // Window of a distinct compaction model this guard keeps for the
     // side-query (issue #7960). Left unset when the side-query runs on the
@@ -1148,8 +1154,14 @@ export class ChatCompressionService {
           entry?.authType ??
           resolved.authType ??
           contentGeneratorConfig.authType;
-        if (candidateAuthType !== coldAuthType) {
+        const candidateBaseUrl =
+          entry?.baseUrl ?? entry?.registryBaseUrl ?? coldBaseUrl;
+        if (
+          candidateAuthType !== coldAuthType ||
+          candidateBaseUrl !== coldBaseUrl
+        ) {
           coldAuthType = candidateAuthType;
+          coldBaseUrl = candidateBaseUrl;
           coldInput = undefined;
           cachedColdInputEstimate = undefined;
         }
@@ -1187,19 +1199,32 @@ export class ChatCompressionService {
     const compactionAuthType = sideQueryOnMainRoute
       ? contentGeneratorConfig.authType
       : (compactionModelIdentity?.authType ?? contentGeneratorConfig.authType);
-    if (compactionAuthType !== coldAuthType) {
+    const resolvedCompactionModelConfig =
+      !sideQueryOnMainRoute && compactionAuthType
+        ? config.getResolvedModelConfig?.(
+            compactionAuthType,
+            compactionModelIdentity?.modelId ?? compactionModelSelector,
+            compactionModelEndpoint,
+          )
+        : undefined;
+    const compactionBaseUrl = sideQueryOnMainRoute
+      ? contentGeneratorConfig.baseUrl
+      : (resolvedCompactionModelConfig?.baseUrl ??
+        contentGeneratorConfig.baseUrl);
+    if (
+      compactionAuthType !== coldAuthType ||
+      compactionBaseUrl !== coldBaseUrl
+    ) {
       coldAuthType = compactionAuthType;
+      coldBaseUrl = compactionBaseUrl;
       coldInput = undefined;
       cachedColdInputEstimate = undefined;
     }
     let compactionRetryErrorCodes = contentGeneratorConfig.retryErrorCodes;
-    if (!sideQueryOnMainRoute && compactionAuthType) {
+    if (resolvedCompactionModelConfig) {
       compactionRetryErrorCodes =
-        config.getResolvedModelConfig?.(
-          compactionAuthType,
-          compactionModelIdentity?.modelId ?? compactionModelSelector,
-          compactionModelEndpoint,
-        )?.generationConfig?.retryErrorCodes ?? compactionRetryErrorCodes;
+        resolvedCompactionModelConfig.generationConfig?.retryErrorCodes ??
+        compactionRetryErrorCodes;
     }
     // The server-reported ceiling is scoped to the route that reported it
     // (#13876): it is evidence about the endpoint and model the rejected
@@ -1257,6 +1282,7 @@ export class ChatCompressionService {
         slimmingConfig.imageTokenEstimate,
         undefined,
         compactionAuthType,
+        compactionBaseUrl,
       ) + fixedColdTokens;
     // Clamp the output budget to the receiving model's remaining window so
     // `prompt + max_tokens <= window` holds even on small-window
@@ -1646,6 +1672,7 @@ export class ChatCompressionService {
         slim.stats.textPartsTruncated > 0 ||
         slim.stats.thoughtsStripped > 0 ||
         slim.stats.thoughtSignaturesStripped > 0 ||
+        slim.stats.unsentThoughtSignaturesDropped > 0 ||
         slim.stats.foldedToolCalls > 0
       ) {
         config
@@ -1655,9 +1682,10 @@ export class ChatCompressionService {
               `${slim.stats.documentsStripped} document(s), stripped ` +
               `${slim.stats.thoughtsStripped} thought part(s) and ` +
               `${slim.stats.thoughtSignaturesStripped} thought signature(s), ` +
-              `folded ${slim.stats.foldedToolCalls} completed tool call(s), and ` +
-              `truncated ${slim.stats.textPartsTruncated} text part(s) in ` +
-              `side-query payload`,
+              `dropped ${slim.stats.unsentThoughtSignaturesDropped} unsent thought ` +
+              `signature(s), folded ${slim.stats.foldedToolCalls} completed tool ` +
+              `call(s), and truncated ${slim.stats.textPartsTruncated} text part(s) ` +
+              `in side-query payload`,
           );
       }
       if (
@@ -2256,6 +2284,7 @@ export class ChatCompressionService {
           slimmingConfig.imageTokenEstimate,
           undefined,
           contentGeneratorConfig.authType,
+          contentGeneratorConfig.baseUrl,
         );
         if (
           estimatedOriginalVisibleTokenCount > 0 &&

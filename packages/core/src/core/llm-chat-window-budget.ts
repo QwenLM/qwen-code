@@ -199,6 +199,7 @@ function estimateLastAssistantVisibleTokens(
   contents: Content[],
   imageTokenEstimate: number,
   authType?: AuthType,
+  baseUrl?: string,
 ): number {
   for (let index = contents.length - 1; index >= 0; index--) {
     const entry = contents[index]!;
@@ -206,7 +207,7 @@ function estimateLastAssistantVisibleTokens(
     const parts = entry.parts.map((part) => {
       if (
         typeof part.thoughtSignature !== 'string' ||
-        isThoughtSignatureSentOnWire(part, authType)
+        isThoughtSignatureSentOnWire(part, authType, baseUrl)
       ) {
         return part;
       }
@@ -225,6 +226,7 @@ export function computeRecoveryPromptEstimate(options: {
   lastOutputTokenCount: number;
   imageTokenEstimate: number;
   authType?: AuthType;
+  baseUrl?: string;
   getRecoveryContents: () => Content[];
 }): number {
   const {
@@ -234,6 +236,7 @@ export function computeRecoveryPromptEstimate(options: {
     lastOutputTokenCount,
     imageTokenEstimate,
     authType,
+    baseUrl,
     getRecoveryContents,
   } = options;
   const countBased =
@@ -246,6 +249,7 @@ export function computeRecoveryPromptEstimate(options: {
           imageTokenEstimate,
           true,
           authType,
+          baseUrl,
         )
       : 0;
   // When the immediately preceding truncated response reported fresh
@@ -266,6 +270,7 @@ export function computeRecoveryPromptEstimate(options: {
       getRecoveryContents(),
       imageTokenEstimate,
       authType,
+      baseUrl,
     );
     if (visibleOutputTokens <= lastOutputTokenCount) {
       return countBased;
@@ -278,6 +283,7 @@ export function computeRecoveryPromptEstimate(options: {
       imageTokenEstimate,
       true,
       authType,
+      baseUrl,
     );
   }
   const walkEstimate =
@@ -286,6 +292,7 @@ export function computeRecoveryPromptEstimate(options: {
       imageTokenEstimate,
       undefined,
       authType,
+      baseUrl,
     ) + ESTIMATE_CLAMP_OVERHEAD_PAD;
   return Math.max(countBased, walkEstimate);
 }

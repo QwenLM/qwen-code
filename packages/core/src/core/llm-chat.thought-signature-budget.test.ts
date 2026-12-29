@@ -7,6 +7,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Content, GenerateContentParameters } from '@google/genai';
 import { LlmChat, StreamEventType } from './llm-chat.js';
+import { computeRecoveryPromptEstimate } from './llm-chat-window-budget.js';
+import { estimatePromptTokens } from '../services/tokenEstimation.js';
 import { AuthType, type ContentGenerator } from './contentGenerator.js';
 import type { Config } from '../config/config.js';
 import { CompressionStatus } from './turn.js';
@@ -339,6 +341,34 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
     // above 1, and genuinely smaller than call 2's cap.
     expect(capturedMaxOutputs[2]!).toBeGreaterThan(1_000);
     expect(capturedMaxOutputs[2]!).toBeLessThan(15_000);
+  });
+
+  it('keeps a reported output count larger than the local last-turn estimate', () => {
+    const recoveryUserContent = userText('continue');
+    const contents = [userText('earlier turn'), modelText('short reply')];
+    const imageTokenEstimate = 1_200;
+    const result = computeRecoveryPromptEstimate({
+      recoveryUserContent,
+      lastResponseReportedUsage: true,
+      lastPromptTokenCount: 20_000,
+      lastOutputTokenCount: 4_000,
+      imageTokenEstimate,
+      authType: AuthType.USE_ANTHROPIC,
+      getRecoveryContents: () => contents,
+    });
+    const expected = estimatePromptTokens(
+      [],
+      recoveryUserContent,
+      20_000,
+      4_000,
+      imageTokenEstimate,
+      true,
+      AuthType.USE_ANTHROPIC,
+    );
+    // The 11-char last model turn (~3 tokens) is far below the reported
+    // 4_000; the guard must keep the reported output count.
+    expect(result).toBe(expected);
+    expect(result).toBeGreaterThan(24_000);
   });
 
   it('does not let a placeholder output_tokens=1 drop truncated visible output from the recovery prompt estimate', async () => {

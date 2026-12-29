@@ -23,6 +23,8 @@ import {
 } from './compactionInputSlimming.js';
 import { estimateContentTokens } from './tokenEstimation.js';
 import { markApiHistoryPrompt } from '../utils/api-history-metadata.js';
+import { convertGeminiContentsToResponsesInput } from '../core/openaiResponsesContentGenerator/responses-converter.js';
+import { resolveResponsesWireDialect } from '../core/openaiResponsesContentGenerator/responses-dialect.js';
 import {
   content,
   drain,
@@ -453,6 +455,14 @@ describe('cold compression signature routing', () => {
     ).toBe(false);
     expect(
       estimatePartChars(
+        responsesEncryptedPart,
+        DEFAULT_IMAGE_TOKEN_ESTIMATE,
+        undefined,
+        AuthType.USE_OPENAI_RESPONSES,
+      ),
+    ).toBeGreaterThan(40_000);
+    expect(
+      estimatePartChars(
         fnPart,
         DEFAULT_IMAGE_TOKEN_ESTIMATE,
         undefined,
@@ -543,12 +553,138 @@ describe('cold compression signature routing', () => {
         targetAuthType: AuthType.USE_OPENAI,
       },
     );
-    expect(slimmedOpenAI.stats.thoughtSignaturesStripped).toBe(1);
+    expect(slimmedOpenAI.stats.thoughtSignaturesStripped).toBe(0);
+    expect(slimmedOpenAI.stats.unsentThoughtSignaturesDropped).toBe(1);
     expect(slimmedOpenAI.stats.thoughtsStripped).toBe(1);
     expect(slimmedOpenAI.slimmedHistory[0]!.parts).toHaveLength(1);
     expect(slimmedOpenAI.slimmedHistory[0]!.parts![0]!.thoughtSignature).toBe(
       fnPart.thoughtSignature,
     );
+
+    // Encrypted Responses reasoning is replayed on the wire, so the keep
+    // direction must survive both estimation and slimming.
+    const slimmedResponses = slimCompactionInput(
+      [content('model', responsesEncryptedPart)],
+      undefined,
+      {
+        stripUnsignedThoughts: true,
+        targetAuthType: AuthType.USE_OPENAI_RESPONSES,
+      },
+    );
+    expect(slimmedResponses.stats.thoughtSignaturesStripped).toBe(0);
+    expect(slimmedResponses.stats.unsentThoughtSignaturesDropped).toBe(0);
+    expect(slimmedResponses.stats.thoughtsStripped).toBe(0);
+    expect(slimmedResponses.slimmedHistory[0]!.parts).toHaveLength(1);
+    expect(
+      slimmedResponses.slimmedHistory[0]!.parts![0]!.thoughtSignature,
+    ).toBe(responsesEncryptedPart.thoughtSignature);
+  });
+
+  it('matches the Responses converter plaintext-reasoning replay per dialect', () => {
+    const plaintextPart = {
+      text: 'plain reasoning',
+      thought: true as const,
+      thoughtSignature: JSON.stringify({ id: 'rs_2', plaintext: true }),
+    };
+    const contents = [content('model', plaintextPart)];
+    const dashBaseUrl = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
+    const openaiBaseUrl = 'https://api.openai.com/v1';
+    const dashConverter = convertGeminiContentsToResponsesInput(
+      { model: 'qwen3.8-omni-flash', contents },
+      false,
+      { dialect: resolveResponsesWireDialect(dashBaseUrl) },
+    );
+    const openaiConverter = convertGeminiContentsToResponsesInput(
+      { model: 'gpt-5', contents },
+      false,
+      { dialect: resolveResponsesWireDialect(openaiBaseUrl) },
+    );
+
+    expect(dashConverter.input).toEqual([
+      {
+        type: 'reasoning',
+        id: 'rs_2',
+        status: 'completed',
+        summary: [],
+        content: [{ type: 'reasoning_text', text: 'plain reasoning' }],
+      },
+    ]);
+    expect(
+      (openaiConverter.input as Array<{ type?: string }>).some(
+        (item) => item.type === 'reasoning',
+      ),
+    ).toBe(false);
+    expect(
+      isThoughtSignatureSentOnWire(
+        plaintextPart,
+        AuthType.USE_OPENAI_RESPONSES,
+        dashBaseUrl,
+      ),
+    ).toBe(true);
+    expect(
+      isThoughtSignatureSentOnWire(
+        plaintextPart,
+        AuthType.USE_OPENAI_RESPONSES,
+        openaiBaseUrl,
+      ),
+    ).toBe(false);
+
+    const slimmedDash = slimCompactionInput(contents, undefined, {
+      stripUnsignedThoughts: true,
+      targetAuthType: AuthType.USE_OPENAI_RESPONSES,
+      targetBaseUrl: dashBaseUrl,
+    });
+    expect(slimmedDash.stats.thoughtSignaturesStripped).toBe(0);
+    expect(slimmedDash.stats.unsentThoughtSignaturesDropped).toBe(0);
+    expect(slimmedDash.stats.thoughtsStripped).toBe(0);
+    expect(slimmedDash.slimmedHistory[0]!.parts![0]!.thoughtSignature).toBe(
+      plaintextPart.thoughtSignature,
+    );
+    const slimmedOpenAI = slimCompactionInput(contents, undefined, {
+      stripUnsignedThoughts: true,
+      targetAuthType: AuthType.USE_OPENAI_RESPONSES,
+      targetBaseUrl: openaiBaseUrl,
+    });
+    expect(slimmedOpenAI.stats.unsentThoughtSignaturesDropped).toBe(1);
+    expect(slimmedOpenAI.stats.thoughtsStripped).toBe(1);
+  });
+
+  it('does not mark cold input reduced when only target-unsent signatures were dropped', () => {
+    const geminiFnPart = {
+      ...fnCall('read_file', { path: 'x.ts' }, 'call-1'),
+      thoughtSignature: 'g'.repeat(40_000),
+    };
+    const slimmed = slimCompactionInput(
+      [content('model', geminiFnPart)],
+      undefined,
+      {
+        stripUnsignedThoughts: true,
+        targetAuthType: AuthType.USE_ANTHROPIC,
+      },
+    );
+    expect(slimmed.stats.thoughtSignaturesStripped).toBe(0);
+    expect(slimmed.stats.unsentThoughtSignaturesDropped).toBe(1);
+    expect(slimmed.stats.thoughtsStripped).toBe(0);
+  });
+
+  it('keeps usage-derived post-compression accounting when only unsent signatures were dropped', async () => {
+    const config = fakeConfig({
+      model: 'claude-sonnet-4-6',
+      authType: AuthType.USE_ANTHROPIC,
+      baseUrl: 'https://proxy.example.org',
+    });
+    const sent = mockSideQuery(config);
+    const history = historyWithToolCallSignature('s'.repeat(WINDOW * 4));
+
+    const result = await compress(config, history, 90_000);
+
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(sent).toHaveLength(1);
+    expect(signatureChars(sent[0]!.contents)).toBe(0);
+    // compressionInputTokenCount 3_445 - 1_000 fixed prompt, output 500:
+    // 90_000 - (3_445 - 1_000) + 500 + small restoration overhead.
+    expect(result.info.newTokenCount).toBeGreaterThan(87_000);
+    expect(result.info.newTokenCount).toBeLessThan(89_000);
   });
 
   it('sizes a distinct OpenAI compactionModel window guard without billing Anthropic thought signatures', async () => {

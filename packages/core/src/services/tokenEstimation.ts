@@ -64,6 +64,7 @@ export function estimateContentTokens(
   imageTokenEstimate: number = DEFAULT_IMAGE_TOKEN_ESTIMATE,
   imageTokenFloor?: number,
   authType?: AuthType,
+  baseUrl?: string,
 ): number {
   let totalChars = 0;
   for (const content of contents) {
@@ -72,6 +73,7 @@ export function estimateContentTokens(
       imageTokenEstimate,
       imageTokenFloor,
       authType,
+      baseUrl,
     );
   }
   return Math.ceil(totalChars / CHARS_PER_TOKEN);
@@ -114,6 +116,7 @@ export function estimatePromptTokens(
   imageTokenEstimate: number = DEFAULT_IMAGE_TOKEN_ESTIMATE,
   conservative: boolean = false,
   authType?: AuthType,
+  baseUrl?: string,
 ): number {
   const newContent = Array.isArray(userMessage) ? userMessage : [userMessage];
   if (lastPromptTokenCount > 0) {
@@ -122,6 +125,7 @@ export function estimatePromptTokens(
       imageTokenEstimate,
       undefined,
       authType,
+      baseUrl,
     );
     return (
       lastPromptTokenCount +
@@ -141,6 +145,7 @@ export function estimatePromptTokens(
     imageTokenEstimate,
     undefined,
     authType,
+    baseUrl,
   );
 }
 

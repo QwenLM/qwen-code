@@ -21,10 +21,11 @@ import {
 } from '../utils/transcript-records.js';
 import { parseImageDimensions } from '../utils/image-dimensions.js';
 import { AuthType } from '../utils/auth-type.js';
+import { isResponsesReasoningSignature } from '../utils/thoughtUtils.js';
 import {
-  isResponsesReasoningSignature,
-  parseResponsesReasoningSignature,
-} from '../utils/thoughtUtils.js';
+  resolveResponsesReasoningReplay,
+  resolveResponsesWireDialect,
+} from '../core/openaiResponsesContentGenerator/responses-dialect.js';
 
 /**
  * Prepares `historyToCompress` for the side-query summary model by
@@ -236,6 +237,7 @@ function resolveBoolean(
 export function isThoughtSignatureSentOnWire(
   part: Part,
   authType?: AuthType,
+  baseUrl?: string,
 ): boolean {
   if (
     typeof part.thoughtSignature !== 'string' ||
@@ -252,11 +254,13 @@ export function isThoughtSignatureSentOnWire(
       // OpenAI Chat Completions only forwards thoughtSignature on functionCall
       // parts (Gemini-via-OpenAI replay, #16270); thought parts drop it.
       return Boolean(part.functionCall);
-    case AuthType.USE_OPENAI_RESPONSES: {
-      if (!part.thought) return false;
-      const parsed = parseResponsesReasoningSignature(part.thoughtSignature);
-      return Boolean(parsed && 'encrypted_content' in parsed);
-    }
+    case AuthType.USE_OPENAI_RESPONSES:
+      return (
+        resolveResponsesReasoningReplay(
+          part,
+          resolveResponsesWireDialect(baseUrl),
+        ).mode !== 'none'
+      );
     case AuthType.USE_ANTHROPIC:
       return Boolean(
         'text' in part &&
@@ -288,6 +292,7 @@ export function estimatePartChars(
   imageTokenEstimate: number,
   imageTokenFloor?: number,
   authType?: AuthType,
+  baseUrl?: string,
 ): number {
   if (part.inlineData || part.fileData) {
     let tokens = estimateInlineImageTokens(part, imageTokenEstimate);
@@ -305,7 +310,7 @@ export function estimatePartChars(
   if (typeof part.text === 'string') {
     // A thought's signature is replayed beside its text when the target wire
     // protocol forwards it, so count it only when sent on the wire (#9455).
-    const sigChars = isThoughtSignatureSentOnWire(part, authType)
+    const sigChars = isThoughtSignatureSentOnWire(part, authType, baseUrl)
       ? (part.thoughtSignature?.length ?? 0)
       : 0;
     return part.text.length + sigChars;
@@ -332,6 +337,7 @@ export function estimatePartChars(
           imageTokenEstimate,
           imageTokenFloor,
           authType,
+          baseUrl,
         );
       }
     }
@@ -342,7 +348,7 @@ export function estimatePartChars(
   if (
     typeof part.thoughtSignature === 'string' &&
     part.thoughtSignature.length > 0 &&
-    !isThoughtSignatureSentOnWire(part, authType)
+    !isThoughtSignatureSentOnWire(part, authType, baseUrl)
   ) {
     if (part.thought === true && !part.functionCall) {
       return 0;
@@ -537,6 +543,7 @@ export function estimateContentChars(
   imageTokenEstimate: number,
   imageTokenFloor?: number,
   authType?: AuthType,
+  baseUrl?: string,
 ): number {
   if (!content.parts) return 0;
   let total = 0;
@@ -546,6 +553,7 @@ export function estimateContentChars(
       imageTokenEstimate,
       imageTokenFloor,
       authType,
+      baseUrl,
     );
   }
   return total;
@@ -589,6 +597,8 @@ export interface SlimOptions {
    * thought parts without mutating the original history.
    */
   targetAuthType?: AuthType;
+  /** Target route base URL, used to resolve protocol dialects (Responses). */
+  targetBaseUrl?: string;
   /**
    * When true, locally fold completed `functionCall`/`functionResponse` pairs
    * into plain text in the working copy before summarization (#20673).
@@ -605,6 +615,7 @@ interface SlimStats {
   textPartsTruncated: number;
   thoughtsStripped: number;
   thoughtSignaturesStripped: number;
+  unsentThoughtSignaturesDropped: number;
   foldedToolCalls: number;
 }
 
@@ -624,6 +635,7 @@ export function slimCompactionInput(
     textPartsTruncated: 0,
     thoughtsStripped: 0,
     thoughtSignaturesStripped: 0,
+    unsentThoughtSignaturesDropped: 0,
     foldedToolCalls: 0,
   };
   let anyChange = false;
@@ -635,17 +647,29 @@ export function slimCompactionInput(
     const newParts: Part[] = [];
     for (const source of content.parts) {
       let part = source;
-      if (
-        content.role === 'model' &&
-        source.thoughtSignature &&
-        (options?.stripThoughtSignatures ||
-          (options?.targetAuthType !== undefined &&
-            !isThoughtSignatureSentOnWire(source, options.targetAuthType)))
-      ) {
-        part = { ...source };
-        delete part.thoughtSignature;
-        stats.thoughtSignaturesStripped += 1;
-        touched = true;
+      if (content.role === 'model' && source.thoughtSignature) {
+        if (options?.stripThoughtSignatures) {
+          part = { ...source };
+          delete part.thoughtSignature;
+          stats.thoughtSignaturesStripped += 1;
+          touched = true;
+        } else if (
+          options?.targetAuthType !== undefined &&
+          !isThoughtSignatureSentOnWire(
+            source,
+            options.targetAuthType,
+            options.targetBaseUrl,
+          )
+        ) {
+          part = { ...source };
+          delete part.thoughtSignature;
+          // The target wire never carries this signature, so dropping it
+          // leaves the request bytes unchanged; keep it out of the
+          // coldInputReduced accounting that `thoughtSignaturesStripped`
+          // drives.
+          stats.unsentThoughtSignaturesDropped += 1;
+          touched = true;
+        }
       }
       if (
         options?.stripUnsignedThoughts &&
@@ -720,6 +744,7 @@ export function replaceImagesPricedAboveFlat(
     textPartsTruncated: 0,
     thoughtsStripped: 0,
     thoughtSignaturesStripped: 0,
+    unsentThoughtSignaturesDropped: 0,
     foldedToolCalls: 0,
   };
   const replace = (part: Part): Part => {
