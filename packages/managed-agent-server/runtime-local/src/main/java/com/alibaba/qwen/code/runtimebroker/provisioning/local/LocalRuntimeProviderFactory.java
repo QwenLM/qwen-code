@@ -17,7 +17,9 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.UserPrincipal;
 import java.nio.file.attribute.UserPrincipalNotFoundException;
+import java.util.Base64;
 import java.util.List;
+import java.util.stream.Stream;
 import java.util.Set;
 
 public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory {
@@ -95,6 +97,14 @@ public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory
             if (settings.getManagedExtensions().isEnabled()) {
                 provider.withManagedExtensionCacheDirectory(settings.getManagedExtensions().getCacheDirectory(),
                         settings.getManagedExtensions().getCgroupRoot());
+            }
+            if (broker.isDurableLocalProcess() && StringUtils.isNotBlank(broker.getCredentialKey())) {
+                // Also allow draining bindings created before pooling was disabled.
+                provider.withPoolRecoveryKeys(Stream.concat(Stream.of(broker.getCredentialKey()),
+                        broker.getPreviousCredentialKeys().values().stream()).map(Base64.getDecoder()::decode).toList());
+            }
+            if (broker.isPhysicalWorkerPoolEnabled()) {
+                provider.withPhysicalWorkerPool(true);
             }
             if (!broker.isDurableLocalProcess() && broker.getLocalWarmPoolSize() > 0) {
                 provider.withWarmPoolSize(broker.getLocalWarmPoolSize());

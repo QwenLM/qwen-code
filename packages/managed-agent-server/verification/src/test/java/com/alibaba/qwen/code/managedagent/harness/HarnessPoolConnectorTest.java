@@ -31,6 +31,7 @@ import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -91,15 +92,17 @@ import static org.mockito.Mockito.when;
 class HarnessPoolConnectorTest {
     private static final String DIGEST = "sha256:" + "a".repeat(64);
 
-    @Test
-    void vanishedAdmissionReselectsPlacementAndPassesAFreshRecoveryCall() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void vanishedAdmissionReselectsPlacementAndPassesAFreshRecoveryCall(boolean bound) {
         var placements = placementStore();
         var leafA = leaf();
         var leafB = leaf();
         var clientA = client("a");
         var clientB = client("b");
-        var first = new Placement("tenant", "session", "workspace", "a", clientA.capabilities().getBootId(), 1, "ACTIVE");
-        var fresh = new Placement("tenant", "session", "workspace", "b", clientB.capabilities().getBootId(), 2, "ACTIVE");
+        String registration = bound ? "registered" : null;
+        var first = new Placement("tenant", "session", registration, "a", clientA.capabilities().getBootId(), 1, "ACTIVE");
+        var fresh = new Placement("tenant", "session", registration, "b", clientB.capabilities().getBootId(), 2, "ACTIVE");
         var current = new AtomicReference<>(first);
         when(placements.holder("tenant", "session")).thenAnswer(call -> new Holder(current.get(), true, true));
         var body = Map.<String, Object>of("kind", "submit_input");
@@ -120,12 +123,35 @@ class HarnessPoolConnectorTest {
             sdk.when(HostedHarnessClient::builder).thenReturn(builder);
             assertThat(pool.runChannelOperation("tenant", "session", body)).containsEntry("accepted", true);
             var routed = ArgumentCaptor.forClass(QwenHostedHarnessConnector.PoolCall.class);
+            verify(leafA).withPlacement(routed.capture(), any());
+            assertThat(routed.getValue().registeredWorkspaceId()).isEqualTo(registration);
             verify(leafB).withPlacement(routed.capture(), any());
             assertThat(routed.getValue().placement().getPlacementEpoch()).isEqualTo(2);
             assertThat(routed.getValue().placement().getInstanceId()).isEqualTo("b");
             assertThat(routed.getValue().recoveringAdmission()).isTrue();
+            assertThat(routed.getValue().registeredWorkspaceId()).isEqualTo(registration);
             verify(leafA).runChannelOperation("tenant", "session", body);
             verify(leafB).runChannelOperation("tenant", "session", body);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"other, session", "tenant, other"})
+    void placementScopeMismatchIsRejectedBeforeOpeningAChannel(String placedTenant, String placedSession) {
+        var placements = placementStore();
+        var client = client("a");
+        var placement = new Placement(placedTenant, placedSession, "workspace", "a",
+                client.capabilities().getBootId(), 1, "ACTIVE");
+        when(placements.holder("tenant", "session")).thenReturn(new Holder(placement, true, true));
+        var leaf = leaf();
+        try (var pool = pool(placements, mock(HarnessRequestStore.class), () -> leaf)) {
+            assertThatThrownBy(() -> pool.runChannelOperation("tenant", "session",
+                    Map.of("kind", "submit_input")))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, failure -> {
+                        assertThat(failure.getStatus()).isEqualTo(503);
+                        assertThat(failure.getCode()).isEqualTo("harness_pool_unavailable");
+                    });
+            verify(leaf, never()).withPlacement(any(), any());
         }
     }
 
@@ -396,6 +422,45 @@ class HarnessPoolConnectorTest {
     }
 
     @Test
+    void onlyARecoveryReadForAViewShortensItsWaitForTheHolder() {
+        var placements = placementStore();
+        var requests = mock(HarnessRequestStore.class);
+        var channelLeaf = leaf();
+        var channelClient = client("a");
+        String boot = channelClient.capabilities().getBootId();
+        var placement = new Placement("tenant", "session", "workspace", "a", boot, 1, "ACTIVE");
+        when(placements.holder("tenant", "session")).thenReturn(new Holder(placement, true, true));
+        when(placements.placementOf("a", boot, "session")).thenReturn(placement);
+        when(requests.find(eq("tenant"), anyString())).thenReturn(new HarnessRequestStore.Outcome(
+                HarnessRequestStore.State.ANSWERED, true, new HarnessRequestStore.Reply(200, Map.of(), null)));
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(channelClient);
+        var transport = ArgumentCaptor.forClass(HttpClient.class);
+        var status = HttpRequest.newBuilder(URI.create("http://holder-channel.invalid/session/session/status"))
+                .timeout(Duration.ofSeconds(30)).GET().build();
+        var evidence = new HarnessConnector.RecoveryStatus("ready", null, "prompt", true, true, true);
+        // The leaf reads the status through the holder's channel, as the SDK client does.
+        when(channelLeaf.inspectRecovery("tenant", "session", "prompt")).thenAnswer(call -> {
+            verify(builder, atLeastOnce()).httpClient(transport.capture());
+            transport.getValue().send(status, HttpResponse.BodyHandlers.discarding());
+            return evidence;
+        });
+        var waited = ArgumentCaptor.forClass(Long.class);
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = pool(placements, requests, () -> channelLeaf)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+
+            var connector = new SdkHarnessBoundary(pool);
+            assertThat(connector.inspectRecovery("tenant", "session", "prompt")).isEqualTo(evidence);
+            assertThat(connector.confirmRecovery("tenant", "session", "prompt")).isEqualTo(evidence);
+
+            verify(requests, times(2)).enqueue(eq(placement), anyString(), any(), waited.capture());
+            assertThat(waited.getAllValues().getFirst()).isBetween(1L, 2_000L);
+            assertThat(waited.getAllValues().getLast()).isEqualTo(30_000L);
+        }
+    }
+
+    @Test
     void unattachedRecoveryReadsOnlyTheActiveOwnerAndRejectsAChangedPlacement() {
         var placements = placementStore();
         var leafB = leaf();
@@ -657,6 +722,7 @@ class HarnessPoolConnectorTest {
             verify(channelLeaf).withPlacement(built.capture(), any());
             assertThat(built.getValue().placement().getInstanceId()).isEqualTo("a");
             assertThat(built.getValue().placement().getPlacementEpoch()).isEqualTo(4);
+            assertThat(built.getValue().registeredWorkspaceId()).isEqualTo("workspace");
 
             // A weaker poller receives no claims or reoffers and never degrades the active contract.
             pool.recordHolderPoller("b", bootB, capabilities("b", bootB, "event-ingest/1"));
@@ -1528,12 +1594,12 @@ class HarnessPoolConnectorTest {
         var refBumpedNew = mock(com.alibaba.qwen.code.daemon.HarnessSessionRef.class);
         var refConcurrent = mock(com.alibaba.qwen.code.daemon.HarnessSessionRef.class);
 
-        var keyLive = new QwenHostedHarnessConnector.AttachmentKey("tenant", sessLive, 1);
-        var keyReleased = new QwenHostedHarnessConnector.AttachmentKey("tenant", sessReleased, 1);
-        var keyClosed = new QwenHostedHarnessConnector.AttachmentKey("tenant", sessClosed, 1);
-        var keyBumpedOld = new QwenHostedHarnessConnector.AttachmentKey("tenant", sessBumped, 1);
-        var keyBumpedNew = new QwenHostedHarnessConnector.AttachmentKey("tenant", sessBumped, 2);
-        var keyConcurrent = new QwenHostedHarnessConnector.AttachmentKey("tenant", sessConcurrent, 1);
+        var keyLive = new QwenHostedHarnessConnector.AttachmentKey("tenant", null, sessLive, 1);
+        var keyReleased = new QwenHostedHarnessConnector.AttachmentKey("tenant", null, sessReleased, 1);
+        var keyClosed = new QwenHostedHarnessConnector.AttachmentKey("tenant", null, sessClosed, 1);
+        var keyBumpedOld = new QwenHostedHarnessConnector.AttachmentKey("tenant", null, sessBumped, 1);
+        var keyBumpedNew = new QwenHostedHarnessConnector.AttachmentKey("tenant", null, sessBumped, 2);
+        var keyConcurrent = new QwenHostedHarnessConnector.AttachmentKey("tenant", null, sessConcurrent, 1);
 
         attachments.put(keyLive, refLive);
         attachments.put(keyReleased, refReleased);
@@ -1576,8 +1642,8 @@ class HarnessPoolConnectorTest {
         var placements = placementStore();
         String bootA = UUID.randomUUID().toString();
         String bootB = UUID.randomUUID().toString();
-        var heldByA = new Placement("tenant", "ws", "sess", "a", bootA, 2, "ATTACHED");
-        var heldByB = new Placement("tenant", "ws", "sess", "b", bootB, 3, "ATTACHED");
+        var heldByA = new Placement("tenant", "sess", "ws", "a", bootA, 2, "ATTACHED");
+        var heldByB = new Placement("tenant", "sess", "ws", "b", bootB, 3, "ATTACHED");
         var leaf = leaf();
         var claim = Map.<String, Object>of("instanceId", "a", "bootId", bootA, "generation", 1L, "token", "tok");
 
@@ -1595,7 +1661,7 @@ class HarnessPoolConnectorTest {
             when(placements.holder("tenant", "sess")).thenReturn(new Holder(heldByA, true, false));
             pool.cancelSideQuery("tenant", "sess", "q-3", "a", bootA, claim);
             when(placements.holder("tenant", "sess"))
-                    .thenReturn(new Holder(new Placement("tenant", "ws", "sess", "a", bootA, 2, "RELEASED"), true, true));
+                    .thenReturn(new Holder(new Placement("tenant", "sess", "ws", "a", bootA, 2, "RELEASED"), true, true));
             pool.cancelSideQuery("tenant", "sess", "q-4", "a", bootA, claim);
 
             verify(leaf, times(1)).cancelSideQuery(any(), any(), any(), any(), any(), any());

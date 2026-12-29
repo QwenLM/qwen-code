@@ -110,7 +110,7 @@ side_threads="$(half_cap "${VITEST_MAX_THREADS:-}")"
 
 # A re-run is bounded by the count in QWEN_CI_RPC_RETRY (default 1) and by
 # nothing else: no time condition survives here. A late re-run can be killed by
-# the step's `timeout-minutes: 55`, and when that happens the job fails with the
+# the test step's timeout, and when that happens the job fails with the
 # first attempt's report still teed to the suite log. That is an accepted
 # degradation, and it is deliberately the whole of the behaviour: the guard that
 # skipped a re-run once less than half the step budget remained refused one at
@@ -695,6 +695,11 @@ if [ -n "${QWEN_CI_AFFECTED_WORKSPACES:-}" ]; then
       packages/core)
         affected_main+=("--workspace=${dir}")
         needs_standalone=1
+        # The file graph includes Core consumers absent from manifest-based
+        # cache keys. Keep both lanes eligible even on selector failure.
+        if [ "${QWEN_CI_UNIT_TEST_ONLY:-}" != '1' ]; then
+          QWEN_CI_TEST_CACHE_FILE=''
+        fi
         ;;
       packages/cli)
         affected_side+=("--workspace=${dir}")

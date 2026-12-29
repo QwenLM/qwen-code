@@ -14,6 +14,7 @@ import {
   shouldRequireAutoModeReviewForAllow,
   shouldRunAutoModeForCall,
   type AutoModeDecision,
+  type EvaluateAutoModeInput,
 } from '../permissions/autoMode.js';
 import { canonicalToolName, ToolNames } from '../tools/tool-names.js';
 import {
@@ -102,12 +103,14 @@ export async function evaluateToolCallInAutoMode(
   invocation: AnyToolInvocation,
   { pmCtx, pmForcedAsk }: PermissionFlowResult,
   signal: AbortSignal,
+  hasSessionAccess: EvaluateAutoModeInput['hasSessionAccess'],
 ) {
   const toolParams = invocation.params as Record<string, unknown>;
   const { actionFingerprint, denialState, fallback, ...classifierCtx } =
     prepareAutoModeEvaluation(config, pmCtx.toolName, toolParams);
   const decision = await evaluateAutoMode({
     ctx: pmCtx,
+    hasSessionAccess,
     pmForcedAsk,
     forceReview: invocation.requiresAutoReviewOnAllow?.() === true,
     toolParams,

@@ -22,6 +22,7 @@ let currentError = '';
 let currentErrorKind = null;
 let snapshotOverrideStatus;
 let updateVersion;
+let runtimeEventRevision = 0;
 
 function setWorkspace(path) {
   workspace.hidden = !path;
@@ -42,7 +43,7 @@ function setStatus(
   error.style.display = failure ? 'block' : 'none';
   error.textContent = failure;
   download.hidden = !showDownload;
-  retry.hidden = kind !== 'error';
+  retry.hidden = kind !== 'error' && kind !== 'stopped';
   choose.hidden = kind === 'starting';
   choose.disabled = kind === 'starting';
   choose.classList?.toggle('primary', !showDownload);
@@ -77,6 +78,15 @@ function showFailure(message, kind = 'generic') {
 
 async function chooseWorkspace() {
   if (!invoke) return;
+  const retryWasHidden = retry.hidden;
+  const previousStopped =
+    document.body.dataset.state === 'stopped'
+      ? {
+          heading: title.textContent,
+          message: detail.textContent,
+        }
+      : null;
+  const eventRevision = runtimeEventRevision;
   snapshotOverrideStatus = 'starting';
   currentError = '';
   currentErrorKind = null;
@@ -87,10 +97,18 @@ async function chooseWorkspace() {
   );
   try {
     const path = await invoke('choose_workspace');
+    // The tray can start a daemon while the native picker is still open.
+    // Its event owns the new workspace and status, even if the picker fails.
+    if (runtimeEventRevision !== eventRevision) return;
     if (path) currentWorkspace = path;
-    else
+    else if (previousStopped) {
+      setStatus('stopped', previousStopped.heading, previousStopped.message);
+    } else {
       setStatus('idle', 'Choose another workspace', 'No folder was selected.');
+      retry.hidden = retryWasHidden;
+    }
   } catch (failure) {
+    if (runtimeEventRevision !== eventRevision) return;
     currentErrorKind = null;
     setStatus(
       'error',
@@ -103,6 +121,7 @@ async function chooseWorkspace() {
 
 async function retryRuntime() {
   if (!invoke) return;
+  const eventRevision = runtimeEventRevision;
   snapshotOverrideStatus = 'starting';
   currentErrorKind = null;
   setStatus(
@@ -113,6 +132,7 @@ async function retryRuntime() {
   try {
     await invoke('restart_runtime');
   } catch (failure) {
+    if (runtimeEventRevision !== eventRevision) return;
     currentErrorKind = null;
     setStatus(
       'error',
@@ -194,6 +214,7 @@ async function initialize() {
 
   await Promise.all([
     listen('runtime-starting', ({ payload }) => {
+      runtimeEventRevision += 1;
       snapshotOverrideStatus = 'starting';
       currentError = '';
       currentErrorKind = null;
@@ -205,6 +226,7 @@ async function initialize() {
       );
     }),
     listen('runtime-failed', ({ payload }) => {
+      runtimeEventRevision += 1;
       snapshotOverrideStatus = 'failed';
       if (payload && typeof payload === 'object') {
         showFailure(String(payload.message ?? ''), payload.kind || 'generic');
@@ -237,6 +259,12 @@ async function initialize() {
       'starting',
       'Loading Qwen Code',
       'Connecting to the local Web Shell…',
+    );
+  } else if (state.status === 'stopped') {
+    setStatus(
+      'stopped',
+      'Local daemon stopped',
+      'Start the local daemon again from the system tray or click Retry below.',
     );
   } else if (state.error) {
     showFailure(state.error, state.errorKind || 'generic');

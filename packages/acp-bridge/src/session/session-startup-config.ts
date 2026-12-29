@@ -5,7 +5,7 @@
  */
 
 import {
-  REASONING_EFFORT_TIERS,
+  isSessionReasoningEffort,
   type ReasoningEffort,
 } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { MAX_CRON_TASK_ROUTING_ID_LENGTH } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
@@ -77,17 +77,6 @@ export function isSessionStartupConfigError(
   );
 }
 
-function isReasoningSelection(
-  value: unknown,
-): value is NonNullable<SessionStartupConfig['reasoningEffort']> {
-  return (
-    typeof value === 'string' &&
-    (value === 'default' ||
-      value === 'none' ||
-      REASONING_EFFORT_TIERS.some((tier) => tier === value))
-  );
-}
-
 export function parseSessionStartupConfig(
   value: unknown,
   request: { modelServiceId?: unknown; sessionScope?: unknown } = {},
@@ -108,7 +97,7 @@ export function parseSessionStartupConfig(
     // ride into core's refusal messages; refuse them at the boundary.
     /\p{Cc}/u.test(config.modelServiceId) ||
     (config.reasoningEffort !== undefined &&
-      !isReasoningSelection(config.reasoningEffort)) ||
+      !isSessionReasoningEffort(config.reasoningEffort)) ||
     request.modelServiceId !== undefined ||
     request.sessionScope === 'single'
   ) {
@@ -205,7 +194,7 @@ export async function applySessionStartupConfig(
   const selection = reasoning?.currentValue;
   if (
     currentModel !== modelServiceId ||
-    !isReasoningSelection(selection) ||
+    !isSessionReasoningEffort(selection) ||
     (config.reasoningEffort !== 'default' &&
       selection !== config.reasoningEffort)
   ) {

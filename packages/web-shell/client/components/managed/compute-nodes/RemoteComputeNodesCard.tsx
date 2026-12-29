@@ -36,6 +36,8 @@ import {
   formatCapacityBytes,
   isCandidateEligible,
   isWorkerGatewayClientError,
+  resolveEffectiveNodeWorkspaceMode,
+  type EffectiveExternalWorkspaceMode,
   type PersonalWorkspaceRecord,
   type PlacementPreviewCandidate,
   type PlacementPreviewResponse,
@@ -89,6 +91,38 @@ function nodeStateLabel(
     default:
       return copy.statusRevoked;
   }
+}
+
+function renderEffectiveExecutionBadge(
+  mode: EffectiveExternalWorkspaceMode,
+  copy: ComputeNodesMessages,
+  dataAttr: 'data-node-execution-mode' | 'data-bound-workspace-execution-mode',
+): React.ReactNode {
+  if (mode === 'unknown') {
+    return null;
+  }
+  const isShellEnabled = mode === 'files-and-shell';
+  const label = isShellEnabled
+    ? copy.effectiveModeFilesAndShell
+    : copy.effectiveModeFilesOnly;
+  const hint =
+    mode === 'files-and-shell'
+      ? copy.effectiveModeFilesAndShellHint
+      : mode === 'files-only-workspace-isolation'
+        ? copy.effectiveModeWorkspaceIsolationHint
+        : mode === 'files-only-server-disabled'
+          ? copy.effectiveModeServerDisabledHint
+          : copy.effectiveModeNodeDisabledHint;
+  const attrs = { [dataAttr]: mode };
+  return (
+    <Badge
+      variant={isShellEnabled ? 'secondary' : 'outline'}
+      title={hint}
+      {...attrs}
+    >
+      {label}
+    </Badge>
+  );
 }
 
 function buildCapacityParts(
@@ -251,6 +285,9 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   const [workspaces, setWorkspaces] = useState<
     readonly PersonalWorkspaceRecord[]
   >([]);
+  const [externalShellEnabled, setExternalShellEnabled] = useState<
+    boolean | null
+  >(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -292,18 +329,32 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         setSupported(false);
         setNodes([]);
         setWorkspaces([]);
+        setExternalShellEnabled(null);
         return;
       }
       setSupported(true);
       setNodes(nodeResult.nodes);
 
-      try {
-        const wsResult = await client.listWorkspaces(controller.signal);
-        if (!controller.signal.aborted && wsResult.supported) {
-          setWorkspaces(wsResult.workspaces);
-        }
-      } catch {
-        // Workspaces list is supplemental; keep nodes visible if unavailable.
+      // Optional diagnostics can take longer than workspace discovery. Keep the
+      // previous policy visible until the new one resolves so an unchanged
+      // policy does not flicker the badge to unknown on reload.
+      void client.getOpsPolicy?.().then(
+        (policy) => {
+          if (!controller.signal.aborted) {
+            setExternalShellEnabled(policy?.externalShellEnabled ?? null);
+          }
+        },
+        (error) => {
+          // Expected failures resolve to null inside getOpsPolicy; anything
+          // reaching here is unexpected and worth surfacing.
+          console.warn('Failed to load worker gateway ops policy', error);
+        },
+      );
+      const result = await client
+        .listWorkspaces(controller.signal)
+        .catch(() => null);
+      if (!controller.signal.aborted && result?.supported) {
+        setWorkspaces(result.workspaces);
       }
     } catch (failure) {
       if (controller.signal.aborted) return;
@@ -524,6 +575,10 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                 const canBind = state === 'ONLINE';
                 const isConfirmingRemove = confirmRemoveId === node.nodeId;
                 const capacityParts = buildCapacityParts(node, copy);
+                const effectiveMode = resolveEffectiveNodeWorkspaceMode(
+                  node.capabilities,
+                  externalShellEnabled,
+                );
                 const metaParts = [
                   node.platform || null,
                   node.clientVersion ? `v${node.clientVersion}` : null,
@@ -546,6 +601,11 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                         <Badge variant={nodeBadgeVariant(state)}>
                           {nodeStateLabel(state, copy)}
                         </Badge>
+                        {renderEffectiveExecutionBadge(
+                          effectiveMode,
+                          copy,
+                          'data-node-execution-mode',
+                        )}
                         {metaParts.length > 0 && (
                           <span className="text-xs text-muted-foreground">
                             {metaParts.join(' · ')}
@@ -580,6 +640,18 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                             {copy.allowedRootsLabel(node.allowedRoots)}
                           </p>
                         )}
+
+                      {(effectiveMode === 'files-only-server-disabled' ||
+                        effectiveMode === 'files-only-node-disabled') && (
+                        <p
+                          data-testid={`compute-node-shell-cap-note-${node.nodeId}`}
+                          className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                        >
+                          {effectiveMode === 'files-only-server-disabled'
+                            ? copy.effectiveModeServerDisabledInline
+                            : copy.effectiveModeNodeDisabledHint}
+                        </p>
+                      )}
                     </div>
 
                     {!isRevoked && (
@@ -671,29 +743,47 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                 {copy.workspacesTitle(workspaces.length)}
               </div>
               <div className="divide-y divide-border rounded-md border border-border">
-                {workspaces.map((ws) => (
-                  <div
-                    key={ws.workspaceId}
-                    className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
-                  >
-                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                      <span className="font-medium text-foreground">
-                        {ws.displayName}
+                {workspaces.map((ws) => {
+                  const wsNode = nodes.find((n) => n.nodeId === ws.nodeId);
+                  const wsMode = resolveEffectiveNodeWorkspaceMode(
+                    wsNode?.capabilities,
+                    externalShellEnabled,
+                    ws.isolationClass,
+                  );
+                  return (
+                    <div
+                      key={ws.workspaceId}
+                      className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
+                    >
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <span className="font-medium text-foreground">
+                          {ws.displayName}
+                        </span>
+                        <code className="rounded bg-muted px-1 py-0.5 font-mono text-muted-foreground">
+                          {ws.nodeId}
+                        </code>
+                        <Badge variant="outline">
+                          {ws.isolationClass === 'workspace'
+                            ? copy.workspaceIsolationWorkspace
+                            : copy.workspaceIsolationSession}
+                        </Badge>
+                        {renderEffectiveExecutionBadge(
+                          wsMode,
+                          copy,
+                          'data-bound-workspace-execution-mode',
+                        )}
+                      </div>
+                      <span className="min-w-0 break-all font-mono text-muted-foreground">
+                        {ws.canonicalRoot}
                       </span>
-                      <code className="rounded bg-muted px-1 py-0.5 font-mono text-muted-foreground">
-                        {ws.nodeId}
-                      </code>
-                      <Badge variant="outline">
-                        {ws.isolationClass === 'workspace'
-                          ? copy.workspaceIsolationWorkspace
-                          : copy.workspaceIsolationSession}
-                      </Badge>
+                      {wsMode === 'files-only-workspace-isolation' && (
+                        <p className="basis-full text-muted-foreground">
+                          {copy.effectiveModeWorkspaceIsolationHint}
+                        </p>
+                      )}
                     </div>
-                    <span className="min-w-0 break-all font-mono text-muted-foreground">
-                      {ws.canonicalRoot}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -869,6 +959,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           }
         }}
         fromWizard={fromWizard}
+        externalShellEnabled={externalShellEnabled}
         node={bindNode}
         client={client}
         onWorkspaceCreated={(workspace) => {

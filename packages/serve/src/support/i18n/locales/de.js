@@ -1810,6 +1810,9 @@ export default {
     'abgelehnt — Konfiguration bearbeiten, um erneut zu genehmigen',
   'Background agent needs approval': 'Hintergrund-Agent wartet auf Genehmigung',
   'from nested agent': 'von verschachteltem Agent',
+  'Requested by {{agent}}': 'Angefordert von {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" benötigt Ihre Genehmigung. Senden oder löschen Sie Ihre Eingabe, um zu antworten.',
   'Approve or deny the request above':
     'Genehmigen oder lehnen Sie die obige Anfrage ab',
   Running: 'Läuft',

@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionP
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.StandaloneSkill;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Target;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionSource;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedPlatformPackageSource;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedSkillCatalogSource;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -249,7 +250,7 @@ class ManagedExtensionPackageServiceTest {
         var imported = service.importSource("tenant", "operator", "workspace", "source", command);
         assertThat(imported.source().sourceDigest()).isEqualTo(DigestUtils.sha256Hex("source-1"));
         assertThat(imported.pin().packageDigest()).isEqualTo(DigestUtils.sha256Hex(bytes));
-        var frozen = service.authorizeSelection("tenant", "operator", "workspace", List.of(imported.pin()));
+        var frozen = service.authorizeSelection("tenant", "operator", "workspace", List.of(imported.pin()), List.of());
         org.mockito.Mockito.doThrow(new ManagedExtensionSource.Failure(ManagedExtensionSource.Failure.Reason.NOT_FOUND, null)).when(provider).resolve(any(), any());
         assertThat(service.list("tenant", "reader", "workspace").extensions()).isEmpty();
         assertThatThrownBy(() -> service.get("tenant", "reader", "workspace", imported.pin().extensionId(), 1, imported.pin().packageDigest()))
@@ -259,7 +260,7 @@ class ManagedExtensionPackageServiceTest {
         assertThatThrownBy(() -> service.settings("tenant", "reader", "workspace", imported.pin().extensionId())).isInstanceOf(ManagedAgentException.class);
         assertThatThrownBy(() -> service.saveSettings("tenant", "operator", "workspace", imported.pin().extensionId(), "settings", new SettingsCommand(0, Map.of())))
                 .isInstanceOf(ManagedAgentException.class);
-        assertThatThrownBy(() -> service.authorizeSelection("tenant", "operator", "workspace", List.of(imported.pin())))
+        assertThatThrownBy(() -> service.authorizeSelection("tenant", "operator", "workspace", List.of(imported.pin()), List.of()))
                 .isInstanceOf(ManagedAgentException.class);
         service.requireSelection("tenant", "operator", "workspace", List.of(imported.pin()), frozen);
         assertThatThrownBy(() -> service.requireSelection("tenant", "operator", "workspace", List.of(imported.pin())))
@@ -374,6 +375,31 @@ class ManagedExtensionPackageServiceTest {
         }
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_extension_source_import", Integer.class)).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_extension_package", Integer.class)).isEqualTo(1);
+    }
+
+    @Test
+    void simultaneousFirstUsesInstallOnePlatformPackage() throws Exception {
+        sourceProvider();
+        var reference = new ManagedExtensionSource.Reference("platform", "extension", "guard", "1");
+        var platform = mock(ManagedPlatformPackageSource.class);
+        when(platform.id()).thenReturn("platform");
+        when(platform.platformPackages()).thenReturn(List.of(
+                new ManagedPlatformPackageSource.Entry(reference, manifest.target(), Map.of("TOKEN", "private-value"))));
+        when(platform.resolve(any(), any())).thenReturn(new ManagedExtensionSource.Resolved(reference, "private/object", DigestUtils.sha256Hex(bytes)));
+        when(platform.open(any(), any())).thenAnswer(call -> new ByteArrayInputStream(bytes));
+        service.configureSources(List.of(platform));
+        try (var threads = java.util.concurrent.Executors.newFixedThreadPool(4)) {
+            var results = threads.invokeAll(java.util.Collections.nCopies(8,
+                    (java.util.concurrent.Callable<List<Pin>>) () -> service.platformPins("tenant", "workspace", "request")));
+            for (var result : results) {
+                assertThat(result.get()).singleElement().satisfies(pin -> {
+                    assertThat(pin.packageRevision()).isEqualTo(1);
+                    assertThat(pin.settingsRevision()).isEqualTo(1);
+                });
+            }
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_extension_package", Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_extension_settings", Integer.class)).isEqualTo(1);
     }
 
     @Test

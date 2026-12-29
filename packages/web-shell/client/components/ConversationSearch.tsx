@@ -24,6 +24,10 @@ import {
   type ConversationSearchResult,
 } from '../daemon/session/turn-navigation-store';
 import { transcriptBlocksToLocalizedMessages } from '../adapters/localizedMessages';
+import {
+  displayAssistantContent,
+  sessionUsesAutofixPr,
+} from './messages/autofix-pr-answer-json';
 import { stripReplyQuotesForPreview } from '../utils/reply-quote';
 import { SESSION_TIMELINE_MIN_VISIBLE_ENTRIES } from '../constants/sessions';
 import { useConversationSearchI18n } from './conversation-search-i18n';
@@ -283,12 +287,14 @@ export function ConversationSearch({
     const recordsByBlock = new Map(
       blocks.map((block) => [block.id, block.sourceRecordIds ?? []]),
     );
-    for (const message of transcriptBlocksToLocalizedMessages(blocks, t)) {
+    const messages = transcriptBlocksToLocalizedMessages(blocks, t);
+    const stripAutofix = sessionUsesAutofixPr(messages);
+    for (const message of messages) {
       if (message.role !== 'user' && message.role !== 'assistant') continue;
       const searchableContent =
         message.role === 'user'
           ? stripReplyQuotesForPreview(message.content)
-          : message.content;
+          : displayAssistantContent(message, { stripAutofix });
       const match = createConversationSearchSnippet(searchableContent, needle);
       if (!match) continue;
       for (const blockId of message.sourceBlockIds ?? []) {

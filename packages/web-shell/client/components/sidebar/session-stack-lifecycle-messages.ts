@@ -16,6 +16,7 @@ export const SESSION_STACK_MESSAGES_EN: Record<string, MessageEntry> = {
     `Open stacked session: ${v?.['name'] ?? ''}`,
   'chatHeader.openStackUpstream': (v) =>
     `Open upstream session: ${v?.['name'] ?? ''}`,
+  'chatHeader.chooseStackUpstream': 'Choose an upstream session',
   'sidebar.stackSync.retarget': 'Upstream merged',
   'sidebar.stackSync.stale': 'Base behind',
   'sidebar.stackSync.blocked': 'Upstream blocked',
@@ -43,6 +44,7 @@ export const SESSION_STACK_MESSAGES_JA: Record<string, MessageEntry> = {
     `スタックされたセッションを開く: ${v?.['name'] ?? ''}`,
   'chatHeader.openStackUpstream': (v) =>
     `アップストリームセッションを開く: ${v?.['name'] ?? ''}`,
+  'chatHeader.chooseStackUpstream': 'アップストリームセッションを選択',
   'sidebar.stackSync.retarget': 'アップストリームにマージ済み',
   'sidebar.stackSync.stale': 'ベースより遅れ',
   'sidebar.stackSync.blocked': 'アップストリームがブロック中',
@@ -71,6 +73,7 @@ export const SESSION_STACK_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.sessionStackCurrent': '当前',
   'sidebar.sessionStackMember': (v) => `打开堆叠会话：${v?.['name'] ?? ''}`,
   'chatHeader.openStackUpstream': (v) => `打开上游会话：${v?.['name'] ?? ''}`,
+  'chatHeader.chooseStackUpstream': '选择上游会话',
   'sidebar.stackSync.retarget': '上游已合入',
   'sidebar.stackSync.stale': '基线落后',
   'sidebar.stackSync.blocked': '上游阻塞',
@@ -97,6 +100,7 @@ export const SESSION_STACK_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sidebar.sessionStackCurrent': '目前',
   'sidebar.sessionStackMember': (v) => `開啟堆疊會話：${v?.['name'] ?? ''}`,
   'chatHeader.openStackUpstream': (v) => `開啟上游會話：${v?.['name'] ?? ''}`,
+  'chatHeader.chooseStackUpstream': '選擇上游會話',
   'sidebar.stackSync.retarget': '上游已合併',
   'sidebar.stackSync.stale': '基線落後',
   'sidebar.stackSync.blocked': '上游阻塞',
@@ -125,6 +129,7 @@ export const SESSION_STACK_MESSAGES_RU: Record<string, MessageEntry> = {
     `Открыть сессию стека: ${v?.['name'] ?? ''}`,
   'chatHeader.openStackUpstream': (v) =>
     `Открыть вышестоящую сессию: ${v?.['name'] ?? ''}`,
+  'chatHeader.chooseStackUpstream': 'Выбрать вышестоящую сессию',
   'sidebar.stackSync.retarget': 'Верхний PR слит',
   'sidebar.stackSync.stale': 'База отстаёт',
   'sidebar.stackSync.blocked': 'Верхний заблокирован',
@@ -152,6 +157,7 @@ export const SESSION_STACK_MESSAGES_AR: Record<string, MessageEntry> = {
   'sidebar.sessionStackMember': (v) => `فتح جلسة المكدس: ${v?.['name'] ?? ''}`,
   'chatHeader.openStackUpstream': (v) =>
     `فتح جلسة الأساس: ${v?.['name'] ?? ''}`,
+  'chatHeader.chooseStackUpstream': 'اختيار جلسة الأساس',
   'sidebar.stackSync.retarget': 'تم دمج المنبع',
   'sidebar.stackSync.stale': 'القاعدة متأخرة',
   'sidebar.stackSync.blocked': 'المنبع محظور',

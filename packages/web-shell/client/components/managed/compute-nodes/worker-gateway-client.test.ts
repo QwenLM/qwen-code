@@ -115,6 +115,40 @@ describe('worker-gateway-client', () => {
     },
   );
 
+  it('caches ops policy for the client lifetime and retries failed reads without caching null', async () => {
+    let mode: 'fail' | 'ok' | 'disabled' = 'fail';
+    const request = vi.fn(async (path: string) => {
+      expect(path).toBe('/managed/local/ops/status');
+      if (mode === 'fail') {
+        return jsonResponse({ error: 'unavailable' }, 404);
+      }
+      if (mode === 'disabled') {
+        return jsonResponse({ workerGateway: { enabled: false } });
+      }
+      return jsonResponse({
+        workerGateway: { enabled: true, externalShellEnabled: false },
+      });
+    });
+    const client = createWorkerGatewayClient({ request });
+
+    await expect(client.getOpsPolicy!()).resolves.toBeNull();
+    mode = 'disabled';
+    await expect(client.getOpsPolicy!()).resolves.toBeNull();
+    mode = 'ok';
+    const [first, second] = await Promise.all([
+      client.getOpsPolicy!(),
+      client.getOpsPolicy!(),
+    ]);
+    expect(first).toEqual({ externalShellEnabled: false });
+    expect(second).toEqual({ externalShellEnabled: false });
+    expect(request).toHaveBeenCalledTimes(3);
+
+    await expect(client.getOpsPolicy!()).resolves.toEqual({
+      externalShellEnabled: false,
+    });
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
   it('accepts the full loopback range for pairing gateway hosts', () => {
     for (const host of [
       'localhost',

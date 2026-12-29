@@ -1128,10 +1128,27 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
     ],
   );
 
+  const voiceInput = usePromptVoiceInput({
+    ...props.voice,
+    config,
+    buffer,
+    onSubmit: (text) => {
+      invalidateImportedInput();
+      void submitDraft(text);
+    },
+  });
+  const { isActive: isVoiceActive } = voiceInput;
+
   useEffect(() => {
     if (!props.composerHandle) return;
     props.composerHandle.current = {
       getText: () => bufferRef.current.text,
+      isInputBusy: () =>
+        claimedDraftRef.current !== null ||
+        cancelPendingRef.current ||
+        draftRef.current.pending !== null ||
+        (searchActiveRef.current && searchSnapshot.current.text !== '') ||
+        isVoiceActive?.() === true,
       setText: (text) => {
         replaceText(text);
       },
@@ -1153,6 +1170,8 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
     props.composerHandle,
     cancelTurn,
     submitDraft,
+    isVoiceActive,
+    searchActiveRef,
     invalidateImportedInput,
     replaceText,
     restoreSubmission,
@@ -1481,16 +1500,6 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
       }
     }
   }, [props.preferredEditor, renderer, onNotice, replaceText]);
-
-  const voiceInput = usePromptVoiceInput({
-    ...props.voice,
-    config,
-    buffer,
-    onSubmit: (text) => {
-      invalidateImportedInput();
-      void submitDraft(text);
-    },
-  });
 
   // ── keyboard: global handlers run BEFORE the focused editor, so
   //    preventDefault here keeps the editor from double-handling a key ─────

@@ -12,7 +12,10 @@ import {
   managedRuntimeNoStore,
   type ManagedRuntimeRequestIdentity,
 } from './managed-runtime-attestation-contract.js';
-import type { ManagedRuntimeTerminals } from './managed-runtime-terminal.js';
+import {
+  type ManagedRuntimeTerminals,
+  UserShellNotStartedError,
+} from './managed-runtime-terminal.js';
 import { MANAGED_USER_SHELL_WORKER_ROUTE } from './managed-runtime-route-definitions.js';
 export { MANAGED_USER_SHELL_WORKER_ROUTE };
 
@@ -67,9 +70,13 @@ export function registerManagedUserShellRoutes(
         if (!res.destroyed) {
           res.json({ protocolVersion, executionId, ...outcome });
         }
-      } catch {
+      } catch (error) {
         if (!res.destroyed) {
-          res.status(409).json({ code: 'managed_user_shell_unavailable' });
+          const code =
+            error instanceof UserShellNotStartedError
+              ? 'managed_user_shell_not_started'
+              : 'managed_user_shell_unavailable';
+          res.status(409).json({ code });
         }
       } finally {
         res.off('close', onClose);

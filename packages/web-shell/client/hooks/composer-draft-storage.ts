@@ -1,14 +1,16 @@
+import type { WebShellComposerTag } from '../customization';
 import {
   type ComposerReferenceDraft,
   type InlineTagPlacement,
   hoistInlineDraftReferences,
   isValidComposerTag,
 } from '../utils/composerTag';
+import { hasCodexReference, normalizeDraftTags } from './composer-codex-tags';
 import { findComposerDraftSession } from './composer-draft-session';
 
 const SESSION_DRAFT_STORAGE_PREFIX = 'qwen-web-shell-session-draft:';
 const PENDING_TASK_DRAFT_STORAGE_PREFIX = 'qwen-web-shell-pending-task-draft:';
-const REFERENCE_DRAFT_PREFIX = '\0qwen-file-draft:1:';
+export const REFERENCE_DRAFT_PREFIX = '\0qwen-file-draft:1:';
 
 export function getComposerDraftStorageKey(
   sessionId: string | undefined,
@@ -27,14 +29,32 @@ export type StoredComposerReferenceDraft = ComposerReferenceDraft & {
   customInlineRanges?: Array<Pick<InlineTagPlacement, 'start' | 'end'>>;
 };
 
+export function restorableDraftTags(
+  draft: ComposerReferenceDraft,
+  persistFileReferences: boolean,
+): WebShellComposerTag[] {
+  if (hasCodexReference(draft)) return draft.tags;
+  return persistFileReferences
+    ? draft.tags.filter((tag) => tag.kind === 'file')
+    : [];
+}
+
 export function loadComposerDraftData(
   storageKey: string | undefined,
   moveInlineToTop = false,
+  persistFileReferences = false,
 ): StoredComposerReferenceDraft | null {
   if (!storageKey) return null;
+  const tune = (draft: StoredComposerReferenceDraft) =>
+    moveInlineToTop
+      ? hoistInlineDraftReferences(
+          draft,
+          persistFileReferences || hasCodexReference(draft),
+          hasCodexReference(draft),
+        )
+      : draft;
   const shared = findComposerDraftSession(storageKey)?.content;
-  if (shared)
-    return moveInlineToTop ? hoistInlineDraftReferences(shared) : shared;
+  if (shared) return tune(shared);
   try {
     const text = localStorage.getItem(storageKey);
     if (text === null) return null;
@@ -53,13 +73,16 @@ export function loadComposerDraftData(
         Array.isArray(saved.tags) &&
         saved.tags.every(isValidComposerTag)
       ) {
-        const draft: StoredComposerReferenceDraft = {
+        return tune({
           ...saved,
-          inlineTags: saved.inlineTags.filter(
-            ({ tag }: InlineTagPlacement) => tag.kind === 'file',
+          ...normalizeDraftTags(
+            {
+              inlineTags: saved.inlineTags as InlineTagPlacement[],
+              tags: saved.tags as WebShellComposerTag[],
+            },
+            persistFileReferences,
           ),
-        };
-        return moveInlineToTop ? hoistInlineDraftReferences(draft) : draft;
+        });
       }
       return null;
     }

@@ -274,6 +274,7 @@ const mainBuild = esbuild.build({
   },
   define: {
     'process.env.CLI_VERSION': JSON.stringify(pkg.version),
+    __QWEN_GITHUB_IDENTITY_WORKER__: 'true',
     'process.env.CLI_SANDBOX_IMAGE_URI': JSON.stringify(
       pkg.config.sandboxImageUri,
     ),
@@ -366,6 +367,15 @@ const codeModeHostBuild = esbuild.build({
   keepNames: true,
 });
 
+const githubIdentityBuild = esbuild.build({
+  entryPoints: ['packages/serve/src/managed-workspace-github-identity.ts'],
+  bundle: true,
+  outfile: 'dist/managed-workspace-github-identity.mjs',
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+});
+
 const sandboxWorkersBuild = esbuild.build({
   entryPoints: {
     sandboxBwrapRelay: 'packages/core/src/sandbox/bwrap-relay.ts',
@@ -417,6 +427,7 @@ Promise.all([
   workerBuild,
   codeModeHostBuild,
   sandboxWorkersBuild,
+  githubIdentityBuild,
   mem0Build,
   workerGatewayBuild,
 ])

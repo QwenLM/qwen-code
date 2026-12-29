@@ -734,8 +734,8 @@ export interface ToolResult {
   skillRestoreEffects?: false | string;
 
   /**
-   * End the current Goal turn after recording this successful result. Only
-   * honored when the tool batch carries a Goal context; ignored otherwise.
+   * End the current turn after recording this successful result, for example
+   * at a Goal checkpoint or when another session takes over implementation.
    */
   terminateTurn?: boolean;
 
@@ -838,6 +838,8 @@ export interface AgentResultDisplay {
   taskDescription: string;
   taskPrompt: string;
   executionMode?: 'foreground' | 'background';
+  /** Which executor runs this subagent; `in-process` is an ordinary Qwen agent. */
+  executor?: 'acp' | 'codex' | 'in-process';
   /** Whether the registered subagent session is available for inspection. */
   subagentSessionReady?: boolean;
   status: 'running' | 'completed' | 'failed' | 'cancelled' | 'background';
@@ -852,6 +854,10 @@ export interface AgentResultDisplay {
   // this contains the confirmation details for inline UI rendering.
   pendingConfirmation?: ToolCallConfirmationDetails;
   pendingConfirmationCallId?: string;
+  /** UI key that distinguishes requests even when their call IDs match. */
+  pendingConfirmationKey?: string;
+  /** The nested agent that asks, if it is not this one. */
+  pendingConfirmationAgent?: string;
 
   toolCalls?: Array<{
     callId: string;
@@ -1197,6 +1203,8 @@ export interface PlanResultDisplay {
   message: string;
   plan: string;
   rejected?: boolean;
+  childSessionId?: string;
+  planApprovalId?: string;
 }
 
 export interface ToolEditConfirmationDetails {
@@ -1231,6 +1239,10 @@ export interface ToolConfirmationPayload {
   hostResult?: unknown;
   /** Execution permission displayed when approving a DAC plan. */
   expectedPlanExecutionMode?: string;
+  /** Execution approval mode explicitly chosen by the user on plan approval. */
+  requestedPlanExecutionMode?: string;
+  /** Single-use daemon approval for implementation in a fresh session. */
+  planApprovalId?: string;
   // used to override `modifiedProposedContent` for modifiable tools in the
   // inline modify flow
   newContent?: string;
@@ -1345,6 +1357,7 @@ export type ToolCallConfirmationDetails = (
 export interface ToolPlanConfirmationDetails {
   type: 'plan';
   title: string;
+  canExecuteInSubSession?: boolean;
   /** @see ToolEditConfirmationDetails.hideAlwaysAllow */
   hideAlwaysAllow?: boolean;
   plan: string;

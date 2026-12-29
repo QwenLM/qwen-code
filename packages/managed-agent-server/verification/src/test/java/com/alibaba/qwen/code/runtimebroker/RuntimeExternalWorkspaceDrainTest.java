@@ -124,22 +124,78 @@ class RuntimeExternalWorkspaceDrainTest {
 
     @Test
     void restartWithCommittedReceiptMakesNoWorkerCallsAndRetriesOnlyCleanup() {
+        retryCommittedCleanup(false);
+    }
+
+    private static void retryCommittedCleanup(boolean fenceLost) {
         try (var fixture = new Fixture()) {
             fixture.acquireAndExecute();
+            var original = fixture.binding();
+            var committed = fixture.executions.findByIdempotencyKey("key");
+            assertEquals("success", committed.getExecutionStatus());
+            assertNotNull(committed.getResult());
+            assertCommittedExecution(fixture, original, committed);
+
             fixture.failCleanup = true;
             fixture.service.requestHarnessDrain("tenant", "harness");
             assertThrows(CompletionException.class, () -> fixture.drain());
             var receipt = fixture.binding().getDrainReceipt();
             assertNotNull(receipt);
+            assertTrue(receipt.matches(original));
+            assertEquals(1, fixture.events.stream().filter("cleanup"::equals).count());
+            assertCommittedExecution(fixture, original, committed);
+
+            assertTrue(fixture.forgottenBindings.isEmpty());
+            int retryStart = fixture.events.size();
+            if (!fenceLost) {
+                fixture.clock.now = fixture.clock.now.plusSeconds(30);
+            }
             fixture.service.close();
+            assertEquals(RuntimeBindingRecord.State.DRAINING, fixture.binding().getState());
+            if (fenceLost) {
+                fenceDrainedBindingLost(fixture);
+                assertCommittedExecution(fixture, original, committed);
+            }
             fixture.service = fixture.newService();
-            fixture.events.clear();
+            assertTrue(fixture.forgottenBindings.isEmpty());
+            fixture.recordForgetEvent = true;
             fixture.failCleanup = false;
-            fixture.drain();
-            assertEquals(List.of("cleanup"), fixture.events);
+            assertDoesNotThrow(fixture::drain);
+            assertEquals(List.of("cleanup", "forget"), fixture.events.subList(retryStart, fixture.events.size()));
+            assertEquals(List.of("runtime"), fixture.acquiredSessionIds);
+            assertEquals(1, fixture.forgottenBindings.size());
+            var forgotten = fixture.forgottenBindings.getFirst();
+            assertTrue(original.sameIdentity(forgotten));
+            assertEquals(RuntimeBindingRecord.State.RELEASED, forgotten.getState());
+            assertEquals(1, fixture.events.stream().filter("execute"::equals).count());
+            assertEquals(1, fixture.events.stream().filter("stop"::equals).count());
             assertEquals(receipt, fixture.binding().getDrainReceipt());
             assertEquals(RuntimeBindingRecord.State.RELEASED, fixture.binding().getState());
+            assertEquals(RuntimeSessionRecord.State.RELEASED, fixture.sessions.findById(fixture.scope, "runtime").getState());
+            assertCommittedExecution(fixture, original, committed);
         }
+    }
+
+    private static void assertCommittedExecution(Fixture fixture, RuntimeBindingRecord original, ToolExecutionRecord committed) {
+        var binding = fixture.binding();
+        var session = fixture.sessions.findById(fixture.scope, "runtime");
+        var execution = fixture.executions.findByIdempotencyKey("key");
+        assertEquals(fixture.scope, binding.getRequest().getScope());
+        assertTrue(original.sameIdentity(binding));
+        assertEquals(fixture.scope, session.getSession().getScope());
+        assertEquals("harness", session.getSession().getHarnessSessionId());
+        assertEquals(original.getBindingId(), session.getBindingId());
+        assertEquals(original.getGeneration(), session.getRuntimeGeneration());
+        assertEquals(session.getBindingId(), execution.getBindingId());
+        assertEquals(session.getRuntimeGeneration(), execution.getRuntimeGeneration());
+        assertEquals("harness", execution.getHarnessSessionId());
+        assertEquals("runtime", execution.getRuntimeSessionId());
+        assertTrue(execution.isSettled());
+        assertTrue(committed.sameIdentity(execution));
+        assertEquals(committed.getVersion(), execution.getVersion());
+        assertEquals(committed.getSettledAt(), execution.getSettledAt());
+        assertEquals(committed.getExecutionStatus(), execution.getExecutionStatus());
+        assertEquals(committed.getResult(), execution.getResult());
     }
 
     @Test
@@ -339,6 +395,47 @@ class RuntimeExternalWorkspaceDrainTest {
             assertEquals(List.of("attest", "attest"), fixture.events);
             verify(client).provision(anyMap());
             verify(client, never()).reattach(anyMap());
+        }
+    }
+
+    @Test
+    void sharedWorkspaceKeepsItsAllocationAcrossCachedAcquireAndPublishedLeaseRetry() {
+        try (var fixture = new Fixture(newDataSource(), "workspace")) {
+            var service = fixture.service;
+            var first = service.acquire("harness", "runtime", "bootstrap").toCompletableFuture().join();
+            assertEquals(List.of("runtime"), fixture.acquiredSessionIds);
+            var original = fixture.bindings.findActive(fixture.request());
+            assertEquals(RuntimeBindingRecord.State.READY, original.getState());
+            assertNotNull(original.getResourceHandle());
+            assertEquals(fixture.ensuredHandle, original.getResourceHandle());
+            assertTrue(original.hasSameLease(fixture.lease(original.getProvisionSeed())));
+
+            var cached = service.acquire("harness", "runtime", "bootstrap").toCompletableFuture().join();
+            assertEquals(List.of("runtime"), fixture.acquiredSessionIds);
+            fixture.insertSession("other-session");
+            var shared = service.acquire("other-session", "other-runtime", "bootstrap").toCompletableFuture().join();
+            assertEquals(List.of("runtime", "other-runtime"), fixture.acquiredSessionIds);
+            service.retryInitialWorkspaceRuntime("tenant", "harness").toCompletableFuture().join();
+            assertEquals(List.of("runtime", "other-runtime"), fixture.acquiredSessionIds);
+
+            var runtime = fixture.sessions.findById(fixture.scope, "runtime");
+            var other = fixture.sessions.findById(fixture.scope, "other-runtime");
+            assertTrue(first.sameIdentity(runtime));
+            assertTrue(cached.sameIdentity(runtime));
+            assertTrue(shared.sameIdentity(other));
+            for (var session : List.of(first, cached, shared, runtime, other)) {
+                assertEquals(original.getBindingId(), session.getBindingId());
+                assertEquals(original.getGeneration(), session.getRuntimeGeneration());
+            }
+            var current = fixture.bindings.findActive(fixture.request());
+            assertTrue(original.sameIdentity(current));
+            assertEquals(original.getResourceHandle(), current.getResourceHandle());
+            assertTrue(original.hasSameLease(current.getLease()));
+            assertEquals(1, current.getAttestationGeneration());
+            assertEquals(List.of("ensure", "provision", "attest"), fixture.events);
+            assertEquals(List.of(original.getProvisionSeed()), fixture.provisionedSeeds);
+            assertEquals(2, fixture.acquiredLeases.size());
+            fixture.acquiredLeases.forEach(lease -> assertTrue(original.hasSameLease(lease)));
         }
     }
 
@@ -1241,38 +1338,20 @@ class RuntimeExternalWorkspaceDrainTest {
 
     @Test
     void restartLostWithCommittedReceiptDrainsPastTheStaleSessionAndReleases() {
-        try (var fixture = new Fixture()) {
-            fixture.acquireAndExecute();
-            fixture.failCleanup = true;
-            fixture.service.requestHarnessDrain("tenant", "harness");
-            assertThrows(CompletionException.class, fixture::drain);
-            var receipt = fixture.binding().getDrainReceipt();
-            assertNotNull(receipt);
-            fixture.service.close();
-            // The broker restart fences the drained binding LOST (invalidateBinding)
-            // while its committed stop receipt survives; the close must admit that
-            // receipt instead of permanently refusing and fencing the storage holder.
-            var lost = fixture.bindings.findById("binding");
-            assertEquals(RuntimeBindingRecord.State.DRAINING, lost.getState());
-            fixture.clock.now = fixture.clock.now.plusSeconds(120);
-            // invalidateBinding claims the operation before fencing READY to LOST,
-            // and the fence CAS requires that live operation.
-            var claim = fixture.bindings.claimOperation("binding", "broker", Duration.ofMinutes(1));
-            assertNotNull(claim);
-            var fenced = fixture.bindings.compareAndSet(claim, claim.withState(
-                    RuntimeBindingRecord.State.LOST, claim.getLease(), fixture.clock.instant()));
-            assertNotNull(fenced);
-            fixture.service = fixture.newService();
-            fixture.events.clear();
-            fixture.failCleanup = false;
-            // R2-1: the close of a receipt-backed LOST binding must NOT be
-            // refused with the permanent workspace_close_execution_unsettled.
-            assertDoesNotThrow(fixture::drain);
-            // No new worker stop: the saved receipt is reused for the retired cleanup.
-            assertEquals(List.of("cleanup"), fixture.events);
-            assertEquals(receipt, fixture.binding().getDrainReceipt());
-            assertEquals(RuntimeBindingRecord.State.RELEASED, fixture.binding().getState());
-        }
+        retryCommittedCleanup(true);
+    }
+
+    private static void fenceDrainedBindingLost(Fixture fixture) {
+        // The broker restart fences the drained binding LOST (invalidateBinding)
+        // while its committed stop receipt survives; the close must admit that
+        // receipt instead of permanently refusing and fencing the storage holder.
+        fixture.clock.now = fixture.clock.now.plusSeconds(120);
+        var claim = fixture.bindings.claimOperation("binding", "broker", Duration.ofMinutes(1));
+        assertNotNull(claim);
+        var fenced = fixture.bindings.compareAndSet(claim, claim.withState(
+                RuntimeBindingRecord.State.LOST, claim.getLease(), fixture.clock.instant()));
+        assertNotNull(fenced);
+        assertEquals(RuntimeBindingRecord.State.LOST, fixture.binding().getState());
     }
 
     @Test
@@ -1402,6 +1481,9 @@ class RuntimeExternalWorkspaceDrainTest {
         private volatile CompletableFuture<Void> pendingAttestation;
         private CompletableFuture<Void> attestationStarted = new CompletableFuture<>();
         private final List<RuntimeProvisionSeed> provisionedSeeds = new ArrayList<>();
+        private RuntimeResourceHandle ensuredHandle;
+        private final List<String> acquiredSessionIds = new ArrayList<>();
+        private final List<RuntimeLease> acquiredLeases = new ArrayList<>();
         private RuntimeBindingRecord stopped;
         private final JdbcRuntimeSessionRepository sessions;
         private final JdbcToolExecutionRepository executions;
@@ -1417,6 +1499,7 @@ class RuntimeExternalWorkspaceDrainTest {
         private final List<RuntimeBindingRecord> forgottenBindings = new ArrayList<>();
         private boolean failAck;
         private boolean failCleanup;
+        private boolean recordForgetEvent;
         private boolean refuseDetach;
         private HttpServer providerServer;
         private ExternalHttpRuntimeClient providerClient;
@@ -1443,7 +1526,10 @@ class RuntimeExternalWorkspaceDrainTest {
                     RuntimeProvisionSeed seed, RuntimeResourceHandle handle) {
                 events.add("ensure");
                 if (pendingEnsure != null) return pendingEnsure;
-                return bootIdentity.ensureResource(request, seed, handle);
+                return bootIdentity.ensureResource(request, seed, handle).thenApply(resource -> {
+                    ensuredHandle = resource;
+                    return resource;
+                });
             }
             public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
                 events.add("provision");
@@ -1471,6 +1557,9 @@ class RuntimeExternalWorkspaceDrainTest {
             @Override
             public void forgetPlacement(RuntimeBindingRecord binding) {
                 forgottenBindings.add(binding);
+                if (recordForgetEvent) {
+                    events.add("forget");
+                }
                 bootIdentity.forgetPlacement(binding);
             }
         };
@@ -1491,7 +1580,11 @@ class RuntimeExternalWorkspaceDrainTest {
                 }
                 return CompletableFuture.completedFuture(attestation);
             }
-            public CompletionStage<Void> acquire(RuntimeLease lease, RuntimeSession session) { return CompletableFuture.completedFuture(null); }
+            public CompletionStage<Void> acquire(RuntimeLease lease, RuntimeSession session) {
+                acquiredSessionIds.add(session.getRuntimeSessionId());
+                acquiredLeases.add(lease);
+                return CompletableFuture.completedFuture(null);
+            }
             public CompletionStage<Boolean> release(RuntimeLease lease, RuntimeSession session) {
                 events.add("detach");
                 return refuseDetach ? CompletableFuture.failedFuture(new RuntimeBrokerException(503,

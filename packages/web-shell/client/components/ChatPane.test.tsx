@@ -1711,6 +1711,35 @@ describe('ChatPane', () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it('rejects a changed Goal after budget-resume confirmation', async () => {
+    const snapshot = (goalId: string) => ({
+      v: 2,
+      activity: 'idle',
+      goal: {
+        goalId,
+        revision: 2,
+        objective: goalId,
+        status: 'usage_limited',
+        limitKind: 'token_budget',
+      },
+    });
+    const onError = vi.fn();
+    connectionState.goalState = snapshot('goal-a');
+    getGoal.mockResolvedValueOnce({ snapshot: snapshot('goal-b') });
+    render({ onError });
+    const resume = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="goal-status-strip"] button[aria-label="Authorize and resume"]',
+    );
+    act(() => resume!.click());
+    act(() => {
+      document
+        .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-action"]')!
+        .click();
+    });
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce());
+    expect(controlGoal).not.toHaveBeenCalled();
+  });
+
   it('releases Goal control busy state after a same-session reattach', async () => {
     const current = {
       v: 2 as const,
@@ -4278,6 +4307,36 @@ describe('ChatPane', () => {
       latestToolApprovalProps!.onConfirm('plan-approval', 'restore_previous'),
     );
     expect(submitPermission).toHaveBeenCalledOnce();
+  });
+
+  it('opens a dispatched plan in the active pane workspace', async () => {
+    connectionState.currentMode = 'plan';
+    connectionState.planExecutionMode = 'default';
+    const id = 'execute_in_sub_session';
+    pendingPermission = {
+      id: 'req',
+      toolCallId: 'call',
+      toolName: 'exit_plan_mode',
+      toolKind: 'switch_mode',
+      options: [{ id, kind: 'allow_once' }],
+      content: [],
+    };
+    const open = vi.fn();
+    const props = { isActive: true, onOpenSessionInChat: open };
+    render(props);
+    await act(async () => latestToolApprovalProps!.onConfirm('req', id));
+    expect(open).not.toHaveBeenCalled();
+    pendingPermission = null;
+    const rawOutput = {
+      type: 'plan_summary',
+      planApprovalId: 'req',
+      childSessionId: 'child',
+    };
+    blocksState = [
+      { kind: 'tool', toolCallId: 'call', status: 'completed', rawOutput },
+    ];
+    rerender(props);
+    expect(open).toHaveBeenCalledExactlyOnceWith('child', '/w');
   });
 
   it('holds plan handoff until authoritative mode exit, blocking permission and Plan changes', async () => {

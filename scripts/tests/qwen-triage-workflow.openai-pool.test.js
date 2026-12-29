@@ -285,7 +285,7 @@ describe('qwen-triage verify multi-upstream OpenAI pool', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 30000);
+  });
 
   it('logs secret-free skip reasons for invalid pool entries without leaking URLs or keys', () => {
     const proxyCode = readFileSync(

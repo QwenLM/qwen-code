@@ -15,11 +15,7 @@ import {
 } from 'node:fs';
 import { lstat, open, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
-import {
-  RequestError,
-  type SessionUpdate,
-  type ToolKind,
-} from '@agentclientprotocol/sdk';
+import { RequestError, type SessionUpdate } from '@agentclientprotocol/sdk';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import {
   SERVE_STATUS_EXT_METHODS,
@@ -40,6 +36,7 @@ import {
   SYNTHETIC_MODEL,
 } from '@qwen-code/core';
 import { normalizeSessionId } from '../session-id.js';
+import { inferToolKind } from '../update-meta.js';
 
 const STATUS_SCHEMA_VERSION = 1;
 const SESSION_ID_RE =
@@ -943,49 +940,6 @@ function toEpochMs(timestamp: string | undefined): number | undefined {
   if (!timestamp) return undefined;
   const ms = Date.parse(timestamp);
   return Number.isFinite(ms) ? ms : undefined;
-}
-
-const BUILTIN_TOOL_KINDS: Readonly<Record<string, ToolKind>> = {
-  Read: 'read',
-  read_file: 'read',
-  TaskGet: 'read',
-  TaskList: 'read',
-  CronList: 'read',
-  GoalGet: 'read',
-  Edit: 'edit',
-  Write: 'edit',
-  NotebookEdit: 'edit',
-  write_file: 'edit',
-  replace: 'edit',
-  TaskCreate: 'edit',
-  TaskUpdate: 'edit',
-  GoalCreate: 'edit',
-  GoalUpdate: 'edit',
-  Delete: 'delete',
-  DeleteFile: 'delete',
-  delete_file: 'delete',
-  Bash: 'execute',
-  PowerShell: 'execute',
-  run_shell_command: 'execute',
-  CronCreate: 'execute',
-  CronDelete: 'execute',
-  ScheduleWakeup: 'execute',
-  Glob: 'search',
-  Grep: 'search',
-  WebSearch: 'search',
-  glob: 'search',
-  grep_search: 'search',
-  list_directory: 'search',
-  WebFetch: 'fetch',
-  web_fetch: 'fetch',
-  EnterWorktree: 'switch_mode',
-  ExitWorktree: 'switch_mode',
-  EnterPlanMode: 'think',
-  ExitPlanMode: 'think',
-};
-
-function inferToolKind(toolName: string): ToolKind {
-  return BUILTIN_TOOL_KINDS[toolName] ?? 'other';
 }
 
 function jsonCharByteLength(cp: number): number {

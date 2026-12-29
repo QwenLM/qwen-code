@@ -43,6 +43,7 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
 import {
   resolveSlimmingConfig,
+  replaceImagesPricedAboveFlat,
   slimCompactionInput,
 } from '../services/compactionInputSlimming.js';
 import {
@@ -248,8 +249,23 @@ function estimateResponseSchemaTokens(schema: unknown): number {
  *   falls back to `DEFAULT_TOKEN_LIMIT` (200 000) and does not bind. That
  *   fabrication is pre-existing and shared with the main turn
  *   (`tokenLimit`), not something this budget introduces.
+ *
+ * Returns `undefined` when the window is too short for the request to carry
+ * an answer, or to share one with reasoning; `budgetOutputTokensForWindow`
+ * below decides what to send then.
+ *
+ * `pricedAtFlat` adds back to the room the tokens the kept media is priced
+ * above the flat estimate, which measures the request as the base priced it.
+ * `carryCeiling` emits a limit where the window does not bind as well, for a
+ * request this layer rebuilt: that one must not rely on each wire's own
+ * fallback, because the Responses wire reads no environment ceiling.
  */
-function budgetOutputTokensForWindow(
+interface SideQueryBudget {
+  config: GenerateContentConfig;
+  contents: Content[];
+}
+
+function measureOutputTokensForWindow(
   requestConfig: GenerateContentConfig,
   contents: Content[],
   model: string,
@@ -257,8 +273,11 @@ function budgetOutputTokensForWindow(
   resolvedContextWindowSize: number | undefined,
   imageTokenEstimate: number,
   tools?: Tool[],
-): GenerateContentConfig {
-  if (requestConfig.maxOutputTokens !== undefined) return requestConfig;
+  options: { pricedAtFlat?: number; carryCeiling?: boolean } = {},
+): SideQueryBudget | undefined {
+  if (requestConfig.maxOutputTokens !== undefined) {
+    return { config: requestConfig, contents };
+  }
 
   // The env override is an operator ceiling, not a licence to emit above the
   // model's own output maximum. Two wires apply no output clamp of their own —
@@ -295,15 +314,22 @@ function budgetOutputTokensForWindow(
     (declaredWindow ??
       tokenLimit(model, 'input', {
         baseUrl: contentGeneratorConfig?.baseUrl,
-      })) -
+      })) +
+    (options.pricedAtFlat ?? 0) -
     // The operator's resolved estimate, not `DEFAULT_IMAGE_TOKEN_ESTIMATE`:
     // every other estimator on the send path uses it, and pricing a kept image
     // low here over-states the room, which is the 400 this budget exists to
     // prevent.
-    estimateContentTokens(contents, imageTokenEstimate) -
+    // The floor prices each kept image at no less than the resolved flat
+    // estimate (#17321 F2): the resolution charge can fall below what the
+    // provider actually transports, and that gap is exactly the
+    // non-retryable 400 this budget exists to prevent.
+    estimateContentTokens(contents, imageTokenEstimate, imageTokenEstimate) -
     estimateSystemInstructionTokens(requestConfig.systemInstruction) -
     estimateToolTokens(tools) -
     estimateResponseSchemaTokens(requestConfig.responseJsonSchema);
+
+  const ceiling = explicitCeiling ?? defaultOutputCeiling(model);
 
   // A window the measured prompt all but fills is not this layer's to paper
   // over: `max_tokens: 12` would send a request that can only answer with a
@@ -314,9 +340,20 @@ function budgetOutputTokensForWindow(
   // that can still carry an answer, and it has to sit below the 3 192 the
   // tight-window case pins: `MIN_CLAMPED_OUTPUT_TOKENS` (4 000) is a floor that
   // can itself exceed a tight window, which is what this path must not do.
-  if (room < 256) return requestConfig;
+  // A ceiling that fits in what is left is the one exception: an answer capped
+  // at 128 tokens fits a 150-token room as the request stands.
+  if (room < 256 && room < ceiling) return undefined;
 
-  const ceiling = explicitCeiling ?? defaultOutputCeiling(model);
+  // The rebuilt request's limit stays within what the model can output too:
+  // the Gemini builder forwards the smaller of the configured ceiling and the
+  // request's limit to the SDK with no further clamp, and a backend that
+  // enforces the model limit rejects anything above it.
+  const modelLimit =
+    options.carryCeiling && hasExplicitOutputLimit(model)
+      ? tokenLimit(model, 'output')
+      : Number.POSITIVE_INFINITY;
+  const limit = Math.min(room, ceiling, modelLimit);
+
   // Only the window term is this layer's business: when it does not bind,
   // leave the request alone so each wire keeps applying whatever output limit
   // it applied before side queries were budgeted. Two wires apply none at all —
@@ -330,7 +367,17 @@ function budgetOutputTokensForWindow(
   // below the room (env 2 000, room 3 000) an auto-ceiling test would emit
   // 3 000 and displace that value, since the ceiling-applying providers read
   // the override only when the request carries no output limit of its own.
-  if (room >= ceiling) return requestConfig;
+  //
+  // Two requests are the exception on every wire and carry the limit above. The
+  // one rebuilt without its costly images, because it is this layer's own. And
+  // one whose room is too small for an answer while a ceiling still fits it:
+  // the request goes as it stands, with the ceiling stated because the
+  // Responses wire reads no environment ceiling. A caller that asked for
+  // reasoning gets no such statement — half a ceiling that small is under the
+  // 1 024 a reasoning budget needs — and its request goes as it did before.
+  if (room >= ceiling && !options.carryCeiling && room >= 256) {
+    return { config: requestConfig, contents };
+  }
 
   // Reasoning is paid out of the same budget. The manual Anthropic route clamps
   // `budget_tokens` to `max_tokens - 1` and drops thinking below 1 024, so an
@@ -347,19 +394,88 @@ function budgetOutputTokensForWindow(
   // for.
   const thinking = requestConfig.thinkingConfig;
   if (!thinking || thinking.includeThoughts === false) {
-    return { ...requestConfig, maxOutputTokens: room };
+    return {
+      config: { ...requestConfig, maxOutputTokens: limit },
+      contents,
+    };
   }
   const thinkingBudget = Math.min(
-    thinking.thinkingBudget ?? room,
-    Math.floor(room / 2),
+    thinking.thinkingBudget ?? limit,
+    Math.floor(limit / 2),
   );
-  if (thinkingBudget < 1024) return requestConfig;
+  if (thinkingBudget < 1024) return undefined;
 
   return {
-    ...requestConfig,
-    maxOutputTokens: room,
-    thinkingConfig: { ...thinking, thinkingBudget },
+    config: {
+      ...requestConfig,
+      maxOutputTokens: limit,
+      thinkingConfig: { ...thinking, thinkingBudget },
+    },
+    contents,
   };
+}
+
+/**
+ * `measureOutputTokensForWindow`, with one recourse when the window is too
+ * short. An image is the one payload whose charge is priced by resolution, so
+ * it is the one that can carry a request across the cutoff that the flat
+ * estimate let through: the charge for a 4K screenshot is several times that
+ * estimate, and with it a request that had been capped went out with no limit
+ * at all (#17321). The request is then sent with the images priced above the
+ * flat estimate as the placeholders a model without image input would see, and
+ * a limit of its own on every wire. An image priced at the flat estimate is
+ * kept, and so is a request that was too short under that pricing as well:
+ * neither became short here. A side query can usually be answered from the
+ * text alone. When the replacement is too short too, the request goes out as
+ * built.
+ */
+function budgetOutputTokensForWindow(
+  requestConfig: GenerateContentConfig,
+  contents: Content[],
+  model: string,
+  contentGeneratorConfig: ContentGeneratorConfig | undefined,
+  resolvedContextWindowSize: number | undefined,
+  imageTokenEstimate: number,
+  tools?: Tool[],
+): SideQueryBudget {
+  const measured = measureOutputTokensForWindow(
+    requestConfig,
+    contents,
+    model,
+    contentGeneratorConfig,
+    resolvedContextWindowSize,
+    imageTokenEstimate,
+    tools,
+  );
+  if (measured) return measured;
+  const asBuilt: SideQueryBudget = { config: requestConfig, contents };
+  const { history: withoutGrownImages, pricedAboveFlat } =
+    replaceImagesPricedAboveFlat(contents, imageTokenEstimate);
+  if (pricedAboveFlat === 0) return asBuilt;
+  const basePriced = measureOutputTokensForWindow(
+    requestConfig,
+    contents,
+    model,
+    contentGeneratorConfig,
+    resolvedContextWindowSize,
+    imageTokenEstimate,
+    tools,
+    { pricedAtFlat: pricedAboveFlat },
+  );
+  if (basePriced) {
+    const replacement = measureOutputTokensForWindow(
+      requestConfig,
+      withoutGrownImages,
+      model,
+      contentGeneratorConfig,
+      resolvedContextWindowSize,
+      imageTokenEstimate,
+      tools,
+      { carryCeiling: true },
+    );
+    if (replacement) return replacement;
+  }
+  return asBuilt;
 }
 
 /**
@@ -636,16 +752,17 @@ export class BaseLlmClient {
       contents,
       contentGeneratorConfig.modalities,
     ).slimmedHistory;
-    const budgetedConfig = budgetOutputTokensForWindow(
-      requestConfig,
-      requestContents,
-      requestModel,
-      contentGeneratorConfig,
-      resolvedContextWindowSize,
-      resolveSlimmingConfig(this.config.getChatCompression?.())
-        .imageTokenEstimate,
-      tools,
-    );
+    const { config: budgetedConfig, contents: budgetedContents } =
+      budgetOutputTokensForWindow(
+        requestConfig,
+        requestContents,
+        requestModel,
+        contentGeneratorConfig,
+        resolvedContextWindowSize,
+        resolveSlimmingConfig(this.config.getChatCompression?.())
+          .imageTokenEstimate,
+        tools,
+      );
 
     try {
       const apiCall = () =>
@@ -665,7 +782,7 @@ export class BaseLlmClient {
                 functionCallingConfig: { mode: FunctionCallingConfigMode.ANY },
               },
             },
-            contents: requestContents,
+            contents: budgetedContents,
           },
           promptId ?? '',
         );
@@ -791,21 +908,22 @@ export class BaseLlmClient {
       contents,
       contentGeneratorConfig.modalities,
     ).slimmedHistory;
-    const budgetedConfig = budgetOutputTokensForWindow(
-      requestConfig,
-      requestContents,
-      requestModel,
-      contentGeneratorConfig,
-      resolvedContextWindowSize,
-      resolveSlimmingConfig(this.config.getChatCompression?.())
-        .imageTokenEstimate,
-    );
+    const { config: budgetedConfig, contents: budgetedContents } =
+      budgetOutputTokensForWindow(
+        requestConfig,
+        requestContents,
+        requestModel,
+        contentGeneratorConfig,
+        resolvedContextWindowSize,
+        resolveSlimmingConfig(this.config.getChatCompression?.())
+          .imageTokenEstimate,
+      );
 
     try {
       const request: PromptCacheSharingParameters = {
         model: requestModel,
         config: budgetedConfig,
-        contents: requestContents,
+        contents: budgetedContents,
         ...(options.promptCacheSharing && { promptCacheSharing: true }),
         ...(options.promptCacheSystemOnly && { promptCacheSystemOnly: true }),
       };

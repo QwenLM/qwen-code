@@ -52,7 +52,7 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 /**
  * A shared External worker restarts in place, on its original boot document and endpoint, under a Session whose
  * extension package brings MCP and a command Hook. The next Turn must run both on the restarted worker, and the
- * Session must still close.
+ * Session must still close. A command on the worker also outlives a restart of the server.
  */
 @DisabledOnOs(OS.WINDOWS)
 class HostedExternalWorkerRestartIT {
@@ -78,6 +78,7 @@ class HostedExternalWorkerRestartIT {
     private int boots;
     private int workerBoots;
     private int sessions;
+    private String writerLease = "15s";
     private Pin extension;
     private HttpServer model;
     private HttpServer provider;
@@ -190,6 +191,49 @@ class HostedExternalWorkerRestartIT {
         assertThat(modelFailure.get()).isNull();
     }
 
+    @Test
+    @Timeout(180)
+    void aCommandOutlivesTheServerThatStartedItAndCanStillBeCancelled() throws Exception {
+        writerLease = "60s";
+        boot();
+        String session = openSession();
+        String turn = startCommand(session, "EXT_OUTLIVE", "outlive.txt");
+        restartServer();
+        Files.createFile(mount.resolve("go"));
+        // The model answers only if it got the output from before and after the restart.
+        awaitCompleted(session, turn, "EXT_OUTLIVE");
+        assertThat(mount.resolve("outlive.txt")).hasContent("run");
+
+        String endless = startCommand(session, "EXT_LONG", "long.pid");
+        ProcessHandle command = ProcessHandle.of(Long.parseLong(Files.readString(mount.resolve("long.pid")).trim())).orElseThrow();
+        restartServer();
+        api("POST", "/v1/agents/sessions/" + session + "/events",
+                Map.of("type", "agent.session.cancel", "turn_id", endless), "cancel", 202);
+        await().atMost(Duration.ofSeconds(60)).until(() -> turnStatus(session, endless), "CANCELLED"::equals);
+        assertThat(command.isAlive()).isFalse();
+
+        completeTurn(session, "EXT_SHELL");
+        assertThat(jdbc.queryForList("SELECT execution_status FROM ma_tool_execution WHERE harness_session_id = ?"
+                + " ORDER BY id", String.class, session)).containsExactly("success", "cancelled", "success");
+        close(session);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    private String startCommand(String session, String prompt, String startedFile) throws Exception {
+        String turn = submit(session, prompt);
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+            allow(session);
+            assertThat(mount.resolve(startedFile)).isNotEmptyFile();
+        });
+        return turn;
+    }
+
+    private void restartServer() {
+        spring.close();
+        spring = startServer();
+        jdbc = spring.getBean(JdbcTemplate.class);
+    }
+
     private String executionState(String session) {
         return jdbc.queryForObject("SELECT execution_state FROM ma_tool_execution WHERE harness_session_id = ?"
                         + " ORDER BY id LIMIT 1",
@@ -267,7 +311,7 @@ class HostedExternalWorkerRestartIT {
                 "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + port,
                 "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=unused",
-                "--qwen.managed-agent.session-store.writer-lease-duration=15s",
+                "--qwen.managed-agent.session-store.writer-lease-duration=" + writerLease,
                 "--qwen.managed-agent.dispatch.lease-duration=10s",
                 "--qwen.managed-agent.dispatch.lease-renew-interval=3s",
                 "--qwen.managed-agent.harness.enabled=true",
@@ -443,7 +487,7 @@ class HostedExternalWorkerRestartIT {
             var choice = chunk.putArray("choices").addObject().put("index", 0);
             var delta = choice.putObject("delta").put("role", "assistant");
             String nativeTool = Map.of("EXT_WRITE", "write_file", "EXT_SHELL", "run_shell_command",
-                    "EXT_LONG", "run_shell_command").get(prompt);
+                    "EXT_LONG", "run_shell_command", "EXT_OUTLIVE", "run_shell_command").get(prompt);
             boolean unstarted = result != null && result.toString().contains("this tool was not started");
             boolean call = (result == null || unstarted) && !mcpName.isEmpty();
             if (call) {
@@ -452,11 +496,18 @@ class HostedExternalWorkerRestartIT {
                         .putObject("function").put("name", nativeTool == null ? mcpName : nativeTool)
                         .put("arguments", json.writeValueAsString("write_file".equals(nativeTool)
                                 ? Map.of("file_path", "approved.txt", "content", prompt) : nativeTool != null
-                                ? Map.of("command", "EXT_LONG".equals(prompt) ? "echo $$ > long.pid; exec sleep 300"
-                                        : "printf EXT_SHELL >> shell.txt", "is_background", false)
+                                ? Map.of("command", switch (prompt) {
+                                    case "EXT_LONG" -> "echo $$ > long.pid; exec sleep 300";
+                                    case "EXT_OUTLIVE" -> "echo before-$((1 + 1)); echo run >> outlive.txt;"
+                                            + " until [ -e go ]; do sleep 1; done; echo after-$((1 + 1))";
+                                    default -> "printf EXT_SHELL >> shell.txt";
+                                }, "is_background", false)
                                 : Map.of("value", prompt)));
             } else {
-                delta.put("content", result != null && (nativeTool != null || result.toString().contains("EXT_MCP_1_" + prompt))
+                boolean complete = !"EXT_OUTLIVE".equals(prompt) || String.valueOf(result).contains("before-2")
+                        && result.toString().contains("after-2");
+                delta.put("content", result != null && complete
+                        && (nativeTool != null || result.toString().contains("EXT_MCP_1_" + prompt))
                         ? "EXT_DONE_" + prompt : "EXT_FAILED " + (result == null ? "no MCP tool offered" : result.path("content")));
             }
             choice.putNull("finish_reason");

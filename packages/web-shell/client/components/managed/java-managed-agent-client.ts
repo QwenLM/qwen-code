@@ -20,6 +20,10 @@ import type {
 } from './managed-extension-types';
 import type { components } from './generated/managed-agent-api';
 import type { Locator, Query, Result } from './managed-workspace-git';
+import type {
+  Request as InspectRequest,
+  Result as InspectResult,
+} from './git/changes/SessionChanges';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
 import type {
   ManagedWorkspaceFileQueryRequest,
@@ -99,14 +103,10 @@ export interface ManagedWorkspaceGitHubCredentialStatus {
   localGhFallbackEnabled: boolean;
 }
 
-export interface ManagedWorkspaceGitHubPrListRaw {
-  protocolVersion?: number;
-  kind: string;
-  pullRequests?: DaemonGitHubPullRequest[];
-  truncated?: boolean;
-  limit?: number;
-  message?: string;
-}
+export type ManagedWorkspaceGitHubPrListRaw =
+  Schemas['WebShellWorkspaceGitHubPrListResponse'] & {
+    pullRequests?: DaemonGitHubPullRequest[];
+  };
 
 export interface ManagedWorkspaceGitHubPrFilesRaw {
   protocolVersion?: number;
@@ -388,6 +388,35 @@ export class JavaManagedAgentClient {
     return this.post('/sessions/prs/refresh', { sessionId }, signal);
   }
 
+  async inspectWorkspaceGit(
+    request: InspectRequest,
+    signal?: AbortSignal,
+  ): Promise<InspectResult> {
+    const result = await this.post<InspectResult>(
+      '/workspaces/git/inspect',
+      request,
+      signal,
+    );
+    if (result?.operation !== request.operation || result?.data?.v !== 1) {
+      throw new Error('Invalid workspace Git inspection response');
+    }
+    return result;
+  }
+
+  previewPrs(
+    request: Schemas['WebShellPrPreviewRequest'],
+    signal: AbortSignal,
+  ): Promise<Schemas['WebShellPrPreview']> {
+    return this.post('/workspaces/github/prs/preview', request, signal);
+  }
+
+  previewChecks(
+    request: Schemas['WebShellPrPreviewChecksRequest'],
+    signal: AbortSignal,
+  ): Promise<Schemas['WebShellPrPreviewChecks']> {
+    return this.post('/workspaces/github/prs/preview-checks', request, signal);
+  }
+
   async readWorkspaceGit(
     request: Locator & Query,
     signal?: AbortSignal,
@@ -465,14 +494,7 @@ export class JavaManagedAgentClient {
   }
 
   listWorkspaceGitHubPrs(
-    request: {
-      workspaceId: string;
-      cwdRelative?: string;
-      state?: 'open' | 'closed' | 'merged' | 'all';
-      author?: string;
-      search?: string;
-      limit?: number;
-    },
+    request: Schemas['WebShellWorkspaceGitHubPrListRequest'],
     signal?: AbortSignal,
   ): Promise<ManagedWorkspaceGitHubPrListRaw> {
     return this.post('/workspaces/github/prs/list', request, signal);
@@ -731,6 +753,17 @@ export class JavaManagedAgentClient {
     signal?: AbortSignal,
   ): Promise<JavaAgentActionPage> {
     return this.post('/actions/query', request, signal);
+  }
+
+  queryActionsBatch(
+    request: Schemas['WebShellActionBatchRequest'],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['WebShellActionBatchResponse']>(
+      '/actions/query-batch',
+      request,
+      signal,
+    );
   }
 
   listTasks(
@@ -1285,6 +1318,18 @@ export class JavaManagedAgentClient {
     return this.post<Schemas['WebShellToolDetails']>(
       '/tool-details/get',
       { sessionId, itemId },
+      signal,
+    );
+  }
+
+  getToolDetailsBatch(
+    sessionId: string,
+    itemIds: readonly string[],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['WebShellToolDetailsBatchResponse']>(
+      '/tool-details/batch-get',
+      { sessionId, itemIds: [...itemIds] },
       signal,
     );
   }

@@ -416,6 +416,12 @@ describe('modelCommand', () => {
       modelId: 'qwen-max',
       authType: AuthType.QWEN_OAUTH,
     });
+
+    const recordModelChange = vi.fn().mockResolvedValue(undefined);
+    mockContext.session.recordModelChange = recordModelChange;
+    await modelCommand.action!(mockContext, 'qwen-max');
+    expect(recordModelChange).toHaveBeenCalledOnce();
+    expect(recordSessionModel).toHaveBeenCalledOnce();
   });
 
   it('switches the standalone session model without persisting defaults', async () => {
