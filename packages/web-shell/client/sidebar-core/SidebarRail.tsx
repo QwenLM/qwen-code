@@ -429,13 +429,16 @@ export function SidebarRail({
   ]);
   const [navigationHint, setNavigationHint] =
     useState<HTMLButtonElement | null>(null);
+  const [hintLabel, setHintLabel] = useState<string | null>(null);
   const railHintDisabled = Boolean(mobileOpen);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- must re-check every render: the hinted button can unmount while deps stay unchanged
-  useEffect(() => {
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- a poll can relabel or remove the same button during commit
+  useLayoutEffect(() => {
     if (navigationHint === null) return;
     if (railHintDisabled || !navigationHint.isConnected) {
       setNavigationHint(null);
+      return;
     }
+    setHintLabel(navigationHint.getAttribute('aria-label'));
   });
 
   const visibleRailNavEntries = entries.slice(0, railNavVisibleCount);
@@ -646,8 +649,13 @@ export function SidebarRail({
         className="pointer-events-none w-auto bg-black px-3 py-1.5 text-xs text-white duration-0 data-open:animate-none data-closed:animate-none"
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}
+        onFocusOutside={(event) => {
+          if (event.detail.originalEvent.composedPath()[0] === navigationHint) {
+            event.preventDefault();
+          }
+        }}
       >
-        {navigationHint?.getAttribute('aria-label')}
+        {hintLabel}
       </PopoverContent>
     </Popover>
   );

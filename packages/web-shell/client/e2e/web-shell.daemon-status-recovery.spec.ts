@@ -173,6 +173,84 @@ function pinnedReadingsScenario() {
   return scenario;
 }
 
+test('the hovered rail summary follows pressure changes without moving the pointer', async ({
+  page,
+  baseURL,
+}) => {
+  await page.clock.install();
+  await installMockDaemon(page, pinnedReadingsScenario(), { baseURL });
+  const report = baseReport();
+  await page.route('**/daemon/status*', (route) =>
+    route.fulfill({ json: report }),
+  );
+  await page.goto('/?language=en');
+  await page.locator('[data-web-shell-sidebar-collapse]').click();
+  const trigger = page.locator('[data-web-shell-resource-trigger]');
+  const hint = page.getByRole('tooltip');
+  await trigger.hover();
+  await expect(hint).toContainText('Load 0.2x');
+  for (const [ratio, summary] of [
+    [1.8, 'Resources elevated · Load 1.8x'],
+    [0.3, 'Load 0.3x'],
+  ] as const) {
+    report.runtime.loadAdmission.loadRatio = ratio;
+    await page.clock.fastForward(5_000);
+    const label = `Daemon resource headroom: ${summary}`;
+    await expect(trigger).toHaveAccessibleName(label);
+    expect(await hint.textContent()).toBe(label);
+  }
+});
+
+test('all three Japanese readings fit the narrow expanded dock', async ({
+  page,
+  baseURL,
+}) => {
+  await installMockDaemon(page, pinnedReadingsScenario(), { baseURL });
+  const report = baseReport();
+  const gib = 1024 ** 3;
+  Object.assign(report.runtime, {
+    hostMemory: {
+      enabled: true,
+      level: 'ok',
+      scope: 'host',
+      source: 'meminfo',
+      usedBytes: 32 * gib,
+      availableBytes: 32 * gib,
+      totalBytes: 64 * gib,
+      usedRatio: 0.5,
+      sampledAtMs: 1000,
+    },
+    diskSpace: {
+      enabled: true,
+      level: 'ok',
+      sampledAtMs: 1000,
+      mounts: [],
+      headroom: {
+        minFreeBytes: 250 * gib,
+        minFreeTotalBytes: 1000 * gib,
+        minFreeRatio: 0.25,
+      },
+    },
+  });
+  await page.route('**/daemon/status*', (route) =>
+    route.fulfill({ json: report }),
+  );
+  await page.addInitScript(() =>
+    localStorage.setItem('qwen-code-web-shell-sidebar-width', '276'),
+  );
+  await page.goto('/?language=ja');
+  const dock = page.locator('[data-web-shell-unified-footer]');
+  const pills = dock.locator('[data-daemon-resource-pill]');
+  await expect(dock).toHaveCSS('width', '276px');
+  await expect(pills).toHaveText(['負荷0.2x', 'メモリ50%', 'ディスク250G']);
+  await page.evaluate(() => document.fonts.ready);
+  expect(
+    await pills.evaluateAll((buttons) =>
+      buttons.every((button) => button.scrollWidth <= button.clientWidth),
+    ),
+  ).toBe(true);
+});
+
 test('short collapsed rail keeps warnings visible before the pinned readings', async ({
   page,
   baseURL,
@@ -204,6 +282,7 @@ test('short collapsed rail keeps warnings visible before the pinned readings', a
   await page.keyboard.press('Tab');
   await expect(reading).toBeFocused();
   await expect(reading).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole('tooltip')).toContainText('Load 1.8x');
   const settingsShortcut = rail.locator('[data-web-shell-settings-shortcut]');
   await page.keyboard.press('Tab');
   await expect(settingsShortcut).toBeFocused();
@@ -215,6 +294,7 @@ test('short collapsed rail keeps warnings visible before the pinned readings', a
     '[role="dialog"] [data-daemon-resource-pill="load"]',
   );
   await expect(load).toBeFocused();
+  await expect(page.getByRole('tooltip')).toHaveCount(0);
   await load.press('Enter');
   await expect(
     page.getByRole('region', { name: 'Daemon Status' }),

@@ -21,6 +21,10 @@
   gap: 10px;
 }
 
+:global([data-web-shell-unified-footer]) .groupSidebar .pill {
+  flex-basis: auto;
+}
+
 :is(:global([data-web-shell-unified-footer]) .groupSidebar, .railDetails)
   [data-daemon-resource-level='normal'] {
   border-color: transparent;
