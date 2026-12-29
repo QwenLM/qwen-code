@@ -1,0 +1,21 @@
+# D29b: Supervised LOCAL Git runner
+
+[English](managed-git-d29b-runner.md) | [简体中文](managed-git-d29b-runner.zh-CN.md)
+
+## Scope
+
+`WorkspaceGitLocalRunner` connects the D28 mutation journal to the D29 witness and the #22925 worker. It adds no routing, provider registration, clone, branch switching or automatic recovery. The runner and journal verifier must share one witness on the calling thread.
+
+## Protocol and lifecycle
+
+Check `workspaceGitIndex` and `workspaceGitPlan` at version 1 before inspection and again before reservation. Refs also require `workspaceGitRefs` and `workspaceGitRefsPlan` at version 1. Recheck checkout and `.git` identities for each request. Limit requests to 64 KiB and replies to 2 MiB.
+
+Use `gitPlan` for both prepare and actual. Dispatch once through `gitIndex` or `gitRefs` only after the journal records the isolation ID. Reuse one commit timestamp so prediction and execution agree. Only cancellation before dispatch without a journaled isolation ID can prove `notDispatched`. A reply cannot prove exit: verify the sealed domain before observing actual state and comparing it with the intended snapshot.
+
+## Claim ownership
+
+Before committing `running`, D28 must record the fresh `executionId` minted by the witness, not the separate fence token used for recheck and release. Keep the attempt on the claiming thread and end it in `finally` even on claim failure. A second thread cannot reconstruct authority from journal fields. Dispatch uses a private copy of the prepared input, including nested fields. Input drift or identity loss must never redirect a write. Closing a domain does not certify exit.
+
+## Acceptance and follow-up
+
+Runner and mutation tests must distinguish capability loss before reservation from lost replies, worker conflicts, unsealed domains and invalid observations after dispatch. The latter retain the fence without retry. Ending the attempt must invalidate proof and permit thread reuse. A restart cannot recreate the witness. MySQL 8.4 and real Linux process recovery checks remain pending.

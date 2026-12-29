@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.adapters.workspace.LocalWorktreeFiles;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitSupervisor;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitMutations.Completion;
@@ -9,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitMutations.Host
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitMutations.Plan;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.provisioning.NativeStorageIdentityReader;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -28,6 +30,12 @@ import java.util.Set;
 import static com.alibaba.qwen.code.managedagent.persistence.SessionWorktreeStoreTest.git;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements WorkspaceGitMutations.Runner {
     private static final String HEAD = "a".repeat(40);
@@ -265,6 +273,85 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
             case "ambiguous" -> "e".repeat(64);
             default -> OTHER;
         });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"success", "lostCapability", "lostReply", "workerConflict", "unsealed", "wrongActualVersion"})
+    void localDispatchBoundary(String mode) throws Exception {
+        var request = request("stage");
+        var supervisor = mock(LocalGitSupervisor.class);
+        var domain = mock(LocalGitSupervisor.Domain.class);
+        var witness = new WorkspaceGitWitness(supervisor);
+        var manager = new DataSourceTransactionManager(jdbc.getDataSource());
+        journal = new WorkspaceGitJournal(jdbc, manager, witness::verify);
+        service = new WorkspaceGitMutations(new WorkspaceGitAccess(files, registry, guard, jdbc, manager, (binding, physical) -> true),
+                new WorkspaceGitFence(jdbc, manager, guard, new LocalWorktreeFiles()), journal, new WorkspaceGitLocalRunner(witness, identities()));
+        when(supervisor.hostId()).thenReturn("local");
+        when(supervisor.bootId()).thenReturn("boot");
+        when(supervisor.reserve(repo)).thenReturn(domain);
+        when(domain.id()).thenReturn("domain");
+        when(domain.sealed()).thenReturn(!mode.equals("unsealed"));
+        var json = new ObjectMapper();
+        byte[] help = json.writeValueAsBytes(Map.of("protocolVersion", 1, "capabilities", Map.of("workspaceGitIndex", 1, "workspaceGitPlan", 1)));
+        boolean lost = mode.equals("lostCapability");
+        when(supervisor.capabilities()).thenReturn(help, lost ? new byte[0] : help);
+        var intended = snapshot("stage", OTHER);
+        when(supervisor.read(eq(repo), any())).thenAnswer(call -> {
+            byte[] bytes = call.getArgument(1);
+            var phase = json.readTree(bytes).at("/gitPlan/phase").asText();
+            return switch (phase) {
+                case "prepare" -> reply("gitPlan", phase, Map.of("v", 1, "before", snapshot("stage", VERSION), "intended", intended));
+                case "actual" -> reply("gitPlan", phase, Map.of("v", mode.equals("wrongActualVersion") ? 2 : 1, "actual", intended));
+                default -> reply("gitIndex", "preview", inspectPreview());
+            };
+        });
+        when(domain.dispatch(any())).thenAnswer(call -> {
+            var evidence = (Map<?, ?>) journal.get("tenant", "actor", holder()).data().get("evidence");
+            assertThat(evidence.get("isolationId")).isEqualTo("domain");
+            if (mode.equals("lostReply")) {
+                throw new IllegalStateException();
+            }
+            if (mode.equals("workerConflict")) {
+                var conflict = Map.of("protocolVersion", 1, "error", Map.of("code", "workspace_git_conflict"));
+                return json.writeValueAsBytes(Map.of("protocolVersion", 1, "ok", true,
+                        "result", Map.of("qwenVersion", "test", "gitIndex", conflict)));
+            }
+            return reply("gitIndex", "stage", Map.of("v", 1, "head", HEAD));
+        });
+        if (mode.equals("success")) {
+            assertThat(handle(request)).containsEntry("operation", "stage");
+        } else {
+            refused(request, 409);
+        }
+        verify(supervisor, times(2)).capabilities();
+        verify(supervisor, times(lost ? 0 : 1)).reserve(any());
+        boolean observed = mode.equals("success") || mode.equals("wrongActualVersion");
+        verify(supervisor, times(observed ? 3 : 2)).read(eq(repo), any());
+        verify(domain, times(lost ? 0 : 1)).dispatch(any());
+        verify(domain, times(lost ? 0 : 1)).close();
+        witness.begin("next", 1, "local", "boot").end();
+        var entry = journal.get("tenant", "actor", jdbc.queryForObject("SELECT operation_id FROM ma_workspace_git_journal", String.class));
+        var facts = (Map<?, ?>) entry.data().get("evidence");
+        if (!lost && !mode.equals("success")) {
+            assertThat(entry.state()).isEqualTo("blocked");
+            assertThat(holder()).isEqualTo(entry.operationId());
+        } else {
+            assertThat(entry.state()).as("held=%s, isolation=%s", entry.operationId().equals(holder()), facts.containsKey("isolationId"))
+                    .isEqualTo(lost ? "failed" : "succeeded");
+            assertThat(holder()).isNull();
+            assertThat(facts.containsKey("isolationId")).isEqualTo(!lost);
+            assertThat(((Map<?, ?>) facts.get("proof")).get("kind")).isEqualTo(lost ? "notDispatched" : "exited");
+        }
+    }
+
+    private byte[] reply(String key, String operation, Object data) throws Exception {
+        return new ObjectMapper().writeValueAsBytes(Map.of("protocolVersion", 1, "ok", true, "result", Map.of("qwenVersion", "test",
+                key, Map.of("protocolVersion", 1, "operation", operation, "data", data))));
+    }
+
+    private Object inspectPreview() {
+        return Map.of("v", 1, "head", HEAD, "previewId", VERSION, "stagedPatch", "", "files",
+                List.of(Map.of("path", "a b", "version", VERSION, "staged", true, "unstaged", true)));
     }
 
     private void revoke() {
