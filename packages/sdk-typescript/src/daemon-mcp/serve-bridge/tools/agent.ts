@@ -51,7 +51,10 @@ export function agentTools(state: BridgeState): any[] {
           stream.cancelWaitingPrompt = () => resolve(true);
         });
         try {
-          if (await Promise.race([stream.ready, cancelled])) {
+          if (await Promise.race([
+            stream.ready?.then(() => false) ?? Promise.resolve(false),
+            cancelled,
+          ])) {
             return {
               ...formatJsonResult({
                 session_id: sessionId,
@@ -112,6 +115,14 @@ export function agentTools(state: BridgeState): any[] {
           }
 
           if (collector.error) throw collector.error;
+
+          // A successful legacy blocking response is authoritative even when
+          // the SSE stream reaches EOF immediately afterward. Latch completion
+          // before interpreting stream cleanup as an interruption.
+          if (!nonblocking) {
+            collector.interrupted = false;
+            completePromptCollector(collector);
+          }
 
           // Guard against Promise.race microtask race: only treat as timeout
           // if the collector was not already resolved.
