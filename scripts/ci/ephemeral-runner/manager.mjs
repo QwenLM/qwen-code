@@ -294,6 +294,13 @@ export function createManager(config, dependencies = {}) {
     return execute(program, args, { ...options, env });
   };
   const wait = dependencies.sleep || sleep;
+  const startLayerTimer =
+    dependencies.layerTimer ??
+    ((callback) => {
+      const timer = setInterval(callback, 10000);
+      timer.unref?.();
+      return () => clearInterval(timer);
+    });
   const remoteDiskStats = async (remotePath) => {
     const escaped = `'${remotePath.replace(/'/g, "'\\''")}'`;
     let output;
@@ -580,7 +587,7 @@ export function createManager(config, dependencies = {}) {
       draining: stopping ? config.slots : 0,
     };
     if (!lostOwnership) {
-      const now = performance.now();
+      const now = storageNow();
       for (const [slot, sample] of observations) {
         const validMs = Math.floor(sample.until - now);
         if (!sample.kind || validMs <= 0) continue;
@@ -603,7 +610,7 @@ export function createManager(config, dependencies = {}) {
   }
 
   async function observeSlot(slot, id, runnerId, signal) {
-    const sample = { runnerId, until: performance.now() + 12_000 };
+    const sample = { runnerId, until: storageNow() + 12_000 };
     try {
       const names = (
         await run('docker', ['top', id, '-eo', 'pid,comm'], {
@@ -1669,8 +1676,20 @@ export function createManager(config, dependencies = {}) {
         let watching = remoteSsh ? null : watch();
         let nextStateCheck = 0;
         let nextObservation = 0;
-        let nextLayer = 0;
+        let stopLayerTimer;
         try {
+          if ((dependencies.observeSlots || config.storage) && !remoteSsh) {
+            const scanLayer = () => {
+              if (controller.signal.aborted || layerScans.has(slot)) return;
+              const scan = {};
+              layerScans.set(slot, scan);
+              void observeLayer(slot, id, controller.signal).finally(() => {
+                if (layerScans.get(slot) === scan) layerScans.delete(slot);
+              });
+            };
+            scanLayer();
+            stopLayerTimer = startLayerTimer(scanLayer);
+          }
           while (Date.now() < stopAt) {
             await assertStillOwner();
             if (
@@ -1680,19 +1699,6 @@ export function createManager(config, dependencies = {}) {
             ) {
               nextObservation = Date.now() + 5000;
               void observeSlot(slot, id, state.runnerId, controller.signal);
-            }
-            if (
-              (dependencies.observeSlots || config.storage) &&
-              !remoteSsh &&
-              Date.now() >= nextLayer &&
-              !layerScans.has(slot)
-            ) {
-              nextLayer = Date.now() + 10000;
-              const scan = {};
-              layerScans.set(slot, scan);
-              void observeLayer(slot, id, controller.signal).finally(() => {
-                if (layerScans.get(slot) === scan) layerScans.delete(slot);
-              });
             }
             if (remoteSsh) {
               if (Date.now() >= nextStateCheck) {
@@ -1804,6 +1810,7 @@ export function createManager(config, dependencies = {}) {
             }
           }
         } finally {
+          stopLayerTimer?.();
           observations.delete(slot);
           layers.delete(slot);
           layerScans.delete(slot);

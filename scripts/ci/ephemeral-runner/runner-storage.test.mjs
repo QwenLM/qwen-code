@@ -450,9 +450,14 @@ test('a valid prior sample survives a slow replacement scan and expires only pas
   const releaseSecond = Promise.withResolvers();
   const secondScanned = Promise.withResolvers();
   let scan = 0;
+  let layerTick;
   const manager = createManager(f.config, {
     ...f.deps,
     now: () => storageTime,
+    layerTimer(callback) {
+      layerTick = callback;
+      return () => {};
+    },
     sleep() {
       sleepStarted.resolve();
       return new Promise((resolve) => {
@@ -484,6 +489,7 @@ test('a valid prior sample survives a slow replacement scan and expires only pas
   assert.equal(report.risk, 'none');
   wall += 10001;
   storageTime += 10001;
+  layerTick();
   nextTick();
   await secondStarted.promise;
   storageTime += 6000;
@@ -521,10 +527,15 @@ test('a hung replacement scan cannot roll the prior sample past its deadline', a
   const firstScanned = Promise.withResolvers();
   const secondStarted = Promise.withResolvers();
   let scan = 0;
+  let layerTick;
   f.probe.exit = Promise.withResolvers();
   const manager = createManager(f.config, {
     ...f.deps,
     now: () => storageTime,
+    layerTimer(callback) {
+      layerTick = callback;
+      return () => {};
+    },
     sleep,
     async command(program, args, options) {
       if (args.includes('--size')) {
@@ -558,13 +569,14 @@ test('a hung replacement scan cannot roll the prior sample past its deadline', a
   wall += 10001;
   storageTime += 10001;
   pendingSleep.resolve();
+  layerTick();
   await secondStarted.promise;
   pendingSleep = await nextSleep();
   for (let i = 0; i < 3; i++) {
     wall += 10001;
     storageTime += 10001;
-    pendingSleep.resolve();
-    pendingSleep = await nextSleep();
+    layerTick();
+    await new Promise((resolve) => setImmediate(resolve));
   }
   report = await manager.storageReport();
   assert.equal(scan, 2);
@@ -573,6 +585,49 @@ test('a hung replacement scan cannot roll the prior sample past its deadline', a
   assert.equal(f.deps.storage.blocked, 'sampling');
   f.probe.exit.resolve('0');
   pendingSleep.resolve();
+  await cycle;
+});
+
+test('a stalled health check does not let a required layer sample expire', async (t) => {
+  const f = await fixture(t, 'soft');
+  let now = 1000;
+  let layerTick;
+  t.mock.method(Date, 'now', () => now);
+  const healthStarted = Promise.withResolvers();
+  const releaseHealth = Promise.withResolvers();
+  f.probe.exit = Promise.withResolvers();
+  const manager = createManager(f.config, {
+    ...f.deps,
+    now: () => now,
+    layerTimer(callback) {
+      layerTick = callback;
+      return () => {};
+    },
+    sleep(ms) {
+      now += ms;
+      return Promise.resolve();
+    },
+    async command(program, args, options) {
+      if (program === 'gh' && args.some((arg) => arg.endsWith('/runners/1'))) {
+        healthStarted.resolve();
+        await releaseHealth.promise;
+        return JSON.stringify({ ...f.runnerList()[0], status: 'online' });
+      }
+      return f.deps.command(program, args, options);
+    },
+  });
+  const cycle = manager.cycle(1);
+  await healthStarted.promise;
+  for (let i = 0; i < 2; i++) {
+    now += 10001;
+    layerTick();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  const report = await manager.storageReport();
+  assert.equal(report.risk, 'none');
+  assert.equal(f.deps.storage.blocked, undefined);
+  f.probe.exit.resolve('0');
+  releaseHealth.resolve();
   await cycle;
 });
 

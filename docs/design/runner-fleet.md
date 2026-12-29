@@ -8,7 +8,7 @@ Personal Workers bind workspaces to nodes. CI needs replaceable capacity, not re
 
 ## Design
 
-- R1–R2: a paired host opts in via a separate manager process. The Gateway accepts device-authenticated reports. `resources` describes host CPU count, memory bytes, free disk bytes and slot limit independently of `runner` (pool, labels, state). Reports are ephemeral; enablement is persistent, scoped to tenant, actor and node and defaults off. Labels are selectors, not authorization.
+- R1–R2: a paired host opts in via a separate manager process. The Gateway accepts device-authenticated reports. `resources` describes host CPU count, memory bytes, free disk bytes and slot limit independently of `runner` (pool, labels, state). Reports are ephemeral; enablement is persistent, scoped to tenant, actor and node and defaults off. Pool reservation is tenant-scoped, so one tenant cannot reserve another tenant's repo/pool pair. Labels are selectors, not authorization.
 - R3–R4: the Gateway grants renewable permission to run the local `scripts/ci/ephemeral-runner` manager. Only local operators set repository, unique pool ID, labels, image, slots and credentials. The manager owns JIT registration and cleanup. Drain, revocation or lost contact stops replenishment and initiates bounded shutdown, not instantaneous cancellation. Never run two managers for the same pool. Use dedicated isolated hosts; keep manager credentials outside worker roots and jobs.
 - R5: reuse Web Shell compute nodes and the serve management proxy. Distinguish desired and reported state; do not change workspace admission.
 - R6: a manually dispatched Linux smoke job uses a dedicated label. No PR checkout or secrets. Real registration requires operator approval and a restricted runner group.

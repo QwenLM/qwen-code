@@ -25,9 +25,10 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
   let gateway = await open();
   try {
     const owner = actorHeaders('tenant', 'alice', 'management');
+    const ownerB = actorHeaders('tenant-b', 'bob', 'management');
     const base = () => gateway.publicUrl + '/v1/personal-workers';
-    const enroll = async () => {
-      const issued = await postJson(base() + '/enrollment-tokens', {}, owner);
+    const enroll = async (headers = owner) => {
+      const issued = await postJson(base() + '/enrollment-tokens', {}, headers);
       const { json, status } = await postJson(
         gateway.publicUrl + '/v1/worker/v1/enroll',
         { enrollmentToken: issued.json['enrollmentToken'] },
@@ -36,12 +37,13 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       const url = () => `${base()}/nodes/${json['nodeId']}`;
       return {
         url,
+        token: json['deviceToken'] as string,
         report: (body: unknown) =>
           postJson(gateway.publicUrl + '/v1/worker/v1/runner-report', body, {
             Authorization: `Bearer ${json['deviceToken']}`,
           }),
         read: async () =>
-          (await fetch(url(), { headers: owner })).json() as Promise<{
+          (await fetch(url(), { headers })).json() as Promise<{
             fleet?: { revision: string; remainingMs?: number };
           }>,
       };
@@ -81,6 +83,21 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
         ((await response.json()) as { error: { code: string } }).error.code,
       ).toBe('worker_token_invalid');
     }
+    const tooLarge = await fetch(
+      gateway.publicUrl + '/v1/worker/v1/runner-report',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${a.token}`,
+        },
+        body: 'x'.repeat(8193),
+      },
+    );
+    expect(tooLarge.status).toBe(413);
+    expect(
+      ((await tooLarge.json()) as { error: { code: string } }).error.code,
+    ).toBe('payload_too_large');
     expect(
       (await a.report({ ...body, resources: { ...body.resources, slots: 65 } }))
         .status,
@@ -342,6 +359,15 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect((poolConflict.json as { error: { code: string } }).error.code).toBe(
       'runner_pool_unavailable',
     );
+    const outsider = await enroll(ownerB);
+    await outsider.report(body);
+    const outsiderEnable = await postJson(
+      outsider.url() + '/runner',
+      { enabled: true, revision: (await outsider.read()).fleet?.revision },
+      ownerB,
+    );
+    expect(outsiderEnable.status).toBe(200);
+    expect(outsiderEnable.json).toEqual({ enabled: true });
     expect((await a.report(body)).json).toEqual({ enabled: true });
     const other = { ...body, runner: { ...body.runner, poolId: 'host-c' } };
     await c.report(other);

@@ -431,7 +431,8 @@ soft budget. Neither policy covers logs or volumes.
 Both new options require `fleet.mjs`; standalone and SSH managers reject them.
 
 Layer peaks are maxima across live runners, not host totals. SizeRw and GNU
-`du --inodes` on UpperDir are sampled about every 10 seconds. Missing GraphDriver
+`du --inodes` on UpperDir are sampled about every 10 seconds by a per-slot timer
+independent of monitoring-loop network stalls. Missing GraphDriver
 reads null without discarding SizeRw; only an inode budget requires UpperDir.
 Inaccessible layers or slow scans can leave optional measurements unknown. With
 an inode budget, a failed scan gets one retry. Only one layer scan runs per slot

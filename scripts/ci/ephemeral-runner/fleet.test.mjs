@@ -145,9 +145,11 @@ test('a pending probe preserves a fresh sample but cannot restore an exited slot
   const first = Promise.withResolvers();
   const second = Promise.withResolvers();
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  let now = 0;
   let probes = 0;
   const manager = createManager(f.config, {
     observeSlots: true,
+    now: () => now,
     async command(program, args, options) {
       if (args[0] === 'wait') return exit.promise;
       if (args[0] === 'top') {
@@ -165,6 +167,7 @@ test('a pending probe preserves a fresh sample but cannot restore an exited slot
   await first.promise;
   await new Promise((resolve) => setImmediate(resolve));
   t.mock.timers.tick(5000);
+  now += 5000;
   await second.promise;
   assert.equal(manager.slotUsage().busy, 1);
   exit.resolve('0');
