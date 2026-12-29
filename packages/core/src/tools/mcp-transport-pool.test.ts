@@ -1519,7 +1519,7 @@ describe('McpTransportPool', () => {
       expect(settling.size).toBe(0);
     });
 
-    it('awaits a second silent-drop teardown added to settling while drainAll is waiting on an earlier teardown', async () => {
+    it('awaits a teardown that starts while drainAll is already waiting on an earlier one', async () => {
       const gateA = deferred();
       const gateB = deferred();
       const mockA = mockMcpSuccess();
@@ -1538,8 +1538,15 @@ describe('McpTransportPool', () => {
       const pool = mkPool();
       await acquire(pool, 'srvA', argCfg('-a'), 's1');
       await acquire(pool, 'srvB', argCfg('-b'), 's1');
+      const { settling } = pool as unknown as {
+        settling: Map<Promise<unknown>, unknown>;
+      };
 
-      sdkOnError(mockA, new Error('EPIPE A'));
+      // Hide B from the first round, which closes every entry it can see and
+      // would leave no teardown to start during the wait.
+      const idB = connectionIdOf('srvB', argCfg('-b'));
+      const entryB = entriesOf(pool).get(idB)!;
+      entriesOf(pool).delete(idB);
 
       let drainResolved = false;
       const draining = pool.drainAll({ timeoutMs: 5000 }).then((res) => {
@@ -1550,19 +1557,20 @@ describe('McpTransportPool', () => {
       await Promise.resolve();
       expect(drainResolved).toBe(false);
 
-      // Entry B silently drops while drainAll is waiting on entry A's teardown.
+      // B's teardown starts only now, while drainAll waits on A's.
+      expect(entryB.currentState).toBe('active');
+      expect([...settling.values()]).not.toContain(entryB);
       sdkOnError(mockB, new Error('EPIPE B'));
+      expect(entryB.currentState).toBe('failed');
+      expect([...settling.values()]).toContain(entryB);
 
       gateA.resolve();
-      for (let i = 0; i < 6; i++) await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect([...new Set(settling.values())]).toEqual([entryB]);
       expect(drainResolved).toBe(false);
 
       gateB.resolve();
-      await draining;
-      const { settling } = pool as unknown as {
-        settling: Map<Promise<unknown>, unknown>;
-      };
-      expect(drainResolved).toBe(true);
+      expect(await draining).toEqual({ drained: 2, forced: 0, errors: [] });
       expect(settling.size).toBe(0);
     });
 
@@ -1724,6 +1732,9 @@ describe('McpTransportPool', () => {
           String(msg).includes('still running after'),
         );
       expect(stillRunningWarnings).toHaveLength(1);
+      expect(stillRunningWarnings[0][0]).toContain(
+        'connection attempt(s) or close(s)',
+      );
     });
 
     it('breaks immediately on zero timeoutMs without hanging or spinning', async () => {
@@ -1751,6 +1762,9 @@ describe('McpTransportPool', () => {
           String(msg).includes('still running after'),
         );
       expect(stillRunningWarnings).toHaveLength(1);
+      expect(stillRunningWarnings[0][0]).toContain(
+        'connection attempt(s) or close(s)',
+      );
     });
 
     describe('drainAll counts a teardown whose entry is already evicted', () => {
@@ -1841,6 +1855,25 @@ describe('McpTransportPool', () => {
         new MCPServerConfig('node'),
         's1',
       ).catch(() => {});
+
+      const draining = pool.drainAll({ timeoutMs: 20 });
+      await vi.advanceTimersByTimeAsync(20);
+      await acquiring;
+
+      expect(await draining).toEqual({ drained: 0, forced: 1, errors: [] });
+    });
+
+    it('drainAll counts an unpooled connection attempt that outlives the deadline as forced', async () => {
+      const mocked = mockMcpSuccess();
+      mocked.connect.mockReturnValue(new Promise(() => {}));
+      const pool = mkPool({ pooledTransports: pooled() });
+      const acquiring = acquire(
+        pool,
+        'srv',
+        new MCPServerConfig('node'),
+        's1',
+      ).catch(() => {});
+      await vi.waitFor(() => expect(mocked.connect).toHaveBeenCalled());
 
       const draining = pool.drainAll({ timeoutMs: 20 });
       await vi.advanceTimersByTimeAsync(20);

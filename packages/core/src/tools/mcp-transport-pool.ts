@@ -771,8 +771,8 @@ export class McpTransportPool {
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) {
         debugLogger.warn(
-          `drainAll: ${new Set(this.settling.values()).size} connection(s) ` +
-            `still running after ${timeoutMs}ms. Proceeding with drain.`,
+          `drainAll: ${new Set(this.settling.values()).size} connection attempt(s) ` +
+            `or close(s) still running after ${timeoutMs}ms. Proceeding with drain.`,
         );
         break;
       }
