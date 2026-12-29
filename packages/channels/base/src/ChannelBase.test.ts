@@ -17,6 +17,7 @@ import type {
   ChannelOutputSegmentContext,
   ChannelOutputSegmentEndReason,
   ChannelPermissionRequestContext,
+  ChannelResponseOutcome,
   ChannelTaskLifecycleEvent,
   ChannelUserInputRequestContext,
   Envelope,
@@ -34,6 +35,7 @@ import {
   MID_TURN_QUEUE_MAX_MESSAGES,
 } from './ChannelAgentBridge.js';
 import { ChannelBase, CLEAR_CANCEL_TIMEOUT_MS } from './ChannelBase.js';
+import { ChannelToolCallCapError } from './channel-tool-call-cap.js';
 import type { ChannelBaseOptions } from './ChannelBase.js';
 import type { ChannelLoop, ChannelLoopInput } from './ChannelLoopStore.js';
 import {
@@ -125,7 +127,8 @@ class TestChannel extends ChannelBase {
     chatId: string;
     text: string;
     sessionId: string;
-    segment?: unknown;
+    segment?: ChannelOutputSegmentContext;
+    outcome?: ChannelResponseOutcome;
   }> = [];
   retiringSessions: string[] = [];
   /** When set, onPromptEnd throws AFTER recording — to exercise the finally guard. */
@@ -376,21 +379,18 @@ class TestChannel extends ChannelBase {
     chatId: string,
     fullText: string,
     sessionId: string,
-    segment?: unknown,
+    segment?: ChannelOutputSegmentContext,
+    outcome?: ChannelResponseOutcome,
   ): Promise<void> {
     this.responseCompletions.push({
       chatId,
       text: fullText,
       sessionId,
       segment,
+      outcome,
     });
     await this.responseCompleteGate;
-    await super.onResponseComplete(
-      chatId,
-      fullText,
-      sessionId,
-      segment as ChannelOutputSegmentContext | undefined,
-    );
+    await super.onResponseComplete(chatId, fullText, sessionId, segment);
   }
 }
 
@@ -1293,20 +1293,41 @@ describe('ChannelBase', () => {
       }
     });
 
-    it('passes retained task partiality to the final output segment', async () => {
-      const ch = createChannel({ outputMode: 'per_task' });
-      bridge.prompt.mockImplementation(async (_sessionId, _text, options) => {
-        options?.onTaskResult?.({ partial: true });
-        return 'Retained partial reply';
-      });
-      await ch.handleInbound(envelope({ text: 'inspect this' }));
-      expect(ch.responseCompletions).toEqual([
-        expect.objectContaining({
-          text: 'Retained partial reply',
-          segment: expect.objectContaining({ partial: true }),
-        }),
-      ]);
-    });
+    it.each(['retained', 'partial', 'empty'])(
+      'delivers a %s per-task result',
+      async (kind) => {
+        const ch = createChannel({ outputMode: 'per_task' });
+        const draft = kind === 'empty' ? '' : 'Partial draft';
+        const message = 'Reached the tool-call cap';
+        bridge.prompt.mockImplementation(async (_sessionId, _text, options) => {
+          if (kind !== 'retained')
+            throw new ChannelToolCallCapError(message, draft, '');
+          options?.onTaskResult?.({ partial: true });
+          return draft;
+        });
+        await ch.handleInbound(envelope({ text: 'inspect this' }));
+        const expected =
+          kind === 'retained'
+            ? draft
+            : [draft, message].filter(Boolean).join('\n\n');
+        expect(ch.responseCompletions.map(({ text }) => text)).toEqual([
+          expected,
+        ]);
+        expect(ch.responseCompletions[0]?.segment?.partial === true).toBe(
+          Boolean(draft),
+        );
+        expect(ch.responseCompletions[0]?.outcome).toMatchObject(
+          kind === 'retained'
+            ? { type: 'completed' }
+            : { type: 'failed', error: { message } },
+        );
+        expect(ch.taskEvents.at(-1)).toMatchObject(
+          kind === 'retained'
+            ? { type: 'completed' }
+            : { type: 'failed', error: message, phase: 'agent' },
+        );
+      },
+    );
 
     it('leaves a completed task result unmarked', async () => {
       const ch = createChannel({ outputMode: 'per_task' });
@@ -22454,15 +22475,17 @@ describe('ChannelBase', () => {
         await run;
       });
 
-      it('runs a later same-session webhook task after a rejected one', async () => {
+      it('delivers the stopped webhook draft once and runs the next task', async () => {
         (bridge.prompt as ReturnType<typeof vi.fn>)
-          .mockRejectedValueOnce(new Error('agent failed'))
+          .mockRejectedValueOnce(
+            new ChannelToolCallCapError('tool cap', 'draft', ''),
+          )
           .mockResolvedValueOnce('second response');
         const ch = createChannel({ approvalMode: 'yolo', webhooks });
         ch.proactiveSupported = true;
 
         await expect(ch.runWebhookTask(webhookTask)).rejects.toThrow(
-          'agent failed',
+          'tool cap',
         );
         await expect(
           ch.runWebhookTask({ ...webhookTask, title: 'CI failed again' }),
@@ -22470,14 +22493,18 @@ describe('ChannelBase', () => {
 
         expect(bridge.prompt).toHaveBeenCalledTimes(2);
         expect(ch.proactive).toEqual([
+          { chatId: 'group-1', text: 'draft\n\ntool cap' },
           { chatId: 'group-1', text: 'second response' },
         ]);
+        expect(
+          ch.taskEvents.filter(({ type }) => type === 'completed'),
+        ).toHaveLength(1);
         expect(ch.taskEvents).toEqual(
           expect.arrayContaining([
             expect.objectContaining({
               type: 'failed',
               phase: 'agent',
-              error: 'agent failed',
+              error: 'tool cap',
               messageId: 'webhook:github-ci:ci_failed',
             }),
           ]),
@@ -24578,9 +24605,9 @@ describe('ChannelBase', () => {
       });
     });
 
-    it('emits failed lifecycle event when a loop prompt rejects', async () => {
+    it('reports a capped loop with no draft as a failure', async () => {
       (bridge.prompt as ReturnType<typeof vi.fn>).mockRejectedValue(
-        new Error('loop boom'),
+        new ChannelToolCallCapError('tool cap', '', ''),
       );
       const ch = createChannel();
       ch.proactiveSupported = true;
@@ -24606,13 +24633,14 @@ describe('ChannelBase', () => {
           consecutiveFailures: 0,
           runCount: 0,
         }),
-      ).rejects.toThrow('loop boom');
+      ).rejects.toThrow('tool cap');
 
+      expect(ch.proactive).toEqual([{ chatId: 'chat1', text: 'tool cap' }]);
       expect(ch.taskEvents).toEqual([
         expect.objectContaining({ type: 'started', messageId: 'job-1' }),
         expect.objectContaining({
           type: 'failed',
-          error: 'loop boom',
+          error: 'tool cap',
           phase: 'agent',
           messageId: 'job-1',
         }),

@@ -69,7 +69,7 @@ export const TOP_LEVEL_COMMANDS = [
   ['auth', 'Configure authentication (removed)'],
   [
     'backup',
-    'Back up and restore Qwen data in a directory (no OSS or Managed)',
+    'Back up and restore Qwen data or offline Managed H2 using a directory or OSS',
   ],
   [
     'batch <command>',

@@ -777,7 +777,7 @@ The following events are logged:
 
 - `loop_detected`: Loop detected during agent execution. _(Note: emitted without `qwen-code.` prefix — pre-existing inconsistency.)_
   - **Attributes**: `loop_type` (string), `prompt_id` (string), `loop_reason` (string, optional), `tool_call_count` (int, optional), `tool_call_limit` (int, optional)
-  - `loop_type` is `turn_tool_call_cap` (an explicit `model.maxToolCallsPerTurn` was exceeded; `loop_reason` `explicit_cap`) or `global_tool_call_duplicate` (a provider replayed an answered tool-call id; `loop_reason` `provider_duplicate_id`). `tool_call_count` and `tool_call_limit` are set for `turn_tool_call_cap` only. `tool_call_count` is the count the cap compared with the limit; daemon/ACP sessions check the cap per batch before running it, so their count includes the whole skipped batch.
+  - `loop_type` is `turn_tool_call_cap` (`model.maxToolCallsPerTurn`, set or default, was exceeded; `loop_reason` `explicit_cap`) or `global_tool_call_duplicate` (a provider replayed an answered tool-call id; `loop_reason` `provider_duplicate_id`). `tool_call_count` and `tool_call_limit` are set for `turn_tool_call_cap` only. `tool_call_count` is the count the cap compared with the limit; daemon/ACP sessions check the cap per batch before running it, so their count includes the whole skipped batch.
 
 - `kitty_sequence_overflow`: Kitty graphics protocol sequence exceeded buffer size. _(Note: emitted without `qwen-code.` prefix — pre-existing inconsistency.)_
   - **Attributes**: `sequence_length` (int), `truncated_sequence` (string, first 20 chars)

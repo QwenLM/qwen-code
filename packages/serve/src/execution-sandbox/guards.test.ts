@@ -353,6 +353,17 @@ describe('serve execution-sandbox guards', () => {
           _meta: { 'qwen.initialWorkingDir': '/tmp' },
         }),
       ).toContain('working directories');
+      expect(
+        getServeSandboxSessionRequestError({ workingDir: '/tmp/sub' }),
+      ).toContain('working directories');
+      expect(
+        getServeSandboxSessionRequestError({ initialCwd: '/tmp/sub' }),
+      ).toContain('working directories');
+      expect(
+        getServeSandboxSessionRequestError({
+          _meta: { 'qwen.session.initialCwd': { path: '/tmp/sub' } },
+        }),
+      ).toContain('working directories');
     });
   });
 

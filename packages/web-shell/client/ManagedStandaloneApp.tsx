@@ -24,6 +24,7 @@ import {
   ManagedLocalOpsContext,
   ManagedLocalUpdateContext,
 } from './components/managed/ManagedStandaloneSidebar';
+import { DaemonAuditPanel } from './components/dialogs/DaemonAuditPanel';
 import { DaemonUpdateStatusRow } from './components/dialogs/DaemonUpdateStatusRow';
 import {
   MANAGED_LOCAL_RESTART_UNREACHABLE_CAP_MS,
@@ -282,15 +283,21 @@ export function ManagedStandaloneApp({
     state.localUpdateAvailable === true && !isDesktopShell();
   const renderLocalOps = useCallback(
     () => (
-      <ManagedLocalOpsCard
-        request={localOpsRequest}
-        standalone
-        updateSlot={
-          localUpdateEnabled ? (
-            <DaemonUpdateStatusRow client={localOpsUpdateClient} />
-          ) : undefined
-        }
-      />
+      <>
+        <ManagedLocalOpsCard
+          request={localOpsRequest}
+          standalone
+          updateSlot={
+            localUpdateEnabled ? (
+              <DaemonUpdateStatusRow client={localOpsUpdateClient} />
+            ) : undefined
+          }
+        />
+        <DaemonAuditPanel
+          baseUrl={window.location.origin}
+          request={localOpsRequest}
+        />
+      </>
     ),
     [localOpsRequest, localOpsUpdateClient, localUpdateEnabled],
   );
