@@ -4,11 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { promisify } from 'node:util';
 import { SUB_SESSION_SOURCE_TYPE } from '@qwen-code/acp-bridge/sessionSource';
 import {
   removeWorktreeNoExec,
@@ -26,8 +24,6 @@ import {
 } from '../server/worktree-root.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 
-const execFileAsync = promisify(execFile);
-
 type WorkerWorktree = ReturnType<typeof workerWorktree>;
 
 export interface SwarmWorktreeOperations {
@@ -39,11 +35,14 @@ export interface SwarmWorktreeOperations {
 
 export const defaultWorktreeOps: SwarmWorktreeOperations = {
   async createWorktree({ workspaceCwd, git, slug, branchName }) {
-    // Verify Git repo before creating isolated worktree
+    // A worker owns a shell in this checkout and the repository config it
+    // shares with the daemon, so every git call here must run with
+    // repository-configured programs disabled and a scrubbed environment.
     try {
-      await execFileAsync('git', ['rev-parse', '--is-inside-work-tree'], {
-        cwd: workspaceCwd,
-      });
+      await runWorktreeStatusNoExec(workspaceCwd, [
+        'rev-parse',
+        '--is-inside-work-tree',
+      ]);
     } catch {
       throw new Error(
         `Isolated workspace mode requires a Git repository at "${workspaceCwd}". Use workspace: "inherit" for non-Git workspaces.`,
@@ -52,6 +51,7 @@ export const defaultWorktreeOps: SwarmWorktreeOperations = {
     const created = await git.createUserWorktree(slug, 'HEAD', {
       branchName,
       carryDirtyState: false,
+      safeGitExecution: true,
     });
     if (!created.success || !created.worktree) {
       throw new Error(created.error ?? 'Failed to create Swarm worktree.');

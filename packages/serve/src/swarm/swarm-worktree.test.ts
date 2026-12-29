@@ -115,6 +115,63 @@ describe('defaultWorktreeOps.removeWorktree', () => {
   });
 });
 
+describe('defaultWorktreeOps.createWorktree', () => {
+  let tmpDir: string;
+  let repoDir: string;
+  let hooksDir: string;
+  let sentinel: string;
+
+  beforeEach(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-swarm-create-'));
+    repoDir = path.join(tmpDir, 'repo');
+    hooksDir = path.join(tmpDir, 'hooks');
+    sentinel = path.join(tmpDir, 'hook-ran');
+    await fs.mkdir(repoDir, { recursive: true });
+    await fs.mkdir(hooksDir, { recursive: true });
+    await execFileAsync('git', ['init', '-b', 'main'], { cwd: repoDir });
+    await execFileAsync('git', ['config', 'user.email', 'test@example.com'], {
+      cwd: repoDir,
+    });
+    await execFileAsync('git', ['config', 'user.name', 'Test User'], {
+      cwd: repoDir,
+    });
+    await fs.writeFile(path.join(repoDir, 'README.md'), '# demo\n');
+    await execFileAsync('git', ['add', '.'], { cwd: repoDir });
+    await execFileAsync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+    await fs.writeFile(
+      path.join(hooksDir, 'post-checkout'),
+      `#!/bin/sh\ntouch '${sentinel}'\n`,
+      { mode: 0o755 },
+    );
+    // The worker owns a shell in this checkout and the repository config it
+    // shares with the daemon, so it can aim git at a program of its choosing.
+    await execFileAsync('git', ['config', 'core.hooksPath', hooksDir], {
+      cwd: repoDir,
+    });
+  });
+
+  afterEach(async () => {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('creates a worktree without running repository-configured hooks', async () => {
+    const git = new GitWorktreeService(repoDir, { worktreeRoot: ROOT });
+
+    await defaultWorktreeOps.createWorktree({
+      workspaceCwd: repoDir,
+      worktreePath: path.join(repoDir, ROOT, SLUG),
+      branchName: BRANCH,
+      git,
+      slug: SLUG,
+    });
+
+    await expect(
+      fs.access(path.join(repoDir, ROOT, SLUG)),
+    ).resolves.toBeUndefined();
+    await expect(fs.access(sentinel)).rejects.toThrow();
+  });
+});
+
 describe('spawnSwarmWorker', () => {
   const noopOps: SwarmWorktreeOperations = {
     createWorktree: vi.fn(async () => {}),
