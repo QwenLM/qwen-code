@@ -39,6 +39,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class RuntimeExecutionReconcilerTest {
@@ -158,6 +160,8 @@ class RuntimeExecutionReconcilerTest {
             if (failed) {
                 assertThrows(CompletionException.class, first::join);
                 assertThrows(CompletionException.class, joined::join);
+                // The lookup and both callers report the lost Worker.
+                verify(registry, times(3)).workerFailed("binding");
             } else {
                 assertEquals("executing", first.get(2, TimeUnit.SECONDS).getRuntimeState());
                 assertEquals("executing", joined.get(2, TimeUnit.SECONDS).getRuntimeState());
