@@ -614,8 +614,13 @@ describe('InboxScheduler', () => {
     ).toBeNull();
     const statusCalls = getInboxAgentStatus.mock.calls.length;
     fireEvent.click(screen.getByTestId('event-inbox-scheduler-retry'));
-    expect(revalidate).toHaveBeenCalledTimes(1);
-    expect(getInboxAgentStatus).toHaveBeenCalledTimes(statusCalls);
+    await waitFor(() =>
+      expect(getInboxAgentStatus).toHaveBeenCalledTimes(statusCalls + 1),
+    );
+    await waitFor(() => expect(revalidate).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('inbox-scheduler-status').textContent).toContain(
+      'Queued 0',
+    );
     rerender(renderSchedulerWith(snapshot({ cases: [awaiting] })));
     expect(
       await screen.findByRole('button', { name: /Awaiting case/ }),
@@ -667,7 +672,10 @@ describe('InboxScheduler', () => {
     ).toBeTruthy();
     expect(screen.getByTestId('event-inbox-scheduler-retry')).toBeTruthy();
     fireEvent.click(screen.getByTestId('event-inbox-scheduler-retry'));
-    expect(revalidate).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(revalidate).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('inbox-scheduler-status').textContent).toContain(
+      'Queued 0',
+    );
     rerender(
       renderSchedulerWith(snapshot({ cases: [awaiting], reason: undefined })),
     );

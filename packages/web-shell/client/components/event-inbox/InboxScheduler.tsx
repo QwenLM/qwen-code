@@ -866,11 +866,9 @@ export function InboxScheduler({
   function retryDecisions() {
     setNotice((current) => (current === 'failed' ? '' : current));
     if (
-      listError === null ||
       listError === 'decision-list' ||
-      listError === 'status'
+      (listError === null && status !== undefined && !staleDetail)
     ) {
-      if (listError === 'status') setListError(null);
       if (onRetryDecisions) onRetryDecisions();
       else decisions?.revalidate();
       return;
