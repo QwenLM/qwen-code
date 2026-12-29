@@ -442,6 +442,12 @@ export interface BuildMemoryPromptOptions {
    * request-tail catalog data instead.
    */
   includeIndexes?: boolean;
+  /**
+   * Omit auto-extraction exclusion/refusal rules and main-session recall or
+   * persistence-alternative sections that contradict or do not apply to the
+   * headless explicit remember writer.
+   */
+  explicitRemember?: boolean;
   keywordVocabularySnapshot?: string;
   projectContextWindowSize?: number;
 }
@@ -471,6 +477,7 @@ export function buildManagedAutoMemoryPrompt(
   teamSection?: TeamAutoMemorySection,
   options?: BuildMemoryPromptOptions,
 ): string {
+  const explicitRemember = options?.explicitRemember === true;
   const tierLines = buildAutoMemoryTierLines(
     memoryDir,
     userSection,
@@ -543,26 +550,34 @@ export function buildManagedAutoMemoryPrompt(
     '',
     "You should build up this memory system over time so that future conversations can have a complete picture of who the user is, how they'd like to collaborate with you, what behaviors to avoid or repeat, and the context behind the work the user gives you.",
     '',
-    'If the user explicitly asks you to remember something, save it immediately as whichever type fits best. If they ask you to forget something, find and remove the relevant entry.',
+    explicitRemember
+      ? 'If the user explicitly asks you to remember something, save it immediately as whichever type fits best.'
+      : 'If the user explicitly asks you to remember something, save it immediately as whichever type fits best. If they ask you to forget something, find and remove the relevant entry.',
     '',
     ...TYPES_SECTION_INDIVIDUAL,
     '',
     ...MEMORY_CATEGORY_SECTION,
     '',
     ...(teamSection !== undefined ? TEAM_SCOPE_SECTION : []),
-    ...WHAT_NOT_TO_SAVE_SECTION,
-    '',
+    ...(explicitRemember ? [] : [...WHAT_NOT_TO_SAVE_SECTION, '']),
     ...howToSave,
-    '',
-    ...keywordVocabularySection,
-    '',
-    ...WHEN_TO_ACCESS_SECTION,
-    '',
-    ...TRUSTING_RECALL_SECTION,
-    '',
-    ...MEMORY_PERSISTENCE_SECTION,
-    '',
-    ...indexSections,
+    ...(explicitRemember
+      ? [
+          ...keywordVocabularySection,
+          ...(indexSections.length > 0 ? ['', ...indexSections] : []),
+        ]
+      : [
+          '',
+          ...keywordVocabularySection,
+          '',
+          ...WHEN_TO_ACCESS_SECTION,
+          '',
+          ...TRUSTING_RECALL_SECTION,
+          '',
+          ...MEMORY_PERSISTENCE_SECTION,
+          '',
+          ...indexSections,
+        ]),
   ];
 
   return lines.join('\n');

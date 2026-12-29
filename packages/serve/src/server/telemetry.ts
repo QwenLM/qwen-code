@@ -756,6 +756,12 @@ const hostedHarnessSessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/session/:id/user-messages:send-now',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/user-messages:send-now',
+  },
+  {
+    method: 'POST',
     path: '/session/:id/actions/:requestId/resolve',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/actions/:requestId/resolve',
@@ -1154,6 +1160,9 @@ function computeDaemonTelemetryRoute(
   }
   if (method === 'GET' && path === '/daemon/status') {
     return { route: 'GET /daemon/status' };
+  }
+  if (method === 'GET' && path === '/daemon/logs') {
+    return { route: 'GET /daemon/logs' };
   }
   if (method === 'GET' && path === '/daemon/model-health') {
     return { route: 'GET /daemon/model-health' };

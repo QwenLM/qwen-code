@@ -26,7 +26,7 @@
  * Two honest limits:
  *
  * - The status here is the *permission-derived* one. A tool whose own class
- *   sets `shouldDefer=true` (`task_stop`, `monitor`, `computer_use__*`, …) is
+ *   sets `shouldDefer=true` (`monitor`, `computer_use__*`, …) is
  *   on demand regardless, so `registered` means "the settings do not withhold
  *   it", not "its schema is in the first request".
  * - Nothing here says whether the model *thinks to* reach a withheld tool.

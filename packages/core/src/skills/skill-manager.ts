@@ -492,6 +492,7 @@ export class SkillManager {
   async refreshCache(options?: {
     throwOnError?: boolean;
     reuseDiscovery?: boolean;
+    preserveActivations?: boolean;
   }): Promise<void> {
     debugLogger.info('Refreshing skills cache...');
     const skillsCache = new Map<SkillLevel, SkillConfig[]>();
@@ -589,6 +590,9 @@ export class SkillManager {
     // `/skills` UI) instead of only landing in debug logs. Otherwise
     // an author who wrote `src/***/file.tsx` sees a permanent "gated
     // by path-based activation" error with no actionable diagnostic.
+    const previouslyActivated = options?.preserveActivations
+      ? this.activationRegistry?.getActivatedNames()
+      : undefined;
     this.activationRegistry = new SkillActivationRegistry(
       conditional,
       this.config.getProjectRoot(),
@@ -602,6 +606,7 @@ export class SkillManager {
           ),
         );
       },
+      previouslyActivated,
     );
 
     debugLogger.info(
@@ -744,6 +749,47 @@ export class SkillManager {
     }
     this.updateWatchersFromCache();
     debugLogger.info('Skill directory watchers started');
+  }
+
+  /**
+   * Arms directory watchers using the already-populated skills cache, then
+   * runs a single stat-reused reconciliation once watchers are ready so
+   * additions, edits, or deletions during the deferred window are not lost.
+   */
+  async armWatchersIfCached(): Promise<void> {
+    if (
+      this.watchStarted ||
+      !this.skillsCache ||
+      this.config.getBareMode() ||
+      this.config.isSafeMode() ||
+      this.config.getShellExecutionSandbox?.()
+    ) {
+      return;
+    }
+    this.watchStarted = true;
+    const generation = ++this.watchGeneration;
+    await this.ensureUserSkillsDir();
+    if (!this.watchStarted || this.watchGeneration !== generation) {
+      return;
+    }
+    this.updateWatchersFromCache();
+    const watcherReadies = [...this.watchers.values()]
+      .map((lease) => lease.ready)
+      .filter((p): p is Promise<void> => p !== undefined);
+    if (watcherReadies.length > 0) {
+      await Promise.all(watcherReadies);
+    }
+    if (!this.watchStarted || this.watchGeneration !== generation) {
+      return;
+    }
+    await this.refreshCache({
+      reuseDiscovery: true,
+      preserveActivations: true,
+    });
+    if (!this.watchStarted || this.watchGeneration !== generation) {
+      return;
+    }
+    this.updateWatchersFromCache();
   }
 
   /**

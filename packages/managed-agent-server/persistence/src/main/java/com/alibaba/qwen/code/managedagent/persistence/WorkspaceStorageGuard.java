@@ -849,7 +849,7 @@ public class WorkspaceStorageGuard {
                 ? createdRoots.importedMetadataDirectory(marker.storageId(), create) : root;
     }
 
-    private static boolean validId(String value) {
+    static boolean validId(String value) {
         try {
             return value != null && UUID.fromString(value).toString().equals(value);
         } catch (IllegalArgumentException error) {

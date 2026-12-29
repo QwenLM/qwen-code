@@ -21,6 +21,10 @@ import {
   type AppPersonalWorkerBridge,
 } from './AppPersonalWorkerBridge';
 import { formatPersonalWorkerBadgeText } from './personal-worker-workspace-meta';
+import {
+  COMPUTE_NODES_MESSAGES_EN,
+  COMPUTE_NODES_MESSAGES_ZH,
+} from './compute-nodes-messages';
 import { getWorkerWorkspaceMessages } from './worker-workspace-messages';
 import {
   useManagedSidebarBridge,
@@ -34,6 +38,7 @@ import {
   jsonResponse,
   makePersonalWorkspace,
   makeWorkerNode,
+  setInputValue,
 } from './personal-worker-test-fixtures';
 import type {
   PersonalWorkspaceRecord,
@@ -902,5 +907,444 @@ describe('Personal Worker UX audit regressions', () => {
       timeout: 2000,
       interval: 25,
     });
+  });
+
+  it('groups allowed roots with path input and updates isolation hint and create summary', async () => {
+    const node = makeWorkerNode({
+      displayName: 'orangepi6plus',
+      allowedRoots: ['/root/Work'],
+    });
+    const client = {
+      createWorkspace: vi.fn(),
+    } as unknown as WorkerGatewayClient;
+
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="zh-CN">
+            <WorkerWorkspaceBindDialog
+              open
+              onOpenChange={() => {}}
+              node={node}
+              client={client}
+            />
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const input = portal.querySelector<HTMLInputElement>(
+      '#worker-workspace-path',
+    )!;
+    expect(input.getAttribute('aria-describedby')).toBe(
+      'worker-workspace-path-hint',
+    );
+    expect(portal.textContent).toContain('允许的根目录');
+
+    const rootButton = Array.from(
+      portal.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((btn) => btn.textContent === '/root/Work')!;
+    expect(rootButton.getAttribute('aria-pressed')).toBe('true');
+    act(() => {
+      setInputValue(input, '/root/Work/project-a');
+    });
+    expect(rootButton.getAttribute('aria-pressed')).toBe('false');
+
+    const isolationHint = portal.querySelector(
+      '[data-testid="workspace-isolation-hint"]',
+    );
+    expect(isolationHint?.textContent).toContain('前台 Shell');
+    const summary = portal.querySelector(
+      '[data-testid="workspace-create-summary"]',
+    );
+    expect(summary?.textContent).toContain('/root/Work/project-a');
+    expect(summary?.textContent).toContain('会话隔离');
+
+    act(() => {
+      portal
+        .querySelector<HTMLButtonElement>('[data-isolation="workspace"]')!
+        .click();
+    });
+    expect(isolationHint?.textContent).toContain('仅支持文件');
+    expect(summary?.textContent).toContain('工作区隔离');
+    expect(summary?.textContent).toContain('orangepi6plus');
+  });
+
+  it('blocks creation and hides the summary after a failed probe until the path changes', async () => {
+    const node = makeWorkerNode({
+      displayName: 'orangepi6plus',
+      allowedRoots: ['/root/Work'],
+    });
+    const probeDirectory = vi.fn().mockResolvedValue({
+      exists: false,
+      isDirectory: false,
+      allowed: false,
+      reason: 'outside_allowed_roots',
+    });
+    const createWorkspace = vi.fn();
+    const client = {
+      probeDirectory,
+      createWorkspace,
+    } as unknown as WorkerGatewayClient;
+
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="en">
+            <WorkerWorkspaceBindDialog
+              open
+              onOpenChange={() => {}}
+              node={node}
+              client={client}
+            />
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const input = portal.querySelector<HTMLInputElement>(
+      '#worker-workspace-path',
+    )!;
+    expect(
+      portal.querySelector('[data-testid="workspace-create-summary"]'),
+    ).not.toBeNull();
+    act(() => {
+      setInputValue(input, '/etc/secret');
+    });
+    await act(async () => {
+      Array.from(portal.querySelectorAll('button'))
+        .find((b) => b.textContent?.trim() === 'Probe directory')!
+        .click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const summary = () =>
+      portal.querySelector('[data-testid="workspace-create-summary"]');
+    const submit = portal.querySelector<HTMLButtonElement>(
+      'form button[type="submit"]',
+    )!;
+    expect(summary()).toBeNull();
+    expect(submit.disabled).toBe(true);
+    await act(async () => {
+      submit.form!.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(createWorkspace).not.toHaveBeenCalled();
+
+    act(() => {
+      setInputValue(input, '/root/Work/project-a');
+    });
+    expect(submit.disabled).toBe(false);
+    expect(summary()?.textContent).toContain('/root/Work/project-a');
+  });
+
+  it('blocks creation when a probed canonical path cannot be represented', async () => {
+    const node = makeWorkerNode({
+      displayName: 'orangepi6plus',
+      allowedRoots: ['/root/Work'],
+    });
+    const probeDirectory = vi
+      .fn()
+      .mockResolvedValueOnce({
+        exists: true,
+        isDirectory: true,
+        allowed: true,
+        canonicalPath: 'x'.repeat(1100),
+      })
+      .mockResolvedValueOnce({
+        exists: true,
+        isDirectory: true,
+        allowed: true,
+        canonicalPath: '   ',
+      });
+    const client = {
+      probeDirectory,
+      createWorkspace: vi.fn(),
+    } as unknown as WorkerGatewayClient;
+
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="en">
+            <WorkerWorkspaceBindDialog
+              open
+              onOpenChange={() => {}}
+              node={node}
+              client={client}
+            />
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const input = portal.querySelector<HTMLInputElement>(
+      '#worker-workspace-path',
+    )!;
+    const submit = portal.querySelector<HTMLButtonElement>(
+      'form button[type="submit"]',
+    )!;
+    const probe = async () => {
+      await act(async () => {
+        Array.from(portal.querySelectorAll('button'))
+          .find((b) => b.textContent?.trim() === 'Probe directory')!
+          .click();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+    };
+
+    await probe();
+    expect(
+      portal.querySelector('[data-testid="workspace-create-summary"]'),
+    ).toBeNull();
+    expect(submit.disabled).toBe(true);
+    expect(portal.textContent).toContain('1024');
+
+    act(() => {
+      setInputValue(input, '/root/Work/other');
+    });
+    await probe();
+    expect(
+      portal.querySelector('[data-testid="workspace-create-summary"]'),
+    ).toBeNull();
+    expect(submit.disabled).toBe(true);
+  });
+
+  it('keeps creation blocked while re-probing and previews the canonical path', async () => {
+    const node = makeWorkerNode({
+      displayName: 'orangepi6plus',
+      allowedRoots: ['/root/Work'],
+    });
+    let resolveProbe!: (value: unknown) => void;
+    const probeDirectory = vi
+      .fn()
+      .mockResolvedValueOnce({
+        exists: false,
+        isDirectory: false,
+        allowed: false,
+        reason: 'outside_allowed_roots',
+      })
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (resolveProbe = resolve)),
+      );
+    const client = {
+      probeDirectory,
+      createWorkspace: vi.fn(),
+    } as unknown as WorkerGatewayClient;
+
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="en">
+            <WorkerWorkspaceBindDialog
+              open
+              onOpenChange={() => {}}
+              node={node}
+              client={client}
+            />
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const input = portal.querySelector<HTMLInputElement>(
+      '#worker-workspace-path',
+    )!;
+    const submit = portal.querySelector<HTMLButtonElement>(
+      'form button[type="submit"]',
+    )!;
+    const probe = async () => {
+      await act(async () => {
+        Array.from(portal.querySelectorAll('button'))
+          .find((b) => b.textContent?.trim() === 'Probe directory')!
+          .click();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+    };
+
+    act(() => {
+      setInputValue(input, '/root/alias');
+    });
+    await probe();
+    expect(submit.disabled).toBe(true);
+
+    await probe();
+    expect(submit.disabled).toBe(true);
+    expect(
+      portal.querySelector('[data-testid="workspace-create-summary"]'),
+    ).toBeNull();
+
+    await act(async () => {
+      resolveProbe({
+        exists: true,
+        isDirectory: true,
+        allowed: true,
+        canonicalPath: '/root/Work/actual',
+      });
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const summary = portal.querySelector(
+      '[data-testid="workspace-create-summary"]',
+    );
+    expect(summary?.textContent).toContain('/root/Work/actual');
+    expect(summary?.className).toContain('max-h-16');
+    expect(submit.disabled).toBe(false);
+  });
+
+  it('blocks creation after a probe request fails and explains an over-long path', async () => {
+    const node = makeWorkerNode({
+      displayName: 'orangepi6plus',
+      allowedRoots: ['/root/Work'],
+    });
+    const client = {
+      probeDirectory: vi.fn().mockRejectedValue(new Error('gateway down')),
+      createWorkspace: vi.fn(),
+    } as unknown as WorkerGatewayClient;
+
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="en">
+            <WorkerWorkspaceBindDialog
+              open
+              onOpenChange={() => {}}
+              node={node}
+              client={client}
+            />
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const input = portal.querySelector<HTMLInputElement>(
+      '#worker-workspace-path',
+    )!;
+    const submit = portal.querySelector<HTMLButtonElement>(
+      'form button[type="submit"]',
+    )!;
+    act(() => {
+      setInputValue(input, '/root/Work/app');
+    });
+    await act(async () => {
+      Array.from(portal.querySelectorAll('button'))
+        .find((b) => b.textContent?.trim() === 'Probe directory')!
+        .click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(
+      portal.querySelector('[data-testid="workspace-create-summary"]'),
+    ).toBeNull();
+    expect(submit.disabled).toBe(true);
+
+    act(() => {
+      portal
+        .querySelector<HTMLButtonElement>('[data-isolation="workspace"]')!
+        .click();
+    });
+    expect(portal.textContent).toContain('gateway down');
+    expect(submit.disabled).toBe(true);
+
+    act(() => {
+      setInputValue(input, '/root/Work/other');
+    });
+    expect(submit.disabled).toBe(false);
+
+    act(() => {
+      setInputValue(input, `/${'a'.repeat(1025)}`);
+    });
+    expect(submit.disabled).toBe(true);
+    expect(portal.textContent).toContain('1024');
+  });
+
+  it('keeps a failed probe when the already-selected root is clicked again', async () => {
+    const node = makeWorkerNode({
+      displayName: 'orangepi6plus',
+      allowedRoots: ['/root/Work'],
+    });
+    const client = {
+      probeDirectory: vi.fn().mockResolvedValue({
+        exists: false,
+        isDirectory: false,
+        allowed: false,
+        reason: 'outside_allowed_roots',
+      }),
+      createWorkspace: vi.fn(),
+    } as unknown as WorkerGatewayClient;
+
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="en">
+            <WorkerWorkspaceBindDialog
+              open
+              onOpenChange={() => {}}
+              node={node}
+              client={client}
+            />
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const submit = portal.querySelector<HTMLButtonElement>(
+      'form button[type="submit"]',
+    )!;
+    await act(async () => {
+      Array.from(portal.querySelectorAll('button'))
+        .find((b) => b.textContent?.trim() === 'Probe directory')!
+        .click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(submit.disabled).toBe(true);
+
+    await act(async () => {
+      Array.from(portal.querySelectorAll('button'))
+        .find((b) => b.textContent?.trim() === '/root/Work')!
+        .click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(submit.disabled).toBe(true);
+    expect(
+      portal.querySelector('[data-testid="workspace-create-summary"]'),
+    ).toBeNull();
+    expect(portal.textContent).toContain('outside the worker');
+  });
+
+  it('localizes every worker directory rejection code in both languages', () => {
+    const codes = [
+      'outside_allowed_roots',
+      'not_found',
+      'path_not_found',
+      'not_a_directory',
+      'invalid_path',
+      'path_unreadable',
+      'directory_unreadable',
+      'no_allowed_roots_configured',
+      'path_unsupported',
+      'local_policy_denied',
+      'path_too_long',
+      'path_exceeds_1024_characters',
+    ];
+    for (const code of codes) {
+      expect(
+        COMPUTE_NODES_MESSAGES_EN.workspaceProbeBlocked(code),
+      ).not.toContain(code);
+      expect(COMPUTE_NODES_MESSAGES_EN.workspaceProbeBlocked(code)).toMatch(
+        /[A-Za-z]/,
+      );
+      expect(
+        COMPUTE_NODES_MESSAGES_ZH.workspaceProbeBlocked(code),
+      ).not.toContain(code);
+      expect(COMPUTE_NODES_MESSAGES_ZH.workspaceProbeBlocked(code)).toMatch(
+        /[\u4e00-\u9fff]/,
+      );
+    }
   });
 });
