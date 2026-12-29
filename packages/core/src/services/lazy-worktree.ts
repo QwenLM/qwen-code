@@ -49,12 +49,12 @@ const startup = new Set([
 ]);
 const commit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const GIT_PATHS_TIMEOUT_MS = 120_000;
-// The lock spans startup verification, checkout-index and update-index,
-// each with its own gitPaths timeout; wait past that worst-case hold so a
-// concurrent caller shares the finished checkout instead of failing with
-// ELOCKED.
-const LAZY_LOCK_RETRY_WINDOW_MS = 5 * GIT_PATHS_TIMEOUT_MS;
-const LAZY_LOCK_RETRIES = Math.ceil(LAZY_LOCK_RETRY_WINDOW_MS / 1_000) + 5;
+// A live holder refreshes the lock mtime every 5s. Retry until the lock is
+// released or becomes stale (30s without a refresh): `checkStartupFiles` in
+// retry mode verifies every present tracked file in 256-file batches (one
+// gitPaths timeout per batch), so a fixed retry count cannot bound the hold.
+const LAZY_LOCK_STALE_MS = 30_000;
+const LAZY_LOCK_UPDATE_MS = 5_000;
 
 function startupFile(name: string) {
   return (
@@ -406,21 +406,29 @@ async function acquireLazyWorktreeLock(
 ): Promise<LazyWorktreeLock> {
   let compromised: Error | undefined;
   let released = false;
-  const releaseLock = await lockfile.lock(path.dirname(pending), {
-    lockfilePath: `${pending}.lock`,
-    realpath: true,
-    stale: 30_000,
-    update: 5_000,
-    retries: {
-      retries: LAZY_LOCK_RETRIES,
-      minTimeout: 50,
-      maxTimeout: 1000,
-    },
-    onCompromised: (error) => {
-      if (released) return;
-      compromised = error;
-    },
-  });
+  const acquire = async (): Promise<() => Promise<void>> => {
+    let retryDelayMs = 50;
+    while (true) {
+      try {
+        return await lockfile.lock(path.dirname(pending), {
+          lockfilePath: `${pending}.lock`,
+          realpath: true,
+          stale: LAZY_LOCK_STALE_MS,
+          update: LAZY_LOCK_UPDATE_MS,
+          retries: 0,
+          onCompromised: (error) => {
+            if (released) return;
+            compromised = error;
+          },
+        });
+      } catch (error) {
+        if (!isNodeError(error) || error.code !== 'ELOCKED') throw error;
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+        retryDelayMs = Math.min(retryDelayMs * 2, 1_000);
+      }
+    }
+  };
+  const releaseLock = await acquire();
   const lock: LazyWorktreeLock = {
     assertHealthy() {
       if (compromised)
