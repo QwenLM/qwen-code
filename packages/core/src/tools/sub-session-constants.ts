@@ -10,14 +10,12 @@
  * so every hop is its own trust boundary.
  */
 
-/**
- * Ceiling on delegated prompts; core and ACP independently enforce this
- * shared value at their boundaries.
- */
-export const MAX_SUB_SESSION_PROMPT_CHARS = 100_000;
+import {
+  MAX_SUB_SESSION_PROMPT_CHARS,
+  MAX_SUB_SESSION_WORKSPACE_CHARS,
+} from '@qwen-code/acp-protocol/child/sub-session-limits.js';
 
-/** Ceiling on a delegated workspace path or ID. */
-export const MAX_SUB_SESSION_WORKSPACE_CHARS = 4096;
+export { MAX_SUB_SESSION_PROMPT_CHARS, MAX_SUB_SESSION_WORKSPACE_CHARS };
 
 /** Ceiling on the read-only dependency list a stacked sub-session declares. */
 export const MAX_SUB_SESSION_DEPENDENCIES = 16;

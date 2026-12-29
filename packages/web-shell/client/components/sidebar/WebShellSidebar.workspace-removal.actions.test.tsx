@@ -8,6 +8,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import workspaceStyles from './WorkspaceSection.module.css';
+import sidebarStyles from './WebShellSidebar.module.css';
 import {
   createDaemonSdkMock,
   createSessionCatalogHooksMock,
@@ -221,6 +222,36 @@ describe('WebShellSidebar workspace removal', () => {
       container.querySelector('[data-testid="manage-workspaces"]'),
     ).not.toBeNull();
     expect(workspaceGit).not.toHaveBeenCalled();
+  });
+
+  it('delegates labeled New workspace to the Add workspace dialog', async () => {
+    const onOpenAddWorkspace = vi.fn();
+    renderSidebar({ onOpenAddWorkspace, newWorkspaceLabeled: true });
+
+    const newButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="New workspace"]',
+    );
+    expect(newButton).not.toBeNull();
+    expect(newButton?.className).toBe(sidebarStyles.projectsHeaderNewWorkspace);
+    expect(newButton?.textContent).toBe('New workspace');
+    expect(
+      container.querySelector('button[aria-label="Add workspace"]'),
+    ).toBeNull();
+    await act(async () => click(newButton!));
+
+    expect(onOpenAddWorkspace).toHaveBeenCalledOnce();
+  });
+
+  it('hides the labeled New workspace entry in a locked workspace context', () => {
+    renderSidebar({
+      onOpenAddWorkspace: vi.fn(),
+      newWorkspaceLabeled: true,
+      lockedWorkspaceCwd: '/tmp/project',
+    });
+
+    expect(
+      container.querySelector('button[aria-label="New workspace"]'),
+    ).toBeNull();
   });
 
   it('keeps workspace navigation reachable outside workspace contexts', async () => {

@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 /// <reference types="vite/client" />
 
 import { base64ToBlob } from './base64.js';

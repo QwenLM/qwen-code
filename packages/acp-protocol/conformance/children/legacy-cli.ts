@@ -23,6 +23,7 @@ const legacyCli: ChildUnderTest = {
         security: { auth: { selectedType: 'openai' } },
         telemetry: { enabled: false },
         privacy: { usageStatisticsEnabled: false },
+        tools: { workflowsEnabled: true },
         hooks: {
           UserPromptSubmit: [
             { hooks: [{ type: 'command', command: promptHook }] },
@@ -56,6 +57,7 @@ const legacyCli: ChildUnderTest = {
         OPENAI_BASE_URL: modelBaseUrl,
         OPENAI_MODEL: 'fake-model',
         QWEN_CODE_MODELS_DEV_REFRESH: 'off',
+        QWEN_USAGE_STATISTICS_ENABLED: 'false',
       },
     };
   },
@@ -76,6 +78,12 @@ const legacyCli: ChildUnderTest = {
       name: 'video_gen',
       input: { operation: 'text', prompt },
     }),
+    promptLater: (input) => ({ name: 'cron_create', input: { ...input } }),
+    scheduleTask: (input) => ({
+      name: 'cron_create',
+      input: { ...input, durable: true, sessionMode: 'current' },
+    }),
+    giveTitle: (input) => ({ name: 'respond_in_schema', input }),
   },
   unsupported: {},
 };

@@ -6,6 +6,11 @@
 
 import type { ContextStatusRequests } from './families/context-status.js';
 import type {
+  GenerationNotifications,
+  GenerationRequests,
+} from './families/generation.js';
+import type { GoalNotifications, GoalRequests } from './families/goal.js';
+import type {
   HistoryNotifications,
   HistoryRequests,
 } from './families/history.js';
@@ -22,6 +27,7 @@ import type {
   ModeModelNotifications,
   ModeModelRequests,
 } from './families/mode-model.js';
+import type { TasksRequests, TasksRequestsToDaemon } from './families/tasks.js';
 import type {
   TurnControlNotifications,
   TurnControlRequests,
@@ -41,16 +47,22 @@ export interface DaemonToChildRequests
     ContextStatusRequests,
     ModeModelRequests,
     HistoryRequests,
-    McpRequests {}
+    McpRequests,
+    GenerationRequests,
+    TasksRequests,
+    GoalRequests {}
 export interface ChildToDaemonRequests
   extends TurnControlRequestsToDaemon,
-    McpRequestsToDaemon {}
+    McpRequestsToDaemon,
+    TasksRequestsToDaemon {}
 export interface ChildToDaemonNotifications
   extends LifecycleNotifications,
     TurnControlNotifications,
     ModeModelNotifications,
     HistoryNotifications,
-    McpNotifications {}
+    McpNotifications,
+    GenerationNotifications,
+    GoalNotifications {}
 
 export type ParamsOf<Map, M extends keyof Map> = Map[M] extends {
   params: infer P;

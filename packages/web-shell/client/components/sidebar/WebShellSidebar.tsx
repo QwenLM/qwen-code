@@ -903,6 +903,8 @@ interface WebShellSidebarProps {
    * registration is unavailable; locked workspaces hide the action separately.
    */
   onOpenAddWorkspace?: () => void;
+  /** Renders the workspace creation entry as a labeled header button. */
+  newWorkspaceLabeled?: boolean;
   workspaces?: DaemonWorkspaceCapability[];
   lockedWorkspaceCwd?: string;
   lockedWorkspace?: WebShellSidebarLockedWorkspace;
@@ -1137,6 +1139,7 @@ export function WebShellSidebar({
   onOpenGitWorktrees,
   onOpenPrConsole,
   onOpenAddWorkspace,
+  newWorkspaceLabeled,
   workspaces: providedWorkspaces,
   lockedWorkspaceCwd,
   lockedWorkspace: lockedWorkspaceOptions,
@@ -4451,6 +4454,7 @@ export function WebShellSidebar({
     navigation: useWebShellNavigation(),
     currentSessionId,
     currentSessionIdentity,
+    disconnected: connection.status === 'disconnected',
     handleLoadSession,
     lockedWorkspaceCwd,
     client: workspace.client,
@@ -6546,11 +6550,17 @@ export function WebShellSidebar({
   }, [connection.capabilities, workspace.capabilities, workspaces]);
 
   const navigationBase = useWebShellNavigation()?.basePath;
-  const { bundleAction, importAction, portableDialog } = usePortableSessions({
+  const { portableAction, importAction, portableDialog } = usePortableSessions({
     client: workspace.client,
     baseUrl: workspaceOrderScope,
     features: workspaceFeatures,
     workspaces: sidebarWorkspaces,
+    allowTransfer: !lockedWorkspaceCwd && sessionActionItems.has('move'),
+    getTransferredSessionOpener:
+      sessionActionsOptions?.getTransferredSessionOpener,
+    moveFollowStateRef,
+    getSessionIdentity,
+    onTransferred: currentSessionActive ? onSessionArchived : undefined,
     onOpenSession: handleLoadSession,
     onRefresh: sessionCatalogController.refreshWorkspace,
   });
@@ -6562,7 +6572,13 @@ export function WebShellSidebar({
         recent,
         touch,
         ambiguousId,
-      }: { recent?: boolean; touch?: boolean; ambiguousId?: boolean },
+        returnFocusEl,
+      }: {
+        recent?: boolean;
+        touch?: boolean;
+        ambiguousId?: boolean;
+        returnFocusEl?: HTMLElement | null;
+      },
     ) => {
       const items: SessionActionSheetItem[] = [];
       const branchAction = !standalone && getBranchAction(session);
@@ -6771,11 +6787,22 @@ export function WebShellSidebar({
         !standalone &&
         trusted &&
         !isLiveSession &&
-        !isScheduledTaskSession(session) &&
-        sessionActionItems.has('export')
+        !isScheduledTaskSession(session)
       ) {
-        const bundle = bundleAction(session, busy || running);
-        if (bundle) items.push(bundle);
+        if (!ambiguousId) {
+          const transfer = portableAction(
+            'transfer',
+            session,
+            busy || running || moveSubmitting,
+            () =>
+              touch ? (returnFocusEl ?? null) : groupMenuTriggerRef.current,
+          );
+          if (transfer) items.push(transfer);
+        }
+        if (sessionActionItems.has('export')) {
+          const bundle = portableAction('export', session, busy || running);
+          if (bundle) items.push(bundle);
+        }
       }
       const bindPrItem: SessionActionSheetItem | null =
         !standalone &&
@@ -6921,7 +6948,7 @@ export function WebShellSidebar({
       menuGroupsWorkspaceCwd,
       getMoveTargets,
       moveSubmitting,
-      bundleAction,
+      portableAction,
       canMutateSessionMetadata,
       handleBindPrFromMenu,
       buildAutofixMenuActions,
@@ -7503,6 +7530,11 @@ export function WebShellSidebar({
               ? styles.detailedRow
               : isMobileTwoLineRow && styles.sessionRowTwoLine,
             tree && tree.depth > 0 && styles.sessionTreeRow,
+            tree &&
+              (tree.depth > 0 || tree.childCount > 0) &&
+              !useActionSheet &&
+              !detailed &&
+              styles.compactTreeRow,
             session.isPinned && styles.pinnedSession,
             busy && styles.busySession,
           )}
@@ -9296,6 +9328,7 @@ export function WebShellSidebar({
       touch: true,
       recent: actionSheetTarget.recent,
       ambiguousId,
+      returnFocusEl: actionSheetTarget.returnFocusEl,
     });
     const showGroup = items.some((item) => item.id === 'group');
     const watch = describeSessionWatch(
@@ -10715,6 +10748,7 @@ export function WebShellSidebar({
                       renderSearchToggle(styles.projectsHeaderAction)}
                     {!channelView &&
                       !lockedWorkspaceCwd &&
+                      !newWorkspaceLabeled &&
                       onOpenAddWorkspace && (
                         <button
                           className={styles.projectsHeaderAction}
@@ -10728,6 +10762,22 @@ export function WebShellSidebar({
                         </button>
                       )}
                   </div>
+                  {!channelView &&
+                    !lockedWorkspaceCwd &&
+                    newWorkspaceLabeled &&
+                    onOpenAddWorkspace && (
+                      <button
+                        className={styles.projectsHeaderNewWorkspace}
+                        type="button"
+                        title={t('sidebar.newWorkspace')}
+                        data-add-workspace-trigger="true"
+                        aria-label={t('sidebar.newWorkspace')}
+                        onClick={onOpenAddWorkspace}
+                      >
+                        <PlusIcon />
+                        <span>{t('sidebar.newWorkspace')}</span>
+                      </button>
+                    )}
                 </div>
               )}
               {/* Managed 历史由外部 App Host 注入，不受本地 Workspaces

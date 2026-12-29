@@ -88,9 +88,13 @@ export function useTranscriptViewport(liveMessages: Message[], t: Translator) {
       range?.pageIds.flatMap((id) => state.pages.get(id)?.blocks ?? []) ?? [],
     [range?.pageIds, state.pages],
   );
+  const assumePriorConversation = range !== undefined;
   const messages = useMemo(
-    () => transcriptBlocksToLocalizedMessages(blocks, t),
-    [blocks, t],
+    () =>
+      transcriptBlocksToLocalizedMessages(blocks, t, false, {
+        assumePriorConversation,
+      }),
+    [assumePriorConversation, blocks, t],
   );
   const toolSources = useMemo(() => {
     const sources = new Map<string, string>();
