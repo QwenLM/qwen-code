@@ -3401,6 +3401,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'update.restarting': 'Restarting…',
   'update.readyTitle': (v) => `Update to v${v?.version} and restart`,
   'update.manualTitle': (v) => `Update to v${v?.version} (manual)`,
+  'update.adoptTitle': (v) => `Update to v${v?.version} (approval needed)`,
+  'update.retryTitle': (v) =>
+    v?.version ? `Retry update to v${v.version}` : 'Retry update',
+  'update.adoptButton': 'Allow and prepare update',
+  'update.adoptHint':
+    'After the update, Local Managed will use the runtime from Qwen’s versioned cache. Your original runtime will not be modified.',
   'update.manualHint':
     'This installation cannot be updated from the Web Shell. Update guidance:',
   'update.failed':

@@ -1013,6 +1013,7 @@ export interface DaemonUpdateStatus {
   currentVersion?: string;
   latestVersion?: string;
   canInstall: boolean;
+  canAdoptRuntime?: boolean;
   instructions?: string[];
   message?: string;
 }

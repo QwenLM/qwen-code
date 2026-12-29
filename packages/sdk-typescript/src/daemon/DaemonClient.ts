@@ -1783,11 +1783,13 @@ export class DaemonClient {
   }
 
   /** Download and verify the checked release without activating it. */
-  async prepareDaemonUpdate(): Promise<DaemonUpdateStatus> {
+  async prepareDaemonUpdate(options?: {
+    adoptRuntime: true;
+  }): Promise<DaemonUpdateStatus> {
     return await this.jsonRequest<DaemonUpdateStatus>(
       '/daemon/update/prepare',
       'POST /daemon/update/prepare',
-      { method: 'POST', body: {}, mode: 'rest' },
+      { method: 'POST', body: options ?? {}, mode: 'rest' },
     );
   }
 
