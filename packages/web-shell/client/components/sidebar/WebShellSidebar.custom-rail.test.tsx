@@ -289,6 +289,9 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     expect(
       container.querySelector('[data-web-shell-rail-settings]'),
     ).toBeNull();
+    expect(
+      container.querySelectorAll('[data-web-shell-settings-shortcut]'),
+    ).toHaveLength(1);
     const moreTrigger = container.querySelector<HTMLButtonElement>(
       '[data-web-shell-rail-more-trigger]',
     )!;
@@ -507,6 +510,9 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     expect(dock.querySelector('[data-testid="slot-primary"]')).not.toBeNull();
     expect(dock.querySelector('[data-testid="slot-actions"]')).not.toBeNull();
     expect(dock.querySelector('[data-web-shell-rail-settings]')).toBeNull();
+    expect(
+      dock.querySelectorAll('[data-web-shell-settings-shortcut]'),
+    ).toHaveLength(1);
 
     const expandedTrigger = dock.querySelector<HTMLButtonElement>(
       '[data-web-shell-rail-more-trigger]',

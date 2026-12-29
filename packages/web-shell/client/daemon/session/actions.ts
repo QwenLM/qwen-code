@@ -9,7 +9,7 @@ import {
   beginPendingEffortTimelineChange,
   beginPendingModelTimelineChange,
 } from './pending-timeline-change.js';
-import { hasTablePreview } from '../../utils/table-preview.js';
+import { hasPossibleTablePreview } from '../../utils/table-preview.js';
 import type { McpAppGeneratedUiInvalidation } from '../../mcpAppHostContext.js';
 import type {
   DaemonClient,
@@ -645,8 +645,8 @@ export function createDaemonSessionActions({
     // Workspace history stores plain text, so it cannot restore snapshot chips.
     if (
       options?.suppressInputHistory ||
-      hasTablePreview(text) ||
-      hasTablePreview(options?.submittedPrompt ?? '') ||
+      hasPossibleTablePreview(text) ||
+      hasPossibleTablePreview(options?.submittedPrompt ?? '') ||
       options?.inputAnnotations?.some(
         (annotation) => annotation?.reference?.kind === 'table-selection',
       )

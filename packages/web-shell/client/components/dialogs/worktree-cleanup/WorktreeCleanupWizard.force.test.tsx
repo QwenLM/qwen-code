@@ -128,7 +128,6 @@ function renderWizard(state: WorktreeWizardState) {
         <WorktreeCleanupWizard
           state={state}
           entryByPath={entryByPath}
-          protectedCount={2}
           onTogglePreviewPath={vi.fn()}
           onToggleForceOptIn={vi.fn()}
           onCancelPreview={vi.fn()}
@@ -156,25 +155,37 @@ describe('WorktreeCleanupWizard force flow', () => {
     renderWizard({
       stage: 'preview',
       targetPaths: [],
-      forceTargetPaths: [dirtyForceEntry.worktree.path],
+      forceTargetPaths: [
+        dirtyForceEntry.worktree.path,
+        lockedForceEntry.worktree.path,
+      ],
       forceConfirmed: false,
     });
     const confirm = container.querySelector<HTMLButtonElement>(
       '[data-testid="worktree-batch-confirm"]',
     )!;
     expect(confirm.disabled).toBe(true);
+    expect(confirm.textContent).toBe('Confirm removal (0)');
+    expect(container.textContent).toContain('Preview batch removal (2)');
 
     renderWizard({
       stage: 'preview',
       targetPaths: [],
-      forceTargetPaths: [dirtyForceEntry.worktree.path],
+      forceTargetPaths: [
+        dirtyForceEntry.worktree.path,
+        lockedForceEntry.worktree.path,
+      ],
       forceConfirmed: true,
     });
     const enabled = container.querySelector<HTMLButtonElement>(
       '[data-testid="worktree-batch-confirm"]',
     )!;
     expect(enabled.disabled).toBe(false);
-    expect(enabled.textContent).toBe('Confirm force removal (1)');
+    expect(enabled.textContent).toBe('Confirm force removal (2)');
+    expect(container.textContent).toContain('Preview batch removal (2)');
+    expect(container.textContent).not.toContain('excluded automatically');
+    expect(container.textContent).not.toContain('always skipped');
+    expect(container.textContent).not.toContain('Preview safe removal');
   });
 
   it('distinguishes force removals in running progress and summary while keeping refusal/skipped lists', () => {

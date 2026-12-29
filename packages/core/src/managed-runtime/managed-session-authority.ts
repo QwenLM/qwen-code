@@ -2059,11 +2059,38 @@ export class LocalManagedSessionAuthority {
                 (await store.read(previous.recordRef)).toString('utf8'),
               )
             : undefined;
+          const previousRecord = isManagedExtensionConfig(saved)
+            ? parseManagedConfigInstallRecord(saved)
+            : undefined;
+          let activeRecord:
+            | ReturnType<typeof parseManagedConfigInstallRecord>
+            | undefined;
+          if (previousRecord?.phase === 'failed') {
+            let cursor:
+              | ReturnType<typeof parseManagedConfigInstallRecord>
+              | undefined = previousRecord;
+            for (
+              let step = 0;
+              step < 4096 && cursor && cursor.phase !== 'active';
+              step++
+            ) {
+              if (!cursor.previousRecordRef) {
+                cursor = undefined;
+                break;
+              }
+              const prior = JSON.parse(
+                (await store.read(cursor.previousRecordRef)).toString('utf8'),
+              );
+              cursor = isManagedExtensionConfig(prior)
+                ? parseManagedConfigInstallRecord(prior)
+                : undefined;
+            }
+            if (cursor?.phase === 'active') activeRecord = cursor;
+          }
           assertManagedConfigInstallSuccessor(
-            isManagedExtensionConfig(saved)
-              ? parseManagedConfigInstallRecord(saved)
-              : undefined,
+            previousRecord,
             content,
+            activeRecord,
           );
           if (
             content.command.operationId !== command.commandId ||

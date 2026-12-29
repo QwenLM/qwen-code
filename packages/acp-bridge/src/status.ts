@@ -22,6 +22,7 @@ import type {
   WorkspaceMcpToolsResult,
 } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type { WorkspaceProvidersResult } from '@qwen-code/acp-protocol/child/families/mode-model.js';
+import type { WorkspaceSkillsResult } from '@qwen-code/acp-protocol/child/families/skills.js';
 import type { ServeWorkflowActionInput } from '@qwen-code/acp-protocol/child/families/tasks.js';
 
 export type {
@@ -81,6 +82,11 @@ export type {
   ServeWorkspaceProviderStatus,
   SessionModelUsage,
 } from '@qwen-code/acp-protocol/child/families/mode-model.js';
+export type {
+  ServeSessionResourcesStatus,
+  ServeSkillLevel,
+  ServeWorkspaceSkillStatus,
+} from '@qwen-code/acp-protocol/child/families/skills.js';
 export type {
   ServeSavedWorkflowMeta,
   ServeSessionAgentTaskStatus,
@@ -253,26 +259,6 @@ export interface ServeWorkspaceMcpResourcesStatus
   runtimeEpoch?: number;
 }
 
-export type ServeSkillLevel = 'project' | 'user' | 'extension' | 'bundled';
-
-export interface ServeWorkspaceSkillStatus extends ServeStatusCell {
-  kind: 'skill';
-  name: string;
-  description: string;
-  level: ServeSkillLevel;
-  modelInvocable: boolean;
-  disabledReason?: 'hard' | 'default' | 'inactive_extension';
-  lockedScope?: 'system' | 'user' | 'systemDefaults';
-  userInvocable?: false;
-  installedPath?: string;
-  argumentHint?: string;
-  model?: string;
-  /** Canonical name of the extension that provides this skill. */
-  extensionName?: string;
-  /** Localized presentation name; never use as an extension identity. */
-  extensionDisplayName?: string;
-}
-
 export interface ServeWorkspaceSkillsRefreshResult {
   sessionsRefreshed: number;
   sessionsFailed: number;
@@ -283,13 +269,8 @@ export interface ServeWorkspaceSkillsRefreshResult {
 
 export type ServeWorkspaceSkillsRefreshReason = 'settings' | 'content' | 'all';
 
-export interface ServeWorkspaceSkillsStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  workspaceCwd: string;
-  initialized: boolean;
+export interface ServeWorkspaceSkillsStatus extends WorkspaceSkillsResult {
   runtimeEpoch?: number;
-  skills: ServeWorkspaceSkillStatus[];
-  errors?: ServeStatusCell[];
   /** Daemon observation metadata; omitted by direct runtime/config reads. */
   snapshot?: {
     observedAt: number;
@@ -297,27 +278,6 @@ export interface ServeWorkspaceSkillsStatus {
     stale: boolean;
     refreshing: boolean;
   };
-}
-
-/**
- * Sanitized Skill and MCP snapshots built from one live session's Config.
- * The nested workspace status envelopes are reused intentionally so their
- * loading, error, discovery, and compatibility fields remain identical.
- */
-export interface ServeSessionResourcesStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  sessionId: string;
-  workspaceCwd: string;
-  skills: ServeWorkspaceSkillsStatus;
-  /**
-   * Session-scoped MCP snapshot. Status, discovery, and accounting come from
-   * the selected session's manager; workspace-owned pool, budget, and
-   * discovery-error enrichments are absent. The name-keyed `hasOAuthTokens`,
-   * `requiresAuth`, `authenticationState`, and `authenticationError` fields
-   * are always absent; consumers must not treat their absence as a negative
-   * authentication state.
-   */
-  mcp: ServeWorkspaceMcpStatus;
 }
 
 export type ServeWorkspaceNewSessionModelMode =

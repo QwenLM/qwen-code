@@ -97,7 +97,26 @@ export interface WorkspaceGitHubCredentialStatus {
   localGhFallbackEnabled: boolean;
 }
 
-export interface WorkspaceGitReadClient {
+export type ControlRequest =
+  | import('./git/index/CommitChanges').Request
+  | import('./git/refs/BranchesRemotes').Request;
+export type ControlResult =
+  | import('./git/index/CommitChanges').Result
+  | import('./git/refs/BranchesRemotes').Result;
+export type Preview = { operation: 'preview' | 'refs' };
+
+export interface WorkspaceGitControls {
+  previewWorkspaceGit?(
+    request: Extract<ControlRequest, Preview>,
+    signal: AbortSignal,
+  ): Promise<Extract<ControlResult, Preview>>;
+  mutateWorkspaceGit?(
+    request: Exclude<ControlRequest, Preview>,
+    signal: AbortSignal,
+  ): Promise<Exclude<ControlResult, Preview>>;
+}
+
+export interface WorkspaceGitReadClient extends WorkspaceGitControls {
   inspectWorkspaceGit?(
     request: InspectRequest,
     signal?: AbortSignal,
