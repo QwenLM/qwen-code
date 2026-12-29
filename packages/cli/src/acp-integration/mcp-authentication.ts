@@ -54,7 +54,11 @@ export function workspaceMcpClearResponse(
   };
 }
 
-function startMcpAuthentication(serverName: string, server: MCPServerConfig) {
+function startMcpAuthentication(
+  serverName: string,
+  server: MCPServerConfig,
+  signal: AbortSignal,
+) {
   const events = new EventEmitter();
   const messages: string[] = [];
   events.on(OAUTH_DISPLAY_MESSAGE_EVENT, (message: unknown) => {
@@ -90,6 +94,7 @@ function startMcpAuthentication(serverName: string, server: MCPServerConfig) {
       server.oauth ?? { enabled: false },
       server.httpUrl ?? server.url,
       events,
+      signal,
     )
     .catch((error: unknown) => {
       rejectStarted(error);
@@ -105,6 +110,7 @@ type AuthenticationPhase =
 interface AuthenticationAttempt {
   id: string;
   endpointId?: string;
+  controller: AbortController;
   started: Promise<McpAuthenticationStart>;
   phase: AuthenticationPhase;
 }
@@ -206,19 +212,25 @@ export class McpAuthentication {
     const current = this.attempts.get(key);
     if (current && isPending(current.phase.state)) return current;
 
-    const { started, completed } = startMcpAuthentication(serverName, server);
+    // A timed-out start can still finish until it is replaced.
+    current?.controller.abort();
+    const controller = new AbortController();
+    const { signal } = controller;
+    const { started, completed } = startMcpAuthentication(
+      serverName,
+      server,
+      signal,
+    );
     const attempt: AuthenticationAttempt = {
       id: randomUUID(),
       endpointId: mcpEndpointId(server),
+      controller,
       started,
       phase: { state: 'authorizing' },
     };
     this.attempts.set(key, attempt);
-    const isAuthorizing = () =>
-      this.attempts.get(key) === attempt &&
-      attempt.phase.state === 'authorizing';
     const fail = (error: unknown) => {
-      if (!isAuthorizing()) return;
+      if (signal.aborted || attempt.phase.state !== 'authorizing') return;
       attempt.phase = {
         state: 'failed',
         error: error instanceof Error ? error.message : String(error),
@@ -231,12 +243,11 @@ export class McpAuthentication {
     // Without this, a start that timed out would answer every later login.
     void started.catch(fail);
     void completed.then(async () => {
-      // The user can still finish a login whose start took too long.
-      if (this.attempts.get(key) !== attempt) return;
+      if (signal.aborted) return;
       const synchronizing = { state: 'synchronizing' as const };
       attempt.phase = synchronizing;
       const isCurrent = () =>
-        this.attempts.get(key) === attempt && attempt.phase === synchronizing;
+        !signal.aborted && attempt.phase === synchronizing;
       try {
         await synchronize(isCurrent);
       } catch (error) {
@@ -277,13 +288,16 @@ export class McpAuthentication {
     ) {
       return { changed };
     }
-    if (current?.phase.state === 'synchronizing') {
-      current.phase = {
-        state: 'failed',
-        error: 'MCP OAuth authentication was cleared',
-      };
-    } else if (current && !isPending(current.phase.state)) {
-      this.attempts.delete(key);
+    if (current && current === previous) {
+      if (current.phase.state === 'synchronizing') {
+        current.phase = {
+          state: 'failed',
+          error: 'MCP OAuth authentication was cleared',
+        };
+      } else if (!isPending(current.phase.state)) {
+        current.controller.abort();
+        this.attempts.delete(key);
+      }
     }
     await disconnect();
     return { changed, endpointId: mcpEndpointId(server) };

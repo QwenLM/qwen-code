@@ -345,6 +345,7 @@ export class OAuthUtils {
    */
   static async discoverOAuthConfig(
     serverUrl: string,
+    signal?: AbortSignal,
   ): Promise<MCPOAuthConfig | null> {
     try {
       // First try standard root-based discovery
@@ -353,6 +354,7 @@ export class OAuthUtils {
       // Try to get the protected resource metadata at root
       let resourceMetadata = await this.fetchProtectedResourceMetadata(
         wellKnownUrls.protectedResource,
+        signal,
       );
 
       // If root discovery fails and we have a path, try path-based discovery
@@ -362,6 +364,7 @@ export class OAuthUtils {
           const pathBasedUrls = this.buildWellKnownUrls(serverUrl, true);
           resourceMetadata = await this.fetchProtectedResourceMetadata(
             pathBasedUrls.protectedResource,
+            signal,
           );
         }
       }
@@ -370,7 +373,7 @@ export class OAuthUtils {
         // Use the first authorization server
         const authServerUrl = resourceMetadata.authorization_servers[0];
         const authServerMetadata =
-          await this.discoverAuthorizationServerMetadata(authServerUrl);
+          await this.discoverAuthorizationServerMetadata(authServerUrl, signal);
 
         if (authServerMetadata) {
           const config = this.metadataToOAuthConfig(authServerMetadata);
@@ -390,8 +393,10 @@ export class OAuthUtils {
 
       // Fallback: try well-known endpoints at the base URL
       debugLogger.debug(`Trying OAuth discovery fallback at ${serverUrl}`);
-      const authServerMetadata =
-        await this.discoverAuthorizationServerMetadata(serverUrl);
+      const authServerMetadata = await this.discoverAuthorizationServerMetadata(
+        serverUrl,
+        signal,
+      );
 
       if (authServerMetadata) {
         const config = this.metadataToOAuthConfig(authServerMetadata);
@@ -436,6 +441,7 @@ export class OAuthUtils {
    */
   static async discoverOAuthFromWWWAuthenticate(
     wwwAuthenticate: string,
+    signal?: AbortSignal,
   ): Promise<MCPOAuthConfig | null> {
     const resourceMetadataUri =
       this.parseWWWAuthenticateHeader(wwwAuthenticate);
@@ -443,15 +449,19 @@ export class OAuthUtils {
       return null;
     }
 
-    const resourceMetadata =
-      await this.fetchProtectedResourceMetadata(resourceMetadataUri);
+    const resourceMetadata = await this.fetchProtectedResourceMetadata(
+      resourceMetadataUri,
+      signal,
+    );
     if (!resourceMetadata?.authorization_servers?.length) {
       return null;
     }
 
     const authServerUrl = resourceMetadata.authorization_servers[0];
-    const authServerMetadata =
-      await this.discoverAuthorizationServerMetadata(authServerUrl);
+    const authServerMetadata = await this.discoverAuthorizationServerMetadata(
+      authServerUrl,
+      signal,
+    );
 
     if (authServerMetadata) {
       const config = this.metadataToOAuthConfig(authServerMetadata);

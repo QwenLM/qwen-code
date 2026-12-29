@@ -9,6 +9,7 @@ import * as crypto from 'node:crypto';
 import { URL } from 'node:url';
 import type { EventEmitter } from 'node:events';
 import { Storage } from '../config/storage.js';
+import { raceWithAbort } from '../utils/race-with-abort.js';
 import { openBrowserSecurely } from '../utils/secure-browser-launcher.js';
 import type { OAuthCredentials, OAuthToken } from './token-storage/types.js';
 import { MCPOAuthTokenStorage } from './oauth-token-storage.js';
@@ -620,6 +621,7 @@ export class MCPOAuthProvider {
   private async registerClient(
     registrationUrl: string,
     config: MCPOAuthConfig,
+    signal?: AbortSignal,
   ): Promise<OAuthClientRegistrationResponse> {
     const redirectUri =
       config.redirectUri ||
@@ -641,6 +643,7 @@ export class MCPOAuthProvider {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(registrationRequest),
+      signal,
     });
 
     if (!response.ok) {
@@ -651,19 +654,6 @@ export class MCPOAuthProvider {
     }
 
     return (await response.json()) as OAuthClientRegistrationResponse;
-  }
-
-  /**
-   * Discover OAuth configuration from an MCP server URL.
-   *
-   * @param mcpServerUrl The MCP server URL
-   * @returns OAuth configuration if discovered, null otherwise
-   */
-  private async discoverOAuthFromMCPServer(
-    mcpServerUrl: string,
-  ): Promise<MCPOAuthConfig | null> {
-    // Use the full URL with path preserved for OAuth discovery
-    return OAuthUtils.discoverOAuthConfig(mcpServerUrl);
   }
 
   /**
@@ -695,7 +685,9 @@ export class MCPOAuthProvider {
   private async startCallbackServer(
     expectedState: string,
     binding: CallbackBinding,
+    signal?: AbortSignal,
   ): Promise<CallbackServerHandle> {
+    signal?.throwIfAborted();
     // Supersede any previously active callback server immediately so the old
     // flow rejects instead of hanging forever, and wait for its listening fd to
     // close before re-binding the same port.
@@ -709,6 +701,7 @@ export class MCPOAuthProvider {
 
     const bindServer = (portToTry: number): Promise<CallbackServerHandle> =>
       new Promise((resolveBind, rejectBind) => {
+        signal?.throwIfAborted();
         let settled = false;
         let bound = false;
         let boundPort = portToTry;
@@ -849,12 +842,15 @@ export class MCPOAuthProvider {
         server.listen({ port: portToTry, host: binding.bindHost }, () => {
           bound = true;
           settleBind();
-          if (generation !== activeCallbackGeneration) {
+          if (signal?.aborted || generation !== activeCallbackGeneration) {
+            clearActiveCallback(server);
             closeServerQuietly(server);
             rejectBind(
-              new Error(
-                'OAuth authentication was superseded by a newer authentication attempt',
-              ),
+              signal?.aborted
+                ? signal.reason
+                : new Error(
+                    'OAuth authentication was superseded by a newer authentication attempt',
+                  ),
             );
             return;
           }
@@ -1039,6 +1035,7 @@ export class MCPOAuthProvider {
     code: string,
     codeVerifier: string,
     mcpServerUrl?: string,
+    signal?: AbortSignal,
   ): Promise<OAuthTokenResponse> {
     const redirectUri =
       config.redirectUri ||
@@ -1083,6 +1080,7 @@ export class MCPOAuthProvider {
         Accept: 'application/json, application/x-www-form-urlencoded',
       },
       body: params.toString(),
+      signal,
     });
 
     const responseText = await response.text();
@@ -1289,7 +1287,8 @@ export class MCPOAuthProvider {
    * @param serverName The name of the MCP server
    * @param config OAuth configuration
    * @param mcpServerUrl Optional MCP server URL for OAuth discovery
-   * @param messageHandler Optional handler for displaying user-facing messages
+   * @param events Optional emitter for user-facing messages and the login URL
+   * @param signal Optional cancellation when this login attempt is replaced
    * @returns The obtained OAuth token
    */
   async authenticate(
@@ -1297,7 +1296,9 @@ export class MCPOAuthProvider {
     config: MCPOAuthConfig,
     mcpServerUrl?: string,
     events?: EventEmitter,
+    signal?: AbortSignal,
   ): Promise<OAuthToken> {
+    signal?.throwIfAborted();
     // Helper function to display messages through handler or fallback to debugLogger
     const displayMessage = (message: OAuthDisplayPayload) => {
       if (events) {
@@ -1330,6 +1331,7 @@ export class MCPOAuthProvider {
         const response = await fetch(mcpServerUrl, {
           method: 'HEAD',
           headers,
+          signal,
         });
 
         if (response.status === 401 || response.status === 307) {
@@ -1339,6 +1341,7 @@ export class MCPOAuthProvider {
             const discoveredConfig =
               await OAuthUtils.discoverOAuthFromWWWAuthenticate(
                 wwwAuthenticate,
+                signal,
               );
             if (discoveredConfig) {
               // Merge discovered config with existing config, preserving clientId and clientSecret
@@ -1358,6 +1361,7 @@ export class MCPOAuthProvider {
           }
         }
       } catch (error) {
+        signal?.throwIfAborted();
         debugLogger.debug(
           `Failed to check endpoint for authentication requirements: ${getErrorMessage(error)}`,
         );
@@ -1365,8 +1369,11 @@ export class MCPOAuthProvider {
 
       // If we still don't have OAuth config, try the standard discovery
       if (!effectiveConfig.authorizationUrl) {
-        const discoveredConfig =
-          await this.discoverOAuthFromMCPServer(mcpServerUrl);
+        const discoveredConfig = await OAuthUtils.discoverOAuthConfig(
+          mcpServerUrl,
+          signal,
+        );
+        signal?.throwIfAborted();
         if (discoveredConfig) {
           // Merge discovered config with existing config, preserving clientId and clientSecret
           effectiveConfig = {
@@ -1411,6 +1418,7 @@ export class MCPOAuthProvider {
     const callbackServer = await this.startCallbackServer(
       pkceParams.state,
       callbackBinding,
+      signal,
     );
 
     let code: string;
@@ -1433,7 +1441,11 @@ export class MCPOAuthProvider {
 
           // Get the authorization server metadata for registration
           const authServerMetadata =
-            await OAuthUtils.discoverAuthorizationServerMetadata(serverUrl);
+            await OAuthUtils.discoverAuthorizationServerMetadata(
+              serverUrl,
+              signal,
+            );
+          signal?.throwIfAborted();
 
           if (!authServerMetadata) {
             throw new Error(
@@ -1448,6 +1460,7 @@ export class MCPOAuthProvider {
           const clientRegistration = await this.registerClient(
             registrationUrl,
             effectiveConfig,
+            signal,
           );
 
           effectiveConfig.clientId = clientRegistration.client_id;
@@ -1474,6 +1487,7 @@ export class MCPOAuthProvider {
         );
       }
 
+      signal?.throwIfAborted();
       if (callbackServer.isActive()) {
         // The user's 5-minute window starts now, not at bind: discovery and
         // dynamic registration above must not consume it.
@@ -1503,8 +1517,9 @@ export class MCPOAuthProvider {
 
         // Open browser securely
         try {
-          await openBrowserSecurely(authUrl);
+          await raceWithAbort(signal, () => openBrowserSecurely(authUrl));
         } catch (error) {
+          signal?.throwIfAborted();
           debugLogger.warn(
             `Failed to open browser automatically: ${getErrorMessage(error)}`,
           );
@@ -1512,7 +1527,10 @@ export class MCPOAuthProvider {
       }
 
       // Wait for callback
-      ({ code } = await callbackServer.waitForCallback);
+      ({ code } = await raceWithAbort(
+        signal,
+        () => callbackServer.waitForCallback,
+      ));
     } finally {
       callbackServer.close();
     }
@@ -1527,6 +1545,7 @@ export class MCPOAuthProvider {
       code,
       pkceParams.codeVerifier,
       mcpServerUrl,
+      signal,
     );
 
     // Convert to our token format
@@ -1548,15 +1567,17 @@ export class MCPOAuthProvider {
 
     // Save token
     try {
-      await withRefreshLockIfAvailable(() =>
-        this.tokenStorage.saveToken(
+      signal?.throwIfAborted();
+      await withRefreshLockIfAvailable(() => {
+        signal?.throwIfAborted();
+        return this.tokenStorage.saveToken(
           serverName,
           token,
           effectiveConfig.clientId,
           effectiveConfig.tokenUrl,
           mcpServerUrl,
-        ),
-      );
+        );
+      });
       debugLogger.debug('✓ Authentication successful! Token saved.');
 
       // Verify token was saved

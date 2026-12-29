@@ -106,12 +106,17 @@ describe('a login that does not provide a URL in time', () => {
   const server = { httpUrl: endpoint } as MCPServerConfig;
   type Login = Awaited<ReturnType<MCPOAuthProvider['authenticate']>>;
   let finish: Array<(login: Login) => void>;
+  let signals: Array<AbortSignal | undefined>;
 
   beforeEach(() => {
     vi.useFakeTimers();
     finish = [];
+    signals = [];
     vi.spyOn(MCPOAuthProvider.prototype, 'authenticate').mockImplementation(
-      () => new Promise((resolve) => finish.push(resolve)),
+      (_name, _config, _url, _events, signal?: AbortSignal) => {
+        signals.push(signal);
+        return new Promise((resolve) => finish.push(resolve));
+      },
     );
   });
 
@@ -141,10 +146,13 @@ describe('a login that does not provide a URL in time', () => {
     expect(logins.getStatus(serverName, server)).toMatchObject({
       authenticationState: 'failed',
     });
+    expect(signals[0]?.aborted).toBe(false);
 
     const second = logins.start(serverName, server, vi.fn());
     second.started.catch(() => {});
     expect(second.id).not.toBe(first.id);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[1]?.aborted).toBe(false);
     expect(logins.getOutcomes([second.id])).toEqual([
       { id: second.id, state: 'pending' },
     ]);
@@ -169,6 +177,66 @@ describe('a login that does not provide a URL in time', () => {
     expect(synchronize).not.toHaveBeenCalled();
     expect(logins.getStatus(serverName, server)).toEqual({
       authenticationState: 'pending',
+    });
+  });
+
+  it('only cancels the timed-out attempt when its own endpoint is retried', async () => {
+    const logins = new McpAuthentication();
+    await timeOut(logins);
+    const other = { url: 'https://other.example.test/sse' } as MCPServerConfig;
+    logins.start(serverName, other, vi.fn()).started.catch(() => {});
+    expect(signals[0]?.aborted).toBe(false);
+
+    logins.start(serverName, server, vi.fn()).started.catch(() => {});
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[1]?.aborted).toBe(false);
+  });
+
+  it('cancels a timed-out attempt when clearing its saved login', async () => {
+    vi.spyOn(
+      MCPOAuthProvider.prototype,
+      'revokeAndClearCredentialsForEndpoint',
+    ).mockResolvedValue(true);
+    const logins = new McpAuthentication();
+    await timeOut(logins);
+
+    await expect(logins.clear(serverName, server, vi.fn())).resolves.toEqual({
+      changed: true,
+      endpointId,
+    });
+    expect(signals[0]?.aborted).toBe(true);
+    expect(logins.getStatus(serverName, server)).toEqual({});
+  });
+
+  it('keeps a later timed-out login when an earlier clear finishes', async () => {
+    const logins = new McpAuthentication();
+    await timeOut(logins);
+    let finishClear!: (changed: boolean) => void;
+    vi.spyOn(
+      MCPOAuthProvider.prototype,
+      'revokeAndClearCredentialsForEndpoint',
+    ).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishClear = resolve;
+        }),
+    );
+    const clearing = logins.clear(serverName, server, vi.fn());
+
+    const synchronize = vi.fn(async () => {});
+    const retry = await timeOut(logins, synchronize);
+    finishClear(true);
+    await expect(clearing).resolves.toEqual({ changed: true, endpointId });
+    expect(signals[1]?.aborted).toBe(false);
+    expect(logins.getOutcomes([retry.id])).toEqual([
+      { id: retry.id, state: 'failed' },
+    ]);
+
+    finish[1]!(credential.token);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(synchronize).toHaveBeenCalledTimes(1);
+    expect(logins.getStatus(serverName, server)).toEqual({
+      authenticationState: 'succeeded',
     });
   });
 });
