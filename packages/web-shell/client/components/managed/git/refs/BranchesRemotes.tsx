@@ -133,6 +133,8 @@ function Panel({
       button.focus();
   };
 
+  const latest = useRef({ call, gitOperations });
+  latest.current = { call, gitOperations };
   async function load(change?: Change) {
     if (pending.current || (!change && !gitOperations.includes('refs'))) return;
     const controller = new AbortController();
@@ -170,8 +172,11 @@ function Panel({
           setUrl('');
         }
       }
-      if (!gitOperations.includes('refs')) return;
-      const reply = await call({ ...locator, operation: 'refs' }, signal);
+      if (!latest.current.gitOperations.includes('refs')) return;
+      const reply = await latest.current.call(
+        { ...locator, operation: 'refs' },
+        signal,
+      );
       if (
         reply.operation !== 'refs' ||
         reply.data.v !== 1 ||

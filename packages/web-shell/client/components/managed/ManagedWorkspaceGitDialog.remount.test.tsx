@@ -243,4 +243,72 @@ describe('ManagedWorkspaceGitDialog session target remount boundaries', () => {
     expect(previewCallsAfterRestore).toBe(previewCallsWhileRevoked);
     expect(byText('Re-check permission')).toBeDefined();
   });
+
+  it('skips post-write preview read while grants are narrowed instead of falsely marking scope revoked', async () => {
+    let serverAllowsPreview = true;
+    const { client, previewWorkspaceGit, mutateWorkspaceGit } = baseClient(
+      async () => {
+        if (!serverAllowsPreview)
+          throw Object.assign(new Error('forbidden'), { status: 403 });
+        return {
+          operation: 'preview',
+          data: {
+            v: 1,
+            target: 'bound',
+            previewId: 'p',
+            head,
+            stagedPatch: '',
+            files: [
+              { path: 'a.txt', version: 'v', staged: false, unstaged: true },
+            ],
+          },
+        };
+      },
+    );
+    let resolveWrite!: (value: unknown) => void;
+    mutateWorkspaceGit.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveWrite = resolve;
+        }),
+    );
+    const ops = ['preview', 'stage'];
+    await render(client, worktree, ops);
+    await act(async () => tab()!.click());
+    await vi.waitFor(() =>
+      expect(
+        portal.querySelector('button[aria-label="Stage a.txt"]'),
+      ).not.toBeNull(),
+    );
+    await act(async () =>
+      (
+        portal.querySelector(
+          'button[aria-label="Stage a.txt"]',
+        ) as HTMLButtonElement
+      ).click(),
+    );
+    expect(previewWorkspaceGit).toHaveBeenCalledTimes(1);
+
+    serverAllowsPreview = false;
+    await render(client, undefined, undefined);
+    await act(async () => {
+      resolveWrite({ operation: 'stage', data: { v: 1, head } });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(previewWorkspaceGit).toHaveBeenCalledTimes(1);
+
+    serverAllowsPreview = true;
+    await render(client, worktree, ops);
+    await act(async () => {
+      const t = tab();
+      if (t && t.getAttribute('aria-pressed') !== 'true') t.click();
+    });
+    await vi.waitFor(() =>
+      expect(
+        portal.querySelector('button[aria-label="Stage a.txt"]'),
+      ).not.toBeNull(),
+    );
+    expect(byText('Re-check permission')).toBeUndefined();
+  });
 });

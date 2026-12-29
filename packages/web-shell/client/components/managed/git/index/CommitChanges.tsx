@@ -112,6 +112,8 @@ function Checkout({
   const [confirmed, setConfirmed] = useState(false);
   const refresh = useRef<HTMLButtonElement>(null);
   const pending = useRef<AbortController | null>(null);
+  const latest = useRef({ call, gitOperations });
+  latest.current = { call, gitOperations };
   async function load(change?: Change) {
     if (pending.current || (!change && !gitOperations.includes('preview')))
       return;
@@ -150,8 +152,11 @@ function Checkout({
           setDraft(undefined);
         }
       }
-      if (!gitOperations.includes('preview')) return;
-      const reply = await call({ ...locator, operation: 'preview' }, signal);
+      if (!latest.current.gitOperations.includes('preview')) return;
+      const reply = await latest.current.call(
+        { ...locator, operation: 'preview' },
+        signal,
+      );
       if (signal.aborted) return;
       if (
         reply.operation !== 'preview' ||
