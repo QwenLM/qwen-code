@@ -353,6 +353,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.result.emptyStream': 'مخرجات فارغة (0 بايت)',
   'managed.result.close': 'إغلاق المخرجات',
   'managed.result.refresh': 'تحديث المخرجات',
+  'managed.result.catalog.itemId': 'معرّف العنصر',
+  'managed.result.catalog.turnId': 'معرّف الدور',
+  'managed.result.catalog.reasonCode': 'رمز السبب',
+  'managed.result.catalog.stdoutArtifact': 'أثر stdout موجود',
+  'managed.result.catalog.noStdoutArtifact': 'لا يوجد أثر stdout',
   // `المخرجات` is already the panel title (`environment.artifacts`), so reuse
   // the `workflow.deliverables.title` term to keep the two headings apart.
   'managed.deliverables.groupDeliverables': (v) =>
@@ -1068,6 +1073,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'approval.option.rejectOnce': 'رفض',
   'approval.option.allowAllEdits': 'السماح بجميع التعديلات',
   'approval.option.allowAlwaysProject': 'السماح دائمًا في هذا المشروع',
+  'approval.option.sessionWorkspace':
+    'السماح بالوصول إلى مساحة العمل هذه خلال الجلسة',
+  'approval.option.sessionDirectory':
+    'السماح بالوصول إلى هذا المجلد خلال الجلسة',
   'approval.option.allowAlwaysUser': 'السماح دائمًا لهذا المستخدم',
   'approval.option.allowAlwaysServer': 'السماح دائمًا لهذا الخادم',
   'approval.option.allowAlwaysTool': 'السماح دائمًا لهذه الأداة',
@@ -3157,6 +3166,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'queue.insertTip': 'إدراج في الدور الحالي',
   'queue.insertCommandDisabled': 'لا يمكن إدراج الأوامر في منتصف الدور',
   'queue.sendNow': 'إرسال الآن',
+  'queue.sendingNow': 'جارٍ الإرسال...',
+  'queue.sendNowPending':
+    'تم طلب الإرسال الآن — بانتظار أن تصبح الخطوة الحالية جاهزة للاستلام.',
   'queue.sendNowTip':
     'أرسِل الرسائل المنتظرة الآن مع إيقاف رد النموذج الحالي ما لم يبدأ استدعاء أداة؛ تنتهي الأدوات الجارية أولًا',
   'queue.sendNowFailed': 'فشل إرسال الرسائل المنتظرة الآن',
@@ -3906,8 +3918,28 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'plan.toggle.on': 'التخطيط قبل التنفيذ',
   'plan.toggle.off': (v) =>
     `جارٍ التخطيط؛ التنفيذ بوضع ${v?.['mode'] ?? ''} بعد الموافقة. انقر للخروج من التخطيط.`,
+  'toolName.exit_plan_mode': 'تأكيد تنفيذ الخطة',
   'approval.option.executePlan': (v) =>
     `الموافقة والتنفيذ · ${v?.['mode'] ?? ''}`,
+  'approval.option.executeHere': (v) =>
+    `التنفيذ في هذه الجلسة · ${v?.['mode'] ?? ''}`,
+  'approval.option.executeHereShort': 'التنفيذ في هذه الجلسة',
+  'approval.planSubSessionFailed':
+    'تعذّر تأكيد بدء الجلسة الفرعية. تحقّق من نتيجة الأداة قبل إعادة المحاولة.',
+  'approval.option.executeInSubSession': (v) =>
+    `التنفيذ في جلسة فرعية جديدة (الخطة فقط) · ${v?.['mode'] ?? ''}`,
+  'approval.option.executeInSubSessionShort': 'التنفيذ في جلسة فرعية جديدة',
+  'approval.plan.hereDescription':
+    'الاحتفاظ بسياق التخطيط وإنهاء وضع التخطيط هنا',
+  'approval.plan.subSessionDescription':
+    'نقل الخطة فقط وإبقاء هذه الجلسة في وضع التخطيط',
+  'approval.plan.chooseDestination': 'اختيار وجهة التنفيذ',
+  'approval.plan.chooseMode': 'وضع الموافقة على التنفيذ',
+  'approval.plan.chooseModel': 'النموذج ومستوى التفكير',
+  'approval.plan.switchedToSubSession':
+    'تم التبديل تلقائيًا إلى جلسة فرعية جديدة للحفاظ على نموذج الجلسة الحالية.',
+  'approval.plan.resetModel': 'إعادة ضبط',
+  'approval.plan.noReasoning': 'غير مدعوم',
   'mode.label.plan': 'التخطيط',
   'mode.label.default': 'طلب الموافقة',
   'mode.label.auto-edit': 'تعديل تلقائي',
@@ -3981,14 +4013,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'reasoning.options': 'الخيارات',
   'reasoning.thinking': 'التفكير',
   'reasoning.thinkingOff': 'إيقاف التفكير',
-  'reasoning.effort': 'الجهد',
-  'reasoning.effort.none': 'إيقاف',
-  'reasoning.effort.default': 'تشغيل',
-  'reasoning.effort.low': 'منخفض',
-  'reasoning.effort.medium': 'متوسط',
-  'reasoning.effort.high': 'مرتفع',
-  'reasoning.effort.xhigh': 'فائق الارتفاع',
-  'reasoning.effort.max': 'الأقصى',
   'reasoning.updateFailed': 'فشل تحديث خيارات الاستدلال',
   'model.setFast': 'تعيين النموذج السريع',
   'model.setVoice': 'تعيين نموذج الصوت',
@@ -4725,6 +4749,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channels.platform.name.dingtalk': 'DingTalk',
   'channels.platform.name.feishu': 'Feishu',
   'channels.platform.name.wecom': 'WeCom',
+  'channels.platform.name.generic-webhook': 'Generic Webhook',
   'channels.method.title': (v) => `اختيار اتصال ${v?.['platform'] ?? 'القناة'}`,
   'channels.method.description': (v) =>
     `اختر كيفية اتصال هذه القناة بـ ${v?.['platform'] ?? 'المنصة'}.`,
@@ -5606,6 +5631,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'تجاهل المسودة؛ الإبقاء على الإصدارات المحفوظة',
   'managed.install.discarded':
     'تم تجاهل المسودة. تبقى أي مراجعات محفوظة للحزم أو الإعدادات متاحة في مساحة العمل هذه.',
+  'restartRecovery.interrupted': 'تمت المقاطعة',
   'restartRecovery.dismiss': 'تجاهل',
   'restartRecovery.circuitBroken':
     'توقف الاستئناف التلقائي بعد تكرار الأعطال. راجع المهمة قبل المتابعة أو التجاهل.',

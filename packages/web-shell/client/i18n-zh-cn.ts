@@ -44,6 +44,7 @@ import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-
 import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_ZH } from './components/dialogs/daemon-cleanup-messages.js';
+import { DAEMON_LOGS_MESSAGES_ZH } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_ZH } from './typography/font-scale-messages.js';
 import { CHAT_NOISE_MODE_MESSAGES_ZH } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH } from './components/dialogs/workspace-hooks-messages.js';
@@ -453,6 +454,11 @@ export const ZH: Messages = {
   'managed.result.emptyStream': '空输出（0 字节）',
   'managed.result.close': '关闭输出',
   'managed.result.refresh': '刷新输出',
+  'managed.result.catalog.itemId': '条目 ID',
+  'managed.result.catalog.turnId': '轮次 ID',
+  'managed.result.catalog.reasonCode': '原因代码',
+  'managed.result.catalog.stdoutArtifact': '含 stdout 产物',
+  'managed.result.catalog.noStdoutArtifact': '无 stdout 产物',
   'managed.phase.created': '已创建',
   'managed.creationSkillsFromSettings':
     '技能页面中已启用的 Skills 会用于新建 Managed 会话。已有会话保留创建时的 Skills。',
@@ -702,6 +708,16 @@ export const ZH: Messages = {
   'branchSelect.retry': '重试',
   'branchSelect.local': '本地',
   'gitDiff.title': '变更',
+  'managed.gitChanges.title': '会话变更',
+  'managed.gitChanges.download': '下载补丁',
+  'managed.gitChanges.preparing': '正在准备补丁…',
+  'managed.gitChanges.summary': (v) =>
+    `自 ${v?.base} 以来的净变更 · ${v?.count} 个文件`,
+  'managed.gitChanges.empty': '无净变更',
+  'managed.gitChanges.tooLarge': '结果超出大小限制，请减少变更后刷新。',
+  'managed.gitChanges.binary': '包含二进制变更，无法下载补丁。',
+  'managed.gitChanges.error': '无法获取会话变更，请刷新重试。',
+  'managed.gitChanges.exportError': '无法下载补丁，请刷新重试。',
   'gitDiff.summary': (v) =>
     `${v?.count ?? 0} 个文件 · +${v?.added ?? 0} −${v?.removed ?? 0}`,
   'gitDiff.loading': '加载变更中…',
@@ -870,7 +886,7 @@ export const ZH: Messages = {
   'toolName.advisor': '审查模型',
   'toolName.skill': '查看技能',
   'toolName.enter_plan_mode': '进入计划模式',
-  'toolName.exit_plan_mode': '退出计划模式',
+  'toolName.exit_plan_mode': '确认执行计划',
   'toolName.web_fetch': '网络搜索',
   'toolName.webfetch': '网络搜索',
   'toolName.fetch': '网络搜索',
@@ -944,6 +960,7 @@ export const ZH: Messages = {
   'toolName.savememory': '保存记忆',
   'toolName.askuserquestion': '询问用户',
   'toolName.toolsearch': '工具搜索',
+  'toolName.get_context_remaining': '查询剩余上下文',
   'about.auth': '认证',
   'about.baseUrl': 'Base URL',
   'about.fastModel': '快速模型',
@@ -1355,6 +1372,8 @@ export const ZH: Messages = {
   'approval.option.rejectOnce': '拒绝',
   'approval.option.allowAllEdits': '允许所有编辑',
   'approval.option.allowAlwaysProject': '项目内始终允许',
+  'approval.option.sessionWorkspace': '本次会话始终允许访问此工作区',
+  'approval.option.sessionDirectory': '本次会话始终允许访问此目录',
   'approval.option.allowAlwaysUser': '对此用户始终允许',
   'approval.option.allowAlwaysServer': '对此服务始终允许',
   'approval.option.allowAlwaysTool': '对此工具始终允许',
@@ -3442,6 +3461,8 @@ export const ZH: Messages = {
   'queue.insertTip': '插入当前回合',
   'queue.insertCommandDisabled': '命令不能插入当前回合',
   'queue.sendNow': '立即发送',
+  'queue.sendingNow': '发送中...',
+  'queue.sendNowPending': '已请求立即发送，正在等待当前步骤可接收。',
   'queue.sendAll': '全部发送',
   'queue.thisTurn': '本轮',
   'queue.midTurnCount': (v) => `本轮有 ${v?.count} 条消息排队中`,
@@ -4340,6 +4361,28 @@ export const ZH: Messages = {
   'plan.toggle.on': '执行前先制定计划',
   'plan.toggle.off': (v) => `规划中，批准后按${v?.mode}执行。点击退出规划。`,
   'approval.option.executePlan': (v) => `批准并执行 · ${v?.mode}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'approval.option.executeHere': (v) => `在当前会话执行 · ${v?.mode}`,
+        'approval.option.executeHereShort': '在当前会话执行',
+        'approval.planSubSessionFailed':
+          '未能确认子会话是否启动。请查看工具结果后再重试。',
+        'approval.option.executeInSubSession': (v) =>
+          `在新子会话执行（仅带入计划） · ${v?.mode}`,
+        'approval.option.executeInSubSessionShort': '在新子会话执行',
+        'approval.plan.hereDescription':
+          '保留规划上下文，退出计划模式后继续实施',
+        'approval.plan.subSessionDescription':
+          '仅带入本计划，独立上下文执行，不影响父会话',
+        'approval.plan.chooseDestination': '选择执行会话',
+        'approval.plan.chooseMode': '执行审批模式',
+        'approval.plan.chooseModel': '执行模型与思考强度',
+        'approval.plan.switchedToSubSession':
+          '已自动切至「在新子会话执行」，不改父会话模型。',
+        'approval.plan.resetModel': '恢复',
+        'approval.plan.noReasoning': '不支持调节',
+      } satisfies Messages)),
   'mode.label.plan': '计划',
   'mode.label.default': '请求批准',
   'mode.label.auto-edit': '自动编辑',
@@ -4677,10 +4720,23 @@ export const ZH: Messages = {
   'contextUsage.compressUnavailable':
     '会话连接正常、空闲且有上下文压缩权限时可用。',
   'contextCompression.result': (v) =>
-    `上下文已压缩 ${v?.from ?? ''} → ${v?.to ?? ''}`,
+    `上下文已压缩 · ${v?.from ?? ''} → ${v?.to ?? ''} tokens`,
   'contextCompression.instructionsTruncated': (v) =>
     `压缩指令已截断为 ${v?.max ?? ''} 个字符。`,
   'contextCompression.noop': '无需压缩。',
+  'timelineDivider.model': (v) => `模型 · ${v?.to ?? ''}`,
+  'timelineDivider.modelTransition': (v) =>
+    `模型 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.modelPending': (v) => `正在切换模型 · ${v?.to ?? ''}…`,
+  'timelineDivider.modelPendingTransition': (v) =>
+    `正在切换模型 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffort': (v) => `思考强度 · ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortTransition': (v) =>
+    `思考强度 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortPending': (v) =>
+    `正在调整思考强度 · ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffortPendingTransition': (v) =>
+    `正在调整思考强度 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
   'contextUsage.retry': '重试',
   'contextUsage.loadError': '上下文使用情况加载失败。',
   'contextUsage.previousReading': '刷新失败，当前显示先前读数。',
@@ -6114,6 +6170,7 @@ export const ZH: Messages = {
   ...OAUTH_SESSION_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
   ...DAEMON_CLEANUP_MESSAGES_ZH,
+  ...DAEMON_LOGS_MESSAGES_ZH,
   ...FONT_SCALE_MESSAGES_ZH,
   ...CHAT_NOISE_MODE_MESSAGES_ZH,
   ...WORKSPACE_HOOKS_MESSAGES_ZH,

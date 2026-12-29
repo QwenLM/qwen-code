@@ -17,6 +17,7 @@ import { REMOTE_ACCESS_APPROVAL_MESSAGES_ZH_TW } from './components/remote-acces
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
 import { PR_DISCUSSION_MESSAGES_ZH_TW } from './components/pr/pr-discussion-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_ZH_TW } from './components/dialogs/daemon-cleanup-messages.js';
+import { DAEMON_LOGS_MESSAGES_ZH_TW } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_ZH_TW } from './typography/font-scale-messages.js';
 import { CHAT_NOISE_MODE_MESSAGES_ZH_TW } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH_TW } from './components/dialogs/workspace-hooks-messages.js';
@@ -383,6 +384,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.result.emptyStream': '空輸出（0 位元組）',
   'managed.result.close': '關閉輸出',
   'managed.result.refresh': '重新整理輸出',
+  'managed.result.catalog.itemId': '項目 ID',
+  'managed.result.catalog.turnId': '輪次 ID',
+  'managed.result.catalog.reasonCode': '原因代碼',
+  'managed.result.catalog.stdoutArtifact': '含 stdout 產物',
+  'managed.result.catalog.noStdoutArtifact': '無 stdout 產物',
   'managed.deliverables.groupDeliverables': (v) =>
     `交付產物 (${v?.count ?? 0})`,
   'managed.deliverables.groupReferences': (v) => `參考 (${v?.count ?? 0})`,
@@ -796,7 +802,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.advisor': '審查模型',
   'toolName.skill': '檢視技能',
   'toolName.enter_plan_mode': '進入計劃模式',
-  'toolName.exit_plan_mode': '退出計劃模式',
+  'toolName.exit_plan_mode': '確認執行計劃',
   'toolName.web_fetch': '網路搜尋',
   'toolName.webfetch': '網路搜尋',
   'toolName.fetch': '網路搜尋',
@@ -870,6 +876,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.savememory': '儲存記憶',
   'toolName.askuserquestion': '詢問使用者',
   'toolName.toolsearch': '工具搜尋',
+  'toolName.get_context_remaining': '查詢剩餘上下文',
   'about.auth': '認證',
   'about.baseUrl': 'Base URL',
   'about.fastModel': '快速模型',
@@ -1275,6 +1282,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'approval.option.rejectOnce': '拒絕',
   'approval.option.allowAllEdits': '允許所有編輯',
   'approval.option.allowAlwaysProject': '專案內始終允許',
+  'approval.option.sessionWorkspace': '本次工作階段一律允許存取此工作區',
+  'approval.option.sessionDirectory': '本次工作階段一律允許存取此目錄',
   'approval.option.allowAlwaysUser': '對此使用者始終允許',
   'approval.option.allowAlwaysServer': '對此服務始終允許',
   'approval.option.allowAlwaysTool': '對此工具始終允許',
@@ -3528,6 +3537,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'queue.insertTip': '插入當前回合',
   'queue.insertCommandDisabled': '命令不能插入當前回合',
   'queue.sendNow': '立即傳送',
+  'queue.sendingNow': '傳送中...',
+  'queue.sendNowPending': '已請求立即傳送，正在等待目前步驟可接收。',
   'queue.sendAll': '全部傳送',
   'queue.thisTurn': '本輪',
   'queue.midTurnCount': (v) => `本輪有 ${v?.count} 則訊息排隊中`,
@@ -4412,6 +4423,23 @@ export const ZH_TW: Record<string, MessageValue> = {
   'plan.toggle.on': '執行前先制定計劃',
   'plan.toggle.off': (v) => `規劃中，批准後按${v?.mode}執行。點選退出規劃。`,
   'approval.option.executePlan': (v) => `批准並執行 · ${v?.mode}`,
+  'approval.option.executeHere': (v) => `在目前工作階段執行 · ${v?.mode}`,
+  'approval.option.executeHereShort': '在目前工作階段執行',
+  'approval.planSubSessionFailed':
+    '無法確認子工作階段是否啟動。請先查看工具結果再重試。',
+  'approval.option.executeInSubSession': (v) =>
+    `在新子工作階段執行（僅帶入計畫） · ${v?.mode}`,
+  'approval.option.executeInSubSessionShort': '在新子工作階段執行',
+  'approval.plan.hereDescription': '保留規劃脈絡，結束計畫模式後繼續實作',
+  'approval.plan.subSessionDescription':
+    '僅帶入本計畫，於獨立脈絡執行，不影響父工作階段',
+  'approval.plan.chooseDestination': '選擇執行工作階段',
+  'approval.plan.chooseMode': '執行核准模式',
+  'approval.plan.chooseModel': '執行模型與思考強度',
+  'approval.plan.switchedToSubSession':
+    '已自動切換至「在新子工作階段執行」，不變動父工作階段模型。',
+  'approval.plan.resetModel': '重設',
+  'approval.plan.noReasoning': '不支援調整',
   'mode.label.plan': '計劃',
   'mode.label.default': '請求批准',
   'mode.label.auto-edit': '自動編輯',
@@ -4746,10 +4774,23 @@ export const ZH_TW: Record<string, MessageValue> = {
   'contextUsage.compressUnavailable':
     '會話連線正常、空閒且有上下文壓縮權限時可用。',
   'contextCompression.result': (v) =>
-    `上下文已壓縮 ${v?.from ?? ''} → ${v?.to ?? ''}`,
+    `上下文已壓縮 · ${v?.from ?? ''} → ${v?.to ?? ''} tokens`,
   'contextCompression.instructionsTruncated': (v) =>
     `壓縮指令已截斷為 ${v?.max ?? ''} 個字元。`,
   'contextCompression.noop': '無需壓縮。',
+  'timelineDivider.model': (v) => `模型 · ${v?.to ?? ''}`,
+  'timelineDivider.modelTransition': (v) =>
+    `模型 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.modelPending': (v) => `正在切換模型 · ${v?.to ?? ''}…`,
+  'timelineDivider.modelPendingTransition': (v) =>
+    `正在切換模型 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffort': (v) => `思考強度 · ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortTransition': (v) =>
+    `思考強度 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortPending': (v) =>
+    `正在調整思考強度 · ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffortPendingTransition': (v) =>
+    `正在調整思考強度 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
   'contextUsage.retry': '重試',
   'contextUsage.loadError': '上下文使用情況載入失敗。',
   'contextUsage.previousReading': '重新整理失敗，當前顯示先前讀數。',
@@ -5782,6 +5823,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channels.platform.name.dingtalk': '釘釘',
   'channels.platform.name.feishu': '飛書',
   'channels.platform.name.wecom': '企業微信',
+  'channels.platform.name.generic-webhook': '通用 Webhook',
   'channels.method.title': (v) => `選擇${v?.platform ?? '此頻道'}的連線方式`,
   'channels.method.description': (v) =>
     `選擇此頻道連線${v?.platform ?? '平臺'}的方式。`,
@@ -7716,6 +7758,16 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.tasks.runtime.draining': '排空中',
   'managed.tasks.runtime.lost': '連線丟失',
   'managed.sessionActions': '會話操作',
+  'managed.gitChanges.title': '會話變更',
+  'managed.gitChanges.download': '下載補丁',
+  'managed.gitChanges.preparing': '正在準備補丁…',
+  'managed.gitChanges.summary': (v) =>
+    `自 ${v?.base} 以來的淨變更 · ${v?.count} 個檔案`,
+  'managed.gitChanges.empty': '無淨變更',
+  'managed.gitChanges.tooLarge': '結果超出大小限制，請減少變更後重新整理。',
+  'managed.gitChanges.binary': '包含二進位變更，無法下載補丁。',
+  'managed.gitChanges.error': '無法取得會話變更，請重新整理重試。',
+  'managed.gitChanges.exportError': '無法下載補丁，請重新整理重試。',
   'managed.historyFilter': '會話歷史篩選',
   'managed.history.unarchived': '會話',
   'managed.history.archived': '已歸檔',
@@ -8080,6 +8132,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...DAEMON_STATUS_MESSAGES_ZH_TW,
   ...PR_DISCUSSION_MESSAGES_ZH_TW,
   ...DAEMON_CLEANUP_MESSAGES_ZH_TW,
+  ...DAEMON_LOGS_MESSAGES_ZH_TW,
   'hooks.source.user': '使用者',
   'hooks.source.project': '專案',
   'hooks.source.system': '系統',

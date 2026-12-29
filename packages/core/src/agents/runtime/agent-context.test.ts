@@ -13,6 +13,7 @@ import {
   getCurrentAgentId,
   getRuntimeContentGenerator,
   isTopLevelSession,
+  runOutsideAgentContext,
   runWithAgentContext,
   runWithAgentDisallowedTools,
   runWithRuntimeContentGenerator,
@@ -322,5 +323,19 @@ describe('agent-context (nesting predicates)', () => {
         expect(spawnBlockReason(5)).toBe('fork');
       });
     });
+  });
+
+  it('runOutsideAgentContext leaves a fork as well, also in later steps', async () => {
+    const reasons = await runWithAgentContext('fork-1', () =>
+      runInForkContext(async () => [
+        spawnBlockReason(5),
+        await runOutsideAgentContext(async () => {
+          await Promise.resolve();
+          return spawnBlockReason(5);
+        }),
+        spawnBlockReason(5),
+      ]),
+    );
+    expect(reasons).toEqual(['fork', null, 'fork']);
   });
 });

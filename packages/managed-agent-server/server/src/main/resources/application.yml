@@ -61,6 +61,7 @@ qwen:
       enabled: '${QWEN_MANAGED_AGENT_EXTENSION_PACKAGES_ENABLED:false}'
       artifact-directory: '${QWEN_MANAGED_AGENT_EXTENSION_ARTIFACT_DIRECTORY:}'
       allowed-actors: '${QWEN_MANAGED_AGENT_EXTENSION_ALLOWED_ACTORS:}'
+      platform-packages-file: '${QWEN_MANAGED_AGENT_PLATFORM_PACKAGES_FILE:}'
     managed-extensions:
       enabled: '${QWEN_MANAGED_AGENT_EXTENSION_EXECUTION_ENABLED:false}'
       mode: '${QWEN_MANAGED_AGENT_EXTENSION_EXECUTION_MODE:linux-cgroup}'

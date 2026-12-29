@@ -1,3 +1,4 @@
+import { openSidebarSettings } from './utils/sidebar';
 import { expect, test, type Page } from './utils/test';
 import { completeReplay } from './visuals/harness';
 import {
@@ -51,18 +52,17 @@ for (const [path, label] of pages) {
   }, info) => {
     const daemon = await install(page, baseURL!);
     await page.goto('/?language=en-US&instanceId=host&instanceType=dsw');
-    await page.getByRole('button', { name: label, exact: true }).click();
+    const openPage = () =>
+      path === 'settings'
+        ? openSidebarSettings(page)
+        : page.getByRole('button', { name: label, exact: true }).click();
+    await openPage();
     await expect(page).toHaveURL(
       new RegExp(`/${path}\\?instanceId=host&instanceType=dsw$`),
     );
     await expectPage(page, path);
     const historyLength = await page.evaluate(() => history.length);
-    await page
-      .getByRole('button', {
-        name: label,
-        exact: true,
-      })
-      .click();
+    await openPage();
     expect(await page.evaluate(() => history.length)).toBe(historyLength);
     await page.reload();
     await expectPage(page, path);
@@ -120,10 +120,11 @@ test('embedded base restores a page, retains host parameters and keeps split hid
   });
   await page.goto('/agentic-code/plugins?instanceId=abc&instanceType=dsw');
   await expectPage(page, 'plugins');
+  await expect(page.getByRole('tab', { name: 'Extensions' })).toBeFocused();
   await expect(
     page.getByRole('button', { name: 'Split View', exact: true }),
   ).toHaveCount(0);
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await openSidebarSettings(page);
   await expect(page).toHaveURL(
     /\/agentic-code\/settings\?instanceId=abc&instanceType=dsw$/,
   );
@@ -151,7 +152,7 @@ test('session survives page navigation and browser history restores sessions @sm
     scenario.sessionId,
     scenario.events.length,
   );
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await openSidebarSettings(page);
   await expectPage(page, 'settings');
   await page.getByTestId('panel-back').click();
   await expect(page).toHaveURL(

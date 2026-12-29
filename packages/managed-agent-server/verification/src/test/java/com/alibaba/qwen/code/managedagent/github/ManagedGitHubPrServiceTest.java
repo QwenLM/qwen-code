@@ -75,6 +75,22 @@ class ManagedGitHubPrServiceTest {
     private ManagedAgentProperties properties;
     private ManagedGitHubPrService service;
 
+    @Test
+    void previewCredentialBindsTheEncryptedRevisionWithoutFallback() {
+        assertThat(credentialStore.workspaceToken(TENANT, WORKSPACE)).isNull();
+        credentialStore.setWorkspaceCredential(TENANT, WORKSPACE, "private-key", "example.org", true);
+        assertThat(credentialStore.workspaceToken(TENANT, WORKSPACE)).isNull();
+        credentialStore.setWorkspaceCredential(TENANT, WORKSPACE, "private-key", "github.com", true);
+        var first = credentialStore.workspaceToken(TENANT, WORKSPACE);
+        assertThat(first.token()).isEqualTo("private-key");
+        assertThat(first.toString()).doesNotContain(first.token(), first.generation());
+        assertThat(credentialStore.workspaceToken(TENANT, WORKSPACE)).isEqualTo(first);
+        credentialStore.clearWorkspaceCredential(TENANT, WORKSPACE, true);
+        assertThat(credentialStore.workspaceToken(TENANT, WORKSPACE)).isNull();
+        credentialStore.setWorkspaceCredential(TENANT, WORKSPACE, "private-key", null, true);
+        assertThat(credentialStore.workspaceToken(TENANT, WORKSPACE).generation()).isNotEqualTo(first.generation());
+    }
+
     @BeforeEach
     void setUp() {
         var source = new DriverManagerDataSource(
@@ -94,7 +110,7 @@ class ManagedGitHubPrServiceTest {
         executor = mock(WorkspaceGitHubExecutor.class);
         properties = new ManagedAgentProperties();
         service = new ManagedGitHubPrService(
-                sessions, workspaces, prStore, credentialStore, executor, internalSessions, properties, json);
+                sessions, workspaces, prStore, credentialStore, executor, internalSessions, properties, json, true);
 
         jdbc.update(
                 "INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id,"
@@ -174,6 +190,104 @@ class ManagedGitHubPrServiceTest {
                     assertThat(ex.getCode()).isEqualTo("github_credential_required");
                 });
         verifyNoInteractions(executor);
+    }
+
+    @Test
+    void validatesNegotiationBeforeNormalizingDefaultsAndKeepsLegacyReadsLive() {
+        for (var extra : List.of(Map.of("cacheMode", "revalidate"), Map.of("cacheMode", "unknown"),
+                Map.of("refresh", true), Map.of("cacheMode", "prefer", "ifEntryId", "x"),
+                Map.of("cacheMode", "revalidate", "ifEntryId", "x", "refresh", true),
+                Map.of("cacheMode", "prefer", "limit", 30.1), Map.of("cacheMode", "prefer", "author", ""),
+                Map.of("cacheMode", "prefer", "search", "-x"), Map.of("cacheMode", "prefer", "refresh", "true"))) {
+            var request = new java.util.HashMap<String, Object>(extra);
+            request.put("workspaceId", WORKSPACE);
+            assertThatThrownBy(() -> service.listWorkspacePrs(TENANT, ACTOR, request))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(400));
+        }
+        verifyNoInteractions(executor);
+        var ok = Map.<String, Object>of("kind", "ok");
+        when(executor.list(eq(TENANT), eq(ACTOR), any(), any(), eq(true), eq(30), any(), any())).thenReturn(ok);
+        for (var query : List.of(Map.of("workspaceId", WORKSPACE, "cacheMode", "prefer"),
+                Map.of("workspaceId", WORKSPACE, "cacheMode", "prefer", "state", "open", "limit", 30))) {
+            assertThat(service.listWorkspacePrs(TENANT, ACTOR, new java.util.HashMap<>(query))).isSameAs(ok);
+        }
+        var nullable = new java.util.HashMap<String, Object>(Map.of("workspaceId", WORKSPACE, "cacheMode", "prefer"));
+        nullable.put("state", null);
+        nullable.put("limit", null);
+        nullable.put("cwdRelative", null);
+        nullable.put("author", null);
+        nullable.put("search", null);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR, nullable)).isSameAs(ok);
+        properties.getRuntimeBroker().setLocalGithubAuthEnabled(true);
+        when(executor.execute(eq(TENANT), eq(ACTOR), eq(null), eq(WORKSPACE), eq("."), any())).thenReturn(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR, Map.of("workspaceId", WORKSPACE))).isSameAs(ok);
+    }
+
+    @Test
+    void enforcesOpenApiLengthBoundsOnNegotiatedListRequests() {
+        String maxWorkspace = "w".repeat(128);
+        String overWorkspace = "w".repeat(129);
+        String maxCwd = "a".repeat(1024);
+        String overCwd = "a".repeat(1025);
+        String unicodeCwd512 = "\uD834\uDD1E".repeat(512);
+        String unicodeCwd600 = "\uD834\uDD1E".repeat(600);
+        String unicodeCwd1025 = "\uD834\uDD1E".repeat(1025);
+        for (var invalid : List.of(
+                Map.<String, Object>of("workspaceId", "", "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", " ", "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", overWorkspace, "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "cwdRelative", overCwd, "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "cwdRelative", unicodeCwd600,
+                        "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "cwdRelative", unicodeCwd1025,
+                        "cacheMode", "prefer"))) {
+            assertThatThrownBy(() -> service.listWorkspacePrs(TENANT, ACTOR, invalid))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(400);
+                        assertThat(error.getCode()).isEqualTo("invalid_request");
+                        assertThat(error.getMessage()).isEqualTo("Invalid GitHub list request.");
+                    });
+        }
+        verifyNoInteractions(executor);
+        when(workspaces.canRead(TENANT, ACTOR, maxWorkspace)).thenReturn(true);
+        var ok = Map.<String, Object>of("kind", "ok");
+        when(executor.list(eq(TENANT), eq(ACTOR), any(), any(), eq(true), eq(30), any(), any())).thenReturn(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR,
+                Map.of("workspaceId", maxWorkspace, "cacheMode", "prefer"))).isSameAs(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR,
+                Map.of("workspaceId", WORKSPACE, "cwdRelative", maxCwd, "cacheMode", "prefer"))).isSameAs(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR,
+                Map.of("workspaceId", WORKSPACE, "cwdRelative", unicodeCwd512, "cacheMode", "prefer"))).isSameAs(ok);
+    }
+
+    @Test
+    void enforcesConsistentLengthBoundsForSearchAndIfEntryId() {
+        String searchMaxUtf16 = "s".repeat(256);
+        String entryId128 = "\uD834\uDD1E".repeat(128);
+        for (var invalid : List.of(
+                Map.<String, Object>of("workspaceId", WORKSPACE, "search", "s".repeat(257), "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "search", "\uD834\uDD1E".repeat(129), "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "ifEntryId", "i".repeat(129),
+                        "refresh", true, "cacheMode", "prefer"),
+                Map.<String, Object>of("workspaceId", WORKSPACE, "ifEntryId", "\uD834\uDD1E".repeat(129),
+                        "refresh", true, "cacheMode", "prefer"))) {
+            assertThatThrownBy(() -> service.listWorkspacePrs(TENANT, ACTOR, invalid))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(400);
+                        assertThat(error.getCode()).isEqualTo("invalid_request");
+                        assertThat(error.getMessage()).isEqualTo("Invalid GitHub list request.");
+                    });
+        }
+        verifyNoInteractions(executor);
+        when(workspaces.canRead(TENANT, ACTOR, WORKSPACE)).thenReturn(true);
+        var ok = Map.<String, Object>of("kind", "ok");
+        when(executor.list(eq(TENANT), eq(ACTOR), any(), any(), eq(false), eq(30), any(), any())).thenReturn(ok);
+        when(executor.list(eq(TENANT), eq(ACTOR), any(), any(), eq(true), eq(30), any(), any())).thenReturn(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR,
+                Map.of("workspaceId", WORKSPACE, "search", searchMaxUtf16, "cacheMode", "prefer"))).isSameAs(ok);
+        assertThat(service.listWorkspacePrs(TENANT, ACTOR,
+                Map.of("workspaceId", WORKSPACE, "ifEntryId", entryId128,
+                        "refresh", true, "cacheMode", "prefer"))).isSameAs(ok);
     }
 
     @Test

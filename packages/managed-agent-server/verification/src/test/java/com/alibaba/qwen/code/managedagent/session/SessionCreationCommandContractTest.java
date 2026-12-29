@@ -68,6 +68,8 @@ class SessionCreationCommandContractTest {
         assertThat(command.sessionId()).isNull();
         assertThat(command.reasoningEffort()).isNull();
         assertThat(command.reasoningEffortSupported()).isFalse();
+        assertThat(command.askUserQuestionEnabled()).isTrue();
+        assertThat(command.hostModelCatalogSupported()).isFalse();
         assertThat(SessionCreationCommand.builder().memoryStoreId("memory-store").build().memoryStoreId())
                 .isEqualTo("memory-store");
         assertThat(SessionCreationCommand.builder().requestedToolProfile("workspace-external-files/1").build().requestedToolProfile())
@@ -77,10 +79,14 @@ class SessionCreationCommandContractTest {
                 .isEqualTo("high");
         assertThat(SessionCreationCommand.builder().reasoningEffortSupported(true).build().reasoningEffortSupported())
                 .isTrue();
+        assertThat(SessionCreationCommand.builder().askUserQuestionEnabled(false).build().askUserQuestionEnabled())
+                .isFalse();
+        assertThat(SessionCreationCommand.builder().hostModelCatalogSupported(true).build().hostModelCatalogSupported())
+                .isTrue();
         var extensionSelection = new ExtensionPackages.Selection() { };
         assertThat(SessionCreationCommand.builder().extensionSelection(extensionSelection).build().extensionSelection())
                 .isSameAs(extensionSelection);
-        assertThat(SessionCreationCommand.class.getRecordComponents()).hasSize(28);
+        assertThat(SessionCreationCommand.class.getRecordComponents()).hasSize(30);
     }
 
     @Test

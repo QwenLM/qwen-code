@@ -312,20 +312,56 @@ it('never promotes observe, unmatched, revoked or failed calls to ready', async 
   const run = vi
     .spyOn(model, 'completeInboxDecision')
     .mockResolvedValue(JSON.stringify(reply));
+  const runObserve = vi
+    .spyOn(model, 'completeInboxDecisionWithUsage')
+    .mockResolvedValue({
+      text: JSON.stringify(reply),
+      metadata: {
+        configuredModel: 'm',
+        responseModel: 'served-v2',
+        inputTokens: 20,
+        outputTokens: 7,
+        cacheReadTokens: 8,
+        reason: 'SECRET',
+      } as model.InboxDecisionUsageMetadata,
+    });
   const input = fixture();
   input.settings.mode = 'observe';
-  expect(await planInboxCase(input)).toMatchObject({
+  const simulated = await planInboxCase(input);
+  expect(simulated).toMatchObject({
     state: 'simulated',
+    mode: 'observe',
     decision: dispatch,
+    usage: {
+      configuredModel: 'm',
+      responseModel: 'served-v2',
+      inputTokens: 20,
+      outputTokens: 7,
+      cacheReadTokens: 8,
+    },
   });
+  expect(runObserve).toHaveBeenCalledTimes(1);
+  expect(run).not.toHaveBeenCalled();
+  if ('usage' in simulated) {
+    expect(simulated.usage).not.toHaveProperty('reason');
+  }
+  runObserve.mockResolvedValueOnce({
+    text: JSON.stringify(reply),
+    metadata: {},
+  });
+  const noUsage = await planInboxCase(input);
+  expect(noUsage).toMatchObject({ state: 'simulated', decision: dispatch });
+  expect(noUsage).not.toHaveProperty('usage');
   input.settings.mode = 'automatic';
   input.settings.policies = [];
   run.mockClear();
+  runObserve.mockClear();
   expect(await planInboxCase(input)).toEqual({
     state: 'awaiting_user',
     policyIds: [],
   });
   expect(run).not.toHaveBeenCalled();
+  expect(runObserve).not.toHaveBeenCalled();
   run.mockRejectedValueOnce(new Error('offline'));
   expect(await planInboxCase(fixture())).not.toHaveProperty('decision');
   const controller = new AbortController();
@@ -507,8 +543,8 @@ it.each([
 
 it('keeps the existing observe action, route and prompt independent of replay', async () => {
   const run = vi
-    .spyOn(model, 'completeInboxDecision')
-    .mockResolvedValue(JSON.stringify(reply));
+    .spyOn(model, 'completeInboxDecisionWithUsage')
+    .mockResolvedValue({ text: JSON.stringify(reply), metadata: {} });
   const input = fixture();
   input.settings.mode = 'observe';
   input.learningEnabled = true;
@@ -525,4 +561,111 @@ it('keeps the existing observe action, route and prompt independent of replay', 
   expect(prompt).not.toMatch(
     /Private channel|high-by-name|backup|reasoningEffort/,
   );
+});
+
+it('attaches sanitized usage only to observe plans across protocols and keeps non-observe plans unchanged', async () => {
+  const text = JSON.stringify(reply);
+  const fetcher = vi.spyOn(globalThis, 'fetch');
+  const cases = [
+    [
+      'openai',
+      {
+        model: 'gpt-served',
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: { role: 'assistant', content: text },
+          },
+        ],
+        usage: {
+          prompt_tokens: 20,
+          completion_tokens: 7,
+          prompt_tokens_details: { cached_tokens: 8 },
+          completion_tokens_details: { reasoning_tokens: 11 },
+        },
+      },
+      {
+        configuredModel: 'm',
+        responseModel: 'gpt-served',
+        inputTokens: 20,
+        outputTokens: 7,
+        cacheReadTokens: 8,
+      },
+    ],
+    [
+      'anthropic',
+      {
+        role: 'assistant',
+        stop_reason: 'end_turn',
+        model: 'kimi-k2-thinking',
+        content: [
+          { type: 'thinking', thinking: 'SECRET_THOUGHT' },
+          { type: 'text', text },
+        ],
+        usage: {
+          input_tokens: 9,
+          output_tokens: 7,
+          cache_read_input_tokens: 8,
+          cache_creation_input_tokens: 3,
+        },
+      },
+      {
+        configuredModel: 'm',
+        responseModel: 'kimi-k2-thinking',
+        inputTokens: 20,
+        outputTokens: 7,
+        cacheReadTokens: 8,
+        cacheCreationTokens: 3,
+      },
+    ],
+    [
+      'gemini',
+      {
+        modelVersion: 'gemini-served',
+        candidates: [{ finishReason: 'STOP', content: { parts: [{ text }] } }],
+        usageMetadata: {
+          promptTokenCount: 20,
+          candidatesTokenCount: 7,
+          cachedContentTokenCount: 8,
+          thoughtsTokenCount: 15,
+        },
+      },
+      {
+        configuredModel: 'm',
+        responseModel: 'gemini-served',
+        inputTokens: 20,
+        outputTokens: 22,
+        cacheReadTokens: 8,
+      },
+    ],
+  ] as const;
+  for (const [protocol, payload, expectedUsage] of cases) {
+    const observeInput = fixture();
+    const route = observeInput.model('m')!;
+    observeInput.model = () => ({ ...route, protocol });
+    observeInput.settings.mode = 'observe';
+    fetcher.mockResolvedValueOnce(Response.json(payload));
+    const observed = await planInboxCase(observeInput);
+    expect(observed).toMatchObject({
+      state: 'simulated',
+      mode: 'observe',
+      decision: dispatch,
+      usage: expectedUsage,
+    });
+    expect(JSON.stringify(observed)).not.toContain('SECRET_THOUGHT');
+
+    const autoInput = fixture();
+    autoInput.model = () => ({ ...route, protocol });
+    fetcher.mockResolvedValueOnce(Response.json(payload));
+    const automatic = await planInboxCase(autoInput);
+    expect(automatic).toMatchObject({
+      state: 'ready',
+      mode: 'automatic',
+      decision: dispatch,
+    });
+    expect(automatic).not.toHaveProperty('usage');
+    if ('decision' in automatic) {
+      expect(automatic.decision).not.toHaveProperty('usage');
+    }
+  }
 });

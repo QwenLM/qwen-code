@@ -1688,7 +1688,7 @@ public class HarnessCoordinator {
     }
 
     private boolean inputSettlementConfirmed(SessionRecord session, TurnRecord turn) {
-        HarnessConnector.RecoveryStatus status = harness.inspectRecovery(
+        HarnessConnector.RecoveryStatus status = harness.confirmRecovery(
                 session.tenantId(), session.sessionId(), turn.promptId());
         return status != null && turn.promptId().equals(status.promptId())
                 && status.inputSettled() && status.continuationReady();

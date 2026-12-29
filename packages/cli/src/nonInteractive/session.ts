@@ -40,6 +40,7 @@ import {
   isControlResponse,
   isControlCancel,
 } from './types.js';
+import { limitStdoutFlush } from '../utils/flush-stdout.js';
 import { createMinimalSettings } from '../config/settings.js';
 import { readHumanInputFromSdkMessage } from './sdk-human-input.js';
 import type { LoadedSettings } from '../config/settings.js';
@@ -586,6 +587,7 @@ class Session {
         controlService: this.controlService ?? undefined,
         captureMonitorNotifications: false,
         captureMonitorRegistrations: false,
+        sessionTurn: true,
         recoverableCancellation: true,
       });
     } catch (error) {
@@ -688,6 +690,7 @@ class Session {
         continueInterrupted: true,
         captureMonitorNotifications: false,
         captureMonitorRegistrations: false,
+        sessionTurn: true,
         recoverableCancellation: true,
         onResultEmitted: () => {
           resultAlreadyEmitted = true;
@@ -762,6 +765,7 @@ class Session {
           notificationDisplayText: combinedDisplayText,
           captureMonitorNotifications: false,
           captureMonitorRegistrations: false,
+          sessionTurn: true,
           recoverableCancellation: true,
         },
       );
@@ -912,6 +916,7 @@ class Session {
   private setupSignalHandlers(): void {
     this.shutdownHandler = () => {
       debugLogger.info('[Session] Shutdown signal received');
+      limitStdoutFlush();
       this.isShuttingDown = true;
       this.abortSession();
     };

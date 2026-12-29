@@ -5,6 +5,8 @@
  */
 // @vitest-environment jsdom
 
+import { onMcpEventAttendance } from '@qwen-code/qwen-code-core/mcp/events/attendance.js';
+
 const {
   writeTerminalTitleSpy,
   useWakeRepaintMock,
@@ -1501,6 +1503,8 @@ describe('AppContainer State Management', () => {
         typeof import('@qwen-code/qwen-code-core')
       >('@qwen-code/qwen-code-core');
       acceptSpeculationMock.mockImplementation(actualCore.acceptSpeculation);
+      const attended = vi.fn();
+      onMcpEventAttendance(mockConfig, attended);
       vi.spyOn(interactiveMods, 'getInteractiveModSession').mockReturnValue(
         undefined,
       );
@@ -1591,6 +1595,7 @@ describe('AppContainer State Management', () => {
       await vi.waitFor(() =>
         expect(startSpeculationMock).toHaveBeenCalledOnce(),
       );
+      expect(attended).not.toHaveBeenCalled();
       if (
         _label === 'mode' ||
         _label === 'mode running' ||
@@ -1620,6 +1625,7 @@ describe('AppContainer State Management', () => {
           ...(human ? { humanInput: { text } } : {}),
         });
       });
+      expect(attended).toHaveBeenCalledOnce();
       if (acceptCached) {
         expect(markToolResultsInjected).toHaveBeenCalledOnce();
         expect(addHistory).toHaveBeenCalledOnce();
@@ -3945,6 +3951,8 @@ describe('AppContainer State Management', () => {
     });
 
     it('marks Ctrl+Q submissions to wait for the idle boundary', () => {
+      const attended = vi.fn();
+      onMcpEventAttendance(mockConfig, attended);
       const mockQueueMessage = vi.fn();
       const mockSubmitQuery = vi.fn();
 
@@ -3991,6 +3999,7 @@ describe('AppContainer State Management', () => {
         false,
       );
       expect(mockSubmitQuery).not.toHaveBeenCalled();
+      expect(attended).toHaveBeenCalledOnce();
     });
 
     // #11626: Ctrl+Q is not shell-gated — `keyMatchers[Command.QUEUE_MESSAGE]`

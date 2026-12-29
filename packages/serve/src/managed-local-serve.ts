@@ -294,6 +294,7 @@ export function managedLocalJavaEnvironment(
       : {}),
     ...(database.engine === 'mysql'
       ? {
+          QWEN_MANAGED_LOCAL_SCHEMA_PREFLIGHT: '1',
           SPRING_DATASOURCE_URL: database.url,
           SPRING_DATASOURCE_DRIVER_CLASS_NAME: MANAGED_LOCAL_MYSQL_DRIVER,
           SPRING_DATASOURCE_USERNAME: database.username,
@@ -341,6 +342,7 @@ export function managedLocalJavaEnvironment(
     SERVER_ADDRESS: '127.0.0.1',
     SERVER_PORT: String(state.javaPort),
     QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY: directory,
+    QWEN_MANAGED_AGENT_LOCAL_TENANT_ID: resolveManagedLocalTenantId(state),
     QWEN_MANAGED_AGENT_AUTH_MODE: 'signed',
     QWEN_MANAGED_AGENT_AUTH_SIGNING_KEY: state.signingKey,
     QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER: '',
@@ -431,6 +433,7 @@ async function stopChild(
 }
 
 export interface ManagedLocalServeDeps {
+  backupConfigFile?: string;
   /** Only CLI entrypoints opt into replacing their own process on update. */
   updateRestartArgv?: readonly string[];
 }
@@ -446,7 +449,19 @@ function buildManagedLocalManualUpdateInstructions(
   source: ManagedLocalRuntimeSource | undefined,
   managedOnly: boolean | undefined,
   javaSource: 'bundled' | 'system' | undefined,
+  cliEntry: string,
+  bootstrap: string | undefined,
 ): ((latestVersion: string) => readonly string[]) | undefined {
+  const versionedEntry =
+    /\/updates\/npm\/[^/]+\/versions\/[^/]+\/node_modules\/@qwen-code\/qwen-code\//u;
+  if (
+    versionedEntry.test(cliEntry) &&
+    (!bootstrap || versionedEntry.test(bootstrap))
+  ) {
+    return (version) => [
+      `External launcher points to a fixed CLI version. Update the startup script to use the stable qwen launcher and a matching Managed runtime for v${version}, then restart manually.`,
+    ];
+  }
   const restartCmd = managedOnly
     ? 'qwen serve --managed --managed-only'
     : 'qwen serve --managed';
@@ -620,6 +635,16 @@ export async function runManagedLocalServe(
     );
   }
   const runtime = await resolveManagedLocalRuntime();
+  if (
+    database.engine === 'mysql' &&
+    runtime.requiresIsolatedDatabase &&
+    /\/qwen_managed_agent$/iu.test(database.displayTarget) &&
+    process.env['QWEN_MANAGED_LOCAL_ALLOW_SHARED_DB'] !== '1'
+  ) {
+    throw new Error(
+      'A development or unpinned custom Managed runtime may migrate qwen_managed_agent. Use --managed-db-url with a separate database and --managed-data-dir, or explicitly accept this risk with QWEN_MANAGED_LOCAL_ALLOW_SHARED_DB=1.',
+    );
+  }
   const webShellDir = resolveWebShellDir();
   if (!webShellDir)
     throw new Error('The Managed distribution requires built WebShell assets.');
@@ -1682,6 +1707,8 @@ export async function runManagedLocalServe(
         runtime.source,
         options.managedOnly,
         runtimeMetadata.javaSource,
+        runtime.cliEntry,
+        launcherBaseEnv['QWEN_CODE_CLI'],
       );
     let restartForUpdate: ((launcher: string) => Promise<void>) | undefined;
     if (deps.updateRestartArgv) {
@@ -1804,6 +1831,7 @@ export async function runManagedLocalServe(
           {
             installSignalHandlers: false,
             preheatBridge: false,
+            backupConfigFile: deps.backupConfigFile,
             managedLocalWeb,
             disableChannels: profile !== undefined,
             ...(expectedLoopbackAddress

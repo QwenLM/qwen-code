@@ -24,6 +24,7 @@ import * as classifier from '@qwen-code/qwen-code-core/permissions/classifier.js
 import { getRuntimeContentGenerator } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
 import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { TurnBudget } from '@qwen-code/qwen-code-core/core/turn-budget.js';
+import { TurnToolCallCap } from '@qwen-code/qwen-code-core/services/turn-tool-call-cap.js';
 import type { Content, Part } from '@google/genai';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/utils/api-history-metadata.js';
 import type { ConfigInitializeOptions } from '@qwen-code/qwen-code-core/config/config.js';
@@ -148,6 +149,7 @@ function config(
     }),
     getModel: () => 'test-model',
     getMaxSessionTurns: () => -1,
+    getMaxToolCallsPerTurn: () => 1000,
     getContentGeneratorConfig: () => undefined,
     getEffectiveInputModalities: () => ({ image: false }),
     setUserMemory,
@@ -4429,7 +4431,11 @@ describe('Hosted model round on the shared loop (#17248)', () => {
     expect(result.text).toBe('hello world');
     expect(model.requests).toEqual([[{ text: 'hello' }]]);
     expect(model.sendOptions).toEqual([
-      { type: SendMessageType.UserQuery, retractDeliveredOutputOnRetry: true },
+      expect.objectContaining({
+        type: SendMessageType.UserQuery,
+        retractDeliveredOutputOnRetry: true,
+        toolCallCap: expect.any(TurnToolCallCap),
+      }),
     ]);
   });
 

@@ -26,9 +26,16 @@ import {
 } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import { type LlmPreparedRequest } from '@qwen-code/qwen-code-core/core/llm-chat.js';
+import {
+  LoopReason,
+  LoopType,
+} from '@qwen-code/qwen-code-core/telemetry/types.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 import { HostedReasoningEffortUnsupportedError } from './hosted-model-selection.js';
+import { HostedLoopDetectedError } from './hosted-turn-tool-call-cap.js';
 import { HostedToolRecoveryRequiredError } from './hosted-workspace-tool-turn.js';
+import { eventEnvelope } from './hosted-harness-session/observation-routes.js';
+import type { HostedSession } from './hosted-harness-session/session-state.js';
 
 describe('Hosted Harness no-tool session', () => {
   useHostedTextSession();
@@ -825,5 +832,73 @@ describe('Hosted Harness no-tool session', () => {
     );
     expect(settled?.payload['outcome']).toBe('error');
     expect(settled?.payload['stopReason']).toBe('reasoning_effort_unsupported');
+  });
+
+  it('persists and streams the hosted tool-call cap as a typed turn error', async () => {
+    const server = await app();
+    const created = await headers(supertest(server).post('/session')).send({
+      sessionId: SESSION_ID,
+      sessionScope: 'thread',
+      managedSessionStore: store(),
+    });
+    const loopStop = {
+      loopType: LoopType.TURN_TOOL_CALL_CAP,
+      loopReason: LoopReason.EXPLICIT_CAP,
+      toolCallCount: 1001,
+      toolCallLimit: 1000,
+    } as const;
+    state.model.mockRejectedValueOnce(new HostedLoopDetectedError(loopStop));
+    const prompt = [{ type: 'text', text: 'stop at the default call cap' }];
+    await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+      .set('X-Qwen-Client-Id', created.body.clientId)
+      .send({
+        prompt,
+        promptId: PROMPT_ID,
+        payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+      })
+      .expect(202);
+    const sessionKey = {
+      tenantId: 'tenant',
+      workspaceId: 'workspace',
+      sessionId: SESSION_ID,
+    };
+    await vi.waitFor(
+      async () => {
+        const journal = await LocalJsonlManagedSessionJournalStore.read({
+          transcriptPath: path.join(state.root, `${SESSION_ID}.jsonl`),
+          runtimeBaseDir: state.root,
+          sessionKey,
+        });
+        const settled = journal.events.find(
+          (event) => event.kind === 'turn.settled',
+        );
+        expect(settled?.payload).toMatchObject({
+          outcome: 'error',
+          stopReason: 'loop_detected',
+        });
+        const session = {
+          managed: {
+            authority: { sessionHeader: { sessionKey } },
+            resources: LocalManagedSessionResourceStore.create({
+              runtimeBaseDir: state.root,
+              sessionKey,
+            }),
+          },
+        } as unknown as HostedSession;
+        expect(await eventEnvelope(session, settled!)).toMatchObject({
+          type: 'turn_error',
+          promptId: PROMPT_ID,
+          data: {
+            code: 'loop_detected',
+            errorKind: 'loop_detected',
+            message: expect.stringContaining(
+              '`model.maxToolCallsPerTurn` (1000)',
+            ),
+            ...loopStop,
+          },
+        });
+      },
+      { timeout: settleTimeoutMs() },
+    );
   });
 });

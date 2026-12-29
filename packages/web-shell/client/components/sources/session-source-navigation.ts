@@ -135,7 +135,7 @@ export function useSessionSourceNavigation({
   reportError: (error: unknown, fallback: string) => void;
 }) {
   const pending = useRef(new Map<string, 'loading' | Promise<void>>());
-  const latest = useRef<{ key: string; isCurrent(): boolean } | undefined>(
+  const latest = useRef<{ key?: string; isCurrent(): boolean } | undefined>(
     undefined,
   );
   const [settingsCategory, settingsScope] =
@@ -147,6 +147,7 @@ export function useSessionSourceNavigation({
       latest.current = undefined;
     },
     [
+      parentSessionId,
       mainView,
       activePanel,
       managedMode,
@@ -154,83 +155,110 @@ export function useSessionSourceNavigation({
       settingsCategory,
       settingsScope,
       settingsWorkspaceCwd,
+      lockedWorkspaceCwd,
     ],
   );
 
-  return useMemo(
-    () =>
-      sessionSourceNavigation(
-        parentSessionId,
-        { owner, connectionRef, workspaceCapabilitiesRef },
-        async (sessionId, workspaceCwd, isAvailable) => {
+  return useMemo(() => {
+    const openRemoteSource:
+      | ReturnType<typeof useOpenRemoteSession>
+      | undefined = openRemote
+      ? (request, toggle, options) => {
           const invocation = sessionOpenInvocationRef.current;
-          const key = JSON.stringify([
-            invocation,
-            parentSessionId,
-            workspaceCwd,
-            sessionId,
-          ]);
-          const request = {
-            key,
-            isCurrent: () =>
-              sessionOpenInvocationRef.current === invocation &&
-              (!lockedWorkspaceCwdRef.current ||
-                lockedWorkspaceCwdRef.current === workspaceCwd) &&
-              isAvailable(),
+          const isAvailable = () =>
+            sessionOpenInvocationRef.current === invocation &&
+            !lockedWorkspaceCwdRef.current &&
+            options?.isCurrent?.() !== false;
+          if (!isAvailable()) return;
+          const entry = { isCurrent: isAvailable };
+          latest.current = entry;
+          openRemote(request, toggle, {
+            ...options,
+            isCurrent: () => latest.current === entry && entry.isCurrent(),
+          });
+        }
+      : undefined;
+    const resolveHostOpener: HostSessionSourceOpener | undefined = getHostOpener
+      ? (request) => {
+          const opener = getHostOpener(request);
+          if (!opener) return undefined;
+          return () => {
+            latest.current = undefined;
+            opener();
           };
-          latest.current = request;
-          const previous = pending.current.get(key);
-          if (previous === 'loading') return;
-          if (previous) {
-            await previous;
-            if (latest.current !== request || !request.isCurrent()) return;
-          }
-          pending.current.set(key, 'loading');
-          const isCurrent = () =>
-            latest.current?.key === key && latest.current.isCurrent();
-          let prepared:
-            | Awaited<ReturnType<typeof prepareSessionLoad>>
-            | undefined;
-          try {
-            const context = isKnownLiveWorkspaceCwd(workspaceCwd)
-              ? ({ kind: 'live' } as const)
-              : ({ kind: 'workspace', cwd: workspaceCwd } as const);
-            prepared = await prepareSessionLoad(sessionId, context);
-            if (!isCurrent()) return;
-            openSession(sessionId, workspaceCwd, context, prepared.session);
-            prepared = undefined;
-          } catch (error) {
-            if (isCurrent()) reportError(error, 'Failed to open session');
-          } finally {
-            if (prepared) {
-              const release = prepared.discard().finally(() => {
-                pending.current.delete(key);
-              });
-              pending.current.set(key, release);
-              await release;
-            } else {
-              pending.current.delete(key);
-            }
-          }
-        },
-        openRemote,
-        lockedWorkspaceCwd,
-        getHostOpener,
-      ),
-    [
+        }
+      : undefined;
+    return sessionSourceNavigation(
       parentSessionId,
-      owner,
-      connectionRef,
-      workspaceCapabilitiesRef,
-      prepareSessionLoad,
-      openSession,
-      openRemote,
+      { owner, connectionRef, workspaceCapabilitiesRef },
+      async (sessionId, workspaceCwd, isAvailable) => {
+        const invocation = sessionOpenInvocationRef.current;
+        const key = JSON.stringify([
+          invocation,
+          parentSessionId,
+          workspaceCwd,
+          sessionId,
+        ]);
+        const request = {
+          key,
+          isCurrent: () =>
+            sessionOpenInvocationRef.current === invocation &&
+            (!lockedWorkspaceCwdRef.current ||
+              lockedWorkspaceCwdRef.current === workspaceCwd) &&
+            isAvailable(),
+        };
+        latest.current = request;
+        const previous = pending.current.get(key);
+        if (previous === 'loading') return;
+        if (previous) {
+          await previous;
+          if (latest.current !== request || !request.isCurrent()) return;
+        }
+        pending.current.set(key, 'loading');
+        const isCurrent = () =>
+          latest.current?.key === key && latest.current.isCurrent();
+        let prepared:
+          | Awaited<ReturnType<typeof prepareSessionLoad>>
+          | undefined;
+        try {
+          const context = isKnownLiveWorkspaceCwd(workspaceCwd)
+            ? ({ kind: 'live' } as const)
+            : ({ kind: 'workspace', cwd: workspaceCwd } as const);
+          prepared = await prepareSessionLoad(sessionId, context);
+          if (!isCurrent()) return;
+          openSession(sessionId, workspaceCwd, context, prepared.session);
+          prepared = undefined;
+        } catch (error) {
+          if (isCurrent()) reportError(error, 'Failed to open session');
+        } finally {
+          if (prepared) {
+            const release = prepared.discard().finally(() => {
+              pending.current.delete(key);
+            });
+            pending.current.set(key, release);
+            await release;
+          } else {
+            pending.current.delete(key);
+          }
+        }
+      },
+      openRemoteSource,
       lockedWorkspaceCwd,
-      lockedWorkspaceCwdRef,
-      getHostOpener,
-      sessionOpenInvocationRef,
-      isKnownLiveWorkspaceCwd,
-      reportError,
-    ],
-  );
+      resolveHostOpener,
+    );
+  }, [
+    parentSessionId,
+    owner,
+    connectionRef,
+    workspaceCapabilitiesRef,
+    prepareSessionLoad,
+    openSession,
+    openRemote,
+    lockedWorkspaceCwd,
+    lockedWorkspaceCwdRef,
+    getHostOpener,
+    sessionOpenInvocationRef,
+    isKnownLiveWorkspaceCwd,
+    reportError,
+  ]);
 }

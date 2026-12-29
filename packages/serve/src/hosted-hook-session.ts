@@ -718,14 +718,6 @@ export class HostedHookSession {
     );
   }
 
-  get hasOnlyPromptHooks(): boolean {
-    return (
-      this.catalog?.hooks.every(
-        (hook) => hook.config.type === HookType.Prompt,
-      ) === true
-    );
-  }
-
   private admitCatalog(catalog: ManagedHookCatalog): ManagedHookCatalog {
     if (
       this.requirePromptHooks &&
@@ -1194,6 +1186,24 @@ export class HostedHookSession {
         occurrences.add(record.occurrenceId);
     }
     return occurrences;
+  }
+
+  getStopContinuationBoundary(
+    occurrences: ReadonlySet<string>,
+    throughSequence: number,
+  ): number {
+    let latest = 0;
+    for (const occurrence of occurrences) {
+      const opening = this.session.authority.committedExtensionOperation(
+        HOOK_COMMIT_OPERATION,
+        occurrence,
+      );
+      if (opening?.kind !== 'record') continue;
+      const { firstSequence } = opening.result.receipt;
+      if (firstSequence <= throughSequence)
+        latest = Math.max(latest, firstSequence);
+    }
+    return latest;
   }
 
   async needsPromptRunner(

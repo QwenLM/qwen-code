@@ -64,6 +64,7 @@ const containerSandboxExcludes = isContainerSandbox
       '**/cli/qwen-daemon-startup-benchmark.test.ts',
       '**/cli/hosted-harness-process.test.ts',
       '**/cli/hosted-latency-baseline.test.ts',
+      '**/cli/one-shot-run-end.test.ts',
       '**/cli/update-target-version.test.ts',
     ]
   : [];

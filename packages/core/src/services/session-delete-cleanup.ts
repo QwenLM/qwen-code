@@ -54,6 +54,58 @@ import {
 } from './worktree-snapshot-prune.js';
 
 export const PROMPT_LEDGER_SUFFIX = '.ledger.jsonl';
+const ARCHIVE_GENERATION_SUFFIX = '.jsonl.archive-generation';
+
+type SidecarOp = [
+  (dir: string, sessionId: string) => string,
+  (file: string) => void,
+];
+const SESSION_SIDECAR_GROUPS: ReadonlyArray<readonly SidecarOp[]> = [
+  [[sessionTitleSidecarPath, removeSessionTitleSidecar]],
+  [
+    [sessionBranchSidecarPath, removeSessionBranchSidecar],
+    [sessionRecencyPath, removeSessionBranchSidecar],
+  ],
+  [[sessionArtifactSummarySidecarPath, removeSessionArtifactSummarySidecar]],
+  [[sessionPromptTimeSidecarPath, removeSessionPromptTimeSidecar]],
+  [[sessionAttributionSidecarPath, removeSessionAttributionSidecar]],
+  [[sessionTelemetrySidecarPath, removeSessionTelemetrySidecar]],
+  [[sessionCwdSidecarPath, removeSessionCwdSidecar]],
+  [[sessionFollowupSidecarPath, removeSessionFollowupSidecar]],
+  [[sessionBookmarksSidecarPath, removeSessionBookmarksSidecar]],
+];
+
+export function unlinkFileIfPresent(file: string): void {
+  try {
+    fs.unlinkSync(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+export function cleanupTransferredSessionFiles(
+  sessionId: string,
+  chatsDir: string,
+  runtimeStatusPath: string,
+  assertOwned?: () => void,
+): void {
+  const unlinkSidecar = (suffix: string) => {
+    assertOwned?.();
+    const file = path.join(chatsDir, sessionId + suffix);
+    if (fs.existsSync(file)) unlinkFileIfPresent(file);
+  };
+  unlinkSidecar('.pr.json');
+  unlinkSidecar('.goal.json');
+  for (const group of SESSION_SIDECAR_GROUPS) {
+    assertOwned?.();
+    for (const [toPath, syncRm] of group) {
+      syncRm(toPath(chatsDir, sessionId));
+    }
+  }
+  unlinkSidecar(PROMPT_LEDGER_SUFFIX);
+  assertOwned?.();
+  unlinkFileIfPresent(runtimeStatusPath);
+}
 
 export interface SessionDeleteBatchContext {
   getSnapshotIndex(): Promise<WorktreeSnapshotDirIndex>;
@@ -98,27 +150,31 @@ export async function cleanupRemovedSessionFiles({
     ? (assertOwned?.(), await batch.getSnapshotIndex())
     : undefined;
   const states = ['active', 'archived'] as const;
+  const unlinkFile = async (p: string) => {
+    if (batch) {
+      try {
+        await fs.promises.unlink(p);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (
+          code !== 'ENOENT' &&
+          code !== 'ENOTDIR' &&
+          code !== 'ENAMETOOLONG'
+        ) {
+          throw error;
+        }
+      }
+      assertOwned?.();
+    } else if (fs.existsSync(p)) {
+      unlinkFileIfPresent(p);
+    }
+  };
   const unlinkBoth = async (
     pathFor: (s: (typeof states)[number]) => string,
   ) => {
     assertOwned?.();
     for (const s of states) {
-      const p = pathFor(s);
-      if (batch) {
-        try {
-          await fs.promises.unlink(p);
-        } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code;
-          if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
-        }
-        assertOwned?.();
-      } else if (fs.existsSync(p)) {
-        try {
-          fs.unlinkSync(p);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        }
-      }
+      await unlinkFile(pathFor(s));
     }
   };
   const rmDir = (p: string) =>
@@ -138,24 +194,9 @@ export async function cleanupRemovedSessionFiles({
   );
   await unlinkBoth((s) => path.join(chatsDirs[s], `${sessionId}.pr.json`));
   await unlinkBoth((s) => path.join(chatsDirs[s], `${sessionId}.goal.json`));
-  type SidecarOp = [(d: string, id: string) => string, (p: string) => void];
   // removeSessionTelemetrySidecar also clears its in-process cache, so it
   // stays on the synchronous helper while batch cleanup uses fs.promises.rm.
-  const sidecars: ReadonlyArray<readonly SidecarOp[]> = [
-    [[sessionTitleSidecarPath, removeSessionTitleSidecar]],
-    [
-      [sessionBranchSidecarPath, removeSessionBranchSidecar],
-      [sessionRecencyPath, removeSessionBranchSidecar],
-    ],
-    [[sessionArtifactSummarySidecarPath, removeSessionArtifactSummarySidecar]],
-    [[sessionPromptTimeSidecarPath, removeSessionPromptTimeSidecar]],
-    [[sessionAttributionSidecarPath, removeSessionAttributionSidecar]],
-    [[sessionTelemetrySidecarPath, removeSessionTelemetrySidecar]],
-    [[sessionCwdSidecarPath, removeSessionCwdSidecar]],
-    [[sessionFollowupSidecarPath, removeSessionFollowupSidecar]],
-    [[sessionBookmarksSidecarPath, removeSessionBookmarksSidecar]],
-  ];
-  for (const group of sidecars) {
+  for (const group of SESSION_SIDECAR_GROUPS) {
     assertOwned?.();
     for (const s of states) {
       const d = chatsDirs[s];
@@ -210,6 +251,14 @@ export async function cleanupRemovedSessionFiles({
   assertOwned?.();
   await rmDir(managedSessionResourceRoot(runtimeBaseDir, sessionId));
   if (harnessDir && SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
+    const harnessArchiveGenPath = path.join(
+      harnessDir,
+      `${sessionId}${ARCHIVE_GENERATION_SUFFIX}`,
+    );
+    if (batch || fs.existsSync(harnessArchiveGenPath)) {
+      assertOwned?.();
+      await unlinkFile(harnessArchiveGenPath);
+    }
     const harnessSessionDir = path.join(harnessDir, sessionId);
     let hasHarnessSessionDir: boolean;
     if (batch) {
