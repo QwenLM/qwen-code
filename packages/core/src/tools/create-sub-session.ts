@@ -91,7 +91,7 @@ const DAEMON_LINK_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const DAEMON_ONLY_MESSAGE =
   'create_sub_session is only available when running under `qwen serve` ' +
   '(daemon mode). There is no session bridge in this environment, so a ' +
-  'sub-session cannot be spawned. Prompt not sent.';
+  'sub-session cannot be spawned.';
 
 function recoveryGuidance(taskId?: string): string {
   const check = taskId
@@ -393,10 +393,11 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
   async execute(signal: AbortSignal): Promise<ToolResult> {
     const spawner = this.config.getSubSessionSpawner();
     if (!spawner) {
+      const message = `Prompt not sent. ${DAEMON_ONLY_MESSAGE}`;
       return {
-        llmContent: DAEMON_ONLY_MESSAGE,
+        llmContent: message,
         returnDisplay: 'Unavailable (daemon-only)',
-        error: { message: DAEMON_ONLY_MESSAGE },
+        error: { message },
       };
     }
 
@@ -626,10 +627,9 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
       const action = followUp
         ? `Follow-up to ${this.params.sessionId}`
         : 'Sub-session creation';
-      const status = requestStarted
-        ? 'Dispatch outcome unknown'
-        : 'Prompt not sent';
-      const summary = `${action}: ${status}. ${detail}`;
+      const summary = requestStarted
+        ? `${action}: Dispatch outcome unknown. Diagnostic only: ${JSON.stringify(detail)}. Do not retry before verifying dispatch.`
+        : `${action}: Prompt not sent. ${detail}`;
       const message = requestStarted
         ? `${summary}\n${recoveryGuidance()}`
         : summary;

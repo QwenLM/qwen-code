@@ -996,14 +996,22 @@ describe('CreateSubSessionTool', () => {
         reasoningEffort: 'high',
       }),
     ).toThrow(/cannot be combined/);
-    spawner.mockRejectedValueOnce(new Error('not yours'));
-    const refused = await tool
-      .build({ prompt: 'p', sessionId: 'kid' })
-      .execute(new AbortController().signal);
-    expect(refused.llmContent).toContain(
-      'Follow-up to kid: Dispatch outcome unknown. not yours\nFirst use list_sub_sessions',
-    );
-    expect(refused.llmContent).not.toContain('taskId: kid');
+    for (const detail of [
+      'not yours',
+      'The destination worktree changed. Retry the follow-up.',
+    ]) {
+      spawner.mockRejectedValueOnce(new Error(detail));
+      const refused = await tool
+        .build({ prompt: 'p', sessionId: 'kid' })
+        .execute(new AbortController().signal);
+      const summary = `Follow-up to kid: Dispatch outcome unknown. Diagnostic only: "${detail}". Do not retry before verifying dispatch.`;
+      expect(refused.returnDisplay).toBe(summary);
+      expect(refused.llmContent).toContain(
+        `${summary}\nFirst use list_sub_sessions`,
+      );
+      expect(refused.error?.message).toBe(refused.llmContent);
+      expect(refused.llmContent).not.toContain('taskId: kid');
+    }
   });
 
   it('rejects an empty or unsafe workspace at validation', () => {
@@ -1059,7 +1067,20 @@ describe('CreateSubSessionTool', () => {
       .build({ prompt: 'do X' })
       .execute(new AbortController().signal);
     expect(res.error?.message).toContain('qwen serve');
+    expect(res.error?.message.match(/Prompt not sent\./g)).toHaveLength(1);
     expect(res.returnDisplay).toContain('daemon-only');
+  });
+
+  it('reports an unsent prompt once when the workspace resolver is missing', async () => {
+    const spawner = vi.fn(async () => ({ sessionId: 'kid' }));
+    const config = makeConfig(spawner);
+    config.getSubSessionWorkspaceResolver = () => undefined;
+    const res = await new CreateSubSessionTool(config)
+      .build({ prompt: 'x', workspace: 'repo-b' })
+      .execute(new AbortController().signal);
+    expect(spawner).not.toHaveBeenCalled();
+    expect(res.error?.message.match(/Prompt not sent\./g)).toHaveLength(1);
+    expect(res.llmContent).toBe(res.error?.message);
   });
 
   it('first-turn (default): passes trimmed params to the spawner and returns its result', async () => {
@@ -1249,7 +1270,7 @@ describe('CreateSubSessionTool', () => {
       .build({ prompt: 'x' })
       .execute(new AbortController().signal);
     expect(res.error?.message).toContain(
-      'Dispatch outcome unknown. spawn boom',
+      'Dispatch outcome unknown. Diagnostic only: "spawn boom". Do not retry before verifying dispatch.',
     );
     expect(res.error?.message).toContain('First use list_sub_sessions');
     expect(res.llmContent).toBe(res.error?.message);
