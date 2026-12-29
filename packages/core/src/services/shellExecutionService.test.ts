@@ -2857,7 +2857,9 @@ describe('ShellExecutionService child_process fallback', () => {
       const handle = await exec('monitor', { options: { streamStdout: true } });
       await new Promise((resolve) => process.nextTick(resolve));
       emitOut('before');
+      expect(handle.hasObservedExit?.()).toBe(false);
       mockChildProcess.emit('exit', 0, null);
+      expect(handle.hasObservedExit?.()).toBe(true);
       let settledEarly = false;
       void handle.result.then(() => {
         settledEarly = true;

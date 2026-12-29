@@ -772,6 +772,7 @@ function getDisplayContentParts(
 export interface TurnRunOptions {
   /** The caller supplied only tool results before runtime context was added. */
   toolResultsOnly?: boolean;
+  takePendingNotifications?: LlmChatSendOptions['takePendingNotifications'];
   /** Request fields the round sends, such as its tools. */
   requestConfig?: Pick<GenerateContentConfig, 'tools' | 'maxOutputTokens'>;
   /**
@@ -834,6 +835,9 @@ export class Turn {
       // (turnModelRound) leave it unset. The remaining fields stay conditional.
       const sendOptions = {
         ...(runOptions?.toolResultsOnly ? { toolResultsOnly: true } : {}),
+        ...(runOptions?.takePendingNotifications && {
+          takePendingNotifications: runOptions.takePendingNotifications,
+        }),
         ...(this.isSessionTurn ? { isSessionTurn: true } : {}),
         ...(this.isSessionTurn && this.onChannelSample
           ? { onChannelSample: this.onChannelSample }

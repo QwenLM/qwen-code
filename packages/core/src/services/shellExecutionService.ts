@@ -292,6 +292,8 @@ export interface ShellExecutionHandle {
   pid: number | undefined;
   /** A promise that resolves with the complete execution result. */
   result: Promise<ShellExecutionResult>;
+  /** The child has exited, even if its output and result are still pending. */
+  hasObservedExit?: () => boolean;
 }
 
 function createPreSpawnAbortedHandle(): ShellExecutionHandle {
@@ -1046,6 +1048,10 @@ export class ShellExecutionService {
             },
       });
 
+      let recordedExit: {
+        code: number | null;
+        signal: NodeJS.Signals | null;
+      } | null = null;
       const result = new Promise<ShellExecutionResult>((resolve) => {
         let stdoutDecoder: TextDecoder | null = null;
         let stderrDecoder: TextDecoder | null = null;
@@ -1074,10 +1080,6 @@ export class ShellExecutionService {
         // bound timer. Settlement happens on 'close' or timer expiry,
         // whichever comes first: POST_EXIT_STREAM_DRAIN_MS for streamStdout/
         // rawCapture, POST_EXIT_BUFFERED_DRAIN_MS for buffered callers.
-        let recordedExit: {
-          code: number | null;
-          signal: NodeJS.Signals | null;
-        } | null = null;
         let drainTimer: NodeJS.Timeout | null = null;
         let remainingDrainMs =
           streamStdout || rawCapture
@@ -1346,6 +1348,7 @@ export class ShellExecutionService {
         ) => {
           if (settled) return;
           settled = true;
+          recordedExit ??= { code, signal };
           if (drainTimer) {
             clearTimeout(drainTimer);
             drainTimer = null;
@@ -2013,7 +2016,11 @@ export class ShellExecutionService {
         }
       });
 
-      return { pid: child.pid, result };
+      return {
+        pid: child.pid,
+        result,
+        hasObservedExit: () => recordedExit !== null,
+      };
     } catch (e) {
       const error = e as Error;
       return {

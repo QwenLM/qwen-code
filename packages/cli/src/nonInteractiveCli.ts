@@ -565,10 +565,34 @@ interface OneShotShellEvent {
   };
 }
 
+interface LocalQueueItem {
+  displayText: string;
+  modelText: string;
+  sendMessageType: SendMessageType;
+  // A prompt a Mod submitted, which runs as a turn of its own.
+  modPrompt?: ModQueuedPrompt;
+  todoWorkChainId?: string;
+  monitorId?: string;
+  /** `stoppedByModel`: the model asked for this end and needs no notice. */
+  shell?: { stoppedByModel: boolean };
+  cancelSignal?: AbortSignal;
+  workflowHandle?: WorkflowRunHandle;
+  sdkNotification?: {
+    task_id: string;
+    tool_use_id?: string;
+    status: BackgroundTaskStatus;
+    usage?: {
+      total_tokens: number;
+      tool_uses: number;
+      duration_ms: number;
+    };
+  };
+}
+
 export interface OneShotShellHandoff {
   abortController: AbortController;
   events: OneShotShellEvent[];
-  notifications: Array<Parameters<BackgroundShellNotificationCallback>>;
+  notifications: LocalQueueItem[];
 }
 
 /**
@@ -750,11 +774,10 @@ export async function runNonInteractive(
     };
     let resultEmitted = false;
     let modelErrorReason: 'prompt_too_long' | 'api_error' | undefined;
-    const emitResult = async (
+    const emitPreparedResult = async (
       result: Parameters<JsonOutputAdapterInterface['emitResult']>[0],
     ): Promise<void> => {
       try {
-        await prepareTerminalOutput(result.isError);
         // Fire the callback only after a successful emit. The continue caller
         // (session.ts) uses it to mark the result as delivered and swallow any
         // later error; if emitResult itself throws, the flag must stay unset so
@@ -771,6 +794,12 @@ export async function runNonInteractive(
           await drainPendingMemoryTasks(!result.isError);
         }
       }
+    };
+    const emitResult = async (
+      result: Parameters<JsonOutputAdapterInterface['emitResult']>[0],
+    ): Promise<void> => {
+      await prepareTerminalResult(result.isError);
+      await emitPreparedResult(result);
     };
 
     // Get readonly values once at the start
@@ -1084,14 +1113,19 @@ export async function runNonInteractive(
       : undefined;
     const emitExitResult = async (
       errorMessage: string,
-      terminalReason: string,
+      terminalReason: 'max_turns' | 'budget_exceeded' | 'cancelled',
       subtype?: string,
     ): Promise<void> => {
-      // In text output the exit handler writes the message.
-      if (!isOneShot || resultEmitted || outputFormat === OutputFormat.TEXT) {
+      if (!isOneShot || resultEmitted) return;
+      const prepare =
+        terminalReason === 'max_turns'
+          ? prepareTerminalResult
+          : prepareTerminalOutput;
+      if (outputFormat === OutputFormat.TEXT) {
+        // The exit handler writes the message after the Shells settle.
+        await prepare(true);
         return;
       }
-      resultEmitted = true;
       try {
         adapter.finalizeAssistantMessage();
       } catch {
@@ -1099,7 +1133,8 @@ export async function runNonInteractive(
       }
       flushQueuedNotificationsToSdk(localQueue);
       finalizeOneShotMonitors();
-      await prepareTerminalOutput(true);
+      await prepare(true);
+      resultEmitted = true;
       const metrics = uiTelemetryService.getMetrics();
       try {
         adapter.emitResult({
@@ -1190,29 +1225,6 @@ export async function runNonInteractive(
       throw new Error(CANCELLED_MESSAGE);
     };
 
-    interface LocalQueueItem {
-      displayText: string;
-      modelText: string;
-      sendMessageType: SendMessageType;
-      // A prompt a Mod submitted, which runs as a turn of its own.
-      modPrompt?: ModQueuedPrompt;
-      todoWorkChainId?: string;
-      monitorId?: string;
-      /** `stoppedByModel`: the model asked for this end and needs no notice. */
-      shell?: { stoppedByModel: boolean };
-      cancelSignal?: AbortSignal;
-      workflowHandle?: WorkflowRunHandle;
-      sdkNotification?: {
-        task_id: string;
-        tool_use_id?: string;
-        status: BackgroundTaskStatus;
-        usage?: {
-          total_tokens: number;
-          tool_uses: number;
-          duration_ms: number;
-        };
-      };
-    }
     const localQueue: LocalQueueItem[] = [];
     // The Mods' own prompts wait for the session to be idle, as the queue's
     // other items do.
@@ -1269,11 +1281,17 @@ export async function runNonInteractive(
       adapter.emitSystemMessage('mod_prompt', { mod: prompt.plugin });
     };
     const flushQueuedNotificationsToSdk = (queue: LocalQueueItem[]) => {
-      while (queue.length > 0) {
-        const item = queue.shift()!;
-        if (!isCancelledMonitorEvent(item)) {
-          emitNotificationToSdk(item);
+      // The terminal path either hands Shell notices to the next turn or
+      // emits them once it has closed the registry.
+      let index = 0;
+      while (index < queue.length) {
+        const item = queue[index]!;
+        if (item.shell) {
+          index++;
+          continue;
         }
+        queue.splice(index, 1);
+        if (!isCancelledMonitorEvent(item)) emitNotificationToSdk(item);
       }
     };
     let captureMonitorTurnsInLocalQueue = true;
@@ -1290,48 +1308,48 @@ export async function runNonInteractive(
       flushQueuedNotificationsToSdk(sdkOnlyMonitorQueue);
     };
 
-    let shellOutput: 'active' | 'closed' | 'handoff' = 'active';
+    let shellOutput: 'unbound' | 'active' | 'closed' | 'handoff' = 'unbound';
     let shellWait: OneShotShellWait | undefined;
     const beginShellShutdown = (isError = true) => {
       if (!shellRegistry || (!isError && isStartupTurn)) return;
       shellWait?.stop();
       shellRegistry.close();
     };
-    const emitPendingShellNotices = () => {
+    const takePendingShellNotices = () => {
       const notices = localQueue.filter(({ shell }) => shell);
       for (const item of notices) {
         localQueue.splice(localQueue.indexOf(item), 1);
-        emitNotificationToSdk(item);
       }
       return notices;
     };
     const prepareTerminalOutput = async (isError: boolean) => {
+      bindShellOutput();
       beginShellShutdown(isError);
       await settleBeforeTerminalOutput();
       if (isStartupTurn && !isError) {
-        // The hook's success only hands off to the prompt after the last
-        // cancellable wait. The actual invocation result is still ahead.
         await drainPendingMemoryTasks(true);
-        abortController.signal.throwIfAborted();
-        budgetEnforcer.stop();
+        if (!shellRegistry?.isClosed) return;
       }
-      emitPendingShellNotices();
-      if (shellRegistry)
-        shellOutput = shellRegistry.isClosed ? 'closed' : 'handoff';
+      if (shellRegistry?.isClosed) await shellRegistry.waitForClosingExits();
+      for (const item of takePendingShellNotices()) emitNotificationToSdk(item);
+      shellOutput = 'closed';
+    };
+    const prepareTerminalResult = async (isError: boolean) => {
+      await prepareTerminalOutput(isError);
+      // A signal or wall budget can arrive while the last Shell output drains.
+      if (isOneShot) abortController.signal.throwIfAborted();
+      if (isStartupTurn && !isError) budgetEnforcer.stop();
     };
     const queueShellNotice: BackgroundShellNotificationCallback = (
-      ...notice
+      displayText,
+      modelText,
+      { shellId, status, ...meta },
     ) => {
       if (shellOutput === 'closed') return;
-      if (shellOutput === 'handoff' && shellHandoff) {
-        shellHandoff.notifications.push(notice);
-        return;
-      }
-      const [displayText, modelText, { shellId, status, ...meta }] = notice;
       const entry = shellRegistry?.get(shellId);
       const timeout =
         entry?.abortController.signal.reason === ONE_SHOT_SHELL_TIMEOUT;
-      localQueue.push({
+      const item: LocalQueueItem = {
         displayText,
         modelText: timeout
           ? `${modelText}\n${shellWaitTimeoutMessage(entry.description)}`
@@ -1344,10 +1362,16 @@ export async function runNonInteractive(
           tool_use_id: meta.toolUseId,
           status,
         },
-      });
+      };
+      if (shellOutput === 'handoff' && shellHandoff) {
+        shellHandoff.notifications.push(item);
+      } else {
+        localQueue.push(item);
+      }
     };
     const bindShellOutput = () => {
-      if (!shellRegistry) return;
+      if (!shellRegistry || shellOutput !== 'unbound') return;
+      shellOutput = 'active';
       if (shellHandoff?.phase === 'prompt') {
         for (const { subtype, data } of shellHandoff.events) {
           adapter.emitSystemMessage(subtype, data);
@@ -1368,17 +1392,22 @@ export async function runNonInteractive(
         waitsForExit: !isStartupTurn,
       });
       if (shellHandoff?.phase === 'prompt') {
-        for (const notice of shellHandoff.notifications)
-          queueShellNotice(...notice);
+        localQueue.push(...shellHandoff.notifications.splice(0));
       }
     };
-    const unbindShellOutput = () => {
+    const unbindShellOutput = async () => {
       // Terminal notices can be pruned from the registry during the handoff.
       // Keep delivering them into the buffer until the prompt takes over.
-      if (shellOutput === 'handoff') return;
+      if (!shellRegistry) return;
+      if (isStartupTurn && !shellRegistry.isClosed) {
+        shellHandoff.notifications.push(...takePendingShellNotices());
+        shellOutput = 'handoff';
+        return;
+      }
       beginShellShutdown();
-      shellRegistry?.setNotificationCallback(undefined);
-      shellRegistry?.setRegisterCallback(undefined);
+      await shellRegistry.waitForClosingExits();
+      shellRegistry.setNotificationCallback(undefined);
+      shellRegistry.setRegisterCallback(undefined);
     };
 
     // EPIPE: don't process.exit here — that bypasses the caller's
@@ -1642,7 +1671,7 @@ export async function runNonInteractive(
             adapter,
             config,
             startTimeMs: startTime,
-            beforeEmit: prepareTerminalOutput,
+            beforeEmit: prepareTerminalResult,
           });
           return 0;
         }
@@ -1781,7 +1810,7 @@ export async function runNonInteractive(
                   adapter,
                   config,
                   startTimeMs: startTime,
-                  beforeEmit: prepareTerminalOutput,
+                  beforeEmit: prepareTerminalResult,
                 });
                 return 0;
               }
@@ -1829,7 +1858,7 @@ export async function runNonInteractive(
                 adapter,
                 config,
                 startTimeMs: startTime,
-                beforeEmit: prepareTerminalOutput,
+                beforeEmit: prepareTerminalResult,
               });
               return slashCommandResult.messageType === 'error' ? 1 : 0;
             }
@@ -1844,7 +1873,7 @@ export async function runNonInteractive(
                 adapter,
                 config,
                 startTimeMs: startTime,
-                beforeEmit: prepareTerminalOutput,
+                beforeEmit: prepareTerminalResult,
               });
               return 1;
             }
@@ -1886,7 +1915,7 @@ export async function runNonInteractive(
                 adapter,
                 config,
                 startTimeMs: startTime,
-                beforeEmit: prepareTerminalOutput,
+                beforeEmit: prepareTerminalResult,
               });
               return 1;
             }
@@ -2252,7 +2281,8 @@ export async function runNonInteractive(
       // Afterwards, its reply to the notice would take the answer's place.
       const takeShellNotices = (): Part[] => {
         const parts: Part[] = [];
-        for (const item of emitPendingShellNotices()) {
+        for (const item of takePendingShellNotices()) {
+          emitNotificationToSdk(item);
           if (item.shell?.stoppedByModel) continue;
           const part = { text: item.modelText };
           config
@@ -2415,7 +2445,7 @@ export async function runNonInteractive(
         finalizeOneShotMonitors();
 
         if (outputFormat === OutputFormat.TEXT) {
-          await prepareTerminalOutput(true);
+          await prepareTerminalResult(true);
           try {
             await drainPendingMemoryTasks();
           } catch {
@@ -2702,6 +2732,7 @@ export async function runNonInteractive(
             }),
           },
           ...(modSession?.hasToolHooks && { executor: modExecutor }),
+          withToolExecution: shellWait?.withToolExecution.bind(shellWait),
           runtimeView: scope.runtimeView,
           // Record the results of the calls a cancelled batch started, as the
           // current loop does; the abort then ends the run.
@@ -3061,6 +3092,10 @@ export async function runNonInteractive(
           ...(isFirstTurn &&
             sendType === SendMessageType.UserQuery &&
             promptContext?.length && { promptContext }),
+          ...(isFirstTurn &&
+            shellHandoff?.phase === 'prompt' && {
+              takePendingNotifications: takeShellNotices,
+            }),
           ...(isFirstTurn &&
             sendType === SendMessageType.UserQuery &&
             !options.continueInterrupted &&
@@ -3787,7 +3822,7 @@ export async function runNonInteractive(
       }
     } catch (error) {
       beginShellShutdown();
-      const budgetExceeded = budgetEnforcer.getExceeded();
+      let budgetExceeded = budgetEnforcer.getExceeded();
       const failureMessage =
         error instanceof Error ? error.message : String(error);
       endActiveInteraction(
@@ -3829,6 +3864,10 @@ export async function runNonInteractive(
       flushQueuedNotificationsToSdk(localQueue);
       finalizeOneShotMonitors();
 
+      // Also settle when an already-reported text error skips emitResult.
+      await prepareTerminalOutput(true);
+      budgetExceeded ??= budgetEnforcer.getExceeded();
+
       // If a run-level budget tripped during an awaited stream / tool
       // call, the underlying fetch's AbortError lands here before our
       // explicit `routeAbort` sites can fire. Capture the reason so we
@@ -3868,9 +3907,6 @@ export async function runNonInteractive(
       const skipAdapterEmit =
         outputFormat === OutputFormat.TEXT && isAlreadyReportedError;
 
-      // This path must settle independently because skipAdapterEmit bypasses
-      // emitResult(), which normally performs the settle step.
-      await prepareTerminalOutput(true);
       try {
         if (!skipAdapterEmit && !resultEmitted) {
           // Wrap in try/catch: emitResult eventually hits stdout.write, which
@@ -3880,7 +3916,7 @@ export async function runNonInteractive(
           // / `handleError` below, dropping the documented exit code 55
           // contract — precisely when stdout is in trouble. Best-effort emit
           // and continue to the exit handler.
-          await emitResult({
+          await emitPreparedResult({
             isError: true,
             terminalReason: budgetExceeded
               ? 'budget_exceeded'
@@ -3988,7 +4024,7 @@ export async function runNonInteractive(
       if (options.captureMonitorRegistrations !== false) {
         monReg.setRegisterCallback(undefined);
       }
-      unbindShellOutput();
+      await unbindShellOutput();
 
       unsubscribeRecordingFailure?.();
 

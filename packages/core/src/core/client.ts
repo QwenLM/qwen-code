@@ -491,6 +491,8 @@ export interface SendMessageOptions {
    * the hidden block the person never sees, ahead of it.
    */
   promptContext?: readonly string[];
+  /** Supplies host notifications after prompt preparation, before the first send. */
+  takePendingNotifications?: () => Part[];
   /**
    * The Mod that submitted this UserQuery's prompt with `$.prompt.submit`.
    * The transcript records it as the Mod's prompt, not the person's.
@@ -4119,6 +4121,7 @@ export class LlmClient {
       !options.isConcurrentSideQuery &&
       isTopLevelSession();
     const onPromptAdmitted = options?.onPromptAdmitted;
+    const takePendingNotifications = options?.takePendingNotifications;
     const historyPromptId = options?.historyPromptId;
     if (
       options &&
@@ -4126,6 +4129,7 @@ export class LlmClient {
         onWorkflowIntentApplied ||
         options.workflowModeEligible ||
         onPromptAdmitted ||
+        takePendingNotifications ||
         historyPromptId !== undefined)
     ) {
       options = {
@@ -4134,6 +4138,7 @@ export class LlmClient {
         onWorkflowIntentApplied: undefined,
         workflowModeEligible: undefined,
         onPromptAdmitted: undefined,
+        takePendingNotifications: undefined,
         historyPromptId: undefined,
       };
     }
@@ -5950,8 +5955,11 @@ export class LlmClient {
         : initialToolResults && requestToSend.length > initialToolResults
           ? { toolResultsOnly: true }
           : undefined;
-      const resultStream = streamOptions
-        ? turn.run(model, requestToSend, signal, undefined, streamOptions)
+      const runOptions = takePendingNotifications
+        ? { ...streamOptions, takePendingNotifications }
+        : streamOptions;
+      const resultStream = runOptions
+        ? turn.run(model, requestToSend, signal, undefined, runOptions)
         : turn.run(model, requestToSend, signal);
       let didUpdateIdeContextState = false;
       let steerInputSettled = false;

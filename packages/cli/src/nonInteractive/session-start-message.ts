@@ -71,6 +71,7 @@ export async function runWithSessionStartMessage(
     // A failure could end the invocation before the prompt binds its output.
     const shells = config.getBackgroundShellRegistry();
     shells.close();
+    await shells.waitForClosingExits();
     shells.setNotificationCallback(undefined);
     shells.setRegisterCallback(undefined);
   }

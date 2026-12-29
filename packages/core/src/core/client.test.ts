@@ -14371,16 +14371,41 @@ Other open files:
         },
       });
 
-      it('should not skip hooks when hasHooksForEvent returns true', async () => {
-        const mockMessageBus = promptSubmitBus({ modifiedPrompt: undefined });
-
-        await run([{ text: 'Hi' }], 'prompt-hooks-3');
-
-        // messageBus.request SHOULD be called for UserPromptSubmit
-        expect(mockMessageBus.request).toHaveBeenCalled();
-        expect(mockMessageBus.request.mock.calls[0][0].input).toEqual({
-          prompt: 'Hi',
+      it('passes the notification callback to the turn after the prompt hook', async () => {
+        let releaseHook!: () => void;
+        const hook = new Promise<void>((resolve) => {
+          releaseHook = resolve;
         });
+        const bus = installMessageBus(
+          vi.fn(async () => {
+            await hook;
+            return extraHookContext();
+          }),
+          'UserPromptSubmit',
+        );
+        const takePendingNotifications = vi.fn(() => [
+          { text: 'Shell exited 7' },
+        ]);
+        mockTurnRunFn.mockReturnValue(textTurn('ok'));
+        const pending = run(
+          [{ text: 'Use the build' }],
+          'prompt-notifications',
+          {
+            type: SendMessageType.UserQuery,
+            takePendingNotifications,
+          },
+        );
+        await vi.waitFor(() => expect(bus.request).toHaveBeenCalledOnce());
+        expect(bus.request.mock.calls[0][0].input).toEqual({
+          prompt: 'Use the build',
+        });
+        expect(takePendingNotifications).not.toHaveBeenCalled();
+        expect(mockTurnRunFn).not.toHaveBeenCalled();
+        releaseHook();
+        await pending;
+        expect(mockTurnRunFn.mock.calls[0]?.[4]?.takePendingNotifications).toBe(
+          takePendingNotifications,
+        );
       });
 
       it('records clean user text separately from tagged hook context', async () => {

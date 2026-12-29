@@ -298,6 +298,7 @@ export interface StreamingToolDispatchControllerOptions {
   ) => AgentLoopDuplicateState;
   getHistoryToolCallFingerprints?: () => ReadonlyMap<string, string>;
   canDispatchToolEarly?: (request: ToolCallRequestInfo) => boolean;
+  withToolExecution?: AgentLoopOptions['withToolExecution'];
   refuseToolCall?: (request: ToolCallRequestInfo) => string | undefined;
   cleanupTimeoutMs?: number;
 }
@@ -323,6 +324,7 @@ export class StreamingToolDispatchController {
   private readonly canDispatchToolEarly?: (
     request: ToolCallRequestInfo,
   ) => boolean;
+  private readonly withToolExecution?: AgentLoopOptions['withToolExecution'];
   private readonly refuseToolCall?: (
     request: ToolCallRequestInfo,
   ) => string | undefined;
@@ -344,6 +346,7 @@ export class StreamingToolDispatchController {
     this.getHistoryToolCallFingerprints =
       options.getHistoryToolCallFingerprints;
     this.canDispatchToolEarly = options.canDispatchToolEarly;
+    this.withToolExecution = options.withToolExecution;
     this.refuseToolCall = options.refuseToolCall;
     this.cleanupTimeoutMs =
       options.cleanupTimeoutMs ?? DEFAULT_STREAMING_CLEANUP_TIMEOUT_MS;
@@ -658,9 +661,13 @@ export class StreamingToolDispatchController {
           promptIdContext.run(call.prompt_id, () =>
             invocation.execute(entryController.signal),
           );
-        const result = fileReadCacheStage
-          ? await runWithStagedFileReadCache(fileReadCacheStage, execute)
-          : await execute();
+        const run = () =>
+          fileReadCacheStage
+            ? runWithStagedFileReadCache(fileReadCacheStage, execute)
+            : execute();
+        const result = await (this.withToolExecution
+          ? this.withToolExecution(run)
+          : run());
         entry.durationMs = Math.round(performance.now() - startedAt);
         if (entry.discarded) {
           fileReadCacheStage?.discard();

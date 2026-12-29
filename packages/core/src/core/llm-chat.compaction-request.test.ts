@@ -19,6 +19,7 @@ import { ChatCompressionService } from '../services/chatCompressionService.js';
 import { estimateContentTokens } from '../services/tokenEstimation.js';
 import { modelChunk } from '../test-utils/model-fixtures.js';
 import { buildAutoMemoryIndexContext } from '../memory/prompt.js';
+import { createUserPromptSubmitContextPart } from '../hooks/user-prompt-submit-context.js';
 import {
   findLatestAutoMemorySnapshot,
   getAutoMemorySnapshot,
@@ -340,6 +341,56 @@ describe('memory catalog request budgeting', () => {
 });
 
 describe('the request sent after a compaction', () => {
+  it.each([true, false])(
+    'collects pending notifications after PreCompact (compacts=%s)',
+    async (compacts) => {
+      const generate = vi.fn().mockImplementation(answer);
+      const chat = new LlmChat(makeConfig(generate), {}, [
+        user('earlier'),
+        model('reply'),
+      ]);
+      let allowCompression!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        allowCompression = resolve;
+      });
+      const compress = vi
+        .spyOn(ChatCompressionService.prototype, 'compress')
+        .mockImplementationOnce(async () => {
+          await gate;
+          return compression(
+            compacts ? [user('summary'), model('noted')] : null,
+          );
+        });
+      const notification = { text: 'Build exited with code 7' };
+      const takePendingNotifications = vi.fn(() => [notification]);
+      const hookContext = createUserPromptSubmitContextPart('hook context');
+      const pending = chat.sendMessageStream(
+        'test-model',
+        { message: [{ text: 'Use the build' }, hookContext] },
+        'prompt-id',
+        undefined,
+        { takePendingNotifications },
+      );
+      await vi.waitFor(() => expect(compress).toHaveBeenCalledOnce());
+      expect(takePendingNotifications).not.toHaveBeenCalled();
+      allowCompression();
+      for await (const _ of await pending) {
+        /* drain output */
+      }
+      expect(takePendingNotifications).toHaveBeenCalledOnce();
+      const contents = generate.mock.calls[0]![0].contents as Content[];
+      expect(contents.at(-1)?.parts?.map((part) => part.text)).toEqual([
+        hookContext.text,
+        'Use the build',
+        notification.text,
+      ]);
+      const savedPrompt = chat
+        .getHistoryShallow()
+        .findLast(({ role }) => role === 'user');
+      expect(savedPrompt?.parts?.at(-1)?.text).toBe(hookContext.text);
+    },
+  );
+
   it('carries the startup context the caller restores on the compaction event', async () => {
     vi.spyOn(
       ChatCompressionService.prototype,

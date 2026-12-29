@@ -17,6 +17,7 @@ import {
 import type {
   ProcessLaunch,
   ShellExecutionConfig,
+  ShellExecutionHandle,
   ShellExecuteOptions,
   ShellExecutionResult,
   ShellOutputEvent,
@@ -57,8 +58,7 @@ export interface SandboxExecutionResult extends ShellExecutionResult {
   sandboxStatus: SandboxStatus;
 }
 
-export interface SandboxExecutionHandle {
-  pid: number | undefined;
+export interface SandboxExecutionHandle extends ShellExecutionHandle {
   result: Promise<SandboxExecutionResult>;
   settled: Promise<SandboxStatus>;
 }
@@ -434,7 +434,7 @@ export async function executeSandboxRelay(
       },
     );
     return {
-      pid: handle.pid,
+      ...handle,
       settled,
       result: handle.result.then(
         async (result) => {

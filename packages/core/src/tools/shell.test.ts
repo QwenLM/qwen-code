@@ -3346,14 +3346,33 @@ describe('ShellTool', () => {
 
       it('holds the registry transition until the stream finish event', async () => {
         const deferred = makeDeferredStream();
-        const { shellId } = await startBackgroundAndExit(deferred);
+        vi.mocked(fs.createWriteStream).mockReturnValueOnce(
+          deferred as unknown as fs.WriteStream,
+        );
+        mockShellExecutionService.mockReturnValueOnce({
+          pid: 12345,
+          hasObservedExit: () => true,
+          result: new Promise<ShellExecutionResult>((resolve) => {
+            resolveExecutionPromise = resolve;
+          }),
+        });
+        await runBg('true');
+        const entry = registeredEntry();
+        const pending = entry.getPendingExit?.();
+        expect(pending).toBeDefined();
+        const settled = vi.fn();
+        void pending?.then(settled);
+        resolveExecutionPromise(shellResult());
+        await new Promise((resolve) => setImmediate(resolve));
 
-        // …but the registry must NOT transition before the flush completes:
-        // this is the truncated-log window.
+        expect(deferred.end).toHaveBeenCalledOnce();
+        expect(settled).not.toHaveBeenCalled();
         expect(registry.complete).not.toHaveBeenCalled();
 
         deferred.emit('finish');
-        expectCompletedOnce(shellId);
+        await pending;
+        expectCompletedOnce(entry.shellId);
+        expect(settled).toHaveBeenCalledOnce();
 
         // The still-armed 'error' listener firing later must not re-transition.
         // (A second 'finish' would be vacuous: `once` drained its handler.)

@@ -37,7 +37,7 @@ const debugLogger = createDebugLogger('EVENT_BUS');
 export async function runAgentLoopOnBus(
   options: AgentLoopOptions,
 ): Promise<AgentLoopResult> {
-  const { config } = options;
+  const { config, withToolExecution } = options;
   const duplicates = options.duplicates ?? defaultDuplicates(options.client);
   const executor =
     options.executor ??
@@ -73,6 +73,7 @@ export async function runAgentLoopOnBus(
             }
           : {}),
         canDispatchToolEarly: options.canDispatchToolEarly,
+        withToolExecution,
         refuseToolCall: options.scheduler?.refuseToolCall,
         cleanupTimeoutMs: options.streamingCleanupTimeoutMs,
       })
@@ -82,7 +83,9 @@ export async function runAgentLoopOnBus(
     promptId: options.first.promptId,
     input: options,
     duplicates,
-    executor,
+    executor: withToolExecution
+      ? { run: (...args) => withToolExecution(() => executor.run(...args)) }
+      : executor,
     ...(streamingDispatch && { streamingDispatch }),
     current: options.first,
   });

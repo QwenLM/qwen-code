@@ -217,6 +217,7 @@ import type { UiTelemetryService } from '../telemetry/uiTelemetry.js';
 import {
   createUserPromptSubmitContextPart,
   hasUserPromptSubmitContext,
+  isUserPromptSubmitContextPartText,
 } from '../hooks/user-prompt-submit-context.js';
 import {
   type ChatCompressionInfo,
@@ -721,6 +722,8 @@ export interface LlmChatSendOptions {
   /** The caller supplied only tool results before runtime context was added. */
   toolResultsOnly?: boolean;
   onPreparedRequest?: LlmPreparedRequestCallback;
+  /** Collects host notifications before adding this request to history. */
+  takePendingNotifications?: () => Part[];
   onModelRequestDispatched?: () => void;
   preparedRequest?: LlmPreparedRequest;
   /** Skip only the configured model fallback chain for this request. */
@@ -4478,12 +4481,26 @@ export class LlmChat {
           }
         }
 
-        // Zero-count fallback ignores the conservative flag, so when nothing
-        // changed since the gate estimate (no manual-plan-exit notice), reuse
-        // it instead of paying a second full shallow-history walk.
+        if (options?.takePendingNotifications) {
+          params.config?.abortSignal?.throwIfAborted();
+        }
+        const notifications = options?.takePendingNotifications?.();
+        if (notifications?.length) {
+          const parts = (userContent.parts ??= []);
+          const offset = isUserPromptSubmitContextPartText(
+            parts.at(-1)?.text ?? '',
+          )
+            ? parts.length - 1
+            : parts.length;
+          parts.splice(offset, 0, ...notifications);
+        }
+
+        // Reuse the gate estimate when preparation left the pending content
+        // unchanged and the prior token count was zero.
         promptTokensForClamp =
           this.lastPromptTokenCount === 0 &&
           manualPlanExitNoticeVersion === undefined &&
+          !notifications?.length &&
           userContent === contentBeforeAttachmentBudget
             ? effectiveTokens
             : estimatePendingPrompt(userContent, true);

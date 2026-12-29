@@ -870,6 +870,51 @@ describe('BackgroundShellRegistry', () => {
     });
   });
 
+  it('settles observed exits that register before or after one-shot shutdown', async () => {
+    const observeExit = (shellId: string) => {
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const entry = reg.register(
+        makeEntry({ shellId, getPendingExit: () => pending }),
+      );
+      entry.settlePendingExit = () => {
+        reg.fail(shellId, 'exited with code 7', 2000, {
+          exitCode: 7,
+          signal: null,
+        });
+        finish();
+      };
+      return entry;
+    };
+    const exited = observeExit('exited');
+    const running = reg.register(makeEntry({ shellId: 'running' }));
+
+    expect(reg.requestCancel(exited.shellId)).toBe(false);
+    reg.close();
+    let done = false;
+    const closed = reg.waitForClosingExits().then(() => {
+      done = true;
+    });
+    const late = observeExit('late');
+    reg.abortAll();
+    expect(running.status).toBe('cancelled');
+    expect(running.abortController.signal.aborted).toBe(true);
+    expect(exited.abortController.signal.aborted).toBe(false);
+    expect(late.abortController.signal.aborted).toBe(false);
+
+    expect(exited.status).toBe('running');
+    expect(late.status).toBe('running');
+    exited.settlePendingExit!();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(done).toBe(false);
+    late.settlePendingExit!();
+    await closed;
+    expect(exited).toMatchObject({ status: 'failed', exitCode: 7 });
+    expect(late).toMatchObject({ status: 'failed', exitCode: 7 });
+  });
+
   describe('abortAll', () => {
     it('cancels every running entry and leaves terminal entries alone', () => {
       const acRunning1 = addWithController('a');

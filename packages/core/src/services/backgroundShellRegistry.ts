@@ -210,6 +210,8 @@ export interface ShellTask extends TaskBase {
   pid?: number;
   status: BackgroundShellStatus;
   interruptedBy?: 'daemon_shutdown' | 'session_dispose';
+  /** Once an exit is observed, waits for its result and output to settle. */
+  getPendingExit?: () => Promise<void> | undefined;
   /** The child exited, but its output stream has not finished flushing. */
   settlePendingExit?: () => void;
   /** Process exit code when available, including non-zero exits. */
@@ -505,6 +507,7 @@ export type BackgroundShellStatusChangeCallback = (entry?: ShellTask) => void;
 
 export class BackgroundShellRegistry {
   private readonly entries = new Map<string, ShellTask>();
+  private readonly closingExits = new Set<Promise<void>>();
   private closed = false;
 
   private registerCallback: BackgroundShellRegisterCallback | undefined;
@@ -602,7 +605,7 @@ export class BackgroundShellRegistry {
     this.writeStatusFile(entry);
     this.fireRegister(entry);
     if (this.closed && entry.status === 'running') {
-      this.cancel(entry.shellId, Date.now());
+      this.closeEntry(entry, Date.now());
       return entry;
     }
     // Mirror BackgroundTaskRegistry: registration is a status transition
@@ -949,9 +952,7 @@ export class BackgroundShellRegistry {
     ) {
       return false;
     }
-    if (entry.settlePendingExit) {
-      // The child already exited and only stream flush remains. Keep the
-      // observed outcome instead of aborting into a cancelled status.
+    if (entry.getPendingExit?.() || entry.settlePendingExit) {
       return false;
     }
     if (interruptedBy) {
@@ -992,10 +993,31 @@ export class BackgroundShellRegistry {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    this.settlePendingExits();
     const endTime = Date.now();
-    for (const { shellId } of this.getAll()) {
-      this.cancel(shellId, endTime);
+    for (const entry of this.getAll()) {
+      this.closeEntry(entry, endTime);
+    }
+  }
+
+  private closeEntry(entry: ShellTask, endTime: number): void {
+    if (entry.status !== 'running') return;
+    const exit = entry.getPendingExit?.();
+    if (!exit) {
+      if (entry.settlePendingExit) entry.settlePendingExit();
+      else this.cancel(entry.shellId, endTime);
+      return;
+    }
+    const settlement = exit.catch((error: unknown) => {
+      this.fail(entry.shellId, String(error), endTime);
+    });
+    this.closingExits.add(settlement);
+    const remove = () => this.closingExits.delete(settlement);
+    void settlement.then(remove, remove);
+  }
+
+  async waitForClosingExits(): Promise<void> {
+    while (this.closingExits.size > 0) {
+      await Promise.allSettled(this.closingExits);
     }
   }
 
@@ -1013,6 +1035,7 @@ export class BackgroundShellRegistry {
    * argument.
    */
   abortAll(reason?: ShellTask['interruptedBy']): void {
+    if (this.closed) return;
     const endTime = Date.now();
     let lastCancelled: BackgroundShellEntry | undefined;
     for (const entry of Array.from(this.entries.values())) {

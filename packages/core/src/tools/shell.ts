@@ -2284,16 +2284,26 @@ function endStreamThenSettle(
   origin: 'promote' | 'background',
   entry: ShellTaskRegistration,
   settle: () => void,
-): void {
+): Promise<void> {
   const { shellId } = entry;
+  let finish!: () => void;
+  const finished = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   const runOnce = () => {
     if (!entry.settlePendingExit) return;
     delete entry.settlePendingExit;
+    delete entry.getPendingExit;
     if (flushTimer !== null) clearTimeout(flushTimer);
-    settle();
+    try {
+      settle();
+    } finally {
+      finish();
+    }
   };
   entry.settlePendingExit = runOnce;
+  entry.getPendingExit = () => finished;
   // A destroyed or already-finished stream emits neither 'finish' nor
   // 'error' — `.end()` on it is a silent no-op (Node only delivers
   // ERR_STREAM_DESTROYED to an `end()` callback), so waiting would
@@ -2302,7 +2312,7 @@ function endStreamThenSettle(
   // true mid-flush, which is exactly the window this helper waits for.
   if (stream.destroyed || stream.writableFinished) {
     runOnce();
-    return;
+    return finished;
   }
   try {
     flushTimer = setTimeout(() => {
@@ -2321,6 +2331,7 @@ function endStreamThenSettle(
     );
     runOnce();
   }
+  return finished;
 }
 
 /**
@@ -5448,12 +5459,66 @@ export class ShellToolInvocation extends BaseToolInvocation<
     const { result: resultPromise, pid } = executionHandle;
 
     if (pid !== undefined) registration.pid = pid;
-    // Symmetric with the promote path above: `register` is internally
-    // safe today (Map.set + emit), but a throwing subscriber would
-    // propagate here and leave the already-spawned child + open output
-    // stream unreachable by `/tasks` / `task_stop`. Best-effort abort
-    // the child, tear down the stream, and re-throw so the launch fails
-    // visibly instead of leaking.
+    // Settle in the background — do NOT await here, the agent should be
+    // unblocked immediately.
+    //
+    // Same flush-ordering hazard as the promote settle path: transition
+    // the registry only after the output stream has flushed, so the
+    // status sidecar can't report a terminal state while the trailing
+    // output bytes are still in the libuv queue. The exit timestamp is
+    // captured BEFORE the flush wait — endTime records when the child
+    // exited, not when its bytes reached disk.
+    const settlement = resultPromise.then(
+      (result) => {
+        const endTime = Date.now();
+        return endStreamThenSettle(
+          outputStream,
+          'background',
+          registration,
+          () => {
+            if (entryAc.signal.aborted) {
+              if (registry.get(shellId)?.status === 'running') {
+                registry.cancel(shellId, endTime);
+              }
+            } else if (
+              result.error ||
+              (result.exitCode !== null && result.exitCode !== 0) ||
+              isSignalTermination(result.signal)
+            ) {
+              // Non-zero exit / killed by signal / spawn error all count as failed.
+              // Treating them as `completed` would let `/tasks` (and any future
+              // model-facing notification) misreport a failed `npm test` or
+              // `false` command as a success.
+              const reason = result.error
+                ? result.error.message
+                : isSignalTermination(result.signal)
+                  ? `terminated by signal ${result.signal}`
+                  : `exited with code ${result.exitCode}`;
+              registry.fail(shellId, reason, endTime, {
+                exitCode: result.exitCode,
+                signal: result.signal,
+              });
+            } else {
+              registry.complete(shellId, result.exitCode ?? 0, endTime);
+            }
+          },
+        );
+      },
+      (err) => {
+        const endTime = Date.now();
+        return endStreamThenSettle(
+          outputStream,
+          'background',
+          registration,
+          () => registry.fail(shellId, getErrorMessage(err), endTime),
+        );
+      },
+    );
+    registration.getPendingExit = () =>
+      executionHandle.hasObservedExit?.() ? settlement : undefined;
+
+    // A shutdown can race registration. Install the settlement handler
+    // first so the registry can preserve an exit already observed above.
     try {
       registry.register(registration);
     } catch (e) {
@@ -5474,54 +5539,6 @@ export class ShellToolInvocation extends BaseToolInvocation<
       }
       throw e;
     }
-
-    // Settle in the background — do NOT await here, the agent should be
-    // unblocked immediately.
-    //
-    // Same flush-ordering hazard as the promote settle path: transition
-    // the registry only after the output stream has flushed, so the
-    // status sidecar can't report a terminal state while the trailing
-    // output bytes are still in the libuv queue. The exit timestamp is
-    // captured BEFORE the flush wait — endTime records when the child
-    // exited, not when its bytes reached disk.
-    void resultPromise.then(
-      (result) => {
-        const endTime = Date.now();
-        endStreamThenSettle(outputStream, 'background', registration, () => {
-          if (entryAc.signal.aborted) {
-            if (registry.get(shellId)?.status === 'running') {
-              registry.cancel(shellId, endTime);
-            }
-          } else if (
-            result.error ||
-            (result.exitCode !== null && result.exitCode !== 0) ||
-            isSignalTermination(result.signal)
-          ) {
-            // Non-zero exit / killed by signal / spawn error all count as failed.
-            // Treating them as `completed` would let `/tasks` (and any future
-            // model-facing notification) misreport a failed `npm test` or
-            // `false` command as a success.
-            const reason = result.error
-              ? result.error.message
-              : isSignalTermination(result.signal)
-                ? `terminated by signal ${result.signal}`
-                : `exited with code ${result.exitCode}`;
-            registry.fail(shellId, reason, endTime, {
-              exitCode: result.exitCode,
-              signal: result.signal,
-            });
-          } else {
-            registry.complete(shellId, result.exitCode ?? 0, endTime);
-          }
-        });
-      },
-      (err) => {
-        const endTime = Date.now();
-        endStreamThenSettle(outputStream, 'background', registration, () =>
-          registry.fail(shellId, getErrorMessage(err), endTime),
-        );
-      },
-    );
 
     const statusPath = statusFilePathFor(outputPath);
     const pidLine = pid !== undefined ? `pid: ${pid}\n` : '';

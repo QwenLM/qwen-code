@@ -286,6 +286,8 @@ export interface AgentLoopOptions {
   /** Scheduler wiring the surface owns, such as approvals. */
   scheduler?: Partial<SchedulerOptions>;
   executor?: AgentLoopToolExecutor;
+  /** Wraps both scheduled and speculative tool execution for the host. */
+  withToolExecution?: <T>(execute: () => Promise<T>) => Promise<T>;
   runtimeView?: RuntimeContentGeneratorView;
   /** Passed to each tool batch; see {@link ToolBatchOptions}. */
   duplicateStateForCall?: ToolBatchOptions['duplicateStateForCall'];

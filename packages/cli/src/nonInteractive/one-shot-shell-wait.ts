@@ -19,6 +19,7 @@ export class OneShotShellWait {
   private elapsed = 0;
   private lastSample = performance.now();
   private wasBusy = false;
+  private activeToolExecutions = 0;
   private timer?: ReturnType<typeof setInterval>;
 
   constructor(
@@ -39,6 +40,18 @@ export class OneShotShellWait {
     this.timer ??= setInterval(() => this.update(), 100);
   }
 
+  async withToolExecution<T>(execute: () => Promise<T>): Promise<T> {
+    this.update();
+    this.activeToolExecutions++;
+    this.wasBusy = true;
+    try {
+      return await execute();
+    } finally {
+      this.activeToolExecutions--;
+      this.update();
+    }
+  }
+
   stop(): void {
     clearInterval(this.timer);
     this.timer = undefined;
@@ -47,7 +60,7 @@ export class OneShotShellWait {
 
   private update(): void {
     const now = performance.now();
-    const busy = this.hasOtherWork();
+    const busy = this.activeToolExecutions > 0 || this.hasOtherWork();
     // Do not charge the sample that crosses a busy/idle transition.
     if (!this.wasBusy && !busy) this.elapsed += now - this.lastSample;
     this.lastSample = now;
