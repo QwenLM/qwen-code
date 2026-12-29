@@ -112,7 +112,7 @@ describe('Windows process tree teardown', () => {
         reportUnverifiedWindowsTree: platform === 'linux',
       });
       child.emit('spawn');
-      child.emit('exit', 0, null);
+      child.emit('exit', platform === 'win32' ? 1 : 0, null);
 
       await expect(tracked.terminate()).resolves.toBeUndefined();
       await tracked.registryReleased;
@@ -154,9 +154,14 @@ describe('Windows process tree teardown', () => {
     },
   );
 
-  it.each([true, false])(
-    'reports an unverified clean exit after taskkill returns 128 only for opted-in adapters (report=%s)',
-    async (reportUnverifiedWindowsTree) => {
+  it.each([
+    [true, 0],
+    [false, 0],
+    [true, 1],
+    [false, 1],
+  ] as const)(
+    'handles a root exiting before taskkill reports 128 (report=%s, code=%i)',
+    async (reportUnverifiedWindowsTree, exitCode) => {
       setPlatform('win32');
       const child = fakeChild(1234);
       const tracked = new ProcessRegistry().reserve().attach(child, {
@@ -165,12 +170,16 @@ describe('Windows process tree teardown', () => {
       });
       const finish = deferTaskkill();
       const pending = tracked.terminate();
-      child.emit('exit', 0, null);
+      child.emit('exit', exitCode, null);
       finish(Object.assign(new Error('not found'), { code: 128 }));
 
       if (reportUnverifiedWindowsTree) {
         await expect(pending).rejects.toBeInstanceOf(
           ProcessTreeUnverifiedError,
+        );
+      } else if (exitCode !== 0) {
+        await expect(pending).rejects.toThrow(
+          'process-tree cleanup failed: not found',
         );
       } else {
         await expect(pending).resolves.toBeUndefined();
@@ -179,6 +188,28 @@ describe('Windows process tree teardown', () => {
       await tracked.registryReleased;
     },
   );
+
+  it('preserves a taskkill 128 failure when a direct kill delivers SIGKILL later', async () => {
+    setPlatform('win32');
+    const child = fakeChild(1234);
+    vi.mocked(child.kill).mockImplementation(() => {
+      setImmediate(() => child.emit('exit', null, 'SIGKILL'));
+      return true;
+    });
+    const tracked = new ProcessRegistry().reserve().attach(child, {
+      ownsProcessTree: true,
+      reportUnverifiedWindowsTree: true,
+    });
+    const finish = deferTaskkill();
+    const pending = tracked.terminate();
+    finish(Object.assign(new Error('not found'), { code: 128 }));
+
+    await expect(pending).rejects.toThrow(
+      'process-tree cleanup failed: not found',
+    );
+    expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+    await tracked.registryReleased;
+  });
 
   it('accepts synchronous proof even when the pending adapter taskkill returns 128', async () => {
     setPlatform('win32');

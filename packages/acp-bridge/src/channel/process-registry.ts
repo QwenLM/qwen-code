@@ -584,6 +584,7 @@ class TrackedChild implements TrackedChildProcess {
   ): Promise<void> {
     let asyncError: Error | undefined;
     let notFound = false;
+    let notFoundAfterExit = false;
     const initialState = this.windowsForceTreeKillState;
     if (initialState === 'none' && !this.rootHasExited) {
       try {
@@ -592,10 +593,10 @@ class TrackedChild implements TrackedChildProcess {
       } catch (error) {
         asyncError = toError(error);
         notFound = isWindowsProcessNotFound(error);
-        if (
-          !this.rootHasExited &&
-          this.windowsForceTreeKillState !== 'succeeded'
-        ) {
+        if (this.rootHasExited) {
+          notFoundAfterExit =
+            notFound && this.windowsForceTreeKillState === 'none';
+        } else if (this.windowsForceTreeKillState !== 'succeeded') {
           this.killDirectChildSync();
           if (this.rootHasExited) notFound = false;
         }
@@ -635,13 +636,13 @@ class TrackedChild implements TrackedChildProcess {
     );
     this.release();
     const treeKillError = cleanupError(exitInfo);
-    // A clean exit can explain taskkill's "not found", but cannot prove
-    // that the adapter's descendants exited. Keep hard async errors intact.
+    // A missing PID can mean the adapter already exited with any status.
+    // Do not infer that race from an exit caused by the direct fallback.
     if (
       this.reportUnverifiedWindowsTree &&
       exitInfo &&
       this.windowsForceTreeKillState !== 'succeeded' &&
-      (!asyncError || !treeKillError)
+      (!asyncError || !treeKillError || notFoundAfterExit)
     ) {
       const reason =
         this.windowsForceTreeKillState === 'none' && !asyncError
