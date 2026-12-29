@@ -4,9 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { RequestError } from '@agentclientprotocol/sdk';
+import type { BridgeSessionRecapResult } from '@qwen-code/acp-protocol/child/families/generation.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { SessionRecapGenerator } from '@qwen-code/qwen-code-core/services/sessionRecap.js';
+import { sessionIdOf } from './child-protocol.js';
 
 export interface SessionRecapHost {
   sessionOrThrow(sessionId: string): {
@@ -26,11 +27,8 @@ export function disposeSessionRecap(session: LiveSession): void {
 export async function handleSessionRecap(
   host: SessionRecapHost,
   params: Record<string, unknown>,
-) {
-  const sessionId = params['sessionId'];
-  if (typeof sessionId !== 'string' || sessionId.length === 0) {
-    throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
-  }
+): Promise<BridgeSessionRecapResult> {
+  const sessionId = sessionIdOf(params);
   const session = host.sessionOrThrow(sessionId);
   session.assertHistoryContextAvailable();
   let generator = generators.get(session);
