@@ -6,135 +6,230 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import type { ManagedAgentSessionSummary } from './managed-agent-provider';
-import {
-  resolveManagedGitSession,
-  useManagedGitCatalogSync,
-} from './managed-git-session';
+import { useManagedGitCatalogSync } from './managed-git-session';
 
 const base = 'a'.repeat(40);
-const mkRow = (branch: string) =>
+const mkRow = (branch?: string) =>
   ({
     sessionId: 's1',
     updatedAt: 1,
     workspace: { workspaceId: 'ws', cwdRelative: '.', state: 'ready' },
-    worktree: {
-      sessionId: 's1',
-      workspaceId: 'ws',
-      cwdRelative: '.',
-      id: 'tree',
-      revision: 1,
-      branch,
-      baseCommit: base,
-      state: 'ready',
-      gitInspect: true,
-    },
+    worktree: branch
+      ? {
+          sessionId: 's1',
+          workspaceId: 'ws',
+          cwdRelative: '.',
+          id: 'tree',
+          revision: 1,
+          branch,
+          baseCommit: base,
+          state: 'ready',
+          gitInspect: false,
+        }
+      : undefined,
   }) as unknown as ManagedAgentSessionSummary;
 
-it('never aborts a slow in-flight list fetch and refreshes again after settle while mismatch persists', () => {
-  vi.useFakeTimers();
+function setupHost(
+  initialDetail: ManagedAgentSessionSummary,
+  initialListed: ManagedAgentSessionSummary | undefined,
+) {
   const host = document.createElement('div');
   document.body.appendChild(host);
   const root: Root = createRoot(host);
-  let fetches = 0;
-  let resolvedDefined = true;
+  let setListedState!: (r: ManagedAgentSessionSummary | undefined) => void;
+  let onFetch!: (
+    id: string,
+    signal: AbortSignal,
+  ) => Promise<ManagedAgentSessionSummary>;
+  let recordPage!: (r: ManagedAgentSessionSummary) => void;
 
-  function HookHost({
-    listedBranch,
-    listLoading,
-  }: {
-    listedBranch: string;
-    listLoading: boolean;
-  }) {
-    // Fresh array references on every render, mimicking list effect setSessions churn
-    const detailRows = [mkRow('other-branch')];
-    const listedRows = [mkRow(listedBranch)];
-    const listedMap = new Map([['s1', listedRows[0]]]);
+  function HookHost({ detail }: { detail: ManagedAgentSessionSummary }) {
+    const [listed, setListed] = useState(initialListed);
+    setListedState = setListed;
+    // Fresh array/map identities on every render to test ref-stability
     useManagedGitCatalogSync(
       's1',
-      detailRows,
-      listedRows,
-      listedMap,
-      false,
-      () => {
-        fetches += 1;
-      },
-      listLoading,
-    );
-    resolvedDefined = Boolean(
-      resolveManagedGitSession(detailRows[0], listedMap.get('s1')),
+      [detail],
+      [detail],
+      listed ? new Map([['s1', listed]]) : new Map(),
+      (id, signal) => onFetch(id, signal),
+      (row) => recordPage(row),
     );
     return null;
   }
 
-  const render = (listedBranch: string, listLoading: boolean) => {
-    act(() => {
-      root.render(
-        <HookHost listedBranch={listedBranch} listLoading={listLoading} />,
-      );
-    });
+  const render = (detail: ManagedAgentSessionSummary) => {
+    act(() => root.render(<HookHost detail={detail} />));
   };
 
+  return {
+    render,
+    setListed: (row: ManagedAgentSessionSummary | undefined) =>
+      act(() => setListedState(row)),
+    bind: (fetchFn: typeof onFetch, recordFn: typeof recordPage) => {
+      onFetch = fetchFn;
+      recordPage = recordFn;
+    },
+    cleanup: () => {
+      act(() => root.unmount());
+      host.remove();
+    },
+  };
+}
+
+it.each([
+  'no worktree',
+  'identical read-only worktree without grants',
+] as const)('never refreshes a read-only session (%s)', (scenario) => {
+  vi.useFakeTimers();
+  const detail = scenario === 'no worktree' ? mkRow(undefined) : mkRow('main');
+  const h = setupHost(detail, detail);
+  const fetchSpy = vi.fn(async () => mkRow('main'));
+  const recordSpy = vi.fn();
+  h.bind(fetchSpy, recordSpy);
   try {
-    render('main', false);
-    expect(fetches).toBe(0);
-
-    // Detail moved to other-branch while catalog still lists main: first refresh fires immediately
-    render('main', false);
-    // First effect run had resolved row ('main'/'main'); trigger mismatch via rerender with new refs
-    act(() => {
-      vi.advanceTimersByTime(0);
-    });
-    expect(fetches).toBe(1);
-
-    // List fetch in flight for 5s (slow server worktree verification); array identities churn repeatedly
-    for (let i = 0; i < 10; i++) {
-      render('main', true);
-      act(() => {
-        vi.advanceTimersByTime(500);
-      });
+    h.render(detail);
+    for (let i = 0; i < 30; i++) {
+      h.render(detail);
+      act(() => vi.advanceTimersByTime(2_000));
     }
-    expect(fetches).toBe(1); // must NOT re-trigger and abort the slow in-flight list fetch
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(recordSpy).not.toHaveBeenCalled();
+  } finally {
+    h.cleanup();
+    vi.useRealTimers();
+  }
+});
 
-    // Slow fetch settles at t=5000ms (> 2s cooldown already elapsed) still stale: retry allowed right after settle
-    render('main', false);
-    act(() => {
+it('runs targeted single-flight session fetches, never interrupts a 5s slow fetch and stops on convergence', async () => {
+  vi.useFakeTimers();
+  const h = setupHost(mkRow('other-branch'), mkRow('main'));
+  const signals: AbortSignal[] = [];
+  const ids: string[] = [];
+  const pending: Array<() => void> = [];
+  const recordSpy = vi.fn((row: ManagedAgentSessionSummary) =>
+    h.setListed(row),
+  );
+  h.bind(
+    (id, signal) =>
+      new Promise<ManagedAgentSessionSummary>((resolve) => {
+        ids.push(id);
+        signals.push(signal);
+        pending.push(() => resolve(mkRow('other-branch')));
+      }),
+    recordSpy,
+  );
+  try {
+    h.render(mkRow('other-branch'));
+    await act(async () => {
       vi.advanceTimersByTime(0);
+      await Promise.resolve();
     });
-    expect(fetches).toBe(2);
+    expect(ids).toEqual(['s1']);
+    expect(signals).toHaveLength(1);
 
-    // Fast settle 100ms after second trigger while STILL stale: min 2s spacing is enforced from last trigger
-    render('main', true);
-    act(() => {
-      vi.advanceTimersByTime(100);
+    for (let i = 0; i < 20; i++) {
+      h.render(mkRow('other-branch'));
+      act(() => vi.advanceTimersByTime(500));
+      await act(async () => Promise.resolve());
+    }
+    expect(ids).toHaveLength(1);
+    expect(signals[0].aborted).toBe(false);
+
+    await act(async () => {
+      pending.shift()!();
+      await Promise.resolve();
     });
-    render('main', false);
-    act(() => {
-      vi.advanceTimersByTime(1899);
+    act(() => vi.advanceTimersByTime(10_000));
+    expect(ids).toHaveLength(1);
+    expect(recordSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    h.cleanup();
+    vi.useRealTimers();
+  }
+});
+
+it('recovers from a rejected targeted refresh after cooldown without overlap', async () => {
+  vi.useFakeTimers();
+  const h = setupHost(mkRow('other-branch'), mkRow('main'));
+  let attempts = 0;
+  h.bind(
+    async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('temporary failure');
+      return mkRow('other-branch');
+    },
+    (row) => h.setListed(row),
+  );
+  try {
+    h.render(mkRow('other-branch'));
+    await act(async () => {
+      vi.advanceTimersByTime(0);
+      await Promise.resolve();
+      await Promise.resolve();
     });
-    expect(fetches).toBe(2);
-    act(() => {
+    expect(attempts).toBe(1);
+    await act(async () => {
+      vi.advanceTimersByTime(1_999);
+      await Promise.resolve();
+    });
+    expect(attempts).toBe(1);
+    await act(async () => {
       vi.advanceTimersByTime(2);
+      await Promise.resolve();
+      await Promise.resolve();
     });
-    expect(fetches).toBe(3);
-
-    // Third list fetch in flight for 3s: must not be interrupted
-    render('main', true);
-    act(() => {
-      vi.advanceTimersByTime(3000);
-    });
-    expect(fetches).toBe(3);
-
-    // List finally converges to detail branch -> resolved, sync stops
-    render('other-branch', false);
-    expect(resolvedDefined).toBe(true);
-    act(() => {
+    expect(attempts).toBe(2);
+    await act(async () => {
       vi.advanceTimersByTime(10_000);
+      await Promise.resolve();
     });
-    expect(fetches).toBe(3);
+    expect(attempts).toBe(2);
+  } finally {
+    h.cleanup();
+    vi.useRealTimers();
+  }
+});
+
+it('aborts in-flight targeted fetch on unmount and discards late results', async () => {
+  vi.useFakeTimers();
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root: Root = createRoot(host);
+  let capturedSignal: AbortSignal | undefined;
+  let resolveLate: (() => void) | undefined;
+  const recordSpy = vi.fn();
+  function Host({ open }: { open: boolean }) {
+    useManagedGitCatalogSync(
+      open ? 's1' : undefined,
+      [mkRow('other-branch')],
+      [mkRow('other-branch')],
+      new Map([['s1', mkRow('main')]]),
+      (_id, signal) =>
+        new Promise<ManagedAgentSessionSummary>((resolve) => {
+          capturedSignal = signal;
+          resolveLate = () => resolve(mkRow('other-branch'));
+        }),
+      recordSpy,
+    );
+    return null;
+  }
+  try {
+    act(() => root.render(<Host open={true} />));
+    expect(capturedSignal).toBeDefined();
+    expect(capturedSignal!.aborted).toBe(false);
+    act(() => root.render(<Host open={false} />));
+    expect(capturedSignal!.aborted).toBe(true);
+    await act(async () => {
+      resolveLate!();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(recordSpy).not.toHaveBeenCalled();
   } finally {
     act(() => root.unmount());
     host.remove();

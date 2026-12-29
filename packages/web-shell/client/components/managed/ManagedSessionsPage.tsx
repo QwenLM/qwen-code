@@ -1263,9 +1263,8 @@ function ManagedSessionsContent({
     lifecycleSummaries,
     unfilteredSessions,
     gitCatalog,
-    Boolean(provider.gitDiscovery),
-    () => setListRevision((value) => value + 1),
-    listLoading,
+    (id, signal) => provider.getSession(id, { clientId, signal }),
+    (row) => recordGitPage([row]),
   );
   const lifecycle = useManagedSessionLifecycle(
     provider,

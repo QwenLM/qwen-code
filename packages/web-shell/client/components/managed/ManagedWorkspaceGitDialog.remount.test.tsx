@@ -330,7 +330,7 @@ describe('ManagedWorkspaceGitDialog session target remount boundaries', () => {
     },
   );
 
-  it('self-heals stale catalog rows via throttled list refresh for an open Git session and stops when closed', async () => {
+  it('self-heals stale catalog branch via targeted fetch for an open Git session and stops when closed', async () => {
     const ops = ['preview', 'stage', 'refs'];
     const { client, mutateWorkspaceGit } = baseClient();
     const provider = {
@@ -338,6 +338,7 @@ describe('ManagedWorkspaceGitDialog session target remount boundaries', () => {
     } as unknown as ManagedAgentProvider;
     let serverBranch = 'main';
     let fetches = 0;
+    let releaseFetch: (() => void) | undefined;
     const mkRow = (branch: string) =>
       ({
         sessionId: 's1',
@@ -363,11 +364,12 @@ describe('ManagedWorkspaceGitDialog session target remount boundaries', () => {
         rows,
         rows,
         gitCatalog,
-        false,
-        () => {
-          fetches += 1;
-          recordGitPage([mkRow(serverBranch)]);
-        },
+        (_id, _signal) =>
+          new Promise<ManagedAgentSessionSummary>((resolve) => {
+            fetches += 1;
+            releaseFetch = () => resolve(mkRow(serverBranch));
+          }),
+        (row) => recordGitPage([row]),
       );
       const resolved = resolveManagedGitSession(rows[0], gitCatalog.get('s1'));
       return (
@@ -406,26 +408,25 @@ describe('ManagedWorkspaceGitDialog session target remount boundaries', () => {
           btn.textContent === 'Stage and commit' && !btn.closest('[hidden]'),
       ),
     ).toBe(false);
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
     expect(fetches).toBe(1);
+
+    await act(async () => {
+      releaseFetch!();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     expect(
       buttons().some(
         (btn) =>
           btn.textContent === 'Stage and commit' && !btn.closest('[hidden]'),
       ),
     ).toBe(true);
-
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
     expect(fetches).toBe(1);
 
     serverBranch = 'third-branch';
     await mount('other-branch', false);
     await act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, 20));
     });
     expect(fetches).toBe(1);
     expect(mutateWorkspaceGit).not.toHaveBeenCalled();

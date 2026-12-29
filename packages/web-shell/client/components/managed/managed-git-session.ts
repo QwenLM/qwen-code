@@ -94,38 +94,81 @@ export function resolveManagedGitSession(
   };
 }
 
+export function hasManagedGitWorktreeConflict(
+  target: ManagedAgentSessionSummary | undefined,
+  listed: ManagedAgentSessionSummary | undefined,
+): boolean {
+  const detail = target?.worktree;
+  const tree = listed?.worktree;
+  if (!detail || !tree) return false;
+  return tree.branch !== detail.branch;
+}
+
 export function useManagedGitCatalogSync(
   sessionId: string | undefined,
   lifecycleSummaries: ManagedAgentSessionSummary[],
   unfilteredSessions: ManagedAgentSessionSummary[],
   gitCatalog: Map<string, ManagedAgentSessionSummary>,
-  discovery: boolean,
-  onRefreshList: () => void,
-  listLoading = false,
+  onFetchSession: (
+    sessionId: string,
+    signal: AbortSignal,
+  ) => Promise<ManagedAgentSessionSummary>,
+  onRecordPage: (row: ManagedAgentSessionSummary) => void,
 ) {
-  const refreshRef = useRef(onRefreshList);
-  refreshRef.current = onRefreshList;
-  const lastRefresh = useRef(0);
-  useEffect(() => {
-    if (!sessionId || listLoading) return;
-    const listed = gitCatalog.get(sessionId);
-    if (!listed) return;
-    const detail =
-      lifecycleSummaries.find((s) => s.sessionId === sessionId) ??
-      unfilteredSessions.find((s) => s.sessionId === sessionId);
-    if (resolveManagedGitSession(detail, listed, discovery)) return;
-    const delay = Math.max(0, 2_000 - (Date.now() - lastRefresh.current));
-    const timer = setTimeout(() => {
-      lastRefresh.current = Date.now();
-      refreshRef.current();
-    }, delay);
-    return () => clearTimeout(timer);
-  }, [
-    sessionId,
+  const latest = useRef({
     lifecycleSummaries,
     unfilteredSessions,
     gitCatalog,
-    discovery,
-    listLoading,
-  ]);
+    onFetchSession,
+    onRecordPage,
+  });
+  latest.current = {
+    lifecycleSummaries,
+    unfilteredSessions,
+    gitCatalog,
+    onFetchSession,
+    onRecordPage,
+  };
+  const findDetail = () => {
+    const { lifecycleSummaries: a, unfilteredSessions: b } = latest.current;
+    return sessionId
+      ? (a.find((s) => s.sessionId === sessionId) ??
+          b.find((s) => s.sessionId === sessionId))
+      : undefined;
+  };
+  const hasConflict =
+    Boolean(sessionId) &&
+    hasManagedGitWorktreeConflict(
+      findDetail(),
+      sessionId ? gitCatalog.get(sessionId) : undefined,
+    );
+
+  useEffect(() => {
+    if (!sessionId || !hasConflict) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async () => {
+      const startedAt = Date.now();
+      try {
+        const row = await latest.current.onFetchSession(sessionId, signal);
+        if (cancelled || signal.aborted) return;
+        latest.current.onRecordPage(row);
+      } catch {
+        if (cancelled || signal.aborted) return;
+      }
+      if (cancelled) return;
+      const delay = Math.max(0, 2_000 - (Date.now() - startedAt));
+      timer = setTimeout(() => {
+        if (!cancelled) void tick();
+      }, delay);
+    };
+    void tick();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [sessionId, hasConflict]);
 }
