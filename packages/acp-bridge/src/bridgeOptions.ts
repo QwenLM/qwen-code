@@ -23,6 +23,10 @@ import {
 } from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { SessionExecutionEngine } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
+import type {
+  CurrentSessionScheduledTaskCreateParams,
+  CurrentSessionScheduledTaskCreateResult,
+} from '@qwen-code/acp-protocol/child/families/tasks.js';
 import type { ChannelFactory } from './channel/channel.js';
 import type { PermissionPolicy } from './permission/permission.js';
 import type { PermissionAuditPublisher } from './permission/permissionMediator.js';
@@ -996,24 +1000,12 @@ export type ResolveSubSessionWorkspaceHandler = (
   daemon?: string,
 ) => Promise<SubSessionWorkspaceBinding>;
 
-export interface CurrentSessionScheduledTaskCreateInfo {
-  callerSessionId: string;
-  promptId: string;
-  cron: string;
-  prompt: string;
-  recurring: boolean;
-  /** Shell command run at each fire outside the model (a scheduled-task gate). */
-  gate?: string;
-  assertCallerPromptActive: () => void;
-}
+export type CurrentSessionScheduledTaskCreateInfo =
+  CurrentSessionScheduledTaskCreateParams & {
+    assertCallerPromptActive: () => void;
+  };
 
-export interface CurrentSessionScheduledTaskCreateResult {
-  id: string;
-  cron: string;
-  /** The gate stored with the task, or null for none: echoed so the child can
-   * tell a daemon that dropped a requested gate. */
-  gate?: string | null;
-}
+export type { CurrentSessionScheduledTaskCreateResult };
 
 export type CurrentSessionScheduledTaskCreateHandler = (
   info: CurrentSessionScheduledTaskCreateInfo,
