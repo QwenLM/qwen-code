@@ -404,6 +404,10 @@ import { StandaloneRecents } from './StandaloneRecents';
 import { RecentSessions } from './RecentSessions';
 import { ActivityDateSessions } from './ActivityDateSessions';
 import { useSidebarWorkingFold } from './WebShellSidebarWorkingFold';
+import {
+  WebShellSidebarTopRowCollapse,
+  isFooterCollapseShown,
+} from './WebShellSidebarTopRowCollapse';
 import { LocalFilesControl } from '../LocalFilesControl';
 import { DesktopRelayControl } from '../DesktopRelayControl';
 import {
@@ -9058,17 +9062,18 @@ export function WebShellSidebar({
       {primaryNavOptions?.render?.()}
     </SidebarPrimaryNav>
   );
-  // The top-row toggle stops rendering once the sidebar collapses, so a host
-  // whose footer has no collapse item would be stranded collapsed without this
-  // footer affordance.
-  const collapsedExpandFallback =
-    collapsed &&
-    !mobileOpen &&
-    showTopCollapseToggle &&
-    !footerItems.has('collapse');
-  const collapseControl = (mobileOpen ||
-    footerItems.has('collapse') ||
-    collapsedExpandFallback) && (
+  const topRowCollapse = {
+    showTopCollapseToggle,
+    railLayout,
+    collapsed,
+    mobileOpen,
+    homePreviewOpen,
+    hasFooterCollapseItem: footerItems.has('collapse'),
+    onMobileClose,
+    onCollapsedChange,
+  };
+  const footerCollapseShown = isFooterCollapseShown(topRowCollapse);
+  const collapseControl = (mobileOpen || footerCollapseShown) && (
     <SidebarCollapseButton
       railLayout={railLayout}
       mobileOpen={mobileOpen}
@@ -9077,17 +9082,6 @@ export function WebShellSidebar({
       onCollapsedChange={onCollapsedChange}
     />
   );
-  const topRowCollapseControl = showTopCollapseToggle &&
-    (railLayout || !collapsed || mobileOpen || homePreviewOpen) && (
-      <SidebarCollapseButton
-        topRow
-        railLayout={railLayout}
-        mobileOpen={mobileOpen}
-        navigationExpanded={navigationExpanded}
-        onMobileClose={onMobileClose}
-        onCollapsedChange={onCollapsedChange}
-      />
-    );
   const slots = footerOptions?.slots;
   const moreExtra =
     railLayout && !phoneNav && resolveSidebarSlot(slots?.moreExtra);
@@ -9173,9 +9167,8 @@ export function WebShellSidebar({
         else item.onClick?.();
       }),
   }));
-  const footerContent = (footer !== false ||
-    mobileOpen ||
-    collapsedExpandFallback) && (
+  const showFooter = footer !== false || mobileOpen || footerCollapseShown;
+  const footerContent = showFooter && (
     <SidebarFooter
       railLayout={railLayout}
       collapsed={collapsed}
@@ -10339,22 +10332,15 @@ export function WebShellSidebar({
                   )}
                   {topRowSearchVisible &&
                     renderSearchToggle(styles.searchToggle)}
-                  {topRowCollapseControl}
+                  <WebShellSidebarTopRowCollapse {...topRowCollapse} />
                   {phoneDrawerClose}
                 </>
               }
             />
           )}
-          {!sectionView &&
-            !railLayout &&
-            branding === false &&
-            topRowCollapseControl && (
-              <div className={styles.topRow}>
-                <div className={styles.topRowActions}>
-                  {topRowCollapseControl}
-                </div>
-              </div>
-            )}
+          {!sectionView && !railLayout && branding === false && (
+            <WebShellSidebarTopRowCollapse {...topRowCollapse} standaloneRow />
+          )}
           {!sectionView &&
             !selectionMode &&
             sidebarResources.hasStrips &&
