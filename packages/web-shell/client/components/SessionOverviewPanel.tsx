@@ -886,6 +886,13 @@ function SessionOverviewPanelInner({
     if (sorting.length === 0) list = sortCardsForTriage(list, triageFilter);
     return list;
   }, [stackScopedCards, statusFilter, prSub.value, triageFilter, sorting]);
+  const stackCardsById = useMemo(
+    () =>
+      groupByStack
+        ? new Map(filteredCards.map((card) => [card.sessionId, card]))
+        : cardsById,
+    [cardsById, filteredCards, groupByStack],
+  );
   const handleGroupByParentChange = useCallback((enabled: boolean) => {
     setGrouping((prev) => {
       const next: OverviewGrouping = enabled
@@ -2321,8 +2328,13 @@ function SessionOverviewPanelInner({
                     {card.stack && (
                       <OverviewStackBadge
                         stack={card.stack}
+                        groupMembers={
+                          groupKind === 'stack'
+                            ? row.original.groupMembers
+                            : undefined
+                        }
                         currentSessionId={card.sessionId}
-                        cardsById={cardsById}
+                        cardsById={stackCardsById}
                         onOpenCard={openSession}
                         t={t}
                       />
@@ -2816,7 +2828,7 @@ function SessionOverviewPanelInner({
     [
       batchBusy,
       busyIds,
-      cardsById,
+      stackCardsById,
       canArchiveCard,
       canCancelCard,
       canDeleteCard,
@@ -3487,7 +3499,7 @@ function SessionOverviewPanelInner({
                         }
                         emptyContent={emptyListContent}
                         activeIdentity={sideSession.activeIdentity}
-                        cardsById={cardsById}
+                        cardsById={stackCardsById}
                         registeredWorkspaces={registeredWorkspaces}
                         modelEnabled={modelEnabled}
                         modelRows={modelRows}
