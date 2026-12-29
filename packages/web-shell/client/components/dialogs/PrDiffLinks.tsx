@@ -15,7 +15,6 @@ import { parseGitHubPrUrl } from '../pr-panel/pr-link';
 import { isDaemonSessionPrInfo } from '@qwen-code/sdk-protocol/session-pr';
 import { deriveSessionStacks, isDelivery } from '../sidebar/session-stack';
 import { deriveStackLifecycle } from '../sidebar/session-stack-lifecycle';
-import { formatPrBranchDisplay } from './github-prs-filter-model';
 import styles from './GitHubPrDetailView.module.css';
 
 function identity(pr: { number: number; url: string }) {
@@ -70,11 +69,22 @@ function resolveLayer(
     const owners = bindings.filter((b) => b.key === key);
     if (owners.length !== 1) return null;
     up = owners[0]!.bound;
-    if (
-      !isDaemonSessionPrInfo(up) ||
-      up.dependsOnPrs?.[0]?.url.toLowerCase() === url
-    )
-      return null;
+    if (!isDaemonSessionPrInfo(up)) return null;
+    const pending = [key];
+    const seen = new Set<string>([url]);
+    while (pending.length > 0) {
+      const current = pending.pop()!;
+      for (const binding of bindings) {
+        if (binding.key !== current) continue;
+        const next = binding.bound.dependsOnPrs?.[0]?.url.toLowerCase();
+        if (!next) continue;
+        if (next === url) return null;
+        if (!seen.has(next)) {
+          seen.add(next);
+          pending.push(next);
+        }
+      }
+    }
   } else {
     const upstreams = deriveSessionStacks(deliveries).get(
       target.sessionId,
@@ -204,8 +214,9 @@ export function PrDiffLinks({
   )
     return null;
   const url = parsed.url.toLowerCase();
-  if (decision && identity(decision)?.url.toLowerCase() !== url) return null;
-  const current = decision ?? pr;
+  const matchingDecision =
+    decision && identity(decision)?.url.toLowerCase() === url ? decision : null;
+  const current = matchingDecision ?? pr;
   const layer = sessions
     ? resolveLayer(
         sessions.filter((s) => s.workspaceCwd === workspaceCwd),
@@ -214,18 +225,11 @@ export function PrDiffLinks({
         listedPrs,
       )
     : undefined;
-  const stacked =
-    layer !== undefined ||
-    (sessions &&
-      formatPrBranchDisplay({
-        headRefName: current.headRefName ?? '',
-        baseRefName: current.baseRefName,
-      }).isStacked);
   const compare = `https://${parsed.repoSlug}/compare/`;
   const stale =
     layer?.stale ||
     (layer?.head &&
-      [pr.headSha, decision?.headSha, filesHead]
+      [pr.headSha, matchingDecision?.headSha, filesHead]
         .map(fullSha)
         .some((value) => value && value !== layer.head));
   const link = (href: string, label: string) => (
@@ -264,7 +268,7 @@ export function PrDiffLinks({
         </>
       )}
       {stale && <span>{t('githubPrDetail.stale')}</span>}
-      {stacked && (!layer?.base || !layer.head) && (
+      {layer && (!layer.base || !layer.head) && (
         <span>{t('githubPrDetail.unknown')}</span>
       )}
     </div>

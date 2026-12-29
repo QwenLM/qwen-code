@@ -81,7 +81,10 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 10px;
-  font-size: var(--web-shell-text-sm, 13px);
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   overflow-wrap: anywhere;
 }
 

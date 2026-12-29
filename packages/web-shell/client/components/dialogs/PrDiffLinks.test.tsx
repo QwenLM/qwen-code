@@ -8,11 +8,13 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type {
+  DaemonGitHubPrDecision,
   DaemonGitHubPullRequest,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 import { GitHubPrDetailViewContent } from './GitHubPrDetailViewContent';
+import { PrDiffLinks } from './PrDiffLinks';
 
 const repo = 'https://git.example.org:8443/o/r';
 const base = 'a'.repeat(40);
@@ -173,7 +175,73 @@ describe('PR layer diff', () => {
       const view = detail([up, { ...down, prs: [invalid] }]);
       expect(view?.querySelectorAll('a')).toHaveLength(1);
       expect(view?.querySelector('a')?.href).toBe(`${repo}/pull/2/files`);
+      expect(view?.textContent).not.toContain('Not enough evidence');
     }
+  });
+
+  it('ignores a mismatched live decision without hiding the full diff', () => {
+    const staleDecision = {
+      ...pr,
+      number: 99,
+      url: `${repo}/pull/99`,
+      headSha: 'd'.repeat(40),
+    } as DaemonGitHubPrDecision;
+    const root = document.createElement('div');
+    root.innerHTML = renderToStaticMarkup(
+      <I18nProvider language="en">
+        <PrDiffLinks
+          pr={pr}
+          workspaceCwd="/repo"
+          sessions={[up, down]}
+          decision={staleDecision}
+        />
+      </I18nProvider>,
+    );
+    expect(root.querySelectorAll('a')).toHaveLength(3);
+    expect(root.querySelector(`a[href$="${base}...${head}"]`)).toBeTruthy();
+    expect(root.querySelector('a[href*="/files"]')?.getAttribute('href')).toBe(
+      `${repo}/pull/2/files`,
+    );
+  });
+
+  it('does not warn on a non-default base or terminal PR without a layer', () => {
+    const nonDefault = { ...pr, baseRefName: 'develop' };
+    const view = detail([up, down], nonDefault);
+    expect(view?.querySelectorAll('a')).toHaveLength(1);
+    expect(view?.textContent).not.toContain('Not enough evidence');
+    for (const state of ['merged', 'closed'] as const) {
+      const terminal = detail([up, down], { ...pr, state });
+      expect(terminal?.querySelectorAll('a')).toHaveLength(1);
+      expect(terminal?.textContent).not.toContain('Not enough evidence');
+    }
+  });
+
+  it('rejects a longer dependency cycle in the exact graph', () => {
+    const ring = [1, 2, 3].map((number) => ({
+      ...lower,
+      number,
+      url: `${repo}/pull/${number}`,
+      headRefName: `head-${number}`,
+      baseRefName: 'main',
+      activity: { ...lower.activity, headSha: String(number).repeat(40) },
+      dependsOnPrs: [
+        {
+          number: number === 3 ? 1 : number + 1,
+          url: `${repo}/pull/${number === 3 ? 1 : number + 1}`,
+        },
+      ],
+    }));
+    const sessions: DaemonSessionSummary[] = [
+      { sessionId: 'ring', workspaceCwd: '/repo', prs: ring },
+    ];
+    const selected = {
+      ...pr,
+      number: 1,
+      url: `${repo}/pull/1`,
+      headRefName: 'head-1',
+      baseRefName: 'main',
+    };
+    expect(detail(sessions, selected)?.querySelectorAll('a')).toHaveLength(1);
   });
 
   it('never falls back to branch inference for an invalid exact binding', () => {
