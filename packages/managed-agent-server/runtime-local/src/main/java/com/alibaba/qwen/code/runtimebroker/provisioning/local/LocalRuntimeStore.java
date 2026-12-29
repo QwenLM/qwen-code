@@ -183,7 +183,7 @@ final class LocalRuntimeStore {
         } catch (NoSuchFileException absent) {
             return true;
         } catch (IOException | IllegalArgumentException uncertain) {
-            return false;
+            return Files.notExists(stat);
         }
     }
 
