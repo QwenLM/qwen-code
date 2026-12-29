@@ -65,9 +65,17 @@ export function bindPromptCollector(
   const pending = collector.pendingEvents ?? [];
   collector.pendingEvents = undefined;
   collector.promptId = promptId;
-  for (const event of pending) {
+  const legacyTerminalIndex =
+    !promptId && collector.legacyBlockingResponse
+      ? pending.reduce(
+          (last, event, index) =>
+            event !== null && isLegacyCompletionMetadata(event) ? index : last,
+          -1,
+        )
+      : -1;
+  for (const [index, event] of pending.entries()) {
     if (event !== null) {
-      collectPromptEvent(collector, event);
+      collectPromptEvent(collector, event, index === legacyTerminalIndex);
     } else if (!promptId && collector.resolved) {
       // The blocking POST succeeded and we drained the reply before EOF.
       completePromptCollector(collector);
@@ -80,9 +88,23 @@ export function bindPromptCollector(
   if (!promptId && collector.resolved) completePromptCollector(collector);
 }
 
+function isLegacyCompletionMetadata(event: DaemonEvent): boolean {
+  const data = event.data as Record<string, unknown> | undefined;
+  const update = data?.['update'] as Record<string, unknown> | undefined;
+  const meta = update?.['_meta'];
+  if (update?.['sessionUpdate'] !== 'agent_message_chunk') return false;
+  return (
+    typeof meta === 'object' &&
+    meta !== null &&
+    !Object.hasOwn(meta, 'executionLifecycle') &&
+    !Object.hasOwn(meta, 'hookLifecycle')
+  );
+}
+
 function collectPromptEvent(
   collector: PromptCollector | null,
   event: DaemonEvent,
+  completeLegacy = true,
 ): void {
   if (!collector || collector.completed || collector.interrupted) return;
   const data = event.data as Record<string, unknown> | undefined;
@@ -146,8 +168,11 @@ function collectPromptEvent(
       Object.hasOwn(meta, 'hookLifecycle'));
   // Only legacy blocking replies use metadata to release the collection wait.
   // Nonblocking replies need the matching terminal on this same stream.
-  if (!collector.promptId && '_meta' in update && !lifecycle)
+  if (!collector.promptId && '_meta' in update && !lifecycle) {
     collector.resolve();
+    if (collector.legacyBlockingResponse && completeLegacy)
+      completePromptCollector(collector);
+  }
 }
 
 /** Mark a real terminal success without overwriting an earlier interruption. */

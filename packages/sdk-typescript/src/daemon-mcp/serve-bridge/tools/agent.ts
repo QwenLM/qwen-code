@@ -88,6 +88,7 @@ export function agentTools(state: BridgeState): any[] {
           const nonblocking =
             typeof response.promptId === 'string' &&
             typeof response.lastEventId === 'number';
+          if (!nonblocking) collector.legacyBlockingResponse = response;
           bindPromptCollector(
             collector,
             nonblocking ? (response.promptId as string) : undefined,
