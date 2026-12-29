@@ -115,12 +115,15 @@ only. Editing the report or running a command there still needs approval.
 - Matching `permissions.ask` and `permissions.deny` rules still apply. For
   example, `"Read(~/Documents/**)"` in `permissions.ask` prompts for reads
   under Documents. Without prior approval, external targets such as
-  `~/.ssh`, `~/.aws`, `~/.qwen` outside Qwen's managed read roots (including
-  `settings.json`), shell history files, `~/.envrc`, the home directory itself,
-  filesystem roots, and `/proc` still require confirmation. Checks include
-  symlink targets. AUTO checks both the file and the call hierarchy item
-  supplied to `lsp`. A `glob` pattern that leaves its search directory needs
-  approval even when a rule allows that directory. Network paths such as
+  `~/.ssh`, `~/.aws`, the top-level `~/.qwen` or runtime directory and its
+  sensitive entries (`settings.json`, `hooks`, `.env`, `.mcp.json`, credential
+  files, and other projects' session transcripts), shell history files,
+  `~/.envrc`, the home directory itself, filesystem roots, and `/proc` still
+  require confirmation. Checks include symlink targets. AUTO checks both the
+  file and the call hierarchy item supplied to `lsp`. A `glob` pattern that
+  uses dynamic parent traversal, escapes its enclosing workspace (for an
+  in-workspace `path`), or escapes an explicitly scoped external directory
+  needs approval even when a rule allows that directory. Network paths such as
   `/net` and UNC shares outside the working directories prompt in every
   non-YOLO mode even with an allow rule.
 

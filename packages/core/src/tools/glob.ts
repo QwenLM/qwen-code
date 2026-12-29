@@ -26,6 +26,7 @@ import {
   getGlobExternalTargets,
   getSearchDefaultPermission,
   globPatternEscapesExplicitPath,
+  isNetworkReadOutsideWorkspace,
 } from './file-read-permission.js';
 import type { Config } from '../config/config.js';
 import type { PermissionDecision } from '../permissions/types.js';
@@ -421,7 +422,42 @@ class GlobToolInvocation extends BaseToolInvocation<
         }
       }
 
-      const filteredEntries = allFilteredEntries;
+      // Only prune symlink escapes on calls that bypassed external/protected
+      // prompts (e.g. wildcard/globstar patterns like `p*/*` or `**/peek/*`
+      // whose concrete prefix stayed inside the workspace). Calls that already
+      // prompted for external or protected review keep all approved matches.
+      const inAutoWithoutContainment =
+        this.containmentRoot === undefined &&
+        !this.config.blockReadsOutsideWorkingDirectories &&
+        this.config.getApprovalMode?.() === ApprovalMode.AUTO;
+      const resolvedExplicitPath = this.params.path?.trim()
+        ? resolvePath(this.config.getTargetDir(), this.params.path.trim())
+        : undefined;
+      const unreviewedProtectedAuto =
+        inAutoWithoutContainment &&
+        !this.requiresAutoReviewOnAllow() &&
+        (!resolvedExplicitPath ||
+          (!isProtectedExternalRead(resolvedExplicitPath, ToolNames.GLOB) &&
+            !isNetworkReadOutsideWorkspace(this.config, resolvedExplicitPath)));
+      const unreviewedImplicitHeadlessAuto =
+        unreviewedProtectedAuto &&
+        Boolean(this.config.requireExternalReadApprovalInAuto) &&
+        (await this.getDefaultPermission()) === 'allow';
+      const filteredEntries = unreviewedProtectedAuto
+        ? allFilteredEntries.filter((entry) => {
+            const full = entry.fullpath();
+            if (getSearchDefaultPermission(this.config, full) === 'allow') {
+              return true;
+            }
+            if (unreviewedImplicitHeadlessAuto) {
+              return false;
+            }
+            return (
+              !isProtectedExternalRead(full, ToolNames.GLOB) &&
+              !isNetworkReadOutsideWorkspace(this.config, full)
+            );
+          })
+        : allFilteredEntries;
       const codeMode = getCurrentToolCallSource()?.kind === 'code_mode';
 
       if (!filteredEntries || filteredEntries.length === 0) {

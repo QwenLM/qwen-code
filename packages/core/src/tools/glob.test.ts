@@ -1126,9 +1126,15 @@ describe('GlobTool', () => {
         );
 
         const sibling = await fs.mkdtemp(path.join(os.tmpdir(), 'glob-sib-'));
+        const fakeHome = await fs.mkdtemp(path.join(os.tmpdir(), 'glob-home-'));
+        const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(fakeHome);
         try {
+          const fakeSsh = path.join(fakeHome, '.ssh');
+          await fs.mkdir(fakeSsh, { recursive: true });
+          await fs.writeFile(path.join(fakeSsh, 'id_rsa'), 'KEY');
           await fs.writeFile(path.join(sibling, 'guide.md'), '# Guide');
           await fs.symlink(sibling, path.join(realRoot, 'sib'));
+          await fs.symlink(fakeSsh, path.join(realRoot, 'peek-ssh'));
 
           const makeScopedTool = (overrides: Record<string, unknown>) =>
             new GlobTool({
@@ -1150,6 +1156,7 @@ describe('GlobTool', () => {
           const autoTool = makeScopedTool({
             getApprovalMode: () => 'auto',
             requireExternalReadApprovalInAuto: false,
+            getUseRipgrep: () => false,
           });
           const inWorkspaceParent = autoTool.build({
             path: 'packages/app',
@@ -1171,18 +1178,46 @@ describe('GlobTool', () => {
             .execute(abortSignal);
           expect(ordinaryAuto.llmContent).toContain('guide.md');
 
-          // Once execute() runs (e.g. after allow_once approval), AUTO must not
-          // drop matches from an external search root.
-          const approvedExternalTool = makeScopedTool({
+          // Unreviewed wildcard/post-globstar patterns in AUTO must not leak
+          // protected symlink targets even via the JS fallback walker.
+          for (const pattern of ['p*/*', '**/peek-ssh/*']) {
+            const unreviewed = await autoTool
+              .build({ pattern })
+              .execute(abortSignal);
+            expect(unreviewed.llmContent).not.toContain('id_rsa');
+          }
+
+          // Once a call prompted for protected/external review and runs after
+          // approval, AUTO must preserve its matches.
+          for (const params of [
+            { pattern: 'peek-ssh/*' },
+            { path: fakeSsh, pattern: '*' },
+          ]) {
+            const approvedProtected = await autoTool
+              .build(params)
+              .execute(abortSignal);
+            expect(approvedProtected.llmContent).toContain('id_rsa');
+          }
+
+          const implicitHeadlessTool = makeScopedTool({
             getApprovalMode: () => 'auto',
             requireExternalReadApprovalInAuto: true,
+            getUseRipgrep: () => false,
           });
-          const approvedExternal = await approvedExternalTool
+          const unreviewedImplicitWildcard = await implicitHeadlessTool
+            .build({ pattern: 's*/*.md' })
+            .execute(abortSignal);
+          expect(unreviewedImplicitWildcard.llmContent).not.toContain(
+            'guide.md',
+          );
+          const approvedExternal = await implicitHeadlessTool
             .build({ path: sibling, pattern: '*.md' })
             .execute(abortSignal);
           expect(approvedExternal.llmContent).toContain('guide.md');
         } finally {
+          homedirSpy.mockRestore();
           await fs.rm(sibling, { recursive: true, force: true });
+          await fs.rm(fakeHome, { recursive: true, force: true });
         }
       },
     );
