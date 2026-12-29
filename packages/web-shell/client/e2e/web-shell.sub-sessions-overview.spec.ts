@@ -399,6 +399,100 @@ test('groups cross-parent sub-sessions by workspace, filters, opens in the side 
   });
 });
 
+test('stopping queued sends preserves in-flight delivery and result focus @smoke', async ({
+  page,
+}, testInfo) => {
+  const { panel } = await openOverview(page, testInfo);
+  await panel.locator('[data-web-shell-overview-view="subSessions"]').click();
+  await expect(panel.locator('[data-web-shell-subsession-row]')).toHaveCount(7);
+  const sends: string[] = [];
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**/session/parent-alpha/sub-sessions', async (route) => {
+    const sessionId = route.request().postDataJSON().targetSessionId as string;
+    sends.push(sessionId);
+    await held;
+    await route.fulfill({ status: 202, json: { sessionId } });
+  });
+  await panel.locator('[data-web-shell-subsession-select-all]').click();
+  await panel.locator('[data-web-shell-subsession-batch-follow-up]').click();
+  const dialog = page.getByTestId('subsessions-follow-up-dialog');
+  await dialog
+    .getByRole('textbox', { name: 'Follow-up message' })
+    .fill('Check queue');
+  await dialog.getByTestId('subsessions-follow-up-confirm').click();
+  const results = panel.locator(
+    '[data-web-shell-subsession-batch-results="followUp"]',
+  );
+  try {
+    await expect.poll(() => sends.length).toBe(4);
+    await expect(results).toContainText('4 sending · 3 queued');
+    const stop = results.getByRole('button', { name: 'Stop queued sends' });
+    await stop.focus();
+    await page.keyboard.press('Enter');
+    await expect(
+      results.locator('[data-web-shell-subsession-batch-result="unsent"]'),
+    ).toHaveCount(3);
+    await expect(results).toContainText('4 sending');
+    expect(await results.evaluate((el) => el === document.activeElement)).toBe(
+      true,
+    );
+    expect(sends).toHaveLength(4);
+  } finally {
+    release();
+  }
+  await expect(results).toContainText('4 of 7 succeeded');
+  expect(sends).toHaveLength(4);
+  await page.keyboard.press('Tab');
+  await expect(results.getByRole('button', { name: 'Dismiss' })).toBeFocused();
+});
+
+test('keeps focus in the results panel when the queue drains automatically', async ({
+  page,
+}, testInfo) => {
+  const { panel } = await openOverview(page, testInfo);
+  await panel.locator('[data-web-shell-overview-view="subSessions"]').click();
+  await expect(panel.locator('[data-web-shell-subsession-row]')).toHaveCount(7);
+  const releases: Array<() => void> = [];
+  await page.route('**/session/parent-alpha/sub-sessions', async (route) => {
+    const sessionId = route.request().postDataJSON().targetSessionId as string;
+    await new Promise<void>((resolve) => releases.push(resolve));
+    await route.fulfill({ status: 202, json: { sessionId } });
+  });
+  try {
+    await panel.locator('[data-web-shell-subsession-select-all]').click();
+    await panel.locator('[data-web-shell-subsession-batch-follow-up]').click();
+    const dialog = page.getByTestId('subsessions-follow-up-dialog');
+    await dialog
+      .getByRole('textbox', { name: 'Follow-up message' })
+      .fill('Drain queue');
+    await dialog.getByTestId('subsessions-follow-up-confirm').click();
+    const results = panel.locator(
+      '[data-web-shell-subsession-batch-results="followUp"]',
+    );
+    await expect(results).toHaveAttribute('role', 'region');
+    await expect(results).toHaveAttribute('aria-label', 'Batch results');
+    await expect.poll(() => releases.length).toBe(4);
+    await expect(results).toContainText('4 sending · 3 queued');
+    const stop = results.getByRole('button', { name: 'Stop queued sends' });
+    await stop.focus();
+    for (let i = 0; i < 3; i++) releases.shift()!();
+    await expect.poll(() => releases.length).toBe(4);
+    await expect(results).toContainText('4 sending · 0 queued');
+    await expect(results).toBeFocused();
+    while (releases.length > 0) releases.shift()!();
+    await expect(results).toContainText('7 of 7 succeeded');
+    await page.keyboard.press('Tab');
+    await expect(
+      results.getByRole('button', { name: 'Dismiss' }),
+    ).toBeFocused();
+  } finally {
+    while (releases.length > 0) releases.shift()!();
+  }
+});
+
 test('older daemons without subSessions report task delivery as unknown', async ({
   page,
 }, testInfo) => {

@@ -255,6 +255,10 @@ export function SubSessionsOverview({
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchResult, setBatchResult] = useState<BatchResult | null>(null);
   const followUpPromptId = useId();
+  const activeFollowUp = useRef<AbortController | null>(null);
+  const retainedFailureKeysRef = useRef<Set<string>>(new Set());
+  const hadStopButtonRef = useRef(false);
+  const resultsPanelRef = useRef<HTMLDivElement>(null);
 
   const plan = useMemo(
     () =>
@@ -321,18 +325,28 @@ export function SubSessionsOverview({
     .sort()
     .join('\u0000')}`;
   useEffect(() => {
-    setSelectedKeys((previous) => (previous.size === 0 ? previous : new Set()));
+    if (activeFollowUp.current) return;
+    setSelectedKeys((previous) => {
+      if (previous.size === 0) return previous;
+      const retained = new Set<string>();
+      for (const key of retainedFailureKeysRef.current) {
+        if (previous.has(key)) retained.add(key);
+      }
+      return retained;
+    });
     setFollowUpOpen(false);
     setPendingStopRows(null);
   }, [searchQuery, filter, workspaceScopeKey]);
   useEffect(() => {
+    if (activeFollowUp.current) return;
     setSelectedKeys((previous) => {
       if (previous.size === 0) return previous;
       const present = new Set(rows.map((row) => row.key));
       let changed = false;
       const next = new Set<string>();
       for (const key of previous) {
-        if (present.has(key)) next.add(key);
+        if (present.has(key) || retainedFailureKeysRef.current.has(key))
+          next.add(key);
         else changed = true;
       }
       return changed ? next : previous;
@@ -367,9 +381,14 @@ export function SubSessionsOverview({
     workspaceCwd,
     workspaceFeatures,
   ]);
-  const activeFollowUp = useRef<AbortController | null>(null);
+  const abortQueuedFollowUps = () => {
+    activeFollowUp.current?.abort();
+    resultsPanelRef.current?.focus({ preventScroll: true });
+  };
   useLayoutEffect(() => {
     setBatchResult((result) => (result?.action === 'followUp' ? null : result));
+    setSelectedKeys(new Set());
+    retainedFailureKeysRef.current = new Set();
     return () => {
       const batch = activeFollowUp.current;
       if (!batch) return;
@@ -383,10 +402,7 @@ export function SubSessionsOverview({
     connection.clientId,
     followUpPolicy.callerSessionId,
     followUpPolicy.callerWorkspaceCwd,
-    followUpPolicy.connected,
-    followUpPolicy.sendSupported,
-    followUpPolicy.sendDaemonSupported,
-    workspaceScopeKey,
+    workspaceCwd,
   ]);
   const cancelCurrentAction = actions.cancel;
 
@@ -514,6 +530,7 @@ export function SubSessionsOverview({
     if (
       !prompt ||
       batchBusy ||
+      activeFollowUp.current ||
       !callerSessionId ||
       !client ||
       typeof client.sendToSubSession !== 'function'
@@ -552,6 +569,11 @@ export function SubSessionsOverview({
           },
         );
         if (activeFollowUp.current !== batch) return;
+        retainedFailureKeysRef.current = new Set(
+          items
+            .filter((item) => item.status === 'failure')
+            .map((item) => item.key),
+        );
         setSelectedKeys((previous) => {
           const next = new Set(previous);
           for (const item of items) {
@@ -795,6 +817,22 @@ export function SubSessionsOverview({
       item.error ? ` ${item.error}` : ''
     }`;
   };
+  const hasStopControl = Boolean(
+    batchResult?.action === 'followUp' &&
+      resultSummaryCounts &&
+      resultSummaryCounts.queued > 0,
+  );
+  useLayoutEffect(() => {
+    if (
+      hadStopButtonRef.current &&
+      !hasStopControl &&
+      resultSummaryCounts?.sending &&
+      (!document.activeElement || document.activeElement === document.body)
+    ) {
+      resultsPanelRef.current?.focus({ preventScroll: true });
+    }
+    hadStopButtonRef.current = hasStopControl;
+  }, [hasStopControl, resultSummaryCounts?.sending]);
 
   return (
     <div className={styles.root} data-web-shell-subsessions>
@@ -936,6 +974,10 @@ export function SubSessionsOverview({
 
       {batchResult && resultSummaryCounts && (
         <div
+          ref={resultsPanelRef}
+          role="region"
+          aria-label={t('sessionsOverview.subSessions.batchResultsTitle')}
+          tabIndex={-1}
           className={styles.resultsPanel}
           data-web-shell-subsession-batch-results={batchResult.action}
         >
@@ -970,7 +1012,7 @@ export function SubSessionsOverview({
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => activeFollowUp.current?.abort()}
+                onClick={abortQueuedFollowUps}
               >
                 {t('sessionsOverview.subSessions.stopQueued')}
               </Button>
