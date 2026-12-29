@@ -152,6 +152,23 @@ describe('LlmClient non-blocking startup git status', () => {
     return { generateContentStream };
   }
 
+  // Resolves once the next turn has actually reached the startup git-probe
+  // wait, instead of sleeping a fixed time and hoping it got there.
+  function waitForEnsureApplied(client: LlmClient): Promise<void> {
+    let resolveStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      resolveStarted = resolve;
+    });
+    const coordinator = client['startupGitStatus'];
+    const ensureApplied = coordinator.ensureApplied.bind(coordinator);
+    vi.spyOn(coordinator, 'ensureApplied').mockImplementation((...args) => {
+      const pending = ensureApplied(...args);
+      resolveStarted();
+      return pending;
+    });
+    return started;
+  }
+
   it('does not block startChat() or Turn 1 on a slow git probe and splices snapshot on Turn 2 before hitting the model', async () => {
     const gate = createDeferred<string | null>();
     const probeCalls: string[] = [];
@@ -210,9 +227,10 @@ describe('LlmClient non-blocking startup git status', () => {
     // loaded-skill tracking restored during resume).
     const snapshot =
       'Git snapshot at conversation start.\n```text\ngit: Current branch: feat/fast\n```';
+    const turn2AtProbe = waitForEnsureApplied(client);
     const turn2 = client.sendMessageStream('follow-up', ac.signal, 'prompt-2');
     const firstNext = turn2.next();
-    await new Promise((r) => setTimeout(r, 15));
+    await turn2AtProbe;
     expect(generateContentStream).toHaveBeenCalledOnce();
 
     gate.resolve(snapshot);
@@ -259,10 +277,11 @@ describe('LlmClient non-blocking startup git status', () => {
     expect(generateContentStream).toHaveBeenCalledOnce();
 
     // Turn 2 awaits the pending probe and unblocks cleanly when aborted.
+    const turn2AtProbe = waitForEnsureApplied(client);
     const ac1 = new AbortController();
     const stream1 = client.sendMessageStream('cancel me', ac1.signal, 'p-2');
     const first = stream1.next();
-    await new Promise((r) => setTimeout(r, 15));
+    await turn2AtProbe;
     ac1.abort();
     const events1: Array<{ type: string }> = [];
     let res1 = await first;
