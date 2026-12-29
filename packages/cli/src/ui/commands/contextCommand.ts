@@ -458,9 +458,12 @@ export async function collectContextData(
   const activeChat = llmClient?.isInitialized?.()
     ? llmClient.getChat()
     : undefined;
-  const apiTotalTokens = activeChat
-    ? activeChat.getLastPromptTokenCount()
-    : uiTelemetryService.getLastPromptTokenCount();
+  const snapshot = activeChat?.getLastPromptSnapshot?.();
+  const apiTotalTokens =
+    snapshot?.promptTokenCount ??
+    (activeChat
+      ? activeChat.getLastPromptTokenCount()
+      : uiTelemetryService.getLastPromptTokenCount());
   // Same per-session preference as the total (#5763 / #12047): the global
   // singleton reports whichever session last completed a turn in a `serve`
   // daemon. Fall back only when no chat exists yet.
@@ -468,7 +471,6 @@ export async function collectContextData(
     activeChat?.getLastCachedContentTokenCount?.() ??
     uiTelemetryService.getLastCachedContentTokenCount();
 
-  const snapshot = activeChat?.getLastPromptSnapshot?.();
   const hasTokenCount = apiTotalTokens > 0;
   const isEstimated =
     !hasTokenCount || activeChat?.isLastPromptTokenCountEstimated() === true;

@@ -3693,9 +3693,13 @@ describe('LlmChat', async () => {
       expect(chat.getLastPromptSnapshot()).toBe(prompt);
 
       chat.setSystemInstruction('second');
+      chat.enablePermissionContext();
+      vi.mocked(mockConfig.getApprovalMode).mockReturnValue(ApprovalMode.AUTO);
       mockStream(textStream('unmetered'));
       await sendDrain('again', 'no-usage');
+      expect(chat.getLastPromptTokenCount()).toBeGreaterThan(42);
       expect(chat.getLastPromptSnapshot()).toBe(prompt);
+      expect(prompt?.promptTokenCount).toBe(42);
       mockStream(textStream('reply', { promptTokenCount: 42 }));
       await sendDrain('last', 'same-count');
       expect(chat.getLastPromptSnapshot()?.systemInstruction).toBe('second');

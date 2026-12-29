@@ -55,6 +55,13 @@ export interface PromptSnapshot {
   readonly loadedSkills: ReadonlyMap<string, string>;
 }
 
+export interface CountedPrompt {
+  routeKey: string;
+  // 未返回用量时，新增上下文只补入压缩预算，展示仍用提供方上次返回的总量。
+  budgetTokens: number;
+  snapshot: PromptSnapshot & { readonly promptTokenCount: number };
+}
+
 export function capturePrompt(
   config: Config,
   { model, generationConfig }: DispatchedLlmRequest,

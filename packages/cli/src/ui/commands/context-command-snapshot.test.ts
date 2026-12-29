@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as path from 'node:path';
+import type { Content } from '@google/genai';
 import { describe, expect, it } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { estimateContextTextTokens } from '@qwen-code/qwen-code-core/services/tokenEstimation.js';
@@ -13,8 +15,9 @@ import { contextTokenCounter } from './context-token-counter.js';
 const rules = '请始终使用中文回答并提供可复现的示例。\n'.repeat(32);
 const userMemory = `--- Context from: QWEN.md ---\n${rules}--- End of Context from: QWEN.md ---`;
 
-function fixture() {
+function fixture(...history: Content[]) {
   const snapshot = {
+    promptTokenCount: 1234,
     model: 'qwen4-max',
     workingDir: process.cwd(),
     userMemory,
@@ -31,11 +34,12 @@ function fixture() {
           { text: '你好，欢迎使用千问。' },
         ],
       },
+      ...history,
     ],
   };
   const chat = {
     getLastPromptSnapshot: () => snapshot,
-    getLastPromptTokenCount: () => 1234,
+    getLastPromptTokenCount: () => 1381,
     isLastPromptTokenCountEstimated: () => false,
     getLastCachedContentTokenCount: () => 500,
     getHistoryShallow: () => [{ role: 'model', parts: [{ text: 'later' }] }],
@@ -50,7 +54,8 @@ function fixture() {
     }),
     getUserMemory: () => 'updated rules',
     getAutoMemoryPrompt: () => 'updated policy',
-    getWorkingDir: () => process.cwd(),
+    getAutoMemoryContext: () => 'pending catalog',
+    getWorkingDir: () => path.join(process.cwd(), 'child'),
     storage: { getProjectRoot: () => process.cwd() },
     getSkillManager: () => undefined,
     getAutoCompactThreshold: () => undefined,
@@ -63,6 +68,11 @@ describe('request-scoped context breakdown', () => {
     const { config } = fixture();
     const data = await collectContextData(config, true);
     expect(data.totalTokens).toBe(1234);
+    expect(data.isEstimated).toBe(false);
+    const count = await contextTokenCounter('qwen4-max');
+    expect(data.breakdown.systemPrompt).toBe(
+      count('base\n\n---\n\n\n\n---\n\n'),
+    );
     expect(data.breakdown.cachedTokens).toBe(500);
     expect(data.breakdown.messages).toBe(7);
     expect(data.breakdown.startupContext).toBeGreaterThan(0);
@@ -71,11 +81,32 @@ describe('request-scoped context breakdown', () => {
     expect(data.mcpTools.map((tool) => tool.name)).toEqual(['server__lookup']);
     expect(data.breakdown.skills).toBe(0);
     // 由独立的 Qwen3 tokenizer.json 编码，包含最后一个换行。
-    expect(data.instructionFiles).toMatchObject([{ tokens: 448 }]);
+    expect(data.instructionFiles).toMatchObject([
+      { absolutePath: path.resolve('QWEN.md'), tokens: 448 },
+    ]);
     expect(data.breakdown.instructionFiles).toBe(448);
     const summary = await collectContextData(config, false);
     expect(summary.breakdown).toEqual(data.breakdown);
     expect(summary.instructionFiles).toEqual([]);
+  });
+
+  it('bills a sent skill body once under skills', async () => {
+    const { config } = fixture({
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            name: 'skill',
+            response: { output: 'evicted body' },
+          },
+        },
+      ],
+    });
+    const data = await collectContextData(config, true);
+    const count = await contextTokenCounter('qwen4-max');
+    expect(data.breakdown.skills).toBe(count('evicted body'));
+    expect(data.skills).toMatchObject([{ name: 'old-skill', loaded: true }]);
+    expect(data.breakdown.messages).toBe(7);
   });
 
   it('counts only complete sent files if discovery changed before dispatch', async () => {

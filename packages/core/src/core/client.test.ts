@@ -3557,6 +3557,7 @@ describe('Gemini Client (client.ts)', () => {
     it('keeps a restorable question last when refreshing its working directory', async () => {
       vi.mocked(mockConfig.getRestoreAskUserQuestion).mockReturnValue(true);
       await resumeDanglingQuestion();
+      const setHistory = vi.spyOn(client.getChat(), 'setHistory');
       const before = client.getChat().peekLastHistoryEntry();
       const call = before?.parts?.find(
         (part) => part.functionCall,
@@ -3564,6 +3565,9 @@ describe('Gemini Client (client.ts)', () => {
 
       await client.addWorkingDirectoryChangedContext('/old', '/new');
 
+      expect(setHistory.mock.calls.at(-1)?.[2]).toEqual({
+        preserveCountedPrompt: true,
+      });
       const history = client.getChat().getHistoryShallow();
       expect(
         history.at(-1)?.parts?.find((part) => part.functionCall)?.functionCall,

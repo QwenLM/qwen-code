@@ -132,11 +132,7 @@ import {
 } from './tokenLimits.js';
 import { hasCycleInSchema } from '../tools/tools.js';
 import { ToolNames, canonicalToolName } from '../tools/tool-names.js';
-import {
-  captureDispatch,
-  capturePrompt,
-  type PromptSnapshot,
-} from './llm-chat-prompt.js';
+import * as chatPrompt from './llm-chat-prompt.js';
 import { clearLoadedSkillTracking } from '../tools/skill-utils.js';
 import * as fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -2387,11 +2383,7 @@ export class LlmChat {
   private requestSystemInstruction?: GenerateContentConfig['systemInstruction'];
   private dispatchedRequest?: DispatchedLlmRequest;
   // 仅保留最近一次返回用量的请求。重试、失败或仍在生成的请求不能提前替换明细。
-  private countedPrompt?: {
-    routeKey: string;
-    tokens: number;
-    snapshot: PromptSnapshot;
-  };
+  private countedPrompt?: chatPrompt.CountedPrompt;
   /** Provenances already reported at dispatch, so a retry is not recounted. */
   private readonly injectedToolResults = new WeakSet<ToolOutputProvenance>();
 
@@ -2899,12 +2891,12 @@ export class LlmChat {
     return this.lastPromptTokenCount;
   }
 
-  getLastPromptSnapshot(): PromptSnapshot | undefined {
+  getLastPromptSnapshot(): chatPrompt.CountedPrompt['snapshot'] | undefined {
     this.adoptTokenCountsForRoute();
     const prompt = this.countedPrompt;
     return prompt &&
       prompt.routeKey === this.tokenCountsRouteKey &&
-      prompt.tokens === this.lastPromptTokenCount
+      prompt.budgetTokens === this.lastPromptTokenCount
       ? prompt.snapshot
       : undefined;
   }
@@ -6712,7 +6704,7 @@ export class LlmChat {
       }
     }
     let dispatchedAttempts = 0;
-    let snapshot: PromptSnapshot | undefined;
+    let snapshot: chatPrompt.PromptSnapshot | undefined;
     params.config?.abortSignal?.throwIfAborted();
     const apiCall = () => {
       // A dispatched request supersedes the report that sized it; only its own
@@ -6758,9 +6750,9 @@ export class LlmChat {
           /* Telemetry is observational. */
         }
       }
-      this.dispatchedRequest = captureDispatch(active);
+      this.dispatchedRequest = chatPrompt.captureDispatch(active);
       if (!this.isForkedChat) {
-        snapshot = capturePrompt(
+        snapshot = chatPrompt.capturePrompt(
           this.config,
           this.dispatchedRequest,
           requestContents,
@@ -7743,7 +7735,7 @@ export class LlmChat {
     abortSignal?: AbortSignal,
     retryClassificationContext?: RetryErrorClassificationContext,
     stalledError?: StalledToolError,
-    snapshot?: PromptSnapshot,
+    snapshot?: chatPrompt.PromptSnapshot,
   ): AsyncGenerator<GenerateContentResponse> {
     // Collect ALL parts from the model response (including thoughts for recording)
     const allModelParts: Part[] = [];
@@ -7993,7 +7985,14 @@ export class LlmChat {
             this.unaccountedContextSnapshots = new WeakSet<Part>();
             this.lastPromptTokenCount = lastPromptTokenCount;
             this.countedPrompt = snapshot
-              ? { routeKey, tokens: lastPromptTokenCount, snapshot }
+              ? {
+                  routeKey,
+                  budgetTokens: lastPromptTokenCount,
+                  snapshot: {
+                    ...snapshot,
+                    promptTokenCount: lastPromptTokenCount,
+                  },
+                }
               : undefined;
             this.lastPromptTokenCountIsEstimated = false;
             this.lastOutputTokenCount = hasUsablePromptTokenCount
@@ -8664,9 +8663,14 @@ export class LlmChat {
         ),
       );
       if (snapshots.length > 0) {
-        this.lastPromptTokenCount += estimateContentTokens([
+        const extra = estimateContentTokens([
           { role: 'user', parts: snapshots },
         ]);
+        this.lastPromptTokenCount += extra;
+        const prompt = this.countedPrompt;
+        if (prompt && prompt.routeKey === this.tokenCountsRouteKey) {
+          prompt.budgetTokens += extra;
+        }
         this.telemetryService?.setLastPromptTokenCount(
           this.lastPromptTokenCount,
         );

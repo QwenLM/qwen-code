@@ -12,6 +12,8 @@ The main chat captures the prepared input at dispatch and publishes it alongside
 
 The CLI command and its ACP and control consumers use this input for both summary and detail. A directory or startup reminder refresh preserves the measured input. History replacement, truncation and reseeding discard it. On another route or without a matching snapshot, including a resumed session before its next measured request, the collector retains the live estimate. Memory catalog visibility is still checked when reading.
 
+If a later response omits usage, new permission or memory context still increases the compaction budget. The panel keeps the provider total and details from the last measured request together.
+
 ## Counting
 
 For Qwen models, the collector loads the packaged Qwen3 vocabulary on demand. It counts text without added special tokens, limits intermediate allocations by splitting long inputs at Unicode code point boundaries and caches up to 1,024 chunk digests and counts. Other models retain the existing heuristic. Media sizing and the provider total are unchanged. Model versions, chunk boundaries and provider serialization can all affect the estimate. Category values are never scaled to force a match. Compaction and billing do not use this counter. Telemetry still uses the existing heuristic, so its category counts can differ from `/context` for the same Qwen request.
