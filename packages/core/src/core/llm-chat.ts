@@ -63,6 +63,8 @@ import {
 } from './turn-timing-tracker.js';
 import { snapshotBoundRoute, type RequestOverrides } from './bound-route.js';
 import { syncFunctionCallsField } from './function-calls-field.js';
+import { observeRequestDispatch } from './loggingContentGenerator/request-dispatch.js';
+import { flushDeferredRecordingBarrier } from '../services/chat-recording-async-init.js';
 import { movePromptContextAheadOfUserText } from './prompt-context-order.js';
 import {
   appendPermissionContext,
@@ -380,19 +382,11 @@ function canonicalPlanToolName(toolName: string | undefined): string {
   return canonicalToolName(toolName);
 }
 
-/**
- * Single source of the pointer text that replaces an approved plan's
- * `functionCall.args.plan` (#6237). Shared by the tool scheduler's
- * post-approval rewrite and the load-side pass below so the two surfaces
- * cannot drift.
- */
-export function approvedPlanRedactionText(planPath: string): string {
-  return (
-    `[Plan approved and saved to ${planPath}. The plan text was ` +
-    `removed from the conversation after approval; read that ` +
-    `file if you need to consult it again.]`
-  );
-}
+import {
+  approvedPlanRedactionText,
+  LlmRequestPreparationError,
+} from './llm-chat-helpers.js';
+export { approvedPlanRedactionText, LlmRequestPreparationError };
 
 /**
  * Pure history-wide variant of the approved-plan redaction: rewrites the
@@ -677,12 +671,6 @@ export type LlmPreparedRequestCallback = (
   prepared: LlmPreparedRequest,
   captureUnsupported?: boolean,
 ) => Promise<void>;
-
-export class LlmRequestPreparationError extends Error {
-  constructor(cause: unknown) {
-    super('Model request durability preparation failed.', { cause });
-  }
-}
 export function llmPreparedProviderPin(
   config: ContentGeneratorConfig | undefined,
 ): string {
@@ -6759,10 +6747,14 @@ export class LlmChat {
         );
       }
       onModelRequestDispatched?.();
-      return chatChannel.observeChatChannelDispatch(
-        this.config.getSessionId(),
-        channelTracker.current,
-        () => active.generator.generateContentStream(active.request, prompt_id),
+      const release = () => this.config.getFirstTurnYieldGate?.().release();
+      return observeRequestDispatch(release, () =>
+        chatChannel.observeChatChannelDispatch(
+          this.config.getSessionId(),
+          channelTracker.current,
+          () =>
+            active.generator.generateContentStream(active.request, prompt_id),
+        ),
       );
     };
     const authType = active.authType;
@@ -7798,6 +7790,9 @@ export class LlmChat {
 
     try {
       for await (const chunk of streamResponse) {
+        if (this.chatRecordingService?.hasDeferredInitialWrite?.()) {
+          await flushDeferredRecordingBarrier(this.chatRecordingService);
+        }
         const preparations = getToolCallPreparations(chunk);
         if (stalledError && stalled.attemptsTool(chunk, preparations.length))
           throw stalledError;

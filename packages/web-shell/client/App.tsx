@@ -27087,7 +27087,12 @@ export function App({
     () =>
       environmentPanelReachable && environmentPanelItems.includes('subSessions')
         ? subSessions.fleet
-        : { ...subSessions.fleet, onOpenPanel: undefined },
+        : {
+            ...subSessions.fleet,
+            // Keep acknowledgement available without the history panel so
+            // reminders can still be dismissed.
+            onOpenPanel: undefined,
+          },
     [environmentPanelItems, environmentPanelReachable, subSessions.fleet],
   );
   useEffect(() => {
@@ -27404,6 +27409,7 @@ export function App({
       worktreePath: sessionWorktree?.path,
       git: selectedWorkspaceGitStatus,
       tasks: subSessions.currentTasks,
+      acknowledgedTasks: subSessions.acknowledgedTasks,
       showTasks: environmentPanelItems.includes('subSessions'),
       onTasks: subSessions.fleet.onOpenPanel,
       onGit: handleOpenGitDiff,
@@ -30062,9 +30068,16 @@ export function App({
                   onOpenAddWorkspace={
                     dynamicWorkspaceRegistrationSupported ||
                     hasRemoteWorkspaceLocation ||
-                    Boolean(managedAgentProvider?.workspaceBinding?.createWorkspace)
+                    Boolean(
+                      managedAgentProvider?.workspaceBinding?.createWorkspace,
+                    )
                       ? handleOpenExistingWorkspace
                       : undefined
+                  }
+                  newWorkspaceLabeled={
+                    managedMode &&
+                    managedSidebarSnapshot?.canCreateWorkspace &&
+                    Boolean(managedAgentProvider?.workspaceBinding?.createWorkspace)
                   }
                   workspaces={workspaces}
                   lockedWorkspaceCwd={lockedWorkspaceCwd}

@@ -73,8 +73,10 @@ export function ManagedWorkspaceNavigation({
   onOpenGitHubPrs,
   onInvalidatePrPreview,
   onOpenGit,
+  gitWorkspace,
   renderSessionActions,
 }: {
+  gitWorkspace?: { workspaceId: string; cwdRelative: string };
   provider: ManagedAgentProvider;
   onInvalidatePrPreview?: () => void;
   clientId: string;
@@ -88,7 +90,10 @@ export function ManagedWorkspaceNavigation({
   revision: number;
   onSelectWorkspace?: (workspaceId: string) => void;
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
-  onWorkspacesChange?: (workspaces: ManagedAgentWorkspace[]) => void;
+  onWorkspacesChange?: (
+    workspaces: ManagedAgentWorkspace[],
+    canCreateWorkspace: boolean,
+  ) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
   onOpenGit?: (
     target: ManagedGitTarget,
@@ -109,8 +114,10 @@ export function ManagedWorkspaceNavigation({
   const [workspaces, setWorkspaces] = useState<ManagedAgentWorkspace[]>([]);
   const [nextCursor, setNextCursor] = useState<string>();
   const [loading, setLoading] = useState(true);
-  const [supported, setSupported] = useState(false);
-  const [artifactLibrary, setArtifactLibrary] = useState(false);
+  const [workspacePage, setWorkspacePage] =
+    useState<Awaited<ReturnType<typeof binding.list>>>();
+  const supported = workspacePage?.supported === true;
+  const artifactLibrary = workspacePage?.artifactLibrary === true;
   const [prScope, setPrScope] = useState<{
     provider: ManagedAgentProvider;
     clientId: string;
@@ -167,8 +174,7 @@ export function ManagedWorkspaceNavigation({
           ).values(),
         ]);
         setNextCursor(page.nextCursor);
-        setSupported(page.supported);
-        setArtifactLibrary(page.artifactLibrary === true);
+        setWorkspacePage(page);
         setPrScope({
           provider,
           clientId,
@@ -179,8 +185,7 @@ export function ManagedWorkspaceNavigation({
       },
       (failure: unknown) => {
         if (abort.signal.aborted) return;
-        setSupported(false);
-        setArtifactLibrary(false);
+        setWorkspacePage(undefined);
         setError(failure instanceof Error ? failure.message : String(failure));
         setLoading(false);
       },
@@ -188,9 +193,24 @@ export function ManagedWorkspaceNavigation({
     return () => abort.abort();
   }, [binding, provider, clientId, revision, externalRevision]);
 
+  const canChooseDirectory =
+    binding.directories &&
+    (workspacePage?.canImportLocalDirectory ||
+      (workspacePage?.canSelectDirectory &&
+        workspaces.some((workspace) => workspace.canSelectDirectory)));
+  const canUseWorker =
+    binding.personalWorker &&
+    personalWorkerCatalog.nodes.some(
+      (node) => node.online && !node.draining && node.status === 'ACTIVE',
+    );
+  const canCreateWorkspace =
+    supported &&
+    Boolean(
+      workspacePage.canCreateWorkspace || canChooseDirectory || canUseWorker,
+    );
   useEffect(() => {
-    onWorkspacesChange?.(supported ? workspaces : []);
-  }, [onWorkspacesChange, supported, workspaces]);
+    onWorkspacesChange?.(supported ? workspaces : [], canCreateWorkspace);
+  }, [onWorkspacesChange, supported, workspaces, canCreateWorkspace]);
 
   async function loadMore() {
     const abort = lifetime.current;
@@ -212,8 +232,7 @@ export function ManagedWorkspaceNavigation({
         ).values(),
       ]);
       setNextCursor(page.nextCursor);
-      setSupported(page.supported);
-      setArtifactLibrary(page.artifactLibrary === true);
+      setWorkspacePage(page);
       setPrScope({
         provider,
         clientId,
@@ -309,6 +328,12 @@ export function ManagedWorkspaceNavigation({
             onSelectWorkspace={onSelectWorkspace}
             onSelectSession={onSelectSession}
             onOpenArtifactLibrary={onOpenArtifactLibrary}
+            gitScope={
+              provider.gitDiscovery && group.workspace?.state === 'active'
+                ? gitWorkspace
+                : undefined
+            }
+            gitDiscoveryEnabled={Boolean(provider.gitDiscovery)}
             onOpenGit={group.workspace ? onOpenGit : undefined}
             onOpenGitHubPrs={
               !provider.githubPrs
@@ -343,6 +368,8 @@ function ManagedWorkspaceGroup({
   label,
   workerMeta,
   showExecutionBadge,
+  gitScope,
+  gitDiscoveryEnabled,
   cwdRelative,
   sessions,
   sessionId,
@@ -363,6 +390,8 @@ function ManagedWorkspaceGroup({
   label: string;
   workerMeta?: PersonalWorkerWorkspaceMeta;
   showExecutionBadge: boolean;
+  gitScope?: { workspaceId: string; cwdRelative: string };
+  gitDiscoveryEnabled: boolean;
   cwdRelative?: string;
   sessions: ManagedAgentSessionSummary[];
   sessionId?: string;
@@ -389,6 +418,11 @@ function ManagedWorkspaceGroup({
   const { t } = useI18n();
   const gitTrigger = useRef<HTMLButtonElement>(null);
   const gitMenu = useManagedGitMenu();
+  const groupGit =
+    gitDiscoveryEnabled && gitScope?.workspaceId === workspaceId
+      ? gitScope
+      : undefined;
+  const showGitMenu = Boolean(onOpenGit && (!gitDiscoveryEnabled || groupGit));
   const workerCopy = useWorkerWorkspaceMessages();
   const containsSelection = sessions.some(
     (item) => item.sessionId === sessionId,
@@ -454,14 +488,14 @@ function ManagedWorkspaceGroup({
       headerActions={
         workspaceId &&
         (onSelectWorkspace ||
-          onOpenGit ||
+          showGitMenu ||
           onOpenGitHubPrs ||
           (onOpenArtifactLibrary && canOpenLibrary)) ? (
           <div
             className={`${sidebarStyles.workspaceHeaderActions} pointer-events-none opacity-0 group-hover/managed-workspace:pointer-events-auto group-hover/managed-workspace:opacity-100 group-focus-within/managed-workspace:pointer-events-auto group-focus-within/managed-workspace:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-100 [[data-action-sheet]_&]:pointer-events-auto [[data-action-sheet]_&]:opacity-100`}
             data-workspace-actions=""
           >
-            {onOpenGit && (
+            {showGitMenu && onOpenGit && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild ref={gitTrigger}>
                   <button
@@ -488,7 +522,8 @@ function ManagedWorkspaceGroup({
                       onOpenGit(
                         {
                           workspaceId,
-                          cwdRelative: cwdRelative ?? '.',
+                          cwdRelative:
+                            groupGit?.cwdRelative ?? cwdRelative ?? '.',
                         },
                         gitTrigger.current,
                       );
@@ -496,17 +531,19 @@ function ManagedWorkspaceGroup({
                   >
                     {t('branchPicker.label')}
                   </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      gitMenu.beginHandoff();
-                      onOpenGit(
-                        { credentialsFor: workspaceId },
-                        gitTrigger.current,
-                      );
-                    }}
-                  >
-                    {t('managed.githubPrs.credential.title')}
-                  </DropdownMenuItem>
+                  {!gitDiscoveryEnabled && (
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        gitMenu.beginHandoff();
+                        onOpenGit(
+                          { credentialsFor: workspaceId },
+                          gitTrigger.current,
+                        );
+                      }}
+                    >
+                      {t('managed.githubPrs.credential.title')}
+                    </DropdownMenuItem>
+                  )}
                 </DropdownMenuContent>
               </DropdownMenu>
             )}

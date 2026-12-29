@@ -30,7 +30,7 @@ export function captureDispatch(
   );
   return {
     model: dispatchedModel,
-    generationConfig: structuredClone(dispatchedConfig),
+    generationConfig: dispatchedConfig,
     ...(active.config && {
       runtimeView: {
         contentGenerator: active.generator,

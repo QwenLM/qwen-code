@@ -289,8 +289,12 @@ describe('recent sessions', () => {
     });
     await render();
     const row = buttons()[0];
+    listWorkspaceSessionsPage.mockClear();
+    listStandaloneSessionsPage.mockClear();
     listStandaloneSessionsPage.mockReturnValue(new Promise(() => {}));
     await render('another-chat');
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
+    expect(listStandaloneSessionsPage).toHaveBeenCalledTimes(1);
     expect(buttons()[0]).toBe(row);
     expect(container.querySelector('[role="status"]')).toBeNull();
   });
@@ -452,7 +456,9 @@ describe('recent sessions', () => {
       sessions: [session('newest', '2026-10-26', { sourceType: 'standalone' })],
     });
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
-    expect(buttons()[0].title).toBe('newest · sidebar.noWorkspace');
+    expect(buttons().map((button) => button.title)).toEqual([
+      'newest · sidebar.noWorkspace',
+    ]);
   });
 
   it('resets the expansion when the Recent section collapses', async () => {
