@@ -1346,20 +1346,27 @@ describe('GitHubPrsContent', () => {
   });
 
   it('opens the in-app detail view when clicking a PR row and returns without re-fetching the list', async () => {
-    const upper = pr({ baseRefName: 'lower' });
+    const upper = pr({ baseRefName: 'main' });
     const lower = pr({
       number: 41,
       url: 'https://github.com/o/r/pull/41',
       headRefName: 'lower',
       baseRefName: 'main',
     });
-    listWorkspaceSessions.mockResolvedValueOnce(
-      [lower, upper].map((bound) => ({
-        sessionId: bound.headRefName,
+    listWorkspaceSessions.mockResolvedValueOnce([
+      {
+        sessionId: 'multi',
         workspaceCwd: '/repo',
-        prs: [{ ...bound, source: 'create' }],
-      })),
-    );
+        prs: [
+          { ...lower, source: 'worktree' },
+          {
+            ...upper,
+            source: 'create',
+            dependsOnPrs: [{ number: lower.number, url: lower.url }],
+          },
+        ],
+      },
+    ]);
     workspaceGitHubPullRequests.mockResolvedValue(listPayload([upper]));
     workspaceGitHubPullRequestFiles.mockResolvedValue({
       v: 1,

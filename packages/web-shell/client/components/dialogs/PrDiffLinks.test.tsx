@@ -106,6 +106,134 @@ describe('PR layer diff', () => {
       ),
     ).toBe(true);
   });
+  const ref = { number: 1, url: `${repo}/pull/1` };
+  const delivery = { ...down.prs![0]!, dependsOnPrs: [ref] };
+  const selectedMain = { ...pr, baseRefName: 'main' };
+  const mainDelivery = { ...delivery, baseRefName: 'main' };
+  const other = {
+    ...lower,
+    number: 3,
+    url: `${repo}/pull/3`,
+    activity: { ...lower.activity, headSha: 'c'.repeat(40) },
+  };
+
+  it('selects the named main-to-main pair even within one multi-PR session', () => {
+    const parent = {
+      ...lower,
+      source: 'worktree' as const,
+      url: `${repo}/pull/1/?view=1`,
+    };
+    for (const sessions of [
+      [{ ...down, prs: [mainDelivery, parent, other], baseCommit: head }],
+      [
+        { ...up, prs: [parent, other] },
+        { ...down, prs: [mainDelivery, other] },
+      ],
+    ]) {
+      const view = detail(sessions, selectedMain)!;
+      expect(view.textContent).toContain('#1 → #2');
+      expect(view.textContent).toContain('merge base');
+      expect(view.textContent).toContain('may include other changes');
+      expect(view.textContent).not.toMatch(/stale|rebase/i);
+      expect(view.querySelector(`a[href$="${base}...${head}"]`)).toBeTruthy();
+      expect(
+        view.querySelector('a[href$="refs/pull/1/head...refs/pull/2/head"]'),
+      ).toBeTruthy();
+    }
+  });
+
+  it('keeps an exact pinned snapshot distinct from newer or invalid list evidence', () => {
+    const sessions = [up, { ...down, prs: [mainDelivery] }];
+    const changed = { ...selectedMain, headSha: 'd'.repeat(40) };
+    const view = detail(sessions, selectedMain, false, [changed]);
+    expect(view?.textContent).toContain('may be stale');
+    expect(view?.textContent).toContain('merge base');
+    expect(view?.textContent).not.toMatch(/rebase/i);
+    expect(view?.querySelector(`a[href$="${base}...${head}"]`)).toBeTruthy();
+    for (const listed of [
+      { ...changed, state: 'closed' as const },
+      { ...changed, baseRefName: 'other' },
+    ]) {
+      expect(
+        detail(sessions, selectedMain, false, [listed])?.querySelectorAll('a'),
+      ).toHaveLength(1);
+    }
+  });
+
+  it('never falls back to branch inference for an invalid exact binding', () => {
+    for (const dependsOnPrs of [
+      [],
+      [ref, ref],
+      [{ ...ref, number: 9 }],
+      [{ ...ref, url: `${ref.url}?x=1` }],
+      [{ number: 2, url: delivery.url }],
+      [{ number: 9, url: `${repo}/pull/9` }],
+      [{ number: 1, url: 'https://github.com/o/r/pull/1' }],
+    ]) {
+      expect(
+        detail([
+          up,
+          { ...down, prs: [{ ...delivery, dependsOnPrs }] },
+        ])?.querySelectorAll('a'),
+      ).toHaveLength(1);
+    }
+  });
+
+  it.each(['review', 'verify'] as const)(
+    'excludes %s roles on both ends, even without a source',
+    (role) => {
+      for (const source of [undefined, 'create'] as const) {
+        const ignored = { ...lower, role, source };
+        for (const child of [delivery, down.prs![0]!]) {
+          expect(
+            detail([
+              { ...up, prs: [ignored] },
+              { ...down, prs: [child] },
+            ])?.querySelectorAll('a'),
+          ).toHaveLength(1);
+          expect(
+            detail([
+              up,
+              { ...down, prs: [{ ...child, role, source }] },
+            ])?.querySelectorAll('a'),
+          ).toHaveLength(1);
+        }
+        expect(
+          detail(
+            [
+              up,
+              { ...up, sessionId: 'observer', prs: [ignored] },
+              { ...down, prs: [mainDelivery] },
+            ],
+            selectedMain,
+          )?.querySelectorAll('a'),
+        ).toHaveLength(3);
+      }
+    },
+  );
+
+  it('rejects missing, terminal, cyclic or ambiguous deliveries and cleared dependencies', () => {
+    const target = { ...down, prs: [mainDelivery] };
+    for (const sessions of [
+      [up, { ...target, prs: [{ ...mainDelivery, dependsOnPrs: undefined }] }],
+      [{ ...up, workspaceCwd: '/else' }, target],
+      [{ ...up, prs: [{ ...lower, state: 'merged' as const }] }, target],
+      [
+        {
+          ...up,
+          prs: [{ ...lower, dependsOnPrs: [{ number: 2, url: delivery.url }] }],
+        },
+        target,
+      ],
+      [up, { ...up, sessionId: 'extra' }, target],
+      [up, target, { ...target, sessionId: 'extra' }],
+      [up, { ...target, prs: [mainDelivery, mainDelivery] }],
+    ])
+      expect(
+        detail(sessions, selectedMain)?.querySelectorAll('a'),
+      ).toHaveLength(1);
+  });
+
   it('compares a confirmed worktree layer even when both PRs target main', () => {
     const target = {
       ...down,

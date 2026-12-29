@@ -12,7 +12,8 @@ import type {
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { useI18n } from '../../i18n';
 import { parseGitHubPrUrl } from '../pr-panel/pr-link';
-import { deriveSessionStacks } from '../sidebar/session-stack';
+import { isDaemonSessionPrInfo } from '@qwen-code/sdk-protocol/session-pr';
+import { deriveSessionStacks, isDelivery } from '../sidebar/session-stack';
 import { deriveStackLifecycle } from '../sidebar/session-stack-lifecycle';
 import { formatPrBranchDisplay } from './github-prs-filter-model';
 import styles from './GitHubPrDetailView.module.css';
@@ -42,71 +43,114 @@ function resolveLayer(
   listedPrs: readonly DaemonGitHubPullRequest[],
 ) {
   if (pr.state !== 'open' && pr.state !== 'draft') return;
-  const targets = sessions.filter((session) =>
-    session.prs?.some(
-      (bound) =>
-        bound.source !== 'review' && identity(bound)?.url.toLowerCase() === url,
-    ),
+  const deliveries = sessions.map((s) => ({
+    ...s,
+    prs: s.prs?.filter(isDelivery),
+  }));
+  const bindings = deliveries.flatMap((session) =>
+    (session.prs ?? []).map((bound) => ({
+      session,
+      bound,
+      key: identity(bound)?.url.toLowerCase(),
+    })),
   );
-  if (targets.length !== 1) return;
-  const target = targets[0]!;
-  const upstreams = deriveSessionStacks(sessions).get(
-    target.sessionId,
-  )?.upstreamSessionIds;
-  if (!upstreams?.length) return;
-  if (upstreams.length !== 1) return null;
-  const edge = deriveStackLifecycle(sessions, target);
-  if (!edge) return null;
-  const { upstreamPr: up, targetPr: down } = edge;
+  const targets = bindings.filter((b) => b.key === url);
+  if (!targets.length) return;
+  if (targets.length !== 1) return null;
+  const { session: target, bound: down } = targets[0]!;
+  const slug = identity(down)!.repoSlug.toLowerCase();
+  const exact = down.dependsOnPrs !== undefined;
+  let up: typeof down | undefined;
+  let stale = false;
+  if (exact) {
+    const ref = down.dependsOnPrs?.[0];
+    if (!ref || !isDaemonSessionPrInfo(down)) return null;
+    const key = ref.url.toLowerCase();
+    const owners = bindings.filter((b) => b.key === key);
+    if (owners.length !== 1) return null;
+    up = owners[0]!.bound;
+    if (
+      !isDaemonSessionPrInfo(up) ||
+      up.dependsOnPrs?.[0]?.url.toLowerCase() === url
+    )
+      return null;
+  } else {
+    const upstreams = deriveSessionStacks(deliveries).get(
+      target.sessionId,
+    )?.upstreamSessionIds;
+    if (!upstreams?.length) return;
+    if (upstreams.length !== 1) return null;
+    const edge = deriveStackLifecycle(deliveries, target);
+    if (
+      !edge ||
+      edge.targetPr !== down ||
+      edge.upstream.sessionId !== upstreams[0]
+    )
+      return null;
+    up = edge.upstreamPr;
+    if (
+      !up?.headRefName ||
+      !pr.headRefName ||
+      !pr.baseRefName ||
+      down.headRefName !== pr.headRefName ||
+      down.baseRefName !== pr.baseRefName ||
+      (up.headRefName !== pr.baseRefName &&
+        (up.baseRefName !== pr.baseRefName ||
+          (target.worktree?.branch ?? target.branch?.name) !== pr.headRefName ||
+          (target.worktree?.baseBranch ?? target.branch?.baseBranch)?.replace(
+            /^origin\//,
+            '',
+          ) !== up.headRefName)) ||
+      up.baseRefName === down.headRefName
+    )
+      return null;
+    const upstreamHead = up.headRefName;
+    const matches = bindings.filter(
+      ({ bound }) =>
+        bound.headRefName === upstreamHead &&
+        identity(bound)?.repoSlug.toLowerCase() === slug,
+    );
+    if (matches.length !== 1) return null;
+    stale = edge.state === 'upstream-updated-stale';
+  }
   if (
-    !up ||
-    !down ||
-    edge.upstream.sessionId !== upstreams[0] ||
     up.state !== 'open' ||
     down.state !== 'open' ||
     up.number === down.number ||
-    identity(down)?.url.toLowerCase() !== url ||
-    !pr.headRefName ||
-    down.headRefName !== pr.headRefName ||
-    !pr.baseRefName ||
-    down.baseRefName !== pr.baseRefName ||
-    !up.headRefName ||
-    (up.headRefName !== pr.baseRefName &&
-      (up.baseRefName !== pr.baseRefName ||
-        (target.worktree?.branch ?? target.branch?.name) !== pr.headRefName ||
-        (target.worktree?.baseBranch ?? target.branch?.baseBranch)?.replace(
-          /^origin\//,
-          '',
-        ) !== up.headRefName)) ||
-    up.baseRefName === down.headRefName ||
-    identity(up)?.repoSlug.toLowerCase() !==
-      identity(down)?.repoSlug.toLowerCase()
+    identity(up)?.repoSlug.toLowerCase() !== slug ||
+    (down.headRefName &&
+      pr.headRefName &&
+      down.headRefName !== pr.headRefName) ||
+    (down.baseRefName && pr.baseRefName && down.baseRefName !== pr.baseRefName)
   )
     return null;
-  const slug = identity(up)?.repoSlug.toLowerCase();
-  const matches = sessions
-    .flatMap((s) => s.prs ?? [])
-    .filter(
-      (p) =>
-        p.source !== 'review' &&
-        p.headRefName === up.headRefName &&
-        identity(p)?.repoSlug.toLowerCase() === slug,
-    );
-  if (matches.length !== 1) return null;
   const listed = listedPrs.filter(
     (p) => identity(p)?.repoSlug.toLowerCase() === slug,
   );
+  const downstream = listed.find((p) => p.number === down.number);
+  if (
+    downstream &&
+    (downstream.state === 'closed' ||
+      downstream.state === 'merged' ||
+      (down.headRefName && downstream.headRefName !== down.headRefName) ||
+      (down.baseRefName &&
+        downstream.baseRefName &&
+        downstream.baseRefName !== down.baseRefName))
+  )
+    return null;
   const upstream = listed.find((p) => p.number === up.number);
   if (
     upstream &&
     (upstream.state === 'merged' ||
       upstream.state === 'closed' ||
-      upstream.headRefName !== up.headRefName ||
-      (up.headRefName !== pr.baseRefName &&
+      (up.headRefName && upstream.headRefName !== up.headRefName) ||
+      (!exact &&
+        up.headRefName !== pr.baseRefName &&
         upstream.baseRefName !== pr.baseRefName))
   )
     return null;
   if (
+    !exact &&
     listed.some(
       (p) =>
         p.number !== up.number &&
@@ -117,13 +161,16 @@ function resolveLayer(
     return null;
   const base = fullSha(up.activity?.headSha);
   const observedBase = fullSha(upstream?.headSha);
+  const head = fullSha(down.activity?.headSha);
+  const observedHead = fullSha(downstream?.headSha);
   return {
     number: up.number,
     base,
-    head: fullSha(down.activity?.headSha),
+    head,
     stale:
-      edge.state === 'upstream-updated-stale' ||
-      (base && observedBase && base !== observedBase),
+      stale ||
+      (base && observedBase && base !== observedBase) ||
+      (head && observedHead && head !== observedHead),
   };
 }
 

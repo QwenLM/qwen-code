@@ -10,7 +10,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import { canonicalPrUrl } from '../../utils/pr-command';
 
-function isDelivery(pr: DaemonSessionPrInfo): boolean {
+export function isDelivery(pr: DaemonSessionPrInfo): boolean {
   return (
     (pr.source === 'create' || pr.source === 'worktree') &&
     pr.role !== 'review' &&
