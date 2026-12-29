@@ -289,10 +289,18 @@ describe('InboxScheduler error recovery', () => {
     expect(updateInboxAgentSettings).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the snapshot retry error when status fails again', async () => {
+  it('keeps the snapshot retry error when status fails after a detail failure', async () => {
     const awaiting = makeCase({ id: 'awaiting', title: 'Awaiting case' });
-    const { client, getInboxAgentStatus, updateInboxAgentSettings } =
-      makeClient([]);
+    const detail: Sdk.DaemonInboxCaseDetail = {
+      case: awaiting,
+      history: [],
+    };
+    const {
+      client,
+      getInboxAgentStatus,
+      getInboxCase,
+      updateInboxAgentSettings,
+    } = makeClient([awaiting], { [awaiting.id]: detail });
     updateInboxAgentSettings.mockResolvedValueOnce({
       ...view,
       revision: 2,
@@ -305,9 +313,8 @@ describe('InboxScheduler error recovery', () => {
     const snapshot = (
       over: Partial<InboxDecisionSnapshot> = {},
     ): InboxDecisionSnapshot => ({
-      cases: [],
+      cases: [awaiting],
       available: true,
-      reason: 'failed',
       refresh,
       revalidate,
       ...over,
@@ -324,13 +331,26 @@ describe('InboxScheduler error recovery', () => {
       </I18nProvider>
     );
     const { rerender } = render(renderWith(snapshot()));
+    await openCase('Awaiting case');
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /^back$/i })).toBeTruthy(),
+    );
     await waitFor(() => expect(button('Settings').disabled).toBe(false));
     fireEvent.click(button('Settings'));
-    getInboxAgentStatus.mockRejectedValueOnce(new Error('offline'));
+    getInboxCase.mockRejectedValueOnce(new Error('offline'));
     fireEvent.click(button('Save settings'));
     expect(await screen.findByText('Settings saved')).toBeTruthy();
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByTestId('event-inbox-scheduler-list-retry')).toBeTruthy();
     await waitFor(() => expect(button('Settings').disabled).toBe(false));
-    expect(screen.getByTestId('event-inbox-scheduler-retry')).toBeTruthy();
+    rerender(renderWith(snapshot({ cases: [], reason: 'failed' })));
+    await waitFor(() =>
+      expect(screen.getByTestId('event-inbox-scheduler-retry')).toBeTruthy(),
+    );
     expect(screen.queryByTestId('event-inbox-scheduler-list-retry')).toBeNull();
     const statusCalls = getInboxAgentStatus.mock.calls.length;
     getInboxAgentStatus.mockRejectedValueOnce(new Error('still offline'));
@@ -343,12 +363,58 @@ describe('InboxScheduler error recovery', () => {
     expect(screen.getByText('Settings saved')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
     expect(screen.queryByTestId('event-inbox-scheduler-list-retry')).toBeNull();
-    rerender(renderWith(snapshot({ cases: [awaiting], reason: undefined })));
+    rerender(renderWith(snapshot({ reason: undefined })));
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
+    expect(
+      screen.getByText('Request failed. Refresh to check the current state.'),
+    ).toBeTruthy();
+    expect(screen.getByTestId('event-inbox-scheduler-list-retry')).toBeTruthy();
+  });
+
+  it('replaces a detail error when a list retry fails instead', async () => {
+    const running = makeCase({
+      id: 'running',
+      state: 'running',
+      title: 'Running task',
+    });
+    const detail: Sdk.DaemonInboxCaseDetail = { case: running, history: [] };
+    const { client, getInboxCase, listInboxCases, updateInboxAgentSettings } =
+      makeClient([running], { [running.id]: detail });
+    updateInboxAgentSettings.mockResolvedValueOnce({ ...view, revision: 2 });
+    renderScheduler(client);
+    await waitFor(() => expect(button('In progress').disabled).toBe(false));
+    fireEvent.click(button('In progress'));
+    expect(await screen.findByText('Running task')).toBeTruthy();
+    await openCase('Running task');
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /^back$/i })).toBeTruthy(),
+    );
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    getInboxCase.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(button('Save settings'));
+    expect(await screen.findByText('Settings saved')).toBeTruthy();
     expect(
       await screen.findByText(
         'Request failed. Refresh to check the current state.',
       ),
     ).toBeTruthy();
     expect(screen.getByTestId('event-inbox-scheduler-list-retry')).toBeTruthy();
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    listInboxCases.mockRejectedValueOnce(new Error('still offline'));
+    fireEvent.click(screen.getByTestId('event-inbox-scheduler-list-retry'));
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    expect(screen.getByText('Settings saved')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
+    expect(
+      screen.getByText('Request failed. Refresh to check the current state.'),
+    ).toBeTruthy();
+    expect(screen.getByTestId('event-inbox-scheduler-list-retry')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
   });
 });
