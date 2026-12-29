@@ -207,6 +207,14 @@ setTimeout(() => {}, 120_000);`;
       });
       const optedIn = JSON.parse(readFileSync(envFile, 'utf8'));
       expect(optedIn.usage).toBe('true');
+      await session.close();
+      session = undefined;
+
+      session = await InteractiveSession.start({
+        command: { bin: process.execPath, args: ['-e', stub] },
+      });
+      const inherited = JSON.parse(readFileSync(envFile, 'utf8'));
+      expect(inherited.usage).toBe('false');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

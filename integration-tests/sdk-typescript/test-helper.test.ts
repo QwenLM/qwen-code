@@ -79,4 +79,34 @@ describe('SDKTestHelper settings file', () => {
       }
     }
   });
+
+  it('keeps usage-statistics env cleared until overlapping opted-in helpers finish cleanup', async () => {
+    const previous = process.env['QWEN_USAGE_STATISTICS_ENABLED'];
+    process.env['QWEN_USAGE_STATISTICS_ENABLED'] = 'false';
+    const first = new SDKTestHelper();
+    const second = new SDKTestHelper();
+    try {
+      await first.setup('sdk usage stats overlap first', {
+        settings: { privacy: { usageStatisticsEnabled: true } },
+      });
+      await second.setup('sdk usage stats overlap second', {
+        settings: { privacy: { usageStatisticsEnabled: true } },
+      });
+      expect(process.env['QWEN_USAGE_STATISTICS_ENABLED']).toBeUndefined();
+
+      await first.cleanup();
+      expect(process.env['QWEN_USAGE_STATISTICS_ENABLED']).toBeUndefined();
+
+      await second.cleanup();
+      expect(process.env['QWEN_USAGE_STATISTICS_ENABLED']).toBe('false');
+    } finally {
+      await first.cleanup();
+      await second.cleanup();
+      if (previous === undefined) {
+        delete process.env['QWEN_USAGE_STATISTICS_ENABLED'];
+      } else {
+        process.env['QWEN_USAGE_STATISTICS_ENABLED'] = previous;
+      }
+    }
+  });
 });

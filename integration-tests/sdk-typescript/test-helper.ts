@@ -55,11 +55,13 @@ export interface SDKTestHelperOptions {
  * Helper class for SDK E2E tests
  * Provides isolated test environments for each test case
  */
+let activeUsageStatisticsOptIns = 0;
+let savedUsageStatisticsEnv: string | undefined;
+
 export class SDKTestHelper {
   testDir: string | null = null;
   testName?: string;
   private baseDir: string;
-  private usageStatisticsEnvBefore: string | undefined;
   private usageStatisticsEnvCleared = false;
 
   constructor() {
@@ -119,14 +121,19 @@ export class SDKTestHelper {
           : {};
 
       // The env var outranks settings.json, so a suite opting in via settings
-      // must clear the harness default until cleanup().
+      // must clear the harness default until the last opted-in helper cleans up.
       if (privacySettings['usageStatisticsEnabled'] === true) {
         if (!this.usageStatisticsEnvCleared) {
-          this.usageStatisticsEnvBefore =
-            process.env['QWEN_USAGE_STATISTICS_ENABLED'];
+          if (activeUsageStatisticsOptIns === 0) {
+            savedUsageStatisticsEnv =
+              process.env['QWEN_USAGE_STATISTICS_ENABLED'];
+          }
+          activeUsageStatisticsOptIns += 1;
           this.usageStatisticsEnvCleared = true;
         }
         delete process.env['QWEN_USAGE_STATISTICS_ENABLED'];
+      } else {
+        this.restoreUsageStatisticsEnv();
       }
 
       const settings = {
@@ -217,20 +224,23 @@ export class SDKTestHelper {
     return join(this.testDir, fileName);
   }
 
+  private restoreUsageStatisticsEnv(): void {
+    if (!this.usageStatisticsEnvCleared) return;
+    this.usageStatisticsEnvCleared = false;
+    if (--activeUsageStatisticsOptIns > 0) return;
+    if (savedUsageStatisticsEnv === undefined) {
+      delete process.env['QWEN_USAGE_STATISTICS_ENABLED'];
+    } else {
+      process.env['QWEN_USAGE_STATISTICS_ENABLED'] = savedUsageStatisticsEnv;
+    }
+    savedUsageStatisticsEnv = undefined;
+  }
+
   /**
    * Cleanup test directory
    */
   async cleanup(): Promise<void> {
-    if (this.usageStatisticsEnvCleared) {
-      if (this.usageStatisticsEnvBefore === undefined) {
-        delete process.env['QWEN_USAGE_STATISTICS_ENABLED'];
-      } else {
-        process.env['QWEN_USAGE_STATISTICS_ENABLED'] =
-          this.usageStatisticsEnvBefore;
-      }
-      this.usageStatisticsEnvBefore = undefined;
-      this.usageStatisticsEnvCleared = false;
-    }
+    this.restoreUsageStatisticsEnv();
     if (this.testDir && process.env['KEEP_OUTPUT'] !== 'true') {
       try {
         await rm(this.testDir, {
