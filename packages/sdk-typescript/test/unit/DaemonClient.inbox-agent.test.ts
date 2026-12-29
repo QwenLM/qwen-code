@@ -57,6 +57,49 @@ const stats = (totalEvents: number) => ({
   suppressedActiveCount: 0,
 });
 
+it('reads only a matching numbered event and accepts legacy analysis', async () => {
+  const event = {
+    id: 'e',
+    version: 'v',
+    kind: 'daemon_issue',
+    summary: 'test',
+    occurredAt: 1,
+  };
+  const reply = { event: { ...event, eventNumber: 123 } };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json(reply))
+    .mockResolvedValueOnce(Response.json(reply))
+    .mockResolvedValueOnce(Response.json({ event }));
+  const client = new DaemonClient({
+    baseUrl: 'http://daemon/prefix',
+    token: 'test',
+    fetch,
+  });
+  try {
+    for (const n of [0, -1, 1.5, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(client.getInboxEvent(n)).rejects.toThrow();
+      expect(() =>
+        val.validateInboxAnalysis(
+          an({ events: [{ ...event, eventNumber: n }] }),
+        ),
+      ).toThrow();
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    expect(val.validateInboxAnalysis(an({ events: [event] })).events).toEqual([
+      event,
+    ]);
+    expect(await client.getInboxEvent(123)).toEqual(reply);
+    const [url, init] = fetch.mock.calls[0]!;
+    expect(url).toBe('http://daemon/prefix/daemon/inbox/events/123');
+    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer test');
+    await expect(client.getInboxEvent(124)).rejects.toThrow();
+    await expect(client.getInboxEvent(123)).rejects.toThrow();
+  } finally {
+    client.dispose();
+  }
+});
+
 it('uses authenticated daemon REST for discovery and explicit analysis', async () => {
   const state = { models: [{ id: 'm', label: 'Model' }], messages: [] };
   const reply = { answer: 'Review', groups: [], events: [], reset: true };

@@ -289,37 +289,41 @@ describe('confined Mod module graphs', () => {
   });
 
   it('bounds individual sources, aggregate bytes and graph file count', async () => {
-    await write('large.js', ' '.repeat(262_145));
+    const limits = /1 MiB in one file, 2 MiB in total or 256 files/;
+    await write('large.js', ' '.repeat(1_048_577));
     await expect(
       compileModModules(input('import "./large.js";')),
-    ).rejects.toThrow(/256 KiB/);
-    await expect(compileModModules(input(' '.repeat(262_145)))).rejects.toThrow(
-      /byte limit/,
-    );
-    for (let i = 0; i < 64; i++)
-      await write(`${i}.js`, i === 63 ? '' : `import './${i + 1}.js';`);
-    await expect(compileModModules(input('import "./0.js";'))).rejects.toThrow(
-      /file or byte limit/,
-    );
-    for (let i = 0; i < 5; i++)
-      await write(`bytes${i}.js`, `/*${' '.repeat(220_000)}*/`);
+    ).rejects.toThrow(/1 MiB/);
     await expect(
-      compileModModules(
-        input(
-          Array.from({ length: 5 }, (_, i) => `import './bytes${i}.js';`).join(
-            '\n',
-          ),
-        ),
-      ),
-    ).rejects.toThrow(/file or byte limit/);
+      compileModModules(input(' '.repeat(1_048_577))),
+    ).rejects.toThrow(limits);
+    // With the entry, one file more than the limit.
+    for (let i = 0; i < 256; i++)
+      await write(`${i}.js`, i === 255 ? '' : `import './${i + 1}.js';`);
+    await expect(compileModModules(input('import "./0.js";'))).rejects.toThrow(
+      limits,
+    );
+    const { modules } = await compileModModules(input('import "./1.js";'));
+    expect(modules.size).toBe(256);
+    for (let i = 0; i < 3; i++)
+      await write(`bytes${i}.js`, `/*${' '.repeat(800_000)}*/`);
+    const importing = (count: number) =>
+      input(
+        Array.from(
+          { length: count },
+          (_, i) => `import './bytes${i}.js';`,
+        ).join('\n'),
+      );
+    expect((await compileModModules(importing(2))).modules.size).toBe(3);
+    await expect(compileModModules(importing(3))).rejects.toThrow(limits);
   });
 
   it('bounds compiled expansion independently of original source bytes', async () => {
     const source =
       'export enum Values {' +
-      Array.from({ length: 30_000 }, (_, i) => 'M' + i).join(',') +
+      Array.from({ length: 60_000 }, (_, i) => 'M' + i).join(',') +
       '}';
-    expect(Buffer.byteLength(source)).toBeLessThan(262_144);
+    expect(Buffer.byteLength(source)).toBeLessThan(1_048_576);
     await expect(compileModModules(input(source))).rejects.toThrow(
       /Compiled Mod graph/,
     );

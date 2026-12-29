@@ -219,7 +219,12 @@ final class RuntimeExecutionCancellation {
                                     return latest == null ? requested : latest;
                                 });
                     }),
-                    harnessSessionId, runtimeSessionId, executionId);
+                    harnessSessionId, runtimeSessionId, executionId)
+                    .whenComplete((record, error) -> {
+                        if (error != null || record.getState() == ToolExecutionRecord.State.UNKNOWN) {
+                            bindingRegistry.workerFailed(stored.getBindingId());
+                        }
+                    });
         }));
     }
 

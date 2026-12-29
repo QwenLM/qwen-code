@@ -7,8 +7,10 @@
 import type { Worker } from 'node:worker_threads';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ModRuntime } from './runtime.js';
+import type { ModWorkerReply } from './types.js';
 
 const workers = vi.hoisted(() => [] as Worker[]);
+const replies: ModWorkerReply[] = [];
 
 vi.mock('node:worker_threads', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:worker_threads')>();
@@ -18,6 +20,7 @@ vi.mock('node:worker_threads', async (importOriginal) => {
       constructor(...args: ConstructorParameters<typeof actual.Worker>) {
         super(...args);
         workers.push(this);
+        this.on('message', (reply: ModWorkerReply) => replies.push(reply));
         this.stdout?.resume();
         this.stderr?.resume();
         Object.defineProperties(this, {
@@ -31,6 +34,7 @@ vi.mock('node:worker_threads', async (importOriginal) => {
 
 afterEach(async () => {
   await Promise.all(workers.splice(0).map((worker) => worker.terminate()));
+  replies.length = 0;
 });
 
 it('loads and runs a real Mod when the worker has no captured output streams', async () => {
@@ -62,6 +66,29 @@ it('loads and runs a real Mod when the worker has no captured output streams', a
       { name: 'hello', description: 'Hello' },
     ]);
     expect(await runtime.runCommand('hello', '', signal)).toBe('hello');
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+it('reports skipped registrations outside the size-limited load result', async () => {
+  const runtime = await ModRuntime.create(
+    {
+      root: '/fixture',
+      entry: '/fixture/mod.js',
+      source: `export function register(on) {
+        on('turn.step', ($, e, next) => next(e));
+      }`,
+    },
+    '/workspace',
+    vi.fn(),
+    new AbortController().signal,
+  );
+  try {
+    expect([...runtime.skipped.values()]).toEqual([['turn.step']]);
+    const loadResult = replies.find((reply) => reply.type === 'result');
+    expect(loadResult).toBeDefined();
+    expect(JSON.parse(loadResult!.json)).not.toHaveProperty('skipped');
   } finally {
     await runtime.dispose();
   }
