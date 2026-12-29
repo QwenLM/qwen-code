@@ -11943,7 +11943,10 @@ describe('runQwenServe runtime startup failures', () => {
     const originalRuntimeDir = process.env['QWEN_RUNTIME_DIR'];
     const originalMemoryBase = process.env['QWEN_CODE_MEMORY_BASE_DIR'];
     delete process.env['QWEN_RUNTIME_DIR'];
-    delete process.env['QWEN_CODE_MEMORY_BASE_DIR'];
+    // The launch environment is the only source the memory-base pin may read:
+    // a workspace `settings.env` value is a hardcoded project env exclusion, so
+    // the settings mutation below can only ever try — and fail — to move it.
+    process.env['QWEN_CODE_MEMORY_BASE_DIR'] = '.boot-memory-base';
     fs.mkdirSync(primary);
     fs.mkdirSync(secondary, { recursive: true });
     fs.mkdirSync(dynamic);
