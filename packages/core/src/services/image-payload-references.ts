@@ -95,7 +95,7 @@ export function buildReattachParts(
   referencedContents: Content[] = [],
   store?: ImagePayloadStore,
 ): Part[] {
-  const referencedIds = collectReferencedImageIds(referencedContents);
+  const referencedIds = collectReferencedImageIds(referencedContents, 'last');
   if (replaced.length === 0 && (!store || referencedIds.size === 0)) return [];
   const inlineIds = collectInlineImageIds(referencedContents);
   const last = referencedContents.at(-1);
@@ -319,13 +319,19 @@ function* inlineImageParts(
   }
 }
 
-function collectReferencedImageIds(contents: Content[]): Set<string> {
+function collectReferencedImageIds(
+  contents: Content[],
+  order: 'first' | 'last' = 'first',
+): Set<string> {
   const ids = new Set<string>();
   const collect = (parts: Part[] | undefined): void => {
     for (const part of parts ?? []) {
       for (const match of part.text?.matchAll(IMAGE_REFERENCE_PATTERN) ?? []) {
-        const id = match[1];
-        if (id) ids.add(id.toLowerCase());
+        const id = match[1]?.toLowerCase();
+        if (!id) continue;
+        // Re-adding an existing Set entry alone keeps its first position.
+        if (order === 'last') ids.delete(id);
+        ids.add(id);
       }
       collect(getFunctionResponseParts(part));
     }
