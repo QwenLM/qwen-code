@@ -18,11 +18,15 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -144,7 +148,7 @@ class RuntimeExecutionDispatcherTest {
         } else {
             doAnswer(call -> {
                 invokingAtPersistence.set(fixture.dispatcher.isInvoking("execution"));
-                return null;
+                return true;
             }).when(fixture.state).settleExecution(fixture.executing, Fixture.RESULT);
         }
         fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared);
@@ -162,6 +166,72 @@ class RuntimeExecutionDispatcherTest {
         assertFalse(invokingAtPersistence.get(), "persistence observed a completed invocation as running");
         assertFalse(fixture.dispatcher.isInvoking("execution"));
         verify(fixture.renewal).cancel(false);
+    }
+
+    @Test
+    @Timeout(15)
+    @SuppressWarnings("unchecked")
+    void refusedSettleFailurePropagatesWithoutMarkingUnknown() throws Exception {
+        var fixture = new Fixture();
+        var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
+        var evidence = new DeploymentEvidence(target, Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        when(fixture.registry.deploymentEvidence()).thenReturn(evidence);
+        var settleEntered = new CountDownLatch(1);
+        var releaseSettle = new CountDownLatch(1);
+        doAnswer(call -> {
+            settleEntered.countDown();
+            try {
+                releaseSettle.await();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            throw new IllegalStateException("settle failed");
+        }).when(fixture.state).settleExecution(any(), any());
+        var field = RuntimeExecutionDispatcher.class.getDeclaredField("dispatches");
+        field.setAccessible(true);
+        var dispatches = (java.util.concurrent.ConcurrentMap<String, CompletableFuture<Void>>) field.get(
+                fixture.dispatcher);
+        Logger logger = (Logger) LoggerFactory.getLogger(RuntimeBrokerSupport.class);
+        ListAppender<ILoggingEvent> logged = new ListAppender<>();
+        logged.start();
+        logger.addAppender(logged);
+        var dispatchThread = new Thread(() -> fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared));
+        try {
+            dispatchThread.start();
+            assertTrue(settleEntered.await(2, TimeUnit.SECONDS));
+            var completed = dispatches.get("execution");
+            assertNotNull(completed);
+            releaseSettle.countDown();
+            dispatchThread.join(2_000);
+            assertFalse(dispatchThread.isAlive());
+            assertThrows(java.util.concurrent.ExecutionException.class, () -> completed.get(1, TimeUnit.SECONDS));
+        } finally {
+            releaseSettle.countDown();
+            dispatchThread.join(2_000);
+            logger.detachAppender(logged);
+            logged.stop();
+        }
+        verify(fixture.state).settleExecution(eq(fixture.executing), argThat(result ->
+                "not_started".equals(result.get("executionStatus"))));
+        verify(fixture.state, never()).markUnknown(any());
+        verifyNoInteractions(fixture.transport);
+        assertEquals(1, logged.list.size());
+        assertTrue(logged.list.getFirst().getFormattedMessage()
+                .contains("Failed to settle unstarted dispatch execution"));
+    }
+
+    @Test
+    @Timeout(15)
+    void nonRefusedSettleFailureStillMarksUnknown() {
+        var fixture = new Fixture();
+        doAnswer(call -> {
+            throw new IllegalStateException("settle failed");
+        }).when(fixture.state).settleExecution(any(), any());
+        fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared);
+        fixture.answer.complete(Fixture.RESULT);
+        verify(fixture.state).settleExecution(fixture.executing, Fixture.RESULT);
+        verify(fixture.state).markUnknown(fixture.executing);
+        verify(fixture.state, never()).settleUnstartedBackgroundSiblings(any(), any());
     }
 
     @Test
@@ -655,6 +725,152 @@ class RuntimeExecutionDispatcherTest {
         verify(executions, never()).settlePrepared(any(), any(), any());
     }
 
+    @Test
+    @Timeout(15)
+    void dispatchWaitingForDeploymentGateStopsAfterAnotherBrokerFencesIt() throws Exception {
+        var fixture = new Fixture();
+        var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
+        var evidence = org.mockito.Mockito.spy(new DeploymentEvidence(target,
+                Clock.fixed(Instant.EPOCH, ZoneOffset.UTC)));
+        evidence.replace(1, new DeploymentEvidence.Snapshot(target, Instant.MAX, Instant.MAX));
+        when(fixture.registry.deploymentEvidence()).thenReturn(evidence);
+        when(fixture.state.settleExecution(any(), any())).thenReturn(false);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        doAnswer(call -> {
+            entered.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return call.callRealMethod();
+        }).when(evidence).handoff(any());
+        var failure = new AtomicReference<Throwable>();
+        var dispatched = new Thread(() -> {
+            try {
+                fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared);
+            } catch (Throwable throwable) {
+                failure.set(throwable);
+            }
+        });
+        try {
+            dispatched.start();
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            verify(fixture.renewalScheduler).scheduleWithFixedDelay(any(Runnable.class),
+                    anyLong(), anyLong(), eq(TimeUnit.MILLISECONDS));
+            when(fixture.executions.claimDispatch("execution", "broker", Fixture.LEASE)).thenReturn(null);
+            release.countDown();
+            dispatched.join(2_000);
+            assertFalse(dispatched.isAlive());
+            assertNull(failure.get());
+        } finally {
+            release.countDown();
+            dispatched.join(2_000);
+        }
+        verify(fixture.transport, never()).execute(fixture.lease, fixture.session, Fixture.REFERENCE);
+        verify(fixture.state).settleExecution(eq(fixture.executing), argThat(result ->
+                "not_started".equals(result.get("executionStatus"))
+                        && result.get("error") instanceof Map<?, ?> error
+                        && "runtime_execution_conflict".equals(error.get("type"))));
+        verify(fixture.state, never()).settleUnstartedBackgroundSiblings(any(), any());
+        verify(fixture.state, never()).markUnknown(any());
+        verify(fixture.renewal).cancel(false);
+        verify(fixture.executions, never()).renewDispatch(any(), any(), anyLong(), any());
+    }
+
+    @Test
+    void evidenceExpiresDuringDispatchClaimCheck() {
+        var fixture = new Fixture();
+        var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
+        var clock = mock(Clock.class);
+        var deadline = Instant.EPOCH.plusSeconds(1);
+        when(clock.instant()).thenReturn(Instant.EPOCH);
+        var evidence = new DeploymentEvidence(target, clock);
+        evidence.replace(1, new DeploymentEvidence.Snapshot(target, deadline, Instant.MAX));
+        when(fixture.registry.deploymentEvidence()).thenReturn(evidence);
+        when(fixture.executing.sameIdentity(fixture.executing)).thenReturn(true);
+        when(fixture.executing.sameAuthorization(fixture.executing)).thenReturn(true);
+        when(fixture.executions.claimDispatch("execution", "broker", Fixture.LEASE))
+                .thenReturn(fixture.prepared).thenAnswer(call -> {
+                    when(clock.instant()).thenReturn(deadline);
+                    return fixture.executing;
+                });
+
+        fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared);
+
+        verifyNoInteractions(fixture.transport);
+        verify(fixture.state).settleExecution(eq(fixture.executing), argThat(result ->
+                "not_started".equals(result.get("executionStatus"))
+                        && result.get("error") instanceof Map<?, ?> error
+                        && "runtime_deployment_evidence_required".equals(error.get("type"))));
+        verify(fixture.renewal).cancel(false);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @Timeout(15)
+    void cancellationOrCloseWhileWaitingForDeploymentGateSettlesNotStarted(boolean close) throws Exception {
+        var fixture = new Fixture();
+        var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
+        var evidence = org.mockito.Mockito.spy(new DeploymentEvidence(target,
+                Clock.fixed(Instant.EPOCH, ZoneOffset.UTC)));
+        evidence.replace(1, new DeploymentEvidence.Snapshot(target, Instant.MAX, Instant.MAX));
+        when(fixture.registry.deploymentEvidence()).thenReturn(evidence);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        doAnswer(call -> {
+            entered.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return call.callRealMethod();
+        }).when(evidence).handoff(any());
+        var current = mock(ToolExecutionRecord.class);
+        when(current.getExecutionCallId()).thenReturn("execution");
+        when(current.getState()).thenReturn(close ? ToolExecutionRecord.State.EXECUTING
+                : ToolExecutionRecord.State.CANCEL_REQUESTED);
+        when(current.sameIdentity(fixture.executing)).thenReturn(true);
+        when(current.sameAuthorization(fixture.executing)).thenReturn(true);
+        when(current.getDispatchOwner()).thenReturn("broker");
+        when(current.getDispatchGeneration()).thenReturn(7L);
+        var failure = new AtomicReference<Throwable>();
+        var dispatched = new Thread(() -> {
+            try {
+                fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared);
+            } catch (Throwable throwable) {
+                failure.set(throwable);
+            }
+        });
+        try {
+            dispatched.start();
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            when(fixture.executions.claimDispatch("execution", "broker", Fixture.LEASE)).thenReturn(current);
+            when(fixture.executions.findByExecutionCallId("execution")).thenReturn(current);
+            if (close) {
+                fixture.closed.set(true);
+                fixture.dispatcher.cancelPendingOperations();
+            }
+            release.countDown();
+            dispatched.join(2_000);
+            assertFalse(dispatched.isAlive());
+            assertNull(failure.get());
+        } finally {
+            release.countDown();
+            dispatched.join(2_000);
+        }
+        verify(fixture.state).settleExecution(eq(fixture.executing), argThat(result ->
+                "not_started".equals(result.get("executionStatus"))
+                        && result.get("error") instanceof Map<?, ?> error
+                        && "runtime_execution_conflict".equals(error.get("type"))));
+        verify(fixture.state, never()).markUnknown(any());
+        verify(fixture.transport, never()).execute(fixture.lease, fixture.session, Fixture.REFERENCE);
+        verify(fixture.renewal).cancel(false);
+        verify(fixture.executions, never()).renewDispatch(any(), any(), anyLong(), any());
+    }
+
     // R5-2: a claim this wait committed, whose dispatch then failed retryably
     // before the row reached EXECUTING, leaves a DISPATCHING row owned by this
     // broker. The next tick must re-drive it: completing the wait there would
@@ -669,9 +885,7 @@ class RuntimeExecutionDispatcherTest {
         var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
         var evidence = new DeploymentEvidence(target, Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
         evidence.replace(1, new DeploymentEvidence.Snapshot(target, Instant.MAX, Instant.MAX));
-        if (withdraw) {
-            when(registry.deploymentEvidence()).thenReturn(evidence);
-        }
+        when(registry.deploymentEvidence()).thenReturn(evidence);
         var bindings = mock(RuntimeBindingRepository.class);
         var sessions = mock(RuntimeSessionRepository.class);
         var executions = mock(ToolExecutionRepository.class);
@@ -714,9 +928,12 @@ class RuntimeExecutionDispatcherTest {
         when(executing.getDispatchOwner()).thenReturn("broker");
         when(executing.getDispatchGeneration()).thenReturn(7L);
         when(executing.getReference()).thenReturn(Map.of("sessionId", "runtime"));
+        when(executing.sameIdentity(any())).thenReturn(true);
+        when(executing.sameAuthorization(any())).thenReturn(true);
         // First the slot is occupied; the first tick takes it and its dispatch
         // fails retryably; the next tick re-reads the DISPATCHING row.
-        when(executions.findByExecutionCallId("execution")).thenReturn(prepared, claimed);
+        when(executions.findByExecutionCallId("execution")).thenReturn(prepared, claimed, executing, claimed);
+        when(executions.claimDispatch("execution", "broker", Duration.ofSeconds(60))).thenReturn(executing);
         when(executions.claimValidatedDispatch(eq("execution"), eq("broker"), any(Duration.class), any()))
                 .thenReturn(null, claimed);
         when(bindings.authorizeDispatch(sessions, executions, claimed, "broker", 7L))
@@ -1560,6 +1777,7 @@ class RuntimeExecutionDispatcherTest {
         private static final Map<String, Object> RESULT = Map.of("executionStatus", "success");
 
         private final RuntimeExecutionState state = mock(RuntimeExecutionState.class);
+        private final RuntimeBindingRegistry registry = mock(RuntimeBindingRegistry.class);
         private final ToolExecutionRepository executions = mock(ToolExecutionRepository.class);
         private final RuntimeProvisioner provisioner = mock(RuntimeProvisioner.class);
         private final RuntimeTransport transport = mock(RuntimeTransport.class);
@@ -1579,7 +1797,6 @@ class RuntimeExecutionDispatcherTest {
         private final RuntimeExecutionDispatcher dispatcher;
 
         private Fixture() {
-            var registry = mock(RuntimeBindingRegistry.class);
             var bindings = mock(RuntimeBindingRepository.class);
             var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
                     WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
@@ -1600,6 +1817,7 @@ class RuntimeExecutionDispatcherTest {
             when(executions.claimDispatch("execution", "broker", LEASE)).thenReturn(prepared);
             when(bindings.authorizeDispatch(sessions, executions, prepared, "broker", 7L)).thenReturn(executing);
             when(provisioner.isUsable(lease)).thenReturn(true);
+            when(state.settleExecution(any(), any())).thenReturn(true);
             when(transport.execute(lease, session, REFERENCE)).thenReturn(answer);
             when(renewalScheduler.scheduleWithFixedDelay(any(Runnable.class), anyLong(), anyLong(),
                     eq(TimeUnit.MILLISECONDS))).thenAnswer(call -> renewal);
