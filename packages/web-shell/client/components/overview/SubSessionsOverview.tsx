@@ -775,6 +775,26 @@ export function SubSessionsOverview({
           .length,
       }
     : undefined;
+  const batchItemText = (
+    action: BatchResult['action'],
+    item: BatchResultItem,
+  ) => {
+    if (item.status === 'success') {
+      return t(
+        action === 'stop'
+          ? 'sessionsOverview.subSessions.stopSucceeded'
+          : 'sessionsOverview.subSessions.followUpSucceeded',
+      );
+    }
+    if (item.status === 'failure') {
+      return t('sessionsOverview.subSessions.resultFailed', {
+        details: item.error ?? '',
+      });
+    }
+    return `${t(`sessionsOverview.subSessions.delivery.${item.status}`)}${
+      item.error ? ` ${item.error}` : ''
+    }`;
+  };
 
   return (
     <div className={styles.root} data-web-shell-subsessions>
@@ -933,6 +953,17 @@ export function SubSessionsOverview({
                     'sessionsOverview.subSessions.batchResultsSummary',
                     resultSummaryCounts,
                   )}
+              {resultSummaryCounts.sending === 0 &&
+                resultSummaryCounts.queued === 0 && (
+                  <span className="sr-only">
+                    {` ${batchResult.items
+                      .map(
+                        (item) =>
+                          `${item.label}: ${batchItemText(batchResult.action, item)}`,
+                      )
+                      .join('; ')}`}
+                  </span>
+                )}
             </span>
             {resultSummaryCounts.queued > 0 ? (
               <Button
@@ -966,22 +997,15 @@ export function SubSessionsOverview({
                 <span className={styles.resultLabel}>{item.label}</span>
                 {item.status === 'success' ? (
                   <span className={styles.resultSuccess}>
-                    {t(
-                      batchResult.action === 'followUp'
-                        ? 'sessionsOverview.subSessions.followUpSucceeded'
-                        : 'sessionsOverview.subSessions.stopSucceeded',
-                    )}
+                    {batchItemText(batchResult.action, item)}
                   </span>
                 ) : item.status === 'failure' ? (
                   <span className={styles.resultFailure}>
-                    {t('sessionsOverview.subSessions.resultFailed', {
-                      details: item.error ?? '',
-                    })}
+                    {batchItemText(batchResult.action, item)}
                   </span>
                 ) : (
                   <span className={styles.resultsSummary}>
-                    {t(`sessionsOverview.subSessions.delivery.${item.status}`)}{' '}
-                    {item.error}
+                    {batchItemText(batchResult.action, item)}
                   </span>
                 )}
               </li>

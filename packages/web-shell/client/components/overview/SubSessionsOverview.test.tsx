@@ -774,6 +774,12 @@ describe('SubSessionsOverview', () => {
     ).toEqual(['success', 'failure']);
     expect(items[0]!.textContent).toContain('Sent');
     expect(items[1]!.textContent).toContain('Invalid target');
+    expect(results.querySelector('.sr-only')?.textContent).toContain(
+      'Child One: Sent',
+    );
+    expect(results.querySelector('.sr-only')?.textContent).toContain(
+      'Child Two: Failed: Invalid target',
+    );
     expect(
       document.querySelector('[data-testid="subsessions-follow-up-dialog"]'),
     ).toBeNull();

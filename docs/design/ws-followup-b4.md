@@ -10,7 +10,7 @@
 
 Snapshot eligible requests at confirmation. Up to 4 workers share a cursor; each settlement frees one slot. Publish ordered per-target states and live counts. Stop marks only queued work unsent; in-flight sends still settle. Invalidate the queue on unmount or scope change so late replies cannot update another view.
 
-Keep explicit rejections selected for manual retry through the existing confirmation flow. Clear successes, unsent and uncertain outcomes from the batch selection. Lost responses may mean delivery: show uncertainty and never replay automatically. No persistent queue or server changes.
+Keep unambiguous pre-dispatch rejections selected for manual retry through the existing confirmation flow, including a failed linked-daemon capability check. Clear successes, unsent and uncertain outcomes from the batch selection. HTTP 409 refusals can follow dispatch, so treat them, 5xx, timeouts and transport failures as uncertain: show uncertainty and never replay automatically. Compare returned session IDs with the daemon's caller-UUID normalization. No persistent queue or server changes.
 
 ## Verification and open question
 

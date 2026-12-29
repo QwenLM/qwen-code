@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { DaemonHttpError } from '@qwen-code/sdk/daemon';
+import {
+  DaemonCapabilityMissingError,
+  DaemonHttpError,
+} from '@qwen-code/sdk/daemon';
 import { expect, it, vi } from 'vitest';
 import { sendFollowUpBatch } from './sub-session-follow-up-batch';
 
@@ -59,4 +62,104 @@ it('refills one slot at a time, preserves order and stops only queued sends', as
     'unsent',
   ]);
   expect(send).toHaveBeenCalledTimes(5);
+});
+
+it('matches canonicalized UUID responses without hiding other spelling changes', async () => {
+  const targetId = 'ABCDEF00-0000-4000-8000-000000000001';
+  const target = {
+    row: { key: 'uuid', label: 'UUID' },
+    request: { prompt: 'check', targetSessionId: targetId },
+  };
+  const signal = new AbortController().signal;
+  const [success] = await sendFollowUpBatch(
+    [target],
+    async () => ({ sessionId: targetId.toLowerCase() }),
+    signal,
+    () => {},
+  );
+  expect(success?.status).toBe('success');
+  const [mismatch] = await sendFollowUpBatch(
+    [target],
+    async () => ({ sessionId: 'ABCDEF00-0000-4000-8000-000000000002' }),
+    signal,
+    () => {},
+  );
+  expect(mismatch?.status).toBe('unknown');
+  const [legacy] = await sendFollowUpBatch(
+    [
+      {
+        row: { key: 'legacy', label: 'Legacy' },
+        request: { prompt: 'check', targetSessionId: 'Task-A' },
+      },
+    ],
+    async () => ({ sessionId: 'task-a' }),
+    signal,
+    () => {},
+  );
+  expect(legacy?.status).toBe('unknown');
+  const [internal] = await sendFollowUpBatch(
+    [
+      {
+        row: { key: 'internal', label: 'Internal' },
+        request: {
+          prompt: 'check',
+          targetSessionId: 'ABCDEF00-0000-4000-8000-000000000001-agent-X',
+        },
+      },
+    ],
+    async () => ({
+      sessionId: 'abcdef00-0000-4000-8000-000000000001-agent-X',
+    }),
+    signal,
+    () => {},
+  );
+  expect(internal?.status).toBe('unknown');
+  const [malformed] = await sendFollowUpBatch(
+    [target],
+    async () => ({ sessionId: undefined as unknown as string }),
+    signal,
+    () => {},
+  );
+  expect(malformed?.status).toBe('unknown');
+});
+
+it('keeps preflight and explicit HTTP rejections retryable', async () => {
+  const target = {
+    row: { key: 'preflight', label: 'Preflight' },
+    request: { prompt: 'check', targetSessionId: 'child' },
+  };
+  const signal = new AbortController().signal;
+  const [capability] = await sendFollowUpBatch(
+    [target],
+    async () => {
+      throw new DaemonCapabilityMissingError(
+        'session_sub_session_send_daemon',
+        'missing',
+      );
+    },
+    signal,
+    () => {},
+  );
+  expect(capability?.status).toBe('failure');
+  const cases: [number, 'failure' | 'unknown'][] = [
+    [401, 'failure'],
+    [404, 'failure'],
+    [429, 'failure'],
+    [501, 'failure'],
+    [408, 'unknown'],
+    [500, 'unknown'],
+    [502, 'unknown'],
+    [503, 'unknown'],
+  ];
+  for (const [status, expected] of cases) {
+    const [item] = await sendFollowUpBatch(
+      [target],
+      async () => {
+        throw new DaemonHttpError(status, {}, 'rejected');
+      },
+      signal,
+      () => {},
+    );
+    expect(item?.status, `HTTP ${status}`).toBe(expected);
+  }
 });

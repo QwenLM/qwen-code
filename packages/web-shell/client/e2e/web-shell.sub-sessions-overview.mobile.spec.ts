@@ -123,14 +123,22 @@ test('stopping queued follow-ups keeps in-flight sends on mobile', async ({
   await panel.locator('[data-web-shell-overview-view="subSessions"]').tap();
   await expect(panel.locator('[data-web-shell-subsession-row]')).toHaveCount(7);
   const sends: string[] = [];
+  let failFirstBatch = true;
   let release!: () => void;
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
   await page.route('**/session/parent-alpha/sub-sessions', async (route) => {
     const sessionId = route.request().postDataJSON().targetSessionId as string;
-    sends.push(sessionId);
+    const index = sends.push(sessionId) - 1;
     await held;
+    if (failFirstBatch && index === 0) {
+      await route.fulfill({
+        status: 400,
+        json: { code: 'invalid_sub_session_target', error: 'Invalid target' },
+      });
+      return;
+    }
     await route.fulfill({ status: 202, json: { sessionId } });
   });
   await panel.locator('[data-web-shell-subsession-select-all]').tap();
@@ -153,8 +161,31 @@ test('stopping queued follow-ups keeps in-flight sends on mobile', async ({
   } finally {
     release();
   }
-  await expect(results.getByText('Sent', { exact: true })).toHaveCount(4);
-  expect(sends).toHaveLength(4);
+  await expect(
+    results.locator('[data-web-shell-subsession-batch-result="success"]'),
+  ).toHaveCount(3);
+  await expect(
+    results.locator('[data-web-shell-subsession-batch-result="failure"]'),
+  ).toContainText('Invalid target');
+  await expect(
+    results.locator('[data-web-shell-subsession-batch-result="unsent"]'),
+  ).toHaveCount(3);
+  const failedId = sends[0]!;
+  await expect(
+    panel.locator(`[data-web-shell-subsession-select="${failedId}"]`),
+  ).toHaveAttribute('data-state', 'checked');
+  await expect(
+    panel.locator('[data-web-shell-subsession-select][data-state="checked"]'),
+  ).toHaveCount(1);
+  failFirstBatch = false;
+  await panel.locator('[data-web-shell-subsession-batch-follow-up]').tap();
+  await page
+    .getByRole('textbox', { name: 'Follow-up message' })
+    .fill('Retry failed');
+  await page.getByTestId('subsessions-follow-up-confirm').tap();
+  await expect(results.getByText('1 of 1 succeeded')).toBeVisible();
+  expect(sends).toHaveLength(5);
+  expect(sends[4]).toBe(failedId);
 });
 
 test('mobile batch follow-up and stop report per-item results', async ({

@@ -5,10 +5,19 @@
  */
 
 import {
+  DaemonCapabilityMissingError,
   DaemonHttpError,
   type SendToSubSessionRequest,
 } from '@qwen-code/sdk/daemon';
 import type { BatchResultItem } from './SubSessionsOverview';
+
+const CALLER_UUID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+// The daemon canonicalizes caller UUIDs but preserves internal and legacy IDs.
+function canonicalSessionId(value: string): string {
+  return CALLER_UUID.test(value) ? value.toLowerCase() : value;
+}
 
 export async function sendFollowUpBatch(
   targets: readonly {
@@ -45,15 +54,19 @@ export async function sendFollowUpBatch(
         items[index] = {
           ...item,
           status:
-            result?.sessionId === request.targetSessionId
+            typeof result?.sessionId === 'string' &&
+            typeof request.targetSessionId === 'string' &&
+            canonicalSessionId(result.sessionId) ===
+              canonicalSessionId(request.targetSessionId)
               ? 'success'
               : 'unknown',
         };
       } catch (error) {
         // 409 sub_session_send_refused also covers timeouts after dispatch.
         const refused =
-          error instanceof DaemonHttpError &&
-          [400, 401, 403, 404, 413, 422, 429, 501].includes(error.status);
+          error instanceof DaemonCapabilityMissingError ||
+          (error instanceof DaemonHttpError &&
+            [400, 401, 403, 404, 413, 422, 429, 501].includes(error.status));
         items[index] = {
           ...item,
           status: refused ? 'failure' : 'unknown',
