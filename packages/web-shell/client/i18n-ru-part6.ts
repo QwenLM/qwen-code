@@ -993,6 +993,10 @@ export const RU_PART6: Record<
     `Этот канал хранит запись группы, которая не является объектом: ${v?.repositories ?? ''}. Пока она есть, демон отклоняет любое сохранение, а в форме для неё нет строки. Исправьте или удалите эту запись в settings.json, затем перезагрузите канал.`,
   'channels.editor.validation.invalidOption':
     'Удалите значения, которых нет в списке разрешённых.',
+  'channels.editor.validation.requiresUserScope':
+    'Выберите «По пользователю» для изоляции диалогов или отключите «Именованные задачи».',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    'Включите «Доставлять в сессии, привязанные к PR» или удалите шаблоны действий.',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     'Включите «Доставлять в сессии, привязанные к PR», чтобы требовать активное наблюдение.',
   'channels.editor.validation.repoFilterRequired':

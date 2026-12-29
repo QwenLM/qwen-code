@@ -58,7 +58,9 @@ const instance = {
 let root: Root;
 async function render(props: Partial<ChannelEditorDialogProps> = {}) {
   root = createRoot(document.body.appendChild(document.createElement('div')));
-  const onSave = vi.fn().mockResolvedValue(undefined);
+  const onSave = vi
+    .fn<ChannelEditorDialogProps['onSave']>()
+    .mockResolvedValue(undefined);
   await act(async () =>
     root.render(
       <I18nProvider language="en">
@@ -89,7 +91,9 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 function field(key: string) {
-  return document.querySelector<HTMLInputElement>(`[id$="-${key}"]`)!;
+  return document.querySelector<
+    HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement
+  >(`[id$="-${key}"]`)!;
 }
 function button(name: string) {
   return Array.from(document.querySelectorAll('button')).find(
@@ -100,7 +104,7 @@ async function fill(key: string, value: string) {
   await act(async () => {
     const input = field(key);
     Object.getOwnPropertyDescriptor(
-      HTMLInputElement.prototype,
+      Object.getPrototypeOf(input),
       'value',
     )!.set!.call(input, value);
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -142,6 +146,9 @@ it('keeps required credentials visible and restores a collapsed error without ch
 
 it('previews only translated draft choices as they change, never custom labels, identifiers or secret input', async () => {
   await render({ instance });
+  expect(button('Conversation management').getAttribute('aria-expanded')).toBe(
+    'true',
+  );
   const preview = () => document.querySelector('output')?.textContent;
   expect(preview()).toContain('Draft');
   expect(preview()).toContain('Allowlist');
@@ -206,8 +213,8 @@ it.each(['weixin', 'wecom-callback'] as const)(
   },
 );
 
-it('shows the chosen isolation when named tasks conflict with a shared scope', async () => {
-  await render({
+it('previews a conflicting isolation and reveals it on save without overwriting it', async () => {
+  const save = await render({
     descriptor: {
       ...descriptor,
       fields: [
@@ -226,19 +233,34 @@ it('shows the chosen isolation when named tasks conflict with a shared scope', a
         multiSession: true,
         sessionScope: 'single',
       },
+      secrets: { clientSecret: { present: true, source: 'literal' } },
     },
   });
+  const panel = button('Conversation management');
+  await act(async () => panel.click());
+  await act(async () => button('Save').click());
+  expect(save).not.toHaveBeenCalled();
+  expect(panel.getAttribute('aria-expanded')).toBe('true');
+  expect(document.activeElement).toBe(field('sessionScope-user'));
   expect(document.querySelector('output')?.textContent).toContain(
     'Conversation isolation: Share all',
   );
+  await act(async () => field('sessionScope-user').click());
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  await act(async () => button('Save').click());
+  expect(save).toHaveBeenCalledOnce();
+  expect(save.mock.calls[0][1].config.sessionScope).toBe('user');
 });
 
-it('ships the draft preview label in every locale', () => {
-  const en = getTranslator('en')('channels.editor.draftPreview');
-  expect(en).toBe('Draft preview');
+it.each([
+  'channels.editor.draftPreview',
+  'channels.editor.validation.requiresBoundDeliveryForActions',
+  'channels.editor.validation.requiresUserScope',
+])('translates %s in every locale', (key) => {
+  const en = getTranslator('en')(key);
   for (const language of WEB_SHELL_LANGUAGES) {
-    const value = getTranslator(language)('channels.editor.draftPreview');
-    expect(value).not.toBe('channels.editor.draftPreview');
+    const value = getTranslator(language)(key);
+    expect(value).not.toBe(key);
     if (language !== 'en') {
       expect(value).not.toBe(en);
     }
@@ -271,3 +293,128 @@ it('reveals the invalid watch gate even after re-collapsing it', async () => {
   }
   expect(save).not.toHaveBeenCalled();
 });
+
+it('reveals the delivery switch until the last nonblank action is cleared', async () => {
+  const save = await render({
+    descriptor: {
+      type: 'github',
+      displayName: 'GitHub',
+      manageable: true,
+      fields: [
+        { key: 'useLocalGh', kind: 'boolean', label: 'Local gh' },
+        { key: 'deliverToBoundSessions', kind: 'boolean', label: 'Deliver' },
+        {
+          key: 'boundSessionActions',
+          kind: 'record',
+          label: 'Actions',
+          options: [{ value: 'comment', label: 'Comment' }],
+        },
+      ],
+    },
+    instance: {
+      ...instance,
+      config: {
+        type: 'github',
+        useLocalGh: true,
+        deliverToBoundSessions: true,
+        boundSessionActions: { comment: 'Review this' },
+      },
+    },
+  });
+  const panel = button('PR-bound sessions');
+  const delivery = field('deliverToBoundSessions');
+  expect(panel.getAttribute('aria-expanded')).toBe('true');
+  await act(async () => delivery.click());
+  await act(async () => panel.click());
+  await act(async () => button('Save').click());
+  expect(save).not.toHaveBeenCalled();
+  expect(panel.getAttribute('aria-expanded')).toBe('true');
+  expect(document.activeElement).toBe(delivery);
+  expect(field('boundSessionActions-comment').value).toBe('Review this');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+    'templates',
+  );
+  await fill('boundSessionActions-comment', '   ');
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  await act(async () => button('Save').click());
+  expect(save).toHaveBeenCalledOnce();
+  expect(save.mock.calls[0][1].config).toEqual({
+    type: 'github',
+    useLocalGh: true,
+    deliverToBoundSessions: false,
+  });
+});
+
+it('focuses the server error on each rejection and preserves the draft', async () => {
+  const save = await render();
+  save.mockRejectedValue(new Error('Workspace revision changed'));
+  await fill('name', 'bot');
+  await fill('clientSecret', 'sentinel');
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    await act(async () => {
+      button('Save').focus();
+      button('Save').click();
+    });
+    expect(save).toHaveBeenCalledTimes(attempt);
+    const alert = document.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('Workspace revision changed');
+    expect(document.activeElement).toBe(alert);
+    expect(field('clientSecret').value).toBe('sentinel');
+  }
+});
+
+it.each([0, 1, 2])(
+  'focuses the first editable GitLab template or the empty picker with %i rows',
+  async (count) => {
+    const options = ['mentioned', 'assigned'].map((value) => ({
+      value,
+      label: value,
+    }));
+    const save = await render({
+      descriptor: {
+        type: 'gitlab',
+        displayName: 'GitLab',
+        manageable: true,
+        fields: [
+          {
+            key: 'action_prompt_template',
+            kind: 'record',
+            label: 'Action Templates',
+            required: true,
+            options,
+          },
+        ],
+      },
+      instance: {
+        ...instance,
+        config: {
+          type: 'gitlab',
+          action_prompt_template: Object.fromEntries(
+            options.slice(0, count).map(({ value }) => [value, ' ']),
+          ),
+        },
+      },
+    });
+    const picker = field('action_prompt_template');
+    expect(picker.disabled).toBe(count === options.length);
+    await act(async () => {
+      button('Save').focus();
+      button('Save').click();
+    });
+    expect(save).not.toHaveBeenCalled();
+    const alert = document.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('Action Templates is required');
+    expect(document.activeElement).toBe(
+      count ? field('action_prompt_template-mentioned') : picker,
+    );
+    expect(document.activeElement?.getAttribute('aria-describedby')).toBe(
+      alert?.id,
+    );
+    if (count) {
+      await fill('action_prompt_template-mentioned', 'Review');
+      expect(document.querySelector('[role="alert"]')).toBeNull();
+      await act(async () => button('Save').click());
+      expect(save).toHaveBeenCalledOnce();
+    }
+  },
+);

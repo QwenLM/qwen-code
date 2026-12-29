@@ -6506,6 +6506,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channels.editor.validation.invalidGroupEntry': (v) =>
     `該頻道把以下群組條目存成了非物件：${v?.repositories ?? ''}。只要它還在，daemon 就會拒絕每次儲存，而表單裡沒有對應的行。請在 settings.json 裡修正或刪除該條目，然後重新載入頻道。`,
   'channels.editor.validation.invalidOption': '請移除不在允許列表中的值。',
+  'channels.editor.validation.requiresUserScope':
+    '請選擇「按使用者隔離」或關閉「命名任務」。',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    '請開啟「投遞到 PR 繫結會話」或移除動作範本。',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     '需開啟「投遞到 PR 繫結會話」才能要求活躍監視。',
   'channels.editor.validation.repoFilterRequired':
