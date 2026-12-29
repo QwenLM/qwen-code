@@ -6030,6 +6030,7 @@ export class HostedWorkspaceToolTurn {
         const prepared = {
           schemaVersion: 1 as const,
           state,
+          runtimeBindingId: this.broker.runtime?.bindingId,
           pendingTurn: this.promptId,
           pendingMessageId: messageId,
           pendingUndo: null,

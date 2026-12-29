@@ -14,6 +14,14 @@ import type {
   DaemonInboxKnowledgeRevokeRequest,
   DaemonInboxKnowledgeRevokeResponse,
 } from './inbox-knowledge-client.js';
+import type {
+  DaemonInboxSkillInstallRequest,
+  DaemonInboxSkillInstallResponse,
+  DaemonInboxSkillsListResponse,
+  DaemonInboxSkillsQuery,
+  DaemonInboxSkillUninstallRequest,
+  DaemonInboxSkillUninstallResponse,
+} from './inbox-learning-skills.js';
 import {
   validators as schedulerValidators,
   type DaemonInboxAgentPolicy,
@@ -469,6 +477,18 @@ export interface DaemonInboxLearningClient {
     id: string,
     signal?: AbortSignal,
   ): Promise<DaemonInboxExperienceDeleteResult>;
+  listInboxSkills(
+    query: DaemonInboxSkillsQuery,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxSkillsListResponse>;
+  installInboxSkill(
+    request: DaemonInboxSkillInstallRequest,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxSkillInstallResponse>;
+  uninstallInboxSkill(
+    request: DaemonInboxSkillUninstallRequest,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxSkillUninstallResponse>;
   listInboxProposals(
     query?: DaemonInboxProposalsQuery,
     signal?: AbortSignal,

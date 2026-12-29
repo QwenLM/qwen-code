@@ -69,6 +69,7 @@ export function ManagedWorkspaceNavigation({
   onSelectWorkspace,
   onSelectSession,
   onWorkspacesChange,
+  onArtifactLibraryChange,
   onOpenArtifactLibrary,
   onOpenGitHubPrs,
   onInvalidatePrPreview,
@@ -94,6 +95,7 @@ export function ManagedWorkspaceNavigation({
     workspaces: ManagedAgentWorkspace[],
     canCreateWorkspace: boolean,
   ) => void;
+  onArtifactLibraryChange?: (available: boolean) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
   onOpenGit?: (
     target: ManagedGitTarget,
@@ -118,7 +120,15 @@ export function ManagedWorkspaceNavigation({
   const [workspacePage, setWorkspacePage] =
     useState<Awaited<ReturnType<typeof binding.list>>>();
   const supported = workspacePage?.supported === true;
-  const artifactLibrary = workspacePage?.artifactLibrary === true;
+  const canOpenLibrary = Boolean(
+    workspacePage?.artifactLibrary === true &&
+      provider.workspaceArtifacts &&
+      provider.toolResults &&
+      onOpenArtifactLibrary,
+  );
+  useEffect(() => {
+    onArtifactLibraryChange?.(canOpenLibrary);
+  }, [canOpenLibrary, onArtifactLibraryChange]);
   const [prScope, setPrScope] = useState<{
     provider: ManagedAgentProvider;
     clientId: string;
@@ -334,15 +344,12 @@ export function ManagedWorkspaceNavigation({
             searchActive={Boolean(query)}
             canPreview={canPreview && Boolean(group.workspace) && !workerMeta}
             canCreate={supported && group.workspace?.canCreateSession === true}
-            canOpenLibrary={
-              artifactLibrary &&
-              Boolean(provider.workspaceArtifacts) &&
-              Boolean(provider.toolResults)
-            }
             cwdRelative={group.workspace?.defaultCwdRelative}
             onSelectWorkspace={onSelectWorkspace}
             onSelectSession={onSelectSession}
-            onOpenArtifactLibrary={onOpenArtifactLibrary}
+            onOpenArtifactLibrary={
+              canOpenLibrary ? onOpenArtifactLibrary : undefined
+            }
             gitScope={
               provider.gitDiscovery && group.workspace?.state === 'active'
                 ? gitWorkspace
@@ -408,7 +415,6 @@ function ManagedWorkspaceGroup({
   searchActive,
   canCreate,
   canPreview,
-  canOpenLibrary,
   onSelectWorkspace,
   onSelectSession,
   onOpenArtifactLibrary,
@@ -430,7 +436,6 @@ function ManagedWorkspaceGroup({
   searchActive: boolean;
   canCreate: boolean;
   canPreview: boolean;
-  canOpenLibrary: boolean;
   onSelectWorkspace?: (workspaceId: string) => void;
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
@@ -521,7 +526,7 @@ function ManagedWorkspaceGroup({
         (onSelectWorkspace ||
           showGitMenu ||
           onOpenGitHubPrs ||
-          (onOpenArtifactLibrary && canOpenLibrary)) ? (
+          onOpenArtifactLibrary) ? (
           <div
             className={`${sidebarStyles.workspaceHeaderActions} pointer-events-none opacity-0 group-hover/managed-workspace:pointer-events-auto group-hover/managed-workspace:opacity-100 group-focus-within/managed-workspace:pointer-events-auto group-focus-within/managed-workspace:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-100 [[data-action-sheet]_&]:pointer-events-auto [[data-action-sheet]_&]:opacity-100`}
             data-workspace-actions=""
@@ -611,7 +616,7 @@ function ManagedWorkspaceGroup({
                 <EyeIcon size={16} strokeWidth={1.2} aria-hidden="true" />
               </button>
             )}
-            {onOpenArtifactLibrary && canOpenLibrary && (
+            {onOpenArtifactLibrary && (
               <button
                 type="button"
                 className={sidebarStyles.workspaceHeaderAction}

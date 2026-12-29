@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.186.0",
+    "version": "1.187.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [{ "url": "/" }],
@@ -21408,6 +21408,9 @@
             ]
           },
           "revision": { "type": "integer", "minimum": 1 },
+          "gitOperations": {
+            "$ref": "#/components/schemas/WebShellGitOperations"
+          },
           "errorCode": {
             "type": ["string", "null"]
           }
@@ -22510,6 +22513,25 @@
           "command": { "type": "string", "minLength": 1, "maxLength": 8192 }
         }
       },
+      "WebShellGitOperations": {
+        "type": "array",
+        "description": "Actor-specific hints for this exact checkout only. Each request rechecks authorization.",
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "enum": [
+            "preview",
+            "stage",
+            "unstage",
+            "commit",
+            "refs",
+            "createBranch",
+            "addRemote",
+            "setRemote",
+            "removeRemote"
+          ]
+        }
+      },
       "WebShellWorkspace": {
         "type": "object",
         "additionalProperties": false,
@@ -22531,6 +22553,9 @@
             "minLength": 1,
             "maxLength": 2048,
             "description": "Persisted default working directory for new WebShell Sessions; absent means dot."
+          },
+          "gitOperations": {
+            "$ref": "#/components/schemas/WebShellGitOperations"
           },
           "canSelectDirectory": {
             "type": "boolean",
