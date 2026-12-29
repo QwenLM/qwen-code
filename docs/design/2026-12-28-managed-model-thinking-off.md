@@ -2,7 +2,7 @@
 
 [English](2026-12-28-managed-model-thinking-off.md) | [简体中文](2026-12-28-managed-model-thinking-off.zh-CN.md)
 
-Status: proposal. Issue: [#22945](https://github.com/QwenLM/qwen-code/issues/22945), part 2.
+Status: proposal. Issue: [#22945](https://github.com/QwenLM/qwen-code/issues/22945), part 2. Extends [per-session reasoning effort](2026-12-22-managed-session-reasoning-effort.md).
 
 ## Problem and current state
 
@@ -19,62 +19,73 @@ Adding `"none"` to the accepted values is not enough. For a catalog model that i
 
 Effort has the same weakness: for `qwen3.7-plus` and `glm-5.2` it is sent as a nested `reasoning` object, and the Harness cannot know whether the gateway reads that field.
 
-`packages/core` already has a declaration that settles this per model, `capabilities.reasoning`. The host catalog cannot carry it.
+`packages/core` already has a declaration that settles this per model, `capabilities.reasoning`. The host catalog cannot carry it. The declaration does not settle every case either. On the same test gateway, core sent nothing for "off" on the OpenAI Responses and Anthropic protocols, even with a declaration.
 
 ## Goals and scope
 
-- A host can publish a reasoning declaration for each model in the dynamic catalog.
+- A host can publish a reasoning declaration for a model in the dynamic catalog when the model is served over OpenAI Chat Completions.
 - Clients can select `"none"` at creation and with `session-models/change`, and can read the default tier and whether thinking can be turned off.
-- `"none"` is refused whenever the Harness does not know how to send it. It is never dropped silently.
+- For the selected model, `"none"` either puts an explicit "off" field on the wire or fails. It is never dropped silently.
+- A public child Session runs with the selection of the Turn that launched it, including `"none"`.
 - Entries without a declaration behave exactly as today.
 
 Out of scope:
 
+- Declarations for models served over OpenAI Responses, Anthropic or Gemini. Supporting them first needs an explicit "off" field in core for each protocol.
 - `"none"` in an explicit `model_config`, and declarations in the static `qwen.managed-agent.model-catalog`.
 - A new Web Shell control. The Web Shell client only has to accept the new values.
 - An effort control in ACP `configOptions`. ACP still offers models only, and a model change there resets the effort, now including `"none"`, to the default.
-- Child Sessions. They do not inherit a parent's effort today, so they do not inherit `"none"` either and start from the declared default.
-- Changes to `packages/core`.
+- A promise for models other than the selected one. See "Other models in the same Turn" under constraints.
 
 ## Proposed solution
 
 ### 1. Catalog declaration
 
-A dynamic catalog entry takes an optional `reasoning` object. It has the format of core's `capabilities.reasoning`, so a host can copy the declaration it already uses for `qwen serve`:
+A dynamic catalog entry takes an optional `reasoning` object. It is a strict subset of core's `capabilities.reasoning`:
 
 ```json
 {
   "modelId": "qwen3.8-max",
   "reasoning": {
-    "thinking": true,
-    "efforts": ["low", "medium", "xhigh"],
-    "defaultEffort": "xhigh",
-    "disableField": "reasoning_effort"
+    "profile": "dashscope-effort",
+    "efforts": ["low", "medium", "high", "xhigh", "max"],
+    "defaultEffort": "xhigh"
   }
 }
 ```
 
-The server checks the shape when the catalog is published and answers `400 invalid_model_catalog` for:
+`profile` is required and names the request format. These six profiles are accepted:
 
-- an unknown key, `profile`, `disableField` or tier;
-- a declaration with neither `profile` nor `thinking: true` plus `disableField`;
-- a tiered declaration without `efforts` and `defaultEffort`, or whose `defaultEffort` is not in `efforts`;
-- a toggle-only declaration (`toggleOnly: true`, or the profiles `dashscope-thinking` and `qwen-chat-template`) that lists `efforts` or `defaultEffort`.
+| Profile              | Tiers | Field for "on"                               | Field for "off"                               |
+| -------------------- | ----- | -------------------------------------------- | --------------------------------------------- |
+| `openai-effort`      | yes   | `reasoning_effort: <tier>`                   | `reasoning_effort: "none"`                    |
+| `dashscope-effort`   | yes   | `reasoning_effort: <tier>`                   | `reasoning_effort: "none"`                    |
+| `openai-reasoning`   | yes   | `reasoning.effort: <tier>`                   | `reasoning.enabled: false`                    |
+| `deepseek-openai`    | yes   | `thinking.type: "enabled"` and the tier      | `thinking.type: "disabled"`                   |
+| `dashscope-thinking` | no    | `enable_thinking: true`                      | `enable_thinking: false`                      |
+| `qwen-chat-template` | no    | `chat_template_kwargs.enable_thinking: true` | `chat_template_kwargs.enable_thinking: false` |
 
-`reasoning.efforts` becomes the entry's `reasoningEfforts`. An entry that also sets a different `reasoningEfforts` is refused, so the two can never disagree. A cross-language test compares the lists of profiles and disable fields in Java with the ones in core.
+In a test of "off" with 14 model names per profile, core sent the field in the table for every name except `gpt-6-astra`, which it treats as always thinking (see section 5). "On" was tested with two names per profile.
+
+- A profile with tiers requires `efforts` and `defaultEffort`, and `defaultEffort` must be in `efforts`. As in core, `efforts` has no duplicates. A profile without tiers accepts neither.
+- `canDisable: false` is optional and marks a model that always thinks. As in core, `false` is the only accepted value.
+- Everything else is refused with `400 invalid_model_catalog` when the catalog is published: an unknown key, profile or tier, and core's `thinking`, `toggleOnly` and `disableField`.
+
+`reasoning.efforts` becomes the entry's `reasoningEfforts`. An entry that also sets a different `reasoningEfforts` is refused, so the two can never disagree. A cross-language test checks that core accepts the six profiles and that each of them sends the fields above.
 
 ### 2. Public API
 
 - `reasoningEffort` accepts `"none"` at creation and in `session-models/change`, and every readback can return it. `reasoningEfforts` keeps listing tiers only.
-- A model option with a declaration gets `reasoning: {canDisable, toggleOnly, defaultEffort?}`. `profile` and `disableField` stay internal.
+- A model option with a declaration gets `reasoning: {canDisable, toggleOnly, defaultEffort?}`. `toggleOnly` follows from the profile. `profile` itself stays internal.
 - `"none"` for an entry without a declaration, or with `canDisable: false`, fails with `400 unsupported_reasoning_effort`.
+- `"none"` is checked against the declaration, never against `reasoningEfforts`. The server's checks at creation, on a change and before new work, and the Harness's check of an incoming selection, look an effort up in that list today. Each of them needs this rule, or a valid `"none"` is refused.
 - The OpenAPI `info.version` goes up.
 
 ### 3. Persistence
 
 One migration, with the next free number when it is merged (open pull request #22383 already claims V18):
 
-- add a nullable `model_reasoning VARCHAR(512)` to `ma_session` and `ma_turn`. It holds the canonical JSON of the declaration, frozen like `model_reasoning_efforts`. A child Session that inherits the model also inherits its declaration;
+- add a nullable `model_reasoning VARCHAR(512)` to `ma_session` and `ma_turn`. It holds the canonical JSON of the declaration, frozen like `model_reasoning_efforts`;
 - replace `ck_ma_session_reasoning_effort` and `ck_ma_turn_reasoning_effort` so that they accept `none`.
 
 It is not marked `compat_`: an older writer would drop the declaration of a new Turn, and an older reader refuses `"none"`.
@@ -88,46 +99,77 @@ New work re-reads the catalog as it does today. If the entry no longer allows th
 
 ### 5. Harness execution
 
-After authentication, one shared step applies the selection to the Turn's own configuration, for main Turns and context compression:
+After authentication, one shared step applies the selection to the Turn's own configuration, for main Turns and context compression. It extends the function that applies effort tiers there today (`applyHostedReasoningEffort`). Hook models and workflow Turns call the same function, but only with an explicit `model_config`, so they do not change.
 
-| Declaration | `reasoningEffort` | Result                                                                        |
-| ----------- | ----------------- | ----------------------------------------------------------------------------- |
-| present     | omitted           | thinking on, with the declared default                                        |
-| present     | tier              | thinking on, with that tier                                                   |
-| present     | `none`            | thinking off through the declared field; refused when `canDisable` is `false` |
-| absent      | omitted or tier   | as today                                                                      |
-| absent      | `none`            | refused                                                                       |
+| Declaration | `reasoningEffort` | Result                                                            |
+| ----------- | ----------------- | ----------------------------------------------------------------- |
+| present     | omitted           | thinking on, with the default tier if the profile has tiers       |
+| present     | tier              | thinking on, with that tier                                       |
+| present     | `none`            | thinking off through the field of the profile, or refused (below) |
+| absent      | omitted or tier   | as today                                                          |
+| absent      | `none`            | refused                                                           |
 
-For a declared model the step installs the declaration as the reasoning snapshot of the active route, clears the thinking fields that come from Harness settings, and then sets the selected state. A refusal uses the existing `reasoning_effort_unsupported` error and happens before any model request. A declaration that does not fit the route's protocol is refused in the same way.
+For a declared model the step does three things, in this order:
+
+1. It installs the declaration as the reasoning snapshot of the active route.
+2. It removes `enable_thinking`, `reasoning_effort`, `reasoning`, `thinking`, `thinking_budget` and `chat_template_kwargs.enable_thinking` from the `extra_body` and `samplingParams` that come from the Harness settings. Other keys stay. The existing helper for effort changes is not enough: it keeps some of these keys and skips GPT models. In a test, a leftover `reasoning_effort: "none"` or `reasoning: {"enabled": false}` turned thinking off although a tier was selected.
+3. It sets the selected state in place of the `reasoning` value from the Harness settings.
+
+The step refuses with the existing `reasoning_effort_unsupported` error, before any model request, when:
+
+- a declared model does not resolve to a Chat Completions route, whatever effort is selected;
+- `"none"` is selected and the Harness settings mark the model as `thinkingMandatory`;
+- `"none"` is selected and core itself treats the model as always thinking. Core derives this from the model name for some models, such as `gpt-6-astra`, and the server cannot see it.
+
+### 6. No silent retry with thinking on
+
+Core has a fallback for gateways that insist on thinking. When a request without thinking gets a `400` saying that `enable_thinking` must be true, core sends it again without the "off" field, reports success, and leaves the field out of later requests to that model. That is useful for a default, but it breaks an explicit `"none"`.
+
+This needs a small change in `packages/core`: the Turn's configuration can mark "off" as required, and core then returns the gateway's `400` instead of retrying. Only the step in section 5 sets the mark, so `qwen serve` and the CLI keep the fallback.
+
+### 7. Child Sessions
+
+The Harness lets a child Session run only if its provider configuration has the same digest as the configuration captured from the parent's Turn. That digest covers the effort and the declaration, so a child cannot start from the default: it has to receive both, or it fails with `model_unavailable`.
+
+- The server copies the effort and the declaration of the launching Turn to the child Session. A public child Session has exactly one Turn, so the copy never has to be checked against a newer catalog.
+- When an agent definition names another model, the Harness applies both to the parent's model first, checks the digest, and then derives the agent's model from it, as the parent did when it captured the route.
+
+Efforts have this problem today: a child of a Turn with an explicit tier fails with `model_unavailable`. That is a bug of its own, fixed separately in [#23158](https://github.com/QwenLM/qwen-code/pull/23158), which makes the server copy the effort and makes the Harness use the order above. This work extends both to the declaration.
 
 ## Design decisions and rationale
 
-- **Reuse core's declaration instead of a new format.** It already covers the known request formats and is what `qwen serve` uses. A plain list such as `reasoningEfforts: ["none", …]` would say that thinking can be turned off, but not how.
-- **For a declared model, omission means on.** If Harness settings turn thinking off by default, both omission and `"none"` would mean off, and a toggle-only model could never be turned on. A test run showed exactly that. A host that wants a model off by default sends `"none"` itself.
-- **The catalog wins over Harness settings for declared models.** The server accepted the selection based on the catalog, so the Harness has to execute the same rules.
+- **Reuse core's profiles instead of a new format.** They already cover the known request formats. A plain list such as `reasoningEfforts: ["none", …]` would say that thinking can be turned off, but not how.
+- **Accept only the part of the declaration that can say "on" and "off".** Declarations with `disableField` and no profile depend on the model name. For `qwen3.8-max` with `disableField: "reasoning_effort"`, core sent `reasoning_effort: "none"` and also an undeclared `chat_template_kwargs.enable_thinking: false`. A toggle-only declaration without a profile sent nothing for "on". The cost is that a host cannot copy such a declaration from `qwen serve` as it is and has to choose a profile. More forms can be accepted later without breaking published entries.
+- **For a declared model, omission means on.** If Harness settings turn thinking off by default, both omission and `"none"` would mean off, and a toggle-only model could never be turned on. A test run showed exactly that. The cost falls on hosts whose models are off by default today: they have to send `"none"` themselves, or those models start to think. A server-side "off by default" flag was rejected, because it would also need an explicit way to say "on" for toggle-only models. This was an open question, and it was settled in the review of [#23130](https://github.com/QwenLM/qwen-code/pull/23130).
+- **The catalog wins over Harness settings for declared models.** The server accepted the selection based on the catalog, so the Harness has to execute the same rules. `thinkingMandatory` is the exception: it says that the model cannot stop thinking, so `"none"` is refused.
 - **`"none"` is accepted for a selection only.** The shared check for effort tiers also serves `model_config`, the tier lists in the catalog, and the personal defaults proposed in #22383. It stays limited to tiers, and selections get their own check, so `"none"` cannot reach those places by accident.
 - **Refuse instead of falling back.** Without a declaration, "off" can send nothing at all, and the user would pay for thinking they turned off.
 
 ## Constraints and risks
 
-- **The declaration is the host's statement about its gateway.** Managed Agent can check that the declared field is sent, not that the gateway obeys it. Hosts should test each entry once.
-- **Toggle-only entries should use a `profile`.** `{"profile": "dashscope-thinking"}` sends `enable_thinking` as `true` or `false`. A toggle-only declaration with only `disableField` sends nothing for "on" and depends on the gateway's default.
+- **The declaration is the host's statement about its gateway.** Managed Agent can check that the declared field is sent, not that the gateway obeys it. Hosts should test each entry once, with thinking on and off.
+- **The migration blocks writes.** MySQL 8.4 adds a `CHECK` constraint by copying the table, and `ma_session` and `ma_turn` cannot be written meanwhile. V10 had the same cost. All changes to one table go into one `ALTER TABLE`, so that it is copied once, and the release notes tell operators of large installations to plan a maintenance window.
+- **The server can accept a `"none"` that the Harness refuses.** This happens when only the Harness knows that a model always thinks. The Turn then fails with `reasoning_effort_unsupported` and sends nothing. The host fixes it with `canDisable: false`.
+- **Other models in the same Turn.** The promise covers the selected model. A fallback model, or another model named by an agent definition, inherits the "off" state, but core decides from the Harness settings how to send it, as it does today.
 - **Publishing a declaration changes existing Sessions.** From their next Turn on, an omitted effort means the declared default, even if Harness settings turned thinking off.
 - **Rollout order.** Upgrade all Harnesses, then the server, then publish declarations.
 - **Class-size ratchet.** `AgentSessionCommands` and `AgentSessionPolicies` may not grow. New logic goes into the catalog store or a small new class.
 
 ## Validation plan and acceptance criteria
 
-A prototype already ran the Turn entry of a built Harness against a local gateway, with the steps of section 5 patched in memory. The rows for declared models and the refusal without a declaration behaved as described, both for models missing from the Harness settings and for models whose settings turn thinking off. The prototype did not cover the Java side, compression, restart, or protocols other than OpenAI Chat Completions.
+A prototype already ran the Turn entry of a built Harness against a local gateway, with the first and third action of section 5 patched in memory. The rows for declared models and the refusal without a declaration behaved as described, both for models missing from the Harness settings and for models whose settings turn thinking off. Separate runs of core and of the Harness Turn entry produced the other results quoted in this document. Nothing covered the Java side, compression, restart, or a real gateway.
 
 The implementation is complete when:
 
-1. **Requests.** Captured requests match the table for a tiered, a toggle-only, a mandatory-thinking and an undeclared model, with and without matching Harness settings, and for at least one Anthropic route.
-2. **API.** Creation, change, readback, idempotent retry, conflict, and every refusal above are covered on H2 and MySQL, for the built-in agent and for a published definition.
-3. **Catalog.** Each malformed declaration is refused when it is published. Removing a declaration makes a stored `"none"` fail with `409 model_unavailable` and leaves admitted Turns unchanged.
-4. **Compatibility.** An older Harness never receives a declaration or `"none"`. Requests and digests without the new fields are byte-identical to today.
-5. **Real process.** With the real server and Harness, `"none"` stays in effect after a Harness restart and in context compression, and a later change to a tier turns thinking on again.
+1. **Requests.** Captured requests match the tables in sections 1 and 5 for all six profiles, for a mandatory-thinking model and for an undeclared model, with and without matching Harness settings, and with each field listed in section 5 left over in the settings.
+2. **Refusals.** For a declared model on an OpenAI Responses, an Anthropic and a Gemini route, for `thinkingMandatory`, and for a model that core treats as always thinking, the Turn fails with `reasoning_effort_unsupported` and the gateway receives no request.
+3. **No retry.** When the gateway answers `"none"` with a `400` that demands thinking, the Turn fails after one request. Without an explicit `"none"`, the fallback works as today.
+4. **API.** Creation, change, readback, idempotent retry, conflict, and every refusal in section 2 are covered on H2 and MySQL, for the built-in agent and for a published definition.
+5. **Catalog.** Each malformed declaration is refused when it is published. Removing a declaration makes a stored `"none"` fail with `409 model_unavailable` and leaves admitted Turns unchanged.
+6. **Child Sessions.** A child of a Turn with `"none"`, with a tier and without an effort runs, both when it inherits the model and when its agent definition names another one.
+7. **Compatibility.** An older Harness never receives a declaration or `"none"`. Requests and digests without the new fields are byte-identical to today.
+8. **Real process.** With the real server and Harness, `"none"` stays in effect after a Harness restart and in context compression, and a later change to a tier turns thinking on again.
 
 ## Open questions
 
-- **Is "omission means on" acceptable for declared models?** This proposal says yes, for the reason given above. The cost falls on hosts whose models are off by default today: they have to send `"none"` themselves, or those models start to think. The alternative is a server-side "off by default" flag in the catalog entry, which would also need an explicit way to say "on" for toggle-only models. This has to be settled before the implementation starts.
+- **Is Chat Completions enough for the first version?** That depends on the models and the gateway field that the requester of #22945 uses. If one of them needs another protocol, core has to learn an explicit "off" for it first.
