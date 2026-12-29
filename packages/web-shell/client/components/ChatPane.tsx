@@ -3133,6 +3133,9 @@ export function ChatPane({
                         // Panes have no shell dispatch of their own; omit shell
                         // card actions rather than routing `!cmd` into a prompt.
                         sessionViewportComponent: DaemonTranscriptViewport,
+                        onCanScrollToBottomChange: readOnly
+                          ? undefined
+                          : handleCanScrollToBottomChange,
                         sourceSessionId: connection.sessionId,
                         historyBoundary: transcriptHistory.boundary,
                         catchingUp: connection.catchingUp,
