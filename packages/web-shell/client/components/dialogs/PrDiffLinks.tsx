@@ -90,7 +90,7 @@ function resolveLayer(
   if (pr.state !== 'open' && pr.state !== 'draft') return;
   const deliveries = sessions.map((s) => ({
     ...s,
-    prs: s.prs?.filter(isDelivery),
+    prs: s.prs?.filter(isDelivery).map((bound) => ({ ...bound })),
   }));
   const bindings = deliveries.flatMap((session) =>
     (session.prs ?? []).map((bound) => {
@@ -155,6 +155,16 @@ function resolveLayer(
         staleAgainstCreationBase(up, target),
     );
   } else {
+    // The shared stack parser expects canonical PR URLs. Normalize legacy
+    // bindings only on these copies, never the caller's session objects.
+    for (const { bound, key } of bindings) {
+      if (key) bound.url = key;
+    }
+    for (const session of deliveries) {
+      session.prs = session.prs?.filter((bound) =>
+        isActiveBinding(bound.state),
+      );
+    }
     const upstreams = deriveSessionStacks(deliveries).get(
       target.sessionId,
     )?.upstreamSessionIds;
