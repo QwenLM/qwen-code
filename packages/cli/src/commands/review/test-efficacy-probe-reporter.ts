@@ -18,11 +18,15 @@ function makeRunner(VitestTestRunner, getFn, chai, AssertionError, AsyncLocalSto
   // Snapshots and custom matchers can throw ordinary Errors. Keep the actual
   // objects so catching a mismatch and throwing an unrelated error won't count.
   const attempt = new AsyncLocalStorage();
-  function record(error) {
-    if (error && typeof error === 'object') attempt.getStore()?.add(error);
-    throw error;
-  }
   function watch(target, key, matcher = false) {
+    // A missing snapshot in CI and invalid property matchers throw without
+    // an expected value. Neither proves a comparison failed.
+    function record(error) {
+      if (error && typeof error === 'object' && (matcher || error.expected !== undefined)) {
+        attempt.getStore()?.add(error);
+      }
+      throw error;
+    }
     const original = target[key];
     target[key] = function (...args) {
       // A soft matcher serializes its own error and returns normally. Only

@@ -48,6 +48,20 @@ const cases = [
     verdict: 'gated',
   },
   {
+    name: 'missing snapshot in CI',
+    file: 'missing-snapshot.test.js',
+    body: "import { it, expect } from 'vitest'; it('missing', () => expect(1).toMatchSnapshot());",
+    verdict: 'inconclusive',
+    reason: 'unclassified-body-failure',
+  },
+  {
+    name: 'snapshot properties on a primitive',
+    file: 'invalid-properties.test.js',
+    body: "import { it, expect } from 'vitest'; it('invalid', () => expect(5).toMatchSnapshot({x:1}));",
+    verdict: 'inconclusive',
+    reason: 'unclassified-body-failure',
+  },
+  {
     name: 'expected failure that unexpectedly passes',
     file: 'fails.test.js',
     body: "import { it, expect } from 'vitest'; it.fails('regression', () => expect(1).toBe(1));",
@@ -285,7 +299,12 @@ describe('classifyProbeRun with real Vitest reporter output', () => {
         '--reporter=json',
         PROBE_REPORTER,
       ],
-      { cwd: root, encoding: 'utf8', timeout: 30_000 },
+      {
+        cwd: root,
+        encoding: 'utf8',
+        env: { ...process.env, CI: '1' },
+        timeout: 30_000,
+      },
     );
     expect(run.error).toBeUndefined();
     expect(run.signal).toBeNull();
