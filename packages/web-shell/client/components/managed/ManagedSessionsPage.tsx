@@ -134,10 +134,7 @@ import {
 } from './managed-sidebar-bridge';
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
-import {
-  resolveManagedGitSession,
-  useManagedGitCatalog,
-} from './managed-git-session';
+import { useManagedGitCatalog } from './managed-git-session';
 import { useManagedGitDialog } from './use-managed-git-dialog';
 import {
   ManagedStandaloneWorkspaceBinding,
@@ -799,7 +796,6 @@ function ManagedSessionsContent({
   const [unfilteredSessions, setUnfilteredSessions] = useState<
     ManagedAgentSessionSummary[]
   >([]);
-  // Sidebar reconciliation can replace a newer worktree revision with cached detail.
   const { gitCatalog, recordGitPage, clearGitCatalog } =
     useManagedGitCatalog(provider);
   const [archivedSummaries, setArchivedSummaries] = useState<
@@ -1237,17 +1233,20 @@ function ManagedSessionsContent({
     ],
     [archivedSummaries, navigationSummaries],
   );
-  const { openGit, gitDialog } = useManagedGitDialog({
+  const [gitWorkspaces, setGitWorkspaces] = useState<ManagedAgentWorkspace[]>(
+    [],
+  );
+  const git = useManagedGitDialog({
+    workspaces: gitWorkspaces,
     provider,
     workspaceId,
     sessionId,
     interactive,
-    findSession: (id) => {
-      const target =
-        lifecycleSummaries.find((s) => s.sessionId === id) ??
-        unfilteredSessions.find((s) => s.sessionId === id);
-      return resolveManagedGitSession(target, gitCatalog.get(id));
-    },
+    summary: filesSummary,
+    findSession: (id) =>
+      lifecycleSummaries.find((s) => s.sessionId === id) ??
+      unfilteredSessions.find((s) => s.sessionId === id),
+    catalog: { rows: gitCatalog, clientId },
   });
   const lifecycle = useManagedSessionLifecycle(
     provider,
@@ -1337,11 +1336,7 @@ function ManagedSessionsContent({
       onHooks={
         provider.hooks ? () => setHooksOwner({ provider, session }) : undefined
       }
-      onGit={
-        openGit && session.workspace
-          ? (trigger) => openGit({ sessionId: session.sessionId }, trigger)
-          : undefined
-      }
+      onGit={git.sessionAction(session)}
       {...githubPrs.sessionActions(session)}
       onExport={
         provider.exportSnapshot
@@ -3102,6 +3097,13 @@ function ManagedSessionsContent({
     onSearchScopeChange: setNavSearchScope,
     activeWorkspaceId: activeManagedWorkspaceId,
   });
+  const recordWorkspaces = useCallback(
+    (items: ManagedAgentWorkspace[], canCreateWorkspace: boolean) => {
+      setGitWorkspaces(items);
+      handleKnownWorkspacesChange(items, canCreateWorkspace);
+    },
+    [handleKnownWorkspacesChange],
+  );
   const headerWorkspaceDisplay = useManagedSessionHeaderWorkspaceDisplay({
     summary,
     workspaceLabelMap,
@@ -3283,14 +3285,15 @@ function ManagedSessionsContent({
           revision={workspaceRevision}
           onSelectWorkspace={onSelectWorkspace}
           onSelectSession={openSession}
-          onWorkspacesChange={handleKnownWorkspacesChange}
+          onWorkspacesChange={recordWorkspaces}
           onOpenArtifactLibrary={
             interactive
               ? (workspaceId, label) =>
                   setArtifactLibraryWorkspace({ workspaceId, label })
               : undefined
           }
-          onOpenGit={openGit}
+          onOpenGit={git.openGit}
+          gitWorkspace={git.gitWorkspace}
           onOpenGitHubPrs={githubPrs.openWorkspace}
           onInvalidatePrPreview={githubPrs.invalidatePreview}
         />
@@ -3597,7 +3600,7 @@ function ManagedSessionsContent({
           }}
         />
       )}
-      {gitDialog}
+      {git.gitDialog}
       {hooksOwner?.provider === provider && provider.hooks && (
         <ManagedSessionHooksDialog
           key={hooksOwner.session.sessionId}
@@ -3989,6 +3992,7 @@ function ManagedSessionsContent({
                 daemonWorkspaces={daemonWorkspaces}
                 onSelectDaemonWorkspace={onSelectDaemonWorkspace}
                 creationOnly={Boolean(sessionId)}
+                onGitSelection={git.onGitSelection}
                 clientId={clientId}
                 workspaceId={workspaceId}
                 onSelectWorkspace={

@@ -511,6 +511,9 @@ describe('App sub-sessions in the environment panel', () => {
     expect(
       testState.latestTaskChipsSubSessionFleet?.onOpenPanel,
     ).toBeUndefined();
+    expect(typeof testState.latestTaskChipsSubSessionFleet?.onAcknowledge).toBe(
+      'function',
+    );
     unmount();
   });
 });

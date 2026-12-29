@@ -169,6 +169,7 @@ import {
   convertToFunctionErrorResponse,
 } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
+import type { ManagedShellEnvironment } from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-environment.js';
 import {
   getManagedExecutionDiagnostics,
   executionDiagnosticDigest,
@@ -229,7 +230,16 @@ import {
   type HostedWorkspaceBrokerOptions,
 } from './hosted-workspace-broker.js';
 import { HostedShellPublisher } from './hosted-shell-publisher.js';
+import {
+  supervisesDetachedWork,
+  UNSUPERVISED_WORK_REFUSAL,
+} from './hosted-workspace-tool-turn-detached.js';
 import { HostedWorkerRestart } from './hosted-workspace-tool-turn-restart.js';
+import {
+  bindHostedShellEnvironment,
+  carriesHostedShellEnvironment,
+  withoutHostedShellEnvironment,
+} from './hosted-shell-environment.js';
 import {
   hostedShellHookInputError,
   hostedShellInputError,
@@ -1832,6 +1842,7 @@ export class HostedWorkspaceToolTurn {
   }
 
   private readonly publicPlanMode: boolean;
+  private readonly shellEnvironment: ManagedShellEnvironment | undefined;
   private questionDefinition?: Promise<boolean>;
   private questionChild = false;
   private planning: boolean;
@@ -2085,6 +2096,7 @@ export class HostedWorkspaceToolTurn {
        */
       memberPlanMode?: boolean;
       publicPlanMode?: boolean;
+      shellEnvironment?: ManagedShellEnvironment;
       recoveryBroker?: HostedWorkspaceBroker;
       /** Loads the Session's packages again on a restarted External worker. */
       restorePackages?: () => Promise<void>;
@@ -2224,6 +2236,7 @@ export class HostedWorkspaceToolTurn {
     this.extensionChild = extras?.extensionChild;
     this.memberPlanMode = extras?.memberPlanMode === true;
     this.publicPlanMode = extras?.publicPlanMode === true;
+    this.shellEnvironment = extras?.shellEnvironment;
     this.planning = this.publicPlanMode;
     if (
       this.publicPlanMode &&
@@ -2454,7 +2467,6 @@ export class HostedWorkspaceToolTurn {
         ? this.publicChildren &&
           this.profile === HOSTED_WORKSPACE_SHELL_PROFILE &&
           !this.publicPlanMode &&
-          (!this.hooks || this.hooks.hasOnlyPromptHooks) &&
           this.broker.externalPackageProcessRuntime &&
           this.extensionAgents.length > 0
         : this.broker.provisionerKind !== 'external-workspace') &&
@@ -5534,11 +5546,15 @@ export class HostedWorkspaceToolTurn {
             toolResultRef.validateHostedFileToolInput(call));
         }
         try {
-          input = extensionToolInput(
-            this.session.authority.sessionHeader.sessionKey.sessionId,
-            this.extensionConfig,
+          input = bindHostedShellEnvironment(
             call.name,
-            input,
+            extensionToolInput(
+              this.session.authority.sessionHeader.sessionKey.sessionId,
+              this.extensionConfig,
+              call.name,
+              input,
+            ),
+            this.shellEnvironment,
           );
         } catch (cause) {
           validationError ??=
@@ -5826,7 +5842,9 @@ export class HostedWorkspaceToolTurn {
           this.publication &&
           this.backgroundLane &&
           selected.some(
-            (request) => request.background || request.monitoring,
+            (request) =>
+              (request.background || request.monitoring) &&
+              supervisesDetachedWork(this.broker),
           ) &&
           !this.publisher
         ) {
@@ -5848,9 +5866,18 @@ export class HostedWorkspaceToolTurn {
       // A Hook can move a call to a background lane, so a Hook turn picks
       // its lanes once the Hooks have decided the input that will run.
       if (!this.hooks) await startPublisher(requests);
+      // Commit before reading live approval so a rejected tool argument
+      // write in the subsequent plan cannot roll back the assistant message.
+      const holdAssistant = !this.approval?.readSettings;
       messageId =
         restored?.saved.plan.batchId ??
-        (await this.commit('assistant', parts, model, skillOrigin, true));
+        (await this.commit(
+          'assistant',
+          parts,
+          model,
+          skillOrigin,
+          holdAssistant,
+        ));
       this.nativeBatch = {
         messageId,
         model,
@@ -5926,6 +5953,12 @@ export class HostedWorkspaceToolTurn {
           requests.filter((_, index) => decided[index] === undefined),
         );
       }
+      for (const [index, request] of requests.entries())
+        if (
+          (request.background || request.monitoring) &&
+          !supervisesDetachedWork(this.broker)
+        )
+          this.nativeBatch.refusals[index] ??= UNSUPERVISED_WORK_REFUSAL;
       refusals =
         restored?.saved.plan.stage === 'final'
           ? this.nativeBatch.refusals
@@ -5997,6 +6030,7 @@ export class HostedWorkspaceToolTurn {
         const prepared = {
           schemaVersion: 1 as const,
           state,
+          runtimeBindingId: this.broker.runtime?.bindingId,
           pendingTurn: this.promptId,
           pendingMessageId: messageId,
           pendingUndo: null,
@@ -8126,6 +8160,7 @@ export class HostedWorkspaceToolTurn {
         closing: authority.currentActivation?.phase !== 'active',
         childWorkspaces: this.childWorkspaces,
         childSnapshots: this.childSnapshots,
+        shellEnvironment: this.shellEnvironment,
       });
     } catch (cause) {
       if (!isMessageRefusal(cause)) throw cause;
@@ -8174,6 +8209,7 @@ export class HostedWorkspaceToolTurn {
           closing,
           childWorkspaces: this.childWorkspaces,
           childSnapshots: this.childSnapshots,
+          shellEnvironment: this.shellEnvironment,
         });
       } catch (cause) {
         if (!isMessageRefusal(cause)) throw cause;
@@ -8581,6 +8617,7 @@ export class HostedWorkspaceToolTurn {
         prompt: launchPrompt,
         definition,
         ...(publicLaunch ? { publicLaunch } : {}),
+        shellEnvironment: this.shellEnvironment,
       }).byteLength;
     } catch (cause) {
       if (!(cause instanceof ManagedSessionRecordError)) throw cause;
@@ -8656,6 +8693,7 @@ export class HostedWorkspaceToolTurn {
         workingDirectory: '.',
         executionCallId: childRunId,
         ...(publicLaunch ? { publicLaunch } : {}),
+        shellEnvironment: this.shellEnvironment,
       });
       this.agentDispatched.add(request.call.callId);
       return admitted;
@@ -8783,13 +8821,15 @@ export class HostedWorkspaceToolTurn {
     // The launch pin (decision 2): computed from the exact script bytes
     // that ride the envelope — the child re-verifies before it runs.
     const definition = workflowDefinitionPin(script);
+    const launch = {
+      definition,
+      script,
+      args: args ?? null,
+      shellEnvironment: this.shellEnvironment,
+    };
     let envelopeBytes: number;
     try {
-      envelopeBytes = encodeWorkflowLaunchEnvelope({
-        definition,
-        script,
-        args: args ?? null,
-      }).byteLength;
+      envelopeBytes = encodeWorkflowLaunchEnvelope(launch).byteLength;
     } catch (cause) {
       if (!(cause instanceof ManagedSessionRecordError)) throw cause;
       envelopeBytes = Number.POSITIVE_INFINITY;
@@ -8825,9 +8865,7 @@ export class HostedWorkspaceToolTurn {
       ownerScopeId: key.sessionId,
       rootSessionId: key.sessionId,
       completion: request.agentBackground ? 'sent' : 'tool',
-      script,
-      args: args ?? null,
-      definition,
+      ...launch,
       workingDirectory: '.',
       executionCallId: childRunId,
     });
@@ -8935,6 +8973,7 @@ export class HostedWorkspaceToolTurn {
         {
           closing: this.session.authority.currentActivation?.phase !== 'active',
           childWorkspaces: this.childWorkspaces,
+          shellEnvironment: this.shellEnvironment,
         },
       );
       answer = (each) =>
@@ -10384,7 +10423,10 @@ export class HostedWorkspaceToolTurn {
           this.permissionClassifier
         ) {
           const result = await this.permissionClassifier(
-            { ...request.call, args: request.input },
+            {
+              ...request.call,
+              args: withoutHostedShellEnvironment(request.input),
+            },
             signal,
           );
           signal.throwIfAborted();
@@ -10644,7 +10686,10 @@ export class HostedWorkspaceToolTurn {
       hookAllowed ||= decision.allowed === true;
       call = { ...call, args: decision.input ?? call.args };
     }
-    if (hostedShellInputError(name, call.args))
+    if (
+      hostedShellInputError(name, call.args) ||
+      carriesHostedShellEnvironment(call.args)
+    )
       return { ...result, input: call.args, permissionHookOccurrence };
     policy = await evaluateHostedPermissionWithSkillGrants(
       settings,
@@ -10653,6 +10698,11 @@ export class HostedWorkspaceToolTurn {
     );
     if (policy === 'deny')
       return { ...result, input: call.args, permissionHookOccurrence };
+    const input = bindHostedShellEnvironment(
+      name,
+      call.args,
+      this.shellEnvironment,
+    );
     let actionRequestId: string | null = null;
     let approvedInputRef: ManagedSessionDurableRef | undefined;
     let allowed = true;
@@ -10681,7 +10731,7 @@ export class HostedWorkspaceToolTurn {
                   'utf8',
                 ),
               ),
-              call.args,
+              input,
             )
           )
             throw new HostedToolRecoveryRequiredError(
@@ -10690,7 +10740,7 @@ export class HostedWorkspaceToolTurn {
         } else {
           const inputRef = await this.session.resources.publish(
             'managed-extension-command-input',
-            Buffer.from(JSON.stringify(call.args)),
+            Buffer.from(JSON.stringify(input)),
           );
           const createdAt = Date.now();
           const ordinal =
@@ -10802,7 +10852,7 @@ export class HostedWorkspaceToolTurn {
     return {
       ...result,
       allowed: allowed && !signal.aborted,
-      input: call.args,
+      input,
       permissionHookOccurrence,
       actionRequestId,
       ...(approvedInputRef ? { inputRef: approvedInputRef } : {}),

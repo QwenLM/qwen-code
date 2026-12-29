@@ -700,6 +700,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 || session.modelConfigDigest() != null && !supportsModelConfiguration()
                 || session.modelConfigReasoningEffort() && !supportsReasoningEffort()
                 || !session.askUserQuestionEnabled() && !supportsAskUserQuestionControl()
+                || session.shellEnvironment() && !supportsShellEnvironment()
                 || session.memoryStoreId() != null && !supportsPersonalMemory()
                 || sessionSkills != null
                         && (!supportsSessionSkills() && sessionSkills.snapshot(tenantId, sessionId) != null
@@ -1297,6 +1298,11 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsShellEnvironment() {
+        return feature(HarnessFeature.SHELL_ENVIRONMENT);
+    }
+
+    @Override
     public boolean supportsReasoningEffort() {
         return feature(HarnessFeature.REASONING_EFFORT);
     }
@@ -1338,7 +1344,8 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             String promptId,
             List<Map<String, Object>> input, String payloadDigest, String ingestTurnId) {
         SessionRecord session = requireReadyForNewWork(tenantId, sessionId, false);
-        var selection = turnModelSnapshot(tenantId, sessionId, promptId);
+        var frozen = sessions.findTurnSelection(tenantId, sessionId, promptId);
+        var selection = frozen.model();
         if (selection != null) {
             if (!supportsModelSelection()) {
                 throw new IllegalStateException("Hosted model selection is unavailable");
@@ -1349,6 +1356,9 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             if (selection.requiresHostModelCatalog() && !supportsHostModelCatalog()) {
                 throw new IllegalStateException("Hosted host model catalog is unavailable");
             }
+        }
+        if (frozen.shellEnvironment() != null && !supportsShellEnvironment()) {
+            throw new IllegalStateException("Hosted Shell environment is unavailable");
         }
         HarnessSessionRef ref = checkedAttachment(tenantId, sessionId, true);
         SubmitHarnessTurn.Builder builder = SubmitHarnessTurn.builder()
@@ -1362,6 +1372,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                     selection.requiresHostModelCatalog() ? selection.reasoningEfforts() : null,
                     selection.hostCatalog());
         }
+        builder.shellEnvironment(frozen.shellEnvironment());
         var policy = sessions.findTurnApprovalSelection(tenantId, sessionId, promptId);
         // Revision zero uses the immutable definition on every Harness generation.
         if (policy != null && policy.revision() > 0) {
@@ -2550,6 +2561,16 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                         }
                     }
                 }
+            }
+        }
+        if (!supportsShellEnvironment() && session.workspace() != null) {
+            if (activeTurn == null && !attachmentsRefusable) {
+                activeTurn = activeTurn(session);
+            }
+            var frozen = activeTurn == null ? null : sessions.findTurnSelection(session.tenantId(),
+                    session.sessionId(), activeTurn.promptId());
+            if (frozen != null && frozen.shellEnvironment() != null) {
+                throw new IllegalStateException("Hosted Shell environment is unavailable");
             }
         }
         if (!WorkspaceToolProfiles.supportsApprovalSelection(session)) {
