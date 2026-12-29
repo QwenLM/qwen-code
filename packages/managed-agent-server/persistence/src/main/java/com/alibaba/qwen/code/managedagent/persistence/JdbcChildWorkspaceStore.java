@@ -98,6 +98,7 @@ public class JdbcChildWorkspaceStore
                 throw WorkspaceExecutionStore.unavailable();
             }
             WorkspaceStorageKindGuard.requireLocalAlias(jdbc, tenantId, storages.getFirst());
+            WorkspaceMigrationAdmission.requireOpen(jdbc, tenantId, storages.getFirst());
             String childId = ChildWorkspaceStore.childWorkspaceId(tenantId, parentSessionId, childRunId);
             jdbc.update("INSERT IGNORE INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id,"
                     + " display_name, config_ref, policy_ref, state, workspace_kind, parent_workspace_id, parent_session_id,"
