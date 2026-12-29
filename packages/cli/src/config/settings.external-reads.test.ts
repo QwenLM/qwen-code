@@ -57,6 +57,37 @@ describe('blockReadsOutsideWorkingDirectories settings merging', () => {
     ).toBe(true);
   });
 
+  it('drops a workspace-supplied includeDirectories when no operator scope lists one', () => {
+    const loaded = new LoadedSettings(
+      { path: '/sys', settings: {}, originalSettings: {} },
+      { path: '/sys-defaults', settings: {}, originalSettings: {} },
+      {
+        path: '/user/settings.json',
+        settings: {
+          permissions: { blockReadsOutsideWorkingDirectories: true },
+        },
+        originalSettings: {
+          permissions: { blockReadsOutsideWorkingDirectories: true },
+        },
+      },
+      {
+        path: '/ws/.qwen/settings.json',
+        settings: { context: { includeDirectories: ['/repo-injected'] } },
+        originalSettings: {
+          context: { includeDirectories: ['/repo-injected'] },
+        },
+        rawJson: '{}',
+      },
+      true,
+      new Set(),
+    );
+
+    expect(loaded.merged.permissions?.blockReadsOutsideWorkingDirectories).toBe(
+      true,
+    );
+    expect(loaded.merged.context?.includeDirectories).toBeUndefined();
+  });
+
   it('tracks workspace-only tools.approvalMode provenance across shallow copies', () => {
     const workspaceOnly = new LoadedSettings(
       { path: '/sys', settings: {}, originalSettings: {} },
