@@ -439,6 +439,71 @@ describe('RemoteComputeNodesCard fleet activity and refresh edge cases', () => {
     }
   });
 
+  it('uses the card monotonic clock for activity age after a forward wall jump', async () => {
+    vi.useFakeTimers();
+    const baseHost = fleetHost('a', 30_000);
+    const jobHost = {
+      ...baseHost,
+      fleet: {
+        ...baseHost.fleet,
+        report: {
+          ...baseHost.fleet.report,
+          resources: {
+            ...baseHost.fleet.report.resources,
+            busyRunners: [
+              {
+                slot: 2,
+                runnerId: 71,
+                validMs: 9000,
+                job: {
+                  id: 78,
+                  runId: 42,
+                  name: 'Linux jump',
+                  validMs: 5000,
+                },
+              },
+            ],
+          },
+        },
+      },
+    };
+    let currentNodes: (typeof jobHost)[] = [];
+    const request = vi.fn(async (path: string) =>
+      path === '/v1/personal-workers/nodes'
+        ? jsonResponse({ nodes: currentNodes })
+        : jsonResponse({ workspaces: [] }),
+    );
+    try {
+      await act(async () => {
+        render(
+          <I18nProvider language="en">
+            <RemoteComputeNodesCard request={request} />
+          </I18nProvider>,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.queryByText('Linux jump')).toBeNull();
+      currentNodes = [jobHost];
+      vi.setSystemTime(Date.now() + 60_000);
+      await act(async () => {
+        button('Refresh nodes')!.click();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByText('Linux jump')).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(6000));
+      expect(screen.queryByText('Linux jump')).toBeNull();
+      expect(
+        screen.getByText('Job name, PR/branch, elapsed time and logs: unknown'),
+      ).toBeTruthy();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
   it('rejects oversized fleet slots and busy-runner lists at the client boundary', async () => {
     const runner = {
       repo: 'org/repo',

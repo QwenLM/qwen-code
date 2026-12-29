@@ -16,16 +16,19 @@ import {
 export function FleetActivity({
   fleet,
   deadline,
+  clock,
 }: {
   fleet: NonNullable<WorkerGatewayNode['fleet']>;
   deadline: number;
+  clock?: () => number;
 }) {
   const copy = useComputeNodesMessages();
   const [, tick] = useState(0);
   const { budget, busyRunners, slotUsage, slots } = fleet.report!.resources;
+  const now = clock ? clock() : performance.now();
   const age = Math.max(
     30_000 - (fleet.remainingMs ?? 30_000),
-    30_000 + performance.now() - deadline,
+    30_000 + now - deadline,
   );
   const active = (ms?: number): ms is number =>
     typeof ms === 'number' && Number.isSafeInteger(ms) && ms > age;

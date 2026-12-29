@@ -885,7 +885,11 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           <>
             <p>{[runner.repo, runner.poolId, ...runner.labels].join(' · ')}</p>
             <FleetResources hosts={[node]} />
-            <FleetActivity fleet={fleet} deadline={getReportDeadline(node)} />
+            <FleetActivity
+              fleet={fleet}
+              deadline={getReportDeadline(node)}
+              clock={monotonicNow}
+            />
           </>
         )}
       </div>
