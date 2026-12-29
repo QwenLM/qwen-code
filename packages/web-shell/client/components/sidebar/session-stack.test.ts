@@ -90,6 +90,14 @@ describe('exact PR dependencies', () => {
     ]);
     expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
   });
+  it('keeps stack edges across duplicate records inside one workspace', () => {
+    const stacks = deriveSessionStacks([
+      session('parent', { prs: [upstream] }),
+      session('parent', { prs: [upstream] }),
+      session('child', { prs: [downstream] }),
+    ]);
+    expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
+  });
   it('counts duplicate bindings from the same owner once', () => {
     const stacks = deriveSessionStacks([
       session('child', { prs: [downstream] }),

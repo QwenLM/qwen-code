@@ -234,11 +234,19 @@ function topologicalOrder(
 export function deriveSessionStacks(
   sessions: readonly DaemonSessionSummary[],
 ): Map<string, SessionStackInfo> {
-  // Count all PR owners, but the ID-keyed graph cannot represent a reused ID.
+  // Count all PR owners, but the ID-keyed graph cannot represent a reused ID
+  // that belongs to different workspaces.
   const byId = new Map<string, DaemonSessionSummary | undefined>();
   for (const session of sessions) {
     const id = session.sessionId;
-    byId.set(id, byId.has(id) ? undefined : session);
+    if (!byId.has(id)) {
+      byId.set(id, session);
+    } else {
+      const existing = byId.get(id);
+      if (existing && existing.workspaceCwd !== session.workspaceCwd) {
+        byId.set(id, undefined);
+      }
+    }
   }
 
   // head ref (repo-qualified) and branch name → the sessions owning them.
