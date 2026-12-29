@@ -17,10 +17,8 @@ import {
   PERMISSIONS_SET_RULES_METHOD,
   PUBLISH_VIDEO_ARTIFACT_METHOD,
   RESTRICTED_TURN_METHOD,
-  RETRY_STATUS_NOTIFICATION_METHOD,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
-  SKIP_RETRY_DELAY_EXT_METHOD,
   TURN_SKILL_LEASE_METHOD,
   WORKFLOW_ANCESTOR_TRUST_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
@@ -73,7 +71,6 @@ const child: ChildUnderTest = {
       [SERVE_CONTROL_EXT_METHODS.workspaceChange]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.workspaceReload]: NOT_YET,
       [RESTRICTED_TURN_METHOD]: NOT_YET,
-      [SKIP_RETRY_DELAY_EXT_METHOD]: NOT_YET,
       [TURN_SKILL_LEASE_METHOD]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionModelUsage]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionShellHistory]: NOT_YET,
@@ -108,8 +105,6 @@ const child: ChildUnderTest = {
       [CHILD_NOTIFICATIONS.terminalSequence]: NOT_YET,
       [CHILD_NOTIFICATIONS.mcpBudgetEvent]: NOT_YET,
       [CHILD_NOTIFICATIONS.workspaceGenerationEvent]: NOT_YET,
-      [RETRY_STATUS_NOTIFICATION_METHOD]:
-        'upstream harness does not emit RetryAttempt/api_retry on initial HTTP 429 retries yet',
       [MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD]: NOT_YET,
     },
   },
