@@ -890,4 +890,30 @@ describe('daemon log redaction separator rounds', () => {
       'cookie=[REDACTED]',
     );
   });
+
+  it('redacts Azure SAS sig queries and brace-hex escaped authorization values', () => {
+    const redacted = redactDaemonLogText(
+      [
+        'GET https://acct.blob.core.windows.net/c?sv=2020-08-04&sig=ZqAzureSignatureSecret&sr=b',
+        String.raw`authorization: \x{22}user=admin ZqBraceDxAuthSecret\x{22}`,
+        String.raw`authorization: \x{27}user=admin ZqBraceSxAuthSecret\x{27}`,
+        String.raw`{\x{22}password\x{22}:\x{22}ZqBraceXJsonSecret\x{22}}`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'ZqAzureSignatureSecret',
+      'ZqBraceDxAuthSecret',
+      'ZqBraceSxAuthSecret',
+      'ZqBraceXJsonSecret',
+    ]) {
+      expect(redacted).not.toContain(secret);
+    }
+    expect(redacted).toContain(
+      'https://acct.blob.core.windows.net/c?sv=2020-08-04&sig=[REDACTED]&sr=b',
+    );
+    expect(redacted).toContain('authorization: [REDACTED]');
+    expect(redacted).toContain(
+      String.raw`{\x{22}password\x{22}:\x{22}[REDACTED]\x{22}}`,
+    );
+  });
 });

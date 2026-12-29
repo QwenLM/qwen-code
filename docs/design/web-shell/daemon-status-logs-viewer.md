@@ -84,3 +84,5 @@ Non-sensitive fields such as `tokens=1500`, `max_tokens=4096`, `maxTokens=4096`,
 - SDK unit tests (`packages/sdk-typescript/test/unit/DaemonClient.logs.test.ts`): REST transport, query encoding, `AbortSignal`, HTTP error code preservation.
 - Web Shell unit tests (`DaemonLogsViewerCard.test.tsx`, `daemon-logs-contracts.test.ts`, `raw-px-font-size-ratchet.test.ts`): collapsed zero-request baseline, expand/filter/abort race, clipboard copy, 404/403/`stderr-only` degradation, non-English locale rendering, 6-locale + transcript stub parity, zero raw-px font-size regressions.
 - Full workspace build, typecheck, Prettier, Oxlint/ESLint, and real isolated `qwen serve` + Chromium desktop/mobile (`390px`) end-to-end check.
+
+Round-98 redaction classes: Azure SAS URL query signatures (`?…&sig=…`) and plain-authorization `\x{22}`/`\x{27}` brace-hex quote spellings fail closed while trailing query parameters such as `&sr=b` stay intact.

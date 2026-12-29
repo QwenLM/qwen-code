@@ -874,6 +874,9 @@ describe('daemon log route redaction matrix', () => {
       `cookie=[REDACTED] " routeCookieEqSpaceSecret`,
       `set-cookie=[REDACTED] " routeSetCookieEqSpaceSecret`,
       String.raw`cookie\u003d[REDACTED] " routeCookieEscapedEqSecret`,
+      `GET https://acct.blob.core.windows.net/c?sv=2020-08-04&sig=routeAzureSigSecret&sr=b`,
+      String.raw`authorization: \x{22}user=admin routeBraceHexAuthSecret\x{22}`,
+      String.raw`{\x{22}password\x{22}:\x{22}routeBraceHexJsonSecret\x{22}}`,
     ];
     await fs.writeFile(
       logPath,
@@ -1065,6 +1068,9 @@ describe('daemon log route redaction matrix', () => {
       'routeCookieEqSpaceSecret',
       'routeSetCookieEqSpaceSecret',
       'routeCookieEscapedEqSecret',
+      'routeAzureSigSecret',
+      'routeBraceHexAuthSecret',
+      'routeBraceHexJsonSecret',
       'dop_v1_' + '0123456789abcdef'.repeat(4),
     ]) {
       expect(combined).not.toContain(secret);

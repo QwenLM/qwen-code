@@ -258,7 +258,7 @@ const SENSITIVE_KEY_ALT_FLEX = SENSITIVE_KEY_ALT.replace(
 // `password=\"v\"`). The escaped scanner reads this shape: this pattern marks
 // where a sensitive bare key ends right before an escaped quote token.
 const BARE_KEY_BEFORE_ESCAPED_VALUE_RE = new RegExp(
-  `(["']?(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)["']?(?:\\s|\\\\+c[A-Za-z])*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:(?:${AUTH_WS_TOKEN_SRC})+(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))\\s*(?:(?:Bearer|Basic|Token|Digest)\\s+)?)(?=\\\\+["']|\\\\+u002[27]|\\\\+x2[27]|\\\\+u\\{0*2[27]\\})`,
+  `(["']?(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)["']?(?:\\s|\\\\+c[A-Za-z])*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:(?:${AUTH_WS_TOKEN_SRC})+(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))\\s*(?:(?:Bearer|Basic|Token|Digest)\\s+)?)(?=\\\\+["']|\\\\+u002[27]|\\\\+x2[27]|\\\\+u\\{0*2[27]\\}|\\\\+x\\{0*2[27]\\})`,
   'gi',
 );
 const SENSITIVE_KV_QUOTED_RE = new RegExp(
@@ -290,6 +290,7 @@ const GCP_API_KEY_RE = /\bAIza[\w-]{35,}/g;
 const SLACK_TOKEN_RE = /\bxox[baprs]-[A-Za-z0-9-]{10,}/g;
 const AWS_QUERY_SIGNATURE_RE =
   /\b(X-Amz-(?:Signature|Credential|Security-Token)=)[^&\s"'<>]+/gi;
+const AZURE_QUERY_SIGNATURE_RE = /([?&]sig=)[^&\s"'<>}\]]+/gi;
 const JWT_TOKEN_RE =
   /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const GLUED_AFTER_REDACTED_QUOTE_RE =
@@ -3290,6 +3291,7 @@ function redactSingleLogLine(line: string): string {
     .replace(GCP_API_KEY_RE, '[REDACTED]')
     .replace(SLACK_TOKEN_RE, '[REDACTED]')
     .replace(AWS_QUERY_SIGNATURE_RE, '$1[REDACTED]')
+    .replace(AZURE_QUERY_SIGNATURE_RE, '$1[REDACTED]')
     .replace(JWT_TOKEN_RE, '[REDACTED]')
     .replace(GLUED_AFTER_REDACTED_QUOTE_RE, '$1[REDACTED]');
   return scanForSecrets(finished).length > 0 ? '[REDACTED]' : finished;

@@ -84,3 +84,5 @@
 - SDK 单测（`packages/sdk-typescript/test/unit/DaemonClient.logs.test.ts`）：REST 通道、参数编码、`AbortSignal` 与 HTTP 错误码透传。
 - Web Shell 单测（`DaemonLogsViewerCard.test.tsx`、`daemon-logs-contracts.test.ts`、`raw-px-font-size-ratchet.test.ts`）：默认折叠零请求、展开/过滤/中止竞态、复制日志、404/403/`stderr-only` 降级、非英语 locale 渲染、6 语言与 transcript stub 一致性、零裸 `px` 字号违规。
 - 全仓构建、typecheck、Prettier、Oxlint/ESLint，以及隔离真实 `qwen serve` + Chromium 桌面/移动（`390px`）端到端验证。
+
+第九十八轮脱敏类别：Azure SAS URL 查询签名（`?…&sig=…`）与普通 authorization 的 `\x{22}`/`\x{27}` 花括号十六进制引号拼写按 fail-closed 处理，`&sr=b` 等尾随查询参数保持完整。
