@@ -160,17 +160,33 @@ public final class RuntimeAdmissionFences {
         }
     }
 
+    private static final String STORAGE_PAIR_SQL = "SELECT o.holder_id, o.physical_id FROM ma_storage s"
+            + " JOIN ma_storage_owner o ON o.physical_id = s.physical_id"
+            + " WHERE s.tenant_id = ? AND s.storage_kind = 'LOCAL'"
+            + " AND s.storage_id = COALESCE(?, (SELECT w.storage_id FROM ma_workspace w"
+            + " WHERE w.tenant_id = ? AND w.workspace_id = ?))";
+
+    static byte[] storagePair(Connection connection, String tenant, String storage, String workspace, boolean lock)
+            throws SQLException {
+        if (!lock) {
+            try (var statement = connection.prepareStatement(STORAGE_PAIR_SQL)) {
+                statement.setQueryTimeout(10);
+                statement.setString(1, tenant);
+                statement.setString(2, storage);
+                statement.setString(3, tenant);
+                statement.setString(4, workspace);
+                try (var rows = statement.executeQuery()) {
+                    return rows.next() ? rows.getBytes("physical_id") : null;
+                }
+            }
+        }
+        return requireGitAdmission(connection, STORAGE_PAIR_SQL, tenant, storage, tenant, workspace);
+    }
+
     private static byte[] controlStorage(Connection connection, RuntimeBindingRecord binding) throws SQLException {
         var request = binding.getRequest();
-        if (request.getStorageId() == null) {
-            return requireBindingStorage(connection, binding.getBindingId());
-        }
-        // Operator recovery locks managed storage before the binding. The caller
-        // revalidates this request under the binding lock before publishing.
-        return requireGitAdmission(connection, "SELECT o.holder_id, o.physical_id FROM ma_storage s"
-                + " JOIN ma_storage_owner o ON o.physical_id = s.physical_id"
-                + " WHERE s.tenant_id = ? AND s.storage_id = ? AND s.storage_kind = 'LOCAL'",
-                request.getScope().getTenantId(), request.getStorageId());
+        var scope = request.getScope();
+        return storagePair(connection, scope.getTenantId(), request.getStorageId(), scope.getWorkspaceId(), true);
     }
 
     static Runnable reserveControl(Connection connection, DataSource source, JdbcRuntimeBindingRepository bindings,

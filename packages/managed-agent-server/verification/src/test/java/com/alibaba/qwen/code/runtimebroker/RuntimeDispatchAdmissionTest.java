@@ -77,7 +77,7 @@ class RuntimeDispatchAdmissionTest {
         timeouts.clear();
         assertEquals(ToolExecutionRecord.State.EXECUTING, bindings.authorizeDispatch(
                 sessions, executions, claimed, "owner", claimed.getDispatchGeneration()).getState());
-        assertEquals(List.of("ma_runtime_binding", "ma_storage_owner", "ma_runtime_session", "ma_tool_execution"),
+        assertEquals(List.of("ma_storage_owner", "ma_runtime_binding", "ma_runtime_session", "ma_tool_execution"),
                 queries.stream().map(sql -> sql.contains("JOIN ma_storage_owner ") ? "ma_storage_owner"
                         : sql.substring(sql.indexOf(" FROM ") + 6).split(" ")[0]).toList());
         assertEquals(List.of(10, 10, 10, 10), timeouts);

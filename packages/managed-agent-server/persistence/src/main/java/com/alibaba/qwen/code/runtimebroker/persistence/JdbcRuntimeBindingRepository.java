@@ -842,19 +842,21 @@ public final class JdbcRuntimeBindingRepository
         return JdbcRepositorySupport.transaction(
                 dataSource,
                 connection -> {
-                    // Lock the root (or placement) before the binding, then storage
-                    // before the Runtime Session. Rewind holds the storage owner
-                    // while updating that same session.
+                    String tenant = hint.getRequest().getScope().getTenantId(), storage = hint.getRequest().getStorageId();
+                    String workspace = hint.getRequest().getScope().getWorkspaceId();
+                    boolean nonSession = !"session".equals(hint.getRequest().getScope().getIsolationClass());
+                    byte[] locked = nonSession ? RuntimeAdmissionFences.storagePair(connection, tenant, storage, workspace, true) : null;
                     lockBindingControl(connection, expected.getBindingId(), true);
+                    if (!nonSession) {
+                        locked = RuntimeAdmissionFences.storagePair(connection, tenant, storage, workspace, true);
+                    }
                     RuntimeBindingRecord binding = selectById(connection, expected.getBindingId(), LockMode.SHARE, 10);
                     RuntimeAdmission.requireReady(binding, expected.getRuntimeGeneration());
-                    RuntimeAdmissionFences.requireBindingStorage(connection, expected.getBindingId());
-                    RuntimeAdmission.requireSession(
-                            jdbcSessions.findByIdForUpdate(
-                                    connection,
-                                    binding.getRequest().getScope(),
-                                    expected.getRuntimeSessionId()),
-                            expected);
+                    if (!hint.sameIdentity(binding) || !Objects.deepEquals(locked, RuntimeAdmissionFences.storagePair(connection, tenant, storage, workspace, false))) {
+                        throw admissionClosed();
+                    }
+                    RuntimeAdmission.requireSession(jdbcSessions.findByIdForUpdate(
+                            connection, binding.getRequest().getScope(), expected.getRuntimeSessionId()), expected);
                     return JdbcToolExecutionRepository.authorizeDispatch(
                             connection, expected, owner, dispatchGeneration, binding.getVersion());
                 });
