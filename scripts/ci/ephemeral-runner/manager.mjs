@@ -525,8 +525,17 @@ export function createManager(config, dependencies = {}) {
 
   async function writeState(path, state) {
     const temp = `${path}.${randomUUID()}.tmp`;
-    await writeFile(temp, JSON.stringify(state), { mode: 0o600 });
-    await (dependencies.rename ?? rename)(temp, path);
+    try {
+      await writeFile(temp, JSON.stringify(state), { mode: 0o600 });
+      await (dependencies.rename ?? rename)(temp, path);
+    } catch (error) {
+      try {
+        await rm(temp, { force: true });
+      } catch {
+        // Preserve the original write error.
+      }
+      throw error;
+    }
   }
   const save = (slot, state) => writeState(slotPath(slot), state);
 
@@ -1172,16 +1181,40 @@ export function createManager(config, dependencies = {}) {
         error.status !== 408
       ) {
         state.rejected = true;
-        if (!ownershipError) {
-          if ((await ownedSlotName(slot)) === state.name)
+        let rejectedSaved = false;
+        try {
+          if ((await ownedSlotName(slot)) === state.name) {
             await save(slot, state);
-          await cleanup(slot, { ...state, uncertain: false });
-        } else {
+            rejectedSaved = true;
+          }
+        } catch (caught) {
+          if (!ownershipError)
+            log(
+              `slot ${slot}: could not record rejected JIT (${caught.code ?? 'error'})`,
+            );
+        }
+        if (!ownershipError) {
+          try {
+            await cleanup(slot, { ...state, uncertain: false });
+          } catch (cleanupError) {
+            if (!rejectedSaved) {
+              try {
+                if ((await ownedSlotName(slot)) === state.name)
+                  await save(slot, state);
+              } catch (caught) {
+                log(
+                  `slot ${slot}: could not record rejected JIT (${caught.code ?? 'error'})`,
+                );
+              }
+            }
+            throw cleanupError;
+          }
+        } else if (!rejectedSaved) {
           try {
             if ((await ownedSlotName(slot)) === state.name)
               await save(slot, state);
           } catch {
-            // Preserve the ownership-loss error; the successor must reconcile.
+            // Preserve the ownership-loss error; the successor reconciles.
           }
         }
       } else if (!ownershipError) {
@@ -1759,11 +1792,16 @@ export function createManager(config, dependencies = {}) {
                 error.limitMessage ||
                 error.remaining === 0;
               const remaining = retryAt - Date.now();
-              const delay =
-                remaining > 0
-                  ? remaining +
-                    (config.slots > 1 ? Math.floor(Math.random() * 5000) : 0)
-                  : backoffDelay(consecutiveFailures, rateLimited);
+              const rateLimitWait = remaining > 0;
+              if (rateLimitWait) {
+                // Waiting out a GitHub quota reset is expected, not a stall.
+                stalledSince = Date.now();
+                stallAlerted = false;
+              }
+              const delay = rateLimitWait
+                ? remaining +
+                  (config.slots > 1 ? Math.floor(Math.random() * 5000) : 0)
+                : backoffDelay(consecutiveFailures, rateLimited);
               if (!stallAlerted && Date.now() - stalledSince >= stallAlertMs) {
                 stallAlerted = true;
                 log(
@@ -1775,6 +1813,11 @@ export function createManager(config, dependencies = {}) {
                   `slot ${slot}: ${error.message}; retrying in ${Math.round(delay / 1000)}s without replenishing`,
                 );
               await interruptibleWait(delay);
+              if (rateLimitWait) {
+                // The cooldown itself must not count toward a later stall.
+                stalledSince = Date.now();
+                stallAlerted = false;
+              }
             }
           }
         }),

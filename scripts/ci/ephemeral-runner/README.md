@@ -310,16 +310,18 @@ reset, including when Fleet remains draining. No extra quota probes are sent.
 `stallAlertSeconds` (default 1800, thirty minutes) sets how long a slot may
 repeat the same failure before the manager logs `STALL ALERT` instead of the
 ordinary retry line. The threshold is wall-clock, so it holds under any retry
-cadence, and the default sits well above the 300 s backoff ceiling on purpose:
-a pool-wide rate-limit storm stalls every slot at once, and a threshold shorter
-than the cadence would put one alert per slot in the journal simultaneously.
-The clock resets whenever a cycle succeeds or the failure changes, and each
-stall episode alerts once. Because the check happens when a failure is
-observed, the alert lands on the first failure at or after the threshold, so
-the reported duration is the threshold rounded up to the current cadence. A
-stall alert means the slot is serving no jobs and needs reconciliation; the
-manager keeps retrying and never exits on its own, so systemd does not restart
-it. Alert on that journal marker rather than on service state.
+cadence. The clock resets whenever a cycle succeeds, the failure changes, or
+the slot waits out a future rate-limit retry time: a quota reset cooldown is
+expected, so neither the cooldown nor the quota failure after it counts as a
+stall. Sustained rate-limit failures therefore keep logging ordinary retry
+lines rather than stall alerts; watch the budget diagnostics for prolonged
+quota starvation. Each stall episode alerts once. Because the check happens
+when a failure is observed, the alert lands on the first failure at or after
+the threshold, so the reported duration is the threshold rounded up to the
+current cadence. A stall alert means the slot is serving no jobs and needs
+reconciliation; the manager keeps retrying and never exits on its own, so
+systemd does not restart it. Alert on that journal marker rather than on
+service state.
 
 `drainTimeoutSeconds` (default 0, disabled; the example config sets 1800)
 turns SIGTERM into a drain instead of a fixed grace deadline. Replenishment
