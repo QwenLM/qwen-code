@@ -232,6 +232,14 @@ describe('GET /session/:id/transcript for subdirectory workingDir sessions', () 
       workingDir,
     });
     expect(createRes.status).toBe(200);
+    expect(primary.bridge.spawnOrAttach).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: SESSION_POST,
+        initialCwd: expect.objectContaining({
+          path: fs.realpathSync.native(workingDir),
+        }),
+      }),
+    );
 
     await persistSubdirTurn(
       primaryDir,

@@ -9607,6 +9607,7 @@ async function runQwenServeImpl(
                     approvalMode: undefined,
                     restoreSource: {},
                     isCancelled: () => false,
+                    executionSandbox: pinnedExecutionSandbox,
                   });
                 },
                 daemonLog,

@@ -834,20 +834,11 @@ describe('session-restore worktree initialCwd, same-dir skip, and repoTop cache'
         { path: subdir, allowedRoots: [workspaceDir] },
       );
 
-      // Sidecar escaping workspace via symlink or foreign projectRoot is ignored.
-      const outside = path.join(root, 'outside');
-      await fs.mkdir(outside, { recursive: true });
-      const linkSub = path.join(workspaceDir, 'sessions', 'escape');
-      await fs.symlink(outside, linkSub, 'junction');
-      writeSessionCwdSidecar(
-        sessionCwdSidecarPath(chatsDir, SESSION_ID),
-        linkSub,
-        workspaceDir,
-      );
-      const escaped = createFakeBridge({ honorInitialCwd: true });
-      const res3 = await restoreSessionCore({
+      // Subdirectory initialCwd is omitted when tools.executionSandbox is active.
+      const sandboxed = createFakeBridge({ honorInitialCwd: true });
+      const resSandbox = await restoreSessionCore({
         action,
-        runtime: makeRuntime(workspaceDir, escaped.bridge),
+        runtime: makeRuntime(workspaceDir, sandboxed.bridge),
         workspaceCwd: workspaceDir,
         sessionId: SESSION_ID,
         archiveCoordinator,
@@ -858,16 +849,132 @@ describe('session-restore worktree initialCwd, same-dir skip, and repoTop cache'
         historyPageSize: undefined,
         liveReplayMode: undefined,
         compactedReplayMode: undefined,
-        clientId: 'client-3',
+        clientId: 'client-sandbox',
+        approvalMode: undefined,
+        restoreSource: {},
+        isCancelled: () => false,
+        executionSandbox: {
+          filesystem: 'workspace-write',
+          network: 'closed',
+        },
+      });
+      expect(resSandbox.kind).toBe('restored');
+      const sandboxCalls =
+        action === 'load' ? sandboxed.loadCalls : sandboxed.resumeCalls;
+      expect(sandboxCalls[0]?.['initialCwd']).toBeUndefined();
+      expect(sandboxed.bridge.changeSessionCwd).toHaveBeenCalledTimes(0);
+
+      // Untrusted runtimes do not restore subdirectory initialCwd.
+      const untrusted = createFakeBridge({ honorInitialCwd: true });
+      const resUntrusted = await restoreSessionCore({
+        action,
+        runtime: makeRuntime(workspaceDir, untrusted.bridge, {
+          trusted: false,
+        }),
+        workspaceCwd: workspaceDir,
+        sessionId: SESSION_ID,
+        archiveCoordinator,
+        requestedSessionIdAdmission,
+        assertRuntimeGenerationOpen: undefined,
+        daemonLog: undefined,
+        materializeLiveConversationDirectory: undefined,
+        historyPageSize: undefined,
+        liveReplayMode: undefined,
+        compactedReplayMode: undefined,
+        clientId: 'client-untrusted',
         approvalMode: undefined,
         restoreSource: {},
         isCancelled: () => false,
       });
-      expect(res3.kind).toBe('restored');
-      const calls3 =
-        action === 'load' ? escaped.loadCalls : escaped.resumeCalls;
-      expect(calls3[0]?.['initialCwd']).toBeUndefined();
-      expect(escaped.bridge.changeSessionCwd).toHaveBeenCalledTimes(0);
+      expect(resUntrusted.kind).toBe('restored');
+      const untrustedCalls =
+        action === 'load' ? untrusted.loadCalls : untrusted.resumeCalls;
+      expect(untrustedCalls[0]?.['initialCwd']).toBeUndefined();
+      expect(untrusted.bridge.changeSessionCwd).toHaveBeenCalledTimes(0);
+
+      // Sidecars pointing into default/custom managed worktree roots, foreign
+      // projectRoot, or symlinks escaping the workspace are all ignored.
+      const outside = path.join(root, 'outside');
+      const defaultWt = path.join(workspaceDir, '.qwen', 'worktrees', 'wt1');
+      const customWt = path.join(workspaceDir, '.worktrees', 'wt2');
+      await fs.mkdir(outside, { recursive: true });
+      await fs.mkdir(defaultWt, { recursive: true });
+      await fs.mkdir(customWt, { recursive: true });
+      const linkSub = path.join(workspaceDir, 'sessions', 'escape');
+      await fs.symlink(outside, linkSub, 'junction');
+      for (const candidate of [
+        { cwd: linkSub, projectRoot: workspaceDir },
+        { cwd: subdir, projectRoot: outside },
+        { cwd: defaultWt, projectRoot: workspaceDir },
+      ]) {
+        writeSessionCwdSidecar(
+          sessionCwdSidecarPath(chatsDir, SESSION_ID),
+          candidate.cwd,
+          candidate.projectRoot,
+        );
+        const ignored = createFakeBridge({ honorInitialCwd: true });
+        const resIgnored = await restoreSessionCore({
+          action,
+          runtime: makeRuntime(workspaceDir, ignored.bridge),
+          workspaceCwd: workspaceDir,
+          sessionId: SESSION_ID,
+          archiveCoordinator,
+          requestedSessionIdAdmission,
+          assertRuntimeGenerationOpen: undefined,
+          daemonLog: undefined,
+          materializeLiveConversationDirectory: undefined,
+          historyPageSize: undefined,
+          liveReplayMode: undefined,
+          compactedReplayMode: undefined,
+          clientId: 'client-ignored',
+          approvalMode: undefined,
+          restoreSource: {},
+          isCancelled: () => false,
+        });
+        expect(resIgnored.kind).toBe('restored');
+        const ignoredCalls =
+          action === 'load' ? ignored.loadCalls : ignored.resumeCalls;
+        expect(ignoredCalls[0]?.['initialCwd']).toBeUndefined();
+        expect(ignored.bridge.changeSessionCwd).toHaveBeenCalledTimes(0);
+      }
+
+      // Custom configured worktree.root excludes <ws>/<custom-root>/* too.
+      await fs.mkdir(path.join(workspaceDir, '.qwen'), { recursive: true });
+      await fs.writeFile(
+        path.join(workspaceDir, '.qwen', 'settings.json'),
+        JSON.stringify({ worktree: { root: '.worktrees' } }),
+      );
+      writeSessionCwdSidecar(
+        sessionCwdSidecarPath(chatsDir, SESSION_ID),
+        customWt,
+        workspaceDir,
+      );
+      const customWtBridge = createFakeBridge({ honorInitialCwd: true });
+      const resCustomWt = await restoreSessionCore({
+        action,
+        runtime: makeRuntime(workspaceDir, customWtBridge.bridge),
+        workspaceCwd: workspaceDir,
+        sessionId: SESSION_ID,
+        archiveCoordinator,
+        requestedSessionIdAdmission,
+        assertRuntimeGenerationOpen: undefined,
+        daemonLog: undefined,
+        materializeLiveConversationDirectory: undefined,
+        historyPageSize: undefined,
+        liveReplayMode: undefined,
+        compactedReplayMode: undefined,
+        clientId: 'client-custom-wt',
+        approvalMode: undefined,
+        restoreSource: {},
+        isCancelled: () => false,
+      });
+      expect(resCustomWt.kind).toBe('restored');
+      const customWtCalls =
+        action === 'load'
+          ? customWtBridge.loadCalls
+          : customWtBridge.resumeCalls;
+      expect(customWtCalls[0]?.['initialCwd']).toBeUndefined();
+      expect(customWtBridge.bridge.changeSessionCwd).toHaveBeenCalledTimes(0);
     },
   );
 });

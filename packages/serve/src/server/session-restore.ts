@@ -378,11 +378,15 @@ function resolveInitialSubdirectoryCwdForRestore({
     const realWorkspace = fs.realpathSync.native(workspaceCwd);
     const realProjectRoot = fs.realpathSync.native(sidecar.projectRoot);
     if (realProjectRoot !== realWorkspace) return undefined;
+    const parsedWorktreeRoot = readRuntimeWorktreeRoot(runtime);
     const realTarget = fs.realpathSync.native(sidecar.cwd);
     if (
       realTarget === realWorkspace ||
       !isWithinRoot(realTarget, realWorkspace) ||
-      isWithinRoot(realTarget, path.join(realWorkspace, '.qwen', 'worktrees'))
+      isWithinRoot(
+        realTarget,
+        path.join(realWorkspace, ...parsedWorktreeRoot.segments),
+      )
     ) {
       return undefined;
     }
@@ -1141,6 +1145,7 @@ export async function restoreSessionCore(options: {
           | undefined;
         if (
           initialCwd === undefined &&
+          !executionSandbox &&
           !isLiveConversation &&
           !isPart4AWorktreeRestore &&
           !hasWorktreeSidecarBeforeRestore
@@ -1574,6 +1579,7 @@ export async function restoreSessionForFollowUp(options: {
   materializeLiveConversationDirectory:
     | ((sessionId: string) => Promise<string>)
     | undefined;
+  executionSandbox?: ExecutionSandboxSettings;
 }): Promise<BridgeRestoredSession> {
   const result = await restoreSessionCore({
     action: 'resume',
@@ -1595,6 +1601,7 @@ export async function restoreSessionForFollowUp(options: {
     isCancelled: () => false,
     suppressWorktreeContextRestore: true,
     requireWorktreeOwnershipMarker: true,
+    executionSandbox: options.executionSandbox,
   });
   if (result.kind === 'cancelled') {
     throw new Error('Follow-up session restore was cancelled.');
@@ -1614,6 +1621,7 @@ export class SessionRestoreUnavailableError extends Error {
 export interface SubSessionWorktreeRestorerAppLocals {
   requestedSessionIdAdmission?: RequestedSessionIdAdmission;
   materializeLiveConversationDirectory?: (sessionId: string) => Promise<string>;
+  executionSandbox?: ExecutionSandboxSettings;
 }
 
 export function createSubSessionWorktreeRestorer(deps: {
@@ -1648,6 +1656,7 @@ export function createSubSessionWorktreeRestorer(deps: {
       daemonLog: deps.daemonLog,
       materializeLiveConversationDirectory:
         locals.materializeLiveConversationDirectory,
+      executionSandbox: locals.executionSandbox,
     });
   };
 }

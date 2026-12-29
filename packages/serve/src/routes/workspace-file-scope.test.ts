@@ -322,9 +322,12 @@ describe('scoped Files REST', () => {
     // Draft sessions stay pinned to workspace root.
     await read('list', '.', { ...scope, sessionId: 'draft' }).expect(403);
 
-    // Symlinked subdirectory outside workspace is rejected.
+    // Real directory outside workspace and symlinked subdirectory outside workspace are rejected.
     const outside = path.join(root, 'outside-dir');
     fs.mkdirSync(outside, { recursive: true });
+    Object.assign(snapshot, { effectiveCwd: outside });
+    await read('list', '.', { ...query, cwd: outside }).expect(403);
+
     const linkSub = path.join(workspaceCwd, 'sessions', 'escape-link');
     fs.symlinkSync(outside, linkSub, 'junction');
     Object.assign(snapshot, { effectiveCwd: linkSub });
