@@ -112,7 +112,6 @@ import {
 } from './App-ask-user-details';
 import {
   createRef,
-  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -786,7 +785,10 @@ import {
   navigateToDaemon,
 } from './config/daemon';
 import { Button } from './components/ui/button';
-import { Dialog, DialogContent, DialogTitle } from './components/ui/dialog';
+import {
+  ParentSubSessionOverview,
+  useParentSubSessionOverview,
+} from './App-parent-sub-session-overview';
 import { isDesktopShell, openExternalUrl } from './utils/externalOpen';
 import {
   installWebShellShadowStyles,
@@ -27085,56 +27087,18 @@ export function App({
       ? [...sessionTasks, ...subSessions.tasks, ...remoteRuns]
       : sessionTasks;
   }, [sessionTasks, subSessions.tasks, sessionAgentRuns.runs]);
-  const [parentOverview, setParentOverview] = useState<{
-    owner: ReturnType<typeof sessionOwnerGuard.capture>;
-    sessionId: string;
-    workspaceCwd: string;
-    trigger: HTMLButtonElement;
-  }>();
-  const parentOverviewCurrent =
-    !managedMode &&
-    connection.status === 'connected' &&
-    parentOverview?.owner.isCurrent() &&
-    parentOverview.sessionId === connection.sessionId &&
-    parentOverview.workspaceCwd === connection.workspaceCwd &&
-    (!lockedWorkspaceCwd || lockedWorkspaceCwd === parentOverview.workspaceCwd);
-  useEffect(() => {
-    if (parentOverview && !parentOverviewCurrent) setParentOverview(undefined);
-  }, [parentOverview, parentOverviewCurrent]);
-  const composerSubSessionFleet = useMemo(() => {
-    const { sessionId, workspaceCwd } = connection;
-    return {
-      ...subSessions.fleet,
-      onOpenPanel:
-        environmentPanelReachable &&
-        environmentPanelItems.includes('subSessions')
-          ? subSessions.fleet.onOpenPanel
-          : undefined,
-      onOpenOverview:
-        !managedMode &&
-        sessionId &&
-        workspaceCwd &&
-        connection.status === 'connected' &&
-        (!lockedWorkspaceCwd || lockedWorkspaceCwd === workspaceCwd) &&
-        subSessions.currentTasks
-          ? (trigger: HTMLButtonElement) =>
-              setParentOverview({
-                owner: sessionOwnerGuard.capture(),
-                sessionId,
-                workspaceCwd,
-                trigger,
-              })
-          : undefined,
-    };
-  }, [
-    connection,
-    environmentPanelItems,
-    environmentPanelReachable,
-    lockedWorkspaceCwd,
+  const parentOverview = useParentSubSessionOverview(
     managedMode,
-    sessionOwnerGuard,
-    subSessions,
-  ]);
+    lockedWorkspaceCwd,
+  );
+  const composerSubSessionFleet = {
+    ...subSessions.fleet,
+    onOpenPanel:
+      environmentPanelReachable && environmentPanelItems.includes('subSessions')
+        ? subSessions.fleet.onOpenPanel
+        : undefined,
+    onOpenOverview: subSessions.currentTasks && parentOverview.open,
+  };
   useEffect(() => {
     if (
       runFocusRequest &&
@@ -32049,46 +32013,15 @@ export function App({
                             />
                           )}
                         </div>
-                        {parentOverview && parentOverviewCurrent && (
-                          <Dialog open onOpenChange={() => setParentOverview(undefined)}>
-                            <DialogContent
-                              aria-describedby={undefined}
-                              showCloseButton={false}
-                              className="flex flex-col overflow-hidden sm:max-w-5xl"
-                              onCloseAutoFocus={(event) => {
-                                event.preventDefault();
-                                if (parentOverview.owner.isCurrent()) parentOverview.trigger.focus({ preventScroll: true });
-                              }}
-                            >
-                              <div className="flex items-center gap-3">
-                                <Button variant="outline" size="sm" onClick={() => setParentOverview(undefined)}>
-                                  {t('common.back')}
-                                </Button>
-                                <DialogTitle>{t('environment.subSessions')}</DialogTitle>
-                              </div>
-                              <Suspense fallback={null}>
-                                <SessionOverviewPanel
-                                  parentScope={{
-                                    sessionId: parentOverview.sessionId,
-                                    workspaceCwd: parentOverview.workspaceCwd,
-                                    tasks: subSessions.tasks,
-                                    refresh: () => setSubSessionTasksRefresh((n) => n + 1),
-                                  }}
-                                  workspaceCwd={lockedWorkspaceCwd}
-                                  includeOtherWorkspaces={!lockedWorkspaceCwd}
-                                  manageLiveState={false}
-                                  onOpenSession={(...args) => {
-                                    setParentOverview(undefined);
-                                    handleOpenSessionFromOverview(...args);
-                                  }}
-                                  onOpenSessionInPanel={(target) => {
-                                    setParentOverview(undefined);
-                                    openSubSessionInPanel(target);
-                                  }}
-                                />
-                              </Suspense>
-                            </DialogContent>
-                          </Dialog>
+                        {parentOverview.dialog && (
+                          <ParentSubSessionOverview
+                            {...parentOverview.dialog}
+                            tasks={subSessions.tasks}
+                            refresh={() => setSubSessionTasksRefresh((n) => n + 1)}
+                            workspaceCwd={lockedWorkspaceCwd}
+                            onOpenSession={handleOpenSessionFromOverview}
+                            onOpenSessionInPanel={openSubSessionInPanel}
+                          />
                         )}
                         {prBar}
                         {goalStagesWorkflow.inlineCardProps && (
