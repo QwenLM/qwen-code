@@ -290,7 +290,9 @@ function Panel({
               aria-label={
                 change.operation === 'switchBranch'
                   ? `${t('managed.gitRefs.switchTo')} ${change.name}`
-                  : undefined
+                  : change.operation === 'removeRemote'
+                    ? `${label} ${sanitizeControlChars(change.name)}`
+                    : undefined
               }
             >
               {label}
@@ -319,7 +321,9 @@ function Panel({
         >
           <AlertDialogTitle>
             {label}
-            {language === 'en' ? '?' : '？'}
+            {language === 'zh-CN' || language === 'zh-TW' || language === 'ja'
+              ? '？'
+              : '?'}
           </AlertDialogTitle>
           <AlertDialogDescription className="break-all">
             {sanitizeControlChars(change.name)}

@@ -911,7 +911,10 @@ describe('Managed workspace Git', () => {
         ([, init]) => JSON.parse(String(init?.body)).operation === 'status',
       ).length;
       hold = true;
-      await click('Re-check permission');
+      await act(async () => {
+        recheckButton.focus();
+        recheckButton.click();
+      });
       expect(button('Stage and commit')).toBeUndefined();
       expect(recheckButton.disabled).toBe(true);
       await act(async () =>
@@ -920,6 +923,9 @@ describe('Managed workspace Git', () => {
         ),
       );
       await vi.waitFor(() => expect(recheckButton.disabled).toBe(false));
+      await vi.waitFor(() =>
+        expect(document.activeElement).toBe(recheckButton),
+      );
       expect(button('Stage and commit')).toBeUndefined();
       expect(onClose).not.toHaveBeenCalled();
       expect(

@@ -304,70 +304,76 @@ function Checkout({
                     >
                       {sanitizeControlChars(preview.stagedPatch)}
                     </pre>
-                    <label>
-                      {t('managed.gitIndex.authorName')}
-                      <Input
-                        value={name}
-                        maxLength={128}
-                        aria-invalid={!validCommitName(name)}
-                        aria-describedby={`${helpId}-name`}
-                        onChange={(event) => {
-                          setDraft({
-                            name: event.target.value,
-                            email,
-                          });
-                          setConfirmed(false);
-                        }}
-                      />
+                    <div>
+                      <label>
+                        {t('managed.gitIndex.authorName')}
+                        <Input
+                          value={name}
+                          maxLength={128}
+                          aria-invalid={!validCommitName(name)}
+                          aria-describedby={`${helpId}-name`}
+                          onChange={(event) => {
+                            setDraft({
+                              name: event.target.value,
+                              email,
+                            });
+                            setConfirmed(false);
+                          }}
+                        />
+                      </label>
                       <p
                         id={`${helpId}-name`}
                         className="text-xs text-muted-foreground"
                       >
                         {t('managed.gitIndex.nameHelp')}
                       </p>
-                    </label>
-                    <label>
-                      {t('managed.gitIndex.email')}
-                      <Input
-                        type="email"
-                        value={email}
-                        maxLength={254}
-                        aria-invalid={!validCommitEmail(email)}
-                        aria-describedby={`${helpId}-email`}
-                        onChange={(event) => {
-                          setDraft({
-                            name,
-                            email: event.target.value,
-                          });
-                          setConfirmed(false);
-                        }}
-                      />
+                    </div>
+                    <div>
+                      <label>
+                        {t('managed.gitIndex.email')}
+                        <Input
+                          type="email"
+                          value={email}
+                          maxLength={254}
+                          aria-invalid={!validCommitEmail(email)}
+                          aria-describedby={`${helpId}-email`}
+                          onChange={(event) => {
+                            setDraft({
+                              name,
+                              email: event.target.value,
+                            });
+                            setConfirmed(false);
+                          }}
+                        />
+                      </label>
                       <p
                         id={`${helpId}-email`}
                         className="text-xs text-muted-foreground"
                       >
                         {t('managed.gitIndex.emailHelp')}
                       </p>
-                    </label>
-                    <label>
-                      {t('managed.gitIndex.message')}
-                      <Textarea
-                        value={message}
-                        maxLength={8192}
-                        aria-invalid={!validCommitMessage(message)}
-                        aria-describedby={`${helpId}-message`}
-                        onChange={(event) => {
-                          setMessage(event.target.value);
-                          setConfirmed(false);
-                        }}
-                      />
+                    </div>
+                    <div>
+                      <label>
+                        {t('managed.gitIndex.message')}
+                        <Textarea
+                          value={message}
+                          maxLength={8192}
+                          aria-invalid={!validCommitMessage(message)}
+                          aria-describedby={`${helpId}-message`}
+                          onChange={(event) => {
+                            setMessage(event.target.value);
+                            setConfirmed(false);
+                          }}
+                        />
+                      </label>
                       <p
                         id={`${helpId}-message`}
                         className="text-xs text-muted-foreground"
                       >
                         {t('managed.gitIndex.messageConfirmHelp')}
                       </p>
-                    </label>
+                    </div>
                     <label>
                       <input
                         type="checkbox"

@@ -168,6 +168,10 @@ function Repository({
   const [rechecking, setRechecking] = useState<'index' | 'refs' | null>(null);
   const recheckAbort = useRef<AbortController | null>(null);
   const focusAfterRecheck = useRef<'index' | 'refs' | null>(null);
+  const focusFailedRecheck = useRef<'index' | 'refs' | null>(null);
+  const recheckButtons = useRef<
+    Partial<Record<'index' | 'refs', HTMLButtonElement | null>>
+  >({});
   const indexTabRef = useRef<HTMLButtonElement>(null);
   const refsTabRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -177,6 +181,14 @@ function Repository({
     const tab = scope === 'index' ? indexTabRef.current : refsTabRef.current;
     if (tab && isFocusUnclaimed(tab.getRootNode())) tab.focus();
   }, [revokedScopes]);
+  useEffect(() => {
+    if (rechecking !== null) return;
+    const scope = focusFailedRecheck.current;
+    if (!scope) return;
+    focusFailedRecheck.current = null;
+    const button = recheckButtons.current[scope];
+    if (button && isFocusUnclaimed(button.getRootNode())) button.focus();
+  }, [rechecking]);
   useEffect(
     () => () => {
       recheckAbort.current?.abort();
@@ -188,6 +200,7 @@ function Repository({
     recheckAbort.current?.abort();
     const controller = new AbortController();
     recheckAbort.current = controller;
+    let recovered = false;
     setRechecking(scope);
     try {
       const reply =
@@ -200,7 +213,6 @@ function Repository({
               { ...target, operation: 'refs' },
               controller.signal,
             );
-      const expectedOperation = scope === 'index' ? 'preview' : 'refs';
       if (controller.signal.aborted || reply.data?.v !== 1) return;
       if (
         scope === 'index'
@@ -213,13 +225,16 @@ function Repository({
             !Array.isArray(reply.data.remotes)
       )
         return;
+      recovered = true;
       focusAfterRecheck.current = scope;
       setRevokedScopes((prev) => ({ ...prev, [scope]: false }));
     } catch {
       // Keep the local revoked marker until a probe actually succeeds.
     } finally {
-      if (!controller.signal.aborted)
+      if (!controller.signal.aborted) {
+        if (!recovered) focusFailedRecheck.current = scope;
         setRechecking((current) => (current === scope ? null : current));
+      }
     }
   }
   const [activated, setActivated] = useState({ index: false, refs: false });
@@ -452,8 +467,12 @@ function Repository({
               {t('managed.gitRevoked')}
             </p>
             <Button
+              ref={(element) => {
+                recheckButtons.current[scope] = element;
+              }}
               type="button"
               variant="outline"
+              aria-label={`${t('managed.gitRecheck')}: ${t(scope === 'index' ? 'managed.gitIndex' : 'managed.gitRefs')}`}
               disabled={rechecking !== null}
               onClick={() => void recheckScope(scope)}
             >

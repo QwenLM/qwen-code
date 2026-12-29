@@ -92,17 +92,17 @@ it.each(['Stage', 'Unstage'])(
   },
 );
 it.each([
-  ['.A', 'a@b'],
-  ['Alice,', 'a@b'],
-  ['Alice;', 'a@b'],
-  ['"Alice', 'a@b'],
-  ['A<', 'a@b'],
-  ['A\u202e', 'a@b'],
-  ['A', 'a..b@c'],
-  ['A', 'a@b@c'],
-  ['A'.repeat(129), 'a@b'],
-  ['A', 'a'.repeat(253) + '@b'],
-])('blocks invalid identity %#', async (name, email) => {
+  ['.A', 'a@b', 'name'],
+  ['Alice,', 'a@b', 'name'],
+  ['Alice;', 'a@b', 'name'],
+  ['"Alice', 'a@b', 'name'],
+  ['A<', 'a@b', 'name'],
+  ['A\u202e', 'a@b', 'name'],
+  ['A', 'a..b@c', 'email'],
+  ['A', 'a@b@c', 'email'],
+  ['A'.repeat(129), 'a@b', 'name'],
+  ['A', 'a'.repeat(253) + '@b', 'email'],
+])('blocks invalid identity %#', async (name, email, field) => {
   call.mockResolvedValueOnce({
     operation: 'preview',
     data: { ...data, identity: { name, email } },
@@ -121,25 +121,14 @@ it.each([
   const inputs = container.querySelectorAll<HTMLInputElement>(
     'label input:not([type=checkbox])',
   );
-  const expectedNameInvalid =
-    name.length > 128 ||
-    name !== name.trim() ||
-    name.startsWith('.') ||
-    name.endsWith('.') ||
-    /["'.,:;<>\\]/.test(name[0] + name.at(-1)) ||
-    !/^[^<>\p{Cc}\p{Cs}\p{Bidi_Control}]+$/u.test(name);
-  const expectedEmailInvalid =
-    email.length > 254 ||
-    !/^[a-z0-9_+%-]+(?:\.[a-z0-9_+%-]+)*@[a-z0-9-]+(?:\.[a-z0-9-]+)*$/i.test(
-      email,
-    );
   expect(inputs[0]?.getAttribute('aria-invalid')).toBe(
-    String(expectedNameInvalid),
+    String(field === 'name'),
   );
   expect(inputs[1]?.getAttribute('aria-invalid')).toBe(
-    String(expectedEmailInvalid),
+    String(field === 'email'),
   );
   expect(message.getAttribute('aria-invalid')).toBe('false');
+  expect(button('Commit staged changes').disabled).toBe(true);
   for (const input of [inputs[0], inputs[1]]) {
     const describedBy = input?.getAttribute('aria-describedby');
     expect(describedBy).toBeTruthy();
