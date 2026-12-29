@@ -236,7 +236,7 @@ describe('createChannelWorkerSupervisor', () => {
       attendanceKeys: ['a'.repeat(64)],
     });
     await vi.waitFor(() =>
-      expect(child.send).toHaveBeenCalledWith({
+      expect(child.send.mock.calls[1]?.[0]).toEqual({
         type: 'channel_loop_mcp_control_result',
         id: 'message',
         ok: true,
