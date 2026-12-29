@@ -308,6 +308,35 @@ export function sessionTabId(
   return `remote-session:${bytesToHex(sha256(identity))}`;
 }
 
+export function sessionTabIdForTask(
+  tabs: readonly ArtifactPanelTab[],
+  task: Pick<
+    Extract<ArtifactPanelTab, { kind: 'session' }>,
+    'sessionId' | 'workspaceCwd' | 'remote'
+  >,
+): string {
+  const existing = tabs.find(
+    (tab) =>
+      tab.kind === 'session' &&
+      tab.sessionId === task.sessionId &&
+      tab.workspaceCwd === task.workspaceCwd &&
+      (task.remote
+        ? tab.remote?.origin === task.remote.origin &&
+          tab.remote?.workspaceGeneration === task.remote.workspaceGeneration
+        : !tab.remote),
+  );
+  if (existing) return existing.id;
+  const base = sessionTabId(task);
+  if (!tabs.some((tab) => tab.id === base)) return base;
+  const identity = JSON.stringify([
+    task.remote?.origin ?? '',
+    task.workspaceCwd,
+    task.remote?.workspaceGeneration ?? '',
+    task.sessionId,
+  ]);
+  return `${base}:${bytesToHex(sha256(identity))}`;
+}
+
 /** The tabs a view locked to one workspace shows. */
 export function lockedWorkspaceTabs(
   tabs: ArtifactPanelTab[],
@@ -346,8 +375,14 @@ export function findComposerTaskTab(
             tab.remote?.workspaceGeneration === generation,
         );
       }
-      ids = [sessionTabId(task)];
-      break;
+      return tabs.find(
+        (tab) =>
+          (activeTabId === undefined || tab.id === activeTabId) &&
+          tab.kind === 'session' &&
+          !tab.remote &&
+          tab.sessionId === task.sessionId &&
+          tab.workspaceCwd === task.workspaceCwd,
+      );
     }
     case 'shell':
       ids = [`shell:${task.id}`, `background:${sourceSessionId}:${task.id}`];

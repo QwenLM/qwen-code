@@ -3463,6 +3463,22 @@ describe('GitHub PR comment activity', () => {
     expect(queryArg).toContain('isResolved');
     expect(queryArg).toContain('comments(first: 1)');
     expect(queryArg).toContain('pullRequestReview { state }');
+    expect(queryArg).toContain('headRefOid');
+    expect(queryArg).toMatch(
+      /timelineItems\(last: 20, itemTypes: \[REVIEW_REQUESTED_EVENT\]\)\s*\{\s*pageInfo \{ hasPreviousPage \}/,
+    );
+    expect(queryArg).toMatch(
+      /reviewRequests\(first: 20\)\s*\{\s*pageInfo \{ hasNextPage \}/,
+    );
+    expect(queryArg).toContain('requestedReviewer');
+    expect(queryArg).toMatch(
+      /latest: comments\(last: 1\) \{ nodes \{ id state \} \}/,
+    );
+    expect(queryArg).toContain('commit { oid }');
+    expect(queryArg).toMatch(
+      /latestOpinionatedReviews\(last: 20\)\s*\{\s*pageInfo \{ hasPreviousPage \}/,
+    );
+    expect(queryArg).not.toContain('pushedDate');
     expect(queryArg).not.toContain('reviews(last: 100)');
     expect(queryArg).not.toContain('comments(last: 100)');
     const overlongParseableTs = `2026-12-01T12:00:00.${'0'.repeat(58)}Z`;

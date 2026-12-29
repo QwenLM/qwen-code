@@ -1378,6 +1378,32 @@ button.livePendingSession:hover {
   --more-indent: 30px;
 }
 
+.sidebar:not([data-action-sheet])
+  .showAllSessions[data-web-shell-child-preview] {
+  min-height: 24px;
+  font-size: var(--web-shell-text-2xs, 11px);
+}
+
+.sidebar:not([data-action-sheet])
+  .showAllSessions[data-web-shell-child-preview]::after {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  direction: ltr;
+  margin-inline: 5px;
+  vertical-align: 0.25em;
+  border-inline-end: 1.5px solid;
+  border-block-end: 1.5px solid;
+  transform: rotate(45deg);
+}
+
+.sidebar:not([data-action-sheet])
+  .showAllSessions[data-web-shell-child-preview][aria-expanded='true']::after {
+  vertical-align: 0;
+  transform: rotate(225deg);
+}
+
 :where(.sessionTreeRow:not(.compactTreeRow))
   + .showAllSessions[data-web-shell-child-preview] {
   --more-indent: 44px;
@@ -1569,9 +1595,16 @@ button.livePendingSession:hover {
   font-size: var(--web-shell-text-xs, 12px);
 }
 
-.compactTreeRow.sessionTreeRow.runningSession {
+.compactTreeRow.sessionTreeRow.runningSession:not(.currentSession) {
   color: var(--sidebar-foreground);
+}
+
+.compactTreeRow.currentSession .sessionText {
   font-weight: 500;
+}
+
+.compactTreeRow:has(.sessionAttention) .sessionText {
+  font-weight: 600;
 }
 
 .compactTreeRow.sessionTreeRow::after,
