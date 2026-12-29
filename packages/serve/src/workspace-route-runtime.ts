@@ -941,15 +941,17 @@ export async function verifyOwnedManagedWorktree(
   if (markerOwner?.trim() !== sessionId) {
     return false;
   }
-  return verifyWorktreeRegistration(
-    runtime,
-    canonicalWorkspace,
-    candidateWorktreeReal,
-    precomputed,
+  return (
+    (await verifiedWorktreeGitDir(
+      runtime,
+      canonicalWorkspace,
+      candidateWorktreeReal,
+      precomputed,
+    )) !== null
   );
 }
 
-export async function verifyWorktreeRegistration(
+export async function verifiedWorktreeGitDir(
   runtime: WorkspaceRuntime,
   canonicalWorkspace: string,
   candidateWorktreeReal: string,
@@ -957,7 +959,7 @@ export async function verifyWorktreeRegistration(
     readonly workspaceCommonDir?: string | null;
     readonly candidateCommonDir?: string | null;
   },
-): Promise<boolean> {
+): Promise<string | null> {
   const [workspaceCommonDir, candidateCommonDir, candidateGitDir] =
     await Promise.all([
       precomputed?.workspaceCommonDir !== undefined
@@ -986,20 +988,20 @@ export async function verifyWorktreeRegistration(
     candidateGitDir === null ||
     candidateCommonDir !== workspaceCommonDir
   ) {
-    return false;
+    return null;
   }
 
   const metadataRoot = await fsPromises
     .realpath(path.join(workspaceCommonDir, 'worktrees'))
     .catch(() => null);
   if (metadataRoot === null || path.dirname(candidateGitDir) !== metadataRoot) {
-    return false;
+    return null;
   }
   const backpointer = await readBoundedRegularFile(
     path.join(candidateGitDir, 'gitdir'),
     4096,
   );
-  if (!backpointer?.trim()) return false;
+  if (!backpointer?.trim()) return null;
   const [actualGitFile, expectedGitFile] = await Promise.all([
     fsPromises
       .realpath(path.resolve(candidateGitDir, backpointer.trim()))
@@ -1008,11 +1010,9 @@ export async function verifyWorktreeRegistration(
       .realpath(path.join(candidateWorktreeReal, '.git'))
       .catch(() => null),
   ]);
-  return (
-    actualGitFile !== null &&
-    expectedGitFile !== null &&
-    actualGitFile === expectedGitFile
-  );
+  return actualGitFile !== null && actualGitFile === expectedGitFile
+    ? candidateGitDir
+    : null;
 }
 
 async function isLinkedWorktreeOrUnknown(cwd: string): Promise<boolean> {

@@ -11,6 +11,9 @@ import * as path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseGitWorktreeList } from '@qwen-code/qwen-code-core/utils/git-worktrees.js';
+import { InventoryBudget } from '../daemon-storage-inventory.js';
+import { matchesWorktreePath } from './workspace-worktree-preview.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
   createWorkspaceRegistry,
@@ -28,13 +31,17 @@ const sessions = vi.fn(
 );
 
 function mount(...siblings: WorkspaceRuntime[]) {
+  return request(createApp(createWorkspaceRegistry([runtime, ...siblings])));
+}
+
+function createApp(registry: ReturnType<typeof createWorkspaceRegistry>) {
   const app = express();
   registerWorkspaceQualifiedGitWorktreeRoutes(app, {
-    workspaceRegistry: createWorkspaceRegistry([runtime, ...siblings]),
+    workspaceRegistry: registry,
     sendBridgeError,
     mutate: () => (_req, _res, next) => next(),
   });
-  return request(app);
+  return app;
 }
 
 beforeEach(() => {
@@ -75,6 +82,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   sessions.mockReset();
   fs.rmSync(root, { recursive: true, force: true });
 });
@@ -99,6 +107,200 @@ function record(name: string, archived = false, removed = false) {
 }
 
 describe('workspace storage preview', () => {
+  it('selects only the subdirectory workspace even when a repo-top name matches', async () => {
+    const cwd = path.join(root, 'packages/app');
+    fs.mkdirSync(cwd, { recursive: true });
+    runtime = { ...runtime, workspaceCwd: cwd };
+    const app = mount();
+    const missing = await app.get(url + '?name=check').expect(200);
+    expect(missing.body).toMatchObject({
+      directory: 'missing',
+      bytes: null,
+      reviewBytes: null,
+      reasons: [],
+    });
+    target = path.join(cwd, '.qwen/worktrees/check');
+    execFileSync('git', ['worktree', 'add', '--detach', target], {
+      cwd,
+      env: runtime.env.effectiveEnv,
+      stdio: 'pipe',
+    });
+    fs.mkdirSync(path.join(target, 'dist'));
+    fs.writeFileSync(path.join(target, 'dist/data'), 'b'.repeat(8192));
+    const selected = await app.get(url + '?name=check').expect(200);
+    expect(selected.body).toMatchObject({
+      directory: 'present',
+      reviewBytes: 8192,
+      reasons: [],
+    });
+  });
+
+  it('matches only separator variants of Windows porcelain paths', () => {
+    const [entry] = parseGitWorktreeList(
+      'worktree C:/Repo/app/check\0detached\0\0',
+    );
+    const native = path.win32.join('C:/Repo/app', 'check');
+    expect(matchesWorktreePath(entry.path, native, path.win32.sep)).toBe(true);
+    for (const candidate of [
+      'D:/Repo/app/check',
+      'C:/Repo/app/Check',
+      'C:/Repo/app/check2',
+      'C:/Repo/app/other/../check',
+    ]) {
+      expect(matchesWorktreePath(candidate, native, path.win32.sep)).toBe(
+        false,
+      );
+    }
+    expect(matchesWorktreePath('/repo/a\\b', '/repo/a/b', path.posix.sep)).toBe(
+      false,
+    );
+  });
+
+  it('canonicalizes a contained default prefix and counts lexical history', async () => {
+    const parent = path.dirname(target);
+    const moved = path.join(root, 'inside');
+    fs.renameSync(parent, moved);
+    fs.symlinkSync(moved, parent, 'junction');
+    target += path.sep;
+    record('active');
+    const response = await mount()
+      .get(url + '?name=check')
+      .expect(200);
+    expect(response.body).toMatchObject({
+      directory: 'present',
+      history: { active: 1 },
+      reasons: ['active-binding'],
+      reviewBytes: null,
+    });
+    expect(response.body.bytes).toBeGreaterThan(4096);
+  });
+
+  it('rejects invalid roots and custom symlink prefixes without falling back', async () => {
+    fs.symlinkSync(path.dirname(target), path.join(root, 'custom'), 'junction');
+    for (const value of ['../escape', 'custom']) {
+      fs.writeFileSync(
+        path.join(root, '.qwen/settings.json'),
+        JSON.stringify({ worktree: { root: value } }),
+      );
+      const response = await mount()
+        .get(url + '?name=check')
+        .expect(400);
+      expect(response.body).toEqual({ code: 'invalid_worktree_root' });
+    }
+  });
+
+  it('does not treat an ordinary HEAD file as a bare repository', async () => {
+    fs.writeFileSync(path.join(target, 'dist/HEAD'), 'ordinary');
+    const response = await mount()
+      .get(url + '?name=check')
+      .expect(200);
+    expect(response.body.reviewBytes).toBe(4104);
+  });
+
+  it('does not follow a default root redirected to the parent workspace', async () => {
+    const cwd = path.join(root, 'app');
+    fs.mkdirSync(path.join(cwd, '.qwen'), { recursive: true });
+    fs.symlinkSync(
+      path.dirname(target),
+      path.join(cwd, '.qwen/worktrees'),
+      'junction',
+    );
+    runtime = { ...runtime, workspaceCwd: cwd };
+    const response = await mount()
+      .get(url + '?name=check')
+      .expect(200);
+    expect(response.body).toMatchObject({
+      directory: 'unknown',
+      dirty: null,
+      bytes: null,
+      reviewBytes: null,
+    });
+  });
+
+  it.each(['BISECT_LOG', 'modules'])(
+    'protects clean checkout with admin marker %s',
+    async (marker) => {
+      const gitDir = execFileSync('git', ['rev-parse', '--absolute-git-dir'], {
+        cwd: target,
+        encoding: 'utf8',
+        env: runtime.env.effectiveEnv,
+      }).trim();
+      if (marker === 'modules')
+        fs.mkdirSync(path.join(gitDir, 'modules', 'retained'), {
+          recursive: true,
+        });
+      else fs.writeFileSync(path.join(gitDir, marker), '# bisect');
+      const response = await mount()
+        .get(url + '?name=check')
+        .expect(200);
+      expect(response.body).toMatchObject({
+        dirty: false,
+        reasons: [
+          marker === 'modules' ? 'nested-repository' : 'operation-in-progress',
+        ],
+        reviewBytes: null,
+      });
+    },
+  );
+
+  it('stops before listing another runtime or inspecting a session when budget expires', async () => {
+    const registry = createWorkspaceRegistry([runtime]);
+    const app = request(createApp(registry));
+    const managed = registry.listManaged();
+    const stop = () =>
+      vi.spyOn(InventoryBudget.prototype, 'consume').mockReturnValue(false);
+    vi.spyOn(registry, 'listManaged').mockImplementationOnce(() => {
+      stop();
+      return managed;
+    });
+    const stopped = await app.get(url + '?name=check').expect(200);
+    expect(sessions).not.toHaveBeenCalled();
+    expect(stopped.body.reviewBytes).toBeNull();
+    vi.restoreAllMocks();
+    const read = vi.fn(() => ({ path: target }));
+    sessions.mockImplementationOnce(() => {
+      stop();
+      return [
+        {
+          sessionId: 'live',
+          get worktree() {
+            return read();
+          },
+        },
+      ];
+    });
+    const held = await app.get(url + '?name=check').expect(200);
+    expect(sessions).toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    expect(held.body.reviewBytes).toBeNull();
+  });
+
+  it('stops the live scan on a response close', async () => {
+    const app = express();
+    const read = vi.fn(() => ({ path: target }));
+    app.use((_req, res, next) => {
+      sessions.mockImplementationOnce(() => {
+        res.status(204).end();
+        res.emit('close');
+        return [
+          {
+            sessionId: 'live',
+            get worktree() {
+              return read();
+            },
+          },
+        ];
+      });
+      next();
+    });
+    app.use(createApp(createWorkspaceRegistry([runtime])));
+    await request(app)
+      .get(url + '?name=check')
+      .expect(204);
+    expect(sessions).toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it('measures only exclusive artifacts and suppresses the preview for hidden untracked changes', async () => {
     const dist = path.join(target, 'dist');
     fs.linkSync(path.join(target, '.gitignore'), path.join(dist, 'linked'));
@@ -112,11 +314,13 @@ describe('workspace storage preview', () => {
       reasons: [],
       reviewBytes: 4096,
     });
+    expect(clean.body.bytes).toBeGreaterThan(clean.body.reviewBytes);
     execFileSync('git', ['config', 'status.showUntrackedFiles', 'no'], {
       cwd: root,
     });
     fs.writeFileSync(path.join(target, 'new'), 'dirty');
     const dirty = await app.get(url + '?name=check').expect(200);
+    expect(dirty.body.bytes).toBe(clean.body.bytes + 5);
     expect(dirty.body).toMatchObject({
       dirty: true,
       reasons: ['dirty'],
@@ -125,6 +329,18 @@ describe('workspace storage preview', () => {
     expect(fs.readFileSync(path.join(dist, 'data'), 'utf8')).toBe(
       'a'.repeat(4096),
     );
+  });
+
+  it('treats mixed-case Git metadata as a blocker without folding checkout identity', async () => {
+    fs.mkdirSync(path.join(target, 'dist/.GIT'));
+    const response = await mount()
+      .get(url + '?name=check')
+      .expect(200);
+    expect(response.body).toMatchObject({
+      reasons: ['unknown'],
+      bytes: null,
+      reviewBytes: null,
+    });
   });
 
   it('withholds the estimate for a bare repository in ignored output', async () => {
@@ -143,28 +359,41 @@ describe('workspace storage preview', () => {
     });
   });
 
-  it('does not count committed build outputs as disposable', async () => {
-    const git = (...args: string[]) =>
-      execFileSync('git', args, { cwd: target, env: runtime.env.effectiveEnv });
-    git('add', '-f', 'dist/data');
-    git(
-      '-c',
-      'user.name=Fixture',
-      '-c',
-      'user.email=c1@example.invalid',
-      'commit',
-      '-m',
-      'tracked',
-    );
-    const response = await mount()
-      .get(url + '?name=check')
-      .expect(200);
-    expect(response.body).toMatchObject({
-      dirty: false,
-      reasons: ['tracked-artifacts'],
-      reviewBytes: null,
-    });
-  });
+  it.each([
+    [0, 'dist'],
+    [4096, 'dist'],
+    [4096, 'Dist'],
+  ] as const)(
+    'does not count committed build outputs (%i bytes under %s) as disposable',
+    async (size, dir) => {
+      fs.truncateSync(path.join(target, 'dist/data'), size);
+      const git = (...args: string[]) =>
+        execFileSync('git', args, {
+          cwd: target,
+          env: runtime.env.effectiveEnv,
+        });
+      if (dir === 'Dist')
+        fs.renameSync(path.join(target, 'dist'), path.join(target, dir));
+      git('add', '-f', `${dir}/data`);
+      git(
+        '-c',
+        'user.name=Fixture',
+        '-c',
+        'user.email=c1@example.invalid',
+        'commit',
+        '-m',
+        'tracked',
+      );
+      const response = await mount()
+        .get(url + '?name=check')
+        .expect(200);
+      expect(response.body).toMatchObject({
+        dirty: false,
+        reasons: ['tracked-artifacts'],
+        reviewBytes: null,
+      });
+    },
+  );
 
   it('blocks registered descendants and never scans unregistered directories', async () => {
     const sibling = {
@@ -200,6 +429,7 @@ describe('workspace storage preview', () => {
     expect(response.body).toMatchObject({
       history: { removed: 1, active: 0, archived: 0 },
       directory: 'missing',
+      reasons: [],
       bytes: null,
       reviewBytes: null,
     });
@@ -245,9 +475,13 @@ describe('workspace storage preview', () => {
     await app.get(url + '?name=..%2Foutside').expect(400);
     await app.get(url + '?name=a&name=b').expect(400);
     await app.get(url.replace('selected', 'other') + '?name=check').expect(400);
-    fs.symlinkSync(root, path.join(path.dirname(target), 'other'), 'junction');
+    target = path.join(path.dirname(target), 'other');
+    record('linked');
+    fs.symlinkSync(root, target, 'junction');
     const linked = await app.get(url + '?name=other').expect(200);
     expect(linked.body).toMatchObject({
+      history: { active: 1 },
+      reasons: ['active-binding', 'unknown'],
       directory: 'unknown',
       bytes: null,
       reviewBytes: null,

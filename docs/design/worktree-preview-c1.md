@@ -14,6 +14,10 @@ Reuse `daemon-storage-inventory.ts` traversal and artifact names. Limit the quer
 
 `history` counts only the selected workspace’s records. Another registered workspace under the repository blocks the estimate without exposing sibling paths. A tracked artifact suppresses the entire estimate. `bytes` and `reviewBytes` use `null` for unavailable evidence, not zero. `directory` distinguishes `present`, `missing` and `unknown`; `dirty` is nullable. These are observations, not retention eligibility.
 
+Resolve the root relative to the selected workspace, not its enclosing Git repository. Accept a canonical default prefix only inside that workspace, never a linked leaf or custom symlink prefix. Reject invalid settings with `400 invalid_worktree_root`. Compare Windows Git separators without folding case or treating POSIX backslashes as separators.
+
+Every observation includes `reasons`. `active-binding` and `shared` describe history; `reused-path` requires a directory at a previously removed path. `in-use`, `registered-workspace`, `shared-root`, `locked` (including temporary locks), `dirty`, `operation-in-progress`, `nested-repository` (including a retained admin `modules` path), `tracked-artifacts` and `unknown` also suppress the estimate. Missing directories return history reasons only. An empty list is not permission to remove anything. Detached commit reachability and force-removal decisions belong to removal checks, not checkout artifact measurement.
+
 ## Acceptance and open questions
 
 Test real linked checkouts in disposable repositories, history without disk, dirty, shared and live protection, unknowns, budget exhaustion, invalid names and workspace isolation. Ordinary lists must not trigger measurement. No open rollout decisions; broader storage scans are separate work.

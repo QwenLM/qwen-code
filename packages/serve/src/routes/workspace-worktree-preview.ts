@@ -17,12 +17,14 @@ import {
   NO_EXEC_CONFIG,
 } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import { isSubpath } from '@qwen-code/qwen-code-core/utils/paths.js';
+import { InvalidWorktreeRootError } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import {
   DEFAULT_STORAGE_INVENTORY_MAX_DEPTH,
   DEFAULT_STORAGE_INVENTORY_MAX_DURATION_MS,
   DEFAULT_STORAGE_INVENTORY_MAX_ENTRIES,
   InventoryBudget,
   measureWorktreePreview,
+  RECLAIMABLE_WORKTREE_DIRS,
 } from '../daemon-storage-inventory.js';
 import {
   readRuntimeWorktreeRoot,
@@ -35,7 +37,7 @@ import type {
 import {
   resolveTrustedRuntime,
   sendGenerationClosedError,
-  verifyWorktreeRegistration,
+  verifiedWorktreeGitDir,
 } from '../workspace-route-runtime.js';
 import {
   runWithWorkspaceRuntimeStorage,
@@ -43,9 +45,20 @@ import {
 } from '../workspace-runtime-storage.js';
 import { applyReadHeaders } from './workspace-file-read.js';
 
+export function matchesWorktreePath(
+  candidate: string,
+  target: string,
+  separator = path.sep,
+): boolean {
+  return (
+    (separator === '\\' ? candidate.replaceAll('/', '\\') : candidate) ===
+    target
+  );
+}
+
 async function readHistory(
   runtime: WorkspaceRuntime,
-  target: string,
+  targets: ReadonlySet<string>,
   budget: InventoryBudget,
 ) {
   const counts = { active: 0, archived: 0, removed: 0 };
@@ -62,7 +75,7 @@ async function readHistory(
         if (record.state !== 'valid') return null;
         const session = record.session;
         if (!path.isAbsolute(session.worktreePath)) return null;
-        if (path.normalize(session.worktreePath) !== target) continue;
+        if (!targets.has(path.resolve(session.worktreePath))) continue;
         if (session.worktreeRemoved) counts.removed++;
         else if (index === 0) counts.active++;
         else counts.archived++;
@@ -97,45 +110,107 @@ async function preview(
   const base = findGitRoot(runtime.workspaceCwd);
   if (!base) return null;
   const repo = await realpath(base);
+  const workspace = await realpath(runtime.workspaceCwd);
+  const parsed = readRuntimeWorktreeRoot(runtime);
   const root = resolveContainedWorktreeRoot(
-    repo,
-    readRuntimeWorktreeRoot(runtime),
+    workspace,
+    parsed,
+    path.join(repo, '.git'),
   );
-  const target = path.join(root, name);
-  const history = await readHistory(runtime, target, budget);
+  const canonical = await realpath(root).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return root;
+      throw error;
+    },
+  );
+  const target = path.join(canonical, name);
+  const lexical = path.join(root, name);
+  const history = await readHistory(
+    runtime,
+    new Set([
+      target,
+      lexical,
+      path.join(runtime.workspaceCwd, ...parsed.segments, name),
+    ]),
+    budget,
+  );
+  const reasons = new Set<string>();
+  if (!history) reasons.add('unknown');
+  else {
+    if (history.active + history.archived > 1) reasons.add('shared');
+    if (history.active) reasons.add('active-binding');
+  }
   const result = { history, dirty: null, bytes: null, reviewBytes: null };
-  const stat = await lstat(target).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return null;
-    throw error;
+  const unknown = (directory = 'unknown') => ({
+    ...result,
+    directory,
+    reasons: [...reasons.add('unknown')],
   });
-  if (!stat) return { ...result, directory: 'missing' };
-  if (!stat.isDirectory() || (await realpath(target)) !== target) return null;
+  if (
+    canonical === workspace ||
+    !isSubpath(workspace, canonical) ||
+    isSubpath(path.join(workspace, '.git'), canonical)
+  )
+    return unknown();
+  const stat = await lstat(target).catch((error: NodeJS.ErrnoException) =>
+    error.code === 'ENOENT' ? null : undefined,
+  );
+  if (stat === null)
+    return { ...result, directory: 'missing', reasons: [...reasons] };
+  if (
+    !stat?.isDirectory() ||
+    (await realpath(target).catch(() => null)) !== target
+  )
+    return unknown();
+  if (history?.removed) reasons.add('reused-path');
   const present = { ...result, directory: 'present' };
-  if (!budget.canContinue()) return { ...present, reasons: ['unknown'] };
+  if (!budget.canContinue()) return unknown('present');
   const env = runtime.env.effectiveEnv;
   const entries = await listGitWorktrees(runtime.workspaceCwd, env).catch(
     () => [],
   );
-  const entry = entries.find((item) => item.path === target);
+  const entry = entries.find(
+    (item) =>
+      matchesWorktreePath(item.path, target) ||
+      matchesWorktreePath(item.path, lexical),
+  );
   if (
     !entry ||
     entry.isMain ||
     entry.bare ||
     entry.prunable !== undefined ||
     !budget.canContinue() ||
-    !(await lstat(path.join(target, '.git')).catch(() => null))?.isFile() ||
-    !(await verifyWorktreeRegistration(runtime, runtime.workspaceCwd, target))
+    !(await lstat(path.join(target, '.git')).catch(() => null))?.isFile()
   ) {
-    return { ...present, reasons: ['unknown'] };
+    return unknown('present');
   }
-  const reasons = new Set<string>();
-  if (!history) reasons.add('unknown');
-  else {
-    if (history.active + history.archived > 1) reasons.add('shared');
-    if (history.active) reasons.add('active-binding');
-    if (history.removed) reasons.add('reused-path');
-  }
+  const gitDir = await verifiedWorktreeGitDir(runtime, workspace, target);
+  if (!gitDir) return unknown('present');
   if (entry.locked !== undefined) reasons.add('locked');
+  // Full Git status reads the entire stash log. Probe only this checkout's metadata.
+  for (const marker of [
+    'modules',
+    'rebase-merge',
+    'rebase-apply',
+    'sequencer',
+    'MERGE_HEAD',
+    'CHERRY_PICK_HEAD',
+    'REVERT_HEAD',
+    'BISECT_LOG',
+    'BISECT_START',
+    'MERGE_AUTOSTASH',
+  ]) {
+    if (!budget.consume()) return unknown('present');
+    try {
+      await lstat(path.join(gitDir, marker));
+      reasons.add(
+        marker === 'modules' ? 'nested-repository' : 'operation-in-progress',
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        reasons.add('unknown');
+    }
+  }
   for (const workspace of registry.listAllEntries()) {
     if (!budget.consume()) break;
     const cwd = await realpath(workspace.workspaceCwd).catch(() => null);
@@ -169,7 +244,7 @@ async function preview(
   if (dirty) reasons.add('dirty');
   const measured = await measureWorktreePreview(target, stat, budget);
   if (!measured) reasons.add('unknown');
-  if (measured?.reclaimableBytes && !reasons.size) {
+  if (measured && !reasons.size) {
     const tracked = await streamGitRecords(
       target,
       [
@@ -178,8 +253,10 @@ async function preview(
         'ls-files',
         '-z',
         '--',
-        ':(glob)**/dist/**',
-        ':(glob)**/node_modules/**',
+        ...Array.from(
+          RECLAIMABLE_WORKTREE_DIRS,
+          (dir) => `:(icase,glob)**/${dir}/**`,
+        ),
       ],
       () => true,
       env,
@@ -225,9 +302,15 @@ export function registerWorktreePreview(
         runtime.generationGuard?.assertOpen();
         const report = await runWithWorkspaceRuntimeStorage(runtime, () =>
           preview(runtime, registry, name, controller.signal, countLive),
-        ).catch(() => null);
+        ).catch((error: unknown) =>
+          error instanceof InvalidWorktreeRootError ? error : null,
+        );
         if (controller.signal.aborted) return;
         runtime.generationGuard?.assertOpen();
+        if (report instanceof InvalidWorktreeRootError) {
+          res.status(400).json({ code: 'invalid_worktree_root' });
+          return;
+        }
         res.json({
           v: 1,
           name,

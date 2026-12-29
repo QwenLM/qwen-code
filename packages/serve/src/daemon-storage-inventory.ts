@@ -29,7 +29,7 @@ export const STORAGE_INVENTORY_TOP_LEVEL_DIRS = [
   'daemon',
 ] as const;
 
-const RECLAIMABLE_WORKTREE_DIRS: ReadonlySet<string> = new Set([
+export const RECLAIMABLE_WORKTREE_DIRS: ReadonlySet<string> = new Set([
   'node_modules',
   'dist',
 ]);
@@ -188,6 +188,9 @@ async function measureSubtree(
       const entries = preview
         ? await opendir(current.dir)
         : await readdir(current.dir, { withFileTypes: true });
+      let hasHead = false;
+      let hasObjects = false;
+      let hasRefs = false;
       for await (const entry of entries) {
         if (!budget.consume()) break outer;
         const entryPath = path.join(current.dir, entry.name);
@@ -198,14 +201,22 @@ async function measureSubtree(
           if (preview) budget.truncated = true;
           continue;
         }
-        if (
-          preview &&
-          (stat.dev !== rootStat.dev ||
-            (current.depth > 0 &&
-              (entry.name === '.git' || entry.name === 'HEAD')))
-        ) {
-          budget.truncated = true;
-          break outer;
+        if (preview) {
+          const marker = entry.name.toLowerCase();
+          hasHead ||= marker === 'head';
+          hasObjects ||=
+            marker === 'objects' &&
+            (stat.isDirectory() || stat.isSymbolicLink());
+          hasRefs ||=
+            marker === 'refs' && (stat.isDirectory() || stat.isSymbolicLink());
+          if (
+            stat.dev !== rootStat.dev ||
+            (current.depth > 0 && marker === '.git') ||
+            (hasHead && hasObjects && hasRefs)
+          ) {
+            budget.truncated = true;
+            break outer;
+          }
         }
         if (stat.isSymbolicLink()) continue;
         if (stat.isDirectory()) {
