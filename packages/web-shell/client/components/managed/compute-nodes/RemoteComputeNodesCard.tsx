@@ -400,6 +400,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       abortRef.current = controller;
       let timedOut = false;
       const timeoutTimer = window.setTimeout(() => {
+        if (abortRef.current !== controller) return;
         timedOut = true;
         controller.abort();
       }, NODE_LOAD_TIMEOUT_MS);
@@ -414,6 +415,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           signal: controller.signal,
         });
         if (
+          abortRef.current !== controller ||
           (controller.signal.aborted && !timedOut) ||
           mutationVersionRef.current !== mutationVersion
         )
@@ -470,6 +472,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         }
       } catch (failure) {
         if (
+          abortRef.current !== controller ||
           (controller.signal.aborted && !timedOut) ||
           mutationVersionRef.current !== mutationVersion
         )
@@ -506,7 +509,11 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         }
       } finally {
         window.clearTimeout(timeoutTimer);
-        if (!controller.signal.aborted || timedOut) setLoading(false);
+        if (
+          abortRef.current === controller &&
+          (!controller.signal.aborted || timedOut)
+        )
+          setLoading(false);
       }
     },
     [client, copy, alwaysVisible, fleetOnly, pruneExpiredReports],
