@@ -16,20 +16,33 @@ describe('Managed file reference snapshots', () => {
   let provider: ManagedAgentProvider;
   let revision: string;
   const text = '\uFEFF你好\r\nexact bytes';
-  function Probe({ cwd = '.', session = 'new' }) {
+  function Probe({
+    cwd = '.',
+    session = 'new',
+    filesSupported,
+  }: {
+    cwd?: string;
+    session?: string;
+    filesSupported?: boolean;
+  }) {
     current = useManagedFileReferences(
       provider,
       'client',
       {
         workspaceId: 'workspace',
         cwdRelative: cwd,
+        filesSupported,
       },
       session,
     );
     return null;
   }
-  async function render(cwd = '.', session = 'new') {
-    await act(async () => root.render(<Probe cwd={cwd} session={session} />));
+  async function render(cwd = '.', session = 'new', filesSupported?: boolean) {
+    await act(async () =>
+      root.render(
+        <Probe cwd={cwd} session={session} filesSupported={filesSupported} />,
+      ),
+    );
   }
   beforeEach(async () => {
     vi.stubGlobal('crypto', webcrypto);
@@ -102,6 +115,25 @@ describe('Managed file reference snapshots', () => {
     await render('other');
     act(() => actions.onFileReferenceDiscarded!());
     expect(current.error).toBeUndefined();
+  });
+
+  it('does not probe or expose actions when the workspace reports filesSupported false', async () => {
+    await render('.', 'new', false);
+    expect(provider.workspaceFiles!.query).not.toHaveBeenCalled();
+    expect(current.actions).toBeUndefined();
+    expect(current.error).toBeUndefined();
+  });
+
+  it('stops actions when filesSupported flips to false and re-probes when it returns', async () => {
+    await render('.', 'new', true);
+    expect(provider.workspaceFiles!.query).toHaveBeenCalledTimes(1);
+    expect(current.actions).toBeDefined();
+    await render('.', 'new', false);
+    expect(current.actions).toBeUndefined();
+    expect(provider.workspaceFiles!.query).toHaveBeenCalledTimes(1);
+    await render('.', 'new', true);
+    expect(provider.workspaceFiles!.query).toHaveBeenCalledTimes(2);
+    expect(current.actions).toBeDefined();
   });
 
   it('treats an unsupported file-access capability as absent actions, not an error', async () => {

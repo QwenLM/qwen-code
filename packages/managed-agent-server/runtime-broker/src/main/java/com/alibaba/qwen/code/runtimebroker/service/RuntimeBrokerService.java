@@ -376,6 +376,12 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         return harnessLifecycle.retireStorageBinding(tenantId, storageId, operationId, bindingId, generation);
     }
 
+    public Long registeredLocalPid(String requestId, String handleJson) { return provisioner.registeredLocalPid(requestId, handleJson); }
+
+    public boolean isIdleBinding(String tenantId, String bindingId, long generation) { return harnessLifecycle.idleBinding(tenantId, bindingId, generation) != null; }
+
+    public CompletionStage<Boolean> releaseIdleBinding(String tenantId, String bindingId, long generation) { return harnessLifecycle.releaseIdleBinding(tenantId, bindingId, generation); }
+
     public CompletionStage<RuntimeBindingRecord> warm(String harnessSessionId) {
         return warm(harnessSessionId, null);
     }
@@ -447,7 +453,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     throw unavailable("managed_mcp_owner_unavailable", "The selected MCP Runtime is not alive.");
                 }
                 bindingRepository.requireHarnessAdmission(current.getRequest(), scope, harnessId, null);
-                return bindingRegistry.handoffDeployment(() -> transport.mcpDefinitions(current));
+                return bindingRegistry.handoffDeployment(() ->
+                        bindingRegistry.dispatchControl(current, () -> transport.mcpDefinitions(current)));
             });
         });
     }
@@ -525,8 +532,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             bindingRegistry.requireExtensionAccess(recovery, original.getRequest(), scope, harnessId);
             return observeExtensionOwner(original).thenCompose(ignored -> {
                 requireExtensionOwner(original, recovery);
-                return bindingRegistry.handoffDeployment(!recovery,
-                        () -> transport.extensionControl(original, harnessId, immutable));
+                return bindingRegistry.handoffDeployment(!recovery, () ->
+                        bindingRegistry.dispatchControl(original,
+                                () -> transport.extensionControl(original, harnessId, immutable)));
             }).thenApply(result -> {
                 requireExtensionOwner(original, recovery);
                 return Map.of("protocolVersion", 1, "harnessSessionId", harnessId,
@@ -874,13 +882,13 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     CompletionStage<Object> result;
                     try {
                         bindingRegistry.requireUsableLease(context);
-                        result = bindingRegistry.handoffDeployment(!recovery, () -> mapFailure(safeStage(() ->
-                                transport.control(context.lease(),
-                                        authority == null && context.session().getScope().getLifecycleAuthority() == null ? context.session()
-                                                : new RuntimeSession(context.session().getHarnessSessionId(), context.session().getRuntimeSessionId(),
-                                                        context.session().getTurnKind(), context.session().getScope().withLifecycleAuthority(authority)), immutable)),
-                                "runtime_control_failed",
-                                "Runtime control operation failed"));
+                        result = bindingRegistry.handoffDeployment(!recovery, () -> mapFailure(
+                                bindingRegistry.dispatchControl(context.binding(), () ->
+                                        transport.control(context.lease(),
+                                                authority == null && context.session().getScope().getLifecycleAuthority() == null ? context.session()
+                                                        : new RuntimeSession(context.session().getHarnessSessionId(), context.session().getRuntimeSessionId(),
+                                                                context.session().getTurnKind(), context.session().getScope().withLifecycleAuthority(authority)), immutable)),
+                                "runtime_control_failed", "Runtime control operation failed"));
                     } catch (RuntimeException | Error failure) {
                         if (fenced) {
                             context.endControl();
@@ -1615,16 +1623,10 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         context.lock();
         try {
             bindingRegistry.requireReadySessionRecord(context);
-            Map<String, Object> safeReference = immutableMap(reference,
-                    "reference");
+            Map<String, Object> safeReference = immutableMap(reference, "reference");
             RuntimeBrokerSupport.requireConfinedExecutionReference(context.session().getScope(), safeReference, dispatch);
-            String referenceSessionId = referenceString(safeReference,
-                    "sessionId");
-            if (!context.session().getRuntimeSessionId().equals(
-                    referenceSessionId)) {
-                throw invalid("runtime_reference_invalid",
-                        "reference sessionId does not match the Runtime "
-                                + "Session");
+            if (!context.session().getRuntimeSessionId().equals(referenceString(safeReference, "sessionId"))) {
+                throw invalid("runtime_reference_invalid", "reference sessionId does not match the Runtime Session");
             }
             ToolExecutionRecord candidate = ToolExecutionRecord.prepared(
                     nextExecutionId(), idempotencyKey,

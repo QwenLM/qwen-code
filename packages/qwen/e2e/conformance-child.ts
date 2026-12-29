@@ -22,6 +22,7 @@ import {
   SERVE_STATUS_EXT_METHODS,
   SKIP_RETRY_DELAY_EXT_METHOD,
   TURN_SKILL_LEASE_METHOD,
+  WORKFLOW_ANCESTOR_TRUST_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import type { ChildUnderTest } from '@qwen-code/acp-protocol/conformance/child-under-test.js';
 import { fakeProviderSettings, qwen } from './helpers/run-qwen.js';
@@ -58,6 +59,7 @@ const child: ChildUnderTest = {
       name: 'Bash',
       input: { command: input.command, run_in_background: true },
     }),
+    promptLater: (input) => ({ name: 'CronCreate', input: { ...input } }),
   },
   unsupported: {
     capabilities: {
@@ -81,10 +83,23 @@ const child: ChildUnderTest = {
       [SERVE_STATUS_EXT_METHODS.sessionMessageGroups]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionMessagesDelete]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionBranch]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionTitleSuggest]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionTitleSuggestCancel]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionChapterTitle]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionGenerationStart]:
+        'only answers side questions yet',
+      [SERVE_CONTROL_EXT_METHODS.workspaceGenerationStart]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.workspaceGenerationCancel]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionSideTask]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.retryVideoDownload]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionWorkflowTaskAction]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow]: NOT_YET,
     },
     childToDaemonRequests: {
       [MID_TURN_GOAL_HANDOFF_METHOD]: NOT_YET,
       [PUBLISH_VIDEO_ARTIFACT_METHOD]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.createCurrentSessionScheduledTask]: NOT_YET,
+      [WORKFLOW_ANCESTOR_TRUST_METHOD]: NOT_YET,
     },
     childToDaemonNotifications: {
       [CHILD_NOTIFICATIONS.promptSuggestion]: NOT_YET,
@@ -92,6 +107,7 @@ const child: ChildUnderTest = {
       [CHILD_NOTIFICATIONS.recordingDegraded]: NOT_YET,
       [CHILD_NOTIFICATIONS.terminalSequence]: NOT_YET,
       [CHILD_NOTIFICATIONS.mcpBudgetEvent]: NOT_YET,
+      [CHILD_NOTIFICATIONS.workspaceGenerationEvent]: NOT_YET,
       [RETRY_STATUS_NOTIFICATION_METHOD]:
         'upstream harness does not emit RetryAttempt/api_retry on initial HTTP 429 retries yet',
       [MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD]: NOT_YET,

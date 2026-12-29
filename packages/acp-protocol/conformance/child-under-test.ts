@@ -27,6 +27,12 @@ export interface Actions {
   /** Starts the shell command and ends the tool call while it still runs. */
   runInBackground: { command: string };
   generateVideo: { prompt: string };
+  /** Prompts the session at these times for as long as it is open. */
+  promptLater: { cron: string; prompt: string };
+  /** The same with a task that the daemon keeps for this session. */
+  scheduleTask: { cron: string; prompt: string };
+  /** Answers a request for a title, in a child that has a tool for that. */
+  giveTitle: { title: string };
 }
 
 export interface ToolCall {
@@ -54,7 +60,10 @@ export interface ChildUnderTest {
   launch(sandbox: {
     home: string;
     cwd: string;
-    /** Every model request must go here. Set up two models, for a switch. */
+    /**
+     * Every model request must go here. Set up two models, for a switch. The
+     * settings also have to allow workflows.
+     */
     modelBaseUrl: string;
     /** An OpenAI Videos service; `env` makes Node.js trust its certificate. */
     videoBaseUrl: string;

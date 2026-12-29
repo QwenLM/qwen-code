@@ -65,28 +65,45 @@ const NO_AK_INTEGRATION_WORKSPACES = new Set([
   'integrations/external-context-mem0',
 ]);
 
-// Workspaces whose changes fan out broadly across the monorepo (including
-// non-manifest consumers); keep full workspace unit tests when touched directly
-// or reached by production changes.
-const FULL_SUITE_TRIGGER_WORKSPACES = new Set(['packages/core']);
+function isDirectCoreSourceChange({ status, filename }) {
+  return (
+    (status === 'added' || status === 'modified') &&
+    /^packages\/core\/src\/.+\.[cm]?[jt]sx?$/.test(filename) &&
+    filename !== 'packages/core/src/index.ts' &&
+    !/\.d\.[cm]?ts$/.test(filename) &&
+    !/\/(?:__mocks__|__fixtures__|fixtures|__snapshots__|e2e)\//.test(filename)
+  );
+}
 
 // Audited non-manifest reverse runtime edges (consumer loads source directly
 // or tests cross-package contracts without a direct manifest dependency).
 // Note: packages/core is deliberately NOT listed here — the sole core test that
-// reads packages/web-shell is targeted via EXTRA_TARGETED_TESTS below so
+// reads packages/web-shell is targeted via CROSS_WORKSPACE_SCAN_TESTS below so
 // upstream packages (acp-bridge, acp-protocol, sdk-typescript, channels/*) do
-// not transitively trip FULL_SUITE_TRIGGER_WORKSPACES.
+// not transitively trigger the full Core suite.
 const EXTRA_REVERSE_EDGES = {
   'packages/web-shell': ['packages/cli', 'packages/serve'],
 };
 
-// Audited cross-package single-file unit tests executed when a workspace is in
-// the affected closure and the test's own workspace is not already running full.
-const EXTRA_TARGETED_TESTS = {
-  'packages/web-shell': [
-    'packages/core:src/managed-runtime/managed-event-envelope.test.ts',
-  ],
-};
+// Audited cross-package filesystem scanners, run as targeted single-file tests
+// when a workspace they scan is in the affected closure and their own workspace
+// is not already running full. The file selector force-runs a scanner only
+// inside a workspace CI already scoped, but a serve-only closure never scopes
+// packages/core and a cli-only one never scopes packages/serve, so these need
+// the extra-test channel. `workspaces: null` walks every workspace.
+const CROSS_WORKSPACE_SCAN_TESTS = [
+  {
+    spec: 'packages/core:src/managed-runtime/managed-event-envelope.test.ts',
+    workspaces: null,
+  },
+  {
+    // It also walks core and serve sources, but a closure holding either
+    // already scopes packages/serve. acp-bridge stays listed so the guard
+    // outlives serve's dependency on it.
+    spec: 'packages/serve:src/daemon-housekeeping.degradation.test.ts',
+    workspaces: ['packages/cli', 'packages/acp-bridge'],
+  },
+];
 
 // Non-`src/` test, E2E, and conformance directories owned by specific
 // workspaces.
@@ -246,16 +263,13 @@ function findOwningWorkspace(path, dirsBySpecificity) {
 function collectExtraTests(closure, affectedTestable, extraCandidates = []) {
   const runningFull = new Set(affectedTestable);
   const extras = new Set();
-  for (const dir of closure) {
-    for (const spec of EXTRA_TARGETED_TESTS[dir] ?? []) {
-      const ws = spec.slice(0, spec.indexOf(':'));
-      if (!runningFull.has(ws)) extras.add(spec);
-    }
+  const add = (spec) => {
+    if (!runningFull.has(spec.slice(0, spec.indexOf(':')))) extras.add(spec);
+  };
+  for (const { spec, workspaces } of CROSS_WORKSPACE_SCAN_TESTS) {
+    if (!workspaces || workspaces.some((dir) => closure.has(dir))) add(spec);
   }
-  for (const spec of extraCandidates) {
-    const ws = spec.slice(0, spec.indexOf(':'));
-    if (!runningFull.has(ws)) extras.add(spec);
-  }
+  for (const spec of extraCandidates) add(spec);
   return [...extras].sort();
 }
 
@@ -432,22 +446,19 @@ export function classifyPrTestScope(files, root) {
     }
   }
 
-  // If the closure reaches a foundation workspace like packages/core, keep the
-  // full unit suite (still benefiting from skipping CI meta-tests).
-  for (const fullTrigger of FULL_SUITE_TRIGGER_WORKSPACES) {
-    if (closure.has(fullTrigger)) {
-      return {
-        run_ci_meta_tests: runCiMetaTests,
-        affected_workspaces: [],
-        extra_tests: [],
-        skip_unit_tests: false,
-        skip_no_ak_integration: false,
-        unit_test_only: false,
-      };
-    }
+  // Core has consumers outside the manifest closure. Let the file selector
+  // inspect every testable workspace, so a missing selection also runs them all.
+  const reachesCore = closure.has('packages/core');
+  if (
+    reachesCore &&
+    (!codeFiles.every(isDirectCoreSourceChange) ||
+      !manifestsByDir.get('packages/core')?.scripts?.['test:ci'])
+  ) {
+    return { ...failClosed, run_ci_meta_tests: runCiMetaTests };
   }
 
-  const affectedTestable = [...closure]
+  const candidates = reachesCore ? manifestsByDir.keys() : closure;
+  const affectedTestable = [...candidates]
     .filter((dir) => Boolean(manifestsByDir.get(dir)?.scripts?.['test:ci']))
     .sort();
 
