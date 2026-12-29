@@ -11,6 +11,7 @@ import {
   hookRunsForIf,
 } from './hook-if-condition.js';
 import { HookEventName, HookType, type HookConfig } from './types.js';
+import type { ShellType } from '../utils/shell-utils.js';
 import {
   isShellCommandReadOnlyAST,
   isShellCommandReadOnlyASTInDirectory,
@@ -29,7 +30,10 @@ vi.mock('../utils/shellAstParser.js', async (importOriginal) => {
 });
 
 const root = '/repo';
-const runtime = { getProjectRoot: () => root };
+const runtime = {
+  getProjectRoot: () => root,
+  getShellType: () => 'bash' as const,
+};
 
 function runs(
   condition: string,
@@ -46,6 +50,44 @@ function runs(
 }
 
 describe('hookIfMatches', () => {
+  it.each<{ shellType: ShellType | null; matches: boolean }>([
+    { shellType: 'bash', matches: true },
+    { shellType: 'cmd', matches: false },
+    { shellType: 'powershell', matches: false },
+    { shellType: null, matches: false },
+  ])(
+    'matches a continued version query with shell type $shellType',
+    async ({ shellType, matches }) => {
+      for (const [condition, tool_name] of [
+        ['Bash(node -v)', 'run_shell_command'],
+        ['Monitor(node -v)', 'monitor'],
+      ] as const) {
+        const input = {
+          cwd: root,
+          tool_name,
+          tool_input: { command: 'node -v' },
+        };
+        const invocationRuntime = { ...runtime, getShellType: () => shellType };
+        expect(
+          await hookIfMatches(
+            condition,
+            HookEventName.PreToolUse,
+            input,
+            invocationRuntime,
+          ),
+        ).toBe(true);
+        expect(
+          await hookIfMatches(
+            condition,
+            HookEventName.PreToolUse,
+            { ...input, tool_input: { command: ['node \\', '-v'].join('\n') } },
+            invocationRuntime,
+          ),
+        ).toBe(matches);
+      }
+    },
+  );
+
   it('does not classify an unmatched shell command as allow or ask', async () => {
     expect(
       await runs('Bash(rm *)', 'run_shell_command', { command: 'git status' }),
@@ -157,9 +199,9 @@ describe('hookIfMatches', () => {
     ]) {
       expect(
         await runs(
-          'Bash(git *)',
+          'Bash(node -v)',
           'run_shell_command',
-          { command: 'git push' },
+          { command: ['node \\', '-v'].join('\n') },
           eventName,
         ),
       ).toBe(true);

@@ -31,9 +31,9 @@ import {
 import {
   buildPermissionCheckContext,
   evaluatePermissionRules,
+  scopeShellPermissionCheck,
 } from './permission-helpers.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
-import { getShellPermissionScope } from '../tools/file-read-permission.js';
 import {
   parseRule,
   SHELL_TOOL_NAMES,
@@ -222,13 +222,7 @@ export async function evaluatePermissionFlow(
     invocation.permissionAliases,
     invocation.mcpIdentity,
   );
-  let shellReadCheck: ShellReadCheck | null | undefined;
-  if (pmCtx.command !== undefined && SHELL_TOOL_NAMES.has(toolName)) {
-    pmCtx.cwd ??= targetDir;
-    const scope = getShellPermissionScope(config);
-    shellReadCheck = scope.canRead;
-    pmCtx.shellType = scope.shellType;
-  }
+  const shellReadCheck = scopeShellPermissionCheck(config, pmCtx, targetDir);
   const {
     finalPermission: ruled,
     pmForcedAsk,

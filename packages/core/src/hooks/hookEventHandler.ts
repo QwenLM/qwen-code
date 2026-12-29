@@ -11,6 +11,7 @@ import {
 } from '../extension/agent-plugins-v1/hooks.js';
 import { isShellResultDisplay } from '../utils/shell-result.js';
 import type { Config } from '../config/config.js';
+import { getShellPermissionScope } from '../tools/file-read-permission.js';
 import type { HookPlanner, HookEventContext } from './hookPlanner.js';
 import { getHookMatcherTarget } from './hookPlanner.js';
 import type { HookRunner } from './hookRunner.js';
@@ -1176,6 +1177,7 @@ export class HookEventHandler {
       }
       const conditionRuntime = {
         getProjectRoot: () => this.config.getProjectRoot(),
+        getShellType: () => getShellPermissionScope(this.config).shellType,
       };
       const runsForIf = (config: HookConfig, hookInput: HookInput) =>
         hookRunsForIf(config, eventName, hookInput, conditionRuntime);

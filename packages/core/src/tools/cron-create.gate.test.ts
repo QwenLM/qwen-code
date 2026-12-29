@@ -28,6 +28,7 @@ import { promptIdContext } from '../utils/promptIdContext.js';
 import type { PermissionCheckContext } from '../permissions/types.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
 import { buildPermissionCheckContext } from '../core/permission-helpers.js';
+import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 
 let tmpDir: string;
 
@@ -74,6 +75,7 @@ describe('CronCreateTool gate', () => {
 
   afterEach(async () => {
     config._scheduler.destroy();
+    vi.unstubAllEnvs();
     Storage.setRuntimeBaseDir(null);
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
@@ -149,13 +151,47 @@ describe('CronCreateTool gate', () => {
       tool = new CronCreateTool(config);
       const result = await tool.build(params).execute(signal());
       expect(result.error).toBeUndefined();
-      expect(evaluate).toHaveBeenCalledWith({
-        toolName: 'monitor',
-        command: './probe.sh',
-        cwd: tmpDir,
-      });
+      expect(evaluate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          toolName: 'monitor',
+          command: './probe.sh',
+          cwd: tmpDir,
+        }),
+        expect.any(Function),
+      );
     });
   });
+
+  it.each([ApprovalMode.DEFAULT, ApprovalMode.AUTO])(
+    'accepts a read-only workspace gate when a CronCreate rule allows the tool in %s mode',
+    async (mode) => {
+      vi.stubEnv('MSYSTEM', 'MINGW64');
+      await fs.writeFile(path.join(tmpDir, 'status.txt'), 'ready\n');
+      const pm = new PermissionManager({
+        getCwd: () => tmpDir,
+        getProjectRoot: () => tmpDir,
+        getPermissionsAllow: () => ['CronCreate'],
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => [],
+      });
+      pm.initialize();
+      config._scheduler.destroy();
+      config = Object.assign(makeConfig({ mode }), {
+        getPermissionManager: () => pm,
+        getWorkspaceContext: () => createMockWorkspaceContext(tmpDir),
+        getPlansDir: () => tmpDir,
+        storage: new Storage(tmpDir),
+      });
+      tool = new CronCreateTool(config);
+      const gate = 'head -n 1 status.txt';
+      const result = await tool.build({ ...params, gate }).execute(signal());
+
+      expect(result.error).toBeUndefined();
+      expect(config._scheduler.list()).toEqual([
+        expect.objectContaining({ gate }),
+      ]);
+    },
+  );
 
   describe('in auto mode', () => {
     // The classifier sees the gate in its input — unless a bare allow rule

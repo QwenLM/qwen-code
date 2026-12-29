@@ -16,6 +16,8 @@
 import stripAnsi from 'strip-ansi';
 import { ApprovalMode } from '../config/approval-mode.js';
 import type { Config } from '../config/config.js';
+import { scopeShellPermissionCheck } from '../core/permission-helpers.js';
+import type { PermissionDecision } from '../permissions/types.js';
 import { executeRuntimeShell } from '../sandbox/runtime-shell.js';
 import type {
   ShellExecutionResult,
@@ -66,6 +68,18 @@ export type CronGateRunner = (
 
 type GateJob = Pick<CronJob, 'id' | 'cronExpr' | 'prompt' | 'gate'>;
 
+export async function evaluateCronGatePermission(
+  config: Config,
+  gate: string,
+  cwd: string,
+): Promise<PermissionDecision | undefined> {
+  const pm = config.getPermissionManager?.();
+  if (!pm) return undefined;
+  const ctx = { toolName: ToolNames.MONITOR, command: gate, cwd };
+  const canRead = scopeShellPermissionCheck(config, ctx, cwd);
+  return pm.evaluate(ctx, canRead);
+}
+
 /**
  * Whether a gate may run with no one to ask. Mirrors how the session would
  * treat a `monitor` call for the same command: an explicit deny rule stops it
@@ -83,11 +97,7 @@ async function unattendedVerdict(
   // Deny before the mode shortcut, as an ordinary tool call is denied before
   // yolo/auto mode gets to approve it: a `Monitor(...)`/`Bash(...)` deny rule
   // stops a persisted gate from the moment it is saved.
-  const decision = await config.getPermissionManager?.()?.evaluate({
-    toolName: ToolNames.MONITOR,
-    command: gate,
-    cwd,
-  });
+  const decision = await evaluateCronGatePermission(config, gate, cwd);
   if (decision === 'deny') {
     return { ok: false, reason: 'a permission rule denies it' };
   }

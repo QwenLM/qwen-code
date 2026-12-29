@@ -22,6 +22,7 @@ import { humanReadableCron } from '../utils/cronDisplay.js';
 import { CRON_TASKS_DISPLAY_PATH } from '../services/cronTasksFile.js';
 import {
   CRON_GATE_TIMEOUT_MS,
+  evaluateCronGatePermission,
   gateCommandError,
 } from '../services/cron-gate.js';
 import {
@@ -157,13 +158,8 @@ class CronCreateInvocation extends BaseToolInvocation<
    * default-mode check.
    */
   private async assertGateApproved(gate: string): Promise<void> {
-    const pm = this.config.getPermissionManager?.();
     const cwd = this.config.getTargetDir();
-    const decision = await pm?.evaluate({
-      toolName: ToolNames.MONITOR,
-      command: gate,
-      cwd,
-    });
+    const decision = await evaluateCronGatePermission(this.config, gate, cwd);
     if (decision === 'deny') {
       throw new Error(
         'The gate command is denied by a permission rule, so the task would be blocked at every fire. Remove that deny rule or choose another command.',
@@ -176,13 +172,15 @@ class CronCreateInvocation extends BaseToolInvocation<
       // The same context the permission flow evaluated for this call, so a
       // rule that took the allow fast path there — bare, or scoped to these
       // parameters (`cron_create(prompt:…)`) — is seen here too.
-      const toolDecision = await pm?.evaluate(
-        buildPermissionCheckContext(
-          ToolNames.CRON_CREATE,
-          this.params as unknown as Record<string, unknown>,
-          cwd,
-        ),
-      );
+      const toolDecision = await this.config
+        .getPermissionManager?.()
+        ?.evaluate(
+          buildPermissionCheckContext(
+            ToolNames.CRON_CREATE,
+            this.params as unknown as Record<string, unknown>,
+            cwd,
+          ),
+        );
       if (toolDecision !== 'allow') return;
     }
     if (decision === 'allow') return;

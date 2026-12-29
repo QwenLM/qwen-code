@@ -24,9 +24,11 @@ import type {
   ToolConfirmationPayload,
 } from '../tools/tools.js';
 import { ToolConfirmationOutcome } from '../tools/tools.js';
+import { getShellPermissionScope } from '../tools/file-read-permission.js';
 import {
   buildPermissionRules,
   normalizeDomainHostname,
+  SHELL_TOOL_NAMES,
 } from '../permissions/rule-parser.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 
@@ -114,6 +116,20 @@ export function buildPermissionCheckContext(
     specifier,
     toolParams,
   };
+}
+
+export function scopeShellPermissionCheck(
+  config: Config,
+  ctx: PermissionCheckContext,
+  defaultCwd: string | undefined,
+): ShellReadCheck | null | undefined {
+  if (ctx.command === undefined || !SHELL_TOOL_NAMES.has(ctx.toolName)) {
+    return undefined;
+  }
+  const { shellType, canRead } = getShellPermissionScope(config);
+  ctx.cwd ??= defaultCwd;
+  ctx.shellType = shellType;
+  return canRead;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

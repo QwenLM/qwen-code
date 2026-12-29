@@ -918,6 +918,18 @@ describe('HookEventHandler', () => {
       Object.assign(mockConfig, { getProjectRoot: () => '/test/cwd' });
     });
 
+    it('uses the execution shell when matching a continued version query', async () => {
+      vi.stubEnv('MSYSTEM', 'MINGW64');
+      try {
+        const hook = guard('Bash(node -v)');
+        arrange([hook]);
+        await fire(['node \\', '-v'].join('\n'));
+        expectRan([hook], HookEventName.PreToolUse);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('runs only the registry and session hooks whose if matches', async () => {
       const rm = guard('Bash(rm *)', 'rm.sh');
       const git = guard('Bash(git *)', 'git.sh');

@@ -12,6 +12,7 @@ import {
   SHELL_TOOL_NAMES,
   toolMatchesRuleToolName,
 } from '../permissions/rule-parser.js';
+import type { ShellType } from '../utils/shell-utils.js';
 import { isHookIfRule } from './hook-if-rule.js';
 import { HookEventName, type HookConfig } from './types.js';
 
@@ -27,6 +28,7 @@ type HookIfInput = { cwd: string; tool_name?: unknown; tool_input?: unknown };
 
 interface HookIfRuntime {
   getProjectRoot(): string;
+  getShellType(): ShellType | null;
 }
 
 /**
@@ -65,9 +67,6 @@ export async function hookIfMatches(
     getPermissionsDeny: () => [condition],
     getProjectRoot: () => runtime.getProjectRoot(),
     getCwd: () => input.cwd,
-    // Only a deny matters here; this skips the read-only analysis that
-    // classifies an unmatched shell command as allow or ask.
-    getShellExecutionSandbox: () => true,
   });
   matcher.initialize();
   const ctx = buildPermissionCheckContext(
@@ -75,17 +74,21 @@ export async function hookIfMatches(
     toolInput,
     input.cwd,
   );
+  const toolName = resolveToolName(input.tool_name);
+  if (ctx.command !== undefined && SHELL_TOOL_NAMES.has(toolName)) {
+    ctx.shellType = runtime.getShellType();
+  }
   // Rules do not look inside command substitutions, so a hook that a
   // substitution might concern runs rather than being skipped.
   const rule = parseRule(condition);
   if (
     SHELL_TOOL_NAMES.has(rule.toolName) &&
-    toolMatchesRuleToolName(rule.toolName, resolveToolName(input.tool_name)) &&
+    toolMatchesRuleToolName(rule.toolName, toolName) &&
     /\$\(|`/.test(ctx.command ?? '')
   ) {
     return true;
   }
-  return (await matcher.evaluate(ctx)) === 'deny';
+  return (await matcher.evaluate(ctx, null)) === 'deny';
 }
 
 /** Whether a hook runs for the event input once its `if`, if any, is read. */

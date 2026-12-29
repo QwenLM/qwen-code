@@ -4,10 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/approval-mode.js';
+import { Storage } from '../config/storage.js';
+import { PermissionManager } from '../permissions/permission-manager.js';
 import type { PermissionCheckContext } from '../permissions/types.js';
+import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import type { ShellOutputEvent } from './shellExecutionService.js';
 import {
   buildGateBlockedNotice,
@@ -429,6 +432,58 @@ describe('createCronGateRunner', () => {
         approvedInProcess,
       });
 
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it.each([
+      { host: 'local', expected: 'output' },
+      { host: 'shell sandbox', expected: 'blocked' },
+      { host: 'separate environment', expected: 'blocked' },
+    ])(
+      'checks a reloaded read-only gate in the $host',
+      async ({ host, expected }) => {
+        vi.stubEnv('MSYSTEM', 'MINGW64');
+        const cwd = process.cwd();
+        const getWorkspaceContext = vi.fn(() =>
+          createMockWorkspaceContext(cwd),
+        );
+        const config = Object.assign(makeConfig(), {
+          getTargetDir: () => cwd,
+          getWorkspaceContext,
+          getPlansDir: () => cwd,
+          storage: new Storage(cwd),
+          getShellExecutionSandbox: () => host === 'shell sandbox',
+          getExecutionEnvironment: () => host === 'separate environment',
+        });
+        const pm = new PermissionManager({
+          getCwd: () => cwd,
+          getProjectRoot: () => cwd,
+          getPermissionsAllow: () => [],
+          getPermissionsAsk: () => [],
+          getPermissionsDeny: () => [],
+        });
+        pm.initialize();
+        config.getPermissionManager = () => pm;
+
+        const result = await createCronGateRunner(config)(
+          'head -n 1 package.json',
+          {
+            signal: signal(),
+            approvedInProcess: false,
+          },
+        );
+
+        expect(result.kind).toBe(expected);
+        if (host === 'local') {
+          expect(getWorkspaceContext).toHaveBeenCalled();
+        } else {
+          expect(getWorkspaceContext).not.toHaveBeenCalled();
+          expect(mockRuntimeShell).not.toHaveBeenCalled();
+        }
+      },
+    );
+
     it.each([ApprovalMode.YOLO, ApprovalMode.AUTO])(
       'runs in %s mode without rules or a confirmation',
       async (mode) => {
@@ -481,11 +536,14 @@ describe('createCronGateRunner', () => {
     it('consults the permission manager as a monitor call', async () => {
       const evaluate = vi.fn(async () => 'allow');
       expect((await run(makeConfig({ evaluate }))).kind).toBe('output');
-      expect(evaluate).toHaveBeenCalledWith({
-        toolName: 'monitor',
-        command: './probe.sh',
-        cwd: '/work',
-      });
+      expect(evaluate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          toolName: 'monitor',
+          command: './probe.sh',
+          cwd: '/work',
+        }),
+        expect.any(Function),
+      );
     });
 
     it('blocks when a rule denies the command, even if confirmed in-process', async () => {
