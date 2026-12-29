@@ -144,7 +144,11 @@ export async function spawnDaemon(
     : process.env;
   const daemon = spawn(process.execPath, args, {
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...inheritedEnv, ...opts.env },
+    env: {
+      ...inheritedEnv,
+      QWEN_USAGE_STATISTICS_ENABLED: 'false',
+      ...opts.env,
+    },
   });
 
   const stdoutBuf = { value: '' };
