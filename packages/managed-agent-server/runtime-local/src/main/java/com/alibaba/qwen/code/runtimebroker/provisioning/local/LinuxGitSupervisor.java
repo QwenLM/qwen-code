@@ -35,7 +35,8 @@ public final class LinuxGitSupervisor implements LocalGitSupervisor {
                 || !BWRAP.equals(BWRAP.toRealPath()) || !Files.isExecutable(BWRAP)
                 || !Files.isExecutable(image.resolve("usr/bin/node"))
                 || !Files.isExecutable(image.resolve("usr/bin/git"))
-                || !Files.isRegularFile(image.resolve("opt/qwen/cli.js"), LinkOption.NOFOLLOW_LINKS)) {
+                || !Files.isRegularFile(image.resolve("opt/qwen/cli.js"), LinkOption.NOFOLLOW_LINKS)
+                || !Files.isDirectory(image.resolve("checkout"), LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Private Git worker image unavailable.");
         }
         imageMount = requirePrivateMount(image);
@@ -163,11 +164,16 @@ public final class LinuxGitSupervisor implements LocalGitSupervisor {
                 throw unavailable();
             } finally {
                 if (!sealed && process != null) {
-                    process.destroyForcibly();
+                    boolean interrupted = Thread.interrupted();
                     try {
+                        process.destroyForcibly();
                         group.killAndWait(Duration.ofSeconds(2));
                     } catch (IOException ignored) {
                         // Unsealed domains never satisfy the stop witness; do not mask the dispatch failure.
+                    } finally {
+                        if (interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
                     }
                 }
             }
@@ -182,7 +188,14 @@ public final class LinuxGitSupervisor implements LocalGitSupervisor {
         public synchronized void close() {
             consumed = true;
             if (!sealed) {
-                group.removeEmpty();
+                boolean interrupted = Thread.interrupted();
+                try {
+                    group.removeEmpty();
+                } finally {
+                    if (interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
             }
         }
     }

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.FutureTask;
 
@@ -155,6 +156,25 @@ class WorkspaceGitWitnessTest {
         var missingIsolation = new HashMap<>(proof);
         missingIsolation.remove("isolationId");
         assertThat(witness.verify(entry(true), missingIsolation)).isFalse();
+        var longGeneration = new HashMap<>(proof);
+        longGeneration.put("generation", 1L);
+        assertThat(witness.verify(entry(true), longGeneration)).isFalse();
+        for (String factKey : List.of("executionId", "hostId", "bootId")) {
+            var facts = new HashMap<String, Object>(Map.of("hostId", "host", "bootId", "boot",
+                    "executionId", "exec", "isolationId", "unit"));
+            facts.put(factKey, "forged");
+            var mismatchedFacts = new Entry("tenant", "actor", "op", 1, "running", Map.of("evidence", facts), "stage");
+            assertThat(witness.verify(mismatchedFacts, proof)).isFalse();
+        }
+        assertThat(witness.verify(null, proof)).isFalse();
+        assertThat(witness.verify(entry(true), null)).isFalse();
+        var crossThreadEnd = new FutureTask<>(() -> {
+            attempt.end();
+            return true;
+        });
+        Thread.ofVirtual().name("git-witness-end").start(crossThreadEnd);
+        assertThatThrownBy(crossThreadEnd::get).hasCauseInstanceOf(ManagedAgentException.class);
+        assertThat(witness.verify(entry(true), proof)).isTrue();
         attempt.end();
     }
 }
