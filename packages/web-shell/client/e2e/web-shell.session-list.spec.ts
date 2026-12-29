@@ -47,7 +47,54 @@ test('Desktop double-click on a plain session title starts Rename @smoke', async
   await expect(rename).toHaveValue(LONG_SESSION_TITLE);
 });
 
-test('Narrow drawers preserve fine-pointer width and use 85 percent only for touch @smoke', async ({
+test('sidebar session drag appends a reference and waits for explicit send', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario();
+  const { workspaceCwd: cwd, sessionId, displayName } = scenario;
+  const sourceId = '615bc15c-be86-4b1a-9ceb-efebbdaffbaa';
+  scenario.capabilities.features.push(
+    'session_references',
+    'workspace_qualified_rest_core',
+  );
+  scenario.capabilities.workspaces = [
+    { id: 'primary', cwd, trusted: true, primary: true },
+  ];
+  scenario.sessions = [sessionId, sourceId].map((id) => ({
+    sessionId: id,
+    workspaceCwd: cwd,
+    displayName: id === sessionId ? displayName : 'Prior research',
+    lastUserPromptAt: '2026-07-03T00:00:00.000Z',
+  }));
+  const daemon = await installScenario(
+    page,
+    scenario,
+    resolveBaseURL(testInfo),
+  );
+  await gotoSession(page, scenario, daemon, 'dark');
+  const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
+  const recent = page.getByTestId('recent-sessions');
+  await editor.fill('Continue from');
+  await recent.getByText(displayName).dragTo(editor);
+  await expect(editor).toHaveText('Continue from');
+  const source = recent.getByText('Prior research');
+  const remove = editor.getByRole('button', { name: 'Remove Prior research' });
+  await source.dragTo(editor);
+  await remove.click();
+  expect(await editor.textContent()).toBe('Continue from');
+  await source.dragTo(editor);
+  await expect(remove).toBeVisible();
+  expect(daemon.promptRequests()).toHaveLength(0);
+  await editor.press('Enter');
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  const reference = `@session:${sourceId}`;
+  expect(daemon.promptRequests()[0].body).toMatchObject({
+    prompt: [{ type: 'text', text: `Continue from ${reference}` }],
+    _meta: { inputAnnotations: [{ reference: { id: reference } }] },
+  });
+});
+
+test('Narrow drawers preserve fine-pointer width and use 85 percent only for touch', async ({
   page,
   context,
 }, testInfo) => {
@@ -136,6 +183,7 @@ async function expectDetailedBackgroundRowLayout(
   page: import('@playwright/test').Page,
   minHeight: number,
   maxHeight: number,
+  mobile = false,
 ) {
   const sidebar = page.getByRole('complementary', {
     name: 'Workspace sidebar',
@@ -152,18 +200,27 @@ async function expectDetailedBackgroundRowLayout(
   const bgTag = parentRow.locator(
     '[data-web-shell-session-background-tag="background-only"]',
   );
-  await expect(bgTag).toBeVisible();
+  if (mobile) {
+    await expect(bgTag).toHaveCount(0);
+    await expect(
+      parentRow.locator('[data-web-shell-session-status-icon="background"]'),
+    ).toBeVisible();
+  } else {
+    await expect(bgTag).toBeVisible();
+  }
   const rowBox = await parentRow.boundingBox();
   const metaBox = await parentRow
     .locator('[class*="sessionMetaSlot"]')
     .first()
     .boundingBox();
-  const bgTagBox = await bgTag.boundingBox();
+  const trailingBox = await (
+    mobile ? parentRow.locator('[data-web-shell-session-tree-count]') : bgTag
+  ).boundingBox();
   const secondaryBox = await parentRow
     .locator('[class*="sessionSecondaryMeta"]')
     .first()
     .boundingBox();
-  if (!rowBox || !metaBox || !bgTagBox || !secondaryBox) {
+  if (!rowBox || !metaBox || !trailingBox || !secondaryBox) {
     throw new Error('Detailed background row is not laid out.');
   }
   // The background tag must share the existing two tracks instead of pushing
@@ -181,11 +238,11 @@ async function expectDetailedBackgroundRowLayout(
   // the background tag's row.
   expect(metaBox.y - rowBox.y).toBeLessThan(parseFloat(gridTracks[0]!));
   expect(secondaryBox.x + secondaryBox.width).toBeGreaterThanOrEqual(
-    bgTagBox.x + bgTagBox.width - 1,
+    trailingBox.x + trailingBox.width - 1,
   );
 }
 
-test('Detailed background-only row keeps its two-line height when a tree toggle shares the title line @smoke', async ({
+test('Detailed background-only row keeps its two-line height when a tree toggle shares the title line', async ({
   page,
 }, testInfo) => {
   const scenario = createDetailedBackgroundScenario();
@@ -201,7 +258,7 @@ test('Detailed background-only row keeps its two-line height when a tree toggle 
   await expectDetailedBackgroundRowLayout(page, 44, 52);
 });
 
-test('Action-sheet detailed background-only row keeps its two-line height with a tree toggle @smoke', async ({
+test('Action-sheet detailed background-only row keeps its two-line height with a tree toggle', async ({
   browser,
 }, testInfo) => {
   const scenario = createDetailedBackgroundScenario();
@@ -222,7 +279,7 @@ test('Action-sheet detailed background-only row keeps its two-line height with a
     await page.getByRole('button', { name: 'Toggle menu' }).click();
     // main grows the first track to --sidebar-touch-target (40px) plus the
     // 28px secondary line, so the two-line row measures 68px here.
-    await expectDetailedBackgroundRowLayout(page, 60, 76);
+    await expectDetailedBackgroundRowLayout(page, 60, 76, true);
   } finally {
     await context.close();
   }

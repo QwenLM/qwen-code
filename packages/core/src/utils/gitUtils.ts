@@ -67,6 +67,93 @@ export const NO_EXEC_CONFIG = NO_EXEC_CONFIG_SETTINGS.flatMap((setting) => [
   setting,
 ]) as readonly string[];
 
+const SAFE_FILTER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/**
+ * Names of repository-configured filters. Names that cannot be expressed
+ * safely as `-c filter.<name>...` (for example one containing `=`) throw so
+ * callers fail closed instead of letting the configured command run.
+ */
+export async function getConfiguredFilterNames(
+  cwd: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<string[]> {
+  let stdout: string;
+  try {
+    stdout = execFileSync(
+      'git',
+      [
+        ...NO_EXEC_CONFIG,
+        'config',
+        '--name-only',
+        '--get-regexp',
+        '^filter\\.',
+      ],
+      {
+        cwd,
+        env: env ?? process.env,
+        encoding: 'utf8',
+        maxBuffer: 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+  } catch (error) {
+    const failure = error as {
+      status?: unknown;
+      code?: unknown;
+      stdout?: string;
+      stderr?: string;
+    };
+    if (
+      ((failure.status === 1 || failure.code === 1) &&
+        !(failure.stdout ?? '').trim() &&
+        !(failure.stderr ?? '').trim()) ||
+      failure.code === 'ENOENT' ||
+      failure.code === 'ENOTDIR'
+    ) {
+      return [];
+    }
+    throw error;
+  }
+  const names = new Set<string>();
+  for (const key of stdout.split('\n')) {
+    if (!key.startsWith('filter.')) continue;
+    const lastDot = key.lastIndexOf('.');
+    if (lastDot <= 'filter.'.length) continue;
+    const name = key.slice('filter.'.length, lastDot);
+    if (!SAFE_FILTER_NAME.test(name)) {
+      throw new Error(`Unsupported git filter name in config: ${name}`);
+    }
+    names.add(name);
+  }
+  return [...names];
+}
+
+export async function getFilterDisabledConfigSettings(
+  cwd: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<string[]> {
+  const names = await getConfiguredFilterNames(cwd, env);
+  const settings: string[] = [];
+  for (const name of names) {
+    settings.push(
+      `filter.${name}.clean=`,
+      `filter.${name}.smudge=`,
+      `filter.${name}.process=`,
+      `filter.${name}.required=false`,
+    );
+  }
+  return settings;
+}
+
+export async function getFilterDisabledConfigArgs(
+  cwd: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<string[]> {
+  const settings = await getFilterDisabledConfigSettings(cwd, env);
+  return settings.flatMap((setting) => ['-c', setting]);
+}
+
 // Bound the read: these files are one short line, never megabytes.
 const MAX_GIT_METADATA_BYTES = 4096;
 

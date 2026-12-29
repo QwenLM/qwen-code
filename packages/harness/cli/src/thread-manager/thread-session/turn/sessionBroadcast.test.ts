@@ -824,6 +824,85 @@ describe('sessionBroadcast: artifactsChanged 通知（宿主渲染为 artifacts_
     ]);
   });
 
+  it('artifact 状态或历史初始化失败时降级不抛错，且清理缓存以便后续重试成功', async () => {
+    const messages = [{ type: 'user', uuid: 'history-1' }];
+    const harness = setup({
+      runner: { getMessages: () => messages } as never,
+    });
+    const runtime = h.artifactRuntimes[0]!;
+    const exdev = Object.assign(
+      new Error('EXDEV: cross-device link not permitted'),
+      { code: 'EXDEV', syscall: 'rename' },
+    );
+
+    runtime.initialize
+      .mockRejectedValueOnce(exdev)
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(exdev)
+      .mockResolvedValueOnce([]);
+
+    // 首次 state 初始化失败：降级返回，不阻塞 turn，不进入 history 阶段。
+    await expect(
+      harness.broadcast.initializeArtifacts(),
+    ).resolves.toBeUndefined();
+    expect(runtime.initialize.mock.calls).toEqual([[[]]]);
+
+    // 第二次 state 成功、history 失败：降级返回，且不缓存失败的 history Promise。
+    await expect(
+      harness.broadcast.initializeArtifacts(),
+    ).resolves.toBeUndefined();
+    expect(runtime.initialize.mock.calls).toEqual([
+      [[]],
+      [[]],
+      [messages, { forcePublish: false }],
+    ]);
+
+    // 第三次仅重试 history 并成功；第四次命中缓存不再重复初始化。
+    await expect(
+      harness.broadcast.initializeArtifacts(),
+    ).resolves.toBeUndefined();
+    await expect(
+      harness.broadcast.initializeArtifacts(),
+    ).resolves.toBeUndefined();
+    expect(runtime.initialize.mock.calls).toEqual([
+      [[]],
+      [[]],
+      [messages, { forcePublish: false }],
+      [messages, { forcePublish: false }],
+    ]);
+  });
+
+  it('初始化失败时 observeQueryEvent 跳过且不制造重试风暴，待下一轮 initializeArtifacts 恢复后继续观察', async () => {
+    const messages = [{ type: 'user', uuid: 'history-1' }];
+    const harness = setup({
+      runner: { getMessages: () => messages } as never,
+    });
+    const runtime = h.artifactRuntimes[0]!;
+    runtime.initialize
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error('disk full'))
+      .mockResolvedValueOnce([]);
+
+    // 本轮 init 失败后，同轮多个流式事件均跳过 observeEvent 且不重复重试 initialize。
+    await harness.broadcast.initializeArtifacts();
+    harness.broadcast.observeQueryEvent({ type: 'user', uuid: 'e-1' } as never);
+    harness.broadcast.observeQueryEvent({ type: 'user', uuid: 'e-2' } as never);
+    await harness.broadcast.waitForArtifacts();
+    expect(runtime.initialize).toHaveBeenCalledTimes(2);
+    expect(runtime.observeEvent).not.toHaveBeenCalled();
+
+    // 下一轮显式 initializeArtifacts 重试恢复后，后续事件正常进入 observeEvent。
+    await harness.broadcast.initializeArtifacts();
+    harness.broadcast.observeQueryEvent({ type: 'user', uuid: 'e-3' } as never);
+    await harness.broadcast.waitForArtifacts();
+    expect(runtime.initialize).toHaveBeenCalledTimes(3);
+    expect(runtime.observeEvent).toHaveBeenCalledTimes(1);
+    expect(runtime.observeEvent).toHaveBeenCalledWith({
+      type: 'user',
+      uuid: 'e-3',
+    });
+  });
+
   it('artifact 运行时 publish 时转成 artifactsChanged 通知', () => {
     const harness = setup();
     const runtime = h.artifactRuntimes[0]!;

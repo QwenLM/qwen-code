@@ -138,12 +138,11 @@ function defaultShouldRetry(
 
 /**
  * Statuses that may carry a provider-directed `Retry-After` header. 429 (Too
- * Many Requests) and 503 (Service Unavailable) both commonly include it per
- * RFC 7231, and the stream-side path already honors both — the HTTP path stays
- * consistent by parsing Retry-After for the same set.
+ * Many Requests), 503 (Service Unavailable), and 529 (Overloaded) all commonly
+ * include it — the HTTP path parses `Retry-After` consistently across all three.
  */
 function hasRetryAfterStatus(status?: number): boolean {
-  return status === 429 || status === 503;
+  return status === 429 || status === 503 || status === 529;
 }
 
 /**

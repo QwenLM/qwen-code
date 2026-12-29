@@ -21,9 +21,11 @@ import { SETTINGS_DEFAULTS } from './settingsSchema.js';
 import { getSettingsZodSchema } from './settings-validation.js';
 import {
   clearSettingsCache,
+  getBaseProcessEnvironment,
   mergeSettings,
   normalizeLegacyThemeNames,
   loadEnvironment,
+  readEnvironment,
   migrateDeprecatedSettings,
 } from './settings.js';
 import { logInfrastructureFailure } from './settingsPersistence.js';
@@ -61,18 +63,19 @@ export function setCliSettingsServiceFactory(
 
 /** Create an independent service through the currently selected product factory.
  * Environment policy stays explicit: command readers filter project .env by
- * source/trust; sessions retain CLI injection/restoration and protected keys.
+ * source/trust. Shared hosts keep .env private to each trusted project.
  */
 export function createCliSettingsService(
   options: {
     service?: SettingsService;
-    environmentPolicy?: 'command' | 'session';
+    environmentPolicy?: 'command' | 'session' | 'shared';
     sessionProjection?: boolean;
     hideUntrustedProject?: boolean;
   } = {},
 ): SettingsService {
   const service = options.service ?? settingsServiceFactory.create();
-  const session = options.environmentPolicy === 'session';
+  const shared = options.environmentPolicy === 'shared';
+  const session = shared || options.environmentPolicy === 'session';
   const sessionProjection = options.sessionProjection ?? session;
   const policy = JSON.stringify([
     session,
@@ -91,6 +94,12 @@ export function createCliSettingsService(
     {
       headless: () => isHeadlessMode(),
       environment: process.env,
+      ...(shared && {
+        sessionEnvironment: {
+          base: getBaseProcessEnvironment,
+          project: (cwd, host) => readEnvironment(cwd, true, host),
+        },
+      }),
       homeDir: homedir(),
       refreshProjectSources: !session,
       recomputeTrust: !sessionProjection,

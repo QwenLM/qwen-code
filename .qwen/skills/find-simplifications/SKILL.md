@@ -1,6 +1,6 @@
 ---
 name: find-simplifications
-description: Use for a periodic repo-wide sweep of qwen-code for accumulated excess surface — dead components and files, orphaned locale keys, exports nothing consumes, added-then-removed scaffolding — filing candidates on a tracking issue and landing only what a maintainer has said yes to. Repo-wide and evidence-first; every consumer is named before anything is deleted. Not for tidying a diff you just wrote (that is bundled `/simplify`) and not for defects (that is `/review`).
+description: Find dead code and unused files repo-wide. For diffs use /simplify or /review. Remove only maintainer-approved items.
 ---
 
 # Finding qwen-code Simplifications

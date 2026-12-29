@@ -249,7 +249,7 @@ it.each(['Escape', 'source activation'])(
     const trigger = container.querySelector<HTMLButtonElement>(selector)!;
     const hover = () =>
       act(() => {
-        trigger.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+        trigger.dispatchEvent(new MouseEvent('pointermove', { bubbles: true }));
       });
     const leave = () => {
       act(() =>

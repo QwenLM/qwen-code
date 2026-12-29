@@ -23,6 +23,23 @@ const OUTPUT_FILE_ENVELOPE_RE =
 const LEGACY_HEADER_PREFIX_RE =
   /^(?:id:|status file:|To check whether this process is still running,|To inspect:)/;
 
+// Match statusFileGuidance and runningShellGuidance in
+// core/src/tools/shell-background-guidance.ts exactly: older receipts are
+// replayed alongside actual command output. The stop-line is handled by
+// OUTPUT_CLI_NOISE_PATTERNS in BackgroundShellCard.tsx.
+const GUIDANCE_PATTERNS = [
+  /^The status file reports running\|completed\|failed\|cancelled\. Do NOT infer liveness from the output file: programs often block-buffer stdout, so an empty file is normal \(for live output, use `python -u` or `stdbuf -oL`\)\.$/,
+  /^To inspect: (?:\/tasks or the interactive Background tasks dialog \(focus the footer Background tasks pill, then Enter\)|read the output file after completion or on request)\.$/,
+  /^A <task-notification> for bg_[\w-]+ will arrive automatically on exit\. Do not sleep or poll\.$/,
+  /^Do not sleep or poll for bg_[\w-]+\. Check the status file when needed\.$/,
+  /^If you have no independent work left, tell the user what is running and end your turn\.$/,
+  /^If nothing else can progress until this command exits, end this turn by calling update_goal with status="waiting", task_id="bg_[\w-]+" and a reason\. (?:This is how to wait for the completion notification\. )?A plain reply triggers another Goal turn\. (?:Do not poll\. )?After notification, read the terminal status file once to verify the exit\. Do not wait for persistent servers or watchers\.$/,
+];
+
+export function isBackgroundShellGuidanceLine(line: string): boolean {
+  return GUIDANCE_PATTERNS.some((pattern) => pattern.test(line));
+}
+
 export function isBackgroundShellBannerLine(line: string): boolean {
   return BANNER_ENVELOPE_RE.test(line);
 }
@@ -38,6 +55,7 @@ export function isBackgroundShellOutputFileLine(line: string): boolean {
 function isLegacyHeaderLine(line: string): boolean {
   return (
     LEGACY_HEADER_PREFIX_RE.test(line) ||
+    isBackgroundShellGuidanceLine(line) ||
     isBackgroundShellPidLine(line) ||
     isBackgroundShellOutputFileLine(line)
   );

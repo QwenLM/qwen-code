@@ -201,6 +201,16 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     ).toBe('0');
   });
 
+  it('centres Managed attention row status slots on their first title line', () => {
+    const top = 'calc(2px + var(--web-shell-text-sm, 13px) * 1.53847 / 2)';
+    for (const selector of [
+      '.sessionRow.sessionRowTwoLine[data-managed-session-id] .sessionStatusSlot',
+      '.sidebar[data-action-sheet][data-ultra-narrow] .sessionRow.sessionRowTwoLine[data-managed-session-id] .sessionStatusSlot',
+    ]) {
+      expect(declsOf(selector).get('top')).toBe(top);
+    }
+  });
+
   it('styles status shapes with 14px / 1.7 stroke, a halo-free unread dot, and calm running-only motion', () => {
     expect(sidebarCss).toMatch(
       /\.sessionBackgroundRunning\s*\{[^}]*color: var\(--session-background-color\);/,
@@ -357,8 +367,23 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     expect(touchButton.get('height')).toBe('36px');
     expect(touchButton.get('flex')).toBe('0 0 36px');
     expect(touchMedia).toMatch(
-      /\.workspaceHeaderActions\[data-workspace-actions\]\s*\{[^}]*position:\s*static;[^}]*visibility:\s*visible;/,
+      /\.workspaceHeaderActions\[data-workspace-actions\]\s*\{[^}]*position:\s*static;[^}]*visibility:\s*visible;[^}]*gap:\s*2px;/,
     );
+    expect(touchMedia).toMatch(
+      /\.workspaceHeaderActions\[data-workspace-actions\]\s+\.workspaceHeaderAction\s*\{[^}]*width:\s*36px;[^}]*min-width:\s*36px;[^}]*height:\s*var\(--sidebar-touch-target\);[^}]*min-height:\s*var\(--sidebar-touch-target\);[^}]*flex:\s*0 0 36px;/,
+    );
+    const drawerWorkspaceAction = declsOf(
+      '.sidebar.mobileOpen .workspaceHeaderActions[data-workspace-actions] .workspaceHeaderAction',
+    );
+    expect(drawerWorkspaceAction.get('width')).toBe('36px');
+    expect(drawerWorkspaceAction.get('min-width')).toBe('36px');
+    expect(drawerWorkspaceAction.get('height')).toBe(
+      'var(--sidebar-touch-target)',
+    );
+    expect(drawerWorkspaceAction.get('min-height')).toBe(
+      'var(--sidebar-touch-target)',
+    );
+    expect(drawerWorkspaceAction.get('flex')).toBe('0 0 36px');
     expect(touchMedia).toMatch(
       /\.sessionGroupHeaderActions\s*\{[^}]*opacity:\s*1;/,
     );
@@ -427,16 +452,26 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     ).toBe('visible');
   });
 
-  it('aligns top-level session text to the 30px workspace-name axis, indents depth-1 children with an ::after rail, and aligns trailing More buttons on touch', () => {
+  it('aligns compact tree titles at 30px and preserves touch indentation and More buttons', () => {
     // Top-level sessions share the 30px text axis with workspace folder names
     // (8px padding + 16px folder icon + 6px gap), with the status dot centered
     // inside the 8..24px icon column and no mobile padding-left: 16px drift.
     expect(sidebarCss).toMatch(
       /\.sessionRow\s*\{[^}]*padding-inline:\s*30px 0;/,
     );
-    expect(sidebarCss).toMatch(
-      /\.showAllSessions\s*\{[^}]*margin-inline-start:\s*30px;/,
-    );
+    const rootMore = declsOf('.showAllSessions');
+    expect(rootMore.get('--more-indent')).toBe('30px');
+    expect(rootMore.get('margin-inline-start')).toBe('var(--more-indent)');
+    expect(
+      declsOf('.showAllSessions[data-web-shell-child-preview]').get(
+        '--more-indent',
+      ),
+    ).toBe('30px');
+    expect(
+      declsOf(
+        ':where(.sessionTreeRow:not(.compactTreeRow)) + .showAllSessions[data-web-shell-child-preview]',
+      ).get('--more-indent'),
+    ).toBe('44px');
     expect(sidebarCss).toMatch(
       /\.sessionStatusSlot\s*\{[^}]*inset-inline-start:\s*8px;[^}]*width:\s*16px;/,
     );
@@ -448,26 +483,27 @@ describe('WebShellSidebar session row actions stylesheet', () => {
         'padding-inline-start',
       ),
     ).toBeUndefined();
-    // Parent rows must NOT carry a separate left-padding override; only depth-1 children indent.
-    expect(sidebarCss).not.toMatch(/\.sessionRow\.sessionTreeRow\s*\{/);
-    expect(sidebarCss).toMatch(
-      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]\s*\{[^}]*padding-inline-start:\s*44px;/,
+    const child = declsOf('.compactTreeRow.sessionTreeRow');
+    expect(child.get('margin-inline-start')).toBe('24px');
+    expect(child.get('padding-inline-start')).toBe('6px');
+    expect(declsOf('.compactTreeRow .sessionStatusSlot').get('position')).toBe(
+      'static',
     );
-    expect(sidebarCss).toMatch(
-      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]:hover,\s*\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]:focus-visible,\s*\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]\.currentSession\s*\{[^}]*color:\s*var\(--sidebar-foreground\);/,
-    );
-    expect(sidebarCss).not.toMatch(
-      /\[data-session-tree-depth='1'\][^{]*::before/,
-    );
-    expect(sidebarCss).toMatch(
-      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]::after\s*\{[^}]*inset-inline-start:\s*31px;[^}]*width:\s*1px;/,
-    );
-    expect(sidebarCss).toMatch(
-      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]\[data-session-tree-last-child='true'\]::after\s*\{[^}]*inset-block-end:\s*6px;/,
-    );
-    expect(sidebarCss).toMatch(
-      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]\s+\.sessionStatusSlot\s*\{[^}]*inset-inline-start:\s*32px;/,
-    );
+    expect(
+      declsOf('.compactTreeRow.sessionTreeRow::before').get(
+        'border-end-start-radius',
+      ),
+    ).toBe('6px');
+    expect(
+      declsOf('.sessionTreeRow:not(.compactTreeRow)').get(
+        'padding-inline-start',
+      ),
+    ).toBe('44px');
+    expect(
+      declsOf('.sessionTreeRow:not(.compactTreeRow) .sessionStatusSlot').get(
+        'inset-inline-start',
+      ),
+    ).toBe('32px');
     expect(touchMedia).toMatch(
       /\.sessionRow\s+\.sessionStatusSlot\s*\{[^}]*pointer-events:\s*none;/,
     );
@@ -475,7 +511,7 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     expect(toggle.get('min-height')).toBe('var(--sidebar-touch-target)');
     expect(toggle.get('min-width')).toBe('var(--sidebar-touch-target)');
     const more = declsOf('.sidebar.mobileOpen .showAllSessions');
-    expect(more.get('width')).toBe('calc(100% - 30px)');
+    expect(more.get('width')).toBe('calc(100% - var(--more-indent))');
     expect(more.get('padding')).toBe('8px 0');
     expect(more.has('margin')).toBe(false);
     expect(
@@ -877,7 +913,7 @@ describe('detailed row branch badge truncation', () => {
 
   it('keeps action-sheet detailed rows and the status dot tied to the scaled title', () => {
     const actionText = declsOf(
-      '.sidebar[data-action-sheet] .detailedRow:not(:has(.sessionTreeToggle)) .sessionText',
+      ".sidebar[data-action-sheet] .detailedRow:not([data-has-tree-toggle='true']) .sessionText",
     );
     expect(actionText.get('line-height')).toBe('1.23077');
     expect(

@@ -1236,6 +1236,30 @@ describe('shell rules', () => {
       // This is parity coverage, not proof that interpreter payloads are denied.
       expect(managed.kind).toBe(original.kind);
     });
+    it('requires socket approval independently of Monitor command grants', async () => {
+      const request = {
+        toolName: 'Monitor',
+        toolUseId: 'socket-watch',
+        input: {
+          ws: { url: 'wss://example.com/events' },
+          description: 'events',
+        },
+      };
+      const scoped = setup({ deny: [], ask: [] }, 'dontAsk', {
+        allow: { userSettings: ['Monitor(git:*)'] },
+        deny: {},
+        ask: {},
+      });
+      expect((await scoped.permission.check(request)).kind).toBe('deny');
+      const granted = setup({ deny: [], ask: [] }, 'dontAsk', {
+        allow: { userSettings: ['Monitor'] },
+        deny: {},
+        ask: {},
+      });
+      expect((await granted.permission.check(request)).kind).toBe('allow');
+      const denied = setup({ deny: ['Monitor'], ask: [] });
+      expect((await denied.permission.check(request)).kind).toBe('deny');
+    });
     it('uses the actual shell tool name for Monitor rules', async () => {
       const s = setup({ deny: ['Monitor(git push:*)'], ask: [] });
       expect(

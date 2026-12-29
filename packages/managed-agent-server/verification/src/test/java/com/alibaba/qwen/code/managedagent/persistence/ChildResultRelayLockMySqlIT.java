@@ -70,7 +70,7 @@ class ChildResultRelayLockMySqlIT {
         long now = System.currentTimeMillis();
         JdbcChildResultRelayStore store = new JdbcChildResultRelayStore(jdbc);
         RelayRow row = store.claim(TENANT, SESSION, "run-lock", "key-lock",
-                "owner", now + 30_000, now);
+                "owner", 30_000, now);
         assertThat(row).isNotNull();
         CountDownLatch locked = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);

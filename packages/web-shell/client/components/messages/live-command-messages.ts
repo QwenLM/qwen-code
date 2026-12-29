@@ -32,4 +32,9 @@ export const LIVE_COMMAND_MESSAGES = {
     'runningCommands.live.waiting': 'قيد الانتظار',
     'runningCommands.live.remaining': (v) => `المتبقي ${v?.time}`,
   },
+  ja: {
+    'runningCommands.live.running': '実行中',
+    'runningCommands.live.waiting': '待機中',
+    'runningCommands.live.remaining': (v) => `${v?.time} 残り`,
+  },
 } satisfies Record<WebShellLanguage, Messages>;

@@ -47,6 +47,12 @@ export interface ToolResponseBudgetEntry {
   artifacts?: ToolArtifact[];
 }
 
+export type ToolOutputReferenceResolver = (input: {
+  functionCallId: string | undefined;
+  toolName: string;
+  content: string;
+}) => Promise<string | undefined>;
+
 const associatedFinalizerResponses = new WeakSet<Part[]>();
 
 function consumeAssociatedFinalizerEntries(
@@ -139,11 +145,13 @@ function recoveryHeader(files: string[] | undefined): string {
 
 function minimumRecoveryBudget(slot: TextSlot): number {
   const text = slot.recovery?.text;
-  return (
-    recoveryHeader(slot.recovery?.persistedOutputFiles).length +
-    (text ? text.length + 2 : 0) +
-    3
-  );
+  // Same first-non-empty ordering as replaceTextSlots, so the budget holds
+  // out the header the replacement will actually derive.
+  const files = slot.recovery?.persistedOutputFiles?.length
+    ? slot.recovery.persistedOutputFiles
+    : (slot.recovery?.fallbackPersistedOutputFiles ??
+      slot.recovery?.persistedOutputFiles);
+  return recoveryHeader(files).length + (text ? text.length + 2 : 0) + 3;
 }
 
 function isBudgetExemptOutputName(name: string | undefined): boolean {
@@ -314,7 +322,17 @@ function fitText(
 
   const preserved = recovery?.text ?? '';
   const preservedSize = preserved ? preserved.length + 2 : 0;
-  const pointer = recoveryHeader(persistedOutputFiles);
+  const primaryPointer = recoveryHeader(persistedOutputFiles);
+  const fallbackFiles = recovery?.fallbackPersistedOutputFiles;
+  const fallbackPointer = fallbackFiles?.length
+    ? recoveryHeader(fallbackFiles)
+    : undefined;
+  const pointer =
+    fallbackPointer &&
+    primaryPointer.length + preservedSize + 3 > maxChars &&
+    fallbackPointer.length + preservedSize + 3 <= maxChars
+      ? fallbackPointer
+      : primaryPointer;
   // A pointer too long to deliver in full is dropped rather than sent as a
   // partial path, so the preview is budgeted against the notice that is sent.
   const header =
@@ -379,11 +397,19 @@ function replaceTextSlots(
     if (slot.text.length <= allocations[index]) continue;
     const entry = result[slot.entryIndex];
     const part = entry.responseParts[slot.partIndex];
-    const files =
-      entry.persistedOutputFiles ?? slot.recovery?.persistedOutputFiles;
+    // The header prefers the first non-empty list: a decided-empty [] (a
+    // refused write) must not shadow the producer's fallback artifact. The
+    // [] itself stays the write decision — previousFiles below reads it.
+    const files = slot.recovery?.persistedOutputFiles?.length
+      ? slot.recovery.persistedOutputFiles
+      : entry.persistedOutputFiles?.length
+        ? entry.persistedOutputFiles
+        : (slot.recovery?.fallbackPersistedOutputFiles ??
+          slot.recovery?.persistedOutputFiles ??
+          entry.persistedOutputFiles);
     const recovery = { ...slot.recovery, persistedOutputFiles: files };
-    // The header path is the entry's persisted artifact — data this module
-    // wrote, never a string recovered from model-visible text.
+    // Paths come from producer metadata or this module's write, never from a
+    // string recovered from model-visible text.
     const replacement = fitText(
       slot.text,
       allocations[index],
@@ -422,6 +448,20 @@ export function toolResponseTextLength(parts: Part[]): number {
   ).reduce((total, slot) => total + slot.text.length, 0);
 }
 
+/**
+ * Computes the exact text that `finalizeToolResponses` at the send boundary
+ * (`includeTopLevelText = false`) would persist for a single tool response
+ * part, so host reference resolvers and readers derive identical digests.
+ */
+export function toolResponseRecoveryText(part: Part): string {
+  return collectTextSlots(
+    [{ callId: '', toolName: '', responseParts: [part] }],
+    false,
+  )
+    .map((slot) => slot.text)
+    .join('\n\n');
+}
+
 export function minimumFunctionResponseContent(parts: Part[]): {
   parts: Part[];
   budgetedChars: number;
@@ -429,7 +469,9 @@ export function minimumFunctionResponseContent(parts: Part[]): {
   const entries = [{ callId: '', toolName: '', responseParts: parts }];
   const slots = collectTextSlots(entries, false);
   const allocations = slots.map((slot) =>
-    slot.recovery?.text || slot.recovery?.persistedOutputFiles?.length
+    slot.recovery?.text ||
+    slot.recovery?.persistedOutputFiles?.length ||
+    slot.recovery?.fallbackPersistedOutputFiles?.length
       ? Math.min(slot.text.length, minimumRecoveryBudget(slot))
       : 0,
   );
@@ -463,7 +505,9 @@ export function enforceFunctionResponseBudget(
     slots.some(
       (slot, index) =>
         slot.text.length > allocations[index] &&
-        (slot.recovery?.text || slot.recovery?.persistedOutputFiles?.length) &&
+        (slot.recovery?.text ||
+          slot.recovery?.persistedOutputFiles?.length ||
+          slot.recovery?.fallbackPersistedOutputFiles?.length) &&
         allocations[index] < minimumRecoveryBudget(slot),
     )
   )
@@ -567,7 +611,8 @@ export async function finalizeToolResponses(
         // persist an artifact and then send a contentless notice.
         (budgetOverride !== undefined ||
           slot.recovery?.text ||
-          slot.recovery?.persistedOutputFiles?.length) &&
+          slot.recovery?.persistedOutputFiles?.length ||
+          slot.recovery?.fallbackPersistedOutputFiles?.length) &&
         allocations[index] < minimumRecoveryBudget(slot),
     )
   ) {
@@ -611,6 +656,7 @@ export async function finalizeToolResponses(
     normalizedCallIds.filter((callId): callId is string => !!callId),
   );
   const usedCallIds = new Set<string>();
+  const referenceResolver = config.getToolOutputReferenceResolver?.();
   for (const entryIndex of entriesToPersist) {
     const entry = withPersistence[entryIndex];
     const previousFiles =
@@ -630,6 +676,47 @@ export async function finalizeToolResponses(
       .filter((slot) => slot.entryIndex === entryIndex)
       .map((slot) => slot.text)
       .join('\n\n');
+    if (referenceResolver) {
+      const responseIds = [
+        ...new Set(
+          entry.responseParts
+            .map((part) => part.functionResponse?.id)
+            .filter(
+              (id): id is string => typeof id === 'string' && id.length > 0,
+            ),
+        ),
+      ];
+      const functionCallId =
+        responseIds.length === 1 ? responseIds[0] : undefined;
+      const resolvedToolName =
+        entry.responseParts
+          .map((part) => part.functionResponse?.name)
+          .find(
+            (name): name is string =>
+              typeof name === 'string' && name.length > 0,
+          ) ?? entry.toolName;
+      try {
+        const ref = (
+          await referenceResolver({
+            functionCallId,
+            toolName: resolvedToolName,
+            content,
+          })
+        )?.trim();
+        withPersistence[entryIndex] = {
+          ...entry,
+          persistedOutputFiles: ref ? [ref] : [],
+        };
+      } catch (error) {
+        debugLogger.warn('Failed to resolve tool output reference:', error);
+        withPersistence[entryIndex] = {
+          ...entry,
+          persistedOutputFiles: [],
+        };
+      }
+      if (isFinished?.()) return entries;
+      continue;
+    }
     try {
       const normalizedCallId = normalizedCallIds[entryIndex];
       let persistenceCallId = entry.callId;

@@ -84,10 +84,12 @@ export interface EventInboxSidePaneProps extends InboxPrProps {
   actionCapabilities?: EventInboxSessionActionCapabilities;
   actionBusy: boolean;
   actionError: string | null;
+  banner?: ReactNode;
   sideSessionHost?: EventInboxSideSessionHost;
   onSelectEventId: (eventId: string) => void;
   onDoneAndNext: (item: EventInboxItem) => void;
   onAck: (item: EventInboxItem) => void;
+  onPrHandled?: (item: EventInboxItem, meta?: { headSha?: string }) => void;
   onSessionMutation: (
     item: EventInboxItem,
     mutation: EventInboxSessionMutation,
@@ -115,10 +117,12 @@ export function EventInboxSidePane({
   actionCapabilities,
   actionBusy,
   actionError,
+  banner,
   sideSessionHost,
   onSelectEventId,
   onDoneAndNext,
   onAck,
+  onPrHandled,
   onSessionMutation,
   onOpenSessionFull,
   onOpenDaemonStatus,
@@ -368,6 +372,7 @@ export function EventInboxSidePane({
                   card={card}
                   prOwner={actionBusy || isResolved ? undefined : prOwner}
                   onPrChange={onPrChange}
+                  onHandled={onPrHandled}
                   narrow={narrow}
                 />,
                 prSlot,
@@ -465,7 +470,9 @@ export function EventInboxSidePane({
       data-session-id={card?.sessionId}
       data-event-id={item.id}
     >
-      <header className={styles.header}>
+      <header
+        className={`${styles.header} ${narrow ? styles.headerNarrow : ''}`}
+      >
         <div className={styles.headerTop}>
           {narrow ? (
             <Button
@@ -514,8 +521,6 @@ export function EventInboxSidePane({
                       workspaceCwd={
                         isStandalone ? undefined : card.workspaceCwd
                       }
-                      gitCwd={card.worktree?.path}
-                      gitSessionId={card.worktree ? card.sessionId : undefined}
                       compact
                     />
                     <span className="contents" ref={setPrSlot} />
@@ -609,7 +614,10 @@ export function EventInboxSidePane({
           className={`${styles.contextBar} ${contextToneClass}`}
           data-testid="event-inbox-side-context"
         >
-          <div className={styles.contextLeft}>
+          <div
+            className={styles.contextLeft}
+            data-testid="event-inbox-side-summary"
+          >
             <Badge
               variant={
                 isResolved
@@ -627,7 +635,10 @@ export function EventInboxSidePane({
                   )
                 : t(`eventInbox.severity.${item.severity}`)}
             </Badge>
-            <span className={styles.contextHeadline}>
+            <span
+              className={styles.contextHeadline}
+              data-testid="event-inbox-side-summary-headline"
+            >
               {isResolved ? t('eventInbox.side.eventResolvedBanner') : headline}
             </span>
             {detailChip && !isResolved ? (
@@ -635,7 +646,7 @@ export function EventInboxSidePane({
             ) : null}
           </div>
 
-          <div className={styles.contextOps}>
+          <div className={styles.contextOps} data-testid="event-inbox-side-ops">
             {item.ackable && !isResolved ? (
               <Button
                 type="button"
@@ -708,7 +719,10 @@ export function EventInboxSidePane({
         ) : null}
       </header>
 
-      <div className={styles.body}>{renderEmbeddedBody()}</div>
+      {banner}
+      <div className={`${styles.body} ${narrow ? styles.bodyNarrow : ''}`}>
+        {renderEmbeddedBody()}
+      </div>
     </section>
   );
 }

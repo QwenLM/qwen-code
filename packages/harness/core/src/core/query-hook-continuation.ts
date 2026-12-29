@@ -86,6 +86,9 @@ export function resolveHookAfterResult(options: {
         preProjectedMessageCount: afterResult.clearContext
           ? undefined
           : state.preProjectedMessageCount,
+        preProjectedProjectInstructionRemainingBytes: afterResult.clearContext
+          ? undefined
+          : state.preProjectedProjectInstructionRemainingBytes,
         stopHookActive,
       },
       transition,

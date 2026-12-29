@@ -11,6 +11,8 @@ import type {
   RequestPermissionRequest,
   RequestPermissionResponse,
 } from '@agentclientprotocol/sdk';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import { CHILD_NOTIFICATIONS } from '@qwen-code/acp-protocol/child/methods.js';
 import { createElicitationWithAbort } from './ask-user-elicitation.js';
 import { requestPermissionWithAbort } from './permissionUtils.js';
 
@@ -79,13 +81,32 @@ export class SessionPermissionQueue {
   }
 
   run(
-    client: Pick<AgentSideConnection, 'requestPermission'>,
+    client: Pick<AgentSideConnection, 'requestPermission'> &
+      Partial<Pick<AgentSideConnection, 'extNotification'>>,
     params: RequestPermissionRequest,
     signal: AbortSignal,
     onSettled: () => void,
   ): Promise<RequestPermissionResponse> {
+    const childRequestId = params._meta?.[META_KEYS.childPermissionRequestId];
     return this.#enqueue(
-      () => client.requestPermission(params),
+      () => {
+        const request = client.requestPermission(params);
+        if (typeof childRequestId !== 'string') return request;
+
+        const cancelRequest = () => {
+          void client
+            .extNotification?.(CHILD_NOTIFICATIONS.permissionCancelled, {
+              sessionId: params.sessionId,
+              childRequestId,
+            })
+            .catch(() => {});
+        };
+        if (signal.aborted) cancelRequest();
+        else signal.addEventListener('abort', cancelRequest, { once: true });
+        return request.finally(() => {
+          signal.removeEventListener('abort', cancelRequest);
+        });
+      },
       (deferred, abortSignal) =>
         requestPermissionWithAbort(
           { requestPermission: deferred },

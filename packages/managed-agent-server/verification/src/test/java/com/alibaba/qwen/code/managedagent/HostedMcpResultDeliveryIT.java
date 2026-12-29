@@ -1,8 +1,13 @@
 package com.alibaba.qwen.code.managedagent;
 
+import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
+import com.alibaba.qwen.code.managedagent.persistence.FaultingExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedTaskEventStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
+import com.alibaba.qwen.code.managedagent.persistence.StoreFaultGate;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -18,10 +23,14 @@ import org.junit.jupiter.api.io.CleanupMode;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -66,6 +75,7 @@ class HostedMcpResultDeliveryIT {
     private final List<ProxyCall> proxyCalls =
             java.util.Collections.synchronizedList(new java.util.ArrayList<>());
     private final List<Map<String, Object>> wire = new CopyOnWriteArrayList<>();
+    private final List<JsonNode> modelRequests = new CopyOnWriteArrayList<>();
     private final AtomicReference<Throwable> modelFailure = new AtomicReference<>();
     @TempDir(cleanup = CleanupMode.ON_SUCCESS)
     private Path temporary;
@@ -77,6 +87,7 @@ class HostedMcpResultDeliveryIT {
     private int port;
     private int harnessPort;
     private int brokerPort;
+    private int brokerProxyPort;
     private String bootId;
     private HttpServer model;
     private ExecutorService modelExecutor;
@@ -245,24 +256,266 @@ class HostedMcpResultDeliveryIT {
                 .isEqualTo("settled");
     }
 
+    @Test
+    @Timeout(300)
+    void committedResultReplaysWhileBrokerAndRuntimeAreUnavailableOnMySql()
+            throws Exception {
+        boot();
+        SessionRef session = createSession();
+        baseline(session);
+        proxyCalls.clear();
+        wire.clear();
+        String operation = uuid();
+        Map<String, Object> request = Map.of("operationId", operation,
+                "serverId", "fixture", "request", Map.of("kind",
+                        "resource_read", "uri", "ext://proof"));
+        JsonNode first = privateRequest("POST", "/session/" + session.id()
+                + "/mcp/operations", request, session, 202);
+        assertThat(first.path("state").asText()).isEqualTo("settled");
+        assertThat(controls("mcp-invoke")).hasSize(1);
+        assertThat(effects("resource_read")).containsExactly("ext://proof");
+        JsonNode committed = operations(session.id()).getLast();
+        assertThat(committed.path("resultRef").isNull()).isFalse();
+        JsonNode stored = published(session.id(), committed.path("resultRef"));
+        int invokes = controls("mcp-invoke").size();
+        int exchanges = wire.size();
+
+        // Take both the Runtime (durable worker + stdio MCP server) and the
+        // Broker endpoint offline before replaying; Session Store stays up to
+        // serve committed resource reads.
+        stopRuntimeProcesses();
+        brokerProxy.stop(0);
+        brokerProxy = null;
+        assertBrokerEndpointDown();
+
+        JsonNode liveReplay = privateRequest("POST", "/session/" + session.id()
+                + "/mcp/operations", request, session, 202);
+        assertThat(liveReplay.path("state").asText()).isEqualTo("settled");
+        assertThat(liveReplay.path("response"))
+                .isEqualTo(stored.path("response"));
+        JsonNode liveStatus = privateRequest("GET", "/session/" + session.id()
+                + "/mcp/operations/" + operation, null, session, 200);
+        assertThat(liveStatus.path("state").asText()).isEqualTo("settled");
+        assertThat(liveStatus.path("response"))
+                .isEqualTo(stored.path("response"));
+
+        // Reload a cold Harness while both Broker and Runtime remain down so
+        // the replay must hydrate from the durable record and resource store.
+        killHarness();
+        SessionRef reloaded = reload(session);
+        JsonNode coldReplay = privateRequest("POST", "/session/" + session.id()
+                + "/mcp/operations", request, reloaded, 202);
+        assertThat(coldReplay.path("state").asText()).isEqualTo("settled");
+        assertThat(coldReplay.path("response"))
+                .isEqualTo(stored.path("response"));
+        JsonNode coldStatus = privateRequest("GET", "/session/" + session.id()
+                + "/mcp/operations/" + operation, null, reloaded, 200);
+        assertThat(coldStatus.path("state").asText()).isEqualTo("settled");
+        assertThat(coldStatus.path("response"))
+                .isEqualTo(stored.path("response"));
+
+        assertThat(controls("mcp-invoke"))
+                .as("no second invoke when replaying with Broker/Runtime down")
+                .hasSize(invokes);
+        assertThat(wire).as("no Broker exchange during offline replay")
+                .hasSize(exchanges);
+        assertThat(effects("resource_read")).containsExactly("ext://proof");
+        assertThat(operations(session.id())).hasSize(1);
+        assertThat(operations(session.id()).getLast().path("resultRef")
+                .toString()).isEqualTo(committed.path("resultRef").toString());
+    }
+
+    @Test
+    @Timeout(300)
+    void uncommittedCatalogIsWithheldUntilCommittedOnMySql() throws Exception {
+        boot();
+        SessionRef session = createSession();
+        StoreFaultGate.INSTANCE.arm(StoreFaultGate.Phase.CONFIGURE_SETTLED,
+                null);
+        HttpResponse<String> refusedPrompt = rawPrompt(session,
+                "FG12_TOOL_UNCOMMITTED");
+        assertThat(refusedPrompt.statusCode())
+                .as("prompt admission fails when catalog commit is rejected: %s",
+                        refusedPrompt.body())
+                .isEqualTo(503);
+        assertThat(json.readTree(refusedPrompt.body()).path("code").asText())
+                .isEqualTo("hosted_prompt_admission_failed");
+        assertThat(StoreFaultGate.INSTANCE.attempts())
+                .as("the store rejected the settled catalog commit")
+                .isPositive();
+        assertThat(harnessRequest("GET", "/session/" + session.id() + "/status",
+                null, session.clientId(), 200)
+                        .path("hasActivePrompt").asBoolean()).isFalse();
+
+        // Prove the Runtime actually discovered and returned a live catalog,
+        // while the rejected store transaction rolled back its commit.
+        assertThat(controls("mcp-configure")).hasSize(1);
+        assertThat(fixtureEvents("mcp.start")).hasSize(1);
+        assertThat(wire).anySatisfy(entry -> {
+            assertThat(entry.get("status")).isEqualTo(200);
+            JsonNode answer = (JsonNode) entry.get("answer");
+            assertThat(answer.at("/result/state").asText())
+                    .isEqualTo("settled");
+            assertThat(answer.at("/result/catalog/tools")).isNotEmpty();
+        });
+        JsonNode uncommitted = configuration(session.id());
+        assertThat(uncommitted.path("run").path("state").asText())
+                .as("rejected catalog commit never settles the configuration")
+                .isEqualTo("running");
+        assertThat(uncommitted.path("run").path("execution").asText())
+                .isEqualTo("dispatch_started");
+        assertThat(uncommitted.path("catalogRef").isNull())
+                .as("rejected catalog commit leaves catalogRef null")
+                .isTrue();
+        assertThat(uncommitted.path("catalogRevision").isNull()).isTrue();
+        assertThat(publishedCatalogs(session.id()))
+                .as("staged catalog resource rolls back with the transaction")
+                .isZero();
+
+        // The Harness must withhold the uncommitted catalog on its catalog
+        // surface, never advertise its tools to the model, and refuse raw
+        // operations against it.
+        JsonNode catalogsBefore = privateRequest("GET", "/session/"
+                + session.id() + "/mcp-catalog", null, session, 200);
+        assertThat(catalogsBefore.path("catalogs"))
+                .as("uncommitted catalog must be withheld from /mcp-catalog")
+                .isEmpty();
+        assertThat(modelRequests).allSatisfy(request -> {
+            for (JsonNode tool : request.path("tools")) {
+                assertThat(tool.at("/function/name").asText())
+                        .as("uncommitted MCP tool must not reach the model")
+                        .doesNotStartWith("mcp_");
+            }
+        });
+        HttpResponse<String> refusedOp = rawRequest("POST", "/session/"
+                + session.id() + "/mcp/operations",
+                json.writeValueAsString(Map.of("operationId", uuid(),
+                        "serverId", "fixture", "request", Map.of("kind",
+                                "resource_read", "uri", "ext://proof"))),
+                session.clientId());
+        assertThat(refusedOp.statusCode())
+                .as("raw operation against uncommitted catalog: %s",
+                        refusedOp.body())
+                .isIn(409, 503);
+        assertThat(controls("mcp-invoke")).isEmpty();
+        assertThat(effects("resource_read")).isEmpty();
+        assertThat(effects("tool_call")).isEmpty();
+
+        // Clear the store fault and reload a replacement Harness: recovery
+        // looks up the original configurationId without a second configure,
+        // commits the catalog, and only then exposes it.
+        StoreFaultGate.INSTANCE.clear();
+        killHarness();
+        SessionRef reloaded = reload(session);
+        submitPrompt(reloaded, "FG12_TOOL_COMMITTED");
+        waitFor(() -> assertThat(configuration(session.id()).path("run")
+                .path("state").asText()).isEqualTo("settled"));
+        waitFor(() -> assertThat(harnessRequest("GET", "/session/"
+                + session.id() + "/status", null, reloaded.clientId(), 200)
+                        .path("hasActivePrompt").asBoolean()).isFalse());
+
+        JsonNode committed = configuration(session.id());
+        assertThat(committed.path("configurationId").asText())
+                .isEqualTo(uncommitted.path("configurationId").asText());
+        assertThat(committed.path("catalogRef").isNull()).isFalse();
+        assertThat(publishedCatalogs(session.id())).isEqualTo(1);
+        assertThat(controls("mcp-configure"))
+                .as("recovery settles via mcp-status without reconfiguring")
+                .hasSize(1);
+        assertThat(fixtureEvents("mcp.start")).hasSize(1);
+        JsonNode catalogsAfter = privateRequest("GET", "/session/"
+                + session.id() + "/mcp-catalog", null, reloaded, 200);
+        assertThat(catalogsAfter.path("catalogs")).hasSize(1);
+        assertThat(catalogsAfter.at("/catalogs/0/serverId").asText())
+                .isEqualTo("fixture");
+        assertThat(catalogsAfter.at("/catalogs/0/catalogRevision").asInt())
+                .isEqualTo(committed.path("catalogRevision").asInt());
+        assertThat(effects("tool_call"))
+                .as("committed catalog enables the model tool call once")
+                .containsExactly("FG12_TOOL_COMMITTED");
+    }
+
     private Map<String, Object> mcpPin(int revision) {
         return Map.of("serverId", "fixture", "serverRevision", revision,
                 "definitionDigest", DigestUtils.sha256Hex(mcpDigest + revision));
     }
 
     private void baseline(SessionRef session) throws Exception {
-        List<Map<String, Object>> prompt = List.of(
-                Map.of("type", "text", "text", "FG12_BASE"));
-        String payload = json.writeValueAsString(prompt);
-        harnessRequest("POST", "/session/" + session.id() + "/prompt",
-                Map.of("promptId", uuid(), "prompt", prompt, "payloadDigest",
-                        "sha256:" + DigestUtils.sha256Hex(payload)),
-                session.clientId(), 202);
+        submitPrompt(session, "FG12_BASE");
         waitFor(() -> assertThat(HostedGateTestSupport.extensionRecords(jdbc,
                 tenant, session.id(), "mcp_configuration")).hasSize(1));
         waitFor(() -> assertThat(harnessRequest("GET", "/session/"
                 + session.id() + "/status", null, session.clientId(), 200)
                         .path("hasActivePrompt").asBoolean()).isFalse());
+    }
+
+    private void submitPrompt(SessionRef session, String text)
+            throws Exception {
+        HttpResponse<String> response = rawPrompt(session, text);
+        assertThat(response.statusCode())
+                .as("POST /session/%s/prompt: %s", session.id(),
+                        response.body())
+                .isEqualTo(202);
+    }
+
+    private HttpResponse<String> rawPrompt(SessionRef session, String text)
+            throws Exception {
+        List<Map<String, Object>> prompt = List.of(
+                Map.of("type", "text", "text", text));
+        String payload = json.writeValueAsString(prompt);
+        return rawRequest("POST", "/session/" + session.id() + "/prompt",
+                json.writeValueAsString(Map.of("promptId", uuid(), "prompt",
+                        prompt, "payloadDigest",
+                        "sha256:" + DigestUtils.sha256Hex(payload))),
+                session.clientId());
+    }
+
+    private int publishedCatalogs(String session) {
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM"
+                + " ma_resource WHERE tenant_id = ? AND session_id = ? AND"
+                + " kind = 'managed-mcp-catalog'", Integer.class, tenant,
+                session);
+        return count == null ? 0 : count;
+    }
+
+    private void stopRuntimeProcesses() throws Exception {
+        HostedDurableWorkers.stop(temporary.resolve("broker"), json);
+        for (JsonNode event : fixtureEvents("mcp.start")) {
+            ProcessHandle.of(event.path("pid").asLong())
+                    .filter(handle -> handle.info().commandLine()
+                            .map(command -> command.contains("mcp-fault.mjs"))
+                            .orElse(false))
+                    .ifPresent(handle -> {
+                        handle.destroyForcibly();
+                        try {
+                            handle.onExit().get(10, TimeUnit.SECONDS);
+                        } catch (Exception error) {
+                            throw new IllegalStateException(error);
+                        }
+                        assertThat(handle.isAlive())
+                                .as("stdio MCP fixture must exit")
+                                .isFalse();
+                    });
+        }
+    }
+
+    private void assertBrokerEndpointDown() {
+        try (Socket probe = new Socket()) {
+            probe.connect(new InetSocketAddress("127.0.0.1", brokerProxyPort),
+                    1_000);
+            throw new AssertionError(
+                    "Broker proxy port must refuse connections after stop");
+        } catch (IOException expected) {
+            assertThat(expected).isNotNull();
+        }
+    }
+
+    private void killHarness() throws Exception {
+        Process dead = harness;
+        dead.destroyForcibly();
+        assertThat(dead.waitFor(10, TimeUnit.SECONDS))
+                .as("the Harness must die before the replacement starts")
+                .isTrue();
     }
 
     private JsonNode configuration(String session) {
@@ -356,12 +609,7 @@ class HostedMcpResultDeliveryIT {
                 .agentId("qwen-code")
                 .selection(new WorkspaceSelection("workspace", "child"))
                 .build()).sessionId();
-        Map<String, Object> store = new LinkedHashMap<>();
-        store.put("baseUrl", "http://127.0.0.1:" + port);
-        store.put("tenantId", tenant);
-        store.put("workspaceId", "workspace");
-        store.put("writerId", bootId);
-        store.put("leaseDurationMs", 60_000);
+        Map<String, Object> store = storeDescriptor();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("sessionId", session);
         body.put("sessionScope", "thread");
@@ -374,6 +622,68 @@ class HostedMcpResultDeliveryIT {
         String clientId = created.path("clientId").asText();
         assertThat(clientId).isNotBlank();
         return new SessionRef(session, clientId);
+    }
+
+    private Map<String, Object> storeDescriptor() {
+        Map<String, Object> descriptor = new LinkedHashMap<>();
+        descriptor.put("baseUrl", "http://127.0.0.1:" + port);
+        descriptor.put("tenantId", tenant);
+        descriptor.put("workspaceId", "workspace");
+        descriptor.put("writerId", bootId);
+        descriptor.put("leaseDurationMs", 3_000);
+        return descriptor;
+    }
+
+    private SessionRef reload(SessionRef session) throws Exception {
+        startHarness();
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("sessionScope", "thread");
+        body.put("toolProfile", PROFILE);
+        body.put("approvalMode", "yolo");
+        body.put("mcpServers", List.of(mcpPin(1)));
+        body.put("managedSessionStore", storeDescriptor());
+        String payload = json.writeValueAsString(body);
+        JsonNode loaded = null;
+        for (int attempt = 0; attempt < 60 && loaded == null; attempt++) {
+            HttpResponse<String> response = rawRequest("POST",
+                    "/session/" + session.id() + "/load", payload, null);
+            if (response.statusCode() == 200) {
+                loaded = json.readTree(response.body());
+                break;
+            }
+            assertThat(response.statusCode()).as("load: %s",
+                    response.body()).isEqualTo(409);
+            JsonNode refusal = json.readTree(response.body());
+            assertThat(refusal.path("error").asText(
+                    refusal.path("code").asText()))
+                    .as("only the dead writer lease is retryable: %s",
+                            response.body())
+                    .isEqualTo("managed_session_writer_conflict");
+            Thread.sleep(1_000);
+        }
+        assertThat(loaded).as("the replacement Harness must load the Session")
+                .isNotNull();
+        String clientId = loaded.path("clientId").asText("");
+        return new SessionRef(session.id(), clientId.isBlank()
+                ? session.clientId() : clientId);
+    }
+
+    private HttpResponse<String> rawRequest(String method, String path,
+            String payload, String clientId) throws Exception {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(
+                "http://127.0.0.1:" + harnessPort + path))
+                .timeout(Duration.ofSeconds(30))
+                .header("Authorization", "Bearer " + TOKEN)
+                .header("X-Qwen-Harness-Protocol-Version", "1")
+                .header("X-Qwen-Harness-Boot-Id", bootId)
+                .header("Content-Type", "application/json")
+                .method(method, payload == null
+                        ? HttpRequest.BodyPublishers.noBody()
+                        : HttpRequest.BodyPublishers.ofString(payload));
+        if (clientId != null) {
+            builder.header("X-Qwen-Client-Id", clientId);
+        }
+        return http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private JsonNode privateRequest(String method, String path, Object body,
@@ -406,6 +716,7 @@ class HostedMcpResultDeliveryIT {
     }
 
     private void boot() throws Exception {
+        StoreFaultGate.INSTANCE.clear();
         assertThat(System.getProperty("mysql.url"))
                 .as("FG12 requires a disposable MySQL")
                 .startsWith("jdbc:mysql:");
@@ -466,7 +777,8 @@ class HostedMcpResultDeliveryIT {
 
     private void startSpring() {
         spring = (ServletWebServerApplicationContext) new SpringApplicationBuilder(
-                ManagedAgentServerApplication.class)
+                ManagedAgentServerApplication.class,
+                StoreFaultConfiguration.class)
                 .run("--server.address=127.0.0.1", "--server.port=" + port,
                         "--spring.datasource.url="
                                 + System.getProperty("mysql.url"),
@@ -526,6 +838,7 @@ class HostedMcpResultDeliveryIT {
     private void modelReply(HttpExchange exchange) throws IOException {
         try {
             JsonNode request = json.readTree(exchange.getRequestBody());
+            modelRequests.add(request);
             boolean toolResult = false;
             String toolValue = null;
             for (JsonNode message : request.path("messages")) {
@@ -595,6 +908,7 @@ class HostedMcpResultDeliveryIT {
                 0);
         brokerProxy.createContext("/", this::relay);
         brokerProxy.start();
+        brokerProxyPort = brokerProxy.getAddress().getPort();
     }
 
     private void relay(HttpExchange exchange) throws IOException {
@@ -679,8 +993,8 @@ class HostedMcpResultDeliveryIT {
     }
 
     private void startHarness() throws Exception {
-        Path home = Files.createDirectory(temporary.resolve("home"));
-        Path config = Files.createDirectory(home.resolve(".qwen"));
+        Path home = Files.createDirectories(temporary.resolve("home"));
+        Path config = Files.createDirectories(home.resolve(".qwen"));
         String modelUrl = "http://127.0.0.1:" + model.getAddress().getPort()
                 + "/v1";
         json.writeValue(config.resolve("settings.json").toFile(), Map.of(
@@ -696,11 +1010,12 @@ class HostedMcpResultDeliveryIT {
                 Integer.toString(harnessPort), "--require-auth", "--no-web",
                 "--workspace", temporary.resolve("decoy").toString(),
                 "--managed-runtime-broker-url", "http://127.0.0.1:"
-                        + brokerProxy.getAddress().getPort(),
+                        + brokerProxyPort,
                 "--managed-runtime-broker-token", TOKEN)
                 .directory(temporary.resolve("decoy").toFile())
                 .redirectErrorStream(true)
-                .redirectOutput(temporary.resolve("harness.log").toFile());
+                .redirectOutput(ProcessBuilder.Redirect.appendTo(
+                        temporary.resolve("harness.log").toFile()));
         var env = builder.environment();
         env.clear();
         env.put("PATH", System.getenv("PATH"));
@@ -747,6 +1062,7 @@ class HostedMcpResultDeliveryIT {
     @AfterEach
     void stop() {
         try {
+            StoreFaultGate.INSTANCE.clear();
             if (spring != null) {
                 spring.close();
             }
@@ -816,6 +1132,18 @@ class HostedMcpResultDeliveryIT {
             }
         } catch (Exception ignored) {
             // Evidence collection must not hide the case's own failure.
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class StoreFaultConfiguration {
+        @Bean
+        @Primary
+        JdbcManagedExtensionRecordStore faultingExtensionRecordStore(
+                JdbcTemplate jdbc, AgentStateStore sessions,
+                JdbcManagedTaskEventStore taskEvents) {
+            return new FaultingExtensionRecordStore(jdbc, sessions, taskEvents,
+                    StoreFaultGate.INSTANCE);
         }
     }
 

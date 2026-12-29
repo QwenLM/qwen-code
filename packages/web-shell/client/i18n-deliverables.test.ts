@@ -86,7 +86,7 @@ describe('deliverable artifact detail field catalog parity', () => {
     for (const key of keys) {
       const en = getTranslator('en')(key);
       expect(en).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const translated = getTranslator(language)(key);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);

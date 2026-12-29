@@ -15,6 +15,10 @@ const committed = process.argv[2];
 const rebuilt = process.argv[3];
 const execPrefix = process.env.EXEC_PREFIX || '';
 const helperTimeout = execPrefix ? 30000 : 10000;
+// FIFOs and the nofollow symlink-refusal fixtures are Unix-only: Windows has no
+// mkfifo and the helper's open_regular_nofollow refusal is cfg(unix). Skip those
+// fixtures there; the digest check and cross-platform behavioral parity still run.
+const isUnix = process.platform !== 'win32';
 const runHelper = (bin, args, opts = {}) =>
   execPrefix
     ? execFileSync(execPrefix, [bin, ...args], opts)
@@ -114,7 +118,8 @@ try {
       timestamp: '2026-12-03T00:00:00.000Z',
     }) + '\n',
   );
-  fs.symlinkSync(outsideTitle, path.join(chats, `${id3}.title.json`));
+  if (isUnix)
+    fs.symlinkSync(outsideTitle, path.join(chats, `${id3}.title.json`));
 
   // FIFO .title.json -> must NOT hang
   const id4 = '11111111-1111-4111-8111-111111111104';
@@ -127,7 +132,7 @@ try {
       timestamp: '2026-12-03T00:00:00.000Z',
     }) + '\n',
   );
-  execFileSync('mkfifo', [path.join(chats, `${id4}.title.json`)]);
+  if (isUnix) execFileSync('mkfifo', [path.join(chats, `${id4}.title.json`)]);
 
   // Tail lone surrogate custom_title -> must escalate to fallback
   const id5 = '11111111-1111-4111-8111-111111111105';
@@ -166,16 +171,18 @@ try {
     byName.get('11111111-1111-4111-8111-111111111102.jsonl')?.status,
     'skip',
   );
-  assert.equal(
-    byName.get(`${id3}.jsonl`)?.titleSidecar,
-    undefined,
-    'symlinked .title.json must be refused',
-  );
-  assert.equal(
-    byName.get(`${id4}.jsonl`)?.titleSidecar,
-    undefined,
-    'FIFO .title.json must not block',
-  );
+  if (isUnix) {
+    assert.equal(
+      byName.get(`${id3}.jsonl`)?.titleSidecar,
+      undefined,
+      'symlinked .title.json must be refused',
+    );
+    assert.equal(
+      byName.get(`${id4}.jsonl`)?.titleSidecar,
+      undefined,
+      'FIFO .title.json must not block',
+    );
+  }
   assert.equal(
     byName.get(`${id5}.jsonl`)?.status,
     'fallback',
@@ -742,21 +749,23 @@ try {
     }
     assert.equal(overflowCode, 3, 'line overflow must exit with code 3');
 
-    const symPt = path.join(
-      tmp,
-      'sym-transcript-' + path.basename(binPath) + '.jsonl',
-    );
-    if (!fs.existsSync(symPt)) fs.symlinkSync(ptFile, symPt);
-    let symFailed = false;
-    try {
-      runHelper(binPath, ['prune-transcript', symPt], {
-        stdio: 'pipe',
-        timeout: helperTimeout,
-      });
-    } catch {
-      symFailed = true;
+    if (isUnix) {
+      const symPt = path.join(
+        tmp,
+        'sym-transcript-' + path.basename(binPath) + '.jsonl',
+      );
+      if (!fs.existsSync(symPt)) fs.symlinkSync(ptFile, symPt);
+      let symFailed = false;
+      try {
+        runHelper(binPath, ['prune-transcript', symPt], {
+          stdio: 'pipe',
+          timeout: helperTimeout,
+        });
+      } catch {
+        symFailed = true;
+      }
+      assert.equal(symFailed, true, 'symlinked transcript must be refused');
     }
-    assert.equal(symFailed, true, 'symlinked transcript must be refused');
   }
 
   // Symlinked .jsonl pointing outside chats + FIFO .jsonl -> search-sessions must refuse both
@@ -772,9 +781,9 @@ try {
       message: { role: 'user', parts: [{ text: 'hello 🚀' }] },
     }) + '\n',
   );
-  fs.symlinkSync(outsideSession, path.join(chats, `${id6}.jsonl`));
+  if (isUnix) fs.symlinkSync(outsideSession, path.join(chats, `${id6}.jsonl`));
   const id7 = '11111111-1111-4111-8111-111111111107';
-  execFileSync('mkfifo', [path.join(chats, `${id7}.jsonl`)]);
+  if (isUnix) execFileSync('mkfifo', [path.join(chats, `${id7}.jsonl`)]);
 
   const searchCommitted = runHelper(
     committed,
@@ -945,23 +954,27 @@ try {
       '","type":"user"}{"uuid":"u2"}\n',
   );
   const artSym = path.join(artDir, 'sym.jsonl');
-  fs.symlinkSync(artPath1, artSym);
   const artFifo = path.join(artDir, 'fifo.jsonl');
-  execFileSync('mkfifo', [artFifo]);
-  const artReqLines =
-    [
-      {
-        key: 'k1',
-        path: artPath1,
-        expectedSessionId: artId1,
-        expectedSize: fs.statSync(artPath1).size,
-      },
-      {
-        key: 'k2',
-        path: artPath2,
-        expectedSessionId: artId2,
-        expectedSize: fs.statSync(artPath2).size,
-      },
+  if (isUnix) {
+    fs.symlinkSync(artPath1, artSym);
+    execFileSync('mkfifo', [artFifo]);
+  }
+  const artReq = [
+    {
+      key: 'k1',
+      path: artPath1,
+      expectedSessionId: artId1,
+      expectedSize: fs.statSync(artPath1).size,
+    },
+    {
+      key: 'k2',
+      path: artPath2,
+      expectedSessionId: artId2,
+      expectedSize: fs.statSync(artPath2).size,
+    },
+  ];
+  if (isUnix) {
+    artReq.push(
       {
         key: 'ksym',
         path: artSym,
@@ -974,9 +987,9 @@ try {
         expectedSessionId: artId1,
         expectedSize: 0,
       },
-    ]
-      .map((r) => JSON.stringify(r))
-      .join('\n') + '\n';
+    );
+  }
+  const artReqLines = artReq.map((r) => JSON.stringify(r)).join('\n') + '\n';
   const parseArtBatch = (raw) => {
     const evs = raw
       .trim()
@@ -1017,16 +1030,18 @@ try {
     'fallback',
     'glued JSON must fallback',
   );
-  assert.equal(
-    artCommittedMap.get('ksym')?.status,
-    'fallback',
-    'symlink must fallback',
-  );
-  assert.equal(
-    artCommittedMap.get('kfifo')?.status,
-    'fallback',
-    'FIFO must fallback',
-  );
+  if (isUnix) {
+    assert.equal(
+      artCommittedMap.get('ksym')?.status,
+      'fallback',
+      'symlink must fallback',
+    );
+    assert.equal(
+      artCommittedMap.get('kfifo')?.status,
+      'fallback',
+      'FIFO must fallback',
+    );
+  }
 
   const budgetReq =
     JSON.stringify({
@@ -1300,21 +1315,25 @@ try {
   assert.equal(ledParsed.validCount, 4500);
   assert.equal(ledParsed.dropped, 1);
 
-  const fifoLed = runHelper(
-    rebuilt,
-    [
-      'aggregate-token-ledger',
-      path.join(chats, `${id7}.jsonl`),
-      '--since',
-      '2026-12-01',
-    ],
-    { encoding: 'utf8', timeout: helperTimeout },
-  );
-  assert.equal(
-    JSON.parse(fifoLed.trim()).status,
-    'fallback',
-    'aggregate-token-ledger must return fallback on FIFO without blocking',
-  );
+  // The FIFO fixture above is mkfifo-only, so on Windows the path does not
+  // exist and the helper would exit with ENOENT instead of returning fallback.
+  if (isUnix) {
+    const fifoLed = runHelper(
+      rebuilt,
+      [
+        'aggregate-token-ledger',
+        path.join(chats, `${id7}.jsonl`),
+        '--since',
+        '2026-12-01',
+      ],
+      { encoding: 'utf8', timeout: helperTimeout },
+    );
+    assert.equal(
+      JSON.parse(fifoLed.trim()).status,
+      'fallback',
+      'aggregate-token-ledger must return fallback on FIFO without blocking',
+    );
+  }
 
   // scan-pr-commands parity: system/user extraction, JSON escaping, falsy/truthy functionResponse, trailing-comma rejection, duplicate-key & parts-object fallback, unterminated EOF, symlink/FIFO skip, and --threads 4 / default-threads parity
   const prCmdFile = path.join(tmp, 'pr-cmd.jsonl');
@@ -2247,7 +2266,11 @@ try {
       r,
       `committed and rebuilt project-export ${name} outputs differ`,
     );
-    if (expectStatus === 'changed') {
+    // The helper's dev/ino identity comparison is cfg(unix), so Windows cannot
+    // report `changed` for those two cases. Binary-vs-binary parity above still
+    // covers them on every platform.
+    const devInoCase = name === 'devonly' || name === 'inoonly';
+    if (expectStatus === 'changed' && (isUnix || !devInoCase)) {
       assert.ok(
         c.startsWith('s\t'),
         `project-export ${name} must emit a status frame`,
@@ -2257,7 +2280,7 @@ try {
         { status: 'changed' },
         `project-export ${name} must report changed`,
       );
-    } else {
+    } else if (expectStatus !== 'changed') {
       assert.ok(
         c.startsWith('h\t'),
         `project-export ${name} with matching expectations must project`,
@@ -2301,36 +2324,43 @@ try {
     peEnotdirR,
     'committed and rebuilt ENOTDIR project-export outputs differ',
   );
-  assert.deepEqual(
-    JSON.parse(peEnotdirC.slice(2)),
-    { status: 'fallback', reason: 'open_error' },
-    'an unopenable transcript must report open_error',
-  );
-  const peLink = path.join(tmp, 'pe-symlink.jsonl');
-  fs.symlinkSync(peFile, peLink);
-  const peLinkArgs = ['project-export', peLink, '--expected-session-id', id1];
-  const peLinkC = runHelper(committed, peLinkArgs, {
-    encoding: 'utf8',
-    timeout: helperTimeout,
-  });
-  const peLinkR = runHelper(rebuilt, peLinkArgs, {
-    encoding: 'utf8',
-    timeout: helperTimeout,
-  });
-  assert.equal(
-    peLinkC,
-    peLinkR,
-    'committed and rebuilt project-export symlink outputs differ',
-  );
-  assert.ok(
-    peLinkC.startsWith('s\t'),
-    'symlinked transcript must emit a status frame',
-  );
-  assert.deepEqual(
-    JSON.parse(peLinkC.slice(2)),
-    { status: 'fallback', reason: 'not_regular' },
-    'symlinked transcript must fall back as not_regular, not be read',
-  );
+  // The reason comes from the OS error kind: Unix reports ENOTDIR (→ Fallback →
+  // open_error) while Windows maps this path to NotFound (→ Skip), so only the
+  // Unix mapping is pinned here. The equality above still covers both platforms.
+  if (isUnix) {
+    assert.deepEqual(
+      JSON.parse(peEnotdirC.slice(2)),
+      { status: 'fallback', reason: 'open_error' },
+      'an unopenable transcript must report open_error',
+    );
+  }
+  if (isUnix) {
+    const peLink = path.join(tmp, 'pe-symlink.jsonl');
+    fs.symlinkSync(peFile, peLink);
+    const peLinkArgs = ['project-export', peLink, '--expected-session-id', id1];
+    const peLinkC = runHelper(committed, peLinkArgs, {
+      encoding: 'utf8',
+      timeout: helperTimeout,
+    });
+    const peLinkR = runHelper(rebuilt, peLinkArgs, {
+      encoding: 'utf8',
+      timeout: helperTimeout,
+    });
+    assert.equal(
+      peLinkC,
+      peLinkR,
+      'committed and rebuilt project-export symlink outputs differ',
+    );
+    assert.ok(
+      peLinkC.startsWith('s\t'),
+      'symlinked transcript must emit a status frame',
+    );
+    assert.deepEqual(
+      JSON.parse(peLinkC.slice(2)),
+      { status: 'fallback', reason: 'not_regular' },
+      'symlinked transcript must fall back as not_regular, not be read',
+    );
+  }
 
   // project-export parity: active-chain projection, identity/size guards, byte budgets.
   const expId = '33333333-3333-4333-8333-333333333301';
@@ -2600,8 +2630,12 @@ try {
   assert.equal(ptCommittedMap.get('mismatch')?.status, 'session_mismatch');
   assert.equal(ptCommittedMap.get('empty')?.status, 'empty');
   assert.equal(ptCommittedMap.get('glued')?.status, 'fallback');
-  assert.equal(ptCommittedMap.get('sym')?.status, 'fallback');
-  assert.equal(ptCommittedMap.get('fifo')?.status, 'fallback');
+  // Both fixtures are created only on Unix; on Windows the paths do not exist,
+  // so these would assert missing-file handling rather than symlink/FIFO refusal.
+  if (isUnix) {
+    assert.equal(ptCommittedMap.get('sym')?.status, 'fallback');
+    assert.equal(ptCommittedMap.get('fifo')?.status, 'fallback');
+  }
 
   const ptBudgetReq =
     JSON.stringify({
@@ -2769,31 +2803,50 @@ try {
     ['dir-fingerprint', w10Dir, '--threads', '2'],
     { encoding: 'utf8', timeout: helperTimeout },
   );
-  // dir-fingerprint is NDJSON: a header line plus one tuple per line.
-  const parseFingerprint = (text) => {
-    const lines = text.split('\n').filter((l) => l.trim() !== '');
-    const header = JSON.parse(lines[0]);
-    const entries = lines.slice(1).map((l) => JSON.parse(l));
-    assert.equal(
-      entries.length,
-      header.entryCount,
-      'dir-fingerprint entryCount does not match the emitted tuple lines',
+  // dir-fingerprint is cfg(unix): the Windows build answers with a single
+  // `unsupported` frame instead of NDJSON, so pin that shape there and keep the
+  // entry-level parity assertions on Unix.
+  if (!isUnix) {
+    for (const [label, text] of [
+      ['committed', fpCommitted],
+      ['rebuilt', fpRebuilt],
+    ]) {
+      assert.deepEqual(
+        JSON.parse(text.trim()),
+        { version: 1, kind: 'unsupported' },
+        `dir-fingerprint ${label} must report unsupported on Windows`,
+      );
+    }
+  } else {
+    // dir-fingerprint is NDJSON: a header line plus one tuple per line.
+    const parseFingerprint = (text) => {
+      const lines = text.split('\n').filter((l) => l.trim() !== '');
+      const header = JSON.parse(lines[0]);
+      const entries = lines.slice(1).map((l) => JSON.parse(l));
+      assert.equal(
+        entries.length,
+        header.entryCount,
+        'dir-fingerprint entryCount does not match the emitted tuple lines',
+      );
+      return { header, entries };
+    };
+    const fpParsed = parseFingerprint(fpCommitted);
+    const fpRebuiltParsed = parseFingerprint(fpRebuilt);
+    assert.equal(fpParsed.header.version, 1);
+    assert.equal(fpParsed.header.kind, 'fingerprinted');
+    assert.deepEqual(
+      [...fpParsed.entries].sort((a, b) => a[0].localeCompare(b[0])),
+      [...fpRebuiltParsed.entries].sort((a, b) => a[0].localeCompare(b[0])),
+      'committed and rebuilt dir-fingerprint entries differ',
     );
-    return { header, entries };
-  };
-  const fpParsed = parseFingerprint(fpCommitted);
-  const fpRebuiltParsed = parseFingerprint(fpRebuilt);
-  assert.equal(fpParsed.header.version, 1);
-  assert.equal(fpParsed.header.kind, 'fingerprinted');
-  assert.deepEqual(
-    [...fpParsed.entries].sort((a, b) => a[0].localeCompare(b[0])),
-    [...fpRebuiltParsed.entries].sort((a, b) => a[0].localeCompare(b[0])),
-    'committed and rebuilt dir-fingerprint entries differ',
-  );
-  // This lane has no built TS, so it must not grow a third hand-synced copy of
-  // the relevance predicate. Rust against the live exported JS predicate over a
-  // generated filename matrix is pinned by the TS suite instead.
-  assert.ok(fpParsed.entries.length > 0, 'dir-fingerprint emitted no entries');
+    // This lane has no built TS, so it must not grow a third hand-synced copy of
+    // the relevance predicate. Rust against the live exported JS predicate over a
+    // generated filename matrix is pinned by the TS suite instead.
+    assert.ok(
+      fpParsed.entries.length > 0,
+      'dir-fingerprint emitted no entries',
+    );
+  }
 
   // select-restore & select-transcript-page parity across rebuilt/committed and 1T/4T
   const selSize = Buffer.byteLength(ptMtContent);

@@ -97,7 +97,6 @@ const RATIO_ENTRIES: Array<[string, RatioEntry[]]> = [
         false,
       ],
       [':global([data-web-shell-model-pricing])', 14, 1.42858, 20],
-      ['.shellPrefix', 14, 1.6, 22.4],
       ['.editorArea .cm-content', 14, 1.6, 22.4],
       ['.mobileTextarea', 16, 1.6, 25.6],
       ['.mobileExpandedTextarea', 16, 1.5, 24],
@@ -128,7 +127,7 @@ const RATIO_ENTRIES: Array<[string, RatioEntry[]]> = [
       ['.sessionText', 13, 1.53847, 20],
       ['.detailedRow .sessionText', 13, 1.38462, 18, false],
       [
-        '.sidebar[data-action-sheet] .detailedRow:not(:has(.sessionTreeToggle)) .sessionText',
+        ".sidebar[data-action-sheet] .detailedRow:not([data-has-tree-toggle='true']) .sessionText",
         13,
         1.23077,
         16,

@@ -208,6 +208,7 @@ describe('OverviewTriageSummary', () => {
       ['zh-TW', '待處理總覽', '待處理 6'],
       ['ru', 'Требующие внимания', 'Требуют действия: 6'],
       ['ar', 'الجلسات التي تحتاج إلى إجراء', 'بحاجة إلى إجراء 6'],
+      ['ja', 'セッションのトリアージ', '対応可能 6'],
     ];
     for (const [language, groupLabel, allLabel] of cases) {
       renderSummary({}, language);

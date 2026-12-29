@@ -19,6 +19,7 @@ import { lock } from 'proper-lockfile';
 import { z } from 'zod';
 
 import { delay } from '../../utils/delay.js';
+import { proxiedFetch } from '../../utils/fetch.js';
 import { runLogger } from '../../utils/runLogger.js';
 import {
   getQwenOAuthConfig,
@@ -363,7 +364,7 @@ export class QwenSubscriptionSession {
   ): Promise<Response> {
     const timeout = AbortSignal.timeout(MODELS_TIMEOUT_MS);
     const composed = composeSignals(signal, timeout);
-    return fetch(`${QWEN_SUBSCRIPTION_BASE_URL}/models`, {
+    return proxiedFetch(`${QWEN_SUBSCRIPTION_BASE_URL}/models`, {
       headers: {
         Accept: 'application/json',
         Authorization: `Bearer ${token}`,

@@ -57,6 +57,7 @@ describe('daemon cleanup catalog parity', () => {
       ['ZH_TW', real.DAEMON_CLEANUP_MESSAGES_ZH_TW],
       ['RU', real.DAEMON_CLEANUP_MESSAGES_RU],
       ['AR', real.DAEMON_CLEANUP_MESSAGES_AR],
+      ['JA', real.DAEMON_CLEANUP_MESSAGES_JA],
     ] as const) {
       expect(`${name}:${Object.keys(pack).sort().join(',')}`).toBe(
         `${name}:${enKeys.join(',')}`,
@@ -76,7 +77,7 @@ describe('daemon cleanup catalog parity', () => {
     for (const key of Object.keys(real.DAEMON_CLEANUP_MESSAGES_EN)) {
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
         if (key !== 'daemon.cleanup.lastRunValue') {

@@ -460,6 +460,44 @@ describe('mcp list command', () => {
     );
   });
 
+  it('skips fallback creation when the probe fails after the deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      mockedLoadSettings.mockReturnValue({
+        merged: {
+          mcpServers: {
+            'silent-timeout': {
+              httpUrl: 'https://example.com/mcp',
+              versionNegotiation: 'auto',
+            },
+          },
+        },
+      });
+      const failure = new Error('late probe failure');
+      const rejected = vi.fn();
+      mockedConnectWithLegacyFallback.mockImplementation(
+        async (
+          _client: MockClient,
+          _transport: MockTransport,
+          _options: unknown,
+          freshTransport: (error: unknown) => Promise<MockTransport>,
+        ) => {
+          await new Promise<void>((resolve) => setTimeout(resolve, 10_001));
+          await freshTransport(failure).catch(rejected);
+        },
+      );
+
+      const listing = listMcpServers();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await listing;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rejected).toHaveBeenCalledWith(failure);
+      expect(mockedCreateTransport).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('closes a fallback transport created after the connection test times out', async () => {
     vi.useFakeTimers();
     try {

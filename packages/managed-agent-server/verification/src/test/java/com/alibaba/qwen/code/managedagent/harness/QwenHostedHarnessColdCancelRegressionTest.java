@@ -15,7 +15,6 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegist
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
-import com.alibaba.qwen.code.managedagent.session.HarnessEventProjector;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -121,7 +120,7 @@ class QwenHostedHarnessColdCancelRegressionTest {
         when(recovery.getCheckpointId()).thenReturn("checkpoint-of-T1");
         when(recovery.getActivationId()).thenReturn("activation-of-T1");
         var expectedRecovery = new com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRuntimeRecovery(
-                null, "checkpoint-of-T1", "activation-of-T1", List.of(), false, false, false);
+                null, "checkpoint-of-T1", "activation-of-T1", List.of(), false, false, false, 0L);
         when(attached.getRuntimeRecovery()).thenReturn(recovery);
         JdbcManagedActionStore actions = mock(JdbcManagedActionStore.class);
         when(actions.approvalMode(tenant, session)).thenReturn("yolo");
@@ -136,7 +135,7 @@ class QwenHostedHarnessColdCancelRegressionTest {
             return null;
         }).when(executor).execute(any(Runnable.class));
         HarnessCoordinator coordinator = new HarnessCoordinator(store, connector,
-                new HarnessEventProjector(), null, executor, Clock.systemUTC(), properties) {
+                null, executor, Clock.systemUTC(), properties) {
             @Override
             public void dispatch(String tenantId, String sessionId, String turnId) {
             }
@@ -178,7 +177,7 @@ class QwenHostedHarnessColdCancelRegressionTest {
             assertThat(store.findTurn(tenant, session, turn).orElseThrow().status()).isEqualTo("CANCELLING");
             verify(client).cancelTurn(attached, prompt);
             assertThat(execution.verifiedRecoveryEnabled()).isFalse();
-            assertThatThrownBy(() -> connector.submit(tenant, session, "later", List.of(), "digest"))
+            assertThatThrownBy(() -> connector.submit(tenant, session, "later", List.of(), "digest", "turn-2", () -> true))
                     .isInstanceOf(RuntimeBrokerException.class);
             verify(client, never()).submitTurn(any());
 
@@ -290,7 +289,7 @@ class QwenHostedHarnessColdCancelRegressionTest {
                     fixture.tenant(), fixture.session(), fixture.turn(), fixture.owner(), prompt);
             assertThat(recovered.runtimeRecovery()).isEqualTo(
                     new com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRuntimeRecovery(
-                            null, "failure-checkpoint", "failure-activation", List.of(), false, false, false));
+                            null, "failure-checkpoint", "failure-activation", List.of(), false, false, false, 0L));
             clearInvocations(fixture.client());
             fixture.connector().recoverManagedFailureCancellation(
                     fixture.tenant(), fixture.session(), fixture.turn(), fixture.owner(), prompt);

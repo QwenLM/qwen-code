@@ -1054,7 +1054,13 @@ export function startPromptTimeScanBatch(
     signal?: AbortSignal;
     binaryPath?: string;
   },
-): { lookup: PromptTimeScanBatchLookup; dispose: () => void } | undefined {
+):
+  | {
+      lookup: PromptTimeScanBatchLookup;
+      dispose: () => void;
+      settled: Promise<void>;
+    }
+  | undefined {
   if (options.signal?.aborted) return undefined;
   if (!hasRustPromptTimeScanHelper(options.binaryPath)) return undefined;
 
@@ -1160,7 +1166,7 @@ export function startPromptTimeScanBatch(
     options.signal.addEventListener('abort', forwardAbort, { once: true });
   }
 
-  void scanSessionPromptTimesBatchWithRust(wireTargets, {
+  const scan = scanSessionPromptTimesBatchWithRust(wireTargets, {
     maxLineBytes,
     maxIndexBytes: maxIndexBuildBytes,
     signal: controller.signal,
@@ -1205,7 +1211,14 @@ export function startPromptTimeScanBatch(
     pendingByPath.clear();
   };
 
-  return { lookup, dispose };
+  return {
+    lookup,
+    dispose,
+    settled: scan.then(
+      () => undefined,
+      () => undefined,
+    ),
+  };
 }
 
 export async function collectPromptTimeScanBatchCandidates(

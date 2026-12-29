@@ -9,3 +9,4 @@ export const FONT_SCALE_MESSAGES_ZH = {};
 export const FONT_SCALE_MESSAGES_ZH_TW = {};
 export const FONT_SCALE_MESSAGES_RU = {};
 export const FONT_SCALE_MESSAGES_AR = {};
+export const FONT_SCALE_MESSAGES_JA = {};

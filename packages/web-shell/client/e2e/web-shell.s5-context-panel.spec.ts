@@ -153,7 +153,7 @@ test('composer context ring opens the shared right panel context tab @smoke', as
   expect(errors).toEqual([]);
 });
 
-test('diagnostics-only sessions get the context tab without tool results @smoke', async ({
+test('diagnostics-only sessions get the context tab without tool results', async ({
   page,
 }, testInfo) => {
   await mockContextRoutes(page);
@@ -179,7 +179,7 @@ test('diagnostics-only sessions get the context tab without tool results @smoke'
   expect(errors).toEqual([]);
 });
 
-test('without the diagnostics capability the context contribution stays hidden @smoke', async ({
+test('without the diagnostics capability the context contribution stays hidden', async ({
   page,
 }) => {
   await mockManagedRightPanelRoutes(page);
@@ -204,7 +204,7 @@ test('without the diagnostics capability the context contribution stays hidden @
   expect(errors).toEqual([]);
 });
 
-test('header right-panel toggle stays available on diagnostics-only home views @smoke', async ({
+test('header right-panel toggle stays available on diagnostics-only home views', async ({
   page,
 }) => {
   await mockContextRoutes(page);
@@ -238,7 +238,7 @@ test('header right-panel toggle stays available on diagnostics-only home views @
   expect(errors).toEqual([]);
 });
 
-test('re-clicking the context ring re-opens a closed context tab @smoke', async ({
+test('re-clicking the context ring re-opens a closed context tab', async ({
   page,
 }) => {
   await mockContextRoutes(page);
@@ -255,7 +255,7 @@ test('re-clicking the context ring re-opens a closed context tab @smoke', async 
   expect(errors).toEqual([]);
 });
 
-test('closing the ring-opened panel restores focus to the ring @smoke', async ({
+test('closing the ring-opened panel restores focus to the ring', async ({
   page,
 }) => {
   await mockContextRoutes(page);

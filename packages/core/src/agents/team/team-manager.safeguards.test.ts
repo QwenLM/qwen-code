@@ -124,6 +124,25 @@ describe('TeamManager safeguards (#20991)', () => {
     );
   });
 
+  it('uses the definition of its caller instead of loading one', async () => {
+    const loadSubagent = vi.fn();
+    const { tmpDir, manager } = await createTeamFixture({
+      loadSubagent,
+    } as unknown as SubagentManager);
+    cleanupDirs.push(tmpDir);
+    managers.push(manager);
+
+    await expect(
+      manager.spawnTeammate({
+        name: 'gone',
+        agentType: 'gone',
+        agentDefinition: null,
+        cwd: tmpDir,
+      }),
+    ).rejects.toThrow('"gone" not found');
+    expect(loadSubagent).not.toHaveBeenCalled();
+  });
+
   it('preserves explicit subagent definition max_turns and max_time_minutes (including 0)', async () => {
     const fakeSubagentManager = {
       loadSubagent: vi.fn().mockImplementation(async (name: string) => ({

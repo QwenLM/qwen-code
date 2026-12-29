@@ -89,7 +89,7 @@
 ### 4. 发布流水线、权限位门禁与 Docker 镜像
 
 - **`.github/scripts/run-release-step.sh`**：
-  - `pack-build`：当 `dist-native` 目录存在时将其打入 `release-build.tgz`，确保 `Publish Release` 完整收到所有暂存平台包及 POSIX 权限位。
+  - `pack-build`：当 `dist-native` 目录存在时将其打入 `release-build.tar.xz`，确保 `Publish Release` 完整收到所有暂存平台包及 POSIX 权限位。
   - `publish-packages`：通过共享选择器 `scripts/release-packages.mjs --native-ids dist/package.json` 从待发布 `dist/package.json` 推导本次应发布的平台包列表（拆包发布始终要求五个核心含 `ripgrep` 平台，并按 `dist/package.json` 是否声明决定是否纳入 `linux-riscv64` 等增量平台），在执行任何发布前先预检每个选中 `dist-native/<id>/package.json` 均存在，随后在 `publish_package 'dist'` **之前**依次通过 `publish_package`（执行 `npm publish --provenance`，规避 `pnpm publish` 将非 `bin` 文件改成 `0644` 的 #12668 缺陷，且重试时自动跳过已发布版本）发布。这样既保留从旧 5 包提交手动发版的能力，又在 6 包产物缺失 `dist-native/linux-riscv64` 时提前拒绝。
 - **`scripts/assert-release-version.mjs`**：将 `NATIVE_PLATFORM_PACKAGES` 纳入 `PUBLISHED_PACKAGES`，让 `--assert-unreleased` 与 `--assert-channel-resumable` 同时保护六个平台包。
 - **`scripts/check-release-tarball-exec-bits.mjs`**：与发布脚本共用同一 `selectNativePlatformSpecsForManifest` 选择规则，校验 `dist-native/` 下每个选中平台包在 `npm pack` 后所有预期可执行文件均保留 `0111` 权限位，拒绝空转通过、未知 `@qwen-code/native-*` 键或核心五包缺失，并在 `dist` 声明了 `@qwen-code/native-*` 可选依赖时拒绝主包内残留 `vendor/{ripgrep,landlock-run,session-scan}`。

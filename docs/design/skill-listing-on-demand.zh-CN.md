@@ -49,8 +49,6 @@ args}`；`validateToolParams` **只查名字成员资格**——没有复审闸�
 - **tool_search 不可复用。** 其契约是绑定 `ToolRegistry` 的工具 schema 复审
   （reviewed-declaration 闸、指纹校验、CodeMode 绑定）；没有扩展点，也从不索引
   skill。
-- **Turn-skill 快照**（`skills/turn-skill-snapshot.ts`）为 managed/daemon 隔离按轮
-  暂存 skill _文件_。它与列表渲染正交：query 返回的是元数据，不是文件读。
 
 ### 已记录的反证
 
