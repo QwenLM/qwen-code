@@ -364,6 +364,18 @@ class ChildResultRelayTest {
     }
 
     @Test
+    void passesTheShellEnvironmentOfTheLaunchToTheChild() throws Exception {
+        String environment = "{\"PROJECT_ID\":\"alpha\",\"RESOURCE_GROUP_ID\":null}";
+        when(store.readResource(TENANT, PARENT, "resource-input")).thenReturn(
+                "{\"description\":\"audit the diff\",\"prompt\":\"review\",\"shellEnvironment\":" + environment + "}");
+        when(sessions.createChildSession(TENANT, PARENT, RUN, "audit the diff", "review", false, null,
+                new com.fasterxml.jackson.databind.ObjectMapper().readTree(environment)))
+                .thenReturn(new CommandAdmission(CHILD, null, "accepted", false));
+        relay.scan();
+        assertThat(row.get().childSessionId()).isEqualTo(CHILD);
+    }
+
+    @Test
     void drivesAChildFromCreationToDelivery() {
         when(sessions.createChildSession(TENANT, PARENT, RUN,
                 "audit the diff", "review", false)).thenReturn(
@@ -433,10 +445,11 @@ class ChildResultRelayTest {
                         + "\"definitionRevision\":1,"
                         + "\"definitionDigest\":\"" + "a".repeat(64)
                         + "\"},\"script\":\"return args.x + 1;\","
-                        + "\"args\":{\"x\":1}}");
+                        + "\"args\":{\"x\":1},\"shellEnvironment\":{\"PROJECT_ID\":\"alpha\"}}");
+        var environment = new ObjectMapper().createObjectNode().put("PROJECT_ID", "alpha");
         when(sessions.createWorkflowChildSession(TENANT, PARENT, RUN,
                 "workflow/audit", 1L, "a".repeat(64), "return args.x + 1;",
-                Map.of("x", 1))).thenReturn(
+                Map.of("x", 1), environment)).thenReturn(
                     new CommandAdmission(CHILD, null, "accepted", false));
         RuntimeBindingRecord binding = privateBinding();
         when(binding.getBindingId()).thenReturn("binding-1");
@@ -492,7 +505,7 @@ class ChildResultRelayTest {
                 anyString(), anyString(), anyString(), Mockito.anyBoolean());
         verify(sessions, never()).createWorkflowChildSession(anyString(),
                 anyString(), anyString(), anyString(), anyLong(), anyString(),
-                anyString(), any());
+                anyString(), any(), any());
     }
 
     @Test

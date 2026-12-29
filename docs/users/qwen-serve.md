@@ -128,15 +128,16 @@ Qwen Live runs through the Web Shell on every platform: the browser tab is the m
 
 ## More about the daemon
 
-| Page                                                         | Covers                                                                                                     |
-| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| [Run and manage the daemon](./qwen-serve-manage.md)          | `qwen daemon start/status/logs/stop/restart/cleanup/token`, the daemon log file                            |
-| [Local launch templates](./qwen-serve-deploy-local.md)       | systemd, launchd, tmux, and nohup supervision                                                              |
-| [Access and security](./qwen-serve-security.md)              | Remote access, bearer tokens, HTTPS, OAuth login, the deployment threat model                              |
-| [Use Qwen Code on a phone or tablet](./qwen-serve-mobile.md) | Wi-Fi pairing, HTTPS on a phone, installing the Web Shell as an app                                        |
-| [Phone access over a private VPN](./qwen-serve-remote.md)    | Reaching the daemon away from home                                                                         |
-| [Sessions and workspaces](./qwen-serve-sessions.md)          | Multiple sessions and workspaces, loading and resuming sessions, durability, signing in on a remote daemon |
-| [Channels under the daemon](./qwen-serve-channels.md)        | Running messaging channels as daemon-managed workers                                                       |
-| [Configuration reference](./qwen-serve-config.md)            | Every `qwen serve` flag, capacity and load limits, deadlines, guards, storage locations                    |
+| Page                                                         | Covers                                                                                                                           |
+| ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| [Run and manage the daemon](./qwen-serve-manage.md)          | `qwen daemon start/status/logs/stop/restart/cleanup/token`, the daemon log file                                                  |
+| [Local launch templates](./qwen-serve-deploy-local.md)       | systemd, launchd, tmux, and nohup supervision                                                                                    |
+| [Access and security](./qwen-serve-security.md)              | Remote access, bearer tokens, HTTPS, OAuth login, the deployment threat model                                                    |
+| [Use Qwen Code on a phone or tablet](./qwen-serve-mobile.md) | Wi-Fi pairing, HTTPS on a phone, installing the Web Shell as an app                                                              |
+| [Phone access over a private VPN](./qwen-serve-remote.md)    | Reaching the daemon away from home                                                                                               |
+| [Sessions and workspaces](./qwen-serve-sessions.md)          | Multiple sessions and workspaces, loading and resuming sessions, durability, signing in on a remote daemon                       |
+| [Channels under the daemon](./qwen-serve-channels.md)        | Running messaging channels as daemon-managed workers                                                                             |
+| [Configuration reference](./qwen-serve-config.md)            | Every `qwen serve` flag, capacity and load limits, deadlines, guards, storage locations                                          |
+| [Backup and disaster recovery](./backup-recovery.md)         | Encrypted snapshots, OSS, offline Managed H2 export, read-only snapshot verification, restore drills, directory backup schedules |
 
 To build a client, see the [DaemonClient TypeScript quickstart](../developers/examples/daemon-client-quickstart.md) and the [HTTP protocol reference](../developers/qwen-serve-protocol.md). Bridge code lives at `packages/serve/src/`; the SDK client at `packages/sdk-typescript/src/daemon/`.

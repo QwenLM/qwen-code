@@ -87,6 +87,15 @@ function SessionResults({
       }),
     [history, items, names, t],
   );
+  const [a, b] = selected.map((key) =>
+    labeled.find((item) => item.stateKey === key),
+  );
+  const aKey = a?.stateKey;
+  const bKey = b?.stateKey;
+  const pair = useMemo(
+    () => (aKey && bKey ? JSON.stringify([aKey, bKey]) : ''),
+    [aKey, bKey],
+  );
   // Wait for the complete replay before pruning preferences against live data.
   if (syncing) return null;
   const keys = new Set(items.map((item) => item.stateKey));
@@ -102,10 +111,6 @@ function SessionResults({
         (x, y) =>
           Number(pinned.has(y.stateKey)) - Number(pinned.has(x.stateKey)),
       );
-  const [a, b] = selected.map((key) =>
-    viewItems.find((item) => item.stateKey === key),
-  );
-  const pair = a && b ? JSON.stringify([a.stateKey, b.stateKey]) : '';
   if (comparison.pair && comparison.pair !== pair) {
     setComparison({ pair: '', keys: ['', ''], fields: new Map() });
   }
