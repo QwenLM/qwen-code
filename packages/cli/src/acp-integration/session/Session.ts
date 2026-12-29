@@ -11128,18 +11128,16 @@ export class Session implements SessionContext {
             .catch(() => {
               // Best-effort, matching the vendor notification below.
             });
-          void this.client
-            .extNotification(CHILD_NOTIFICATIONS.titleUpdate, {
-              v: 1,
-              sessionId,
-              title: customTitle,
-              titleSource,
-              ...(explicitRename ? { explicitRename: true } : {}),
-            })
-            .catch(() => {
-              // Best-effort: a dropped notification only delays the title
-              // until the client's next session-list refresh.
-            });
+          void notifyDaemon(this.client, CHILD_NOTIFICATIONS.titleUpdate, {
+            v: 1,
+            sessionId,
+            title: customTitle,
+            titleSource,
+            ...(explicitRename ? { explicitRename: true } : {}),
+          }).catch(() => {
+            // Best-effort: a dropped notification only delays the title
+            // until the client's next session-list refresh.
+          });
         },
       );
 
