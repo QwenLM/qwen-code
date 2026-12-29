@@ -600,9 +600,9 @@ it('filters by workspace and type, opens the owner and confirms only the same ru
   await act(async () => root.unmount());
 });
 
-it('visually disables row actions while refreshing', async () => {
+it('visually disables row actions while refreshing or stopping', async () => {
   const data = fixture();
-  const { host, client, render, cleanup } = await mountTasks(data);
+  const { host, client, render, click, cleanup } = await mountTasks(data);
   onTestFinished(cleanup);
   const response = await client.getSessionsLiveState({
     workspaces: ['a', 'b'],
@@ -612,6 +612,8 @@ it('visually disables row actions while refreshing', async () => {
     () => gate.promise,
   );
   await render(1);
+  expect(host.querySelector('select')?.className).toContain('min-h-11');
+  expect(host.querySelector('select')?.className).toContain('sm:min-h-10');
   const buttons = host.querySelectorAll<HTMLButtonElement>(
     '[data-running-task="shell"] button',
   );
@@ -619,13 +621,41 @@ it('visually disables row actions while refreshing', async () => {
   for (const button of buttons) {
     expect(button.getAttribute('aria-disabled')).toBe('true');
     expect(button.className).toContain('aria-disabled:opacity-50');
+    expect(button.className).toContain('min-h-11');
+    expect(button.className).toContain('sm:min-h-8');
   }
   await act(async () => gate.resolve(response));
-  expect(buttons[0]?.getAttribute('aria-disabled')).toBe('false');
+  for (const button of buttons) {
+    expect(button.getAttribute('aria-disabled')).toBe('false');
+  }
+  const cancelGate = Promise.withResolvers<{ cancelled: boolean }>();
+  vi.mocked(client.sessionTaskCancel).mockReturnValueOnce(cancelGate.promise);
+  await click(1);
+  await click(1);
+  const rowButtons = () =>
+    host.querySelectorAll<HTMLButtonElement>('[data-running-task] button');
+  await vi.waitFor(() =>
+    expect(
+      [...rowButtons()].every(
+        (b) => b.getAttribute('aria-disabled') === 'true',
+      ),
+    ).toBe(true),
+  );
+  await act(async () => {
+    cancelGate.resolve({ cancelled: true });
+  });
+  await vi.waitFor(() =>
+    expect(
+      [...rowButtons()].every(
+        (b) => b.getAttribute('aria-disabled') === 'false',
+      ),
+    ).toBe(true),
+  );
 });
 
-it('restores trigger focus when refresh clears an armed stop', async () => {
-  const { buttons, click, render, cleanup } = await mountTasks();
+it('restores trigger focus when refresh clears an armed stop and falls back when its row disappears', async () => {
+  const data = fixture();
+  const { host, buttons, click, render, cleanup } = await mountTasks(data);
   onTestFinished(cleanup);
   const stop = buttons()[1]!;
   await click(1);
@@ -633,6 +663,16 @@ it('restores trigger focus when refresh clears an armed stop', async () => {
   await render(1);
   expect(document.activeElement).toBe(stop);
   expect(buttons()).toHaveLength(2);
+  await vi.waitFor(() =>
+    expect(buttons()[0]?.getAttribute('aria-disabled')).toBe('false'),
+  );
+  data.tasks.splice(1, 1);
+  await click(1);
+  await render(2);
+  await vi.waitFor(() =>
+    expect(host.querySelector('[data-running-task="shell"]')).toBeNull(),
+  );
+  expect(document.activeElement).toBe(host.querySelector('select'));
 });
 
 it('abandons an open silently when refreshed in flight', async () => {
@@ -740,9 +780,10 @@ it('excludes live, ssh and untrusted workspaces from batch queries', async () =>
   ).toEqual([['local']]);
 });
 
-it('bounds concurrent session status reads to four workers', async () => {
+it('bounds concurrent session status and task snapshot reads to four workers', async () => {
   const { client } = fixture();
   const base = await client.sessionStatus('b');
+  vi.mocked(client.sessionStatus).mockClear();
   const sessions = Array.from({ length: 10 }, (_, index) => ({
     sessionId: `s${index}`,
     hasActivePrompt: true,
@@ -766,21 +807,36 @@ it('bounds concurrent session status reads to four workers', async () => {
       hasRunningBackgroundTasks: false,
     };
   });
+  const task = {
+    kind: 'shell' as const,
+    id: 'shell-1',
+    status: 'running' as const,
+    isBackgrounded: true,
+    startTime: 1,
+    runtimeMs: 1000,
+  };
+  let snapshotActive = 0;
+  let snapshotPeak = 0;
   vi.mocked(client.sessionWorkflowTasks).mockImplementation(
-    async (sessionId) => ({
-      sessionId,
-      v: 1 as const,
-      now: 1,
-      tasks: [],
-    }),
+    async (sessionId) => {
+      snapshotActive += 1;
+      snapshotPeak = Math.max(snapshotPeak, snapshotActive);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      snapshotActive -= 1;
+      return { sessionId, v: 1 as const, now: 1, tasks: [task] };
+    },
   );
   const result = await loadRunningTasks(
     client,
     [workspaces[0]!],
     new AbortController().signal,
   );
-  expect(peak).toBeLessThanOrEqual(4);
-  expect(result).toEqual({ rows: [], missing: [] });
+  expect(peak).toBe(4);
+  expect(snapshotPeak).toBe(4);
+  expect(client.sessionStatus).toHaveBeenCalledTimes(10);
+  expect(client.sessionWorkflowTasks).toHaveBeenCalledTimes(10);
+  expect(result.rows).toHaveLength(10);
+  expect(result.missing).toEqual([]);
 });
 
 it('renders task-bound scheduled sessions with active prompts', async () => {
@@ -823,6 +879,36 @@ it('renders task-bound scheduled sessions with active prompts', async () => {
   expect(result.rows).toMatchObject([
     { task: { kind: 'scheduled', id: 'nightly', status: 'running' } },
   ]);
+  vi.mocked(client.sessionStatus).mockResolvedValue({
+    sessionId: 'sched',
+    workspaceCwd: '/a',
+    hasActivePrompt: false,
+    hasRunningBackgroundTasks: true,
+    sourceType: 'scheduled_task',
+    sourceId: 'nightly',
+  } as Owner);
+  vi.mocked(client.sessionWorkflowTasks).mockResolvedValue({
+    sessionId: 'sched',
+    v: 1,
+    now: 1,
+    tasks: [
+      {
+        kind: 'shell',
+        id: 'shell-1',
+        status: 'running',
+        isBackgrounded: true,
+        startTime: 1,
+        runtimeMs: 1000,
+      },
+    ],
+  });
+  const inactive = await loadRunningTasks(
+    client,
+    [workspaces[0]!],
+    new AbortController().signal,
+  );
+  expect(inactive.missing).toEqual([]);
+  expect(inactive.rows.map((row) => row.task.kind)).toEqual(['shell']);
 });
 
 it('uses activeWorkState evidence and leaves idle sessions quiet', async () => {

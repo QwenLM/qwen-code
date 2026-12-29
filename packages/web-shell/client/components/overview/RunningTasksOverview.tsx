@@ -54,6 +54,7 @@ export function RunningTasksOverview({
   const filter = useRef<HTMLSelectElement>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const confirmRef = useRef<RunningRow | undefined>(undefined);
+  const restoreFocus = useRef(false);
   const [loading, setLoading] = useState(true);
   const current = useRef<AbortController | null>(null);
   function arm(next: RunningRow) {
@@ -86,6 +87,7 @@ export function RunningTasksOverview({
     const hadConfirm = confirmRef.current !== undefined;
     confirmRef.current = undefined;
     setConfirm(undefined);
+    restoreFocus.current = hadConfirm;
     if (hadConfirm) trigger.current?.focus();
     void loadRunningTasks(
       client,
@@ -99,6 +101,17 @@ export function RunningTasksOverview({
     });
     return () => request.abort();
   }, [client, workspaces, maxBatchWorkspaces, refreshVersion, revision]);
+  useEffect(() => {
+    if (loading || !restoreFocus.current) return;
+    restoreFocus.current = false;
+    if (
+      !trigger.current?.isConnected &&
+      (document.activeElement === document.body ||
+        document.activeElement === null)
+    ) {
+      filter.current?.focus();
+    }
+  }, [loading, result]);
   async function act(row: RunningRow, stop: boolean) {
     const request = current.current;
     if (!request || busy || loading) return;
@@ -185,7 +198,7 @@ export function RunningTasksOverview({
     >
       <div className="flex flex-wrap items-center gap-2">
         <select
-          className="min-h-10 max-w-full rounded-md border bg-background px-2 text-foreground"
+          className="min-h-11 max-w-full rounded-md border bg-background px-2 text-foreground sm:min-h-10"
           ref={filter}
           aria-label={t('runningTasks.type')}
           value={type}
@@ -250,7 +263,7 @@ export function RunningTasksOverview({
             </div>
             <Button
               variant="outline"
-              className="aria-disabled:opacity-50"
+              className="min-h-11 aria-disabled:opacity-50 sm:min-h-8"
               aria-describedby={description}
               aria-disabled={loading || busy}
               onClick={() => void act(row, false)}
@@ -263,7 +276,7 @@ export function RunningTasksOverview({
                 <>
                   <Button
                     variant="ghost"
-                    className="aria-disabled:opacity-50"
+                    className="min-h-11 aria-disabled:opacity-50 sm:min-h-8"
                     aria-describedby={description}
                     aria-disabled={loading || busy}
                     onClick={(event) => {
@@ -285,6 +298,7 @@ export function RunningTasksOverview({
                   {confirm === row && (
                     <Button
                       variant="ghost"
+                      className="min-h-11 sm:min-h-8"
                       aria-describedby={description}
                       autoFocus
                       onClick={dismiss}

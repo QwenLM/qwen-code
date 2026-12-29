@@ -122,6 +122,18 @@ test('running tasks opens the secondary owner from session overview @smoke', asy
     await expect
       .poll(() => rows.evaluate((el) => el.getBoundingClientRect().right))
       .toBeLessThanOrEqual(width);
+    if (width === 390) {
+      await expect
+        .poll(() => stop.evaluate((el) => el.getBoundingClientRect().height))
+        .toBeGreaterThanOrEqual(44);
+      await expect
+        .poll(() =>
+          page
+            .getByLabel('Task type', { exact: true })
+            .evaluate((el) => el.getBoundingClientRect().height),
+        )
+        .toBeGreaterThanOrEqual(44);
+    }
     await page.screenshot({
       path: testInfo.outputPath(`tasks-${width}.png`),
       animations: 'disabled',
@@ -173,6 +185,9 @@ test('running tasks opens the secondary owner from session overview @smoke', asy
   await rows.getByRole('button', { name: 'Stop', exact: true }).click();
   await rows.getByRole('button', { name: 'Confirm stop' }).click();
   await expect(rows).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await page.getByLabel('Task type', { exact: true }).selectOption('');
+  await expect(page.locator('[data-running-task="shell"]')).toHaveCount(1);
   expect(cancels).toEqual([
     {
       path: '/session/parent-beta/tasks/monitor-task/cancel',

@@ -185,11 +185,15 @@ vi.mock('../../hooks/useOtherWorkspaceSessions', () => ({
   }),
 }));
 
-vi.mock('../../session-catalog/workspace-session-live-state', () => ({
-  useWorkspaceSessionLiveState: () => new Map(),
-  resolveBatchChunkLimit: (configured: number | undefined) =>
-    typeof configured === 'number' && configured >= 1 ? configured : 20,
-}));
+vi.mock(
+  '../../session-catalog/workspace-session-live-state',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('../../session-catalog/workspace-session-live-state')
+    >()),
+    useWorkspaceSessionLiveState: () => new Map(),
+  }),
+);
 
 vi.mock(
   '../../session-catalog/session-catalog-hooks',
