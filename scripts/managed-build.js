@@ -680,6 +680,14 @@ export function scrubManagedMavenEnv(env = process.env) {
 
 const WINDOWS_SHELL_COMMANDS = new Set(['corepack', 'npm', 'npx', 'mvn']);
 
+/**
+ * Quotes arguments for Windows `.cmd` shims invoked through `cmd.exe`.
+ * cmd.exe toggles quote state on every `"` (it does not honor `\"`) and
+ * expands `%VAR%` even inside quotes, so callers must only pass fixed flags
+ * or filesystem paths (which cannot contain double quotes) here. Do not route
+ * untrusted input through this helper without caret-escaping cmd
+ * metacharacters or spawning the shim directly.
+ */
 export function quoteWindowsShellArg(arg) {
   const value = String(arg);
   if (!value) return '""';

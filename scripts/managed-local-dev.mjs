@@ -1293,11 +1293,15 @@ export async function runManagedLocalDev(
   );
   const devStateDir = path.join(repoRoot, '.qwen', 'managed-local-dev');
   const stampPath = path.join(devStateDir, 'sdk-java-stamp.json');
-  const m2RepoDir = resolveMavenLocalRepository({
-    env: buildEnv,
-    homeDir,
-    cwd: repoRoot,
-  });
+  // Match managed-build.js override precedence so both paths share one repo.
+  const mavenRepoOverride = buildEnv.QWEN_MANAGED_MAVEN_REPO_LOCAL?.trim();
+  const m2RepoDir = mavenRepoOverride
+    ? path.resolve(repoRoot, mavenRepoOverride)
+    : resolveMavenLocalRepository({
+        env: buildEnv,
+        homeDir,
+        cwd: repoRoot,
+      });
 
   let sdkRebuilt = false;
   if (parsed.skipJavaBuild) {

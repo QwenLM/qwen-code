@@ -383,8 +383,12 @@ describe.skipIf(process.platform === 'win32')(
       ]);
       const runCommand = vi.fn((cmd, args) => {
         if (cmd === 'mvn' && args.includes('install')) {
+          const repoArg = args.find((arg) =>
+            arg.startsWith('-Dmaven.repo.local='),
+          );
+          const repoDir = repoArg.slice('-Dmaven.repo.local='.length);
           const jar = path.join(
-            customRepo,
+            repoDir,
             'com',
             'alibaba',
             'qwencode-sdk',
@@ -422,18 +426,20 @@ describe.skipIf(process.platform === 'win32')(
         SPRING_PROFILES_ACTIVE: 'cloud',
         OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:4318',
       });
-      await runManagedLocalDev(['--dry-run'], {
-        repoRoot,
-        env,
-        homeDir,
-        platform: 'linux',
-        arch: 'x64',
-        nodeVersion: '22.23.4',
-        isBun: false,
-        runCommand,
-        log: () => {},
-        writeStdout: () => {},
-      });
+      const runDryRun = () =>
+        runManagedLocalDev(['--dry-run'], {
+          repoRoot,
+          env,
+          homeDir,
+          platform: 'linux',
+          arch: 'x64',
+          nodeVersion: '22.23.4',
+          isBun: false,
+          runCommand,
+          log: () => {},
+          writeStdout: () => {},
+        });
+      await runDryRun();
       expect(runCommand).toHaveBeenCalledTimes(2);
       for (const [, args] of runCommand.mock.calls) {
         expect(args).toContain(`-Dmaven.repo.local=${customRepo}`);
@@ -454,18 +460,44 @@ describe.skipIf(process.platform === 'win32')(
       expect(serverBuildEnv._JAVA_OPTIONS).toBeUndefined();
 
       runCommand.mockClear();
-      await runManagedLocalDev(['--dry-run'], {
-        repoRoot,
-        env,
-        homeDir,
-        platform: 'linux',
-        arch: 'x64',
-        nodeVersion: '22.23.4',
-        isBun: false,
-        runCommand,
-        log: () => {},
-        writeStdout: () => {},
-      });
+      await runDryRun();
+      expect(runCommand).not.toHaveBeenCalled();
+
+      const overrideRepo = path.join(root, 'override-m2');
+      env.QWEN_MANAGED_MAVEN_REPO_LOCAL = overrideRepo;
+      runCommand.mockClear();
+      await runDryRun();
+      expect(runCommand).toHaveBeenCalledTimes(2);
+      for (const [, args] of runCommand.mock.calls) {
+        expect(args).toContain(`-Dmaven.repo.local=${overrideRepo}`);
+      }
+      const sdkStamp = JSON.parse(
+        fs.readFileSync(
+          path.join(
+            repoRoot,
+            '.qwen',
+            'managed-local-dev',
+            'sdk-java-stamp.json',
+          ),
+          'utf8',
+        ),
+      );
+      expect(sdkStamp.m2RepoDir).toBe(overrideRepo);
+      expect(
+        fs.existsSync(
+          path.join(
+            overrideRepo,
+            'com',
+            'alibaba',
+            'qwencode-sdk',
+            '0.1.0-alpha',
+            'qwencode-sdk-0.1.0-alpha.jar',
+          ),
+        ),
+      ).toBe(true);
+
+      runCommand.mockClear();
+      await runDryRun();
       expect(runCommand).not.toHaveBeenCalled();
     });
 
