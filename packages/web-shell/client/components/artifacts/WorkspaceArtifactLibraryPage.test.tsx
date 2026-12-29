@@ -753,7 +753,11 @@ describe('WorkspaceArtifactLibraryPage & dispatch contracts', () => {
 
     // Switching workspaceCwd resets filterText and clears filter-empty
     await renderForWorkspace('/work/proj-b');
-    expect(filterInput.value).toBe('');
+    expect(
+      container.querySelector<HTMLInputElement>(
+        '[data-testid="workspace-artifact-library-filter"]',
+      )?.value,
+    ).toBe('');
     expect(
       container.querySelector(
         '[data-testid="workspace-artifact-library-filter-empty"]',

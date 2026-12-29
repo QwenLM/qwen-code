@@ -17,8 +17,13 @@ import { Button } from '../ui/button';
 import { ArtifactDetail } from './ArtifactPanel';
 import {
   artifactDisplayName,
+  artifactKindLabel,
   classifyWorkspaceArtifactDispatch,
   formatArtifactSize,
+  isDocxFile,
+  isWebPreviewSnapshotArtifact,
+  normalizeArtifactMimeType,
+  pathExtension,
 } from './artifactUtils';
 import { useArtifactWorkspaceTarget } from './useArtifactWorkspaceTarget';
 import styles from './WorkspaceArtifactLibraryPage.module.css';
@@ -40,6 +45,62 @@ export interface WorkspaceArtifactLibraryPageProps {
   features?: readonly string[];
   isSessionLive?: (sessionId: string) => boolean;
   renderLimitStep?: number;
+}
+
+const artifactTypes = [
+  'web',
+  'document',
+  'image',
+  'table',
+  'media',
+  'other',
+] as const;
+
+function artifactType(
+  artifact: WorkspaceArtifactLibraryRow['artifact'],
+): (typeof artifactTypes)[number] {
+  const path = artifact.workspacePath || artifact.url || artifact.title;
+  const kind = artifactKindLabel(artifact.kind, path).toLowerCase();
+  const mime = normalizeArtifactMimeType(artifact.mimeType);
+  if (
+    isWebPreviewSnapshotArtifact(artifact) ||
+    kind === 'html' ||
+    mime === 'text/html'
+  )
+    return 'web';
+  if (
+    ['excel', 'csv', 'tsv', 'spreadsheet'].includes(kind) ||
+    [
+      'text/csv',
+      'text/tab-separated-values',
+      'application/vnd.ms-excel',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/vnd.oasis.opendocument.spreadsheet',
+    ].includes(mime)
+  )
+    return 'table';
+  if (kind === 'image' || mime.startsWith('image/')) return 'image';
+  if (kind === 'audio' || kind === 'video' || /^(audio|video)\//.test(mime))
+    return 'media';
+  if (
+    ['document', 'markdown', 'pdf', 'word', 'powerpoint', 'notebook'].includes(
+      kind,
+    ) ||
+    isDocxFile(path, mime) ||
+    pathExtension(path) === '.txt' ||
+    [
+      'text/plain',
+      'text/markdown',
+      'application/pdf',
+      'application/msword',
+      'application/vnd.ms-powerpoint',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      'application/vnd.oasis.opendocument.text',
+      'application/vnd.oasis.opendocument.presentation',
+    ].includes(mime)
+  )
+    return 'document';
+  return kind === 'link' ? 'web' : 'other';
 }
 
 function formatSessionLabel(
@@ -65,7 +126,13 @@ function describeRequestError(
   return `${t('workspaceArtifactLibrary.loadFailed')} ${error.message}`;
 }
 
-export function WorkspaceArtifactLibraryPage({
+export function WorkspaceArtifactLibraryPage(
+  props: WorkspaceArtifactLibraryPageProps,
+) {
+  return <WorkspaceLibrary key={props.workspaceCwd} {...props} />;
+}
+
+function WorkspaceLibrary({
   workspaceCwd,
   onOpenSession,
   onJumpToSessionArtifact,
@@ -74,7 +141,7 @@ export function WorkspaceArtifactLibraryPage({
   isSessionLive: isSessionLiveProp,
   renderLimitStep = DEFAULT_ARTIFACT_LIBRARY_RENDER_STEP,
 }: WorkspaceArtifactLibraryPageProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const workspace = useWorkspace();
   const workspaceActions = useWorkspaceActions();
   const connection = useConnection();
@@ -125,6 +192,10 @@ export function WorkspaceArtifactLibraryPage({
   });
 
   const [filterText, setFilterText] = useState('');
+  const [type, setType] = useState('');
+  const [source, setSource] = useState('');
+  const [archiveState, setArchiveState] = useState('');
+  const [sort, setSort] = useState('time');
   const [selectedKey, setSelectedKey] = useState<string | undefined>(undefined);
   const [activatedKey, setActivatedKey] = useState<string | undefined>(
     undefined,
@@ -133,21 +204,36 @@ export function WorkspaceArtifactLibraryPage({
   const [renderLimit, setRenderLimit] = useState(renderLimitStep);
 
   useEffect(() => {
-    setFilterText('');
-    setSelectedKey(undefined);
-    setActivatedKey(undefined);
-  }, [workspaceCwd]);
-
-  useEffect(() => {
     setRenderLimit(renderLimitStep);
   }, [library.owner?.generation, library.owner?.workspaceKey, renderLimitStep]);
 
   const sessionFallback = t('workspaceArtifactLibrary.sessionFallback');
   const normalizedFilter = filterText.trim().toLowerCase();
 
+  const sessions = useMemo(() => {
+    const labels = new Map<string, string>();
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const row of library.rows) {
+      if (labels.has(row.sessionId)) continue;
+      const label = formatSessionLabel(row, sessionFallback);
+      if (seen.has(label)) duplicates.add(label);
+      seen.add(label);
+      labels.set(row.sessionId, label);
+    }
+    for (const [id, label] of labels) {
+      if (duplicates.has(label)) labels.set(id, `${label} · ${id}`);
+    }
+    return labels;
+  }, [library.rows, sessionFallback]);
+
   const filteredRows = useMemo(() => {
-    if (!normalizedFilter) return library.rows;
-    return library.rows.filter((row) => {
+    const rows = library.rows.filter((row) => {
+      if (source && source !== row.sessionId) return false;
+      if (archiveState && archiveState !== row.session.archiveState)
+        return false;
+      if (type && type !== artifactType(row.artifact)) return false;
+      if (!normalizedFilter) return true;
       const title = artifactDisplayName(row.artifact).toLowerCase();
       const description = (row.artifact.description ?? '').toLowerCase();
       const path = (row.artifact.workspacePath ?? '').toLowerCase();
@@ -159,7 +245,33 @@ export function WorkspaceArtifactLibraryPage({
         label.includes(normalizedFilter)
       );
     });
-  }, [library.rows, normalizedFilter, sessionFallback]);
+    if (sort === 'name') {
+      const collator = new Intl.Collator(language, {
+        numeric: true,
+        sensitivity: 'base',
+      });
+      rows.sort((a, b) =>
+        collator.compare(
+          artifactDisplayName(a.artifact),
+          artifactDisplayName(b.artifact),
+        ),
+      );
+    } else if (sort === 'size') {
+      rows.sort(
+        (a, b) => (b.artifact.sizeBytes ?? -1) - (a.artifact.sizeBytes ?? -1),
+      );
+    }
+    return rows;
+  }, [
+    library.rows,
+    normalizedFilter,
+    sessionFallback,
+    type,
+    source,
+    archiveState,
+    sort,
+    language,
+  ]);
 
   const visibleRows = useMemo(
     () => filteredRows.slice(0, renderLimit),
@@ -228,11 +340,73 @@ export function WorkspaceArtifactLibraryPage({
         </div>
       </div>
 
+      <div className={styles.filters}>
+        <select
+          aria-label={t('workspaceArtifactLibrary.type')}
+          value={type}
+          onChange={(event) => setType(event.target.value)}
+        >
+          <option value="">{t('workspaceArtifactLibrary.allTypes')}</option>
+          {artifactTypes.map((key) => (
+            <option key={key} value={key}>
+              {t(`workspaceArtifactLibrary.${key}`)}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label={t('workspaceArtifactLibrary.source')}
+          value={source}
+          onChange={(event) => setSource(event.target.value)}
+        >
+          <option value="">{t('workspaceArtifactLibrary.allSessions')}</option>
+          {source && !sessions.has(source) && (
+            <option value={source}>
+              {sessionFallback} {source.slice(0, 8)}
+            </option>
+          )}
+          {Array.from(sessions, ([id, label]) => (
+            <option key={id} value={id}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label={t('workspaceArtifactLibrary.state')}
+          value={archiveState}
+          onChange={(event) => setArchiveState(event.target.value)}
+        >
+          <option value="">{t('workspaceArtifactLibrary.allStates')}</option>
+          <option value="active">
+            {t('workspaceArtifactLibrary.activeBadge')}
+          </option>
+          <option value="archived">
+            {t('workspaceArtifactLibrary.archivedBadge')}
+          </option>
+        </select>
+        <select
+          aria-label={t('workspaceArtifactLibrary.sort')}
+          value={sort}
+          onChange={(event) => setSort(event.target.value)}
+        >
+          {['time', 'name', 'size'].map((key) => (
+            <option key={key} value={key}>
+              {t(`workspaceArtifactLibrary.${key}`)}
+            </option>
+          ))}
+        </select>
+      </div>
+
       <div
         className={styles.statusBar}
         role="status"
         data-testid="workspace-artifact-library-status"
       >
+        {library.rows.length > 0 && (
+          <span>
+            {t('workspaceArtifactLibrary.results')} {filteredRows.length}/
+            {library.rows.length}
+          </span>
+        )}
         {library.scanning && (
           <span>
             {t('workspaceArtifactLibrary.scanning')} ({progressCounter})
@@ -316,14 +490,16 @@ export function WorkspaceArtifactLibraryPage({
           </p>
         )}
 
-      {library.rows.length > 0 && filteredRows.length === 0 && (
-        <p
-          className={styles.emptyState}
-          data-testid="workspace-artifact-library-filter-empty"
-        >
-          {t('workspaceArtifactLibrary.filterEmpty')}
-        </p>
-      )}
+      {!library.scanning &&
+        library.rows.length > 0 &&
+        filteredRows.length === 0 && (
+          <p
+            className={styles.emptyState}
+            data-testid="workspace-artifact-library-filter-empty"
+          >
+            {t('workspaceArtifactLibrary.filterEmpty')}
+          </p>
+        )}
 
       {visibleRows.length > 0 && (
         <div className={styles.body}>
