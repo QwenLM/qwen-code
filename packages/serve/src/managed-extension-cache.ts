@@ -10,6 +10,7 @@ import {
   createReadStream,
   createWriteStream,
   promises as fs,
+  type BigIntStats,
 } from 'node:fs';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
@@ -21,12 +22,43 @@ import {
   MAX_ARCHIVE_EXPANDED_BYTES,
   MAX_ARCHIVE_PATH_BYTES,
 } from '@qwen-code/qwen-code-core/extension/archive-safety.js';
+import { openNoFollowRegularFileForRead } from './no-follow-open.js';
 
 export const MANAGED_EXTENSION_ARCHIVE_MAX_BYTES = 100 * 1024 * 1024;
 const DIGEST = /^[0-9a-f]{64}$/u;
 const MATERIALIZED_DIR = 'materialized';
 const PROBE_CONCURRENCY = 6;
 const CLONE_CONCURRENCY = 16;
+
+export interface ManagedExtensionCacheScope {
+  readonly tenantId: string;
+  readonly workspaceId: string;
+  readonly workspaceGeneration: string;
+}
+
+export function resolveManagedExtensionConfigurationDirectory(
+  cacheRoot: string,
+  scope: ManagedExtensionCacheScope,
+): string {
+  return path.join(
+    cacheRoot,
+    createHash('sha256')
+      .update(
+        `${scope.tenantId}\0${scope.workspaceId}\0${scope.workspaceGeneration}`,
+      )
+      .digest('hex'),
+  );
+}
+
+export function resolveManagedExtensionPackagesCacheDir(
+  cacheRoot: string,
+  scope: ManagedExtensionCacheScope,
+): string {
+  return path.join(
+    resolveManagedExtensionConfigurationDirectory(cacheRoot, scope),
+    'packages',
+  );
+}
 
 async function runWithConcurrency<T>(
   items: readonly T[],
@@ -147,6 +179,7 @@ export class ManagedExtensionCache {
     target: string,
     digest: string,
   ): Promise<void> {
+    let existingTarget = false;
     try {
       await fs.link(temporary, target);
       // Unlink the staging hard link before returning so nlink settles to 1
@@ -161,23 +194,56 @@ export class ManagedExtensionCache {
         code === 'ENOTSUP' ||
         code === 'ENOSYS'
       ) {
-        await fs.rename(temporary, target);
+        // Filesystems without hard links still check whether target already
+        // holds a valid regular archive before replacing it.
+        const existing = await fs.lstat(target).catch(() => null);
+        if (!existing) {
+          await fs.rename(temporary, target);
+          return;
+        }
+        existingTarget = true;
+      } else if (code === 'EEXIST') {
+        existingTarget = true;
+      } else {
+        throw error;
+      }
+    }
+    if (existingTarget) {
+      const fp = await this.statArchive(target);
+      if (fp && sameFingerprint(this.verifiedArchives.get(digest), fp)) {
         return;
       }
-      if (code !== 'EEXIST') throw error;
+      try {
+        await this.hashAndValidateArchive(target, digest);
+        return;
+      } catch {
+        // Existing entry is corrupt, non-regular, or unreadable; replace it.
+      }
     }
     try {
-      await this.hashAndValidateArchive(target, digest);
+      await fs.rename(temporary, target);
       return;
-    } catch {
-      // Existing archive is corrupt or unreadable; replace it atomically.
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (
+        code !== 'EISDIR' &&
+        code !== 'ENOTEMPTY' &&
+        code !== 'EEXIST' &&
+        code !== 'EPERM'
+      ) {
+        throw error;
+      }
     }
+    // Target is an occupying directory (POSIX rename refuses file-over-dir);
+    // quarantine it before moving the verified archive into place.
     const quarantine = path.join(this.directory, `.replace-${randomUUID()}`);
     try {
       await fs.rename(target, quarantine).catch(() => undefined);
       await fs.rename(temporary, target);
     } finally {
-      await fs.rm(quarantine, { force: true }).catch(() => undefined);
+      await fs
+        .rm(quarantine, { recursive: true, force: true })
+        .catch(() => undefined);
     }
   }
 
@@ -437,31 +503,40 @@ export class ManagedExtensionCache {
 
   private async verifyArchiveFile(digest: string): Promise<ArchiveFingerprint> {
     const archive = this.archivePath(digest);
-    const fp = await this.statArchive(archive);
-    if (!fp) throw new Error('Cached package archive unavailable.');
-    const cachedArchive = this.verifiedArchives.get(digest);
-    if (sameFingerprint(cachedArchive, fp)) {
-      setLru(
-        this.verifiedArchives,
-        digest,
-        cachedArchive!,
-        MAX_VERIFIED_ARCHIVES,
-      );
-      return fp;
+    const maxAttempts = 4;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const fp = await this.statArchive(archive);
+      if (!fp) throw new Error('Cached package archive unavailable.');
+      const cachedArchive = this.verifiedArchives.get(digest);
+      if (sameFingerprint(cachedArchive, fp)) {
+        setLru(
+          this.verifiedArchives,
+          digest,
+          cachedArchive!,
+          MAX_VERIFIED_ARCHIVES,
+        );
+        return fp;
+      }
+      await this.hashAndValidateArchive(archive, digest);
+      const after = await this.statArchive(archive);
+      if (after && sameFingerprint(fp, after)) {
+        setLru(this.verifiedArchives, digest, after, MAX_VERIFIED_ARCHIVES);
+        return after;
+      }
     }
-    await this.hashAndValidateArchive(archive, digest);
-    const after = await this.statArchive(archive);
-    if (!after || !sameFingerprint(fp, after)) {
-      throw new Error('Cached package archive changed during verification.');
-    }
-    setLru(this.verifiedArchives, digest, after, MAX_VERIFIED_ARCHIVES);
-    return after;
+    throw new Error('Cached package archive changed during verification.');
   }
 
   private async statArchive(
     archive: string,
   ): Promise<ArchiveFingerprint | null> {
-    const stat = await fs.lstat(archive, { bigint: true });
+    let stat: BigIntStats;
+    try {
+      stat = await fs.lstat(archive, { bigint: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
     if (
       !stat.isFile() ||
       stat.size <= 0n ||
@@ -670,7 +745,18 @@ export class ManagedExtensionCache {
     file: string,
     expectedDigest: string,
   ): Promise<void> {
-    const stream = createReadStream(file);
+    const opened = await openNoFollowRegularFileForRead(file);
+    if (!opened.ok) {
+      throw new Error('Cached package archive unavailable.');
+    }
+    if (
+      opened.stat.size <= 0 ||
+      opened.stat.size > MANAGED_EXTENSION_ARCHIVE_MAX_BYTES
+    ) {
+      await opened.handle.close().catch(() => undefined);
+      throw new Error('Cached package archive unavailable.');
+    }
+    const stream = opened.handle.createReadStream({ autoClose: true });
     const iterator = stream[Symbol.asyncIterator]();
     const hash = createHash('sha256');
     let eof = false;

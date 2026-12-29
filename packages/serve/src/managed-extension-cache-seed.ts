@@ -4,14 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { constants as fsConstants, promises as fs } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { parseArgs } from 'node:util';
 import {
   MANAGED_EXTENSION_ARCHIVE_MAX_BYTES,
   ManagedExtensionCache,
+  resolveManagedExtensionPackagesCacheDir,
+  type ManagedExtensionCacheScope,
 } from './managed-extension-cache.js';
+import { openNoFollowRegularFileForRead } from './no-follow-open.js';
 
 export const SEED_EXTENSION_CACHE_EXIT_MISSING = 2;
 export const MAX_SEED_MANIFEST_BYTES = 2 * 1024 * 1024;
@@ -20,11 +23,12 @@ export const MAX_SEED_PACKAGES = 256;
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/u;
 const SEED_CONCURRENCY = 6;
 const USAGE =
-  'Usage: qwen managed-runtime-worker seed-extension-cache --cache-dir <abs-path> (--manifest <file> | --stdin)';
+  'Usage: qwen managed-runtime-worker seed-extension-cache --cache-dir <abs-path> [--tenant-id <id> --workspace-id <id> --workspace-generation <id>] (--manifest <file> | --stdin)';
 
 export interface SeedExtensionCacheArgs {
   readonly help?: true;
   readonly cacheDir?: string;
+  readonly scope?: ManagedExtensionCacheScope;
   readonly manifestPath?: string;
   readonly stdin?: true;
 }
@@ -64,6 +68,9 @@ export function parseSeedExtensionCacheArgs(
       allowPositionals: false,
       options: {
         'cache-dir': { type: 'string', multiple: true },
+        'tenant-id': { type: 'string', multiple: true },
+        'workspace-id': { type: 'string', multiple: true },
+        'workspace-generation': { type: 'string', multiple: true },
         manifest: { type: 'string', multiple: true },
         stdin: { type: 'boolean', multiple: true },
         help: { type: 'boolean', short: 'h', multiple: true },
@@ -73,6 +80,9 @@ export function parseSeedExtensionCacheArgs(
       if (
         values.help.length !== 1 ||
         values['cache-dir'] !== undefined ||
+        values['tenant-id'] !== undefined ||
+        values['workspace-id'] !== undefined ||
+        values['workspace-generation'] !== undefined ||
         values.manifest !== undefined ||
         values.stdin !== undefined
       ) {
@@ -90,6 +100,39 @@ export function parseSeedExtensionCacheArgs(
     ) {
       return undefined;
     }
+    const tenantIds = values['tenant-id'];
+    const workspaceIds = values['workspace-id'];
+    const workspaceGenerations = values['workspace-generation'];
+    const scopeFlagsPresent = [
+      tenantIds !== undefined,
+      workspaceIds !== undefined,
+      workspaceGenerations !== undefined,
+    ].filter(Boolean).length;
+    if (scopeFlagsPresent !== 0 && scopeFlagsPresent !== 3) {
+      return undefined;
+    }
+    let scope: ManagedExtensionCacheScope | undefined;
+    if (scopeFlagsPresent === 3) {
+      const parseScopePart = (raw: string[] | undefined): string | undefined =>
+        raw &&
+        raw.length === 1 &&
+        raw[0] &&
+        raw[0].trim().length > 0 &&
+        !raw[0].includes('\0')
+          ? raw[0]
+          : undefined;
+      const tenantId = parseScopePart(tenantIds);
+      const workspaceId = parseScopePart(workspaceIds);
+      const workspaceGeneration = parseScopePart(workspaceGenerations);
+      if (!tenantId || !workspaceId || !workspaceGeneration) {
+        return undefined;
+      }
+      scope = { tenantId, workspaceId, workspaceGeneration };
+    }
+    const resolvedBase = path.resolve(cacheDirs[0]);
+    const cacheDir = scope
+      ? resolveManagedExtensionPackagesCacheDir(resolvedBase, scope)
+      : resolvedBase;
     const manifests = values.manifest;
     const stdins = values.stdin;
     const hasManifest = manifests !== undefined;
@@ -104,13 +147,15 @@ export function parseSeedExtensionCacheArgs(
         return undefined;
       }
       return {
-        cacheDir: path.resolve(cacheDirs[0]),
+        cacheDir,
+        ...(scope ? { scope } : {}),
         manifestPath: manifests[0],
       };
     }
     if (stdins!.length !== 1) return undefined;
     return {
-      cacheDir: path.resolve(cacheDirs[0]),
+      cacheDir,
+      ...(scope ? { scope } : {}),
       stdin: true,
     };
   } catch {
@@ -204,30 +249,31 @@ async function readStreamBounded(
   );
 }
 
+function hasTrailingPathSeparator(filePath: string): boolean {
+  return (
+    filePath.endsWith('/') ||
+    (process.platform === 'win32' && filePath.endsWith('\\'))
+  );
+}
+
 async function readManifestFile(filePath: string): Promise<string> {
-  if (filePath.endsWith('/') || filePath.endsWith('\\')) {
+  if (hasTrailingPathSeparator(filePath)) {
     throw new Error('Seed manifest path must be a regular non-symlink file.');
   }
-  const linkStat = await fs.lstat(filePath);
-  if (linkStat.isSymbolicLink() || !linkStat.isFile()) {
-    throw new Error('Seed manifest path must be a regular non-symlink file.');
-  }
-  const flags =
-    fsConstants.O_RDONLY |
-    (fsConstants.O_NOFOLLOW ?? 0) |
-    (fsConstants.O_NONBLOCK ?? 0);
-  const handle = await fs.open(filePath, flags);
-  try {
-    const stat = await handle.stat();
-    if (!stat.isFile()) {
-      throw new Error('Seed manifest path must be a regular non-symlink file.');
+  const opened = await openNoFollowRegularFileForRead(filePath);
+  if (!opened.ok) {
+    if (opened.kind === 'missing') {
+      throw new Error(`Seed manifest file not found: ${filePath}`);
     }
-    if (stat.size > MAX_SEED_MANIFEST_BYTES) {
+    throw new Error('Seed manifest path must be a regular non-symlink file.');
+  }
+  try {
+    if (opened.stat.size > MAX_SEED_MANIFEST_BYTES) {
       throw new Error(
         `Seed manifest exceeds size limit (${MAX_SEED_MANIFEST_BYTES} bytes).`,
       );
     }
-    const content = await handle.readFile();
+    const content = await opened.handle.readFile();
     if (content.byteLength > MAX_SEED_MANIFEST_BYTES) {
       throw new Error(
         `Seed manifest exceeds size limit (${MAX_SEED_MANIFEST_BYTES} bytes).`,
@@ -235,7 +281,7 @@ async function readManifestFile(filePath: string): Promise<string> {
     }
     return new TextDecoder('utf-8', { fatal: true }).decode(content);
   } finally {
-    await handle.close();
+    await opened.handle.close();
   }
 }
 
@@ -265,32 +311,26 @@ async function ensureSafeCacheDir(
 }
 
 async function openArchiveReadStream(archivePath: string): Promise<Readable> {
-  if (archivePath.endsWith('/') || archivePath.endsWith('\\')) {
+  if (hasTrailingPathSeparator(archivePath)) {
     throw new Error('Package archive must be a regular non-symlink file.');
   }
-  const linkStat = await fs.lstat(archivePath);
-  if (linkStat.isSymbolicLink() || !linkStat.isFile()) {
-    throw new Error('Package archive must be a regular non-symlink file.');
-  }
-  const flags =
-    fsConstants.O_RDONLY |
-    (fsConstants.O_NOFOLLOW ?? 0) |
-    (fsConstants.O_NONBLOCK ?? 0);
-  const handle = await fs.open(archivePath, flags);
-  try {
-    const stat = await handle.stat();
-    if (!stat.isFile()) {
-      throw new Error('Package archive must be a regular non-symlink file.');
+  const opened = await openNoFollowRegularFileForRead(archivePath);
+  if (!opened.ok) {
+    if (opened.kind === 'missing') {
+      throw new Error(`Package archive not found: ${archivePath}`);
     }
-    if (stat.size <= 0) {
+    throw new Error('Package archive must be a regular non-symlink file.');
+  }
+  try {
+    if (opened.stat.size <= 0) {
       throw new Error('Package archive is empty.');
     }
-    if (stat.size > MANAGED_EXTENSION_ARCHIVE_MAX_BYTES) {
+    if (opened.stat.size > MANAGED_EXTENSION_ARCHIVE_MAX_BYTES) {
       throw new Error('Package archive exceeds its size limit.');
     }
-    return handle.createReadStream({ autoClose: true });
+    return opened.handle.createReadStream({ autoClose: true });
   } catch (error) {
-    await handle.close();
+    await opened.handle.close();
     throw error;
   }
 }
@@ -305,6 +345,9 @@ export async function seedManagedExtensionCache(
   cacheDir: string,
   entries: readonly SeedExtensionCachePackageEntry[],
 ): Promise<SeedExtensionCacheSummary> {
+  if (!path.isAbsolute(cacheDir) || cacheDir.includes('\0')) {
+    throw new Error('Cache directory must be an absolute path.');
+  }
   const resolvedCacheDir = path.resolve(cacheDir);
   const hasUploads = entries.some((entry) => entry.archivePath !== undefined);
   const dirExists = await ensureSafeCacheDir(resolvedCacheDir, hasUploads);
@@ -347,7 +390,11 @@ export async function seedManagedExtensionCache(
             continue;
           }
           const stream = await openArchiveReadStream(entry.archivePath);
-          await cache.upload(entry.digest, stream);
+          try {
+            await cache.upload(entry.digest, stream);
+          } finally {
+            stream.destroy();
+          }
           await cache.prematerialize(entry.digest);
           seeded.push(entry.digest);
         } catch (error) {

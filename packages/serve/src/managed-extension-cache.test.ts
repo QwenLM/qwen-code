@@ -4,13 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import * as tar from 'tar';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ManagedExtensionCache } from './managed-extension-cache.js';
 
 let temporary: string;
@@ -256,7 +257,7 @@ describe('ManagedExtensionCache', () => {
     ).rejects.toThrow('digest');
   });
 
-  it('preserves existing valid archive inode on redundant upload and replaces corrupt archives', async () => {
+  it('preserves existing valid archive inode on redundant upload and replaces corrupt, symlink, directory, or FIFO targets', async () => {
     const { bytes, digest } = await archive();
     const cachePath = path.join(temporary, 'cache');
     const cacheA = new ManagedExtensionCache(cachePath);
@@ -272,11 +273,68 @@ describe('ManagedExtensionCache', () => {
     expect(after.ino).toBe(before.ino);
     expect(after.ctimeNs).toBe(before.ctimeNs);
 
-    // Corrupting the existing archive causes a fresh upload to replace it cleanly.
+    // Concurrent uploads repairing a corrupt archive resolve without ENOENT or .replace-* leftovers.
     await fs.writeFile(target, 'corrupt');
-    await cacheB.upload(digest, Readable.from(bytes));
+    await Promise.all(
+      Array.from({ length: 4 }, () =>
+        new ManagedExtensionCache(cachePath).upload(
+          digest,
+          Readable.from(bytes),
+        ),
+      ),
+    );
     expect(await cacheA.hasArchive(digest)).toBe(true);
-    const entries = await fs.readdir(cachePath);
-    expect(entries).toEqual([`${digest}.tar.gz`]);
+    expect(await fs.readdir(cachePath)).toEqual([`${digest}.tar.gz`]);
+
+    // A symlink occupying <digest>.tar.gz is replaced instead of accepted.
+    const validCopy = path.join(temporary, 'valid-copy.tar.gz');
+    await fs.writeFile(validCopy, bytes);
+    await fs.rm(target, { force: true });
+    await fs.symlink(validCopy, target);
+    await cacheB.upload(digest, Readable.from(bytes));
+    expect((await fs.lstat(target)).isSymbolicLink()).toBe(false);
+    expect(await cacheA.hasArchive(digest)).toBe(true);
+    expect(await fs.readdir(cachePath)).toEqual([`${digest}.tar.gz`]);
+
+    // A directory occupying <digest>.tar.gz is replaced cleanly with no .replace-* leftover.
+    await fs.rm(target, { force: true });
+    await fs.mkdir(path.join(target, 'nested'), { recursive: true });
+    await fs.writeFile(path.join(target, 'nested', 'junk'), 'x');
+    await cacheB.upload(digest, Readable.from(bytes));
+    expect((await fs.lstat(target)).isFile()).toBe(true);
+    expect(await cacheA.hasArchive(digest)).toBe(true);
+    expect(await fs.readdir(cachePath)).toEqual([`${digest}.tar.gz`]);
+
+    // A FIFO occupying <digest>.tar.gz is replaced without blocking.
+    if (process.platform !== 'win32') {
+      await fs.rm(target, { force: true });
+      execFileSync('mkfifo', [target]);
+      await cacheB.upload(digest, Readable.from(bytes));
+      expect((await fs.lstat(target)).isFile()).toBe(true);
+      expect(await cacheA.hasArchive(digest)).toBe(true);
+    }
+  });
+
+  it('falls back to rename when hard links return EPERM while preserving valid existing inodes', async () => {
+    const { bytes, digest } = await archive();
+    const cachePath = path.join(temporary, 'cache');
+    const target = path.join(cachePath, `${digest}.tar.gz`);
+    const linkSpy = vi
+      .spyOn(fs, 'link')
+      .mockRejectedValue(Object.assign(new Error('EPERM'), { code: 'EPERM' }));
+    try {
+      const cacheA = new ManagedExtensionCache(cachePath);
+      await cacheA.upload(digest, Readable.from(bytes));
+      expect(await cacheA.hasArchive(digest)).toBe(true);
+      const before = await fs.lstat(target, { bigint: true });
+
+      const cacheB = new ManagedExtensionCache(cachePath);
+      await cacheB.upload(digest, Readable.from(bytes));
+      const after = await fs.lstat(target, { bigint: true });
+      expect(after.ino).toBe(before.ino);
+      expect(after.ctimeNs).toBe(before.ctimeNs);
+    } finally {
+      linkSpy.mockRestore();
+    }
   });
 });
