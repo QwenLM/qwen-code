@@ -52,7 +52,8 @@ public final class LinuxGitSupervisor implements LocalGitSupervisor {
             Path mount = Path.of(fields[4].replace("\\040", " ").replace("\\011", "\t")
                     .replace("\\012", "\n").replace("\\134", "\\"));
             if (mount.startsWith(image)) {
-                if (mounted != null || !mount.equals(image) || !fields[5].startsWith("ro,")) {
+                if (mounted != null || !mount.equals(image) || !"/".equals(fields[3])
+                        || !("ro".equals(fields[5]) || fields[5].startsWith("ro,"))) {
                     throw new IOException("Expected one read-only Git image mount without submounts.");
                 }
                 mounted = fields[0];

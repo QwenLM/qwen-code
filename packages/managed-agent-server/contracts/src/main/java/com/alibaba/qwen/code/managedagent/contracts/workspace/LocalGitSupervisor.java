@@ -19,6 +19,8 @@ public interface LocalGitSupervisor {
 
     interface Domain extends AutoCloseable {
         String id();
+
+        /** Preserves the calling thread's interrupt flag if dispatch is interrupted. */
         byte[] dispatch(byte[] request);
 
         /** No I/O. True only after verified enrollment, tree exit and permanent sealing. */

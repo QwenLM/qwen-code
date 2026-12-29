@@ -168,6 +168,11 @@ class WorkspaceGitWitnessTest {
         }
         assertThat(witness.verify(null, proof)).isFalse();
         assertThat(witness.verify(entry(true), null)).isFalse();
+        assertThat(witness.verify(new Entry("tenant", "actor", "op", 1, "running", null, "stage"), proof)).isFalse();
+        for (String jobOperation : List.of("cloneStart", "cloneRetry")) {
+            var jobEntry = new Entry("tenant", "actor", "op", 1, "running", entry(true).data(), jobOperation);
+            assertThat(witness.verify(jobEntry, proof)).isFalse();
+        }
         var crossThreadEnd = new FutureTask<>(() -> {
             attempt.end();
             return true;
