@@ -19,17 +19,17 @@ export function SubSessionProgress({ entry }: { entry: SubSessionFleetEntry }) {
     tracking === 'no-progress' &&
       t('sessionsOverview.subSessions.tracking.noProgress'),
   ].filter(Boolean);
-  const now = Date.now();
   const ended =
     !running &&
     bucket !== 'unknown' &&
     bucket !== 'interrupted' &&
     task.endTime != null &&
-    task.endTime >= task.startTime &&
-    task.endTime <= now;
+    Number.isFinite(task.startTime) &&
+    Number.isFinite(task.endTime) &&
+    task.endTime >= task.startTime;
   const at = ended ? task.endTime : (lastTurnAt ?? task.startTime);
   const iso =
-    typeof at === 'number' && at > 0 && at <= now
+    typeof at === 'number' && Number.isFinite(at) && at > 0
       ? new Date(at).toISOString()
       : undefined;
   if (!iso && !notes.length) return null;

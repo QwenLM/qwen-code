@@ -323,6 +323,30 @@ describe('sub-session-fleet-model', () => {
     expect(wrong.waitingForAnswer).toBe(false);
   });
 
+  it('keeps daemon recencyAt when it is ahead of the browser clock', () => {
+    const start = Date.now() - 1000;
+    const recencyAt = Date.now() + 10_000;
+    const task = makeTask('skew', {
+      sessionId: 'skew',
+      waitingForInput: true,
+      startTime: start,
+    });
+    const catalogSummaries = new Map<string, DaemonSessionSummary>([
+      [
+        subSessionSummaryKey('skew', '/work/qwen-code'),
+        {
+          sessionId: 'skew',
+          workspaceCwd: '/work/qwen-code',
+          recencyAt: new Date(recencyAt).toISOString(),
+        },
+      ],
+    ]);
+    const [entry] = buildSubSessionFleetEntries([task], {
+      catalogSummaries,
+    });
+    expect(entry.lastTurnAt).toBe(recencyAt);
+  });
+
   it('uses the base workspace for local tasks without an explicit workspaceCwd', () => {
     const start = Date.now() - 1000;
     const task = makeTask('fallback', {

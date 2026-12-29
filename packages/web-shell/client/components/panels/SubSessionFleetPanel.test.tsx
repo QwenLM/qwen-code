@@ -460,6 +460,34 @@ describe('SubSessionFleetPanel', () => {
     expect(container.querySelector('time')).toBeNull();
   });
 
+  it('keeps daemon timestamps ahead of the browser clock', () => {
+    const startTime = Date.now() - 30_000;
+    const endTime = Date.now() + 5_000;
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SubSessionFleetPanel
+            subSessions={[
+              makeTask('skew', {
+                status: 'completed',
+                startTime,
+                endTime,
+              }),
+            ]}
+            baseWorkspaceCwd="/work/qwen-code"
+          />
+        </I18nProvider>,
+      );
+    });
+    const row = container.querySelector(
+      '[data-testid="sub-session-fleet-row"]',
+    );
+    expect(row?.textContent).toContain('Ended');
+    expect(row?.querySelector('time')?.getAttribute('datetime')).toBe(
+      new Date(endTime).toISOString(),
+    );
+  });
+
   it('shows start time rather than ended for unknown and interrupted observations', () => {
     act(() => {
       root.render(

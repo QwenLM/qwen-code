@@ -894,6 +894,154 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
     );
   });
 
+  it('fills missing live fields while preserving defined summary flags and rejecting foreign summaries', async () => {
+    const start = Date.now() - 10_000;
+    const makeTask = (id: string) => ({
+      ...localTask,
+      id,
+      sessionId: id,
+      workspaceCwd: '/work/qwen-code',
+      startTime: start,
+      waitingForInput: true,
+    });
+    const recencyFlags = makeTask('recency-flags');
+    const oneFlag = makeTask('one-flag');
+    const foreign = makeTask('foreign');
+    harness.getTasksMock.mockResolvedValue({
+      sessionId: 'parent-1',
+      subSessions: [recencyFlags, oneFlag, foreign],
+    });
+    harness.peekSessionSummary.mockImplementation((sessionId) => {
+      if (sessionId === 'recency-flags') {
+        return {
+          sessionId,
+          workspaceCwd: '/work/qwen-code',
+          isWaitingForPermission: false,
+          isWaitingForUserQuestion: true,
+          recencyAt: new Date(start + 100).toISOString(),
+        };
+      }
+      if (sessionId === 'one-flag') {
+        return {
+          sessionId,
+          workspaceCwd: '/work/qwen-code',
+          isWaitingForPermission: false,
+          recencyAt: new Date(start + 100).toISOString(),
+        };
+      }
+      if (sessionId === 'foreign') {
+        return {
+          sessionId,
+          workspaceCwd: '/work/other',
+          branch: { name: 'wrong-workspace' },
+          isWaitingForPermission: true,
+        };
+      }
+      return undefined;
+    });
+    harness.getLiveSession.mockImplementation((cwd, sessionId) => {
+      if (cwd !== '/work/qwen-code') return undefined;
+      if (sessionId === 'recency-flags') {
+        return makeLive(sessionId, {
+          isWaitingForPermission: true,
+          isWaitingForUserQuestion: false,
+          recencyAt: new Date(start + 250).toISOString(),
+        });
+      }
+      if (sessionId === 'one-flag') {
+        return makeLive(sessionId, {
+          isWaitingForPermission: true,
+          isWaitingForUserQuestion: true,
+          recencyAt: new Date(start + 200).toISOString(),
+        });
+      }
+      if (sessionId === 'foreign') {
+        return makeLive(sessionId, {
+          isWaitingForUserQuestion: true,
+          recencyAt: new Date(start + 300).toISOString(),
+        });
+      }
+      return undefined;
+    });
+    const ref: { current?: ReturnType<typeof useEnvironmentSubSessions> } = {};
+    const Probe = makeProbe(ref);
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <Probe />
+        </I18nProvider>,
+      );
+    });
+    const summaries = ref.current!.props.subSessionCatalogSummaries;
+    const key = (id: string) => subSessionSummaryKey(id, '/work/qwen-code');
+    expect(summaries.get(key('recency-flags'))).toMatchObject({
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: true,
+      recencyAt: new Date(start + 250).toISOString(),
+    });
+    expect(summaries.get(key('one-flag'))).toMatchObject({
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: true,
+      recencyAt: new Date(start + 200).toISOString(),
+    });
+    expect(summaries.get(key('foreign'))).toMatchObject({
+      workspaceCwd: '/work/qwen-code',
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: true,
+      recencyAt: new Date(start + 300).toISOString(),
+    });
+    expect(summaries.get(key('foreign'))?.branch).toBeUndefined();
+  });
+
+  it('replaces resolved summary keys at the same map size', async () => {
+    const taskA = {
+      ...localTask,
+      id: 'child-a',
+      sessionId: 'child-a',
+    };
+    const taskB = {
+      ...localTask,
+      id: 'child-b',
+      sessionId: 'child-b',
+    };
+    harness.getTasksMock.mockResolvedValue({
+      sessionId: 'parent-1',
+      subSessions: [taskA],
+    });
+    harness.peekSessionSummary.mockImplementation((sessionId) => ({
+      sessionId,
+      workspaceCwd: '/work/qwen-code',
+      branch: { name: `feat/${sessionId}` },
+    }));
+    const ref: { current?: ReturnType<typeof useEnvironmentSubSessions> } = {};
+    const Probe = makeProbe(ref);
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <Probe />
+        </I18nProvider>,
+      );
+    });
+    const keyA = subSessionSummaryKey('child-a', '/work/qwen-code');
+    expect(ref.current!.props.subSessionCatalogSummaries.has(keyA)).toBe(true);
+    harness.getTasksMock.mockResolvedValue({
+      sessionId: 'parent-1',
+      subSessions: [taskB],
+    });
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <Probe refreshKey={1} />
+        </I18nProvider>,
+      );
+    });
+    const summaries = ref.current!.props.subSessionCatalogSummaries;
+    const keyB = subSessionSummaryKey('child-b', '/work/qwen-code');
+    expect(summaries.size).toBe(1);
+    expect(summaries.has(keyA)).toBe(false);
+    expect(summaries.get(keyB)?.branch?.name).toBe('feat/child-b');
+  });
+
   it('surfaces in-flight cancel state, coalesces concurrent clicks, re-reads tasks after cancel, and toasts failures', async () => {
     let currentTasks: DaemonSessionSubSessionTaskStatus[] = [
       localTask,

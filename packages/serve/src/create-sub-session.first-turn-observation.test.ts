@@ -7,6 +7,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   makeFakeBridge,
+  turnComplete,
   turnError,
 } from './__tests__/create-sub-session-fakes.js';
 
@@ -43,6 +44,37 @@ describe('first-turn sub-session observation', () => {
           status: 'failed',
           lostContact: true,
         }),
+      );
+      launcher.stop();
+    },
+  );
+
+  it.each([
+    { stopReason: 'end_turn', status: 'completed' },
+    { stopReason: 'shutdown', status: 'cancelled' },
+  ] as const)(
+    'leaves normal first-turn $stopReason settlement unmarked as lost contact',
+    async ({ stopReason, status }) => {
+      const fake = makeFakeBridge({
+        events: (promptId) => [turnComplete(promptId, stopReason)],
+      });
+      const launcher = createSubSessionLauncher({
+        getBridge: () => fake.bridge,
+        boundWorkspace: WS,
+        firstTurnTimeoutMs: 100,
+        sentModeDrainTimeoutMs: 100,
+      });
+
+      await launcher.launch({
+        prompt: 'finish normally',
+        completion: 'first-turn',
+        callerSessionId: 'parent-1',
+      });
+      await vi.waitFor(() =>
+        expect(launcher.listOutgoing('parent-1')[0]).toMatchObject({ status }),
+      );
+      expect(launcher.listOutgoing('parent-1')[0]).not.toHaveProperty(
+        'lostContact',
       );
       launcher.stop();
     },

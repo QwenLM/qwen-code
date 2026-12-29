@@ -445,6 +445,24 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
     );
   });
 
+  it('does not mark a linked settlement without lostContact', async () => {
+    const { url, streams } = await heldTarget();
+    const { launcherA } = linkedCaller(url);
+    const launch = launcherA.launch(launchInfo('first-turn'));
+    await vi.waitFor(() => expect(streams).toHaveLength(1));
+    streams[0]!.write(
+      'event: first_turn\ndata: {"result":"done","stopReason":"end_turn"}\n\n',
+    );
+    await expect(launch).resolves.toMatchObject({ result: 'done' });
+    streams[0]!.end('event: settled\ndata: {"status":"completed"}\n\n');
+    await vi.waitFor(() =>
+      expect(launcherA.listOutgoing('caller')[0]?.status).toBe('completed'),
+    );
+    expect(launcherA.listOutgoing('caller')[0]).not.toHaveProperty(
+      'lostContact',
+    );
+  });
+
   it('wakes concurrent any/all waits on distinct changes after a timeout', async () => {
     const { url, streams } = await heldTarget();
     const { launcherA } = linkedCaller(url);

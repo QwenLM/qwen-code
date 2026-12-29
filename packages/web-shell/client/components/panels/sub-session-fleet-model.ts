@@ -151,7 +151,7 @@ export function buildSubSessionFleetEntries(
       location: resolveSubSessionLocation(task, options.baseWorkspaceCwd),
       bucket,
       lastTurnAt:
-        turn >= task.startTime && turn <= Date.now() ? turn : undefined,
+        Number.isFinite(turn) && turn >= task.startTime ? turn : undefined,
       waitingForApproval:
         bucket === 'waiting' && live?.isWaitingForPermission === true,
       waitingForAnswer:

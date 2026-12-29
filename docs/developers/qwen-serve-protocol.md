@@ -3463,11 +3463,13 @@ five-minute wait, until the target's turn ends or the observation limit
 expires.
 Each is `{ kind: "session", id, sessionId,
 workspaceCwd, label, status, startTime, endTime?, runtimeMs, byPerson,
-waitingForInput }`, where `id` is the completion's task id, `sessionId` and
-`workspaceCwd` name the target, and `status` changes from `running` to
-`completed`, `failed`, or `cancelled`. A 30-minute observation timeout
-produces `failed` and pauses while `waitingForInput` indicates a pending
-permission request or question in the target. The daemon keeps records in
+waitingForInput, lostContact? }`, where `id` is the completion's task id,
+`sessionId` and `workspaceCwd` name the target, and `status` changes from
+`running` to `completed`, `failed`, or `cancelled`. A 30-minute observation
+timeout produces `failed`, and pauses while `waitingForInput` indicates a
+pending permission request or question in the target. A first-turn
+observation timeout, incomplete stream, or observation-subscription failure
+sets `failed` with `lostContact: true`, leaving the final status unknown. The daemon keeps records in
 memory and refuses another reported send while 20 are active. `first-turn`
 and plain `sent` records count apart and never refuse a launch: past 20
 running, such a launch runs unlisted. Settled records are dropped, oldest first,
