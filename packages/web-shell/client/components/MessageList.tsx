@@ -2003,7 +2003,7 @@ export function applyTurnCollapse(
     };
     let exchangeStart = start;
     let exchangeFromSession = false;
-    let keptMainAnswer = false;
+    let segmentOwnedByTurn = true;
     for (let i = start + 1; i <= end; i++) {
       const item = items[i]!;
       if (
@@ -2014,32 +2014,35 @@ export function applyTurnCollapse(
         continue;
       }
       const nextFromSession = isTurnFromSession(item.message.data);
+      const owned =
+        !nextFromSession &&
+        isBackgroundMarkerOwnedByTurn(
+          item.message,
+          turnId,
+          items,
+          start,
+          i - 1,
+          (toolUseId, taskId) =>
+            someTurnToolCall(
+              items,
+              start,
+              i - 1,
+              (tool) =>
+                (toolUseId !== undefined &&
+                  toolContainsCallId(tool, toolUseId)) ||
+                (taskId !== undefined &&
+                  backgroundShellTaskId(tool) === taskId),
+            ),
+        );
       if (
-        !keptMainAnswer &&
-        (nextFromSession ||
-          !isBackgroundMarkerOwnedByTurn(
-            item.message,
-            turnId,
-            items,
-            start,
-            i - 1,
-            (toolUseId, taskId) =>
-              someTurnToolCall(
-                items,
-                start,
-                i - 1,
-                (tool) =>
-                  (toolUseId !== undefined &&
-                    toolContainsCallId(tool, toolUseId)) ||
-                  (taskId !== undefined &&
-                    backgroundShellTaskId(tool) === taskId),
-              ),
-          ))
+        segmentOwnedByTurn &&
+        !exchangeFromSession &&
+        (nextFromSession || !owned)
       ) {
         keepExchangeAnswer(start, i - 1, false);
-        keptMainAnswer = true;
       }
       if (exchangeFromSession) keepExchangeAnswer(exchangeStart, i - 1);
+      segmentOwnedByTurn = nextFromSession || owned;
       exchangeStart = i;
       exchangeFromSession = nextFromSession;
     }

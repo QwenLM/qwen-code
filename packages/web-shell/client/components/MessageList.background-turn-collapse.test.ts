@@ -359,6 +359,84 @@ describe('MessageList background turn collapse', () => {
     ).toEqual(['block-u-shell', 'shell-final']);
   });
 
+  it('preserves a same-turn agent synthesis after an earlier foreign update and before a later one', () => {
+    const foreignMarker = (id: string, suffix: string): Message => ({
+      id,
+      role: 'system',
+      variant: 'info',
+      source: 'background_notification_turn_started',
+      content: `Earlier agent ${suffix}`,
+      data: {
+        turnId: `auto-prev-${suffix}`,
+        taskId: `prev-${suffix}`,
+        kind: 'agent',
+        toolUseId: `call-prev-${suffix}`,
+        sourceTurnId: 'daemon-prompt-0',
+        backgroundTask: {
+          kind: 'agent',
+          taskId: `prev-${suffix}`,
+          toolUseId: `call-prev-${suffix}`,
+          status: 'completed',
+        },
+      },
+      backgroundTurn: {
+        turnId: `auto-prev-${suffix}`,
+        taskId: `prev-${suffix}`,
+        kind: 'agent',
+        toolUseId: `call-prev-${suffix}`,
+        sourceTurnId: 'daemon-prompt-0',
+        startedAt: 200,
+      },
+    });
+    const ownMarker: Message = {
+      id: 'bg-marker-own',
+      role: 'system',
+      variant: 'info',
+      source: 'background_notification_turn_started',
+      content: 'Agent a1',
+      data: {
+        turnId: 'auto-a1',
+        taskId: 'a1',
+        kind: 'agent',
+        toolUseId: 'call-a1',
+        sourceTurnId: 'daemon-prompt-1',
+        backgroundTask: {
+          kind: 'agent',
+          taskId: 'a1',
+          toolUseId: 'call-a1',
+          status: 'completed',
+        },
+      },
+      backgroundTurn: {
+        turnId: 'auto-a1',
+        taskId: 'a1',
+        kind: 'agent',
+        toolUseId: 'call-a1',
+        sourceTurnId: 'daemon-prompt-1',
+        startedAt: 100,
+      },
+    };
+
+    const rows = collapseItems([
+      makeUserMessage('u1'),
+      makeBackgroundAgentToolGroup('a1'),
+      makeAssistantMessage('main-answer', 'Main answer to the main prompt.'),
+      foreignMarker('bg-marker-b', 'b'),
+      makeAssistantMessage('foreign-status-b', '1/5 earlier agents completed'),
+      ownMarker,
+      makeAssistantMessage('synthesized-a', 'Agent A synthesized answer.'),
+      foreignMarker('bg-marker-c', 'c'),
+      makeAssistantMessage('foreign-status-c', '3/5 earlier agents completed'),
+    ]);
+
+    expect(messageIds(rows)).toEqual([
+      'u1',
+      'main-answer',
+      'synthesized-a',
+      'foreign-status-c',
+    ]);
+  });
+
   it('does not leak mid-turn narration or passive background notifications before a same-session marker', () => {
     const marker: Message = {
       id: 'bg-marker-1',
