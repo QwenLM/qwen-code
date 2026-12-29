@@ -946,6 +946,9 @@ it('revalidates on contextRevision bump without dropping the grant or open read 
     expect(m.container.querySelector('button')).not.toBeNull(),
   );
   await act(async () => m.container.querySelector('button')!.click());
+  await act(flush);
+  const openedSignal = readSignal;
+  expect(readWorkspaceGit).toHaveBeenCalledTimes(1);
   expect(document.querySelector('[role=dialog]')).not.toBeNull();
   expect(m.container.querySelector('div')?.textContent).toBe('granted');
   await m.render(
@@ -962,5 +965,7 @@ it('revalidates on contextRevision bump without dropping the grant or open read 
   expect(capabilities).toHaveBeenCalledTimes(2);
   expect(m.container.querySelector('div')?.textContent).toBe('granted');
   expect(document.querySelector('[role=dialog]')).not.toBeNull();
-  expect(readSignal?.aborted).toBe(false);
+  expect(readWorkspaceGit).toHaveBeenCalledTimes(1);
+  expect(openedSignal?.aborted).toBe(false);
+  expect(readSignal).toBe(openedSignal);
 });
