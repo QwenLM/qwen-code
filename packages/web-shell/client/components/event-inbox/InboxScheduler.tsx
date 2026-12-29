@@ -986,43 +986,47 @@ export function InboxScheduler({
     const generation = ++selectionRef.current;
     activeSelectionRef.current = generation;
     setStaleDetail(true);
-    void run(async (signal) => {
-      const selected = await client.getInboxCase(id, signal);
-      if (!signal.aborted && activeSelectionRef.current === generation) {
+    void run(
+      async (signal) => {
+        const selected = await client.getInboxCase(id, signal);
+        if (!signal.aborted && activeSelectionRef.current === generation) {
+          syncInboxDecisionCase(client, selected.case);
+          setListError((current) => (current === 'detail' ? null : current));
+          setStaleDetail(false);
+          setDetail(selected);
+        }
+      },
+      { isCurrent: () => activeSelectionRef.current === generation },
+    );
+  }
+
+  function recheckCase(workspaceId: string, id: string) {
+    const selection = activeSelectionRef.current;
+    const isCurrent = () => {
+      if (selection === null || activeSelectionRef.current !== selection) {
+        return false;
+      }
+      if (!viewRef.current?.settings.workspaceIds.includes(workspaceId)) {
+        return false;
+      }
+      const current = detailRef.current;
+      return (
+        !!current &&
+        current.case.workspaceId === workspaceId &&
+        current.case.id === id
+      );
+    };
+    void run(
+      async (signal) => {
+        const selected = await client.getInboxCase(id, signal);
+        if (signal.aborted || !isCurrent()) return;
         syncInboxDecisionCase(client, selected.case);
         setListError((current) => (current === 'detail' ? null : current));
         setStaleDetail(false);
         setDetail(selected);
-      }
-    });
-  }
-
-  function recheckCase(workspaceId: string, id: string) {
-    const workspaceVisible = Boolean(
-      view?.settings.workspaceIds.includes(workspaceId),
+      },
+      { isCurrent },
     );
-    void run(async (signal) => {
-      const selected = await client.getInboxCase(id, signal);
-      if (
-        signal.aborted ||
-        !workspaceVisible ||
-        !viewRef.current?.settings.workspaceIds.includes(workspaceId)
-      ) {
-        return;
-      }
-      const current = detailRef.current;
-      if (
-        !current ||
-        current.case.workspaceId !== workspaceId ||
-        current.case.id !== id
-      ) {
-        return;
-      }
-      syncInboxDecisionCase(client, selected.case);
-      setListError((current) => (current === 'detail' ? null : current));
-      setStaleDetail(false);
-      setDetail(selected);
-    });
   }
 
   const handleLearningUnavailable = useCallback(() => {

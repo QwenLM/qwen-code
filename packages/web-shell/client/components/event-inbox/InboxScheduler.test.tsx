@@ -908,6 +908,70 @@ describe('InboxScheduler', () => {
     expect(screen.queryByTestId('event-inbox-scheduler-list-retry')).toBeNull();
   });
 
+  it('ignores late detail failures from open and re-check after closing the detail', async () => {
+    const done = makeCase({
+      id: 'done',
+      title: 'Done PR',
+      decision: { ...decision, id: 'dec-done' },
+    });
+    const other = makeCase({
+      id: 'other',
+      correlationKey: 'pr:other',
+      title: 'Other PR',
+    });
+    const doneDetail: Sdk.DaemonInboxCaseDetail = {
+      case: done,
+      history: [
+        {
+          at: 1,
+          state: 'awaiting_user',
+          reason: 'receipt_unknown',
+          decisionId: 'dec-done',
+        },
+      ],
+    };
+    const { client, getInboxCase } = makeClient([done, other], {
+      [done.id]: doneDetail,
+      [other.id]: { case: other, history: [] },
+    });
+    renderScheduler(client);
+    await openCase('Done PR');
+    await screen.findByTestId('inbox-case-outcome-card');
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    const recheckPending = deferred<Sdk.DaemonInboxCaseDetail>();
+    getInboxCase.mockReturnValueOnce(recheckPending.promise);
+    fireEvent.click(screen.getByRole('button', { name: 'Re-check status' }));
+    await waitFor(() => expect(getInboxCase).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /^back$/i })).toBeNull(),
+    );
+    await act(async () => {
+      recheckPending.reject(new Error('offline'));
+    });
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    expect(
+      screen.queryByText('Request failed. Refresh to check the current state.'),
+    ).toBeNull();
+    await openCase('Done PR');
+    await screen.findByTestId('inbox-case-outcome-card');
+    const openPending = deferred<Sdk.DaemonInboxCaseDetail>();
+    getInboxCase.mockReturnValueOnce(openPending.promise);
+    await openCase('Other PR');
+    await waitFor(() => expect(getInboxCase).toHaveBeenCalledTimes(4));
+    fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /^back$/i })).toBeNull(),
+    );
+    await act(async () => {
+      openPending.reject(new Error('offline'));
+    });
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    expect(
+      screen.queryByText('Request failed. Refresh to check the current state.'),
+    ).toBeNull();
+  });
+
   it('keeps an independent status error when closing the detail', async () => {
     const item = makeCase();
     const detail: Sdk.DaemonInboxCaseDetail = { case: item, history: [] };
