@@ -341,6 +341,8 @@ export const ZH_TW: Record<string, MessageValue> = {
     '原始回答在此頁面已無法使用。請開啟工作階段重試或查看狀態。',
   'managed.question.forbidden':
     '只有會話所有者或工作區操作員可以回答這些問題。',
+  'managed.response.statusFailed':
+    '無法確認決定結果。請檢查狀態或開啟工作階段。',
   'managed.approval.failed':
     '無法確認審批回答的結果。請重試同一選項，或重新整理以檢視狀態。',
   'managed.approval.loadFailed': '待處理請求載入失敗。',

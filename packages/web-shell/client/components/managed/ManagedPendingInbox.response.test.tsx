@@ -227,7 +227,9 @@ it('keeps the form answerable when a non-retryable request is refused', async ()
   expect(document.body.textContent).not.toContain(
     'The request you opened is unavailable.',
   );
-  expect(document.body.textContent).toContain('Failed to submit answer');
+  expect(document.body.textContent).toContain(
+    'The approval answer could not be confirmed',
+  );
   expect(button('Yes, allow once')).toBeTruthy();
   await press();
   expect(respond).toHaveBeenCalledTimes(2);
@@ -276,7 +278,9 @@ it('warns when Check status cannot verify a completion receipt', async () => {
   expect(document.body.textContent).not.toContain('could not be confirmed');
   await press('Check status');
   expect(button('Check status')).toBeTruthy();
-  expect(document.body.textContent).toContain('could not be confirmed');
+  expect(document.body.textContent).toContain(
+    'Check its status or open the session.',
+  );
   expect(respond).toHaveBeenCalledTimes(1);
 });
 

@@ -297,13 +297,7 @@ export function ManagedInboxResponse({
                 {t('session.checkStatus')}
               </Button>
               {checkError && (
-                <p role="alert">
-                  {t(
-                    question
-                      ? 'managed.question.failed'
-                      : 'managed.approval.failed',
-                  )}
-                </p>
+                <p role="alert">{t('managed.response.statusFailed')}</p>
               )}
             </>
           )}
@@ -328,7 +322,9 @@ export function ManagedInboxResponse({
             </>
           )}
           {answerError && !disabled && !tooLarge && (
-            <p role="alert">{t('askUser.submitFailed')}</p>
+            <p role="alert">
+              {t(question ? 'askUser.submitFailed' : 'managed.approval.failed')}
+            </p>
           )}
           {tooLarge && <p role="alert">{t('managed.question.tooLarge')}</p>}
           {action.kind === 'question' ? (

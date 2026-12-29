@@ -428,6 +428,8 @@ const EN: Messages = {
     'The original answer is no longer available here. Open the session to retry or check its status.',
   'managed.question.forbidden':
     "Only the Session's owner or a Workspace operator can answer these questions.",
+  'managed.response.statusFailed':
+    'The decision could not be confirmed. Check its status or open the session.',
   'managed.approval.failed':
     'The approval answer could not be confirmed. Retry the same option or refresh to check its status.',
   'managed.approval.loadFailed': 'Pending requests could not be loaded.',
