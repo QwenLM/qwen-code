@@ -1265,6 +1265,7 @@ function ManagedSessionsContent({
     gitCatalog,
     Boolean(provider.gitDiscovery),
     () => setListRevision((value) => value + 1),
+    listLoading,
   );
   const lifecycle = useManagedSessionLifecycle(
     provider,

@@ -101,12 +101,13 @@ export function useManagedGitCatalogSync(
   gitCatalog: Map<string, ManagedAgentSessionSummary>,
   discovery: boolean,
   onRefreshList: () => void,
+  listLoading = false,
 ) {
   const refreshRef = useRef(onRefreshList);
   refreshRef.current = onRefreshList;
   const lastRefresh = useRef(0);
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || listLoading) return;
     const listed = gitCatalog.get(sessionId);
     if (!listed) return;
     const detail =
@@ -125,5 +126,6 @@ export function useManagedGitCatalogSync(
     unfilteredSessions,
     gitCatalog,
     discovery,
+    listLoading,
   ]);
 }
