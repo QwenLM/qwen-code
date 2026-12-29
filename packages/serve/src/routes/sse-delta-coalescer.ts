@@ -108,6 +108,36 @@ function readPositiveInteger(value: unknown): number | undefined {
     : undefined;
 }
 
+interface SourceRange {
+  readonly firstEventId: number | undefined;
+  readonly count: number;
+}
+
+/**
+ * Source events a frame stands for, or `undefined` when its carried
+ * `_meta.firstEventId` / `_meta.coalescedCount` disagree and it must not be
+ * folded. ID-less batches have no `firstEventId` and carry only the count.
+ */
+function readSourceRange(event: BridgeEvent): SourceRange | undefined {
+  const rawFirst = event._meta?.['firstEventId'];
+  const rawCount = event._meta?.['coalescedCount'];
+  if (rawFirst === undefined && rawCount === undefined) {
+    return { firstEventId: event.id, count: 1 };
+  }
+  const count = readPositiveInteger(rawCount);
+  if (count === undefined || count < 2) return undefined;
+  if (event.id === undefined) {
+    return rawFirst === undefined
+      ? { firstEventId: undefined, count }
+      : undefined;
+  }
+  const firstEventId = readPositiveInteger(rawFirst);
+  if (firstEventId === undefined || event.id - firstEventId + 1 !== count) {
+    return undefined;
+  }
+  return { firstEventId, count };
+}
+
 function parseCoalescableDelta(
   event: BridgeEvent,
 ): ParsedDeltaEvent | undefined {
@@ -231,21 +261,21 @@ export function canCoalesceDeltaEvents(
   const nextParsed = parseCoalescableDelta(next);
   if (!nextParsed) return false;
 
+  if (!readSourceRange(prev)) return false;
+  const nextRange = readSourceRange(next);
+  if (!nextRange) return false;
+
   if (prev.v !== next.v) return false;
   if (prev.promptId !== next.promptId) return false;
   if (prev.originatorClientId !== next.originatorClientId) return false;
 
   if ((prev.id === undefined) !== (next.id === undefined)) return false;
-  // Require strictly contiguous IDs (`nextFirstId === prev.id + 1`) so
-  // coalescing never folds across a real upstream gap and `_meta.firstEventId..id`
-  // stays an exact contiguous range of source events (including when folding
-  // already-coalesced frames via `mergeCoalescedDeltaEvents`).
-  if (prev.id !== undefined && next.id !== undefined) {
-    const nextFirstId =
-      readPositiveInteger(next._meta?.['firstEventId']) ?? next.id;
-    if (nextFirstId !== prev.id + 1) {
-      return false;
-    }
+  // Require strictly contiguous IDs (`nextRange.firstEventId === prev.id + 1`)
+  // so coalescing never folds across a real upstream gap and
+  // `_meta.firstEventId..id` stays an exact contiguous range of source events
+  // (including already-coalesced frames via `mergeCoalescedDeltaEvents`).
+  if (prev.id !== undefined && nextRange.firstEventId !== prev.id + 1) {
+    return false;
   }
 
   if (
@@ -398,12 +428,9 @@ export function mergeCoalescedDeltaEvents(
     readFiniteNumber(prev._meta?.['serverTimestamp']),
     next._meta,
   );
-  const firstEventId =
-    prev.id !== undefined
-      ? (readPositiveInteger(prev._meta?.['firstEventId']) ?? prev.id)
-      : undefined;
-  const prevCount = readPositiveInteger(prev._meta?.['coalescedCount']) ?? 1;
-  const nextCount = readPositiveInteger(next._meta?.['coalescedCount']) ?? 1;
+  // Both ranges are readable: canCoalesceDeltaEvents checked them above.
+  const prevRange = readSourceRange(prev)!;
+  const nextRange = readSourceRange(next)!;
 
   return buildMergedDeltaEvent(
     prev,
@@ -411,8 +438,8 @@ export function mergeCoalescedDeltaEvents(
     maxId,
     latestServerTimestamp,
     prevParsed.text + nextParsed.text,
-    firstEventId,
-    prevCount + nextCount,
+    prevRange.firstEventId,
+    prevRange.count + nextRange.count,
   );
 }
 
@@ -583,6 +610,7 @@ export function createSseDeltaCoalescer(
 
   const startPending = (
     event: BridgeEvent,
+    range: SourceRange,
     text: string,
     bytes: number,
   ): void => {
@@ -591,11 +619,8 @@ export function createSseDeltaCoalescer(
       base: event,
       latest: event,
       maxId: event.id,
-      firstEventId:
-        event.id !== undefined
-          ? (readPositiveInteger(event._meta?.['firstEventId']) ?? event.id)
-          : undefined,
-      coalescedCount: readPositiveInteger(event._meta?.['coalescedCount']) ?? 1,
+      firstEventId: range.firstEventId,
+      coalescedCount: range.count,
       earliestServerTimestamp: ts,
       latestServerTimestamp: ts,
       texts: [text],
@@ -624,7 +649,8 @@ export function createSseDeltaCoalescer(
       }
 
       const parsed = parseCoalescableDelta(event);
-      if (!parsed) {
+      const range = parsed && readSourceRange(event);
+      if (!parsed || !range) {
         const prior = takePending();
         if (prior) {
           const priorOutcome = await invokeEmit(prior.event, prior.meta, true);
@@ -632,7 +658,11 @@ export function createSseDeltaCoalescer(
             return 'closed';
           }
         }
-        return invokeEmit(event, buildSingleEventMeta(event), false);
+        return invokeEmit(
+          event,
+          buildSingleEventMeta(event),
+          parsed !== undefined,
+        );
       }
 
       const textBytes = Buffer.byteLength(parsed.text, 'utf8');
@@ -652,7 +682,7 @@ export function createSseDeltaCoalescer(
         if (textBytes >= maxCoalescedBytes) {
           return invokeEmit(event, buildSingleEventMeta(event), true);
         }
-        startPending(event, parsed.text, textBytes);
+        startPending(event, range, parsed.text, textBytes);
         return 'settled';
       }
 
@@ -666,8 +696,7 @@ export function createSseDeltaCoalescer(
               ? Math.max(pending.maxId, event.id)
               : event.id;
         }
-        pending.coalescedCount +=
-          readPositiveInteger(event._meta?.['coalescedCount']) ?? 1;
+        pending.coalescedCount += range.count;
         pending.earliestServerTimestamp = resolveEarliestServerTimestamp(
           pending.earliestServerTimestamp,
           event._meta,
@@ -688,7 +717,7 @@ export function createSseDeltaCoalescer(
         return invokeEmit(event, buildSingleEventMeta(event), true);
       }
 
-      startPending(event, parsed.text, textBytes);
+      startPending(event, range, parsed.text, textBytes);
       return 'settled';
     });
 

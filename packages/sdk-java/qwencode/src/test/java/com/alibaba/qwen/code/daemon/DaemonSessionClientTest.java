@@ -739,6 +739,26 @@ class DaemonSessionClientTest {
         }
     }
 
+    @Test
+    void acceptsCoalescedDeltaStartingAfterNonZeroCursor() {
+        server.createContext("/session/session-1/prompt", exchange ->
+                sendJson(exchange, 202,
+                        "{\"promptId\":\"prompt-1\",\"lastEventId\":4}"));
+        server.createContext("/session/session-1/events", exchange ->
+                sendSse(exchange,
+                        coalescedTextEvent(6, 5, 2, "hello world")
+                                + terminalEvent(7)));
+        server.createContext("/session/session-1/detach", noContent());
+
+        try (DaemonClient daemon = newClient();
+                DaemonSessionClient session = daemon.createSession()) {
+            PromptTextResult result = session.promptText("go");
+            assertEquals("hello world", result.getText());
+            assertEquals(PromptTerminal.Kind.COMPLETE,
+                    result.getTerminal().getKind());
+        }
+    }
+
     @ParameterizedTest(name = "{0}")
     @MethodSource("invalidCoalescedProvenanceFrames")
     void failsClosedWhenCoalescedDeltaProvenanceIsInconsistent(
@@ -767,6 +787,8 @@ class DaemonSessionClientTest {
         return Stream.of(
                 Arguments.of("range-arithmetic-mismatch", 4L,
                         "{\"firstEventId\":1,\"coalescedCount\":2}"),
+                Arguments.of("span-shorter-than-count", 3L,
+                        "{\"firstEventId\":1,\"coalescedCount\":5}"),
                 Arguments.of("cursor-skipping-self-consistent-range", 4L,
                         "{\"firstEventId\":2,\"coalescedCount\":3}"),
                 Arguments.of("string-first-event-id", 2L,
