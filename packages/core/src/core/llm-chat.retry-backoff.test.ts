@@ -663,6 +663,50 @@ describe('LlmChat retry backoff governance', () => {
     });
   });
 
+  it.each([false, true])(
+    'reports the first short HTTP backoff only when requested (%s)',
+    async (reportAllHttpRetries) => {
+      vi.useFakeTimers();
+      const { retryWithBackoff } =
+        await vi.importActual<typeof import('../utils/retry.js')>(
+          '../utils/retry.js',
+        );
+      mockRetryWithBackoff.mockImplementation(retryWithBackoff);
+      const { chat, generateContentStream } = createHarness();
+      generateContentStream
+        .mockRejectedValueOnce(
+          Object.assign(new Error('429 Too Many Requests'), { status: 429 }),
+        )
+        .mockResolvedValueOnce(textStream('Recovered'));
+      const controller = new AbortController();
+      const stream = await chat.sendMessageStream(
+        'test-model',
+        { message: 'test', config: { abortSignal: controller.signal } },
+        'short-http-retry',
+        undefined,
+        { reportAllHttpRetries },
+      );
+      const next = stream.next();
+      await vi.advanceTimersByTimeAsync(0);
+      if (reportAllHttpRetries) {
+        expect(await next).toMatchObject({
+          value: {
+            type: StreamEventType.RETRY,
+            retryInfo: { phase: 'http', attempt: 1, statusCode: 429 },
+          },
+        });
+        controller.abort();
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(generateContentStream).toHaveBeenCalledOnce();
+      } else {
+        await vi.advanceTimersByTimeAsync(3000);
+        expect((await next).value.type).toBe(StreamEventType.CHUNK);
+        expect(generateContentStream).toHaveBeenCalledTimes(2);
+      }
+      await stream.return(undefined);
+    },
+  );
+
   it('emits inner HTTP retry progress and honors skipDelay', async () => {
     vi.useFakeTimers();
     const { retryWithBackoff } =

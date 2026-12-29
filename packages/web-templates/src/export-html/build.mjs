@@ -1025,7 +1025,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // on this host (macOS arm64, Node 26.13.0) over the 2,194,534 JS / 2,075,293
 // CSS main-alone row, third-party top inputs unchanged and the
 // forbidden-input guard passing. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_195_389;
+// Merging main de5734345600 (daemon-first Swarm orchestration UI panel,
+// daemon memory/Worker docs, and test deflakes on top of the row above)
+// measures 2,196,390 JS bytes (+1,001) and 2,075,934 component CSS bytes
+// (+338) on this host (macOS arm64, Node 26.13.0), third-party top inputs
+// unchanged and the forbidden-input guard passing. Re-track with the same
+// 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_196_390;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
