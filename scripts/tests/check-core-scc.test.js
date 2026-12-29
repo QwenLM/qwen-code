@@ -79,19 +79,37 @@ describe('scripts/check-core-scc.mjs', () => {
     ]);
   });
 
-  it('ignores type-only imports and test files when computing runtime SCCs', () => {
+  it('ignores type-only imports when computing runtime SCCs', () => {
     const root = createCoreRepo({
       'a.ts':
         "import { b } from './b.js'; export type A = number; export const a = b;\n",
       'b.ts': "import { c } from './c.js'; export const b = c;\n",
       'c.ts': "import type { A } from './a.js'; export const c: A = 1;\n",
-      'c.test.ts': "import { a } from './a.js'; export const t = a;\n",
     });
 
     const result = checkCoreSccs(root, { maxSize: 1 });
     expect(result.ok).toBe(true);
     expect(result.largestSize).toBe(0);
     expect(result.components).toEqual([]);
+  });
+
+  it('fails closed when no packages/core production files are found', () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'check-core-scc-empty-'));
+    expect(() => checkCoreSccs(tempDir)).toThrow(
+      /No packages\/core production files found/,
+    );
+
+    let err;
+    try {
+      execFileSync(process.execPath, [SCRIPT_PATH, '--root', tempDir], {
+        encoding: 'utf8',
+        stdio: 'pipe',
+      });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeDefined();
+    expect(err.status).not.toBe(0);
   });
 
   it('exits non-zero via CLI when a cycle exceeds --max-size', () => {

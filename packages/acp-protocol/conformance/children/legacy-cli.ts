@@ -77,6 +77,7 @@ const legacyCli: ChildUnderTest = {
       name: 'video_gen',
       input: { operation: 'text', prompt },
     }),
+    giveTitle: (input) => ({ name: 'respond_in_schema', input }),
   },
   unsupported: {},
 };

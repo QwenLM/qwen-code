@@ -17,7 +17,9 @@ import { BridgeClient } from '../bridgeClient.js';
 import { createInMemoryChannel } from '../channel/inMemoryChannel.js';
 import { EventBus } from '../eventBus.js';
 import {
+  canSkipSuppressedSpawnRpc,
   handleLlmRequestDispatchedNotification,
+  matchesNewSessionActiveModel,
   PromptDispatchWaiter,
 } from './prompt-dispatch-waiter.js';
 
@@ -217,5 +219,43 @@ describe('PromptDispatchWaiter', () => {
     } finally {
       await bridge.shutdown();
     }
+  });
+
+  it('skips redundant model/approval RPCs only for suppressed startup spawns when session/new already matches', () => {
+    const m = (modelId: string, baseModelId: string) => ({
+      modelId,
+      _meta: { baseModelId },
+    });
+    const cur = 'qwen3-coder-plus(openai)';
+    const resp = {
+      models: {
+        currentModelId: cur,
+        availableModels: [
+          m(cur, 'qwen3-coder-plus'),
+          m('qwen-max(openai)', 'qwen-max'),
+        ],
+      },
+    };
+    const ambig = {
+      currentModelId: cur,
+      availableModels: [
+        m(cur, 'qwen3-coder-plus'),
+        m('qwen3-coder-plus(dashscope)', 'qwen3-coder-plus'),
+      ],
+    };
+    expect([
+      matchesNewSessionActiveModel(cur, resp.models, cur),
+      matchesNewSessionActiveModel(cur, resp.models, 'qwen3-coder-plus'),
+      matchesNewSessionActiveModel(cur, resp.models, 'qwen-max'),
+      matchesNewSessionActiveModel(cur, ambig, 'qwen3-coder-plus'),
+    ]).toEqual([true, true, false, false]);
+    const entry = { currentModelId: cur, currentApprovalMode: 'yolo' };
+    expect([
+      canSkipSuppressedSpawnRpc.model(true, entry, resp, 'qwen3-coder-plus'),
+      canSkipSuppressedSpawnRpc.model(false, entry, resp, 'qwen3-coder-plus'),
+      canSkipSuppressedSpawnRpc.approval(true, false, entry, 'yolo'),
+      canSkipSuppressedSpawnRpc.approval(true, true, entry, 'yolo'),
+      canSkipSuppressedSpawnRpc.approval(false, false, entry, 'yolo'),
+    ]).toEqual([true, false, true, false, false]);
   });
 });
