@@ -14,16 +14,18 @@ export function mergeSummaryPrOverLive(
   const liveBase = { ...liveEntry };
   delete liveBase.dependsOnPrs;
   delete liveBase.dependsOnPrsUpdatedAt;
-  const effectiveSource =
+  if (
     p.source !== undefined &&
     sessionPrSourceAuthority(p.source) >
       sessionPrSourceAuthority(liveEntry.source)
-      ? p.source
-      : liveEntry.source;
+  ) {
+    liveBase.source = p.source;
+  }
+  if (p.role === 'review' || p.role === 'verify') liveBase.role = p.role;
   const deliveryEligible =
-    (effectiveSource === 'create' || effectiveSource === 'worktree') &&
-    liveEntry.role !== 'review' &&
-    liveEntry.role !== 'verify';
+    (liveBase.source === 'create' || liveBase.source === 'worktree') &&
+    liveBase.role !== 'review' &&
+    liveBase.role !== 'verify';
   const includeDependencies = p.dependsOnPrs !== undefined && deliveryEligible;
   return {
     ...liveBase,
@@ -33,14 +35,10 @@ export function mergeSummaryPrOverLive(
           // The wire guard requires the canonical pull URL beside an edge;
           // a non-canonical live spelling would drop the binding.
           url: p.url,
-          source: effectiveSource,
         }
       : {}),
     ...(deliveryEligible && p.dependsOnPrsUpdatedAt
-      ? {
-          dependsOnPrsUpdatedAt: p.dependsOnPrsUpdatedAt,
-          source: effectiveSource,
-        }
+      ? { dependsOnPrsUpdatedAt: p.dependsOnPrsUpdatedAt }
       : {}),
     ...(p.state ? { state: p.state } : {}),
     ...(p.activity ? { activity: p.activity } : {}),

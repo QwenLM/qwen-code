@@ -198,6 +198,33 @@ describe('session list explicit PR dependencies', () => {
     },
   );
 
+  it.each([undefined, 'review', 'verify'] as const)(
+    'publishes owner provenance without a dependency history (role %s)',
+    async (role) => {
+      const live = summary(0);
+      const pr = { number: 42, url };
+      await persist(live);
+      await writePrSidecar(
+        live,
+        JSON.stringify({
+          prs: [{ ...pr, createdAt: live.createdAt, source: 'create', role }],
+        }),
+      );
+      const { bridge } = bridgeFor([
+        { ...live, prs: [{ ...pr, source: 'review' }] },
+      ]);
+      const result = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        {},
+        { runtimeBaseDir },
+      );
+      expect(result.sessions[0]?.prs).toEqual([
+        { ...pr, source: 'create', role },
+      ]);
+    },
+  );
+
   it('lets a stronger persisted source upgrade a stale review live entry and retain dependencies', async () => {
     const live = summary(0);
     await persist(live);

@@ -1267,8 +1267,12 @@ export function mergeSessionPrLists(
     const sameInstant = entryTime === knownTime;
     const [newer, older] =
       entryTime >= knownTime ? [entry, known] : [known, entry];
+    // A dependency write may have normalized just one half of a split pair.
     const samePr =
-      canonicalSessionPrUrl(newer.url) === canonicalSessionPrUrl(older.url);
+      (canonicalDependencyBindingUrl(newer.url) ??
+        canonicalSessionPrUrl(newer.url)) ===
+      (canonicalDependencyBindingUrl(older.url) ??
+        canonicalSessionPrUrl(older.url));
     const source =
       samePr &&
       sessionPrSourceAuthority(older.source) >
