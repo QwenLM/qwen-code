@@ -150,7 +150,6 @@ function Panel({
   const [openConfirm, setOpenConfirm] = useState<{
     label: string;
     change: Change;
-    disabled: boolean;
   }>();
   const triggerButton = useRef<HTMLButtonElement | null>(null);
   const currentOperations = useRef(gitOperations);
@@ -314,13 +313,24 @@ function Panel({
           if (!gitOperations.includes(change.operation)) return;
           triggerButton.current = event.currentTarget;
           confirmed.current = false;
-          setOpenConfirm({ label, change, disabled });
+          setOpenConfirm({ label, change });
         }}
       >
         {label}
       </Button>
     );
   }
+  const openBaseDisabled =
+    openConfirm === undefined
+      ? true
+      : openConfirm.change.operation === 'createBranch' ||
+          openConfirm.change.operation === 'switchBranch'
+        ? !validBranch(openConfirm.change.name) ||
+          (openConfirm.change.operation === 'switchBranch' &&
+            (switchDisabled || 'sessionId' in locator))
+        : !isValidRemoteName(openConfirm.change.name) ||
+          ('url' in openConfirm.change &&
+            !isValidRemoteUrl(openConfirm.change.url));
   const openPermitted =
     openConfirm !== undefined &&
     gitOperations.includes(openConfirm.change.operation);
@@ -541,12 +551,13 @@ function Panel({
             <AlertDialogFooter>
               <AlertDialogCancel>{t('managed.gitCancel')}</AlertDialogCancel>
               <AlertDialogAction
-                disabled={!openPermitted || openConfirm.disabled || busy}
+                disabled={!openPermitted || openBaseDisabled || busy}
                 onClick={(event) => {
                   if (
                     !currentOperations.current.includes(
                       openConfirm.change.operation,
-                    )
+                    ) ||
+                    openBaseDisabled
                   ) {
                     event.preventDefault();
                     return;

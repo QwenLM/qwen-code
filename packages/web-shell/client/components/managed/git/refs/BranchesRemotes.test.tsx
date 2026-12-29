@@ -92,6 +92,7 @@ const render = async (
     'removeRemote',
   ],
   language: WebShellLanguage = 'en',
+  switchDisabled = false,
 ) =>
   act(async () =>
     root.render(
@@ -99,6 +100,7 @@ const render = async (
         <BranchesRemotes
           gitOperations={gitOperations}
           locator={target}
+          switchDisabled={switchDisabled}
           call={call}
         />
       </I18nProvider>,
@@ -424,6 +426,21 @@ it('clears branch drafts when a failed refresh is followed by a new target bindi
     container.querySelector<HTMLInputElement>('[aria-label="New branch"]')
       ?.value,
   ).toBe('');
+});
+
+it('keeps an open switch confirmation disabled when switchDisabled turns true', async () => {
+  await render(locator, undefined, 'en', false);
+  await click('Switch');
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull(),
+  );
+  expect(button('Confirm').disabled).toBe(false);
+  await render(locator, undefined, 'en', true);
+  await vi.waitFor(() => expect(button('Confirm').disabled).toBe(true));
+  await click('Confirm');
+  expect(call.mock.calls.some(([r]) => r.operation === 'switchBranch')).toBe(
+    false,
+  );
 });
 
 it('keeps revoked confirmation mounted with Confirm disabled and never reopens it after restore', async () => {
