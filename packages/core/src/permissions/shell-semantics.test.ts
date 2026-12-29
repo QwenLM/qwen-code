@@ -836,6 +836,51 @@ describe('extractMonitorShellOperations', () => {
     );
   });
 
+  it.each(['|', '|&'])(
+    'uses only directories that reach the whole %s pipeline',
+    (pipe) => {
+      const command = normalizeMonitorCommand(
+        `cd draft && cd current && cat chapter.txt ${pipe} tee summary.txt`,
+        'bash',
+      );
+
+      expect(extractMonitorShellOperations(command, '/repo')).toEqual([
+        {
+          virtualTool: 'read_file',
+          filePath: '/repo/draft/current/chapter.txt',
+        },
+        {
+          virtualTool: 'write_file',
+          filePath: '/repo/draft/current/summary.txt',
+        },
+      ]);
+    },
+  );
+
+  it.each([
+    'cmd.exe /c dir "Chapter Notes"',
+    'cmd.exe /c "dir" "Chapter Notes"',
+  ])('keeps a quoted CMD directory as one operand in %s', (command) => {
+    const normalized = normalizeMonitorCommand(command, 'cmd');
+    expect(extractMonitorShellOperations(normalized, '/repo')).toEqual([
+      { virtualTool: 'list_directory', filePath: '/repo/Chapter Notes' },
+    ]);
+  });
+
+  it.each(['&&', ';'])(
+    'keeps the launcher directory after a pipeline ends in cd followed by %s',
+    (separator) => {
+      const command = normalizeMonitorCommand(
+        `pwd | cd archive ${separator} cat notes.txt`,
+        'bash',
+      );
+
+      expect(extractMonitorShellOperations(command, '/repo')).toEqual([
+        { virtualTool: 'read_file', filePath: '/repo/notes.txt' },
+      ]);
+    },
+  );
+
   it('keeps additional PowerShell command operands in the script scope', () => {
     const command = normalizeMonitorCommand(
       "pwsh -Command 'cat' notes.txt && cd archive && cat index.txt",

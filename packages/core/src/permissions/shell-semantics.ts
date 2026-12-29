@@ -36,6 +36,7 @@ import os from 'node:os';
 import {
   decodeAnsiCBytes,
   decodeAnsiCEscape,
+  escapeShellArg,
   splitShellWrapperForFileRules,
   type NormalizedMonitorCommand,
 } from '../utils/shell-utils.js';
@@ -2376,7 +2377,14 @@ function extractShellInterpreterScript(
     while (i < args.length) {
       const lower = args[i]!.toLowerCase();
       if (lower === '/c' || lower === '/k') {
-        const script = args.slice(i + 1).join(' ');
+        // Keep the script word intact and preserve whitespace within its
+        // other operands when passing them back through the file-rule lexer.
+        const script = [
+          args[i + 1],
+          ...args
+            .slice(i + 2)
+            .map((arg) => (/\s/.test(arg) ? escapeShellArg(arg, 'bash') : arg)),
+        ].join(' ');
         return script.trim() ? script : null;
       }
       if (lower.startsWith('/')) {
@@ -3009,8 +3017,19 @@ function walkCompoundCommand(
   let succeeded: ShellDirectory[] = [{ cwd, cwdUnknown: initialCwdUnknown }];
   let failed: ShellDirectory[] = [];
   let previous = '';
+  let stages: typeof subCommands = [];
 
-  for (const { command: sub, terminator } of subCommands) {
+  for (const [index, segment] of subCommands.entries()) {
+    stages.push(segment);
+    const { terminator } = segment;
+    if (
+      trackDirectoryBranches &&
+      PIPE_OPERATORS.has(terminator) &&
+      index + 1 < subCommands.length
+    ) {
+      continue;
+    }
+
     const afterSuccess = trackDirectoryBranches && previous === '&&';
     const afterFailure = trackDirectoryBranches && previous === '||';
     const running = afterSuccess
@@ -3020,61 +3039,64 @@ function walkCompoundCommand(
         : distinctDirectories([...succeeded, ...failed]);
     const nextSuccess = afterFailure ? [...succeeded] : [];
     const nextFailure = afterSuccess ? [...failed] : [];
-    // Background jobs and pipeline stages cannot change the launcher's cwd.
-    const isolated =
-      terminator === '&' ||
-      (trackDirectoryBranches &&
-        (PIPE_OPERATORS.has(previous) || PIPE_OPERATORS.has(terminator)));
-    const { launcher, script } =
-      depth < MAX_SHELL_UNWRAP_DEPTH
-        ? splitShellWrapperForFileRules(sub)
-        : { launcher: sub };
+    // A short-circuit operator selects the whole pipeline. Every stage
+    // starts from the directories that reached the first stage.
+    for (const stage of stages) {
+      const { command: sub } = stage;
+      const { launcher, script } =
+        depth < MAX_SHELL_UNWRAP_DEPTH
+          ? splitShellWrapperForFileRules(sub)
+          : { launcher: sub };
 
-    for (const directory of running) {
-      const { cwd: effectiveCwd, cwdUnknown } = directory;
-      const cdTarget = resolveCdTargetCwd(launcher, effectiveCwd, cwdUnknown);
-      if (trackDirectoryBranches) nextFailure.push(directory);
-      if (cdTarget.kind !== 'not-cd' || script !== undefined) {
-        // Redirects are opened before a directory change or child launch.
-        const redirectOps = toRedirectOperations(cdTarget.redirects);
-        ops.push(
-          ...(cwdUnknown
-            ? markCwdUnknownOps(redirectOps, launcher, effectiveCwd)
-            : redirectOps),
-        );
-      }
-      if (cdTarget.kind !== 'not-cd') {
-        nextSuccess.push(
-          isolated
-            ? directory
-            : cdTarget.kind === 'static'
+      for (const directory of running) {
+        const { cwd: effectiveCwd, cwdUnknown } = directory;
+        const cdTarget = resolveCdTargetCwd(launcher, effectiveCwd, cwdUnknown);
+        if (stage === segment) {
+          const nextDirectory =
+            cdTarget.kind === 'static'
               ? { cwd: cdTarget.cwd, cwdUnknown: cdTarget.cwdUnknown }
-              : { cwd: effectiveCwd, cwdUnknown: true },
+              : cdTarget.kind === 'dynamic'
+                ? { cwd: effectiveCwd, cwdUnknown: true }
+                : directory;
+          // Background jobs and default pipelines leave the parent directory in place.
+          nextSuccess.push(
+            stages.length > 1 || terminator === '&' ? directory : nextDirectory,
+          );
+          if (trackDirectoryBranches) nextFailure.push(directory);
+        }
+        if (cdTarget.kind !== 'not-cd' || script !== undefined) {
+          // Redirects are opened before a directory change or child launch.
+          const redirectOps = toRedirectOperations(cdTarget.redirects);
+          ops.push(
+            ...(cwdUnknown
+              ? markCwdUnknownOps(redirectOps, launcher, effectiveCwd)
+              : redirectOps),
+          );
+        }
+        if (cdTarget.kind !== 'not-cd') continue;
+        ops.push(
+          ...(script !== undefined
+            ? walkCompoundCommand(
+                script,
+                effectiveCwd,
+                depth + 1,
+                cwdUnknown,
+                trackDirectoryBranches,
+              )
+            : extractShellOperationsWithDepth(
+                launcher,
+                effectiveCwd,
+                depth,
+                cwdUnknown,
+                trackDirectoryBranches,
+              )),
         );
-        continue;
       }
-      nextSuccess.push(directory);
-      ops.push(
-        ...(script !== undefined
-          ? walkCompoundCommand(
-              script,
-              effectiveCwd,
-              depth + 1,
-              cwdUnknown,
-              trackDirectoryBranches,
-            )
-          : extractShellOperationsWithDepth(
-              launcher,
-              effectiveCwd,
-              depth,
-              cwdUnknown,
-              trackDirectoryBranches,
-            )),
-      );
     }
     succeeded = distinctDirectories(nextSuccess);
     failed = distinctDirectories(nextFailure);
     previous = terminator;
+    stages = [];
   }
 
   return ops;
