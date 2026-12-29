@@ -247,6 +247,82 @@ describe('explicit session dependency', () => {
     expect(collectStackDownstream([a, b, c], a)).toEqual([]);
   });
 
+  it('follows every declared dependency path when excluding a longer cycle', () => {
+    const a = session('a', {
+      dependsOnSessionIds: ['b', 'c'],
+      prs: [
+        pr(11, {
+          activity: { observedAt: OBSERVED_AT, checks: 'failing' },
+        }),
+      ],
+    });
+    const b = session('b');
+    const c = session('c', { dependsOnSessionIds: ['d'] });
+    const d = session('d', {
+      dependsOnSessionIds: ['a'],
+      prs: [pr(21, { baseRefName: 'main' })],
+    });
+    expect(collectStackDownstream([a, b, c, d], a)).toEqual([]);
+  });
+
+  it('keeps a real downstream when the longer dependency path is acyclic', () => {
+    const a = session('a', {
+      dependsOnSessionIds: ['b', 'c'],
+      prs: [
+        pr(11, {
+          activity: { observedAt: OBSERVED_AT, checks: 'failing' },
+        }),
+      ],
+    });
+    const b = session('b');
+    const c = session('c');
+    const d = session('d', {
+      dependsOnSessionIds: ['a'],
+      prs: [pr(21, { baseRefName: 'main' })],
+    });
+    expect(
+      collectStackDownstream([a, b, c, d], a).map(
+        (item) => item.target.sessionId,
+      ),
+    ).toEqual(['d']);
+  });
+
+  it('stops PR base lookup when the latest delivery URL is unrecognized', () => {
+    const upstream = session('up', {
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+      prs: [
+        pr(11, {
+          headRefName: 'feat/up',
+          baseRefName: 'main',
+          activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+        }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'main',
+        baseCommit: OTHER_SHA,
+      },
+      prs: [
+        pr(21, {
+          state: 'closed',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+        }),
+        pr(22, {
+          headRefName: 'feat/down',
+          baseRefName: 'main',
+          url: 'https://github.com/acme/widgets/pull/22.diff',
+        }),
+      ],
+    });
+    expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+    expect(deriveSessionStacks([upstream, target]).size).toBe(0);
+  });
+
   it.each(['merged', 'closed'] as const)(
     'does not offer blockers for a %s downstream delivery',
     (state) => {

@@ -123,7 +123,7 @@ function latestPrBaseRef(
     if (pr.source === 'review') continue;
     if (!isBranchName(pr.baseRefName)) continue;
     const repo = prRepoKey(pr.url);
-    if (repo === undefined) continue;
+    if (repo === undefined) return undefined;
     return { repo, base: pr.baseRefName };
   }
   return undefined;

@@ -136,7 +136,7 @@ describe('sync prompt ref honesty', () => {
     expect(prompt).not.toContain('feat/moved');
   });
 
-  it('keeps the branch clause for a matched head that is safe to name', () => {
+  it('verifies the fetched branch tip matches the observed head before rebasing', () => {
     const upstream = session('up', {
       worktree: { slug: 'up', path: '/wt/up', branch: 'feat/moved' },
       prs: [
@@ -163,8 +163,12 @@ describe('sync prompt ref honesty', () => {
     const lifecycle = deriveStackLifecycle([upstream, target], target);
     const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target);
     expect(step(prompt)).toBe(
-      `3. Run git rev-parse --is-shallow-repository. Unless it returns false, stop and report. Run git merge-base --is-ancestor ${UPSTREAM_SHA} HEAD. On exit 0 (already included) or error, stop and report. Only on exit 1, rebase this branch onto origin/feat/up to include ${UPSTREAM_SHA}.`,
+      `3. Run git rev-parse --is-shallow-repository. Unless it returns false, stop and report. Run git rev-parse --verify ${UPSTREAM_SHA}^{commit} and git rev-parse --verify refs/remotes/origin/feat/up^{commit}. If either fails or their commit ids differ, stop and report. Run git merge-base --is-ancestor ${UPSTREAM_SHA} HEAD. On exit 0 (already included) or error, stop and report. Only on exit 1, rebase this branch onto ${UPSTREAM_SHA} to include it.`,
     );
+    expect(prompt).toContain(
+      'If either fails or their commit ids differ, stop and report.',
+    );
+    expect(prompt).not.toContain('rebase this branch onto origin/feat/up');
   });
 
   it('does not double the origin prefix when a merged binding has no base ref', () => {

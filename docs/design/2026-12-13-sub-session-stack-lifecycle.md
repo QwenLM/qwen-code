@@ -106,10 +106,10 @@ PR the session reviewed, not its own work.
 
 ### Cycle guard
 
-`collectStackDownstream` walks the anchor's own upstream chain with a visited
-set, stops on a repeat, and excludes every declared dependency of each visited
-session as well as the chain itself. A cycle (A depends on B, B depends on A),
-including a declared multi-dependency cycle, therefore cannot make two sessions
+`collectStackDownstream` traverses every declared dependency path in the same
+workspace alongside the resolved upstream chain, with a visited set, and
+excludes every reached session. A cycle (A depends on B, B depends on A),
+including a longer multi-dependency cycle, therefore cannot make two sessions
 each other's upstream and downstream at the same time.
 
 ## Lifecycle states
@@ -168,9 +168,11 @@ PR number, the branch, and the commit ids. It then gives five ordered steps:
 1. Run `git status`. Stop and report on a dirty worktree.
 2. Run `git fetch origin`.
 3. For a merged upstream, rebase onto the merged base and retarget the PR. For
-   a stale upstream, first check that the clone is not shallow and that the
-   upstream commit is not already an ancestor of `HEAD`; only exit 1 permits a
-   rebase onto the upstream head.
+   a stale upstream, first check that the clone is not shallow. When the prompt
+   names a branch, verify the fetched tip and the observed upstream commit
+   resolve to the same commit id (stop on failure or mismatch); then check that
+   the upstream commit is not already an ancestor of `HEAD`; only exit 1
+   permits a rebase onto that verified commit.
 4. Run the targeted checks for the changed files.
 5. Report. No force-push without explicit human approval. No skipped conflict
    checks. Stop and list conflicting files on a conflict.
@@ -187,8 +189,9 @@ cutting it would name a different, wrong ref.
 
 A dropped head ref removes the branch clause; it never substitutes the
 upstream's current checkout, which may have moved off the branch this edge
-depends on. The stale step then checks shallow history and live ancestry before
-instructing a rebase to include upstream commit `<sha>` — the sha still comes
+depends on. The stale step then checks shallow history, verifies any named
+fetched branch tip matches the observed head, and checks live ancestry before
+instructing a rebase onto the verified commit `<sha>` — the sha still comes
 from the matched binding. A
 merged binding whose declared `baseRefName` is unusable drops the base clause
 the same way and falls back to "read the base branch of upstream PR #N"; it

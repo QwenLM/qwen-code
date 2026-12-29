@@ -264,7 +264,7 @@ function baseNamingPr(session: StackSession): StackPrInfo | undefined {
     const pr = prs[i]!;
     if (pr.source === 'review') continue;
     if (!pr.baseRefName?.trim()) continue;
-    if (!prRepoKey(pr.url)) continue;
+    if (!prRepoKey(pr.url)) return undefined;
     return pr;
   }
   return undefined;
@@ -497,19 +497,31 @@ export function collectStackDownstream(
   sessions: readonly StackSession[],
   anchor: StackSession,
 ): StackDownstream[] {
+  const sameWorkspaceById = new Map<string, StackSession[]>();
+  for (const session of sessions) {
+    if (session.workspaceCwd !== anchor.workspaceCwd) continue;
+    const entries = sameWorkspaceById.get(session.sessionId);
+    if (entries) entries.push(session);
+    else sameWorkspaceById.set(session.sessionId, [session]);
+  }
   const excluded = new Set<string>([anchor.sessionId]);
   const visited = new Set<string>();
-  let current: StackSession | undefined = anchor;
-  while (current && !visited.has(current.sessionId)) {
+  const queue: StackSession[] = [anchor];
+  while (queue.length > 0) {
+    const current = queue.pop()!;
+    if (visited.has(current.sessionId)) continue;
     visited.add(current.sessionId);
-    for (const id of declaredDependencyIds(current)) excluded.add(id);
-    const next: StackSession | undefined = resolveStackUpstream(
-      sessions,
-      current,
-    );
-    if (!next) break;
-    excluded.add(next.sessionId);
-    current = next;
+    for (const id of declaredDependencyIds(current)) {
+      excluded.add(id);
+      for (const dependency of sameWorkspaceById.get(id) ?? []) {
+        if (!visited.has(dependency.sessionId)) queue.push(dependency);
+      }
+    }
+    const next = resolveStackUpstream(sessions, current);
+    if (next) {
+      excluded.add(next.sessionId);
+      if (!visited.has(next.sessionId)) queue.push(next);
+    }
   }
 
   const items: StackDownstream[] = [];
@@ -634,8 +646,9 @@ export function buildStackSyncFollowUpPrompt(
     lines.push(
       `Observed upstream head: ${headSha}. The creation base does not establish current ancestry.`,
     );
-    const onto = upstreamRef ? ` onto origin/${upstreamRef}` : '';
-    step = `Run git rev-parse --is-shallow-repository. Unless it returns false, stop and report. Run git merge-base --is-ancestor ${headSha} HEAD. On exit 0 (already included) or error, stop and report. Only on exit 1, rebase this branch${onto} to include ${headSha}.`;
+    step = upstreamRef
+      ? `Run git rev-parse --is-shallow-repository. Unless it returns false, stop and report. Run git rev-parse --verify ${headSha}^{commit} and git rev-parse --verify refs/remotes/origin/${upstreamRef}^{commit}. If either fails or their commit ids differ, stop and report. Run git merge-base --is-ancestor ${headSha} HEAD. On exit 0 (already included) or error, stop and report. Only on exit 1, rebase this branch onto ${headSha} to include it.`
+      : `Run git rev-parse --is-shallow-repository. Unless it returns false, stop and report. Run git merge-base --is-ancestor ${headSha} HEAD. On exit 0 (already included) or error, stop and report. Only on exit 1, rebase this branch to include ${headSha}.`;
   }
   lines.push(
     `Downstream (you): ${describeSession(target)}${
