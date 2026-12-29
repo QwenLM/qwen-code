@@ -703,19 +703,8 @@ export async function listTranscriptSessions(
         ),
       );
       skippedUnresumable += loaded.filter((session) => session === null).length;
-      for (const session of loaded) {
-        if (session && options.forResume && options.resumeAttempt) {
-          let bytes = 512;
-          for (const value of Object.values(session)) {
-            if (typeof value === 'string') bytes += Buffer.byteLength(value, 'utf8') * 2;
-            else if (Array.isArray(value)) {
-              for (const item of value) if (typeof item === 'string') bytes += Buffer.byteLength(item, 'utf8') * 2;
-            }
-          }
-          options.resumeAttempt.addStructure(bytes);
-        }
-        rawSessions.push(session);
-      }
+      if (options.forResume) options.resumeAttempt?.check();
+      rawSessions.push(...loaded);
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
     if (skippedUnresumable > 0) {

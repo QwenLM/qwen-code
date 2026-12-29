@@ -619,6 +619,7 @@ class PowerShellToolInvocation extends BaseToolInvocation<
           ? { timedOutAfterMs: timeoutMs }
           : {}),
         pid: result.pid,
+        ...(handle.processId !== undefined && handle.processId !== result.pid && { processId: handle.processId }),
         command: this.params.command,
         initialOutput: result.output,
         totalLines: latestLines,

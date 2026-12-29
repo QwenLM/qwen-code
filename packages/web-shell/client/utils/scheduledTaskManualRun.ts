@@ -19,10 +19,23 @@ export type ScheduledTaskRunPrompt = (
 ) => void | Promise<void>;
 
 const cancellationReason = 'scheduled_task_target_replacement';
+const dropReason = 'scheduled_task_run_dropped';
 
 export function createScheduledTaskCancellation(message: string): DOMException {
   return Object.assign(new DOMException(message, 'AbortError'), {
     reason: cancellationReason,
+  });
+}
+
+/**
+ * A deliberate drop of an older waiting run, deliberately OUTSIDE the
+ * cancellation family so consumers that silence that family keep REPORTING it —
+ * a run the user asked for that never started must not go unreported.
+ * Only a caller discarding its own superseded attempt matches this tag.
+ */
+export function createScheduledTaskDrop(message: string): DOMException {
+  return Object.assign(new DOMException(message, 'AbortError'), {
+    reason: dropReason,
   });
 }
 
@@ -34,11 +47,28 @@ export function isScheduledTaskCancellation(error: unknown): boolean {
   );
 }
 
+export function isScheduledTaskDrop(error: unknown): boolean {
+  return (
+    error instanceof DOMException &&
+    'reason' in error &&
+    error.reason === dropReason
+  );
+}
+
+/**
+ * A tagged abort (a cancellation or a deliberate drop) always meant the action
+ * never reached the daemon, so actions whose user expects an outcome report it.
+ * Shared by every stop/restart sink so they cannot drift on what stays silent.
+ */
+export function isTaggedAbortError(error: unknown): boolean {
+  return isScheduledTaskCancellation(error) || isScheduledTaskDrop(error);
+}
+
 export interface ScheduledTaskManualRunErrorHandlers {
   reload: () => void | Promise<void>;
   onError: (err: unknown, fallback: string) => void;
   isCurrent?: () => boolean;
-  /** Checks the direct daemon path selected by the fresh task mode. */
+  /** Checks the calling surface is still mounted/current before confirm and dispatch. */
   isDirectDispatchCurrent?: () => boolean;
   /** Optional stronger guard for the original SDK owner of a one-shot. */
   isOwnerCurrent?: () => boolean;
@@ -116,10 +146,11 @@ export async function runScheduledTaskManually(
     if (fresh) {
       effectiveRecurring = fresh.recurring;
     }
-    if (!current(fresh?.recurring)) return;
+    if (!current(fresh?.recurring) || isDirectDispatchCurrent?.() === false)
+      return;
     if (!fresh || !fresh.enabled) {
       await Promise.resolve(reload()).catch(() => {});
-      if (!current()) return;
+      if (!current() || isDirectDispatchCurrent?.() === false) return;
       onError(
         new Error(t('scheduledTasks.error.runFailed')),
         t('scheduledTasks.error.runFailed'),
@@ -127,7 +158,8 @@ export async function runScheduledTaskManually(
       return;
     }
     await actions.assertScheduledTaskOwnerSelection(fresh.sessionId);
-    if (!current(fresh.recurring)) return;
+    if (!current(fresh.recurring) || isDirectDispatchCurrent?.() === false)
+      return;
     // Check before consuming a one-shot or recording a per-run attempt.
     // The App predicate reads refs so overload that engaged during refresh or
     // capability checks is caught before mutating the daemon task state.
@@ -142,8 +174,15 @@ export async function runScheduledTaskManually(
       }
       return;
     }
+    // current() already guards the caller before this synchronous confirm();
+    // repeat the cheap check here so both dispatch paths share the same gate.
+    if (isDirectDispatchCurrent?.() === false) return;
+    if (!fresh.recurring) {
+      const name = fresh.name || fresh.id;
+      if (!globalThis.confirm(t('scheduledTasks.confirmOneShot', { name })))
+        return;
+    }
     if (fresh.sessionMode === 'per_run') {
-      if (isDirectDispatchCurrent?.() === false) return;
       // The daemon dispatches a fresh child session and records it on this
       // run. Never also enqueue the prompt into the controller session.
       await actions.runScheduledTask(
@@ -214,8 +253,10 @@ export async function runScheduledTaskManually(
         task.workspaceId,
         fresh.sessionId,
       );
+      // The session still needs to know the task was consumed after the
+      // management page closes. Only prompt delivery requires that page.
       if (current(false)) await reload();
-      if (!current(false)) {
+      if (!current(false) || isDirectDispatchCurrent?.() === false) {
         // The server has already consumed the one-shot. Do not resume an old
         // owner's prompt and supersede a newer run, but never hide the loss.
         (onOneShotError ?? onError)(

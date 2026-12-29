@@ -1,0 +1,4 @@
+{
+  "$comment": "Modules of the CLI package that serve may import. Checked by scripts/check-serve-boundary.mjs (#19476). Delete an entry once serve stops importing the module; add one only with a line under \"Plan changes\" in #19476.",
+  "modules": []
+}

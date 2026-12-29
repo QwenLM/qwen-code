@@ -10,13 +10,27 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { runLogger } from '../../../utils/runLogger.js';
 import {
+  ENV_MAX_REQUEST_IMAGES,
+  ENV_REQUEST_IMAGE_HEADROOM_RATIO,
+} from '../../../config/brand.js';
+import {
   convertMessages,
   ensureToolResultPairing,
+  getMaxRequestImages,
+  MISSING_TOOL_NAME,
   normalizeMessagesForAPI,
+  normalizeMessagesWithInstructionBudget,
   NON_VISION_IMAGE_PLACEHOLDER,
 } from '../request-converter.js';
 import { UNPARSED_TOOL_INPUT } from '../tool-input.js';
 import { prependUserContext } from '../../../prompts/context-injection.js';
+import {
+  markProjectInstructionBytes,
+  markProjectRuleRoots,
+  PROJECT_INSTRUCTION_LIMITS,
+  PROJECT_INSTRUCTION_TOTAL_BYTES,
+} from '../../../utils/projectInstructionBudget.js';
+import { CONFIG_DIR } from '../../../utils/paths.js';
 import type {
   ModelStreamAssistantMessage,
   ModelStreamMessage,
@@ -403,6 +417,55 @@ describe('ensureToolResultPairing', () => {
       toolResult('tu-b', 'b'),
     ];
     expect(ensureToolResultPairing(messages)).toEqual(messages);
+  });
+
+  it.each([
+    ['空串', ''],
+    ['纯空白', ' \t'],
+    ['缺字段', undefined],
+    ['非字符串', 42],
+  ])('无名调用（%s）改用占位名，调用、结果与顺序保持不变', (_label, name) => {
+    const messages = [
+      assistantCalls(
+        [
+          { ...call('bad'), name: name as string },
+          call('ok-1'),
+          call('ok-2', 'mcp__gone'),
+        ],
+        [{ type: 'text', text: 'working' }],
+      ),
+      toolResult('ok-1', 'a'),
+      toolResult('bad', 'Tool "" not found.'),
+      toolResult('ok-2', 'b'),
+    ];
+    const saved = structuredClone(messages);
+    const result = ensureToolResultPairing(messages);
+    expect(result).toEqual([
+      assistantCalls(
+        [
+          call('bad', MISSING_TOOL_NAME),
+          call('ok-1'),
+          call('ok-2', 'mcp__gone'),
+        ],
+        [{ type: 'text', text: 'working' }],
+      ),
+      ...messages.slice(1),
+    ]);
+    expect(messages).toEqual(saved);
+    expect(ensureToolResultPairing(result)).toEqual(result);
+  });
+
+  it('无名调用与跨轮复用 ID 的重写同时生效', () => {
+    const result = ensureToolResultPairing([
+      assistantCalls([call('dup')]),
+      toolResult('dup', 'first'),
+      assistantCalls([call('dup', '')]),
+      toolResult('dup', 'Tool "" not found.'),
+    ]);
+    expect(result.slice(2)).toEqual([
+      assistantCalls([call('dup_dup2', MISSING_TOOL_NAME)]),
+      toolResult('dup_dup2', 'Tool "" not found.'),
+    ]);
   });
 });
 
@@ -951,6 +1014,49 @@ describe('convertMessages — tool_result multimodal content', () => {
       ]);
     });
 
+    it('includes usable references when the model has a vision fallback', () => {
+      const source = {
+        type: 'base64' as const,
+        mediaType: 'image/png',
+        data: 'abc',
+        sourcePath: 'cached.png',
+      };
+      const url = 'https://example.com/image.png?token=a%2Fb';
+      const result = convertMessages(
+        [{
+          role: 'user',
+          content: [
+            { type: 'image', source, cacheControl: { type: 'ephemeral', ttl: '1h' } },
+            { type: 'image', source: { type: 'url', url } },
+          ],
+        }],
+        false,
+        { supportsVision: false, supportsVisionWithFallback: true },
+      );
+
+      expect(result[0].content).toEqual([
+        {
+          type: 'text',
+          text: '[Image omitted but available for analysis. Pass this path to image-understand tool if any: "session-image:cached.png"]',
+          cacheControl: { type: 'ephemeral', ttl: '1h' },
+        },
+        {
+          type: 'text',
+          text: `[Image omitted but available for analysis. Pass this URL to image-understand tool if any: "${url}"]`,
+          cacheControl: CACHE,
+        },
+      ]);
+      const imageOnly: ModelStreamMessage[] = [
+        { role: 'user', content: [{ type: 'image', source }] },
+      ];
+      expect(convertMessages(imageOnly, false, { supportsVisionWithFallback: true })[0].content).toEqual([
+        { type: 'image', source: { type: 'base64', mediaType: 'image/png', data: 'abc' }, cacheControl: CACHE },
+      ]);
+      expect(convertMessages(imageOnly, false, { supportsVision: false })[0].content).toEqual([
+        { type: 'text', text: NON_VISION_IMAGE_PLACEHOLDER, cacheControl: CACHE },
+      ]);
+    });
+
     it('keeps image blocks when the model supports vision', () => {
       const result = convertMessages(userImageHistory, false, {
         supportsVision: true,
@@ -1157,6 +1263,218 @@ function makeAttachmentMsg(
   };
 }
 
+describe('automatic instruction budget', () => {
+  const nested = (
+    filePath: string,
+    content: string,
+    ruleGlobs?: string[],
+    unbudgeted?: true,
+  ) =>
+    makeAttachmentMsg({
+      type: 'relevant_memories',
+      files: [{ filePath, content, memoryType: 'jit', ruleGlobs, unbudgeted }],
+    });
+
+  it.each([
+    { filePath: '/plugin-cache/rules/api.md', ruleGlobBaseDir: undefined },
+    {
+      filePath: `/plugin-cache/${CONFIG_DIR}/rules/api.md`,
+      ruleGlobBaseDir: '/project',
+    },
+  ])(
+    'ranks plugin history with matching base $ruleGlobBaseDir',
+    ({ filePath, ruleGlobBaseDir }) => {
+      const selected = normalizeMessagesWithInstructionBudget(
+        [
+          markProjectRuleRoots(makeUserMsg('startup'), ['/project']),
+          nested(`/project/${CONFIG_DIR}/rules/docs.md`, 'OTHER_BODY', ['docs/**']),
+          makeAttachmentMsg({
+            type: 'relevant_memories',
+            files: [
+              {
+                filePath,
+                content: 'TARGET_BODY',
+                ruleGlobBaseDir,
+                memoryType: 'jit',
+                rule: true,
+                ruleGlobs: ['src/api/**'],
+              },
+            ],
+          }),
+          makeAttachmentMsg({
+            type: 'file',
+            filename: '/project/src/api/a.ts',
+            content: 'file',
+          }),
+        ],
+        {},
+        { rules: Buffer.byteLength('TARGET_BODY'), agentsMd: 0 },
+        '/project',
+      );
+      expect(JSON.stringify(selected.messages)).toContain('TARGET_BODY');
+      expect(JSON.stringify(selected.messages)).not.toContain('OTHER_BODY');
+    },
+  );
+
+  it('uses the startup balance once across the segmented compact history', () => {
+    const startup = markProjectInstructionBytes(
+      makeUserMsg('startup'),
+      { agentsMd: PROJECT_INSTRUCTION_TOTAL_BYTES.agentsMd - 4, rules: 0 },
+    );
+    const earlier = {
+      ...nested('/project/earlier/AGENTS.md', 'ab'),
+      isCompactionPrefix: true,
+    };
+    const summary = {
+      ...makeUserMsg('summary'),
+      isCompactSummary: true,
+      isCompactionPrefix: true,
+    };
+    const later = nested('/project/later/AGENTS.md', 'x猫suppressed');
+    const projected = normalizeMessagesWithInstructionBudget(
+      [startup, earlier, summary, later, makeUserMsg('keep this user input')],
+      {},
+    );
+    expect(projected.remainingBytes).toEqual({
+      agentsMd: 1,
+      rules: PROJECT_INSTRUCTION_TOTAL_BYTES.rules,
+    });
+    expect(projected.limitedPaths).toEqual(new Set(['/project/later/AGENTS.md']));
+    const request = JSON.stringify(projected.messages);
+    expect(request).toContain('earlier/AGENTS.md');
+    expect(request).toContain('later/AGENTS.md');
+    expect(request).not.toContain('猫');
+    expect(request).not.toContain('suppressed');
+    expect(request).toContain('keep this user input');
+    expect(request).toContain('Use Read with offset and limit');
+  });
+
+  it('keeps explicit file reads when automatic instructions have no balance', () => {
+    const editedFile = '/project/AGENTS.md';
+    const file = makeAttachmentMsg({
+      type: 'file',
+      filename: editedFile,
+      displayPath: editedFile,
+      content: 'explicit file result',
+    });
+    const { messages } = normalizeMessagesWithInstructionBudget(
+      [nested(editedFile, 'automatic copy'), file],
+      {},
+      { agentsMd: 0, rules: 0 },
+    );
+    expect(JSON.stringify(messages)).toContain('explicit file result');
+    expect(JSON.stringify(messages)).not.toContain('automatic copy');
+  });
+
+  it('retains nearer documents and more specific glob rules after a successful Read', () => {
+    const startup = markProjectInstructionBytes(makeUserMsg('startup'), {
+      agentsMd: PROJECT_INSTRUCTION_TOTAL_BYTES.agentsMd - 5,
+      rules: PROJECT_INSTRUCTION_TOTAL_BYTES.rules - 4,
+    });
+    const selected = normalizeMessagesWithInstructionBudget(
+      [
+        startup,
+        nested('/project/src/AGENTS.md', 'far-agent-body'),
+        nested(`/project/${CONFIG_DIR}/rules/broad.md`, 'broad-rule-body', [
+          'src/**/*.ts',
+        ]),
+        nested('/project/src/api/AGENTS.md', 'NEAR!hidden-agent-tail'),
+        nested(`/project/${CONFIG_DIR}/rules/specific.md`, 'SPEC-hidden-rule-tail', [
+          'src/api/**/*.ts',
+        ]),
+        makeAssistantMsg([
+          {
+            type: 'tool_use',
+            id: 'read-work-file',
+            name: READ_FILE_TOOL_NAME,
+            input: { file_path: 'src/api/handler.ts' },
+          },
+        ]),
+        makeUserMsg([
+          { type: 'tool_result', tool_use_id: 'read-work-file', content: 'file' },
+        ]),
+      ],
+      {},
+      undefined,
+      '/project',
+    );
+
+    const request = JSON.stringify(selected.messages);
+    expect(selected.remainingBytes).toEqual({ agentsMd: 0, rules: 0 });
+    expect(request).toContain('NEAR!');
+    expect(request).toContain('SPEC');
+    expect(request).not.toContain('far-agent-body');
+    expect(request).not.toContain('broad-rule-body');
+    expect(request).not.toContain('hidden-agent-tail');
+    expect(request).not.toContain('hidden-rule-tail');
+    expect(request).toContain('was omitted by the automatic instruction budget');
+    expect(request).toContain('was truncated by the automatic instruction budget');
+  });
+
+  it('enforces separate per-file limits for on-demand documents and rules', () => {
+    const doc = 'A'.repeat(PROJECT_INSTRUCTION_LIMITS.agentsMd.fileBytes);
+    const rule = 'R'.repeat(PROJECT_INSTRUCTION_LIMITS.rules.fileBytes);
+    const { messages, remainingBytes } = normalizeMessagesWithInstructionBudget(
+      [
+        nested('/project/pkg/AGENTS.md', doc + 'discard doc'),
+        nested(
+          `/project/${CONFIG_DIR}/rules/AGENTS.local.md`,
+          rule + 'discard rule',
+          undefined,
+          true,
+        ),
+      ],
+      {},
+    );
+    const request = JSON.stringify(messages);
+    expect(remainingBytes).toEqual({ agentsMd: 8192, rules: 8192 });
+    expect(request).toContain(doc);
+    expect(request).toContain(rule);
+    expect(request).not.toContain('discard doc');
+    expect(request).not.toContain('discard rule');
+  });
+
+  it('excludes previously auto-loaded nested directory rules from replay', () => {
+    const nestedRule = `/project/src/${CONFIG_DIR}/rules/local.md`;
+    const startup = markProjectRuleRoots(makeUserMsg('startup'), ['/project']);
+    const request = JSON.stringify(
+      normalizeMessagesForAPI([
+        startup,
+        nested(nestedRule, 'removed nested rule body'),
+        nested(`/project/${CONFIG_DIR}/rules/group/root.md`, 'keep root rule'),
+        makeAttachmentMsg({
+          type: 'file',
+          filename: nestedRule,
+          displayPath: nestedRule,
+          content: 'keep explicit read',
+        }),
+      ]),
+    );
+    expect(request).not.toContain('removed nested rule body');
+    expect(request).toContain('keep root rule');
+    expect(request).toContain('keep explicit read');
+  });
+
+  it('excludes nested rules via explicit projectRuleRoots when no startup prefix exists', () => {
+    const nestedRule = `/project/src/${CONFIG_DIR}/rules/local.md`;
+    const rootRule = `/project/${CONFIG_DIR}/rules/root.md`;
+    const { messages } = normalizeMessagesWithInstructionBudget(
+      [
+        makeUserMsg('hello'),
+        nested(nestedRule, 'removed nested rule body'),
+        nested(rootRule, 'keep root rule'),
+      ],
+      {},
+      undefined,
+      undefined,
+      ['/project'],
+    );
+    const request = JSON.stringify(messages);
+    expect(request).not.toContain('removed nested rule body');
+    expect(request).toContain('keep root rule');
+  });
+});
+
 describe('convertMessages — request image limit', () => {
   const placeholder = '[media removed: request limit]';
   const image = (index: number) => ({
@@ -1182,6 +1500,62 @@ describe('convertMessages — request image limit', () => {
           )
         : [],
     );
+
+  describe('image headroom configuration', () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it('keeps the default request image limit', () => {
+      vi.stubEnv(ENV_MAX_REQUEST_IMAGES, undefined);
+      expect(getMaxRequestImages()).toBe(50);
+    });
+
+    it.each([
+      ['0', 0, 0],
+      ['0', 100, 100],
+      ['0', 101, 100],
+      ['0', 142, 100],
+      ['0', 201, 100],
+      ['0.2', 101, 80],
+      ['0.4', 51, 51],
+      ['0.4', 101, 60],
+      ['0.5', 101, 50],
+      [undefined, 101, 60],
+      ['', 101, 60],
+      [' ', 101, 60],
+      ['invalid', 101, 60],
+      ['-0.1', 101, 60],
+      ['1', 101, 60],
+      ['Infinity', 101, 60],
+      ['NaN', 101, 60],
+    ] as const)(
+      'uses headroom %s for %i images (%i retained)',
+      (ratio, count, retained) => {
+        vi.stubEnv(ENV_MAX_REQUEST_IMAGES, '100');
+        vi.stubEnv(ENV_REQUEST_IMAGE_HEADROOM_RATIO, ratio);
+        const input: ModelStreamMessage[] = Array.from(
+          { length: count },
+          (_, index) => [
+            assistantCalls([call(`read-${index}`)], [
+              { type: 'thinking', thinking: 'analysis', signature: 'signed' },
+            ]),
+            toolResult(`read-${index}`, [image(index)]),
+          ],
+        ).flat();
+        const original = structuredClone(input);
+        const result = convertMessages(input, false, {
+          maxRequestImages: getMaxRequestImages(),
+        });
+        expect(imageUrls(result)).toEqual(
+          images(retained, count - retained).map((block) => block.source.url),
+        );
+        expect(byRole(result, 'assistant')).toEqual(byRole(input, 'assistant'));
+        expect(byRole(result, 'tool').map((message) => message.toolCallId)).toEqual(
+          byRole(input, 'tool').map((message) => message.toolCallId),
+        );
+        expect(input).toEqual(original);
+      },
+    );
+  });
 
   it.each([
     [0, 0],
@@ -2504,6 +2878,111 @@ describe('prependUserContext + normalizeMessagesForAPI', () => {
     ]);
     expect(textAt(result[0])).toMatch(/<\/system-reminder>\n\n$/);
   });
+
+  it('orders leading baseline attachments, startup prefix, and volatile attachments by stability across turns', () => {
+    const turn1 = prependUserContext(
+      [
+        makeUserMsg('nihao'),
+        makeAttachmentMsg({
+          type: 'skill_listing',
+          content: '- dws: skill',
+          names: ['dws'],
+          skillCount: 1,
+          isInitial: true,
+        }),
+        makeAttachmentMsg({
+          type: 'environment',
+          snapshot: {
+            workingDirectory: '/repo',
+            isWorktree: false,
+            isGitRepo: true,
+            additionalWorkingDirectories: [],
+            platform: 'darwin',
+            shell: 'zsh',
+            osVersion: 'Darwin 27.2.0',
+            architecture: 'arm64',
+            nodeVersion: 'v22.0.0',
+          },
+        }),
+        makeAttachmentMsg({
+          type: 'hook_output',
+          hookEventName: 'SessionStart',
+          output: 'session hook',
+        }),
+        makeAttachmentMsg({
+          type: 'agent_listing_delta',
+          addedTypes: ['Explore'],
+          addedLines: ['- Explore: search'],
+          removedTypes: [],
+          isInitial: true,
+          showConcurrencyNote: true,
+        }),
+        makeAttachmentMsg({
+          type: 'date_change',
+          newDate: '2026-12-04',
+          isInitial: true,
+        }),
+        makeAttachmentMsg({
+          type: 'session_context',
+          context: { gitStatus: 'Current branch: main' },
+        }),
+        makeAttachmentMsg({
+          type: 'model',
+          identity: { modelId: 'qwen4-max' },
+        }),
+        makeAttachmentMsg({
+          type: 'critical_system_reminder',
+          content: 'While bypass permissions mode is active:',
+        }),
+      ],
+      {
+        agentsMd: 'Contents of /repo/AGENTS.md:\n\nproject rules',
+        autoMemory: 'user memory',
+      },
+    );
+
+    const turn1Normalized = normalizeMessagesForAPI(turn1);
+    expect(turn1Normalized).toHaveLength(1);
+    const texts = blocks(turn1Normalized[0]).map((block) =>
+      block.type === 'text' ? block.text : '',
+    );
+    expect(texts).toEqual([
+      expect.stringContaining(
+        'SessionStart hook additional context: session hook',
+      ),
+      expect.stringContaining('# Environment'),
+      expect.stringContaining('You are powered by the model qwen4-max.'),
+      expect.stringContaining('Available agent types for the Agent tool:'),
+      expect.stringContaining(
+        'The following skills are available for use with the Skill tool',
+      ),
+      expect.stringContaining('Codebase and user instructions are shown below.'),
+      expect.stringContaining('# autoMemory'),
+      expect.stringContaining('# gitStatus'),
+      expect.stringContaining("Today's date is 2026-12-04."),
+      expect.stringContaining('While bypass permissions mode is active:'),
+      'nihao',
+    ]);
+
+    const turn2 = [
+      ...turn1,
+      makeAssistantMsg([{ type: 'text', text: 'hello' }]),
+      makeUserMsg('next turn'),
+      makeAttachmentMsg({
+        type: 'date_change',
+        newDate: '2026-12-05',
+      }),
+    ];
+    const turn2Normalized = normalizeMessagesForAPI(turn2);
+    expect(turn2Normalized[0]).toEqual(turn1Normalized[0]);
+    const turn2Texts = blocks(turn2Normalized[2]).map((block) =>
+      block.type === 'text' ? block.text : '',
+    );
+    expect(turn2Texts).toEqual([
+      expect.stringContaining("Today's date is now 2026-12-05."),
+      'next turn',
+    ]);
+  });
 });
 
 describe('normalizeMessagesForAPI — normalizeToolInputForAPI', () => {
@@ -3186,6 +3665,43 @@ describe('normalizeMessagesForAPI — sanitizeErrorToolResults', () => {
         content: [{ type: 'text', text: 'Error occurred' }],
       },
     ]);
+  });
+});
+
+describe('nameless tool_use in the raw transcript', () => {
+  it.each([
+    ['空串', ''],
+    ['纯空白', '  '],
+    ['缺字段', undefined],
+  ])('（%s）投影为占位名并保留错误结果，转换后可发送', (_label, name) => {
+    const history = [
+      makeUserMsg('run'),
+      makeAssistantMsg([
+        { type: 'text', text: 'working' },
+        { type: 'tool_use', id: 'bad', name: name as string, input: {} },
+        { type: 'tool_use', id: 'ok', name: 'Bash', input: { command: 'ls' } },
+      ]),
+      makeUserMsg([
+        {
+          type: 'tool_result',
+          tool_use_id: 'bad',
+          content: 'Tool "" not found.',
+          is_error: true,
+        },
+        { type: 'tool_result', tool_use_id: 'ok', content: 'done' },
+      ]),
+    ];
+    const saved = JSON.stringify(history);
+    const sent = convertMessages(normalizeMessagesForAPI(history));
+    expect(byRole(sent, 'assistant')[0].toolCalls).toEqual([
+      call('bad', MISSING_TOOL_NAME),
+      call('ok', 'Bash', '{"command":"ls"}'),
+    ]);
+    expect(byRole(sent, 'tool').map((m) => m.toolCallId)).toEqual([
+      'bad',
+      'ok',
+    ]);
+    expect(JSON.stringify(history)).toBe(saved);
   });
 });
 

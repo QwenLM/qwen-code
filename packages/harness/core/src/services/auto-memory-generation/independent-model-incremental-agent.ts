@@ -356,6 +356,7 @@ export class IndependentModelIncrementalMemoryAgent {
     let writeAttemptCount = 0;
     let writeSuccessCount = 0;
     let writeFailedCount = 0;
+
     const writeFailures: IndependentModelIncrementalMemoryWriteStats['failures'] =
       [];
     const onCompletedToolCall = (call: CompletedToolCall): void => {

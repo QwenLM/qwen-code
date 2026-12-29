@@ -141,11 +141,14 @@ describe('EventTransport multi-node gates CI', () => {
     );
   });
 
-  it('routes like the non-Hosted MySQL lane, with the JDK 17 the broker needs', () => {
+  it('routes like the non-Hosted MySQL lane, with JDK 21 for the broker', () => {
     // The evaluated routing matrix lives in ci-runner-routing.test.mjs.
     expect(job['runs-on']).toBe(workflow.jobs['mysql-integration']['runs-on']);
     const java = step('Set up Java').with['java-version'];
-    expect(String(java).split('\n')).toEqual(['17', '21']);
+    expect(java).toBe('21');
+    expect(step('Start the RocketMQ LiteTopic cluster').run).toBe(
+      'RMQ_JAVA_HOME="$JAVA_HOME" scripts/rocketmq-lite-broker.sh start',
+    );
   });
 
   it('boots the cluster on per-job ports, as the broker lane does', () => {
@@ -197,7 +200,7 @@ describe('EventTransport multi-node gates CI', () => {
     expect(job.env.RMQ_DELAY_TOPIC).not.toBe(scriptDefault('RMQ_TOPIC'));
     expect(job.env.RMQ_DELAY_GROUP).toBe('qwen-session-resource-gc-workers');
     expect(step('Start the RocketMQ LiteTopic cluster').run).toBe(
-      'scripts/rocketmq-lite-broker.sh start',
+      'RMQ_JAVA_HOME="$JAVA_HOME" scripts/rocketmq-lite-broker.sh start',
     );
     expect(script).toContain(
       'updateTopic -c "${CLUSTER}" -t "${RMQ_DELAY_TOPIC}" -a +message.type=DELAY',
@@ -243,7 +246,9 @@ describe('EventTransport multi-node gates CI', () => {
     const start = step('Start MySQL without native AIO').run;
     expect(start).toContain("--publish '127.0.0.1::3306'");
     expect(start).toContain('--mount type=tmpfs,destination=/var/lib/mysql');
-    expect(start).toMatch(/mysql:8\.4\.6 --innodb-use-native-aio=0\n/);
+    expect(start).toMatch(
+      /mysql:8\.4\.6 --innodb-use-native-aio=0 --transaction-isolation=READ-COMMITTED\n/,
+    );
     // qwen-code-* is the host reaper's name filter for anything leaked.
     expect(job.env.MYSQL_CONTAINER).toBe(
       'qwen-code-mq3-mysql-${{ github.run_id }}-${{ github.run_attempt }}',

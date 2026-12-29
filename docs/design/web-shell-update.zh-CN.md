@@ -14,7 +14,18 @@ Web Shell 显示运行版本，但不能准备或应用更新。后台检查并�
 ## 设计
 
 - 需要身份认证、属于进程全局的 `GET /daemon/update` 只检查版本，不下载或安装。
-  缓存检查结果 15 分钟、错误结果 1 分钟，`?refresh=true` 强制检查；并发检查复用同一请求。
+  缓存检查结果 15 分钟、错误结果 1 分钟；当缓存的 `available`、`up-to-date`、
+  `unavailable` 或 `error` 状态过期时，常规轮询立即返回该状态并在后台触发一次
+  去重刷新（Stale-While-Revalidate），冷启动检查与 `?refresh=true` 则同步等待
+  刷新完成；`ready`、`installing`、`restarting` 状态绝不向 registry 重新校验，
+  也绝不触发后台刷新；但 `ready` 状态仍会对照缓存的操作者设置重新评估，一旦该
+  设置变为关闭更新，就连同已暂存的安装包一起丢弃。并发检查复用同一请求。在
+  `ready` 状态下，常规轮询同样复用缓存 15 分钟的 `general.enableAutoUpdate`
+  设置结果。通过 daemon 写入设置会立即令该缓存失效。在 daemon 之外发生的写入
+  ——TUI 的设置命令、ACP 客户端、直接改文件——触达不到该缓存，因此 daemon 只有
+  在缓存过期后才采纳这类变更。`?refresh=true`、`prepare` 与 `restart` 只要去读
+  该设置，读的就是当前值而非缓存；而处于 `installing`、`restarting`，或缓存状态
+  仍新鲜且它们无法据其行动时，它们直接返回该状态、根本不读设置。
 - `POST /daemon/update/prepare` 下载服务端选定的版本并立即返回。
   复用独立安装包的下载与校验，或暂存受管理的 npm 安装，不改变当前安装。
   等待用户点击期间不持有安装锁。激活时在安装锁内重新检查，保留已安装的相同或更高版本。

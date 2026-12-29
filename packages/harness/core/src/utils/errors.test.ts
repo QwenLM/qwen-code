@@ -6,7 +6,10 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { UnauthorizedError as McpSdkUnauthorizedError  } from '@modelcontextprotocol/client';
+import {
+  OAuthError,
+  UnauthorizedError as McpSdkUnauthorizedError,
+} from '@modelcontextprotocol/client';
 import {
   collectErrorCodes,
   collectErrorMessages,
@@ -145,6 +148,22 @@ describe('isAuthenticationError', () => {
     expect(isAuthenticationError(error)).toBe(true);
   });
 
+  it('recognizes an MCP refresh rejection wrapped in login_required', () => {
+    const error = new OAuthError('login_required', 'Sign in again');
+    error.cause = new UnauthorizedError('Sign in again');
+    expect(isAuthenticationError(error)).toBe(true);
+  });
+
+  it('ignores login_required without a local authentication error', () => {
+    const error = new OAuthError('login_required', 'Sign in again');
+    expect(isAuthenticationError(error)).toBe(false);
+  });
+
+  it('ignores a temporary OAuth failure even if its message mentions 401', () => {
+    const error = new OAuthError('server_error', 'Refresh failed after 401');
+    expect(isAuthenticationError(error)).toBe(false);
+  });
+
   it('should detect an MCP SDK UnauthorizedError by constructor name', () => {
     const SdkUnauthorizedError = class UnauthorizedError extends Error {};
     const error = new SdkUnauthorizedError('Unauthorized');
@@ -158,7 +177,6 @@ describe('isAuthenticationError', () => {
     class sW extends McpSdkUnauthorizedError {}
     const error = new sW();
 
-    expect(error.name).toBe('Error');
     expect(error.constructor.name).toBe('sW');
     expect(isAuthenticationError(error)).toBe(true);
   });

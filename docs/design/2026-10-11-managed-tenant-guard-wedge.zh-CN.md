@@ -2,8 +2,7 @@
 
 [English](2026-10-11-managed-tenant-guard-wedge.md) | [简体中文](2026-10-11-managed-tenant-guard-wedge.zh-CN.md)
 
-- 状态：已在本改动中实现（见证：`ManagedSessionGuardConvoyIT`）；「后续」
-  一节列出的车道仍保留无界获取
+- 状态：已实现。D2 按语句限制等待时间。F2 区分普通发布和仍需守卫的入口。无界等待见「后续」。
 - 2026-11-03 更新：Turn 提交准入不再获取 placement 守卫；参见
   [Turn 准入设计](2026-11-03-managed-turn-admission-tenant-guard.zh-CN.md)
 - 2026-11-03 更新：普通 journal commit 改为在其 Session 行上排队，不再获取
@@ -12,8 +11,7 @@
 - Issue：[#13800](https://github.com/QwenLM/qwen-code/issues/13800)——一个处于
   `recovery_blocked` 的 Session 楔死同 daemon 上其他 Session 的后续轮次。
   本改动并不实现该 issue 的 W1 或 W2，见「范围」。
-- 相关：验收报告 `docs/verification/13532-linux-h3/README.md`（发现 A2）、
-  复现报告 `.qwen/issues/issue-13800.md`（不随仓库提交）。
+- 证据：[#13800](https://github.com/QwenLM/qwen-code/issues/13800) 正文记录了跨会话冻结与恢复。[H3 报告](../verification/13532-linux-h3/README.md) 记录了一次前台发布对照阻塞。
 
 ## 问题
 
@@ -21,7 +19,7 @@
 daemon → runtime worker）上，一个被标记为 `recovery_blocked` 的 Session
 与无关 Session 的冻结存在相关性：受害 Session 的 journal 停在
 `hostedModelAttempt` 之后，模型端点不再收到请求，回合从此不再结束。物理
-验收环境中清掉存储行后行为恢复。验收报告只记录了相关性，没有机制。
+验收环境中清掉存储行后行为恢复。#13800 只说明了相关性。
 
 ### 范围
 
@@ -77,9 +75,7 @@ managed_session_writer_conflict`。
 
 ### 复现（守卫持有证据）
 
-含环境、命令与原始日志的完整复现报告见 `.qwen/issues/issue-13800.md`。
-决定性命名的变体摘要（本地 MariaDB 10.11 + managed-agent-server + 打包
-hosted harness + 假模型端点）：
+当前持锁见证见 `ManagedSessionGuardConvoyIT`。以下历史实验使用本地 MariaDB 10.11、managed-agent-server、打包的 hosted harness 和假模型端点。
 
 - **守卫持有变体（阳性）。** 外部事务持两行（`UPDATE ... WHERE
 tenant_id = ?`）。结果：
@@ -103,11 +99,7 @@ to timeout`（30002 ms），路由返回 503 `managed_session_open_failed`；
 
 守卫持有变体并不能解释物理 rig 上的楔死（见「范围」）。已被证明的缺陷是
 耦合本身：**在本改动覆盖的车道上，租户级锁绝不能给它不属于的会话的逐轮
-store 流量设卡。** 任何长持有——无论由什么产出——都必须让这些车道上其他
-会话的回合要么完成，要么带具名原因快速失败。覆盖的车道是上表中的
-`ManagedSessionStore` 操作、publication 车道（F2）与回合提交准入
-（`ManagedAgentStore.insertTurnCommand`）。`ManagedAgentStore` 中其余对
-placement 行的获取列在「后续」中。
+store 流量设卡。** 上表描述存储操作，F2 说明发布路径，回合准入设计说明提交路径。G2 区分存储响应与调用方结果。
 
 ## 守卫存在的理由（以及为什么不能一删了之）
 
@@ -139,16 +131,8 @@ placement 行的获取列在「后续」中。
 ## 目标
 
 - G1：普通流量不再在它不需要的租户级守卫行后排队：另一事务持有租户守卫
-  行时，会话的续租、普通准入与恢复状态都能完成。一个回合还要经过仍持守卫
-  的车道（普通记录提交的有界 placement，见 F4；回合提交；writer 获取），
-  因此只有在持有时长短于客户端请求预算时它才**能完成**；持有更久时，这些
-  车道以具名 503 `tenant_guard_contended` 有界快速失败，而不是冻结。
-- G2：覆盖车道上的热路径真正需要的守卫争用超过短预算时，调用**快速具名
-  失败**而不是 30 秒客户端超时。这个名字送达 store 客户端，客户端在剩余请
-  求预算内重试，并把它保留在最终错误上。争用超出该预算的回合以通用的
-  `error` 停止原因落地，而不是静默冻结：harness 只把传输层与 5xx 存储故障
-  在落地的回合结果中命名为 `managed_session_store_unavailable`，不会把有
-  界的租户守卫拒绝称作存储故障。
+  行时，会话的续租、普通准入与恢复状态都能完成。不含清理记录的普通 journal 提交（F4）与回合提交也不再取 placement（见上文十一月更新）。writer 获取仍按 D2 对准入加锁。
+- G2：覆盖范围内的守卫语句超时时，存储层返回 `tenant_guard_contended`。适配器保留该 503 时，客户端在共享请求预算内重试，并在最终错误上保留名称（D2）。持续争用可能耗尽整个预算。此时能落地的回合报告通用 `error`，因为 harness 把该拒绝排除在 `managed_session_store_unavailable` 之外（验收标准 3）。
 - G3：`requireIdleJournal` 的 journal 扫描先以无锁方式运行，只有扫到已锁
   head 的 revision 时才被采信，否则改以加锁读重扫（D3）。生命周期恢复/校
   验事务在本改动中保留无界获取，也仍在租户行下做 journal 侧工作；给它们加
@@ -186,8 +170,7 @@ placement 行的获取列在「后续」中。
    `requireOrdinaryAdmission`（drain 行）+ head 行治理。
 3. `findHeadForUpdate`/`requireHeadForUpdate` 不再经 `lockSessionHead`
    （它拖着 `lockTenant`），直接锁 head 行，并保留 `requireLive`。
-   `lockSessionHead`/`lockTenant` 留给 publication 域属主（publish、
-   receipts、retire、retention）。
+   `lockSessionHead`/`lockTenant` 用于仍需守卫的 retention 操作。普通发布见 F2。
 4. `blockRecovery` 形状不变，只失去继承来的 tenant 行。
 
 准入路径保留项：`authorizeLifecycle`（claim 协议）、`acquireWriter` 的
@@ -196,11 +179,9 @@ migration 准入（`WorkspaceMigrationAdmission.requireSessionOpen`；本改动
 **及其 publication tenant CAS 行**
 ——Session 还没有 head 行时，该行是同 Session delete/retire 在飞期间的
 唯一排序点（`writerAcquisitionAndRetirementSerializeEvenWithoutAnExistingHead`
-钉住的契约），所以 `acquireWriter` 保留两者并按 D2 加界——以及所有
-publication 路径的写者操作（`publishToolResult`、publication receipt
-commit、退休）。
+钉住的契约），所以 `acquireWriter` 保留两者并按 D2 加界。发布写入路径的后续变化见 F2。
 
-### D2. 其余热路径守卫获取全部加界
+### D2. 对覆盖路径上的每条守卫语句加界
 
 合法设防的准入路径（`acquireWriter` 的 migration 准入、
 `authorizeLifecycle`、经 `checkLifecycleWriter` 带 authority 的生命周期
@@ -210,15 +191,10 @@ timeoutSeconds)` 重载，并为 `ToolPublicationRetentionStore.lockTenant`
 实现等价的有界变体：
 
 - 热路径守卫获取预算：每条语句 **5 秒**。
-- 超时以快速数据访问失败浮出，映射为 HTTP 503 `tenant_guard_contended`
-  （锁等待），而不是静默久等。
-- harness 客户端既有 `uncertain` 分类把 5xx 当可重试；服务端等待被压到
-  ≤5 秒后，瞬时争用下三次重试落在一个客户端预算内；持续争用则退化为
-  具名错误而非 30 秒冻结。在覆盖车道上，`innodb_lock_wait_timeout`
-  （50 秒）不再先于客户端（30 秒）引爆。
+- 先等 placement 再等 publication CAS 时，两条语句合计可能接近 10 秒（`JournalWriterLifecycle`）。存储层把超时映射为 `tenant_guard_contended`。只有保留该具名 503 的适配器才能触发以下重试。
+- 在 `packages/core/src/managed-runtime/http-managed-session-store.ts` 中，共享争用预算（默认请求超时 30 秒）剩余超过 250 毫秒时，客户端等待 250 毫秒再试。`guardRetries` 与普通瞬时故障的三次尝试分开计数。持续争用可能耗尽整个预算。
 - 覆盖车道包括 CSI 钉住 Session 的续接检查——在 renew、commit 与恢复状态
-  上，它的 placement 与 publication 获取就是首个租户级等待——以及回合提交
-  准入。
+  上，它的 placement 与 publication 获取就是首个租户级等待。
 
 ### D3. 已知无界持有者的重构
 
@@ -250,7 +226,7 @@ timeoutSeconds)` 重载，并为 `ToolPublicationRetentionStore.lockTenant`
   （`recoveryBlocked` 保持 per-session；既有行为是置
   `session.blocked`）——具名原因在 block 存续期经同一 JSON 载荷的
   `recoveryReason` 字段返回。
-- store 客户端超时/重试预算不变；D2 让这些预算重新有意义。
+- 请求超时不变。D2 在同一截止时间内为具名争用增加独立重试。
 
 ### D5. 见证集成测试
 
@@ -265,9 +241,7 @@ MariaDB 10.11 上运行。它不是 PR 门禁：#14205 起 Java 数据库车道�
 3. **见证断言**：持锁期间，另一会话的 `acquireWriter`（migration 准入
    情形）在一个守卫预算内以具名错误失败（断言上限固定为 15 秒，把预算调
    到超过它时见证会变红）；`renewWriter`、
-   `authorizeOrdinary`、`blockRecovery`（D1 断耦情形）正常完成，而普通
-   记录 `commit` 以同一具名错误快速失败（R2 起它重新有界获取
-   placement 守卫）；被卡行的 `recovery_status` 不变。
+   `authorizeOrdinary`、`blockRecovery` 与普通 journal 提交在两个守卫均被持有时仍能完成（F4）。被卡行的 `recovery_status` 不变。
 4. 释放持有；先前具名失败的操作重试成功。
 5. 变异反证：恢复 `checkLifecycleWriter` 的无条件获取后 D1 情形重新被
    拖死（测试夹具由此硬编码预期调用矩阵）。
@@ -290,20 +264,14 @@ MariaDB 10.11 上运行。它不是 PR 门禁：#14205 起 Java 数据库车道�
 - **R2——生命周期协议栅栏。** 生命周期签发写者保留全套锁与 claim 检查；
   `authorizeLifecycle` 语义不变。既有生命周期套件加见证的生命周期臂覆
   盖。
-- **R3——publication 域顺序。** D1 保留 publication 路径的显式
-  `lockTenant`；见证断言 publication commit 路径不受影响
-  （`ToolPublicationStoreTest` 族必须全绿；publication commit 经
-  `publicationRequest` → `ToolPublicationStore` 自有锁）。
+- **R3——发布顺序。** 普通原生绑定下，即使两个守卫都被持有，`ToolPublicationAdmissionStore.commitReceipt` 仍推进历史版本。见 `ManagedSessionGuardConvoyIT#heldTenantGuardsBoundPublicationLaneEntries` 和 F2。
 - **R4——`requireIdleJournal` 无锁读会看到过期的未决集合。** 以扫描到的最
   大 revision 与已锁 head 的 revision 对比来缓解：扫描落后则改以加锁读重
   扫，只有重扫后仍落后于 head 的 journal 才失败闭（blocked，不放行）。
 - **R5——MySQL/MariaDB 方言。** 有界获取走 Connector/J 语句超时，不用
   `NOWAIT`/厂商子句；已在 MariaDB 10.11.18（计划内 CI 车道的镜像）与
   MySQL 8.4.7 上实测。
-- **R6——病理持续持有下的行为。** 持有超过重试预算仍无法完成（不删行任
-  何设计都做不到）；本设计交付的契约是：瞬时争用 ⇒ 完成；持续争用 ⇒
-  快速具名失败，永无静默冻结，且永不让某会话的行给它不属于的会话设
-  卡（D1）。
+- **R6——持续争用。** 短暂持锁可能在重试期间解除。持续持锁可能耗尽仍需守卫的路径的共享预算（G2）。
 
 ## 验证计划
 
@@ -316,8 +284,7 @@ MariaDB 10.11 上运行。它不是 PR 门禁：#14205 起 Java 数据库车道�
    `mvn -Pmysql-integration -Dit.test=ManagedSessionGuardConvoyIT` 记录。
 3. TypeScript：`packages/core` 的 HTTP 会话存储既有测试、`packages/cli`
    hosted-harness 套件；为具名落定路径新增单测。
-4. 以复现脚本（`.qwen/issues/13800-repro/` 保留）重跑 E2E：守卫持有变
-   体现在只产出快速具名失败或正常回合，不再出现 30 秒冻结。
+4. 运行 `ManagedSessionGuardConvoyIT` 验证 F2 持锁场景，运行 `http-managed-session-store.test.ts` 的争用用例验证重试时间。按验收标准 3 核对 `packages/cli/src/serve/hosted-harness-session/` 中的 daemon 映射。
 5. #13532 的物理 rig 复验仍是独立后续，属于 #13800 的 W2（#13816），
    不属于本改动。
 
@@ -327,8 +294,7 @@ MariaDB 10.11 上运行。它不是 PR 门禁：#14205 起 Java 数据库车道�
    运行中绿；回退 D1 调用点后转红（开发期变异验证）。
 2. managed-agent 全部既有 Java 套件绿（生命周期/publication/迁移各
    条车道语义无漂移）。
-3. 复现 E2E 的守卫持有变体下，覆盖车道上全新会话的创建与回合不再冻结；
-   持续持有下出现的失败一律带具名码。
+3. 持续争用耗尽重试后，打开失败返回 503 `managed_session_open_failed`（`session-open.ts`）。能落地的回合报告通用 `error`。`session-http.ts` 中的 `namedStoreFailure` 排除了守卫争用，守卫名称仅供诊断（G2）。
 4. `recovery_blocked` 标记的表述仍准确：被卡会话继续准确报告自身阻
    塞状态（见证步骤 3 的断言）。
 
@@ -345,25 +311,13 @@ MariaDB 10.11 上运行。它不是 PR 门禁：#14205 起 Java 数据库车道�
 快照，看不到赢家已提交的事务，落入 `validateHead`，把幂等重试变成
 `managed_session_head_conflict` 409。`findHeadForUpdate` 现在先执行 head 行
 `SELECT ... FOR UPDATE`，依赖快照的读取均在持锁之后。见证：
-`ManagedSessionGuardConvoyIT#duplicateCommitReplaysOnceTheWinnerReleasesItsGuards`
-（R2 起改名——重试先停在 commit 的有界 placement 守卫，head 行锁在其
-后）。
+`ManagedSessionGuardConvoyIT#duplicateCommitReplaysOnceTheWinnerReleasesItsGuards`。
 
 ### F2. 有界必须落在各车道首次获取处，而不是下游
 
-publication 车道在到达 `lockPublicationWriter` 之前就已触租户守卫：
-`applyLocked` 内联执行自己的 tenant INSERT/SELECT，`prepareAdmission` 与
-`commitReceipt` 各自调用自身锁函数（receipt 还先无超时取 placement guard），
-且 `grants.lockOriginalSettledResult` 与 retention 读 lease 的开口
-（`lockSessionHead`）更早触 CAS 行。apply/准入/回执三条车道与 lease 开口的
-首次获取现均以同一逐语句上界运行并共享 `tenant_guard_contended` 映射。见
-证：`ManagedSessionGuardConvoyIT#heldTenantGuardsBoundPublicationLaneEntries`。
+#14542 为 producer 和 dispatch 的 placement 等待加界。后续的[发布守卫](2026-11-04-managed-publication-tenant-guards.zh-CN.md)和 [placement](2026-11-04-managed-publication-placement.zh-CN.md) 改动让普通原生 Workspace 共享绑定和当前 Session 隔离绑定跳过两个租户守卫。`ManagedSessionGuardConvoyIT#heldTenantGuardsBoundPublicationLaneEntries` 在两个守卫都被持有时验证预留、派发、完成、准入和回执。
 
-原生 producer 和 dispatch 入口也在 `lockOriginal` 中对首次 placement 获取
-施加上界，再锁定原 binding 与 execution，复用同一事务连接和命名失败映射；
-grant 检查和 CSI 路径保持既有行为。见证在持有 placement 时调用
-`verifyDispatch` 与 producer `finish`，释放后再验证两者成功，覆盖 #14393 A.1。
-上界按获取锁的每条语句计算；更早的 lifecycle 获取缺口仍由 #14393 A.3 跟踪。
+符合条件时，`ToolPublicationPlacement.lockEntry` 获取 Session root。需要 placement 时先按 D2 的语句超时获取 placement。该上界不覆盖整个请求。
 
 取得 tenant 行后，`lockSessionHead` 也为 root UPSERT、root 加锁读取与 head
 加锁读取设置每条语句五秒的上界，并共享 `tenant_guard_contended` 映射，
@@ -373,13 +327,7 @@ root-only writer 路径保留原等待设置与死锁映射。见证
 `ManagedSessionGuardConvoyIT#heldSessionRowsBoundRetentionReads` 检查 root 与
 head 被持有时的有界拒绝，以及释放后的成功读取，覆盖 #14393 A.2。
 
-#14393 的 A.3 后续仅为原文列出的快照过期、投影正文回收、工具结果
-claim/结算、Session 资源 claim/page 和生命周期完成入口的首次 publication
-CAS 获取加界。超时使用既有 `503 tenant_guard_contended` 映射并回滚当前事务。
-CSI 检查、placement 和 Session/event-stream 等待保持原有行为；这不代表
-整次操作具有总时间上限。生命周期 publication 入口见证：
-`ManagedSessionGuardConvoyIT#heldPublicationGuardBoundsLifecycleCompletion`。
-collector 入口的运行见证仍待补齐。
+#14563 为所报告的回收和生命周期入口首次获取 publication CAS 加界。`ManagedSessionGuardConvoyIT#heldPublicationGuardBoundsLifecycleCompletion` 验证具名失败、回滚和释放后重试成功。它只持有 publication 守卫。更早的 placement 等待见「后续」。
 
 ### F3. writer 获取保持 placement 先于 drain 栅栏
 
@@ -398,20 +346,9 @@ R1 推送后两条 Java/MySQL CI 车道转红；在 R1 前基线（`134ff291da`�
 SHA 级复现给出完全相同的签名，三处失败均可归因于 D1 自身而非 R1 改
 动。两处机理在本改动内修复并以见证钉住。
 
-### F4. 普通记录提交仍须持有有界的 placement 守卫
+### F4. 普通 journal 提交现按 Session 串行化
 
-D1 让 `commit()` 完全不再取守卫：`checkLifecycleWriter` 的普通分支早
-退，而这条路径上再无他处触及 `qwen_runtime_placement_guard`。该行是生
-命周期准入（`INSERT INTO qwen_runtime_placement_guard`）相对在飞记录
-提交唯一的排序点，于是
-`ManagedAgentMySqlIT#serializesDeletionBehindTheRecordCommit` 观测到
-DELETE 准入绕过仍卡在记录行上的提交径直放行。`commit()` 现在在
-`checkLifecycleWriter` 之后经同一有界封装重新获取 placement
-guard——串行关系恢复，行被持有时仍在热路径预算内退化为
-`tenant_guard_contended`。convoy 见证的 `committed` 臂随之一并翻转：
-`heldTenantGuardsDoNotWedgeUnrelatedSessions` 现在等待该提交在上界内以
-具名 503 快速失败，而非完成。记录提交持有该行正是栅栏所需的排序点；
-有界获取使被持有场景退化为具名失败而非原先的拖死。
+R2 恢复了有界 placement，避免 DELETE 准入绕过仍在等待的提交。十一月的 journal 改动把排序点移到了 Session root。在 `JournalCommit.doCommit` 中，携带清理记录的普通提交仍需有界 placement，生命周期授权仍需两个守卫。`ManagedSessionGuardConvoyIT#heldTenantGuardsDoNotWedgeUnrelatedSessions` 要求不含清理记录的普通提交在持锁期间仍能完成。
 
 ### F5. `acquireWriter` 的首个一致性读在 CAS 等待之后钉住
 
@@ -473,8 +410,8 @@ O4 门控的迟到 writer 在应被拒绝处径直获得授权
   publication 行，且不在具名映射之内，因此 publication 行被持有时，renew、
   commit 与恢复状态会冻结满 50 秒锁等待。两者现在都走有界封装。见证：
   `ManagedAgentCsiMutationMySqlIT#pinnedSessionBoundsItsTenantGuards`。
-- 回合提交准入（`insertTurnCommand`）无超时地取 placement 行；现在有界并
-  具名。见证：`heldTenantGuardsDoNotWedgeUnrelatedSessions` 的回合提交臂。
+- 回合提交准入（`insertTurnCommand`）最初无超时地获取 placement 行。十月的修复为等待加界，十一月的改动移除了这次等待。
+  `heldTenantGuardsDoNotWedgeUnrelatedSessions` 现在验证两个守卫均被持有时回合仍能提交成功。
 - 对 v2 已认领 Session 的普通重复 `commit()` 会被重放，因为迁移后的 claim
   栅栏只在重放分支之后运行。重放分支现在也运行它。见证：
   `WorkspaceProfileLifecycleTest#duplicateOrdinaryCommitIsFencedByAVersionTwoClaim`。
@@ -518,15 +455,10 @@ O4 门控的迟到 writer 在应被拒绝处径直获得授权
 
 - 生命周期恢复事务的守卫窗口压界（`recoverEffects`/`saveEffects`/
   `verifyCompletion` 的快照复核化）。
-- 给 `ManagedAgentStore` 中其余对 placement 行的获取加界或限定范围
-  （无超时的 `WorkspaceMigrationAdmission.lockTenant` 与
-  `WorkspaceLifecycleStore.lockPlacement`）：Session 创建与子 Session、重命
-  名、变更、close/archive/delete 准入、cwd 变更与任务取消操作。它们都不是
-  逐轮路径；被长持有时每一处仍会等满 `innodb_lock_wait_timeout`。
-- 给剩余 `output_publication` 获取加界：`ManagedAgentStore.beginLifecycle`
-  （lifecycle 协议 Session 的 close/archive/delete 准入）与
-  `ManagedToolResultStore` 中的 o3 回填两处。用户可见的 close 准入仍可能在
-  被持有的 `ma_tenant_guard` 行上等满 `innodb_lock_wait_timeout`。
+- `WorkspaceMigrationStore.lockAuthority` 与 `JdbcWorkspaceLifecycleStore.lock` 获取 placement 和 publication 时仍没有语句上界。
+- 检查 `AgentSessionAdmissions`、`ChildSessionAdmissions` 与 `AgentLifecycleOperations` 中创建 Session、子会话准入与生命周期变更时无界的双参数 `WorkspaceMigrationAdmission.lockTenant` 调用。
+- `AgentLifecycleOperations.completeOperation` 仍在有界 publication 获取之前调用双参数 `JdbcWorkspaceLifecycleStore.lockPlacement`。生命周期完成时可能在 placement 上等到 `innodb_lock_wait_timeout`。
+- `AgentLifecycleOperations` 的生命周期准入仍调用双参数 `ToolPublicationRetentionStore.lockTenant`。这些等待与普通发布分开评估。
 - 物化器 gap 绊线熔断（审计 §B2；毒化的 consumer progress 标死而不是
   10 Hz 永久异常）。
 - 续期调度器隔离基线（复现假设 H2）——当前未决；rig 证据若指向它再

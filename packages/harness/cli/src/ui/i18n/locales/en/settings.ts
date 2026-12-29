@@ -95,6 +95,9 @@ export const enSettings = {
   'settings.privacy.usageStatisticsEnabled.label': 'Privacy Settings',
   'settings.privacy.usageStatisticsEnabled.description':
     'Enable sharing usage data to help improve the product. When disabled, enters Privacy Mode.',
+  'settings.aiCodeStatistics.enabled.label': 'AI Code Statistics',
+  'settings.aiCodeStatistics.enabled.description':
+    'Whether to record and report AI-generated code statistics.',
   'settings.context.loadMemoryFromIncludeDirectories.label':
     'Load Memory From Additional Directories',
   'settings.context.loadMemoryFromIncludeDirectories.description':

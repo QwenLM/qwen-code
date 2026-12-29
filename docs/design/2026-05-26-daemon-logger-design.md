@@ -1,9 +1,18 @@
 # `qwen serve` Daemon File Logger — Design
 
+[English](2026-05-26-daemon-logger-design.md) | [简体中文](2026-05-26-daemon-logger-design.zh-CN.md)
+
 - **Issue**: [QwenLM/qwen-code#4548](https://github.com/QwenLM/qwen-code/issues/4548)
 - **Branch**: `feat/support_daemon_logger`
-- **Status**: design approved, awaiting implementation plan
+- **Status**: implemented; historical record of the original design
 - **Date**: 2026-05-26
+
+> **Superseded in part.** This document records the original design. Later designs changed two of its decisions, and the current behavior is defined by them:
+>
+> - [Stable daemon log rotation](2026-07-15-daemon-log-stable-rotation.md) replaced the per-process file with one stable pathname per workspace namespace, added the size cap and archive retention this document deferred, and made `initDaemonLogger` asynchronous.
+> - [Daemon access-log stderr mirror policy](2026-12-09-daemon-access-log-stderr-mirror.md) narrowed the "additive, never substitutive" tee rule in §6 and §8: a routine access record is file-only while the stable sink is healthy.
+>
+> Module and file names below are the ones this design proposed; the implementation settled on kebab-case names under `packages/cli/src/serve/`.
 
 ## 1. Problem
 
@@ -150,6 +159,8 @@ Mirror `debugLogger.buildLogLine` for visual parity:
 - `info` / `warn` / `error` write to **both** the daemon log file **and** stderr (via the injected `stderr` writer). Callers replacing a previous `writeStderrLine(...)` use these directly; no separate stderr call needed.
 - `raw` writes to **file only**. Used by ACP child stderr forwarder and `writeServeDebugLine`, where the caller is already writing to stderr through its existing path. Doubling would flood operator output.
 
+> **Narrowed since.** The unconditional `info` mirror no longer holds for one record class: a routine access record that opts in with `{ accessLog: true }` is file-only while the stable sink is healthy. See [Daemon access-log stderr mirror policy](2026-12-09-daemon-access-log-stderr-mirror.md).
+
 ## 7. Boot / Shutdown Flow
 
 ```
@@ -189,7 +200,7 @@ runQwenServe(opts):
 | `writeStdoutLine` callers                                     | unchanged                                    | unchanged                                                                                        |
 | CLI usage / argparse errors (`runQwenServe` early validation) | `writeStderrLine(...)`                       | unchanged (logger may not exist yet)                                                             |
 
-Every existing stderr write is preserved. Daemon log is **additive**, never substitutive.
+Every existing stderr write is preserved. Daemon log is **additive**, never substitutive. (Narrowed for the routine access record only — see the note in §6.)
 
 ## 9. Write Path & Flush
 

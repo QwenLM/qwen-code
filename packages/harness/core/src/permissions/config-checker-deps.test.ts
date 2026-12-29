@@ -39,7 +39,7 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
         isSkillAllowedForMainSession: () => true,
         getSkill: () => undefined,
       }) as never,
-    getMcpClientManager: () => undefined,
+    getSessionMcpManager: () => undefined,
     getMcpServerPermissionAliases: (name: string) => [name],
     getConversationMessages: () => [],
     getToolRegistry: () =>
@@ -72,7 +72,7 @@ describe('createCheckerDepsForConfig mcpCall.isKnownTool', () => {
     // manager's lazy discovery index keeps existing regardless of registration,
     // and mirrors the view the dispatcher's execute reads.
     const config = makeConfig({
-      getMcpClientManager: (() => ({
+      getSessionMcpManager: (() => ({
         getLazyDiscoveredMcpToolByQualifiedName: vi.fn((name: string) =>
           name === 'mcp__srv__tool' ? {} : undefined,
         ),
@@ -160,7 +160,7 @@ describe.each(['cmapi00074846', '中文转换服务'])(
     const queryId = buildMcpToolName(serverName, query);
     const submitId = buildMcpToolName(serverName, submit);
     const config = makeConfig({
-      getMcpClientManager: (() => ({
+      getSessionMcpManager: (() => ({
         getLazyDiscoveredMcpToolByQualifiedName: (name: string) =>
           [queryId, submitId].includes(name)
             ? { qualifiedName: name }

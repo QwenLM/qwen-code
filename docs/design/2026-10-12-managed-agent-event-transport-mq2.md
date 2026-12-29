@@ -137,7 +137,12 @@ binding, or for an unbound Session its journal's workspace). The wiring:
   Session's workspace once it exists (both sources are written once and never
   updated, so a found value is cached), and sends to the Session's own
   LiteTopic, which the journal envelopes share;
-  `stream` tells them apart. The journal producer also sends every
+  `stream` tells them apart. `LiteTopicEventTransport` likewise copies the
+  committed journal record bytes onto its own bounded single-thread queue
+  (`event-transport-journal`, capacity 1024; a full queue drops the record and
+  logs its byte size, and `close()` drains queued records on shutdown) so JSON
+  parsing, envelope serialization, and RocketMQ client request construction
+  never run or contend on the committing thread; it also sends every
   `wake.requested` envelope to the wake bootstrap LiteTopic. Both producers
   share one RocketMQ producer and isolate a synchronously refused send.
 - **Lanes.** Two LITE groups bound to the topic: the wake bootstrap group,
@@ -237,32 +242,45 @@ with only the Harness stood in for. The rows:
   journal — the notice was never the carrier.
 - **Post-commit latency.** The deployed composite (hub, then the public
   transport) and a flag-off composite (hub only) publish the same batches,
-  interleaved: the committing thread's publish time and the hub
-  subscriber's delivery time are compared per round, and the median of the
-  per-round growth may not exceed a millisecond — a runner stall inside one
-  arm's window moves one round, not the median — with no more than a tenth
-  of the retained rounds over budget and no single round beyond the
-  twenty-millisecond stall bound the journal hand-off already sets for this
-  path: a stalled minority is scheduler noise, one round tens of
-  milliseconds over budget a regression however rare. The growth bound is
-  one millisecond in every environment: the median is the scheduler-noise
-  mitigation, so CI takes no widened allowance (green CI runs measure
-  medians in the tens of microseconds). The journal wire's after-commit
-  hand-off keeps its own 20 ms p95 bound. The record keeps both arm levels
-  (p50/p95/p99/max), the growth's median, p95 and max, the count of rounds
-  over budget, and the budget the count was taken against. In three local
-  runs (macOS, 300 rounds each) the transport added 13–186 µs at p95 and
-  the journal hand-off measured 0.35–1.5 ms; CI writes its own figures to
-  `target/event-transport-latency.json`. The recorded #14197 failure (run 38534586743) predates this statistic: it failed under the pre-#14178
+  interleaved with alternating arm order per round so neither arm
+  systematically follows the previous round's async traffic: the committing
+  thread's publish time and the hub subscriber's delivery time are compared
+  per round, and the median of the per-round growth may not exceed a
+  millisecond — a runner stall inside one arm's window moves one round, not
+  the median — with no more than a tenth of the retained rounds over budget
+  and no more than one percent of the retained rounds (two of 225,
+  equivalent to p99) beyond the twenty-millisecond stall bound the journal
+  hand-off already sets for this path: isolated OS preemption spikes on
+  shared CI runners can exceed 20 ms without GC, lock contention, or
+  elevated thread CPU time (#20247 JFR evidence: 0 GC pauses, 0 main-thread
+  parks, `publishCpuNanos` max < 0.9 ms, 13–42 ms off-CPU stalls), whereas
+  any recurring stall above one percent of rounds still fails the gate. The
+  growth bound is one millisecond in every environment: the median is the
+  scheduler-noise mitigation, so CI takes no widened allowance (green CI
+  runs measure medians in the tens of microseconds). The journal wire's
+  after-commit hand-off runs in its own 300-round loop afterward (so its
+  broker bursts do not contend with the on/off comparison), offloads parsing
+  and RocketMQ client request construction onto its own bounded single-thread
+  queue (`event-transport-journal`), and keeps its own 20 ms p95 bound; the
+  `event-transport-broker-gates` Maven profile also skips JaCoCo bytecode
+  instrumentation because the broker latency gate produces no coverage
+  report. The record keeps both arm
+  levels (p50/p95/p99/max), the growth's median, p95 and max, the count of
+  rounds over budget, and the budget the count was taken against. In three
+  local runs (macOS, 300 rounds each) the transport added 13–186 µs at p95
+  and the journal hand-off measured 0.35–1.5 ms; CI writes its own figures
+  to `target/event-transport-latency.json`. The recorded #14197 failure (run 38534586743) predates this statistic: it failed under the pre-#14178
   unconditional 1 ms p95-of-levels bound, and #14178's 20 ms CI allowance
   already tolerated its recorded magnitudes — this row's statistic change
   is a sensitivity and noise-robustness improvement, not the change that
-  tolerates the recorded run, and the incident's arm asymmetry (hub
-  delivery on/off ≈ 28× at p95 with both arms far above local levels) is
-  not reproduced here and stays unexplained.
+  tolerates the recorded run, and the #20247 diagnostics showed the arm
+  asymmetry came from fixed on-before-off ordering right after interleaved
+  synchronous journal publishes plus `futex_wake` preemption on shared
+  runners.
   Diagnostics run in a separate 300-round burst after the uninstrumented
-  latency gate, including when that gate fails. They retain the original
-  on-before-off order without per-round broker drains.
+  latency gate, including when that gate fails, mirroring the gate's
+  alternating arm order and separate journal loop without per-round broker
+  drains.
   `event-transport-latency-diagnostics.json` contains the instrumented
   aggregate; `event-transport-latency-samples.json` retains publish, hub-read
   and journal wall/CPU samples, including warm-up sequences 1–75.

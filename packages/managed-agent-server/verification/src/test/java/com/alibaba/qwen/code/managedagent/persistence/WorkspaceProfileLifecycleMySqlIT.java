@@ -4,38 +4,14 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 
-import java.util.UUID;
-
+@Execution(ExecutionMode.SAME_THREAD)
 class WorkspaceProfileLifecycleMySqlIT extends WorkspaceProfileLifecycleTest {
-    private JdbcTemplate admin;
-    private DriverManagerDataSource source;
-    private String schema;
-
-    @BeforeEach
-    void openSchema() {
-        String url = System.getProperty("mysql.url");
-        if (url == null || !url.matches("jdbc:mysql://[^/]+/[^?]+(?:\\?.*)?")) {
-            throw new IllegalArgumentException("A MySQL test database URL is required");
-        }
-        String user = System.getProperty("mysql.user", "root");
-        String password = System.getProperty("mysql.password", "");
-        admin = new JdbcTemplate(new DriverManagerDataSource(url, user, password));
-        schema = "l4_" + UUID.randomUUID().toString().replace("-", "");
-        admin.execute("CREATE DATABASE " + schema);
-        source = new DriverManagerDataSource(url.replaceFirst("/[^/?]+(?=\\?|$)", "/" + schema), user, password);
-    }
-
-    @AfterEach
-    void removeSchema() {
-        if (admin != null && schema != null) {
-            admin.execute("DROP DATABASE IF EXISTS " + schema);
-        }
-    }
+    @RegisterExtension
+    static final ManagedSchemaMySqlDatabase DATABASE = ManagedSchemaMySqlDatabase.serverDefaults();
 
     @org.junit.jupiter.api.Test
     void twoServersRaceForDrainingClaimAndOnlyOneCanRecover() throws Exception {
@@ -110,6 +86,6 @@ class WorkspaceProfileLifecycleMySqlIT extends WorkspaceProfileLifecycleTest {
 
     @Override
     WorkspaceLifecycleStoreTest.Fixture fixture() {
-        return new WorkspaceLifecycleStoreTest.Fixture(source);
+        return new WorkspaceLifecycleStoreTest.Fixture(new ManagedSchemaJdbcTemplate(DATABASE.initializedSource()));
     }
 }

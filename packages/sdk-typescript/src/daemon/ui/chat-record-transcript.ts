@@ -7,16 +7,34 @@
 import {
   prepareTranscriptRecords,
   TranscriptRecordPreparationError,
+  validateTranscriptRecord,
+  type TranscriptRecordInput,
+  type TranscriptReplayGapInput,
 } from '@qwen-code/qwen-code-core/transcriptRecords';
 import { createTranscriptReplayMachine } from '@qwen-code/acp-bridge/transcriptReplay';
 import type { DaemonEvent } from '../types.js';
 import { normalizeDaemonEvent } from './normalizer.js';
 import {
+  applyOfflineDaemonTranscriptEvents,
   createDaemonTranscriptState,
   finalizeOfflineDaemonTranscriptState,
-  reduceDaemonTranscriptEvents,
 } from './transcript.js';
 import type { DaemonTranscriptBlock } from './types.js';
+
+const ASYNC_PROJECTION_YIELD_BUDGET_MS = 12;
+
+function yieldEventLoopTurn(): Promise<void> {
+  return new Promise((resolve) => {
+    const schedule = (
+      globalThis as { setImmediate?: (cb: () => void) => unknown }
+    ).setImmediate;
+    if (typeof schedule === 'function') {
+      schedule(resolve);
+    } else {
+      setTimeout(resolve, 0);
+    }
+  });
+}
 
 export interface ChatRecordTranscriptOptions {
   readonly leafUuid?: string;
@@ -56,40 +74,30 @@ export class TranscriptProjectionInputError extends TypeError {
   }
 }
 
-export function projectChatRecordsToDaemonTranscript(
-  records: readonly unknown[],
-  options: ChatRecordTranscriptOptions = {},
-): ChatRecordTranscriptProjection {
-  if (!Array.isArray(records)) {
-    throw new TranscriptProjectionInputError(
-      'invalid_records',
-      'Transcript records must be an array.',
-    );
-  }
+export interface StreamingChatRecordProjector {
+  addRecord(record: unknown): void;
+  finalize(): ChatRecordTranscriptProjection;
+}
+
+function assertMaxBlocksOption(maxBlocks: number | undefined): void {
   if (
-    options.maxBlocks !== undefined &&
-    (!Number.isSafeInteger(options.maxBlocks) || options.maxBlocks <= 0)
+    maxBlocks !== undefined &&
+    (!Number.isSafeInteger(maxBlocks) || maxBlocks <= 0)
   ) {
     throw new TranscriptProjectionInputError(
       'invalid_max_blocks',
       'maxBlocks must be a positive safe integer.',
     );
   }
+}
 
-  let prepared: ReturnType<typeof prepareTranscriptRecords>;
-  try {
-    prepared = prepareTranscriptRecords(records, {
-      ...(options.leafUuid !== undefined ? { leafUuid: options.leafUuid } : {}),
-    });
-  } catch (error) {
-    if (error instanceof TranscriptRecordPreparationError) {
-      throw new TranscriptProjectionInputError(error.code, error.message);
-    }
-    throw error;
-  }
-
+function createTranscriptProjectionCore(options: {
+  readonly maxBlocks?: number;
+  readonly gaps?: readonly TranscriptReplayGapInput[];
+  readonly initialDiagnostics?: readonly TranscriptProjectionDiagnostic[];
+}) {
   const diagnostics: TranscriptProjectionDiagnostic[] = [
-    ...prepared.diagnostics,
+    ...(options.initialDiagnostics ?? []),
   ];
   const diagnosticKeys = new Set(
     diagnostics.map((item) => diagnosticKey(item)),
@@ -134,7 +142,7 @@ export function projectChatRecordsToDaemonTranscript(
     },
   });
   const machine = createTranscriptReplayMachine({
-    gaps: prepared.gaps,
+    gaps: options.gaps ?? [],
     onDiagnostic: addDiagnostic,
   });
 
@@ -150,26 +158,122 @@ export function projectChatRecordsToDaemonTranscript(
         data: { update: emission.update },
       };
       const uiEvents = normalizeDaemonEvent(event);
-      state = reduceDaemonTranscriptEvents(state, uiEvents, {
+      state = applyOfflineDaemonTranscriptEvents(state, uiEvents, {
         maxBlocks,
         now: 0,
       });
     }
   };
 
-  for (const record of prepared.records) consume(machine.project(record));
-  consume(machine.finalize());
-  state = finalizeOfflineDaemonTranscriptState(state);
+  const finalize = (): ChatRecordTranscriptProjection => {
+    consume(machine.finalize());
+    state = finalizeOfflineDaemonTranscriptState(state);
 
-  const complete =
-    !truncated &&
-    !diagnostics.some((diagnostic) => diagnostic.affectsCompleteness);
-  return {
-    blocks: state.blocks,
-    diagnostics,
-    complete,
-    truncated,
+    const complete =
+      !truncated &&
+      !diagnostics.some((diagnostic) => diagnostic.affectsCompleteness);
+    return {
+      blocks: state.blocks,
+      diagnostics,
+      complete,
+      truncated,
+    };
   };
+
+  return {
+    addDiagnostic,
+    projectRecord: (record: TranscriptRecordInput) =>
+      consume(machine.project(record)),
+    finalize,
+  };
+}
+
+export function createStreamingChatRecordProjector(
+  options: Pick<ChatRecordTranscriptOptions, 'maxBlocks'> = {},
+): StreamingChatRecordProjector {
+  assertMaxBlocksOption(options.maxBlocks);
+  const core = createTranscriptProjectionCore({ maxBlocks: options.maxBlocks });
+  let recordIndex = 0;
+  return {
+    addRecord(record: unknown): void {
+      const validated = validateTranscriptRecord(record, recordIndex);
+      recordIndex += 1;
+      for (const diagnostic of validated.diagnostics) {
+        core.addDiagnostic(diagnostic);
+      }
+      if (validated.record) {
+        core.projectRecord(validated.record);
+      }
+    },
+    finalize(): ChatRecordTranscriptProjection {
+      return core.finalize();
+    },
+  };
+}
+
+function initChatRecordProjection(
+  records: readonly unknown[],
+  options: ChatRecordTranscriptOptions,
+) {
+  if (!Array.isArray(records)) {
+    throw new TranscriptProjectionInputError(
+      'invalid_records',
+      'Transcript records must be an array.',
+    );
+  }
+  assertMaxBlocksOption(options.maxBlocks);
+
+  let prepared: ReturnType<typeof prepareTranscriptRecords>;
+  try {
+    prepared = prepareTranscriptRecords(records, {
+      ...(options.leafUuid !== undefined ? { leafUuid: options.leafUuid } : {}),
+    });
+  } catch (error) {
+    if (error instanceof TranscriptRecordPreparationError) {
+      throw new TranscriptProjectionInputError(error.code, error.message);
+    }
+    throw error;
+  }
+
+  const core = createTranscriptProjectionCore({
+    maxBlocks: options.maxBlocks,
+    gaps: prepared.gaps,
+    initialDiagnostics: prepared.diagnostics,
+  });
+
+  return {
+    records: prepared.records,
+    projectRecord: core.projectRecord,
+    finalize: core.finalize,
+  };
+}
+
+export function projectChatRecordsToDaemonTranscript(
+  records: readonly unknown[],
+  options: ChatRecordTranscriptOptions = {},
+): ChatRecordTranscriptProjection {
+  const projection = initChatRecordProjection(records, options);
+  for (const record of projection.records) projection.projectRecord(record);
+  return projection.finalize();
+}
+
+export async function projectChatRecordsToDaemonTranscriptAsync(
+  records: readonly unknown[],
+  options: ChatRecordTranscriptOptions = {},
+): Promise<ChatRecordTranscriptProjection> {
+  const projection = initChatRecordProjection(records, options);
+  let sliceStart = Date.now();
+  for (let index = 0; index < projection.records.length; index += 1) {
+    projection.projectRecord(projection.records[index]!);
+    if (Date.now() - sliceStart >= ASYNC_PROJECTION_YIELD_BUDGET_MS) {
+      await yieldEventLoopTurn();
+      sliceStart = Date.now();
+    }
+  }
+  if (projection.records.length > 0) {
+    await yieldEventLoopTurn();
+  }
+  return projection.finalize();
 }
 
 function diagnosticKey(diagnostic: TranscriptProjectionDiagnostic): string {

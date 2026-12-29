@@ -7,7 +7,7 @@
 
 import type { PartListUnion } from '@google/genai';
 import type { Message } from '../protocol/transcript/message.js';
-import type { DirectSkillActivation } from '../skills/selectedSkillActivation.js';
+import type { DirectSkillActivation } from '../skills/skillActivationTelemetry.js';
 /**
  * The return type for a command action that results in scheduling a tool call.
  */

@@ -166,9 +166,12 @@ export class OAuthUtils {
    */
   static async fetchProtectedResourceMetadata(
     resourceMetadataUrl: string,
+    signal?: AbortSignal,
   ): Promise<OAuthProtectedResourceMetadata | null> {
     try {
-      const response = await fetch(resourceMetadataUrl);
+      const response = signal
+        ? await fetch(resourceMetadataUrl, { signal })
+        : await fetch(resourceMetadataUrl);
       if (!response.ok) {
         return null;
       }
@@ -189,9 +192,12 @@ export class OAuthUtils {
    */
   static async fetchAuthorizationServerMetadata(
     authServerMetadataUrl: string,
+    signal?: AbortSignal,
   ): Promise<OAuthAuthorizationServerMetadata | null> {
     try {
-      const response = await fetch(authServerMetadataUrl);
+      const response = signal
+        ? await fetch(authServerMetadataUrl, { signal })
+        : await fetch(authServerMetadataUrl);
       if (!response.ok) {
         return null;
       }
@@ -230,6 +236,7 @@ export class OAuthUtils {
    */
   static async discoverAuthorizationServerMetadata(
     authServerUrl: string,
+    signal?: AbortSignal,
   ): Promise<OAuthAuthorizationServerMetadata | null> {
     const authServerUrlObj = new URL(authServerUrl);
     const base = `${authServerUrlObj.protocol}//${authServerUrlObj.host}`;
@@ -278,8 +285,13 @@ export class OAuthUtils {
     );
 
     for (const endpoint of endpointsToTry) {
-      const authServerMetadata =
-        await this.fetchAuthorizationServerMetadata(endpoint);
+      if (signal?.aborted) {
+        return null;
+      }
+      const authServerMetadata = await this.fetchAuthorizationServerMetadata(
+        endpoint,
+        signal,
+      );
       if (authServerMetadata) {
         return authServerMetadata;
       }

@@ -238,8 +238,16 @@ describe('useWorkspaceRemoval', () => {
             'in progress',
           ),
         )
-        .mockResolvedValueOnce({ removed: true });
-      const options = baseOptions({ removeWorkspace });
+        .mockResolvedValueOnce({
+          removed: true,
+          discoveryRecordWarning: true,
+        });
+      const onWarning = vi.fn();
+      const options = baseOptions({
+        removeWorkspace,
+        onWarning,
+        discoveryRecordWarningMessage: 'stale record',
+      });
       await render(options);
       act(() => latest!.request(workspace));
       let confirmDone: Promise<void>;
@@ -266,8 +274,55 @@ describe('useWorkspaceRemoval', () => {
       expect(removeWorkspace).toHaveBeenCalledTimes(3);
       expect(options.onRemoved).toHaveBeenCalledWith(workspace);
       expect(options.onError).not.toHaveBeenCalled();
+      expect(onWarning).toHaveBeenCalledExactlyOnceWith('stale record');
       expect(latest?.candidate).toBeNull();
       expect(latest?.remoteInProgress).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps onWarning silent when an in-progress retry converges cleanly', async () => {
+    vi.useFakeTimers();
+    try {
+      const removeWorkspace = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new DaemonHttpError(
+            409,
+            { code: 'workspace_removal_in_progress' },
+            'in progress',
+          ),
+        )
+        .mockResolvedValueOnce({ removed: true });
+      const onWarning = vi.fn();
+      const options = baseOptions({
+        removeWorkspace,
+        onWarning,
+        discoveryRecordWarningMessage: 'stale record',
+      });
+      await render(options);
+      act(() => latest!.request(workspace));
+      let confirmDone: Promise<void>;
+      act(() => {
+        confirmDone = latest!.confirm();
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(250);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await confirmDone!;
+      });
+      expect(options.onRemoved).toHaveBeenCalledWith(workspace);
+      expect(onWarning).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

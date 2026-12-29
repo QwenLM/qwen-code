@@ -18,7 +18,7 @@ import type { CompressionTrigger, CompressionUsagePayload } from '../utils/event
 import type { SystemPrompt } from '../prompts/types.js';
 import { PreCompactTrigger } from '../hooks/types.js';
 import type { ForkedAgentCompletion } from '../core/forkedAgent.js';
-
+import type { CompactionRequestTrace } from './compaction-request-trace.js';
 
 export type { CompressionTrigger };
 export type { CompressionRequestModel } from '../core/compact-request-resolver.js';
@@ -32,13 +32,16 @@ export interface AutoCompactPolicyObservation {
 }
 
 /**
- * Map a compression trigger onto the PreCompact hook trigger. Only automatic
- * compaction reports as `Auto`; manual and reactive both surface as `Manual`.
+ * PreCompact and PostCompact hooks see threshold and reactive compaction as
+ * `Auto`; only an explicit user request is `Manual`. Transcript metadata is
+ * mapped separately.
  */
 export function toPreCompactTrigger(
   trigger: CompressionTrigger,
 ): PreCompactTrigger {
-  return trigger === 'auto' ? PreCompactTrigger.Auto : PreCompactTrigger.Manual;
+  return trigger === 'manual'
+    ? PreCompactTrigger.Manual
+    : PreCompactTrigger.Auto;
 }
 
 /**
@@ -121,7 +124,7 @@ export type CompactionFailureReason =
   | 'network_error'
   | 'local_error';
 
-export type SummaryParseReason =
+export type SummaryParseTelemetryReason =
   | 'summary_parse_paired'
   | 'summary_parse_open_only'
   | 'summary_parse_close_only'
@@ -160,6 +163,12 @@ export function isBlockingCompactionFailureReason(
   );
 }
 
+/** Auto-compactions firing within fewer than this many turns count as rapid refills. */
+export const AUTO_COMPACT_RAPID_REFILL_TURN_WINDOW = 3;
+
+/** Consecutive rapid-refill auto-compactions before the query-scoped breaker opens. */
+export const AUTO_COMPACT_MAX_CONSECUTIVE_RAPID_REFILLS = 3;
+
 /**
  * Query-scoped auto-compact circuit state.
  *
@@ -171,6 +180,10 @@ export interface AutoCompactTrackingState {
   consecutiveFailures: number;
   lastFailureReason?: string;
   blockedReason?: BlockingCompactionFailureReason;
+  /** Automatic threshold checks elapsed since the last auto-compaction in this query. */
+  turnsSinceLastAutoCompact?: number;
+  /** Consecutive auto-compactions that re-triggered within the rapid-refill turn window. */
+  consecutiveRapidRefills?: number;
 }
 
 export function createAutoCompactTrackingState(): AutoCompactTrackingState {
@@ -207,6 +220,8 @@ export interface CompressionPipelineInput {
   requestPrefixMessages: readonly Message[];
   /** Estimated token count of the current prompt. */
   promptTokenCount: number;
+  /** A fresh user request follows the summary and takes precedence over resuming. */
+  newUserPromptFollows?: boolean;
   /**
    * How `promptTokenCount` was derived. Logged by the auto-compact stage so a
    * systematically low threshold number is diagnosable from the run log:
@@ -233,6 +248,8 @@ export interface CompressionPipelineInput {
   ) => void;
   /** Forwarded unchanged to the forked request runner. */
   onCompactRequestCompleted?: (completion: ForkedAgentCompletion) => void;
+  /** Passive observation shared by summary forks and their recovery actions. */
+  requestTrace?: CompactionRequestTrace;
   onCompactUsage?: (usage: CompressionUsagePayload) => void;
   config: Config;
   abortSignal?: AbortSignal;
@@ -284,7 +301,7 @@ export interface CompressionPipelineResult {
    */
   compactSummary?: string;
   /** Internal response-shape classification reported through failure_reason. */
-  summaryParseReason?: SummaryParseReason;
+  summaryParseReason?: SummaryParseTelemetryReason;
   /** Internal model identifier to resolve for Pre/PostCompact hook payloads. */
   hookModel?: string;
 }

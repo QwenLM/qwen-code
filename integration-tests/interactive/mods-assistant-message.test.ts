@@ -13,6 +13,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   existsSync,
   mkdirSync,
@@ -185,6 +186,19 @@ describe(`Reply rows in the ${renderer} terminal`, () => {
       )
       .filter((record) => record['type'] === 'assistant')
       .map((record) => JSON.stringify(record['message']));
+
+  /** The concatenated journal, polled until `needle` has been flushed. */
+  async function storedJournal(needle: string): Promise<string> {
+    const deadline = Date.now() + 15_000;
+    for (;;) {
+      const stored = files(scratch!)
+        .filter((file) => file.endsWith('.jsonl'))
+        .map((file) => readFileSync(file, 'utf8'))
+        .join('\n');
+      if (stored.includes(needle) || Date.now() >= deadline) return stored;
+      await delay(50);
+    }
+  }
 
   it('shows the text a hook rewrote once the block is complete, and keeps the original', async () => {
     // The first reply is drawn longer than it was, the second shorter, so
@@ -371,10 +385,10 @@ describe(`Reply rows in the ${renderer} terminal`, () => {
     await terminal.idle(1_000, 20_000);
     expect(renderRequests()).toHaveLength(1);
 
-    const stored = files(scratch!)
-      .filter((file) => file.endsWith('.jsonl'))
-      .map((file) => readFileSync(file, 'utf8'))
-      .join('\n');
+    // The journal is flushed after the row is drawn, and `waitForScreen`
+    // returns as soon as the screen matches, so poll for the record the row
+    // came from instead of assuming it is already on disk.
+    const stored = await storedJournal('Plan the answer 1 carefully.');
     expect(stored).toContain('Plan the answer 1 carefully.');
     expect(stored).not.toContain('Pondered');
   });

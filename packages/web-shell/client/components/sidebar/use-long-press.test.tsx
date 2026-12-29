@@ -2,7 +2,11 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { LONG_PRESS_DELAY_MS, useLongPress } from './use-long-press';
+import {
+  LONG_PRESS_DELAY_MS,
+  LONG_PRESS_MOVE_THRESHOLD_PX,
+  useLongPress,
+} from './use-long-press';
 
 let container: HTMLDivElement;
 let root: Root;
@@ -152,6 +156,86 @@ describe('useLongPress', () => {
       vi.advanceTimersByTime(LONG_PRESS_DELAY_MS + 50);
     });
     expect(onLongPress).not.toHaveBeenCalled();
+  });
+
+  it('survives jitter within the move threshold and fires exactly once', () => {
+    const onLongPress = vi.fn();
+    const onRowClick = vi.fn();
+
+    act(() => {
+      root.render(
+        <Harness onLongPress={onLongPress} onRowClick={onRowClick} />,
+      );
+    });
+
+    const row = container.querySelector('[data-testid="row"]') as HTMLElement;
+    act(() => {
+      row.dispatchEvent(
+        createPointerEvent('pointerdown', { clientX: 200, clientY: 100 }),
+      );
+    });
+    expect(row.dataset.pressing).toBe('true');
+
+    // Finger jitter inside the threshold must not abort the press.
+    act(() => {
+      row.dispatchEvent(
+        createPointerEvent('pointermove', {
+          clientX: 200 + LONG_PRESS_MOVE_THRESHOLD_PX - 4,
+          clientY: 98,
+        }),
+      );
+    });
+    expect(row.dataset.pressing).toBe('true');
+    expect(onLongPress).not.toHaveBeenCalled();
+
+    act(() => {
+      vi.advanceTimersByTime(LONG_PRESS_DELAY_MS);
+    });
+    expect(onLongPress).toHaveBeenCalledTimes(1);
+    expect(row.dataset.pressing).toBeUndefined();
+
+    // No second press after release: the timer must not re-arm.
+    act(() => {
+      vi.advanceTimersByTime(LONG_PRESS_DELAY_MS * 2);
+    });
+    expect(onLongPress).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels exactly past the move threshold, not at it', () => {
+    const onLongPress = vi.fn();
+
+    act(() => {
+      root.render(<Harness onLongPress={onLongPress} onRowClick={vi.fn()} />);
+    });
+
+    const row = container.querySelector('[data-testid="row"]') as HTMLElement;
+    act(() => {
+      row.dispatchEvent(
+        createPointerEvent('pointerdown', { clientX: 10, clientY: 10 }),
+      );
+      row.dispatchEvent(
+        createPointerEvent('pointermove', {
+          clientX: 10 + LONG_PRESS_MOVE_THRESHOLD_PX,
+          clientY: 10,
+        }),
+      );
+      vi.advanceTimersByTime(LONG_PRESS_DELAY_MS);
+    });
+    expect(onLongPress).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      row.dispatchEvent(
+        createPointerEvent('pointerdown', { clientX: 10, clientY: 10 }),
+      );
+      row.dispatchEvent(
+        createPointerEvent('pointermove', {
+          clientX: 10 + LONG_PRESS_MOVE_THRESHOLD_PX + 1,
+          clientY: 10,
+        }),
+      );
+      vi.advanceTimersByTime(LONG_PRESS_DELAY_MS);
+    });
+    expect(onLongPress).toHaveBeenCalledTimes(1);
   });
 
   it('cancels on pointerup and pointercancel before the delay', () => {

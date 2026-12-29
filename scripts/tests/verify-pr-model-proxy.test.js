@@ -552,17 +552,20 @@ describe('verify-pr-model-proxy', () => {
         'data: 3\n\n',
         'data: 4\n\n',
         'data: 5\n\n',
+        'data: 6\n\n',
+        'data: 7\n\n',
+        'data: 8\n\n',
       ],
-      chunkDelayMs: 80,
+      chunkDelayMs: 120,
     });
-    const proxy = await startProxy(upstream, { idleTimeoutMs: 300 });
+    const proxy = await startProxy(upstream, { idleTimeoutMs: 800 });
     const res = await fetch(`${proxy}/chat/completions`, chatRequest());
     expect(res.status).toBe(200);
-    // Total delivery (400 ms) outlives the 300 ms window while every gap
-    // (80 ms) stays well inside it: only the per-chunk re-arm keeps this
-    // from being cut, and the 220 ms margin survives a loaded runner.
+    // Total delivery (~960 ms) outlives the 800 ms window while every gap
+    // (120 ms) stays well inside it: only the per-chunk re-arm keeps this
+    // from being cut, and the ~680 ms margin survives a loaded macOS runner.
     expect(await res.text()).toBe(
-      'data: 1\n\ndata: 2\n\ndata: 3\n\ndata: 4\n\ndata: 5\n\n',
+      'data: 1\n\ndata: 2\n\ndata: 3\n\ndata: 4\n\ndata: 5\n\ndata: 6\n\ndata: 7\n\ndata: 8\n\n',
     );
   });
 
@@ -751,6 +754,7 @@ describe('local container recipe pins', () => {
     const { parseShellCommand } = await import(
       '@qwen-code/qwen-code-core/utils/shellAstParser.js'
     );
+    expect(skill).toContain('node <trusted-clone>/scripts/verify-pr-clone.mjs');
     expect(skill).toContain(
       'cd <pr-clone> && node <trusted-clone>/scripts/verify-pr-prepare.mjs',
     );
@@ -989,12 +993,21 @@ describe('local container recipe pins', () => {
         .replaceAll('[--artifact-dir <dir>]', '--artifact-dir <artifact-dir>')
         .replaceAll('[--comment-id <id>]', '--comment-id <id>')
         .replaceAll('<blocking head>', '<headSha>')
+        .replaceAll('<dead head>', '<headSha>')
         .replaceAll('<host snapshot>', '<host-snapshot>')
         .replaceAll('<artifact dir>', '<artifact-dir>')
         .replaceAll('<absolute qwen>', '<absolute-qwen>')
         .replaceAll('<round-id>', 'roundId')
         .replaceAll('pr<n>', 'prN')
         .replaceAll('<owner>/<repo>', 'owner/repo');
+      if (kind === 'clone') {
+        const match = text.match(
+          exact(
+            String.raw` <n> --repo (${repo}) --dest (${pathValue}) --force`,
+          ),
+        );
+        return match !== null && match[2] === '<pr-clone>';
+      }
       if (kind === 'prepare') {
         return (
           validCoordinate(text) ||
@@ -1038,6 +1051,16 @@ describe('local container recipe pins', () => {
       if (kind === 'model-proxy') {
         return exact(String.raw` --listen ${value}`).test(text);
       }
+      if (kind === 'assets') {
+        // `node <trusted-clone>/scripts/verify-pr-assets.mjs` — the local
+        // publish entry point added with #18778 (publish verify screenshots to
+        // the bot assets repository). Its parseArgs takes exactly these two
+        // coordinates, the reviewed repo, a per-round prefix, and the evidence
+        // files as positionals, so the documented call is pinned to that shape.
+        return exact(
+          String.raw` --assets-repo <resolved-assets-repo> --assets-branch <resolved-assets-branch> --reviewed-repo ${repo} --prefix verify/prN/<unique-round-id> <evidence-file.png> \.\.\.`,
+        ).test(text);
+      }
       if (kind === 'credential-scan') return text === '/work';
       if (kind === 'watch-state') {
         const start = exact(
@@ -1049,6 +1072,12 @@ describe('local container recipe pins', () => {
         const release = exact(
           String.raw` <n> --release --head ${head}(?: --round ${round})?(?: --registration-nonce <nonce>)? --repo ${repo}(?:${stateRoot})?`,
         );
+        // --round must be STRICTLY higher than --from-round: restartRound
+        // refuses an equal or lower round, so a recipe that regressed to one
+        // must not stay green here.
+        const restart = exact(
+          String.raw` <n> --restart --head ${head}(?: --from-round (<r>|[1-9][0-9]*))? --round (<r\+1>|[1-9][0-9]*)(?: --registration-nonce <nonce>)?(?: --artifact-dir (${pathValue}))? --repo ${repo}(?:${stateRoot})?`,
+        );
         if (start.test(text)) return 'start';
         const completed = text.match(complete);
         if (
@@ -1058,12 +1087,30 @@ describe('local container recipe pins', () => {
           return 'complete';
         }
         if (release.test(text)) return 'release';
+        const restarted = text.match(restart);
+        if (restarted) {
+          const from = restarted[1];
+          const to = restarted[2];
+          const higher =
+            to === '<r+1>'
+              ? from === undefined || from === '<r>'
+              : from === undefined ||
+                (/^[0-9]+$/.test(from) && Number(to) > Number(from));
+          if (
+            higher &&
+            (restarted[3] === undefined || validDocumentedPath(restarted[3]))
+          ) {
+            return 'restart';
+          }
+        }
         return false;
       }
       if (kind === 'watch-gate') {
         return (
           exact(' <n> --check --claim').test(text) ||
-          exact(' <n> --release').test(text) ||
+          exact(` <n> --release(?: --reset-cursor --repo ${repo})?`).test(
+            text,
+          ) ||
           exact(` <n> --repo ${repo} --cli <absolute-qwen>`).test(text)
         );
       }
@@ -2867,13 +2914,19 @@ describe('local container recipe pins', () => {
         'rm -rf',
         'container=<name>',
         'cwd=<pr-clone>',
+        "devices['iPhone 13']",
+        'env(safe-area-inset-*)',
+        'grep: /@smoke/',
         'HARNESS_TURN_DEADLINE=600000',
         'href=""',
+        '*.mobile.spec.ts',
         'modelRequestsInFlightAtAbort=1',
         'QWEN_SANDBOX_IMAGE=ghcr.io/qwenlm/qwen-code:<label>',
         'QWEN_SANDBOX_IMAGE_TAG=<label>',
+        'QWEN_VERIFY_CHROMIUM=1',
         'QWEN_VERIFY_CREDENTIAL_FREE=1',
         'QWEN_VERIFY_JAVA=1',
+        'QWEN_VERIFY_WEBKIT=1',
         'qwen --version',
         'qwencode=<n>',
         'ref=refs/heads/<branch>',
@@ -2888,6 +2941,7 @@ describe('local container recipe pins', () => {
         '/__w/_temp/…',
         '/home/runner/work/_temp/…',
         '/trusted-scripts',
+        '/work',
         '/work/tmp/pr<n>-verify-<ts>',
         '/work/.qwen/skills/verify-pr/SKILL.md',
         '/dev/kvm',
@@ -2898,6 +2952,9 @@ describe('local container recipe pins', () => {
         '~/.config/gcloud',
         '~/.config/qwen-verify/review-openai-key',
         '~/.cache/qwen-verify/pr<n>/pr.json',
+        '~/.cache/qwen-verify/repo-cache/',
+        '~/.local/share/qwen-verify/vm/',
+        '/var/lib/qwen-verify/vm/',
       ]);
       const isBenignInlinePathCitation = (text) =>
         benignInlinePathCitations.has(text) ||
@@ -6536,7 +6593,7 @@ describe('local container recipe pins', () => {
         /^(?:(?:tmp\/pr<n>-verify-<ts>\/)?evidence|…)\/[A-Za-z0-9][A-Za-z0-9._-]*\.png$/.test(
           path,
         );
-      const validCaptureArguments = (values) => {
+      const validCaptureArguments = (values, { allowPiped = false } = {}) => {
         let index = 1;
         const seen = new Set();
         while (index < values.length && values[index] !== '--') {
@@ -6564,6 +6621,9 @@ describe('local container recipe pins', () => {
           }
           seen.add(option);
           index += 2;
+        }
+        if (allowPiped && index === values.length) {
+          return seen.has('--out');
         }
         const tail = values.slice(index + 1);
         return (
@@ -6795,6 +6855,16 @@ describe('local container recipe pins', () => {
             const helper = (family) =>
               typeof modulePath === 'string' &&
               modulePath.endsWith(`verify-pr-${family}.mjs`);
+            if (
+              [
+                '<owner/repo',
+                '> --prefix verify/pr<n>/<unique-round-id>',
+                '<evidence-file.png',
+                '> ...',
+              ].includes(raw) &&
+              helper('assets')
+            )
+              return true;
             if (raw === '2>/dev/null') {
               return name === 'kill' || modulePath === '-e';
             }
@@ -7528,8 +7598,14 @@ describe('local container recipe pins', () => {
                 ].includes(values[1]);
               return;
             }
-            if (modulePath === 'scripts/verify-capture.mjs') {
-              valid = validCaptureArguments(values);
+            if (
+              modulePath === 'scripts/verify-capture.mjs' ||
+              modulePath === '<trusted-clone>/scripts/verify-capture.mjs'
+            ) {
+              valid = validCaptureArguments(values, {
+                allowPiped:
+                  modulePath === '<trusted-clone>/scripts/verify-capture.mjs',
+              });
               return;
             }
             if (modulePath === 'my-harness.mjs') {
@@ -7621,24 +7697,93 @@ describe('local container recipe pins', () => {
       const families = calls.map((call) => call.family);
       const actions = calls.map((call) => call.action);
       return (
-        calls.length === 29 &&
+        calls.length === 40 &&
+        families.filter((family) => family === 'clone').length === 1 &&
         families.filter((family) => family === 'prepare').length === 4 &&
         families.filter((family) => family === 'check').length === 5 &&
         families.filter((family) => family === 'guard').length === 3 &&
-        families.filter((family) => family === 'watch-state').length === 12 &&
-        families.filter((family) => family === 'watch-gate').length === 3 &&
+        families.filter((family) => family === 'watch-state').length === 16 &&
+        families.filter((family) => family === 'watch-gate').length === 8 &&
         families.filter((family) => family === 'model-proxy').length === 1 &&
+        families.filter((family) => family === 'assets').length === 1 &&
         families.filter((family) => family === 'credential-scan').length ===
           1 &&
         actions.filter((action) => action === 'start').length === 5 &&
         actions.filter((action) => action === 'complete').length === 2 &&
-        actions.filter((action) => action === 'release').length === 5
+        actions.filter((action) => action === 'release').length === 7 &&
+        actions.filter((action) => action === 'restart').length === 2
       );
     };
     expect(await onlyDocumentedPrepareCalls(skill)).toBe(true);
+    for (const [label, mutated] of [
+      [
+        'assets publication escapes its per-round prefix',
+        skill.replace(
+          '--prefix verify/pr<n>/<unique-round-id>',
+          '--prefix ../escape',
+        ),
+      ],
+      [
+        'assets publication accepts a non-PNG evidence file',
+        skill.replace('<evidence-file.png>', '<secret.txt>'),
+      ],
+      [
+        'assets publication accepts zero evidence files',
+        skill.replace('  <evidence-file.png> ...', ''),
+      ],
+      [
+        'assets publication accepts nine evidence files',
+        skill.replace(
+          '<evidence-file.png> ...',
+          Array.from(
+            { length: 9 },
+            (_, index) => `<evidence-${index}.png>`,
+          ).join(' '),
+        ),
+      ],
+      [
+        'standalone endpoint-less gh api --input - block is rejected',
+        `${skill}\n\n\`\`\`bash\ngh api --input -\n\`\`\`\n`,
+      ],
+    ]) {
+      expect(mutated, label).not.toBe(skill);
+      expect(await onlyDocumentedPrepareCalls(mutated), label).toBe(false);
+    }
     // Hostile mutations of the new guard-start, guard-refresh, guard-verdict,
     // VM execution record, and --require-guard gate must be rejected by the AST auditor.
     for (const [label, mutated] of [
+      [
+        'clone helper run from untrusted PR clone',
+        skill.replace(
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone> --force',
+          'node <pr-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone> --force',
+        ),
+      ],
+      [
+        'clone helper escapes --dest via parent traversal',
+        skill.replace(
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone> --force',
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest ../escape --force',
+        ),
+      ],
+      [
+        'clone helper retargets --dest onto host guard state',
+        skill.replace(
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone> --force',
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest ~/.cache/qwen-verify-guard/pr<n>/<round-id> --force',
+        ),
+      ],
+      [
+        'clone helper omits --force required for re-runs',
+        skill.replace(
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone> --force',
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone>',
+        ),
+      ],
+      [
+        'assets call with a filename in place of the literal ellipsis',
+        skill.replace('<evidence-file.png> ...', '<evidence-file.png> abc'),
+      ],
       [
         'guard start from untrusted PR clone',
         skill.replace(
@@ -8945,6 +9090,10 @@ describe('local container recipe pins', () => {
         'node <clone>/scripts/verify-pr-watch-state.mjs <n> --release --head <headSha> [--round <r>] --registration-nonce <nonce> --repo <owner>/<repo> --state-root "<trusted-dir>"',
       ],
       [
+        'watch-state restart',
+        'node <clone>/scripts/verify-pr-watch-state.mjs <n> --restart --head <headSha> --from-round <r> --round <r+1> --registration-nonce <nonce> --repo <owner>/<repo> --state-root "<trusted-dir>"',
+      ],
+      [
         'watch-gate probe',
         'node <clone>/scripts/verify-pr-watch-gate.mjs <n> --check --claim',
       ],
@@ -8955,6 +9104,14 @@ describe('local container recipe pins', () => {
       [
         'watch-gate release',
         'node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release',
+      ],
+      [
+        'watch-gate reset-cursor',
+        'node <clone>/scripts/verify-pr-watch-gate.mjs <n> --release --reset-cursor --repo <owner>/<repo>',
+      ],
+      [
+        'trusted capture',
+        'node <trusted-clone>/scripts/verify-capture.mjs --out …/01-ab.png',
       ],
       [
         'credential-scan',
@@ -8974,7 +9131,30 @@ describe('local container recipe pins', () => {
     const completeCall = helperCalls.find(
       ([family]) => family === 'watch-state complete',
     )[1];
+    const restartCall = helperCalls.find(
+      ([family]) => family === 'watch-state restart',
+    )[1];
     for (const [label, document] of [
+      [
+        'restart equal round',
+        skill.replace(
+          restartCall,
+          restartCall.replace(
+            '--from-round <r> --round <r+1>',
+            '--from-round <r> --round <r>',
+          ),
+        ),
+      ],
+      [
+        'restart lower round',
+        skill.replace(
+          restartCall,
+          restartCall.replace(
+            '--from-round <r> --round <r+1>',
+            '--from-round 5 --round 3',
+          ),
+        ),
+      ],
       [
         'checker artifact parent traversal',
         skill.replace(
@@ -9016,6 +9196,13 @@ describe('local container recipe pins', () => {
           '--context-out ../../forged.json',
         ),
       ],
+      [
+        'restart artifact parent traversal',
+        skill.replace(
+          restartCall,
+          `${restartCall.slice(0, restartCall.indexOf(' --repo'))} --artifact-dir ../../outside${restartCall.slice(restartCall.indexOf(' --repo'))}`,
+        ),
+      ],
     ]) {
       expect(await onlyDocumentedPrepareCalls(document), label).toBe(false);
     }
@@ -9042,6 +9229,23 @@ describe('local container recipe pins', () => {
         skill.replace(
           basic.trim(),
           '<n> --repo <owner>/<repo> --execution host --trust-pr-head --round 2 --reason .. --context-out /tmp/pr.json',
+        ),
+      ],
+      [
+        'numeric restart rounds strictly higher',
+        skill.replace(
+          restartCall,
+          restartCall.replace(
+            '--from-round <r> --round <r+1>',
+            '--from-round 5 --round 6',
+          ),
+        ),
+      ],
+      [
+        'restart artifact absolute path',
+        skill.replace(
+          restartCall,
+          `${restartCall.slice(0, restartCall.indexOf(' --repo'))} --artifact-dir /tmp/pr1-verify-1${restartCall.slice(restartCall.indexOf(' --repo'))}`,
         ),
       ],
     ]) {
@@ -9927,10 +10131,10 @@ describe('local container recipe pins', () => {
       'capture malformed duplicate and out-of-root arguments',
     );
     expect(skill).not.toMatch(
-      /node <pr-clone>\/scripts\/verify-pr-(prepare|check|model-proxy|guard|watch-state|watch-gate|credential-scan)/,
+      /node <pr-clone>\/scripts\/verify-pr-(clone|prepare|check|model-proxy|guard|watch-state|watch-gate|credential-scan)/,
     );
     expect(skill).not.toMatch(
-      /node scripts\/verify-pr-(prepare|check|model-proxy|guard|watch-state|watch-gate|credential-scan)\.mjs/,
+      /node scripts\/verify-pr-(clone|prepare|check|model-proxy|guard|watch-state|watch-gate|credential-scan)\.mjs/,
     );
     for (const [index, option, value, expected] of [
       [0, '--context', '<../forged.json>', false],

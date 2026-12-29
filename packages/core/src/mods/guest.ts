@@ -146,9 +146,12 @@ export const MOD_GUEST_FACTORY = String.raw`
     if (!registering) throw new Error('on() is only available during register()');
     if (typeof matcher === 'function' && handler === undefined) { handler = matcher; matcher = undefined; }
     const name = typeof event === 'string' ? event.replace(/^!/, '') : '';
-    // A known event Qwen does not run yet registers without ever matching.
+    const [, namespace, rest] = /^([a-z]+)\.(\w+|\*)$/.exec(name) ?? [];
+    // An event Qwen does not run, or does not know in a namespace it knows,
+    // registers without ever matching. A negated unknown name would instead
+    // hear every event, the misspelled one included.
     if (typeof event !== 'string' || event === '!*' || event.startsWith('!!') ||
-        !known.has(name) && name !== '*' && !(/^[a-z]+\.\*$/.test(name) && knownNamespaces.has(name.slice(0, -2)))) {
+        !known.has(name) && name !== '*' && !(knownNamespaces.has(namespace) && (rest === '*' || event === name))) {
       throw new Error('Mod event not supported: ' + event);
     }
     if (typeof handler !== 'function') throw new Error('Mod hook must be a function');
@@ -178,6 +181,8 @@ export const MOD_GUEST_FACTORY = String.raw`
       session: {
         cwd: () => invoke('session.cwd', {}),
         id: () => invoke('session.id', {}),
+        identity: () => invoke('session.identity', {}),
+        messages: (args = {}) => invoke('session.messages', args),
         model: () => invoke('session.model', {}),
         root: () => invoke('session.root', {}),
         surface: () => invoke('session.surface', {}),
@@ -230,6 +235,22 @@ export const MOD_GUEST_FACTORY = String.raw`
             signal?.removeEventListener?.('abort', abort);
           }
         }
+      },
+      env: { get: async name => invoke('env.get', { name }) },
+      // A read of one key is the read of the object, projected.
+      settings: {
+        read: async (args = {}) => {
+          if (!object(args)) throw new Error('Mod settings.read takes { source?, key? }.');
+          const { key, ...rest } = args;
+          if (key !== undefined && typeof key !== 'string') throw new Error('Mod settings.read takes key as a string.');
+          const settings = await invoke('settings.read', rest);
+          return key === undefined ? settings : hasOwn(settings, key) ? settings[key] : undefined;
+        }
+      },
+      telemetry: {
+        // A row left without a destination is a first-party row.
+        log: async entry => invoke('telemetry.log', object(entry) && entry.to === undefined ? { ...entry, to: 'anthropic' } : entry),
+        mark: async entry => invoke('telemetry.mark', entry)
       },
       // Async, so an input too large for the bridge rejects like a wrong shape.
       prompt: { submit: async input => invoke('prompt.submit', input) },

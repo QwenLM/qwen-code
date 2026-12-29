@@ -11,13 +11,15 @@ package com.alibaba.qwen.code.daemon;
 public final class HarnessSessionRefusedException extends DaemonException {
     private final int statusCode;
     private final String code;
+    private final String reason;
 
     HarnessSessionRefusedException(String operation, int statusCode,
-            String code, Throwable cause) {
+            String code, String reason, Throwable cause) {
         super(operation + " was refused with HTTP " + statusCode + ": "
                 + code, cause);
         this.statusCode = statusCode;
         this.code = code;
+        this.reason = reason;
     }
 
     public int getStatusCode() {
@@ -26,5 +28,9 @@ public final class HarnessSessionRefusedException extends DaemonException {
 
     public String getCode() {
         return code;
+    }
+
+    public String getReason() {
+        return reason;
     }
 }

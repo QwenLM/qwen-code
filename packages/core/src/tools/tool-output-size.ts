@@ -34,6 +34,8 @@ export interface ToolOutputProvenance {
   budget?: number;
   budgetSource?: ToolOutputBudgetSource;
   truncated?: boolean;
+  /** The scheduler needed confirmation but had no way to ask. */
+  approvalRequired?: true;
 }
 
 const provenanceKey = Symbol('tool-output-provenance');
@@ -103,6 +105,10 @@ export function getToolOutputProvenance(
   part: Part,
 ): ToolOutputProvenance | undefined {
   return (part as MeasuredPart)[provenanceKey];
+}
+
+export function isToolOutputTruncated(parts: Part[]): boolean {
+  return parts.some((part) => getToolOutputProvenance(part)?.truncated);
 }
 
 export function attachToolOutputProvenance(

@@ -33,8 +33,8 @@ public final class SshRuntimeProviderFactory implements RuntimeProviderFactory, 
         if (!settings.getHarness().isWorkspaceFilesEnabled() || broker.getSsh().getNodes().isEmpty()) {
             throw new IllegalStateException("SSH Runtime requires Workspace files and configured nodes");
         }
-        if (!"session".equals(broker.getIsolationClass()) || broker.isSessionCreateWarm()) {
-            throw new IllegalStateException("SSH Runtime requires Session isolation without Session-create warm");
+        if (!"session".equals(broker.getIsolationClass())) {
+            throw new IllegalStateException("SSH Runtime requires Session isolation");
         }
         Set<String> nodeIds = new HashSet<>();
         for (var node : broker.getSsh().getNodes()) {
@@ -50,8 +50,7 @@ public final class SshRuntimeProviderFactory implements RuntimeProviderFactory, 
                 || !broker.getWorkspaceMounts().isEmpty() || StringUtils.isNotBlank(broker.getWorkspaceCreationRoot())
                 || broker.isLocalDirectoryImportEnabled() || broker.isTrustedLocalRebootRecovery()
                 || broker.isVerifiedWorkspaceRecoveryEnabled() || broker.isOperatorRecoveryEnabled()
-                || broker.isChildWorkspacesEnabled() || broker.isChildSnapshotsEnabled()
-                || broker.isSessionWorktreesEnabled())) {
+                || broker.isChildWorkspacesEnabled() || broker.isChildSnapshotsEnabled())) {
             throw new IllegalStateException("SSH-only Runtime requires Session isolation and no Local Workspace features");
         }
         if (settings.getManagedExtensions().isEnabled()) {

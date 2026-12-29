@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # HB_* are passed inline by the heartbeat launch sites in qwen-autofix.yml (HB_ROUND/HB_CAP/HB_URL/HB_WORKDIR/HB_START_EPOCH/HB_REPO/HB_COMMENT_ID); TRUSTED_PATH comes from the launcher step's env block there.
 # Live-progress heartbeat for the autofix round status comment.
 #
 # A review-address round can run for hours (250-minute self-hosted agent

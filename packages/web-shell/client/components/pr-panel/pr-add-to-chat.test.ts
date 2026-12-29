@@ -1,0 +1,141 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  PR_CHAT_EXCERPT_MAX_CHARS,
+  formatPrAutomationReportForChat,
+  formatPrCommentForChat,
+  formatPrFileForChat,
+} from './pr-add-to-chat';
+
+describe('pr-add-to-chat formatters', () => {
+  it('formats review threads, reviews, pr_body, issue_comment, and sanitizes URLs/control chars', () => {
+    expect(
+      formatPrCommentForChat({
+        prNumber: 21419,
+        prUrl: 'https://github.com/QwenLM/qwen-code/pull/21419',
+        commentUrl:
+          'https://github.com/QwenLM/qwen-code/pull/21419#discussion_r999',
+        author: 'alice',
+        kind: 'review_thread',
+        path: 'packages/web-shell/client/App.tsx',
+        line: 42,
+        body: 'Please guard against empty cwd.\r\n\r\nSecond paragraph.',
+      }),
+    ).toBe(
+      'PR #21419 — @alice (Review · packages/web-shell/client/App.tsx:42) — https://github.com/QwenLM/qwen-code/pull/21419#discussion_r999\n> Please guard against empty cwd.\n>\n> Second paragraph.\n\n',
+    );
+
+    expect(
+      formatPrCommentForChat({
+        prNumber: 12,
+        prUrl: 'https://github.com/org/repo/pull/12',
+        author: '@bob',
+        kind: 'review',
+        state: 'CHANGES_REQUESTED',
+        body: 'Needs tests.',
+      }),
+    ).toBe(
+      'PR #12 — @bob (Review · CHANGES_REQUESTED) — https://github.com/org/repo/pull/12\n> Needs tests.\n\n',
+    );
+    expect(
+      formatPrCommentForChat({
+        prNumber: 5,
+        author: 'carol',
+        kind: 'pr_body',
+        body: 'Summary text',
+      }),
+    ).toBe('PR #5 — @carol (Description)\n> Summary text\n\n');
+    expect(
+      formatPrCommentForChat({
+        prNumber: 5,
+        author: 'dave',
+        kind: 'issue_comment',
+        path: 'src/index.ts',
+        line: null,
+        body: '   ',
+      }),
+    ).toBe('PR #5 — @dave (Comment · src/index.ts)\n\n');
+
+    expect(
+      formatPrCommentForChat({
+        prNumber: 1,
+        author: 'alice\u0007\nforged',
+        commentUrl: 'https://github.com/o/r/pull/1 extra',
+        prUrl: 'https://github.com/o/r/pull/1',
+        body: 'ok',
+      }),
+    ).toBe('PR #1 — @alice forged — https://github.com/o/r/pull/1\n> ok\n\n');
+    expect(
+      formatPrCommentForChat({
+        prNumber: 1,
+        author: 'alice',
+        commentUrl: 'javascript:alert(1)',
+        body: 'ok',
+      }),
+    ).toBe('PR #1 — @alice\n> ok\n\n');
+
+    // Surrogate-safe truncation at PR_CHAT_EXCERPT_MAX_CHARS.
+    const formatted = formatPrCommentForChat({
+      prNumber: 9,
+      author: 'eve',
+      body: `${'a'.repeat(PR_CHAT_EXCERPT_MAX_CHARS - 2)}🚀tail-text`,
+    });
+    const excerpt = formatted.split('\n')[1]!.slice(2);
+    expect(excerpt.length).toBeLessThanOrEqual(PR_CHAT_EXCERPT_MAX_CHARS);
+    expect(excerpt.endsWith('…')).toBe(true);
+    const prevCode = excerpt.charCodeAt(excerpt.length - 2);
+    expect(prevCode < 0xd800 || prevCode > 0xdbff).toBe(true);
+  });
+
+  it('formats automation reports and changed files cleanly', () => {
+    expect(
+      formatPrAutomationReportForChat({
+        prNumber: 21419,
+        prUrl: 'https://github.com/QwenLM/qwen-code/pull/21419',
+        url: 'https://github.com/QwenLM/qwen-code/pull/21419#issuecomment-555',
+        name: 'verify-pr',
+        status: 'completed',
+        verdict: 'merge-ready',
+        headSha: 'babde7e5d8fb1234',
+        isStale: true,
+        summary: 'A/B harness green.\r\nAll assertions passed.',
+      }),
+    ).toBe(
+      'PR #21419 — verify-pr (completed · merge-ready · babde7e · stale) — https://github.com/QwenLM/qwen-code/pull/21419#issuecomment-555\n> A/B harness green.\n> All assertions passed.\n\n',
+    );
+    expect(
+      formatPrAutomationReportForChat({
+        prNumber: 77,
+        name: 'ci-gate',
+        status: 'passed',
+        verdict: 'PASSED',
+        url: 'javascript:void(0)',
+      }),
+    ).toBe('PR #77 — ci-gate (passed)\n\n');
+
+    expect(
+      formatPrFileForChat({
+        prNumber: 21419,
+        path: 'packages/web-shell/client/components/messages/Markdown.tsx',
+        additions: 18,
+        deletions: 4,
+        prUrl: 'https://github.com/QwenLM/qwen-code/pull/21419',
+      }),
+    ).toBe(
+      'PR #21419 — `packages/web-shell/client/components/messages/Markdown.tsx` (+18 -4) — https://github.com/QwenLM/qwen-code/pull/21419\n\n',
+    );
+    expect(
+      formatPrFileForChat({
+        prNumber: 3,
+        path: 'docs/`quoted`.md',
+        additions: 5,
+        prUrl: 'data:text/plain,nope',
+      }),
+    ).toBe('PR #3 — ``docs/`quoted`.md`` (+5)\n\n');
+  });
+});

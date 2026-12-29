@@ -6,6 +6,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import type { Config } from '../../config/config.js';
 import { createAttachmentMessage } from '../../attachments/factory.js';
 import { StreamInterruptionAttachment } from '../../attachments/models/system-attachments.js';
 import { findEmptyAssistantCompletionError } from '../../model-request/empty-assistant-completion.js';
@@ -209,6 +210,24 @@ export function buildModelRequestErrorNotification(
     model,
     timestamp: new Date().toISOString(),
   };
+}
+
+export function getTaskGoalTelemetrySnapshot(
+  config: Config | undefined,
+  isSubagent: boolean,
+): { goal_id?: string; goal_active: boolean } {
+  if (isSubagent) return { goal_active: false };
+  try {
+    const goalManager = config?.getGoalManager();
+    if (!goalManager) return { goal_active: false };
+    const goalId = goalManager.getGoalId();
+    return {
+      ...(goalId ? { goal_id: goalId } : {}),
+      goal_active: goalManager.isGoalActive,
+    };
+  } catch {
+    return { goal_active: false };
+  }
 }
 
 /** 未投递的调用补成成对历史，再加一条请求级中断提醒。 */

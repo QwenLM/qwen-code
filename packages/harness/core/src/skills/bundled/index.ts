@@ -31,7 +31,10 @@ import { registerRunSkill } from './run.js';
 import { registerVerifySkill } from './verify.js';
 import { registerRunSkillGeneratorSkill } from './run-skill-generator.js';
 import { registerWorkflowAuthoringSkill } from './workflow-authoring.js';
-import { resolveWorktreeEnabled } from '../../config/feature-flags.js';
+import {
+  resolveWorkflowsEnabled,
+  resolveWorktreeEnabled,
+} from '../../config/feature-flags.js';
 
 export type BundledSkillRegistration = Omit<
   SkillDefinition,
@@ -63,9 +66,11 @@ export function initBundledSkills(
     registerRememberSkill(registrar, config);
     registerMemoryTypesSkill(registrar, config);
   }
-  registerLoopSkill(registrar);
+  registerLoopSkill(registrar, config?.singleShotPrint);
   registerRunSkill(registrar, config?.getDefaultShellToolName());
   registerVerifySkill(registrar, config?.getDefaultShellToolName());
   registerRunSkillGeneratorSkill(registrar, config?.getDefaultShellToolName());
-  registerWorkflowAuthoringSkill(registrar);
+  if (resolveWorkflowsEnabled()) {
+    registerWorkflowAuthoringSkill(registrar);
+  }
 }

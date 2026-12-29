@@ -30,6 +30,8 @@ interface ImportState {
   maxDepth: number;
   currentDepth: number;
   currentFile?: string; // Track the current file being processed
+  /** Optional reader for callers that retain the versions they disclose. */
+  readFile?: (filePath: string) => Promise<string>;
 }
 
 /**
@@ -434,7 +436,8 @@ export async function processImports(
 
         try {
           await fs.access(fullPath);
-          const importedContent = await fs.readFile(fullPath, 'utf-8');
+          const importedContent = await (importState.readFile?.(fullPath) ??
+            fs.readFile(fullPath, 'utf-8'));
 
           // Process the imported file
           await processFlat(
@@ -524,7 +527,8 @@ export async function processImports(
     }
     try {
       await fs.access(fullPath);
-      const fileContent = await fs.readFile(fullPath, 'utf-8');
+      const fileContent = await (importState.readFile?.(fullPath) ??
+        fs.readFile(fullPath, 'utf-8'));
       // Mark this file as processed for this import chain
       const newImportState: ImportState = {
         ...importState,

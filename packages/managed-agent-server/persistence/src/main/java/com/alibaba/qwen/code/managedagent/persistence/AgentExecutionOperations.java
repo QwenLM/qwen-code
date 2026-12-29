@@ -25,7 +25,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
-import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
@@ -53,6 +52,7 @@ final class AgentExecutionOperations {
     private final JdbcManagedWorkspaceRegistry workspaces;
     private final boolean workspaceFilesEnabled;
     private final JdbcJournalPacks packs;
+    private final TransactionTemplate transactions;
 
     AgentExecutionOperations(AgentEventJournal eventJournal,
             AgentLifecycleOperations lifecycleOperations,
@@ -64,7 +64,7 @@ final class AgentExecutionOperations {
             Clock clock,
             JdbcManagedWorkspaceRegistry workspaces,
             boolean workspaceFilesEnabled,
-            JdbcJournalPacks packs) {
+            JdbcJournalPacks packs, TransactionTemplate transactions) {
         this.eventJournal = eventJournal;
         this.lifecycleOperations = lifecycleOperations;
         this.sessionPolicies = sessionPolicies;
@@ -76,6 +76,7 @@ final class AgentExecutionOperations {
         this.workspaces = workspaces;
         this.workspaceFilesEnabled = workspaceFilesEnabled;
         this.packs = packs;
+        this.transactions = transactions;
     }
 
     // D7-2: RECOVERY_BLOCKED carries two meanings, decided by kind. For
@@ -115,38 +116,24 @@ final class AgentExecutionOperations {
             throw new ManagedAgentException(409, "compaction_revision_conflict",
                     "The Session compaction revision has changed.");
         }
-        if (sessionPolicies.hasOpenOperation(tenantId, sessionId)
-                || sessionPolicies.hasActiveTurn(tenantId, sessionId) || sessionPolicies.hasDecidableAction(session)
-                || !jdbc.queryForList("SELECT 1 FROM ma_session_record WHERE tenant_id = ? AND session_id = ?"
-                        + " AND record_kind = 'DOMAIN' AND domain IN ('hook_execution', 'history_maintenance')"
-                        + " AND settled_at IS NULL LIMIT 1", tenantId, sessionId).isEmpty()
-                || !jdbc.queryForList("SELECT 1 FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
-                        + " AND status = 'RECOVERY_BLOCKED' LIMIT 1", tenantId, sessionId).isEmpty()
-                || !jdbc.queryForList("SELECT 1 FROM ma_session_head WHERE tenant_id = ? AND session_id = ?"
-                        + " AND head_kind = 'MANAGED_SESSION' AND (state <> 'ACTIVE' OR recovery_status <> 'READY')",
-                        tenantId, sessionId).isEmpty()) {
-            throw new ManagedAgentException(409, "session_context_busy",
-                    "The Session has an active Turn, approval, Hook, recovery or context operation.");
-        }
+        ContextCompressionAdmission.requireIdleAndSafeToResume(sessionPolicies, session);
         String operationId = AgentStoreRows.publicId("op");
         long now = storeRows.lifecycleDatabaseTime();
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("operationId", operationId);
         request.put("expectedCompactionRevision", expectedCompactionRevision);
-        var model = sessionQueries.findModelSelections(tenantId, List.of(sessionId)).get(sessionId);
-        if (model != null && model.modelId() != null) {
-            request.put("modelSelection", Map.of("modelId", model.modelId(), "revision", model.revision()));
-        }
+        sessionQueries.putCompressionModelSelection(request, tenantId, actorId, sessionId);
         jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, target_kind,"
                 + " target_id, phase, request_json, idempotency_digest, tenant_id, session_id,"
                 + " operation_id, operation_kind, actor_digest, idempotency_key, request_digest, state,"
                 + " admission_stage, delivery_state, session_status_before, actor_id, available_at,"
-                + " gmt_create, gmt_modified) VALUES (?, 'SESSION', ?, 'SESSION', ?, 'PENDING', ?, ?, ?, ?, ?,"
-                + " 'CONTEXT_COMPRESSION', ?, ?, ?, 'PENDING', 'JAVA_DURABLE', 'PENDING', ?, ?, ?, ?, ?)",
+                + " gmt_create, gmt_modified, traceparent, tracestate) VALUES (?, 'SESSION', ?, 'SESSION', ?, 'PENDING', ?, ?, ?, ?, ?,"
+                + " 'CONTEXT_COMPRESSION', ?, ?, ?, 'PENDING', 'JAVA_DURABLE', 'PENDING', ?, ?, ?, ?, ?, ?, ?)",
                 ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationKey(tenantId, sessionId, OperationKind.CONTEXT_COMPRESSION, operationId)),
                 ManagedSchemaKeys.identity(sessionId), ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)), storeRows.writeJson(request),
                 ManagedSchemaKeys.key(key), tenantId, sessionId, operationId, actorDigest, key, digest,
-                session.status(), actorId, now, now, now);
+                session.status(), actorId, now, now, now,
+                storeRows.traceparent(), storeRows.tracestate());
         return new OperationAdmission(lifecycleOperations.findOperation(tenantId, sessionId, operationId).orElseThrow(), false);
     }
 
@@ -215,8 +202,6 @@ final class AgentExecutionOperations {
                 tenantId, sessionId).isEmpty()) {
             return;
         }
-        var transactions = new TransactionTemplate(
-                new DataSourceTransactionManager(jdbc.getDataSource()));
         transactions.executeWithoutResult(status -> backfillCompactionProjection(tenantId, sessionId));
     }
 
@@ -372,6 +357,11 @@ final class AgentExecutionOperations {
 
     boolean settleContextCompression(OperationRecord operation, String owner, String outcome, Long revision, String failureCode) {
         boolean failed = "failed".equals(outcome);
+        boolean withdrawDemand = failed && (!"HARNESS_ACCEPTED".equals(operation.admissionStage())
+                || "hosted_harness_capacity_unavailable".equals(failureCode));
+        if (withdrawDemand) {
+            storeRows.lockSession(operation.tenantId(), operation.sessionId());
+        }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("outcome", outcome);
         if (revision != null) {
@@ -381,20 +371,24 @@ final class AgentExecutionOperations {
                 failed ? "FAILED" : "COMPLETED", storeRows.writeJson(result), AgentStoreRows.publicId("rcpt")));
         args.add(failureCode);
         args.addAll(List.of(compressionArguments(operation, owner)));
-        return jdbc.update("UPDATE ma_operation SET state = ?, phase = ?, result_json = ?, receipt_id = ?,"
+        boolean settled = jdbc.update("UPDATE ma_operation SET state = ?, phase = ?, result_json = ?, receipt_id = ?,"
                 + " failure_code = ?, admission_stage = 'HARNESS_CONFIRMED', delivery_state = 'CONFIRMED',"
                 + " claim_owner = NULL, claim_until = NULL, completed_at = " + ManagedSchemaTime.SQL_NOW
                 + ", gmt_modified = " + ManagedSchemaTime.SQL_NOW + " WHERE" + compressionClaim(), args.toArray()) == 1;
+        if (settled && withdrawDemand) {
+            JdbcHarnessPlacementStore.withdrawDemand(jdbc, operation.tenantId(), operation.sessionId());
+        }
+        return settled;
     }
 
-    void retryContextCompressionPreparation(OperationRecord operation, String owner, long retryAt) {
+    boolean retryContextCompressionPreparation(OperationRecord operation, String owner, long retryAt) {
         List<Object> args = new ArrayList<>();
         args.add(retryAt);
         args.addAll(List.of(compressionArguments(operation, owner)));
-        jdbc.update("UPDATE ma_operation SET state = 'PENDING', admission_stage = 'JAVA_DURABLE',"
+        return jdbc.update("UPDATE ma_operation SET state = 'PENDING', admission_stage = 'JAVA_DURABLE',"
                 + " delivery_state = 'BLOCKED', available_at = ?, claim_owner = NULL, claim_until = NULL,"
                 + " gmt_modified = " + ManagedSchemaTime.SQL_NOW + " WHERE" + compressionClaim()
-                + " AND admission_stage = 'JAVA_DURABLE'", args.toArray());
+                + " AND admission_stage IN ('JAVA_DURABLE', 'HARNESS_SUBMITTED')", args.toArray()) == 1;
     }
 
     void awaitContextCompression(OperationRecord operation, String owner, boolean acceptanceKnown, String failureCode, long retryAt) {
@@ -424,25 +418,14 @@ final class AgentExecutionOperations {
             String sessionId, String operationId, String owner,
             long claimGeneration) {
         SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
-        OperationRecord operation = lifecycleOperations.findSessionOperation(tenantId, sessionId, operationId, true)
+        var locked = lifecycleOperations.findLockedSessionOperation(tenantId, sessionId, operationId)
                 .orElseThrow(() -> new IllegalStateException("Session operation is unavailable"));
+        OperationRecord operation = locked.operation();
         if (operation.kind() != OperationKind.CWD_CHANGE) {
             throw new IllegalStateException("Operation " + operationId
                     + " is not a cwd change");
         }
-        Boolean leaseLive =
-                jdbc.queryForObject(
-                        "SELECT claim_until > " + ManagedSchemaTime.SQL_NOW + " FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ? AND operation_kind IN "
-                                + AgentStoreRows.SESSION_OPERATION_KINDS
-                                + " AND target_id = ? AND tenant_id = ? AND session_id = ? AND"
-                                + " operation_id = ? FOR UPDATE",
-                        Boolean.class,
-                        ManagedSchemaKeys.identity(sessionId),
-                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
-                        tenantId,
-                        sessionId,
-                        operationId);
-        if (!Boolean.TRUE.equals(leaseLive)
+        if (!locked.leaseLive()
                 || !"RUNNING".equals(operation.state())
                 || !"LEASED".equals(operation.deliveryState())
                 || !owner.equals(operation.leaseOwner())
@@ -636,8 +619,8 @@ final class AgentExecutionOperations {
                     + " idempotency_digest, tenant_id, session_id, operation_id, operation_kind,"
                     + " actor_digest, idempotency_key, request_digest, state, admission_stage,"
                     + " delivery_state, session_status_before, task_id, available_at, gmt_create,"
-                    + " gmt_modified) VALUES (?, 'SESSION', ?, 'SESSION', ?, 'PENDING', ?, ?, ?, ?, ?, ?,"
-                    + " ?, ?, ?, 'PENDING', 'JAVA_DURABLE', 'PENDING', ?, ?, ?, ?, ?)",
+                    + " gmt_modified, traceparent, tracestate) VALUES (?, 'SESSION', ?, 'SESSION', ?, 'PENDING', ?, ?, ?, ?, ?, ?,"
+                    + " ?, ?, ?, 'PENDING', 'JAVA_DURABLE', 'PENDING', ?, ?, ?, ?, ?, ?, ?)",
                 ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationKey(tenantId, sessionId, OperationKind.TASK_CANCEL, operationId)),
                 ManagedSchemaKeys.identity(sessionId),
                 ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
@@ -664,23 +647,22 @@ final class AgentExecutionOperations {
                 taskId,
                 now,
                 now,
-                now);
+                now,
+                storeRows.traceparent(), storeRows.tracestate());
         return new OperationAdmission(lifecycleOperations.findOperation(tenantId, sessionId,
                 operationId).orElseThrow(), false);
     }
 
     List<OperationTarget> findDeliverableTaskCancels(int limit) {
-        long now = storeRows.lifecycleDatabaseTime();
         List<OperationTarget> targets =
                 new ArrayList<>(
                         jdbc.query(
                                 "SELECT tenant_id, session_id, operation_id FROM ma_operation WHERE"
                                     + " operation_kind = 'TASK_CANCEL' AND state IN ('PENDING',"
                                     + " 'RUNNING') AND delivery_state = 'PENDING' AND available_at"
-                                    + " <= ? ORDER BY available_at"
+                                    + " <= " + ManagedSchemaTime.SQL_NOW + " ORDER BY available_at"
                                     + " LIMIT ?",
                                 lifecycleOperations.operationTargetMapper,
-                                now,
                                 limit));
         if (targets.size() < limit) {
             targets.addAll(jdbc.query(
@@ -696,12 +678,12 @@ final class AgentExecutionOperations {
         return jdbc.query(
                 "SELECT tenant_id, session_id, operation_id, operation_kind FROM ma_operation"
                     + " WHERE operation_kind IN " + ACCEPTANCE_UNKNOWN_KINDS + " AND state ="
-                    + " 'RECOVERY_BLOCKED' AND available_at <= ? AND delivery_state = 'BLOCKED'"
-                    + " ORDER BY available_at LIMIT ?",
+                    + " 'RECOVERY_BLOCKED' AND available_at <= " + ManagedSchemaTime.SQL_NOW
+                    + " AND delivery_state = 'BLOCKED' ORDER BY available_at LIMIT ?",
                 (result, row) -> new ParkedOperation(result.getString("tenant_id"),
                         result.getString("session_id"), result.getString("operation_id"),
                         result.getString("operation_kind")),
-                storeRows.lifecycleDatabaseTime(), limit);
+                limit);
     }
 
     boolean settleParkedOperation(ParkedOperation parked, AcceptanceVerdict verdict, long retryAt) {

@@ -67,6 +67,7 @@ import {
   resolve,
   sep,
 } from 'node:path';
+import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
 import { baseWorktreePath, REVIEW_TMP_DIR } from './lib/paths.js';
 import {
@@ -918,7 +919,7 @@ function untrackedInventory(tree: string): Record<string, BuiltTreeStat> {
   }
   const insideAnyRoot = (target: string): boolean => {
     const rel = relative(treeRoot, target);
-    return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+    return rel !== '' && isContainedRelative(rel);
   };
   /**
    * Does this link's target lie outside the tree?
@@ -1210,7 +1211,7 @@ function unfencedResolutionAncestor(tree: string): string | null {
   let dir = dirname(resolved);
   for (;;) {
     const rel = relative(mountRoot, dir);
-    if (rel !== '' && (rel.startsWith('..') || isAbsolute(rel))) return null;
+    if (!isContainedRelative(rel)) return null;
     // An ENCLOSING review worktree — any `review-pr-<n>` directory above the
     // tree inside the outermost mount — is skipped. The nearest one is the
     // checkout the inner review was launched from, and its `node_modules` is

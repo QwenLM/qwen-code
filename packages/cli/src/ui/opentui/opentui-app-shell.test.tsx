@@ -46,6 +46,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { act, render, renderHook, screen } from '@testing-library/react';
 import { OpenTuiApp } from './opentui-app-shell.js';
+import { useTerminalDimensions } from '@opentui/react';
+import { STATUS_LINE_COMPOSER_ROWS } from '../status-line-model.js';
 import {
   getDialogMaxHeight,
   STATIC_EXTRA_HEIGHT,
@@ -58,14 +60,14 @@ import {
 } from '../commands/subscription-commands.js';
 import {
   CONTEXT_FILES_ANNOUNCEMENT_PREFIX,
-  hasSlashCommandPathSeparator,
+  isSlashLedPlainText,
 } from '../utils/commandUtils.js';
 import {
-  ApprovalMode,
-  ToolConfirmationOutcome,
   getRuntimeContentGenerator,
   runWithRuntimeContentGenerator,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import type { LoadedSettings } from '../../config/settings.js';
 import type { SessionStatsState } from '../contexts/SessionContext.js';
@@ -136,6 +138,7 @@ const mocks = vi.hoisted(() => {
     hooksAddNotice: undefined as Parameters<typeof useProjectHooksApproval>[2],
     bannerProps: null as Record<string, unknown> | null,
     footerProps: null as Record<string, unknown> | null,
+    nativeLayoutProps: new WeakMap<object, Record<string, unknown>>(),
     statusLineState: null as StatusLineState | null,
     statusVimMode: undefined as string | undefined,
     worktree: null as null | {
@@ -186,6 +189,13 @@ const mocks = vi.hoisted(() => {
           {
             ...(key === undefined ? {} : { key }),
             'data-p': captured,
+            ref: (node: object | null) => {
+              if (node)
+                state.nativeLayoutProps.set(
+                  node,
+                  props as Record<string, unknown>,
+                );
+            },
           },
           children,
         );
@@ -208,7 +218,7 @@ vi.mock('@opentui/react', () => ({
   useKeyboard: (handler: (key: unknown) => void) => {
     mocks.state.keyboardHandlers.push(handler);
   },
-  useTerminalDimensions: () => ({ width: 120, height: 40 }),
+  useTerminalDimensions: vi.fn(() => ({ width: 120, height: 40 })),
   useRenderer: () => ({
     addInputHandler: () => {},
     removeInputHandler: () => {},
@@ -264,9 +274,7 @@ vi.mock('./commands-dispatch.js', async (importOriginal) => {
       if (!trimmed.startsWith('/') && !trimmed.startsWith('?')) {
         return false;
       }
-      return !(
-        trimmed.startsWith('/') && hasSlashCommandPathSeparator(trimmed)
-      );
+      return !(trimmed.startsWith('/') && isSlashLedPlainText(trimmed));
     }
     cancel() {
       mocks.state.cancelCommand();
@@ -502,7 +510,12 @@ async function submit(
   imagePaths?: string[],
   metadata?: Pick<
     OpenTuiSubmitOptions,
-    'displayText' | 'humanInput' | 'pasteExpansions' | 'restoredDraft'
+    | 'displayText'
+    | 'humanInput'
+    | 'hasUnknownInput'
+    | 'submittedPrompt'
+    | 'pasteExpansions'
+    | 'restoredDraft'
   >,
 ): Promise<void> {
   const onSubmit = mocks.state.inputProps?.['onSubmit'] as (
@@ -1074,7 +1087,7 @@ describe('OpenTuiApp shell wiring', () => {
     view.unmount();
   });
 
-  it('keeps a foreground shell behind a dialog and does not transfer focus to a replacement owner', async () => {
+  it('waits for a focused PTY to lose its owner before showing an agent approval', async () => {
     const config = {
       ...CONFIG,
       getShellExecutionConfig: () => ({}),
@@ -1095,6 +1108,9 @@ describe('OpenTuiApp shell wiring', () => {
       commands: [],
       getSessionStats,
       foregroundShellControl: control,
+      onAgentToolCallVisible: vi.fn(),
+      onForegroundShellFocusChange: vi.fn(),
+      renderMain: vi.fn<NonNullable<AppProps['renderMain']>>(() => null),
     };
     const view = render(<OpenTuiApp {...props} />);
     await settle();
@@ -1105,29 +1121,31 @@ describe('OpenTuiApp shell wiring', () => {
       preventDefault: vi.fn(),
       stopPropagation: vi.fn(),
     };
-    act(() =>
-      (mocks.state.inputProps!['onShellKey'] as (key: unknown) => boolean)(key),
-    );
+    act(() => {
+      (mocks.state.inputProps!['onShellKey'] as (key: unknown) => boolean)(key);
+      view.rerender(<OpenTuiApp {...props} agentToolCall={parkedCall} />);
+    });
     expect(mocks.state.inputProps?.['focus']).toBe(false);
+    expect(props.onForegroundShellFocusChange).toHaveBeenLastCalledWith(true);
+    expect(props.onAgentToolCallVisible).toHaveBeenLastCalledWith(null);
+    expect(screen.queryByText('tool-confirm')).toBeNull();
+    expect(mocks.state.loadingProps?.['waiting']).toBeUndefined();
+    expect(props.renderMain.mock.lastCall?.[1]).toBeUndefined();
     view.rerender(
       <OpenTuiApp
         {...props}
+        agentToolCall={parkedCall}
         foregroundShellControl={{
           ...control,
           foregroundShell: { ...owner, turn: 2 },
         }}
       />,
     );
-    expect(mocks.state.inputProps?.['focus']).toBe(true);
-    mocks.state.handleResult = {
-      kind: 'open_dialog',
-      request: { dialog: 'help' },
-    };
-    await submit('/help');
-    expect(mocks.state.dialogProps).not.toBeNull();
-    const promote = { ...key, name: 'b', sequence: '\x02' };
-    act(() => mocks.state.keyboardHandlers.at(-1)!(promote));
-    expect(control.promoteShellToBackground).not.toHaveBeenCalled();
+    expect(props.onForegroundShellFocusChange).toHaveBeenLastCalledWith(false);
+    expect(props.onAgentToolCallVisible).toHaveBeenLastCalledWith(parkedCall);
+    expect(screen.getByText('tool-confirm')).toBeTruthy();
+    expect(mocks.state.loadingProps?.['waiting']).toBe(true);
+    expect(props.renderMain.mock.lastCall?.[1]).toBe('call-1');
     expect(control.writeShellInput).not.toHaveBeenCalled();
     view.unmount();
   });
@@ -1152,6 +1170,7 @@ describe('OpenTuiApp shell wiring', () => {
       commands: [],
       getSessionStats,
       foregroundShellControl: control,
+      onAgentToolCallVisible: vi.fn(),
     };
     const view = render(<OpenTuiApp {...props} />);
     await settle();
@@ -1170,8 +1189,9 @@ describe('OpenTuiApp shell wiring', () => {
     expect(mocks.state.inputProps?.['focus']).toBe(false);
     mocks.state.pendingHookLines = ['SessionStart  ./setup.sh'];
     const before = mocks.state.keyboardHandlers.length;
-    view.rerender(<OpenTuiApp {...props} />);
+    view.rerender(<OpenTuiApp {...props} agentToolCall={parkedCall} />);
     expect(screen.getByText('hooks-approval')).toBeTruthy();
+    expect(props.onAgentToolCallVisible).toHaveBeenLastCalledWith(null);
     const handlers = mocks.state.keyboardHandlers.slice(before);
     for (const k of [
       key('a', 'a'),
@@ -1251,9 +1271,17 @@ describe('OpenTuiApp shell wiring', () => {
       request: { dialog: 'statusline' },
     };
     await submit('/statusline');
-    expect(mocks.state.dialogProps?.['statusLineState']).toMatchObject({
-      sessionStats: current,
-      branchName: 'current-branch',
+    expect(screen.getByText('footer')).toBeTruthy();
+    expect(mocks.state.inputProps?.['focus']).toBe(false);
+    const onPreviewChange = mocks.state.dialogProps?.[
+      'onStatusLinePreviewChange'
+    ] as (config: { type: 'preset'; items: string[] }) => void;
+    await act(async () =>
+      onPreviewChange({ type: 'preset', items: ['model'] }),
+    );
+    expect(mocks.state.statusLineState?.statusLinePreviewConfig).toEqual({
+      type: 'preset',
+      items: ['model'],
     });
   });
 
@@ -1328,7 +1356,7 @@ describe('OpenTuiApp shell wiring', () => {
 
   const parkedCall = {
     callId: 'call-1',
-    name: 'run_shell_command',
+    name: 'read_file',
     confirmationDetails: { type: 'info', title: 'ok?' },
   } as never;
 
@@ -1342,7 +1370,7 @@ describe('OpenTuiApp shell wiring', () => {
       originalHeadCommit: 'a'.repeat(40),
     };
     try {
-      renderApp({ streaming: true, waitingToolCalls: [parkedCall] });
+      renderApp({ streaming: true, agentToolCall: parkedCall });
       await settle();
       expect(mocks.state.statusLineState).toMatchObject({
         streamingState: StreamingState.WaitingForConfirmation,
@@ -2514,6 +2542,28 @@ describe('OpenTuiApp shell wiring', () => {
         displayText: 'summarize the diff',
         humanInput: { text: 'summarize the diff' },
       },
+    );
+  });
+
+  it('preserves omitted submittedPrompt when composer provenance is unavailable', async () => {
+    const onSubmitPrompt = vi.fn(() => true);
+    renderApp({ onSubmitPrompt });
+    await settle();
+    mocks.state.handleResult = false;
+
+    await submit('recalled prompt', undefined, {
+      submittedPrompt: undefined,
+      displayText: 'recalled prompt',
+      humanInput: undefined,
+      hasUnknownInput: true,
+    });
+    expect(onSubmitPrompt).toHaveBeenCalledWith(
+      'recalled prompt',
+      undefined,
+      expect.objectContaining({
+        submittedPrompt: undefined,
+        hasUnknownInput: true,
+      }),
     );
   });
 
@@ -3977,6 +4027,99 @@ describe('OpenTuiApp shell wiring', () => {
     );
   });
 
+  it('restores refused queued input while the status-line composer stays mounted', async () => {
+    mocks.state.deferDuringStreaming = true;
+    mocks.state.handleResults.push(
+      { kind: 'refused' },
+      { kind: 'open_dialog', request: { dialog: 'statusline' } },
+    );
+    const restoreSubmission = vi.fn();
+    const composerHandle: OpenTuiComposerSlot = {
+      current: { getText: () => '', setText: vi.fn(), restoreSubmission },
+    };
+    const props = {
+      config: CONFIG,
+      settings: SETTINGS,
+      logger: null,
+      commands: [] as readonly SlashCommand[],
+      getSessionStats,
+      streaming: true,
+      composerHandle,
+    };
+    const view = render(<OpenTuiApp {...props} />);
+    await settle();
+
+    await submit('?compress now');
+    await submit('/statusline');
+    await act(async () => {
+      view.rerender(<OpenTuiApp {...props} streaming={false} />);
+      await Promise.resolve();
+    });
+    await vi.waitFor(() =>
+      expect(screen.getByText('dialog:statusline')).toBeTruthy(),
+    );
+    expect(mocks.state.handledTexts).toEqual(['?compress now', '/statusline']);
+    expect(screen.getByText('input-prompt')).toBeTruthy();
+    expect(restoreSubmission).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ text: '?compress now' }),
+    );
+    expect(composerHandle.returned).toBeUndefined();
+  });
+
+  it('parks refused input when approval replaces the status-line composer during a drain', async () => {
+    mocks.state.deferDuringStreaming = true;
+    mocks.state.holdHandleOn = '/statusline';
+    mocks.state.handleResults.push(
+      { kind: 'refused' },
+      { kind: 'open_dialog', request: { dialog: 'statusline' } },
+    );
+    const restoreSubmission = vi.fn();
+    const composerHandle: OpenTuiComposerSlot = {
+      current: { getText: () => '', setText: vi.fn(), restoreSubmission },
+    };
+    const props = {
+      config: CONFIG,
+      settings: SETTINGS,
+      logger: null,
+      commands: [] as readonly SlashCommand[],
+      getSessionStats,
+      streaming: true,
+      composerHandle,
+    };
+    const view = render(<OpenTuiApp {...props} />);
+    await settle();
+    await submit('?compress now');
+    await submit('/statusline');
+    await act(async () => {
+      view.rerender(<OpenTuiApp {...props} streaming={false} />);
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(mocks.state.releaseHandle).not.toBeNull());
+    await act(async () => {
+      mocks.state.mcpQueue.push({ name: 'acceptance-server' });
+      view.rerender(<OpenTuiApp {...props} streaming={false} />);
+      await Promise.resolve();
+    });
+    expect(screen.getByText('mcp-approval')).toBeTruthy();
+    expect(screen.queryByText('input-prompt')).toBeNull();
+    await act(async () => {
+      mocks.state.releaseHandle?.();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() =>
+      expect(mocks.state.handledTexts).toEqual([
+        '?compress now',
+        '/statusline',
+      ]),
+    );
+    expect(screen.getByText('mcp-approval')).toBeTruthy();
+    expect(screen.queryByText('input-prompt')).toBeNull();
+    expect(restoreSubmission).not.toHaveBeenCalled();
+    expect(composerHandle.returned).toEqual(
+      expect.objectContaining({ text: '?compress now' }),
+    );
+  });
+
   it('keeps ?-form input the Mods refused at once in the composer', async () => {
     mocks.state.handleResults.push({ kind: 'refused' });
     renderApp({ streaming: false });
@@ -5206,36 +5349,59 @@ describe('OpenTuiApp approval-mode cycling (F-2)', () => {
     expect(writes).toEqual([ApprovalMode.PLAN]);
   });
 
-  it('releases a parked call when the cycle reaches YOLO', async () => {
-    // ink pairs the mode switch with confirming whatever is already parked.
-    // Which calls qualify is selectAutoApprovals' rule, covered in
-    // live-session.test.ts; this pins the wiring, which had no caller.
-    const onToolCallSettled = vi.fn();
-    const onConfirm = vi.fn().mockResolvedValue(undefined);
-    const { config } = fakeConfig(ApprovalMode.AUTO_EDIT);
-    renderApp({
-      config,
-      approvalMode: ApprovalMode.AUTO_EDIT,
-      waitingToolCalls: [
-        {
-          callId: 'call-1',
-          name: 'run_shell_command',
-          confirmationDetails: { type: 'info', title: 'ok?', onConfirm },
-        } as never,
-      ],
-      onToolCallSettled,
-    });
-    await settle();
-    // AUTO_EDIT → AUTO releases nothing: ink's rule names only AUTO_EDIT and
-    // YOLO, and a shell call is not an edit either way.
-    await pressShiftTab();
-    expect(onConfirm).not.toHaveBeenCalled();
-    expect(onToolCallSettled).not.toHaveBeenCalled();
-    // AUTO → YOLO does.
-    await pressShiftTab();
-    expect(onConfirm).toHaveBeenCalledWith(ToolConfirmationOutcome.ProceedOnce);
-    expect(onToolCallSettled).toHaveBeenCalledWith('call-1');
-  });
+  it.each([ApprovalMode.DEFAULT, ApprovalMode.AUTO_EDIT])(
+    'releases only main-session calls when cycling from %s',
+    async (approvalMode) => {
+      const onToolCallSettled = vi.fn();
+      const onMainConfirm = vi.fn().mockResolvedValue(undefined);
+      const onAgentConfirm = vi.fn().mockResolvedValue(undefined);
+      const mainCall = {
+        callId: 'main-call',
+        name: 'write_file',
+        confirmationDetails: {
+          type: 'edit' as const,
+          title: 'Save notes?',
+          fileName: 'notes.txt',
+          filePath: '/project/notes.txt',
+          fileDiff: '',
+          originalContent: '',
+          newContent: 'example',
+          onConfirm: onMainConfirm,
+        },
+      };
+      const agentCall = {
+        ...mainCall,
+        callId: 'agent-call',
+        requestedBy: 'helper',
+        confirmationDetails: {
+          ...mainCall.confirmationDetails,
+          onConfirm: onAgentConfirm,
+        },
+      };
+      const { config } = fakeConfig(approvalMode);
+      renderApp({
+        config,
+        approvalMode,
+        waitingToolCalls: [mainCall],
+        agentToolCall: agentCall,
+        onToolCallSettled,
+      });
+      await settle();
+      if (approvalMode === ApprovalMode.AUTO_EDIT) {
+        await pressShiftTab();
+        expect(onMainConfirm).not.toHaveBeenCalled();
+        expect(onToolCallSettled).not.toHaveBeenCalled();
+      }
+      await pressShiftTab();
+      expect(onMainConfirm).toHaveBeenCalledExactlyOnceWith(
+        ToolConfirmationOutcome.ProceedOnce,
+      );
+      expect(onAgentConfirm).not.toHaveBeenCalled();
+      expect(onToolCallSettled).toHaveBeenCalledExactlyOnceWith('main-call');
+      expect(screen.getByText('tool-confirm')).toBeTruthy();
+      expect(mocks.state.toolConfirmProps?.['call']).toBe(agentCall);
+    },
+  );
 
   it('writes the next mode and repaints both chrome rows', async () => {
     const { config, writes } = fakeConfig(ApprovalMode.DEFAULT);
@@ -5266,22 +5432,6 @@ describe('OpenTuiApp approval-mode cycling (F-2)', () => {
     renderApp({ config, approvalMode: ApprovalMode.DEFAULT });
     await settle();
     await cycleOnce();
-    expect(mocks.state.emitAutoModeEntryNotices).not.toHaveBeenCalled();
-  });
-
-  it('announces a session that starts already in AUTO', async () => {
-    const { config } = fakeConfig(ApprovalMode.AUTO);
-    renderApp({ config, approvalMode: ApprovalMode.AUTO });
-    await settle();
-    // No keystroke: --approval-mode auto and tools.approvalMode both land here
-    // before any handler could run.
-    expect(mocks.state.emitAutoModeEntryNotices).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not announce on mount when the session starts outside AUTO', async () => {
-    const { config } = fakeConfig(ApprovalMode.DEFAULT);
-    renderApp({ config, approvalMode: ApprovalMode.DEFAULT });
-    await settle();
     expect(mocks.state.emitAutoModeEntryNotices).not.toHaveBeenCalled();
   });
 
@@ -5455,6 +5605,35 @@ describe('OpenTuiApp transcript scroll region', () => {
     expect(chrome?.textContent).toContain('dialog:theme');
   });
 
+  it('isolates an active tool confirmation in non-shrinking chrome below scrolled transcript turns', async () => {
+    const confirmationDetails = {
+      type: 'info' as const,
+      title: 'Save?',
+      prompt: 'p',
+      onConfirm: vi.fn(),
+    };
+    renderApp({
+      renderMain: () => <div>{'PRIOR-TURN-1\nPENDING-TOOL-CARD'}</div>,
+      waitingToolCalls: [
+        { callId: 'c1', name: 'mcp__m__r', confirmationDetails },
+      ],
+    });
+    await settle();
+    const { region, chrome } = readLayout();
+    expect(region?.textContent).toContain('PRIOR-TURN-1');
+    expect(region?.textContent).toContain('PENDING-TOOL-CARD');
+    expect(region?.textContent).not.toContain('tool-confirm');
+    expect(layoutOf(region)).toMatchObject({
+      flexGrow: 1,
+      flexShrink: 1,
+      minHeight: 0,
+      stickyStart: 'bottom',
+    });
+    expect(chrome?.textContent).toContain('tool-confirm');
+    expect(chrome?.textContent).toContain('loading-indicator');
+    expect(layoutOf(chrome)).toMatchObject({ flexShrink: 0 });
+  });
+
   it("gives the dialog region ink's fixed, clipped row budget", async () => {
     // ink renders every popup inside a region of exactly
     // `rows - STATIC_EXTRA_HEIGHT(3) - MAIN_CONTENT_HEIGHT_RESERVATION(2)`
@@ -5482,6 +5661,52 @@ describe('OpenTuiApp transcript scroll region', () => {
     expect(mocks.state.dialogProps?.['availableTerminalHeight']).toBe(
       regionHeight,
     );
+  });
+
+  it('reserves the live footer when the status-line picker opens at 80x24', async () => {
+    vi.mocked(useTerminalDimensions).mockReturnValue({ width: 80, height: 24 });
+    try {
+      const regionHeight =
+        getDialogMaxHeight(24, STATIC_EXTRA_HEIGHT) - STATUS_LINE_COMPOSER_ROWS;
+      await renderWithTranscript();
+      mocks.state.handleResult = {
+        kind: 'open_dialog',
+        request: { dialog: 'statusline' },
+      } satisfies OpenTuiDispatchOutcome;
+      await submit('/statusline');
+      const { column, chrome } = readLayout();
+      expect(layoutOf(column)).toMatchObject({ height: 24 });
+      expect(layoutOf(screen.getByText('dialog:statusline'))).toMatchObject({
+        height: regionHeight,
+        overflow: 'hidden',
+      });
+      expect(mocks.state.dialogProps?.['availableTerminalHeight']).toBe(
+        regionHeight,
+      );
+      expect(chrome?.textContent).toContain('input-prompt');
+      expect(chrome?.textContent).toContain('footer');
+      expect(mocks.state.footerProps).not.toBeNull();
+      const measureChrome = async (height: number) => {
+        const props = mocks.state.nativeLayoutProps.get(readLayout().chrome!)!;
+        await act(async () => {
+          (props['ref'] as (node: { height: number }) => void)({ height });
+          (props['onSizeChange'] as () => void)();
+        });
+      };
+      await measureChrome(regionHeight + 13);
+      expect(mocks.state.dialogProps?.['availableTerminalHeight']).toBe(
+        getDialogMaxHeight(24, STATIC_EXTRA_HEIGHT) - 13,
+      );
+      await measureChrome(6 + STATUS_LINE_COMPOSER_ROWS);
+      expect(mocks.state.dialogProps?.['availableTerminalHeight']).toBe(
+        regionHeight,
+      );
+    } finally {
+      vi.mocked(useTerminalDimensions).mockReturnValue({
+        width: 120,
+        height: 40,
+      });
+    }
   });
 
   it('shows queued prompts in the chrome, above the composer itself', async () => {

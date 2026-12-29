@@ -8,6 +8,7 @@ import { appendFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { platform, homedir } from 'node:os';
 import { dirname, join, normalize } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { CLI_DISPLAY_NAME } from '../../brand.js';
 import {
   CommandKind,
@@ -146,16 +147,17 @@ function openInBrowser(filePath: string): void {
     command = 'open';
     args = [filePath];
   } else if (os === 'win32') {
-    command = 'cmd';
-    args = ['/c', 'start', '', filePath];
+    command = 'rundll32.exe';
+    args = ['url,OpenURL', pathToFileURL(filePath, { windows: true }).href];
   } else {
     command = 'xdg-open';
     args = [filePath];
   }
 
   const child = spawn(command, args, {
-    detached: true,
+    detached: os !== 'win32',
     stdio: 'ignore',
+    windowsHide: true,
   });
   child.unref();
 }

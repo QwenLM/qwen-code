@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  getCodeModeResultProjection,
+  runWithCodeModeFields,
+} from '@qwen-code/qwen-code-core/code-mode/tool-call-runtime.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createLiveTaskTools,
@@ -34,6 +38,43 @@ describe('createLiveTaskTools', () => {
     expect(JSON.parse(String(result.llmContent))).toEqual({
       name: 'list_threads',
       params: { limit: 3 },
+    });
+  });
+
+  it('passes a listed thread ID into a read and preserves the Direct receipt', async () => {
+    const execute = vi.fn(
+      async (name: string, args: Record<string, unknown>) =>
+        name === 'list_threads'
+          ? { threads: [{ id: 'task-1', hostId: 'local' }], pinnedThreads: [] }
+          : {
+              thread: { id: args['threadId'] },
+              page: { hasMore: false },
+              turns: [],
+            },
+    );
+    const tools = createLiveTaskTools(execute);
+    const list = tools.find((tool) => tool.name === 'list_threads')!;
+    const signal = new AbortController().signal;
+    const direct = await list.build({}).execute(signal);
+    const nested = await runWithCodeModeFields(() =>
+      list.build({}).execute(signal),
+    );
+    expect(nested.llmContent).toEqual(direct.llmContent);
+    expect(nested.returnDisplay).toEqual(direct.returnDisplay);
+    const result = getCodeModeResultProjection(nested)!(
+      String(nested.llmContent),
+    );
+    const { data } = result as typeof result & {
+      data: { threads: Array<{ id: string; hostId: string }> };
+    };
+    const first = data.threads[0]!;
+    await tools
+      .find((tool) => tool.name === 'read_thread')!
+      .build({ threadId: first.id, hostId: first.hostId })
+      .execute(signal);
+    expect(execute).toHaveBeenLastCalledWith('read_thread', {
+      threadId: 'task-1',
+      hostId: 'local',
     });
   });
 

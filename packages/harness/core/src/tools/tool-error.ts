@@ -81,6 +81,13 @@ export enum ToolErrorType {
   IMAGE_GEN_CONTENT_SAFETY_REJECTED = 'image_gen_content_safety_rejected',
   IMAGE_GEN_INVALID_RESPONSE = 'image_gen_invalid_response',
   IMAGE_GEN_SESSION_CONTEXT_INVALID = 'image_gen_session_context_invalid',
+  IMAGE_MODEL_FAILED = 'image_model_failed',
+
+  // ImageUnderstand-specific Errors
+  IMAGE_UNDERSTAND_FAILED = 'image_understand_failed',
+  IMAGE_UNDERSTAND_VISION_UNSUPPORTED = 'image_understand_vision_unsupported',
+  IMAGE_UNDERSTAND_ROUTE_REJECTED = 'image_understand_route_rejected',
+  IMAGE_UNDERSTAND_INVALID_RESPONSE = 'image_understand_invalid_response',
 
   // VideoGen-specific Errors
   VIDEO_GEN_FAILED = 'video_gen_failed',

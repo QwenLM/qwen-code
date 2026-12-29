@@ -104,6 +104,24 @@ function toRawSpan(row: TrajectoryRow): RawSpan | 'dropped' | undefined {
       error: status === 'error' || status === 'failed',
     };
   }
+  if (row.kind === 'phase') {
+    const { startedAt, durationMs } = row.timing;
+    if (
+      !Number.isFinite(startedAt) ||
+      startedAt <= 0 ||
+      !Number.isFinite(durationMs) ||
+      durationMs < 0
+    ) {
+      return undefined;
+    }
+    return {
+      row,
+      lane: 0,
+      start: startedAt,
+      durationMs,
+      error: row.status === 'failed',
+    };
+  }
   return undefined;
 }
 

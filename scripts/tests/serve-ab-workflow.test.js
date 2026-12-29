@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
-import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '../../packages/serve/src/support/test-utils/permission-bits.js';
 
 const workflow = readFileSync('.github/workflows/serve-ab.yml', 'utf8');
 
@@ -163,6 +163,21 @@ describe('serve-ab pre-checkout workspace wipe', () => {
   // recur.
   it('keeps a job timeout with headroom for two full build cycles', () => {
     expect(job['timeout-minutes']).toBeGreaterThanOrEqual(60);
+  });
+
+  it('skips install-time prepare and builds each revision once before driving it', () => {
+    for (const name of [
+      'Build + drive the PR head',
+      'Build + drive the PR base',
+    ]) {
+      const step = steps.find((stepItem) => stepItem.name === name);
+      expect(step?.env?.QWEN_SKIP_PREPARE).toBe('1');
+      const builds = [...step.run.matchAll(/\bnpm run build(?=\s|$)/g)];
+      expect(builds).toHaveLength(1);
+      expect(step.run.indexOf('serve-ab-drive.mjs')).toBeGreaterThan(
+        builds[0].index,
+      );
+    }
   });
 
   it('carries the full checkout-heal guard (#9220, #9265)', () => {

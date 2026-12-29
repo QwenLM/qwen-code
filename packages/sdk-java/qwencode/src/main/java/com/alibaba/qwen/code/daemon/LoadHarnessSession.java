@@ -25,10 +25,12 @@ public final class LoadHarnessSession {
     private List<Map<String, Object>> mcpServers;
     private Map<String, Object> hookCatalog;
     private int publicChildAgentsVersion;
+    private boolean externalPackageChildren;
     private Map<String, Object> publicChildModelRoute;
     private Map<String, Object> publicChildExtensionAgent;
     private boolean stopMessages;
     private boolean foregroundOnly;
+    private boolean askUserQuestionEnabled = true;
     private String recoveryCleanupPromptId;
     private String cancellationPromptId;
 
@@ -83,6 +85,11 @@ public final class LoadHarnessSession {
             throw new IllegalArgumentException("Invalid public child agents version");
         }
         this.publicChildAgentsVersion = value;
+        return this;
+    }
+
+    public LoadHarnessSession withExternalPackageChildren(boolean value) {
+        this.externalPackageChildren = value;
         return this;
     }
 
@@ -160,9 +167,11 @@ public final class LoadHarnessSession {
         copy.childSnapshots = value && snapshots;
         copy.stopMessages = stopMessages;
         copy.foregroundOnly = foregroundOnly;
+        copy.askUserQuestionEnabled = askUserQuestionEnabled;
         copy.recoveryCleanupPromptId = recoveryCleanupPromptId;
         copy.cancellationPromptId = cancellationPromptId;
         copy.publicChildAgentsVersion = publicChildAgentsVersion;
+        copy.externalPackageChildren = externalPackageChildren;
         copy.publicChildModelRoute = publicChildModelRoute;
         copy.publicChildExtensionAgent = publicChildExtensionAgent;
         return copy;
@@ -187,9 +196,40 @@ public final class LoadHarnessSession {
         copy.childSnapshots = childSnapshots;
         copy.stopMessages = stopMessages;
         copy.foregroundOnly = value;
+        copy.askUserQuestionEnabled = askUserQuestionEnabled;
         copy.recoveryCleanupPromptId = recoveryCleanupPromptId;
         copy.cancellationPromptId = cancellationPromptId;
         copy.publicChildAgentsVersion = publicChildAgentsVersion;
+        copy.externalPackageChildren = externalPackageChildren;
+        copy.publicChildModelRoute = publicChildModelRoute;
+        copy.publicChildExtensionAgent = publicChildExtensionAgent;
+        return copy;
+    }
+
+    /** Restates the immutable per-Session ask_user_question opt-out on attachment. */
+    public LoadHarnessSession withAskUserQuestionEnabled(boolean value) {
+        LoadHarnessSession copy = new LoadHarnessSession(harnessSessionId, managedSessionStore,
+                passiveManagedRuntimeRecovery, toolProfile, driveRuntimeRecovery, cancellationTakeover,
+                suppressChildAgents);
+        copy.harnessPlacement = harnessPlacement;
+        copy.agentDefinition = agentDefinition;
+        copy.modelConfigDigest = modelConfigDigest;
+        copy.memoryStoreId = memoryStoreId;
+        copy.sessionSkillsRef = sessionSkillsRef;
+        copy.initialSelection = initialSelection;
+        copy.mcpServers = mcpServers;
+        copy.hookCatalog = hookCatalog;
+        copy.lifecycleAuthority = lifecycleAuthority;
+        copy.lifecycleProtocolVersion = lifecycleProtocolVersion;
+        copy.childWorkspaces = childWorkspaces;
+        copy.childSnapshots = childSnapshots;
+        copy.stopMessages = stopMessages;
+        copy.foregroundOnly = foregroundOnly;
+        copy.askUserQuestionEnabled = value;
+        copy.recoveryCleanupPromptId = recoveryCleanupPromptId;
+        copy.cancellationPromptId = cancellationPromptId;
+        copy.publicChildAgentsVersion = publicChildAgentsVersion;
+        copy.externalPackageChildren = externalPackageChildren;
         copy.publicChildModelRoute = publicChildModelRoute;
         copy.publicChildExtensionAgent = publicChildExtensionAgent;
         return copy;
@@ -226,9 +266,11 @@ public final class LoadHarnessSession {
         copy.childSnapshots = childSnapshots;
         copy.stopMessages = stopMessages;
         copy.foregroundOnly = foregroundOnly;
+        copy.askUserQuestionEnabled = askUserQuestionEnabled;
         copy.recoveryCleanupPromptId = recoveryCleanupPromptId;
         copy.cancellationPromptId = cancellationPromptId;
         copy.publicChildAgentsVersion = publicChildAgentsVersion;
+        copy.externalPackageChildren = externalPackageChildren;
         copy.publicChildModelRoute = publicChildModelRoute;
         copy.publicChildExtensionAgent = publicChildExtensionAgent;
         return copy;
@@ -254,9 +296,11 @@ public final class LoadHarnessSession {
         copy.childSnapshots = childSnapshots;
         copy.stopMessages = true;
         copy.foregroundOnly = foregroundOnly;
+        copy.askUserQuestionEnabled = askUserQuestionEnabled;
         copy.recoveryCleanupPromptId = recoveryCleanupPromptId;
         copy.cancellationPromptId = cancellationPromptId;
         copy.publicChildAgentsVersion = publicChildAgentsVersion;
+        copy.externalPackageChildren = externalPackageChildren;
         copy.publicChildModelRoute = publicChildModelRoute;
         copy.publicChildExtensionAgent = publicChildExtensionAgent;
         return copy;
@@ -358,6 +402,9 @@ public final class LoadHarnessSession {
         if (publicChildAgentsVersion != 0) {
             result.put("publicChildAgentsVersion", publicChildAgentsVersion);
         }
+        if (externalPackageChildren) {
+            result.put("externalPackageChildren", true);
+        }
         if (suppressChildAgents) {
             result.put("suppressChildAgents", true);
         }
@@ -405,6 +452,9 @@ public final class LoadHarnessSession {
         }
         if (childSnapshots) {
             result.put("childSnapshots", true);
+        }
+        if (!askUserQuestionEnabled) {
+            result.put("askUserQuestionEnabled", false);
         }
         return result;
     }

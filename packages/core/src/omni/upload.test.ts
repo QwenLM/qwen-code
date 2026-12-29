@@ -79,6 +79,29 @@ const expectPolicyResolved = (p: Promise<unknown>) =>
 
 beforeEach(() => resetCredentialCacheForTests());
 
+it('scopes injected policy requests by caller, model and endpoint', async () => {
+  const fetchPolicy = vi.fn(async () => policyResponse());
+  const request = (
+    policyCacheKey: string,
+    model = 'm',
+    apiBaseUrl = 'https://one.example/api/v1',
+  ) =>
+    new DashScopeUploader({
+      policyCacheKey,
+      fetchPolicy,
+      apiBaseUrl,
+    }).getPolicy(model);
+  await Promise.all([
+    request('a'),
+    request('a'),
+    request('b'),
+    request('a', 'other'),
+    request('a', 'm', 'https://two.example/api/v1'),
+  ]);
+  expect(fetchPolicy).toHaveBeenCalledTimes(4);
+  expect(fetchPolicy).toHaveBeenCalledWith('other', expect.any(AbortSignal));
+});
+
 describe('DashScopeUploader', () => {
   it('requests a policy bound to the model with bearer auth', async () => {
     const fetchFn = vi.fn<FetchFn>().mockResolvedValue(policyResponse());

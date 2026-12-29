@@ -363,7 +363,7 @@ GitHub 只在 run 结束后才能重跑它，而 `snapshot` 在 job 一失败就
 - 一次调用最长十分钟，这是辅助命令最长需要的时间（`push` 给 pre-push hook 九分钟），回合被取消时随之停止。同一工作目录下的调用逐个执行——但不取锁的 `status` 不等任何调用，等待中被取消的调用会立即返回；其他进程由辅助命令自己的锁来管。
 - 结果是辅助命令输出的那一行 JSON。非零退出就是辅助命令的拒绝，返回时把带码的那一行放在最前面（第 6.16 节）。
 - 不提供 `snapshot --gate` 和 `cleanup --force`：闸门在模型之外运行，丢弃 worktree 里的工作只能由用户来做。
-- 只有主会话有这个工具：子 agent、fork、teammate 和 workspace agent 都没有，code mode 的 `exec` 也调用不了它。
+- 只有主会话有这个工具，并且仅在 bundled `/autofix-pr` skill 激活时按需注册（会话切换时注销），普通会话的工具列表里不会出现它：子 agent、fork、teammate 和 workspace agent 都没有，code mode 的 `exec` 也调用不了它。
 - 在 worktree 里运行任何 git 命令之前，`push`、`sync`、`status` 和 `cleanup` 都会直接读文件检查它的 `.git`：它必须指向本 clone 自己为某个 worktree 建的 admin 条目，而该条目也必须指回它。这个文件按 git 的方式读取（`gitdir: ` 加其余部分），路径按内核的方式解析，没有这个文件的 worktree 也会被拒绝。一轮运行的代码可以改写这个文件；它自己搭出来的 git 目录会把它的 config 交给那里的每一条 git 命令——`core.fsmonitor` 里的命令会在下一次 `git status` 时运行。
 - 用户为 shell 工具配置的 PreToolUse 或 PostToolUse hook 看不到这些调用；为 `autofix_pr` 配置的才看得到。
 - plan 模式下除 `status` 外它什么都不运行：规则会让一轮里的辅助命令绕过 plan 模式本会拦下的弹窗，而它们每个都会写东西。
@@ -418,7 +418,7 @@ agent 超过尝试时限（第 10 节，从尝试打开起 240 分钟）时，�
 
 Web Shell 在监视的主人本来就会看的地方显示它——它的定时任务卡片——并另有一页 **PR 监视**，列出它能访问的各工作区的全部监视。
 
-**daemon 提供什么。** `GET /autofix-pr/watches`（主工作区）和 `GET /workspaces/:workspace/autofix-pr/watches`（已注册且受信任的工作区），以 `autofix_pr_watches` 声明，返回 `status` 为该工作区的 clone 列出的内容。用一次 `git worktree list` 找到 clone 的全部 worktree，所以工作区是 linked worktree 或子目录时，读到的也是这个 clone 的监视；答复里的 `root` 仍是主 worktree（用于展示）。`runStatus` 接收这组 worktree（`roots`）、不带会话，而不是用 daemon 自己的目录和环境，并且不运行任何 git 命令（`git: false`）：daemon 在自己的线程上列出监视，一条卡住的 git 命令会拖住所有请求。它只读文件，每个文件都以不跟随链接、不阻塞的方式打开，所以有人把某个文件换成 FIFO 也拖不住 daemon（辅助命令也这样读）。不取锁、不询问 GitHub，所以辅助命令运行期间也能回答。不返回的有：`thisSession`（daemon 不是会话）、worktree 的路径，以及只有 git 才能给出的 `gitTrusted`、`worktreeWork`。找不到该工作区的 git 仓库、或那里无法运行 git 时，`available` 为 false。这些路由不修改任何东西。
+**daemon 提供什么。** `GET /autofix-pr/watches`（主工作区）和 `GET /workspaces/:workspace/autofix-pr/watches`（已注册且受信任的工作区），以 `autofix_pr_watches` 声明，返回 `status` 为该工作区的 clone 列出的内容；`POST /autofix-pr/watches`（以 `autofix_pr_watches_batch` 声明、按只读限流档计费）接收一组显式工作区选择器，先逐个独立校验注册状态、运行时可用性与信任边界，再用异步无子进程的 `.git` / `commondir` 解析把共享同一 git clone 的受信任工作区归为一组，每组仅运行一次 `git worktree list` 与一次扫描（并核对每个成员确实落在该 clone 的 worktree 列表内，未通过者独立回退），以 `{ clones, workspaces }` 去重返回，避免多个 linked worktree 重复触发 `git` 子进程或重复序列化同一份监视列表。用一次 `git worktree list` 找到 clone 的全部 worktree，所以工作区是 linked worktree 或子目录时，读到的也是这个 clone 的监视；答复里的 `root` 仍是主 worktree（用于展示）。`runStatus` 接收这组 worktree（`roots`）、不带会话，而不是用 daemon 自己的目录和环境，并且不运行任何 git 命令（`git: false`）：daemon 在自己的线程上列出监视，一条卡住的 git 命令会拖住所有请求。它只读文件，每个文件都以不跟随链接、不阻塞的方式打开，所以有人把某个文件换成 FIFO 也拖不住 daemon（辅助命令也这样读）。不取锁、不询问 GitHub，所以辅助命令运行期间也能回答。不返回的有：`thisSession`（daemon 不是会话）、worktree 的路径，以及只有 git 才能给出的 `gitTrusted`、`worktreeWork`。找不到该工作区的 git 仓库、或那里无法运行 git 时，`available` 为 false。这些路由不修改任何东西。
 
 **哪个监视属于哪个任务。** 定时任务没有类型字段：监视的任务按 `schedule` 写的提示词识别——`Run /autofix-pr tick <owner>/<repo>#<n> [--task <id>]…`——与任务所在工作区里同仓库、同编号的监视对应。任务是否过时，按它的闸门的判断：监视已结束、任务带 id 而监视没有记录任务，监视记录的是另一个任务（之后的 `schedule` 替换了它；早于任务 id 的任务也不算记录的那个），或监视已属于另一个会话（被接管了）。过时的任务会被它的闸门在下次触发时停止，卡片上也会说明。
 
@@ -443,7 +443,7 @@ Web Shell 在监视的主人本来就会看的地方显示它——它的定时�
 
 没有本 Web Shell 会话在运行、但闸门两个间隔内检查过的监视，运行在其他进程里（终端会话），要在那里停止，页面会说明。其余的——已结束、没有任务，或最近没有任何检查——在其工作区的会话里用 `/autofix-pr stop <n>` 或 `resume <n>` 清理或重新开始，页面会写明命令。
 
-**刷新。** 页面和卡片显示期间每 15 秒重读一次监视；卡片只在列表里有监视的任务、且 daemon 声明了该能力时才读取。
+**刷新。** PR 监视页或定时任务页显示期间每 15 秒重读一次监视，留在其他对话视图时降频为每 60 秒刷新一次徽标，浏览器标签页隐藏（`document.hidden`）期间暂停轮询并在切回可见时按需补刷；当多工作区且 daemon 声明 `autofix_pr_watches_batch` 时按每最多 100 个工作区一次 `POST /autofix-pr/watches`（常规多工作区 daemon 为单次批量请求）拉取，否则回退为逐工作区 `GET`。卡片只在列表里有监视的任务、且 daemon 声明了该能力时才读取；同一 clone 的不可读状态文件提示在页面中按 clone 去重显示。
 
 ### 6.16 拒绝
 

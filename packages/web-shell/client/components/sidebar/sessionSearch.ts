@@ -5,6 +5,7 @@
  */
 
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import { isWebShellSessionSource } from '../../constants/sessions';
 
 // Sidebar search matches git context beyond the label: PR number and the
 // numbers of the issues a bound PR closes (with or without '#'), branch name,
@@ -36,16 +37,16 @@ export function sessionMatchesGitQuery(
  * The sidebar's session-source scope: the "channel" tab lists only
  * channel-source sessions, the "default" tab lists unattributed (legacy)
  * and default/Qwen Live tasks, every other source lists exact matches, and
- * no filter lists everything.
+ * no filter lists all sources. Pending task controllers stay hidden throughout.
  */
 export function sessionMatchesSource(
-  session: DaemonSessionSummary,
+  session: Pick<DaemonSessionSummary, 'sourceType' | 'scheduledTaskPending'>,
   source: string | undefined,
 ): boolean {
+  if (session.scheduledTaskPending) return false;
   if (source === 'default') {
     return (
-      session.sourceType === undefined ||
-      session.sourceType === 'default' ||
+      isWebShellSessionSource(session.sourceType) ||
       session.sourceType === 'qwen-live'
     );
   }

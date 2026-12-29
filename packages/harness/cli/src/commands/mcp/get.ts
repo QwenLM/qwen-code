@@ -151,7 +151,7 @@ export async function resolveMcpServerForCommand(
     '../../config/settings.js'
   );
   const { loadProjectMcpJson, getProjectMcpJsonPath } = await import(
-    '../../config/mcp/projectMcpJson.js'
+    '@qwen-code/core'
   );
   restoreLoadedEnvironment();
   const service = await createCliSettingsService();

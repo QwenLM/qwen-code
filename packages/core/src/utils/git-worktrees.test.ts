@@ -5,14 +5,16 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   dryRunGitWorktreePrune,
   realpathOnDiskOrSelf,
+  realpathOnDiskOrSelfAsync,
   realpathOrSelf,
+  realpathOrSelfAsync,
   listGitWorktrees,
   parseGitWorktreeList,
   pruneGitWorktrees,
@@ -394,6 +396,41 @@ describe('worktreeHoldsSubmodules, on an index it cannot hold', () => {
       execFileSync('mkfifo', [path.join(wt, 'sub', '.git')]);
 
       expect(await worktreeHoldsSubmodules(wt)).toBe('absent');
+    },
+    20_000,
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'stops the git index stream early on the first initialized submodule even if git fails later',
+    async () => {
+      const root = tmpDir('qwen-wt-early-stop-');
+      const subDir = path.join(root, 'sub');
+      fs.mkdirSync(path.join(subDir, '.git'), { recursive: true });
+      fs.writeFileSync(
+        path.join(subDir, '.git', 'HEAD'),
+        'ref: refs/heads/main\n',
+      );
+      const binDir = path.join(root, 'bin');
+      fs.mkdirSync(binDir);
+      const fakeGit = path.join(binDir, 'git');
+      fs.writeFileSync(
+        fakeGit,
+        `#!/bin/sh
+printf '160000 0000000000000000000000000000000000000000 0\\tsub\\0'
+sleep 0.6
+exit 128
+`,
+        { mode: 0o755 },
+      );
+
+      const t0 = Date.now();
+      const result = await worktreeHoldsSubmodules(root, {
+        ...process.env,
+        PATH: `${binDir}${path.delimiter}${process.env['PATH'] ?? ''}`,
+      });
+      expect(result).toBe('present');
+      // Must have aborted git well before the 600ms sleep + exit 128 tail.
+      expect(Date.now() - t0).toBeLessThan(500);
     },
     20_000,
   );
@@ -792,6 +829,69 @@ describe('realpathOrSelf / realpathOnDiskOrSelf', () => {
     const gone = path.join(os.tmpdir(), 'qwen-rp-missing', 'x');
     expect(realpathOrSelf(gone)).toBe(path.resolve(gone));
     expect(realpathOnDiskOrSelf(gone)).toBe(path.resolve(gone));
+  });
+
+  it('async variants preserve the caller-spelling vs on-disk contract', async () => {
+    const root = fs.realpathSync(tmpDir('qwen-rp-async-'));
+    // Unmocked runtime proof: callback `fs.realpath` (JS walker) lexically
+    // folds `missing/..` before walking, whereas native `fs.promises.realpath`
+    // rejects the missing intermediate segment with ENOENT on POSIX.
+    const sub = path.join(root, 'sub');
+    fs.mkdirSync(sub);
+    // Real symlink lookup: fails if realpathOrSelfAsync degrades to path.resolve.
+    const link = path.join(root, 'link-to-sub');
+    fs.symlinkSync(sub, link, 'dir');
+    expect(await realpathOrSelfAsync(link)).toBe(sub);
+    expect(await realpathOnDiskOrSelfAsync(link)).toBe(sub);
+
+    // Keep the literal `..` segment unnormalized (path.join would fold it).
+    const viaMissing = `${root}${path.sep}does-not-exist${path.sep}..${path.sep}sub`;
+    if (process.platform !== 'win32') {
+      await expect(fs.promises.realpath(viaMissing)).rejects.toThrow(/ENOENT/);
+    }
+    expect(await realpathOrSelfAsync(viaMissing)).toBe(sub);
+
+    // Bidirectional dispatch spy: neither helper may silently cross over to
+    // the other realpath implementation when both succeed.
+    const onDisk = vi
+      .spyOn(fs.promises, 'realpath')
+      .mockResolvedValue('/as/the/disk/Spells/It');
+    const jsWalker = vi.spyOn(fs, 'realpath').mockImplementation(((
+      _target: fs.PathLike,
+      cb: (err: NodeJS.ErrnoException | null, resolved: string) => void,
+    ) => {
+      cb(null, '/as/the/caller/spells/it');
+    }) as typeof fs.realpath);
+    try {
+      expect(await realpathOnDiskOrSelfAsync(root)).toBe(
+        '/as/the/disk/Spells/It',
+      );
+      expect(onDisk).toHaveBeenCalledTimes(1);
+      expect(jsWalker).not.toHaveBeenCalled();
+
+      onDisk.mockClear();
+      expect(await realpathOrSelfAsync(root)).toBe('/as/the/caller/spells/it');
+      expect(jsWalker).toHaveBeenCalledTimes(1);
+      expect(onDisk).not.toHaveBeenCalled();
+
+      // When native realpath fails, realpathOnDiskOrSelfAsync falls back to
+      // the JS walker (matching realpathOnDiskOrSelf).
+      onDisk.mockRejectedValueOnce(
+        Object.assign(new Error('ENOENT'), { code: 'ENOENT' }),
+      );
+      jsWalker.mockClear();
+      expect(await realpathOnDiskOrSelfAsync(root)).toBe(
+        '/as/the/caller/spells/it',
+      );
+      expect(jsWalker).toHaveBeenCalledTimes(1);
+    } finally {
+      onDisk.mockRestore();
+      jsWalker.mockRestore();
+    }
+
+    const gone = path.join(os.tmpdir(), 'qwen-rp-async-missing', 'x');
+    expect(await realpathOrSelfAsync(gone)).toBe(path.resolve(gone));
+    expect(await realpathOnDiskOrSelfAsync(gone)).toBe(path.resolve(gone));
   });
 });
 

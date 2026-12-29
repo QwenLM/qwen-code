@@ -29,6 +29,7 @@ function createParams(
     compressOptions: {
       modelResolution: testProviderModelResolution('test-model', {}),
       promptId: 'prompt-reactive',
+      rootSessionId: 'root-session',
       requestPrefixMessages,
       config: emptySnapshotSource,
       abortSignal,

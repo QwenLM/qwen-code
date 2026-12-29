@@ -23,6 +23,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeBundledSkillsManifest } from './copy_bundle_assets.js';
 
 const extensionsToCopy = ['.md', '.json', '.sb'];
 
@@ -59,12 +60,8 @@ function copyFilesRecursive(source, target, rootSourceDir) {
       copyFilesRecursive(sourcePath, targetPath, rootSourceDir);
     } else {
       const ext = path.extname(item.name);
-      // Copy standard extensions, or .js files in i18n/locales directory
-      // Use path.relative for precise matching to avoid false positives
-      const isLocaleJs =
-        ext === '.js' && normalizedPath.startsWith('i18n/locales/');
       if (
-        (extensionsToCopy.includes(ext) || isLocaleJs) &&
+        extensionsToCopy.includes(ext) &&
         !isBundledSkillDesignDoc(normalizedPath)
       ) {
         fs.copyFileSync(sourcePath, targetPath);
@@ -74,8 +71,14 @@ function copyFilesRecursive(source, target, rootSourceDir) {
 }
 
 export function copyFiles({ root = process.cwd() } = {}) {
+  const packageName = path.basename(root);
   const sourceDir = path.join(root, 'src');
-  const targetDir = path.join(root, 'dist', 'src');
+  // Serve compiles src/ into dist/ rather than dist/src/, and looks for its
+  // assets beside the compiled modules.
+  const targetDir =
+    packageName === 'serve'
+      ? path.join(root, 'dist')
+      : path.join(root, 'dist', 'src');
 
   if (!fs.existsSync(sourceDir)) {
     console.error(`Source directory ${sourceDir} not found.`);
@@ -90,7 +93,11 @@ export function copyFiles({ root = process.cwd() } = {}) {
   }
   copyFilesRecursive(sourceDir, targetDir, sourceDir);
 
-  const packageName = path.basename(root);
+  const bundledSkillsTarget = path.join(targetDir, 'skills', 'bundled');
+  if (fs.existsSync(bundledSkillsTarget)) {
+    writeBundledSkillsManifest(bundledSkillsTarget);
+  }
+
   // Copy example extensions into the bundle.
   if (packageName === 'cli') {
     const examplesSource = path.join(
@@ -108,6 +115,13 @@ export function copyFiles({ root = process.cwd() } = {}) {
     if (fs.existsSync(examplesSource)) {
       fs.cpSync(examplesSource, examplesTarget, { recursive: true });
     }
+  }
+  if (packageName === 'serve') {
+    fs.cpSync(
+      path.join(sourceDir, 'support', 'i18n', 'locales'),
+      path.join(targetDir, 'support', 'i18n', 'locales'),
+      { recursive: true },
+    );
   }
 
   console.log('Successfully copied files.');

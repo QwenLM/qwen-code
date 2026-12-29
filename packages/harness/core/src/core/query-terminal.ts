@@ -38,7 +38,7 @@ export interface TaskTerminalClassification {
 }
 
 /**
- * Legacy name and code retained for compatibility. This guard now
+ * Legacy name and code retained for telemetry compatibility. This guard now
  * runs only when automatic context recovery is unavailable.
  */
 export class PostCompactContextLimitError extends Error {

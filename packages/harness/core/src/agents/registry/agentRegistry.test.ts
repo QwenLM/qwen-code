@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { CONFIG_DIR } from '../../utils/paths.js';
 import {
   describe,
   it,
@@ -382,7 +383,7 @@ describe('AgentRegistry', () => {
           version: '',
         };
         if (version) {
-          await mkdir(join(root, '.qoder'));
+          await mkdir(join(root, CONFIG_DIR));
           Object.assign(market, {
             marketSourceId: 'sash-enterprise',
             orgId: 'org_2291',
@@ -392,7 +393,7 @@ describe('AgentRegistry', () => {
             version: '0.3.1',
           });
           await writeFile(
-            join(root, '.qoder', 'marketplace.json'),
+            join(root, CONFIG_DIR, 'marketplace.json'),
             JSON.stringify({ schemaVersion: 1, ...market }),
           );
         }

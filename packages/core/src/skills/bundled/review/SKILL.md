@@ -1,6 +1,6 @@
 ---
 name: review
-description: Review changed code for correctness, security, code quality, and performance. Use when the user asks to review code changes, a PR, or specific files. Invoke with `/review`, `/review <pr-number>`, `/review <file-path>`, `/review <pr-number> --comment` to post inline comments on the PR, `/review --fix` to apply the findings to your working tree, or `/review <pr-number> --resume` to continue an interrupted review of that PR at an unmoved head (a re-review after new commits is a plain `/review <pr-number>`). Add `--effort low|medium|high` to trade depth for speed (defaults to high for PRs, medium for local changes). Add `--topology minimal` to run the single-pass A/B comparison arm instead of the pipeline.
+description: Review local changes, files or PRs for correctness, security and performance. Use --resume only for interrupted reviews at an unmoved head (a re-review after new commits is a plain `/review <pr-number>`).
 argument-hint: '[pr-number|file-path] [--effort low|medium|high] [--severity-floor critical|suggestion] [--topology minimal] [--comment] [--fix] [--resume]'
 allowedTools:
   - task
@@ -367,14 +367,16 @@ Run `qwen review load-rules` to read project-specific rules. **For PR reviews, r
 
 ```bash
 "${QWEN_CODE_CLI:-qwen}" review load-rules <resolved_base_ref> \
+  --plan <absolute-plan-path> \
   --out .qwen/tmp/qwen-review-<target>-rules.md
+# Omit --plan and pass --path <repo-relative-file> on a planless review of a single unmodified file.
 ```
 
-`<resolved_base_ref>` is the base ref to load from: for a PR review pass `<remote>/<base>` — the ref `fetch-pr` just updated, no local-existence probe — and only when the fetch report recorded `baseFetchFailed: true` (the could-not-fetch-base warning is its print), run `git fetch <remote> <base>` first (Step 1 keeps the rules load out of the batch in that case). For local-uncommitted or file-path reviews use `HEAD`.
+`<resolved_base_ref>` is the base ref to load from: for a PR review pass `<remote>/<base>` — the ref `fetch-pr` just updated, no local-existence probe — and only when the fetch report recorded `baseFetchFailed: true` (the could-not-fetch-base warning is its print), run `git fetch <remote> <base>` first (Step 1 keeps the rules load out of the batch in that case). For local-uncommitted or file-path reviews use `HEAD`. Pass the Step 1 plan's **absolute** path: in a PR review that report was written before `cd <worktreePath>`, so a relative path breaks after the directory change. If a side-file `fetch-pr --since` re-run replaces the plan, repeat `load-rules` with the new report and base ref before `emit-workflow`, even if the first load found no rules. Surface incomplete or truncated scans as coverage gaps.
 
-The subcommand reads (in order, all sources combined): `.qwen/review-rules.md`, then either `.github/copilot-instructions.md` or root-level `copilot-instructions.md` (only one — preferred wins), then the `## Code Review` section of `AGENTS.md`, then the `## Code Review` section of `QWEN.md`. Missing files are silently skipped. The output file is empty when no rules are found — the subcommand reports `No review rules found on <ref>` to stdout in that case; skip rule injection in Step 3.
+The subcommand reads (in order, all sources combined): `.qwen/review-rules.md`, then either `.github/copilot-instructions.md` or root-level `copilot-instructions.md` (only one — preferred wins), then the `## Code Review` section of root `AGENTS.md`, then the `## Code Review` section of root `QWEN.md`, and — when `--plan` or `--path` is given — the `## Code Review` section of any nested `<dir>/AGENTS.md` and `<dir>/QWEN.md` in ancestor directories of the reviewed files (read from `<resolved_base_ref>`, shallow-to-deep). Each nested section is labeled with its directory scope so `agent-prompt` injects it only into briefs covering matching files. Missing files are silently skipped. The output file is empty when no rules are found — the subcommand reports `No review rules found on <ref>` to stdout in that case; skip rule injection in Step 3.
 
-If the output file is non-empty, pass it as `--rules` to the emitter and every later prompt builder. They prepend its content to each **LLM-based review agent's** instructions; manual Agent 8 specialists must receive the same rule block:
+If the output file is non-empty, pass it as `--rules` to the emitter and every later prompt builder. They prepend its content to each **LLM-based review agent's** instructions — nested sections are filtered to the brief's own file territory when a plan is available — and manual Agent 8 specialists must receive the same rule block:
 "In addition to the standard review criteria, you MUST also enforce these project-specific rules:
 [contents of the rules file]
 Only report a rule violation when you can quote the exact rule text and cite the exact diff line that breaks it — name the rule's source file (e.g. `AGENTS.md § Code Review`) in the finding. No style preferences, no 'spirit of the doc' inferences."
@@ -1166,6 +1168,7 @@ If the user responds with "post comments" (or similar intent like "yes post them
 - Never run a `gh` command that writes to the pull request — nor an `a1` command that writes to the MR — `qwen review submit` is the only write path in this skill, and it refuses when the run is not authorised. The one carve-out is Step 4's render-adjudication post to the user-designated `QWEN_REVIEW_SCRATCH_REPO` — that repo, that check, nothing else.
 - Posting is a PR-only, high-only action: on a non-PR target there is nothing to post to, and at **low or medium** effort — or under `--topology minimal` — a "post comments" follow-up is declined with a pointer at `--effort high` (low's findings are unverified; medium's verdict is capped at Comment — `--comment` forces high; minimal's findings are unverified and the arm posts nothing).
 - You do not author PR-facing prose: `compose-review` computes the review body, and the only text that reaches the PR is that computed body plus the inline finding comments, both riding the one sanctioned write `references/posting.md` defines.
+- If the run is saving a review draft (`review.json`) for an external trusted publisher while `comment.effective` is false, you MUST still run `qwen review resolve-anchors` against the captured diff before drafting `comments` and `state`: use each resolved `line` (and `startLine` as `start_line` with `side`/`start_side: "RIGHT"` when they differ), move unmatched Criticals into `state.bodyCriticals`, discard unmatched Suggestions into `state.suggestionsDiscarded`, and do not pre-stamp newly minted current-round IDs onto fresh comment bodies (only carried prior-round findings keep their original ID).
 
 ## Step 8: Save review report and cache
 

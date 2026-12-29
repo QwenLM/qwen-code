@@ -11,10 +11,13 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -63,10 +66,16 @@ public class JdbcManagedTaskEventStore
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
 
-    public JdbcManagedTaskEventStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
+    public JdbcManagedTaskEventStore(JdbcTemplate jdbc) {
+        this(jdbc, new DataSourceTransactionManager(Objects.requireNonNull(jdbc.getDataSource(), "dataSource")));
+    }
+
+    @Autowired
+    public JdbcManagedTaskEventStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager manager) {
         this.jdbc = jdbc;
-        this.transactions = new TransactionTemplate(new DataSourceTransactionManager(
-                Objects.requireNonNull(jdbc.getDataSource(), "dataSource")));
+        this.transactions = new TransactionTemplate(manager != null
+                ? manager : new DataSourceTransactionManager(Objects.requireNonNull(jdbc.getDataSource(), "dataSource")));
     }
 
     /** One committed task event, as the journal row holds it. */

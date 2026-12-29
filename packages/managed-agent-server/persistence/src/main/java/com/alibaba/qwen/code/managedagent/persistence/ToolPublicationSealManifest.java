@@ -88,8 +88,6 @@ final class ToolPublicationSealManifest {
     }
 
     void persistSeal(String scope, String publicationId, String stream, int count, long length, String digest, String operationId) {
-        jdbc.query("SELECT publication_id FROM ma_output_capture WHERE scope_ref = ?"
-                + " AND publication_id = ? FOR UPDATE", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow), scope, publicationId);
         List<Map<String, Object>> rows = new ArrayList<>(sealRows(scope, publicationId, null));
         require(rows.stream().noneMatch(row -> stream.equals(row.get("stream_id"))), "Stream was already sealed");
         Map<String, Object> seal = new TreeMap<>();

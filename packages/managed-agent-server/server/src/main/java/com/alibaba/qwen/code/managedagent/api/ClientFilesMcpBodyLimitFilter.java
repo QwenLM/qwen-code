@@ -10,6 +10,7 @@ import jakarta.servlet.ServletInputStream;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletRequestWrapper;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -38,7 +39,8 @@ public class ClientFilesMcpBodyLimitFilter extends OncePerRequestFilter {
     private final int maxPayloadBytes;
     private final ObjectMapper objectMapper;
 
-    public ClientFilesMcpBodyLimitFilter(ManagedAgentSettings settings, ObjectMapper objectMapper) {
+    public ClientFilesMcpBodyLimitFilter(ManagedAgentSettings settings,
+            @Qualifier("managedAgentObjectMapper") ObjectMapper objectMapper) {
         this.maxPayloadBytes = settings.getClientFiles().getMaxPayloadBytes();
         this.objectMapper = objectMapper;
     }

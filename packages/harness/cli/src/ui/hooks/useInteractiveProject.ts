@@ -27,7 +27,8 @@ export function useInteractiveProject(
   const [error, setError] = useState<Error>();
   const [resumedSessionData, setResumedSessionData] =
     useState<SessionResumeData>();
-  const [resumeOptions, setResumeOptions] = useState<SessionResumeOptions>();
+  const [resumeOptions, setResumeOptions] =
+    useState<SessionResumeOptions>();
   const unmounted = useRef<(() => void) | undefined>(undefined);
   const completed = useRef<((success: boolean) => void) | undefined>(undefined);
   const switching = useRef(false);
@@ -86,6 +87,7 @@ export function useInteractiveProject(
         setError(failure);
         return false;
       } finally {
+        setResumeOptions(undefined);
         completed.current = undefined;
         switching.current = false;
       }

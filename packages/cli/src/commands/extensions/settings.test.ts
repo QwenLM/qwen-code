@@ -7,14 +7,23 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { settingsCommand } from './settings.js';
 import yargs from 'yargs';
+import type { ExtensionSettingsPathOptions } from '@qwen-code/qwen-code-core';
 
 const mockGetLoadedExtensions = vi.hoisted(() => vi.fn());
+const mockGetExtensionSettingsPathOptions = vi.hoisted(() =>
+  vi.fn(
+    (extension: { path: string }): ExtensionSettingsPathOptions => ({
+      workspaceDir: process.cwd(),
+      extensionDir: extension.path,
+    }),
+  ),
+);
 const mockGetScopedEnvContents = vi.hoisted(() => vi.fn());
 const mockUpdateSetting = vi.hoisted(() => vi.fn());
 const mockPromptForSetting = vi.hoisted(() => vi.fn());
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
   writeStderrLine: vi.fn(),
   clearScreen: vi.fn(),
@@ -23,10 +32,11 @@ vi.mock('../../utils/stdioHelpers.js', () => ({
 vi.mock('./utils.js', () => ({
   getExtensionManager: vi.fn().mockResolvedValue({
     getLoadedExtensions: mockGetLoadedExtensions,
+    getExtensionSettingsPathOptions: mockGetExtensionSettingsPathOptions,
   }),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/extension/extensionSettings.js', () => ({
   ExtensionSettingScope: {
     USER: 'user',
     WORKSPACE: 'workspace',
@@ -130,6 +140,7 @@ describe('settings set handler', () => {
     const mockExtension = {
       name: 'my-extension',
       id: 'ext-id-123',
+      path: '/extensions/my-extension',
       config: { name: 'my-extension', settings: [] },
     };
     mockGetLoadedExtensions.mockReturnValueOnce([mockExtension]);
@@ -143,6 +154,12 @@ describe('settings set handler', () => {
       'API_KEY',
       mockPromptForSetting,
       'user',
+      // Versioned installs resolve their settings files from the artifact's
+      // directory and the invoking workspace, so the handler passes both.
+      {
+        workspaceDir: process.cwd(),
+        extensionDir: mockExtension.path,
+      },
     );
   });
 
@@ -150,6 +167,7 @@ describe('settings set handler', () => {
     const mockExtension = {
       name: 'my-extension',
       id: 'ext-id-123',
+      path: '/extensions/my-extension',
       config: { name: 'my-extension', settings: [] },
     };
     mockGetLoadedExtensions.mockReturnValueOnce([mockExtension]);
@@ -165,6 +183,10 @@ describe('settings set handler', () => {
       'API_KEY',
       mockPromptForSetting,
       'workspace',
+      {
+        workspaceDir: process.cwd(),
+        extensionDir: mockExtension.path,
+      },
     );
   });
 });
@@ -340,6 +362,114 @@ describe('settings list handler', () => {
 
     expect(mockWriteStdoutLine).toHaveBeenCalledWith(
       '  Value: [value stored in keychain] (user)',
+    );
+  });
+
+  it('should display non-sensitive workspace declaration defaults above user settings and below workspace overrides while ignoring sensitive defaults', async () => {
+    const mockExtension = {
+      name: 'my-extension',
+      id: 'ext-id-123',
+      path: '/extensions/my-extension',
+      config: { name: 'my-extension' },
+      settings: [
+        {
+          name: 'Base URL',
+          envVar: 'API_BASE_URL',
+          description: 'API base',
+          sensitive: false,
+        },
+        {
+          name: 'Mode',
+          envVar: 'MODE',
+          description: 'Mode',
+          sensitive: false,
+        },
+        {
+          name: 'Secret Token',
+          envVar: 'SECRET_TOKEN',
+          description: 'Secret',
+          sensitive: true,
+        },
+      ],
+    };
+    mockGetLoadedExtensions.mockReturnValueOnce([mockExtension]);
+    mockGetExtensionSettingsPathOptions.mockReturnValueOnce({
+      workspaceDir: process.cwd(),
+      extensionDir: mockExtension.path,
+      projectDefaults: {
+        API_BASE_URL: 'https://declared.example.com',
+        MODE: 'declared-mode',
+        SECRET_TOKEN: 'leaked-in-repo',
+      },
+    });
+    mockGetScopedEnvContents
+      .mockResolvedValueOnce({ API_BASE_URL: 'https://user.example.com' })
+      .mockResolvedValueOnce({ MODE: 'host-workspace' });
+
+    const parser = yargs([]).command(settingsCommand);
+    await parser.parseAsync('settings list my-extension');
+
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+      '  Value: https://declared.example.com (workspace default)',
+    );
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+      '  Value: host-workspace (workspace)',
+    );
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith('  Value: [not set]');
+  });
+
+  it('forwards versioned settings path coordinates to both scoped env reads', async () => {
+    const versionedExtension = {
+      name: 'my-extension',
+      id: 'a'.repeat(64),
+      path: '/qwen-home/extension-versions/my-extension/2.0.0-aaaaaaaa',
+      versionSlot: '2.0.0-aaaaaaaa',
+      config: { name: 'my-extension' },
+      settings: [
+        {
+          name: 'API Key',
+          envVar: 'API_KEY',
+          description: 'Your API key',
+          sensitive: false,
+        },
+      ],
+    };
+    const pathOptions: ExtensionSettingsPathOptions = {
+      workspaceDir: '/ws/current',
+      extensionDir: versionedExtension.path,
+      workspaceEnvFilePath:
+        '/qwen-home/extension-store/workspace-env/id/ws-hash.env',
+      userSettingsDir: '/qwen-home/extension-store/user-settings/my-extension',
+      userSettingsKey: 'stable-source-key',
+    };
+    mockGetLoadedExtensions.mockReturnValueOnce([versionedExtension]);
+    mockGetExtensionSettingsPathOptions.mockReturnValueOnce(pathOptions);
+    mockGetScopedEnvContents
+      .mockResolvedValueOnce({ API_KEY: 'user-val' })
+      .mockResolvedValueOnce({ API_KEY: 'slot-ws-val' });
+
+    const parser = yargs([]).command(settingsCommand);
+    await parser.parseAsync('settings list my-extension');
+
+    expect(mockGetExtensionSettingsPathOptions).toHaveBeenCalledWith(
+      versionedExtension,
+    );
+    expect(mockGetScopedEnvContents).toHaveBeenNthCalledWith(
+      1,
+      versionedExtension.config,
+      versionedExtension.id,
+      'user',
+      pathOptions,
+    );
+    expect(mockGetScopedEnvContents).toHaveBeenNthCalledWith(
+      2,
+      versionedExtension.config,
+      versionedExtension.id,
+      'workspace',
+      pathOptions,
+    );
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+      '  Value: slot-ws-val (workspace)',
     );
   });
 });

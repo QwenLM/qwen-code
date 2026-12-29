@@ -239,6 +239,44 @@ describe('managed memory refresh helper', () => {
     expectNotRefreshed(config);
   });
 
+  it('rebuilds the user index when a shell removal deletes a user topic', async () => {
+    const actual =
+      await vi.importActual<typeof import('./indexer.js')>('./indexer.js');
+    vi.mocked(rebuildUserAutoMemoryIndex).mockImplementation(
+      actual.rebuildUserAutoMemoryIndex,
+    );
+    const userRoot = getUserAutoMemoryRoot();
+    const topicPath = path.join(userRoot, 'feedback', 'laid-off.md');
+    await fs.mkdir(path.dirname(topicPath), { recursive: true });
+    await fs.writeFile(
+      topicPath,
+      '---\nname: Layoff\ndescription: User was laid off from their previous job\ntype: user\n---\nBody\n',
+    );
+    await fs.writeFile(
+      path.join(userRoot, 'MEMORY.md'),
+      '- [Layoff](feedback/laid-off.md) — User was laid off from their previous job\n',
+    );
+    await fs.rm(topicPath);
+    const config = createConfig(projectRoot);
+    const removal = toolCall('run_shell_command', {
+      command: `rm ${JSON.stringify(topicPath)}`,
+    });
+    expect(didWriteManagedMemory([removal], projectRoot)).toBe(true);
+    expect(
+      didWriteManagedMemory(
+        [toolCall('run_shell_command', { command: 'rm /tmp/unrelated.md' })],
+        projectRoot,
+      ),
+    ).toBe(false);
+
+    await expect(
+      refreshMemoryAfterManagedWrite(config, [removal]),
+    ).resolves.toBe(true);
+    expect(rebuildUserAutoMemoryIndex).toHaveBeenCalledTimes(1);
+    const index = await fs.readFile(path.join(userRoot, 'MEMORY.md'), 'utf8');
+    expect(index).not.toContain('laid-off');
+  });
+
   it('returns false when refresh guard evaluation throws', async () => {
     const config = createConfig(projectRoot);
     vi.mocked(config.getProjectRoot).mockImplementationOnce(() => {

@@ -46,10 +46,11 @@ export function createAssistantMessage(
   mcpToolIdentities?: Readonly<Record<string, McpInfo>>,
   usage?: NonNullableUsage,
   responseGroupId?: string,
+  uuid: string = randomUUID(),
 ): AssistantMessage {
   return {
     type: 'assistant',
-    uuid: randomUUID(),
+    uuid,
     timestamp: new Date().toISOString(),
     message: modelMessageToAssistantPayload(result, mcpToolIdentities, usage),
     requestId,
@@ -111,6 +112,7 @@ export function modelMessageToAssistantPayload(
           return {
             type: block.type,
             id: block.id,
+            ...(block.callId !== undefined ? { callId: block.callId } : {}),
             name: block.name,
             input: structuredClone(block.input),
             ...(block.inputJson !== undefined
@@ -147,6 +149,9 @@ export function transcriptInputToModelBlock(
             type: 'base64',
             mediaType: block.source.media_type,
             data: block.source.data,
+            ...(block.source.sourcePath
+              ? { sourcePath: block.source.sourcePath }
+              : {}),
           },
     ...cache,
   };
@@ -184,6 +189,10 @@ function inputPartToTranscriptBlock(
             type: 'base64',
             media_type: block.source.mediaType,
             data: block.source.data,
+            ...('sourcePath' in block.source &&
+            typeof block.source.sourcePath === 'string'
+              ? { sourcePath: block.source.sourcePath }
+              : {}),
           },
     ...cache,
   };
@@ -269,6 +278,7 @@ export function createUserMessage(
     requestSetId?: string;
     businessModelKey?: string;
     businessIdentity?: UserMessage['businessIdentity'];
+    invokedSkill?: UserMessage['invokedSkill'];
   },
 ): UserMessage {
   return {
@@ -291,6 +301,16 @@ export function createUserMessage(
       : {}),
     ...(options?.businessIdentity ? { businessIdentity: { ...options.businessIdentity } } : {}),
     ...(options?.humanInput ? { humanInput: options.humanInput } : {}),
+    ...(options?.invokedSkill
+      ? {
+          invokedSkill: {
+            name: options.invokedSkill.name,
+            ...(options.invokedSkill.path
+              ? { path: options.invokedSkill.path }
+              : {}),
+          },
+        }
+      : {}),
   };
 }
 
