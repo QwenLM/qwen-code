@@ -1096,9 +1096,9 @@ describe('SubSessionsOverview', () => {
     ).toBeNull();
 
     const interruptedTask = rowBySessionId('interrupted-child').querySelector(
-      '[data-web-shell-subsession-task-status="failed"]',
+      '[data-web-shell-subsession-task-status="interrupted"]',
     )!;
-    expect(interruptedTask.textContent).toContain('Task: Failed');
+    expect(interruptedTask.textContent).toContain('Task: Interrupted');
     expect(interruptedTask.getAttribute('data-tracking-status')).toBeNull();
 
     const lostTask = rowBySessionId('lost-child').querySelector(
