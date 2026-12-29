@@ -1,6 +1,7 @@
 self-hosted-runner:
   labels:
     - 'ecs-qwen'
+    - 'qwen-managed'
     # Dedicated /verify-pr pool (hz14, hz16). All 30 runners carry
     # `ecs-verify-pr` without the default self-hosted/Linux/X64 labels (one
     # runner per host also carries an `ecs-update-hz-N` label for fleet
