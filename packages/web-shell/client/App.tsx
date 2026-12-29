@@ -22273,7 +22273,6 @@ export function App({
         return true;
       } catch (error) {
         if (isSettingsGuardCancelError(error)) {
-          if (request.propagateGuardCancel) throw error;
           return false;
         }
         // Only a deliberate drop of this attempt is silent. A refusal of the

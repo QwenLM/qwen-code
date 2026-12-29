@@ -38,8 +38,6 @@ export interface AutofixPrInSessionRequest {
   keepView?: boolean;
   /** Propagate non-silent dispatch failures to the fleet controller. */
   surfaceFailure?: boolean;
-  /** Re-throw the tagged settings guard cancel for the fleet to classify. */
-  propagateGuardCancel?: boolean;
 }
 
 export interface AutofixPrDirectStartRequest {

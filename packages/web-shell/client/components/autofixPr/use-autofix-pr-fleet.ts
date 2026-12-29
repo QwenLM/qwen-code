@@ -484,7 +484,6 @@ export function useAutofixPrFleet({
                 workspaceCwd: request.workspaceCwd,
                 keepView: true,
                 surfaceFailure: true,
-                propagateGuardCancel: true,
               });
             } catch (err) {
               if (isSettingsGuardCancelError(err)) options.onGuardCancel?.();
