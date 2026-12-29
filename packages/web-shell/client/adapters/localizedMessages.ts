@@ -36,10 +36,12 @@ export function transcriptBlocksToLocalizedMessages(
   blocks: readonly DaemonTranscriptBlock[],
   t: Translator,
   safeToolProjection = false,
+  options?: { assumePriorConversation?: boolean },
 ): Message[] {
   return transcriptBlocksToDaemonMessages(blocks, {
     safeToolProjection,
     includeSourceIdentity: true,
+    assumePriorConversation: options?.assumePriorConversation === true,
     labels: {
       promptCancelled: t('request.cancelled'),
       branchSuccess: (name) => t('branch.success', { name }),

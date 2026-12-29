@@ -6,7 +6,7 @@
 
 import type { Content, GenerateContentConfig, Part } from '@google/genai';
 import { createDebugLogger } from '../utils/debugLogger.js';
-import { getFunctionResponseParts } from '../services/compactionInputSlimming.js';
+import { getFunctionResponseParts } from '../utils/transcript-records.js';
 
 const debugLogger = createDebugLogger('FORKED_AGENT');
 
