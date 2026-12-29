@@ -773,7 +773,7 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     };
     const { container } = render(
       <I18nProvider language="en">
-        <FleetActivity fleet={fleet} deadline={Date.now() + 30_000} />
+        <FleetActivity fleet={fleet} deadline={performance.now() + 30_000} />
       </I18nProvider>,
     );
     expect(container.textContent).toContain('Slot 1 · Runner #987 busy');
@@ -828,13 +828,37 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     };
     const { container } = render(
       <I18nProvider language="en">
-        <FleetActivity fleet={fleet} deadline={Date.now() + 30_000} />
+        <FleetActivity fleet={fleet} deadline={performance.now() + 30_000} />
       </I18nProvider>,
     );
     expect(container.textContent).toContain('Slot 1 · Runner #987 busy');
     expect(container.textContent).toContain('Linux legacy');
     expect(container.textContent).toContain('GitHub logs');
     expect(container.textContent).toContain('Estimated remaining: 10');
+  });
+
+  it('does not extend report details after a browser clock rollback', async () => {
+    vi.useFakeTimers();
+    try {
+      const request = vi.fn(async () =>
+        jsonResponse({ nodes: [fleetHost('a', 25_000)] }),
+      );
+      let view!: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(
+          <I18nProvider language="en">
+            <RemoteComputeNodesCard request={request} fleetOnly pollingPaused />
+          </I18nProvider>,
+        );
+      });
+      expect(view.container.textContent).toContain('a/b · a · test');
+      vi.setSystemTime(Date.now() - 20_000);
+      await act(() => vi.advanceTimersByTimeAsync(26_000));
+      expect(view.container.textContent).not.toContain('a/b · a · test');
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
   });
 
   it('rejects oversized fleet slots and busy-runner lists at the client boundary', async () => {
@@ -950,7 +974,7 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     };
     const { container } = render(
       <I18nProvider language="en">
-        <FleetActivity fleet={fleet} deadline={Date.now() + 30_000} />
+        <FleetActivity fleet={fleet} deadline={performance.now() + 30_000} />
       </I18nProvider>,
     );
     expect(container.textContent).not.toContain('Runner #987');

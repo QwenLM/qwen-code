@@ -364,14 +364,14 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     const expiries = reportExpiriesRef.current;
     let deadline = expiries.get(node.nodeId);
     if (deadline === undefined) {
-      deadline = Date.now() + (node.fleet?.remainingMs ?? 30_000);
+      deadline = performance.now() + (node.fleet?.remainingMs ?? 30_000);
       expiries.set(node.nodeId, deadline);
     }
     return deadline;
   }, []);
   const pruneExpiredReports = useCallback(
     (list: readonly WorkerGatewayNode[]) => {
-      const now = Date.now();
+      const now = performance.now();
       return list.map((node) => {
         if (!node.fleet?.report) return node;
         const deadline = reportExpiriesRef.current.get(node.nodeId);
@@ -385,7 +385,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const loadData = useCallback(
     async (background = false) => {
-      const started = Date.now();
+      const started = performance.now();
       const mutationVersion = mutationVersionRef.current;
       abortRef.current?.abort();
       const controller = new AbortController();
@@ -548,7 +548,10 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     const expire = () => {
       setNodes((current) => pruneExpiredReports(current));
     };
-    const timer = window.setTimeout(expire, Math.max(0, next - Date.now()));
+    const timer = window.setTimeout(
+      expire,
+      Math.max(0, next - performance.now()),
+    );
     document.addEventListener('visibilitychange', expire);
     return () => {
       window.clearTimeout(timer);
@@ -568,7 +571,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   );
 
   const updateSingleNode = useCallback(
-    (updated: WorkerGatewayNode, observedAt = Date.now()) => {
+    (updated: WorkerGatewayNode, observedAt = performance.now()) => {
       if (updated.fleet) {
         if (updated.fleet.report) {
           reportExpiriesRef.current.set(
@@ -592,7 +595,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   );
 
   const handleProbe = async (nodeId: string) => {
-    const started = Date.now();
+    const started = performance.now();
     setBusyAction({ nodeId, kind: 'probe' });
     setError(null);
     setNotice(null);
@@ -612,7 +615,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   };
 
   const handleToggleDrain = async (node: WorkerGatewayNode) => {
-    const started = Date.now();
+    const started = performance.now();
     const isDraining = node.draining === true;
     const actionKind = isDraining ? 'enable' : 'drain';
     setBusyAction({ nodeId: node.nodeId, kind: actionKind });

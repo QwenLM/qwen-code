@@ -25,7 +25,7 @@ export function FleetActivity({
   const { budget, busyRunners, slotUsage, slots } = fleet.report!.resources;
   const age = Math.max(
     30_000 - (fleet.remainingMs ?? 30_000),
-    30_000 + Date.now() - deadline,
+    30_000 + performance.now() - deadline,
   );
   const active = (ms?: number): ms is number =>
     typeof ms === 'number' && Number.isSafeInteger(ms) && ms > age;

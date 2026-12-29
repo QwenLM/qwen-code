@@ -94,6 +94,7 @@ test('a malformed probe result reports a probe failure without a report', async 
     [null, ''],
     [{ bavail: 100, bsize: 0, blocks: 10 }, ''],
     [{ bavail: 100, bsize: 4096, blocks: 10 }, null],
+    [{ bavail: Number.MAX_SAFE_INTEGER, bsize: 4096, blocks: 10 }, ''],
   ]) {
     errors.length = 0;
     const f = fixture(undefined, undefined, config, {
@@ -147,7 +148,7 @@ test('renews a nearly-expired busy sample no sooner than five seconds', async (t
     now += ms;
   });
   assert.ok(
-    waits[1] >= 5000 && waits[1] <= 10_000,
+    waits[1] >= 5000 && waits[1] < 10_000,
     `expected a five-second renewal floor, got ${waits[1]}ms`,
   );
 });
@@ -765,6 +766,18 @@ test(
     assert.deepEqual(f.runnerList(), []);
   },
 );
+
+test('an already aborted signal still runs startup cleanup', async () => {
+  let cleanups = 0;
+  const f = fixture(async () => {
+    cleanups += 1;
+  });
+  f.shutdown.abort();
+  await f.run([]);
+  assert.equal(cleanups, 1);
+  assert.deepEqual(f.requests, []);
+  assert.deepEqual(f.events, []);
+});
 
 test('fleet refuses remote Docker before recovery', async () => {
   await assert.rejects(

@@ -397,6 +397,45 @@ describe('worker-gateway-client', () => {
     expect(nodes[1].fleet).toBeUndefined();
   });
 
+  it('rejects malformed runner toggle responses', async () => {
+    const client = createWorkerGatewayClient({
+      request: async () => jsonResponse({ enabled: 'true' }),
+    });
+    await expect(
+      client.setRunnerEnabled('node-1', { enabled: true }),
+    ).rejects.toMatchObject({
+      status: 502,
+      code: 'invalid_response',
+    });
+  });
+
+  it('drops disabled fleets whose remainingMs is invalid', async () => {
+    const report = {
+      runner: {
+        repo: 'team/code',
+        poolId: 'ci',
+        labels: ['x'],
+        state: 'running',
+      },
+      resources: { cpuCount: 1, memoryBytes: 1, freeDiskBytes: 0, slots: 1 },
+    };
+    const client = createWorkerGatewayClient({
+      request: async () =>
+        jsonResponse({
+          nodes: [0, -1, 30_001].map((remainingMs) => ({
+            nodeId: `n${remainingMs}`,
+            fleet: { enabled: false, remainingMs, report },
+          })),
+        }),
+    });
+    const { nodes } = await client.listNodes();
+    expect(nodes.map((node) => node.fleet)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
   it('treats a node list containing malformed entries as unsupported', async () => {
     const fetchMalformed = vi.fn(async () =>
       jsonResponse({ nodes: [makeNode(), { nodeId: 123 }, null] }),

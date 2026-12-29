@@ -489,7 +489,7 @@ function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
     remainingMs !== undefined &&
     (!Number.isFinite(remainingMs) || remainingMs <= 0 || remainingMs > 30_000)
   )
-    return { enabled: fleet.enabled };
+    return fleet.enabled ? { enabled: true } : undefined;
   const {
     slotUsage: usage,
     slots,
@@ -1157,7 +1157,7 @@ export function createWorkerGatewayClient(
     },
 
     async setRunnerEnabled(nodeId, body, signal) {
-      return requestJson<{ enabled: boolean }>(
+      const parsed = await requestJson<unknown>(
         encodeNodePath(nodeId, '/runner'),
         {
           method: 'POST',
@@ -1165,6 +1165,14 @@ export function createWorkerGatewayClient(
           signal,
         },
       );
+      if (!isRecord(parsed) || typeof parsed['enabled'] !== 'boolean') {
+        throw new WorkerGatewayClientError(
+          502,
+          'invalid_response',
+          'Worker gateway returned an invalid runner payload.',
+        );
+      }
+      return { enabled: parsed['enabled'] };
     },
 
     async drainNode(nodeId, signal) {

@@ -71,6 +71,7 @@ function validProbe(value) {
     disk.bsize > 0 &&
     Number.isFinite(disk.blocks) &&
     disk.blocks >= 0 &&
+    Number.isSafeInteger(disk.bavail * disk.bsize) &&
     typeof memory === 'string'
   );
 }
@@ -136,7 +137,6 @@ export async function runFleet(
   let manager = newManager();
   let previousCpu;
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
-  if (signal.aborted) return;
   let state = 'draining';
   let cleanupFailed = false;
   let completion;
