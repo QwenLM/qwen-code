@@ -677,13 +677,13 @@ export function ChannelEditorDialog({
   // without surfacing an error the operator never submitted. Submit stays the
   // only population site; deriving through validateChannelEditorDraft keeps
   // the daemon precedence that the parity table pins.
-  const refreshErrors = (values: ChannelEditorDraft['values']) =>
+  const refreshErrors = (overrides: Partial<ChannelEditorDraft>) =>
     setErrors((current) => {
       const shown = Object.keys(current);
       if (shown.length === 0) return current;
       const validation = validateChannelEditorDraft(
         descriptor,
-        { ...draft, values },
+        { ...draft, ...overrides },
         existingNames,
         instance,
       );
@@ -833,18 +833,25 @@ export function ChannelEditorDialog({
                   }
                   disabled={lockedByLocalGh}
                   aria-pressed={secret.operation === operation}
-                  onClick={() =>
+                  onClick={() => {
+                    const nextSecret =
+                      operation === 'replace'
+                        ? { operation, value: '' }
+                        : { operation };
+                    refreshErrors({
+                      secrets: {
+                        ...draft.secrets,
+                        [field.key]: nextSecret,
+                      },
+                    });
                     setDraft((current) => ({
                       ...current,
                       secrets: {
                         ...current.secrets,
-                        [field.key]:
-                          operation === 'replace'
-                            ? { operation, value: '' }
-                            : { operation },
+                        [field.key]: nextSecret,
                       },
-                    }))
-                  }
+                    }));
+                  }}
                 >
                   {t(`channels.editor.secret.${operation}`)}
                 </Button>
@@ -863,18 +870,19 @@ export function ChannelEditorDialog({
             placeholder={t('channels.editor.secret.placeholder', {
               label: fieldLabel(field),
             })}
-            onChange={(event) =>
+            onChange={(event) => {
+              const nextSecret = {
+                operation: 'replace' as const,
+                value: event.target.value,
+              };
+              refreshErrors({
+                secrets: { ...draft.secrets, [field.key]: nextSecret },
+              });
               setDraft((current) => ({
                 ...current,
-                secrets: {
-                  ...current.secrets,
-                  [field.key]: {
-                    operation: 'replace',
-                    value: event.target.value,
-                  },
-                },
-              }))
-            }
+                secrets: { ...current.secrets, [field.key]: nextSecret },
+              }));
+            }}
           />
         ) : null}
         {secret.operation === 'clear' ? (
@@ -891,12 +899,14 @@ export function ChannelEditorDialog({
     const value = draft.values[field.key];
     const error = errors[field.key];
     const update = (next: string | boolean) => {
-      if (field.key === 'repoFilterMode' || field.key === 'repoFilter') {
-        // Both remedies retire a shown error: switching to off hides the
-        // list, and typing a valid entry satisfies the instruction. Submit
-        // stays the only site that populates errors.
-        refreshErrors({ ...draft.values, [field.key]: next });
-      }
+      const nextValues = {
+        ...draft.values,
+        [field.key]: next,
+        ...(field.key === 'multiSession' && next === true
+          ? { sessionScope: 'user' }
+          : {}),
+      };
+      refreshErrors({ values: nextValues });
       setDraft((current) => ({
         ...current,
         values: {
@@ -921,22 +931,13 @@ export function ChannelEditorDialog({
       const gatedBoundWatch =
         gateField && draft.values['deliverToBoundSessions'] !== true;
       const updateSwitch = (checked: boolean) => {
-        if (
-          field.key === 'deliverToBoundSessions' ||
-          field.key === 'requireBoundWatch'
-        ) {
-          // Both directions re-derive shown errors: on retires the dependency
-          // instruction, off keeps a shown one instead of dropping it silently.
-          // Unticking the gate is itself a remedy for its dependency error.
-          refreshErrors({
-            ...draft.values,
-            [field.key]: checked,
-          });
-        }
         if (!isLocalGhSwitch) {
           update(checked);
           return;
         }
+        refreshErrors({
+          values: { ...draft.values, [field.key]: checked },
+        });
         // Read both outside the updater: it runs lazily during the next
         // render, by which point the ref below has already been reassigned.
         const tokenBeforeToggle = draft.secrets['token'];
@@ -1059,11 +1060,6 @@ export function ChannelEditorDialog({
             .filter((entry) => next.has(entry.toLowerCase())),
           ...stored.filter((entry) => next.has(entry.toLowerCase())),
         ].join(', ');
-        // Unticking is a remedy too: re-derive so a satisfied instruction
-        // retires without waiting for a second Save.
-        if (watchField) {
-          refreshErrors({ ...draft.values, [field.key]: joined });
-        }
         update(joined);
       };
       return (
@@ -1176,11 +1172,7 @@ export function ChannelEditorDialog({
       // key, and the save serializer (parseRouteRecord) filters empty values
       // regardless, so no empty entry can reach the channel validators.
       const writeRecord = (next: Record<string, string>) => {
-        const serialized = JSON.stringify(next);
-        update(serialized);
-        if (field.key === 'boundSessionActions') {
-          refreshErrors({ ...draft.values, [field.key]: serialized });
-        }
+        update(JSON.stringify(next));
       };
       const setEntry = (key: string, val: string) => {
         writeRecord({ ...record, [key]: val });
@@ -1377,17 +1369,16 @@ export function ChannelEditorDialog({
     repositoryId: string,
     patch: Partial<ChannelGroupOverrideDraft>,
   ) => {
-    setDraft((current) => {
-      const existing =
-        current.groupOverrides[repositoryId] ?? EMPTY_GROUP_OVERRIDE;
-      return {
-        ...current,
-        groupOverrides: {
-          ...current.groupOverrides,
-          [repositoryId]: { ...existing, ...patch },
-        },
-      };
-    });
+    const existing = draft.groupOverrides[repositoryId] ?? EMPTY_GROUP_OVERRIDE;
+    const nextGroupOverrides = {
+      ...draft.groupOverrides,
+      [repositoryId]: { ...existing, ...patch },
+    };
+    refreshErrors({ groupOverrides: nextGroupOverrides });
+    setDraft((current) => ({
+      ...current,
+      groupOverrides: nextGroupOverrides,
+    }));
   };
 
   const renderRepositoryOverrides = () => {
@@ -1715,12 +1706,11 @@ export function ChannelEditorDialog({
                   aria-invalid={Boolean(errors['name'])}
                   aria-required
                   placeholder={t('channels.editor.instanceNamePlaceholder')}
-                  onChange={(event) =>
-                    setDraft((current) => ({
-                      ...current,
-                      name: event.target.value,
-                    }))
-                  }
+                  onChange={(event) => {
+                    const nextName = event.target.value;
+                    refreshErrors({ name: nextName });
+                    setDraft((current) => ({ ...current, name: nextName }));
+                  }}
                 />
               </FieldShell>
               <FieldShell
@@ -1829,15 +1819,21 @@ export function ChannelEditorDialog({
                       aria-label={t('channels.editor.session.isolation')}
                       aria-invalid={Boolean(errors[sessionScopeField.key])}
                       aria-required={sessionScopeField.required}
-                      onValueChange={(value) =>
+                      onValueChange={(value) => {
+                        refreshErrors({
+                          values: {
+                            ...draft.values,
+                            [sessionScopeField.key]: value,
+                          },
+                        });
                         setDraft((current) => ({
                           ...current,
                           values: {
                             ...current.values,
                             [sessionScopeField.key]: value,
                           },
-                        }))
-                      }
+                        }));
+                      }}
                     >
                       {sessionScopeOptions.map((option) => (
                         <Label
@@ -1962,18 +1958,20 @@ export function ChannelEditorDialog({
                         className={styles.policyGrid}
                         value={draft.privatePolicy}
                         aria-invalid={Boolean(errors['privatePolicy'])}
-                        onValueChange={(value) =>
+                        onValueChange={(value) => {
+                          const nextPolicy =
+                            value === 'disabled' ||
+                            value === 'allowlist' ||
+                            value === 'pairing' ||
+                            value === 'open'
+                              ? value
+                              : '';
+                          refreshErrors({ privatePolicy: nextPolicy });
                           setDraft((current) => ({
                             ...current,
-                            privatePolicy:
-                              value === 'disabled' ||
-                              value === 'allowlist' ||
-                              value === 'pairing' ||
-                              value === 'open'
-                                ? value
-                                : '',
-                          }))
-                        }
+                            privatePolicy: nextPolicy,
+                          }));
+                        }}
                       >
                         {(
                           ['disabled', 'allowlist', 'pairing', 'open'] as const
@@ -2029,12 +2027,16 @@ export function ChannelEditorDialog({
                             ? `${repositoryAllowlistKey}.placeholder`
                             : 'channels.editor.field.shared.allowedGroupIds.placeholder',
                         )}
-                        onChange={(event) =>
+                        onChange={(event) => {
+                          const nextAllowedGroupIds = event.target.value;
+                          refreshErrors({
+                            allowedGroupIds: nextAllowedGroupIds,
+                          });
                           setDraft((current) => ({
                             ...current,
-                            allowedGroupIds: event.target.value,
-                          }))
-                        }
+                            allowedGroupIds: nextAllowedGroupIds,
+                          }));
+                        }}
                       />
                     </FieldShell>
                   ) : null}
@@ -2054,12 +2056,14 @@ export function ChannelEditorDialog({
                     >
                       <Select
                         value={effectiveGroupSenders}
-                        onValueChange={(value) =>
+                        onValueChange={(value) => {
+                          const nextGroupSenders = value as ChannelGroupSenders;
+                          refreshErrors({ groupSenders: nextGroupSenders });
                           setDraft((current) => ({
                             ...current,
-                            groupSenders: value as ChannelGroupSenders,
-                          }))
-                        }
+                            groupSenders: nextGroupSenders,
+                          }));
+                        }}
                       >
                         <SelectTrigger
                           id={`${formId}-groupSenders`}

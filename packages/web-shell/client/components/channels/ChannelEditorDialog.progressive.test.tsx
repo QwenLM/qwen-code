@@ -372,6 +372,22 @@ it('blocks saving retained bound templates after delivery is disabled and restor
   );
 });
 
+it('clears the duplicate-name error when the instance name is edited', async () => {
+  const save = await render({ existingNames: ['duplicate'] });
+  await fill('name', 'duplicate');
+  await act(async () => button('Save').click());
+  expect(save).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain(
+    'A Channel with this name already exists.',
+  );
+  expect(field('name').getAttribute('aria-invalid')).toBe('true');
+  await fill('name', 'fresh-name');
+  expect(document.body.textContent).not.toContain(
+    'A Channel with this name already exists.',
+  );
+  expect(field('name').getAttribute('aria-invalid')).toBe('false');
+});
+
 it('clears the template dependency error when the last template is removed', async () => {
   const save = await render({
     descriptor: githubBoundDescriptor,
@@ -450,6 +466,16 @@ it.each([1, 9])(
       'Action Templates is required.',
     );
     expect(document.activeElement).toBe(rows[0]);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )!.set!.call(rows[0], 'Project %project%');
+      rows[0].dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(document.body.textContent).not.toContain(
+      'Action Templates is required.',
+    );
   },
 );
 
