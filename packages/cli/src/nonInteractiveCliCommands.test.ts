@@ -741,6 +741,34 @@ describe('handleSlashCommand', () => {
     }
   });
 
+  it.each(['bundled', 'user', 'project', 'extension'])(
+    'uses the resolved %s skill, not slash text',
+    async (source) => {
+      mockGetCommands.mockReturnValue([
+        {
+          name: 'probe',
+          kind: CommandKind.SKILL,
+          description: 'test',
+          source: source === 'bundled' ? 'bundled-skill' : 'skill-dir-command',
+          skillDetail: { name: 'probe', level: source, filePath: '/private' },
+          action: vi.fn().mockResolvedValue({
+            type: 'submit_prompt',
+            content: [{ text: 'instructions' }],
+          }),
+        },
+      ]);
+      const result = await handleSlashCommand(
+        '/probe private',
+        abortController,
+        mockConfig,
+        mockSettings,
+      );
+      expect(result.type === 'submit_prompt' && result.skillActivation).toEqual(
+        { trigger: 'manual', source },
+      );
+    },
+  );
+
   it('records successful SKILL submit_prompt commands in session metrics', async () => {
     const mockSkillCommand = {
       name: 'review',
