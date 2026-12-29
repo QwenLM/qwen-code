@@ -28,6 +28,17 @@ const SCRIPT_PATH = path.resolve(
   '../managed-local-dev.mjs',
 );
 
+it('preserves Windows path separators in Maven repository arguments', () => {
+  const repo = String.raw`C:\work\repo`;
+  for (const value of [repo, `"${repo}"`]) {
+    expect(
+      resolveMavenLocalRepository({
+        env: { MAVEN_ARGS: `-Dmaven.repo.local=${value}` },
+      }),
+    ).toBe(path.resolve(repo));
+  }
+});
+
 describe.skipIf(process.platform === 'win32')(
   'managed-local-dev hardening regressions',
   () => {
@@ -38,6 +49,12 @@ describe.skipIf(process.platform === 'win32')(
         fs.mkdtempSync(path.join(os.tmpdir(), 'managed-local-dev-harden-')),
       );
     });
+
+    function createWebShell(repoRoot) {
+      const dir = path.join(repoRoot, 'dist', 'web-shell');
+      fs.mkdirSync(path.join(dir, 'assets'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'index.html'), '<html/>');
+    }
 
     afterEach(() => {
       fs.rmSync(root, { recursive: true, force: true });
@@ -355,6 +372,7 @@ describe.skipIf(process.platform === 'win32')(
         '<project><parent><version>3.5.16</version></parent><version>0.1.0-alpha</version></project>',
       );
       const cliEntry = path.join(repoRoot, 'dist', 'cli.js');
+      createWebShell(repoRoot);
       fs.writeFileSync(cliEntry, 'ok');
       const future = new Date(Date.now() + 10_000);
       fs.utimesSync(cliEntry, future, future);
@@ -604,7 +622,7 @@ describe.skipIf(process.platform === 'win32')(
         path.join(repoRoot, 'packages', 'serve', 'package.json'),
         JSON.stringify({ name: '@qwen-code/serve', version: '0.30.0' }),
       );
-      fs.mkdirSync(path.dirname(cliEntry), { recursive: true });
+      createWebShell(repoRoot);
       fs.writeFileSync(cliEntry, 'cli');
       const base = Date.now();
       const t1 = new Date(base + 10_000);

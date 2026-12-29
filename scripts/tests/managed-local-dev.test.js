@@ -43,6 +43,12 @@ describe.skipIf(process.platform === 'win32')(
       fs.rmSync(root, { recursive: true, force: true });
     });
 
+    function createWebShell(repoRoot) {
+      const dir = path.join(repoRoot, 'dist', 'web-shell');
+      fs.mkdirSync(path.join(dir, 'assets'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'index.html'), '<html/>');
+    }
+
     function createFakeJdk(
       parentDir,
       name,
@@ -450,7 +456,7 @@ describe.skipIf(process.platform === 'win32')(
         '{"version":"0.30.0"}',
       );
       expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(true);
-      fs.mkdirSync(path.dirname(cliEntry), { recursive: true });
+      createWebShell(repoRoot);
       fs.writeFileSync(cliEntry, 'cli');
       const cliFresh = new Date(Date.now() + 15_000);
       fs.utimesSync(cliEntry, cliFresh, cliFresh);
@@ -599,7 +605,7 @@ describe.skipIf(process.platform === 'win32')(
           version: '0.30.0',
         }),
       );
-      fs.mkdirSync(path.dirname(cliEntry), { recursive: true });
+      createWebShell(repoRoot);
       fs.writeFileSync(cliEntry, 'cli');
       const base = Date.now();
       const setMtime = (filePath, offsetMs) => {
@@ -676,6 +682,25 @@ describe.skipIf(process.platform === 'win32')(
       expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(true);
     });
 
+    it('requires a complete Web Shell even when the runtime bundle matches the stamp', () => {
+      const repoRoot = path.join(root, 'repo');
+      const cliEntry = path.join(repoRoot, 'dist', 'cli.js');
+      const shell = path.join(repoRoot, 'packages', 'web-shell', 'dist');
+      fs.mkdirSync(path.dirname(cliEntry), { recursive: true });
+      fs.writeFileSync(cliEntry, 'cli');
+      fs.mkdirSync(shell, { recursive: true });
+      fs.writeFileSync(path.join(shell, 'transcript.js'), 'transcript');
+      const check = () => needsJsBuild({ repoRoot, cliEntry }).rebuild;
+      expect(check()).toBe(true);
+      recordJsBuildStamp({ repoRoot, cliEntry });
+      fs.writeFileSync(path.join(shell, 'index.html'), '<html/>');
+      expect(check()).toBe(true);
+      fs.mkdirSync(path.join(shell, 'assets'));
+      expect(check()).toBe(false);
+      fs.rmSync(path.join(shell, 'index.html'));
+      expect(check()).toBe(true);
+    });
+
     it('records a successful delegated-build baseline so content-identical touches converge', () => {
       const repoRoot = path.join(root, 'repo');
       const cliEntry = path.join(repoRoot, 'dist', 'cli.js');
@@ -688,7 +713,7 @@ describe.skipIf(process.platform === 'win32')(
         'js-build-stamp.json',
       );
       fs.mkdirSync(cliSrcDir, { recursive: true });
-      fs.mkdirSync(path.dirname(cliEntry), { recursive: true });
+      createWebShell(repoRoot);
       fs.writeFileSync(
         path.join(repoRoot, 'package.json'),
         JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.30.0' }),
@@ -783,6 +808,8 @@ describe.skipIf(process.platform === 'win32')(
         Buffer.from('504b0304', 'hex'),
         Buffer.from('managed-server-jar'),
       ]);
+      fs.mkdirSync(path.join(repoRoot, 'dist'));
+      fs.writeFileSync(path.join(repoRoot, 'dist', 'cli.js'), 'runtime');
       const commands = [];
       const runCommand = vi.fn((cmd, args, opts) => {
         commands.push({ cmd, args, javaHome: opts.env.JAVA_HOME });
@@ -814,7 +841,7 @@ describe.skipIf(process.platform === 'win32')(
           );
         }
         if (cmd === 'npm' && args.includes('--managed')) {
-          fs.mkdirSync(path.join(repoRoot, 'dist'), { recursive: true });
+          createWebShell(repoRoot);
           fs.writeFileSync(
             path.join(repoRoot, 'dist', 'cli.js'),
             'console.log("ok")',

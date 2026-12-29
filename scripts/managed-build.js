@@ -20,11 +20,12 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
-import os from 'node:os';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ts from 'typescript';
+import { resolveMavenLocalRepository } from './managed-maven.js';
 
+const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_ROOT = path.resolve(__dirname, '..');
 
@@ -350,23 +351,13 @@ export function computeGlobalBuildDigest(root) {
   return computeInputsDigest(root, GLOBAL_BUILD_INPUT_PATHS).digest;
 }
 
-function scriptKindForFile(filePath) {
-  const ext = path.extname(filePath).toLowerCase();
-  if (ext === '.tsx') return ts.ScriptKind.TSX;
-  if (ext === '.jsx') return ts.ScriptKind.JSX;
-  if (ext === '.js' || ext === '.mjs' || ext === '.cjs') {
-    return ts.ScriptKind.JS;
-  }
-  return ts.ScriptKind.TS;
-}
-
 function extractImportSpecifiers(filePath, sourceText) {
+  // build.js validates flags before preflight can install workspace dependencies.
+  const ts = require('typescript');
   const sourceFile = ts.createSourceFile(
     filePath,
     sourceText,
     ts.ScriptTarget.Latest,
-    false,
-    scriptKindForFile(filePath),
   );
   const specifiers = [];
   const visit = (node) => {
@@ -929,18 +920,6 @@ function safeWriteBuildStamps(stampPath, stamps, log) {
   }
 }
 
-function resolveMavenRepoDir(env = process.env) {
-  const override = env['QWEN_MANAGED_MAVEN_REPO_LOCAL']?.trim();
-  return override
-    ? path.resolve(override)
-    : path.join(os.homedir(), '.m2', 'repository');
-}
-
-function mavenRepoArgs(env = process.env) {
-  const override = env['QWEN_MANAGED_MAVEN_REPO_LOCAL']?.trim();
-  return override ? [`-Dmaven.repo.local=${path.resolve(override)}`] : [];
-}
-
 function buildJavaArtifacts({
   root,
   stamps,
@@ -965,7 +944,11 @@ function buildJavaArtifacts({
     readFileSync(sdkPomPath, 'utf8'),
     'qwencode-sdk',
   );
-  const m2Repo = resolveMavenRepoDir(env);
+  const override = env['QWEN_MANAGED_MAVEN_REPO_LOCAL']?.trim();
+  const m2Repo = override
+    ? path.resolve(root, override)
+    : resolveMavenLocalRepository({ env, cwd: root });
+  const repoArgs = override ? [`-Dmaven.repo.local=${m2Repo}`] : [];
   const sdkInstalledJar = path.join(
     m2Repo,
     'com',
@@ -980,7 +963,6 @@ function buildJavaArtifacts({
     }).digest,
     globalInputsDigest,
   ]);
-  const repoArgs = mavenRepoArgs(env);
 
   const sdkJarExists = existsSync(sdkInstalledJar);
   const sdkJarSha256 = sdkJarExists
@@ -1090,7 +1072,7 @@ function buildJavaArtifacts({
     const projectList = hasServerLocal ? 'server,server-local' : 'server';
     log(
       options.verifyJava
-        ? `[managed-build] Verifying and packaging packages/managed-agent-server (${projectList} + modules)...`
+        ? `[managed-build] Running Maven verify for ${projectList} and dependencies (excludes the verification test module)...`
         : `[managed-build] Packaging packages/managed-agent-server executable JARs (-pl ${projectList} -am)...`,
     );
     const serverArgs = [
@@ -1354,6 +1336,8 @@ function ensureSdkTypescript({
     stamps,
     force,
     globalInputsDigest,
+    // sdk-protocol preserves core imports that the SDK and Web Shell inline.
+    upstreamDigests: [stamps.sdkProtocol.digest],
     computeDigest: () =>
       computeInputsDigest(
         root,
@@ -1636,6 +1620,7 @@ export function runManagedBuild(
         stamps,
         force: options.force,
         globalInputsDigest,
+        upstreamDigests: [stamps.sdkProtocol.digest],
         computeDigest: () =>
           computeInputsDigest(
             root,
@@ -1848,6 +1833,7 @@ export function runManagedBuild(
         const bundleStat = statSync(cliBundlePath);
         stamps.managedBundle = {
           compositeDigest: bundleCompositeDigest,
+          noWeb: options.noWeb,
           outputSignature: computeOutputsStatSignature(root, ['dist']),
           cliJsMtimeMs: bundleStat.mtimeMs,
           cliJsSize: bundleStat.size,

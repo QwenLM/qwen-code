@@ -211,6 +211,7 @@ dev:managed-local` 提示。
      时，执行
      `mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml -pl server -am package -DskipTests -Dcheckstyle.skip=true -Dspotbugs.skip=true`。
 3. **CLI JS Bundle（`dist/cli.js`）**：
+   - 未传 `--skip-js-build` 时，`dist/web-shell` 和 `packages/web-shell/dist` 至少有一个目录必须同时包含 `index.html` 和 `assets/`。若两处均不完整，即使 `dist/cli.js` 时间戳最新也会触发委托构建。 如果构建记录显示当前 CLI 由 `--no-web` 生成，即使已有完整 UI，也会委托构建检查 Web Shell 的输入，防止较新的 CLI 时间戳掩盖界面改动。
    - 未传 `--skip-js-build` 时，若 `dist/cli.js` 缺失或旧于根 `package.json`、
      `esbuild.config.js`、`scripts/copy_bundle_assets.js`、`packages/cli` 以及从
      `packages/cli/package.json` 传递解析得到的 CLI 依赖闭包工作区包（含

@@ -11,7 +11,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  MANAGED_BUILD_STAMP_RELATIVE_PATH,
+  readBuildStamps,
+} from './managed-build.js';
 import { copyManagedLocalRuntime } from './managed-local-package.js';
+import {
+  expandHomePrefix,
+  resolveMavenLocalRepository,
+} from './managed-maven.js';
+
+export { expandHomePrefix, resolveMavenLocalRepository };
 
 const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -113,14 +123,6 @@ export function parseDevLauncherArgs(argv) {
     options.passthroughArgs.push(arg);
   }
   return options;
-}
-
-export function expandHomePrefix(rawPath, homeDir = os.homedir()) {
-  if (rawPath === '~') return homeDir;
-  if (rawPath.startsWith('~/') || rawPath.startsWith('~\\')) {
-    return path.join(homeDir, rawPath.slice(2));
-  }
-  return rawPath;
 }
 
 export function stripJsonComments(input) {
@@ -658,112 +660,6 @@ export function readMavenProjectVersion(pomPath) {
   return version;
 }
 
-function splitShellArgs(input) {
-  if (!input || typeof input !== 'string') return [];
-  const tokens = [];
-  let current = '';
-  let quote = null;
-  let escaped = false;
-  for (let i = 0; i < input.length; i++) {
-    const ch = input[i];
-    if (escaped) {
-      current += ch;
-      escaped = false;
-      continue;
-    }
-    if (quote === "'") {
-      if (ch === "'") quote = null;
-      else current += ch;
-      continue;
-    }
-    if (quote === '"') {
-      if (ch === '"') quote = null;
-      else if (ch === '\\') escaped = true;
-      else current += ch;
-      continue;
-    }
-    if (ch === '\\') {
-      escaped = true;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      continue;
-    }
-    if (/\s/u.test(ch)) {
-      if (current) {
-        tokens.push(current);
-        current = '';
-      }
-      continue;
-    }
-    current += ch;
-  }
-  if (current) tokens.push(current);
-  return tokens;
-}
-
-/**
- * Resolves the effective local Maven repository matching `mvn`'s precedence:
- * `-Dmaven.repo.local` from `MAVEN_ARGS` > `MAVEN_OPTS` > `<localRepository>`
- * in Maven settings (`-s`/`--settings` or `~/.m2/settings.xml`) > `~/.m2/repository`.
- */
-export function resolveMavenLocalRepository({
-  env = process.env,
-  homeDir = os.homedir(),
-  cwd = process.cwd(),
-} = {}) {
-  let repoLocal;
-  let settingsFile;
-  const parseTokens = (tokens) => {
-    for (let i = 0; i < tokens.length; i++) {
-      const token = tokens[i];
-      if (token.startsWith('-Dmaven.repo.local=')) {
-        const val = token.slice('-Dmaven.repo.local='.length).trim();
-        if (val) repoLocal = val;
-      } else if (token === '-s' || token === '--settings') {
-        const next = tokens[++i];
-        if (next && next.trim()) settingsFile = next.trim();
-      } else if (token.startsWith('--settings=')) {
-        const val = token.slice('--settings='.length).trim();
-        if (val) settingsFile = val;
-      }
-    }
-  };
-  parseTokens(splitShellArgs(env.MAVEN_OPTS));
-  parseTokens(splitShellArgs(env.MAVEN_ARGS));
-  if (repoLocal) {
-    return path.resolve(cwd, expandHomePrefix(repoLocal, homeDir));
-  }
-  const settingsPath = settingsFile
-    ? path.resolve(cwd, expandHomePrefix(settingsFile, homeDir))
-    : path.join(homeDir, '.m2', 'settings.xml');
-  if (fs.existsSync(settingsPath)) {
-    try {
-      const xml = fs
-        .readFileSync(settingsPath, 'utf8')
-        .replace(/<!--[\s\S]*?-->/g, '');
-      const match = xml.match(
-        /<localRepository>\s*([^<]+?)\s*<\/localRepository>/,
-      );
-      if (match) {
-        const expanded = match[1]
-          .replace(/\$\{user\.home\}/g, homeDir)
-          .replace(/\$\{env\.([A-Za-z_][A-Za-z0-9_]*)\}/g, (m, k) =>
-            typeof env[k] === 'string' ? env[k] : m,
-          )
-          .trim();
-        if (expanded && !expanded.includes('${')) {
-          return path.resolve(cwd, expandHomePrefix(expanded, homeDir));
-        }
-      }
-    } catch {
-      // Ignore unreadable settings.xml and fall back to default repository.
-    }
-  }
-  return path.join(homeDir, '.m2', 'repository');
-}
-
 export function newestMtimeMs(
   targetPaths,
   {
@@ -1056,7 +952,24 @@ export function needsJsBuild({
   if (!fs.existsSync(cliEntry)) {
     return { rebuild: true, reason: `missing ${cliEntry}` };
   }
+  const hasWebShell = [
+    path.join(repoRoot, 'dist', 'web-shell'),
+    path.join(repoRoot, 'packages', 'web-shell', 'dist'),
+  ].some(
+    (dir) =>
+      fs.existsSync(path.join(dir, 'index.html')) &&
+      fs.existsSync(path.join(dir, 'assets')),
+  );
+  if (!hasWebShell) {
+    return { rebuild: true, reason: 'missing Web Shell assets' };
+  }
   const cliMtimeMs = fs.statSync(cliEntry).mtimeMs;
+  const { managedBundle } = readBuildStamps(
+    path.join(repoRoot, MANAGED_BUILD_STAMP_RELATIVE_PATH),
+  );
+  if (managedBundle?.noWeb && managedBundle.cliJsMtimeMs === cliMtimeMs) {
+    return { rebuild: true, reason: 'runtime build skipped Web Shell' };
+  }
   const newestSourceMtimeMs = newestCliSourceMtimeMs(repoRoot);
   if (fs.existsSync(stampPath)) {
     try {

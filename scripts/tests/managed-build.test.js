@@ -14,7 +14,6 @@ import {
   readFileSync,
   rmSync,
   statSync,
-  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
@@ -41,6 +40,7 @@ import {
   verifyJavaToolchain,
   withHeapLimit,
 } from '../managed-build.js';
+import { needsJsBuild, recordJsBuildStamp } from '../managed-local-dev.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../..');
@@ -282,7 +282,10 @@ function createFakeCommandRunner(root, m2Repo) {
         writeText(
           root,
           'packages/core/dist/src/utils/shell-result.js',
-          'export const isShellResultDisplay = () => false;\n',
+          readFileSync(
+            path.join(root, 'packages/core/src/utils/shell-result.ts'),
+            'utf8',
+          ),
         );
         writeText(
           root,
@@ -984,6 +987,28 @@ describe('runManagedBuild orchestration and caching', () => {
     ).toBe(true);
   });
 
+  it('rechecks an existing UI after a runtime-only bundle masks a Web Shell edit', () => {
+    const { calls, runCommand } = createFakeCommandRunner(tmp, m2Repo);
+    const build = (...flags) =>
+      runManagedBuild(['--managed', '--no-java', ...flags], {
+        root: tmp,
+        env,
+        runCommand,
+        log: () => {},
+      });
+    const launcher = { repoRoot: tmp, cliEntry: path.join(tmp, 'dist/cli.js') };
+    build();
+    recordJsBuildStamp(launcher);
+    expect(needsJsBuild(launcher).rebuild).toBe(false);
+    writeText(tmp, 'packages/web-shell/client/app.ts', 'export const v = 2;');
+    build('--no-web');
+    expect(needsJsBuild(launcher).rebuild).toBe(true);
+    calls.length = 0;
+    build();
+    expect(calls.flatMap((c) => c.args)).toContain('@qwen-code/web-shell');
+    expect(needsJsBuild(launcher).rebuild).toBe(false);
+  });
+
   it('builds minimal transcript only on cold --no-java --no-web and cascades cross-mode edits accurately', () => {
     const cold = createFakeCommandRunner(tmp, m2Repo);
     runManagedBuild(['--managed', '--no-java', '--no-web'], {
@@ -1161,6 +1186,9 @@ describe('runManagedBuild orchestration and caching', () => {
       (c) => c.command === 'mvn' && c.args.includes('verify'),
     );
     expect(serverVerify).toBeDefined();
+    expect(serverVerify.args[serverVerify.args.indexOf('-pl') + 1]).toBe(
+      'server,server-local',
+    );
     expect(serverVerify.args).not.toContain('-DskipTests');
     expect(serverVerify.args).not.toContain('-Dcheckstyle.skip=true');
     expect(serverVerify.args).not.toContain('-Dspotbugs.skip=true');
@@ -1607,6 +1635,37 @@ describe('runManagedBuild orchestration and caching', () => {
     expect(fastWorkspaceCall?.env?.QWEN_INCREMENTAL_BUILD).toBeUndefined();
   });
 
+  it('invalidates the SDK and Web Shell when only a core implementation imported by sdk-protocol changes', () => {
+    writeText(
+      tmp,
+      'packages/sdk-typescript/src/daemon/shellResult.ts',
+      "export * from '@qwen-code/sdk-protocol/shellResult';\n",
+    );
+    const { calls, runCommand } = createFakeCommandRunner(tmp, m2Repo);
+    const build = () =>
+      runManagedBuild(['--managed', '--no-java'], {
+        root: tmp,
+        env,
+        runCommand,
+        log: () => {},
+      });
+    build();
+    calls.length = 0;
+    writeText(
+      tmp,
+      'packages/core/src/utils/shell-result.ts',
+      'export const isShellResultDisplay = () => true;\n',
+    );
+    build();
+    expect(calls.flatMap((c) => c.args)).toEqual(
+      expect.arrayContaining([
+        '@qwen-code/sdk-protocol',
+        '@qwen-code/sdk',
+        '@qwen-code/web-shell',
+      ]),
+    );
+  });
+
   it('rebuilds sdk and web-shell when inline workspace outputs change', () => {
     writeText(
       tmp,
@@ -1669,59 +1728,45 @@ describe('runManagedBuild orchestration and caching', () => {
     );
   });
 
-  it('reinstalls the sibling Java SDK when the shared local Maven JAR is overwritten out of band', () => {
-    const settled = createFakeCommandRunner(tmp, m2Repo);
-    runManagedBuild(['--managed'], {
-      root: tmp,
-      env,
-      platform: 'darwin',
-      runCommand: settled.runCommand,
-      resolveJava: () => '/fake/java',
-      log: () => {},
-    });
-    const sdkJar = path.join(
-      m2Repo,
-      'com',
-      'alibaba',
-      'qwencode-sdk',
-      '0.1.0-alpha',
-      'qwencode-sdk-0.1.0-alpha.jar',
-    );
-    expect(existsSync(sdkJar)).toBe(true);
-    writeFileSync(
-      sdkJar,
-      Buffer.concat([FAKE_JAR_BYTES, Buffer.from('other-checkout-sdk')]),
-    );
+  it('checks the selected Maven repository for missing or replaced SDK JARs', () => {
+    const jar =
+      'com/alibaba/qwencode-sdk/0.1.0-alpha/qwencode-sdk-0.1.0-alpha.jar';
+    const build = (repo) => {
+      const { calls, runCommand } = createFakeCommandRunner(tmp, repo);
+      runManagedBuild(['--managed', '--no-web', '--no-bundle'], {
+        root: tmp,
+        env,
+        runCommand,
+        resolveJava: () => '/fake/java',
+        log: () => {},
+      });
+      const stamps = JSON.parse(
+        readFileSync(path.join(tmp, MANAGED_BUILD_STAMP_RELATIVE_PATH), 'utf8'),
+      );
+      expect(stamps.sdkJava.repoDir).toBe(repo);
+      return calls.filter((c) => c.command === 'mvn' && !c.capture);
+    };
 
-    const rerun = createFakeCommandRunner(tmp, m2Repo);
-    runManagedBuild(['--managed', '--no-web', '--no-bundle'], {
-      root: tmp,
-      env,
-      platform: 'darwin',
-      runCommand: rerun.runCommand,
-      resolveJava: () => '/fake/java',
-      log: () => {},
-    });
-    expect(
-      rerun.calls.some(
-        (c) => c.command === 'mvn' && c.args.includes('install'),
-      ),
-    ).toBe(true);
+    env.MAVEN_ARGS = '-o -Dmaven.repo.local=m2-repo';
+    const override = path.join(tmp, 'other-repo');
+    env.QWEN_MANAGED_MAVEN_REPO_LOCAL = override;
+    const first = build(override);
+    expect(first).toHaveLength(2);
+    for (const call of first) {
+      expect(call.args).toContain(`-Dmaven.repo.local=${override}`);
+    }
 
-    const settledAgain = createFakeCommandRunner(tmp, m2Repo);
-    runManagedBuild(['--managed', '--no-web', '--no-bundle'], {
-      root: tmp,
-      env,
-      platform: 'darwin',
-      runCommand: settledAgain.runCommand,
-      resolveJava: () => '/fake/java',
-      log: () => {},
-    });
-    expect(
-      settledAgain.calls.some(
-        (c) => c.command === 'mvn' && c.args.includes('install'),
-      ),
-    ).toBe(false);
+    delete env.QWEN_MANAGED_MAVEN_REPO_LOCAL;
+    writeText(override, jar, 'different SDK');
+    const sdkJar = path.join(m2Repo, jar);
+    expect(build(m2Repo)).toHaveLength(2);
+    expect(build(m2Repo)).toHaveLength(0);
+    rmSync(sdkJar);
+    expect(build(m2Repo)).toHaveLength(2);
+    writeFileSync(sdkJar, 'other-checkout-sdk');
+    expect(build(m2Repo)).toHaveLength(2);
+    expect(readFileSync(sdkJar)).toEqual(FAKE_JAR_BYTES);
+    expect(build(m2Repo)).toHaveLength(0);
   });
 
   it('drops failed stage stamps so partial failures never persist', () => {
@@ -1836,47 +1881,31 @@ describe('runManagedBuild orchestration and caching', () => {
     const fixture = mkdtempSync(path.join(os.tmpdir(), 'managed-build-entry-'));
     try {
       mkdirSync(path.join(fixture, 'scripts'), { recursive: true });
-      copyFileSync(
-        path.join(repoRoot, 'scripts/build.js'),
-        path.join(fixture, 'scripts/build.js'),
-      );
-      copyFileSync(
-        path.join(repoRoot, 'scripts/managed-build.js'),
-        path.join(fixture, 'scripts/managed-build.js'),
-      );
+      for (const script of [
+        'build.js',
+        'managed-build.js',
+        'managed-maven.js',
+      ]) {
+        copyFileSync(
+          path.join(repoRoot, 'scripts', script),
+          path.join(fixture, 'scripts', script),
+        );
+      }
       writeText(
         fixture,
         'package.json',
         JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.34.0' }),
       );
-      writeText(
-        fixture,
-        'node_modules/ink/build/frame-controller.d.ts',
-        '// stub\n',
-      );
-      symlinkSync(
-        path.join(repoRoot, 'node_modules', 'typescript'),
-        path.join(fixture, 'node_modules', 'typescript'),
-        process.platform === 'win32' ? 'junction' : 'dir',
-      );
-      const patchedChokidar =
-        'if (closer && !initialAdd && !target && !tracked) {}\n';
-      writeText(fixture, 'node_modules/chokidar/handler.js', patchedChokidar);
-      writeText(
-        fixture,
-        'node_modules/chokidar/esm/handler.js',
-        patchedChokidar,
-      );
-      writeText(fixture, 'packages/web-shell/dist/transcript.js', 'transcript');
-
-      // Invalid flag combination fails before preflight with usage.
+      // A fresh checkout must validate flags before preflight installs TypeScript.
       const bad = spawnSync(
         process.execPath,
         [path.join(fixture, 'scripts/build.js'), '--no-java'],
-        { cwd: fixture, encoding: 'utf8' },
+        { cwd: fixture, env: { ...process.env, PATH: '' }, encoding: 'utf8' },
       );
       expect(bad.status).toBe(1);
       expect(`${bad.stdout}${bad.stderr}`).toContain('require --managed');
+
+      writeText(fixture, 'packages/web-shell/dist/transcript.js', 'transcript');
 
       const logFile = path.join(fixture, 'fake-bin.log');
       const binDir = path.join(fixture, 'fake-bin');
@@ -1896,6 +1925,13 @@ const write = (rel, content = 'x') => {
   mkdirSync(path.dirname(full), { recursive: true });
   writeFileSync(full, content);
 };
+if (cmd === 'corepack' && args.includes('install')) {
+  const patched = 'if (closer && !initialAdd && !target && !tracked) {}';
+  write('node_modules/ink/build/frame-controller.d.ts');
+  write('node_modules/chokidar/handler.js', patched);
+  write('node_modules/chokidar/esm/handler.js', patched);
+  process.exit(0);
+}
 write('packages/browser-use/dist/index.js');
 write('packages/core/dist/index.js');
 write('packages/core/dist/index.d.ts');
@@ -1960,6 +1996,7 @@ write('packages/cli/dist/.last_build', '');
       expect(stamps.core).toBeDefined();
       expect(stamps.cli).toBeDefined();
       const fakeLog = readFileSync(logFile, 'utf8');
+      expect(fakeLog).toMatch(/^corepack pnpm install --frozen-lockfile/);
       expect(fakeLog).toContain('npm run generate');
       expect(fakeLog).toContain(
         'corepack pnpm -r --filter @qwen-code/qwen-code-core run build',
