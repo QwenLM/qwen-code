@@ -13,6 +13,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -459,19 +460,26 @@ final class AgentSessionQueries {
 
     StoreModels.TurnModelSelection findTurnModelSnapshot(String tenantId, String sessionId,
             String promptId) {
+        return findTurnSelection(tenantId, sessionId, promptId).model();
+    }
+
+    TurnSelection findTurnSelection(String tenantId, String sessionId, String promptId) {
         var rows = jdbc.query("SELECT model_id, model_revision, reasoning_effort, model_context_window,"
-                + " model_reasoning_efforts, is_host_catalog_model FROM ma_turn WHERE tenant_id = ?"
-                + " AND session_id = ? AND prompt_id = ?", (row, index) -> {
+                + " model_reasoning_efforts, is_host_catalog_model, shell_environment_json FROM ma_turn"
+                + " WHERE tenant_id = ? AND session_id = ? AND prompt_id = ?", (row, index) -> {
                     String modelId = row.getString("model_id");
-                    if (modelId == null) {
-                        return null;
+                    StoreModels.TurnModelSelection model = null;
+                    if (modelId != null) {
+                        long window = row.getLong("model_context_window");
+                        Long contextWindow = row.wasNull() ? null : window;
+                        model = new StoreModels.TurnModelSelection(modelId, row.getLong("model_revision"),
+                                row.getString("reasoning_effort"), contextWindow,
+                                ManagedModelCatalogStore.decodeReasoningEfforts(
+                                        row.getString("model_reasoning_efforts")),
+                                row.getInt("is_host_catalog_model") != 0);
                     }
-                    long window = row.getLong("model_context_window");
-                    Long contextWindow = row.wasNull() ? null : window;
-                    return new StoreModels.TurnModelSelection(modelId, row.getLong("model_revision"),
-                            row.getString("reasoning_effort"), contextWindow,
-                            ManagedModelCatalogStore.decodeReasoningEfforts(row.getString("model_reasoning_efforts")),
-                            row.getInt("is_host_catalog_model") != 0);
+                    return new TurnSelection(model,
+                            storeRows.readShellEnvironment(row.getString("shell_environment_json")));
                 },
                 tenantId, sessionId, promptId);
         if (rows.size() != 1) {
