@@ -229,6 +229,10 @@ import {
   type HostedWorkspaceBrokerOptions,
 } from './hosted-workspace-broker.js';
 import { HostedShellPublisher } from './hosted-shell-publisher.js';
+import {
+  supervisesDetachedWork,
+  UNSUPERVISED_WORK_REFUSAL,
+} from './hosted-workspace-tool-turn-detached.js';
 import { HostedWorkerRestart } from './hosted-workspace-tool-turn-restart.js';
 import {
   hostedShellHookInputError,
@@ -2454,7 +2458,6 @@ export class HostedWorkspaceToolTurn {
         ? this.publicChildren &&
           this.profile === HOSTED_WORKSPACE_SHELL_PROFILE &&
           !this.publicPlanMode &&
-          (!this.hooks || this.hooks.hasOnlyPromptHooks) &&
           this.broker.externalPackageProcessRuntime &&
           this.extensionAgents.length > 0
         : this.broker.provisionerKind !== 'external-workspace') &&
@@ -5826,7 +5829,9 @@ export class HostedWorkspaceToolTurn {
           this.publication &&
           this.backgroundLane &&
           selected.some(
-            (request) => request.background || request.monitoring,
+            (request) =>
+              (request.background || request.monitoring) &&
+              supervisesDetachedWork(this.broker),
           ) &&
           !this.publisher
         ) {
@@ -5848,9 +5853,18 @@ export class HostedWorkspaceToolTurn {
       // A Hook can move a call to a background lane, so a Hook turn picks
       // its lanes once the Hooks have decided the input that will run.
       if (!this.hooks) await startPublisher(requests);
+      // Commit before reading live approval so a rejected tool argument
+      // write in the subsequent plan cannot roll back the assistant message.
+      const holdAssistant = !this.approval?.readSettings;
       messageId =
         restored?.saved.plan.batchId ??
-        (await this.commit('assistant', parts, model, skillOrigin, true));
+        (await this.commit(
+          'assistant',
+          parts,
+          model,
+          skillOrigin,
+          holdAssistant,
+        ));
       this.nativeBatch = {
         messageId,
         model,
@@ -5926,6 +5940,12 @@ export class HostedWorkspaceToolTurn {
           requests.filter((_, index) => decided[index] === undefined),
         );
       }
+      for (const [index, request] of requests.entries())
+        if (
+          (request.background || request.monitoring) &&
+          !supervisesDetachedWork(this.broker)
+        )
+          this.nativeBatch.refusals[index] ??= UNSUPERVISED_WORK_REFUSAL;
       refusals =
         restored?.saved.plan.stage === 'final'
           ? this.nativeBatch.refusals

@@ -5,16 +5,21 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { Type } from '@google/genai';
+import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
+import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import { HostedContextCompression } from './hosted-context-compression.js';
 import { runHostedHarnessTextTurn } from './hosted-harness-model.js';
+import type { HostedHookSession } from './hosted-hook-session.js';
+import type { HostedModelRequest } from './hosted-model-recovery.js';
 import {
   hostedTurnStoreFetch,
   runHostedTurnTiming,
@@ -23,6 +28,7 @@ import {
 let root: string;
 let server: Server;
 let reply: string;
+let plannedReplies: Array<number | string>;
 let promptTokens: number;
 let requests: Array<{
   model?: string;
@@ -38,6 +44,7 @@ beforeEach(async () => {
   root = await mkdtemp(path.join(tmpdir(), 'pr12713-model-repro-'));
   requests = [];
   reply = 'HOSTED_TEXT_OK';
+  plannedReplies = [];
   promptTokens = 37;
   server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -68,10 +75,28 @@ beforeEach(async () => {
       return;
     }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    const planned = plannedReplies.shift() ?? reply;
     for (const [delta, finishReason] of [
       [{ role: 'assistant', reasoning_content: 'HOSTED_REASONING_OK' }, null],
-      [{ content: reply }, null],
-      [{}, 'stop'],
+      [
+        typeof planned === 'number'
+          ? {
+              tool_calls: Array.from({ length: planned }, (_, index) => ({
+                index,
+                id: `call_${requests.length}_${index}`,
+                type: 'function',
+                function: {
+                  name: 'read_file',
+                  arguments: JSON.stringify({
+                    file_path: `fixture-${requests.length}-${index}`,
+                  }),
+                },
+              })),
+            }
+          : { content: planned },
+        null,
+      ],
+      [{}, typeof planned === 'number' ? 'tool_calls' : 'stop'],
     ]) {
       res.write(
         `data: ${JSON.stringify({
@@ -174,6 +199,180 @@ function turn(history: ChatRecord[] = []) {
     signal: AbortSignal.timeout(15_000),
   });
 }
+
+async function setHostedToolCallLimit(limit: number) {
+  const file = path.join(root, 'config', 'settings.json');
+  const settings = JSON.parse(await readFile(file, 'utf8')) as {
+    model: { maxToolCallsPerTurn?: number };
+  };
+  settings.model.maxToolCallsPerTurn = limit;
+  await writeFile(file, JSON.stringify(settings));
+}
+
+function toolCapTurnInput() {
+  return {
+    sessionId: randomUUID(),
+    cwd: root,
+    history: [],
+    prompt: 'CURRENT_PROMPT',
+    promptId: randomUUID(),
+    signal: AbortSignal.timeout(15_000),
+    toolTurn: {
+      declarations: async () => [
+        { name: 'read_file', parameters: { type: Type.OBJECT } },
+      ],
+      execute: vi.fn(async (calls: ToolCallRequestInfo[]) =>
+        calls.map((call) => ({
+          functionResponse: {
+            id: call.callId,
+            name: call.name,
+            response: { output: 'fixture' },
+          },
+        })),
+      ),
+      consumeResults: vi.fn(async () => undefined),
+    },
+  };
+}
+
+function toolCapHooks() {
+  const fire = vi.fn<HostedHookSession['fire']>().mockResolvedValue(undefined);
+  const hooks = {
+    fire,
+    ensureReady: vi.fn(async () => undefined),
+    hasHooks: (event: HookEventName) =>
+      event === HookEventName.Stop || event === HookEventName.StopFailure,
+    hasCompletedOccurrence: vi.fn().mockReturnValue(false),
+    getStopContinuationOccurrences: vi.fn(async () => new Set<string>()),
+    setMessagesProvider: vi.fn(),
+  } as unknown as HostedHookSession;
+  return { hooks, fire };
+}
+
+it.each([
+  { setting: 2, limit: 2, batches: [2] },
+  { setting: undefined, limit: 1000, batches: Array<number>(20).fill(50) },
+])(
+  'reports a hosted cap stop and runs StopFailure with setting $setting',
+  async ({ setting, limit, batches }) => {
+    if (setting !== undefined) await setHostedToolCallLimit(setting);
+    plannedReplies = [...batches, 1];
+    const input = toolCapTurnInput();
+    const { hooks, fire } = toolCapHooks();
+
+    await expect(
+      runHostedHarnessTextTurn({ ...input, hooks }),
+    ).rejects.toMatchObject({
+      code: 'loop_detected',
+      detail: {
+        loopType: 'turn_tool_call_cap',
+        loopReason: 'explicit_cap',
+        toolCallCount: limit + 1,
+        toolCallLimit: limit,
+      },
+    });
+    expect(
+      input.toolTurn.execute.mock.calls.flatMap(([calls]) => calls),
+    ).toHaveLength(limit);
+    expect(input.toolTurn.consumeResults).toHaveBeenCalledTimes(batches.length);
+    expect(
+      fire.mock.calls.filter(([event]) => event === HookEventName.Stop),
+    ).toHaveLength(0);
+    expect(fire).toHaveBeenCalledWith(
+      HookEventName.StopFailure,
+      expect.any(String),
+      expect.objectContaining({
+        error: 'loop_detected',
+        error_details: expect.stringContaining(
+          `\`model.maxToolCallsPerTurn\` (${limit})`,
+        ),
+      }),
+      expect.any(AbortSignal),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    );
+  },
+);
+
+it('resets the hosted tool call count before sending a blocking Stop hook continuation', async () => {
+  await setHostedToolCallLimit(2);
+  plannedReplies = [2, 'first segment', 2, 'second segment'];
+  const input = toolCapTurnInput();
+  const { hooks, fire } = toolCapHooks();
+  let continued = false;
+  fire.mockImplementation(async (event) => {
+    if (event !== HookEventName.Stop || continued) return undefined;
+    continued = true;
+    return { decision: 'block', reason: 'Keep going.' };
+  });
+
+  await expect(
+    runHostedHarnessTextTurn({ ...input, hooks }),
+  ).resolves.toMatchObject({
+    text: 'second segment',
+  });
+  expect(
+    input.toolTurn.execute.mock.calls.map(([calls]) => calls.length),
+  ).toEqual([2, 2]);
+  expect(
+    fire.mock.calls.filter(([event]) => event === HookEventName.StopFailure),
+  ).toHaveLength(0);
+});
+
+it('counts a prepared replay against only the remaining allowance', async () => {
+  await setHostedToolCallLimit(2);
+  const input = toolCapTurnInput();
+  const prepareModel = vi.fn<
+    NonNullable<Parameters<typeof runHostedHarnessTextTurn>[0]['prepareModel']>
+  >(async () => undefined);
+  await runHostedHarnessTextTurn({ ...input, prepareModel });
+  const prepared = prepareModel.mock.calls[0]?.[0];
+  expect(prepared).toBeDefined();
+
+  const resumed = toolCapTurnInput();
+  const previousToolRequest = {
+    ...record('assistant', ''),
+    uuid: '2',
+    daemonPromptId: resumed.promptId,
+    message: {
+      role: 'model',
+      parts: [{ functionCall: { id: 'saved', name: 'read_file', args: {} } }],
+    },
+  };
+  const previousToolResult = {
+    ...record('user', ''),
+    uuid: '3',
+    daemonPromptId: resumed.promptId,
+    type: 'tool_result' as const,
+    message: {
+      role: 'user',
+      parts: [
+        { functionResponse: { id: 'saved', name: 'read_file', response: {} } },
+      ],
+    },
+  };
+  plannedReplies = [2];
+  await expect(
+    runHostedHarnessTextTurn({
+      ...resumed,
+      history: [previousToolRequest, previousToolResult],
+      committedMessageSequence: (uuid) => Number(uuid),
+      resumeModel: {
+        prepared,
+        round: 1,
+        pendingToolResults: true,
+        throughSequence: 3,
+      } as HostedModelRequest,
+    }),
+  ).rejects.toMatchObject({
+    code: 'loop_detected',
+    detail: { toolCallCount: 3, toolCallLimit: 2 },
+  });
+  expect(resumed.toolTurn.execute).not.toHaveBeenCalled();
+  expect(resumed.toolTurn.consumeResults).toHaveBeenCalledOnce();
+});
 
 it('completes a real hosted no-tool text turn', async () => {
   await expect(turn()).resolves.toMatchObject({ text: 'HOSTED_TEXT_OK' });

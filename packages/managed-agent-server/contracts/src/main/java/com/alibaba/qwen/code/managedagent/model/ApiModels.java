@@ -538,12 +538,22 @@ public final class ApiModels {
 
     public record WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
             boolean planModeSupported, boolean inputAttachments, boolean skillsSupported,
-            boolean modelSelectionSupported, boolean reasoningEffortSupported) {
+            boolean modelSelectionSupported, boolean reasoningEffortSupported,
+            List<WebShellModelOption> models) {
+        public WebShellSessionOptions {
+            models = models == null ? List.of() : List.copyOf(models);
+        }
+        public WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
+                boolean planModeSupported, boolean inputAttachments, boolean skillsSupported,
+                boolean modelSelectionSupported, boolean reasoningEffortSupported) {
+            this(approvalMode, availableApprovalModes, planModeSupported, inputAttachments, skillsSupported,
+                    modelSelectionSupported, reasoningEffortSupported, List.of());
+        }
         public WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
                 boolean planModeSupported, boolean inputAttachments, boolean skillsSupported,
                 boolean modelSelectionSupported) {
             this(approvalMode, availableApprovalModes, planModeSupported, inputAttachments, skillsSupported,
-                    modelSelectionSupported, false);
+                    modelSelectionSupported, false, List.of());
         }
         public WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
                 boolean planModeSupported, boolean inputAttachments, boolean skillsSupported) {
@@ -595,9 +605,13 @@ public final class ApiModels {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record WebShellModelOption(String modelId, String label,
-            List<String> reasoningEfforts) {
+            List<String> reasoningEfforts, Long contextWindowSize) {
+        public WebShellModelOption(String modelId, String label,
+                List<String> reasoningEfforts) {
+            this(modelId, label, reasoningEfforts, null);
+        }
         public WebShellModelOption(String modelId, String label) {
-            this(modelId, label, null);
+            this(modelId, label, null, null);
         }
     }
 
