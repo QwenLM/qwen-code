@@ -17,6 +17,7 @@ import type {
 } from './render-tree.js';
 
 export const MOD_MAX_BYTES = 262_144;
+export const MOD_MAX_SOURCE_BYTES = 1_048_576;
 export const MOD_MAX_DEPTH = 512;
 export const MOD_TIMEOUT_MS = 10_000;
 export const MOD_END_TIMEOUT_MS = 1_500;
@@ -80,6 +81,8 @@ export interface ModPlugin {
 export interface ModLog {
   text: string;
   to: 'debug' | 'transcript';
+  /** Set where the text tells of a hook that failed and was skipped. */
+  hookFailed?: true;
 }
 
 export interface ModSessionUsage {
@@ -92,6 +95,8 @@ export interface ModSessionUsage {
 /** Read on the main thread when a dispatch starts; `$.session` answers from it. */
 export interface ModSessionFacts {
   id: string;
+  /** Changes on conversation adoption even if no Mod hook runs. */
+  generation?: number;
   cwd: string;
   root: string;
   model: string;
@@ -373,6 +378,7 @@ export type ModReply =
     }
   | { type: 'read'; id: number; read: ModHostRead }
   | { type: 'invalidate'; plugin: string; event: string }
+  | { type: 'skipped'; pluginId: string; patterns: string[] }
   | ({ type: 'log'; plugin: string } & ModLog);
 
 export type ModWorkerRequest = ModRequest & {

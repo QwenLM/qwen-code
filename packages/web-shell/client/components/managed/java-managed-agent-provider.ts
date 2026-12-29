@@ -1680,6 +1680,8 @@ export function createJavaManagedAgentProvider(
       ? {
           gitDiscovery: {
             capabilities: client.workspaceGitCapabilities.bind(client),
+            previewWorkspaceGit: client.previewWorkspaceGit.bind(client),
+            mutateWorkspaceGit: client.mutateWorkspaceGit.bind(client),
             inspectWorkspaceGit: client.inspectWorkspaceGit.bind(client),
             readWorkspaceGit: client.readWorkspaceGit.bind(client),
           },
@@ -1687,6 +1689,8 @@ export function createJavaManagedAgentProvider(
       : options.enableWorkspaceGit === true
         ? {
             workspaceGit: {
+              previewWorkspaceGit: client.previewWorkspaceGit.bind(client),
+              mutateWorkspaceGit: client.mutateWorkspaceGit.bind(client),
               readWorkspaceGit: client.readWorkspaceGit.bind(client),
               inspectWorkspaceGit: client.inspectWorkspaceGit.bind(client),
               getWorkspaceGitHubCredentialStatus:

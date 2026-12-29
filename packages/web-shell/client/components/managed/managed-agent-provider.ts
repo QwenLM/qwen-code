@@ -383,7 +383,10 @@ export type ManagedExportPage = components['schemas']['WebShellExportPage'];
 export type ManagedExportItem = components['schemas']['WebShellItem'];
 
 export type ManagedSessionWorktree =
-  components['schemas']['WebShellSessionWorktree'] & { gitInspect?: boolean };
+  components['schemas']['WebShellSessionWorktree'] & {
+    gitInspect?: boolean;
+    gitOperations?: readonly string[];
+  };
 export type ManagedSessionWorktreeOptions =
   components['schemas']['WebShellSessionWorktreeOptions'];
 
@@ -1120,7 +1123,10 @@ export interface ManagedAgentProvider {
   readonly workspaceGit?: WorkspaceGitReadClient;
   readonly gitDiscovery?: Pick<
     WorkspaceGitReadClient,
-    'readWorkspaceGit' | 'inspectWorkspaceGit'
+    | 'readWorkspaceGit'
+    | 'inspectWorkspaceGit'
+    | 'previewWorkspaceGit'
+    | 'mutateWorkspaceGit'
   > & {
     capabilities(
       scope: GitScope,
@@ -1309,6 +1315,7 @@ export interface ManagedSessionSearchResult {
 }
 
 export interface ManagedAgentWorkspace {
+  gitOperations?: readonly string[];
   workspaceId: string;
   displayName: string;
   state: string;

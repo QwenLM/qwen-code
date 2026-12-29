@@ -14,19 +14,9 @@ import type { ChannelAttendance } from '@qwen-code/acp-protocol/child/channel-at
 import type {
   ApprovalMode,
   ManagedToolV2Client,
-  GoalControlRequest,
-  GoalSnapshotV2,
-  GoalStateResponse,
-  GoalStatus,
   SessionGroupPresetColor,
-  SessionSourceInput,
-  SessionSourcesResult,
-  SessionSourceUpsertResult,
-  SessionSourceRemoveResult,
   GeneratedUiStateSnapshot,
   GeneratedUiStateWriteResult,
-  SessionExternalRecordRequest,
-  SessionExternalRecordResponse,
   SessionPromptReconciliationResult,
   SessionPromptReconciliationTarget,
 } from '@qwen-code/qwen-code-core';
@@ -78,7 +68,6 @@ import type {
   ServeSessionSupportedCommandsStatus,
   ServeSessionTaskRuntimeStatus,
   ServeSessionTasksStatus,
-  ServeSessionWorkflowTaskStatus,
   ServeWorkflowActionInput,
   ServeWorkspaceExtensionsStatus,
   ServeWorkspaceHooksStatus,
@@ -136,6 +125,30 @@ import type {
   GenerationResult,
   SessionTitleSuggestParams,
 } from '@qwen-code/acp-protocol/child/families/generation.js';
+import type {
+  GoalControlRequest,
+  GoalStateResponse,
+  GoalStatus,
+  SessionGoalResult,
+} from '@qwen-code/acp-protocol/child/families/goal.js';
+import type {
+  BridgeBackgroundNotification,
+  SessionBackgroundNotificationResult,
+  SessionExternalRecordRequest,
+  SessionExternalRecordResponse,
+} from '@qwen-code/acp-protocol/child/families/session-records.js';
+import type {
+  SessionSourceInput,
+  SessionSourceRemoveResult,
+  SessionSourcesResult,
+  SessionSourceUpsertResult,
+} from '@qwen-code/acp-protocol/child/families/sources.js';
+import type {
+  SessionTaskCancelParams,
+  SessionTaskCancelResult,
+  SessionWorkflowTaskActionParams,
+  SessionWorkflowTaskActionResult,
+} from '@qwen-code/acp-protocol/child/families/tasks.js';
 import type {
   DaemonToChildRequests,
   ParamsOf,
@@ -204,6 +217,8 @@ export type {
   BridgeSessionTitleSuggestionResult,
   BridgeWorkspaceGenerationOptions,
 } from '@qwen-code/acp-protocol/child/families/generation.js';
+
+export type { BridgeBackgroundNotification } from '@qwen-code/acp-protocol/child/families/session-records.js';
 
 export type BridgePromptContentBlock =
   | ContentBlock
@@ -1386,16 +1401,7 @@ export interface BridgeLiveSessionSummaryVersion {
  * A session's live canonical Goal state, as reported by the `qwen --acp`
  * child. `active` remains as a compatibility projection for existing hosts.
  */
-export interface BridgeSessionGoal {
-  snapshot: GoalSnapshotV2;
-  active: {
-    condition: string;
-    /** Canonical Goal turns completed so far. */
-    iterations: number;
-    setAt: number;
-    /** Why the Goal last stopped, or the verifier's most recent reason. */
-    lastReason?: string;
-  } | null;
+export interface BridgeSessionGoal extends SessionGoalResult {
   /** True when read from persisted disk state because the live engine does not support goal methods (`-32601`). */
   readOnly?: true;
 }
@@ -2059,7 +2065,6 @@ export type BridgeWorkspaceGenerationStreamEvent =
   | BridgeWorkspaceGenerationNotificationEvent
   | GenerationDone;
 
-/** A daemon-owned worker completion injected into its parent session. */
 /**
  * `SessionExternalRecordRequest` without `sessionId` (the bridge method takes
  * it separately). Distributive, so `kind` still discriminates `payload`; a
@@ -2071,18 +2076,6 @@ export type BridgeSessionExternalRecordRequest =
       ? Omit<T, 'sessionId'>
       : never
     : never;
-
-export interface BridgeBackgroundNotification {
-  displayText: string;
-  modelText: string;
-  taskId: string;
-  status: 'completed' | 'failed' | 'cancelled';
-  kind: 'agent';
-  toolUseId?: string;
-  label?: string;
-  fromSession?: { sessionId: string; workspaceCwd: string };
-  sentMessageContext?: string;
-}
 
 export interface WorkspaceEventPublisher {
   /**
@@ -3017,10 +3010,10 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   cancelSessionTask(
     sessionId: string,
     taskId: string,
-    taskKind: 'agent' | 'shell' | 'monitor' | 'workflow' | 'cron',
+    taskKind: SessionTaskCancelParams['taskKind'],
     context?: BridgeClientRequestContext,
-    source?: 'cron' | 'wakeup',
-  ): Promise<{ cancelled: boolean }>;
+    source?: SessionTaskCancelParams['source'],
+  ): Promise<SessionTaskCancelResult>;
 
   /**
    * Control a run, delete history, or start a new one — from a saved
@@ -3031,21 +3024,10 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   controlSessionWorkflowTask(
     sessionId: string,
     taskId: string,
-    action:
-      | 'pause'
-      | 'resume'
-      | 'retry'
-      | 'rerun'
-      | 'delete-history'
-      | 'run-saved'
-      | 'run-script',
+    action: SessionWorkflowTaskActionParams['action'],
     context?: BridgeClientRequestContext,
     input?: ServeWorkflowActionInput,
-  ): Promise<{
-    changed: boolean;
-    status?: ServeSessionWorkflowTaskStatus['status'];
-    taskId?: string;
-  }>;
+  ): Promise<SessionWorkflowTaskActionResult>;
 
   /** Clear an active goal in a live session without cancelling the running prompt. */
   clearSessionGoal(
@@ -3485,7 +3467,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   enqueueBackgroundNotification(
     sessionId: string,
     notification: BridgeBackgroundNotification,
-  ): Promise<{ sessionId: string; accepted: boolean }>;
+  ): Promise<SessionBackgroundNotificationResult>;
 
   /**
    * Session multi-agent: ask the session's ACP child to write an
