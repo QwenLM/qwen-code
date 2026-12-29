@@ -237,9 +237,10 @@ describe('CreateSubSessionTool', () => {
     expect(invocation.getDescription()).toBe(
       '[first-turn] in "/canonical/other repo": do X',
     );
-    expect((await invocation.execute(signal)).error?.message).toContain(
-      'requires one-time approval',
-    );
+    const blocked = await invocation.execute(signal);
+    expect(blocked.error?.message).toContain('requires one-time approval');
+    expect(blocked.llmContent).toContain('Prompt not sent');
+    expect(blocked.llmContent).not.toContain('list_sub_sessions');
     expect(spawner).not.toHaveBeenCalled();
     await confirmation!.onConfirm(ToolConfirmationOutcome.ProceedOnce);
     expect(
@@ -803,7 +804,8 @@ describe('CreateSubSessionTool', () => {
       invocation.execute(new AbortController().signal),
     ).resolves.toMatchObject({
       error: {
-        message: 'Approval mode changed before execution. Please retry.',
+        message:
+          'Sub-session creation: Prompt not sent. Approval mode changed before execution. Please retry.',
         type: 'execution_denied',
       },
     });
@@ -998,9 +1000,10 @@ describe('CreateSubSessionTool', () => {
     const refused = await tool
       .build({ prompt: 'p', sessionId: 'kid' })
       .execute(new AbortController().signal);
-    expect(refused.llmContent).toBe(
-      'Error sending to sub-session kid: not yours',
+    expect(refused.llmContent).toContain(
+      'Follow-up to kid: Dispatch outcome unknown. not yours\nFirst use list_sub_sessions',
     );
+    expect(refused.llmContent).not.toContain('taskId: kid');
   });
 
   it('rejects an empty or unsafe workspace at validation', () => {
@@ -1134,7 +1137,9 @@ describe('CreateSubSessionTool', () => {
 
       expect(res.returnDisplay).toBe('[sub-3](qwen-session://sub-3) timed out');
       expect(res.llmContent).toBe(
-        'Timed out waiting for [sub-3](qwen-session://sub-3). The original prompt may still be queued or running.' +
+        'Timed out waiting for [sub-3](qwen-session://sub-3). The original prompt may still be queued or running.\n' +
+          'First use list_sub_sessions in this session to match the request, then check the matching taskId with wait_sub_sessions (timeoutMs: 0). ' +
+          'A missing or unavailable result does not prove the prompt was not sent. Do not resend while uncertain. Using sessionId sends a new follow-up, not a status query.' +
           (result ? `\n\nPartial output:\n\n${result}` : ''),
       );
     },
@@ -1154,7 +1159,9 @@ describe('CreateSubSessionTool', () => {
 
       expect(res.returnDisplay).toBe('[sub-3](qwen-session://sub-3) timed out');
       expect(res.llmContent).toBe(
-        'Timed out waiting for the first turn of [sub-3](qwen-session://sub-3). It may still be running.\ntaskId: sub-3' +
+        'Timed out waiting for the first turn of [sub-3](qwen-session://sub-3). It may still be running.\ntaskId: sub-3\n' +
+          'First take a wait_sub_sessions snapshot with {"taskIds":["sub-3"],"timeoutMs":0}. ' +
+          'A missing or unavailable result does not prove the prompt was not sent. Do not resend while uncertain. Using sessionId sends a new follow-up, not a status query.' +
           (result ? `\n\nPartial output:\n\n${result}` : ''),
       );
     },
@@ -1217,6 +1224,22 @@ describe('CreateSubSessionTool', () => {
     expect(unreportedRes.llmContent).not.toContain('live-only');
   });
 
+  it('checks the timed-out follow-up task, not the original session task', async () => {
+    const spawner = vi.fn(async () => ({
+      sessionId: 'kid',
+      taskId: 'kid:turn',
+      stopReason: 'timeout',
+    }));
+    const res = await new CreateSubSessionTool(makeConfig(spawner))
+      .build({ prompt: 'x', sessionId: 'kid' })
+      .execute(new AbortController().signal);
+    expect(res.llmContent).toContain(
+      'wait_sub_sessions snapshot with {"taskIds":["kid:turn"],"timeoutMs":0}',
+    );
+    expect(res.llmContent).not.toContain('list_sub_sessions');
+    expect(spawner).toHaveBeenCalledOnce();
+  });
+
   it('surfaces a spawner error as a tool error', async () => {
     const spawner = vi.fn(async () => {
       throw new Error('spawn boom');
@@ -1225,7 +1248,12 @@ describe('CreateSubSessionTool', () => {
     const res = await tool
       .build({ prompt: 'x' })
       .execute(new AbortController().signal);
-    expect(res.error?.message).toContain('spawn boom');
+    expect(res.error?.message).toContain(
+      'Dispatch outcome unknown. spawn boom',
+    );
+    expect(res.error?.message).toContain('First use list_sub_sessions');
+    expect(res.llmContent).toBe(res.error?.message);
+    expect(spawner).toHaveBeenCalledOnce();
   });
 
   it('returns as soon as the turn is cancelled, without waiting for the spawn', async () => {
@@ -1253,6 +1281,9 @@ describe('CreateSubSessionTool', () => {
     // The sub-session is NOT cancelled — it has no abort seam — so the tool
     // must say so rather than implying the work was undone.
     expect(res.llmContent).toMatch(/runs independently|not cancelled/i);
+    expect(res.llmContent).toContain(
+      'Dispatch outcome unknown. First use list_sub_sessions',
+    );
     // The abandoned spawn must not raise an unhandled rejection.
     rejectSpawn(new Error('late failure nobody is listening for'));
     await new Promise((r) => setTimeout(r, 0));
