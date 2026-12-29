@@ -10,7 +10,11 @@
  * read or mutated.
  */
 import { RequestError } from '@agentclientprotocol/sdk';
-import type { BridgeWorkspaceGenerationOptions } from '@qwen-code/acp-bridge/bridgeTypes';
+import type {
+  BridgeWorkspaceGenerationOptions,
+  GenerationEvent,
+  GenerationResult,
+} from '@qwen-code/acp-protocol/child/families/generation.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import {
   createContentGenerator,
@@ -27,6 +31,11 @@ import {
   isReasoningSelectionSupported,
   parseReasoningSelection,
 } from './model-configuration.js';
+
+export type {
+  GenerationEvent,
+  GenerationResult,
+} from '@qwen-code/acp-protocol/child/families/generation.js';
 
 export const GENERATION_MAX_PROMPT_BYTES = 32 * 1024;
 export const GENERATION_TIMEOUT_MS = 60_000;
@@ -55,34 +64,6 @@ export function parseWorkspaceGenerationOptions(
     ...(reasoningEffort !== undefined &&
       reasoningEffort !== 'default' && { reasoningEffort }),
   };
-}
-
-export interface GenerationStartedEvent {
-  type: 'started';
-  model: string;
-  modelSource: 'fast' | 'main';
-}
-
-export interface GenerationDeltaEvent {
-  type: 'delta';
-  seq: number;
-  text: string;
-}
-
-export interface GenerationThinkingEvent {
-  type: 'thinking';
-}
-
-export type GenerationEvent =
-  | GenerationStartedEvent
-  | GenerationThinkingEvent
-  | GenerationDeltaEvent;
-
-export interface GenerationResult {
-  model: string;
-  modelSource: 'fast' | 'main';
-  inputTokens?: number;
-  outputTokens?: number;
 }
 
 function generationPreflightError(
