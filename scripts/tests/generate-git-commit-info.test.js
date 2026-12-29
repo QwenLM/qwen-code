@@ -13,7 +13,9 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
+  utimesSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -52,5 +54,36 @@ describe('generate-git-commit-info', () => {
       ),
     ).toContain('export const GIT_COMMIT_INFO');
     expect(existsSync(path.join(root, 'packages', 'core', 'src'))).toBe(false);
+  });
+
+  it('does not rewrite git-commit.ts or bump its mtime when content is unchanged', () => {
+    root = mkdtempSync(path.join(tmpdir(), 'qwen-git-commit-info-'));
+    const script = path.join(root, 'scripts', 'generate-git-commit-info.js');
+    mkdirSync(path.dirname(script));
+    copyFileSync(
+      path.join(repoRoot, 'scripts', 'generate-git-commit-info.js'),
+      script,
+    );
+    symlinkSync(
+      path.join(repoRoot, 'node_modules'),
+      path.join(root, 'node_modules'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+
+    execFileSync(process.execPath, [script], { cwd: root, stdio: 'pipe' });
+    const generated = path.join(
+      root,
+      'packages',
+      'cli',
+      'src',
+      'generated',
+      'git-commit.ts',
+    );
+    const past = new Date('2025-01-01T00:00:00Z');
+    utimesSync(generated, past, past);
+    const mtimeBefore = statSync(generated).mtimeMs;
+
+    execFileSync(process.execPath, [script], { cwd: root, stdio: 'pipe' });
+    expect(statSync(generated).mtimeMs).toBe(mtimeBefore);
   });
 });

@@ -33,7 +33,7 @@ export const MANAGED_BUILD_STAMP_RELATIVE_PATH = path.join(
   'managed-build-stamps.json',
 );
 
-const OPENAPI_SPEC_RELATIVE_PATH = path.join(
+export const OPENAPI_SPEC_RELATIVE_PATH = path.join(
   'packages',
   'managed-agent-server',
   'contracts',
@@ -41,13 +41,15 @@ const OPENAPI_SPEC_RELATIVE_PATH = path.join(
   'main',
   'resources',
   'openapi',
-  'managed-agent-v1.yaml',
+  'managed-agent-public-api.openapi.json',
 );
 
-const GENERATED_API_RELATIVE_PATH = path.join(
+export const GENERATED_API_RELATIVE_PATH = path.join(
   'packages',
   'web-shell',
   'client',
+  'components',
+  'managed',
   'generated',
   'managed-agent-api.ts',
 );
@@ -310,6 +312,71 @@ export function computeManagedJavaSourceDigest(root) {
   );
 }
 
+function stripJsComments(source) {
+  return source.replace(
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//gu,
+    (token) => (token.startsWith('//') || token.startsWith('/*') ? ' ' : token),
+  );
+}
+
+function resolveCoreExportTargets(root, exportsMap, subpath, jsOnly = false) {
+  const key = subpath ? `./${subpath}` : '.';
+  const explicit = exportsMap[key];
+  const targets = [];
+  if (typeof explicit === 'string') {
+    targets.push(explicit);
+  } else if (explicit && typeof explicit === 'object') {
+    if (typeof explicit.import === 'string') targets.push(explicit.import);
+    if (!jsOnly && typeof explicit.types === 'string') {
+      targets.push(explicit.types);
+    }
+  } else if (subpath) {
+    const jsRel = `./dist/src/${subpath}`;
+    targets.push(jsRel);
+    if (!jsOnly && jsRel.endsWith('.js')) {
+      targets.push(jsRel.replace(/\.js$/, '.d.ts'));
+    }
+  }
+  const existing = [];
+  for (const target of targets) {
+    if (jsOnly && !/\.[cm]?js$/u.test(target)) continue;
+    const normalized = path.posix.join(
+      'packages/core',
+      target.replace(/^\.\//, ''),
+    );
+    if (existsSync(path.resolve(root, normalized))) {
+      existing.push(normalized);
+    }
+  }
+  return existing;
+}
+
+function resolveRelativeCoreDistJs(root, fromAbsPath, specifier) {
+  const coreDistRoot = path.resolve(root, 'packages', 'core', 'dist');
+  const base = path.resolve(path.dirname(fromAbsPath), specifier);
+  const candidates = /\.[cm]?js$/u.test(base)
+    ? [base]
+    : [base, `${base}.js`, path.join(base, 'index.js')];
+  for (const candidate of candidates) {
+    const relToCoreDist = path.relative(coreDistRoot, candidate);
+    if (
+      !relToCoreDist ||
+      relToCoreDist.startsWith('..') ||
+      path.isAbsolute(relToCoreDist)
+    ) {
+      continue;
+    }
+    try {
+      if (statSync(candidate).isFile() && /\.[cm]?js$/u.test(candidate)) {
+        return normalizePosixRelative(root, candidate);
+      }
+    } catch {
+      // Try next candidate.
+    }
+  }
+  return undefined;
+}
+
 export function resolveCoreDistImports(root, sourceDirRelative) {
   const coreManifestPath = path.join(root, 'packages', 'core', 'package.json');
   if (!existsSync(coreManifestPath)) return [];
@@ -336,9 +403,9 @@ export function resolveCoreDistImports(root, sourceDirRelative) {
         /\.[cm]?[jt]sx?$/.test(entry.name) &&
         !TEST_FILE_RE.test(entry.name)
       ) {
-        const text = readFileSync(full, 'utf8');
+        const text = stripJsComments(readFileSync(full, 'utf8'));
         for (const match of text.matchAll(
-          /(?:from\s+|import\s*\(\s*)['"]@qwen-code\/qwen-code-core(?:\/([^'"]+))?['"]/gu,
+          /(?:from\s+|import\s*\(\s*|import\s+)['"]@qwen-code\/qwen-code-core(?:\/([^'"]+))?['"]/gu,
         )) {
           specifiers.add(match[1] ?? '');
         }
@@ -348,33 +415,110 @@ export function resolveCoreDistImports(root, sourceDirRelative) {
   scan(sourceRoot);
 
   const distFiles = new Set();
+  const jsQueue = [];
+  const visitedJs = new Set();
+
+  const enqueueJs = (relPosix) => {
+    if (!/\.[cm]?js$/u.test(relPosix) || visitedJs.has(relPosix)) return;
+    visitedJs.add(relPosix);
+    jsQueue.push(relPosix);
+  };
+
   for (const subpath of specifiers) {
-    const key = subpath ? `./${subpath}` : '.';
-    const explicit = exportsMap[key];
-    const targets = [];
-    if (typeof explicit === 'string') {
-      targets.push(explicit);
-    } else if (explicit && typeof explicit === 'object') {
-      if (typeof explicit.import === 'string') targets.push(explicit.import);
-      if (typeof explicit.types === 'string') targets.push(explicit.types);
-    } else if (subpath) {
-      const jsRel = `./dist/src/${subpath}`;
-      targets.push(jsRel);
-      if (jsRel.endsWith('.js')) {
-        targets.push(jsRel.replace(/\.js$/, '.d.ts'));
-      }
+    for (const resolved of resolveCoreExportTargets(
+      root,
+      exportsMap,
+      subpath,
+      false,
+    )) {
+      distFiles.add(resolved);
+      enqueueJs(resolved);
     }
-    for (const target of targets) {
-      const normalized = path.posix.join(
-        'packages/core',
-        target.replace(/^\.\//, ''),
-      );
-      if (existsSync(path.resolve(root, normalized))) {
-        distFiles.add(normalized);
+  }
+
+  // Walk the runtime (.js) import closure of seeded core modules so edits to
+  // transitive-only core files (e.g. auth-type.js, runtimeModelPrefix.js)
+  // invalidate downstream bundles without pulling in .d.ts type graphs.
+  while (jsQueue.length > 0) {
+    const currentRel = jsQueue.shift();
+    const currentAbs = path.resolve(root, currentRel);
+    let source;
+    try {
+      source = stripJsComments(readFileSync(currentAbs, 'utf8'));
+    } catch {
+      continue;
+    }
+    for (const match of source.matchAll(
+      /(?:from\s+|import\s*\(\s*|import\s+)['"]([^'"]+)['"]/gu,
+    )) {
+      const spec = match[1];
+      if (spec.startsWith('./') || spec.startsWith('../')) {
+        const nextRel = resolveRelativeCoreDistJs(root, currentAbs, spec);
+        if (nextRel) {
+          distFiles.add(nextRel);
+          enqueueJs(nextRel);
+        }
+      } else if (
+        spec === '@qwen-code/qwen-code-core' ||
+        spec.startsWith('@qwen-code/qwen-code-core/')
+      ) {
+        const sub = spec
+          .slice('@qwen-code/qwen-code-core'.length)
+          .replace(/^\//, '');
+        for (const nextRel of resolveCoreExportTargets(
+          root,
+          exportsMap,
+          sub,
+          true,
+        )) {
+          distFiles.add(nextRel);
+          enqueueJs(nextRel);
+        }
       }
     }
   }
+
   return [...distFiles].sort();
+}
+
+export function computeOutputsStatSignature(root, outputRoots) {
+  const entries = [];
+  const visit = (absPath) => {
+    let lst;
+    try {
+      lst = lstatSync(absPath);
+    } catch {
+      return;
+    }
+    const base = path.basename(absPath);
+    if (DEFAULT_IGNORED_FILES.has(base) || base.endsWith('.tsbuildinfo')) {
+      return;
+    }
+    const relPosix = normalizePosixRelative(root, absPath);
+    if (lst.isSymbolicLink()) {
+      entries.push(`l\0${relPosix}\0${readlinkSync(absPath)}`);
+      return;
+    }
+    if (lst.isDirectory()) {
+      for (const child of readdirSync(absPath).sort()) {
+        visit(path.join(absPath, child));
+      }
+      return;
+    }
+    if (lst.isFile()) {
+      entries.push(`f\0${relPosix}\0${lst.size}\0${lst.mtimeMs}`);
+    }
+  };
+  for (const outputRoot of [...outputRoots].sort()) {
+    visit(path.resolve(root, outputRoot));
+  }
+  entries.sort();
+  const hash = createHash('sha256');
+  for (const entry of entries) {
+    hash.update(entry);
+    hash.update('\n');
+  }
+  return hash.digest('hex');
 }
 
 export function readBuildStamps(stampPath) {
@@ -569,15 +713,20 @@ export function syncManagedAgentApi({
 
   const { digest } = computeInputsDigest(root, [OPENAPI_SPEC_RELATIVE_PATH]);
   const generatedPath = path.join(root, GENERATED_API_RELATIVE_PATH);
+  const currentOutputSig = existsSync(generatedPath)
+    ? computeOutputsStatSignature(root, [GENERATED_API_RELATIVE_PATH])
+    : undefined;
   if (
     !force &&
-    existsSync(generatedPath) &&
-    stamps.openapiSpec?.digest === digest
+    currentOutputSig !== undefined &&
+    stamps.openapiSpec?.digest === digest &&
+    stamps.openapiSpec?.outputSignature === currentOutputSig
   ) {
     log('[managed-build] OpenAPI client is up to date; skipped regeneration.');
     return false;
   }
 
+  delete stamps.openapiSpec;
   log('[managed-build] Syncing Web Shell Managed Agent OpenAPI client...');
   runCommand(
     'npm',
@@ -589,7 +738,12 @@ export function syncManagedAgentApi({
       `OpenAPI client generation did not create ${GENERATED_API_RELATIVE_PATH}.`,
     );
   }
-  stamps.openapiSpec = { digest };
+  stamps.openapiSpec = {
+    digest,
+    outputSignature: computeOutputsStatSignature(root, [
+      GENERATED_API_RELATIVE_PATH,
+    ]),
+  };
   return true;
 }
 
@@ -611,6 +765,7 @@ function buildCachedStep({
   computeDigest,
   upstreamDigests = [],
   requiredOutputs,
+  outputRoots = requiredOutputs,
   build,
   log,
 }) {
@@ -619,16 +774,31 @@ function buildCachedStep({
     upstreamDigests.length > 0
       ? combineDigests([own.digest, ...upstreamDigests])
       : own.digest;
+  const previousStamp = stamps[key];
+  const outputsExist = allOutputsExist(root, requiredOutputs);
+  const currentOutputSig = outputsExist
+    ? computeOutputsStatSignature(root, outputRoots)
+    : undefined;
   if (
     !force &&
-    allOutputsExist(root, requiredOutputs) &&
-    stamps[key]?.digest === digest
+    outputsExist &&
+    previousStamp?.digest === digest &&
+    previousStamp?.outputSignature === currentOutputSig
   ) {
     log(`[managed-build] ${label} unchanged; skipped.`);
     return false;
   }
+  const forceClean = Boolean(
+    force ||
+      !previousStamp ||
+      !outputsExist ||
+      previousStamp.outputSignature !== currentOutputSig,
+  );
+  // Invalidate this stage's stamp before building so a failed or interrupted
+  // run that already emitted partial outputs cannot be skipped after a revert.
+  delete stamps[key];
   log(`[managed-build] Building ${label}...`);
-  build();
+  build(forceClean);
   const missing = requiredOutputs.filter(
     (rel) => !existsSync(path.resolve(root, rel)),
   );
@@ -637,7 +807,10 @@ function buildCachedStep({
       `${label} completed but expected outputs are missing: ${missing.join(', ')}`,
     );
   }
-  stamps[key] = { digest };
+  stamps[key] = {
+    digest,
+    outputSignature: computeOutputsStatSignature(root, outputRoots),
+  };
   return true;
 }
 
@@ -710,6 +883,7 @@ function buildJavaArtifacts({
     stamps.sdkJava?.repoDir !== m2Repo;
 
   if (shouldInstallSdk) {
+    delete stamps.sdkJava;
     log(
       '[managed-build] Installing packages/sdk-java/qwencode into local Maven repo...',
     );
@@ -775,16 +949,22 @@ function buildJavaArtifacts({
     ? [serverJarRel, serverLocalJarRel]
     : [serverJarRel];
   const javaDigest = computeManagedJavaSourceDigest(root).digest;
+  const jarsExist = allOutputsExist(root, expectedJars);
+  const currentJarSig = jarsExist
+    ? computeOutputsStatSignature(root, expectedJars)
+    : undefined;
 
   const shouldBuildServer =
     options.force ||
     options.verifyJava ||
     shouldInstallSdk ||
-    !allOutputsExist(root, expectedJars) ||
+    !jarsExist ||
     stamps.managedAgentServer?.digest !== javaDigest ||
-    stamps.managedAgentServer?.hasServerLocal !== hasServerLocal;
+    stamps.managedAgentServer?.hasServerLocal !== hasServerLocal ||
+    stamps.managedAgentServer?.outputSignature !== currentJarSig;
 
   if (shouldBuildServer) {
+    delete stamps.managedAgentServer;
     const projectList = hasServerLocal ? 'server,server-local' : 'server';
     log(
       options.verifyJava
@@ -834,6 +1014,7 @@ function buildJavaArtifacts({
       digest: javaDigest,
       version: serverVersion,
       hasServerLocal,
+      outputSignature: computeOutputsStatSignature(root, expectedJars),
     };
   } else {
     log(
@@ -851,6 +1032,7 @@ function ensureBrowserUse({ root, stamps, force, runCommand, env, log }) {
     force,
     computeDigest: () => computeInputsDigest(root, ['packages/browser-use']),
     requiredOutputs: ['packages/browser-use/dist/index.js'],
+    outputRoots: ['packages/browser-use/dist'],
     build: () =>
       runPnpmBuild(root, ['@qwen-code/browser-use'], runCommand, env),
     log,
@@ -882,13 +1064,14 @@ function ensureCore({ root, stamps, force, runCommand, env, log }) {
       'packages/core/dist/index.d.ts',
       'packages/core/dist/.last_build',
     ],
-    build: () =>
+    outputRoots: ['packages/core/dist'],
+    build: (forceClean) =>
       runPnpmBuild(
         root,
         ['@qwen-code/qwen-code-core'],
         runCommand,
         env,
-        force ? undefined : { QWEN_INCREMENTAL_BUILD: '1' },
+        forceClean ? undefined : { QWEN_INCREMENTAL_BUILD: '1' },
       ),
     log,
   });
@@ -907,13 +1090,14 @@ function ensureSettings({ root, stamps, force, runCommand, env, log }) {
       }),
     upstreamDigests: [stamps.core?.digest],
     requiredOutputs: ['packages/settings/dist/.last_build'],
-    build: () =>
+    outputRoots: ['packages/settings/dist'],
+    build: (forceClean) =>
       runPnpmBuild(
         root,
         ['@qwen-code/settings'],
         runCommand,
         env,
-        force ? undefined : { QWEN_INCREMENTAL_BUILD: '1' },
+        forceClean ? undefined : { QWEN_INCREMENTAL_BUILD: '1' },
       ),
     log,
   });
@@ -940,13 +1124,14 @@ function ensureAcpBridge({ root, stamps, force, runCommand, env, log }) {
       'packages/acp-bridge/dist/index.d.ts',
       'packages/acp-bridge/dist/.last_build',
     ],
-    build: () =>
+    outputRoots: ['packages/acp-bridge/dist'],
+    build: (forceClean) =>
       runPnpmBuild(
         root,
         ['@qwen-code/acp-bridge'],
         runCommand,
         env,
-        force ? undefined : { QWEN_INCREMENTAL_BUILD: '1' },
+        forceClean ? undefined : { QWEN_INCREMENTAL_BUILD: '1' },
       ),
     log,
   });
@@ -975,6 +1160,7 @@ function ensureSdkProtocol({ root, stamps, force, runCommand, env, log }) {
       'packages/sdk-protocol/dist/sdk-protocol/src/index.js',
       'packages/sdk-protocol/dist/sdk-protocol/src/index.d.ts',
     ],
+    outputRoots: ['packages/sdk-protocol/dist'],
     build: () =>
       runPnpmBuild(root, ['@qwen-code/sdk-protocol'], runCommand, env),
     log,
@@ -1007,6 +1193,7 @@ function ensureSdkTypescript({ root, stamps, force, runCommand, env, log }) {
       'packages/sdk-typescript/dist/daemon/index.js',
       'packages/sdk-typescript/dist/daemon/transcript.js',
     ],
+    outputRoots: ['packages/sdk-typescript/dist'],
     build: () => runPnpmBuild(root, ['@qwen-code/sdk'], runCommand, env),
     log,
   });
@@ -1124,6 +1311,7 @@ export function runManagedBuild(
           'integrations/generated-ui/dist/skills/generated-ui/SKILL.md',
           'integrations/generated-ui/dist/THIRD_PARTY_NOTICES.txt',
         ],
+        outputRoots: ['integrations/generated-ui/dist'],
         build: () =>
           runPnpmBuild(root, ['@qwen-code/generated-ui'], runCommand, env),
         log,
@@ -1192,69 +1380,52 @@ export function runManagedBuild(
       'packages/web-templates/src/generated/insightTemplate.ts',
       'packages/web-templates/src/generated/exportTranscriptDocumentTemplate.ts',
     ];
-    const computeMinimalTemplatesDigest = () =>
-      computeInputsDigest(root, ['packages/web-templates'], {
-        excludePaths: ['packages/web-templates/src/generated'],
-        excludeFileRe: TEST_FILE_RE,
-      }).digest;
-
-    let activeTemplatesDigest;
+    const webTemplateOutputRoots = [
+      'packages/web-templates/dist',
+      'packages/web-templates/src/generated',
+    ];
+    const transcriptPath = path.join(
+      root,
+      'packages',
+      'web-shell',
+      'dist',
+      'transcript.js',
+    );
 
     if (options.noWeb) {
-      const templatesDigest = computeMinimalTemplatesDigest();
-      const templatesReady =
-        !options.force &&
-        allOutputsExist(root, webTemplateOutputs) &&
-        stamps.webTemplatesMinimal?.digest === templatesDigest;
-      if (!templatesReady) {
-        const transcriptPath = path.join(
-          root,
-          'packages',
-          'web-shell',
-          'dist',
-          'transcript.js',
+      if (options.force || !existsSync(transcriptPath)) {
+        log(
+          '[managed-build] Building minimal @qwen-code/web-shell transcript entry for web-templates...',
         );
-        if (options.force || !existsSync(transcriptPath)) {
-          log(
-            '[managed-build] Building minimal @qwen-code/web-shell transcript entry for web-templates...',
-          );
-          runCommand(
-            'corepack',
-            [
-              'pnpm',
-              '--filter',
-              '@qwen-code/web-shell',
-              'exec',
-              'vite',
-              'build',
-              '--config',
-              'vite.lib.config.ts',
-              '--mode',
-              'transcript',
-            ],
-            {
-              cwd: root,
-              env: withHeapLimit(env, 4096),
-            },
-          );
-        }
-        log('[managed-build] Building @qwen-code/web-templates...');
-        runPnpmBuild(root, ['@qwen-code/web-templates'], runCommand, env);
-        const missing = webTemplateOutputs.filter(
-          (rel) => !existsSync(path.resolve(root, rel)),
+        runCommand(
+          'corepack',
+          [
+            'pnpm',
+            '--filter',
+            '@qwen-code/web-shell',
+            'exec',
+            'vite',
+            'build',
+            '--config',
+            'vite.lib.config.ts',
+            '--mode',
+            'transcript',
+          ],
+          {
+            cwd: root,
+            env: withHeapLimit(env, 4096),
+          },
         );
-        if (missing.length > 0) {
+        if (!existsSync(transcriptPath)) {
           throw new Error(
-            `@qwen-code/web-templates completed but expected outputs are missing: ${missing.join(', ')}`,
+            'Minimal @qwen-code/web-shell transcript build did not produce packages/web-shell/dist/transcript.js.',
           );
         }
-        stamps.webTemplatesMinimal = { digest: templatesDigest };
       } else {
         log(
-          '[managed-build] Skipping @qwen-code/web-shell and @qwen-code/web-templates (--no-web).',
+          '[managed-build] Skipping @qwen-code/web-shell (--no-web; reusing existing dist/transcript.js).',
         );
       }
-      activeTemplatesDigest = stamps.webTemplatesMinimal?.digest;
     } else {
       buildCachedStep({
         key: 'webShell',
@@ -1286,40 +1457,37 @@ export function runManagedBuild(
           'packages/web-shell/dist/transcript.js',
           'packages/web-shell/dist/index.js',
         ],
+        outputRoots: ['packages/web-shell/dist'],
         build: () =>
           runPnpmBuild(root, ['@qwen-code/web-shell'], runCommand, env, {
             QWEN_SKIP_NOTICE_GENERATION: '1',
           }),
         log,
       });
-
-      const rebuiltTemplates = buildCachedStep({
-        key: 'webTemplates',
-        label: '@qwen-code/web-templates',
-        root,
-        stamps,
-        force: options.force,
-        computeDigest: () =>
-          computeInputsDigest(
-            root,
-            ['packages/web-templates', 'packages/web-shell/dist/transcript.js'],
-            {
-              excludePaths: ['packages/web-templates/src/generated'],
-              excludeFileRe: TEST_FILE_RE,
-            },
-          ),
-        requiredOutputs: webTemplateOutputs,
-        build: () =>
-          runPnpmBuild(root, ['@qwen-code/web-templates'], runCommand, env),
-        log,
-      });
-      if (rebuiltTemplates || !stamps.webTemplatesMinimal) {
-        stamps.webTemplatesMinimal = {
-          digest: computeMinimalTemplatesDigest(),
-        };
-      }
-      activeTemplatesDigest = stamps.webTemplates?.digest;
     }
+
+    buildCachedStep({
+      key: 'webTemplates',
+      label: '@qwen-code/web-templates',
+      root,
+      stamps,
+      force: options.force,
+      computeDigest: () =>
+        computeInputsDigest(
+          root,
+          ['packages/web-templates', 'packages/web-shell/dist/transcript.js'],
+          {
+            excludePaths: ['packages/web-templates/src/generated'],
+            excludeFileRe: TEST_FILE_RE,
+          },
+        ),
+      requiredOutputs: webTemplateOutputs,
+      outputRoots: webTemplateOutputRoots,
+      build: () =>
+        runPnpmBuild(root, ['@qwen-code/web-templates'], runCommand, env),
+      log,
+    });
+    const activeTemplatesDigest = stamps.webTemplates?.digest;
 
     buildCachedStep({
       key: 'serve',
@@ -1341,13 +1509,14 @@ export function runManagedBuild(
         activeTemplatesDigest,
       ],
       requiredOutputs: ['packages/serve/dist/.last_build'],
-      build: () =>
+      outputRoots: ['packages/serve/dist'],
+      build: (forceClean) =>
         runPnpmBuild(
           root,
           ['@qwen-code/serve'],
           runCommand,
           env,
-          options.force ? undefined : { QWEN_INCREMENTAL_BUILD: '1' },
+          forceClean ? undefined : { QWEN_INCREMENTAL_BUILD: '1' },
         ),
       log,
     });
@@ -1379,13 +1548,14 @@ export function runManagedBuild(
         'packages/cli/dist/index.js',
         'packages/cli/dist/.last_build',
       ],
-      build: () =>
+      outputRoots: ['packages/cli/dist'],
+      build: (forceClean) =>
         runPnpmBuild(
           root,
           ['{./packages/cli}'],
           runCommand,
           env,
-          options.force ? undefined : { QWEN_INCREMENTAL_BUILD: '1' },
+          forceClean ? undefined : { QWEN_INCREMENTAL_BUILD: '1' },
         ),
       log,
     });
@@ -1436,29 +1606,36 @@ export function runManagedBuild(
       const currentBundleStat = existsSync(cliBundlePath)
         ? statSync(cliBundlePath)
         : undefined;
+      const currentBundleOutputSig = currentBundleStat
+        ? computeOutputsStatSignature(root, ['dist'])
+        : undefined;
       const needsBundle =
         options.force ||
         !currentBundleStat ||
         (!options.noWeb && !existsSync(webShellBundlePath)) ||
         stamps.managedBundle?.compositeDigest !== bundleCompositeDigest ||
-        stamps.managedBundle?.cliJsMtimeMs !== currentBundleStat.mtimeMs ||
-        stamps.managedBundle?.cliJsSize !== currentBundleStat.size;
+        stamps.managedBundle?.outputSignature !== currentBundleOutputSig;
 
       if (needsBundle) {
+        delete stamps.managedBundle;
         log('[managed-build] Bundling dist/cli.js...');
         runCommand('npm', ['run', 'bundle'], {
           cwd: root,
           env: withHeapLimit(env, 4096),
         });
-        if (existsSync(cliBundlePath)) {
-          const bundleStat = statSync(cliBundlePath);
-          stamps.managedBundle = {
-            compositeDigest: bundleCompositeDigest,
-            cliJsMtimeMs: bundleStat.mtimeMs,
-            cliJsSize: bundleStat.size,
-            builtAt: new Date().toISOString(),
-          };
+        if (!existsSync(cliBundlePath)) {
+          throw new Error(
+            'npm run bundle completed without producing dist/cli.js.',
+          );
         }
+        const bundleStat = statSync(cliBundlePath);
+        stamps.managedBundle = {
+          compositeDigest: bundleCompositeDigest,
+          outputSignature: computeOutputsStatSignature(root, ['dist']),
+          cliJsMtimeMs: bundleStat.mtimeMs,
+          cliJsSize: bundleStat.size,
+          builtAt: new Date().toISOString(),
+        };
       } else {
         log('[managed-build] dist/cli.js bundle unchanged; skipped.');
       }

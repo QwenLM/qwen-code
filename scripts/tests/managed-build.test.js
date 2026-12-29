@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import {
+  chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -20,7 +23,9 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   computeInputsDigest,
+  GENERATED_API_RELATIVE_PATH,
   isMavenVersionSupported,
+  OPENAPI_SPEC_RELATIVE_PATH,
   parseJavaMajorVersion,
   parseManagedBuildArgs,
   parseMavenProjectVersion,
@@ -128,8 +133,8 @@ function createFixtureRepo(root) {
   );
   writeText(
     root,
-    'packages/managed-agent-server/contracts/src/main/resources/openapi/managed-agent-v1.yaml',
-    'openapi: 3.1.0\ninfo:\n  title: test\n  version: 1.0.0\n',
+    OPENAPI_SPEC_RELATIVE_PATH,
+    '{"openapi":"3.1.0","info":{"title":"test","version":"1.0.0"}}\n',
   );
   writeText(
     root,
@@ -185,7 +190,7 @@ function createFakeCommandRunner(root, m2Repo) {
     if (command === 'npm' && args.includes('generate:managed-agent-api')) {
       writeText(
         root,
-        'packages/web-shell/client/generated/managed-agent-api.ts',
+        GENERATED_API_RELATIVE_PATH,
         'export interface paths {}\n',
       );
       return { status: 0 };
@@ -596,24 +601,59 @@ describe('computeInputsDigest and resolveCoreDistImports', () => {
     expect(d2.digest).not.toBe(d1.digest);
   });
 
-  it('resolves @qwen-code/qwen-code-core imports without matching comments', () => {
+  it('pins OPENAPI_SPEC_RELATIVE_PATH and GENERATED_API_RELATIVE_PATH to the real repository contract', () => {
+    expect(existsSync(path.join(repoRoot, OPENAPI_SPEC_RELATIVE_PATH))).toBe(
+      true,
+    );
+    expect(existsSync(path.join(repoRoot, GENERATED_API_RELATIVE_PATH))).toBe(
+      true,
+    );
+    const generatorSrc = readFileSync(
+      path.join(
+        repoRoot,
+        'packages/web-shell/scripts/generate-managed-agent-api.mjs',
+      ),
+      'utf8',
+    );
+    expect(generatorSrc).toContain(path.basename(OPENAPI_SPEC_RELATIVE_PATH));
+    expect(generatorSrc).toContain(
+      GENERATED_API_RELATIVE_PATH.split(path.sep).slice(2).join('/'),
+    );
+  });
+
+  it('resolves direct and transitive runtime .js core imports without matching comments or .d.ts graphs', () => {
     writeText(tmp, 'packages/core/dist/index.js', 'root');
     writeText(tmp, 'packages/core/dist/src/utils/shell-result.js', 'js');
     writeText(tmp, 'packages/core/dist/src/utils/shell-result.d.ts', 'dts');
     writeText(
       tmp,
+      'packages/core/dist/src/utils/auth-type.js',
+      'export const AuthType = { A: "a" };\n',
+    );
+    writeText(
+      tmp,
+      'packages/core/dist/src/utils/unrelated-type-only.d.ts',
+      'export type Unused = string;\n',
+    );
+    writeText(
+      tmp,
       'packages/core/dist/src/managed-runtime/managed-permission-rules.js',
-      'js',
+      "import { AuthType } from '../utils/auth-type.js';\n// import './commented-out.js';\nexport const parseManagedPermissionRules = () => [AuthType.A];\n",
     );
     writeText(
       tmp,
       'packages/core/dist/src/managed-runtime/managed-permission-rules.d.ts',
-      'dts',
+      "import type { Unused } from '../utils/unrelated-type-only.js';\nexport declare const parseManagedPermissionRules: () => Unused[];\n",
+    );
+    writeText(
+      tmp,
+      'packages/core/dist/src/managed-runtime/commented-out.js',
+      'export const x = 1;\n',
     );
     writeText(
       tmp,
       'packages/web-shell/client/comment-only.ts',
-      "// Mentions '@qwen-code/qwen-code-core' in a comment only\nexport const x = 1;\n",
+      "// import { x } from '@qwen-code/qwen-code-core';\n/* import '@qwen-code/qwen-code-core/utils/unrelated.js'; */\nexport const x = 1;\n",
     );
     expect(resolveCoreDistImports(tmp, 'packages/sdk-typescript/src')).toEqual([
       'packages/core/dist/src/utils/shell-result.d.ts',
@@ -622,6 +662,7 @@ describe('computeInputsDigest and resolveCoreDistImports', () => {
     expect(resolveCoreDistImports(tmp, 'packages/web-shell/client')).toEqual([
       'packages/core/dist/src/managed-runtime/managed-permission-rules.d.ts',
       'packages/core/dist/src/managed-runtime/managed-permission-rules.js',
+      'packages/core/dist/src/utils/auth-type.js',
     ]);
   });
 });
@@ -982,5 +1023,318 @@ describe('runManagedBuild orchestration and caching', () => {
     expect(serverVerify.args).not.toContain('-DskipTests');
     expect(serverVerify.args).not.toContain('-Dcheckstyle.skip=true');
     expect(serverVerify.args).not.toContain('-Dspotbugs.skip=true');
+  });
+
+  it('reuses existing transcript under --no-web and rebuilds web-templates when transcript.js changes', () => {
+    writeText(tmp, 'packages/web-shell/dist/transcript.js', 'preexisting-v1');
+    const first = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java', '--no-web', '--no-bundle'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: first.runCommand,
+      log: () => {},
+    });
+    const firstSummary = first.calls.map(
+      (c) => `${c.command} ${c.args.join(' ')}`,
+    );
+    expect(
+      firstSummary.some((line) => line.includes('--mode transcript')),
+    ).toBe(false);
+    expect(
+      firstSummary.some((line) => line.includes('@qwen-code/web-templates')),
+    ).toBe(true);
+
+    // Updating packages/web-shell/dist/transcript.js must refresh web-templates
+    // even under --no-web.
+    writeText(tmp, 'packages/web-shell/dist/transcript.js', 'updated-v2');
+    const second = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java', '--no-web', '--no-bundle'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: second.runCommand,
+      log: () => {},
+    });
+    const secondSummary = second.calls.map(
+      (c) => `${c.command} ${c.args.join(' ')}`,
+    );
+    expect(
+      secondSummary.some((line) => line.includes('--mode transcript')),
+    ).toBe(false);
+    expect(
+      secondSummary.some((line) => line.includes('@qwen-code/web-templates')),
+    ).toBe(true);
+  });
+
+  it('invalidates web-shell on transitive core runtime edits and recovers cleanly after failed partial emits', () => {
+    const base = createFakeCommandRunner(tmp, m2Repo);
+    const runWithTransitiveCore = (runner) => (command, args, options) => {
+      const res = runner.runCommand(command, args, options);
+      if (
+        command === 'corepack' &&
+        args.includes('@qwen-code/qwen-code-core')
+      ) {
+        writeText(
+          tmp,
+          'packages/core/dist/src/managed-runtime/managed-permission-rules.js',
+          "import { AuthType } from '../utils/auth-type.js';\nexport const parseManagedPermissionRules = () => [AuthType];\n",
+        );
+        writeText(
+          tmp,
+          'packages/core/dist/src/utils/auth-type.js',
+          readFileSync(
+            path.join(tmp, 'packages/core/src/utils/auth-type.ts'),
+            'utf8',
+          ),
+        );
+      }
+      return res;
+    };
+    writeText(
+      tmp,
+      'packages/core/src/utils/auth-type.ts',
+      'export const AuthType = "v1";\n',
+    );
+    runManagedBuild(['--managed', '--no-java', '--no-bundle'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: runWithTransitiveCore(base),
+      log: () => {},
+    });
+
+    // Editing transitive-only auth-type.ts must invalidate web-shell.
+    writeText(
+      tmp,
+      'packages/core/src/utils/auth-type.ts',
+      'export const AuthType = "v2";\n',
+    );
+    const transitive = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java', '--no-bundle'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: runWithTransitiveCore(transitive),
+      log: () => {},
+    });
+    expect(
+      transitive.calls.some(
+        (c) =>
+          c.command === 'corepack' && c.args.includes('@qwen-code/web-shell'),
+      ),
+    ).toBe(true);
+
+    // Failed build that already emitted broken output into core/dist: after
+    // reverting the source back to v2, the next run must rebuild core cleanly
+    // (without QWEN_INCREMENTAL_BUILD=1) instead of skipping it.
+    writeText(
+      tmp,
+      'packages/core/src/utils/auth-type.ts',
+      'export const AuthType = "broken";\n',
+    );
+    const failing = createFakeCommandRunner(tmp, m2Repo);
+    expect(() =>
+      runManagedBuild(['--managed', '--no-java', '--no-bundle'], {
+        root: tmp,
+        env,
+        platform: 'darwin',
+        runCommand: (command, args, options) => {
+          if (
+            command === 'corepack' &&
+            args.includes('@qwen-code/qwen-code-core')
+          ) {
+            writeText(
+              tmp,
+              'packages/core/dist/src/utils/auth-type.js',
+              'BROKEN_PARTIAL_EMIT',
+            );
+            throw new Error('tsc failed after partial emit');
+          }
+          return runWithTransitiveCore(failing)(command, args, options);
+        },
+        log: () => {},
+      }),
+    ).toThrow(/tsc failed after partial emit/);
+
+    // Revert source to v2 and rerun: core must rebuild cleanly.
+    writeText(
+      tmp,
+      'packages/core/src/utils/auth-type.ts',
+      'export const AuthType = "v2";\n',
+    );
+    const recovery = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java', '--no-bundle'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: runWithTransitiveCore(recovery),
+      log: () => {},
+    });
+    const coreRecoveryCall = recovery.calls.find(
+      (c) =>
+        c.command === 'corepack' &&
+        c.args.includes('@qwen-code/qwen-code-core'),
+    );
+    expect(coreRecoveryCall).toBeDefined();
+    expect(coreRecoveryCall.env?.QWEN_INCREMENTAL_BUILD).toBeUndefined();
+    expect(
+      readFileSync(
+        path.join(tmp, 'packages/core/dist/src/utils/auth-type.js'),
+        'utf8',
+      ),
+    ).toContain('"v2"');
+
+    // External modification inside core/dist must also trigger a clean rebuild.
+    writeText(
+      tmp,
+      'packages/core/dist/src/utils/auth-type.js',
+      'EXTERNALLY_CORRUPTED',
+    );
+    const repaired = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java', '--no-bundle'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: runWithTransitiveCore(repaired),
+      log: () => {},
+    });
+    const coreRepairCall = repaired.calls.find(
+      (c) =>
+        c.command === 'corepack' &&
+        c.args.includes('@qwen-code/qwen-code-core'),
+    );
+    expect(coreRepairCall).toBeDefined();
+    expect(coreRepairCall.env?.QWEN_INCREMENTAL_BUILD).toBeUndefined();
+  });
+});
+
+describe('scripts/build_package.js incremental safety', () => {
+  let tmp;
+  beforeEach(() => {
+    tmp = mkdtempSync(path.join(os.tmpdir(), 'build-package-inc-'));
+  });
+  afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+  function setupStubPackage(stubTscBody) {
+    const scriptsDir = path.join(tmp, 'scripts');
+    const pkgDir = path.join(tmp, 'packages', 'demo');
+    const binDir = path.join(tmp, 'bin');
+    mkdirSync(scriptsDir, { recursive: true });
+    mkdirSync(path.join(pkgDir, 'src'), { recursive: true });
+    mkdirSync(binDir, { recursive: true });
+    copyFileSync(
+      path.join(repoRoot, 'scripts/build_package.js'),
+      path.join(scriptsDir, 'build_package.js'),
+    );
+    writeFileSync(path.join(scriptsDir, 'copy_files.js'), 'process.exit(0);\n');
+    writeFileSync(path.join(pkgDir, 'src', 'keep.ts'), 'export const k = 1;\n');
+    writeFileSync(
+      path.join(pkgDir, 'src', 'remove.ts'),
+      'export const r = 2;\n',
+    );
+
+    const tscName = process.platform === 'win32' ? 'tsc.cmd' : 'tsc';
+    const tscScript = path.join(binDir, 'stub-tsc.mjs');
+    writeFileSync(tscScript, stubTscBody);
+    const wrapperPath = path.join(binDir, tscName);
+    if (process.platform === 'win32') {
+      writeFileSync(
+        wrapperPath,
+        `@echo off\r\n"${process.execPath}" "${tscScript}" %*\r\n`,
+      );
+    } else {
+      writeFileSync(
+        wrapperPath,
+        `#!/bin/sh\nexec "${process.execPath}" "${tscScript}" "$@"\n`,
+      );
+      chmodSync(wrapperPath, 0o755);
+    }
+    return {
+      pkgDir,
+      buildScript: path.join(scriptsDir, 'build_package.js'),
+      env: {
+        ...process.env,
+        PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+      },
+    };
+  }
+
+  it('retains dist on healthy incremental builds and cleans orphans when a source file is deleted', () => {
+    const { pkgDir, buildScript, env } = setupStubPackage(`
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+const srcDir = path.join(process.cwd(), 'src');
+const distDir = path.join(process.cwd(), 'dist', 'src');
+mkdirSync(distDir, { recursive: true });
+const files = readdirSync(srcDir).filter((f) => f.endsWith('.ts')).sort();
+for (const f of files) {
+  writeFileSync(path.join(distDir, f.replace(/\\.ts$/, '.js')), 'export {};\\n');
+}
+writeFileSync(
+  path.join(process.cwd(), 'tsconfig.tsbuildinfo'),
+  JSON.stringify({
+    fileNames: ['lib.es5.d.ts', ...files.map((f) => './src/' + f)],
+  }),
+);
+if (!existsSync(path.join(process.cwd(), 'dist', 'src', 'keep.js'))) {
+  process.exit(1);
+}
+`);
+    // Initial clean build
+    execFileSync(process.execPath, [buildScript], { cwd: pkgDir, env });
+    writeFileSync(path.join(pkgDir, 'dist', 'sentinel.txt'), 'present');
+
+    // Healthy incremental build preserves sentinel
+    execFileSync(process.execPath, [buildScript], {
+      cwd: pkgDir,
+      env: { ...env, QWEN_INCREMENTAL_BUILD: '1' },
+    });
+    expect(existsSync(path.join(pkgDir, 'dist', 'sentinel.txt'))).toBe(true);
+    expect(existsSync(path.join(pkgDir, 'dist', 'src', 'remove.js'))).toBe(
+      true,
+    );
+
+    // Deleting a source file listed in tsconfig.tsbuildinfo triggers a clean
+    // rebuild that removes both the sentinel and the orphan dist/src/remove.js.
+    rmSync(path.join(pkgDir, 'src', 'remove.ts'));
+    execFileSync(process.execPath, [buildScript], {
+      cwd: pkgDir,
+      env: { ...env, QWEN_INCREMENTAL_BUILD: '1' },
+    });
+    expect(existsSync(path.join(pkgDir, 'dist', 'sentinel.txt'))).toBe(false);
+    expect(existsSync(path.join(pkgDir, 'dist', 'src', 'remove.js'))).toBe(
+      false,
+    );
+    expect(existsSync(path.join(pkgDir, 'dist', 'src', 'keep.js'))).toBe(true);
+  });
+
+  it('falls back to a clean rebuild when incremental tsc --build fails with TS5055', () => {
+    const { pkgDir, buildScript, env } = setupStubPackage(`
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+if (existsSync(path.join(process.cwd(), 'tsconfig.tsbuildinfo'))) {
+  process.stderr.write('error TS5055: Cannot write file because it would overwrite input file.\\n');
+  process.exit(2);
+}
+mkdirSync(path.join(process.cwd(), 'dist'), { recursive: true });
+writeFileSync(path.join(process.cwd(), 'dist', 'index.js'), 'export {};\\n');
+writeFileSync(
+  path.join(process.cwd(), 'tsconfig.tsbuildinfo'),
+  JSON.stringify({ fileNames: ['./src/keep.ts', './src/remove.ts'] }),
+);
+`);
+    // Initial clean build creates tsconfig.tsbuildinfo and dist/.last_build
+    execFileSync(process.execPath, [buildScript], { cwd: pkgDir, env });
+    writeFileSync(path.join(pkgDir, 'dist', 'stale.js'), 'stale');
+
+    // Incremental build hits TS5055 on first tsc attempt, deletes dist +
+    // tsconfig.tsbuildinfo, retries cleanly, and succeeds without stale.js.
+    execFileSync(process.execPath, [buildScript], {
+      cwd: pkgDir,
+      env: { ...env, QWEN_INCREMENTAL_BUILD: '1' },
+    });
+    expect(existsSync(path.join(pkgDir, 'dist', 'stale.js'))).toBe(false);
+    expect(existsSync(path.join(pkgDir, 'dist', 'index.js'))).toBe(true);
   });
 });

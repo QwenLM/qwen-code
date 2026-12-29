@@ -18,21 +18,63 @@
 // limitations under the License.
 
 import { execSync, spawnSync } from 'node:child_process';
-import { existsSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 if (!process.cwd().includes('packages')) {
   console.error('must be invoked from a package directory');
   process.exit(1);
 }
 
-const hasBuildInfo =
-  existsSync('tsconfig.tsbuildinfo') ||
-  existsSync(join(process.cwd(), 'dist', 'tsconfig.tsbuildinfo'));
+const pkgRoot = process.cwd();
+
+function resolveBuildInfoPath() {
+  const rootInfo = join(pkgRoot, 'tsconfig.tsbuildinfo');
+  if (existsSync(rootInfo)) return rootInfo;
+  const distInfo = join(pkgRoot, 'dist', 'tsconfig.tsbuildinfo');
+  if (existsSync(distInfo)) return distInfo;
+  return undefined;
+}
+
+function hasDeletedSourcesInBuildInfo(buildInfoPath) {
+  try {
+    const parsed = JSON.parse(readFileSync(buildInfoPath, 'utf8'));
+    const fileNames = parsed?.fileNames ?? parsed?.program?.fileNames;
+    if (!Array.isArray(fileNames) || fileNames.length === 0) return true;
+    const infoDir = dirname(buildInfoPath);
+    for (const name of fileNames) {
+      if (typeof name !== 'string' || name.includes('node_modules')) continue;
+      if (
+        !name.startsWith('./') &&
+        !name.startsWith('../') &&
+        !isAbsolute(name)
+      ) {
+        continue;
+      }
+      const abs = resolve(infoDir, name);
+      const relToPkg = relative(pkgRoot, abs);
+      if (
+        !relToPkg ||
+        relToPkg.startsWith('..') ||
+        relToPkg === 'dist' ||
+        relToPkg.startsWith(`dist${sep}`)
+      ) {
+        continue;
+      }
+      if (!existsSync(abs)) return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+const buildInfoPath = resolveBuildInfoPath();
 const incremental =
   process.env.QWEN_INCREMENTAL_BUILD === '1' &&
-  hasBuildInfo &&
-  existsSync(join(process.cwd(), 'dist', '.last_build'));
+  Boolean(buildInfoPath) &&
+  existsSync(join(pkgRoot, 'dist', '.last_build')) &&
+  !hasDeletedSourcesInBuildInfo(buildInfoPath);
 
 const cleanAndBuild = () => {
   // Clean this package's stale outputs first to avoid TS5055 when tsbuildinfo
