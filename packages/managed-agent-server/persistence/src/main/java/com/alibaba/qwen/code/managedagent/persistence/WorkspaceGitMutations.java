@@ -30,19 +30,21 @@ public final class WorkspaceGitMutations {
      * inspect and run return the inner {operation, data} envelope without protocolVersion or outer worker keys;
      * inspect turns a worker workspace_git_unsupported error into ManagedAgentException(409, "workspace_git_unsupported").
      * begin opens a fresh thread-bound witness and returns its own execution ID without isolation; if begin
-     * itself throws after creating a witness, it must clean that witness up before throwing. Never rebuild one from the journal. cancel is called on the same thread before any dispatch on a
-     * pre-dispatch rejection and must make any later dispatch impossible (for example Attempt.cancel()).
+     * itself throws after creating a witness, it must clean that witness up before throwing. Never rebuild one
+     * from the journal. On pre-dispatch rejection, call cancel on the same thread to make any later dispatch
+     * impossible (for example Attempt.cancel()).
      * end closes the original attempt on the same thread after every begin, even on failure; it must not throw.
      * inspect and prepare are read-only and synchronous (no surviving writers). prepare reserves a fresh
      * empty isolation domain and predicts exact W3 snapshots: head OID and SHA-256 symbolicRef/index/files/refs/config.
      * Refuse if prediction is impossible. No process may start in that domain until run.
      * For commit, fix one commitTime per executionId and reuse it for prepare and actual (gitPlan top-level
      * commitTime, outside input) and run (input.commitTime inside the input object).
-     * run revalidates version conditions at the write and returns the {operation, data} envelope or (true, empty map)
-     * for an explicit refusal. Throw on timeout, lost reply or uncertainty. proof only reads current witness state
-     * to build W3 evidence authenticated independently by the journal verifier: notDispatched for a cancelled
-     * attempt with null isolationId, otherwise exited for the complete, sealed process tree. Never cancel inside
-     * proof. Observe actual state independently only after verification.
+     * run revalidates version conditions at the write and returns the {operation, data} envelope. A runner may
+     * return (true, empty map) only for an explicit refusal known to precede all effects. WorkspaceGitLocalRunner
+     * throws on worker conflicts because they may follow partial effects. Throw on timeout, lost reply or uncertainty.
+     * proof only reads current witness state to build W3 evidence authenticated independently by the journal
+     * verifier: notDispatched for a cancelled attempt with null isolationId, otherwise exited for the complete,
+     * sealed process tree. Never cancel inside proof. Observe actual state independently only after verification.
      */
     public interface Runner {
         Host host();

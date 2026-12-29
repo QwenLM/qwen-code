@@ -22,6 +22,7 @@ import org.springframework.transaction.support.DefaultTransactionStatus;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -470,6 +471,36 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         }
         assertThat(runs).isZero();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace_git_journal", Integer.class)).isZero();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"preview,256", "refs,1000"})
+    void enforcesInspectionRowLimits(String operation, int limit) {
+        boolean preview = operation.equals("preview");
+        var rows = new ArrayList<Map<String, Object>>();
+        for (int i = 0; i <= limit; i++) {
+            rows.add(preview
+                    ? Map.of("path", "file-" + i, "version", VERSION, "staged", true, "unstaged", false)
+                    : Map.of("name", "branch-" + i, "oid", HEAD, "current", i == 0, "occupied", false));
+        }
+        var extra = rows.removeLast();
+        Map<String, Object> data = preview
+                ? Map.of("v", 1, "head", HEAD, "previewId", VERSION, "stagedPatch", "", "files", rows)
+                : Map.of("v", 1, "head", HEAD, "refsVersion", VERSION, "branches", rows, "remotes", List.of());
+        Map<String, Object> reply = Map.of("operation", operation, "data", data);
+        assertThat(WorkspaceGitMutationsWire.response(operation, reply)).isEqualTo(data);
+        rows.add(extra);
+        assertThatThrownBy(() -> WorkspaceGitMutationsWire.response(operation, reply)).isInstanceOf(ManagedAgentException.class);
+    }
+
+    @Test
+    void requiresChangedSymbolicRefEvenWhenSwitchChangesHead() {
+        var wire = new WorkspaceGitMutationsWire(request("switchBranch"));
+        var before = snapshot("switchBranch", VERSION);
+        var intended = new HashMap<>(snapshot("switchBranch", OTHER));
+        wire.checkPlan(new Plan(before, intended, "domain"));
+        intended.put("symbolicRef", before.get("symbolicRef"));
+        assertThatThrownBy(() -> wire.checkPlan(new Plan(before, intended, "domain"))).isInstanceOf(ManagedAgentException.class);
     }
 
     @ParameterizedTest
