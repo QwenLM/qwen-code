@@ -5,13 +5,16 @@
  */
 
 import type * as contextStatus from '@qwen-code/acp-protocol/child/families/context-status.js';
+import type * as generation from '@qwen-code/acp-protocol/child/families/generation.js';
 import type * as history from '@qwen-code/acp-protocol/child/families/history.js';
 import type * as mcp from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type * as modeModel from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import type * as turnControl from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import type { ApprovalMode } from '@qwen-code/qwen-code-core/config/config.js';
 import type { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import type {
+  TitleSource,
   TurnResultCode,
   TurnResultErrorPayload,
   TurnResultRecordPayload,
@@ -71,6 +74,10 @@ it('describes what core puts on the wire as the protocol does', () => {
   expectTypeOf<McpAppToolResult>().toEqualTypeOf<mcp.BridgeMcpAppToolResult>();
   expectTypeOf<typeof RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG>().toEqualTypeOf<
     typeof mcp.RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG
+  >();
+  expectTypeOf<TitleSource>().toEqualTypeOf<generation.SessionTitleSource>();
+  expectTypeOf<ReasoningEffort | 'none'>().toEqualTypeOf<
+    NonNullable<generation.BridgeWorkspaceGenerationOptions['reasoningEffort']>
   >();
 
   // The comparison notices a field that one of the two lacks.

@@ -1224,6 +1224,53 @@ describe('managed auto-memory prompt helpers', () => {
     expect(prompt).toContain('- Do not write duplicate memories.');
   });
 
+  it('omits refusal, recall, and persistence-alternative sections for explicitRemember', () => {
+    const prompt = buildManagedAutoMemoryPrompt(
+      '/tmp/project/.qwen/memory',
+      '- [Note](project/note.md) — existing note.',
+      { memoryDir: '/home/u/.qwen/memories', indexContent: null },
+      { memoryDir: '/tmp/project/.qwen/team', indexContent: null },
+      {
+        explicitRemember: true,
+        keywordVocabularySnapshot:
+          '## Existing keyword vocabulary\n- `memory-writer`',
+      },
+    );
+
+    expect(prompt).toContain('## Types of memory');
+    expect(prompt).toContain('## Memory categories');
+    expect(prompt).toContain('## Saving to team memory');
+    expect(prompt).toContain('never API keys, tokens, or credentials');
+    expect(prompt).toContain('## How to save memories');
+    expect(prompt).toContain('## Existing keyword vocabulary');
+    expect(prompt).toContain('## /tmp/project/.qwen/memory/MEMORY.md');
+    expect(prompt).toContain('[Note](project/note.md)');
+
+    expect(prompt).not.toContain('## What NOT to save in memory');
+    expect(prompt).not.toContain(
+      'These exclusions apply even when the user explicitly asks you to save',
+    );
+    expect(prompt).not.toContain('ask what was *surprising* or *non-obvious*');
+    expect(prompt).not.toContain('## When to access memories');
+    expect(prompt).not.toContain('## Before recommending from memory');
+    expect(prompt).not.toContain('## Memory and other forms of persistence');
+    expect(prompt).not.toContain('use a Plan rather than saving');
+    expect(prompt).not.toContain('use tasks instead of saving');
+    expect(prompt).not.toContain('If they ask you to forget something');
+
+    const withoutIndexes = buildManagedAutoMemoryPrompt(
+      '/tmp/project/.qwen/memory',
+      '- [Note](project/note.md) — existing note.',
+      undefined,
+      undefined,
+      { explicitRemember: true, includeIndexes: false },
+    );
+    expect(withoutIndexes).not.toContain(
+      '## /tmp/project/.qwen/memory/MEMORY.md',
+    );
+    expect(withoutIndexes.endsWith('\n')).toBe(false);
+  });
+
   it.each(['single', 'multi'] as const)(
     'keeps the save and update contract in the %s-tier full protocol',
     (tier) => {
