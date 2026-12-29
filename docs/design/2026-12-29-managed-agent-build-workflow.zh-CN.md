@@ -34,31 +34,33 @@
 ### 1. TypeScript 真增量编译基础能力
 
 - **`scripts/generate-git-commit-info.js`**：仅当内容变化时才覆写 `packages/cli/src/generated/git-commit.ts`，确保同一提交上的重复构建不会刷新 mtime 破坏 `tsc --build` 缓存。
-- **`scripts/build_package.js`**：默认路径保持原样（清空重建）；当显式传入 `QWEN_INCREMENTAL_BUILD=1` 且存在 `tsconfig.tsbuildinfo`（包根目录或 `dist/tsconfig.tsbuildinfo`）与 `dist/.last_build` 时，先校验 `tsconfig.tsbuildinfo` 中记录的本包源文件是否全部存在（遇删除或重命名自动回退全量清理构建以消除 `dist/` 残留产物），再执行增量 `tsc --build`，遇 `TS5055` 或 `TS6305` 自动回退清空全量重编。
+- **`scripts/build_package.js`**：默认路径保持原样（清空重建）；当显式传入 `QWEN_INCREMENTAL_BUILD=1`、存在 `tsconfig.tsbuildinfo`（包根目录或 `dist/tsconfig.tsbuildinfo`）与空完成标记 `dist/.last_build`、`.qwen/cache/build-package/<package>.json` 具有可读清单且其中记录的输出文件全部仍在磁盘上、同时 `tsconfig.tsbuildinfo` 记录的本包源文件均存在时（遇缺失输出、删除/重命名源文件或损坏清单自动回退全量清理构建），先在发射前移除 `dist/.last_build`，再以流式转发输出的方式执行增量 `tsc --build`（无固定大小输出缓冲）并用滚动窗口检测 `TS5055`/`TS6305` 以自动回退全量重编；仅在 `copy_files.js` 成功后重写 `.qwen/cache/build-package/` 下的输出清单，并最后写入 `dist/.last_build` 完成标记。
+- **`scripts/copy_files.js`**：剪枝 `dist/` 中源文件已消失的过期复制资产（`.md`/`.json`/`.sb`），并全量同步 `cli` 示例目录与 `serve` locales 目录，防止增量构建残留已删除的非 TS 产物。
 
 ### 2. Managed 构建编排（`scripts/managed-build.js` + `scripts/build.js`）
 
 `scripts/build.js` 对默认构建、`--cli-only` 与 `--preflight` 保持单文件自包含，仅在检测到 Managed 参数时动态导入 `./managed-build.js`：
 
 - **`npm run build:managed`（`node scripts/build.js --managed`）**：
-  1. **OpenAPI 自动同步**：对 `packages/managed-agent-server/contracts/src/main/resources/openapi/managed-agent-public-api.openapi.json` 计算摘要，仅在规范变化或目标文件 `packages/web-shell/client/components/managed/generated/managed-agent-api.ts` 缺失/被外部改动时执行 `npm run generate:managed-agent-api --workspace=packages/web-shell`。
+  1. **OpenAPI 自动同步**：对 `packages/managed-agent-server/contracts/src/main/resources/openapi/managed-agent-public-api.openapi.json`、OpenAPI 生成脚本 `packages/web-shell/scripts/generate-managed-agent-api.mjs` 及全局构建输入摘要计算复合摘要，仅在输入变化或目标文件 `packages/web-shell/client/components/managed/generated/managed-agent-api.ts` 缺失/被外部改动时执行 `npm run generate:managed-agent-api --workspace=packages/web-shell`。
   2. **带复合上游摘要缓存的最小 TS 依赖闭包**：
+     - 全局构建输入闭包：根 `package.json`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`、`tsconfig.json`、`.npmrc`、`.pnpmfile.mjs` 以及共享构建配方（`scripts/build_package.js`、`scripts/copy_files.js`、`esbuild.config.js`）混入每个阶段缓存键与 bundle 复合摘要，并以 `MANAGED_BUILD_STAMPS_VERSION` 在格式或配方变更时失效旧 stamps。
      - 缓存重型前置包：`@qwen-code/browser-use` 以及（未传 `--no-bundle` 时）`@qwen-code/generated-ui`。
      - 快速增量 TS workspace：`@qwen-code/network-policy`、`@qwen-code/acp-protocol`、`@qwen-code/audio-capture`、`@qwen-code/worker-gateway` 及 12 个内置 channel 包（保持 `scripts/vitest-global-setup.js` 对 `packages/cli` 和 `packages/serve` 的单测前置完整）。
-     - 复合上游摘要缓存 + 增量编译（非 `--force` 且输出完整性未破坏时传 `QWEN_INCREMENTAL_BUILD=1`）：`@qwen-code/qwen-code-core`、`@qwen-code/settings`、`@qwen-code/acp-bridge`、`@qwen-code/sdk-protocol`、`@qwen-code/sdk`、`@qwen-code/web-shell`（`--no-web` 时跳过，设置 `QWEN_SKIP_NOTICE_GENERATION=1` 避免污染受跟踪的 `NOTICES.txt`）、`@qwen-code/web-templates`（统一按 `packages/web-templates` 与 `packages/web-shell/dist/transcript.js` 缓存；`--no-web` 下仅在缺少 `dist/transcript.js` 或 `--force` 时跑轻量 `vite --mode transcript`，`dist/transcript.js` 已存在时跳过 `web-shell`，但只要 `packages/web-templates` 或 `dist/transcript.js` 变更仍会刷新 `web-templates`）、`@qwen-code/serve` 与 `@qwen-code/qwen-code`（`packages/cli`）。
+     - 复合上游摘要缓存 + 增量编译（非 `--force` 且输出完整性未破坏时传 `QWEN_INCREMENTAL_BUILD=1`）：`@qwen-code/qwen-code-core`、`@qwen-code/settings`、`@qwen-code/acp-bridge`、`@qwen-code/sdk-protocol`（纳入共享 `packages/sdk-typescript/src/daemon/types.ts`）、`@qwen-code/sdk`、`@qwen-code/web-shell`（`--no-web` 时跳过，设置 `QWEN_SKIP_NOTICE_GENERATION=1` 避免污染受跟踪的 `NOTICES.txt`）、`@qwen-code/web-templates`（统一按 `packages/web-templates` 与 `packages/web-shell/dist/transcript.js` 缓存；`--no-web` 下仅在缺少 `dist/transcript.js` 或 `--force` 时跑轻量 `vite --mode transcript`，`dist/transcript.js` 已存在时跳过 `web-shell`，但只要 `packages/web-templates` 或 `dist/transcript.js` 变更仍会刷新 `web-templates`）、`@qwen-code/serve` 与 `@qwen-code/qwen-code`（`packages/cli`）。
      - `sdk-protocol`、`sdk` 与 `web-shell` 动态扫描生产源码对 `@qwen-code/qwen-code-core` 的导入并经 `packages/core/package.json` `exports` 映射对应 dist 文件，同时沿直接 `.js` 种子的运行时导入做传递闭包遍历（不展开 `.d.ts` 类型图），确保修改传递运行时模块（如 `auth-type.ts`、`runtimeModelPrefix.ts`）时准确失效下游产物，而修改 `packages/core/src/` 中无关文件仍可跳过前端重建。
      - 每个缓存阶段在执行前主动清除旧 stamp 并在完成后记录输出目录的轻量 stat 签名（忽略 `*.tsbuildinfo`/`.last_build`）；遇到失败导致部分产出、构建中断或外部修改 `dist/` 时，下次运行自动执行干净重建。
-  3. **按需刷新 Bundle**（未传 `--no-bundle` 时）：仅当上游摘要、bundle 脚本、`external-context` 或 `worker-gateway` 变更、`dist/cli.js` 缺失/被外部改动、或非 `--no-web` 下缺少 `dist/web-shell/index.html` 时运行 `npm run bundle`；纯 Java 修改或无改动重跑直接跳过。
+  3. **按需刷新 Bundle**（未传 `--no-bundle` 时）：仅当上游摘要、bundle 脚本、`external-context`、`worker-gateway` 或 `docs/users` 变更、真实的 `packages/web-shell/dist` 载荷摘要（在 web 与 `--no-web` 两种模式下均计算）变化、`dist/cli.js` 缺失/被外部改动、或非 `--no-web` 下缺少 `dist/web-shell/index.html` 时运行 `npm run bundle`；纯 Java 修改或无改动重跑直接跳过。
   4. **Java 控制面构建**（未传 `--no-java` 时）：
-     - 校验 Java 21（严格尊重 `JAVA_HOME`，不静默回退 `PATH`）、Maven `>= 3.8.9` 及 Maven 自身运行在 Java 21 上。
-     - 仅当 `packages/sdk-java/qwencode` 生产源码（排除 `src/test`）变更或本地 Maven 仓库缺 JAR 时执行 `install`（支持 `QWEN_MANAGED_MAVEN_REPO_LOCAL`）。
+     - 校验 Java 21（`JAVA_HOME` 包含可执行 `java` 时优先使用，否则回退 `PATH`）、Maven `>= 3.8.9` 及 Maven 自身运行在 Java 21 上；`--verify-java` 与 `--no-java` 互斥不可同时传入。
+     - 仅当 `packages/sdk-java/qwencode` 生产源码（排除 `src/test`）或全局构建输入变更，或本地 Maven 仓库缺 JAR 时执行 `install`（支持 `QWEN_MANAGED_MAVEN_REPO_LOCAL`）。
      - 在单次 Maven reactor 调用中同时打包 `server` 与 `server-local` 可执行 JAR（`mvn ... -pl server,server-local -am -DskipTests -Dcheckstyle.skip=true -Dspotbugs.skip=true package`，传入 `--verify-java` 时执行 `verify` 不跳过检查），执行前剥离宿主机 `SPRING_*` / `QWEN_MANAGED_AGENT_*` / `JAVA_TOOL_OPTIONS` 等环境变量，并将共享契约目录 `packages/core/src/managed-runtime/contracts` 纳入 Java 源码摘要。
 - **`npm run build:managed:runtime`（`--managed --no-java --no-web`）**：面向 Managed TS（`core` / `serve` / `cli`）与 `dist/cli.js` 的极速高频内循环。
 - **`npm run build:managed:host`（`--managed-host`）**：执行 `npm run generate`、OpenAPI 同步，并按最小依赖链构建嵌入式 Managed Host（`browser-use`、`network-policy`、`acp-protocol`、`core`、`acp-bridge`、`sdk-protocol`、`sdk`，最后执行 `web-shell:build:managed-host`）。
 
 ### 3. `dev:managed-local` 联动与源码入口早期护栏
 
-- **`scripts/managed-local-dev.mjs`**：将原有的 `npm run build -- --cli-only` + `npm run bundle` 替换为单条 `npm run build -- --managed --no-java`，在本地 Managed serve 开发中直接复用增量编译与前端/SDK 缓存。
+- **`scripts/managed-local-dev.mjs`**：将原有的 `npm run build -- --cli-only` + `npm run bundle` 替换为单条 `npm run build -- --managed --no-java`，在本地 Managed serve 开发中直接复用增量编译与前端/SDK 缓存；其监听路径闭包移除 `--managed` 不构建的 `--cli-only` 额外项（`packages/node-repl` 与 `packages/channels/plugin-example`），避免编辑它们时启动器陷入重复重建循环，同时根 `package.json` 仍在监听范围内并由全局构建输入摘要兜底。
 - **`packages/serve/src/managed-local-runtime.ts`**：在 `resolveManagedLocalRuntime` 完成 `realpath` 解析后立即拒绝 `.ts`/`.tsx`/`.mts`/`.cts` 源码入口，指引开发者改用 `npm run dev:managed-local`（或 `npm run dev:managed-agent`）。
 
 ## 设计决策与依据
@@ -74,7 +76,7 @@
 
 ## 验证计划与验收标准
 
-1. `scripts/tests/managed-build.test.js` 单元测试覆盖参数冲突校验、Java/Maven 工具链检查、环境变量剥离、摘要稳定性（忽略 `*.tsbuildinfo`/`junit.xml`）、core 动态导入追踪、冷/热缓存跳过、共享契约失效触发、跨模式失效、`--managed-host` 与 `--verify-java`。
+1. `scripts/tests/managed-build.test.js` 单元测试覆盖参数冲突校验、`scripts/build.js --managed` 分发入口、Java/Maven 工具链检查与 PATH 回退、环境变量剥离、摘要稳定性（忽略 `*.tsbuildinfo`/`junit.xml`）、core 动态导入追踪、冷/热缓存跳过、全局输入失效、分阶段缓存漏洞（`--no-web` 载荷、OpenAPI 生成器、sdk-protocol 共享类型、`docs/users`）、输出签名恢复、共享契约失效触发、跨模式失效、`--force`、失败阶段 stamp 清理、`--managed-host` 与 `--verify-java`；`scripts/tests/build-package-incremental.test.js` 覆盖 `scripts/build_package.js` 输出清单校验、复制资产剪枝、超大诊断流式转发、`TS5055` 回退重试与中断构建标记恢复。
 2. 既有回归套件（`scripts/tests/managed-local-dev.test.js`、`scripts/tests/managed-local-dev-hardening.test.js`、`scripts/tests/package-scripts.test.js`、`scripts/tests/ci-build-cache.test.js`、`scripts/tests/web-shell-managed-host-workflow.test.js`、`packages/serve/src/managed-local-runtime.test.ts`）全部通过。
 3. 在本机 checkout 做真实环境验证：
    - 实测冷启动、热重跑与单文件改动下的 `npm run build:managed:runtime`、`npm run build:managed`、`npm run build:managed:host`，验证真实提速且 `git status` 干净。

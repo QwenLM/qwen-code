@@ -153,7 +153,7 @@ dev:managed-local` 提示。
   时直接报错，不回退）。
 - `--skip-java-build`：跳过 SDK 与 Server 的 Maven 构建，复用已有的
   `packages/managed-agent-server/server/target/qwen-managed-agent-server-<ver>-exec.jar`。
-- `--skip-js-build`：跳过 `npm run build` 与 `npm run bundle`，复用已有的
+- `--skip-js-build`：跳过委托的 Managed JS/Web Shell 构建，复用已有的
   `dist/cli.js`。
 - `--runtime-dir <dir>` / `--runtime-dir=<dir>`：自定义本地装配的 `managed-runtime`
   缓存目录（默认 `.qwen/managed-local-dev/managed-runtime/<cliVersion>/<target>`）。
@@ -213,9 +213,11 @@ dev:managed-local` 提示。
 3. **CLI JS Bundle（`dist/cli.js`）**：
    - 未传 `--skip-js-build` 时，若 `dist/cli.js` 缺失或旧于根 `package.json`、
      `esbuild.config.js`、`scripts/copy_bundle_assets.js`、`packages/cli` 以及从
-     `packages/cli/package.json` 传递解析得到的 CLI 依赖闭包工作区包（含 `--cli-only`
-     额外构建项；排除 `*.test.*`/`*.spec.*`/`__tests__`/`e2e`/`generated`/`junit.xml`），按序执行
-     `npm run build -- --cli-only` 与 `npm run bundle`。
+     `packages/cli/package.json` 传递解析得到的 CLI 依赖闭包工作区包（含
+     `worker-gateway` / `generated-ui` 额外构建项；排除
+     `*.test.*`/`*.spec.*`/`__tests__`/`e2e`/`generated`/`junit.xml`），执行
+     `npm run build -- --managed --no-java`；增量复用与阶段跳过由
+     `.qwen/cache/managed-build-stamps.json` 中的 Managed 构建缓存戳控制。
 4. **装配 `managed-runtime` 目录**：
    - 按被拉起 CLI 一致的优先级解析 `cliVersion`（`env.CLI_VERSION || package.json.version`），确保暂存清单与 `getCliVersion()` 始终匹配。
    - 若目标目录是合法的 managed-runtime 载荷且 `manifest.json` 匹配 `cliVersion`、

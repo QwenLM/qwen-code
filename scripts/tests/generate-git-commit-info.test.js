@@ -16,6 +16,7 @@ import {
   statSync,
   symlinkSync,
   utimesSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -82,8 +83,17 @@ describe('generate-git-commit-info', () => {
     const past = new Date('2025-01-01T00:00:00Z');
     utimesSync(generated, past, past);
     const mtimeBefore = statSync(generated).mtimeMs;
+    const expectedContent = readFileSync(generated, 'utf8');
 
     execFileSync(process.execPath, [script], { cwd: root, stdio: 'pipe' });
     expect(statSync(generated).mtimeMs).toBe(mtimeBefore);
+
+    // Content changed: rewrite the file and advance its mtime.
+    writeFileSync(generated, '// stale\n');
+    const staleTime = new Date('2025-01-02T00:00:00Z');
+    utimesSync(generated, staleTime, staleTime);
+    execFileSync(process.execPath, [script], { cwd: root, stdio: 'pipe' });
+    expect(readFileSync(generated, 'utf8')).toBe(expectedContent);
+    expect(statSync(generated).mtimeMs).toBeGreaterThan(staleTime.getTime());
   });
 });

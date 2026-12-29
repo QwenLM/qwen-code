@@ -179,7 +179,7 @@ Launcher-specific flags (before `--`):
   if invalid or not Java 21; never falls back).
 - `--skip-java-build`: Skip SDK and server Maven builds; require an existing
   `packages/managed-agent-server/server/target/qwen-managed-agent-server-<ver>-exec.jar`.
-- `--skip-js-build`: Skip JS `npm run build` and `npm run bundle`; require an
+- `--skip-js-build`: Skip the delegated Managed JS/Web Shell build; require an
   existing `dist/cli.js`.
 - `--runtime-dir <dir>` / `--runtime-dir=<dir>`: Override the staged runtime
   cache directory (default:
@@ -252,13 +252,14 @@ detected versions.
      than the JAR, running
      `mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml -pl server -am package -DskipTests -Dcheckstyle.skip=true -Dspotbugs.skip=true`.
 3. **CLI JS Bundle (`dist/cli.js`)**:
-   - When `--skip-js-build` is not set, build (`npm run build -- --cli-only` +
-     `npm run bundle`) if `dist/cli.js` is missing or older than root
-     `package.json`, `esbuild.config.js`, `scripts/copy_bundle_assets.js`,
-     `packages/cli`, or any workspace package in the CLI dependency closure
-     (transitively resolved from `packages/cli/package.json`, plus the
-     `--cli-only` extras; excluding `*.test.*`/`*.spec.*`/`__tests__`/`e2e`/
-     `generated`/`junit.xml`).
+   - When `--skip-js-build` is not set, build (`npm run build -- --managed
+--no-java`) if `dist/cli.js` is missing or older than root `package.json`,
+     `esbuild.config.js`, `scripts/copy_bundle_assets.js`, `packages/cli`, or
+     any workspace package in the CLI dependency closure (transitively resolved
+     from `packages/cli/package.json`, plus the `worker-gateway` /
+     `generated-ui` extras; excluding `*.test.*`/`*.spec.*`/`__tests__`/`e2e`/
+     `generated`/`junit.xml`). Incremental reuse and stage skipping are governed
+     by the Managed build stamps in `.qwen/cache/managed-build-stamps.json`.
 4. **Runtime Directory Staging**:
    - Resolve `cliVersion` with the spawned CLI's exact precedence
      (`env.CLI_VERSION || package.json.version`), so the staged manifest always

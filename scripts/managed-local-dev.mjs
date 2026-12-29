@@ -1005,10 +1005,9 @@ export function collectCliSourceWatchPaths(repoRoot) {
       if (depDir && !visited.has(depDir)) queue.push(depDir);
     }
   }
-  // `npm run build -- --cli-only` also builds these explicit workspace extras.
+  // `npm run build -- --managed --no-java` builds these additional workspace
+  // packages and bundles their outputs, so their edits refresh `dist/cli.js`.
   for (const extra of [
-    'packages/node-repl',
-    'packages/channels/plugin-example',
     'packages/worker-gateway',
     'integrations/generated-ui',
   ]) {

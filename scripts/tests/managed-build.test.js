@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
   copyFileSync,
@@ -25,12 +25,15 @@ import {
   computeInputsDigest,
   GENERATED_API_RELATIVE_PATH,
   isMavenVersionSupported,
+  MANAGED_BUILD_STAMP_RELATIVE_PATH,
+  MANAGED_BUILD_STAMPS_VERSION,
   OPENAPI_SPEC_RELATIVE_PATH,
   parseJavaMajorVersion,
   parseManagedBuildArgs,
   parseMavenProjectVersion,
   parseMavenVersion,
   resolveCoreDistImports,
+  resolveJavaExecutable,
   runManagedBuild,
   scrubManagedMavenEnv,
   verifyJavaToolchain,
@@ -67,6 +70,10 @@ function createFixtureRepo(root) {
     JSON.stringify({
       name: '@qwen-code/qwen-code-core',
       exports: {
+        '.': {
+          types: './dist/index.d.ts',
+          import: './dist/index.js',
+        },
         './shellResult': {
           types: './dist/src/utils/shell-result.d.ts',
           import: './dist/src/utils/shell-result.js',
@@ -118,8 +125,23 @@ function createFixtureRepo(root) {
   );
   writeText(
     root,
+    'packages/sdk-typescript/src/daemon/types.ts',
+    'export type DaemonType = string;\n',
+  );
+  writeText(
+    root,
     'packages/web-shell/client/components/managed/rules.ts',
     "import { parseManagedPermissionRules } from '@qwen-code/qwen-code-core/managed-runtime/managed-permission-rules.js';\nexport { parseManagedPermissionRules };\n",
+  );
+  writeText(
+    root,
+    'packages/web-shell/scripts/generate-managed-agent-api.mjs',
+    '// openapi generator script\n',
+  );
+  writeText(
+    root,
+    'docs/users/getting-started.md',
+    '# Getting started\n\nUser docs.\n',
   );
   writeText(
     root,
@@ -171,7 +193,13 @@ function createFixtureRepo(root) {
 function createFakeCommandRunner(root, m2Repo) {
   const calls = [];
   const runCommand = (command, args, options = {}) => {
-    calls.push({ command, args, env: options.env });
+    calls.push({
+      command,
+      args,
+      env: options.env,
+      cwd: options.cwd,
+      capture: options.capture,
+    });
     if (command === '/fake/java') {
       return {
         status: 0,
@@ -409,6 +437,9 @@ describe('parseManagedBuildArgs', () => {
     expect(() => parseManagedBuildArgs(['--managed', '--typo'])).toThrow(
       /Unsupported option.*--typo/,
     );
+    expect(() =>
+      parseManagedBuildArgs(['--managed', '--no-java', '--verify-java']),
+    ).toThrow(/--verify-java cannot be combined with --no-java/);
   });
 
   it('parses valid flag combinations', () => {
@@ -547,6 +578,38 @@ describe('version, env, and toolchain helpers', () => {
     ).toEqual({ javaExe: '/fake/java', mavenVersion: '3.10.3' });
   });
 
+  it('falls back to PATH when JAVA_HOME is set but has no executable java', () => {
+    const javaDir = mkdtempSync(path.join(os.tmpdir(), 'managed-build-java-'));
+    try {
+      const binDir = path.join(javaDir, 'bin');
+      mkdirSync(binDir, { recursive: true });
+      const javaName = process.platform === 'win32' ? 'java.exe' : 'java';
+      const javaPath = path.join(binDir, javaName);
+      writeFileSync(javaPath, '');
+      if (process.platform !== 'win32') chmodSync(javaPath, 0o755);
+      expect(
+        resolveJavaExecutable(
+          {
+            JAVA_HOME: path.join(javaDir, 'missing-jdk'),
+            PATH: `${binDir}${path.delimiter}/elsewhere`,
+          },
+          process.platform,
+        ),
+      ).toBe(path.resolve(javaPath));
+      expect(
+        resolveJavaExecutable(
+          {
+            JAVA_HOME: javaDir,
+            PATH: '/elsewhere',
+          },
+          process.platform,
+        ),
+      ).toBe(path.resolve(javaPath));
+    } finally {
+      rmSync(javaDir, { recursive: true, force: true });
+    }
+  });
+
   it('preserves existing NODE_OPTIONS flags and scrubs host Maven env vars', () => {
     expect(withHeapLimit({}, 4096)).toEqual({
       NODE_OPTIONS: '--max-old-space-size=4096',
@@ -560,6 +623,9 @@ describe('version, env, and toolchain helpers', () => {
       NODE_OPTIONS: '--max-old-space-size=6144 --trace-warnings',
     };
     expect(withHeapLimit(preset, 4096)).toBe(preset);
+    expect(
+      withHeapLimit({ NODE_OPTIONS: '--max_old_space_size=8192' }, 4096),
+    ).toEqual({ NODE_OPTIONS: '--max_old_space_size=8192' });
 
     expect(
       scrubManagedMavenEnv({
@@ -623,6 +689,7 @@ describe('computeInputsDigest and resolveCoreDistImports', () => {
 
   it('resolves direct and transitive runtime .js core imports without matching comments or .d.ts graphs', () => {
     writeText(tmp, 'packages/core/dist/index.js', 'root');
+    writeText(tmp, 'packages/core/dist/src/utils/unrelated.js', 'unrelated');
     writeText(tmp, 'packages/core/dist/src/utils/shell-result.js', 'js');
     writeText(tmp, 'packages/core/dist/src/utils/shell-result.d.ts', 'dts');
     writeText(
@@ -719,6 +786,26 @@ describe('runManagedBuild orchestration and caching', () => {
         c.command === 'corepack' && c.args.includes('@qwen-code/web-shell'),
     );
     expect(webShellCall?.env?.QWEN_SKIP_NOTICE_GENERATION).toBe('1');
+    const cliBuildCall = first.calls.find(
+      (c) => c.command === 'corepack' && c.args.includes('{./packages/cli}'),
+    );
+    expect(cliBuildCall?.cwd).toBe(tmp);
+    const javaProbeCall = first.calls.find((c) => c.command === '/fake/java');
+    expect(javaProbeCall?.capture).toBe(true);
+    const mvnVersionCall = first.calls.find(
+      (c) => c.command === 'mvn' && c.args[0] === '-v',
+    );
+    expect(mvnVersionCall?.capture).toBe(true);
+    const sdkInstallCall = first.calls.find(
+      (c) => c.command === 'mvn' && c.args.includes('install'),
+    );
+    expect(sdkInstallCall?.args).toEqual(
+      expect.arrayContaining(['-DskipTests', '-Dcheckstyle.skip=true']),
+    );
+    const stamps = JSON.parse(
+      readFileSync(path.join(tmp, MANAGED_BUILD_STAMP_RELATIVE_PATH), 'utf8'),
+    );
+    expect(stamps.version).toBe(MANAGED_BUILD_STAMPS_VERSION);
     const serverMvnCall = first.calls.find(
       (c) => c.command === 'mvn' && c.args.includes('package'),
     );
@@ -1023,6 +1110,12 @@ describe('runManagedBuild orchestration and caching', () => {
     expect(serverVerify.args).not.toContain('-DskipTests');
     expect(serverVerify.args).not.toContain('-Dcheckstyle.skip=true');
     expect(serverVerify.args).not.toContain('-Dspotbugs.skip=true');
+    const sdkVerify = verifyRun.calls.find(
+      (c) => c.command === 'mvn' && c.args.includes('install'),
+    );
+    expect(sdkVerify).toBeDefined();
+    expect(sdkVerify.args).not.toContain('-DskipTests');
+    expect(sdkVerify.args).not.toContain('-Dcheckstyle.skip=true');
   });
 
   it('reuses existing transcript under --no-web and rebuilds web-templates when transcript.js changes', () => {
@@ -1064,6 +1157,25 @@ describe('runManagedBuild orchestration and caching', () => {
     ).toBe(false);
     expect(
       secondSummary.some((line) => line.includes('@qwen-code/web-templates')),
+    ).toBe(true);
+
+    // --force bypasses the reused transcript under --no-web.
+    const forced = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(
+      ['--managed', '--no-java', '--no-web', '--no-bundle', '--force'],
+      {
+        root: tmp,
+        env,
+        platform: 'darwin',
+        runCommand: forced.runCommand,
+        log: () => {},
+      },
+    );
+    const forcedSummary = forced.calls.map(
+      (c) => `${c.command} ${c.args.join(' ')}`,
+    );
+    expect(
+      forcedSummary.some((line) => line.includes('--mode transcript')),
     ).toBe(true);
   });
 
@@ -1207,134 +1319,461 @@ describe('runManagedBuild orchestration and caching', () => {
     expect(coreRepairCall).toBeDefined();
     expect(coreRepairCall.env?.QWEN_INCREMENTAL_BUILD).toBeUndefined();
   });
-});
 
-describe('scripts/build_package.js incremental safety', () => {
-  let tmp;
-  beforeEach(() => {
-    tmp = mkdtempSync(path.join(os.tmpdir(), 'build-package-inc-'));
+  it('invalidates all cached stages and rebundles when global build inputs change', () => {
+    const settled = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: settled.runCommand,
+      log: () => {},
+    });
+    const settledSummary = settled.calls.map(
+      (c) => `${c.command} ${c.args.join(' ')}`,
+    );
+    expect(settledSummary).toContain(
+      'npm run generate:managed-agent-api --workspace=packages/web-shell',
+    );
+
+    // Rewriting root package.json must invalidate core and force a rebundle.
+    writeText(
+      tmp,
+      'package.json',
+      JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.34.1' }),
+    );
+    const afterManifest = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: afterManifest.runCommand,
+      log: () => {},
+    });
+    const afterManifestSummary = afterManifest.calls.map(
+      (c) => `${c.command} ${c.args.join(' ')}`,
+    );
+    expect(afterManifestSummary).toContain(
+      'corepack pnpm -r --filter @qwen-code/qwen-code-core run build',
+    );
+    expect(afterManifestSummary).toContain('npm run bundle');
+    expect(afterManifestSummary).toContain(
+      'npm run generate:managed-agent-api --workspace=packages/web-shell',
+    );
+
+    // A stale stamps file version invalidates every cached stage.
+    writeText(
+      tmp,
+      MANAGED_BUILD_STAMP_RELATIVE_PATH,
+      JSON.stringify({
+        version: MANAGED_BUILD_STAMPS_VERSION - 1,
+        core: { digest: 'stale' },
+      }),
+    );
+    const afterStaleVersion = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: afterStaleVersion.runCommand,
+      log: () => {},
+    });
+    expect(
+      afterStaleVersion.calls.some(
+        (c) =>
+          c.command === 'corepack' &&
+          c.args.includes('@qwen-code/qwen-code-core'),
+      ),
+    ).toBe(true);
   });
-  afterEach(() => rmSync(tmp, { recursive: true, force: true }));
 
-  function setupStubPackage(stubTscBody) {
-    const scriptsDir = path.join(tmp, 'scripts');
-    const pkgDir = path.join(tmp, 'packages', 'demo');
-    const binDir = path.join(tmp, 'bin');
-    mkdirSync(scriptsDir, { recursive: true });
-    mkdirSync(path.join(pkgDir, 'src'), { recursive: true });
-    mkdirSync(binDir, { recursive: true });
-    copyFileSync(
-      path.join(repoRoot, 'scripts/build_package.js'),
-      path.join(scriptsDir, 'build_package.js'),
-    );
-    writeFileSync(path.join(scriptsDir, 'copy_files.js'), 'process.exit(0);\n');
-    writeFileSync(path.join(pkgDir, 'src', 'keep.ts'), 'export const k = 1;\n');
-    writeFileSync(
-      path.join(pkgDir, 'src', 'remove.ts'),
-      'export const r = 2;\n',
-    );
+  it('tracks OpenAPI generator, shared sdk-protocol types, docs/users, and --no-web web-shell payload', () => {
+    const settled = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java', '--no-web'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: settled.runCommand,
+      log: () => {},
+    });
 
-    const tscName = process.platform === 'win32' ? 'tsc.cmd' : 'tsc';
-    const tscScript = path.join(binDir, 'stub-tsc.mjs');
-    writeFileSync(tscScript, stubTscBody);
-    const wrapperPath = path.join(binDir, tscName);
-    if (process.platform === 'win32') {
-      writeFileSync(
-        wrapperPath,
-        `@echo off\r\n"${process.execPath}" "${tscScript}" %*\r\n`,
-      );
-    } else {
-      writeFileSync(
-        wrapperPath,
-        `#!/bin/sh\nexec "${process.execPath}" "${tscScript}" "$@"\n`,
-      );
-      chmodSync(wrapperPath, 0o755);
+    // Editing the OpenAPI generator script must rerun generate:managed-agent-api.
+    writeText(
+      tmp,
+      'packages/web-shell/scripts/generate-managed-agent-api.mjs',
+      '// changed\n',
+    );
+    const genEdit = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java', '--no-web', '--no-bundle'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: genEdit.runCommand,
+      log: () => {},
+    });
+    expect(
+      genEdit.calls.some(
+        (c) =>
+          c.command === 'npm' && c.args.includes('generate:managed-agent-api'),
+      ),
+    ).toBe(true);
+
+    // Editing packages/sdk-typescript/src/daemon/types.ts must rebuild sdk-protocol.
+    writeText(
+      tmp,
+      'packages/sdk-typescript/src/daemon/types.ts',
+      'export type DaemonType = "v2";\n',
+    );
+    const typesEdit = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java', '--no-web', '--no-bundle'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: typesEdit.runCommand,
+      log: () => {},
+    });
+    expect(
+      typesEdit.calls.some(
+        (c) =>
+          c.command === 'corepack' &&
+          c.args.includes('@qwen-code/sdk-protocol'),
+      ),
+    ).toBe(true);
+
+    // Editing docs/users must force a bundle.
+    writeText(tmp, 'docs/users/getting-started.md', '# Updated docs\n');
+    const docsEdit = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java', '--no-web'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: docsEdit.runCommand,
+      log: () => {},
+    });
+    expect(
+      docsEdit.calls.some(
+        (c) => c.command === 'npm' && c.args.includes('bundle'),
+      ),
+    ).toBe(true);
+
+    // A web-shell payload appearing after a cold --no-web build must rebundle.
+    writeText(tmp, 'packages/web-shell/dist/index.html', '<html/>');
+    writeText(tmp, 'packages/web-shell/dist/assets/app.js', 'app');
+    const payloadRun = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java', '--no-web'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: payloadRun.runCommand,
+      log: () => {},
+    });
+    expect(
+      payloadRun.calls.some(
+        (c) => c.command === 'npm' && c.args.includes('bundle'),
+      ),
+    ).toBe(true);
+  });
+
+  it('re-runs every stage including Maven and clean builds under --force', () => {
+    const settled = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: settled.runCommand,
+      resolveJava: () => '/fake/java',
+      log: () => {},
+    });
+
+    const forced = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--force'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: forced.runCommand,
+      resolveJava: () => '/fake/java',
+      log: () => {},
+    });
+    const summary = forced.calls.map((c) => `${c.command} ${c.args.join(' ')}`);
+    for (const expected of [
+      'npm run generate:managed-agent-api --workspace=packages/web-shell',
+      'corepack pnpm -r --filter @qwen-code/browser-use run build',
+      'corepack pnpm -r --filter @qwen-code/generated-ui run build',
+      'corepack pnpm -r --filter @qwen-code/qwen-code-core run build',
+      'corepack pnpm -r --filter @qwen-code/settings run build',
+      'corepack pnpm -r --filter @qwen-code/acp-bridge run build',
+      'corepack pnpm -r --filter @qwen-code/sdk-protocol run build',
+      'corepack pnpm -r --filter @qwen-code/sdk run build',
+      'corepack pnpm -r --filter @qwen-code/web-shell run build',
+      'corepack pnpm -r --filter @qwen-code/web-templates run build',
+      'corepack pnpm -r --filter @qwen-code/serve run build',
+      'corepack pnpm -r --filter {./packages/cli} run build',
+      'npm run bundle',
+    ]) {
+      expect(summary).toContain(expected);
     }
-    return {
-      pkgDir,
-      buildScript: path.join(scriptsDir, 'build_package.js'),
-      env: {
-        ...process.env,
-        PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
-      },
-    };
-  }
-
-  it('retains dist on healthy incremental builds and cleans orphans when a source file is deleted', () => {
-    const { pkgDir, buildScript, env } = setupStubPackage(`
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
-import path from 'node:path';
-const srcDir = path.join(process.cwd(), 'src');
-const distDir = path.join(process.cwd(), 'dist', 'src');
-mkdirSync(distDir, { recursive: true });
-const files = readdirSync(srcDir).filter((f) => f.endsWith('.ts')).sort();
-for (const f of files) {
-  writeFileSync(path.join(distDir, f.replace(/\\.ts$/, '.js')), 'export {};\\n');
-}
-writeFileSync(
-  path.join(process.cwd(), 'tsconfig.tsbuildinfo'),
-  JSON.stringify({
-    fileNames: ['lib.es5.d.ts', ...files.map((f) => './src/' + f)],
-  }),
-);
-if (!existsSync(path.join(process.cwd(), 'dist', 'src', 'keep.js'))) {
-  process.exit(1);
-}
-`);
-    // Initial clean build
-    execFileSync(process.execPath, [buildScript], { cwd: pkgDir, env });
-    writeFileSync(path.join(pkgDir, 'dist', 'sentinel.txt'), 'present');
-
-    // Healthy incremental build preserves sentinel
-    execFileSync(process.execPath, [buildScript], {
-      cwd: pkgDir,
-      env: { ...env, QWEN_INCREMENTAL_BUILD: '1' },
-    });
-    expect(existsSync(path.join(pkgDir, 'dist', 'sentinel.txt'))).toBe(true);
-    expect(existsSync(path.join(pkgDir, 'dist', 'src', 'remove.js'))).toBe(
-      true,
-    );
-
-    // Deleting a source file listed in tsconfig.tsbuildinfo triggers a clean
-    // rebuild that removes both the sentinel and the orphan dist/src/remove.js.
-    rmSync(path.join(pkgDir, 'src', 'remove.ts'));
-    execFileSync(process.execPath, [buildScript], {
-      cwd: pkgDir,
-      env: { ...env, QWEN_INCREMENTAL_BUILD: '1' },
-    });
-    expect(existsSync(path.join(pkgDir, 'dist', 'sentinel.txt'))).toBe(false);
-    expect(existsSync(path.join(pkgDir, 'dist', 'src', 'remove.js'))).toBe(
-      false,
-    );
-    expect(existsSync(path.join(pkgDir, 'dist', 'src', 'keep.js'))).toBe(true);
+    expect(
+      forced.calls.some(
+        (c) => c.command === 'mvn' && c.args.includes('install'),
+      ),
+    ).toBe(true);
+    expect(
+      forced.calls.some(
+        (c) => c.command === 'mvn' && c.args.includes('package'),
+      ),
+    ).toBe(true);
+    for (const pkg of [
+      '@qwen-code/qwen-code-core',
+      '@qwen-code/settings',
+      '@qwen-code/acp-bridge',
+      '@qwen-code/serve',
+      '{./packages/cli}',
+    ]) {
+      const call = forced.calls.find(
+        (c) => c.command === 'corepack' && c.args.includes(pkg),
+      );
+      expect(call?.env?.QWEN_INCREMENTAL_BUILD).toBeUndefined();
+    }
   });
 
-  it('falls back to a clean rebuild when incremental tsc --build fails with TS5055', () => {
-    const { pkgDir, buildScript, env } = setupStubPackage(`
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import path from 'node:path';
-if (existsSync(path.join(process.cwd(), 'tsconfig.tsbuildinfo'))) {
-  process.stderr.write('error TS5055: Cannot write file because it would overwrite input file.\\n');
-  process.exit(2);
-}
-mkdirSync(path.join(process.cwd(), 'dist'), { recursive: true });
-writeFileSync(path.join(process.cwd(), 'dist', 'index.js'), 'export {};\\n');
-writeFileSync(
-  path.join(process.cwd(), 'tsconfig.tsbuildinfo'),
-  JSON.stringify({ fileNames: ['./src/keep.ts', './src/remove.ts'] }),
-);
-`);
-    // Initial clean build creates tsconfig.tsbuildinfo and dist/.last_build
-    execFileSync(process.execPath, [buildScript], { cwd: pkgDir, env });
-    writeFileSync(path.join(pkgDir, 'dist', 'stale.js'), 'stale');
-
-    // Incremental build hits TS5055 on first tsc attempt, deletes dist +
-    // tsconfig.tsbuildinfo, retries cleanly, and succeeds without stale.js.
-    execFileSync(process.execPath, [buildScript], {
-      cwd: pkgDir,
-      env: { ...env, QWEN_INCREMENTAL_BUILD: '1' },
+  it('drops failed stage stamps so partial failures never persist', () => {
+    const settled = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: settled.runCommand,
+      resolveJava: () => '/fake/java',
+      log: () => {},
     });
-    expect(existsSync(path.join(pkgDir, 'dist', 'stale.js'))).toBe(false);
-    expect(existsSync(path.join(pkgDir, 'dist', 'index.js'))).toBe(true);
+
+    writeText(
+      tmp,
+      'packages/core/src/managed-runtime/session.ts',
+      'export const session = 3;\n',
+    );
+    const coreFailRunner = createFakeCommandRunner(tmp, m2Repo);
+    expect(() =>
+      runManagedBuild(['--managed', '--no-java'], {
+        root: tmp,
+        env,
+        platform: 'darwin',
+        runCommand: (command, args, options) => {
+          if (
+            command === 'corepack' &&
+            args.includes('@qwen-code/qwen-code-core')
+          ) {
+            throw new Error('core build failed');
+          }
+          return coreFailRunner.runCommand(command, args, options);
+        },
+        log: () => {},
+      }),
+    ).toThrow(/core build failed/);
+    let stamps = JSON.parse(
+      readFileSync(path.join(tmp, MANAGED_BUILD_STAMP_RELATIVE_PATH), 'utf8'),
+    );
+    expect(stamps.core).toBeUndefined();
+
+    writeText(
+      tmp,
+      'packages/managed-agent-server/server/src/main/java/App.java',
+      'class App { int v = 2; }\n',
+    );
+    const javaFailRunner = createFakeCommandRunner(tmp, m2Repo);
+    expect(() =>
+      runManagedBuild(['--managed', '--no-web', '--no-bundle'], {
+        root: tmp,
+        env,
+        platform: 'darwin',
+        runCommand: (command, args, options) => {
+          if (command === 'mvn' && args.includes('package')) {
+            throw new Error('mvn package failed');
+          }
+          return javaFailRunner.runCommand(command, args, options);
+        },
+        resolveJava: () => '/fake/java',
+        log: () => {},
+      }),
+    ).toThrow(/mvn package failed/);
+    stamps = JSON.parse(
+      readFileSync(path.join(tmp, MANAGED_BUILD_STAMP_RELATIVE_PATH), 'utf8'),
+    );
+    expect(stamps.managedAgentServer).toBeUndefined();
+  });
+
+  it('re-runs OpenAPI sync and bundle when generated client or dist/cli.js is corrupted externally', () => {
+    const settled = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java', '--no-web'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: settled.runCommand,
+      log: () => {},
+    });
+
+    writeText(tmp, GENERATED_API_RELATIVE_PATH, '// tampered\n');
+    const apiTamper = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java', '--no-web', '--no-bundle'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: apiTamper.runCommand,
+      log: () => {},
+    });
+    expect(
+      apiTamper.calls.some(
+        (c) =>
+          c.command === 'npm' && c.args.includes('generate:managed-agent-api'),
+      ),
+    ).toBe(true);
+
+    writeText(tmp, 'dist/cli.js', '// tampered bundle\n');
+    const bundleTamper = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java', '--no-web'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: bundleTamper.runCommand,
+      log: () => {},
+    });
+    expect(
+      bundleTamper.calls.some(
+        (c) => c.command === 'npm' && c.args.includes('bundle'),
+      ),
+    ).toBe(true);
+  });
+
+  it('dispatches --managed through scripts/build.js and rejects invalid flags with usage', () => {
+    const fixture = mkdtempSync(path.join(os.tmpdir(), 'managed-build-entry-'));
+    try {
+      mkdirSync(path.join(fixture, 'scripts'), { recursive: true });
+      copyFileSync(
+        path.join(repoRoot, 'scripts/build.js'),
+        path.join(fixture, 'scripts/build.js'),
+      );
+      copyFileSync(
+        path.join(repoRoot, 'scripts/managed-build.js'),
+        path.join(fixture, 'scripts/managed-build.js'),
+      );
+      writeText(
+        fixture,
+        'package.json',
+        JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.34.0' }),
+      );
+      writeText(
+        fixture,
+        'node_modules/ink/build/frame-controller.d.ts',
+        '// stub\n',
+      );
+      const patchedChokidar =
+        'if (closer && !initialAdd && !target && !tracked) {}\n';
+      writeText(fixture, 'node_modules/chokidar/handler.js', patchedChokidar);
+      writeText(
+        fixture,
+        'node_modules/chokidar/esm/handler.js',
+        patchedChokidar,
+      );
+      writeText(fixture, 'packages/web-shell/dist/transcript.js', 'transcript');
+
+      // Invalid flag combination fails before preflight with usage.
+      const bad = spawnSync(
+        process.execPath,
+        [path.join(fixture, 'scripts/build.js'), '--no-java'],
+        { cwd: fixture, encoding: 'utf8' },
+      );
+      expect(bad.status).toBe(1);
+      expect(`${bad.stdout}${bad.stderr}`).toContain('require --managed');
+
+      const logFile = path.join(fixture, 'fake-bin.log');
+      const binDir = path.join(fixture, 'fake-bin');
+      mkdirSync(binDir, { recursive: true });
+      const fakeScript = path.join(binDir, 'fake-bin.mjs');
+      writeFileSync(
+        fakeScript,
+        `import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+const root = ${JSON.stringify(fixture)};
+const logFile = ${JSON.stringify(logFile)};
+const cmd = process.argv[2];
+const args = process.argv.slice(3);
+appendFileSync(logFile, cmd + ' ' + args.join(' ') + '\\n');
+const write = (rel, content = 'x') => {
+  const full = path.join(root, rel);
+  mkdirSync(path.dirname(full), { recursive: true });
+  writeFileSync(full, content);
+};
+write('packages/browser-use/dist/index.js');
+write('packages/core/dist/index.js');
+write('packages/core/dist/index.d.ts');
+write('packages/core/dist/.last_build', '');
+write('packages/settings/dist/.last_build', '');
+write('packages/acp-bridge/dist/index.js');
+write('packages/acp-bridge/dist/index.d.ts');
+write('packages/acp-bridge/dist/.last_build', '');
+write('packages/sdk-protocol/dist/sdk-protocol/src/index.js');
+write('packages/sdk-protocol/dist/sdk-protocol/src/index.d.ts');
+write('packages/sdk-typescript/dist/index.mjs');
+write('packages/sdk-typescript/dist/daemon/index.js');
+write('packages/sdk-typescript/dist/daemon/transcript.js');
+write('packages/web-templates/dist/index.js');
+write('packages/web-templates/dist/index.d.ts');
+write('packages/web-templates/src/generated/insightTemplate.ts');
+write('packages/web-templates/src/generated/exportTranscriptDocumentTemplate.ts');
+write('packages/serve/dist/.last_build', '');
+write('packages/cli/dist/index.js');
+write('packages/cli/dist/.last_build', '');
+`,
+      );
+      for (const name of ['npm', 'corepack']) {
+        if (process.platform === 'win32') {
+          writeFileSync(
+            path.join(binDir, `${name}.cmd`),
+            `@echo off\r\n"${process.execPath}" "${fakeScript}" ${name} %*\r\n`,
+          );
+        } else {
+          const wrapper = path.join(binDir, name);
+          writeFileSync(
+            wrapper,
+            `#!/bin/sh\nexec "${process.execPath}" "${fakeScript}" ${name} "$@"\n`,
+          );
+          chmodSync(wrapper, 0o755);
+        }
+      }
+      const ok = spawnSync(
+        process.execPath,
+        [
+          path.join(fixture, 'scripts/build.js'),
+          '--managed',
+          '--no-java',
+          '--no-web',
+          '--no-bundle',
+        ],
+        {
+          cwd: fixture,
+          env: {
+            ...process.env,
+            PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+          },
+          encoding: 'utf8',
+        },
+      );
+      expect(ok.error).toBeUndefined();
+      expect(ok.status, `${ok.stdout}\n${ok.stderr}`).toBe(0);
+      const stampsPath = path.join(fixture, MANAGED_BUILD_STAMP_RELATIVE_PATH);
+      expect(existsSync(stampsPath)).toBe(true);
+      const stamps = JSON.parse(readFileSync(stampsPath, 'utf8'));
+      expect(stamps.version).toBe(MANAGED_BUILD_STAMPS_VERSION);
+      expect(stamps.core).toBeDefined();
+      expect(stamps.cli).toBeDefined();
+      const fakeLog = readFileSync(logFile, 'utf8');
+      expect(fakeLog).toContain('npm run generate');
+      expect(fakeLog).toContain(
+        'corepack pnpm -r --filter @qwen-code/qwen-code-core run build',
+      );
+      expect(fakeLog).not.toContain('!@qwen-code/mobile-mcp');
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
   });
 });

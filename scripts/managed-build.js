@@ -33,6 +33,23 @@ export const MANAGED_BUILD_STAMP_RELATIVE_PATH = path.join(
   'managed-build-stamps.json',
 );
 
+export const MANAGED_BUILD_STAMPS_VERSION = 1;
+
+// Global inputs whose changes affect every compiled/bundled Managed stage:
+// root workspace configs/dependency graph plus the shared build recipes that
+// live outside packages/*.
+export const GLOBAL_BUILD_INPUT_PATHS = [
+  'package.json',
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+  'tsconfig.json',
+  '.npmrc',
+  '.pnpmfile.mjs',
+  'scripts/build_package.js',
+  'scripts/copy_files.js',
+  'esbuild.config.js',
+];
+
 export const OPENAPI_SPEC_RELATIVE_PATH = path.join(
   'packages',
   'managed-agent-server',
@@ -52,6 +69,13 @@ export const GENERATED_API_RELATIVE_PATH = path.join(
   'managed',
   'generated',
   'managed-agent-api.ts',
+);
+
+const OPENAPI_GENERATOR_RELATIVE_PATH = path.join(
+  'packages',
+  'web-shell',
+  'scripts',
+  'generate-managed-agent-api.mjs',
 );
 
 const MANAGED_FAST_TS_WORKSPACES = [
@@ -122,6 +146,12 @@ export function parseManagedBuildArgs(argv) {
   if (flags.has('--cli-only') || flags.has('--preflight')) {
     throw new Error(
       `--managed/--managed-host cannot be combined with --cli-only or --preflight.\n${MANAGED_BUILD_USAGE}`,
+    );
+  }
+
+  if (flags.has('--verify-java') && flags.has('--no-java')) {
+    throw new Error(
+      `--verify-java cannot be combined with --no-java.\n${MANAGED_BUILD_USAGE}`,
     );
   }
 
@@ -310,6 +340,10 @@ export function computeManagedJavaSourceDigest(root) {
       excludeFileRe: JAVA_TEST_DIR_RE,
     },
   );
+}
+
+export function computeGlobalBuildDigest(root) {
+  return computeInputsDigest(root, GLOBAL_BUILD_INPUT_PATHS).digest;
 }
 
 function stripJsComments(source) {
@@ -561,7 +595,7 @@ export function resolveJavaExecutable(
   const javaHome = env['JAVA_HOME']?.trim();
   if (javaHome) {
     const candidate = path.resolve(javaHome, 'bin', binary);
-    return isExecutableFile(candidate, platform) ? candidate : undefined;
+    if (isExecutableFile(candidate, platform)) return candidate;
   }
   const pathKey =
     platform === 'win32'
@@ -579,7 +613,7 @@ export function resolveJavaExecutable(
 
 export function withHeapLimit(env = process.env, megabytes = 4096) {
   const existing = env['NODE_OPTIONS']?.trim() ?? '';
-  if (/(?:^|\s)--max-old-space-size(?:=|\s)/u.test(existing)) {
+  if (/(?:^|\s)--max[-_]old[-_]space[-_]size(?:=|\s)/u.test(existing)) {
     return env;
   }
   const heapFlag = `--max-old-space-size=${megabytes}`;
@@ -706,12 +740,17 @@ export function syncManagedAgentApi({
   force = false,
   env = process.env,
   runCommand = defaultRunCommand,
+  globalInputsDigest = computeGlobalBuildDigest(root),
   log = console.log,
 }) {
   const specPath = path.join(root, OPENAPI_SPEC_RELATIVE_PATH);
   if (!existsSync(specPath)) return false;
 
-  const { digest } = computeInputsDigest(root, [OPENAPI_SPEC_RELATIVE_PATH]);
+  const { digest: inputsDigest } = computeInputsDigest(root, [
+    OPENAPI_SPEC_RELATIVE_PATH,
+    OPENAPI_GENERATOR_RELATIVE_PATH,
+  ]);
+  const digest = combineDigests([inputsDigest, globalInputsDigest]);
   const generatedPath = path.join(root, GENERATED_API_RELATIVE_PATH);
   const currentOutputSig = existsSync(generatedPath)
     ? computeOutputsStatSignature(root, [GENERATED_API_RELATIVE_PATH])
@@ -764,16 +803,18 @@ function buildCachedStep({
   force,
   computeDigest,
   upstreamDigests = [],
+  globalInputsDigest = '',
   requiredOutputs,
   outputRoots = requiredOutputs,
   build,
   log,
 }) {
   const own = computeDigest();
-  const digest =
-    upstreamDigests.length > 0
-      ? combineDigests([own.digest, ...upstreamDigests])
-      : own.digest;
+  const digest = combineDigests([
+    own.digest,
+    globalInputsDigest,
+    ...upstreamDigests,
+  ]);
   const previousStamp = stamps[key];
   const outputsExist = allOutputsExist(root, requiredOutputs);
   const currentOutputSig = outputsExist
@@ -846,6 +887,7 @@ function buildJavaArtifacts({
   platform,
   runCommand,
   resolveJava,
+  globalInputsDigest,
   log,
 }) {
   verifyJavaToolchain({ env, platform, runCommand, resolveJava });
@@ -870,9 +912,12 @@ function buildJavaArtifacts({
     sdkVersion,
     `qwencode-sdk-${sdkVersion}.jar`,
   );
-  const sdkDigest = computeInputsDigest(root, ['packages/sdk-java/qwencode'], {
-    excludeFileRe: JAVA_TEST_DIR_RE,
-  }).digest;
+  const sdkDigest = combineDigests([
+    computeInputsDigest(root, ['packages/sdk-java/qwencode'], {
+      excludeFileRe: JAVA_TEST_DIR_RE,
+    }).digest,
+    globalInputsDigest,
+  ]);
   const repoArgs = mavenRepoArgs(env);
 
   const shouldInstallSdk =
@@ -948,7 +993,10 @@ function buildJavaArtifacts({
   const expectedJars = hasServerLocal
     ? [serverJarRel, serverLocalJarRel]
     : [serverJarRel];
-  const javaDigest = computeManagedJavaSourceDigest(root).digest;
+  const javaDigest = combineDigests([
+    computeManagedJavaSourceDigest(root).digest,
+    globalInputsDigest,
+  ]);
   const jarsExist = allOutputsExist(root, expectedJars);
   const currentJarSig = jarsExist
     ? computeOutputsStatSignature(root, expectedJars)
@@ -1023,13 +1071,22 @@ function buildJavaArtifacts({
   }
 }
 
-function ensureBrowserUse({ root, stamps, force, runCommand, env, log }) {
+function ensureBrowserUse({
+  root,
+  stamps,
+  force,
+  globalInputsDigest,
+  runCommand,
+  env,
+  log,
+}) {
   return buildCachedStep({
     key: 'browserUse',
     label: '@qwen-code/browser-use',
     root,
     stamps,
     force,
+    globalInputsDigest,
     computeDigest: () => computeInputsDigest(root, ['packages/browser-use']),
     requiredOutputs: ['packages/browser-use/dist/index.js'],
     outputRoots: ['packages/browser-use/dist'],
@@ -1039,13 +1096,22 @@ function ensureBrowserUse({ root, stamps, force, runCommand, env, log }) {
   });
 }
 
-function ensureCore({ root, stamps, force, runCommand, env, log }) {
+function ensureCore({
+  root,
+  stamps,
+  force,
+  globalInputsDigest,
+  runCommand,
+  env,
+  log,
+}) {
   return buildCachedStep({
     key: 'core',
     label: '@qwen-code/qwen-code-core',
     root,
     stamps,
     force,
+    globalInputsDigest,
     computeDigest: () =>
       computeInputsDigest(
         root,
@@ -1077,13 +1143,22 @@ function ensureCore({ root, stamps, force, runCommand, env, log }) {
   });
 }
 
-function ensureSettings({ root, stamps, force, runCommand, env, log }) {
+function ensureSettings({
+  root,
+  stamps,
+  force,
+  globalInputsDigest,
+  runCommand,
+  env,
+  log,
+}) {
   return buildCachedStep({
     key: 'settings',
     label: '@qwen-code/settings',
     root,
     stamps,
     force,
+    globalInputsDigest,
     computeDigest: () =>
       computeInputsDigest(root, ['packages/settings'], {
         excludeFileRe: TEST_FILE_RE,
@@ -1103,13 +1178,22 @@ function ensureSettings({ root, stamps, force, runCommand, env, log }) {
   });
 }
 
-function ensureAcpBridge({ root, stamps, force, runCommand, env, log }) {
+function ensureAcpBridge({
+  root,
+  stamps,
+  force,
+  globalInputsDigest,
+  runCommand,
+  env,
+  log,
+}) {
   return buildCachedStep({
     key: 'acpBridge',
     label: '@qwen-code/acp-bridge',
     root,
     stamps,
     force,
+    globalInputsDigest,
     computeDigest: () =>
       computeInputsDigest(
         root,
@@ -1137,19 +1221,29 @@ function ensureAcpBridge({ root, stamps, force, runCommand, env, log }) {
   });
 }
 
-function ensureSdkProtocol({ root, stamps, force, runCommand, env, log }) {
+function ensureSdkProtocol({
+  root,
+  stamps,
+  force,
+  globalInputsDigest,
+  runCommand,
+  env,
+  log,
+}) {
   return buildCachedStep({
     key: 'sdkProtocol',
     label: '@qwen-code/sdk-protocol',
     root,
     stamps,
     force,
+    globalInputsDigest,
     computeDigest: () =>
       computeInputsDigest(
         root,
         [
           'packages/sdk-protocol',
           'packages/acp-bridge/dist',
+          'packages/sdk-typescript/src/daemon/types.ts',
           ...resolveCoreDistImports(root, 'packages/sdk-protocol/src'),
         ],
         {
@@ -1167,13 +1261,22 @@ function ensureSdkProtocol({ root, stamps, force, runCommand, env, log }) {
   });
 }
 
-function ensureSdkTypescript({ root, stamps, force, runCommand, env, log }) {
+function ensureSdkTypescript({
+  root,
+  stamps,
+  force,
+  globalInputsDigest,
+  runCommand,
+  env,
+  log,
+}) {
   return buildCachedStep({
     key: 'sdkTypescript',
     label: '@qwen-code/sdk',
     root,
     stamps,
     force,
+    globalInputsDigest,
     computeDigest: () =>
       computeInputsDigest(
         root,
@@ -1214,7 +1317,12 @@ export function runManagedBuild(
   if (!options) return false;
 
   const stampPath = path.join(root, MANAGED_BUILD_STAMP_RELATIVE_PATH);
-  const stamps = readBuildStamps(stampPath);
+  const rawStamps = readBuildStamps(stampPath);
+  const stamps =
+    rawStamps.version === MANAGED_BUILD_STAMPS_VERSION
+      ? rawStamps
+      : { version: MANAGED_BUILD_STAMPS_VERSION };
+  const globalInputsDigest = computeGlobalBuildDigest(root);
   const startedAt = Date.now();
 
   try {
@@ -1225,6 +1333,7 @@ export function runManagedBuild(
       force: options.force,
       env,
       runCommand,
+      globalInputsDigest,
       log,
     });
 
@@ -1234,6 +1343,7 @@ export function runManagedBuild(
       root,
       stamps,
       force: options.force,
+      globalInputsDigest,
       runCommand,
       env,
       log,
@@ -1253,6 +1363,7 @@ export function runManagedBuild(
         root,
         stamps,
         force: options.force,
+        globalInputsDigest,
         runCommand,
         env,
         log,
@@ -1261,6 +1372,7 @@ export function runManagedBuild(
         root,
         stamps,
         force: options.force,
+        globalInputsDigest,
         runCommand,
         env,
         log,
@@ -1269,6 +1381,7 @@ export function runManagedBuild(
         root,
         stamps,
         force: options.force,
+        globalInputsDigest,
         runCommand,
         env,
         log,
@@ -1277,6 +1390,7 @@ export function runManagedBuild(
         root,
         stamps,
         force: options.force,
+        globalInputsDigest,
         runCommand,
         env,
         log,
@@ -1303,6 +1417,7 @@ export function runManagedBuild(
         root,
         stamps,
         force: options.force,
+        globalInputsDigest,
         computeDigest: () =>
           computeInputsDigest(root, ['integrations/generated-ui']),
         requiredOutputs: [
@@ -1333,6 +1448,7 @@ export function runManagedBuild(
       root,
       stamps,
       force: options.force,
+      globalInputsDigest,
       runCommand,
       env,
       log,
@@ -1342,6 +1458,7 @@ export function runManagedBuild(
       root,
       stamps,
       force: options.force,
+      globalInputsDigest,
       runCommand,
       env,
       log,
@@ -1351,6 +1468,7 @@ export function runManagedBuild(
       root,
       stamps,
       force: options.force,
+      globalInputsDigest,
       runCommand,
       env,
       log,
@@ -1360,6 +1478,7 @@ export function runManagedBuild(
       root,
       stamps,
       force: options.force,
+      globalInputsDigest,
       runCommand,
       env,
       log,
@@ -1369,6 +1488,7 @@ export function runManagedBuild(
       root,
       stamps,
       force: options.force,
+      globalInputsDigest,
       runCommand,
       env,
       log,
@@ -1433,6 +1553,7 @@ export function runManagedBuild(
         root,
         stamps,
         force: options.force,
+        globalInputsDigest,
         computeDigest: () =>
           computeInputsDigest(
             root,
@@ -1472,6 +1593,7 @@ export function runManagedBuild(
       root,
       stamps,
       force: options.force,
+      globalInputsDigest,
       computeDigest: () =>
         computeInputsDigest(
           root,
@@ -1495,6 +1617,7 @@ export function runManagedBuild(
       root,
       stamps,
       force: options.force,
+      globalInputsDigest,
       computeDigest: () =>
         computeInputsDigest(root, ['packages/serve', 'packages/channels'], {
           excludePaths: ['packages/serve/src/__fixtures__'],
@@ -1527,6 +1650,7 @@ export function runManagedBuild(
       root,
       stamps,
       force: options.force,
+      globalInputsDigest,
       computeDigest: () =>
         computeInputsDigest(
           root,
@@ -1587,10 +1711,18 @@ export function runManagedBuild(
           'scripts/copy_bundle_assets.js',
           'integrations/external-context/src',
           'packages/worker-gateway/src',
+          'docs/users',
         ],
         { excludeFileRe: TEST_FILE_RE },
       ).digest;
+      const webShellDistDir = path.join(root, 'packages', 'web-shell', 'dist');
+      const webShellPayloadDigest = existsSync(webShellDistDir)
+        ? computeInputsDigest(root, ['packages/web-shell/dist'], {
+            excludeFileRe: TEST_FILE_RE,
+          }).digest
+        : '';
       const bundleCompositeDigest = combineDigests([
+        globalInputsDigest,
         bundleExtraDigest,
         stamps.core?.digest,
         stamps.settings?.digest,
@@ -1601,7 +1733,8 @@ export function runManagedBuild(
         stamps.serve?.digest,
         stamps.cli?.digest,
         activeTemplatesDigest,
-        options.noWeb ? 'no-web' : stamps.webShell?.digest,
+        options.noWeb ? '' : stamps.webShell?.digest,
+        webShellPayloadDigest,
       ]);
       const currentBundleStat = existsSync(cliBundlePath)
         ? statSync(cliBundlePath)
@@ -1650,6 +1783,7 @@ export function runManagedBuild(
         platform,
         runCommand,
         resolveJava,
+        globalInputsDigest,
         log,
       });
     }

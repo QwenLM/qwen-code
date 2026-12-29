@@ -614,6 +614,22 @@ describe.skipIf(process.platform === 'win32')(
         path.join(repoRoot, 'packages', 'vscode-ide-companion'),
       );
 
+      // `--cli-only` extras that `--managed --no-java` does not build must not
+      // keep `needsJsBuild` in a stale loop when edited.
+      for (const extra of ['node-repl', 'channels/plugin-example']) {
+        const extraDir = path.join(repoRoot, 'packages', ...extra.split('/'));
+        fs.mkdirSync(path.join(extraDir, 'src'), { recursive: true });
+        fs.writeFileSync(
+          path.join(extraDir, 'package.json'),
+          JSON.stringify({ name: `@qwen-code/${extra}`, version: '0.30.0' }),
+        );
+        const extraSrc = path.join(extraDir, 'src', 'index.ts');
+        fs.writeFileSync(extraSrc, 'export {};');
+        setMtime(extraSrc, 12_000);
+        expect(watchPaths).not.toContain(extraDir);
+      }
+      expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(false);
+
       const settingsSrc = path.join(
         repoRoot,
         'packages',
@@ -644,6 +660,18 @@ describe.skipIf(process.platform === 'win32')(
       const esbuildConfig = path.join(repoRoot, 'esbuild.config.js');
       fs.writeFileSync(esbuildConfig, 'export {};');
       setMtime(esbuildConfig, 35_000);
+      expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(true);
+
+      // Root manifest edits must still trigger the delegated build (which now
+      // hashes the root manifest in its global input digest).
+      fs.writeFileSync(cliEntry, 'cli');
+      setMtime(cliEntry, 50_000);
+      const rootManifest = path.join(repoRoot, 'package.json');
+      fs.writeFileSync(
+        rootManifest,
+        JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.30.1' }),
+      );
+      setMtime(rootManifest, 55_000);
       expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(true);
     });
 
