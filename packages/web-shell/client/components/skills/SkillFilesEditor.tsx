@@ -330,6 +330,9 @@ export function SkillFilesEditor({
     setListLoading(true);
     setListError(null);
     setSaveError(null);
+    setSaving(false);
+    setAddingFile(false);
+    setDeletingFile(false);
     setCreatingFile(false);
     setNewFilePath('');
     setNewFileError(null);
@@ -339,6 +342,8 @@ export function SkillFilesEditor({
       setDraftContent('');
       setUneditableReason(null);
       setFileLoadError(null);
+      setDeleteTargetPath(null);
+      setPendingAction(null);
     }
 
     void listFiles(skill.name, { level: skill.level })
@@ -452,6 +457,7 @@ export function SkillFilesEditor({
     ) {
       return;
     }
+    const contextSeq = listSeqRef.current;
     const saveSeq = fileSeqRef.current;
     const savedPath = selectedPath;
     const submittedContent = draftContent;
@@ -464,6 +470,7 @@ export function SkillFilesEditor({
         path: savedPath,
         content: submittedContent,
       });
+      if (contextSeq !== listSeqRef.current) return;
       setFiles((prev) =>
         prev.map((entry) =>
           entry.path === result.path
@@ -489,6 +496,7 @@ export function SkillFilesEditor({
         setSavedFeedback(false);
       }, 2000);
     } catch (error) {
+      if (contextSeq !== listSeqRef.current) return;
       if (
         fileSeqRef.current !== saveSeq ||
         selectedPathRef.current !== savedPath
@@ -505,7 +513,7 @@ export function SkillFilesEditor({
         setSaveError(detail ?? t('skills.files.error.save'));
       }
     } finally {
-      setSaving(false);
+      if (contextSeq === listSeqRef.current) setSaving(false);
     }
   }, [
     addingFile,
@@ -524,11 +532,12 @@ export function SkillFilesEditor({
   const performCreateFile = useCallback(async () => {
     if (!writable || !scope || addingFile || saving) return;
     const normalizedPath = newFilePath;
+    const contextSeq = listSeqRef.current;
     const refreshFileList = async () => {
       const latest = await listFiles(skill.name, {
         level: skill.level,
       }).catch(() => undefined);
-      if (!latest) return;
+      if (!latest || contextSeq !== listSeqRef.current) return;
       setFiles(latest.files);
       setWritable(latest.writable);
       setScope(latest.scope);
@@ -544,8 +553,10 @@ export function SkillFilesEditor({
         content: '',
         createOnly: true,
       });
+      if (contextSeq !== listSeqRef.current) return;
       if (!result.created) {
         await refreshFileList();
+        if (contextSeq !== listSeqRef.current) return;
         setNewFileError(t('skills.files.error.pathExists'));
         return;
       }
@@ -574,9 +585,11 @@ export function SkillFilesEditor({
       setDraftContent('');
       setSaveError(null);
     } catch (error) {
+      if (contextSeq !== listSeqRef.current) return;
       const code = extractErrorCode(error);
       if (code === 'skill_file_exists') {
         await refreshFileList();
+        if (contextSeq !== listSeqRef.current) return;
         setNewFileError(t('skills.files.error.pathExists'));
       } else if (code === 'invalid_skill_file_path') {
         setNewFileError(t('skills.files.error.invalidPath'));
@@ -588,7 +601,7 @@ export function SkillFilesEditor({
         );
       }
     } finally {
-      setAddingFile(false);
+      if (contextSeq === listSeqRef.current) setAddingFile(false);
     }
   }, [
     addingFile,
@@ -655,11 +668,13 @@ export function SkillFilesEditor({
     ) {
       return;
     }
+    const contextSeq = listSeqRef.current;
     setDeletingFile(true);
     setSaveError(null);
     try {
       const deletedPath = deleteTargetPath;
       await deleteFile(skill.name, deletedPath, scope);
+      if (contextSeq !== listSeqRef.current) return;
       const nextFiles = files.filter((entry) => entry.path !== deletedPath);
       setFiles(nextFiles);
       setDeleteTargetPath(null);
@@ -675,10 +690,11 @@ export function SkillFilesEditor({
         }
       }
     } catch (error) {
+      if (contextSeq !== listSeqRef.current) return;
       setDeleteTargetPath(null);
       setSaveError(extractErrorDetail(error) ?? t('skills.files.error.delete'));
     } finally {
-      setDeletingFile(false);
+      if (contextSeq === listSeqRef.current) setDeletingFile(false);
     }
   }, [
     addingFile,

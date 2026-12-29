@@ -36,6 +36,52 @@ afterEach(async () => {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
 });
+type SkillDescriptor = Parameters<typeof listWorkspaceSkillFiles>[1];
+function descriptorFor(
+  name: string,
+  installedPath: string | undefined,
+  level: 'project' | 'bundled' = 'project',
+): SkillDescriptor {
+  return { name, level, installedPath };
+}
+function writeSkillFile(
+  workspace: string,
+  descriptor: SkillDescriptor,
+  filePath: string,
+  content: string,
+  options?: { createOnly?: boolean },
+) {
+  return writeWorkspaceSkillFile(
+    workspace,
+    descriptor,
+    'workspace',
+    filePath,
+    content,
+    undefined,
+    options,
+  );
+}
+function deleteSkillFile(
+  workspace: string,
+  descriptor: SkillDescriptor,
+  filePath: string,
+) {
+  return deleteWorkspaceSkillFile(workspace, descriptor, 'workspace', filePath);
+}
+function refreshSkill(
+  workspace: string,
+  descriptor: SkillDescriptor,
+  install: Parameters<typeof refreshWorkspaceSkillFromSource>[3],
+  assertGenerationOpen?: () => void,
+) {
+  return refreshWorkspaceSkillFromSource(
+    workspace,
+    descriptor,
+    'workspace',
+    install,
+    assertGenerationOpen,
+  );
+}
 describe('workspace-skill-files', () => {
   it('rejects traversal, absolute, reserved, and metadata relative paths', () => {
     for (const bad of [
@@ -117,15 +163,10 @@ describe('workspace-skill-files', () => {
       description: 'Helps write docs',
       scope: 'workspace',
     });
-    const descriptor = {
-      name: 'docs-helper',
-      level: 'project' as const,
-      installedPath: created.installedPath,
-    };
-    const written = await writeWorkspaceSkillFile(
+    const descriptor = descriptorFor('docs-helper', created.installedPath);
+    const written = await writeSkillFile(
       workspace,
       descriptor,
-      'workspace',
       'references/style/guide.md',
       '# Style Guide\n',
     );
@@ -155,22 +196,15 @@ describe('workspace-skill-files', () => {
     );
     expect(readBack.content).toBe('# Style Guide\n');
     await expect(
-      writeWorkspaceSkillFile(
-        workspace,
-        descriptor,
-        'workspace',
-        'SKILL.md',
-        'missing frontmatter',
-      ),
+      writeSkillFile(workspace, descriptor, 'SKILL.md', 'missing frontmatter'),
     ).rejects.toMatchObject({
       code: 'invalid_skill_manifest',
       statusCode: 400,
     });
     await expect(
-      writeWorkspaceSkillFile(
+      writeSkillFile(
         workspace,
         descriptor,
-        'workspace',
         'SKILL.md',
         '---\nname: renamed-skill\ndescription: Wrong name\n---\n\nBody\n',
       ),
@@ -179,10 +213,9 @@ describe('workspace-skill-files', () => {
       statusCode: 400,
     });
     await expect(
-      writeWorkspaceSkillFile(
+      writeSkillFile(
         workspace,
         descriptor,
-        'workspace',
         'skill.md',
         'case variant bypass attempt',
       ),
@@ -191,21 +224,20 @@ describe('workspace-skill-files', () => {
       statusCode: 400,
     });
     await expect(
-      deleteWorkspaceSkillFile(workspace, descriptor, 'workspace', 'SKILL.md'),
+      deleteSkillFile(workspace, descriptor, 'SKILL.md'),
     ).rejects.toMatchObject({
       code: 'cannot_delete_skill_manifest',
       statusCode: 400,
     });
     await expect(
-      deleteWorkspaceSkillFile(workspace, descriptor, 'workspace', 'skill.md'),
+      deleteSkillFile(workspace, descriptor, 'skill.md'),
     ).rejects.toMatchObject({
       code: 'cannot_delete_skill_manifest',
       statusCode: 400,
     });
-    const deleted = await deleteWorkspaceSkillFile(
+    const deleted = await deleteSkillFile(
       workspace,
       descriptor,
-      'workspace',
       'references/style/guide.md',
     );
     expect(deleted.deleted).toBe(true);
@@ -225,11 +257,7 @@ describe('workspace-skill-files', () => {
       '---\nname: builtin-demo\ndescription: Builtin\n---\n\nRead only.\n',
       'utf8',
     );
-    const descriptor = {
-      name: 'builtin-demo',
-      level: 'bundled' as const,
-      installedPath: manifestPath,
-    };
+    const descriptor = descriptorFor('builtin-demo', manifestPath, 'bundled');
     const list = await listWorkspaceSkillFiles(workspace, descriptor);
     expect(list.writable).toBe(false);
     expect(list.files.map((entry) => entry.path)).toEqual(['SKILL.md']);
@@ -241,13 +269,7 @@ describe('workspace-skill-files', () => {
     expect(content.writable).toBe(false);
     expect(content.content).toContain('Read only.');
     await expect(
-      writeWorkspaceSkillFile(
-        workspace,
-        descriptor,
-        'workspace',
-        'notes.md',
-        'hack',
-      ),
+      writeSkillFile(workspace, descriptor, 'notes.md', 'hack'),
     ).rejects.toMatchObject({
       code: 'skill_read_only',
       statusCode: 403,
@@ -266,24 +288,14 @@ describe('workspace-skill-files', () => {
     const skillDir = path.dirname(created.installedPath!);
     await fs.symlink(secretFile, path.join(skillDir, 'leak.txt'));
     await fs.symlink(outsideDir, path.join(skillDir, 'escape-dir'));
-    const descriptor = {
-      name: 'safe-skill',
-      level: 'project' as const,
-      installedPath: created.installedPath,
-    };
+    const descriptor = descriptorFor('safe-skill', created.installedPath);
     const list = await listWorkspaceSkillFiles(workspace, descriptor);
     expect(list.files.map((entry) => entry.path)).toEqual(['SKILL.md']);
     await expect(
       readWorkspaceSkillFile(workspace, descriptor, 'leak.txt'),
     ).rejects.toMatchObject({ code: 'unsafe_skill_path' });
     await expect(
-      writeWorkspaceSkillFile(
-        workspace,
-        descriptor,
-        'workspace',
-        'escape-dir/pwn.txt',
-        'nope',
-      ),
+      writeSkillFile(workspace, descriptor, 'escape-dir/pwn.txt', 'nope'),
     ).rejects.toMatchObject({ code: 'unsafe_skill_path' });
     const linkedSkillTarget = path.join(outsideDir, 'external-skill');
     await fs.mkdir(linkedSkillTarget, { recursive: true });
@@ -299,24 +311,17 @@ describe('workspace-skill-files', () => {
       'linked-skill',
     );
     await fs.symlink(linkedSkillTarget, linkedSkillDir);
-    const linkedDescriptor = {
-      name: 'linked-skill',
-      level: 'project' as const,
-      installedPath: path.join(linkedSkillDir, 'SKILL.md'),
-    };
+    const linkedDescriptor = descriptorFor(
+      'linked-skill',
+      path.join(linkedSkillDir, 'SKILL.md'),
+    );
     const linkedList = await listWorkspaceSkillFiles(
       workspace,
       linkedDescriptor,
     );
     expect(linkedList.writable).toBe(false);
     await expect(
-      writeWorkspaceSkillFile(
-        workspace,
-        linkedDescriptor,
-        'workspace',
-        'extra.md',
-        'nope',
-      ),
+      writeSkillFile(workspace, linkedDescriptor, 'extra.md', 'nope'),
     ).rejects.toMatchObject({ code: 'unsafe_skill_path', statusCode: 403 });
     const externalWorkspace = await makeTempDir('qwen-skill-external-');
     const externalSkillDir = path.join(externalWorkspace, 'skills', 'escaped');
@@ -332,29 +337,16 @@ describe('workspace-skill-files', () => {
       path.join(externalWorkspace, 'skills'),
       path.join(symlinkWorkspace, '.qwen', 'skills'),
     );
-    const escapedDescriptor = {
-      name: 'escaped',
-      level: 'project' as const,
-      installedPath: path.join(
-        symlinkWorkspace,
-        '.qwen',
-        'skills',
-        'escaped',
-        'SKILL.md',
-      ),
-    };
+    const escapedDescriptor = descriptorFor(
+      'escaped',
+      path.join(symlinkWorkspace, '.qwen', 'skills', 'escaped', 'SKILL.md'),
+    );
     expect(
       (await listWorkspaceSkillFiles(symlinkWorkspace, escapedDescriptor))
         .writable,
     ).toBe(false);
     await expect(
-      writeWorkspaceSkillFile(
-        symlinkWorkspace,
-        escapedDescriptor,
-        'workspace',
-        'extra.md',
-        'nope',
-      ),
+      writeSkillFile(symlinkWorkspace, escapedDescriptor, 'extra.md', 'nope'),
     ).rejects.toMatchObject({ code: 'unsafe_skill_path', statusCode: 403 });
   });
   it('rejects non-UTF-8 files and hard-linked files outside the skill', async () => {
@@ -365,11 +357,7 @@ describe('workspace-skill-files', () => {
       scope: 'workspace',
     });
     const skillDir = path.dirname(created.installedPath!);
-    const descriptor = {
-      name: 'encoding-skill',
-      level: 'project' as const,
-      installedPath: created.installedPath,
-    };
+    const descriptor = descriptorFor('encoding-skill', created.installedPath);
     await fs.writeFile(
       path.join(skillDir, 'gbk.txt'),
       Buffer.from([0xc3, 0x28, 0x0a]),
@@ -405,11 +393,11 @@ describe('workspace-skill-files', () => {
       const linkedBundled = path.join(bundledDir, 'resource.txt');
       await fs.writeFile(linkedBundled, 'bundled resource', 'utf8');
       await fs.link(linkedBundled, path.join(bundledDir, 'linked.txt'));
-      const bundledDescriptor = {
-        name: 'bundled-hard',
-        level: 'bundled' as const,
-        installedPath: path.join(bundledDir, 'SKILL.md'),
-      };
+      const bundledDescriptor = descriptorFor(
+        'bundled-hard',
+        path.join(bundledDir, 'SKILL.md'),
+        'bundled',
+      );
       const bundledList = await listWorkspaceSkillFiles(
         workspace,
         bundledDescriptor,
@@ -520,11 +508,7 @@ describe('workspace-skill-files', () => {
       'outside secret',
       'utf8',
     );
-    const descriptor = {
-      name: 'race-skill',
-      level: 'project' as const,
-      installedPath: created.installedPath,
-    };
+    const descriptor = descriptorFor('race-skill', created.installedPath);
     const swappedDir = path.join(skillDir, 'sub-swapped');
     const realOpen = fs.open.bind(fs);
     let swapOnOpen = false;
@@ -546,29 +530,10 @@ describe('workspace-skill-files', () => {
     };
     const operations: Array<() => Promise<unknown>> = [
       () => readWorkspaceSkillFile(workspace, descriptor, 'sub/notes.md'),
+      () => writeSkillFile(workspace, descriptor, 'sub/notes.md', 'new inside'),
       () =>
-        writeWorkspaceSkillFile(
-          workspace,
-          descriptor,
-          'workspace',
-          'sub/notes.md',
-          'new inside',
-        ),
-      () =>
-        writeWorkspaceSkillFile(
-          workspace,
-          descriptor,
-          'workspace',
-          'sub/new.md',
-          'escaped bytes',
-        ),
-      () =>
-        deleteWorkspaceSkillFile(
-          workspace,
-          descriptor,
-          'workspace',
-          'sub/notes.md',
-        ),
+        writeSkillFile(workspace, descriptor, 'sub/new.md', 'escaped bytes'),
+      () => deleteSkillFile(workspace, descriptor, 'sub/notes.md'),
     ];
     try {
       for (const operation of operations) {
@@ -607,20 +572,14 @@ describe('workspace-skill-files', () => {
       'utf8',
     );
     const install = vi.fn();
-    const descriptor = {
-      name: 'legacy',
-      level: 'project' as const,
-      installedPath: path.join(agentsSkillDir, 'SKILL.md'),
-    };
+    const descriptor = descriptorFor(
+      'legacy',
+      path.join(agentsSkillDir, 'SKILL.md'),
+    );
     const listed = await listWorkspaceSkillFiles(workspace, descriptor);
     expect(listed.source).toBeUndefined();
     await expect(
-      refreshWorkspaceSkillFromSource(
-        workspace,
-        descriptor,
-        'workspace',
-        install,
-      ),
+      refreshSkill(workspace, descriptor, install),
     ).rejects.toMatchObject({
       code: 'skill_not_refreshable',
       statusCode: 409,
@@ -644,11 +603,7 @@ describe('workspace-skill-files', () => {
       'x'.repeat(MAX_EDITABLE_SKILL_FILE_BYTES + 16),
       'utf8',
     );
-    const descriptor = {
-      name: 'limit-skill',
-      level: 'project' as const,
-      installedPath: created.installedPath,
-    };
+    const descriptor = descriptorFor('limit-skill', created.installedPath);
     const list = await listWorkspaceSkillFiles(workspace, descriptor);
     expect(list.files.find((entry) => entry.path === 'asset.bin')?.binary).toBe(
       true,
@@ -660,10 +615,9 @@ describe('workspace-skill-files', () => {
       readWorkspaceSkillFile(workspace, descriptor, 'huge.txt'),
     ).rejects.toMatchObject({ code: 'skill_file_too_large', statusCode: 413 });
     await expect(
-      writeWorkspaceSkillFile(
+      writeSkillFile(
         workspace,
         descriptor,
-        'workspace',
         'big-write.md',
         'y'.repeat(MAX_EDITABLE_SKILL_FILE_BYTES + 1),
       ),
@@ -684,26 +638,20 @@ describe('workspace-skill-files', () => {
     const allowedPath = path.join(skillDir, ...allowedSegments);
     await fs.mkdir(path.dirname(allowedPath), { recursive: true });
     await fs.writeFile(allowedPath, 'allowed', 'utf8');
-    const rejectedPath = path.join(
-      skillDir,
+    const rejectedSegments = [
       ...Array.from({ length: 16 }, (_, index) => `e${index + 1}`),
       'rejected.txt',
-    );
+    ];
+    const rejectedPath = path.join(skillDir, ...rejectedSegments);
     await fs.mkdir(path.dirname(rejectedPath), { recursive: true });
     await fs.writeFile(rejectedPath, 'rejected', 'utf8');
-    const list = await listWorkspaceSkillFiles(workspace, {
-      name: 'deep-skill',
-      level: 'project',
-      installedPath: created.installedPath,
-    });
+    const list = await listWorkspaceSkillFiles(
+      workspace,
+      descriptorFor('deep-skill', created.installedPath),
+    );
     const paths = list.files.map((entry) => entry.path);
     expect(paths).toContain(allowedSegments.join('/'));
-    expect(paths).not.toContain(
-      [
-        ...Array.from({ length: 16 }, (_, index) => `e${index + 1}`),
-        'rejected.txt',
-      ].join('/'),
-    );
+    expect(paths).not.toContain(rejectedSegments.join('/'));
   });
   it.skipIf(process.platform === 'win32')(
     'preserves an existing file mode when rewriting it',
@@ -722,14 +670,9 @@ describe('workspace-skill-files', () => {
       await fs.mkdir(path.dirname(scriptPath), { recursive: true });
       await fs.writeFile(scriptPath, '#!/bin/sh\necho old\n', { mode: 0o755 });
       await fs.chmod(scriptPath, 0o755);
-      await writeWorkspaceSkillFile(
+      await writeSkillFile(
         workspace,
-        {
-          name: 'mode-skill',
-          level: 'project',
-          installedPath: created.installedPath,
-        },
-        'workspace',
+        descriptorFor('mode-skill', created.installedPath),
         'scripts/run.sh',
         '#!/bin/sh\necho new\n',
       );
@@ -743,28 +686,15 @@ describe('workspace-skill-files', () => {
       description: 'Create-only checks',
       scope: 'workspace',
     });
-    const descriptor = {
-      name: 'create-only-skill',
-      level: 'project' as const,
-      installedPath: created.installedPath,
-    };
-    await writeWorkspaceSkillFile(
-      workspace,
-      descriptor,
-      'workspace',
-      'notes.md',
-      'existing',
+    const descriptor = descriptorFor(
+      'create-only-skill',
+      created.installedPath,
     );
+    await writeSkillFile(workspace, descriptor, 'notes.md', 'existing');
     await expect(
-      writeWorkspaceSkillFile(
-        workspace,
-        descriptor,
-        'workspace',
-        'notes.md',
-        'overwrite',
-        undefined,
-        { createOnly: true },
-      ),
+      writeSkillFile(workspace, descriptor, 'notes.md', 'overwrite', {
+        createOnly: true,
+      }),
     ).rejects.toMatchObject({ code: 'skill_file_exists', statusCode: 409 });
     expect(
       await fs.readFile(
@@ -772,13 +702,11 @@ describe('workspace-skill-files', () => {
         'utf8',
       ),
     ).toBe('existing');
-    const fresh = await writeWorkspaceSkillFile(
+    const fresh = await writeSkillFile(
       workspace,
       descriptor,
-      'workspace',
       'fresh.md',
       'new',
-      undefined,
       { createOnly: true },
     );
     expect(fresh.created).toBe(true);
@@ -788,32 +716,12 @@ describe('workspace-skill-files', () => {
         'utf8',
       ),
     ).toBe('new');
-    const attempts = [
-      {
-        content: 'from-A',
-        promise: writeWorkspaceSkillFile(
-          workspace,
-          descriptor,
-          'workspace',
-          'race.md',
-          'from-A',
-          undefined,
-          { createOnly: true },
-        ),
-      },
-      {
-        content: 'from-B',
-        promise: writeWorkspaceSkillFile(
-          workspace,
-          descriptor,
-          'workspace',
-          'race.md',
-          'from-B',
-          undefined,
-          { createOnly: true },
-        ),
-      },
-    ];
+    const attempts = ['from-A', 'from-B'].map((content) => ({
+      content,
+      promise: writeSkillFile(workspace, descriptor, 'race.md', content, {
+        createOnly: true,
+      }),
+    }));
     const settled = await Promise.allSettled(attempts.map((a) => a.promise));
     const winnerIndex = settled.findIndex((s) => s.status === 'fulfilled');
     const loser = settled.find((s) => s.status === 'rejected');
@@ -872,27 +780,19 @@ describe('workspace-skill-files', () => {
     expect(meta?.type).toBe('github');
     expect(meta?.url).toBe(rawUrl);
     expect(meta?.installedAt).toBeTruthy();
-    const descriptor = {
-      name: 'remote-demo',
-      level: 'project' as const,
-      installedPath: installed.installedPath,
-    };
+    const descriptor = descriptorFor('remote-demo', installed.installedPath);
     const beforeList = await listWorkspaceSkillFiles(workspace, descriptor);
     expect(beforeList.source?.url).toBe(rawUrl);
     expect(beforeList.files.map((entry) => entry.path)).toEqual(['SKILL.md']);
-    await writeWorkspaceSkillFile(
+    await writeSkillFile(
       workspace,
       descriptor,
-      'workspace',
       'local-only.md',
       'will be removed on raw refresh',
     );
     currentManifest = v2Manifest;
-    const refreshed = await refreshWorkspaceSkillFromSource(
-      workspace,
-      descriptor,
-      'workspace',
-      (req) => installWorkspaceSkill(workspace, req),
+    const refreshed = await refreshSkill(workspace, descriptor, (req) =>
+      installWorkspaceSkill(workspace, req),
     );
     expect(refreshed.changes).toEqual({
       added: [],
@@ -918,19 +818,13 @@ describe('workspace-skill-files', () => {
       '{"type":"github","url":"https://raw.githubusercontent.com/o/r/main/SKILL.md","installedAt":"2026-12-22T00:00:00.000Z"}',
       'utf8',
     );
-    const descriptor = {
-      name: 'remote-demo',
-      level: 'project' as const,
-      installedPath: path.join(skillDir, 'SKILL.md'),
-    };
+    const descriptor = descriptorFor(
+      'remote-demo',
+      path.join(skillDir, 'SKILL.md'),
+    );
     const install = vi.fn();
     await expect(
-      refreshWorkspaceSkillFromSource(
-        workspace,
-        descriptor,
-        'workspace',
-        install,
-      ),
+      refreshSkill(workspace, descriptor, install),
     ).rejects.toMatchObject({
       code: 'skill_not_refreshable',
       statusCode: 409,
@@ -956,14 +850,9 @@ describe('workspace-skill-files', () => {
     });
     let closed = false;
     await expect(
-      refreshWorkspaceSkillFromSource(
+      refreshSkill(
         workspace,
-        {
-          name: 'remote-demo',
-          level: 'project',
-          installedPath: installed.installedPath,
-        },
-        'workspace',
+        descriptorFor('remote-demo', installed.installedPath),
         async (req) => {
           const result = await installWorkspaceSkill(workspace, req);
           closed = true;
@@ -991,11 +880,7 @@ describe('workspace-skill-files', () => {
     const skillDir = path.dirname(created.installedPath!);
     const notesPath = path.join(skillDir, 'notes.md');
     await fs.writeFile(notesPath, 'original bytes', 'utf8');
-    const descriptor = {
-      name: 'atomic-skill',
-      level: 'project' as const,
-      installedPath: created.installedPath,
-    };
+    const descriptor = descriptorFor('atomic-skill', created.installedPath);
     const renameSpy = vi
       .spyOn(fs, 'rename')
       .mockRejectedValueOnce(
@@ -1003,13 +888,7 @@ describe('workspace-skill-files', () => {
       );
     try {
       await expect(
-        writeWorkspaceSkillFile(
-          workspace,
-          descriptor,
-          'workspace',
-          'notes.md',
-          'replacement bytes',
-        ),
+        writeSkillFile(workspace, descriptor, 'notes.md', 'replacement bytes'),
       ).rejects.toThrow('no space left');
       expect(await fs.readFile(notesPath, 'utf8')).toBe('original bytes');
       const names = await fs.readdir(skillDir);
@@ -1028,17 +907,12 @@ describe('workspace-skill-files', () => {
       '---\nname: case-skill\ndescription: Case\n---\n\nBody\n',
       'utf8',
     );
-    const descriptor = {
-      name: 'case-skill',
-      level: 'project' as const,
-      installedPath: manifestPath,
-    };
+    const descriptor = descriptorFor('case-skill', manifestPath);
     const listed = await listWorkspaceSkillFiles(workspace, descriptor);
     expect(listed.writable).toBe(true);
-    const written = await writeWorkspaceSkillFile(
+    const written = await writeSkillFile(
       workspace,
       descriptor,
-      'workspace',
       'extra.md',
       'hello',
     );

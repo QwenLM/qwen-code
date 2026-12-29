@@ -43,7 +43,7 @@ function pressKey(
   element: Element,
   key: string,
   init: { isComposing?: boolean; keyCode?: number } = {},
-): void {
+): KeyboardEvent {
   const event = new KeyboardEvent('keydown', {
     key,
     bubbles: true,
@@ -54,6 +54,7 @@ function pressKey(
     Object.defineProperty(event, 'keyCode', { get: () => init.keyCode });
   }
   element.dispatchEvent(event);
+  return event;
 }
 async function flush(): Promise<void> {
   await act(async () => {
@@ -117,6 +118,8 @@ const editorTextarea = () =>
   container.querySelector<HTMLTextAreaElement>(
     '[data-testid="skill-file-editor-textarea"]',
   );
+const newFileInput = () =>
+  container.querySelector<HTMLInputElement>('input[aria-label="New file"]')!;
 function lastButton(label: string): HTMLButtonElement {
   return Array.from(document.body.querySelectorAll('button'))
     .filter((button) => button.textContent?.trim() === label)
@@ -232,9 +235,7 @@ describe('SkillFilesEditor', () => {
     expect(onManifestSaved).toHaveBeenCalledTimes(1);
     expect(onDirtyChange).toHaveBeenLastCalledWith(false);
     await act(async () => findButton('New file', container)!.click());
-    const newInput = container.querySelector<HTMLInputElement>(
-      'input[aria-label="New file"]',
-    )!;
+    const newInput = newFileInput();
     await act(async () => setInputValue(newInput, '../escape.md'));
     await act(async () => findButton('Add', container)!.click());
     expect(container.textContent).toContain('relative file path');
@@ -326,9 +327,7 @@ describe('SkillFilesEditor', () => {
     const writeFile = vi.fn().mockResolvedValue(writeResult('notes.md'));
     await renderEditor({ listFiles, readFile, writeFile });
     await act(async () => findButton('New file', container)!.click());
-    const pathInput = container.querySelector<HTMLInputElement>(
-      'input[aria-label="New file"]',
-    )!;
+    const pathInput = newFileInput();
     await act(async () => {
       setInputValue(pathInput, 'notes.md');
       setInputValue(editorTextarea()!, 'edited before creating\n');
@@ -365,12 +364,7 @@ describe('SkillFilesEditor', () => {
     });
     await act(async () => findButton('New file', container)!.click());
     await act(async () => {
-      setInputValue(
-        container.querySelector<HTMLInputElement>(
-          'input[aria-label="New file"]',
-        )!,
-        'notes.md',
-      );
+      setInputValue(newFileInput(), 'notes.md');
     });
     await act(async () => findButton('Add', container)!.click());
     await flush();
@@ -413,8 +407,61 @@ describe('SkillFilesEditor', () => {
     );
     expect(onSourceLoaded).not.toHaveBeenCalled();
   });
+  it('ignores stale create responses after the skill changes', async () => {
+    let rejectCreate!: (error: unknown) => void;
+    const listFiles = vi.fn().mockResolvedValue(filesResult());
+    const readFile = vi.fn().mockResolvedValue(fileContent());
+    const onSourceLoaded = vi.fn();
+    const writeFile = vi.fn(
+      () =>
+        new Promise<never>((_resolve, reject) => {
+          rejectCreate = reject;
+        }),
+    );
+    await renderEditor({ listFiles, readFile, writeFile, onSourceLoaded });
+    await act(async () => findButton('New file', container)!.click());
+    await act(async () => {
+      setInputValue(newFileInput(), 'notes.md');
+      findButton('Add', container)!.click();
+    });
+    await renderEditor({
+      skill: { ...writableSkill, name: 'other-skill' },
+      listFiles,
+      readFile,
+      writeFile,
+      onSourceLoaded,
+    });
+    listFiles.mockClear();
+    onSourceLoaded.mockClear();
+    await act(async () => {
+      rejectCreate({ body: { code: 'skill_file_exists', error: 'exists' } });
+    });
+    await flush();
+    expect(listFiles).not.toHaveBeenCalled();
+    expect(onSourceLoaded).not.toHaveBeenCalled();
+  });
 });
 describe('SkillCreateDialog & SkillRefreshDialog', () => {
+  const renderCreateDialog = async (
+    onCreate: ComponentProps<typeof SkillCreateDialog>['onCreate'],
+    onOpenChange: (open: boolean) => void = vi.fn(),
+  ) => {
+    const renderDialog = async (open: boolean) => {
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <SkillCreateDialog
+              open={open}
+              onOpenChange={onOpenChange}
+              onCreate={onCreate}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+    await renderDialog(true);
+    return renderDialog;
+  };
   it('validates bounds, clears errors, maps description rejection, and creates a new skill', async () => {
     const onCreate = vi
       .fn()
@@ -426,17 +473,7 @@ describe('SkillCreateDialog & SkillRefreshDialog', () => {
       })
       .mockResolvedValueOnce({ skillName: 'valid-name', scope: 'workspace' });
     const onOpenChange = vi.fn();
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <SkillCreateDialog
-            open
-            onOpenChange={onOpenChange}
-            onCreate={onCreate}
-          />
-        </I18nProvider>,
-      );
-    });
+    await renderCreateDialog(onCreate, onOpenChange);
     const inputs = document.body.querySelectorAll('input');
     expect(inputs[0]!.getAttribute('maxlength')).toBe('256');
     expect(inputs[1]!.getAttribute('maxlength')).toBe('1024');
@@ -487,6 +524,61 @@ describe('SkillCreateDialog & SkillRefreshDialog', () => {
     await flush();
     expect(onCreate).toHaveBeenCalledTimes(3);
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+  it('ignores IME Enter and Escape in the create dialog', async () => {
+    const onCreate = vi.fn().mockResolvedValue({
+      skillName: 'new-skill',
+      scope: 'workspace',
+    });
+    const onOpenChange = vi.fn();
+    await renderCreateDialog(onCreate, onOpenChange);
+    const inputs = document.body.querySelectorAll('input');
+    await act(async () => {
+      setInputValue(inputs[0]!, 'new-skill');
+      setInputValue(inputs[1]!, 'Desc');
+    });
+    expect(
+      pressKey(inputs[0]!, 'Enter', { isComposing: true }).defaultPrevented,
+    ).toBe(true);
+    expect(
+      pressKey(inputs[1]!, 'Enter', { keyCode: 229 }).defaultPrevented,
+    ).toBe(true);
+    await act(async () => {
+      pressKey(inputs[0]!, 'Escape', { isComposing: true });
+    });
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(inputs[0]!.isConnected).toBe(true);
+    expect(pressKey(inputs[0]!, 'Enter').defaultPrevented).toBe(false);
+    expect(onCreate).not.toHaveBeenCalled();
+  });
+  it('resets a pending create submission when the dialog closes and reopens', async () => {
+    let resolveCreate!: (value: {
+      skillName: string;
+      scope: 'workspace';
+    }) => void;
+    const onCreate = vi.fn(
+      () =>
+        new Promise<{ skillName: string; scope: 'workspace' }>((resolve) => {
+          resolveCreate = resolve;
+        }),
+    );
+    const onOpenChange = vi.fn();
+    const renderDialog = await renderCreateDialog(onCreate, onOpenChange);
+    const inputs = document.body.querySelectorAll('input');
+    await act(async () => {
+      setInputValue(inputs[0]!, 'new-skill');
+      setInputValue(inputs[1]!, 'Desc');
+      findButton('Create skill')!.click();
+    });
+    expect(onCreate).toHaveBeenCalledTimes(1);
+    await renderDialog(false);
+    await renderDialog(true);
+    expect(findButton('Create skill')!.disabled).toBe(false);
+    await act(async () => {
+      resolveCreate({ skillName: 'new-skill', scope: 'workspace' });
+    });
+    await flush();
+    expect(onOpenChange).not.toHaveBeenCalled();
   });
   it('shows unsaved warning and displays diff summary in SkillRefreshDialog', async () => {
     const refreshResult: DaemonSkillSourceRefreshResult = {
@@ -550,12 +642,7 @@ describe('SkillFilesEditor review regressions', () => {
     });
     expect(document.body.textContent).not.toContain('Discard unsaved changes?');
     await act(async () => {
-      setInputValue(
-        container.querySelector<HTMLInputElement>(
-          'input[aria-label="New file"]',
-        )!,
-        'notes.md',
-      );
+      setInputValue(newFileInput(), 'notes.md');
       findButton('Add', container)!.click();
     });
     expect(document.body.textContent).toContain('Discard unsaved changes?');
@@ -575,9 +662,7 @@ describe('SkillFilesEditor review regressions', () => {
     const writeFile = vi.fn().mockResolvedValue(writeResult('cankao.md'));
     await renderEditor({ listFiles, readFile, writeFile });
     await act(async () => findButton('New file', container)!.click());
-    const input = container.querySelector<HTMLInputElement>(
-      'input[aria-label="New file"]',
-    )!;
+    const input = newFileInput();
     await act(async () => setInputValue(input, 'cankao.md'));
     await act(async () => {
       pressKey(input, 'Enter', { isComposing: true });

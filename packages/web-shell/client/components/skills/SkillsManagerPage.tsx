@@ -284,6 +284,10 @@ export function SkillsManagerPage({
     () => displayedSkills.find((skill) => skill.name === selectedName),
     [displayedSkills, selectedName],
   );
+  const selectedSkillKeyRef = useRef<string | null>(null);
+  selectedSkillKeyRef.current = selectedSkill
+    ? `${selectedSkill.level}:${selectedSkill.name}`
+    : null;
   const toggleScopeEpoch = useRef(0);
   const archiveScope = useMemo(
     () => ({ active: true }),
@@ -485,11 +489,14 @@ export function SkillsManagerPage({
     if (!selectedSkill || !skillSourceInfo?.scope) {
       throw new Error(t('skills.refresh.failed'));
     }
+    const skillKey = `${selectedSkill.level}:${selectedSkill.name}`;
     const result = await refreshFromSource(
       selectedSkill.name,
       skillSourceInfo.scope,
     );
-    if (!archiveScope.active) return result;
+    if (!archiveScope.active || selectedSkillKeyRef.current !== skillKey) {
+      return result;
+    }
     setSkillSourceInfo((prev) =>
       prev ? { ...prev, source: result.source } : prev,
     );

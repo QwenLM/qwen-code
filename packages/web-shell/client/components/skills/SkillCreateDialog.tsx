@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertCircleIcon } from 'lucide-react';
 import type {
   DaemonSkillCreateRequest,
@@ -12,7 +12,9 @@ import type {
   DaemonSkillScope,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { usePreserveImeEscape } from '../../hooks/usePreserveImeEscape';
 import { extractErrorDetail } from '../../utils/errorDetail';
+import { isImeComposingEscape } from '../overlays/overlay-stack';
 import { Alert, AlertDescription } from '../ui/alert';
 import { Button } from '../ui/button';
 import {
@@ -100,8 +102,15 @@ export function SkillCreateDialog({
   const [body, setBody] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const submitScopeRef = useRef(0);
+  const openRef = useRef(open);
+  openRef.current = open;
+
+  usePreserveImeEscape(open);
 
   useEffect(() => {
+    submitScopeRef.current += 1;
+    setSubmitting(false);
     if (!open) return;
     setScope('workspace');
     setName('');
@@ -148,6 +157,7 @@ export function SkillCreateDialog({
       return;
     }
 
+    const submitScope = submitScopeRef.current;
     setSubmitting(true);
     setError(null);
     try {
@@ -157,11 +167,13 @@ export function SkillCreateDialog({
         scope,
         ...(body.trim() ? { body } : {}),
       });
+      if (submitScope !== submitScopeRef.current || !openRef.current) return;
       onOpenChange(false);
     } catch (createError) {
+      if (submitScope !== submitScopeRef.current || !openRef.current) return;
       setError(createErrorMessage(createError, t));
     } finally {
-      setSubmitting(false);
+      if (submitScope === submitScopeRef.current) setSubmitting(false);
     }
   }
 
@@ -173,7 +185,12 @@ export function SkillCreateDialog({
         onOpenChange(nextOpen);
       }}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent
+        className="sm:max-w-md"
+        onEscapeKeyDown={(event) => {
+          if (isImeComposingEscape(event)) event.preventDefault();
+        }}
+      >
         <form onSubmit={(event) => void handleSubmit(event)} noValidate>
           <DialogHeader>
             <DialogTitle>{t('skills.create.title')}</DialogTitle>
@@ -219,6 +236,15 @@ export function SkillCreateDialog({
                 placeholder={t('skills.create.namePlaceholder')}
                 disabled={submitting}
                 autoFocus
+                onKeyDown={(event) => {
+                  if (
+                    event.key === 'Enter' &&
+                    (event.nativeEvent.isComposing ||
+                      event.nativeEvent.keyCode === 229)
+                  ) {
+                    event.preventDefault();
+                  }
+                }}
               />
             </label>
 
@@ -235,6 +261,15 @@ export function SkillCreateDialog({
                 }}
                 placeholder={t('skills.create.descriptionPlaceholder')}
                 disabled={submitting}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === 'Enter' &&
+                    (event.nativeEvent.isComposing ||
+                      event.nativeEvent.keyCode === 229)
+                  ) {
+                    event.preventDefault();
+                  }
+                }}
               />
             </label>
 
