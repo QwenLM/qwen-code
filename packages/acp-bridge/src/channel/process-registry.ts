@@ -550,14 +550,6 @@ class TrackedChild implements TrackedChildProcess {
     }
   }
 
-  private currentWindowsForceTreeKill():
-    | 'none'
-    | 'succeeded'
-    | 'not_found'
-    | 'failed' {
-    return this.windowsForceTreeKillState;
-  }
-
   private isCleanExit(exitInfo: AcpChannelExitInfo | undefined): boolean {
     return (
       exitInfo !== undefined &&
@@ -570,51 +562,44 @@ class TrackedChild implements TrackedChildProcess {
     rootPid: number,
     startedAt: number,
   ): Promise<void> {
-    let treeKillError: Error | undefined;
-    let pendingNotFoundError: Error | undefined;
-    const initialForceState = this.currentWindowsForceTreeKill();
-    if (initialForceState === 'failed') {
-      treeKillError = new Error(
-        `taskkill failed during synchronous teardown of pid=${rootPid}`,
-      );
-    } else if (initialForceState === 'not_found') {
-      pendingNotFoundError = new Error(
-        `taskkill did not find pid=${rootPid} during synchronous teardown`,
-      );
-    } else if (initialForceState !== 'succeeded') {
-      if (this.rootHasExited) {
-        pendingNotFoundError = new Error(
-          `root pid=${rootPid} exited before taskkill`,
-        );
-      } else {
-        try {
-          await taskkill(rootPid);
-          this.windowsForceTreeKillState = 'succeeded';
-        } catch (error) {
-          const forceState = this.currentWindowsForceTreeKill();
-          if (forceState === 'succeeded') {
-            // Concurrent killSync already terminated the full process tree.
-          } else if (
-            forceState !== 'failed' &&
-            isWindowsProcessNotFound(error)
-          ) {
-            if (!this.rootHasExited) {
-              this.killDirectChildSync();
-              if (this.rootHasExited) {
-                treeKillError = toError(error);
-              } else {
-                pendingNotFoundError = toError(error);
-              }
-            } else {
-              pendingNotFoundError = toError(error);
-            }
-          } else {
-            treeKillError = toError(error);
-            this.killDirectChildSync();
-          }
+    let asyncError: Error | undefined;
+    let notFound = false;
+    const initialState = this.windowsForceTreeKillState;
+    if (initialState === 'none' && !this.rootHasExited) {
+      try {
+        await taskkill(rootPid);
+        this.windowsForceTreeKillState = 'succeeded';
+      } catch (error) {
+        asyncError = toError(error);
+        notFound = isWindowsProcessNotFound(error);
+        if (
+          !this.rootHasExited &&
+          this.windowsForceTreeKillState !== 'succeeded'
+        ) {
+          this.killDirectChildSync();
+          if (this.rootHasExited) notFound = false;
         }
       }
     }
+
+    // killAllSync can still prove tree cleanup while we await the root exit.
+    const cleanupError = (exit?: AcpChannelExitInfo): Error | undefined => {
+      const state = this.windowsForceTreeKillState;
+      if (state === 'succeeded') return undefined;
+      if (asyncError && !notFound) return asyncError;
+      if (state === 'failed') {
+        return new Error(
+          `taskkill failed during synchronous teardown of pid=${rootPid}`,
+        );
+      }
+      if (this.isCleanExit(exit)) return undefined;
+      if (asyncError) return asyncError;
+      return new Error(
+        state === 'not_found'
+          ? `taskkill did not find pid=${rootPid} during synchronous teardown`
+          : `root pid=${rootPid} exited before taskkill`,
+      );
+    };
 
     const remainingMs = Math.max(
       1,
@@ -623,26 +608,13 @@ class TrackedChild implements TrackedChildProcess {
     const exitInfo = await waitForPromise(this.exited, remainingMs).catch(
       () => {
         const message = `ACP child pid=${rootPid} did not exit within ${EXIT_DEADLINE_MS}ms`;
-        const cause = treeKillError ?? pendingNotFoundError;
+        const cause = cleanupError();
         if (cause) throw new Error(`${message}; ${cause.message}`);
         throw new ProcessTreeExitTimeoutError(message);
       },
     );
     this.release();
-    const finalForceState = this.currentWindowsForceTreeKill();
-    if (!treeKillError && finalForceState === 'failed') {
-      treeKillError = new Error(
-        `taskkill failed during synchronous teardown of pid=${rootPid}`,
-      );
-    }
-    if (
-      !treeKillError &&
-      pendingNotFoundError &&
-      finalForceState !== 'succeeded' &&
-      !this.isCleanExit(exitInfo)
-    ) {
-      treeKillError = pendingNotFoundError;
-    }
+    const treeKillError = cleanupError(exitInfo);
     if (treeKillError) {
       throw new Error(
         `ACP child pid=${rootPid} process-tree cleanup failed: ${treeKillError.message}`,

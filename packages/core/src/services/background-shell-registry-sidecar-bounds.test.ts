@@ -92,7 +92,39 @@ describe('BackgroundShellRegistry status sidecar identity bounds', () => {
     expect(recovered?.truncatedIds).toEqual(['toolUseId']);
   });
 
-  it('marks all five ID fields truncated when >64 KiB or under a tight 64 KiB budget', () => {
+  it.each(['cwd', 'signal'] as const)(
+    'keeps terminal status and identity readable with an oversized %s',
+    (field) => {
+      const dir = makeTempDir();
+      const reg = new BackgroundShellRegistry();
+      const outputPath = join(dir, 'shell-bg_large.output');
+      const toolUseId = 't'.repeat(513);
+      const oversized = '界'.repeat(24 * 1024);
+      reg.register({
+        shellId: 'bg_large',
+        command: 'sleep 30',
+        cwd: field === 'cwd' ? oversized : '/repo',
+        signal: field === 'signal' ? oversized : undefined,
+        status: 'running',
+        startTime: 1_000,
+        outputPath,
+        abortController: new AbortController(),
+        toolUseId,
+      });
+      reg.abortAll('daemon_shutdown');
+
+      const raw = readFileSync(statusFilePathFor(outputPath));
+      expect(raw.length).toBeLessThanOrEqual(64 * 1024);
+      const recovered = readEvictedShellTaskFromDisk(dir, 'bg_large');
+      expect(recovered?.status).toBe('cancelled');
+      expect(recovered?.interruptedBy).toBe('daemon_shutdown');
+      expect(recovered?.toolUseId).toBe(toolUseId);
+      expect(recovered?.truncatedIds).toBeUndefined();
+      expect(recovered?.[field]).toMatch(/\.\.\. \[truncated\]$/);
+    },
+  );
+
+  it('marks all five ID fields truncated when each exceeds 64 KiB', () => {
     const dir = makeTempDir();
     const reg = new BackgroundShellRegistry();
 
@@ -129,7 +161,11 @@ describe('BackgroundShellRegistry status sidecar identity bounds', () => {
       'ownerAgentId',
       'ownerRecordUuid',
     ]);
+  });
 
+  it('shrinks a large cwd before dropping exact recovery IDs', () => {
+    const dir = makeTempDir();
+    const reg = new BackgroundShellRegistry();
     const tightPath = join(dir, 'shell-bg_tightid.output');
     reg.register({
       shellId: 'bg_tightid',
@@ -155,12 +191,9 @@ describe('BackgroundShellRegistry status sidecar identity bounds', () => {
     expect(tightRecovered?.command).toBe('sleep 30');
     expect(tightRecovered?.description).toBe('tight');
     expect(tightRecovered?.interruptedBy).toBe('daemon_shutdown');
-    expect(tightRecovered?.truncatedIds).toEqual([
-      'ownerCallId',
-      'toolUseId',
-      'ownerPromptId',
-      'ownerAgentId',
-      'ownerRecordUuid',
-    ]);
+    expect(tightRecovered?.cwd).toMatch(/\.\.\. \[truncated\]$/);
+    expect(tightRecovered?.truncatedIds).toBeUndefined();
+    expect(tightRecovered?.toolUseId).toBe('\x01'.repeat(512));
+    expect(tightRecovered?.ownerCallId).toBe('\x01'.repeat(512));
   });
 });

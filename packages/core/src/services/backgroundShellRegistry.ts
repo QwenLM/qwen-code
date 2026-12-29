@@ -329,16 +329,15 @@ function serializeBoundedSidecar(payload: Record<string, unknown>): string {
     typeof value === 'string'
       ? Buffer.byteLength(JSON.stringify(value), 'utf8')
       : 0;
-  // Shrink largest identity fields first so an oversized field never sacrifices
-  // normal-length sibling identifiers needed for recovery anchoring.
-  const idKeysBySize = [...SIDECAR_IDENTITY_FIELDS].sort(
-    (a, b) => encodedLen(payload[b]) - encodedLen(payload[a]),
-  );
+  // Shrink oversized metadata before sacrificing ordinary recovery IDs.
+  const metadataBySize = ['cwd', 'signal', ...SIDECAR_IDENTITY_FIELDS]
+    .map((key) => ({ key, bytes: encodedLen(payload[key]) }))
+    .sort((a, b) => b.bytes - a.bytes);
   for (const key of [
     'command',
     'description',
     'error',
-    ...idKeysBySize,
+    ...metadataBySize.map(({ key }) => key),
   ] as const) {
     const raw = payload[key];
     if (typeof raw !== 'string' || raw.length === 0) continue;

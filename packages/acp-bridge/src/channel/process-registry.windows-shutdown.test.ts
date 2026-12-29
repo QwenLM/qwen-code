@@ -571,6 +571,43 @@ describe('ProcessRegistry — Windows shutdown preparation', () => {
     expect(registry.activeProcessCount).toBe(0);
   });
 
+  it.each(['clean', 'unclean', 'late'] as const)(
+    'uses a successful killAllSync after async taskkill failed (%s exit)',
+    async (exit) => {
+      vi.useFakeTimers();
+      setPlatform('win32');
+      const registry = new ProcessRegistry();
+      const child = fakeChild(1234);
+      vi.mocked(child.kill).mockReturnValue(false);
+      const tracked = registry
+        .reserve()
+        .attach(child, { ownsProcessTree: true });
+      mockExecFile.mockImplementation((...args: unknown[]) => {
+        const callback = args[3] as StringExecCallback;
+        callback(taskkillError(1, 'Access is denied.'), '', '');
+        return new EventEmitter();
+      });
+      mockSpawnSync.mockReturnValue({ status: 0 });
+
+      const closing = tracked.terminate().catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+      registry.killAllSync();
+      expect(mockSpawnSync).toHaveBeenCalledOnce();
+
+      if (exit === 'late') {
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(await closing).toBeInstanceOf(ProcessTreeExitTimeoutError);
+        child.emit('exit', 0, null);
+      } else {
+        child.emit('exit', exit === 'clean' ? 0 : 1, null);
+        if (exit === 'clean') expect(await closing).toBeUndefined();
+        else expect(await closing).toBeInstanceOf(ProcessExitError);
+      }
+      expect(registry.activeProcessCount).toBe(0);
+    },
+  );
+
   it('reports cleanup failure when the child crashes uncleanly during Windows prepare', async () => {
     vi.useFakeTimers();
     setPlatform('win32');
