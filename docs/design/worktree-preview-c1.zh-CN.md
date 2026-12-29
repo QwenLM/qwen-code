@@ -16,6 +16,8 @@ Daemon 清单全局统计产物逻辑字节；cleanup dry-run 汇总过期 agent
 
 以所选工作区而非外层 Git 仓库为根。默认前缀解析后必须仍在该工作区内，不允许目标本身是链接，也不允许自定义根经过符号链接。无效设置返回 `400 invalid_worktree_root`。Windows Git 路径匹配仅统一分隔符，不折叠大小写，不将 POSIX 反斜杠视为分隔符。
 
+若配置根和默认根指向同一目录，匹配历史时接受两种路径写法，且必须恰好匹配一条 Git 登记记录才能估算。流式读取的 Git 索引项计入扫描预算。若产物目录本身、上级或下级目录是 Git 子模块（gitlink），父仓库无法报告子模块中的文件，因此不给估算。
+
 每次观测都返回 `reasons`。`active-binding` 和 `shared` 描述历史；仅在已移除路径再次出现目录时报告 `reused-path`。`in-use`、`registered-workspace`、`shared-root`、`locked`（含临时锁）、`dirty`、`operation-in-progress`、`nested-repository`（含管理目录残留的 `modules` 路径）、`tracked-artifacts` 和 `unknown` 也会阻止估算。目录缺失时只返回历史相关原因。空列表不代表允许删除。分离提交的可达性和强制删除决策属于删除检查，不属于检出目录的产物计量。
 
 ## 验收与开放问题

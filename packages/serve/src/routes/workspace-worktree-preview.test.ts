@@ -106,6 +106,31 @@ function record(name: string, archived = false, removed = false) {
   );
 }
 
+function gitInTarget(...args: string[]) {
+  return execFileSync('git', args, {
+    cwd: target,
+    env: runtime.env.effectiveEnv,
+    encoding: 'utf8',
+  });
+}
+
+function commitTarget() {
+  gitInTarget(
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=c1@example.invalid',
+    'commit',
+    '-m',
+    'tracked',
+  );
+}
+
+function stageGitlink(link: string) {
+  const head = gitInTarget('rev-parse', 'HEAD').trim();
+  gitInTarget('update-index', '--add', '--cacheinfo', `160000,${head},${link}`);
+}
+
 describe('workspace storage preview', () => {
   it('selects only the subdirectory workspace even when a repo-top name matches', async () => {
     const cwd = path.join(root, 'packages/app');
@@ -163,9 +188,8 @@ describe('workspace storage preview', () => {
     fs.symlinkSync(moved, parent, 'junction');
     target += path.sep;
     record('active');
-    const response = await mount()
-      .get(url + '?name=check')
-      .expect(200);
+    const app = mount();
+    const response = await app.get(url + '?name=check').expect(200);
     expect(response.body).toMatchObject({
       directory: 'present',
       history: { active: 1 },
@@ -173,6 +197,45 @@ describe('workspace storage preview', () => {
       reviewBytes: null,
     });
     expect(response.body.bytes).toBeGreaterThan(4096);
+    fs.writeFileSync(
+      path.join(root, '.qwen/settings.json'),
+      JSON.stringify({ worktree: { root: 'inside' } }),
+    );
+    const configured = await app.get(url + '?name=check').expect(200);
+    expect(configured.body).toEqual(response.body);
+  });
+
+  it('keeps default-root bindings only when the configured root names the same directory', async () => {
+    record('active');
+    const inside = path.join(root, 'inside');
+    const other = path.join(inside, 'check');
+    execFileSync('git', ['worktree', 'add', '--detach', other], {
+      cwd: root,
+      env: runtime.env.effectiveEnv,
+      stdio: 'pipe',
+    });
+    fs.mkdirSync(path.join(other, 'dist'));
+    fs.writeFileSync(path.join(other, 'dist/data'), 'abc');
+    fs.writeFileSync(
+      path.join(root, '.qwen/settings.json'),
+      JSON.stringify({ worktree: { root: 'inside' } }),
+    );
+    const app = mount();
+    const distinct = await app.get(url + '?name=check').expect(200);
+    expect(distinct.body).toMatchObject({
+      history: { active: 0 },
+      reviewBytes: 3,
+    });
+
+    const parent = path.dirname(target);
+    fs.renameSync(parent, path.join(root, 'previous'));
+    fs.symlinkSync(inside, parent, 'junction');
+    const same = await app.get(url + '?name=check').expect(200);
+    expect(same.body).toMatchObject({
+      history: { active: 1 },
+      reasons: ['active-binding', 'unknown'],
+      reviewBytes: null,
+    });
   });
 
   it('rejects invalid roots and custom symlink prefixes without falling back', async () => {
@@ -359,6 +422,42 @@ describe('workspace storage preview', () => {
     });
   });
 
+  it.each(['dist', 'vendor'])(
+    'withholds artifacts at or inside an uninitialized gitlink at %s',
+    async (link) => {
+      if (link === 'vendor') {
+        fs.mkdirSync(path.join(target, link));
+        fs.renameSync(
+          path.join(target, 'dist'),
+          path.join(target, link, 'dist'),
+        );
+      }
+      stageGitlink(link);
+      commitTarget();
+      const response = await mount()
+        .get(url + '?name=check')
+        .expect(200);
+      expect(response.body).toMatchObject({
+        dirty: false,
+        reasons: ['tracked-artifacts'],
+        reviewBytes: null,
+      });
+    },
+  );
+
+  it('ignores an unrelated gitlink and a tracked file named dist', async () => {
+    fs.mkdirSync(path.join(target, 'bin'));
+    fs.writeFileSync(path.join(target, 'bin/dist'), 'script');
+    gitInTarget('add', 'bin/dist');
+    fs.mkdirSync(path.join(target, 'vendor'));
+    stageGitlink('vendor');
+    commitTarget();
+    const response = await mount()
+      .get(url + '?name=check')
+      .expect(200);
+    expect(response.body).toMatchObject({ reasons: [], reviewBytes: 4096 });
+  });
+
   it.each([
     [0, 'dist'],
     [4096, 'dist'],
@@ -367,23 +466,10 @@ describe('workspace storage preview', () => {
     'does not count committed build outputs (%i bytes under %s) as disposable',
     async (size, dir) => {
       fs.truncateSync(path.join(target, 'dist/data'), size);
-      const git = (...args: string[]) =>
-        execFileSync('git', args, {
-          cwd: target,
-          env: runtime.env.effectiveEnv,
-        });
       if (dir === 'Dist')
         fs.renameSync(path.join(target, 'dist'), path.join(target, dir));
-      git('add', '-f', `${dir}/data`);
-      git(
-        '-c',
-        'user.name=Fixture',
-        '-c',
-        'user.email=c1@example.invalid',
-        'commit',
-        '-m',
-        'tracked',
-      );
+      gitInTarget('add', '-f', `${dir}/data`);
+      commitTarget();
       const response = await mount()
         .get(url + '?name=check')
         .expect(200);

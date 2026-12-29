@@ -16,6 +16,8 @@ Reuse `daemon-storage-inventory.ts` traversal and artifact names. Limit the quer
 
 Resolve the root relative to the selected workspace, not its enclosing Git repository. Accept a canonical default prefix only inside that workspace, never a linked leaf or custom symlink prefix. Reject invalid settings with `400 invalid_worktree_root`. Compare Windows Git separators without folding case or treating POSIX backslashes as separators.
 
+When the configured root and the default root resolve to the same directory, match both spellings against history and require a single matching Git registration. Count streamed Git index entries against the scan budget. A gitlink at, above or below an artifact directory suppresses the estimate because the parent repository cannot report the files inside that submodule.
+
 Every observation includes `reasons`. `active-binding` and `shared` describe history; `reused-path` requires a directory at a previously removed path. `in-use`, `registered-workspace`, `shared-root`, `locked` (including temporary locks), `dirty`, `operation-in-progress`, `nested-repository` (including a retained admin `modules` path), `tracked-artifacts` and `unknown` also suppress the estimate. Missing directories return history reasons only. An empty list is not permission to remove anything. Detached commit reachability and force-removal decisions belong to removal checks, not checkout artifact measurement.
 
 ## Acceptance and open questions

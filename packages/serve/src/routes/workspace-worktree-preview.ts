@@ -17,7 +17,10 @@ import {
   NO_EXEC_CONFIG,
 } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import { isSubpath } from '@qwen-code/qwen-code-core/utils/paths.js';
-import { InvalidWorktreeRootError } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
+import {
+  DEFAULT_WORKTREE_ROOT,
+  InvalidWorktreeRootError,
+} from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import {
   DEFAULT_STORAGE_INVENTORY_MAX_DEPTH,
   DEFAULT_STORAGE_INVENTORY_MAX_DURATION_MS,
@@ -58,7 +61,7 @@ export function matchesWorktreePath(
 
 async function readHistory(
   runtime: WorkspaceRuntime,
-  targets: ReadonlySet<string>,
+  targets: readonly string[],
   budget: InventoryBudget,
 ) {
   const counts = { active: 0, archived: 0, removed: 0 };
@@ -75,7 +78,7 @@ async function readHistory(
         if (record.state !== 'valid') return null;
         const session = record.session;
         if (!path.isAbsolute(session.worktreePath)) return null;
-        if (!targets.has(path.resolve(session.worktreePath))) continue;
+        if (!targets.includes(path.resolve(session.worktreePath))) continue;
         if (session.worktreeRemoved) counts.removed++;
         else if (index === 0) counts.active++;
         else counts.archived++;
@@ -124,16 +127,21 @@ async function preview(
     },
   );
   const target = path.join(canonical, name);
-  const lexical = path.join(root, name);
-  const history = await readHistory(
-    runtime,
-    new Set([
-      target,
-      lexical,
-      path.join(runtime.workspaceCwd, ...parsed.segments, name),
-    ]),
-    budget,
-  );
+  const targets = [
+    target,
+    path.join(root, name),
+    path.join(runtime.workspaceCwd, ...parsed.segments, name),
+  ];
+  if (!parsed.isDefault) {
+    const defaultRoot = path.join(workspace, DEFAULT_WORKTREE_ROOT);
+    if ((await realpath(defaultRoot).catch(() => null)) === canonical) {
+      targets.push(
+        path.join(defaultRoot, name),
+        path.join(runtime.workspaceCwd, DEFAULT_WORKTREE_ROOT, name),
+      );
+    }
+  }
+  const history = await readHistory(runtime, targets, budget);
   const reasons = new Set<string>();
   if (!history) reasons.add('unknown');
   else {
@@ -169,13 +177,12 @@ async function preview(
   const entries = await listGitWorktrees(runtime.workspaceCwd, env).catch(
     () => [],
   );
-  const entry = entries.find(
-    (item) =>
-      matchesWorktreePath(item.path, target) ||
-      matchesWorktreePath(item.path, lexical),
+  const [entry, duplicate] = entries.filter((item) =>
+    targets.some((candidate) => matchesWorktreePath(item.path, candidate)),
   );
   if (
     !entry ||
+    duplicate ||
     entry.isMain ||
     entry.bare ||
     entry.prunable !== undefined ||
@@ -247,18 +254,17 @@ async function preview(
   if (measured && !reasons.size) {
     const tracked = await streamGitRecords(
       target,
-      [
-        '--no-optional-locks',
-        ...NO_EXEC_CONFIG,
-        'ls-files',
-        '-z',
-        '--',
-        ...Array.from(
-          RECLAIMABLE_WORKTREE_DIRS,
-          (dir) => `:(icase,glob)**/${dir}/**`,
-        ),
-      ],
-      () => true,
+      ['--no-optional-locks', ...NO_EXEC_CONFIG, 'ls-files', '--stage', '-z'],
+      (record) => {
+        if (!budget.consume()) return true;
+        const entry = record.toString();
+        const file = entry.slice(entry.indexOf('\t') + 1).toLowerCase();
+        const gitlink = entry.startsWith('160000 ');
+        if (gitlink && measured.artifactParents.has(file)) return true;
+        const parts = file.split('/');
+        if (!gitlink) parts.pop();
+        return parts.some((part) => RECLAIMABLE_WORKTREE_DIRS.has(part));
+      },
       env,
       { signal, timeoutMs: DEFAULT_STORAGE_INVENTORY_MAX_DURATION_MS },
     ).catch(() => null);

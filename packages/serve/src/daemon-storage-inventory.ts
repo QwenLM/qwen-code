@@ -153,15 +153,18 @@ export async function measureWorktreePreview(
   rootPath: string,
   rootStat: Stats,
   budget: InventoryBudget,
-): Promise<SubtreeMeasure | null> {
+) {
+  const artifactParents = new Set<string>();
   const result = await measureSubtree(
     rootPath,
     rootStat,
     budget,
     RECLAIMABLE_WORKTREE_DIRS,
-    true,
+    { artifactParents },
   );
-  return budget.truncated || !budget.canContinue() ? null : result;
+  return budget.truncated || !budget.canContinue()
+    ? null
+    : { ...result, artifactParents };
 }
 
 async function measureSubtree(
@@ -169,7 +172,7 @@ async function measureSubtree(
   rootStat: Stats,
   budget: InventoryBudget,
   reclaimableDirNames?: ReadonlySet<string>,
-  preview = false,
+  preview?: { artifactParents: Set<string> },
 ): Promise<SubtreeMeasure> {
   const measure: SubtreeMeasure = { bytes: 0, files: 0, reclaimableBytes: 0 };
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return measure;
@@ -225,13 +228,21 @@ async function measureSubtree(
             budget.truncated = true;
             continue;
           }
-          stack.push({
-            dir: entryPath,
-            depth: nextDepth,
-            reclaimable:
-              current.reclaimable ||
-              reclaimableDirNames?.has(entry.name) === true,
-          });
+          const reclaimable =
+            current.reclaimable ||
+            reclaimableDirNames?.has(entry.name) === true;
+          if (preview && reclaimable && !current.reclaimable) {
+            // Git records only the gitlink, never the files below it.
+            const parts = path
+              .relative(rootPath, entryPath)
+              .toLowerCase()
+              .split(path.sep);
+            while (parts.length > 1) {
+              parts.pop();
+              preview.artifactParents.add(parts.join('/'));
+            }
+          }
+          stack.push({ dir: entryPath, depth: nextDepth, reclaimable });
         } else if (stat.isFile()) {
           if (preview && stat.nlink !== 1) continue;
           const bytes = preview
