@@ -10,8 +10,8 @@ function identifier(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,160}$/.test(value);
 }
 
-// Mirrors the daemon's addressable session-id bounds so valid Unicode or
-// spaced session ids do not drop the worker's whole shell-root list.
+// Mirrors the daemon's addressable session-id bounds and rejects Unicode
+// control/format characters (including bidi overrides) before rendering.
 function sessionIdentifier(value: unknown): value is string {
   return (
     typeof value === 'string' &&
@@ -19,8 +19,10 @@ function sessionIdentifier(value: unknown): value is string {
     value.length <= 512 &&
     value.trim() === value &&
     [...value].every((char) => {
-      const code = char.charCodeAt(0);
-      return code >= 32 && code !== 127;
+      const code = char.codePointAt(0);
+      return (
+        code !== undefined && code >= 32 && code !== 127 && !/\p{C}/u.test(char)
+      );
     })
   );
 }

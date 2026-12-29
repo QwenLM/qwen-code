@@ -6,6 +6,7 @@
 
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { runWithAgentContext } from '../agents/runtime/agent-context.js';
 import {
@@ -123,4 +124,49 @@ it.runIf(process.platform === 'linux')(
       release?.();
     }
   },
+);
+
+it.runIf(process.platform === 'linux')(
+  'ignores a live process outside the child tree',
+  () => {
+    const config = {};
+    bindShellSession(config, 'live');
+    const release = shellObserver(config).observeShell?.(process.ppid);
+    try {
+      expect(release).toBeTypeOf('function');
+      expect(sampleShellRoots(() => config)).toEqual([]);
+    } finally {
+      release?.();
+    }
+  },
+);
+
+it.runIf(process.platform === 'linux')(
+  'ignores an unreaped zombie child',
+  async () => {
+    const config = {};
+    bindShellSession(config, 'live');
+    const child = spawn('true', { stdio: 'ignore' });
+    const exited = once(child, 'exit');
+    const release = shellObserver(config).observeShell?.(child.pid!);
+    let state = '';
+    try {
+      const deadline = Date.now() + 2000;
+      while (Date.now() < deadline) {
+        try {
+          const status = readFileSync(`/proc/${child.pid}/status`, 'utf8');
+          state = /^State:\s+(\S+)/m.exec(status)?.[1] ?? '';
+          if (state === 'Z') break;
+        } catch {
+          // The proc entry may not be readable until the child is scheduled.
+        }
+      }
+      expect(state).toBe('Z');
+      expect(sampleShellRoots(() => config)).toEqual([]);
+    } finally {
+      release?.();
+      await exited;
+    }
+  },
+  10_000,
 );

@@ -48,6 +48,12 @@ it('projects only bounded identifiers and known measurements', () => {
   ).toBeUndefined();
   expect(parseShellRoots([{ ...root, sessionId: 's\nx' }])).toBeUndefined();
   expect(parseShellRoots([{ ...root, sessionId: ' leading' }])).toBeUndefined();
+  expect(
+    parseShellRoots([{ ...root, sessionId: 'evil\u202E' }]),
+  ).toBeUndefined();
+  expect(
+    parseShellRoots([{ ...root, sessionId: 'c1\u0085control' }]),
+  ).toBeUndefined();
 });
 
 it('keeps shared worker RSS separate, fences replacement, managed channels and expiry', async () => {

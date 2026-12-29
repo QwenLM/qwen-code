@@ -27,7 +27,6 @@ it('shows a shared worker once with its shell call and missing RSS', () => {
           pid: 1234,
           sessionIds: ['abc', 'def'],
           sampledAt: Date.now(),
-          rssBytes: 1024,
           shellRoots: [
             { sessionId: 'def', agentId: 'sub-1', callId: 'c1', pid: 6789 },
             { sessionId: 'abc', agentId: null, pid: 6790 },
@@ -42,6 +41,7 @@ it('shows a shared worker once with its shell call and missing RSS', () => {
     </I18nProvider>,
   );
   expect(root.textContent?.match(/PID 1234/g)).toHaveLength(1);
+  expect(root.textContent).toContain('ACP · PID 1234 · RSS —');
   expect(root.textContent).toContain('/project');
   expect(root.textContent).toContain('abc, def');
   expect(root.textContent).toContain(
