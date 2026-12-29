@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitCloneSupervisor;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitCloneSupervisor.Domain;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitJournal.Entry;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -16,9 +17,7 @@ public final class WorkspaceGitCloneChannel {
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private final LocalGitCloneSupervisor supervisor;
     private final String version;
-    private final ThreadLocal<Exit> exit = new ThreadLocal<>();
-
-    private record Exit(Entry bound, Map<String, Object> proof) { }
+    private final ThreadLocal<Entry> stopped = new ThreadLocal<>();
 
     public WorkspaceGitCloneChannel(LocalGitCloneSupervisor supervisor, String version) {
         this.supervisor = Objects.requireNonNull(supervisor);
@@ -36,10 +35,10 @@ public final class WorkspaceGitCloneChannel {
 
     private Map<String, Object> proof(Entry entry) {
         var facts = (Map<?, ?>) entry.data().get("evidence");
-        Exit witness = exit.get();
-        if (witness == null) {
-            // Cancellation permanently closes the running -> running isolation CAS required before launch.
-            if ("cancelling".equals(entry.state()) && !facts.containsKey("isolationId")
+        Entry bound = stopped.get();
+        if (!facts.containsKey("isolationId")) {
+            // Cancellation closes the isolation CAS. A running claim needs a local reservation rejection.
+            if (("cancelling".equals(entry.state()) || entry.equals(bound))
                     && ((Map<?, ?>) entry.data().get("intent")).containsKey("receiptKey")
                     && supervisor.hostId().equals(facts.get("hostId")) && supervisor.bootId().equals(facts.get("bootId"))) {
                 return Map.of("operationId", entry.operationId(), "generation", Math.toIntExact(entry.generation()),
@@ -48,16 +47,23 @@ public final class WorkspaceGitCloneChannel {
             }
             return Map.of();
         }
-        Entry bound = witness.bound();
-        return bound.operationId().equals(entry.operationId()) && bound.generation() == entry.generation()
+        if (bound == null) {
+            return Map.of();
+        }
+        var observed = (Map<?, ?>) bound.data().get("evidence");
+        return observed.containsKey("isolationId") && bound.operationId().equals(entry.operationId())
+                && bound.generation() == entry.generation()
                 && bound.tenant().equals(entry.tenant()) && bound.actor().equals(entry.actor())
                 && bound.data().get("intent").equals(entry.data().get("intent"))
-                && facts.entrySet().containsAll(((Map<?, ?>) bound.data().get("evidence")).entrySet())
-                ? witness.proof() : Map.of();
+                && facts.entrySet().containsAll(observed.entrySet())
+                ? Map.of("operationId", bound.operationId(), "generation", Math.toIntExact(bound.generation()),
+                        "executionId", observed.get("executionId"), "hostId", supervisor.hostId(),
+                        "bootId", supervisor.bootId(), "kind", "exited", "isolationId", observed.get("isolationId"))
+                : Map.of();
     }
 
     public void execute(WorkspaceGitClone service, WorkspaceGitJournal journal, String tenant, String actor, String jobId) {
-        require(exit.get() == null);
+        require(stopped.get() == null);
         try {
             service.execute(tenant, actor, jobId, ledger(journal), (root, url, progress, cancelled) -> {
                 Entry claim = journal.get(tenant, actor, jobId);
@@ -67,7 +73,14 @@ public final class WorkspaceGitCloneChannel {
                         && supervisor.hostId().equals(facts.get("hostId")) && supervisor.bootId().equals(facts.get("bootId"))
                         && url.equals(intent.get("url")) && root.getFileName().toString().equals(intent.get("receiptKey"))
                         && !cancelled.getAsBoolean());
-                try (var domain = supervisor.reserve(root)) {
+                Domain domain;
+                try {
+                    domain = supervisor.reserve(root);
+                } catch (RuntimeException rejected) {
+                    stopped.set(claim);
+                    throw rejected;
+                }
+                try (domain) {
                     String id = domain.id();
                     Entry bound = journal.move(claim, "running", Map.of("isolationId", id), () -> {});
                     var request = Map.of("protocolVersion", 1, "gitClone", Map.of("protocolVersion", 1,
@@ -81,12 +94,10 @@ public final class WorkspaceGitCloneChannel {
                         }, cancelled);
                     } finally {
                         if (domain.sealed() && id.equals(domain.id())) {
-                            exit.set(new Exit(bound, Map.of("operationId", jobId, "generation", Math.toIntExact(bound.generation()),
-                                    "executionId", facts.get("executionId"), "hostId", supervisor.hostId(),
-                                    "bootId", supervisor.bootId(), "kind", "exited", "isolationId", id)));
+                            stopped.set(bound);
                         }
                     }
-                    require(exit.get() != null && reply.length > 0 && reply.length <= 65536 && reply[reply.length - 1] == '\n');
+                    require(stopped.get() != null && reply.length > 0 && reply.length <= 65536 && reply[reply.length - 1] == '\n');
                     var response = JSON.readTree(reply);
                     String head = response.at("/result/gitClone/data/head").textValue();
                     require(head != null && head.matches("[0-9a-f]{40}|[0-9a-f]{64}"));
@@ -99,7 +110,7 @@ public final class WorkspaceGitCloneChannel {
                 }
             });
         } finally {
-            exit.remove();
+            stopped.remove();
         }
     }
 
