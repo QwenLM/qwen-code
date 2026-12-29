@@ -283,7 +283,64 @@ describe('cold compression signature routing', () => {
     expect(JSON.stringify(sent[0]!.contents)).toContain('visible old answer');
   });
 
-  it('keeps replayed signatures for non-DeepSeek Anthropic routes', async () => {
+  it.each([
+    'claude-sonnet-5-5',
+    'claude-haiku-5-5',
+    'claude-opus-5-5',
+    'claude-fable-5-1',
+  ])(
+    'omits bound thinking from the native cold request for %s',
+    async (model) => {
+      const config = fakeConfig({
+        model,
+        authType: AuthType.USE_ANTHROPIC,
+        baseUrl: 'https://api.anthropic.com',
+        enableCacheControl: false,
+      });
+      const sent = mockSideQuery(config);
+      const history = historyWithThoughtSignature('native-signature');
+      const before = structuredClone(history);
+
+      await compress(config, history, 40_000);
+
+      expect(sent).toHaveLength(1);
+      expect(sent[0].contents[1]).toEqual(modelText('visible old answer'));
+      expect(config.getBaseLlmClient().generateText).toHaveBeenCalledWith(
+        expect.objectContaining({
+          config: expect.objectContaining({
+            thinkingConfig: { includeThoughts: false },
+          }),
+        }),
+      );
+      expect(history).toEqual(before);
+    },
+  );
+
+  it.each([
+    ['claude-sonnet-5-5', 'https://api.anthropic.com', false],
+    ['claude-sonnet-5-5', 'https://proxy.example.org', true],
+    ['claude-sonnet-5-4', 'https://api.anthropic.com', true],
+    ['claude-mythos-5-5', 'https://api.anthropic.com', true],
+  ] as const)(
+    'routes signed history to %s at %s',
+    async (id, baseUrl, keep) => {
+      const config = fakeConfig(
+        { model: 'claude-opus-4-6', authType: AuthType.USE_ANTHROPIC },
+        { id, baseUrl, authType: AuthType.USE_ANTHROPIC },
+      );
+      config.getCompactionModel = () => id;
+      const sent = mockSideQuery(config);
+      const history = historyWithThoughtSignature('native-signature');
+
+      await compress(config, history, 40_000);
+
+      expect(sent[0].contents[1]).toEqual(
+        keep ? history[1] : modelText('visible old answer'),
+      );
+    },
+  );
+
+  it('keeps replayed signatures for a Claude 4.6 proxy', async () => {
     const config = fakeConfig({
       model: 'claude-sonnet-4-6',
       authType: AuthType.USE_ANTHROPIC,

@@ -15,6 +15,7 @@ import type {
 import { GenerateContentResponse } from '@google/genai';
 import {
   parseClaudeModelVersion,
+  supportsThinkingBlockBinding,
   anthropicSupportedEffortTiers,
 } from '../anthropic-reasoning.js';
 import type { Config } from '../../config/config.js';
@@ -49,7 +50,7 @@ import { resolveRequestTimeout } from '../openaiContentGenerator/constants.js';
 import {
   isDeepSeekAnthropicHostname,
   isDeepSeekAnthropicRoute,
-  resolveEffectiveBaseUrl,
+  isAnthropicNativeBaseUrl,
 } from './deepseek-route.js';
 import { isOpenRouterHostname } from '../openaiContentGenerator/provider/openrouter.js';
 import {
@@ -119,29 +120,6 @@ function normalizeStreamError(error: unknown): unknown {
     });
   }
   return redacted;
-}
-
-/**
- * Whether the resolved baseURL is Anthropic's native API (or the SDK default
- * when no baseURL is set). Used to gate IdeaLab-style proxy workarounds —
- * `Authorization: Bearer` auth and the `claude-cli` User-Agent — so that
- * users hitting `api.anthropic.com` directly keep the SDK-default
- * `x-api-key` auth and a truthful `QwenCode` User-Agent (avoids identity
- * misattribution in Anthropic-side logs/quotas).
- */
-function isAnthropicNativeBaseUrl(
-  contentGeneratorConfig: ContentGeneratorConfig,
-): boolean {
-  try {
-    const hostname = new URL(
-      resolveEffectiveBaseUrl(contentGeneratorConfig),
-    ).hostname
-      .toLowerCase()
-      .replace(/\.+$/, '');
-    return hostname === 'anthropic.com' || hostname.endsWith('.anthropic.com');
-  } catch {
-    return false;
-  }
 }
 
 type StreamingBlockState = {
@@ -921,15 +899,10 @@ export class AnthropicContentGenerator implements ContentGenerator {
       );
     }
 
-    const modelVersion = parseClaudeModelVersion(
-      this.contentGeneratorConfig.model,
-    );
     if (
       !this.blockBindingUnsupported &&
       thinking?.type === 'adaptive' &&
-      modelVersion?.major === 5 &&
-      ((modelVersion.family === 'opus' && modelVersion.minor >= 5) ||
-        (modelVersion.family === 'fable' && modelVersion.minor >= 1))
+      supportsThinkingBlockBinding(this.contentGeneratorConfig.model)
     ) {
       // https://platform.claude.com/docs/en/build-with-claude/preserved-thinking
       thinking = {
