@@ -1,6 +1,6 @@
-# S5.5d: Local Hosted Harness context measurement
+# S5.5d · Local Hosted Harness context measurement
 
-[English](s55d-context.md) | [简体中文](s55d-context.zh-CN.md)
+[English](managed-s55d.md) | [简体中文](managed-s55d.zh-CN.md)
 
 2026-12-29, `607147cd423e32f588bad388e8bdaeb0f8d552b7`, Linux, Node v26.12.1. Local verification only; no product or limit changes.
 
@@ -8,16 +8,16 @@
 
 ## Delivered payload
 
-One fresh process and one session per cell, one run each. Four equal ASCII blocks with distinct start and end markers were concatenated or sent over four turns, followed in history cases by a 4 B `ping` on turn five. The synthetic model returned `OK` without usage. Columns show the reserialized final `messages` array at the model child, raw HTTP request body excluding headers, and sum across chat bodies excluding auxiliary GETs.
+One fresh process and one session per cell, one run each. Four equal ASCII blocks with distinct start and end markers (the first column gives their total size) were concatenated or sent over four turns, followed in history cases by a 4 B `ping` on turn five. The synthetic model returned `OK` without usage. Columns show the reserialized final `messages` array at the model child, raw HTTP request body excluding headers, and sum across chat bodies excluding auxiliary GETs.
 
-| Shape / payload KiB | messages B | Final B | Final KiB | Total B |
-| ------------------- | ---------: | ------: | --------: | ------: |
-| Single 8            |      18477 |   18592 |    18.156 |   18592 |
-| Single 32           |      43053 |   43168 |    42.156 |   43168 |
-| Single 128          |          — |       — |         — |       0 |
-| History 8           |      18932 |   19047 |    18.601 |   81940 |
-| History 32          |      43508 |   43623 |    42.601 |  167956 |
-| History 128         |     141812 |  141927 |   138.601 |  512020 |
+| Shape / total payload KiB | messages B | Final B | Final KiB | Total B |
+| ------------------------- | ---------: | ------: | --------: | ------: |
+| Single 8                  |      18477 |   18592 |    18.156 |   18592 |
+| Single 32                 |      43053 |   43168 |    42.156 |   43168 |
+| Single 128                |          — |       — |         — |       0 |
+| History 8                 |      18932 |   19047 |    18.601 |   81940 |
+| History 32                |      43508 |   43623 |    42.601 |  167956 |
+| History 128               |     141812 |  141927 |   138.601 |  512020 |
 
 17 completed turns matched 17 chat POSTs. Counting complete occurrences of each original block in received user messages gave `[1,0,0,0] → [1,1,0,0] → [1,1,1,0] → [1,1,1,1] → [1,1,1,1]` at every history size, where the four elements correspond to the four blocks in order. The 128 KiB final request contained four 32795 B user contents (32768 B original each), four 2 B replies, 862 B current user content and 9381 B system content. No observable loss or summary substitution of the payload and no additional model calls. This cannot exclude internal transformations or establish real model compression thresholds.
 
@@ -42,4 +42,4 @@ From 8 to 128 KiB of history the final body grew by 120 KiB, but in-flight PSS d
 
 ## Method and verification
 
-Derived from [S5.5a](../benchmarks/managed-s55.md), retaining real session routes, model turns and adapter. Only the HTTP Store factory was replaced (temporary JSONL, resource store and synthetic lease). Each case used full Bubblewrap isolation, a cleared environment, temporary HOME, synthetic identity and loopback only. All six cases ran serially on the same build. Memory includes the Harness, driver, client and local Store in one process, excluding the separate synthetic model process. It does not represent a full daemon, Java control plane or inference service. All sessions drained and all model processes exited normally.
+Derived from [S5.5a](managed-s55.md), retaining real session routes, model turns and adapter. Only the HTTP Store factory was replaced (temporary JSONL, resource store and synthetic lease). Each case used full Bubblewrap isolation, a cleared environment, temporary HOME, synthetic identity and loopback only. All six cases ran serially on the same build. Memory includes the Harness, driver, client and local Store in one process, excluding the separate synthetic model process. It does not represent a full daemon, Java control plane or inference service. All sessions drained and all model processes exited normally.
