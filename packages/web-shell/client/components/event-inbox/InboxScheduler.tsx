@@ -515,10 +515,17 @@ export function InboxScheduler({
 
   useLayoutEffect(() => {
     if (!open) return;
-    const panel = settingsPanel.current;
-    const doc = panel?.ownerDocument ?? document;
-    if (doc.activeElement && doc.activeElement !== doc.body) return;
-    (panel ?? headerRef.current)?.focus({ preventScroll: true });
+    const target = settingsPanel.current ?? headerRef.current;
+    if (!target) return;
+    const settle = () => {
+      const doc = target.ownerDocument;
+      const active = doc.activeElement;
+      if (active && (target.contains(active) || active !== doc.body)) return;
+      target.focus({ preventScroll: true });
+    };
+    settle();
+    const timer = setTimeout(settle, 50);
+    return () => clearTimeout(timer);
   }, [entry, open, tab, notice, busy, view?.revision]);
 
   useEffect(() => {
@@ -1169,7 +1176,9 @@ export function InboxScheduler({
       <div
         ref={headerRef}
         tabIndex={-1}
-        className={`${row} shrink-0 focus:outline-none`}
+        role="group"
+        aria-label={t('eventInbox.agent.title')}
+        className={`${row} shrink-0 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring`}
         data-testid="inbox-scheduler-header"
       >
         <InboxViews
@@ -1322,7 +1331,9 @@ export function InboxScheduler({
               <div
                 ref={settingsPanel}
                 tabIndex={-1}
-                className="min-h-0 flex-1 space-y-2 overflow-y-auto focus:outline-none"
+                role="region"
+                aria-label={label('settings')}
+                className="min-h-0 flex-1 space-y-2 overflow-y-auto focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
                 data-testid="inbox-scheduler-settings-panel"
                 onMouseDownCapture={markPointerFocus}
                 onClickCapture={(event) => {

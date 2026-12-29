@@ -298,9 +298,9 @@ for (const viewport of [
     await expect(
       page.getByText('Settings saved', { exact: true }),
     ).toBeVisible();
-    await expect(
-      page.getByTestId('inbox-scheduler-settings-panel'),
-    ).toBeVisible();
+    const panel = page.getByTestId('inbox-scheduler-settings-panel');
+    await expect(panel).toBeVisible();
+    await expect(panel).toHaveAttribute('aria-label', /.+/);
     await expect
       .poll(() =>
         page.evaluate(
@@ -311,6 +311,15 @@ for (const viewport of [
         ),
       )
       .toBe(true);
+    const outline = await panel.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return {
+        style: style.outlineStyle,
+        width: parseFloat(style.outlineWidth),
+      };
+    });
+    expect(outline.style).not.toBe('none');
+    expect(outline.width).toBeGreaterThan(0);
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('event-inbox-agent')).toHaveCount(0);
     await expect(page).toHaveURL(/\/event-inbox$/);
@@ -367,17 +376,21 @@ test('Model settings keeps focus and Escape inside the agent while a save is pen
     exact: true,
   });
   await save.focus();
+  const patchRequest = page.waitForRequest(
+    (request) =>
+      request.url().endsWith('/daemon/inbox/agent/settings') &&
+      request.method() === 'PATCH',
+  );
   await page.keyboard.press('Enter');
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () =>
-          document
-            .querySelector('[data-testid="event-inbox-agent"]')
-            ?.contains(document.activeElement) ?? false,
-      ),
-    )
-    .toBe(true);
+  await patchRequest;
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('[data-testid="event-inbox-agent"]')
+        ?.contains(document.activeElement) ?? false,
+    undefined,
+    { timeout: 500 },
+  );
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('event-inbox-agent')).toHaveCount(0);
   await expect(page).toHaveURL(/\/event-inbox$/);
