@@ -146,6 +146,7 @@ describe('OverviewStackGroup', () => {
     render({
       ...props,
       members: [left, member('right', [], ['join']), join],
+      reasonLabel: (reason) => `Reason: ${reason}`,
       dependencies: (card) =>
         card === join
           ? {
@@ -177,9 +178,9 @@ describe('OverviewStackGroup', () => {
       ),
     ).toEqual([
       'Depends on: Blocked',
-      'left · Unknown: ambiguous-pr',
-      'right · Satisfied: merged',
-      'left · Blocked: closed',
+      'left · Unknown: Reason: ambiguous-pr',
+      'right · Satisfied: Reason: merged',
+      'left · Blocked: Reason: closed',
     ]);
   });
 
@@ -377,6 +378,58 @@ describe('OverviewStackGroup', () => {
       ),
     ).toEqual(labels);
     expect(host.innerHTML).not.toContain('tab=hidden');
+  });
+
+  it('disambiguates repository numbers across visible members only', () => {
+    const left = member('left', [], []);
+    const right = member('right', [], []);
+    left.prs = [{ number: 42, url: 'https://github.com/org/one/pull/42' }];
+    right.prs = [{ number: 42, url: 'https://github.com/org/two/pull/42' }];
+    const members = [left, right];
+    const onOpenPr = vi.fn();
+    render({ ...props, members, onOpenPr });
+    const labels = ['github.com/org/one#42', 'github.com/org/two#42'];
+    const buttons = Array.from(host.querySelectorAll('button'));
+    expect(buttons.map((button) => button.textContent)).toEqual(labels);
+    buttons.forEach((button, i) => {
+      expect(button.getAttribute('aria-label')).toBe(`Open PR ${labels[i]}`);
+      button.click();
+      expect(onOpenPr.mock.calls[i]?.[0]).toBe(members[i]);
+      expect(onOpenPr.mock.calls[i]?.[1]).toBe(members[i]!.prs![0]);
+    });
+    act(() => root.render(<OverviewStackGroup {...props} members={members} />));
+    expect(
+      Array.from(
+        host.querySelectorAll('bdi[dir="ltr"]'),
+        (el) => el.textContent,
+      ),
+    ).toEqual(labels);
+    act(() =>
+      root.render(
+        <OverviewStackGroup {...props} members={[left]} onOpenPr={onOpenPr} />,
+      ),
+    );
+    expect(host.querySelector('button')?.textContent).toBe('#42');
+    expect(host.innerHTML).not.toContain('org/two');
+  });
+
+  it('keeps a saved checks binding without exposing URL details or accepting a wrong number', () => {
+    const card = member('base', [], []);
+    const url = 'https://github.com/org/one/pull/43/checks?tab=private#details';
+    const binding = { url, number: 43 };
+    card.prs = [
+      binding,
+      { url, number: 44 },
+      { url: 'https://user@github.com/org/one/pull/45/checks', number: 45 },
+    ];
+    const onOpenPr = vi.fn();
+    render({ ...props, members: [card], onOpenPr });
+    expect(host.querySelectorAll('button')).toHaveLength(1);
+    host
+      .querySelector<HTMLButtonElement>('[aria-label="Open PR #43"]')!
+      .click();
+    expect(onOpenPr.mock.calls[0]?.[1]).toBe(binding);
+    expect(host.innerHTML).not.toMatch(/private|details|github\.com/);
   });
 
   it('omits an empty group', () => {

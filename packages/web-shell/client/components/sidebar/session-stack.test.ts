@@ -9,6 +9,7 @@ import {
   sortSessionStackSiblings,
   type SessionStackInfo,
 } from './session-stack';
+import { deriveStackLifecycle } from './session-stack-lifecycle';
 import { sessionStackEntryLabel } from './SessionTreeControls';
 
 const REPO = 'https://github.com/o/r';
@@ -43,6 +44,23 @@ const chainOf = (stacks: Map<string, SessionStackInfo>, id: string) =>
   stacks.get(id)?.stackChain;
 
 describe('deriveSessionStacks — PR branch evidence', () => {
+  it.each(['review', 'verify'] as const)(
+    'ignores %s bindings at either end of a PR edge',
+    (role) => {
+      const head = pr(1, { head: 'feature' });
+      const base = pr(2, { base: 'feature' });
+      for (const [up, down] of [
+        [{ ...head, role }, base],
+        [head, { ...base, role }],
+      ] as const) {
+        const target = session('b', { prs: [down] });
+        const sessions = [session('a', { prs: [up] }), target];
+        expect(deriveSessionStacks(sessions).size).toBe(0);
+        expect(deriveStackLifecycle(sessions, target)).toBeUndefined();
+      }
+    },
+  );
+
   it('stacks a PR whose base is another session PR head', () => {
     const stacks = deriveSessionStacks([
       session('a', { prs: [pr(101, { head: 'feat/a', base: 'main' })] }),

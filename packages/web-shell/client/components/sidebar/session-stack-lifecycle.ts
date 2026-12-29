@@ -8,7 +8,11 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import { collectStackCandidates, prRepoKey } from './session-stack';
+import {
+  collectStackCandidates,
+  isStackDeliveryPr,
+  prRepoKey,
+} from './session-stack';
 
 /**
  * Stack lifecycle derivation for sibling sessions whose delivery units form a
@@ -99,11 +103,11 @@ function stackPr(session: StackSession): StackPrInfo | undefined {
   const prs = (session.prs ?? []) as readonly StackPrInfo[];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source !== 'review' && isActivePr(pr)) return pr;
+    if (isStackDeliveryPr(pr) && isActivePr(pr)) return pr;
   }
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source !== 'review') return pr;
+    if (isStackDeliveryPr(pr)) return pr;
   }
   return undefined;
 }
@@ -172,11 +176,11 @@ function matchingUpstreamPr(
   const prs = (candidate.prs ?? []) as readonly StackPrInfo[];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source === 'review') continue;
+    if (!isStackDeliveryPr(pr)) continue;
     const head = pr.headRefName?.trim();
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
     if (shortBranchName(head) !== targetBase) continue;
-    if (prRepoKey(pr.url) !== targetRepo) continue;
+    if (prRepoKey(pr) !== targetRepo) continue;
     return pr;
   }
   return undefined;
@@ -189,17 +193,13 @@ interface UpstreamEdge {
   dependencyAmbiguous?: boolean;
 }
 
-function isDependencyDelivery(pr: StackPrInfo): boolean {
-  return pr.source !== 'review' && pr.role !== 'review' && pr.role !== 'verify';
-}
-
 function isActivePr(pr: StackPrInfo): boolean {
   return pr.state === undefined || pr.state === 'open';
 }
 
 function deliveryPrs(session: StackSession): StackPrInfo[] {
   return ((session.prs ?? []) as readonly StackPrInfo[]).filter(
-    isDependencyDelivery,
+    isStackDeliveryPr,
   );
 }
 
@@ -221,9 +221,9 @@ function dependencyPr(
   const deliveries = deliveryPrs(upstream);
   if (deliveries.length !== 1) return undefined;
   const pr = deliveries[0]!;
-  const repo = prRepoKey(pr.url);
+  const repo = prRepoKey(pr);
   if (!repo) return undefined;
-  if (deliveryPrs(target).some((other) => prRepoKey(other.url) !== repo)) {
+  if (deliveryPrs(target).some((other) => prRepoKey(other) !== repo)) {
     return undefined;
   }
   return pr;
@@ -243,7 +243,7 @@ function bindingForBranch(
   const prs = (session.prs ?? []) as readonly StackPrInfo[];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source === 'review') continue;
+    if (!isStackDeliveryPr(pr)) continue;
     const head = pr.headRefName?.trim();
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
     if (shortBranchName(head) === branch) return pr;
@@ -262,9 +262,9 @@ function baseNamingPr(session: StackSession): StackPrInfo | undefined {
   const prs = (session.prs ?? []) as readonly StackPrInfo[];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source === 'review') continue;
+    if (!isStackDeliveryPr(pr)) continue;
     if (!pr.baseRefName?.trim()) continue;
-    if (!prRepoKey(pr.url)) return undefined;
+    if (!prRepoKey(pr)) return undefined;
     return pr;
   }
   return undefined;
@@ -295,7 +295,7 @@ function resolveUpstreamEdge(
 ): UpstreamEdge | undefined {
   const targetPr = baseNamingPr(target);
   const targetBase = targetPr?.baseRefName?.trim();
-  const targetRepo = targetPr ? prRepoKey(targetPr.url) : undefined;
+  const targetRepo = targetPr ? prRepoKey(targetPr) : undefined;
   const candidates = sessions.filter(
     (session) =>
       session.sessionId !== target.sessionId &&

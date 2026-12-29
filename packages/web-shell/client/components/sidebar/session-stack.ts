@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionPrInfo,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
+
+export function isStackDeliveryPr(pr: DaemonSessionPrInfo): boolean {
+  return pr.source !== 'review' && pr.role !== 'review' && pr.role !== 'verify';
+}
 
 /**
  * Evidence for a stack edge, strongest first. `pr-branch` and `worktree-branch`
@@ -57,11 +64,19 @@ interface StackEdge {
   source: SessionStackRelationSource;
 }
 
+export function stackDeliveryUrl({ url, number }: DaemonSessionPrInfo): string {
+  const checks =
+    /^(https?:\/\/[^/?#@\s]+\/[\w.-]+\/[\w.-]+\/pull\/([1-9]\d{0,9}))\/checks\/?(?:[?#].*)?$/.exec(
+      url.trim(),
+    );
+  return checks && Number(checks[2]) === number ? checks[1]! : url;
+}
+
 /** `host/owner/repo` of a PR url, shared by stack derivation and lifecycle matching. */
-export function prRepoKey(url: string): string | undefined {
+export function prRepoKey(pr: DaemonSessionPrInfo): string | undefined {
   let parsed: URL;
   try {
-    parsed = new URL(url);
+    parsed = new URL(stackDeliveryUrl(pr));
   } catch {
     return undefined;
   }
@@ -122,10 +137,10 @@ function latestPrBaseRef(
   if (!prs) return undefined;
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source === 'review') continue;
+    if (!isStackDeliveryPr(pr)) continue;
     const base = pr.baseRefName?.trim();
     if (!isBranchName(base)) continue;
-    const repo = prRepoKey(pr.url);
+    const repo = prRepoKey(pr);
     if (repo === undefined) return undefined;
     return { repo, base };
   }
@@ -241,10 +256,10 @@ export function collectStackCandidates(
       );
     }
     for (const pr of session.prs ?? []) {
-      if (pr.source === 'review') continue;
+      if (!isStackDeliveryPr(pr)) continue;
       const head = pr.headRefName?.trim();
       if (!isBranchName(head)) continue;
-      const repo = prRepoKey(pr.url);
+      const repo = prRepoKey(pr);
       if (repo === undefined) continue;
       index(
         headRefOwners,
