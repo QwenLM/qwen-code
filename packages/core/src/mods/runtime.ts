@@ -169,6 +169,8 @@ export class ModRuntime {
   private tools = false;
   /** Why each Mod that did not load was left out, by plugin id. */
   failed: ReadonlyMap<string, string> = new Map();
+  /** The patterns of each Mod's hooks that never run, by plugin id. */
+  skipped: ReadonlyMap<string, readonly string[]> = new Map();
   private turns: { start: boolean; complete: string[] } = {
     start: false,
     complete: [],
@@ -283,7 +285,11 @@ export class ModRuntime {
       } else if (reply.type === 'log') {
         if (this.failure) return;
         try {
-          this.log({ text: reply.text, to: reply.to }, reply.plugin);
+          const { text, to, hookFailed } = reply;
+          this.log(
+            { text, to, ...(hookFailed && { hookFailed }) },
+            reply.plugin,
+          );
         } catch (error) {
           this.fail(error instanceof Error ? error : new Error(String(error)));
           void this.worker.terminate();
@@ -416,6 +422,7 @@ export class ModRuntime {
       )
         throw new Error('Invalid Mod declarations.');
       runtime.failed = new Map(result['failed'] as Array<[string, string]>);
+      runtime.skipped = new Map(result['skipped'] as Array<[string, string[]]>);
       const commands = result['commands'];
       if (
         !Array.isArray(commands) ||
@@ -1050,6 +1057,11 @@ export class ModRuntime {
     this.tool?.controller.abort();
     this.root?.storeAbort.abort();
     this.pending?.({ type: 'error', message: this.failure.message });
+  }
+
+  /** Why the worker stopped for good, once it has. */
+  get stopped(): string | undefined {
+    return this.failure?.message;
   }
 
   private async request(

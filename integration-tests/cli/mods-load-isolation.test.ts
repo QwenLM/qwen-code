@@ -161,6 +161,32 @@ describe('a faulty Mod beside a healthy one', () => {
     });
   });
 
+  it('tells a headless run of a hook that fails and keeps running', async () => {
+    server = await startFakeOpenAIServer(() => ({ content: 'Answer' }));
+    const { headless } = await setup({
+      'failing-hook': `export function register(on) {
+        on('turn.start', () => { throw new Error('BROKEN-HOOK'); });
+      }`,
+      healthy: HEALTHY,
+    });
+    const { messages, result } = await headless('Say hi');
+    expect(result).toMatchObject({ is_error: false, result: 'Answer' });
+    expect(
+      messages.filter(
+        ({ data }) =>
+          (data as Message | undefined)?.['plugin'] === 'failing-hook',
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        subtype: 'ui_log',
+        data: {
+          plugin: 'failing-hook',
+          text: 'turn.start hook skipped: Error: BROKEN-HOOK',
+        },
+      }),
+    ]);
+  });
+
   it('keeps the healthy Mod in an ACP session', async () => {
     server = await startFakeOpenAIServer(() => ({ content: 'Answer' }));
     const { workspace, env } = await setup({

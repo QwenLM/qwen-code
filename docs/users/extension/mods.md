@@ -607,6 +607,24 @@ installed: none of its hooks run, **including guards**, and the other Mods and t
 session continue. At startup it reports each one where transcript logs appear:
 `This Mod did not load: <reason>`. Fix the cause and restart to load it.
 
+### Hooks that fail
+
+A hook that throws, runs out of time or answers in the wrong shape is skipped, and
+the rest of the chain continues, as described in
+[Middleware and recovery](#middleware-and-recovery). The terminal does not
+interrupt the conversation for it. Open `/extensions` and select the extension
+to see its Mod:
+
+- `Mod:` says whether it runs, or why it does not.
+- `Skipped:` names the events its hooks ask for that never run in this session.
+- `Failures:` counts the hooks that failed since the session began and shows the
+  last one. A `ui.render` hook that keeps failing for the same reason counts once.
+
+Two readers are told directly, once for each different failure and up to ten for one
+Mod in a session, as `tool.call hook skipped: <reason>` where transcript logs
+appear: the author of a Mod installed with `qwen extensions link`, and whoever
+reads the output of a headless run. The debug log has every failure.
+
 ## Session facts and clock
 
 `$.plugin.name` is the plugin's manifest name and `$.plugin.root` its absolute
@@ -1342,7 +1360,9 @@ These differ from Claude Code:
   last tree meanwhile. A tool call, command or turn event queued behind a
   running render waits for it, up to 10 seconds for each `ui.render` hook in
   the chain.
-- Refusal lines go only to the debug log, since Qwen Code has no hot reload.
+- The `refused` and adjustment lines go only to the debug log, since Qwen Code has
+  no hot reload. A hook skipped for its tree is reported as in
+  [Hooks that fail](#hooks-that-fail).
 - OpenTUI has no session survey, so `hasSurvey` is always `false` there, and
   `isWorking` stays `false` while a `!` shell command runs. OpenTUI takes
   colors as hex values, so ANSI color names and `ansi256()` colors draw as

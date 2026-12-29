@@ -335,11 +335,13 @@ describe('ui.render through the real QuickJS worker', () => {
       {
         plugin: 'mod-1',
         to: 'debug',
+        hookFailed: true,
         text: 'ui.render hook skipped: returned the wrong shape (a tree AbovePrompt refuses: Box prop "color" is not allowed)',
       },
       {
         plugin: 'mod-2',
         to: 'debug',
+        hookFailed: true,
         text: 'ui.render hook skipped: returned the wrong shape (a tree AbovePrompt refuses: the root must be an element)',
       },
     ]);

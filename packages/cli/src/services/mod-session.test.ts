@@ -125,6 +125,7 @@ describe('Mod session ownership', () => {
       end: vi.fn().mockResolvedValue(undefined),
       dispose: vi.fn().mockResolvedValue(undefined),
       failed: new Map<string, string>(),
+      skipped: new Map<string, string[]>(),
       turnHooks: { start: false, complete: [] as string[] },
       promptHooks: [] as string[],
       submitPrompt:

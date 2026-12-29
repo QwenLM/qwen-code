@@ -738,6 +738,7 @@ async function dispatch(
           type: 'log',
           plugin: realm.plugin.name,
           to: 'debug',
+          hookFailed: true,
           text: event + ' hook skipped: ' + why.slice(0, 2000),
         });
       }
@@ -1499,18 +1500,17 @@ port.on('message', async (request: ModWorkerRequest) => {
         realms.length,
         ...orderResolvedModPlugins(remaining).map(({ id }) => loaded.get(id)!),
       );
-      for (const realm of realms) {
-        const skipped = skippedPatterns(realm);
-        if (skipped.length)
-          send({
-            type: 'log',
-            plugin: realm.plugin.name,
-            to: 'transcript',
-            text:
-              'Hooks for unsupported events will not run: ' +
-              skipped.join(', '),
-          });
-      }
+      const unheard = realms
+        .map((realm) => ({ realm, skipped: skippedPatterns(realm) }))
+        .filter(({ skipped }) => skipped.length > 0);
+      for (const { realm, skipped } of unheard)
+        send({
+          type: 'log',
+          plugin: realm.plugin.name,
+          to: 'transcript',
+          text:
+            'Hooks for unsupported events will not run: ' + skipped.join(', '),
+        });
       starting = true;
       await dispatch(
         'session.start',
@@ -1532,6 +1532,10 @@ port.on('message', async (request: ModWorkerRequest) => {
               .map((realm) => realm.plugin.name);
       result = {
         failed: [...failed],
+        skipped: unheard.map(({ realm, skipped }) => [
+          realm.plugin.id,
+          skipped,
+        ]),
         commands: [...commands.values()],
         tools: hooked('tool.call').length + hooked('tool.check').length > 0,
         turnStart: hooked('turn.start').length > 0,

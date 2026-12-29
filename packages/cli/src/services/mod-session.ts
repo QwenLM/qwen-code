@@ -98,6 +98,7 @@ import {
   translateDisplayText,
   type DisplayTranslationTarget,
 } from './display-translation-mod.js';
+import { t } from '../i18n/index.js';
 import type { JsonOutputAdapterInterface } from '../nonInteractive/io/BaseJsonOutputAdapter.js';
 
 const logger = createDebugLogger('MODS');
@@ -174,6 +175,21 @@ export type ModRowAnswer =
   | { status: 'unanswered' }
   | { status: 'answered'; props?: Record<string, unknown> };
 
+/** What became of one extension's Mod in this session. */
+export interface ModStatus {
+  /** Why it does not run; absent while it does. */
+  problem?: string;
+  /** The events its hooks name that never run here. */
+  skipped: readonly string[];
+  /** Its hooks that failed and were skipped since the session began. */
+  hookFailures: number;
+  lastHookFailure?: string;
+}
+
+// Each distinct hook failure is told once, up to this many for one Mod: a
+// message that changes every time would otherwise fill the transcript.
+const TOLD_HOOK_FAILURES = 10;
+
 interface RunningTurn {
   id: string;
   sessionId: string;
@@ -198,6 +214,11 @@ export class ModSession implements ICommandLoader {
     name: string;
   }> = [];
   private runtime?: ModRuntime;
+  // By extension name, which is what a log line carries.
+  private readonly statuses = new Map<
+    string,
+    ModStatus & { isLinked: boolean; told: Set<string> }
+  >();
   private toolQueue: Promise<unknown> = Promise.resolve();
   private readonly lifetime = new AbortController();
   // A close cancels other hooks at once; a turn.complete that is running or
@@ -405,20 +426,28 @@ export class ModSession implements ICommandLoader {
   private async load(signal: AbortSignal): Promise<void> {
     const sites = (this.sites = this.host?.sites?.() ?? []);
     if (!this.sources.extensions || !this.config.isTrustedFolder()) return;
-    const log = (entry: ModLog, plugin: string) => {
+    const log = ({ hookFailed, ...entry }: ModLog, plugin: string) => {
       if (this.commandSignal?.aborted || this.toolSignal?.aborted) return;
+      if (hookFailed && this.tellsHookFailure(plugin, entry.text))
+        entry.to = 'transcript';
       this.pendingLogs.push({ ...entry, plugin, sessionId: this.sessionId });
       if (this.logsReady) this.flushLogs();
     };
     // A Mod that does not load counts as not installed, and the person is told.
-    const leaveOut = (plugin: string, reason: unknown) =>
+    const leaveOut = (plugin: string, reason: unknown) => {
+      const problem = reason instanceof Error ? reason.message : String(reason);
+      this.statuses.set(plugin, {
+        problem,
+        skipped: [],
+        hookFailures: 0,
+        isLinked: false,
+        told: new Set(),
+      });
       log(
-        {
-          text: `This Mod did not load: ${reason instanceof Error ? reason.message : String(reason)}`,
-          to: 'transcript',
-        },
+        { text: `This Mod did not load: ${problem}`, to: 'transcript' },
         plugin,
       );
+    };
     try {
       const candidates = [];
       for (const extension of this.config
@@ -522,6 +551,13 @@ export class ModSession implements ICommandLoader {
             })),
         };
       });
+      for (const { extension, name } of needs.keys())
+        this.statuses.set(name, {
+          skipped: [],
+          hookFailures: 0,
+          isLinked: extension.installMetadata?.type === 'link',
+          told: new Set(),
+        });
       if (mods.length) {
         this.runtime = await ModRuntime.createGroup(
           mods,
@@ -559,10 +595,11 @@ export class ModSession implements ICommandLoader {
           },
           isDebugLogFileEnabled,
         );
-        const { failed } = this.runtime;
+        const { failed, skipped } = this.runtime;
         for (const { id, name } of mods) {
           const reason = failed.get(id);
           if (reason !== undefined) leaveOut(name, reason);
+          else this.statuses.get(name)!.skipped = skipped.get(id) ?? [];
         }
         this.mods.push(
           ...orderResolvedModPlugins(
@@ -575,8 +612,47 @@ export class ModSession implements ICommandLoader {
     } catch (error) {
       await this.runtime?.dispose();
       this.mods.length = 0;
+      for (const status of this.statuses.values())
+        status.problem ??= String(error);
       throw error;
     }
+  }
+
+  /** What became of the Mod of the extension `name`, if it has one. */
+  status(name: string): ModStatus | undefined {
+    const status = this.statuses.get(name);
+    if (!status) return undefined;
+    const { problem, skipped, hookFailures, lastHookFailure } = status;
+    return {
+      problem:
+        problem ??
+        // The chain is fixed at load, so one Mod gone stops them all, and the
+        // next command ends the worker for it.
+        (this.active()
+          ? this.runtime?.stopped
+          : t('another Mod was disabled or removed; restart to run the rest')),
+      skipped,
+      hookFailures,
+      lastHookFailure,
+    };
+  }
+
+  // Counts a hook failure, and says whether the person is told of it: the
+  // author of a linked Mod, and whoever reads a headless run's output, which
+  // has no extension manager to look it up in.
+  private tellsHookFailure(plugin: string, text: string): boolean {
+    const status = this.statuses.get(plugin);
+    if (!status) return false;
+    status.hookFailures++;
+    status.lastHookFailure = text;
+    if (
+      (this.host && !status.isLinked) ||
+      status.told.has(text) ||
+      status.told.size >= TOLD_HOOK_FAILURES
+    )
+      return false;
+    status.told.add(text);
+    return true;
   }
 
   async loadCommands(signal: AbortSignal): Promise<SlashCommand[]> {
@@ -701,6 +777,11 @@ export class ModSession implements ICommandLoader {
       this.submitted.length = 0;
       this.modTurns = 0;
       this.stopped = false;
+      for (const status of this.statuses.values()) {
+        status.hookFailures = 0;
+        status.lastHookFailure = undefined;
+        status.told.clear();
+      }
       this.adoptedAt = Date.now();
       this.startedAt = undefined;
       this.recorder = undefined;

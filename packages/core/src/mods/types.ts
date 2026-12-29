@@ -81,6 +81,8 @@ export interface ModPlugin {
 export interface ModLog {
   text: string;
   to: 'debug' | 'transcript';
+  /** Set where the text tells of a hook that failed and was skipped. */
+  hookFailed?: true;
 }
 
 export interface ModSessionUsage {
