@@ -216,7 +216,7 @@ describe('createChannelWorkerSupervisor', () => {
       }),
     );
     await vi.waitFor(() =>
-      expect(child.send).toHaveBeenCalledWith({
+      expect(child.send.mock.calls[0]?.[0]).toEqual({
         type: 'channel_loop_mcp_control_result',
         id: 'register-before-ready',
         ok: true,
@@ -236,7 +236,7 @@ describe('createChannelWorkerSupervisor', () => {
       attendanceKeys: ['a'.repeat(64)],
     });
     await vi.waitFor(() =>
-      expect(child.send).toHaveBeenCalledWith({
+      expect(child.send.mock.calls[1]?.[0]).toEqual({
         type: 'channel_loop_mcp_control_result',
         id: 'message',
         ok: true,
@@ -293,7 +293,7 @@ describe('createChannelWorkerSupervisor', () => {
       sendMessage: expect.any(Function),
     });
     await vi.waitFor(() =>
-      expect(child.send).toHaveBeenCalledWith({
+      expect(child.send.mock.calls[0]?.[0]).toEqual({
         type: 'channel_loop_mcp_control_result',
         id: 'register-1',
         ok: true,
