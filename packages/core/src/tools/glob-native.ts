@@ -20,6 +20,7 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { findGitRoot } from '../utils/gitUtils.js';
 import {
+  buildSanitizedRipgrepEnv,
   isRipgrepThreadEagain,
   resolveHealthyRipgrep,
   withSingleRipgrepThread,
@@ -174,6 +175,24 @@ export function prepareNativeGlobPattern(
   };
 }
 
+function extractConcreteGlobPrefix(branch: string): string {
+  const firstMagic = branch.search(/[*?[{]/);
+  if (firstMagic === -1) {
+    return branch;
+  }
+  const slash = Math.max(
+    branch.lastIndexOf('/', firstMagic),
+    branch.lastIndexOf('\\', firstMagic),
+  );
+  if (slash <= 0) {
+    return branch.startsWith('/') ? '/' : '.';
+  }
+  if (slash === 2 && WINDOWS_DRIVE_PREFIX_RE.test(branch)) {
+    return branch.slice(0, 3);
+  }
+  return branch.slice(0, slash);
+}
+
 /**
  * True when a pattern can match outside `root`.
  *
@@ -187,6 +206,7 @@ export function prepareNativeGlobPattern(
 export function globPatternLeavesRoots(
   pattern: string,
   roots: readonly string[],
+  isContainedPrefix?: (concretePrefix: string) => boolean,
 ): boolean {
   if (roots.length === 0) {
     return true;
@@ -202,13 +222,41 @@ export function globPatternLeavesRoots(
   }
   return matcher.globSet.some((expanded) =>
     path.isAbsolute(expanded)
-      ? !roots.some((root) => isPathWithinRoot(expanded, root))
+      ? !roots.some((root) => isPathWithinRoot(expanded, root)) &&
+        (LITERAL_DOT_SEGMENT_RE.test(expanded) ||
+          !isContainedPrefix?.(extractConcreteGlobPrefix(expanded)))
       : process.platform === 'win32' && WINDOWS_DRIVE_PREFIX_RE.test(expanded),
   );
 }
 
 export function globPatternLeavesRoot(pattern: string, root: string): boolean {
   return globPatternLeavesRoots(pattern, [root]);
+}
+
+export function getGlobPatternConcreteTargets(
+  pattern: string,
+  baseDir: string,
+  posixPaths = false,
+): string[] {
+  const pathMod = posixPaths ? path.posix : path;
+  let branches: readonly string[];
+  try {
+    branches = new Minimatch(pattern, NATIVE_MINIMATCH_OPTIONS).globSet;
+  } catch {
+    return [pattern];
+  }
+  const targets = new Set<string>();
+  for (const branch of branches) {
+    if (/^\\\\/.test(branch) || /^\\\?\?\\/.test(branch)) {
+      targets.add(branch);
+      continue;
+    }
+    const prefix = extractConcreteGlobPrefix(branch);
+    targets.add(
+      pathMod.isAbsolute(prefix) ? prefix : pathMod.resolve(baseDir, prefix),
+    );
+  }
+  return [...targets];
 }
 
 function hasSymlinkAncestorBetween(
@@ -436,6 +484,7 @@ function buildNativeWalkPlan(
 
   const rgArgs = [
     '--files',
+    '--no-config',
     '--hidden',
     '--null',
     '--no-messages',
@@ -460,20 +509,6 @@ function buildNativeWalkPlan(
     rgArgs,
     applyQwenPostFilter,
   };
-}
-
-function buildSanitizedRipgrepEnv(): NodeJS.ProcessEnv {
-  // Strip any case variant (for Windows env case-insensitivity) and pin
-  // RIPGREP_CONFIG_PATH empty so user-level rg configs cannot inject flags
-  // such as `--follow` or `--no-ignore`.
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (key.toUpperCase() !== 'RIPGREP_CONFIG_PATH') {
-      env[key] = value;
-    }
-  }
-  env['RIPGREP_CONFIG_PATH'] = '';
-  return env;
 }
 
 async function runRipgrepFileWalk(

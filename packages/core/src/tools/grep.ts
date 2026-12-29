@@ -615,7 +615,8 @@ class GrepToolInvocation extends BaseToolInvocation<
     glob?: string;
     signal: AbortSignal;
   }): Promise<GrepSearchResult> {
-    const { pattern, path: absolutePath, glob } = options;
+    const { pattern, path: absolutePath } = options;
+    let { glob } = options;
     let strategyUsed = 'none';
 
     try {
@@ -624,9 +625,9 @@ class GrepToolInvocation extends BaseToolInvocation<
       const gitAvailable = isGit && isCommandAvailable('git').available;
 
       // A git pathspec can choose a different root from the approved search.
-      // Relativize an absolute filter that stays within `absolutePath`, and
-      // keep git-magic or escaping filters off git grep.
-      let gitGlob: string | undefined = glob;
+      // Relativize an absolute filter that stays within `absolutePath` so both
+      // `git grep` and fallback matchers still match, and keep git-magic or
+      // escaping filters off `git grep`.
       let scopedGlob = true;
       if (glob) {
         if (glob.startsWith(':') || glob.split(/[\\/]/).includes('..')) {
@@ -642,7 +643,7 @@ class GrepToolInvocation extends BaseToolInvocation<
           ) {
             scopedGlob = false;
           } else {
-            gitGlob = rel.split(path.sep).join('/');
+            glob = rel.split(path.sep).join('/');
           }
         }
       }
@@ -667,8 +668,8 @@ class GrepToolInvocation extends BaseToolInvocation<
           '-e',
           pattern,
         ];
-        if (gitGlob) {
-          gitArgs.push('--', gitGlob);
+        if (glob) {
+          gitArgs.push('--', glob);
         }
 
         try {

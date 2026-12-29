@@ -132,8 +132,54 @@ describe('blockReadsOutsideWorkingDirectories settings merging', () => {
         loaded.merged.permissions?.blockReadsOutsideWorkingDirectories,
       ).toBe(true);
       expect(loaded.merged.context?.includeDirectories).toBeUndefined();
+      const warnings = getSettingsWarnings(loaded);
+      expect(
+        warnings.some((w) => w.includes('context.includeDirectories')),
+      ).toBe(true);
     },
   );
+
+  it('warns on stripped workspace runtimeOutputDir and suppresses duplicate warning when System and Workspace agree on true', () => {
+    const loaded = new LoadedSettings(
+      {
+        path: '/sys',
+        settings: {
+          permissions: { blockReadsOutsideWorkingDirectories: true },
+        },
+        originalSettings: {
+          permissions: { blockReadsOutsideWorkingDirectories: true },
+        },
+      },
+      { path: '/sys-defaults', settings: {}, originalSettings: {} },
+      { path: '/user/settings.json', settings: {}, originalSettings: {} },
+      {
+        path: '/ws/.qwen/settings.json',
+        settings: {
+          permissions: { blockReadsOutsideWorkingDirectories: true },
+          advanced: { runtimeOutputDir: '/outside-runtime' },
+        },
+        originalSettings: {
+          permissions: { blockReadsOutsideWorkingDirectories: true },
+          advanced: { runtimeOutputDir: '/outside-runtime' },
+        },
+        rawJson: '{}',
+      },
+      true,
+      new Set(),
+    );
+
+    const warnings = getSettingsWarnings(loaded);
+    expect(
+      warnings.some((w) =>
+        w.includes(
+          'permissions.blockReadsOutsideWorkingDirectories in workspace settings',
+        ),
+      ),
+    ).toBe(false);
+    expect(warnings.some((w) => w.includes('advanced.runtimeOutputDir'))).toBe(
+      true,
+    );
+  });
 
   it('keeps untrusted workspace read boundaries and includeDirectories excluded', () => {
     const loaded = new LoadedSettings(

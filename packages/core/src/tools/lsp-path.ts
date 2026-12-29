@@ -30,9 +30,12 @@ export function resolveLspUri(
   workspaceRoot: string,
 ): string | null {
   if (!raw) return null;
-  if (raw.startsWith('file://') || raw.includes('://')) return raw;
+  if (!raw.toLowerCase().startsWith('file://') && raw.includes('://')) {
+    return raw;
+  }
   const resolved = resolveLspFilePath(raw, workspaceRoot);
-  return resolved === undefined ? raw : pathToFileURL(resolved).toString();
+  if (resolved === undefined) return raw;
+  return path.isAbsolute(resolved) ? pathToFileURL(resolved).toString() : raw;
 }
 
 export function resolveLspReadPaths(

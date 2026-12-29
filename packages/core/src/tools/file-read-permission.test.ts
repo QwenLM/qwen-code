@@ -41,11 +41,13 @@ import {
 } from '../memory/paths.js';
 import { WorkspaceContext } from '../utils/workspaceContext.js';
 import {
+  filterSafeLocalReadRoots,
   getFileReadDefaultPermission,
   getSearchDefaultPermission,
   isNetworkReadOutsideWorkspace,
   isNetworkReadPath,
 } from './file-read-permission.js';
+import { resolveLspUri } from './lsp-path.js';
 
 const skipOnWindows = process.platform === 'win32';
 
@@ -649,6 +651,70 @@ describe('blockReadsOutsideWorkingDirectories', () => {
 
     const unblocked = await runWithAllowRule(false);
     expect(unblocked.finalPermission).toBe('allow');
+
+    // Path-less escaping glob patterns stay denied under the block even with
+    // broad Glob allow rules, and network glob patterns force interaction.
+    const globAllowConfig = Object.assign(makeConfig(), {
+      blockReadsOutsideWorkingDirectories: true,
+      getApprovalMode: () => ApprovalMode.YOLO,
+      getPermissionsAllow: () => ['Glob'],
+      getPermissionsAsk: () => [],
+      getPermissionsDeny: () => [],
+    }) as Config;
+    const globPm = new PermissionManager(globAllowConfig);
+    globPm.initialize();
+    globAllowConfig.getPermissionManager = () => globPm;
+    const globTool = new GlobTool(globAllowConfig);
+    const escapingGlob = await evaluatePermissionFlow(
+      globAllowConfig,
+      globTool.build({ pattern: '../secrets/*' }),
+      ToolNames.GLOB,
+      { pattern: '../secrets/*' },
+    );
+    expect(escapingGlob.finalPermission).toBe('deny');
+    expect(escapingGlob.requiresUserInteraction).toBe(false);
+
+    const netGlobConfig = Object.assign(makeConfig(), {
+      blockReadsOutsideWorkingDirectories: false,
+      getApprovalMode: () => ApprovalMode.AUTO,
+      getPermissionsAllow: () => ['Glob'],
+      getPermissionsAsk: () => [],
+      getPermissionsDeny: () => [],
+    }) as Config;
+    netGlobConfig.getPermissionManager = () => globPm;
+    const netGlob = await evaluatePermissionFlow(
+      netGlobConfig,
+      new GlobTool(netGlobConfig).build({ pattern: '/net/evil/share/*' }),
+      ToolNames.GLOB,
+      { pattern: '/net/evil/share/*' },
+    );
+    expect(netGlob.requiresUserInteraction).toBe(true);
+    expect(netGlob.finalPermission).toBe('ask');
+    expect(isNetworkReadPath('//net/fileserver/share/file.txt')).toBe(true);
+
+    expect(
+      resolveLspUri(
+        `${pathToFileURL(path.join(layout.workspace, 'link')).href}/../src.ts`,
+        layout.workspace,
+      ),
+    ).toBe(pathToFileURL(path.join(layout.workspace, 'src.ts')).href);
+
+    if (!skipOnWindows) {
+      const escapingPlans = path.join(layout.workspace, '.qwen', 'plans-link');
+      fs.mkdirSync(path.dirname(escapingPlans), { recursive: true });
+      fs.symlinkSync(layout.secretsDir, escapingPlans, 'dir');
+      try {
+        expect(
+          filterSafeLocalReadRoots(makeConfig(), [
+            layout.workspace,
+            escapingPlans,
+            '/net/evil/share',
+          ]),
+        ).toEqual([layout.workspace]);
+      } finally {
+        fs.rmSync(escapingPlans, { force: true });
+      }
+    }
   });
 
   it('resolves LSP file paths like the tool, including literal tilde directories', async () => {

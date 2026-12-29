@@ -48,7 +48,10 @@ export function buildPermissionCheckContext(
   targetDir: string,
   toolAliases?: readonly string[],
   mcpIdentity?: { serverName: string; serverToolName: string },
+  options?: { remoteWorkspaceRoot?: string },
 ): PermissionCheckContext {
+  const remoteWorkspaceRoot = options?.remoteWorkspaceRoot;
+  const pathMod = remoteWorkspaceRoot !== undefined ? path.posix : path;
   const rawCommand =
     'command' in toolParams ? String(toolParams['command']) : undefined;
   // Monitor command normalization is handled by
@@ -56,9 +59,9 @@ export function buildPermissionCheckContext(
   const command = rawCommand;
   const cwd =
     typeof toolParams['directory'] === 'string'
-      ? path.isAbsolute(toolParams['directory'])
+      ? pathMod.isAbsolute(toolParams['directory'])
         ? toolParams['directory']
-        : path.resolve(targetDir, toolParams['directory'])
+        : pathMod.resolve(targetDir, toolParams['directory'])
       : undefined;
 
   // Search tools only consume path. Extra file_path or notebook_path fields
@@ -71,7 +74,10 @@ export function buildPermissionCheckContext(
     if (search) {
       // A search with no path runs against the workspace root, and rules
       // scoped to that root must still match the call.
-      filePath = resolvePath(targetDir, root || '.');
+      filePath =
+        remoteWorkspaceRoot !== undefined
+          ? path.posix.resolve(targetDir, root || '.')
+          : resolvePath(targetDir, root || '.');
     } else if (root) {
       filePath = root;
     }
@@ -80,9 +86,9 @@ export function buildPermissionCheckContext(
   } else if (typeof toolParams['notebook_path'] === 'string') {
     filePath = toolParams['notebook_path'];
   } else if (typeof toolParams['path'] === 'string') {
-    filePath = path.isAbsolute(toolParams['path'])
+    filePath = pathMod.isAbsolute(toolParams['path'])
       ? toolParams['path']
-      : path.resolve(targetDir, toolParams['path']);
+      : pathMod.resolve(targetDir, toolParams['path']);
   }
 
   // Local reads collapse parent segments before opening the target. Otherwise
@@ -91,9 +97,9 @@ export function buildPermissionCheckContext(
     filePath &&
     !mcpIdentity &&
     toolMatchesRuleToolName(ToolNames.READ_FILE, toolName) &&
-    path.isAbsolute(filePath)
+    pathMod.isAbsolute(filePath)
   ) {
-    filePath = path.normalize(filePath);
+    filePath = pathMod.normalize(filePath);
   }
 
   let domain: string | undefined;
@@ -128,6 +134,7 @@ export function buildPermissionCheckContext(
     filePath,
     domain,
     specifier,
+    ...(remoteWorkspaceRoot !== undefined ? { remoteWorkspaceRoot } : {}),
     toolParams,
   };
 }

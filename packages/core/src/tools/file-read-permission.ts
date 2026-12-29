@@ -14,7 +14,9 @@ import {
   isSubpath,
   isSubpaths,
   realpathNearestExisting,
+  resolvePath,
 } from '../utils/paths.js';
+import { globPatternLeavesRoots } from './glob-native.js';
 
 function isLocalWin32ExtendedDrivePath(filePath: string): boolean {
   // Narrow allowlist: only explicit local drive-letter extended-length/device
@@ -41,8 +43,8 @@ function isNetworkPathSpelling(filePath: string): boolean {
     return true;
   }
   return process.platform === 'darwin'
-    ? /^\/net(?:\/|$)/i.test(filePath)
-    : /^\/net(?:\/|$)/.test(filePath);
+    ? /^\/+net(?:\/|$)/i.test(filePath)
+    : /^\/+net(?:\/|$)/.test(filePath);
 }
 
 function hasRawWin32DevicePrefix(filePath: string): boolean {
@@ -517,24 +519,82 @@ function getManagedReadRoots(
   );
 
   const workspaceAnchors = getWorkspaceAnchors(config);
-  const canonicalRoots: string[] = [];
-  for (const root of candidates) {
-    if (isNetworkReadPath(root)) {
-      continue;
-    }
-    const resolved = path.resolve(root);
-    const canonical = realpathNearestExisting(resolved);
-    const escapesWorkspace = workspaceAnchors.some(
-      (anchor) =>
-        (isSubpathCaseAware(anchor.resolved, resolved) ||
-          isSubpathCaseAware(anchor.canonical, resolved)) &&
-        !isSubpathCaseAware(anchor.canonical, canonical),
-    );
-    if (!escapesWorkspace) {
-      canonicalRoots.push(canonical);
-    }
+  return candidates.flatMap((root) => {
+    const safe = resolveSafeLocalReadRoot(workspaceAnchors, root);
+    return safe ? [safe.canonical] : [];
+  });
+}
+
+function resolveSafeLocalReadRoot(
+  workspaceAnchors: ReadonlyArray<{ resolved: string; canonical: string }>,
+  root: string,
+): { original: string; canonical: string } | undefined {
+  if (!root || isNetworkReadPath(root)) {
+    return undefined;
   }
-  return canonicalRoots;
+  const resolved = path.resolve(root);
+  const canonical = realpathNearestExisting(resolved);
+  const escapesWorkspace = workspaceAnchors.some(
+    (anchor) =>
+      (isSubpathCaseAware(anchor.resolved, resolved) ||
+        isSubpathCaseAware(anchor.canonical, resolved)) &&
+      !isSubpathCaseAware(anchor.canonical, canonical),
+  );
+  return escapesWorkspace ? undefined : { original: root, canonical };
+}
+
+/**
+ * Drops network-spelled roots and roots lexically inside a workspace directory
+ * whose realpath escapes that workspace anchor, keeping the caller's original
+ * root strings otherwise (for `AcpAgent.buildAcpLocalReadRoots` SYNC parity).
+ */
+export function filterSafeLocalReadRoots(
+  config: Config,
+  roots: readonly string[],
+): string[] {
+  const workspaceAnchors = getWorkspaceAnchors(config);
+  return roots.flatMap((root) => {
+    const safe = resolveSafeLocalReadRoot(workspaceAnchors, root);
+    return safe ? [safe.original] : [];
+  });
+}
+
+export function globPatternLeavesSearchRoots(
+  config: Config,
+  pattern: string,
+  explicitPath?: string,
+  remoteWorkspaceRoot?: string,
+): boolean {
+  const trimmedPath = explicitPath?.trim();
+  if (remoteWorkspaceRoot !== undefined) {
+    const root = trimmedPath
+      ? path.posix.resolve(remoteWorkspaceRoot, trimmedPath)
+      : path.posix.resolve(remoteWorkspaceRoot);
+    return globPatternLeavesRoots(pattern, [root]);
+  }
+  const baseDir = config.getTargetDir?.() ?? config.getCwd?.() ?? '';
+  if (trimmedPath) {
+    return globPatternLeavesRoots(pattern, [
+      path.resolve(resolvePath(baseDir, trimmedPath)),
+    ]);
+  }
+  const workspaceContext = config.getWorkspaceContext?.();
+  const roots = [baseDir, ...(workspaceContext?.getDirectories?.() ?? [])]
+    .filter((dir): dir is string => Boolean(dir))
+    .map((dir) => path.resolve(dir));
+  return globPatternLeavesRoots(pattern, roots, (concretePrefix) => {
+    const networkCheck = isPathWithinTrustedNetworkWorkspace(
+      config,
+      concretePrefix,
+    );
+    if (networkCheck.touchedNetwork) {
+      return networkCheck.allowed;
+    }
+    const canonicalPrefix = realpathNearestExisting(
+      path.resolve(concretePrefix),
+    );
+    return workspaceContext?.isPathWithinWorkspace?.(canonicalPrefix) ?? false;
+  });
 }
 
 function isAllowedManagedReadPath(

@@ -531,4 +531,18 @@ describe('execution tool facade', () => {
       await environment.release('later', signal);
     },
   );
+
+  it('propagates blockReadsOutsideWorkingDirectories into execution worker config', () => {
+    const worker = createExecutionWorkerEnvironment({
+      workspace,
+      sessionId: 'worker-block-reads',
+      truncateToolOutputLines: 100,
+      fileReadCacheDisabled: false,
+      blockReadsOutsideWorkingDirectories: true,
+    });
+    expect(
+      (worker as unknown as { config: Config }).config
+        .blockReadsOutsideWorkingDirectories,
+    ).toBe(true);
+  });
 });

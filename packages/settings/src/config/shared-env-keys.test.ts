@@ -78,9 +78,18 @@ describe('PROJECT_ENV_HARDCODED_EXCLUSIONS', () => {
     );
   });
 
-  it('keeps daemon memory scope operator-owned', () => {
+  it('keeps daemon memory scope and read-root env overrides operator-owned', () => {
     expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain(
       'QWEN_CODE_MEMORY_PROJECT_SCOPE',
+    );
+    expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain(
+      'QWEN_CODE_MEMORY_BASE_DIR',
+    );
+    expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain(
+      'QWEN_CODE_MEMORY_LOCAL',
+    );
+    expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain(
+      'QWEN_ACP_LOCAL_READ_ROOTS',
     );
   });
 

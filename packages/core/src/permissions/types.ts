@@ -135,6 +135,11 @@ export interface PermissionCheckContext {
    */
   specifier?: string;
   /**
+   * Validated remote POSIX workspace root when this invocation targets a
+   * remote execution environment (such as SSH) rather than the local host.
+   */
+  remoteWorkspaceRoot?: string;
+  /**
    * Raw tool input parameters, used for `Tool(param:value)` rule matching.
    * Populated by `buildPermissionCheckContext` from the tool invocation args.
    */

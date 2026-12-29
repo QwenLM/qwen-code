@@ -12,12 +12,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalMode } from '../config/approval-mode.js';
 import type { Config } from '../config/config.js';
 import { evaluatePermissionFlow } from '../core/permissionFlow.js';
+import { evaluateAutoMode } from '../permissions/autoMode.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
 import { wrapExecutionTool } from '../tools/execution-tool.js';
 import { GlobTool } from '../tools/glob.js';
 import { GrepTool } from '../tools/grep.js';
 import { LSTool } from '../tools/ls.js';
 import { ReadFileTool } from '../tools/read-file.js';
+import { WriteFileTool } from '../tools/write-file.js';
 import { ToolNames } from '../tools/tool-names.js';
 import {
   ToolConfirmationOutcome,
@@ -815,8 +817,87 @@ describe('SshExecutionEnvironment', () => {
         );
         expect(flow.finalPermission).toBe('allow');
         expect(flow.requiresUserInteraction).toBe(false);
+        const auto = await evaluateAutoMode({
+          ctx: flow.pmCtx,
+          pmForcedAsk: flow.pmForcedAsk,
+          toolParams: invocation.params as Record<string, unknown>,
+          messages: [],
+          config: Object.assign(Object.create(config), {
+            requireExternalReadApprovalInAuto: true,
+          }),
+          signal,
+        });
+        expect(auto).toEqual({ via: 'fast-path:non-shell' });
         await invocation.release?.();
       }
+
+      const writeWrapped = wrapExecutionTool(
+        new WriteFileTool(config),
+        environment,
+        config,
+      );
+      const writeInv = writeWrapped.build({
+        file_path: 'new-file.txt',
+        content: 'updated\n',
+      });
+      const writeFlow = await evaluatePermissionFlow(
+        config,
+        writeInv,
+        ToolNames.WRITE_FILE,
+        writeInv.params as Record<string, unknown>,
+        signal,
+      );
+      expect(
+        await evaluateAutoMode({
+          ctx: writeFlow.pmCtx,
+          pmForcedAsk: writeFlow.pmForcedAsk,
+          toolParams: writeInv.params as Record<string, unknown>,
+          messages: [],
+          config,
+          signal,
+        }),
+      ).toEqual({ via: 'fast-path:non-shell' });
+      await writeInv.release?.();
+
+      const absGlobInv = wrapExecutionTool(
+        new GlobTool(config),
+        environment,
+        config,
+      ).build({ pattern: `${remote}/**/*.ts` });
+      const absGlobFlow = await evaluatePermissionFlow(
+        config,
+        absGlobInv,
+        ToolNames.GLOB,
+        absGlobInv.params as Record<string, unknown>,
+        signal,
+      );
+      expect(absGlobFlow.finalPermission).toBe('allow');
+      expect(
+        await evaluateAutoMode({
+          ctx: absGlobFlow.pmCtx,
+          pmForcedAsk: absGlobFlow.pmForcedAsk,
+          toolParams: absGlobInv.params as Record<string, unknown>,
+          messages: [],
+          config,
+          signal,
+        }),
+      ).toEqual({ via: 'fast-path:non-shell' });
+      await absGlobInv.release?.();
+
+      const escGlobInv = wrapExecutionTool(
+        new GlobTool(config),
+        environment,
+        config,
+      ).build({ pattern: '../outside/*' });
+      const escGlobFlow = await evaluatePermissionFlow(
+        config,
+        escGlobInv,
+        ToolNames.GLOB,
+        escGlobInv.params as Record<string, unknown>,
+        signal,
+      );
+      expect(escGlobFlow.finalPermission).toBe('deny');
+      await escGlobInv.release?.();
     });
 
     it('rejects paths outside the remote workspace and keeps the block terminal on remote escape', async () => {

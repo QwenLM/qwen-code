@@ -17,7 +17,10 @@ import {
   resolvePath,
   unescapePath,
 } from '../utils/paths.js';
-import { getSearchDefaultPermission } from './file-read-permission.js';
+import {
+  getSearchDefaultPermission,
+  globPatternLeavesSearchRoots,
+} from './file-read-permission.js';
 import type { Config } from '../config/config.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import {
@@ -36,10 +39,7 @@ import {
   type GlobPath,
 } from './glob-search.js';
 import { searchGlobDirectoryContainedNative } from './glob-contained-native.js';
-import {
-  searchGlobDirectoryNative,
-  globPatternLeavesRoots,
-} from './glob-native.js';
+import { searchGlobDirectoryNative } from './glob-native.js';
 export type { GlobPath } from './glob-search.js';
 
 const debugLogger = createDebugLogger('GLOB');
@@ -156,19 +156,11 @@ class GlobToolInvocation extends BaseToolInvocation<
     // An allow rule for the search directory cannot authorize a pattern
     // that also searches outside it. When no path is supplied, execute()
     // searches every configured workspace directory.
-    const roots = this.params.path
-      ? [
-          path.resolve(
-            resolvePath(this.config.getTargetDir(), this.params.path),
-          ),
-        ]
-      : this.config
-          .getWorkspaceContext()
-          .getDirectories()
-          .map((dir) => path.resolve(dir));
-    const effectiveRoots =
-      roots.length > 0 ? roots : [path.resolve(this.config.getTargetDir())];
-    return globPatternLeavesRoots(this.params.pattern, effectiveRoots);
+    return globPatternLeavesSearchRoots(
+      this.config,
+      this.params.pattern,
+      this.params.path,
+    );
   }
 
   override async getDefaultPermission(): Promise<PermissionDecision> {

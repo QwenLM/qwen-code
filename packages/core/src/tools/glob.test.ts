@@ -17,6 +17,7 @@ import { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import type { Config } from '../config/config.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
+import { WorkspaceContext } from '../utils/workspaceContext.js';
 import { tildeifyPath } from '../utils/paths.js';
 import { ToolErrorType } from './tool-error.js';
 import * as glob from 'glob';
@@ -1135,19 +1136,26 @@ describe('GlobTool', () => {
         path.join(os.tmpdir(), 'glob-extra-ws-'),
       );
       try {
-        const multiWsTool = toolWith({
-          getWorkspaceContext: () =>
-            createMockWorkspaceContext(tempRootDir, [extraDir]),
-        });
-        const insideExtra = multiWsTool.build({
-          pattern: `${extraDir.split(path.sep).join('/')}/**/*.ts`,
-        });
-        expect(insideExtra.requiresAutoReviewOnAllow?.()).toBe(false);
-        expect(await insideExtra.getDefaultPermission()).toBe('allow');
+        for (const multiWsTool of [
+          toolWith({
+            getWorkspaceContext: () =>
+              createMockWorkspaceContext(tempRootDir, [extraDir]),
+          }),
+          toolWith({
+            getWorkspaceContext: () =>
+              new WorkspaceContext(tempRootDir, [extraDir]),
+          }),
+        ]) {
+          const insideExtra = multiWsTool.build({
+            pattern: `${extraDir.split(path.sep).join('/')}/**/*.ts`,
+          });
+          expect(insideExtra.requiresAutoReviewOnAllow?.()).toBe(false);
+          expect(await insideExtra.getDefaultPermission()).toBe('allow');
 
-        const outsideAll = multiWsTool.build({ pattern: '/etc/host*' });
-        expect(outsideAll.requiresAutoReviewOnAllow?.()).toBe(true);
-        expect(await outsideAll.getDefaultPermission()).toBe('ask');
+          const outsideAll = multiWsTool.build({ pattern: '/etc/host*' });
+          expect(outsideAll.requiresAutoReviewOnAllow?.()).toBe(true);
+          expect(await outsideAll.getDefaultPermission()).toBe('ask');
+        }
       } finally {
         await fs.rm(extraDir, { recursive: true, force: true });
       }

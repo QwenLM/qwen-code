@@ -28,10 +28,12 @@ import { ToolNames } from '../tools/tool-names.js';
 import {
   getFileReadDefaultPermission,
   getSearchDefaultPermission,
+  globPatternLeavesSearchRoots,
   isNetworkReadOutsidePosixWorkspace,
   isNetworkReadOutsideWorkspace,
   isPathWithinPosixWorkspace,
 } from '../tools/file-read-permission.js';
+import { getGlobPatternConcreteTargets } from '../tools/glob-native.js';
 import {
   canUsePlanFullAccess,
   getPlanExecutionPolicy,
@@ -228,7 +230,8 @@ export async function evaluatePermissionFlow(
   // ── L4: PermissionManager override ──────────────────────────────────
   const pm = config.getPermissionManager?.();
   const matchParams = invocation.getPermissionMatchParams?.() ?? toolParams;
-  const targetDir = config.getTargetDir?.() ?? '';
+  const remoteWorkspaceRoot = invocation.getRemoteWorkspaceRoot?.();
+  const targetDir = remoteWorkspaceRoot ?? config.getTargetDir?.() ?? '';
   const pmCtx = buildPermissionCheckContext(
     toolName,
     // Some tools scope their rules by values derived during the L3 check.
@@ -236,8 +239,8 @@ export async function evaluatePermissionFlow(
     targetDir,
     invocation.permissionAliases,
     invocation.mcpIdentity,
+    { remoteWorkspaceRoot },
   );
-  const remoteWorkspaceRoot = invocation.getRemoteWorkspaceRoot?.();
   const readPaths =
     readTool && !invocation.mcpIdentity
       ? remoteWorkspaceRoot !== undefined
@@ -248,20 +251,39 @@ export async function evaluatePermissionFlow(
       : toolName === ToolNames.LSP && !invocation.mcpIdentity
         ? resolveLspReadPaths(
             matchParams,
-            config.getProjectRoot?.() ?? targetDir,
+            remoteWorkspaceRoot ?? config.getProjectRoot?.() ?? targetDir,
           )
         : [];
+  const globPattern =
+    canonicalTool === ToolNames.GLOB &&
+    !invocation.mcpIdentity &&
+    typeof matchParams['pattern'] === 'string'
+      ? matchParams['pattern']
+      : undefined;
+  const explicitGlobPath =
+    typeof matchParams['path'] === 'string' && matchParams['path'].trim() !== ''
+      ? (readPaths[0] ?? matchParams['path'])
+      : undefined;
+  const globLeavesBlockedRoots =
+    globPattern !== undefined &&
+    globPatternLeavesSearchRoots(
+      config,
+      globPattern,
+      explicitGlobPath,
+      remoteWorkspaceRoot,
+    );
   // Check the canonical target even when the host supplies file IO or a tool
   // would allow the lexical path. No rule or approval mode can lift this block.
   if (
     config.blockReadsOutsideWorkingDirectories &&
-    readPaths.some((readPath) =>
-      remoteWorkspaceRoot !== undefined
-        ? !isPathWithinPosixWorkspace(readPath, remoteWorkspaceRoot)
-        : searchTool
-          ? getSearchDefaultPermission(config, readPath) !== 'allow'
-          : getFileReadDefaultPermission(config, readPath) !== 'allow',
-    )
+    (globLeavesBlockedRoots ||
+      readPaths.some((readPath) =>
+        remoteWorkspaceRoot !== undefined
+          ? !isPathWithinPosixWorkspace(readPath, remoteWorkspaceRoot)
+          : searchTool
+            ? getSearchDefaultPermission(config, readPath) !== 'allow'
+            : getFileReadDefaultPermission(config, readPath) !== 'allow',
+      ))
   ) {
     return {
       defaultPermission,
@@ -292,10 +314,21 @@ export async function evaluatePermissionFlow(
     )?.refusesOnlyForWrite?.(pmCtx)) === true &&
     hookMayApproveWrite(config);
   const finalPermission = isUnattendedCommandWrite ? 'ask' : ruled;
+  const networkCandidates =
+    globPattern !== undefined
+      ? [
+          ...readPaths,
+          ...getGlobPatternConcreteTargets(
+            globPattern,
+            readPaths[0] ?? targetDir,
+            remoteWorkspaceRoot !== undefined,
+          ),
+        ]
+      : readPaths;
   const requiresUserInteraction =
     invocation.requiresUserInteraction?.() === true ||
     (config.getApprovalMode?.() !== ApprovalMode.YOLO &&
-      readPaths.some((readPath) =>
+      networkCandidates.some((readPath) =>
         remoteWorkspaceRoot !== undefined
           ? isNetworkReadOutsidePosixWorkspace(readPath, remoteWorkspaceRoot)
           : isNetworkReadOutsideWorkspace(config, readPath),

@@ -515,6 +515,22 @@ export function getSettingsWarnings(loadedSettings: LoadedSettings): string[] {
         );
       }
     }
+    if (
+      loadedSettings.merged.permissions?.blockReadsOutsideWorkingDirectories ===
+      true
+    ) {
+      for (const strippedKey of [
+        { section: 'context' as const, key: 'includeDirectories' },
+        { section: 'advanced' as const, key: 'runtimeOutputDir' },
+      ]) {
+        if (!isSettingDefined(workspaceFile.originalSettings, strippedKey)) {
+          continue;
+        }
+        warningSet.add(
+          `Warning: ${strippedKey.section}.${strippedKey.key} in workspace settings (${workspaceFile.path}) is ignored while permissions.blockReadsOutsideWorkingDirectories is enabled.`,
+        );
+      }
+    }
   }
   // Core falls back to unlimited for an invalid value instead of refusing to
   // start; say so, since the user asked for a limit.
@@ -660,12 +676,19 @@ function tightenOnlyVerdict(
   const candidate = read(workspace);
   if (candidate === undefined) return undefined;
   const systemValue = read(scopes.system);
-  if (
-    systemValue !== undefined &&
-    (!('systemOnlyWinsWhenAtLeastAsStrict' in entry) ||
-      entry.strictness(systemValue) >= entry.strictness(candidate))
-  ) {
-    return { kept: false, reason: 'system-sets' };
+  if (systemValue !== undefined) {
+    if ('systemOnlyWinsWhenAtLeastAsStrict' in entry) {
+      const systemRank = entry.strictness(systemValue);
+      const candidateRank = entry.strictness(candidate);
+      if (systemRank === candidateRank) {
+        return { kept: false, reason: 'same' };
+      }
+      if (systemRank > candidateRank) {
+        return { kept: false, reason: 'system-sets' };
+      }
+    } else {
+      return { kept: false, reason: 'system-sets' };
+    }
   }
   const userValue = read(scopes.user);
   const systemDefaultsValue = read(scopes.systemDefaults);

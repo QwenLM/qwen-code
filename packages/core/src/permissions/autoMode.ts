@@ -29,8 +29,11 @@ export type { PermissionDeniedReason } from '../hooks/types.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { getToolCallRepeatKey } from '../tools/tool-call-repeat-key.js';
 import { resolveLspReadPaths } from '../tools/lsp-path.js';
-import { globPatternLeavesRoots } from '../tools/glob-native.js';
-import { getFileReadDefaultPermission } from '../tools/file-read-permission.js';
+import {
+  getFileReadDefaultPermission,
+  globPatternLeavesSearchRoots,
+  isPathWithinPosixWorkspace,
+} from '../tools/file-read-permission.js';
 import type {
   AnyToolInvocation,
   AutoModeFallbackConfirmation,
@@ -762,18 +765,35 @@ function isMcpToolCall(ctx: PermissionCheckContext): boolean {
   return ctx.mcpIdentity !== undefined || ctx.toolName.startsWith('mcp__');
 }
 
+function isWithinInvocationWorkspace(
+  ctx: PermissionCheckContext,
+  config: Config,
+  targetPath: string,
+): boolean {
+  return ctx.remoteWorkspaceRoot !== undefined
+    ? isPathWithinPosixWorkspace(targetPath, ctx.remoteWorkspaceRoot)
+    : config.getWorkspaceContext().isPathWithinWorkspace(targetPath);
+}
+
 function externalReadPaths({
   ctx,
   config,
   toolParams,
 }: EvaluateAutoModeInput): string[] {
   if (isMcpToolCall(ctx)) return [];
-  if (ctx.toolName === ToolNames.LSP)
+  if (ctx.toolName === ToolNames.LSP) {
+    if (ctx.remoteWorkspaceRoot !== undefined) {
+      return resolveLspReadPaths(toolParams, ctx.remoteWorkspaceRoot).filter(
+        (target) =>
+          !isPathWithinPosixWorkspace(target, ctx.remoteWorkspaceRoot!),
+      );
+    }
     return externalLspPaths(config, toolParams);
+  }
   if (
     ctx.filePath &&
     toolMatchesRuleToolName(ToolNames.READ_FILE, ctx.toolName) &&
-    !config.getWorkspaceContext().isPathWithinWorkspace(ctx.filePath)
+    !isWithinInvocationWorkspace(ctx, config, ctx.filePath)
   ) {
     return [ctx.filePath];
   }
@@ -847,7 +867,7 @@ export async function evaluateAutoMode(
       : undefined;
     if (
       filePath &&
-      !input.config.getWorkspaceContext().isPathWithinWorkspace(filePath) &&
+      !isWithinInvocationWorkspace(input.ctx, input.config, filePath) &&
       !(await input.hasSessionAccess?.(filePath))
     ) {
       return { via: 'fallback', reason: 'external_write' };
@@ -871,28 +891,34 @@ export async function evaluateAutoMode(
       input.ctx.toolName === ToolNames.GLOB &&
       typeof globPattern === 'string'
     ) {
-      const hasExplicitPath =
-        typeof input.toolParams['path'] === 'string' &&
-        input.toolParams['path'].length > 0;
-      const targetDir = input.config.getTargetDir?.() ?? input.config.getCwd();
-      const fallbackRoot = input.ctx.filePath ?? targetDir;
-      const ctxMatchesTargetDir =
-        !input.ctx.filePath ||
-        (typeof targetDir === 'string' &&
-          path.resolve(input.ctx.filePath) === path.resolve(targetDir));
-      const workspaceDirs =
-        !hasExplicitPath && ctxMatchesTargetDir
-          ? (input.config.getWorkspaceContext?.()?.getDirectories?.() ?? [])
-          : [];
-      const globRoots =
-        workspaceDirs.length > 0
-          ? workspaceDirs
-          : fallbackRoot
-            ? [fallbackRoot]
-            : [];
+      const effectiveTargetDir =
+        input.ctx.remoteWorkspaceRoot ??
+        input.config.getTargetDir?.() ??
+        input.config.getCwd();
+      const rawPath =
+        typeof input.toolParams['path'] === 'string'
+          ? input.toolParams['path'].trim()
+          : '';
+      const explicitGlobPath =
+        rawPath !== ''
+          ? (input.ctx.filePath ?? rawPath)
+          : input.ctx.filePath &&
+              (!effectiveTargetDir ||
+                (input.ctx.remoteWorkspaceRoot !== undefined
+                  ? path.posix.resolve(input.ctx.filePath) !==
+                    path.posix.resolve(effectiveTargetDir)
+                  : path.resolve(input.ctx.filePath) !==
+                    path.resolve(effectiveTargetDir)))
+            ? input.ctx.filePath
+            : undefined;
       if (
-        globRoots.length === 0 ||
-        globPatternLeavesRoots(globPattern, globRoots)
+        (!effectiveTargetDir && !explicitGlobPath) ||
+        globPatternLeavesSearchRoots(
+          input.config,
+          globPattern,
+          explicitGlobPath,
+          input.ctx.remoteWorkspaceRoot,
+        )
       ) {
         return { via: 'fallback', reason: 'external_read' };
       }

@@ -301,7 +301,7 @@ export async function resolveRipgrep(
   return null;
 }
 
-function buildSanitizedRipgrepEnv(): NodeJS.ProcessEnv {
+export function buildSanitizedRipgrepEnv(): NodeJS.ProcessEnv {
   // Strip every case variant (for Windows env case-insensitivity) and pin
   // RIPGREP_CONFIG_PATH empty so user or repo ripgrep configs cannot inject
   // flags such as `--follow` or `--pre`.
