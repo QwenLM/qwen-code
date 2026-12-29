@@ -430,6 +430,20 @@ function isDaemonSessionPrActivity(
   );
 }
 
+function isValidDependencyHostname(hostname: string): boolean {
+  return (
+    hostname.length > 0 &&
+    hostname.length <= 253 &&
+    hostname
+      .split('.')
+      .every(
+        (label) =>
+          label.length <= 63 &&
+          /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label),
+      )
+  );
+}
+
 function dependencyUrl(value: unknown): string | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const { number, url } = value as Record<string, unknown>;
@@ -443,7 +457,10 @@ function dependencyUrl(value: unknown): string | undefined {
   )
     return undefined;
   try {
-    return new URL(url).href === url ? url.toLowerCase() : undefined;
+    const parsed = new URL(url);
+    if (parsed.href !== url || !isValidDependencyHostname(parsed.hostname))
+      return undefined;
+    return url.toLowerCase();
   } catch {
     return undefined;
   }

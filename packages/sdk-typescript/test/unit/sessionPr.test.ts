@@ -36,6 +36,8 @@ describe('isDaemonSessionPrInfo', () => {
       [valid],
       [{ ...ref, number: 2 }],
       [{ ...ref, url: ref.url + '?x' }],
+      [{ ...ref, url: 'https://github.com./a/b/pull/9517' }],
+      [{ ...ref, url: 'https://github..com/a/b/pull/9517' }],
       [null],
       'bad',
     ]) {

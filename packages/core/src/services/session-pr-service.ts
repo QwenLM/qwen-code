@@ -617,6 +617,20 @@ function isValidSessionPrCore(
   );
 }
 
+function isValidDependencyHostname(hostname: string): boolean {
+  return (
+    hostname.length > 0 &&
+    hostname.length <= 253 &&
+    hostname
+      .split('.')
+      .every(
+        (label) =>
+          label.length <= 63 &&
+          /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label),
+      )
+  );
+}
+
 function dependencyNumber(url: unknown): number | undefined {
   if (typeof url !== 'string' || url.length > SESSION_PR_URL_MAX_LENGTH)
     return undefined;
@@ -624,7 +638,9 @@ function dependencyNumber(url: unknown): number | undefined {
     /^https:\/\/[\w.-]+(?::\d+)?\/[\w.-]+\/[\w.-]+\/pull\/([1-9]\d*)$/.exec(
       url,
     );
-  if (!match || !URL.canParse(url) || new URL(url).href !== url) {
+  if (!match || !URL.canParse(url)) return undefined;
+  const parsed = new URL(url);
+  if (parsed.href !== url || !isValidDependencyHostname(parsed.hostname)) {
     return undefined;
   }
   const number = Number(match[1]);
