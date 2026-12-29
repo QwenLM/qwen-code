@@ -544,10 +544,20 @@ export function classifyPrTestScope(files, root) {
 
   // Core has consumers outside the manifest closure. Let the file selector
   // inspect every testable workspace, so a missing selection also runs them all.
+  // Scoped Markdown and web-shell E2E paths are already handled outside the
+  // workspace scope (mapped extra_tests, Playwright lane), so they must not
+  // veto Core's direct-source eligibility: one AGENTS.md edit beside a Core fix
+  // used to fail this check and hand back the full suites it just scoped.
+  const coreScopeEntries = codeFiles.filter(
+    (entry) =>
+      !entryPaths(entry).some(
+        (path) => isScopedMarkdownPath(path) || isWebShellE2ePath(path),
+      ),
+  );
   const reachesCore = closure.has('packages/core');
   if (
     reachesCore &&
-    (!codeFiles.every(isDirectCoreSourceChange) ||
+    (!coreScopeEntries.every(isDirectCoreSourceChange) ||
       !manifestsByDir.get('packages/core')?.scripts?.['test:ci'])
   ) {
     return { ...failClosed, run_ci_meta_tests: runCiMetaTests };

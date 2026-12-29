@@ -2769,6 +2769,18 @@ jobs:
               echo "::warning::helper tests failed once and the retry absorbed it; attempt-1 failures: $(grep -E '^not ok' "${RUNNER_TEMP}/helper-attempt1.log" | head -5 | paste -sd ';' -) — count this toward the #12772 helper-battery recurrence threshold"
           }
 
+      # The scoped-Markdown drift guards live in `pr-test-scope.test.mjs`, part
+      # of the battery above — which skips whenever `run_ci_meta_tests` is
+      # false, and a product PR adding or editing a test that reads AGENTS.md or
+      # settings.md is exactly the PR the classifier marks false. Run the suite
+      # on every full profile so an unmapped read reddens that PR instead of the
+      # merge push to main. The suite is dependency-free (node builtins plus
+      # repo modules) and costs about a second.
+      - name: 'Run test-scope drift guard'
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
+        timeout-minutes: 5
+        run: 'node --test --test-concurrency=1 .github/scripts/ci/pr-test-scope.test.mjs'
+
       # Only on a ci_meta_only change, whose build and unit-test shards skip:
       # run the scripts/tests suites that were edited or reference the changed
       # files (failing closed to all non-dist CI-meta suites if the base diff

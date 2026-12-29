@@ -589,6 +589,26 @@ describe('classifyPrTestScope', () => {
       skip_no_ak_integration: true,
       unit_test_only: false,
     });
+
+    // A scoped Markdown edit beside a direct Core source change keeps Core's
+    // file-selection scope. The Markdown path is handled outside the workspace
+    // scope, so it must not fail the Core direct-source check; since Core opens
+    // every testable workspace, the mapped load-rules.test.ts is subsumed by
+    // the full `packages/cli` suite rather than listed as an extra test.
+    assert.deepEqual(
+      classifyPrTestScope(
+        [mod('packages/core/src/leaf.ts'), mod('AGENTS.md')],
+        root,
+      ),
+      {
+        run_ci_meta_tests: false,
+        affected_workspaces: Object.keys(DEFAULT_FIXTURE_WORKSPACES).sort(),
+        extra_tests: [],
+        skip_unit_tests: false,
+        skip_no_ak_integration: false,
+        unit_test_only: false,
+      },
+    );
   });
 
   it('keeps TEST_READ_MARKDOWN_TARGETED_TESTS in sync with live repo disk-reading tests', () => {

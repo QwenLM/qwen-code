@@ -101,9 +101,14 @@ PR changes a single package or a few unit tests:
     `docs/users/configuration/settings.md` (`skip_unit_tests: true`,
     `skip_no_ak_integration: true`, running only the exact audited product
     Vitest files via `extra_tests`, with key-parity and repo-wide fs-read drift
-    guards in `pr-test-scope.test.mjs`, and keeping `run_ci_meta_tests: true`
+    guards in `pr-test-scope.test.mjs` run on every `full` PR by a dedicated
+    `lint_and_static` step — the helper battery that also carries that suite
+    skips when `run_ci_meta_tests` is false, which is exactly the product PR
+    that adds a new Markdown read — and keeping `run_ci_meta_tests: true`
     whenever any changed Markdown file is read by `HELPER_TESTS` or
-    `scripts/tests`).
+    `scripts/tests`). A scoped Markdown or web-shell E2E path beside a direct
+    `packages/core/src` change no longer fails Core's direct-source check, so
+    that pair keeps file selection instead of falling back to every suite.
     `skip_no_ak_integration` is also `true` for pure unit-test-only PRs or
     scoped closures that do not touch any package exercised by the no-AK
     integration suite.
