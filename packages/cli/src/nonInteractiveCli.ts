@@ -126,6 +126,10 @@ import {
   maxTurnsExceededMessage,
   handleBudgetExceededError,
 } from './utils/errors.js';
+import {
+  limitStdoutFlush,
+  setStdoutWallTimeLimit,
+} from './utils/flush-stdout.js';
 import { RunBudgetEnforcer } from './utils/runBudget.js';
 import {
   settleChatRecording,
@@ -1003,9 +1007,10 @@ export async function runNonInteractive(
     // SIGINT so the existing cancellation plumbing carries the abort;
     // `routeAbort` below interprets the reason so the user sees
     // "budget exceeded" instead of a generic "cancelled" envelope.
+    const maxWallTimeSeconds = config.getMaxWallTimeSeconds();
     const budgetEnforcer = new RunBudgetEnforcer(
       {
-        maxWallTimeSeconds: config.getMaxWallTimeSeconds(),
+        maxWallTimeSeconds,
         maxToolCalls: config.getMaxToolCalls(),
       },
       abortController,
@@ -1013,6 +1018,8 @@ export async function runNonInteractive(
     const stampBudgetAbort = () => {
       const exceeded = budgetEnforcer.getExceeded();
       if (!exceeded) return;
+      // A session goes on after a turn that has already sent its result.
+      if (!options.sessionTurn) limitStdoutFlush();
       endActiveInteraction('error', {
         errorMessage: exceeded.message,
         errorType: 'run_budget_exceeded',
@@ -1021,6 +1028,7 @@ export async function runNonInteractive(
     abortController.signal.addEventListener('abort', stampBudgetAbort, {
       once: true,
     });
+    if (!options.sessionTurn) setStdoutWallTimeLimit(maxWallTimeSeconds);
     budgetEnforcer.start();
 
     /**
@@ -1235,6 +1243,7 @@ export async function runNonInteractive(
     // Setup signal handlers for graceful shutdown
     const shutdownHandler = (signal: NodeJS.Signals) => {
       debugLogger.debug('[runNonInteractive] Shutdown signal received');
+      limitStdoutFlush();
       if (!abortController.signal.aborted) {
         receivedSigterm = signal === 'SIGTERM';
       }

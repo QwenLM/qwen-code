@@ -342,6 +342,7 @@ export function managedLocalJavaEnvironment(
     SERVER_ADDRESS: '127.0.0.1',
     SERVER_PORT: String(state.javaPort),
     QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY: directory,
+    QWEN_MANAGED_AGENT_LOCAL_TENANT_ID: resolveManagedLocalTenantId(state),
     QWEN_MANAGED_AGENT_AUTH_MODE: 'signed',
     QWEN_MANAGED_AGENT_AUTH_SIGNING_KEY: state.signingKey,
     QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER: '',
