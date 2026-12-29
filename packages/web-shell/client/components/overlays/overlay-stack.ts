@@ -116,8 +116,8 @@ function maskImeEscapeForRadix(event: KeyboardEvent): void {
   });
   // Guarantee restoration and listener cleanup even if an earlier capture
   // listener aborts propagation with stopPropagation / stopImmediatePropagation.
-  // A microtask checkpoint can run between window and document capture listeners
-  // in browsers, so defer the fallback to the next macrotask.
+  // Defer the fallback to the next macrotask as defensive ordering so the window
+  // to document capture path is not restored between capture phases.
   setTimeout(restore, 0);
 }
 

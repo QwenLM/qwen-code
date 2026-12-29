@@ -203,7 +203,11 @@ it('stops the open detail draft timer after a question expires', async () => {
   await open();
   const set = vi.spyOn(globalThis, 'setTimeout');
   try {
-    const beforeDraft = set.mock.calls.length;
+    const longTimers = () =>
+      set.mock.calls.filter(
+        ([, delay]) => typeof delay === 'number' && delay > 1000,
+      ).length;
+    const beforeDraft = longTimers();
     await press('Other answer');
     const input = document.querySelector<
       HTMLInputElement | HTMLTextAreaElement
@@ -217,7 +221,7 @@ it('stops the open detail draft timer after a question expires', async () => {
       )?.set?.call(input, 'draft text');
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    expect(set.mock.calls.length).toBeGreaterThan(beforeDraft);
+    expect(longTimers()).toBeGreaterThan(beforeDraft);
     await act(async () => {
       vi.advanceTimersByTime(action.expiresAt - Date.now() + 10);
     });
@@ -266,7 +270,11 @@ it('stops the parent draft expiry timer after the detail closes', async () => {
   await open();
   const set = vi.spyOn(globalThis, 'setTimeout');
   try {
-    const beforeDraft = set.mock.calls.length;
+    const longTimers = () =>
+      set.mock.calls.filter(
+        ([, delay]) => typeof delay === 'number' && delay > 1000,
+      ).length;
+    const beforeDraft = longTimers();
     await press('Other answer');
     const input = document.querySelector<
       HTMLInputElement | HTMLTextAreaElement
@@ -280,7 +288,7 @@ it('stops the parent draft expiry timer after the detail closes', async () => {
       )?.set?.call(input, 'draft text');
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    expect(set.mock.calls.length).toBeGreaterThan(beforeDraft);
+    expect(longTimers()).toBeGreaterThan(beforeDraft);
     await press('back');
     await click('[data-web-shell-managed-pending-open]');
     expect(document.body.textContent).toContain('draft text');
