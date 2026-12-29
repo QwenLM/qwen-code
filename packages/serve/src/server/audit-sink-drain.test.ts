@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -20,6 +20,9 @@ const state = vi.hoisted(() => ({
   mkdirCalls: 0,
   onMkdir: undefined as (() => void) | undefined,
   releaseMkdir: undefined as (() => Promise<void>) | undefined,
+  stallLstatPath: undefined as string | undefined,
+  onLstat: undefined as (() => void) | undefined,
+  releaseLstat: undefined as (() => Promise<unknown>) | undefined,
 }));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -47,6 +50,15 @@ vi.mock('node:fs/promises', async (importOriginal) => {
           );
       });
     },
+    lstat: ((path: string) => {
+      if (state.stallLstatPath === path) {
+        state.onLstat?.();
+        return new Promise((resolve, reject) => {
+          state.releaseLstat = () => actual.lstat(path).then(resolve, reject);
+        });
+      }
+      return actual.lstat(path);
+    }) as typeof actual.lstat,
   };
 });
 
@@ -74,6 +86,9 @@ afterEach(() => {
   state.mkdirCalls = 0;
   state.onMkdir = undefined;
   state.releaseMkdir = undefined;
+  state.stallLstatPath = undefined;
+  state.onLstat = undefined;
+  state.releaseLstat = undefined;
   vi.useRealTimers();
 });
 
@@ -243,6 +258,47 @@ it('does not create the fallback run directory when close abandons a sink still 
     expect(state.mkdirCalls).toBe(1);
     expect(state.openCalls).toBe(0);
     expect(await readdir(join(directory, 'daemon', 'audits'))).toEqual([]);
+    expect(sink.getStatus().droppedRecords).toBe(1);
+  } finally {
+    vi.useRealTimers();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('does not start a child mkdir when close abandons a sink during the child lstat', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'audit-sink-lstat-init-'));
+  try {
+    const auditsDir = join(directory, 'daemon', 'audits');
+    await mkdir(auditsDir, { recursive: true });
+    state.mkdirCalls = 0;
+    state.stallLstatPath = join(auditsDir, 'run-abc');
+    const lstatReached = new Promise<void>((resolve) => {
+      state.onLstat = resolve;
+    });
+    const stderr = vi.fn();
+    const sink = createAccessAuditSink(
+      join(directory, 'daemon', 'runs', 'run-abc', 'daemon.log'),
+      { stderr },
+    );
+    sink.write(record);
+    await lstatReached;
+
+    vi.useFakeTimers();
+    const closing = sink.close();
+    await vi.advanceTimersByTimeAsync(250);
+    await closing;
+    expect(sink.getStatus().droppedRecords).toBe(1);
+    expect(stderr).toHaveBeenCalledOnce();
+    expect(stderr).toHaveBeenCalledWith(
+      expect.stringContaining('close timed out; dropped 1 records'),
+    );
+
+    vi.useRealTimers();
+    await state.releaseLstat?.();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(state.mkdirCalls).toBe(0);
+    expect(state.openCalls).toBe(0);
+    expect(await readdir(auditsDir)).toEqual([]);
     expect(sink.getStatus().droppedRecords).toBe(1);
   } finally {
     vi.useRealTimers();

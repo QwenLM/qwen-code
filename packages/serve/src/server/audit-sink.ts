@@ -29,21 +29,28 @@ async function checkFile(path: string) {
   return stat;
 }
 
-async function ensureRealDirectory(path: string): Promise<void> {
+async function ensureRealDirectory(
+  path: string,
+  stopped: () => boolean,
+): Promise<boolean> {
+  if (stopped()) return false;
   try {
     const existing = await lstat(path);
     if (!existing.isDirectory() || existing.isSymbolicLink()) {
       throw new Error(`${path} is not a real directory`);
     }
-    return;
+    return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
+  if (stopped()) return false;
   await mkdir(path, { recursive: true, mode: 0o700 });
+  if (stopped()) return false;
   const created = await lstat(path);
   if (!created.isDirectory() || created.isSymbolicLink()) {
     throw new Error(`${path} is not a real directory`);
   }
+  return true;
 }
 
 async function append(path: string, line: string, bytes: number) {
@@ -188,10 +195,15 @@ export function createAccessAuditSink(
       try {
         if (!initialized) {
           if (basename(dirname(directory)) === 'audits') {
-            await ensureRealDirectory(dirname(directory));
-            if (abandoned) return;
+            if (
+              !(await ensureRealDirectory(dirname(directory), () => abandoned))
+            ) {
+              return;
+            }
           }
-          await ensureRealDirectory(directory);
+          if (!(await ensureRealDirectory(directory, () => abandoned))) {
+            return;
+          }
           initialized = true;
         }
         if (abandoned) return;
