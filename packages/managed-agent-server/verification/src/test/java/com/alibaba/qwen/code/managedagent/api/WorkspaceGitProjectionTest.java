@@ -13,8 +13,8 @@ import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
-import java.util.Arrays;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -89,6 +89,11 @@ class WorkspaceGitProjectionTest {
         assertThat(json.valueToTree(WorkspaceGitCapabilities.project(capabilities, "actor", session, tree)).has("gitOperations")).isFalse();
         when(capabilities.session("tenant", "actor", tree)).thenReturn(Arrays.asList("refs", "switchBranch", "refs", null));
         assertThat(WorkspaceGitCapabilities.project(capabilities, "actor", session, tree).gitOperations()).containsExactly("refs");
+        when(capabilities.workspace("tenant", "actor", "ws", "src")).thenThrow(new IllegalStateException("provider down"));
+        assertThat(json.valueToTree(controller.webShellGet(tenant, request).getBody()).has("gitOperations")).isFalse();
+        when(capabilities.session("tenant", "actor", tree)).thenThrow(new IllegalStateException("provider down"));
+        assertThat(json.valueToTree(WorkspaceGitCapabilities.project(capabilities, "actor", session, tree)).has("gitOperations")).isFalse();
+        assertThat(tree.withGitOperations(null).gitOperations()).isEmpty();
     }
 
     @Test

@@ -33,6 +33,10 @@ public interface WorkspaceGitCapabilities {
                 || !binding.getCwdRelative().equals(tree.cwdRelative())) {
             return clean;
         }
-        return clean.withGitOperations(sanitize(capabilities.session(session.tenantId(), actor, clean)));
+        try {
+            return clean.withGitOperations(sanitize(capabilities.session(session.tenantId(), actor, clean)));
+        } catch (RuntimeException exception) {
+            return clean;
+        }
     }
 }

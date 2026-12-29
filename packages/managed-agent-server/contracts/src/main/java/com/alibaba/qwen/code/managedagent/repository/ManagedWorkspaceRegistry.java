@@ -91,6 +91,10 @@ public interface ManagedWorkspaceRegistry {
     public record WorkspaceSummary(String workspaceId, String displayName,
             String state, boolean canCreateSession, String defaultCwdRelative, boolean canSelectDirectory,
             @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> gitOperations) {
+        public WorkspaceSummary {
+            gitOperations = gitOperations == null ? List.of() : List.copyOf(gitOperations);
+        }
+
         public WorkspaceSummary(String workspaceId, String displayName, String state, boolean canCreateSession,
                 String defaultCwdRelative, boolean canSelectDirectory) {
             this(workspaceId, displayName, state, canCreateSession, defaultCwdRelative, canSelectDirectory, List.of());
