@@ -485,6 +485,11 @@ describe('InboxScheduler', () => {
     rerender(renderSchedulerWith(snapshot({ reason: 'failed' })));
     expect(await screen.findByText("Couldn't load decisions.")).toBeTruthy();
     expect(screen.getByTestId('event-inbox-scheduler-retry')).toBeTruthy();
+    expect(
+      screen
+        .getByTestId('event-inbox-scheduler-list')
+        .contains(screen.getByTestId('event-inbox-scheduler-retry')),
+    ).toBe(false);
     expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
     expect(screen.queryByTestId('event-inbox-scheduler-list-retry')).toBeNull();
     expect(
@@ -492,6 +497,18 @@ describe('InboxScheduler', () => {
     ).toBeNull();
     fireEvent.click(screen.getByTestId('event-inbox-scheduler-retry'));
     expect(revalidate).toHaveBeenCalledTimes(1);
+    rerender(renderSchedulerWith(snapshot({ reason: 'off' })));
+    expect(await screen.findByText('Decisions are unavailable.')).toBeTruthy();
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId('event-inbox-scheduler-list-retry'),
+      ).toBeNull();
+      expect(
+        screen.queryByText(
+          'Request failed. Refresh to check the current state.',
+        ),
+      ).toBeNull();
+    });
     rerender(
       renderSchedulerWith(
         snapshot({ cases: [awaiting], available: true, reason: undefined }),
@@ -591,26 +608,77 @@ describe('InboxScheduler', () => {
     expect(screen.getByTestId('event-inbox-scheduler-retry')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
     expect(screen.queryByTestId('event-inbox-scheduler-list-retry')).toBeNull();
+    expect(screen.getByText('Settings saved')).toBeTruthy();
     expect(
       screen.queryByText('Request failed. Refresh to check the current state.'),
     ).toBeNull();
     const statusCalls = getInboxAgentStatus.mock.calls.length;
     fireEvent.click(screen.getByTestId('event-inbox-scheduler-retry'));
     expect(revalidate).toHaveBeenCalledTimes(1);
-    await waitFor(() =>
-      expect(getInboxAgentStatus.mock.calls.length).toBeGreaterThan(
-        statusCalls,
-      ),
-    );
+    expect(getInboxAgentStatus).toHaveBeenCalledTimes(statusCalls);
     rerender(renderSchedulerWith(snapshot({ cases: [awaiting] })));
     expect(
       await screen.findByRole('button', { name: /Awaiting case/ }),
     ).toBeTruthy();
+    expect(screen.getByText('Settings saved')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(screen.queryByText("Couldn't load decisions.")).toBeNull();
     expect(
       screen.queryByText('Request failed. Refresh to check the current state.'),
     ).toBeNull();
+  });
+
+  it('clears a failed refresh notice when the snapshot retry recovers', async () => {
+    const awaiting = makeCase({ id: 'awaiting', title: 'Awaiting case' });
+    const { client, getInboxAgentStatus } = makeClient([]);
+    const refresh = vi.fn();
+    const revalidate = vi.fn();
+    const onOpen = vi.fn();
+    const onEvents = vi.fn();
+    const snapshot = (
+      over: Partial<InboxDecisionSnapshot> = {},
+    ): InboxDecisionSnapshot => ({
+      cases: [],
+      available: true,
+      reason: 'failed',
+      refresh,
+      revalidate,
+      ...over,
+    });
+    const renderSchedulerWith = (decisions: InboxDecisionSnapshot) => (
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={decisions}
+          open
+          onOpen={onOpen}
+          onEvents={onEvents}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(renderSchedulerWith(snapshot()));
+    await waitFor(() => expect(button('Refresh').disabled).toBe(false));
+    getInboxAgentStatus.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(button('Refresh'));
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByTestId('event-inbox-scheduler-retry')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('event-inbox-scheduler-retry'));
+    expect(revalidate).toHaveBeenCalledTimes(1);
+    rerender(
+      renderSchedulerWith(snapshot({ cases: [awaiting], reason: undefined })),
+    );
+    expect(
+      await screen.findByRole('button', { name: /Awaiting case/ }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText('Request failed. Refresh to check the current state.'),
+    ).toBeNull();
+    expect(screen.queryByText("Couldn't load decisions.")).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
   });
 
   it('clears a failed In progress notice when switching back to a healthy decision snapshot', async () => {
@@ -651,6 +719,71 @@ describe('InboxScheduler', () => {
     );
     expect(screen.getByRole('button', { name: /Awaiting case/ })).toBeTruthy();
     expect(snapshot.revalidate).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears a fallback page when the decision snapshot becomes available', async () => {
+    const returning = makeCase({ id: 'returning', title: 'Returning case' });
+    const { client } = makeClient([returning]);
+    const refresh = vi.fn();
+    const revalidate = vi.fn();
+    const onOpen = vi.fn();
+    const onEvents = vi.fn();
+    const snapshot = (
+      over: Partial<InboxDecisionSnapshot> = {},
+    ): InboxDecisionSnapshot => ({
+      cases: [],
+      available: false,
+      reason: 'off',
+      refresh,
+      revalidate,
+      ...over,
+    });
+    const renderSchedulerWith = (decisions: InboxDecisionSnapshot) => (
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          decisions={decisions}
+          open
+          onOpen={onOpen}
+          onEvents={onEvents}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(renderSchedulerWith(snapshot()));
+    expect(
+      await screen.findByRole('button', { name: /Returning case/ }),
+    ).toBeTruthy();
+    rerender(
+      renderSchedulerWith(snapshot({ available: true, reason: undefined })),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: /Returning case/ }),
+      ).toBeNull(),
+    );
+    rerender(
+      renderSchedulerWith(snapshot({ available: true, reason: 'failed' })),
+    );
+    expect(await screen.findByText("Couldn't load decisions.")).toBeTruthy();
+    expect(screen.getByTestId('event-inbox-scheduler-retry')).toBeTruthy();
+  });
+
+  it('reports one request failure when initial status and decision list both fail', async () => {
+    const { client, getInboxAgentStatus, listInboxCases } = makeClient([]);
+    getInboxAgentStatus.mockRejectedValue(new Error('offline'));
+    listInboxCases.mockRejectedValue(new Error('offline'));
+    renderScheduler(client);
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getAllByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toHaveLength(1);
+    expect(screen.queryByTestId('event-inbox-scheduler-list-retry')).toBeNull();
   });
 
   it('does not show another bucket page after the decision snapshot becomes unavailable', async () => {

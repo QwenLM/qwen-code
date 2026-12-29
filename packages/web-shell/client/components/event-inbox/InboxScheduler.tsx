@@ -108,7 +108,20 @@ const buckets = {
 export type Bucket = keyof typeof buckets;
 type Filter = Bucket | DaemonInboxCase['state'];
 type SchedulerTab = 'cases' | 'settings' | 'learning';
-type ListError = 'decision-list' | 'request';
+type ListError = 'decision-list' | 'status' | 'detail' | 'request';
+type LoadErrorSource = 'status' | 'detail';
+const loadErrorSources = new WeakMap<object, LoadErrorSource>();
+function tagLoadError(error: unknown, source: LoadErrorSource) {
+  if (typeof error === 'object' && error !== null) {
+    loadErrorSources.set(error, source);
+  }
+  return error;
+}
+function loadErrorSource(error: unknown): LoadErrorSource | undefined {
+  return typeof error === 'object' && error !== null
+    ? loadErrorSources.get(error)
+    : undefined;
+}
 
 async function readPage(
   client: DaemonClient,
@@ -486,7 +499,7 @@ export function InboxScheduler({
   const showListError =
     listError !== null &&
     !snapshotFailureVisible &&
-    (listError === 'request' || !snapshotOwnsDecisionList);
+    (listError !== 'decision-list' || !snapshotOwnsDecisionList);
 
   useEffect(() => {
     if (resolvedWakes.length) {
@@ -550,14 +563,14 @@ export function InboxScheduler({
   }, [entry, open, tab, notice, busy, view?.revision]);
 
   useEffect(() => {
-    if (
-      listError === 'decision-list' &&
-      onSnapshotView &&
-      decisions?.available
-    ) {
+    if (listError === 'decision-list' && snapshotOwnsDecisionList) {
       setListError(null);
     }
-  }, [listError, onSnapshotView, decisions?.available]);
+  }, [listError, snapshotOwnsDecisionList]);
+
+  useEffect(() => {
+    if (useSnapshotDecisions && page !== undefined) setPage(undefined);
+  }, [useSnapshotDecisions, page]);
 
   useEffect(() => {
     onSelectedCaseChange?.(open && tab === 'cases' ? detail?.case : undefined);
@@ -661,13 +674,16 @@ export function InboxScheduler({
         await probeLearning(signal);
         return;
       }
+      let decisionListFailed = false;
       const [stats, cases] = await Promise.all([
-        client.getInboxAgentStatus(signal),
+        client.getInboxAgentStatus(signal).catch((error) => {
+          throw tagLoadError(error, 'status');
+        }),
         useSnapshot
           ? Promise.resolve(undefined)
           : readPage(client, signal, state).catch((error) => {
               if (state !== 'decisions' || signal.aborted) throw error;
-              setListError('decision-list');
+              decisionListFailed = true;
               return undefined;
             }),
         probeLearning(signal),
@@ -676,10 +692,16 @@ export function InboxScheduler({
       if (discover && (stats.mode !== 'off' || snapshot.unavailableModels))
         onOpen(true);
       setStatus(stats);
-      if (cases) setPage(cases);
+      if (cases && !(state === 'decisions' && decisionsRef.current?.available))
+        setPage(cases);
       if (selected && selection !== null) {
         if (snapshot.settings.workspaceIds.includes(selected.workspaceId)) {
-          const next = await client.getInboxCase(selected.id, signal);
+          let next: DaemonInboxCaseDetail;
+          try {
+            next = await client.getInboxCase(selected.id, signal);
+          } catch (error) {
+            throw tagLoadError(error, 'detail');
+          }
           if (!signal.aborted && activeSelectionRef.current === selection) {
             syncInboxDecisionCase(client, next.case);
             setStaleDetail(false);
@@ -691,6 +713,7 @@ export function InboxScheduler({
           setStaleDetail(false);
         }
       }
+      if (decisionListFailed && !signal.aborted) setListError('decision-list');
     },
     [client, onOpen, closeDetail, probeLearning],
   );
@@ -742,12 +765,14 @@ export function InboxScheduler({
       reloadOnConflict = true,
       conflictNotice = 'conflict',
       refreshDecisions = reloadOnError,
+      preserveNotice = false,
       isCurrent,
     }: {
       reloadOnError?: boolean;
       reloadOnConflict?: boolean;
       conflictNotice?: string;
       refreshDecisions?: boolean;
+      preserveNotice?: boolean;
       isCurrent?: () => boolean;
     } = {},
   ) {
@@ -756,7 +781,11 @@ export function InboxScheduler({
     controller.current = request;
     const { signal } = request;
     setBusy(true);
-    setNotice('');
+    if (preserveNotice) {
+      setNotice((current) => (current === 'failed' ? '' : current));
+    } else {
+      setNotice('');
+    }
     setPreview(undefined);
     try {
       await operation(signal);
@@ -808,10 +837,10 @@ export function InboxScheduler({
         setNotice('saved');
         try {
           await load(signal, filter, item, false, saved);
-        } catch {
+        } catch (error) {
           if (!signal.aborted) {
             setNotice('saved');
-            setListError('request');
+            setListError(loadErrorSource(error) ?? 'request');
           }
         }
       },
@@ -820,19 +849,49 @@ export function InboxScheduler({
   }
 
   function retryList() {
-    void run(async (signal) => {
-      try {
-        await load(signal, filter, item);
-      } catch {
-        if (!signal.aborted) setListError('request');
-      }
-    });
+    void run(
+      async (signal) => {
+        try {
+          await load(signal, filter, item);
+        } catch (error) {
+          if (!signal.aborted) {
+            setListError(loadErrorSource(error) ?? 'request');
+          }
+        }
+      },
+      { preserveNotice: true },
+    );
   }
 
   function retryDecisions() {
-    if (onRetryDecisions) onRetryDecisions();
-    else decisions?.revalidate();
-    if (listError === 'request') retryList();
+    setNotice((current) => (current === 'failed' ? '' : current));
+    if (
+      listError === null ||
+      listError === 'decision-list' ||
+      listError === 'status'
+    ) {
+      if (listError === 'status') setListError(null);
+      if (onRetryDecisions) onRetryDecisions();
+      else decisions?.revalidate();
+      return;
+    }
+    void run(
+      async (signal) => {
+        try {
+          await load(signal, filter, item);
+        } catch (error) {
+          if (!signal.aborted) {
+            setListError(loadErrorSource(error) ?? 'request');
+            return;
+          }
+        }
+        if (!signal.aborted) {
+          if (onRetryDecisions) onRetryDecisions();
+          else decisions?.revalidate();
+        }
+      },
+      { preserveNotice: true },
+    );
   }
 
   function decide(choice: DaemonInboxCaseChoice['choice'], sessionId?: string) {
@@ -994,20 +1053,6 @@ export function InboxScheduler({
     <div className="space-y-2" data-testid="event-inbox-scheduler-list">
       {groups.length === 0 && hasListResult && !snapshotFailed && (
         <p>{filter === bucket ? t('eventInbox.home.empty') : label('empty')}</p>
-      )}
-      {groups.length === 0 && snapshotFailed && (
-        <div className="space-y-1" role="alert">
-          <p>{t('eventInbox.home.loadFailed')}</p>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            data-testid="event-inbox-scheduler-retry"
-            onClick={retryDecisions}
-          >
-            {label('retry')}
-          </Button>
-        </div>
       )}
       {groups.length === 0 && snapshotBlocked && (
         <p role="status">{t('eventInbox.home.unavailable')}</p>
@@ -1541,6 +1586,20 @@ export function InboxScheduler({
                     <option value={bucket}>{t('eventInbox.filter.all')}</option>
                   </select>
                 </details>
+              )}
+              {snapshotFailureVisible && (
+                <div className="shrink-0 space-y-1" role="alert">
+                  <p>{t('eventInbox.home.loadFailed')}</p>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    data-testid="event-inbox-scheduler-retry"
+                    onClick={retryDecisions}
+                  >
+                    {label('retry')}
+                  </Button>
+                </div>
               )}
               {showListError && (
                 <div className="shrink-0 space-y-1" role="alert">
