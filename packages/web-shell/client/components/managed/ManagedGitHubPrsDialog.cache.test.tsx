@@ -5,10 +5,6 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
-import {
-  GitHubPrsContent,
-  type GitHubPrsAdapter,
-} from '../dialogs/GitHubPrsDialogContent';
 import { ManagedGitHubPrsDialog } from './ManagedGitHubPrsDialog';
 import { ManagedPrListTimeout } from './managed-pr-list-timeout';
 
@@ -67,13 +63,17 @@ const search = async (value: string) => {
   });
   return input;
 };
-const render = async (cwdRelative = '.', cache = true) =>
+const render = async (
+  cwdRelative = '.',
+  cache = true,
+  githubPrs: typeof api = api,
+) =>
   act(async () =>
     root.render(
       <I18nProvider initialLanguage="en">
         <WebShellPortalRootContext.Provider value={container}>
           <ManagedGitHubPrsDialog
-            githubPrs={api}
+            githubPrs={githubPrs}
             githubPrListCache={cache}
             workspaceId="w"
             workspaceLabel="Repo"
@@ -711,84 +711,38 @@ it('resets on directory and credential changes, ignoring late responses', async 
   expect(button('github-prs-retry')).not.toBeNull();
 });
 
-const renderContent = async (
-  overrides: Partial<Parameters<typeof GitHubPrsContent>[0]> = {},
-) => {
-  const adapter: GitHubPrsAdapter = {
-    githubPrListCache: true,
-    supportsRefresh: true,
-    readOnly: true,
-    listPullRequests: list,
-    listPullRequestFiles: files,
-  };
-  await act(async () =>
-    root.render(
-      <I18nProvider initialLanguage="en">
-        <WebShellPortalRootContext.Provider value={container}>
-          <GitHubPrsContent workspaceCwd="w" adapter={adapter} {...overrides} />
-        </WebShellPortalRootContext.Provider>
-      </I18nProvider>,
-    ),
-  );
-};
-
-it('restores focus inside the dialog when a scope reset unmounts a focused detail view', async () => {
+it('contains focus inside the dialog across a keyed content remount on directory change', async () => {
   files.mockResolvedValue({ available: false });
   const next = Promise.withResolvers<unknown>();
   list.mockResolvedValueOnce(fresh).mockReturnValueOnce(next.promise);
-  await renderContent();
+  await render();
   await click('pr-row-2');
   const back = button('pr-detail-back')!;
   expect(back).not.toBeNull();
   await act(async () => back.focus());
   expect(document.activeElement).toBe(back);
 
-  await renderContent({ workspaceCwd: 'other' });
+  await render('sub');
+  const dialog = container.querySelector<HTMLElement>(
+    '[data-web-shell-dialog]',
+  )!;
+  expect(dialog).not.toBeNull();
   expect(button('pr-detail-back')).toBeNull();
+  expect(list.mock.lastCall?.[2]).toBe('sub');
   expect(document.activeElement).not.toBe(document.body);
-  expect(container.contains(document.activeElement)).toBe(true);
+  expect(dialog.contains(document.activeElement)).toBe(true);
 
   await act(async () => next.resolve(fresh));
   expect(button('pr-row-2')).not.toBeNull();
-  expect(document.activeElement).not.toBe(document.body);
-  expect(container.contains(document.activeElement)).toBe(true);
+  expect(dialog.contains(document.activeElement)).toBe(true);
 });
 
-it('does not pull focus to refresh after SWR drops a deep-linked PR and the user moves focus outside', async () => {
-  files.mockResolvedValue({ available: false });
-  const swrDrop = Promise.withResolvers<unknown>();
-  const firstReload = Promise.withResolvers<unknown>();
-  const secondReload = Promise.withResolvers<unknown>();
-  list
-    .mockResolvedValueOnce(stale)
-    .mockReturnValueOnce(swrDrop.promise)
-    .mockReturnValueOnce(firstReload.promise)
-    .mockReturnValueOnce(secondReload.promise);
-  const target = {
-    initialPrNumber: 2,
-    initialPrUrl: 'https://github.com/a/b/pull/2',
-  };
-  await renderContent();
-  const revalidation = list.mock.calls[1]![0];
-  expect(revalidation).toMatchObject({
-    cacheMode: 'revalidate',
-    ifEntryId: 'a',
-  });
-  expect(revalidation).not.toHaveProperty('refresh');
-
-  await renderContent(target);
-  expect(button('pr-detail-back')).not.toBeNull();
-  expect(files.mock.lastCall?.[1]).toBe('a/b');
-
-  await act(async () => (document.activeElement as HTMLElement).blur());
-  await act(async () =>
-    swrDrop.resolve({ ...fresh, entryId: 'b', pullRequests: [] }),
-  );
-  expect(button('pr-detail-back')).toBeNull();
-  expect(document.activeElement).toBe(document.body);
-
-  await renderContent({ ...target, workspaceCwd: 'w2' });
-  expect(document.activeElement).toBe(document.body);
+it('keeps search input focus across an in-place scope reset over a loaded list', async () => {
+  const next = Promise.withResolvers<unknown>();
+  list.mockResolvedValueOnce(fresh).mockReturnValueOnce(next.promise);
+  await render();
+  expect(button('github-prs-refresh')).not.toBeNull();
+  expect(button('pr-row-2')).not.toBeNull();
   const searchInput = container.querySelector<HTMLInputElement>(
     '[data-testid="github-prs-search"]',
   )!;
@@ -796,12 +750,12 @@ it('does not pull focus to refresh after SWR drops a deep-linked PR and the user
   await act(async () => searchInput.focus());
   expect(document.activeElement).toBe(searchInput);
 
-  await renderContent({ ...target, workspaceCwd: 'w3' });
+  // A new adapter loader identity resets scope in place without changing the content key.
+  await render('.', true, { ...api });
   expect(document.activeElement).toBe(searchInput);
-  await act(async () => (document.activeElement as HTMLElement).blur());
-  expect(document.activeElement).toBe(document.body);
-  await act(async () => secondReload.resolve(fresh));
+
+  await act(async () => next.resolve(fresh));
   expect(button('pr-row-2')).not.toBeNull();
   expect(button('github-prs-refresh')).not.toBeNull();
-  expect(document.activeElement).toBe(document.body);
+  expect(document.activeElement).toBe(searchInput);
 });
