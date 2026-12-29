@@ -121,8 +121,9 @@ attempts. Invalid inputs remain rejected and the 64-attempt limit remains.
 Sessions without tool middleware retain their existing scheduler, parallelism
 and validation diagnostic behavior.
 
-If Mod initialization fails in an interactive terminal, the error remains visible
-and the input stays available for the built-in `/help` and `/quit` commands.
+A Mod that [does not load](#mods-that-do-not-load) leaves the others running. If
+Mod initialization fails as a whole in an interactive terminal, the error remains
+visible and the input stays available for the built-in `/help` and `/quit` commands.
 Other commands and model requests remain blocked; fix the Mod configuration and
 restart the session. File or plugin commands named `help` or `quit` do not gain
 this recovery exception.
@@ -152,8 +153,9 @@ for other sites, nor
 `prompt.submit`, `tool.call` or `tool.check` yet, so hooks on them are skipped
 with the diagnostic described in
 [Middleware and recovery](#middleware-and-recovery). `$.prompt.submit` drops its prompt, and
-Mod commands are not offered. If the Mods fail to load, the session refuses each
-prompt with the reason; fix the Mod configuration and start a new session.
+Mod commands are not offered. A Mod that [does not load](#mods-that-do-not-load)
+is reported and left out. If Mod initialization fails as a whole, the session
+refuses each prompt with the reason; fix the cause and start a new session.
 
 Transcript logs, `turn.complete` notes and load diagnostics reach the client as
 the ACP extension notification `qwen/notify/session/mod-log`, with params
@@ -233,13 +235,13 @@ but never runs, so the rest of the Mod keeps working. At startup each plugin
 reports its skipped patterns once, where transcript logs appear:
 `Hooks for unsupported events will not run: prompt.fill, ui.render`. A skipped
 hook never runs, including a guard and its `.catch`. Names that Claude Code does
-not define, such as `tool.calls`, still reject initialization. A prefix that
+not define, such as `tool.calls`, still keep the Mod from loading. A prefix that
 covers a supported event, such as `prompt.*` or `*`, is not skipped: it hears
 that event.
 
 To refuse such a plugin instead, set its `unsupportedEvents` to `"reject"` in user
-or system settings. Initialization then fails if the plugin registers any skipped
-pattern:
+or system settings. The plugin then [does not load](#mods-that-do-not-load) if it
+registers any skipped pattern:
 
 ```json
 {
@@ -392,7 +394,7 @@ Use `name@marketplace` for marketplace installations; local installations accept
 Mod options. Workspace settings cannot select a dialect. `"native"` is the
 default and explicitly restores the original view. This setting is separate
 from `options` passed to `register` and does not require a `userConfig` declaration.
-Unsupported dialect values fail initialization before any Mod starts.
+A plugin with an unsupported dialect value [does not load](#mods-that-do-not-load).
 
 | Native tool         | Claude name | Fields available to the Mod                            |
 | ------------------- | ----------- | ------------------------------------------------------ |
@@ -579,10 +581,8 @@ can take longer. Restart the CLI to reload a terminated Mod worker.
 There are at most 32 Mod environments, 64 registered commands, 128 registrations
 per plugin, and 4,096 root/API event chains per root call. Passing through another
 plugin does not consume an extra event. Each environment has a 64 MiB
-memory limit. Logs and message payloads are also bounded. Registration, compilation
-and configuration failures still reject initialization, apart from the skipped
-hooks described above; ordinary hook failure can recover without resetting module
-state. Guest promise jobs run only while a host request is active, including its
+memory limit. Logs and message payloads are also bounded. Ordinary hook failure can
+recover without resetting module state. Guest promise jobs run only while a host request is active, including its
 queued notification drain.
 
 Mods do not run in managed/SSH, sandbox or session-agent entry points in
@@ -594,6 +594,16 @@ Native Qwen extensions with an absolute or external hooks manifest path continue
 to use only the classic hook loader. Claude hooks paths that conversion already
 ignores because they are absolute or outside the extension are also skipped by
 Mod discovery. Mod manifests must be relative paths inside the extension.
+
+### Mods that do not load
+
+A Mod does not load when its source cannot be read or compiled, its module or
+`register` throws or takes longer than 10 seconds, it registers an invalid hook,
+its options or operator settings are invalid, or a dependency is missing,
+incompatible, cyclic or did not load itself. Qwen Code then treats that Mod as not
+installed: none of its hooks run, **including guards**, and the other Mods and the
+session continue. At startup it reports each one where transcript logs appear:
+`This Mod did not load: <reason>`. Fix the cause and restart to load it.
 
 ## Session facts and clock
 
