@@ -26,8 +26,6 @@ import {
 
 export const MAX_ALLOWED_CORE_SCC_SIZE = 6;
 
-const TEST_FILE_RE = /\.(test|spec)\.[cm]?[jt]sx?$/;
-
 export function checkCoreSccs(
   root = resolve(dirname(fileURLToPath(import.meta.url)), '..'),
   options = {},
@@ -37,10 +35,7 @@ export function checkCoreSccs(
 
   const coreProdNodes = new Set();
   for (const f of graph.codeFiles) {
-    if (
-      (f.startsWith('packages/core/src/') || f === 'packages/core/index.ts') &&
-      !TEST_FILE_RE.test(f)
-    ) {
+    if (f.startsWith('packages/core/src/') || f === 'packages/core/index.ts') {
       coreProdNodes.add(f);
     }
   }

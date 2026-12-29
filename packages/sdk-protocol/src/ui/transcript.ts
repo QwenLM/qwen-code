@@ -2255,6 +2255,20 @@ function appendStatusBlock(
     event.debugReason
       ? { debugReason: event.debugReason }
       : {}),
+    ...(event?.type === 'model.changed'
+      ? {
+          data: {
+            modelId: event.modelId,
+            ...(event.previousModelId
+              ? { previousModelId: event.previousModelId }
+              : {}),
+            ...(event.modelLabel ? { modelLabel: event.modelLabel } : {}),
+            ...(event.previousModelLabel
+              ? { previousModelLabel: event.previousModelLabel }
+              : {}),
+          },
+        }
+      : {}),
     ...(event?.type === 'session.branched'
       ? {
           source: 'session_branched',

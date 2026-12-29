@@ -93,11 +93,23 @@ describe('scripts/check-core-scc.mjs', () => {
     expect(result.components).toEqual([]);
   });
 
-  it('fails closed when no packages/core production files exist under root', () => {
+  it('fails closed when no packages/core production files are found', () => {
     tempDir = mkdtempSync(join(tmpdir(), 'check-core-scc-empty-'));
     expect(() => checkCoreSccs(tempDir)).toThrow(
       /No packages\/core production files found/,
     );
+
+    let err;
+    try {
+      execFileSync(process.execPath, [SCRIPT_PATH, '--root', tempDir], {
+        encoding: 'utf8',
+        stdio: 'pipe',
+      });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeDefined();
+    expect(err.status).not.toBe(0);
   });
 
   it('exits non-zero via CLI when a cycle exceeds --max-size', () => {

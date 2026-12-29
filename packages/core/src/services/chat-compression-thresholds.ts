@@ -75,9 +75,9 @@ export interface CompactionThresholds {
  * room for the summarization request), and a pathological window that is
  * too small for even the ceiling (≤ SUMMARY_RESERVE + AUTOCOMPACT_BUFFER) falls
  * back to pct * window instead of going negative. `tokenLimit` is an optional
- * cap on the `auto` (and derived `warn`) tiers (e.g. `config.autoCompactTokenLimit`);
- * `hard` is always computed from the window alone. When omitted, `tokenLimit`
- * defaults to Infinity and `pct` defaults to DEFAULT_PCT.
+ * cap on the `auto` (and derived `warn`) tier (e.g. `config.autoCompactTokenLimit`);
+ * `hard` is computed from the window alone. When omitted it defaults to Infinity.
+ * `pct` defaults to DEFAULT_PCT.
  *
  * Pure function — no I/O, no shared state — safe to call repeatedly.
  */

@@ -40,6 +40,7 @@ export {
   type DerivedAgentConfigHandle,
   type DerivedWorktreeConfigOptions,
 } from './config-derive.js';
+import { FirstTurnYieldGate } from '../utils/first-turn-yield-gate.js';
 import type {
   SubSessionSpawner,
   SubSessionWorkspaceResolver,
@@ -2210,6 +2211,7 @@ export interface ConfigInitializeOptions {
    * is absent from the registry.
    */
   lenientToolWarmup?: boolean;
+  lightweightBootstrap?: boolean;
   /** Skip registering built-in local CLI tools (e.g. Hosted Harness). */
   skipBuiltinTools?: boolean;
   /** Optional workspace-level shared cache for cross-session reuse within an ACP worker. */
@@ -2889,6 +2891,7 @@ export class Config {
   private ignoredExtensionRules: string[] = [];
   private readonly legacyNotice = createLegacyProjectMemoryNoticeSlot();
   private workspaceSessionCache?: WorkspaceSessionCache;
+  private readonly firstTurnYieldGate = new FirstTurnYieldGate();
   private readonly allowedHttpHookUrls: string[];
   private readonly allowPrivateNetworkHooks: boolean;
   private readonly onPersistPermissionRuleCallback: ConfigParameters['onPersistPermissionRule'];
@@ -3956,8 +3959,9 @@ export class Config {
   ): Promise<void> {
     this.debugLogger.info('Config initialization started');
     await this.proxyDispatcherReady;
+    if (options?.deferBackgroundScans) this.firstTurnYieldGate.arm();
     if (this.modelCatalogRefreshEnabled && this.usageStatisticsEnabled) {
-      void refreshModelCatalog();
+      this.firstTurnYieldGate.runAfterDispatch(refreshModelCatalog);
     }
     options?.signal?.throwIfAborted();
     // Omni multimodal support declares ffmpeg/ffprobe as hard runtime
@@ -4011,7 +4015,7 @@ export class Config {
         extensionManager: this.extensionManager,
         workspaceSessionCache,
         dimensions: {
-          cwd: this.getTargetDir(),
+          cwd: this.storage.getProjectRoot(),
           safeMode: this.isSafeMode(),
           bareMode: this.getBareMode(),
           runtimeBaseDir: this.getSessionRuntimeBaseDir(),
@@ -4103,7 +4107,7 @@ export class Config {
 
     options?.signal?.throwIfAborted();
 
-    if (!this.provisionalWorkspace) {
+    if (!this.provisionalWorkspace && !options?.lightweightBootstrap) {
       recordStartupEvent('config_initialize_hierarchical_memory_start');
       await this.refreshHierarchicalMemory('session_start', options?.signal);
       recordStartupEvent('config_initialize_hierarchical_memory_end');
@@ -4168,7 +4172,11 @@ export class Config {
     // read-only replay Configs pass `lenientToolWarmup` so a tool that cannot be
     // constructed under their deliberately-skipped subsystems (e.g. SkillTool without
     // a SkillManager) is logged and skipped instead of aborting initialize().
-    if (!this.provisionalWorkspace && !skipBuiltinTools) {
+    if (
+      !this.provisionalWorkspace &&
+      !skipBuiltinTools &&
+      !options?.lightweightBootstrap
+    ) {
       recordStartupEvent('config_initialize_tool_warmup_start');
       await this.toolRegistry.warmAll({
         strict: options?.lenientToolWarmup !== true,
@@ -4239,11 +4247,11 @@ export class Config {
     // directly would cause launches from a monorepo subdirectory to
     // scan `<subdir>/.qwen/worktrees/` — which never exists — and the
     // sweep would silently be a no-op forever.
-    if (options?.deferBackgroundScans) {
-      this.deferredBackgroundScans = true;
-    } else {
-      scheduleStaleAgentWorktreeSweep(this, this.debugLogger);
-    }
+    if (options?.deferBackgroundScans) this.deferredBackgroundScans = true;
+    else
+      this.firstTurnYieldGate.runAfterDispatch(() =>
+        scheduleStaleAgentWorktreeSweep(this, this.debugLogger),
+      );
   }
 
   /**
@@ -4794,6 +4802,8 @@ export class Config {
       await this.mcpDiscoveryPromise;
     }
   }
+
+  getFirstTurnYieldGate = (): FirstTurnYieldGate => this.firstTurnYieldGate;
 
   /**
    * Returns the names of configured (non-disabled) MCP servers whose
@@ -8184,6 +8194,7 @@ export class Config {
     // installs is owned and cleaned up by that profile.
     if (isDerivedConfig(this)) return;
     this.shutdownRequested = true;
+    this.firstTurnYieldGate.dispose();
     this.workflowModeEpoch++;
     this.workflowModeContext.retire();
     this.workflowModeListeners.clear();
