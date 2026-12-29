@@ -393,6 +393,7 @@ import { applyHooksReloadToConfigs } from './hooks-settings-reload.js';
 import {
   applyStandbyDeferredInitOptions,
   createAcpHooksSettingsWatcherLifecycle,
+  deferBehindFirstTurnGate,
   ensureStandbyBootstrapSkillManager,
   type AcpHooksSettingsWatcherLifecycle,
   type AcpStandbyBootstrapOptions,
@@ -480,6 +481,7 @@ import {
   childResult,
   notifyDaemon,
   requestDaemon,
+  requestIdOf,
   serverNameOf,
   sessionIdOf,
 } from './child-protocol.js';
@@ -530,7 +532,11 @@ import {
   resolveHotReloadModelSwitch,
   type ModelReasoningConfiguration,
 } from './model-configuration.js';
-import { commitSessionReasoningPersistence } from './session/reasoning-preference-persistence.js';
+import {
+  buildReasoningEffortTransition,
+  commitSessionReasoningPersistence,
+  withReasoningEffortChangeMeta,
+} from './session/reasoning-preference-persistence.js';
 import {
   deleteManagedSkill,
   installManagedSkill,
@@ -663,6 +669,7 @@ import type {
   SessionSupportedCommandsResult,
   WorkspacePreflightResult,
 } from '@qwen-code/acp-protocol/child/families/context-status.js';
+import type { BtwGenerationEvent } from '@qwen-code/acp-protocol/child/families/generation.js';
 import type { RuntimeMcpServerAddResult } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type { WorkspaceProvidersResult } from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import type { TurnSkillLeaseResult } from '@qwen-code/acp-protocol/child/families/turn-control.js';
@@ -771,12 +778,10 @@ import {
   GENERATION_MAX_PROMPT_BYTES,
   GENERATION_TIMEOUT_MS,
   parseWorkspaceGenerationOptions,
-  type GenerationEvent,
 } from './generation.js';
 import {
   executeBtwGeneration,
   BTW_STREAM_TIMEOUT_MS,
-  type BtwGenerationEvent,
 } from './btw-generation.js';
 
 type SessionOwnedWorkflowTool = {
@@ -3281,7 +3286,11 @@ export async function runAcpAgent(
       disableBundledGeneratedUi: true,
       workspaceSessionCache: standbyCache,
       ...(options?.standbyOnlyLightweightBootstrap
-        ? { skipSkillManager: true, lenientToolWarmup: true }
+        ? {
+            skipSkillManager: true,
+            lenientToolWarmup: true,
+            lightweightBootstrap: true,
+          }
         : {}),
       // Bind the workspace-level manager's SDK callback so a runtime-added
       // client-hosted MCP server (#5626) round-trips over the parent WS.
@@ -8109,6 +8118,10 @@ class QwenAgent implements Agent {
                 selected,
                 meta: params._meta as Record<string, unknown> | undefined,
                 tierSelected,
+                transition: buildReasoningEffortTransition(
+                  option?.currentValue,
+                  confirmedValue,
+                ),
               });
             if (persisted && config.usesWorkspaceModelPreferences?.()) {
               this.reloadWorkspaceModelPreferences(sessionId);
@@ -13117,15 +13130,9 @@ class QwenAgent implements Agent {
         });
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceGenerationStart: {
-        const requestId = params['requestId'];
+        const requestId = requestIdOf(params);
         const prompt = params['prompt'];
         const options = parseWorkspaceGenerationOptions(params);
-        if (typeof requestId !== 'string' || requestId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing requestId',
-          );
-        }
         if (
           typeof prompt !== 'string' ||
           !prompt.trim() ||
@@ -13146,7 +13153,7 @@ class QwenAgent implements Agent {
         }
         const controller = new AbortController();
         this.workspaceGenerationControllers.set(requestId, controller);
-        return runCancellableGeneration({
+        const result = await runCancellableGeneration({
           controller,
           timeoutMs: GENERATION_TIMEOUT_MS,
           label: `[ACP] workspace generation cancelled: requestId=${requestId}`,
@@ -13159,13 +13166,12 @@ class QwenAgent implements Agent {
               requestId,
               prompt.trim(),
               signal,
-              (event: GenerationEvent) =>
-                this.connection
-                  .extNotification(
-                    CHILD_NOTIFICATIONS.workspaceGenerationEvent,
-                    { v: 1, requestId, event },
-                  )
-                  .then(() => undefined),
+              (event) =>
+                notifyDaemon(
+                  this.connection,
+                  CHILD_NOTIFICATIONS.workspaceGenerationEvent,
+                  { v: 1, requestId, event },
+                ),
               options,
             )),
           }),
@@ -13173,6 +13179,10 @@ class QwenAgent implements Agent {
             this.workspaceGenerationControllers.delete(requestId);
           },
         });
+        return childResult(
+          SERVE_CONTROL_EXT_METHODS.workspaceGenerationStart,
+          result,
+        );
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceAgentGenerate: {
         const description = params['description'];
@@ -13198,20 +13208,17 @@ class QwenAgent implements Agent {
         )) as unknown as Record<string, unknown>;
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceGenerationCancel: {
-        const requestId = params['requestId'];
-        if (typeof requestId !== 'string' || requestId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing requestId',
-          );
-        }
+        const requestId = requestIdOf(params);
         const controller = this.workspaceGenerationControllers.get(requestId);
         const cancelled = controller !== undefined;
         if (cancelled) {
           controller.abort(CLIENT_GENERATION_CANCEL_REASON);
           this.workspaceGenerationControllers.delete(requestId);
         }
-        return { requestId, cancelled };
+        return childResult(
+          SERVE_CONTROL_EXT_METHODS.workspaceGenerationCancel,
+          { requestId, cancelled },
+        );
       }
       case MCP_APP_METHODS.call:
       case MCP_APP_METHODS.cancel: {
@@ -13482,19 +13489,13 @@ class QwenAgent implements Agent {
         return { sessionId, persisted: true };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionTitle: {
-        const sessionId = params['sessionId'];
+        const sessionId = sessionIdOf(params);
         const initial =
           params['displayName'] === undefined &&
           params['initialDisplayName'] !== undefined;
         const displayName =
           params[initial ? 'initialDisplayName' : 'displayName'];
         const titleSource = params['titleSource'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
         if (typeof displayName !== 'string') {
           throw RequestError.invalidParams(
             undefined,
@@ -13508,10 +13509,7 @@ class QwenAgent implements Agent {
           );
         }
         const session = this.sessionOrThrow(sessionId);
-        const source =
-          initial || titleSource === 'auto'
-            ? ('auto' as const)
-            : ('manual' as const);
+        const source = initial || titleSource === 'auto' ? 'auto' : 'manual';
         const recording = session.getConfig().getChatRecordingService();
         let ok = false;
         if (recording) {
@@ -13519,7 +13517,12 @@ class QwenAgent implements Agent {
             ? await recording.recordInitialTitle(displayName)
             : await recording.recordCustomTitle(displayName, source);
         }
-        return { sessionId, displayName, titleSource: source, persisted: ok };
+        return childResult(SERVE_CONTROL_EXT_METHODS.sessionTitle, {
+          sessionId,
+          displayName,
+          titleSource: source,
+          persisted: ok,
+        });
       }
       case SERVE_CONTROL_EXT_METHODS.sessionParent: {
         const sessionId = params['sessionId'];
@@ -14724,28 +14727,40 @@ class QwenAgent implements Agent {
         return childResult(SKIP_RETRY_DELAY_EXT_METHOD, { skipped });
       }
       case SERVE_CONTROL_EXT_METHODS.sessionChapterTitle:
-        return handleChapterTitle(params, this.sessionOrThrow.bind(this));
+        return childResult(
+          SERVE_CONTROL_EXT_METHODS.sessionChapterTitle,
+          await handleChapterTitle(params, this.sessionOrThrow.bind(this)),
+        );
       case SERVE_CONTROL_EXT_METHODS.sessionRecap:
-        return await handleSessionRecap(
-          { sessionOrThrow: (id) => this.sessionOrThrow(id) },
-          params,
+        return childResult(
+          SERVE_CONTROL_EXT_METHODS.sessionRecap,
+          await handleSessionRecap(
+            { sessionOrThrow: (id) => this.sessionOrThrow(id) },
+            params,
+          ),
         );
       case SERVE_CONTROL_EXT_METHODS.sessionTitleSuggest:
-        return (await handleSessionTitleSuggest(
-          {
-            workspaceConfig: this.config,
-            hostExecutionEngine: this.hostExecutionEngine,
-            controllers: this.sessionTitleSuggestionControllers,
-            getLiveSession: (id) => this.sessions.get(id),
-            runWithPinnedRuntimeBaseDir: (c, f) =>
-              this.runWithPinnedRuntimeBaseDirForRequest(c, f),
-          },
-          params,
-        )) as unknown as Record<string, unknown>;
+        return childResult(
+          SERVE_CONTROL_EXT_METHODS.sessionTitleSuggest,
+          await handleSessionTitleSuggest(
+            {
+              workspaceConfig: this.config,
+              hostExecutionEngine: this.hostExecutionEngine,
+              controllers: this.sessionTitleSuggestionControllers,
+              getLiveSession: (id) => this.sessions.get(id),
+              runWithPinnedRuntimeBaseDir: (c, f) =>
+                this.runWithPinnedRuntimeBaseDirForRequest(c, f),
+            },
+            params,
+          ),
+        );
       case SERVE_CONTROL_EXT_METHODS.sessionTitleSuggestCancel:
-        return cancelSessionTitleSuggestion(
-          this.sessionTitleSuggestionControllers,
-          params,
+        return childResult(
+          SERVE_CONTROL_EXT_METHODS.sessionTitleSuggestCancel,
+          cancelSessionTitleSuggestion(
+            this.sessionTitleSuggestionControllers,
+            params,
+          ),
         );
       case SERVE_CONTROL_EXT_METHODS.sessionGenerationStart: {
         const sessionId = params['sessionId'];
@@ -14776,7 +14791,7 @@ class QwenAgent implements Agent {
         const session = this.sessionOrThrow(sessionId);
         const controller = new AbortController();
         this.generationControllers.set(requestId, { sessionId, controller });
-        return runCancellableGeneration({
+        const result = await runCancellableGeneration({
           controller,
           timeoutMs:
             purpose === 'btw' ? BTW_STREAM_TIMEOUT_MS : GENERATION_TIMEOUT_MS,
@@ -14784,13 +14799,13 @@ class QwenAgent implements Agent {
           cancelledFields: { sessionId, requestId },
           logger: debugLogger,
           run: async (signal) => {
-            const emit = async (event: BtwGenerationEvent) => {
-              await this.connection.extNotification(
+            const emit = (event: BtwGenerationEvent) =>
+              notifyDaemon(
+                this.connection,
                 CHILD_NOTIFICATIONS.sessionGenerationEvent,
                 { v: 1, sessionId, requestId, event },
               );
-            };
-            const result =
+            const generated =
               purpose === 'btw'
                 ? await executeBtwGeneration(
                     session.getConfig(),
@@ -14805,12 +14820,16 @@ class QwenAgent implements Agent {
                     signal,
                     emit,
                   );
-            return { sessionId, requestId, ...result };
+            return { sessionId, requestId, ...generated };
           },
           onCleanup: () => {
             this.generationControllers.delete(requestId);
           },
         });
+        return childResult(
+          SERVE_CONTROL_EXT_METHODS.sessionGenerationStart,
+          result,
+        );
       }
       case SERVE_CONTROL_EXT_METHODS.sessionGenerationCancel: {
         const sessionId = params['sessionId'];
@@ -14827,16 +14846,14 @@ class QwenAgent implements Agent {
           generation.controller.abort(CLIENT_GENERATION_CANCEL_REASON);
           this.generationControllers.delete(requestId);
         }
-        return { sessionId, requestId, cancelled };
+        return childResult(SERVE_CONTROL_EXT_METHODS.sessionGenerationCancel, {
+          sessionId,
+          requestId,
+          cancelled,
+        });
       }
       case SERVE_CONTROL_EXT_METHODS.sessionBtw: {
-        const sessionId = params['sessionId'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
+        const sessionId = sessionIdOf(params);
         const question = params['question'];
         if (
           typeof question !== 'string' ||
@@ -14864,7 +14881,7 @@ class QwenAgent implements Agent {
         if (result.kind === 'unavailable') {
           debugLogger.debug(`btw: no cacheSafeParams for session=${sessionId}`);
         }
-        return {
+        return childResult(SERVE_CONTROL_EXT_METHODS.sessionBtw, {
           sessionId,
           answer:
             result.kind === 'answered'
@@ -14872,7 +14889,7 @@ class QwenAgent implements Agent {
               : result.kind === 'tool-call'
                 ? formatBtwToolCallNotice(result.toolName)
                 : null,
-        };
+        });
       }
       case SERVE_CONTROL_EXT_METHODS.sessionForkAgent: {
         if (
@@ -15685,13 +15702,7 @@ class QwenAgent implements Agent {
         };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionFeedback: {
-        const sessionId = params['sessionId'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
+        const sessionId = sessionIdOf(params);
         const promptId = params['promptId'];
         if (typeof promptId !== 'string' || promptId.length === 0) {
           throw RequestError.invalidParams(
@@ -15713,7 +15724,9 @@ class QwenAgent implements Agent {
           sessionWorkspaceRoot(config),
         );
         if (settings.merged.ui?.enableUserFeedback === false) {
-          return { recorded: false };
+          return childResult(SERVE_CONTROL_EXT_METHODS.sessionFeedback, {
+            recorded: false,
+          });
         }
         // Explicit enum mapping: the TUI dialog casts its option ordinals
         // (GOOD:1, BAD:2, FINE:3) straight into this BAD=1/FINE=2/GOOD=3
@@ -15730,16 +15743,12 @@ class QwenAgent implements Agent {
             promptId,
           ),
         );
-        return { recorded: true };
+        return childResult(SERVE_CONTROL_EXT_METHODS.sessionFeedback, {
+          recorded: true,
+        });
       }
       case SERVE_CONTROL_EXT_METHODS.sessionContinue: {
-        const sessionId = params['sessionId'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
+        const sessionId = sessionIdOf(params);
         const session = this.sessionOrThrow(sessionId);
         const result = await session.continueLastTurn(
           typeof params['confirmCancellation'] === 'string'
@@ -16547,7 +16556,11 @@ class QwenAgent implements Agent {
         } else {
           await fork();
         }
-        return { newSessionId, title, displayName: title };
+        return childResult(SERVE_CONTROL_EXT_METHODS.sessionSideTask, {
+          newSessionId,
+          title,
+          displayName: title,
+        });
       }
       case 'qwen/settings/getCore': {
         const settingsCwd = this.settingsCwdFor(requestedCwd, params);
@@ -18586,7 +18599,9 @@ class QwenAgent implements Agent {
       );
     }
     if (!provisionalWorkspace && !agentHostReadOnly) {
-      startNonInteractiveOpenAILogHousekeeping(config, settings);
+      const hk = () =>
+        startNonInteractiveOpenAILogHousekeeping(config, settings);
+      deferBehindFirstTurnGate(config, hk, hk);
     }
     // ACP sessions served to browser clients are interactive: MCP tools can
     // arrive progressively, but session creation/loading must not wait for a
@@ -19232,16 +19247,30 @@ class QwenAgent implements Agent {
             if (this.sessions.get(sessionId) !== session) {
               throw RequestError.invalidParams(undefined, 'Session changed');
             }
+            const previousValue = this.buildConfigOptions(
+              session.getConfig(),
+              session.getDefaultReasoningConfig(),
+            ).find(
+              (candidate) => candidate.id === 'reasoning_effort',
+            )?.currentValue;
             const { configOptions, _meta } = await this.setSessionConfigOption({
               sessionId,
               configId: 'reasoning_effort',
               value: effort,
               _meta: { [PERSIST_MODEL_REASONING_PREFERENCE_META_KEY]: true },
             });
+            const nextValue = configOptions.find(
+              (candidate) => candidate.id === 'reasoning_effort',
+            )?.currentValue;
+            const mergedMeta = withReasoningEffortChangeMeta(
+              _meta as Record<string, unknown> | undefined,
+              previousValue,
+              nextValue,
+            );
             await session.sendUpdate({
               sessionUpdate: 'config_option_update',
               configOptions,
-              ...(_meta ? { _meta } : {}),
+              ...(mergedMeta ? { _meta: mergedMeta } : {}),
             });
           }
         : undefined,
@@ -19503,9 +19532,11 @@ class QwenAgent implements Agent {
       }
       session.startCronScheduler();
 
-      setTimeout(() => {
-        void session.sendAvailableCommandsUpdate();
-      }, 0);
+      deferBehindFirstTurnGate(
+        config,
+        () => setTimeout(() => void session.sendAvailableCommandsUpdate(), 0),
+        () => void session.sendAvailableCommandsUpdate(),
+      );
       return session;
     } catch (error) {
       if (!published) {

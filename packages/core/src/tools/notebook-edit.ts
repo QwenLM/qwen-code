@@ -9,7 +9,7 @@ import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Config } from '../config/config.js';
-import { ApprovalMode } from '../config/config.js';
+import { ApprovalMode } from '../config/approval-mode.js';
 import { detectLineEnding } from '../services/fileSystemService.js';
 import type { LineEnding } from '../services/fileSystemService.js';
 import type {

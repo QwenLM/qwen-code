@@ -113,8 +113,12 @@ final class RuntimeBindingProvisioning {
             "managed_runtime_identity_conflict",
             "managed_runtime_unauthorized");
 
-    CompletionStage<BindingContext> ensureBinding(
-            RuntimeProvisionRequest request) {
+    CompletionStage<BindingContext> ensureBinding(RuntimeProvisionRequest request) {
+        bindingRegistry.checkDeployment();
+        return selectBinding(request).thenApply(bindingRegistry::admitted);
+    }
+
+    private CompletionStage<BindingContext> selectBinding(RuntimeProvisionRequest request) {
         RuntimeBindingRecord record = bindingRepository.findOrCreate(request);
         if (request.getScope().getLifecycleAuthority() != null
                 && (record.getState() == RuntimeBindingRecord.State.LOST
@@ -123,8 +127,7 @@ final class RuntimeBindingProvisioning {
             return failed(conflict("workspace_close_identity_unverified", "Original lifecycle Runtime is unavailable"));
         }
         if (record.getState() == RuntimeBindingRecord.State.READY) {
-            CompletableFuture<BindingContext> finishing =
-                    bindingRegistry.bindingOperation(record.getBindingId());
+            var finishing = bindingRegistry.bindingOperation(record.getBindingId());
             if (finishing != null) {
                 return finishing;
             }
@@ -149,21 +152,7 @@ final class RuntimeBindingProvisioning {
                             Throwable cause = unwrap(error);
                             boolean invalidate = cause instanceof RuntimeBrokerException failure
                                     && IDENTITY_FAILURES.contains(failure.getCode());
-                            if (!invalidate) {
-                                try {
-                                    invalidate = !provisioner.canRetryFailedConfirm(live.lease());
-                                } catch (RuntimeException checkFailure) {
-                                    cause.addSuppressed(checkFailure);
-                                    invalidate = true;
-                                }
-                            }
-                            try {
-                                if (invalidate) {
-                                    bindingRegistry.invalidateBinding(record);
-                                }
-                            } catch (RuntimeException invalidationFailure) {
-                                cause.addSuppressed(invalidationFailure);
-                            }
+                            bindingRegistry.handleFailedConfirm(context, invalidate, cause);
                             if (RuntimeTermination.isLost(cause)) {
                                 // The binding is no longer live here, so this reconciles it and starts its successor.
                                 safeStage(() -> ensureBinding(request)).whenComplete((next, failure) -> {
@@ -246,20 +235,23 @@ final class RuntimeBindingProvisioning {
         }
         BindingRenewal renewal = renewals.apply(claimed);
         renewal.start();
-        return safeStage(() -> provisioner.provision(claimed.getRequest()))
+        return safeStage(() -> {
+            bindingRegistry.checkDeployment();
+            return provisioner.provision(claimed.getRequest());
+        })
                 .handle((lease, error) -> {
-                    RuntimeBindingRecord currentClaim =
-                            renewal.stopAndGet();
+                    RuntimeBindingRecord currentClaim = renewal.stopAndGet();
                     if (error != null || lease == null) {
-                        if (currentClaim != null) {
-                            failBinding(currentClaim);
-                        }
                         Throwable cause = error == null
-                                ? new IllegalStateException(
-                                        "provisioner returned no lease")
+                                ? new IllegalStateException("provisioner returned no lease")
                                 : unwrap(error);
-                        throw unavailable("runtime_provision_failed",
-                                "Runtime provisioning failed", cause);
+                        RuntimeBrokerException failure =
+                                provisionFailureHandler.legacyFailure(currentClaim, cause);
+                        if (RuntimeProvisionFailureHandler.isAdmissionDenial(cause)) {
+                            bindingRegistry.releaseOperationQuietly(claimed.getBindingId(),
+                                    claimed.getOperationGeneration());
+                        }
+                        throw failure;
                     }
                     if (currentClaim == null) {
                         releaseQuietly(claimed.getRequest(), lease);
@@ -304,7 +296,10 @@ final class RuntimeBindingProvisioning {
         }
         RuntimeBindingRecord admitted;
         try {
+            bindingRegistry.checkDeployment();
             startup.reserveResource(claimed);
+            // Reservation can outlive the evidence even before the claim is renewed.
+            bindingRegistry.checkDeployment();
         } catch (RuntimeException failure) {
             // Pre-create admission has not committed a resource identity yet,
             // so any retryable failure leaves the binding PROVISIONING with its
@@ -313,8 +308,8 @@ final class RuntimeBindingProvisioning {
             // external provisioner's retryable reserveResource outcomes are
             // exactly capacity and shutdown.
             boolean busy = failure instanceof RuntimeBrokerException brokerFailure && brokerFailure.isRetryable()
-                    && (claimed.getResourceHandle() == null
-                            || RuntimeProvisionFailureHandler.externalRetryable(request, brokerFailure));
+                    && (claimed.getResourceHandle() == null || RuntimeProvisionFailureHandler
+                            .retainsRetryOnProvisionFailure(request, claimed, brokerFailure));
             if (!forDrain && !busy) {
                 blockRecoveryQuietly(claimed, failure);
             }
@@ -381,8 +376,10 @@ final class RuntimeBindingProvisioning {
             return failed(scheduleFailure);
         }
         Executor inParent = provisionTracing.tracer().inCurrentContext();
-        mapFailure(safeStage(() -> startup.ensureResource(request, seed, claimed.getResourceHandle())),
-                "runtime_provision_failed", "Runtime provisioning failed")
+        mapFailure(safeStage(() -> {
+            bindingRegistry.checkDeployment();
+            return startup.ensureResource(request, seed, claimed.getResourceHandle());
+        }), "runtime_provision_failed", "Runtime provisioning failed")
                 .whenComplete((handle, error) -> localCapacityRefused.set(
                         RuntimeProvisionFailureHandler.isLocalCapacityRefusal(request, error)))
                 .thenComposeAsync(handle -> {
@@ -469,7 +466,10 @@ final class RuntimeBindingProvisioning {
         RuntimeProvisionRequest request = record.getRequest();
         RuntimeProvisionSeed seed = record.getProvisionSeed();
         Executor inParent = provisionTracing.tracer().inCurrentContext();
-        return safeStage(() -> startup.provisionAttested(request, seed))
+        return safeStage(() -> {
+            bindingRegistry.checkDeployment();
+            return startup.provisionAttested(request, seed);
+        })
                 // Attestation errors after this stage are not pre-start admission evidence.
                 .whenComplete((provisioned, error) -> localCapacityRefused.set(
                         RuntimeProvisionFailureHandler.isLocalCapacityRefusal(request, error)))
@@ -967,11 +967,6 @@ final class RuntimeBindingProvisioning {
 
     private record DurableProvision(RuntimeLease lease,
             RuntimeResourceHandle handle) {
-    }
-
-    private void failBinding(RuntimeBindingRecord claimed) {
-        bindingRepository.compareAndSet(claimed, claimed.withState(
-                RuntimeBindingRecord.State.FAILED, null, clock.instant()));
     }
 
     private void releaseQuietly(RuntimeProvisionRequest request,
