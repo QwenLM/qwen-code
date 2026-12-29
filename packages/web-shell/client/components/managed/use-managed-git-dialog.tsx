@@ -12,7 +12,10 @@ import {
   useState,
   type RefObject,
 } from 'react';
-import { sameRelativeCwd } from './managed-git-session';
+import {
+  sameRelativeCwd,
+  useManagedGitCatalogSync,
+} from './managed-git-session';
 import { isNonRetryableClientError } from './managed-request-error';
 import { ManagedGitCredentialsDialog } from './ManagedGitCredentialsDialog';
 import { ManagedWorkspaceGitDialog } from './ManagedWorkspaceGitDialog';
@@ -91,11 +94,16 @@ export function useManagedGitDialog({
   sessionId,
   interactive,
   findSession,
+  catalog,
   summary,
   workspaces,
 }: {
   workspaces?: ManagedAgentWorkspace[];
   findSession?: (id: string) => ManagedAgentSessionSummary | undefined;
+  catalog?: {
+    rows: ReadonlyMap<string, ManagedAgentSessionSummary>;
+    clientId: string;
+  };
   provider: ManagedAgentProvider;
   workspaceId?: string;
   sessionId?: string;
@@ -354,10 +362,18 @@ export function useManagedGitDialog({
   );
 
   const target = gitDialog?.target;
-  const session =
-    target && 'sessionId' in target
-      ? findSession?.(target.sessionId)
+  const openId =
+    gitDialog?.provider === provider && target && 'sessionId' in target
+      ? target.sessionId
       : undefined;
+  const session = useManagedGitCatalogSync(
+    openId ? findSession?.(openId) : undefined,
+    openId ? catalog?.rows.get(openId) : undefined,
+    catalog &&
+      ((id, signal) =>
+        provider.getSession(id, { clientId: catalog.clientId, signal })),
+    Boolean(discovery),
+  );
   const tree = session?.worktree;
   const workspace = session?.workspace;
   const inspectTree =
@@ -432,8 +448,6 @@ export function useManagedGitDialog({
   return {
     openGit,
     gitDialog: dialog,
-    openSessionId:
-      target && 'sessionId' in target ? target.sessionId : undefined,
     access,
     onGitSelection:
       discovery && interactive && sessionId === undefined

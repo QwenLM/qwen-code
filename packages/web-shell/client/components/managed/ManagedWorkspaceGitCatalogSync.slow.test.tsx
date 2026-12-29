@@ -6,17 +6,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act, useState } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import type { ManagedAgentSessionSummary } from './managed-agent-provider';
 import { useManagedGitCatalogSync } from './managed-git-session';
+import { makeManagedSessionSummary } from './managed-sessions-page.test-helpers';
 
-const base = 'a'.repeat(40);
-const mkRow = (branch?: string) =>
-  ({
-    sessionId: 's1',
-    updatedAt: 1,
+function row(branch?: string, gitOperations: string[] = ['preview', 'stage']) {
+  return makeManagedSessionSummary('s1', {
     workspace: { workspaceId: 'ws', cwdRelative: '.', state: 'ready' },
     worktree: branch
       ? {
@@ -24,265 +22,191 @@ const mkRow = (branch?: string) =>
           workspaceId: 'ws',
           cwdRelative: '.',
           id: 'tree',
+          operationId: 'op',
           revision: 1,
           branch,
-          baseCommit: base,
+          baseCommit: 'a'.repeat(40),
           state: 'ready',
           gitInspect: false,
+          gitOperations,
         }
       : undefined,
-  }) as unknown as ManagedAgentSessionSummary;
+  });
+}
 
-function setupHost(
-  initialDetail: ManagedAgentSessionSummary,
-  initialListed: ManagedAgentSessionSummary | undefined,
-  fetchTimeoutMs = 30_000,
-) {
-  const host = document.createElement('div');
-  document.body.appendChild(host);
-  const root: Root = createRoot(host);
-  let setListedState!: (r: ManagedAgentSessionSummary | undefined) => void;
-  let onFetch!: (
-    id: string,
-    signal: AbortSignal,
-  ) => Promise<ManagedAgentSessionSummary>;
-  let recordPage!: (r: ManagedAgentSessionSummary) => void;
-
-  function HookHost({ detail }: { detail: ManagedAgentSessionSummary }) {
-    const [listed, setListed] = useState(initialListed);
-    setListedState = setListed;
-    // Fresh array/map identities on every render to test ref-stability
-    useManagedGitCatalogSync(
-      's1',
-      [detail],
-      [detail],
-      listed ? new Map([['s1', listed]]) : new Map(),
-      (id, signal) => onFetch(id, signal),
-      (row) => recordPage(row),
-      fetchTimeoutMs,
+function setup(discovery = false) {
+  vi.useFakeTimers();
+  const root = createRoot(document.createElement('div'));
+  onTestFinished(() => {
+    act(() => root.unmount());
+    vi.useRealTimers();
+  });
+  const fetchSession =
+    vi.fn<
+      (id: string, signal: AbortSignal) => Promise<ManagedAgentSessionSummary>
+    >();
+  let resolved: ManagedAgentSessionSummary | undefined;
+  function Host({
+    detail,
+    listed,
+  }: {
+    detail?: ManagedAgentSessionSummary;
+    listed?: ManagedAgentSessionSummary;
+  }) {
+    resolved = useManagedGitCatalogSync(
+      detail,
+      listed,
+      (id, signal) => fetchSession(id, signal),
+      discovery,
     );
     return null;
   }
 
-  const render = (detail: ManagedAgentSessionSummary) => {
-    act(() => root.render(<HookHost detail={detail} />));
-  };
-
   return {
-    render,
-    setListed: (row: ManagedAgentSessionSummary | undefined) =>
-      act(() => setListedState(row)),
-    bind: (fetchFn: typeof onFetch, recordFn: typeof recordPage) => {
-      onFetch = fetchFn;
-      recordPage = recordFn;
-    },
-    cleanup: () => {
-      act(() => root.unmount());
-      host.remove();
-    },
+    fetchSession,
+    tree: () => resolved?.worktree,
+    render: async (
+      detail?: ManagedAgentSessionSummary,
+      listed?: ManagedAgentSessionSummary,
+    ) => act(async () => root.render(<Host detail={detail} listed={listed} />)),
+    advance: async (ms: number) =>
+      act(async () => vi.advanceTimersByTimeAsync(ms)),
   };
 }
 
-it.each([
-  'no worktree',
-  'identical read-only worktree without grants',
-] as const)('never refreshes a read-only session (%s)', (scenario) => {
-  vi.useFakeTimers();
-  const detail = scenario === 'no worktree' ? mkRow(undefined) : mkRow('main');
-  const h = setupHost(detail, detail);
-  const fetchSpy = vi.fn(async () => mkRow('main'));
-  const recordSpy = vi.fn();
-  h.bind(fetchSpy, recordSpy);
-  try {
-    h.render(detail);
-    for (let i = 0; i < 30; i++) {
-      h.render(detail);
-      act(() => vi.advanceTimersByTime(2_000));
+it.each([undefined, 'main'])(
+  'never refreshes an unchanged read-only session (%s)',
+  async (branch) => {
+    const h = setup();
+    await h.render(row(branch, []), row(branch, []));
+    await h.advance(60_000);
+    expect(h.fetchSession).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['A', 'B'])(
+  'confirms %s in one slow read whether the list or the detail is stale',
+  async (branch) => {
+    const h = setup();
+    const pending = Promise.withResolvers<ManagedAgentSessionSummary>();
+    h.fetchSession.mockReturnValue(pending.promise);
+    for (let i = 0; i < 10; i++) {
+      await h.render(row('A'), row('B'));
+      await h.advance(500);
     }
-    expect(fetchSpy).not.toHaveBeenCalled();
-    expect(recordSpy).not.toHaveBeenCalled();
-  } finally {
-    h.cleanup();
-    vi.useRealTimers();
-  }
+    expect(h.tree()).toBeUndefined();
+    expect(h.fetchSession).toHaveBeenCalledWith('s1', expect.any(AbortSignal));
+    expect(h.fetchSession.mock.calls[0][1].aborted).toBe(false);
+    await act(async () => pending.resolve(row(branch)));
+    await h.advance(60_000);
+    expect(h.fetchSession).toHaveBeenCalledTimes(1);
+    expect(h.tree()).toMatchObject({
+      branch,
+      gitOperations: ['preview', 'stage'],
+    });
+  },
+);
+
+it.each([false, true])(
+  'keeps the list grant when confirming a branch (discovery %s)',
+  async (discovery) => {
+    const h = setup(discovery);
+    h.fetchSession.mockResolvedValue(row('B'));
+    await h.render(row('B'), row('A', []));
+    expect(h.tree()).toMatchObject({ branch: 'B', gitOperations: [] });
+    await h.advance(60_000);
+    expect(h.fetchSession).toHaveBeenCalledTimes(1);
+  },
+);
+
+it('invalidates both pending and confirmed results on equal-timestamp list changes', async () => {
+  const h = setup();
+  const first = Promise.withResolvers<ManagedAgentSessionSummary>();
+  const second = Promise.withResolvers<ManagedAgentSessionSummary>();
+  h.fetchSession
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise);
+  await h.render(row('B'), row('A'));
+  await h.render(row('B'), row('C'));
+  expect(h.fetchSession.mock.calls[0][1].aborted).toBe(true);
+  await act(async () => first.resolve(row('B')));
+  expect(h.tree()).toBeUndefined();
+  await act(async () => second.resolve(row('C')));
+  expect(h.tree()?.branch).toBe('C');
+
+  const newer = row('C', []);
+  newer.worktree!.revision++;
+  await h.render(row('B'), newer);
+  expect(h.tree()).toBeUndefined();
+  expect(h.fetchSession).toHaveBeenCalledTimes(2);
 });
 
-it('runs targeted single-flight session fetches, never interrupts a 5s slow fetch and stops on convergence', async () => {
-  vi.useFakeTimers();
-  const h = setupHost(mkRow('other-branch'), mkRow('main'));
-  const signals: AbortSignal[] = [];
-  const ids: string[] = [];
-  const pending: Array<() => void> = [];
-  const recordSpy = vi.fn((row: ManagedAgentSessionSummary) =>
-    h.setListed(row),
-  );
-  h.bind(
-    (id, signal) =>
-      new Promise<ManagedAgentSessionSummary>((resolve) => {
-        ids.push(id);
-        signals.push(signal);
-        pending.push(() => resolve(mkRow('other-branch')));
-      }),
-    recordSpy,
-  );
-  try {
-    h.render(mkRow('other-branch'));
-    await act(async () => {
-      vi.advanceTimersByTime(0);
-      await Promise.resolve();
-    });
-    expect(ids).toEqual(['s1']);
-    expect(signals).toHaveLength(1);
-
-    for (let i = 0; i < 20; i++) {
-      h.render(mkRow('other-branch'));
-      act(() => vi.advanceTimersByTime(500));
-      await act(async () => Promise.resolve());
-    }
-    expect(ids).toHaveLength(1);
-    expect(signals[0].aborted).toBe(false);
-
-    await act(async () => {
-      pending.shift()!();
-      await Promise.resolve();
-    });
-    act(() => vi.advanceTimersByTime(10_000));
-    expect(ids).toHaveLength(1);
-    expect(recordSpy).toHaveBeenCalledTimes(1);
-  } finally {
-    h.cleanup();
-    vi.useRealTimers();
-  }
+it('retries transient failures after cooldown without overlap', async () => {
+  const h = setup();
+  h.fetchSession
+    .mockRejectedValueOnce(new Error('temporary failure'))
+    .mockResolvedValueOnce(row('B'));
+  await h.render(row('B'), row('A'));
+  await h.advance(1_999);
+  expect(h.fetchSession).toHaveBeenCalledTimes(1);
+  await h.advance(1);
+  expect(h.tree()?.branch).toBe('B');
+  await h.advance(10_000);
+  expect(h.fetchSession).toHaveBeenCalledTimes(2);
 });
 
-it('recovers from a rejected targeted refresh after cooldown without overlap', async () => {
-  vi.useFakeTimers();
-  const h = setupHost(mkRow('other-branch'), mkRow('main'));
-  let attempts = 0;
-  h.bind(
-    async () => {
-      attempts += 1;
-      if (attempts === 1) throw new Error('temporary failure');
-      return mkRow('other-branch');
-    },
-    (row) => h.setListed(row),
-  );
-  try {
-    h.render(mkRow('other-branch'));
-    await act(async () => {
-      vi.advanceTimersByTime(0);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(attempts).toBe(1);
-    await act(async () => {
-      vi.advanceTimersByTime(1_999);
-      await Promise.resolve();
-    });
-    expect(attempts).toBe(1);
-    await act(async () => {
-      vi.advanceTimersByTime(2);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(attempts).toBe(2);
-    await act(async () => {
-      vi.advanceTimersByTime(10_000);
-      await Promise.resolve();
-    });
-    expect(attempts).toBe(2);
-  } finally {
-    h.cleanup();
-    vi.useRealTimers();
-  }
+it('aborts on close and requires a new confirmation on reopen', async () => {
+  const h = setup();
+  const pending = Promise.withResolvers<ManagedAgentSessionSummary>();
+  h.fetchSession
+    .mockResolvedValueOnce(row('B'))
+    .mockReturnValueOnce(pending.promise);
+  await h.render(row('B'), row('A'));
+  expect(h.tree()?.branch).toBe('B');
+  await h.render();
+  await h.render(row('B'), row('A'));
+  expect(h.tree()).toBeUndefined();
+  await h.render();
+  expect(h.fetchSession.mock.calls[1][1].aborted).toBe(true);
+  await act(async () => pending.resolve(row('B')));
+  await h.advance(60_000);
+  expect(h.tree()).toBeUndefined();
+  expect(h.fetchSession).toHaveBeenCalledTimes(2);
 });
 
-it('aborts in-flight targeted fetch on unmount and discards late results', async () => {
-  vi.useFakeTimers();
-  const host = document.createElement('div');
-  document.body.appendChild(host);
-  const root: Root = createRoot(host);
-  let capturedSignal: AbortSignal | undefined;
-  let resolveLate: (() => void) | undefined;
-  const recordSpy = vi.fn();
-  function Host({ open }: { open: boolean }) {
-    useManagedGitCatalogSync(
-      open ? 's1' : undefined,
-      [mkRow('other-branch')],
-      [mkRow('other-branch')],
-      new Map([['s1', mkRow('main')]]),
-      (_id, signal) =>
-        new Promise<ManagedAgentSessionSummary>((resolve) => {
-          capturedSignal = signal;
-          resolveLate = () => resolve(mkRow('other-branch'));
-        }),
-      recordSpy,
-    );
-    return null;
-  }
-  try {
-    act(() => root.render(<Host open={true} />));
-    expect(capturedSignal).toBeDefined();
-    expect(capturedSignal!.aborted).toBe(false);
-    act(() => root.render(<Host open={false} />));
-    expect(capturedSignal!.aborted).toBe(true);
-    await act(async () => {
-      resolveLate!();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(recordSpy).not.toHaveBeenCalled();
-  } finally {
-    act(() => root.unmount());
-    host.remove();
-    vi.useRealTimers();
-  }
+it('stops on a permanent failure without authorizing the conflicting tree', async () => {
+  const h = setup();
+  h.fetchSession.mockRejectedValue({ status: 404 });
+  await h.render(row('B'), row('A'));
+  await h.advance(60_000);
+  expect(h.fetchSession).toHaveBeenCalledTimes(1);
+  expect(h.tree()).toBeUndefined();
 });
 
-it('self-aborts a permanently hung session fetch via timeout and retries after cooldown', async () => {
-  vi.useFakeTimers();
-  const h = setupHost(mkRow('other-branch'), mkRow('main'), 100);
-  const signals: AbortSignal[] = [];
-  let attempts = 0;
-  h.bind(
-    (_id, signal) =>
-      new Promise<ManagedAgentSessionSummary>((resolve, reject) => {
-        attempts += 1;
-        signals.push(signal);
-        signal.addEventListener('abort', () => reject(new Error('aborted')));
-        if (attempts >= 2) resolve(mkRow('other-branch'));
-      }),
-    (row) => h.setListed(row),
-  );
-  try {
-    h.render(mkRow('other-branch'));
-    await act(async () => {
-      vi.advanceTimersByTime(0);
-      await Promise.resolve();
-    });
-    expect(attempts).toBe(1);
-    expect(signals[0].aborted).toBe(false);
-
-    // Advance past 100ms timeout: first hung fetch must be aborted and second attempt scheduled after cooldown
-    await act(async () => {
-      vi.advanceTimersByTime(100);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(signals[0].aborted).toBe(true);
-    await act(async () => {
-      vi.advanceTimersByTime(2_000);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(attempts).toBe(2);
-    await act(async () => {
-      vi.advanceTimersByTime(10_000);
-      await Promise.resolve();
-    });
-    expect(attempts).toBe(2);
-  } finally {
-    h.cleanup();
-    vi.useRealTimers();
-  }
-});
+it.each([false, true])(
+  'retries after timeout and ignores expired results (provider observes abort %s)',
+  async (cooperative) => {
+    const h = setup();
+    const first = Promise.withResolvers<ManagedAgentSessionSummary>();
+    const second = Promise.withResolvers<ManagedAgentSessionSummary>();
+    h.fetchSession
+      .mockImplementationOnce((_, signal) => {
+        if (cooperative)
+          signal.addEventListener('abort', () =>
+            first.reject(new Error('aborted')),
+          );
+        return first.promise;
+      })
+      .mockReturnValueOnce(second.promise);
+    await h.render(row('B'), row('A'));
+    await h.advance(30_001);
+    expect(h.fetchSession.mock.calls[0][1].aborted).toBe(true);
+    expect(h.fetchSession).toHaveBeenCalledTimes(2);
+    await act(async () => first.resolve(row('A')));
+    expect(h.tree()).toBeUndefined();
+    await act(async () => second.resolve(row('B')));
+    expect(h.tree()?.branch).toBe('B');
+    await h.advance(60_000);
+    expect(h.fetchSession).toHaveBeenCalledTimes(2);
+  },
+);

@@ -359,19 +359,15 @@ describe('ManagedWorkspaceGitDialog session target remount boundaries', () => {
       useEffect(() => {
         recordGitPage([mkRow(serverBranch)]);
       }, [recordGitPage]);
-      useManagedGitCatalogSync(
-        open ? 's1' : undefined,
-        rows,
-        rows,
-        gitCatalog,
+      const resolved = useManagedGitCatalogSync(
+        open ? rows[0] : undefined,
+        gitCatalog.get('s1'),
         (_id, _signal) =>
           new Promise<ManagedAgentSessionSummary>((resolve) => {
             fetches += 1;
             releaseFetch = () => resolve(mkRow(serverBranch));
           }),
-        (row) => recordGitPage([row]),
       );
-      const resolved = resolveManagedGitSession(rows[0], gitCatalog.get('s1'));
       return (
         <ManagedWorkspaceGitDialog
           client={client}

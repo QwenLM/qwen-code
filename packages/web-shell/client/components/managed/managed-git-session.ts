@@ -8,7 +8,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
+  ManagedSessionWorktree,
 } from './managed-agent-provider';
+import { isNonRetryableClientError } from './managed-request-error';
 import { normalizeGitCwd } from './managed-workspace-git';
 
 export function sameRelativeCwd(a: string, b: string): boolean {
@@ -50,10 +52,31 @@ export function mergeManagedGitCatalog(
   return next ?? previous;
 }
 
+function matchesWorktree(
+  session: ManagedAgentSessionSummary,
+  tree: ManagedSessionWorktree,
+) {
+  const { workspace, worktree } = session;
+  return (
+    session.sessionId === tree.sessionId &&
+    workspace?.workspaceId === tree.workspaceId &&
+    (!workspace.state || workspace.state === 'ready') &&
+    sameRelativeCwd(workspace.cwdRelative, tree.cwdRelative) &&
+    worktree?.state === 'ready' &&
+    worktree.id === tree.id &&
+    worktree.sessionId === tree.sessionId &&
+    worktree.workspaceId === tree.workspaceId &&
+    sameRelativeCwd(worktree.cwdRelative, tree.cwdRelative) &&
+    worktree.baseCommit === tree.baseCommit &&
+    worktree.revision === tree.revision
+  );
+}
+
 export function resolveManagedGitSession(
   target: ManagedAgentSessionSummary | undefined,
   listed: ManagedAgentSessionSummary | undefined,
   discovery = false,
+  confirmed?: ManagedAgentSessionSummary,
 ) {
   if (!listed) return target;
   const tree = listed.worktree;
@@ -61,125 +84,126 @@ export function resolveManagedGitSession(
   if (
     !tree ||
     !detail ||
-    tree.id !== detail.id ||
-    tree.sessionId !== detail.sessionId ||
-    tree.workspaceId !== detail.workspaceId ||
-    !sameRelativeCwd(tree.cwdRelative, detail.cwdRelative) ||
-    tree.baseCommit !== detail.baseCommit ||
-    tree.revision !== detail.revision ||
-    tree.branch !== detail.branch ||
-    tree.state !== 'ready' ||
-    detail.state !== 'ready' ||
-    target.workspace?.workspaceId !== tree.workspaceId ||
-    !sameRelativeCwd(target.workspace.cwdRelative, tree.cwdRelative) ||
-    (target.workspace.state && target.workspace.state !== 'ready')
+    !matchesWorktree(target, tree) ||
+    !matchesWorktree(listed, tree)
   )
     return undefined;
-  const inspect = discovery
-    ? detail.gitInspect !== false
-    : tree.gitInspect === true && detail.gitInspect === true;
-  if (!tree.gitOperations && !detail.gitOperations)
+
+  const sources = [tree, detail];
+  let branch = tree.branch;
+  if (branch !== detail.branch) {
+    const fresh = confirmed?.worktree;
+    if (
+      !fresh ||
+      !matchesWorktree(confirmed, tree) ||
+      confirmed.updatedAt < Math.max(listed.updatedAt, target.updatedAt) ||
+      (fresh.branch !== branch && fresh.branch !== detail.branch)
+    )
+      return undefined;
+    // A targeted detail read can confirm the branch, never replace the list grant.
+    branch = fresh.branch;
+    sources.push(fresh);
+  }
+
+  const inspect = sources.every((source) =>
+    discovery ? source.gitInspect !== false : source.gitInspect === true,
+  );
+  if (
+    sources.every((source) => !source.gitOperations) &&
+    branch === tree.branch
+  )
     return inspect ? listed : undefined;
-  const gitOperations =
-    Array.isArray(tree.gitOperations) && Array.isArray(detail.gitOperations)
-      ? tree.gitOperations.filter((op) => detail.gitOperations!.includes(op))
-      : [];
+  const gitOperations = Array.isArray(tree.gitOperations)
+    ? tree.gitOperations.filter((op) =>
+        sources.every(
+          (source) =>
+            Array.isArray(source.gitOperations) &&
+            source.gitOperations.includes(op),
+        ),
+      )
+    : [];
   return {
     ...listed,
     worktree: {
       ...tree,
+      branch,
       gitOperations,
       gitInspect: inspect ? tree.gitInspect : false,
     },
   };
 }
 
-function hasManagedGitWorktreeConflict(
+export function useManagedGitCatalogSync(
   target: ManagedAgentSessionSummary | undefined,
   listed: ManagedAgentSessionSummary | undefined,
-): boolean {
-  const detail = target?.worktree;
-  const tree = listed?.worktree;
-  if (!detail || !tree) return false;
-  return tree.branch !== detail.branch;
-}
-
-export function useManagedGitCatalogSync(
-  sessionId: string | undefined,
-  lifecycleSummaries: ManagedAgentSessionSummary[],
-  unfilteredSessions: ManagedAgentSessionSummary[],
-  gitCatalog: Map<string, ManagedAgentSessionSummary>,
-  onFetchSession: (
+  onFetchSession?: (
     sessionId: string,
     signal: AbortSignal,
   ) => Promise<ManagedAgentSessionSummary>,
-  onRecordPage: (row: ManagedAgentSessionSummary) => void,
-  fetchTimeoutMs = 30_000,
+  discovery = false,
 ) {
-  const latest = useRef({
-    lifecycleSummaries,
-    unfilteredSessions,
-    gitCatalog,
-    onFetchSession,
-    onRecordPage,
-  });
-  latest.current = {
-    lifecycleSummaries,
-    unfilteredSessions,
-    gitCatalog,
-    onFetchSession,
-    onRecordPage,
-  };
-  const findDetail = () => {
-    const { lifecycleSummaries: a, unfilteredSessions: b } = latest.current;
-    return sessionId
-      ? (a.find((s) => s.sessionId === sessionId) ??
-          b.find((s) => s.sessionId === sessionId))
+  const fetchSession = useRef(onFetchSession);
+  fetchSession.current = onFetchSession;
+  const tree = listed?.worktree;
+  const sessionId = target?.sessionId;
+  const key =
+    target?.worktree &&
+    tree &&
+    target.worktree.branch !== tree.branch &&
+    matchesWorktree(target, tree) &&
+    matchesWorktree(listed, tree)
+      ? JSON.stringify([
+          tree,
+          listed.updatedAt,
+          target.worktree,
+          target.updatedAt,
+        ])
       : undefined;
-  };
-  const hasConflict =
-    Boolean(sessionId) &&
-    hasManagedGitWorktreeConflict(
-      findDetail(),
-      sessionId ? gitCatalog.get(sessionId) : undefined,
-    );
+  const [confirmed, setConfirmed] = useState<{
+    key: string;
+    row: ManagedAgentSessionSummary;
+  }>();
+  if (confirmed && confirmed.key !== key) setConfirmed(undefined);
 
   useEffect(() => {
-    if (!sessionId || !hasConflict) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (!sessionId || !key) return;
+    let timer: ReturnType<typeof setTimeout>;
+    let active: AbortController;
     const tick = async () => {
+      const load = fetchSession.current;
+      if (!load) return;
       const startedAt = Date.now();
       const attempt = new AbortController();
-      const onAbort = () => attempt.abort();
-      signal.addEventListener('abort', onAbort, { once: true });
-      const timeout = setTimeout(() => attempt.abort(), fetchTimeoutMs);
-      try {
-        const row = await latest.current.onFetchSession(
-          sessionId,
-          attempt.signal,
-        );
-        if (cancelled || signal.aborted) return;
-        latest.current.onRecordPage(row);
-      } catch {
-        if (cancelled || signal.aborted) return;
-      } finally {
-        clearTimeout(timeout);
-        signal.removeEventListener('abort', onAbort);
-      }
-      if (cancelled) return;
-      const delay = Math.max(0, 2_000 - (Date.now() - startedAt));
+      active = attempt;
+      const retry = () => {
+        timer = setTimeout(tick, Math.max(0, 2_000 - (Date.now() - startedAt)));
+      };
       timer = setTimeout(() => {
-        if (!cancelled) void tick();
-      }, delay);
+        attempt.abort();
+        retry();
+      }, 30_000);
+      try {
+        const row = await load(sessionId, attempt.signal);
+        if (attempt.signal.aborted) return;
+        clearTimeout(timer);
+        setConfirmed({ key, row });
+      } catch (error) {
+        if (attempt.signal.aborted) return;
+        clearTimeout(timer);
+        if (!isNonRetryableClientError(error)) retry();
+      }
     };
     void tick();
     return () => {
-      cancelled = true;
       clearTimeout(timer);
-      controller.abort();
+      active?.abort();
     };
-  }, [sessionId, hasConflict, fetchTimeoutMs]);
+  }, [sessionId, key]);
+
+  return resolveManagedGitSession(
+    target,
+    listed,
+    discovery,
+    confirmed?.key === key ? confirmed?.row : undefined,
+  );
 }

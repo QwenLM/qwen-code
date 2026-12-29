@@ -134,11 +134,7 @@ import {
 } from './managed-sidebar-bridge';
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
-import {
-  resolveManagedGitSession,
-  useManagedGitCatalog,
-  useManagedGitCatalogSync,
-} from './managed-git-session';
+import { useManagedGitCatalog } from './managed-git-session';
 import { useManagedGitDialog } from './use-managed-git-dialog';
 import {
   ManagedStandaloneWorkspaceBinding,
@@ -1247,25 +1243,11 @@ function ManagedSessionsContent({
     sessionId,
     interactive,
     summary: filesSummary,
-    findSession: (id) => {
-      const target =
-        lifecycleSummaries.find((s) => s.sessionId === id) ??
-        unfilteredSessions.find((s) => s.sessionId === id);
-      return resolveManagedGitSession(
-        target,
-        gitCatalog.get(id),
-        Boolean(provider.gitDiscovery),
-      );
-    },
+    findSession: (id) =>
+      lifecycleSummaries.find((s) => s.sessionId === id) ??
+      unfilteredSessions.find((s) => s.sessionId === id),
+    catalog: { rows: gitCatalog, clientId },
   });
-  useManagedGitCatalogSync(
-    git.openSessionId,
-    lifecycleSummaries,
-    unfilteredSessions,
-    gitCatalog,
-    (id, signal) => provider.getSession(id, { clientId, signal }),
-    (row) => recordGitPage([row]),
-  );
   const lifecycle = useManagedSessionLifecycle(
     provider,
     clientId,
