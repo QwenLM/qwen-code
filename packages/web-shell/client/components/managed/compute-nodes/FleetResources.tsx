@@ -5,6 +5,7 @@
  */
 
 import { useEffect, useState } from 'react';
+import { useExternalLinkOpener } from '../../../hooks/useExternalLinkOpener';
 import { useComputeNodesMessages } from './compute-nodes-messages';
 import {
   cleanupStatus,
@@ -28,6 +29,7 @@ export function FleetActivity({
   deadline: number;
 }) {
   const copy = useComputeNodesMessages();
+  const openExternal = useExternalLinkOpener();
   const [, tick] = useState(0);
   const { budget, busyRunners, slotUsage, slots } = fleet.report!.resources;
   const age = Math.max(
@@ -101,6 +103,10 @@ export function FleetActivity({
           positive(job.id) &&
           isSafeJobText(job.name) &&
           /^[a-zA-Z0-9-]+\/(?!\.{1,2}$)[\w.-]+$/.test(repo);
+        const jobUrl =
+          valid && job
+            ? `https://github.com/${repo}/actions/runs/${job.runId}/job/${job.id}`
+            : undefined;
         return (
           <div key={slot}>
             <p>{copy.busyRunner(slot, runnerId)}</p>
@@ -123,7 +129,8 @@ export function FleetActivity({
                   className="text-primary underline"
                   target="_blank"
                   rel="noopener noreferrer"
-                  href={`https://github.com/${repo}/actions/runs/${job.runId}/job/${job.id}`}
+                  href={jobUrl}
+                  onClick={(event) => openExternal(event, jobUrl)}
                 >
                   {copy.jobLogs}
                 </a>

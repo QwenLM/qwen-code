@@ -23,6 +23,11 @@ import {
   type WorkerGatewayRequester,
 } from './worker-gateway-client';
 
+const openExternal = vi.hoisted(() => vi.fn(() => false));
+vi.mock('../../../hooks/useExternalLinkOpener', () => ({
+  useExternalLinkOpener: () => openExternal,
+}));
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -1355,5 +1360,62 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     expect(container.textContent).toContain(
       'Job name, PR/branch, elapsed time and logs: unknown',
     );
+  });
+
+  it('routes job log links through the desktop external opener', () => {
+    openExternal.mockClear();
+    const fleet: NonNullable<WorkerGatewayNode['fleet']> = {
+      enabled: true,
+      remainingMs: 30_000,
+      report: {
+        resources: {
+          cpuCount: 1,
+          memoryBytes: 1024,
+          freeDiskBytes: 0,
+          slots: 1,
+          slotUsage: { busy: 1, idle: 0, failed: 0, unknown: 0, draining: 0 },
+          busyRunners: [
+            {
+              slot: 1,
+              runnerId: 1,
+              validMs: 10_000,
+              job: {
+                validMs: 10_000,
+                runId: 42,
+                id: 78,
+                name: 'Linux',
+                branch: 'main',
+              },
+            },
+          ],
+        },
+        runner: {
+          repo: 'team/code',
+          poolId: 'ci',
+          labels: ['x'],
+          state: 'running',
+        },
+      },
+    };
+    const { getByRole } = render(
+      <I18nProvider language="en">
+        <FleetActivity fleet={fleet} deadline={Date.now() + 30_000} />
+      </I18nProvider>,
+    );
+    const link = getByRole<HTMLAnchorElement>('link', { name: 'GitHub logs' });
+    link.addEventListener('click', (event) => event.preventDefault(), {
+      once: true,
+    });
+    act(() => {
+      link.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(openExternal).toHaveBeenCalledTimes(1);
+    expect(openExternal.mock.calls[0]?.[1]).toBe(
+      'https://github.com/team/code/actions/runs/42/job/78',
+    );
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
   });
 });

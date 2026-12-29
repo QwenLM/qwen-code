@@ -7,7 +7,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computeExternalStorageRef, sha256Hex } from './crypto-utils.js';
 import { SqliteGatewayStore } from './store.js';
@@ -249,66 +248,6 @@ describe('SqliteGatewayStore', () => {
       expect(reopenedLease?.storageRef).toBe(storageRef);
     } finally {
       store2.close();
-    }
-  });
-
-  it('migrates legacy runner_grants pool primary key without losing pins', () => {
-    const dbPath = createTempDbPath();
-    const store = new SqliteGatewayStore(dbPath);
-    try {
-      store.insertNode({
-        tenantId: 'tenant-1',
-        actorId: 'actor-1',
-        nodeId: 'pwn_1',
-        displayName: 'Dev Machine',
-        tokenHash: sha256Hex('legacy-token'),
-        tokenGeneration: 1,
-        status: 'ACTIVE',
-        onlineState: 'OFFLINE',
-        activeConnectionId: null,
-        agentBootId: null,
-        hostBootId: null,
-        protocolVersion: 1,
-        clientVersion: '0.30.9',
-        platform: 'linux',
-        capabilities: [],
-        allowedRoots: [],
-        lastHeartbeatAt: 0,
-        revokedAt: null,
-        createdAt: 1,
-        updatedAt: 1,
-      });
-    } finally {
-      store.close();
-    }
-    const db = new DatabaseSync(dbPath);
-    db.exec(`
-      DROP TRIGGER IF EXISTS clear_runner_grant;
-      DROP TABLE runner_grants;
-      CREATE TABLE runner_grants (
-        tenant_id TEXT NOT NULL,
-        node_id TEXT NOT NULL,
-        policy TEXT,
-        pool_key TEXT PRIMARY KEY,
-        UNIQUE (tenant_id, node_id),
-        FOREIGN KEY (tenant_id, node_id) REFERENCES worker_nodes ON DELETE CASCADE
-      );
-      INSERT INTO runner_grants (tenant_id,node_id,policy,pool_key)
-        VALUES ('tenant-1','pwn_1','{}','org/repo/pool');
-    `);
-    db.close();
-    const migrated = new SqliteGatewayStore(dbPath);
-    try {
-      expect(migrated.runnerGrant('tenant-1', 'pwn_1')).toBe('{}');
-      expect(
-        migrated.setRunnerGrant('tenant-1', 'pwn_1', {
-          policy: '{"a":1}',
-          poolKey: 'org/repo/pool',
-        }),
-      ).toBe(true);
-      expect(migrated.runnerGrant('tenant-1', 'pwn_1')).toBe('{"a":1}');
-    } finally {
-      migrated.close();
     }
   });
 

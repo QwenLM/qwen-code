@@ -142,6 +142,7 @@ export async function runFleet(
   let completion;
   let lease;
   let pendingReport;
+  let shutdownError;
   // A stopped manager can resolve even when its final slot cleanup failed.
   // Verify under the pool lock before advertising stopped or accepting grants.
   async function reconcile() {
@@ -167,6 +168,7 @@ export async function runFleet(
         console.error(
           'fleet: cleanup failed; remaining in drain',
           unresolved.cleanupIssue ?? 'unknown',
+          error?.message,
         );
       else if (!error.pending)
         console.error('fleet: cleanup deferred by budget cooldown');
@@ -370,9 +372,14 @@ export async function runFleet(
     // The reporting loop can no longer retry a failed reconciliation.
     if (state === 'draining') {
       if (signal.aborted) manager.stop();
-      await manager.start({ cleanupOnly: true });
+      try {
+        await manager.start({ cleanupOnly: true });
+      } catch (error) {
+        if (!error?.pending) shutdownError = error;
+      }
     }
   }
+  if (shutdownError) throw shutdownError;
 }
 
 async function readConfig(path) {

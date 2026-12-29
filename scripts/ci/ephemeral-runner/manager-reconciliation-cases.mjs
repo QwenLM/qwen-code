@@ -48,6 +48,67 @@ async function setup(t, fleetNodeId) {
   return { f, path, read, record, requests, restart };
 }
 
+test('deferred records survive a backward clock step and reject excess retry windows', async (t) => {
+  const { path, record, restart } = await setup(t);
+  const at = record.deferred.updatedAt;
+  await writeFile(
+    path,
+    JSON.stringify({
+      ...record,
+      deferred: {
+        ...record.deferred,
+        attempts: 4,
+        updatedAt: at,
+        retryAt: at + 60000,
+      },
+    }),
+  );
+  t.mock.timers.setTime(at - 500);
+  await assert.rejects(restart(), { pending: true, retryAt: at + 60000 });
+  await writeFile(
+    path,
+    JSON.stringify({
+      ...record,
+      deferred: { ...record.deferred, updatedAt: at, retryAt: at + 60001 },
+    }),
+  );
+  await assert.rejects(restart(), /Invalid slot state/);
+});
+
+test('new slot records are scoped before the JIT request', async (t) => {
+  const f = await managerFixture(t);
+  const path = join(f.config.stateDir, 'slot-1.json');
+  let written;
+  await createManager(f.config, {
+    async command(program, args, options) {
+      if (program === 'docker' && args[0] === 'create')
+        written = JSON.parse(await readFile(path, 'utf8'));
+      return f.command(program, args, options);
+    },
+  }).cycle(1);
+  assert.deepEqual(
+    { repo: written.repo, poolId: written.poolId, slot: written.slot },
+    { repo: f.config.repo, poolId: f.config.poolId, slot: 1 },
+  );
+});
+
+test('pending settlement wait does not report the slot as failed', async (t) => {
+  const { f } = await setup(t);
+  const samples = [];
+  let manager;
+  manager = createManager(f.config, {
+    command: f.command,
+    sleep: async () => {
+      samples.push(manager.slotUsage());
+      manager.stop();
+    },
+  });
+  await manager.start();
+  assert.equal(samples.length, 1);
+  assert.equal(samples[0].failed, 0);
+  assert.equal(samples[0].unknown, 1);
+});
+
 test('busy 422 releases local resources, persists bounded waits and rechecks before DELETE', async (t) => {
   const { f, read, requests, restart } = await setup(t);
   for (const delay of [10, 20, 40, 60, 60, 60, 60]) {
@@ -199,8 +260,87 @@ exit 1\n`,
   await assert.rejects(
     command('gh', [], { env: { PATH: f.config.stateDir } }),
     (error) =>
-      error.runnerBusy && !JSON.stringify(error).includes('private-name'),
+      error.runnerBusy &&
+      !`${error.message}\n${error.stack}\n${JSON.stringify(error)}`.includes(
+        'private-name',
+      ),
   );
+});
+
+test('shutdown during a pending settlement resolves without losing the record', async (t) => {
+  const f = await managerFixture(t);
+  const shutdown = new AbortController();
+  let starts = 0;
+  await runFleet(
+    f.config,
+    {
+      version: 1,
+      nodeId: 'local',
+      serverUrl: 'https://example.invalid',
+      deviceToken: 'fake',
+    },
+    shutdown.signal,
+    {
+      makeManager: () => ({
+        async start() {
+          starts += 1;
+          throw Object.assign(new Error('Runner settlement pending'), {
+            pending: true,
+            retryAt: Date.now() + 10000,
+          });
+        },
+        stop() {},
+        cleanupStatus: () => ({ pendingCleanup: 1 }),
+      }),
+      async request() {
+        return Response.json({ enabled: false });
+      },
+      async wait() {
+        shutdown.abort();
+      },
+    },
+  );
+  assert.equal(starts, 2);
+});
+
+test('cleanup failure logs the concrete error without leaking it into budget', async (t) => {
+  const f = await managerFixture(t);
+  const shutdown = new AbortController();
+  const log = [];
+  t.mock.method(console, 'error', (...args) => log.push(args.join(' ')));
+  const message =
+    'Pool contains resources outside configured slots; reconcile before starting';
+  let starts = 0;
+  await runFleet(
+    f.config,
+    {
+      version: 1,
+      nodeId: 'local',
+      serverUrl: 'https://example.invalid',
+      deviceToken: 'fake',
+    },
+    shutdown.signal,
+    {
+      makeManager: () => ({
+        async start() {
+          starts += 1;
+          if (starts === 1) throw new Error(message);
+        },
+        stop() {},
+        cleanupStatus: () => ({}),
+      }),
+      async request(_, options) {
+        const body = JSON.parse(options.body);
+        assert.equal(body.resources.budget.cleanupFailed, true);
+        assert.equal(body.resources.budget.cleanupIssue, undefined);
+        return Response.json({ enabled: false });
+      },
+      async wait() {
+        shutdown.abort();
+      },
+    },
+  );
+  assert.ok(log.some((line) => line.includes(message)));
 });
 
 for (const risk of ['budget', 'sampling'])

@@ -1029,6 +1029,26 @@ export function createManager(config, dependencies = {}) {
         (value.startsWith(`${runnerName(slot)}-`) &&
           /^[0-9a-f]{8}$/.test(value.slice(runnerName(slot).length + 1)));
       const busy = state?.deferred;
+      const validDeferred =
+        busy === undefined ||
+        (typeof busy === 'object' &&
+          busy !== null &&
+          !Array.isArray(busy) &&
+          !state.uncertain &&
+          Number.isSafeInteger(busy.since) &&
+          busy.since >= 0 &&
+          Number.isSafeInteger(busy.attempts) &&
+          busy.attempts >= 1 &&
+          busy.attempts <= 4 &&
+          Number.isSafeInteger(busy.retryAt) &&
+          busy.retryAt > busy.since &&
+          (busy.updatedAt === undefined
+            ? busy.retryAt - busy.since <= 660000
+            : Number.isSafeInteger(busy.updatedAt) &&
+              busy.updatedAt >= busy.since &&
+              busy.updatedAt < busy.retryAt &&
+              busy.retryAt - busy.updatedAt <= 60000 &&
+              busy.updatedAt - busy.since <= 7 * 24 * 60 * 60 * 1000));
       const scoped =
         state?.repo !== undefined ||
         state?.poolId !== undefined ||
@@ -1041,18 +1061,7 @@ export function createManager(config, dependencies = {}) {
             state.poolId !== config.poolId ||
             state.slot !== slot ||
             typeof state.runnerName !== 'string')) ||
-        (busy !== undefined &&
-          (!busy ||
-            state.uncertain ||
-            !Number.isSafeInteger(busy.since) ||
-            busy.since < 0 ||
-            !Number.isSafeInteger(busy.attempts) ||
-            busy.attempts < 1 ||
-            busy.attempts > 4 ||
-            busy.since > Date.now() ||
-            !Number.isSafeInteger(busy.retryAt) ||
-            busy.retryAt <= busy.since ||
-            busy.retryAt > Date.now() + 60000)) ||
+        !validDeferred ||
         !name.startsWith(prefix) ||
         !/^[0-9a-f-]{36}$/.test(name.slice(prefix.length)) ||
         (state.runnerName !== undefined &&
@@ -1486,7 +1495,7 @@ export function createManager(config, dependencies = {}) {
             runnerName: runner.name,
             runnerId: runner.id,
             uncertain: false,
-            deferred: { since, attempts, retryAt },
+            deferred: { since, attempts, retryAt, updatedAt: now },
           });
           throw settlement({ since, retryAt });
         };
