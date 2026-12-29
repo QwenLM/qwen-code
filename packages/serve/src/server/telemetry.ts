@@ -756,6 +756,12 @@ const hostedHarnessSessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/session/:id/user-messages:send-now',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/user-messages:send-now',
+  },
+  {
+    method: 'POST',
     path: '/session/:id/actions/:requestId/resolve',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/actions/:requestId/resolve',
