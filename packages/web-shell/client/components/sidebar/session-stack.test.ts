@@ -545,6 +545,47 @@ describe('sortSessionStackSiblings', () => {
 
     expect(deriveSessionStacks(page).size).toBe(0);
   });
+
+  it('rejects malformed PR suffixes when deriving a stack', () => {
+    const page = [
+      session('up', {
+        prs: [
+          {
+            ...pr(101, { head: 'feat/up' }),
+            url: `${REPO}/pull/101junk`,
+          },
+        ],
+      }),
+      session('down', {
+        prs: [pr(102, { head: 'feat/down', base: 'feat/up' })],
+      }),
+    ];
+
+    expect(deriveSessionStacks(page).size).toBe(0);
+  });
+
+  it('accepts /files and /commits PR subpaths', () => {
+    const page = [
+      session('up', {
+        prs: [
+          {
+            ...pr(101, { head: 'feat/up' }),
+            url: `${REPO}/pull/101/files`,
+          },
+        ],
+      }),
+      session('down', {
+        prs: [
+          {
+            ...pr(102, { head: 'feat/down', base: 'feat/up' }),
+            url: `${REPO}/pull/102/commits`,
+          },
+        ],
+      }),
+    ];
+
+    expect(chainOf(deriveSessionStacks(page), 'up')).toEqual(['up', 'down']);
+  });
 });
 
 describe('deriveSessionStacks — evidence scope and determinism', () => {
