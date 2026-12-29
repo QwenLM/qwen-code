@@ -586,6 +586,7 @@ export interface SendMessageOptions {
    */
   retractToolCallsOnRetry?: boolean;
   onChannelSample?: LlmChatSendOptions['onChannelSample'];
+  reportAllHttpRetries?: boolean;
   /**
    * Stable model-availability ledger turn key for this send, when it differs
    * from the send's `prompt_id`. A headless runtime Goal run keeps the
@@ -5434,6 +5435,7 @@ export class LlmClient {
         messageType === SendMessageType.Notification ||
           messageType === SendMessageType.Teammate,
         options?.onChannelSample,
+        options?.reportAllHttpRetries,
       );
 
       // Assemble the outgoing request. IDE context is merged into the

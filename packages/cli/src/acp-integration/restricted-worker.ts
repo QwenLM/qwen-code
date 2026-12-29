@@ -18,14 +18,20 @@ import { runWithRuntimeContentGenerator } from '@qwen-code/qwen-code-core/agents
 import { createContentGenerator } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { subscribeModelRouteHealth } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { isTurnResultRecordPayload } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import {
   danglingInFlightPromptIds,
   isPromptLedgerTerminalRecord,
+  isUndeliveredInboxPrompt,
   readPromptLedgerRecordsAsync,
 } from '@qwen-code/acp-bridge/promptLedger';
-import { RESTRICTED_TURN_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
+import {
+  MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
+  RESTRICTED_TURN_METHOD,
+} from '@qwen-code/acp-protocol/child/methods.js';
+import { notifyDaemon } from './child-protocol.js';
 import { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import { isReasoningSelectionSupported } from './model-configuration.js';
 import { Session } from './session/Session.js';
@@ -176,14 +182,7 @@ async function history(service: SessionService, input: Opening) {
   );
   const terminals = ledger
     .filter(isPromptLedgerTerminalRecord)
-    .filter(
-      (entry) =>
-        !(
-          entry.terminal === 'error' &&
-          entry.code === 'inbox_not_delivered' &&
-          entry.turnId === undefined
-        ),
-    );
+    .filter((entry) => !isUndeliveredInboxPrompt(entry));
   check(
     terminals.length === turns.length &&
       terminals.every(
@@ -386,10 +385,21 @@ export async function runRestrictedWorker() {
                 contentGeneratorConfig,
                 current.config,
               );
-              return runWithRuntimeContentGenerator(
-                { contentGenerator, contentGeneratorConfig },
-                prompt,
-              );
+              const unsubscribe = subscribeModelRouteHealth((event) => {
+                void notifyDaemon(
+                  client,
+                  MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
+                  event,
+                ).catch(() => undefined);
+              });
+              try {
+                return await runWithRuntimeContentGenerator(
+                  { contentGenerator, contentGeneratorConfig },
+                  prompt,
+                );
+              } finally {
+                unsubscribe();
+              }
             },
           );
         } catch {

@@ -88,7 +88,7 @@ export async function runRestrictedTurn(
   };
   let terminal: RestrictedTurnResult['terminal'] = 'error';
   let failureCode: RestrictedTurnFailureCode | undefined;
-  let sideEffectFree: boolean | undefined;
+  let sideEffectFree = false;
   try {
     const result = await prompt(
       {
@@ -98,8 +98,10 @@ export async function runRestrictedTurn(
       },
       capture,
     );
-    if (result.stopReason === 'cancelled') terminal = 'cancelled';
-    else if (
+    if (result.stopReason === 'cancelled') {
+      terminal = 'cancelled';
+      sideEffectFree = !capture.generated && !capture.turnId;
+    } else if (
       result.stopReason === 'end_turn' &&
       capture.generated &&
       capture.turnId &&
@@ -126,9 +128,7 @@ export async function runRestrictedTurn(
     ...(terminal === 'error' && failureCode !== undefined
       ? { failureCode }
       : {}),
-    ...(terminal === 'error' && sideEffectFree === true
-      ? { sideEffectFree: true }
-      : {}),
+    ...(sideEffectFree ? { sideEffectFree: true } : {}),
   } satisfies RestrictedTurnResult;
 }
 
@@ -241,10 +241,8 @@ export async function runToolFreePrompt(
   capture: { restricted?: RestrictedTurnCapture; turnId?: string },
 ): Promise<PromptResponse> {
   const { restricted } = capture;
-  // A pool attempt owns a recorded turn only after the first response,
+  // A restricted attempt owns a recorded turn only after the first response,
   // before any tool execution, history write or visible output.
-  if (restricted && !restricted.modelOverride)
-    restricted.turnId = capture.turnId;
   if (restricted?.ceiling === 'read-only-workspace') {
     return await runReadOnlyWorkspacePrompt(
       config,
@@ -267,7 +265,7 @@ export async function runToolFreePrompt(
     promptId,
     !!restricted?.modelOverride,
   );
-  if (restricted?.modelOverride) restricted.turnId = promptId;
+  if (restricted) restricted.turnId = promptId;
   if (signal.aborted) return { stopReason: 'cancelled' };
   if (
     response.providerCompletion?.toolCallOutput ||

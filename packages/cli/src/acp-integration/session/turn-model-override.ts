@@ -19,7 +19,7 @@ import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { RUNTIME_SNAPSHOT_PREFIX } from '@qwen-code/qwen-code-core/utils/runtimeModelPrefix.js';
-import { classifyRestrictedTurnFailure } from '@qwen-code/serve/support/acp-integration/turn-model-failure.js';
+import { classifyRestrictedTurnFailure } from '@qwen-code/acp-protocol/child/turn-model-failure.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import {
   ACP_ROUTE_ID_PREFIX,

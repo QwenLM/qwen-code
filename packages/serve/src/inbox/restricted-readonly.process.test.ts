@@ -20,7 +20,8 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, it } from 'vitest';
-import { appendPromptLedgerRecord } from '@qwen-code/acp-bridge/promptLedger';
+import { readPromptLedgerRecordsAsync } from '@qwen-code/acp-bridge/promptLedger';
+import { RESTRICTED_TURN_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { createAcpSessionBridge } from '../acp-session-bridge.js';
 import { SessionArchiveCoordinator } from '../server/session-archive.js';
@@ -33,7 +34,10 @@ import {
 import { createInboxCaseStore } from './case-store.js';
 import { gh, mkRt } from './inbox-fixtures.test-helper.js';
 import { createInboxRestrictedAdmission } from './restricted-admission.js';
-import { openRestrictedThread } from './restricted-thread.js';
+import {
+  connectRestrictedThread,
+  openRestrictedThread,
+} from './restricted-thread.js';
 import { createInboxRestrictedTurns } from './restricted-turn.js';
 
 const bundle = resolve('../../dist/cli.js');
@@ -157,6 +161,8 @@ it.skipIf(
     git('remote', 'add', 'origin', 'https://github.com/org/repo.git');
 
     const requests: OpenAiRequestLog[] = [];
+    const poolRequests: string[] = [];
+    let failInherited = false;
     const queue: MockResponder[] = [];
     const apiKey = randomUUID();
     const server = createServer((req, res) => {
@@ -175,6 +181,33 @@ it.skipIf(
         }
         try {
           const parsed = JSON.parse(body) as OpenAiRequestLog;
+          if (failInherited && parsed.model === 'local') {
+            failInherited = false;
+            res
+              .writeHead(400, { 'Content-Type': 'application/json' })
+              .end(JSON.stringify({ error: { message: 'opaque failure' } }));
+            return;
+          }
+          if (parsed.model !== 'local') {
+            poolRequests.push(parsed.model);
+            const quota = parsed.model === 'gpt-5.1';
+            const backup = parsed.model === 'gpt-5.4';
+            res.writeHead(backup ? 200 : quota ? 429 : 400, {
+              'Content-Type': 'application/json',
+            });
+            res.end(
+              JSON.stringify(
+                backup
+                  ? textCompletion('Backup answered.')
+                  : {
+                      error: {
+                        message: quota ? 'quota exceeded' : 'opaque failure',
+                      },
+                    },
+              ),
+            );
+            return;
+          }
           requests.push(parsed);
           const responder = queue.shift();
           if (!responder) {
@@ -249,7 +282,7 @@ it.skipIf(
         }),
         assertCurrent,
       };
-      return { bridge, registry, store, options };
+      return { bridge, registry, store, options, runtime };
     };
 
     let f = start();
@@ -295,18 +328,6 @@ it.skipIf(
       const { sessionId } = created;
       const createKey = f.store.journal(c.id).intents[0]!.key;
       expect(requests).toHaveLength(0);
-
-      // A failed pool member leaves a ledger entry, but no transcript turn.
-      const ledger = new SessionService(cwd, {
-        runtimeBaseDir: root,
-      }).getPromptLedgerPath(sessionId);
-      const failed = { v: 1 as const, promptId: randomUUID(), at: Date.now() };
-      appendPromptLedgerRecord(ledger, { ...failed, state: 'in_flight' });
-      appendPromptLedgerRecord(ledger, {
-        ...failed,
-        terminal: 'error',
-        code: 'inbox_not_delivered',
-      });
 
       // 2. Run read-only-workspace investigation turn using all 4 read-only tools.
       queue.push(
@@ -419,8 +440,102 @@ it.skipIf(
       expect(transcriptBeforeRestore).not.toContain('V2E2_REASONING_MARKER');
       expect(transcriptBeforeRestore).not.toContain(apiKey);
 
-      // 3. Shutdown and cold restore cleanly with ZERO model calls.
+      // The inherited route must also leave no transcript turn on a 4xx.
+      failInherited = true;
+      const inherited = await created.run(
+        { ...investigateIntent, key: randomUUID() },
+        'Check the diagnosis.',
+        assertCurrent,
+      );
+      expect(failInherited).toBe(false);
+      expect(inherited.terminal).toBe('error');
+      expect(inherited.turnId).toBeUndefined();
+
+      // Exercise the private worker protocol directly, including invalid
+      // combinations that the daemon would refuse before calling the worker.
       await created.close();
+      const worker = await connectRestrictedThread(
+        f.options,
+        f.runtime,
+        sessionId,
+        f.store.journal(c.id).intents[0]!.receipt!.id,
+        true,
+        assertCurrent,
+      );
+      try {
+        const modelRoute = {
+          ...f.options.inheritedModel(),
+          model: 'gpt-5.1',
+          modelServiceId: 'primary',
+        };
+        for (const [modelServiceId, reasoningEffort, failureCode] of [
+          ['other', 'medium', 'config_invalid'],
+          ['primary', 'max', 'context_incompatible'],
+        ]) {
+          await expect(
+            worker.run((client) =>
+              client.extMethod(RESTRICTED_TURN_METHOD, {
+                sessionId,
+                promptId: randomUUID(),
+                cwd,
+                runtimeBaseDir: root,
+                text: 'Validate the route.',
+                modelRoute,
+                modelOverride: { modelServiceId, reasoningEffort },
+              }),
+            ),
+          ).resolves.toMatchObject({
+            terminal: 'error',
+            failureCode,
+            sideEffectFree: true,
+          });
+        }
+        expect(poolRequests).toEqual([]);
+
+        const attempts = createInboxRestrictedTurns(f.registry, stateDir);
+        const attempt = (key: string, model: string) =>
+          worker.run((client) =>
+            attempts.run(
+              {
+                ...investigateIntent,
+                key,
+                caseId: c.id,
+                sessionId,
+                workspaceId,
+                ceiling: 'read-only-workspace',
+              },
+              'Verify the diagnosis.',
+              f.runtime,
+              client,
+              assertCurrent,
+              {
+                modelOverride: { modelServiceId: model },
+                modelRoute: { ...f.options.inheritedModel(), model },
+                allowSideEffectFreeRetry: true,
+              },
+            ),
+          );
+        const failed = await attempt(randomUUID(), 'opaque');
+        expect(failed.terminal).toBe('error');
+        expect(failed.turnId).toBeUndefined();
+        const key = randomUUID();
+        await expect(attempt(key, 'gpt-5.1')).rejects.toMatchObject({
+          failureCode: 'quota',
+        });
+        expect((await attempt(key, 'gpt-5.4')).terminal).toBe('completed');
+        const ledger = new SessionService(cwd, {
+          runtimeBaseDir: root,
+        }).getPromptLedgerPath(sessionId);
+        const entries = await readPromptLedgerRecordsAsync(ledger);
+        expect(
+          entries.filter(
+            (entry) => 'code' in entry && entry.code === 'inbox_not_delivered',
+          ),
+        ).toHaveLength(3);
+      } finally {
+        await worker.close();
+      }
+      // 3. Cold restore the actual failed attempts and backup completion.
       await f.bridge.shutdown();
       f = start();
 
@@ -452,6 +567,7 @@ it.skipIf(
       const restored = await openRestrictedThread(f.options, bound, f.store, {
         restore: createKey,
       });
+      expect(poolRequests).toEqual(['opaque', 'gpt-5.1', 'gpt-5.4']);
       expect(requests).toHaveLength(3);
 
       // Follow-up default (deny-all-tools) turn sees plain-text investigation history and declares zero tools.
@@ -471,6 +587,9 @@ it.skipIf(
       expect(requests[3]!.tools ?? []).toEqual([]);
       expect(JSON.stringify(requests[3]!.messages)).toContain(
         'computeRetryLimit returns 7',
+      );
+      expect(JSON.stringify(requests[3]!.messages)).toContain(
+        'Backup answered.',
       );
 
       // 4. Fail-closed attacks on read-only-workspace turns:

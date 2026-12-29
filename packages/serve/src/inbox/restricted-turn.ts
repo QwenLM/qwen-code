@@ -166,6 +166,7 @@ export function createInboxRestrictedTurns(
     assertLedgerTurnIds(
       sessionId: string,
       completedTurns: ReadonlyMap<string, string>,
+      notDeliveredPrompts?: ReadonlyMap<string, 'error' | 'cancelled'>,
     ) {
       let names: string[];
       try {
@@ -187,6 +188,12 @@ export function createInboxRestrictedTurns(
         }
         if (row.sessionId !== sessionId) continue;
         if (row.terminal === undefined && row.turnId === undefined) continue;
+        if (
+          (row.terminal === 'error' || row.terminal === 'cancelled') &&
+          row.turnId === undefined &&
+          notDeliveredPrompts?.get(row.promptId) === row.terminal
+        )
+          continue;
         check(
           row.terminal === 'completed' &&
             typeof row.turnId === 'string' &&
@@ -279,26 +286,12 @@ export function createInboxRestrictedTurns(
           result.promptId === promptId &&
           (terminal !== 'completed' || turnId?.trim()),
       );
-      if (
-        terminal === 'error' &&
+      // Non-delivery determines transcript membership. Only a classified
+      // failure with explicit retry permission can also release the claim.
+      const notDelivered =
+        terminal !== 'completed' &&
         turnId === undefined &&
-        result.sideEffectFree === true &&
-        result.failureCode !== undefined &&
-        turnOptions?.allowSideEffectFreeRetry === true
-      ) {
-        sink.appendSync(sessionId, {
-          v: 1,
-          promptId,
-          code: 'inbox_not_delivered',
-          terminal,
-          at: Date.now(),
-        });
-        sync(ledger);
-        sync(dirname(ledger));
-        unlinkSync(path);
-        sync(dir);
-        throw new RestrictedTurnSideEffectFreeFailureError(result.failureCode);
-      }
+        result.sideEffectFree === true;
       if (terminal === 'completed') {
         const reader = new SessionTranscriptReader(
           cwd,
@@ -328,10 +321,21 @@ export function createInboxRestrictedTurns(
         promptId,
         turnId,
         terminal,
+        ...(notDelivered ? { code: 'inbox_not_delivered' } : {}),
         at: Date.now(),
       });
       sync(ledger);
       sync(dirname(ledger));
+      if (
+        notDelivered &&
+        terminal === 'error' &&
+        result.failureCode !== undefined &&
+        turnOptions?.allowSideEffectFreeRetry === true
+      ) {
+        unlinkSync(path);
+        sync(dir);
+        throw new RestrictedTurnSideEffectFreeFailureError(result.failureCode);
+      }
       const row = { ...claim, terminal, turnId };
       const tmp = `${path}.tmp`;
       writeFileSync(tmp, JSON.stringify(row), options);

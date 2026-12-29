@@ -173,6 +173,21 @@ describe('model-pool-runtime pure logic', () => {
       healthSnapshot: authTracker.snapshot(),
     });
     expect(authStates.get(flashARoute.id)?.failure).toBe('config-invalid');
+    authTracker.recordLocalEvent({
+      kind: 'error',
+      routeKey: flashBRoute.registryRouteKey,
+      authType: 'openai',
+      modelId: 'flash-b',
+      durationMs: 25,
+      statusCode: 402,
+      timestamp: 1_500,
+    });
+    expect(
+      buildInboxModelPoolModelStates({
+        routes: [flashBRoute],
+        healthSnapshot: authTracker.snapshot(),
+      }).get(flashBRoute.id)?.failure,
+    ).toBe('quota');
   });
 
   it('selects maintenance pools deterministically and never escalates across pools or purposes', () => {

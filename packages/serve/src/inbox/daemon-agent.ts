@@ -104,7 +104,10 @@ interface DaemonAgentDeps
     | 'connect'
   >;
   adapters?: InboxAgentAdapters;
-  modelRouteHealthTracker?: Pick<ModelRouteHealthTracker, 'snapshot'>;
+  modelRouteHealthTracker?: Pick<
+    ModelRouteHealthTracker,
+    'snapshot' | 'recordLocalEvent'
+  >;
   onConfirmedPreferencesReady?: (
     readPreferences: NonNullable<InboxExecutionDeps['readPreferences']>,
   ) => void;
@@ -305,6 +308,8 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       readUserSettings: deps.userSettings ?? (() => ({})),
       readEnv: () => deps.config().env,
       listModelRoutes: models,
+      onModelRouteHealth: (event) =>
+        deps.modelRouteHealthTracker?.recordLocalEvent(event),
       isClosing: closing,
       turns,
       ...deps.restrictedRuntimeOptions,

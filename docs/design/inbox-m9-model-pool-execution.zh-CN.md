@@ -47,7 +47,7 @@ M1–M5 已完成 `modelPools` 设置契约、确定性同池回退解析器（`
   - 若目标模型非法/未注册/被认证策略拒绝，抛出 `RequestError.invalidParams({ errorKind: 'model_config_invalid' })`。
   - 若目标模型不支持指定的 `reasoningEffort`，立刻恢复原状态并抛出 `RequestError.invalidParams({ errorKind: 'model_context_incompatible' })`，绝不静默假装设置成功。
   - 在 `finally` 中无条件精确恢复用户原有模型与推理状态，transcript `session_model` 与持久化设置保持零改动。
-  - 在单轮覆盖生效期间，经由 `createTurnModelFailFastGuard` 在产生任何输出/工具调用前的首次 `LlmEventType.Retry` 上立即 fail-fast 中止持久退避（不中止父会话信号），并在 HTTP 429 `RequestError.data` 中保留 `{ errorKind }`，避免限额耗尽被抹平为普通限流。
+  - 单轮覆盖会收到首次短于两秒的 HTTP 退避事件，普通会话沿用原有通知阈值。在输出或调用工具前，`createTurnModelFailFastGuard` 收到首次可分类的 `LlmEventType.Retry` 时立即停止本轮退避，保留父会话信号，并在 HTTP 429 的 `RequestError.data` 中保留 `{ errorKind }` 以区分限额耗尽与普通限流。
 
 ### 2. 模型池运行时、健康映射与失败分类
 
@@ -90,7 +90,9 @@ M1–M5 已完成 `modelPools` 设置契约、确定性同池回退解析器（`
   - 若选池或选成员暂停（偏好冲突、`config-invalid`、`allowFallback: false` 或池耗尽），经 `store.hold` 将 case 置为 `awaiting_user`，写入脱敏 `model_pool_paused:*` 原因与结构化 `modelRouting` 记录。
   - 受限 turn 透传 `modelOverride`；若返回明确 `sideEffectFree` 的可回退错误，在同池内切换下一可用成员；遇 `config-invalid` 或耗尽则暂停等待，绝不跨池升级。
   - 守护进程根据受限设置核对注册表键、凭据与显式上下文窗口，仅通过私有 IPC 将当前轮次获授权的 OpenAI 兼容路由交给 worker。创建线程时不做推理。在开启轮次前，若所选 provider 配置的 reasoning 能力（`capabilities.reasoning.efforts` 或未声明能力时被禁用的 `generationConfig.reasoning`）不支持所请求的档位，守护进程亦以 `context_incompatible` fail-closed 拒绝。worker 在单轮生成器中应用选定档位，每次请求只尝试一次，收到首个响应便禁止回退，随后才允许调用工具或写入历史。
-  - 只有确认发生在首个响应前的错误才会写入不含 turn ID 的 `inbox_not_delivered` 账本标记。冷恢复在核对会话记录时仅跳过这些条目。
+  - 每次派发都用同一份最新设置核对池成员与授权。读取失败时以 `model_pool_paused:settings-unreadable` 暂停，日志只记录异常类型。
+  - 单轮模型覆盖期间，worker 通过私有 IPC 上报模型请求的健康事件。守护进程仅接收与当前会话、模型、协议和注册表路由键一致的样本。
+  - 确认发生于首个响应前的错误或取消会写入不含 turn ID 的 `inbox_not_delivered` 账本标记。冷恢复核对对话记录时跳过这些条目。未知错误与取消仍保留执行凭据以阻止重放，只有提示 ID 和终态均与标记一致才能通过恢复检查。
   - 在 case 意图记录中保存脱敏 `modelRouting`，SDK 的审计记录、列表、详情和决策响应均支持相同的可选结构。
 
 ## 约束与安全边界

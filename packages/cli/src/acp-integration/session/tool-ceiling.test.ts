@@ -711,6 +711,38 @@ describe('native ACP per-prompt tool ceiling', () => {
     expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
   });
 
+  it('does not record a private cancellation before the first response', async () => {
+    const controller = new AbortController();
+    generateContent.mockImplementationOnce(async () => {
+      controller.abort(USER_CANCEL_ABORT_REASON);
+      throw new Error('Request was aborted.');
+    });
+    const capture = { promptId: randomUUID() };
+    await expect(
+      session.prompt(
+        restricted,
+        undefined,
+        controller.signal,
+        undefined,
+        undefined,
+        capture,
+      ),
+    ).resolves.toMatchObject({ stopReason: 'cancelled' });
+    expect(capture).not.toHaveProperty('turnId');
+    expect(mockChatRecordingService.recordTurnResult).not.toHaveBeenCalled();
+    await session.prompt(
+      restricted,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { promptId: randomUUID() },
+    );
+    expect(generateContent.mock.calls[1]![4]).toBe(
+      generateContent.mock.calls[0]![4],
+    );
+  });
+
   it('discards a late result after cancellation', async () => {
     const controller = new AbortController();
     generateContent.mockImplementationOnce(async () => {
@@ -986,6 +1018,8 @@ describe('native ACP per-prompt tool ceiling', () => {
         ),
     );
     expect(cancelledResult.terminal).toBe('cancelled');
+    expect(cancelledResult.turnId).toBeTruthy();
+    expect(cancelledResult.sideEffectFree).toBeUndefined();
     expect(vi.mocked(mockChat.addHistory).mock.calls.length).toBe(
       historyCallsBeforeCancel,
     );
@@ -1304,7 +1338,7 @@ describe('private restricted-turn handler', () => {
     ).resolves.toMatchObject({ terminal: 'error' });
   });
 
-  it('returns cancelled without flushing when the native prompt is cancelled', async () => {
+  it('marks a cancellation before the first response as undelivered', async () => {
     const flush = vi.fn();
     const prompt = vi.fn(async () => ({ stopReason: 'cancelled' as const }));
     await expect(
@@ -1314,7 +1348,7 @@ describe('private restricted-turn handler', () => {
         () => true,
         prompt,
       ),
-    ).resolves.toMatchObject({ terminal: 'cancelled' });
+    ).resolves.toMatchObject({ terminal: 'cancelled', sideEffectFree: true });
     expect(flush).not.toHaveBeenCalled();
   });
 });

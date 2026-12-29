@@ -399,11 +399,23 @@ describe('classifyRestrictedTurnFailure & runRestrictedTurn modelOverride', () =
         Object.assign(new Error('Too Many Requests'), { status: 429 }),
       ),
     ).toBe('rate_limit');
-    expect(
-      classifyRestrictedTurnFailure(
-        Object.assign(new Error('Invalid API key'), { status: 401 }),
-      ),
-    ).toBe('config_invalid');
+    for (const error of [
+      { status: 401 },
+      { status: 403 },
+      { status: 404, message: 'Not Found' },
+      { code: -32603, data: { details: '404 model not found' } },
+      { data: { statusCode: 404 } },
+      { data: { details: 'permission denied' } },
+      new Error('Forbidden'),
+      new Error('Access denied'),
+      new Error('404 Not Found'),
+      new Error('HTTP 404'),
+      new Error('Status code: 404'),
+      new Error('Incorrect API key'),
+      new Error('The model `missing` does not exist'),
+    ]) {
+      expect(classifyRestrictedTurnFailure(error)).toBe('config_invalid');
+    }
     expect(
       classifyRestrictedTurnFailure(
         new Error('HTTP 401: Incorrect API key provided: sk-test'),

@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import type { TurnModelOverride } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
   resolveInboxAgentLearningSettings,
@@ -288,18 +289,40 @@ async function readWorkspaceCheckout(rt: WorkspaceRuntime) {
   }
 }
 
-function isLockedPoolCurrent(
+const debugLogger = createDebugLogger('INBOX_CASE_EXECUTION');
+
+function lockModelPool(
   service: Pick<InboxAgentSettingsService, 'current'>,
-  pool: InboxAgentModelPool,
-): boolean {
-  try {
-    const current = service
-      .current()
-      .settings.modelPools?.find((candidate) => candidate.id === pool.id);
-    return isDeepStrictEqual(current, pool);
-  } catch {
-    return false;
-  }
+  selected: InboxAgentModelPool,
+) {
+  const pool = structuredClone(selected);
+  let unreadable = false;
+  return {
+    pool,
+    currentModelIds() {
+      // Use one settings revision for both the member list and authorization.
+      try {
+        const view = service.current();
+        const current = view.settings.modelPools?.find(
+          (candidate) => candidate.id === pool.id,
+        );
+        return isDeepStrictEqual(current, pool) ? view.modelServiceIds : [];
+      } catch (error) {
+        unreadable = true;
+        // Settings errors can include provider credentials. Log only the type.
+        debugLogger.warn(
+          'Model pool settings unreadable before dispatch',
+          error instanceof Error ? error.constructor.name : typeof error,
+        );
+        return [];
+      }
+    },
+    pauseReason(routing: InboxModelRoutingAudit) {
+      return unreadable
+        ? 'model_pool_paused:settings-unreadable'
+        : `model_pool_paused:${routing.pauseReason ?? 'no-available-candidate'}`;
+    },
+  };
 }
 
 export function createInboxCaseExecution(deps: InboxExecutionDeps) {
@@ -862,8 +885,6 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
             return;
           }
           const getRoutes = () => deps.listModelRoutes?.() ?? [];
-          const getAuthorizedModelServiceIds = () =>
-            service.current().modelServiceIds;
           const getHealthSnapshot = () => deps.getModelRouteHealthSnapshot?.();
 
           if (action === 'dispatch_playbook') {
@@ -901,23 +922,14 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
               result.evidence.signals,
             );
             if (poolSelection.mode === 'pool') {
-              const lockedPool = structuredClone(poolSelection.pool);
+              const authorization = lockModelPool(service, poolSelection.pool);
               const execution = await executeWithInboxModelPool({
-                pool: lockedPool,
+                pool: authorization.pool,
                 taskCategory: 'maintenance',
                 getRoutes,
-                getAuthorizedModelServiceIds,
+                getAuthorizedModelServiceIds: authorization.currentModelIds,
                 getHealthSnapshot,
                 attempt: async (candidate) => {
-                  if (!isLockedPoolCurrent(service, lockedPool)) {
-                    return {
-                      ok: false,
-                      sideEffectFree: true,
-                      failureReason: 'config-invalid',
-                      detail:
-                        'Model pool configuration changed before dispatch',
-                    };
-                  }
                   if (key === undefined) {
                     reserve(target, candidate.routing);
                   } else {
@@ -976,7 +988,9 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
               });
               if (!execution.ok) {
                 if (execution.paused) {
-                  const pauseReason = `model_pool_paused:${execution.routing.pauseReason ?? 'no-available-candidate'}`;
+                  const pauseReason = authorization.pauseReason(
+                    execution.routing,
+                  );
                   if (key !== undefined) {
                     store.notDeliveredInternal(
                       id,
@@ -1015,24 +1029,15 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
                 (action === 'resume_session' && target),
             );
             if (poolSelection.mode === 'pool') {
-              const lockedPool = structuredClone(poolSelection.pool);
+              const authorization = lockModelPool(service, poolSelection.pool);
               let reservedSessionId: string | undefined;
               const execution = await executeWithInboxModelPool({
-                pool: lockedPool,
+                pool: authorization.pool,
                 taskCategory: 'maintenance',
                 getRoutes,
-                getAuthorizedModelServiceIds,
+                getAuthorizedModelServiceIds: authorization.currentModelIds,
                 getHealthSnapshot,
                 attempt: async (candidate) => {
-                  if (!isLockedPoolCurrent(service, lockedPool)) {
-                    return {
-                      ok: false,
-                      sideEffectFree: true,
-                      failureReason: 'config-invalid',
-                      detail:
-                        'Model pool configuration changed before dispatch',
-                    };
-                  }
                   const modelOverride: TurnModelOverride = {
                     modelServiceId: candidate.modelServiceId,
                     ...(candidate.reasoningEffort !== undefined
@@ -1127,7 +1132,9 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
               });
               if (!execution.ok) {
                 if (execution.paused) {
-                  const pauseReason = `model_pool_paused:${execution.routing.pauseReason ?? 'no-available-candidate'}`;
+                  const pauseReason = authorization.pauseReason(
+                    execution.routing,
+                  );
                   if (key !== undefined) {
                     store.notDeliveredInternal(
                       id,

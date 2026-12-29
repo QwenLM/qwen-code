@@ -27,10 +27,7 @@ import {
   createSessionRetryNotifier,
   type RetryStatusNotifier,
 } from './retry-status-notifier.js';
-import {
-  classifyRestrictedTurnFailure,
-  createTurnModelFailFastGuard,
-} from './turn-model-override.js';
+import * as turnModel from './turn-model-override.js';
 import { orderWorkflowTombstonesByRecency } from './same-host-replay-staging.js';
 import {
   createTranscriptHookLifecycleUpdate,
@@ -1320,6 +1317,7 @@ function extractTurnPromptText(content: ContentBlock[]): string {
 }
 
 interface InFlightTurnRecording {
+  restricted?: toolCeiling.RestrictedTurnCapture;
   promptId: string;
   originatorClientId?: string;
   abortController?: AbortController;
@@ -5502,6 +5500,7 @@ export class Session implements SessionContext {
       );
     }
     const turnRecording = this.#beginTurnRecording(params, invocationContext);
+    if (turnRecording && restricted) turnRecording.restricted = restricted;
     const promptAbort: { controller?: AbortController } = {};
     const controller = new AbortController();
     const channelTask =
@@ -5605,11 +5604,6 @@ export class Session implements SessionContext {
         const result = { stopReason: 'cancelled' as const };
         await this.#settleTurnRecording('cancelled', turnRecording, result);
         return result;
-      }
-      if (restricted?.modelOverride && !restricted.turnId) {
-        // Cold restore expects contiguous IDs for recorded turns only.
-        if (turnRecording?.finalAnswer.historyPromptId) this.turn -= 1;
-        throw error;
       }
       await this.#settleTurnRecording('error', turnRecording, undefined, error);
       throw error;
@@ -8289,7 +8283,7 @@ export class Session implements SessionContext {
     let roundStop: AgentLoopStopReason | undefined;
     let streamFailed = false;
     let responseOpened = false;
-    const failFast = createTurnModelFailFastGuard(
+    const failFast = turnModel.createTurnModelFailFastGuard(
       this.activeTurnModelOverrideFailFast,
       responseInterrupt.signal,
     );
@@ -8368,6 +8362,7 @@ export class Session implements SessionContext {
             stopPolicies: round.stopPolicies,
             toolCallPreparations: true,
             retractToolCallsOnRetry: true,
+            reportAllHttpRetries: this.activeTurnModelOverrideFailFast,
             onChannelSample: (sample) =>
               this.#publishModelChannelSample(sample),
             ...round.options,
@@ -8890,7 +8885,7 @@ export class Session implements SessionContext {
     }
 
     if (errorStatus === 429) {
-      const errorKind = classifyRestrictedTurnFailure(error);
+      const errorKind = turnModel.classifyRestrictedTurnFailure(error);
       throw new RequestError(
         429,
         this.config.getAuthType() === AuthType.QWEN_SUBSCRIPTION
@@ -9157,6 +9152,11 @@ export class Session implements SessionContext {
     error?: unknown,
   ): Promise<void> {
     if (recording === null) return;
+    if (recording.restricted && !recording.restricted.turnId) {
+      // Cold restore expects contiguous IDs for recorded turns only.
+      if (recording.finalAnswer.historyPromptId) this.turn -= 1;
+      return;
+    }
     const cancelledAt =
       state === 'cancelled' ? recording.cancelledAt : undefined;
     if (cancelledAt !== undefined && response) {

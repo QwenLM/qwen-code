@@ -93,7 +93,9 @@ introduce a trusted per-turn override channel:
   - Always restore the developer's exact prior model and reasoning state in
     `finally`, leaving transcript `session_model` records and settings
     untouched.
-  - While a per-turn override is active, `createTurnModelFailFastGuard` aborts
+  - An overridden turn receives HTTP retry events even for the first backoff
+    below two seconds. Ordinary turns keep the existing notification threshold.
+    While a per-turn override is active, `createTurnModelFailFastGuard` aborts
     persistent backoff immediately on the first pre-output `LlmEventType.Retry`
     carrying a retriable/config failure (`quota`, `rate_limit`,
     `service_unavailable`, `config_invalid`, `context_incompatible`) without
@@ -203,7 +205,17 @@ Add `packages/serve/src/inbox/model-pool-runtime.ts`:
     `sideEffectFree` retriable turn error, fail over inside the same pool
     before settling the case, and hold when exhausted or on `config-invalid`.
   - A private worker receives the exact authorized OpenAI-compatible provider route over private IPC for one turn. The daemon verifies its registry key, credentials and explicit context window using the restricted settings. Opening a thread does not run inference. Before opening a turn, the daemon also fails closed with `context_incompatible` when the selected provider's configured reasoning capability (`capabilities.reasoning.efforts` or a disabled `generationConfig.reasoning` without declared capabilities) does not support the requested effort. The worker applies the selected effort in a turn-local generator, attempts each request once and stops fallback on the first response, before any tool or transcript write.
-  - Only proven pre-response errors get a ledger marker `inbox_not_delivered` without a turn ID. Cold restore excludes precisely those entries from transcript matching.
+  - Before each attempt, check membership and authorization against the same
+    settings snapshot. A read failure pauses the case with
+    `model_pool_paused:settings-unreadable` and logs only the error type.
+  - For an overridden turn the worker sends provider health events over private
+    IPC. The daemon accepts samples only for the active session, model, protocol
+    and registry route key.
+  - A confirmed failure or cancellation before the first response gets a ledger
+    marker `inbox_not_delivered` without a turn ID. Cold restore excludes those
+    entries from transcript matching. An unclassified error or cancellation
+    retains its durable claim to prevent replay. Restore accepts the claim only
+    when its prompt ID and terminal state match the marker.
   - Record redacted `modelRouting` on case intents and expose the same optional shape on SDK audit entries, case lists, details and decisions.
 
 ## Constraints & Security

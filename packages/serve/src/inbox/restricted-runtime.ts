@@ -27,6 +27,7 @@ import {
   type Settings,
 } from '@qwen-code/settings/config/settings.js';
 import type { RequestedSessionIdAdmission } from '../session-id-admission.js';
+import type { ModelRouteHealthListener } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -406,6 +407,7 @@ export interface InboxRestrictedRuntimeDeps {
   readAgentSettings: () => InboxAgentSettings;
   readUserSettings: () => Settings;
   listModelRoutes?: () => readonly InboxModelRoute[];
+  onModelRouteHealth?: ModelRouteHealthListener;
   readEnv: () => Readonly<Record<string, string | undefined>>;
   isClosing: () => boolean;
   turns?: ReturnType<typeof createInboxRestrictedTurns>;
@@ -815,36 +817,53 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
     clearIdleTimer(entry);
     try {
       const selector = turnOptions?.modelOverride?.modelServiceId;
+      const route = selector
+        ? deps
+            .listModelRoutes?.()
+            .find((candidate) => candidate.id === selector)
+        : undefined;
       const modelRoute = selector
         ? resolveTurnModel(
             readUserSettings(),
             readEnv(),
-            deps.listModelRoutes?.().find((route) => route.id === selector),
+            route,
             turnOptions?.modelOverride?.reasoningEffort,
           )
         : undefined;
-      return await entry.handle.run((client) =>
-        turns.run(
-          { ...input, ceiling: expectedCeiling },
-          text,
-          entry.runtime,
-          client,
-          () => {
-            const currentOwner = registry.resolveLiveSessionOwner(
-              input.sessionId,
-            );
-            check(
-              !sealed &&
-                !isClosing() &&
-                !entry.handle.isClosed() &&
-                currentOwner.kind === 'found' &&
-                currentOwner.runtime === entry.runtime &&
-                isEntryStillAuthorized(entry),
-            );
-            assertCurrent();
-          },
-          modelRoute ? { ...turnOptions, modelRoute } : turnOptions,
-        ),
+      return await entry.handle.run(
+        (client) =>
+          turns.run(
+            { ...input, ceiling: expectedCeiling },
+            text,
+            entry.runtime,
+            client,
+            () => {
+              const currentOwner = registry.resolveLiveSessionOwner(
+                input.sessionId,
+              );
+              check(
+                !sealed &&
+                  !isClosing() &&
+                  !entry.handle.isClosed() &&
+                  currentOwner.kind === 'found' &&
+                  currentOwner.runtime === entry.runtime &&
+                  isEntryStillAuthorized(entry),
+              );
+              assertCurrent();
+            },
+            modelRoute ? { ...turnOptions, modelRoute } : turnOptions,
+          ),
+        route && deps.onModelRouteHealth
+          ? (event) => {
+              if (
+                event.routeKey === route.registryRouteKey &&
+                event.modelId === route.model &&
+                event.authType === AuthType.USE_OPENAI
+              ) {
+                deps.onModelRouteHealth?.(event);
+              }
+            }
+          : undefined,
       );
     } finally {
       if (live.get(entry.sessionId) === entry && !entry.handle.isClosed()) {

@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import type { DaemonModelHealthResponse } from '../model-route-health.js';
 import {
   BUNDLE,
   setupIsolatedDaemonScenario,
@@ -74,6 +75,26 @@ describe.skipIf(
           { model: 'gpt-5.4', reasoning_effort: 'low' },
           { model: 'gpt-5.4', reasoning_effort: 'low' },
         ]);
+        const health = await s.api<DaemonModelHealthResponse>(
+          'GET',
+          '/daemon/model-health',
+        );
+        expect(health.json.routes).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              modelId: 'gpt-5.1',
+              local: expect.objectContaining({
+                requests: 1,
+                errors: 1,
+                lastError: expect.objectContaining({ statusCode: 429 }),
+              }),
+            }),
+            expect.objectContaining({
+              modelId: 'gpt-5.4',
+              local: expect.objectContaining({ requests: 2, errors: 0 }),
+            }),
+          ]),
+        );
         expect(settled.case).toMatchObject({
           modelRouting: {
             outcome: 'selected',
