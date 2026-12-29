@@ -125,6 +125,44 @@ describe('sub-session sources', () => {
     },
   );
 
+  it.each(['blocked', 'error', 'shutdown', 'incomplete'] as const)(
+    'does not register a linked first turn on unconfirmed stop reason %s without dispatched',
+    (stopReason) => {
+      const fake = makeFakeBridge();
+      const registrar = createSessionSourceRegistrar(
+        'parent',
+        { getBridge: () => fake.bridge },
+        new AbortController().signal,
+        () => {},
+      );
+      registrar.linked(
+        {
+          type: 'accepted',
+          sessionId: 'child',
+          workspaceId: 'ws',
+          workspaceGeneration: 'gen',
+          workspaceCwd: WS,
+        },
+        'Review',
+        'devbox',
+        false,
+      );
+      registrar.linked(
+        { type: 'first_turn', stopReason, result: '' },
+        'Review',
+        'devbox',
+        false,
+      );
+      registrar.linked(
+        { type: 'settled', status: 'failed' },
+        'Review',
+        'devbox',
+        false,
+      );
+      expect(fake.registerSessionSource).not.toHaveBeenCalled();
+    },
+  );
+
   it('registers a timed-out older linked first turn only when settled completed arrives', () => {
     const accepted = {
       type: 'accepted',
