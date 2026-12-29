@@ -2434,6 +2434,9 @@ describe('runNonInteractive', () => {
         sendOptions: { goalPermit?: GoalTurnPermit },
       ) =>
         createStreamFromEvents([
+          { type: LlmEventType.Content, value: 'Abandoned by a retry.' },
+          { type: LlmEventType.Retry },
+          { type: LlmEventType.Content, value: 'The goal is reached.' },
           {
             type: LlmEventType.ToolCallRequest,
             value: {
@@ -2456,6 +2459,7 @@ describe('runNonInteractive', () => {
     );
 
     expect(exitCode).toBe(0);
+    expect(processStdoutSpy).toHaveBeenLastCalledWith('The goal is reached.\n');
     expect(mockLlmClient.sendMessageStream).toHaveBeenCalledOnce();
     expect(mockLlmClient.addHistory).toHaveBeenCalledWith({
       role: 'user',

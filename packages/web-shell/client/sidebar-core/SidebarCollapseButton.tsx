@@ -12,6 +12,7 @@ export interface SidebarCollapseButtonProps {
   railLayout: boolean;
   mobileOpen?: boolean;
   navigationExpanded: boolean;
+  topRow?: boolean;
   onMobileClose?: () => void;
   onCollapsedChange: (collapsed: boolean) => void;
 }
@@ -24,27 +25,28 @@ export function SidebarCollapseButton({
   railLayout,
   mobileOpen,
   navigationExpanded,
+  topRow = false,
   onMobileClose,
   onCollapsedChange,
 }: SidebarCollapseButtonProps) {
   const { t } = useI18n();
+  const label =
+    mobileOpen || navigationExpanded
+      ? t('sidebar.collapse')
+      : t('sidebar.expand');
+  const iconStroke = topRow ? 1.5 : 1.2;
   return (
     <button
-      className={styles.collapseButton}
-      data-web-shell-sidebar-collapse
+      className={
+        topRow
+          ? `size-8 shrink-0 cursor-pointer rounded-lg p-[7px] hover:bg-accent ${styles.activityToggle}`
+          : styles.collapseButton
+      }
+      data-web-shell-sidebar-collapse={topRow ? undefined : ''}
+      data-web-shell-sidebar-top-collapse={topRow ? '' : undefined}
       type="button"
-      title={
-        railLayout
-          ? undefined
-          : mobileOpen || navigationExpanded
-            ? t('sidebar.collapse')
-            : t('sidebar.expand')
-      }
-      aria-label={
-        mobileOpen || navigationExpanded
-          ? t('sidebar.collapse')
-          : t('sidebar.expand')
-      }
+      title={topRow || !railLayout ? label : undefined}
+      aria-label={label}
       onClick={() =>
         mobileOpen ? onMobileClose?.() : onCollapsedChange(navigationExpanded)
       }
@@ -52,13 +54,13 @@ export function SidebarCollapseButton({
       {!navigationExpanded && !mobileOpen ? (
         <PanelLeftOpenIcon
           size={16}
-          strokeWidth={1.2}
+          strokeWidth={iconStroke}
           className="rtl:-scale-x-100"
         />
       ) : (
         <PanelLeftCloseIcon
           size={16}
-          strokeWidth={1.2}
+          strokeWidth={iconStroke}
           className="rtl:-scale-x-100"
         />
       )}

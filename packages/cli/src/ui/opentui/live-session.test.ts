@@ -3789,6 +3789,7 @@ describe('livePromptEvents', () => {
   });
 
   it('tells the turn when every tool of a round was declined', async () => {
+    const clearToolCallCap = vi.fn();
     const sendMessageStream = vi.fn(function* (): Generator<{
       type: string;
       value?: unknown;
@@ -3808,6 +3809,7 @@ describe('livePromptEvents', () => {
       getGeminiClient: () => ({
         sendMessageStream,
         addHistory: vi.fn(),
+        clearToolCallCap,
         isInitialized: () => true,
         getHistoryToolCallFingerprints: () => new Map<string, string>(),
         recordCompletedToolCall: vi.fn(),
@@ -3816,9 +3818,15 @@ describe('livePromptEvents', () => {
     } as unknown as Config;
     const onToolsCancelled = vi.fn();
 
-    await drain(livePromptEvents(config, 'q', undefined, { onToolsCancelled }));
+    await drain(
+      livePromptEvents(config, 'q', undefined, {
+        onToolsCancelled,
+        promptId: 'declined-prompt',
+      }),
+    );
 
     expect(onToolsCancelled).toHaveBeenCalledOnce();
+    expect(clearToolCallCap).toHaveBeenCalledExactlyOnceWith('declined-prompt');
     expect(sendMessageStream).toHaveBeenCalledOnce();
   });
 
