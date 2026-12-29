@@ -181,7 +181,6 @@ import {
   ApprovalMode,
   CompressionStatus,
   RUNTIME_SNAPSHOT_PREFIX,
-  stripRuntimeSnapshotPrefix,
   detectLoopSentinel,
   detectAutonomousSentinel,
   LoopTickResolver,
@@ -558,7 +557,10 @@ import {
   type PersistedReasoningScope,
   type PersistReasoningPreferenceResult,
 } from './reasoning-preference-persistence.js';
-import { recordDaemonSessionModel } from '../session-model-persistence.js';
+import {
+  buildSessionModelSwitchPayload,
+  recordDaemonSessionModel,
+} from '../session-model-persistence.js';
 import { SessionEffortPersistence } from './session-effort-persistence.js';
 import { disposeSessionRecap } from '../session-recap-ext.js';
 import {
@@ -12819,35 +12821,21 @@ export class Session implements SessionContext {
         previousBaseUrl !== this.config.getCurrentModelRegistryBaseUrl?.(),
     );
     const reasoningEffort = this.effortPersistence.recorded;
-    const nextReasoningEffort = this.effortPersistence.effectiveEffort;
-    const effortChanged =
-      previousReasoningEffort !== undefined &&
-      nextReasoningEffort !== undefined &&
-      previousReasoningEffort !== nextReasoningEffort;
-    const nextRecordedModelId = isRuntime
-      ? (resolvedRoute?.modelId ?? parsed.modelId)
-      : effectiveModelId;
-    const cleanPrevModelId = previousModelId
-      ? stripRuntimeSnapshotPrefix(previousModelId.trim())
-      : undefined;
-    const cleanNextModelId = stripRuntimeSnapshotPrefix(
-      nextRecordedModelId.trim(),
+    void recordDaemonSessionModel(
+      this.config,
+      buildSessionModelSwitchPayload({
+        reasoningEffort,
+        modelId: isRuntime
+          ? (resolvedRoute?.modelId ?? parsed.modelId)
+          : effectiveModelId,
+        authType: effectiveAuthType,
+        baseUrl: isRuntime ? undefined : resolvedRoute?.baseUrl,
+        isRuntime,
+        previousModelId,
+        previousReasoningEffort,
+        nextReasoningEffort: this.effortPersistence.effectiveEffort,
+      }),
     );
-    void recordDaemonSessionModel(this.config, {
-      ...(reasoningEffort ? { reasoningEffort } : {}),
-      modelId: nextRecordedModelId,
-      authType: effectiveAuthType,
-      ...(resolvedRoute && !isRuntime && resolvedRoute.baseUrl !== undefined
-        ? { baseUrl: resolvedRoute.baseUrl ?? '' }
-        : {}),
-      ...(isRuntime ? { isRuntime: true } : {}),
-      ...(cleanPrevModelId && cleanPrevModelId !== cleanNextModelId
-        ? { previousModelId: cleanPrevModelId }
-        : {}),
-      ...(effortChanged
-        ? { previousReasoningEffort, nextReasoningEffort }
-        : {}),
-    });
     const activeRuntimeSnapshot = this.config.getActiveRuntimeModelSnapshot?.();
     const currentAcpModelId = getCurrentAcpModelId(
       buildAcpModelOptions(this.config.getAllConfiguredModels()),

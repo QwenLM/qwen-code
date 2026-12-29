@@ -119,6 +119,25 @@ export function publishReasoningEffortUpdateEvent(
   if (event) events.publish(event);
 }
 
+export function publishReasoningEffortUpdateFromResponse(
+  entry: {
+    events: { publish(event: Record<string, unknown>): void };
+    sessionId: string;
+    activePromptId?: string;
+  },
+  response: { configOptions?: unknown; _meta?: unknown },
+  options: { previousEffort?: string; originatorClientId?: string } = {},
+): void {
+  publishReasoningEffortUpdateEvent(entry.events, {
+    sessionId: entry.sessionId,
+    activePromptId: entry.activePromptId,
+    previousEffort: options.previousEffort,
+    configOptions: response.configOptions,
+    responseMeta: response._meta as Record<string, unknown> | undefined,
+    originatorClientId: options.originatorClientId,
+  });
+}
+
 export function buildReasoningEffortUpdateEvent(options: {
   sessionId: string;
   activePromptId?: string;

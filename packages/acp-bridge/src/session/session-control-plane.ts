@@ -7,7 +7,7 @@
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   buildModelSwitchedEventData,
-  publishReasoningEffortUpdateEvent,
+  publishReasoningEffortUpdateFromResponse,
   rememberAdvertisedSessionState,
   resolveAdvertisedReasoningEffort,
   type AdvertisedSessionState,
@@ -16263,14 +16263,8 @@ export function createSessionControlPlane(
               publishModelSwitched(entry, currentModel, undefined);
             }
           } else if (isReasoningEffortChange) {
-            publishReasoningEffortUpdateEvent(entry.events, {
-              sessionId: entry.sessionId,
-              activePromptId: entry.activePromptId,
+            publishReasoningEffortUpdateFromResponse(entry, response, {
               previousEffort: previousReasoningEffort,
-              configOptions: response.configOptions,
-              responseMeta: response._meta as
-                | Record<string, unknown>
-                | undefined,
               originatorClientId: context?.clientId,
             });
           }

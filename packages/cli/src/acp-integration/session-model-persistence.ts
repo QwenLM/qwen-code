@@ -59,6 +59,48 @@ export interface SessionModelTransitionMeta {
   nextReasoningEffort?: SessionModelRecordPayload['nextReasoningEffort'];
 }
 
+export interface SessionModelSwitchPayloadInput {
+  reasoningEffort?: SessionModelRecordPayload['reasoningEffort'];
+  modelId: string;
+  authType: string;
+  baseUrl?: string;
+  isRuntime?: boolean;
+  previousModelId?: string;
+  previousReasoningEffort?: SessionModelRecordPayload['previousReasoningEffort'];
+  nextReasoningEffort?: SessionModelRecordPayload['nextReasoningEffort'];
+}
+
+export function buildSessionModelSwitchPayload(
+  input: SessionModelSwitchPayloadInput,
+): SessionModelRecordPayload {
+  const cleanPreviousModelId = input.previousModelId
+    ? stripRuntimeSnapshotPrefix(input.previousModelId.trim())
+    : undefined;
+  const cleanModelId = stripRuntimeSnapshotPrefix(input.modelId.trim());
+  const effortChanged =
+    input.previousReasoningEffort !== undefined &&
+    input.nextReasoningEffort !== undefined &&
+    input.previousReasoningEffort !== input.nextReasoningEffort;
+  return {
+    ...(input.reasoningEffort
+      ? { reasoningEffort: input.reasoningEffort }
+      : {}),
+    modelId: input.modelId,
+    authType: input.authType,
+    ...(input.baseUrl !== undefined ? { baseUrl: input.baseUrl } : {}),
+    ...(input.isRuntime ? { isRuntime: true } : {}),
+    ...(cleanPreviousModelId && cleanPreviousModelId !== cleanModelId
+      ? { previousModelId: cleanPreviousModelId }
+      : {}),
+    ...(effortChanged
+      ? {
+          previousReasoningEffort: input.previousReasoningEffort,
+          nextReasoningEffort: input.nextReasoningEffort,
+        }
+      : {}),
+  };
+}
+
 export async function recordDaemonSessionModelFromConfig(
   config: Config,
   reasoningEffort?: SessionModelRecordPayload['reasoningEffort'],
