@@ -1172,6 +1172,7 @@ describe('hasUnsafeMonitorBackgroundOperator', () => {
     expectEach(hasUnsafeMonitorBackgroundOperator, true, [
       "bash -c 'tail -f app.log & echo ready'",
       "bash -c 'tail -f app.log' & echo ready",
+      "bash -c 'tail -f app.log'& echo ready",
     ]);
   });
 
@@ -1260,6 +1261,21 @@ describe('normalizeMonitorCommand', () => {
     );
   });
 
+  it.each([';', '&&', '||', '|', '|&'])(
+    'separates %s immediately after a literal script in a Bash launcher',
+    (separator) => {
+      const prefix = "bash -c 'pwd'";
+      const normalized = normalizeMonitorCommand(
+        `${prefix}${separator} whoami`,
+        'bash',
+      );
+      expect(normalized.analysisCommand).toBe('pwd');
+      expect(normalized.safetyCommand).toBe(`pwd ${separator} whoami`);
+      expect(normalized.spawnCommand).toBe(`${prefix} ${separator} whoami`);
+      expect(normalized.script?.launchEndIndex).toBe(prefix.length);
+    },
+  );
+
   it('strips trailing ampersands from the -c script without dropping later argv', () => {
     expectNormalized(
       `/bin/bash -c 'tail -f /tmp/app.log &' ignored`,
@@ -1307,6 +1323,7 @@ describe('normalizeMonitorCommand', () => {
         shell: 'bash',
         startIndex: 0,
         endIndex: 5,
+        launchEndIndex: 16,
         joinsBashContinuations: false,
       },
       analysisCommand: 'ls -l',
@@ -1319,6 +1336,7 @@ describe('normalizeMonitorCommand', () => {
         shell: 'bash',
         startIndex: 0,
         endIndex: 5,
+        launchEndIndex: 22,
         joinsBashContinuations: false,
       },
       analysisCommand: 'ls -l',
@@ -1337,6 +1355,7 @@ describe('normalizeMonitorCommand', () => {
         shell: 'bash',
         startIndex: 0,
         endIndex: 5,
+        launchEndIndex: 18,
         joinsBashContinuations: false,
       },
       analysisCommand: 'ls -l',
@@ -1349,6 +1368,7 @@ describe('normalizeMonitorCommand', () => {
         shell: 'bash',
         startIndex: 0,
         endIndex: 5,
+        launchEndIndex: 18,
         joinsBashContinuations: false,
       },
       analysisCommand: 'ls -l',

@@ -17,9 +17,7 @@ import {
   hasAmbiguousMcpGrant,
   resolveToolName,
   splitCompoundCommand,
-  splitCompoundCommandSegments,
   type CompoundCommandSegment,
-  normalizeBashRuleContinuedCommand,
   SHELL_TOOL_NAMES,
   toolMatchesRuleToolName,
   warnDroppedPermissionRule,
@@ -30,16 +28,20 @@ import { extractShellOperationsAcrossCommand } from './shell-semantics.js';
 import type { ShellOperation } from './shell-semantics.js';
 import { isUnpromptedShellRead } from './shell-read-scope.js';
 import {
-  classifyShellCommandSafetyInDirectory,
-  collectDescendants,
-  getCommandName,
-  parseShellCommand,
-} from '../utils/shellAstParser.js';
+  monitorScriptInSegment,
+  planShellDefaults,
+  shellPermissionSegments,
+  shellRuleSpelling,
+  wholeShellSegment,
+  type MonitorDefaultContext,
+  type ResolveShellDefault,
+} from './shell-default-permission.js';
+import { classifyShellCommandSafetyInDirectory } from '../utils/shellAstParser.js';
 import {
   getShellConfiguration,
   normalizeMonitorCommand,
-  unwrapPlainShell,
   type MonitorScript,
+  type NormalizedMonitorCommand,
 } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
@@ -113,12 +115,10 @@ interface RuleCheckContext extends PermissionCheckContext {
   monitorScript?: MonitorScript;
 }
 
-type CommandRuleContext = RuleCheckContext & { command: string };
-
-type ResolveShellDefault = (
-  command: string,
-  allowedSegments?: readonly CompoundCommandSegment[],
-) => Promise<'allow' | 'ask'>;
+type CommandRuleContext = RuleCheckContext & {
+  command: string;
+  startIndex?: number;
+};
 
 interface HeredocPartitionCacheEntry {
   command: string;
@@ -152,14 +152,17 @@ interface HeredocPartitionCacheEntry {
  * therefore keeps the conservative splitter, and stays covered by `Bash(...)`
  * rules through it.
  */
-function splitCommandForRules(command: string, toolName: string): string[] {
+function splitCommandForRules(
+  command: string,
+  toolName: string,
+): CompoundCommandSegment[] {
   if (
     toolName !== 'run_shell_command' ||
     getShellConfiguration().shell !== 'bash' ||
     command.includes('\n') ||
     command.includes('\r')
   ) {
-    return splitCompoundCommand(command);
+    return shellPermissionSegments(command);
   }
 
   let inSingle = false;
@@ -167,7 +170,7 @@ function splitCommandForRules(command: string, toolName: string): string[] {
   for (let i = 0; i < command.length; i++) {
     const ch = command[i]!;
     if (ch === '\\' || ch === '$' || ch === '`' || ';&|(){}<>'.includes(ch)) {
-      return splitCompoundCommand(command);
+      return shellPermissionSegments(command);
     }
     if (ch === "'" && !inDouble) {
       inSingle = !inSingle;
@@ -188,11 +191,11 @@ function splitCommandForRules(command: string, toolName: string): string[] {
       (command[i - 1] === ' ' || command[i - 1] === '\t') &&
       !command.trimStart().startsWith('#')
     ) {
-      return [command];
+      return [wholeShellSegment(command)];
     }
   }
 
-  return splitCompoundCommand(command);
+  return shellPermissionSegments(command);
 }
 
 function splitRuleContexts(
@@ -201,97 +204,19 @@ function splitRuleContexts(
 ): CommandRuleContext[] {
   const script = ctx.monitorScript;
   if (!script) {
-    return splitCommandForRules(command, ctx.toolName).map((command) => ({
+    return splitCommandForRules(command, ctx.toolName).map((segment) => ({
       ...ctx,
-      command,
+      ...segment,
     }));
   }
 
-  const segments = splitCompoundCommandSegments(command);
-  if (segments.length < 2) return [{ ...ctx, command }];
-  return segments.map(({ command, startIndex }) => {
-    const start = Math.max(script.startIndex - startIndex, 0);
-    const end = Math.min(script.endIndex - startIndex, command.length);
-    return {
-      ...ctx,
-      command,
-      monitorScript:
-        start < end
-          ? { ...script, startIndex: start, endIndex: end }
-          : undefined,
-    };
-  });
-}
-
-/**
- * A Bash launcher can join continuations in its own arguments and in a script
- * it passes as an unquoted or double-quoted static word.
- */
-function normalizeWrappedMonitorContinuations(
-  command: string,
-  script: MonitorScript,
-): string {
-  const prefix = command.slice(0, script.startIndex);
-  const body = command.slice(script.startIndex, script.endIndex);
-  const suffix = command.slice(script.endIndex);
-  const joinedPrefix = normalizeBashRuleContinuedCommand(prefix);
-  const joinedSuffix = normalizeBashRuleContinuedCommand(suffix);
-  let joinedBody = body;
-  if (script.joinsBashContinuations && body.includes('\\\n')) {
-    const normalized = normalizeBashRuleContinuedCommand(body);
-    // Keep the simple rule spelling when all continuations join. A pair in
-    // a quoted word of the script can still be joined by its Bash launcher.
-    joinedBody =
-      normalized !== body && !normalized.includes('\\\n')
-        ? normalized
-        : body.replace(/\\[\s\S]/g, (pair) => (pair === '\\\n' ? '' : pair));
-  }
-  return (
-    (joinedPrefix !== prefix && joinedPrefix
-      ? joinedPrefix + ' '
-      : joinedPrefix) +
-    joinedBody +
-    (joinedSuffix !== suffix && joinedSuffix
-      ? ' ' + joinedSuffix
-      : joinedSuffix)
-  );
-}
-
-/**
- * A variable of the command's own. Bash and the environment use longer names
- * in capitals, such as `HOME` and `PATH`.
- */
-const OWN_VARIABLE = /^(?:\w{1,2}|\w*[a-z]\w*)$/;
-
-/** Whether a step can change what a later one reads, or which program it is. */
-async function mayChangeShellState(command: string): Promise<boolean> {
-  try {
-    const tree = await parseShellCommand(command);
-    try {
-      return (
-        tree.rootNode.hasError ||
-        collectDescendants(
-          tree.rootNode,
-          new Set(['command', 'variable_assignment']),
-        ).some((node) => {
-          if (node.type === 'command') {
-            const name = getCommandName(node);
-            return name === 'cd' || name === 'pushd';
-          }
-          const variable = node.childForFieldName('name')?.text ?? '';
-          return (
-            // `A=1 command` sets it for that command only.
-            node.parent?.type !== 'command' &&
-            (!OWN_VARIABLE.test(variable) || variable in process.env)
-          );
-        })
-      );
-    } finally {
-      tree.delete();
-    }
-  } catch {
-    return true;
-  }
+  const segments = shellPermissionSegments(command);
+  if (segments.length < 2) return [{ ...ctx, ...wholeShellSegment(command) }];
+  return segments.map((segment) => ({
+    ...ctx,
+    ...segment,
+    monitorScript: monitorScriptInSegment(script, segment),
+  }));
 }
 
 /**
@@ -548,27 +473,26 @@ export class PermissionManager {
     ctx: PermissionCheckContext,
     shellReadCheck?: ShellReadCheck | null,
   ): Promise<PermissionDecision> {
-    // Rules see the script inside any monitor wrapper. Without a rule, only the
-    // script of a plain wrapper can be judged on its own.
-    const spawned =
-      ctx.toolName === 'monitor' && ctx.command !== undefined
-        ? normalizeMonitorCommand(ctx.command)
-        : undefined;
-    const asksByDefault =
-      spawned !== undefined &&
-      spawned.spawnCommand !== spawned.safetyCommand &&
-      unwrapPlainShell(spawned.spawnCommand) === spawned.spawnCommand;
-    ctx = this.normalizePermissionContext(ctx);
+    let monitor: MonitorDefaultContext | undefined;
+    if (ctx.toolName === 'monitor' && ctx.command !== undefined) {
+      const launcher =
+        ctx.shellType === undefined
+          ? getShellConfiguration().shell
+          : ctx.shellType;
+      monitor = {
+        command: normalizeMonitorCommand(ctx.command, launcher),
+        launcher,
+      };
+    }
+    ctx = this.normalizePermissionContext(ctx, monitor?.command);
     const { command, toolName } = ctx;
-    const resolveDefault: ResolveShellDefault = (part, allowedSegments) =>
-      asksByDefault
-        ? Promise.resolve('ask')
-        : this.resolveDefaultPermission(
-            part,
-            ctx.cwd ?? this.config.getCwd?.(),
-            shellReadCheck,
-            allowedSegments,
-          );
+    const resolveDefault: ResolveShellDefault = async (part, covered) =>
+      (await this.resolveDefaultPermission(
+        part,
+        ctx.cwd ?? this.config.getCwd?.(),
+        shellReadCheck,
+        covered,
+      )) === 'allow';
 
     const isShellTool = command !== undefined && SHELL_TOOL_NAMES.has(toolName);
     const pathCtx: PathMatchContext | undefined =
@@ -633,7 +557,9 @@ export class PermissionManager {
           command: partition.outerCommands[0]!,
         });
         if (bashDecision === 'default') {
-          bashDecision = await resolveDefault(partition.outerWithoutBodies);
+          bashDecision = (await resolveDefault(partition.outerWithoutBodies))
+            ? 'allow'
+            : 'ask';
         }
       }
 
@@ -668,6 +594,7 @@ export class PermissionManager {
           command,
           subContexts,
           resolveDefault,
+          monitor,
         );
       } else {
         bashDecision = this.evaluateSingle(ctx);
@@ -678,7 +605,14 @@ export class PermissionManager {
           SHELL_TOOL_NAMES.has(toolName) &&
           command !== undefined
         ) {
-          bashDecision = await resolveDefault(command);
+          const check = await planShellDefaults(command, monitor);
+          bashDecision = (await check(
+            [wholeShellSegment(command)],
+            [],
+            resolveDefault,
+          ))
+            ? 'allow'
+            : 'ask';
         }
       }
     } else {
@@ -830,9 +764,7 @@ export class PermissionManager {
         (ctx.shellType === undefined &&
           !this.config.getShellExecutionSandbox?.() &&
           getShellConfiguration().shell === 'bash'))
-        ? monitorScript
-          ? normalizeWrappedMonitorContinuations(command, monitorScript)
-          : normalizeBashRuleContinuedCommand(command)
+        ? shellRuleSpelling(command, monitorScript)
         : command;
     const spellings = continued === command ? [command] : [command, continued];
     return (rule, restrictive = false) =>
@@ -919,40 +851,23 @@ export class PermissionManager {
     command: string,
     subContexts: CommandRuleContext[],
     resolveDefault: ResolveShellDefault,
+    monitor?: MonitorDefaultContext,
   ): Promise<PermissionDecision> {
-    const allowed = new Set<string>();
-    const unmatched: string[] = [];
+    const covered: CommandRuleContext[] = [];
+    const unmatched: CommandRuleContext[] = [];
     let asks = false;
     for (const subCtx of subContexts) {
       const decision = this.evaluateSingle(subCtx);
       if (decision === 'deny') return 'deny';
       if (decision === 'ask') asks = true;
-      if (decision === 'allow') allowed.add(subCtx.command);
-      if (decision === 'default') unmatched.push(subCtx.command);
+      if (decision === 'allow') covered.push(subCtx);
+      if (decision === 'default') unmatched.push(subCtx);
     }
     if (asks) return 'ask';
     if (unmatched.length === 0) return 'allow';
 
-    if (
-      subContexts.some(({ command }) =>
-        /^\s*(?:cd|pushd)(?:\s|$)/.test(command),
-      ) ||
-      (await mayChangeShellState(command))
-    ) {
-      // Check scope changes over the full command, but leave reads covered by
-      // explicit command rules to those rules.
-      const allowedSegments = allowed.size
-        ? splitCompoundCommandSegments(command).filter((segment) =>
-            allowed.has(segment.command),
-          )
-        : undefined;
-      return resolveDefault(command, allowedSegments);
-    }
-
-    for (const part of unmatched) {
-      if ((await resolveDefault(part)) === 'ask') return 'ask';
-    }
-    return 'allow';
+    const check = await planShellDefaults(command, monitor);
+    return (await check(unmatched, covered, resolveDefault)) ? 'allow' : 'ask';
   }
 
   private getHeredocPartitionEntry(
@@ -1327,7 +1242,10 @@ export class PermissionManager {
     return 'ask';
   }
 
-  private normalizePermissionContext(ctx: RuleCheckContext): RuleCheckContext {
+  private normalizePermissionContext(
+    ctx: RuleCheckContext,
+    normalized?: NormalizedMonitorCommand,
+  ): RuleCheckContext {
     if (
       ctx.toolName !== 'monitor' ||
       ctx.command === undefined ||
@@ -1337,7 +1255,8 @@ export class PermissionManager {
     }
 
     // Keep the invocation cwd so relative path rules use the Monitor directory.
-    const { safetyCommand, script } = normalizeMonitorCommand(ctx.command);
+    const { safetyCommand, script } =
+      normalized ?? normalizeMonitorCommand(ctx.command, ctx.shellType);
     return {
       ...ctx,
       command: safetyCommand,

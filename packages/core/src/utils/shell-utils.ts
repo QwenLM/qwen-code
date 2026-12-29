@@ -1802,6 +1802,8 @@ export interface MonitorScript {
   shell: ShellType;
   startIndex: number;
   endIndex: number;
+  /** End of the wrapper and its script word in spawnCommand. */
+  launchEndIndex: number;
   /** A Bash launcher removes continuations from this statically known word. */
   joinsBashContinuations: boolean;
 }
@@ -2009,7 +2011,10 @@ function isMonitorCommandMarker(shell: ShellType, token: string): boolean {
   return normalized === '-c' || /^-[a-z]*c[a-z]*$/i.test(normalized);
 }
 
-function parseMonitorShellWrapper(command: string): ParsedMonitorShellWrapper {
+function parseMonitorShellWrapper(
+  command: string,
+  launcher?: ShellType | null,
+): ParsedMonitorShellWrapper {
   const trimmed = command.trim();
   let rest = trimmed;
   const leadingEnvTokens: string[] = [];
@@ -2059,7 +2064,18 @@ function parseMonitorShellWrapper(command: string): ParsedMonitorShellWrapper {
         payloadInTerminator = braceAlternatives(terminatorToken) !== null;
         markerRest = afterTerminator;
       }
-      const commandToken = takeLeadingToken(markerRest);
+      // A control operator can follow a literal script with no intervening
+      // whitespace. Only use Bash word boundaries for a known Bash launcher.
+      const adjacentScript =
+        launcher === 'bash'
+          ? /^[ \t]*('[^']*'|"[^"\\$`]*")(?=[;&|])/.exec(markerRest)
+          : null;
+      const commandToken = adjacentScript
+        ? {
+            token: adjacentScript[1]!,
+            rest: markerRest.slice(adjacentScript[0].length),
+          }
+        : takeLeadingToken(markerRest);
       if (!commandToken) {
         return {
           innerCommand: trimmed,
@@ -2123,6 +2139,7 @@ function joinsBashScriptContinuations(
 
 export function normalizeMonitorCommand(
   command: string,
+  launcherShell: ShellType | null = getShellConfiguration().shell,
 ): NormalizedMonitorCommand {
   const {
     wrapperTokens,
@@ -2131,7 +2148,7 @@ export function normalizeMonitorCommand(
     innerQuote,
     innerArgsSuffix,
     payloadInTerminator,
-  } = parseMonitorShellWrapper(command);
+  } = parseMonitorShellWrapper(command, launcherShell);
   const leadingEnvTokens =
     wrapperTokens?.filter((token) => isEnvAssignmentToken(token)) ?? [];
   const analysisCommand = stripTrailingBackgroundAmp(innerCommand);
@@ -2174,11 +2191,24 @@ export function normalizeMonitorCommand(
   const scriptLength = scriptStart
     ? analysisCommand.length
     : analysisCommand.trimStart().length;
+  const launcher = wrapperTokens
+    ? [
+        wrapperTokens.join(' '),
+        payloadInTerminator
+          ? ''
+          : innerQuote
+            ? `${innerQuote}${analysisCommand}${innerQuote}`
+            : analysisCommand,
+      ]
+        .filter(Boolean)
+        .join(' ')
+    : analysisCommand;
   const script = wrapperShell
     ? {
         shell: wrapperShell,
         startIndex: scriptStart,
         endIndex: Math.min(scriptStart + scriptLength, safetyCommand.length),
+        launchEndIndex: launcher.length,
         joinsBashContinuations: joinsBashScriptContinuations(
           innerCommand,
           innerQuote,
@@ -2188,19 +2218,9 @@ export function normalizeMonitorCommand(
   const strippedTrailingAmp =
     analysisCommand !== innerCommand ||
     normalizedInnerArgsSuffix !== rawInnerArgsSuffix;
-  const spawnCommand = wrapperTokens
-    ? [
-        wrapperTokens.join(' '),
-        payloadInTerminator
-          ? ''
-          : innerQuote
-            ? `${innerQuote}${analysisCommand}${innerQuote}`
-            : analysisCommand,
-        normalizedInnerArgsSuffix,
-      ]
-        .filter(Boolean)
-        .join(' ')
-    : analysisCommand;
+  const spawnCommand = normalizedInnerArgsSuffix
+    ? `${launcher} ${normalizedInnerArgsSuffix}`
+    : launcher;
 
   return {
     script,
@@ -2211,8 +2231,14 @@ export function normalizeMonitorCommand(
   };
 }
 
-export function hasUnsafeMonitorBackgroundOperator(command: string): boolean {
-  const { innerCommand, innerArgsSuffix } = parseMonitorShellWrapper(command);
+export function hasUnsafeMonitorBackgroundOperator(
+  command: string,
+  launcherShell: ShellType | null = getShellConfiguration().shell,
+): boolean {
+  const { innerCommand, innerArgsSuffix } = parseMonitorShellWrapper(
+    command,
+    launcherShell,
+  );
   return (
     hasNonFinalTopLevelBackgroundOperator(innerCommand) ||
     hasNonFinalTopLevelBackgroundOperator(innerArgsSuffix ?? '')

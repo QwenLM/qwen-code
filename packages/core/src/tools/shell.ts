@@ -124,6 +124,10 @@ import {
   isUnpromptedShellRead,
 } from '../permissions/shell-read-scope.js';
 import {
+  shellCommandsRequiringApproval,
+  shellRuleSpelling,
+} from '../permissions/shell-default-permission.js';
+import {
   canReadWithoutApproval,
   getShellPermissionScope,
 } from './file-read-permission.js';
@@ -3421,41 +3425,42 @@ export class ShellToolInvocation extends BaseToolInvocation<
       }
     }
 
-    // Split compound command and filter out already-allowed (read-only) sub-commands
+    // Use the same directory scope that will be checked when the rules are saved.
     const subCommands = splitCommands(command);
     const scope = getShellPermissionScope(this.config);
-    const confirmableSubCommands: string[] = [];
-    for (const sub of subCommands) {
-      if (this.config.getShellExecutionSandbox?.()) {
-        confirmableSubCommands.push(sub);
-        continue;
-      }
-      let isReadOnly = false;
-      try {
-        isReadOnly = await isUnpromptedShellRead(
-          sub,
-          cwd,
-          canReadWithoutApproval(this.config),
-        );
-      } catch {
-        // conservative: treat unknown commands as requiring confirmation
-      }
-
-      if (isReadOnly) {
-        continue;
-      }
-
-      if (pm) {
+    const pending = await shellCommandsRequiringApproval(
+      command,
+      cwd,
+      async (part, covered) => {
+        if (!scope.canRead) return false;
         try {
-          if ((await pm.isCommandAllowed(sub, cwd, scope)) === 'allow') {
+          return await isUnpromptedShellRead(part, cwd, scope.canRead, covered);
+        } catch {
+          return false;
+        }
+      },
+    );
+    const confirmableSubCommands: string[] = [];
+    for (const { command: sub } of pending) {
+      if (scope.canRead && pm) {
+        try {
+          if (
+            await pm.hasMatchingAllowRule({
+              toolName: ToolNames.SHELL,
+              command: sub,
+              cwd,
+              shellType: scope.shellType,
+            })
+          ) {
             continue;
           }
         } catch (e) {
           debugLogger.warn('PermissionManager command check failed:', e);
         }
       }
-
-      confirmableSubCommands.push(sub);
+      confirmableSubCommands.push(
+        scope.shellType === 'bash' ? shellRuleSpelling(sub) : sub,
+      );
     }
 
     // Fallback to all sub-commands if everything was filtered out (shouldn't

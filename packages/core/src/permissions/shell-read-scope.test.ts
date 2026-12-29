@@ -18,6 +18,7 @@ import {
   vi,
 } from 'vitest';
 import { isSubpath } from '../utils/paths.js';
+import { splitCompoundCommandSegments } from './rule-parser.js';
 import { isUnpromptedShellRead } from './shell-read-scope.js';
 
 const shell = vi.hoisted(() => ({ type: 'bash', windows: false }));
@@ -330,6 +331,27 @@ describe('isUnpromptedShellRead', () => {
       shell.windows = true;
       expect(await runs('cat src/../notes.txt')).toBe(false);
       expect(await runs('cat src/notes.txt')).toBe(true);
+    },
+  );
+
+  it.each(['cmd', 'powershell'])(
+    'allows a path-free command after an approved cd under Windows %s',
+    async (type) => {
+      shell.type = type;
+      shell.windows = true;
+      const next = type === 'cmd' ? 'whoami' : 'pwd';
+      const command = `cd .. && ${next}`;
+      const [cd] = splitCompoundCommandSegments(command);
+      const canRead = (file: string) => isSubpath(workspace, file);
+      expect(await isUnpromptedShellRead(command, workspace, canRead)).toBe(
+        false,
+      );
+      expect(
+        await isUnpromptedShellRead(command, workspace, canRead, [cd!]),
+      ).toBe(true);
+      expect(
+        await isUnpromptedShellRead('cd .. && ls', workspace, canRead, [cd!]),
+      ).toBe(false);
     },
   );
 

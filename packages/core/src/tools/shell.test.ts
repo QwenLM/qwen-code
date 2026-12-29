@@ -6674,7 +6674,7 @@ describe('ShellTool', () => {
 
     it('should pass the invocation directory to permission-manager command checks', async () => {
       const pm = {
-        isCommandAllowed: vi.fn().mockResolvedValue('ask'),
+        hasMatchingAllowRule: vi.fn().mockResolvedValue(false),
       } as unknown as PermissionManager;
       (mockConfig.getPermissionManager as Mock).mockReturnValue(pm);
 
@@ -6682,10 +6682,11 @@ describe('ShellTool', () => {
         build('git commit -m "msg"', { directory: '/test/dir/subdir' }),
       );
 
-      expect(pm.isCommandAllowed).toHaveBeenCalledWith(
-        'git commit -m "msg"',
-        '/test/dir/subdir',
-        expect.objectContaining({ canRead: expect.any(Function) }),
+      expect(pm.hasMatchingAllowRule).toHaveBeenCalledWith(
+        expect.objectContaining({
+          command: 'git commit -m "msg"',
+          cwd: '/test/dir/subdir',
+        }),
       );
     });
 

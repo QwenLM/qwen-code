@@ -936,9 +936,86 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       expect(await decide('cd ./src && head \\\n  -n 1 ../package.json')).toBe(
         'allow',
       );
+      expect(await decide('cd ./src && head -n 1 "${FILE:1:2}"')).toBe('ask');
 
       deny = [ruleName + '(head *)'];
       expect(await decide(command)).toBe('deny');
+
+      deny = [];
+      const cases: ReadonlyArray<{ command: string; rules: string[] }> = [
+        { command: 'cd ./src && head -n 1 "$FILE"', rules: ['head *'] },
+        {
+          command: 'cd ./src && head -n 1 "${FILE:-../package.json}"',
+          rules: ['head *'],
+        },
+        { command: 'cd .. && pwd', rules: ['cd *'] },
+        { command: 'cd .. && cat package.json', rules: ['cd *', 'cat *'] },
+        { command: 'npm \\\n  test && pwd', rules: ['npm test'] },
+      ];
+      for (const fixture of cases) {
+        allow = [];
+        expect(await decide(fixture.command)).toBe('ask');
+        const confirmation = await build(
+          fixture.command,
+        ).getConfirmationDetails(new AbortController().signal);
+        if (confirmation.type !== 'exec') {
+          throw new Error('Expected a shell confirmation');
+        }
+        expect(confirmation.permissionRules).toEqual(
+          fixture.rules.map((rule) => ruleName + '(' + rule + ')'),
+        );
+        allow = confirmation.permissionRules ?? [];
+        expect(await decide(fixture.command)).toBe('allow');
+      }
+
+      allow = [ruleName + '(cd *)'];
+      expect(await decide('cd .. && cat package.json')).toBe('ask');
+      expect(await decide('cd "$DIRECTORY" && pwd')).toBe('allow');
+      expect(await decide('cd "$DIRECTORY" && cat package.json')).toBe('ask');
+
+      if (toolName === ToolNames.MONITOR) {
+        for (const fixture of [
+          { command: "bash -c 'npm test' && pwd", rules: ['npm test'] },
+          { command: "bash -c 'npm test'; pwd", rules: ['npm test'] },
+          { command: "bash -c 'npm test'|head -1", rules: ['npm test'] },
+          { command: "bash -c 'pwd' && npm test", rules: ['npm test'] },
+          {
+            command: "pwsh -Command 'get-location' && pwd",
+            rules: ['get-location'],
+          },
+          {
+            command: 'pwsh -Command "get-location" && npm \\\n  test',
+            rules: ['get-location', 'npm test'],
+          },
+          { command: 'cmd /c "cd" && pwd', rules: ['cd'] },
+          {
+            command: "bash -c 'pwd' fixture && npm test",
+            rules: ['pwd *', 'npm test'],
+          },
+          {
+            command: "bash -c 'npm test' && cd .. && cat package.json",
+            rules: ['npm test', 'cd *', 'cat *'],
+          },
+        ]) {
+          allow = [];
+          expect(await decide(fixture.command)).toBe('ask');
+          const confirmation = await build(
+            fixture.command,
+          ).getConfirmationDetails(new AbortController().signal);
+          if (confirmation.type !== 'exec') {
+            throw new Error('Expected a Monitor confirmation');
+          }
+          expect(confirmation.permissionRules).toEqual(
+            fixture.rules.map((rule) => 'Monitor(' + rule + ')'),
+          );
+          allow = confirmation.permissionRules ?? [];
+          expect(await decide(fixture.command)).toBe('allow');
+        }
+        allow = [ruleName + '(npm test *)'];
+        expect(await decide('bash -c \'npm test\' "$((1 + 1))" && pwd')).toBe(
+          'ask',
+        );
+      }
     });
 
     it.for(['agent', 'worktree'] as const)(

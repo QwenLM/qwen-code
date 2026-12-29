@@ -514,6 +514,22 @@ function readOperands(
   return operands;
 }
 
+// Only direct parameter references and these value-only forms keep the
+// directory and shell environment known for later unmatched operations.
+const READ_ONLY_PARAMETER_OPERATORS = new Set([
+  '}',
+  '-',
+  ':-',
+  '+',
+  ':+',
+  '?',
+  ':?',
+  '#',
+  '##',
+  '%',
+  '%%',
+]);
+
 interface CommandRange {
   start: number;
   end: number;
@@ -534,17 +550,14 @@ async function namesOnlyReadablePaths(
   const tree = await parseShellCommand(command);
   try {
     const { rootNode } = tree;
-    const expansions = collectDescendants(rootNode, SHELL_EXPANSION_TYPES);
-    if (expansions.some(({ text }) => text !== '$?')) return false;
-
     const operations = collectDescendants(
       rootNode,
-      new Set(['command', 'file_redirect']),
+      new Set(['command', 'file_redirect', ...SHELL_EXPANSION_TYPES]),
     );
     // A variable can change what a command reads (`HOME`), or which program
     // runs (`PATH`).
     if (
-      operations.length > 0 &&
+      operations.some(({ type }) => !SHELL_EXPANSION_TYPES.has(type)) &&
       collectDescendants(rootNode, new Set(['variable_assignment'])).length > 0
     ) {
       return false;
@@ -553,9 +566,10 @@ async function namesOnlyReadablePaths(
     const windows = isWindows();
     const windowsBash = windows && shell === 'bash';
     let inheritedPwd = shell === 'bash' ? process.env['PWD'] : undefined;
-    // The command may be in any of these, as a `cd` can fail or be skipped.
-    let directories = [cwd];
-    const isReadable = ({ value, wildcard }: Word): boolean => {
+    // A `cd` can fail or be skipped. Null means a permitted `cd` could have
+    // taken us to a directory that we cannot determine from the command.
+    let directories: string[] | null = [cwd];
+    const canResolve = ({ value, wildcard }: Word): boolean => {
       // MSYS resolves rooted paths through its own mount table.
       if (windowsBash && (path.isAbsolute(value) || /^[A-Za-z]:/.test(value))) {
         return false;
@@ -563,7 +577,6 @@ async function namesOnlyReadablePaths(
       if (windows && !windowsBash && /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(value)) {
         return false;
       }
-      if (!windows && /^\/dev\/(?:null|stdin)$/.test(value)) return true;
       // `*/..` leaves what the wildcard matched, and `.*` can match `..`.
       if (
         wildcard &&
@@ -571,12 +584,57 @@ async function namesOnlyReadablePaths(
       ) {
         return false;
       }
-      return directories.every((directory) => {
-        const filePath = followLinks(directory, value);
-        return filePath !== null && canRead(filePath);
-      });
+      return true;
     };
+    const isReadable = (word: Word): boolean =>
+      directories !== null &&
+      canResolve(word) &&
+      ((!windows && /^\/dev\/(?:null|stdin)$/.test(word.value)) ||
+        directories.every((directory) => {
+          const filePath = followLinks(directory, word.value);
+          return filePath !== null && canRead(filePath);
+        }));
     const currentDirectory = { value: '.', wildcard: false };
+
+    const resolveDirectoryChange = (
+      target: Word | null | undefined,
+      covered: boolean,
+    ): string[] | null => {
+      if (
+        !directories ||
+        !target ||
+        target.value.startsWith('-') ||
+        target.wildcard ||
+        !canResolve(target) ||
+        // Bash can look up a relative name in CDPATH.
+        (process.env['CDPATH'] && !/^(?:\/|\.\.?(?:\/|$))/.test(target.value))
+      ) {
+        return null;
+      }
+      let origins = directories;
+      // Bash keeps an inherited logical PWD when it names the launch directory.
+      if (
+        inheritedPwd &&
+        inheritedPwd !== cwd &&
+        path.isAbsolute(inheritedPwd)
+      ) {
+        if (windowsBash) return null;
+        if (isSameDirectory(cwd, inheritedPwd)) {
+          origins = [...origins, inheritedPwd];
+        }
+      }
+      const nextDirectories = new Set(origins);
+      for (const directory of origins) {
+        const resolved = followLinks(directory, target.value);
+        if (resolved === null || (!covered && !canRead(resolved))) return null;
+        // Bash drops `link/..` if the resulting directory exists.
+        nextDirectories.add(path.resolve(directory, target.value));
+        nextDirectories.add(resolved);
+      }
+      return nextDirectories.size > MAX_DIRECTORIES
+        ? null
+        : [...nextDirectories];
+    };
 
     let allowedIndex = 0;
     let allowed = allowedRanges[allowedIndex];
@@ -589,75 +647,56 @@ async function namesOnlyReadablePaths(
         allowed !== undefined &&
         allowed.start <= node.startIndex &&
         node.endIndex <= allowed.end;
-      const canReadWord = (word: Word) => covered || isReadable(word);
+      if (SHELL_EXPANSION_TYPES.has(node.type)) {
+        const parameter = node.child(1)?.type;
+        const readsParameter =
+          node.type === 'simple_expansion' ||
+          (node.type === 'expansion' &&
+            (parameter === 'variable_name' ||
+              parameter === 'special_variable_name') &&
+            READ_ONLY_PARAMETER_OPERATORS.has(node.child(2)?.type ?? ''));
+        if (node.text !== '$?' && (!covered || !readsParameter)) {
+          return false;
+        }
+        continue;
+      }
+
       const isCommand = node.type === 'command';
       const name = isCommand ? (getCommandName(node) ?? '') : '';
+      // The rule covers operands of this operation. Directory changes still
+      // have to be resolved because they affect later operations.
+      if (covered && name !== 'cd') continue;
+
       const wordNodes = isCommand
         ? getArgumentNodes(node)
         : node.childrenForFieldName('destination');
-      if (hasUnreadQuoting(node, wordNodes)) return false;
-      if (
-        expansions.length > 0 &&
-        name !== 'echo' &&
-        wordNodes.some(
-          (word) => collectDescendants(word, SHELL_EXPANSION_TYPES).length > 0,
-        )
-      ) {
-        return false;
+      const unreadableWords =
+        hasUnreadQuoting(node, wordNodes) ||
+        (name !== 'echo' &&
+          wordNodes.some(
+            (word) =>
+              collectDescendants(word, SHELL_EXPANSION_TYPES).length > 0,
+          ));
+      const words = unreadableWords ? null : wordNodes.map(readWord);
+      if (name === 'cd') {
+        directories = resolveDirectoryChange(
+          words?.length === 1 ? words[0] : null,
+          covered,
+        );
+        inheritedPwd = undefined;
+        if (directories === null && !covered) return false;
+        continue;
       }
-      const words: Word[] = [];
-      for (const wordNode of wordNodes) {
-        const word = readWord(wordNode);
-        if (!word) return false;
-        words.push(word);
-      }
+      if (!words || !words.every((word) => word !== null)) return false;
       if (!isCommand) {
-        if (!words.every(canReadWord)) return false;
+        if (!words.every(isReadable)) return false;
         continue;
       }
 
       if (COMMANDS_THAT_OPEN_NO_FILES.has(name)) {
-        if (!words.every((word) => !word.wildcard || canReadWord(word))) {
+        if (!words.every((word) => !word.wildcard || isReadable(word))) {
           return false;
         }
-        continue;
-      }
-      if (name === 'cd') {
-        // Always track and check directory changes, even if a rule allowed them.
-        // Bash keeps an inherited logical PWD when it names the launch directory.
-        if (
-          inheritedPwd &&
-          inheritedPwd !== cwd &&
-          path.isAbsolute(inheritedPwd)
-        ) {
-          if (windowsBash) return false;
-          if (isSameDirectory(cwd, inheritedPwd))
-            directories.push(inheritedPwd);
-        }
-        inheritedPwd = undefined;
-        const target = words[0];
-        if (
-          !target ||
-          words.length > 1 ||
-          target.value.startsWith('-') ||
-          target.wildcard ||
-          !isReadable(target) ||
-          // bash looks up such a name in CDPATH too.
-          (process.env['CDPATH'] && !/^(?:\/|\.\.?(?:\/|$))/.test(target.value))
-        ) {
-          return false;
-        }
-        // bash drops `link/..` from the path, and follows the link only if
-        // that directory does not exist.
-        const nextDirectories = new Set(directories);
-        for (const directory of directories) {
-          const resolved = followLinks(directory, target.value);
-          if (resolved === null) return false;
-          nextDirectories.add(path.resolve(directory, target.value));
-          nextDirectories.add(resolved);
-        }
-        if (nextDirectories.size > MAX_DIRECTORIES) return false;
-        directories = [...nextDirectories];
         continue;
       }
 
@@ -669,9 +708,9 @@ async function namesOnlyReadablePaths(
       const operands = readOperands(
         isGit ? `git ${words[0]?.value}` : name,
         isGit ? words.slice(1) : words,
-        canReadWord,
+        isReadable,
       );
-      if (!operands || ![currentDirectory, ...operands].every(canReadWord)) {
+      if (!operands || ![currentDirectory, ...operands].every(isReadable)) {
         return false;
       }
     }

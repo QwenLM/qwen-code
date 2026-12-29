@@ -61,7 +61,15 @@ import {
   canInspectShellDirectory,
   isUnpromptedShellRead,
 } from '../permissions/shell-read-scope.js';
-import { canReadWithoutApproval } from './file-read-permission.js';
+import {
+  canReadWithoutApproval,
+  getShellPermissionScope,
+} from './file-read-permission.js';
+import {
+  monitorScriptInSegment,
+  shellCommandsRequiringApproval,
+  shellRuleSpelling,
+} from '../permissions/shell-default-permission.js';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
 import { getShellContextEnvVars } from '../services/shellContextEnv.js';
 import { getShellPagerEnv } from '../utils/shell-pager-env.js';
@@ -120,10 +128,16 @@ class MonitorToolInvocation extends BaseToolInvocation<
     this.callId = callId;
   }
 
+  private normalizeCommand() {
+    return normalizeMonitorShellCommand(
+      this.params.command,
+      getShellPermissionScope(this.config).shellType,
+    );
+  }
+
   getDescription(): string {
     const desc =
-      this.params.description ||
-      normalizeMonitorShellCommand(this.params.command).spawnCommand;
+      this.params.description || this.normalizeCommand().spawnCommand;
     return `Monitor: ${truncateDisplayDescription(desc)}`;
   }
 
@@ -141,9 +155,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
     // Like read_file outside the workspace: ask rather than reject at build
     // time, so an approval (or YOLO) can let it run.
     if (this.isDirectoryOutsideWorkspace()) return 'ask';
-    const command = unwrapPlainShell(
-      normalizeMonitorShellCommand(this.params.command).spawnCommand,
-    );
+    const command = unwrapPlainShell(this.normalizeCommand().spawnCommand);
     const cwd =
       this.params.directory || this.config.getTargetDir?.() || process.cwd();
 
@@ -178,43 +190,39 @@ class MonitorToolInvocation extends BaseToolInvocation<
   override async getConfirmationDetails(
     _abortSignal: AbortSignal,
   ): Promise<ToolCallConfirmationDetails> {
-    const normalized = normalizeMonitorShellCommand(this.params.command);
+    const { shellType, canRead } = getShellPermissionScope(this.config);
+    const normalized = normalizeMonitorShellCommand(
+      this.params.command,
+      shellType,
+    );
     const cwd =
       this.params.directory || this.config.getTargetDir?.() || process.cwd();
     const subCommands = splitCommands(normalized.safetyCommand);
-    const confirmableSubCommands: string[] = [];
-
-    for (const sub of subCommands) {
-      // Only filter out read-only commands via AST analysis.
-      // We intentionally do NOT consult pm.isCommandAllowed() here because
-      // that evaluates under 'run_shell_command' context, which would let
-      // existing Bash(...) allow rules shrink the monitor confirmation scope.
-      // Monitor is a long-running background process with a different risk
-      // profile than one-shot shell execution and should maintain its own
-      // permission boundary.
-      let isReadOnly = false;
-      try {
-        if (!this.config.getShellExecutionSandbox?.())
-          isReadOnly = await isUnpromptedShellRead(
-            sub,
-            cwd,
-            canReadWithoutApproval(this.config),
+    const pending = await shellCommandsRequiringApproval(
+      normalized.safetyCommand,
+      cwd,
+      async (command, covered) => {
+        if (!canRead) return false;
+        try {
+          return await isUnpromptedShellRead(command, cwd, canRead, covered);
+        } catch (e) {
+          debugLogger.warn(
+            'AST read-only check failed for monitor sub-command, falling back to ask:',
+            e,
           );
-      } catch (e) {
-        // Conservative fallback: if AST analysis fails, keep the sub-command
-        // in the confirmation scope instead of accidentally dropping it.
-        debugLogger.warn(
-          'AST read-only check failed for monitor sub-command, falling back to ask:',
-          e,
-        );
-      }
-
-      if (isReadOnly) {
-        continue;
-      }
-
-      confirmableSubCommands.push(sub);
-    }
+          return false;
+        }
+      },
+      { command: normalized, launcher: shellType },
+    );
+    const confirmableSubCommands = pending.map((part) =>
+      shellType === 'bash'
+        ? shellRuleSpelling(
+            part.command,
+            monitorScriptInSegment(normalized.script, part),
+          )
+        : part.command,
+    );
 
     const effectiveSubCommands =
       confirmableSubCommands.length > 0 ? confirmableSubCommands : subCommands;
@@ -289,7 +297,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
       };
     }
 
-    const normalized = normalizeMonitorShellCommand(this.params.command);
+    const normalized = this.normalizeCommand();
     const command = normalized.spawnCommand;
     if (normalized.strippedTrailingAmp) {
       debugLogger.warn(
@@ -807,13 +815,14 @@ export class MonitorTool extends BaseDeclarativeTool<
   protected override validateToolParamValues(
     params: MonitorToolParams,
   ): string | null {
+    const { shellType } = getShellPermissionScope(this.config);
     if (
       typeof params.command !== 'string' ||
-      !normalizeMonitorShellCommand(params.command).analysisCommand
+      !normalizeMonitorShellCommand(params.command, shellType).analysisCommand
     ) {
       return 'Command cannot be empty.';
     }
-    if (hasUnsafeMonitorBackgroundOperator(params.command)) {
+    if (hasUnsafeMonitorBackgroundOperator(params.command, shellType)) {
       return 'Monitor commands must not contain non-final top-level background operators. Remove "&" and let the monitor manage process lifetime.';
     }
     // AJV enforces type: 'integer' from the schema. This method adds
