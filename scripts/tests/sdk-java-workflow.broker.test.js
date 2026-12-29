@@ -135,7 +135,7 @@ it('requires exact successful cases unless resuming the verified historical chec
         '-eo',
         'pipefail',
         '-c',
-        `git() { [[ "$*" == 'rev-parse HEAD' ]] && echo ${sha}; }\n${check.run}`,
+        `git() { [[ $# == 2 && "$1" == rev-parse && "$2" == HEAD ]] && echo ${sha}; }\n${check.run}`,
       ],
       {
         cwd,
@@ -248,6 +248,12 @@ it('requires exact successful cases unless resuming the verified historical chec
     });
     expect(usage.status).toBe(2);
     expect(usage.stderr).toContain('verify-broker <maven-module-dir>');
+    const badArgs = spawnSync(
+      process.execPath,
+      [script, 'verify-broker', '/nonexistent', '', 'extra'],
+      { cwd, encoding: 'utf8' },
+    );
+    expect(badArgs.status).toBe(2);
 
     const unreadable = join(reports, 'TEST-unreadable.xml');
     mkdirSync(unreadable);

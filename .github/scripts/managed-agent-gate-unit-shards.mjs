@@ -282,12 +282,17 @@ function parsePositiveInt(raw, label) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [command, shardArg, totalArg, moduleDir] = process.argv.slice(2);
-  const verifyBroker = command === 'verify-broker' && shardArg && !totalArg;
+  const args = process.argv.slice(2);
+  const [command, shardArg, totalArg, moduleDir] = args;
+  const verifyBroker = command === 'verify-broker';
   if (
-    (!verifyBroker && !['selector', 'verify'].includes(command)) ||
-    !shardArg ||
-    (!verifyBroker && (!totalArg || !moduleDir))
+    (verifyBroker && (args.length !== 2 || !shardArg)) ||
+    (!verifyBroker &&
+      (!['selector', 'verify'].includes(command) ||
+        args.length !== 4 ||
+        !shardArg ||
+        !totalArg ||
+        !moduleDir))
   ) {
     console.error(
       'usage: node .github/scripts/managed-agent-gate-unit-shards.mjs selector|verify <shard-index> <total-shards> <maven-module-dir> | verify-broker <maven-module-dir>',
