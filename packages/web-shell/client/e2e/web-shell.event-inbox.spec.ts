@@ -565,6 +565,27 @@ for (const width of [390, 1360]) {
             activeLabel:
               active?.getAttribute?.('aria-label') ||
               active?.getAttribute?.('data-focus'),
+            tabsShadow: tabs?.shadowRoot
+              ? {
+                  childCount: tabs.shadowRoot.childNodes.length,
+                  html: tabs.shadowRoot.innerHTML.slice(0, 200),
+                }
+              : null,
+            panelSlot: (() => {
+              const panel = tabs?.querySelector('[data-slot="tabs-content"]');
+              return panel
+                ? {
+                    assignedSlot: panel.assignedSlot?.tagName ?? null,
+                    parentIsTabs: panel.parentElement === tabs,
+                  }
+                : null;
+            })(),
+            tabsAttrs: tabs
+              ? Array.from(tabs.attributes).map((attr) => attr.name)
+              : [],
+            inputAssignedSlot: element.assignedSlot?.tagName ?? null,
+            inputRoot:
+              element.getRootNode() === document ? 'document' : 'other',
             tabs: tabs
               ? {
                   flexDirection: tabsStyle?.flexDirection,
