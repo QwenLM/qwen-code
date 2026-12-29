@@ -86,11 +86,18 @@ function readFolderTrustSwitch(file: string): boolean | undefined {
   const { folderTrust = {} } = security;
   if (!isRecord(folderTrust)) throw new Error('Invalid folderTrust');
   // The first settings format kept the switch at the top level.
-  const isFirstFormat =
-    flat !== undefined &&
-    !isRecord(flat) &&
-    !(typeof version === 'number' && version >= 2);
-  const enabled = isFirstFormat ? flat : folderTrust['enabled'];
+  const isFirstFormat = !(typeof version === 'number' && version >= 2);
+  let enabled = folderTrust['enabled'];
+  if (isFirstFormat && flat !== undefined && !isRecord(flat)) {
+    enabled = flat;
+  } else if (
+    isFirstFormat &&
+    flat === undefined &&
+    security['folderTrust'] === undefined &&
+    typeof settings['folderTrustFeature'] === 'boolean'
+  ) {
+    enabled = settings['folderTrustFeature'];
+  }
   if (enabled !== undefined && typeof enabled !== 'boolean') {
     throw new Error('Invalid enabled');
   }
