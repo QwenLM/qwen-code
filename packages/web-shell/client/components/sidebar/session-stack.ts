@@ -252,8 +252,8 @@ export function deriveSessionStacks(
     sessionId: string,
   ): void => {
     const owners = map.get(key);
-    if (owners) owners.push(sessionId);
-    else map.set(key, [sessionId]);
+    if (!owners) map.set(key, [sessionId]);
+    else if (!owners.includes(sessionId)) owners.push(sessionId);
   };
   for (const session of sessions) {
     const branch = sessionBranchName(session);

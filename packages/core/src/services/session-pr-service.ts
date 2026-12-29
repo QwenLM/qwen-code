@@ -1193,9 +1193,20 @@ export function mergeSessionPrLists(
     // route writes a newer role-less sidecar), and resurrecting the older
     // half's role here would re-enable instructions the operator removed.
     // Unlike provenance, role has no authority ladder to preserve.
+    const role = newer.role;
+    const mergedDelivery = isDelivery({ source, role });
+    // A delivery's absent dependency can be an explicit clear; a newer
+    // non-delivery half cannot hold an edge, so keep the older delivery's.
+    const dependsOnPrs =
+      samePr && mergedDelivery
+        ? isDelivery(newer)
+          ? newer.dependsOnPrs
+          : older.dependsOnPrs
+        : undefined;
     byNumber.set(entry.number, {
       ...newer,
       ...(source !== undefined ? { source } : {}),
+      ...(dependsOnPrs ? { dependsOnPrs } : {}),
     });
   }
   return capSessionPrListByAuthority(

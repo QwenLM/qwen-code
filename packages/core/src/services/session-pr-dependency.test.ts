@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  mergeSessionPrLists,
   readSessionPrs,
   setSessionPrDependency,
   toSessionPrInfo,
@@ -144,6 +145,24 @@ describe('PR dependency sidecar', () => {
       setSessionPrDependency(path, delivery.url, null),
     ).rejects.toThrow('Session PR sidecar is invalid');
     expect(await readSessionPrs(path)).toBeNull();
+  });
+
+  it('keeps the older delivery dependency across a newer non-delivery split half', () => {
+    const older = { ...delivery, dependsOnPrs: [upstream] };
+    const reviewRebind = {
+      ...delivery,
+      createdAt: '2026-01-02T00:00:00Z',
+      source: 'review' as const,
+    };
+    expect(mergeSessionPrLists([older], [reviewRebind])).toEqual([
+      { ...reviewRebind, source: 'create', dependsOnPrs: [upstream] },
+    ]);
+    const cleared = {
+      ...delivery,
+      createdAt: '2026-01-02T00:00:00Z',
+      source: 'create' as const,
+    };
+    expect(mergeSessionPrLists([older], [cleared])).toEqual([cleared]);
   });
 
   it('drops malformed edge metadata, not bindings', async () => {
