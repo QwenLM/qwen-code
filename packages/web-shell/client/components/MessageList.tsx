@@ -112,6 +112,17 @@ import type { ChatTarget } from '../trajectory/trajectory-links';
 import type { SessionContentGenerator } from './messages/AssistantMessage';
 import type { HookStatisticsTurn } from './messages/hook-statistics-context';
 import { collectHookStatisticsTurns } from './messages/hook-statistics-turns';
+import {
+  displayAssistantContent,
+  displayAutofixTranscriptMessages,
+  sessionUsesAutofixPr,
+} from './messages/autofix-pr-answer-json';
+import {
+  findSettledMessageStatus,
+  settleStaleStreamingMessageCached,
+  staleStreamingContentSignature,
+  type SettledMessageStatusSnapshot,
+} from './messages/streaming-settlement';
 import { MessageTimestamp } from './MessageTimestamp';
 import * as watchFixUi from './WatchFixCheckCollapseRow';
 import { useChatNoiseModeFilter } from '../chat-noise-mode/use-chat-noise-mode-filter';
@@ -231,6 +242,20 @@ export interface MessageListProps {
    * overrides, pagination keep-open, pending page snapshots and scroll anchor.
    */
   sessionKey?: string;
+  /** The live viewport keeps this state while a history page replaces the list. */
+  liveSettlementRef?: MutableRefObject<SettledStaleMessages | undefined>;
+  /**
+   * True when this transcript renders a child/subagent session rather than the
+   * main user session. Subagent handoffs (such as `autofix-pr`'s internal
+   * Answer JSON) stay visible here because they belong to the parent session.
+   */
+  isChildSession?: boolean;
+  /**
+   * Session-level `autofix-pr` gate when the caller passes a paged/windowed
+   * transcript slice (e.g. historical viewport pages). When omitted,
+   * `MessageList` derives it from `messages`.
+   */
+  sessionHasAutofixPr?: boolean;
   sessionReading?: SessionReading;
   transcriptBlockCount?: number;
   transcriptActivity?: {
@@ -451,57 +476,13 @@ function updateCompactStreamingThinkingTail(
   return result;
 }
 
-function settleStaleStreamingMessage(message: Message): Message {
-  if (message.role === 'assistant' || message.role === 'thinking') {
-    return message.isStreaming ? { ...message, isStreaming: false } : message;
-  }
-  if (message.role !== 'tool_group' || !message.thoughts?.length)
-    return message;
-  let changed = false;
-  const thoughts = message.thoughts.map((thought) => {
-    if (!thought.isStreaming) return thought;
-    changed = true;
-    return { ...thought, isStreaming: false };
-  });
-  return changed ? { ...message, thoughts } : message;
-}
-
-/**
- * The content a settleable message carries, ignoring streaming flags. The
- * idle-settle latch records it so a responding render can tell a stale replay
- * row (content never changes) from a genuinely live row that reused the id
- * (content grows every tick).
- */
-function staleStreamingContentSignature(message: Message): string | undefined {
-  if (message.role === 'assistant' || message.role === 'thinking') {
-    return message.content;
-  }
-  if (message.role === 'tool_group' && message.thoughts?.length) {
-    return JSON.stringify(message.thoughts.map((thought) => thought.content));
-  }
-  return undefined;
-}
-
-/** Settled copies are pure in the source message; reuse them per source
- * object instead of recloning the same latched rows every streaming frame. */
-function settleStaleStreamingMessageCached(
-  cache: WeakMap<Message, Message>,
-  message: Message,
-): Message {
-  const cached = cache.get(message);
-  if (cached !== undefined) return cached;
-  const next = settleStaleStreamingMessage(message);
-  cache.set(message, next);
-  return next;
-}
-
 /**
  * Ids an idle render settled, mapped to the content they held at settle time.
  * Reads ignore latches recorded for another `sessionKey`: block ids are
  * per-projection ordinals, so a different session's latch can never be
  * trusted to denote the rows on screen.
  */
-interface SettledStaleMessages {
+export interface SettledStaleMessages {
   sessionKey: string | undefined;
   ids: ReadonlyMap<string, string>;
 }
@@ -1142,6 +1123,7 @@ export function getSessionTimelineEntries(
   t?: (key: string, vars?: Record<string, string | number>) => string,
 ): SessionTimelineEntry[] {
   const entries: SessionTimelineEntry[] = [];
+  const displayMessages = displayAutofixTranscriptMessages(messages);
   let turnStart: Message | null = null;
   let turnItems: Message[] = [];
 
@@ -1195,7 +1177,7 @@ export function getSessionTimelineEntries(
     });
   };
 
-  for (const message of messages) {
+  for (const message of displayMessages) {
     if (isTurnStartMessage(message)) {
       pushTurn();
       turnStart = message;
@@ -2930,6 +2912,11 @@ export interface MessageListHandle {
   getCurrentTurnOrdinal?: () => number | undefined;
   /** Resume bottom-follow mode and scroll to the latest output. */
   scrollToBottom: (behavior?: ScrollBehavior) => void;
+  /**
+   * Whether the live assistant reply is settled, including while browsing
+   * history. Undefined when the id is absent from the live transcript.
+   */
+  isMessageSettled?: (messageId: string) => boolean | undefined;
 }
 
 const HEADER_INDEX = 0;
@@ -3659,6 +3646,9 @@ export const MessageList = memo(
       hookStatisticsSessionId,
       activeHookPromptBlockId: activeHookPrompt,
       sessionKey,
+      liveSettlementRef,
+      isChildSession = false,
+      sessionHasAutofixPr,
       sessionReading,
       terminalBackgroundShellTaskIds,
       pendingApproval,
@@ -3775,9 +3765,10 @@ export const MessageList = memo(
     // releases the id and lets a genuinely live row that reused it stream
     // again. Advanced only post-commit — render-phase writes go to the
     // pending ref.
-    const settledStaleMessagesRef = useRef<SettledStaleMessages | undefined>(
+    const localSettlementRef = useRef<SettledStaleMessages | undefined>(
       undefined,
     );
+    const settledStaleMessagesRef = liveSettlementRef ?? localSettlementRef;
     const pendingSettledMessagesRef = useRef<SettledStaleMessages | undefined>(
       undefined,
     );
@@ -3927,14 +3918,22 @@ export const MessageList = memo(
       messages,
       pendingApproval,
       sessionKey,
+      settledStaleMessagesRef,
       streamingTailPosition,
     ]);
+    const settledMessageStatusRef = useRef<
+      SettledMessageStatusSnapshot | undefined
+    >(undefined);
     useLayoutEffect(() => {
+      settledMessageStatusRef.current = {
+        messages: mergedMessages,
+        isResponding,
+      };
       const pending = pendingSettledMessagesRef.current;
       if (!pending) return;
       settledStaleMessagesRef.current = pending;
       pendingSettledMessagesRef.current = undefined;
-    }, [mergedMessages]);
+    }, [mergedMessages, isResponding, settledStaleMessagesRef]);
     const displayItemsCache = useRef<
       | {
           sourceMessages: readonly Message[];
@@ -4433,6 +4432,12 @@ export const MessageList = memo(
         activeHookPrompt,
       );
     }, [messages, hookSession, transcriptRenderMode, activeHookPrompt]);
+    const stripAutofixAnswerJson = useMemo(
+      () =>
+        !isChildSession &&
+        (sessionHasAutofixPr ?? sessionUsesAutofixPr(messages)),
+      [isChildSession, sessionHasAutofixPr, messages],
+    );
     const assistantFeedbackEnabled = shouldOfferAssistantFeedback({
       renderMode: transcriptRenderMode,
       sessionId: sourceSessionId,
@@ -5044,6 +5049,9 @@ export const MessageList = memo(
     // ─────────────────────────────────────────────────────────────────────
 
     const hasTailContent = tailContent !== undefined && tailContent !== null;
+    const hasTranscriptItems = messages.length > 0 || hasTailContent;
+    const hasTranscriptItemsRef = useRef(hasTranscriptItems);
+    hasTranscriptItemsRef.current = hasTranscriptItems;
     const hasHeader = !!welcomeHeader;
     const headerOffset = hasHeader ? 1 : 0;
     const tailContentIndex = headerOffset + visibleItems.length;
@@ -5317,7 +5325,8 @@ export const MessageList = memo(
         if (
           catchingUpRef.current ||
           followPausedByUserRef.current ||
-          frozenViewportRef.current
+          frozenViewportRef.current ||
+          !hasTranscriptItemsRef.current
         ) {
           return;
         }
@@ -6045,7 +6054,12 @@ export const MessageList = memo(
 
     useImperativeHandle(
       ref,
-      () => ({ scrollToMessage, scrollToBottom: resumeBottomFollow }),
+      () => ({
+        scrollToMessage,
+        scrollToBottom: resumeBottomFollow,
+        isMessageSettled: (messageId: string) =>
+          findSettledMessageStatus(settledMessageStatusRef.current, messageId),
+      }),
       [scrollToMessage, resumeBottomFollow],
     );
 
@@ -6514,7 +6528,8 @@ export const MessageList = memo(
         if (
           catchingUpRef.current ||
           followPausedByUserRef.current ||
-          pendingFollowRecheck.current
+          pendingFollowRecheck.current ||
+          !hasTranscriptItemsRef.current
         ) {
           return;
         }
@@ -6559,8 +6574,21 @@ export const MessageList = memo(
         pendingScrollRef.current = null;
         settledStaleMessagesRef.current = undefined;
         pendingSettledMessagesRef.current = undefined;
+        if (!hasTranscriptItemsRef.current) {
+          const el = getScrollElement();
+          if (el && el.scrollTop !== 0) {
+            el.scrollTop = 0;
+            lastScrollTop.current = 0;
+          }
+        }
       }
-    }, [messages.length, resetSessionScopedViewState, setShouldFollow]);
+    }, [
+      getScrollElement,
+      messages.length,
+      resetSessionScopedViewState,
+      setShouldFollow,
+      settledStaleMessagesRef,
+    ]);
 
     // Rule 4: new user message → force follow on so the model's reply
     // scrolls into view as it streams in.
@@ -6604,7 +6632,8 @@ export const MessageList = memo(
         prevCatchingUp.current &&
         !catchingUp &&
         !followPausedByUserRef.current &&
-        pendingScrollRef.current === null
+        pendingScrollRef.current === null &&
+        hasTranscriptItemsRef.current
       ) {
         setShouldFollow(true);
         scrollToBottom('auto');
@@ -6647,7 +6676,7 @@ export const MessageList = memo(
         prevBottomOverlayInset.current !== bottomOverlayInset;
       prevBottomOverlayInset.current = bottomOverlayInset;
       if (!insetChanged) return;
-      if (catchingUp) return;
+      if (catchingUp || !hasTranscriptItemsRef.current) return;
       if (followPausedByUserRef.current) return;
       setShouldFollow(true);
       // Follow before the resize-clamped scrollTop can be mistaken for a scroll up.
@@ -6826,7 +6855,9 @@ export const MessageList = memo(
               turnId: finalAssistantTurnId,
               message: {
                 id: displayItem.message.id,
-                content: displayItem.message.content,
+                content: displayAssistantContent(displayItem.message, {
+                  stripAutofix: stripAutofixAnswerJson,
+                }),
                 isStreaming: displayItem.message.isStreaming,
                 timestamp: displayItem.message.timestamp,
               },
@@ -6877,6 +6908,11 @@ export const MessageList = memo(
               )}
               sessionKey={readAloudSessionKey}
               hookTurn={hookTurns.get(displayItem.message.id)}
+              stripAutofixAnswerJson={
+                displayItem.message.role === 'assistant'
+                  ? stripAutofixAnswerJson
+                  : false
+              }
               onLocateBackgroundSource={
                 displayItem.message.role === 'system' &&
                 displayItem.message.source ===
@@ -7057,6 +7093,7 @@ export const MessageList = memo(
         assistantFeedbackEnabled,
         assistantFeedbackHeadById,
         hookTurns,
+        stripAutofixAnswerJson,
         historicalTurns,
         assistantFeedbackRatings,
         handleAssistantFeedbackRate,
@@ -7104,7 +7141,7 @@ export const MessageList = memo(
     // Appended plain rows are observed before paint. A virtual list can
     // replace a row without resizing its sizer, so still scroll it explicitly.
     useLayoutEffect(() => {
-      if (catchingUp) return;
+      if (catchingUp || !hasTranscriptItemsRef.current) return;
       const isNewUserMessage = pendingNewUserSmoothScroll.current;
       const isInitialContent =
         initialBottomFollowPending.current && messages.length > 0;

@@ -38,14 +38,66 @@ class RuntimeDispatchAdmissionTest {
     }
 
     @Test
-    void jdbcDispatchAdmissionCapsTheBindingSessionAndExecutionLockQueries() {
+    void jdbcDispatchAdmissionLocksStorageBeforeSessionAndCapsAllLockQueries() {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:dispatch-timeout-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
         com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema.initialize(source);
         var queries = new ArrayList<String>();
         var timeouts = new ArrayList<Integer>();
-        var recording = (DataSource) Proxy.newProxyInstance(DataSource.class.getClassLoader(),
+        var recording = recordingDataSource(source, queries, timeouts);
+        var bindings = new JdbcRuntimeBindingRepository(recording, new AesGcmSecretProtector("test", new byte[32]));
+        var sessions = new JdbcRuntimeSessionRepository(recording);
+        var executions = new JdbcToolExecutionRepository(recording);
+        var fixture = new RuntimeRecoveryContract.Fixture(bindings, sessions, executions, UUID.randomUUID().toString());
+        var claimed = executions.claimDispatch(fixture.prepare("timeout").getExecutionCallId(), "owner", Duration.ofMinutes(1));
+        queries.clear();
+        timeouts.clear();
+        assertEquals(ToolExecutionRecord.State.EXECUTING, bindings.authorizeDispatch(
+                sessions, executions, claimed, "owner", claimed.getDispatchGeneration()).getState());
+        assertEquals(List.of("storage_pair", "ma_runtime_binding", "ma_runtime_session", "ma_tool_execution"),
+                queries.stream().map(RuntimeDispatchAdmissionTest::lockedTable).toList());
+        assertEquals(List.of(10, 10, 10, 10), timeouts);
+    }
+
+    @Test
+    void jdbcReplayAndControlAdmissionLockStoragePairBeforeBinding() {
+        var source = new JdbcDataSource();
+        source.setURL("jdbc:h2:mem:replay-order-" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema.initialize(source);
+        var queries = new ArrayList<String>();
+        var timeouts = new ArrayList<Integer>();
+        var recording = recordingDataSource(source, queries, timeouts);
+        var bindings = new JdbcRuntimeBindingRepository(recording, new AesGcmSecretProtector("test", new byte[32]));
+        var sessions = new JdbcRuntimeSessionRepository(recording);
+        var executions = new JdbcToolExecutionRepository(recording);
+        var fixture = new RuntimeRecoveryContract.Fixture(bindings, sessions, executions, UUID.randomUUID().toString());
+        var prepared = fixture.prepare("replay");
+
+        queries.clear();
+        timeouts.clear();
+        var replay = bindings.admitExecution(sessions, executions, prepared);
+        assertEquals(prepared.getExecutionCallId(), replay.getExecutionCallId());
+        assertEquals(List.of("storage_pair"), queries.stream().map(RuntimeDispatchAdmissionTest::lockedTable).toList());
+        assertEquals(List.of(10), timeouts);
+
+        queries.clear();
+        timeouts.clear();
+        Runnable release = bindings.beginControlDispatch(fixture.binding);
+        assertEquals(List.of("storage_pair", "ma_runtime_binding"),
+                queries.stream().map(RuntimeDispatchAdmissionTest::lockedTable).toList());
+        assertEquals(List.of(10, 10), timeouts);
+        release.run();
+    }
+
+    private static String lockedTable(String sql) {
+        return sql.contains("FROM ma_storage s JOIN ma_storage_owner o") ? "storage_pair"
+                : sql.substring(sql.indexOf(" FROM ") + 6).split(" ")[0];
+    }
+
+    private static DataSource recordingDataSource(DataSource source, List<String> queries, List<Integer> timeouts) {
+        return (DataSource) Proxy.newProxyInstance(DataSource.class.getClassLoader(),
                 new Class<?>[] {DataSource.class}, (proxy, method, arguments) -> {
                     Object result = invoke(source, method, arguments);
                     if (!(result instanceof Connection connection)) {
@@ -68,19 +120,6 @@ class RuntimeDispatchAdmissionTest {
                                         });
                             });
                 });
-        var bindings = new JdbcRuntimeBindingRepository(recording, new AesGcmSecretProtector("test", new byte[32]));
-        var sessions = new JdbcRuntimeSessionRepository(recording);
-        var executions = new JdbcToolExecutionRepository(recording);
-        var fixture = new RuntimeRecoveryContract.Fixture(bindings, sessions, executions, UUID.randomUUID().toString());
-        var claimed = executions.claimDispatch(fixture.prepare("timeout").getExecutionCallId(), "owner", Duration.ofMinutes(1));
-        queries.clear();
-        timeouts.clear();
-        assertEquals(ToolExecutionRecord.State.EXECUTING, bindings.authorizeDispatch(
-                sessions, executions, claimed, "owner", claimed.getDispatchGeneration()).getState());
-        assertEquals(3, queries.size());
-        assertEquals(List.of("ma_runtime_binding", "ma_runtime_session", "ma_tool_execution"),
-                queries.stream().map(sql -> sql.substring(sql.indexOf(" FROM ") + 6).split(" ")[0]).toList());
-        assertEquals(List.of(10, 10, 10), timeouts);
     }
 
     private static Object invoke(Object target, Method method, Object[] arguments) throws Throwable {

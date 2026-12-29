@@ -22,7 +22,6 @@ export interface SessionPrRecordClient {
     body?: Readonly<Record<string, unknown>>,
     contentionDeadline?: number,
     budgetMs?: number,
-    signal?: AbortSignal,
   ): Promise<unknown>;
 }
 
@@ -30,23 +29,14 @@ export async function postSessionPrRecord(
   client: SessionPrRecordClient,
   request: {
     readonly prs: readonly ManagedCreatedSessionPrItem[];
-    readonly signal?: AbortSignal;
   },
 ): Promise<void> {
   if (request.prs.length === 0) return;
-  request.signal?.throwIfAborted();
   await client.ensureWriter();
-  await client.json(
-    '/prs:record',
-    'POST',
-    {
-      workspaceId: client.sessionKey.workspaceId,
-      writerId: client.writerId,
-      writerGeneration: client.requireGrant().writerGeneration,
-      prs: request.prs,
-    },
-    undefined,
-    undefined,
-    request.signal,
-  );
+  await client.json('/prs:record', 'POST', {
+    workspaceId: client.sessionKey.workspaceId,
+    writerId: client.writerId,
+    writerGeneration: client.requireGrant().writerGeneration,
+    prs: request.prs,
+  });
 }

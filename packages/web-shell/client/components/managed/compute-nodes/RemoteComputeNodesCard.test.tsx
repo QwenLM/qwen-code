@@ -553,13 +553,13 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
       dialog!.querySelector('[data-testid="enrollment-command-value"]')
         ?.textContent,
     ).toBe(
-      'qwen worker connect --server https://gw.example.com --token qw_enr_token_xyz --root /srv/repos --start',
+      "printf '%s' 'qw_enr_token_xyz' | qwen worker connect --server https://gw.example.com --root /srv/repos --token-stdin --start",
     );
     await act(async () => {
       findButtonByText(dialog!, 'Copy command')!.click();
     });
     expect(writeClipboardMock).toHaveBeenCalledWith(
-      'qwen worker connect --server https://gw.example.com --token qw_enr_token_xyz --root /srv/repos --start',
+      "printf '%s' 'qw_enr_token_xyz' | qwen worker connect --server https://gw.example.com --root /srv/repos --token-stdin --start",
     );
   });
 
@@ -826,6 +826,9 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
     const dialog = portalRoot.querySelector(
       '[data-testid="worker-workspace-bind-dialog"]',
     )!;
+    expect(
+      dialog.querySelector('[data-testid="workspace-create-summary"]'),
+    ).toBeNull();
     await act(async () => {
       findButtonByText(dialog, 'Probe directory')!.click();
     });
@@ -861,6 +864,14 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
     await vi.waitFor(() => {
       expect(onWorkspaceCreated).toHaveBeenCalledTimes(1);
     });
+    await vi.waitFor(() => {
+      expect(
+        dialog.querySelector('[data-testid="workspace-created-result"]'),
+      ).not.toBeNull();
+    });
+    expect(
+      dialog.querySelector('[data-testid="workspace-create-summary"]'),
+    ).toBeNull();
   });
 
   it('stops waiting when the registered worker is revoked', async () => {
@@ -1125,7 +1136,7 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
     expect(
       dialog.querySelector('[data-testid="directory-probe-result"]')
         ?.textContent,
-    ).toContain('outside_allowed_roots');
+    ).toContain('outside the worker’s allowed roots');
 
     // Probe valid path & create workspace with workspace isolation
     await act(async () => {
@@ -1158,6 +1169,10 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
         isolationClass: 'workspace',
       }),
     );
+    expect(
+      dialog.querySelector('[data-testid="workspace-create-summary"]'),
+    ).toBeNull();
+    expect(findButtonByText(dialog, 'Create workspace')!.disabled).toBe(true);
     expect(
       container.querySelector('[data-testid="bound-external-workspaces"]')
         ?.textContent,

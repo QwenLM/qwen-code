@@ -878,6 +878,7 @@ describe('RipGrepTool', () => {
       // Verify both paths were passed to runRipgrep
       expect(runRipgrep).toHaveBeenCalledWith(
         expect.arrayContaining([
+          '--no-config',
           '--json',
           '--no-messages',
           tempRootDir,

@@ -560,6 +560,20 @@ describe('resolveSessionManagedGitCwd', () => {
         fs.realpathSync(worktree),
       );
       expect(readSpy.mock.calls.length).toBeGreaterThan(1);
+
+      const markerPath = path.join(worktree, '.qwen-session');
+      const markerHardlink = `${markerPath}.tmp`;
+      fs.linkSync(markerPath, markerHardlink);
+      try {
+        const legacyRequest = {
+          query: { cwd: worktree },
+        } as unknown as Request;
+        expect(await resolveSessionManagedGitCwd(legacyRequest, runtime)).toBe(
+          fs.realpathSync(worktree),
+        );
+      } finally {
+        fs.rmSync(markerHardlink, { force: true });
+      }
     } finally {
       readSpy.mockRestore();
     }

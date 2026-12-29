@@ -839,6 +839,7 @@ describe('autofix-pr watch routes', () => {
           workspaceId: 'nogit',
           cwd: plainDir,
           available: false,
+          reason: 'not-a-repository',
         },
         {
           workspace: 'untrusted',

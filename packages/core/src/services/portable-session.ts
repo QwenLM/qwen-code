@@ -5,6 +5,7 @@
  */
 
 import type { Content } from '@google/genai';
+import { LITE_READ_BUF_SIZE } from '../utils/sessionStorageUtils.js';
 import { PERMISSION_CONTEXT_METADATA } from '../core/permission-context.js';
 import { AUTO_MEMORY_SNAPSHOT_METADATA } from '../memory/request-context.js';
 import { SKILL_RESTORE_EFFECTS_METADATA } from '../tools/skill-utils.js';
@@ -547,6 +548,7 @@ export function preparePortableSession(
   jsonl: string,
   sourceSessionId: string,
   options?: PortableSessionTarget,
+  fallbackTitle?: CustomTitleRecordPayload,
 ) {
   const sessionId = options?.sessionId ?? sourceSessionId;
   if (
@@ -638,7 +640,6 @@ export function preparePortableSession(
       parentUuid: messages.at(-1)!.uuid,
     });
   }
-  const title = sessionTitle(messages, sourceSessionId);
   // Only the destination can provide registered files. Export a pathless inventory.
   const artifacts = options
     ? []
@@ -683,8 +684,10 @@ export function preparePortableSession(
         retention: 'restorable' as const,
         clientRetained: false,
       }));
+  // The artifact journal is a side record. A later title must still point
+  // at the last record on the active conversation branch.
+  const tail = messages.at(-1)!;
   if (journal.last && snapshot.length) {
-    const tail = messages.at(-1)!;
     messages.push({
       uuid: journal.last.uuid,
       parentUuid: tail.uuid,
@@ -716,9 +719,41 @@ export function preparePortableSession(
       },
     });
   }
+  // The native list reader checks only the head and tail. Restoring files can
+  // put a long artifact event after the last rename, beyond either window.
+  let anchorTitle: ChatRecord['systemPayload'] = latestTitle
+    ? undefined
+    : fallbackTitle;
+  if (
+    options &&
+    latestTitle &&
+    messages.at(-1)!.uuid !== latestTitle.uuid &&
+    Buffer.byteLength(jsonl) > LITE_READ_BUF_SIZE
+  ) {
+    anchorTitle = messages.findLast(
+      (m) => m.subtype === 'custom_title',
+    )?.systemPayload;
+  }
+  if (anchorTitle) {
+    // Retries must reproduce the same bytes, including the added record ID.
+    const ids = new Set(records.map((r) => r.uuid));
+    let index = records.length;
+    while (ids.has('portable-title-' + index)) index++;
+    messages.push({
+      uuid: 'portable-title-' + index,
+      parentUuid: tail.uuid,
+      sessionId,
+      timestamp: tail.timestamp,
+      cwd: tail.cwd,
+      version: tail.version,
+      type: 'system',
+      subtype: 'custom_title',
+      systemPayload: anchorTitle,
+    });
+  }
   return {
     jsonl: messages.map((record) => JSON.stringify(record)).join('\n') + '\n',
-    title,
+    title: sessionTitle(messages, sourceSessionId),
     artifacts,
     // Local registrations only. The manifest and exported JSONL stay pathless.
     registeredArtifacts: journal.artifacts,

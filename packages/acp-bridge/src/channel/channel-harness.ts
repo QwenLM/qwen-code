@@ -290,6 +290,7 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
     ci: HarnessChannel,
     fn: () => Promise<T>,
     recordUse = true,
+    retireOnTimeout = true,
   ): Promise<T> {
     if (options.isRuntimeStopping())
       throw new WorkspaceDrainingError(options.boundWorkspace ?? '');
@@ -301,7 +302,9 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
     try {
       return await fn();
     } catch (error) {
-      await retireChannelOnTimeout(ci, error, 'workspace control timeout');
+      if (retireOnTimeout) {
+        await retireChannelOnTimeout(ci, error, 'workspace control timeout');
+      }
       throw error;
     } finally {
       if (recordUse) ci.lastUsedAt = Date.now();
@@ -787,11 +790,12 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
         }
       }
     },
-    terminate(channel: HarnessChannel) {
+    terminate(channel: HarnessChannel, daemonShutdown = false) {
       return terminateChannel(
         channel.channel,
         initTimeoutMs,
         'bridge shutdown',
+        daemonShutdown,
       );
     },
   };

@@ -78,7 +78,7 @@ export function saveSettings(
   return sendInboxScheduler(
     send,
     'settings',
-    validators().view,
+    validators().strictView,
     signal,
     'PATCH',
     request,

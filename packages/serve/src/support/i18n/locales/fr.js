@@ -7,6 +7,24 @@
 // Traductions françaises pour Qwen Code CLI
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    'En mode automatique, toute lecture hors de l’espace de travail nécessite une approbation manuelle.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    'En mode automatique, toute écriture hors de l’espace de travail nécessite une approbation manuelle.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    'En mode automatique, les commandes exécutées hors de l’espace de travail nécessitent une approbation manuelle.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    'En mode automatique, la réécriture d’un commit nécessite une approbation manuelle.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    'Le mode automatique a déjà bloqué cette même action. Vérifiez-la manuellement.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    'Le mode automatique a atteint la limite de refus consécutifs pour cette action{{detail}}. Vérifiez-la manuellement.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    'Le mode automatique a atteint la limite de refus pour cette session{{detail}}. Vérifiez l’action manuellement.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    'Le mode automatique n’a pas pu classer plusieurs actions consécutives. Vérifiez cette action manuellement.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    'Le mode automatique n’a pas pu classer cette action{{detail}}. Vérifiez-la manuellement. Pour continuer sans le classificateur, nous vous recommandons de passer au mode par défaut.',
   'Media upload failed. No video generation request was sent.':
     'Échec du téléversement du média. Aucune demande de génération vidéo n’a été envoyée.',
   'Video submission timed out.': 'Le délai d’envoi de la vidéo a expiré.',
@@ -595,6 +613,15 @@ export default {
   'Stopped because': 'Arrêté parce que',
   'Version:': 'Version :',
   'Status:': 'Statut :',
+  'Mod:': 'Mod :',
+  'not running: {{reason}}': "ne s'exécute pas : {{reason}}",
+  'Skipped:': 'Ignorés :',
+  'hooks for {{events}}': 'hooks de {{events}}',
+  'Failures:': 'Échecs :',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} dans cette session, dernier : {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'un autre Mod a été désactivé ou supprimé ; redémarrez pour exécuter les autres',
   'Are you sure you want to uninstall extension "{{name}}"?':
     'Êtes-vous sûr de vouloir désinstaller l\'extension "{{name}}" ?',
   'This action cannot be undone.': 'Cette action est irréversible.',
@@ -1831,6 +1858,9 @@ export default {
   'Background agent needs approval':
     "L'agent en arrière-plan nécessite une approbation",
   'from nested agent': "de l'agent imbriqué",
+  'Requested by {{agent}}': 'Demandé par {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" a besoin de votre approbation. Envoyez ou effacez votre saisie pour répondre.',
   'Approve or deny the request above':
     'Approuvez ou refusez la demande ci-dessus',
   Running: 'En cours',

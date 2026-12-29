@@ -42,25 +42,27 @@ Wave 2 已在 `main` 上合入了四个独立的 CI 加速基础设施，但尚�
 
 ### 2. 按 Workspace 粒度的单测缓存（`#22422`）
 
-- **按分片隔离缓存键**：每个分片（`matrix.shard` / `2`）使用键 `qwen-unit-test-cache-v1-${{ runner.os }}-${{ runner.arch }}-shard-${{ matrix.shard }}-of-2-<sha>`，并将 `${{ runner.temp }}/qwen-unit-test-cache/passed.json` 放在 `$GITHUB_WORKSPACE` 之外，保持 `git status` 洁净。
+- **按分片隔离的跨架构 `v2` 缓存键与工作区相对路径**：每个分片（`matrix.shard` / `2`）使用键 `qwen-unit-test-cache-v2-${{ runner.os }}-shard-${{ matrix.shard }}-of-2-<sha>`，并将缓存文件存放在工作区相对路径 `.qwen-unit-test-cache/passed.json`（已加入 `.gitignore`，且在 `scripts/ci/workspace-test-cache.mjs` 的 `collectRepoFiles()` 与签名计算中显式排除），使 `actions/cache` v4 在所有自托管 ECS runner 槽位上计算出一致的路径版本哈希。
+- **跨架构共享与原生包 fail-closed 隔离**：Actions 缓存键与全局运行时上下文校验均不再按 `runner.arch` 一刀切拒绝（全局仍严格校验 `platform`、`nodeMajor`、`shard` 与 `coverage`），使 Linux X64 `push: main` 运行能为承载不可信 fork PR 的 Linux ARM64 `ecs-qwen-ephemeral` runner 预热纯 JS/TS workspace 的测试摘要（`main` 与可信 PR 的单元测试分片都跑在 X64 `ecs-qwen` 机群上）。会编译或加载原生二进制/插件的 workspace（`ARCH_SENSITIVE_WORKSPACES`：`packages/audio-capture`、`packages/core`、`packages/cua-driver/typescript`、`packages/harness/cli`、`packages/harness/core`、`packages/node-repl`、`packages/qwen-live`）仍将 `process.arch` 严格计入各自签名，跨架构时 fail-closed 重新执行；其中 `packages/core` 入选是因为其单测会真实执行所依赖的预编译 `sharp`/libvips 与 `@lydell/node-pty` 二进制。
 - **可信写入方（仅 `push` 到 `refs/heads/main`）**：
   - 始终运行完整单测（绝不设置 `QWEN_CI_TEST_CACHE_FILE`）。
-  - 仅在 `steps.unit_tests.outcome == 'success'` 后，`Record workspace test cache` 以 `QWEN_CI_COVERAGE=''` 调用 `workspace-test-cache.mjs record-passed`（确保运行时上下文与 PR 运行匹配，而 `main` 实际执行了带覆盖率的超集），并由 `Save workspace test cache` 通过 `actions/cache/save` 写入缓存。
+  - 仅在 `steps.unit_tests.outcome == 'success'` 后，`Record workspace test cache` 以 `QWEN_CI_COVERAGE=''` 与 `UNIT_TEST_SHARD='${{ matrix.shard }}/2'` 调用 `workspace-test-cache.mjs record-passed`（确保运行时上下文与 PR 运行匹配，而 `main` 实际执行了带覆盖率的超集），并由 `Save workspace test cache` 通过 `actions/cache/save` 写入缓存。
 - **只读消费方（仅 `pull_request`）**：
   - `Restore workspace test cache` 使用 `actions/cache/restore`（`continue-on-error: true`、`timeout-minutes: 2`）；`ci.yml` 绝不在 `pull_request` 上保存测试缓存。
-  - 仅在 `github.event_name == 'pull_request'` 且 `restore_test_cache` 命中缓存键时才传递 `QWEN_CI_TEST_CACHE_FILE`。
+  - 仅在 `github.event_name == 'pull_request'` 且 `restore_test_cache` 命中缓存键时才将 `QWEN_CI_TEST_CACHE_FILE` 设为 `.qwen-unit-test-cache/passed.json`。
   - `run-unit-test-lanes.sh` 中的 `filter_cached_workspaces` 再次校验 `GITHUB_EVENT_NAME == 'pull_request'`，校验 `workspace-test-cache.mjs filter-passed --json` 的 `cacheValid === true`，对已验证跳过的 workspace 输出 `[cache-hit] <workspace>`，若当前 lane 全部命中则直接返回 `0`（绝不误触发根 `npm run test:ci`），遇到任意错误或不匹配则 fail-closed 运行全部 workspace。
 
 ### 3. 仅值反向导入受影响测试选择与分片（`#22444`）
 
 - **仅限 PR 的选择步骤**：`Select affected unit tests` 仅在 `pull_request` 且 `ci_profile == 'full'`、`affected_workspaces != ''`、`skip_unit_tests != 'true'` 时执行。
 - **可信 diff 来源**：
-  - 当 `merge-base-tip.sh` 已将 `BASE_TIP_SHA` 试合并到 `HEAD` 时，执行 `node scripts/ci/select-affected-tests.mjs --base "${BASE_TIP_SHA}" --head HEAD --workspaces "${AFFECTED_WORKSPACES}" --timings`。
-  - 否则（PR head 已包含最新基线），通过可信 GitHub Compare API（`repos/${GITHUB_REPOSITORY}/compare/${SCOPE_BASE}...${SCOPE_HEAD}`）将变更文件列表传入 `select-affected-tests.mjs`，且通过 jq `error(...)` 在 `base_commit.sha != merge_base_commit.sha` 时 fail-closed 报错退出；任意失败均会保持 `affected_tests_file` 未设置（`QWEN_CI_AFFECTED_TESTS_FILE` 为空），从而使该 lane 回退运行完整 workspace 单测套件。
+  - 在 `classify_pr` 中，三点式 GitHub Compare API（`repos/$GITHUB_REPOSITORY/compare/$SCOPE_BASE...$SCOPE_HEAD`）始终返回两端 SHA 锚定的 `merge_base(base, head)..head` 变更文件列表。由于下游作业已通过 `merge-base-tip.sh` 试合并最新基线，`classify_pr` 校验 `.merge_base_commit.sha` 为合法 40 位十六进制 SHA 且 `.files` 为数组（而非要求 `base_commit.sha == merge_base_commit.sha`），使落后于 `main` 的 PR 仍能正常生效 `isolated_workspace`、`affected_workspaces` 与 `run_ci_meta_tests` 裁剪，同时在异常或缺失响应时 fail-closed 返回 `[]`。
+  - 在 `Select affected unit tests` 中，当 `merge-base-tip.sh` 已将 `BASE_TIP_SHA` 试合并到 `HEAD` 时，执行 `node scripts/ci/select-affected-tests.mjs --base "${BASE_TIP_SHA}" --head HEAD --workspaces "${AFFECTED_WORKSPACES}" --timings`。
+  - 否则（PR head 已包含最新基线或跳过试合并），通过可信三点式 GitHub Compare API（`repos/${GITHUB_REPOSITORY}/compare/${SCOPE_BASE}...${SCOPE_HEAD}`）将变更文件列表传入 `select-affected-tests.mjs`，并以 jq `error(...)` 作为纵深防御校验 `.merge_base_commit.sha` 为合法 40 位十六进制 SHA 且 `.files` 为非空数组（`select-affected-tests.mjs` 自身对 `[]` 也会 fail-closed）；任意失败均会保持 `affected_tests_file` 未设置（`QWEN_CI_AFFECTED_TESTS_FILE` 为空），从而使该 lane 回退运行完整 workspace 单测套件。
 - **确定性分片划分（`.github/scripts/ci/resolve-affected-shard.mjs`）**：
   - 将仓库相对路径（`packages/cli/src/foo.test.ts`）转换为 workspace 相对路径（`src/foo.test.ts`），遇到路径穿越或前缀不匹配时 fail-closed 回退为 `FULL`。
   - 当 `mode === 'selected'` 且 `files.length === 0` 时，**仅当**该 workspace 的 `test:ci` 脚本是单一纯 Vitest 命令（`isPlainVitestTestCi`）才直接跳过该 workspace（输出 `[affected-tests] <ws>: 0 affected test files (skipping)`）；若 `test:ci` 包含非 Vitest 前置步骤（例如 `typecheck:public-surface` 或 `npm run build`），`resolve-affected-shard.mjs` 会 fail-closed 回退为 `FULL`。
-  - 当 `files.length > 0` 且启用 `--shard=K/N` 时，按排序去重后的索引轮询分配（`idx % N === K - 1`）。分配到 0 个文件的分片直接跳过而不启动 Vitest；分配到非空列表的分片以 `run_suite npm run test:ci --workspace=<ws> -- <files...> <non-shard-args...>` 运行（保留 `--passWithNoTests`、`--retry` 与 RPC 重试能力，不再二次传 `--shard`）。
+  - 当 `files.length > 0` 且启用 `--shard=K/N` 时，按排序去重后的索引轮询分配（`idx % N === K - 1`）。分配到 0 个文件的分片直接跳过而不启动 Vitest；分配到非空列表的分片以 `run_suite npm run test:ci --workspace=<ws> -- <files...> <non-shard-args...>` 运行（保留 `--passWithNoTests`、`--retry`、RPC 重试能力，并通过 `report_workspace_times` 将首次 Vitest 耗时上报到 `$GITHUB_STEP_SUMMARY`，不再二次传 `--shard`）。
   - 任意异常、畸形 JSON、缺失 workspace 项或 `mode !== 'selected'` 均 fail-closed 回退到完整 workspace `test:ci`。所有模式下均完整保留 `QWEN_CI_EXTRA_TESTS`。
 
 ### 4. 已构建 Core Vitest 别名快路径（`#22424`）

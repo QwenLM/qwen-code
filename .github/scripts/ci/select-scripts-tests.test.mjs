@@ -76,6 +76,7 @@ describe('select-scripts-tests', () => {
     const ciMeta = new Set(selectCiMetaScriptsTests(REPO_ROOT));
     assert.ok(ciMeta.has('scripts/tests/qwen-pr-review-workflow.test.js'));
     assert.ok(!ciMeta.has('scripts/tests/bench-transcript-index.test.js'));
+    assert.ok(!ciMeta.has('scripts/tests/install-script.test.js'));
     assert.ok(!ciMeta.has('scripts/tests/acp-serve-boundary-guard.test.js'));
   });
 

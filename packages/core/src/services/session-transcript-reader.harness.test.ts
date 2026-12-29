@@ -509,4 +509,35 @@ describe('SessionTranscriptReader Harness read-only path', () => {
       setSessionTranscriptMaxLineBytesForTest(undefined);
     }
   });
+
+  it('resolves and reads archived Harness transcripts via getSessionFilePath(id, "archived")', async () => {
+    const archivedDir = path.join(harnessDir, 'archive');
+    const archivedPath = path.join(archivedDir, `${SESSION_ID}.jsonl`);
+    fs.mkdirSync(archivedDir, { recursive: true });
+    fs.renameSync(filePath, archivedPath);
+
+    const reader = new SessionTranscriptReader(
+      workspaceCwd,
+      undefined,
+      runtimeBaseDir,
+      { allowPersistedIndexCache: false },
+    );
+    expect(reader.getSessionFilePath(SESSION_ID, 'archived')).toBe(
+      archivedPath,
+    );
+
+    const snap = await readSessionTranscriptSnapshot(
+      archivedPath,
+      SESSION_ID,
+      true,
+    );
+    expect(snap?.records).toHaveLength(6);
+    expect(snap?.firstRecord?.uuid).toBe('u-1');
+
+    // Legacy fallback remains chats/archive/<id>.jsonl when no archived Harness copy exists
+    const missingId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+    expect(reader.getSessionFilePath(missingId, 'archived')).toMatch(
+      new RegExp(`chats[/\\\\]archive[/\\\\]${missingId}\\.jsonl$`),
+    );
+  });
 });

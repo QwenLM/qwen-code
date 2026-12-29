@@ -9,7 +9,9 @@ import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { AUTO_MODE_MESSAGES } from '@qwen-code/qwen-code-core/permissions/auto-mode-messages.js';
 import { ToolDisplayNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { SUPPORTED_LANGUAGES } from '@qwen-code/settings/i18n/languages.js';
 
 describe('bundled locale fallback', () => {
   beforeEach(() => {
@@ -210,34 +212,45 @@ describe('supported language resolution', () => {
 
   // Without the registration check-i18n only warns about a missing or extra
   // Arabic key, so the shipped catalog could drift with a green checker.
-  it('holds the in-tree Arabic catalog to exact en.js key parity', async () => {
-    const { SUPPORTED_LANGUAGES } = await import(
-      '@qwen-code/settings/i18n/languages.js'
-    );
-
+  it('holds the in-tree Arabic catalog to exact en.js key parity', () => {
     expect(
       SUPPORTED_LANGUAGES.find((language) => language.code === 'ar')
         ?.strictParity,
     ).toBe(true);
   });
 
-  // A merge can add English keys without touching ar.js, and only check-i18n
-  // would notice, so pin the shipped catalog here too.
-  it('keeps the shipped Arabic catalog key-for-key with en.js', async () => {
+  async function loadCatalog(code: string): Promise<Record<string, unknown>> {
     const localesDir = path.join(
       path.dirname(fileURLToPath(import.meta.url)),
       'locales',
     );
-    const load = async (code: string): Promise<Record<string, unknown>> => {
-      const file = pathToFileURL(path.join(localesDir, `${code}.js`)).href;
-      const module = (await import(file)) as {
-        default?: Record<string, unknown>;
-      };
-      return module.default ?? {};
+    const file = pathToFileURL(path.join(localesDir, `${code}.js`)).href;
+    const module = (await import(file)) as {
+      default?: Record<string, unknown>;
     };
+    return module.default ?? {};
+  }
 
-    const en = await load('en');
-    const ar = await load('ar');
+  it.each(SUPPORTED_LANGUAGES)(
+    'keeps AUTO guidance and diagnostic placeholders in $code',
+    async ({ code }) => {
+      const catalog = await loadCatalog(code);
+      for (const template of Object.values(AUTO_MODE_MESSAGES)) {
+        const value = catalog[template];
+        expect(value).toMatch(/\S/);
+        if (code !== 'en') expect(value).not.toBe(template);
+        if (template.includes('{{detail}}')) {
+          expect(value).toContain('{{detail}}');
+        }
+      }
+    },
+  );
+
+  // A merge can add English keys without touching ar.js, and only check-i18n
+  // would notice, so pin the shipped catalog here too.
+  it('keeps the shipped Arabic catalog key-for-key with en.js', async () => {
+    const en = await loadCatalog('en');
+    const ar = await loadCatalog('ar');
 
     expect(Object.keys(ar).filter((key) => !(key in en))).toEqual([]);
     expect(Object.keys(en).filter((key) => !(key in ar))).toEqual([]);

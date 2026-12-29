@@ -138,6 +138,43 @@ describe('useEffortCommand', () => {
     expect(item.text).toContain('thinking is currently disabled');
   });
 
+  it('reports thinking remains off when policy disables reasoning', () => {
+    const addItem = vi.fn();
+    const route = 'openai/model.v2';
+    const noopSetReasoningEffort = vi.fn();
+    const policySettings = {
+      setValue,
+      isTrusted: true,
+      user: { settings: {} },
+      workspace: { settings: {} },
+      system: {
+        settings: {
+          model: {
+            preferences: { [route]: { reasoning: { enabled: false } } },
+          },
+        },
+      },
+    } as unknown as LoadedSettings;
+    config = {
+      setReasoningEffort: noopSetReasoningEffort,
+      getModelPreferenceKey: () => route,
+      getReasoningEffort: vi.fn().mockReturnValue(undefined),
+      getReasoningEffortOverride: vi.fn().mockReturnValue(undefined),
+    } as unknown as Config;
+    const { result } = renderHook(() =>
+      useEffortCommand(policySettings, config, addItem),
+    );
+
+    act(() => result.current.handleEffortSelect('high'));
+
+    expect(noopSetReasoningEffort).toHaveBeenCalledWith('high');
+    expect(setValue).not.toHaveBeenCalled();
+    const [item] = addItem.mock.calls[0];
+    expect(item.type).toBe('info');
+    expect(item.text).toContain('Thinking is still off');
+    expect(item.text).not.toContain('policy prevents saving it');
+  });
+
   it('warns in-chat when a static thinking knob overrides the tier', () => {
     const addItem = vi.fn();
     config = {

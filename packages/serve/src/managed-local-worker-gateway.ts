@@ -17,6 +17,17 @@ import {
   statSync,
 } from 'node:fs';
 import path from 'node:path';
+import {
+  assertExternalWorkspaceShellApprovalMode,
+  buildManagedLocalExternalShellJavaEnv,
+  MANAGED_LOCAL_EXTERNAL_SHELL_ENV_KEY,
+  MANAGED_LOCAL_EXTERNAL_SHELL_TOOL_PUBLICATION_DEFAULTS,
+} from './managed-local-external-shell.js';
+
+export {
+  assertExternalWorkspaceShellApprovalMode,
+  MANAGED_LOCAL_EXTERNAL_SHELL_TOOL_PUBLICATION_DEFAULTS,
+};
 
 export const DEFAULT_WORKER_GATEWAY_HOST = '127.0.0.1';
 export const DEFAULT_WORKER_GATEWAY_PUBLIC_PORT = 8780;
@@ -54,6 +65,7 @@ export const MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS = Object.freeze({
   minProtocolVersion: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MIN_PROTOCOL_VERSION',
   minClientVersion: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MIN_CLIENT_VERSION',
   maxPayloadBytes: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MAX_PAYLOAD_BYTES',
+  externalShell: MANAGED_LOCAL_EXTERNAL_SHELL_ENV_KEY,
 } as const);
 
 interface GatewaySpawnOptions {
@@ -65,6 +77,7 @@ interface GatewaySpawnOptions {
 
 export interface ManagedLocalWorkerGatewayInput extends GatewaySpawnOptions {
   readonly enabled?: boolean;
+  readonly externalShell?: boolean;
   readonly url?: string;
   readonly providerUrl?: string;
   readonly proxyOrigin?: string;
@@ -96,6 +109,7 @@ export interface ManagedLocalWorkerGatewayDisabledConfig {
 export interface ManagedLocalWorkerGatewayExternalConfig {
   readonly mode: 'external';
   readonly enabled: true;
+  readonly externalShell?: boolean;
   readonly publicUrl: string;
   readonly providerUrl?: string;
   readonly proxyOrigin?: string;
@@ -110,6 +124,7 @@ export interface ManagedLocalWorkerGatewaySpawnConfig
   extends GatewaySpawnOptions {
   readonly mode: 'spawn';
   readonly enabled: true;
+  readonly externalShell?: boolean;
   readonly command: string;
   readonly args: readonly string[];
   readonly publicHost: string;
@@ -150,6 +165,7 @@ export interface ManagedLocalWorkerGatewayStatus {
   readonly enabled: boolean;
   readonly mode: 'disabled' | 'external' | 'spawn';
   readonly healthy: boolean;
+  readonly externalShellEnabled?: boolean;
   readonly publicUrl?: string;
   readonly providerUrl?: string;
   readonly proxyOrigin?: string;
@@ -750,8 +766,20 @@ export function resolveManagedLocalWorkerGatewayConfig(
       env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled],
       MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled,
     );
+  const externalShell =
+    input.externalShell ??
+    parseBooleanFlag(
+      env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell],
+      MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell,
+    ) ??
+    false;
 
   if (enabled === false) {
+    if (externalShell) {
+      throw new Error(
+        `External workspace Shell (${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell}=true) requires the worker gateway to be enabled (set ${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled}=true or ${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.url}).`,
+      );
+    }
     return { mode: 'disabled', enabled: false };
   }
 
@@ -778,9 +806,15 @@ export function resolveManagedLocalWorkerGatewayConfig(
     const providerToken =
       readTrimmed(input.providerToken) ??
       readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerToken]);
+    if (externalShell && (!rawProviderUrl || !providerToken)) {
+      throw new Error(
+        `External workspace Shell (${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell}=true) in external worker gateway mode requires both ${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerUrl} and ${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerToken}.`,
+      );
+    }
     return {
       mode: 'external',
       enabled: true,
+      ...(externalShell ? { externalShell: true } : {}),
       publicUrl,
       ...(managementToken &&
       (publicUrl.startsWith('https://') ||
@@ -817,6 +851,11 @@ export function resolveManagedLocalWorkerGatewayConfig(
   }
 
   if (enabled !== true) {
+    if (externalShell) {
+      throw new Error(
+        `External workspace Shell (${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell}=true) requires the worker gateway to be enabled (set ${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled}=true or ${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.url}).`,
+      );
+    }
     return { mode: 'disabled', enabled: false };
   }
 
@@ -969,6 +1008,7 @@ export function resolveManagedLocalWorkerGatewayConfig(
   return {
     mode: 'spawn',
     enabled: true,
+    ...(externalShell ? { externalShell: true } : {}),
     allowAnonymousDevicePairing:
       input.allowAnonymousDevicePairing ??
       parseBooleanFlag(
@@ -1225,6 +1265,10 @@ export function buildManagedLocalWorkerGatewayJavaEnv(
     ManagedLocalWorkerGatewayHandle,
     'enabled' | 'publicUrl' | 'providerUrl' | 'proxyOrigin' | 'config'
   >,
+  options?: {
+    readonly approvalMode?: string;
+    readonly publicationServiceBaseUrl?: string;
+  },
 ): Record<string, string> {
   if (!handle.enabled || handle.config.mode === 'disabled') {
     return {};
@@ -1234,6 +1278,20 @@ export function buildManagedLocalWorkerGatewayJavaEnv(
   const hasProviderId = Boolean(handle.config.providerId?.trim());
   const externalProviderReady =
     hasProviderEndpoint && hasProviderToken && hasProviderId;
+  let externalShellEnv: Record<string, string> = {};
+  if (handle.config.externalShell === true) {
+    if (!externalProviderReady) {
+      throw new Error(
+        `External workspace Shell (${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell}=true) requires configured external workspace files (provider URL, token, and provider ID).`,
+      );
+    }
+    externalShellEnv = buildManagedLocalExternalShellJavaEnv({
+      approvalMode: options?.approvalMode,
+      publicationServiceBaseUrl: options?.publicationServiceBaseUrl,
+      validateOrigin: validateStrictOriginUrl,
+      isLoopbackHost: isLoopbackGatewayHost,
+    });
+  }
   return {
     ...(handle.publicUrl
       ? { QWEN_MANAGED_WORKER_GATEWAY_PUBLIC_URL: handle.publicUrl }
@@ -1269,6 +1327,7 @@ export function buildManagedLocalWorkerGatewayJavaEnv(
     ...(externalProviderReady
       ? { QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true' }
       : {}),
+    ...externalShellEnv,
   };
 }
 
@@ -1557,6 +1616,7 @@ export async function startManagedLocalWorkerGateway(
         enabled: true,
         mode: 'external',
         healthy,
+        externalShellEnabled: config.externalShell === true,
         publicUrl: config.publicUrl,
         ...(config.providerUrl ? { providerUrl: config.providerUrl } : {}),
         ...(config.proxyOrigin ? { proxyOrigin: config.proxyOrigin } : {}),
@@ -1894,6 +1954,7 @@ export async function startManagedLocalWorkerGateway(
       enabled: true,
       mode: 'spawn',
       healthy: !exited && healthy,
+      externalShellEnabled: config.externalShell === true,
       publicUrl: config.publicUrl,
       providerUrl: config.providerUrl,
       proxyOrigin: config.proxyOrigin,

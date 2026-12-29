@@ -503,6 +503,26 @@ describe('scripts/cli-entry.js production entry', () => {
     }
   });
 
+  it('keeps the compile cache out of a spawned managed-runtime-worker env', async () => {
+    const inherited = process.env.NODE_COMPILE_CACHE;
+    delete process.env.NODE_COMPILE_CACHE;
+    process.argv = ['node', 'scripts/cli-entry.js', 'managed-runtime-worker'];
+    try {
+      await import('../cli-entry.js?worker-compile-cache');
+      const spawnEnv = spawnSyncMock.mock.calls.at(-1)?.[2]?.env;
+      expect('NODE_COMPILE_CACHE' in spawnEnv).toBe(false);
+
+      vi.resetModules();
+      process.env.NODE_COMPILE_CACHE = '/tmp/inherited-cache';
+      await import('../cli-entry.js?worker-inherited-compile-cache');
+      const inheritedEnv = spawnSyncMock.mock.calls.at(-1)?.[2]?.env;
+      expect(inheritedEnv.NODE_COMPILE_CACHE).toBe('/tmp/inherited-cache');
+    } finally {
+      if (inherited === undefined) delete process.env.NODE_COMPILE_CACHE;
+      else process.env.NODE_COMPILE_CACHE = inherited;
+    }
+  });
+
   it('keeps an inherited compile cache and a disabled one', async () => {
     const inherited = process.env.NODE_COMPILE_CACHE;
     process.env.NODE_COMPILE_CACHE = '/custom/cache';
@@ -573,10 +593,34 @@ describe('scripts/cli-entry.js production entry', () => {
       expect(process.env.NODE_COMPILE_CACHE).toBe('/tmp/node-compile-cache');
     });
 
+    it('keeps the compile cache out of the managed-runtime-worker process env', async () => {
+      delete process.env.NODE_COMPILE_CACHE;
+      process.argv = ['node', 'scripts/cli-entry.js', 'managed-runtime-worker'];
+      await import('../cli-entry.js?worker-in-process-env');
+
+      expect(spawnSyncMock).not.toHaveBeenCalled();
+      expect(process.argv.slice(1)).toEqual([
+        cliPath,
+        'managed-runtime-worker',
+      ]);
+      expect(enableCompileCacheMock).toHaveBeenCalled();
+      expect('NODE_COMPILE_CACHE' in process.env).toBe(false);
+
+      vi.resetModules();
+      process.env.NODE_COMPILE_CACHE = '/tmp/inherited-cache';
+      await import('../cli-entry.js?worker-inherited-process-env');
+      expect('NODE_COMPILE_CACHE' in process.env).toBe(false);
+    });
+
     it.each([
       ['managed-runtime-bootstrap'],
       ['managed-runtime-bootstrap', '--workspace-file-upload'],
       ['managed-runtime-bootstrap-worker', '/private/runtime/resource'],
+      [
+        '/repo/dist/cli.js',
+        'managed-runtime-bootstrap-worker',
+        '/private/runtime/resource',
+      ],
     ])(
       'keeps pinned %s commands in this process and skips active updates',
       async (...args) => {
@@ -595,20 +639,28 @@ describe('scripts/cli-entry.js production entry', () => {
       },
     );
 
-    it('keeps the spawned child with --expose-gc under Bun', async () => {
+    it('runs a Bun stream-JSON session in process without V8 flags', async () => {
       Object.defineProperty(process.versions, 'bun', {
-        value: '1.3.14',
+        value: '1.4.4',
         configurable: true,
       });
+      const args = [
+        '--input-format',
+        'stream-json',
+        '--output-format',
+        'stream-json',
+      ];
+      process.argv = ['bun', 'scripts/cli-entry.js', ...args];
+      const setFlagsFromString = vi.fn();
+      vi.doMock('node:v8', () => ({ setFlagsFromString }));
       try {
         await import('../cli-entry.js?bun');
 
-        expect(spawnSyncMock).toHaveBeenCalledWith(
-          process.execPath,
-          ['--expose-gc', expect.stringMatching(/cli\.js$/), 'review', 'check'],
-          expect.anything(),
-        );
+        expect(spawnSyncMock).not.toHaveBeenCalled();
+        expect(setFlagsFromString).not.toHaveBeenCalled();
+        expect(process.argv.slice(1)).toEqual([cliPath, ...args]);
       } finally {
+        vi.doUnmock('node:v8');
         delete process.versions.bun;
       }
     });

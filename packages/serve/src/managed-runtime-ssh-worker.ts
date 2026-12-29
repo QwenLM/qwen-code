@@ -6,10 +6,11 @@
 
 import path from 'node:path';
 import { access } from 'node:fs/promises';
-import type { Application } from 'express';
+import type { Application, Request, Response } from 'express';
 import { getServeHost } from './host.js';
 import {
   authorizeManagedRuntime,
+  handleManagedRuntimeJsonError,
   managedRuntimeJsonBody,
   managedRuntimeNoStore,
   nameManagedRuntimeIncarnation,
@@ -58,7 +59,7 @@ export class ManagedSshRuntime {
       authorizeManagedRuntime(boot),
       nameManagedRuntimeIncarnation(boot),
       managedRuntimeJsonBody(16 * 1024),
-      async (req, res) => {
+      async (req: Request, res: Response) => {
         try {
           const body: unknown = req.body;
           if (!body || typeof body !== 'object' || Array.isArray(body))
@@ -117,6 +118,7 @@ export class ManagedSshRuntime {
           });
         }
       },
+      handleManagedRuntimeJsonError,
     );
   }
 }

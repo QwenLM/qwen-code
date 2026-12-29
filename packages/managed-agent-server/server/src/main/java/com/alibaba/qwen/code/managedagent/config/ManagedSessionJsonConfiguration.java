@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.IngestEventsRequest;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellActionBatchRequest;
 import com.alibaba.qwen.code.managedagent.security.PublicSurface;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -51,6 +52,12 @@ public class ManagedSessionJsonConfiguration implements WebMvcConfigurer {
                         .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
                 jackson.registerObjectMappersForType(IngestEventsRequest.class,
                         mappings -> jackson.getSupportedMediaTypes().forEach(type -> mappings.put(type, ingest)));
+                ObjectMapper batch = jackson.getObjectMapper().copy()
+                        .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                        .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                        .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+                jackson.registerObjectMappersForType(WebShellActionBatchRequest.class,
+                        mappings -> jackson.getSupportedMediaTypes().forEach(type -> mappings.put(type, batch)));
                 // The three pr-watch wire records bind integers exactly (TS
                 // parity): a fractional prNumber/episode must fail body binding
                 // with a 400, never truncate into the route's long fields. The

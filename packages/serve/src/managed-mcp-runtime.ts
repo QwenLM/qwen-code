@@ -9,7 +9,9 @@ import {
   type ManagedExtensionEnvironmentOptions,
 } from './managed-extension-environment.js';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import {
   DEFAULT_INHERITED_ENV_VARS,
@@ -91,6 +93,7 @@ interface Connection {
   lastUsedAt: number;
   retiring: boolean;
   closed: boolean;
+  releaseConfirmed?: boolean;
   catalog?: ManagedMcpCatalog;
   catalogWork?: Promise<void>;
   closing?: Promise<void>;
@@ -99,7 +102,11 @@ interface Connection {
 interface Operation {
   readonly fingerprint: string;
   readonly runtimeSessionId: string;
-  readonly control: ManagedMcpControl;
+  readonly kind: ManagedMcpControl['kind'];
+  readonly rawOperation: boolean;
+  readonly operationId: string;
+  readonly sessionId: string;
+  control?: ManagedMcpControl;
   view: ManagedMcpOperationView;
   connection?: Connection;
   awaitingReply?: boolean;
@@ -109,6 +116,11 @@ interface Operation {
 }
 
 const MAX_INFLIGHT = 32;
+const MAX_OPERATIONS = 1024;
+const MAX_EVICTED_OPERATIONS = 4096;
+const MAX_EVICTED_REPLAY_BYTES = 8 * 1024 * 1024;
+const MAX_EVICTED_REPLAY_ENTRIES = 4096;
+const MAX_SPOOLED_REPLAY_BYTES = 64 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MAX_RESULT_BYTES = 60 * 1024;
 const MAX_CATALOG_CATEGORY_BYTES = 16 * 1024;
@@ -296,6 +308,33 @@ export class ManagedMcpRuntime {
   private readonly sessionDefinitions = new Map<string, ManagedMcpManifest>();
   private readonly connections = new Map<string, Connection>();
   private readonly operations = new Map<string, Operation>();
+  // Keep lightweight dedupe tombstones (64-byte SHA-256 fingerprint + session)
+  // when heavy settled receipts are evicted past MAX_OPERATIONS so retrying an
+  // already-executed call never re-invokes the underlying MCP tool.
+  private readonly evictedOperations = new Map<
+    string,
+    {
+      readonly runtimeSessionId: string;
+      readonly fingerprint: string;
+    }
+  >();
+  // Replayable settled results (raw resource/prompt reads and settled
+  // `mcp-release` outcomes, including error settlements) are bounded
+  // independently of the tombstone ring so a flood of tool calls cannot
+  // discard a result HostedMcpSession still needs to persist.
+  private readonly evictedReplays = new Map<
+    string,
+    {
+      readonly runtimeSessionId: string;
+      readonly fingerprint: string;
+      view?: ManagedMcpOperationView;
+      path?: string;
+      readonly bytes: number;
+    }
+  >();
+  private evictedReplayBytes = 0;
+  private spooledReplayBytes = 0;
+  private replaySpoolDirectory: string | undefined;
   private readonly gates = new ManagedOperationGrantGate();
   private readonly fileHistorySessions = new Set<string>();
   // Seeded from the clock so that a restarted worker never reuses a number that
@@ -304,6 +343,7 @@ export class ManagedMcpRuntime {
   private closing = false;
   private admissionSealed = false;
   private grantInstalled = false;
+  private hasObservedActivity = false;
   private readonly pendingStarts = new Map<string, number>();
   private readonly extensionPendingStarts = new Map<string, number>();
 
@@ -380,8 +420,7 @@ export class ManagedMcpRuntime {
       this.extensionPendingStarts.has(sessionId) ||
       [...this.operations.values()].some(
         (entry) =>
-          entry.control.sessionKey.sessionId === sessionId &&
-          entry.view.state !== 'settled',
+          entry.sessionId === sessionId && entry.view.state !== 'settled',
       )
     );
   }
@@ -529,10 +568,11 @@ export class ManagedMcpRuntime {
       pendingInvocations: [...this.operations.values()].filter(
         (operation) =>
           operation.view.state === 'running' ||
-          operation.connection?.pending.has(operation.control.operationId),
+          operation.connection?.pending.has(operation.operationId),
       ).length,
       hasActivity:
         this.grantInstalled ||
+        this.hasObservedActivity ||
         this.operations.size > 0 ||
         this.connections.size > 0,
     };
@@ -557,17 +597,27 @@ export class ManagedMcpRuntime {
     )
       throw new ManagedMcpError('managed_mcp_tool_requires_execution');
     if (control.kind === 'mcp-status' || control.kind === 'mcp-cancel') {
-      const existing = this.operations.get(
-        `${scope(control.sessionKey)}\0${control.targetOperationId}`,
-      );
-      if (!existing || existing.runtimeSessionId !== runtimeSessionId)
-        return {
-          operationId: control.targetOperationId,
-          state: 'outcome_unknown',
-        };
-      // SDK servers suppress replies after native cancellation. Keep observing
-      // the original request so cancellation cannot destroy settlement evidence.
-      return structuredClone(existing.view);
+      const key = `${scope(control.sessionKey)}\0${control.targetOperationId}`;
+      const existing = this.operations.get(key);
+      if (existing) {
+        if (existing.runtimeSessionId !== runtimeSessionId)
+          return {
+            operationId: control.targetOperationId,
+            state: 'outcome_unknown',
+          };
+        // SDK servers suppress replies after native cancellation. Keep observing
+        // the original request so cancellation cannot destroy settlement evidence.
+        return structuredClone(existing.view);
+      }
+      const replay = this.evictedReplays.get(key);
+      if (replay?.runtimeSessionId === runtimeSessionId) {
+        const view = this.replayView(replay);
+        if (view) return structuredClone(view);
+      }
+      return {
+        operationId: control.targetOperationId,
+        state: 'outcome_unknown',
+      };
     }
     if (!('grant' in control)) throw new ManagedMcpError('managed_mcp_invalid');
     const key = `${scope(control.sessionKey)}\0${control.operationId}`;
@@ -581,6 +631,43 @@ export class ManagedMcpRuntime {
       )
         throw new ManagedMcpError('managed_mcp_operation_conflict');
       return structuredClone(existing.view);
+    }
+    const evicted = this.evictedOperations.get(key);
+    const replay = this.evictedReplays.get(key);
+    if (evicted) {
+      if (
+        evicted.runtimeSessionId !== runtimeSessionId ||
+        evicted.fingerprint !== content
+      )
+        throw new ManagedMcpError('managed_mcp_operation_conflict');
+      if (replay) {
+        if (
+          replay.runtimeSessionId !== runtimeSessionId ||
+          replay.fingerprint !== content
+        )
+          throw new ManagedMcpError('managed_mcp_operation_conflict');
+        const view = this.replayView(replay);
+        if (view) return structuredClone(view);
+      }
+      return {
+        operationId: control.operationId,
+        state: 'outcome_unknown',
+        error: { code: 'managed_mcp_outcome_evicted' },
+      };
+    }
+    if (replay) {
+      if (
+        replay.runtimeSessionId !== runtimeSessionId ||
+        replay.fingerprint !== content
+      )
+        throw new ManagedMcpError('managed_mcp_operation_conflict');
+      const view = this.replayView(replay);
+      if (view) return structuredClone(view);
+      return {
+        operationId: control.operationId,
+        state: 'outcome_unknown',
+        error: { code: 'managed_mcp_outcome_evicted' },
+      };
     }
     if (this.fileHistorySessions.has(runtimeSessionId))
       throw new ManagedMcpError('managed_mcp_file_history_active');
@@ -646,7 +733,11 @@ export class ManagedMcpRuntime {
     if (!directory && control.kind !== 'mcp-release')
       throw new ManagedMcpError('managed_mcp_session_unavailable');
     // Another identical request may have entered while its directory was checked.
-    if (this.operations.has(key))
+    if (
+      this.operations.has(key) ||
+      this.evictedOperations.has(key) ||
+      this.evictedReplays.has(key)
+    )
       return this.control(runtimeSessionId, control, allowTool);
     this.assertAdmission(control);
     if (
@@ -666,11 +757,18 @@ export class ManagedMcpRuntime {
     const operation: Operation = {
       fingerprint: content,
       runtimeSessionId,
+      kind: control.kind,
+      rawOperation:
+        control.kind === 'mcp-invoke' && control.request.kind !== 'tool_call',
+      operationId: control.operationId,
+      sessionId: control.sessionKey.sessionId,
       control,
       view: { operationId: control.operationId, state: 'running' },
       done,
       resolve,
     };
+    this.pruneSettledOperations();
+    this.hasObservedActivity = true;
     this.operations.set(key, operation);
     if (control.kind === 'mcp-invoke') {
       this.invoke(operation, control);
@@ -698,10 +796,11 @@ export class ManagedMcpRuntime {
     const control = parseManagedMcpControl(input);
     if (control.kind !== 'mcp-invoke' || control.request.kind !== 'tool_call')
       throw new ManagedMcpError('managed_mcp_invalid');
-    await this.control(runtimeSessionId, control, true);
+    const initial = await this.control(runtimeSessionId, control, true);
     const operation = this.operations.get(
       `${scope(control.sessionKey)}\0${control.operationId}`,
-    )!;
+    );
+    if (!operation) return initial;
     await operation.done;
     return structuredClone(operation.view);
   }
@@ -765,6 +864,18 @@ export class ManagedMcpRuntime {
         this.closeConnection(entry),
       ),
     );
+    if (this.replaySpoolDirectory) {
+      const directory = this.replaySpoolDirectory;
+      this.replaySpoolDirectory = undefined;
+      try {
+        rmSync(directory, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup; the worker may be shutting down on a read-only spool.
+      }
+    }
+    this.evictedReplays.clear();
+    this.evictedReplayBytes = 0;
+    this.spooledReplayBytes = 0;
   }
 
   private assertScope(key: ManagedSessionKey): void {
@@ -846,6 +957,7 @@ export class ManagedMcpRuntime {
     directory: string | undefined,
   ): Promise<void> {
     const control = operation.control;
+    if (!control) return;
     if (control.kind === 'mcp-configure') {
       const definition = (
         this.sessionDefinitions.get(control.sessionKey.sessionId) ??
@@ -1087,11 +1199,13 @@ export class ManagedMcpRuntime {
         await this.closeConnection(connection);
       } catch {
         this.unknown(operation, 'managed_mcp_drain_unknown');
-        void connection.closeDone.then(() =>
-          this.settled(operation, { response: { released: true } }),
-        );
+        void connection.closeDone.then(() => {
+          connection.releaseConfirmed = true;
+          this.settled(operation, { response: { released: true } });
+        });
         return;
       }
+      connection.releaseConfirmed = true;
       this.settled(operation, { response: { released: true } });
     }
   }
@@ -1329,7 +1443,8 @@ export class ManagedMcpRuntime {
     message: { result?: unknown; error?: unknown },
   ): void {
     operation.awaitingReply = false;
-    const control = operation.control as ManagedMcpInvoke;
+    const control = operation.control as ManagedMcpInvoke | undefined;
+    if (!control) return;
     if (message.error !== undefined) {
       this.settled(operation, { error: { code: 'managed_mcp_remote_error' } });
     } else {
@@ -1356,21 +1471,234 @@ export class ManagedMcpRuntime {
     }
   }
 
+  private isRecoverableConfigure(operation: Operation): boolean {
+    if (operation.kind !== 'mcp-configure') return false;
+    const catalog = operation.view.catalog;
+    if (!catalog || operation.view.state !== 'settled') return false;
+    const connection = this.connections.get(
+      bindingKey(
+        operation.runtimeSessionId,
+        catalog.serverId,
+        catalog.serverRevision,
+        catalog.connectionGeneration,
+      ),
+    );
+    if (!connection || connection.releaseConfirmed || connection.closed)
+      return false;
+    // Keep only the newest generation for this session/server so superseded
+    // configurations do not retain their catalog receipts indefinitely.
+    return ![...this.connections.values()].some(
+      (other) =>
+        other !== connection &&
+        other.catalog !== undefined &&
+        other.runtimeSessionId === connection.runtimeSessionId &&
+        other.definition.serverId === connection.definition.serverId &&
+        other.generation > connection.generation,
+    );
+  }
+
+  private pruneSettledOperations(): void {
+    if (this.operations.size < MAX_OPERATIONS) return;
+    for (const [opKey, entry] of this.operations) {
+      if (this.operations.size < MAX_OPERATIONS) break;
+      // Only evict settled receipts; running and outcome_unknown entries may
+      // still represent unsettled extension holds or slow-release closes.
+      if (entry.view.state !== 'settled') continue;
+      // Keep configuration receipts whose connection is still recoverable
+      // (e.g. a parked session) queryable so HostedMcpSession.install can
+      // compare the original catalog and revalidate the same connection.
+      if (this.isRecoverableConfigure(entry)) continue;
+      // Preserve a compact fingerprint tombstone so retries never re-execute;
+      // every settled `mcp-release` outcome (including error settlements such
+      // as `managed_mcp_binding_conflict`) and raw resource/prompt operation
+      // keeps its replay view in a separate bounded store so a flood of tool
+      // calls cannot discard a result HostedMcpSession still needs to persist.
+      const replayView =
+        entry.kind === 'mcp-release' || entry.rawOperation
+          ? entry.view
+          : undefined;
+      this.evictedOperations.set(opKey, {
+        runtimeSessionId: entry.runtimeSessionId,
+        fingerprint: entry.fingerprint,
+      });
+      while (this.evictedOperations.size > MAX_EVICTED_OPERATIONS) {
+        const oldestKey = this.evictedOperations.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.evictedOperations.delete(oldestKey);
+      }
+      if (replayView) {
+        this.rememberEvictedReplay(
+          opKey,
+          entry.runtimeSessionId,
+          entry.fingerprint,
+          replayView,
+        );
+      }
+      this.operations.delete(opKey);
+    }
+  }
+
+  private ensureReplaySpool(): string | undefined {
+    if (this.replaySpoolDirectory) return this.replaySpoolDirectory;
+    try {
+      this.replaySpoolDirectory = mkdtempSync(
+        join(tmpdir(), 'qwen-mcp-replay-'),
+      );
+    } catch {
+      return undefined;
+    }
+    return this.replaySpoolDirectory;
+  }
+
+  private spillReplay(
+    opKey: string,
+    entry: {
+      runtimeSessionId: string;
+      fingerprint: string;
+      view?: ManagedMcpOperationView;
+      path?: string;
+      readonly bytes: number;
+    },
+  ): boolean {
+    if (!entry.view) return false;
+    const directory = this.ensureReplaySpool();
+    if (directory === undefined) return false;
+    const file = join(
+      directory,
+      `${createHash('sha256').update(opKey, 'utf8').digest('hex')}.json`,
+    );
+    try {
+      writeFileSync(file, JSON.stringify(entry.view), { mode: 0o600 });
+    } catch {
+      try {
+        rmSync(file, { force: true });
+      } catch {
+        // Best-effort cleanup for a partially written spool file.
+      }
+      return false;
+    }
+    this.evictedReplayBytes -= entry.bytes;
+    entry.view = undefined;
+    entry.path = file;
+    this.spooledReplayBytes += entry.bytes;
+    return true;
+  }
+
+  private removeEvictedReplay(opKey: string): void {
+    const entry = this.evictedReplays.get(opKey);
+    if (!entry) return;
+    this.evictedReplays.delete(opKey);
+    if (entry.view) this.evictedReplayBytes -= entry.bytes;
+    else if (entry.path) {
+      this.spooledReplayBytes -= entry.bytes;
+      try {
+        rmSync(entry.path, { force: true });
+      } catch {
+        // Best-effort cleanup; close() retries the spool directory later.
+      }
+    }
+  }
+
+  private enforceSpoolBudget(): void {
+    while (this.spooledReplayBytes > MAX_SPOOLED_REPLAY_BYTES) {
+      let victim: string | undefined;
+      for (const [opKey, entry] of this.evictedReplays) {
+        if (entry.path) {
+          victim = opKey;
+          break;
+        }
+      }
+      if (victim === undefined) break;
+      this.removeEvictedReplay(victim);
+    }
+  }
+
+  private replayView(entry: {
+    view?: ManagedMcpOperationView;
+    path?: string;
+  }): ManagedMcpOperationView | undefined {
+    if (entry.view) return entry.view;
+    if (!entry.path) return undefined;
+    try {
+      return JSON.parse(
+        readFileSync(entry.path, 'utf8'),
+      ) as ManagedMcpOperationView;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private rememberEvictedReplay(
+    opKey: string,
+    runtimeSessionId: string,
+    fingerprint: string,
+    view: ManagedMcpOperationView,
+  ): void {
+    if (this.evictedReplays.has(opKey)) this.removeEvictedReplay(opKey);
+    const cloned = structuredClone(view);
+    const bytes = Buffer.byteLength(JSON.stringify(cloned));
+    if (bytes > MAX_EVICTED_REPLAY_BYTES) return;
+    let spoolUnavailable = false;
+    while (this.evictedReplays.size > 0) {
+      if (this.evictedReplays.size >= MAX_EVICTED_REPLAY_ENTRIES) {
+        const oldestKey = this.evictedReplays.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.removeEvictedReplay(oldestKey);
+        continue;
+      }
+      if (this.evictedReplayBytes + bytes <= MAX_EVICTED_REPLAY_BYTES) break;
+      let spilled = false;
+      if (!spoolUnavailable) {
+        for (const [oldestKey, oldest] of this.evictedReplays) {
+          if (!oldest.view) continue;
+          spilled = this.spillReplay(oldestKey, oldest);
+          if (!spilled) spoolUnavailable = true;
+          break;
+        }
+      }
+      if (!spilled) {
+        let victimKey: string | undefined;
+        for (const [oldestKey, oldest] of this.evictedReplays) {
+          if (oldest.view) {
+            victimKey = oldestKey;
+            break;
+          }
+        }
+        if (victimKey === undefined) break;
+        this.removeEvictedReplay(victimKey);
+      }
+    }
+    this.evictedReplays.set(opKey, {
+      runtimeSessionId,
+      fingerprint,
+      view: cloned,
+      bytes,
+    });
+    this.evictedReplayBytes += bytes;
+    this.enforceSpoolBudget();
+  }
+
   private settled(
     operation: Operation,
     result: Pick<ManagedMcpOperationView, 'catalog' | 'response' | 'error'>,
   ): void {
-    if (operation.timer) clearTimeout(operation.timer);
-    operation.connection?.pending.delete(operation.control.operationId);
-    if (operation.connection) operation.connection.lastUsedAt = Date.now();
-    if (operation.connection?.pending.size === 0) {
-      for (const resolve of operation.connection.drained) resolve();
-      operation.connection.drained.clear();
-      if (operation.connection.retiring && !operation.connection.closed)
-        void this.closeConnection(operation.connection).catch(() => undefined);
+    if (operation.timer) {
+      clearTimeout(operation.timer);
+      operation.timer = undefined;
     }
+    const connection = operation.connection;
+    connection?.pending.delete(operation.operationId);
+    if (connection) connection.lastUsedAt = Date.now();
+    if (connection?.pending.size === 0) {
+      for (const resolve of connection.drained) resolve();
+      connection.drained.clear();
+      if (connection.retiring && !connection.closed)
+        void this.closeConnection(connection).catch(() => undefined);
+    }
+    operation.connection = undefined;
+    operation.control = undefined;
     operation.view = {
-      operationId: operation.control.operationId,
+      operationId: operation.operationId,
       state: 'settled',
       ...result,
     };
@@ -1379,9 +1707,12 @@ export class ManagedMcpRuntime {
 
   private unknown(operation: Operation, code: string): void {
     if (operation.view.state === 'settled') return;
-    if (operation.timer) clearTimeout(operation.timer);
+    if (operation.timer) {
+      clearTimeout(operation.timer);
+      operation.timer = undefined;
+    }
     operation.view = {
-      operationId: operation.control.operationId,
+      operationId: operation.operationId,
       state: 'outcome_unknown',
       error: { code },
     };

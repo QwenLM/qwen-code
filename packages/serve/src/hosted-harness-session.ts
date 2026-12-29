@@ -528,6 +528,7 @@ export function registerHostedHarnessSessionRoutes(
     suspensionStats,
     cwd,
     releaseRecoveredRuntime,
+    evictSupersededResident,
   });
   registerHostedConfigurationRoutes({
     app,

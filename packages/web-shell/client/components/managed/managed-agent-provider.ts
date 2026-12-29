@@ -20,6 +20,12 @@ import type {
   DaemonSessionPrInfo,
 } from '@qwen-code/sdk/daemon';
 import type { components } from './generated/managed-agent-api';
+import type { GitScope, WorkspaceGitReadClient } from './managed-workspace-git';
+import type {
+  DirectoryListResult,
+  PersonalWorkspaceRecord,
+  WorkerGatewayNode,
+} from './compute-nodes/worker-gateway-client';
 import type {
   ManagedMcpManagementCommand,
   ManagedMcpManagementSnapshot,
@@ -304,6 +310,13 @@ export type ManagedReasoningEffort =
   | 'xhigh'
   | 'max';
 
+export interface ManagedModelOption {
+  modelId: string;
+  label: string;
+  contextWindowSize?: number;
+  reasoningEfforts?: ManagedReasoningEffort[];
+}
+
 export interface ManagedSessionOptions {
   approvalMode: ManagedApprovalMode;
   availableApprovalModes: ManagedApprovalMode[];
@@ -312,6 +325,7 @@ export interface ManagedSessionOptions {
   skillsSupported?: boolean;
   modelSelectionSupported?: boolean;
   reasoningEffortSupported?: boolean;
+  models?: ManagedModelOption[];
 }
 
 export interface ManagedSessionApproval extends ManagedSessionOptions {
@@ -346,11 +360,7 @@ export interface ManagedModelSelection {
 }
 
 export interface ManagedSessionModels {
-  models: {
-    modelId: string;
-    label: string;
-    reasoningEfforts?: ManagedReasoningEffort[];
-  }[];
+  models: ManagedModelOption[];
   modelSelection: ManagedModelSelection;
   supported: boolean;
   reasoningEffortSupported?: boolean;
@@ -373,7 +383,10 @@ export type ManagedExportPage = components['schemas']['WebShellExportPage'];
 export type ManagedExportItem = components['schemas']['WebShellItem'];
 
 export type ManagedSessionWorktree =
-  components['schemas']['WebShellSessionWorktree'];
+  components['schemas']['WebShellSessionWorktree'] & {
+    gitInspect?: boolean;
+    gitOperations?: readonly string[];
+  };
 export type ManagedSessionWorktreeOptions =
   components['schemas']['WebShellSessionWorktreeOptions'];
 
@@ -382,6 +395,8 @@ export interface ManagedAgentSessionSummary {
   agentId?: string;
   worktree?: ManagedSessionWorktree | null;
   prs?: DaemonSessionPrInfo[];
+  pendingApproval?: boolean;
+  pendingQuestion?: boolean;
   approvalMode?: ManagedApprovalMode;
   initialApprovalMode?: ManagedApprovalMode;
   approvalRevision?: number;
@@ -418,6 +433,7 @@ export interface ManagedAgentSessionSummary {
     sessionUnarchive?: boolean;
     sessionDelete?: boolean;
     actions?: boolean;
+    actionQueryBatch?: boolean;
     childAgents?: boolean;
     tasks?: boolean;
     diagnostics?: boolean;
@@ -425,6 +441,8 @@ export interface ManagedAgentSessionSummary {
     artifacts?: boolean;
     /** The caller may submit later Turns to this Workspace-bound Session. */
     workspaceTurns?: boolean;
+    /** Foreground Shell admission for a Workspace-bound Session; omitted for files-only or unbound Sessions. */
+    foregroundShell?: boolean;
     modelChange?: boolean;
     contextCompression?: boolean;
     approvalModeChange?: boolean;
@@ -508,6 +526,7 @@ export interface ManagedAgentOperationAdmission {
 export interface ManagedAgentOperationSettlement
   extends ManagedAgentOperationAdmission {
   readonly status: components['schemas']['WebShellOperation']['status'];
+  readonly failureCode?: string | null;
 }
 
 export interface ManagedAgentOperationObserver {
@@ -565,6 +584,8 @@ interface ManagedAgentActionIdentity {
   policyRevision: string;
   createdAt?: number;
   expiresAt: number;
+  /** Terminal failure code of the latest response operation while still requested. */
+  responseFailureCode?: string;
 }
 
 export interface ManagedAgentPendingPermissionAction
@@ -828,10 +849,25 @@ export interface ManagedAgentProvider {
       sessionId: string,
       options: ManagedAgentRequestOptions & { includeChildren?: boolean },
     ): Promise<ManagedAgentPendingAction[]>;
+    /** Only complete targets are returned. Missing entries indicate failure. */
+    listPendingBatch?(
+      targets: Array<{ sessionId: string; includeChildren?: boolean }>,
+      options: ManagedAgentRequestOptions,
+    ): Promise<ReadonlyMap<string, ManagedAgentPendingAction[]>>;
     respond(
       action: ManagedAgentPendingAction,
       response: ManagedAgentActionResponse,
       options: ManagedAgentCommandOptions & ManagedAgentOperationObserver,
+    ): Promise<void>;
+    /** Stable reservation namespace; without an actor scope only the original instance can retry. */
+    readonly responseScope?: {
+      readonly key: string;
+      readonly identity: string | symbol;
+    };
+    confirmResponse?(
+      sessionId: string,
+      operationId: string,
+      options: ManagedAgentRequestOptions & ManagedAgentOperationObserver,
     ): Promise<void>;
   };
   readonly toolResults?: ManagedToolResultReader;
@@ -851,6 +887,12 @@ export interface ManagedAgentProvider {
       itemId: string,
       options: ManagedAgentRequestOptions,
     ): Promise<components['schemas']['WebShellToolDetails']>;
+    getBatch?(
+      sessionId: string,
+      itemIds: readonly string[],
+      options: ManagedAgentRequestOptions,
+    ): Promise<components['schemas']['WebShellToolDetailsBatchResponse']>;
+    readonly maxBatchItems?: number;
   };
   readonly tasks?: {
     list(
@@ -950,6 +992,36 @@ export interface ManagedAgentProvider {
   readonly workspaceBinding?: {
     readonly agentId: string;
     readonly registration?: ManagedWorkspaceRegistration;
+    readonly personalWorker?: {
+      listNodes(
+        options?: ManagedAgentRequestOptions,
+      ): Promise<{ supported: boolean; nodes: readonly WorkerGatewayNode[] }>;
+      listDirectory(
+        nodeId: string,
+        path: string,
+        options?: ManagedAgentRequestOptions,
+      ): Promise<DirectoryListResult>;
+      probeDirectory(
+        nodeId: string,
+        path: string,
+        options?: ManagedAgentRequestOptions,
+      ): Promise<{
+        exists: boolean;
+        isDirectory: boolean;
+        allowed: boolean;
+        canonicalPath?: string;
+        reason?: string;
+      }>;
+      createWorkspace(
+        request: {
+          nodeId: string;
+          path: string;
+          displayName?: string;
+          isolationClass?: 'session' | 'workspace';
+        },
+        options: ManagedAgentCommandOptions,
+      ): Promise<PersonalWorkspaceRecord>;
+    };
     /** Host-published models and legacy AgentDefinition presets for new Sessions. */
     readonly modelPresets?: readonly ManagedModelPreset[];
     list(
@@ -963,6 +1035,8 @@ export interface ManagedAgentProvider {
       canSelectDirectory?: boolean;
       canImportLocalDirectory?: boolean;
       supportsApprovalModeSelection?: boolean;
+      githubPrCiPreview?: boolean;
+      githubPrListCache?: boolean;
       artifactLibrary?: boolean;
     }>;
     get(
@@ -998,6 +1072,7 @@ export interface ManagedAgentProvider {
         cwdRelative: string;
         approvalMode?: ManagedApprovalMode;
         planMode?: boolean;
+        askUserQuestionEnabled?: boolean;
         skills?: ManagedSessionSkill[];
         extensionPins?: ManagedExtensionPin[];
         worktree?: { baseRef?: string };
@@ -1016,6 +1091,7 @@ export interface ManagedAgentProvider {
         input?: ManagedInputBlock[];
         approvalMode?: ManagedApprovalMode;
         planMode?: boolean;
+        askUserQuestionEnabled?: boolean;
         skills?: ManagedSessionSkill[];
         extensionPins?: ManagedExtensionPin[];
         worktree?: { baseRef?: string };
@@ -1043,7 +1119,30 @@ export interface ManagedAgentProvider {
       options: ManagedAgentCommandOptions,
     ): Promise<ManagedSessionWorktree>;
   };
+  readonly workspaceGit?: WorkspaceGitReadClient;
+  readonly gitDiscovery?: Pick<
+    WorkspaceGitReadClient,
+    | 'readWorkspaceGit'
+    | 'inspectWorkspaceGit'
+    | 'previewWorkspaceGit'
+    | 'mutateWorkspaceGit'
+  > & {
+    capabilities(
+      scope: GitScope,
+      signal: AbortSignal,
+    ): Promise<{ gitInspect: boolean }>;
+  };
   readonly githubPrs?: {
+    readonly preview?: {
+      list(
+        request: components['schemas']['WebShellPrPreviewRequest'],
+        signal: AbortSignal,
+      ): Promise<components['schemas']['WebShellPrPreview']>;
+      checks(
+        request: components['schemas']['WebShellPrPreviewChecksRequest'],
+        signal: AbortSignal,
+      ): Promise<components['schemas']['WebShellPrPreviewChecks']>;
+    };
     bindSessionPr(
       request: {
         sessionId: string;
@@ -1065,9 +1164,19 @@ export interface ManagedAgentProvider {
     ): Promise<{ sessionId: string; prs: DaemonSessionPrInfo[] }>;
     listWorkspacePrs(
       workspaceId: string,
-      query?: DaemonGitHubPullRequestsQuery,
+      query?: DaemonGitHubPullRequestsQuery & {
+        cacheMode?: 'prefer' | 'revalidate';
+        ifEntryId?: string;
+      },
       cwdRelative?: string,
-    ): Promise<DaemonGitHubPullRequestList>;
+    ): Promise<
+      DaemonGitHubPullRequestList & {
+        cacheState?: 'live' | 'fresh' | 'stale';
+        entryId?: string;
+        remainingMs?: number;
+        retryAfterMs?: number;
+      }
+    >;
     listWorkspacePrFiles(
       workspaceId: string,
       prNumber: number,
@@ -1147,6 +1256,7 @@ export interface ManagedAgentProvider {
       text: string;
       input?: ManagedInputBlock[];
       memoryStoreId?: string;
+      askUserQuestionEnabled?: boolean;
     },
     options: ManagedAgentCommandOptions,
   ): Promise<ManagedAgentTurnAdmission>;
@@ -1204,6 +1314,7 @@ export interface ManagedSessionSearchResult {
 }
 
 export interface ManagedAgentWorkspace {
+  gitOperations?: readonly string[];
   workspaceId: string;
   displayName: string;
   state: string;

@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
 import type { IRouter, RequestHandler } from 'express';
+import { isInboxHttpModelId } from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
 import {
   inboxAgentSettingsSchema,
   type InboxAgentSettings,
@@ -14,6 +15,7 @@ import {
 import { readUserInboxAgentSettings } from '@qwen-code/settings/config/serve-inbox-agent-store.js';
 import type { Settings } from '@qwen-code/settings/config/settings.js';
 import { createPrimaryRuntimeCredentialGate } from '../auth.js';
+import type { ModelRouteHealthTracker } from '../model-route-health.js';
 import { registerInboxAgentCaseRoutes } from '../routes/inbox-agent-cases.js';
 import { registerInboxAgentPreviewRoutes } from '../routes/inbox-agent-preview.js';
 import { registerInboxAgentSettingsRoutes } from '../routes/inbox-agent-settings.js';
@@ -23,7 +25,10 @@ import {
   startInboxAgentRunner,
   type InboxRunnerOptions,
 } from './agent-runner.js';
-import { createInboxAgentSettingsService } from './agent-settings.js';
+import {
+  createInboxAgentSettingsService,
+  resolveInboxAgentSettings,
+} from './agent-settings.js';
 import {
   createInboxCaseExecution,
   type InboxExecutionDeps,
@@ -44,6 +49,7 @@ import {
 } from './daemon-agent-learning.js';
 import { resolveInboxFastModelId } from './runtime-adapter.js';
 import type { InboxEvent } from './events.js';
+import { inboxEpisodeUndoCorrelationKey } from './episode-store.js';
 import type { DaemonInbox } from './collector.js';
 import type { InboxFact } from './policy.js';
 import { createInboxPrEvidence } from './pr-evidence.js';
@@ -83,7 +89,8 @@ interface DaemonAgentDeps
   runtimeToken?: string;
   strictGate: RequestHandler;
   config(): InboxModelConfig;
-  inbox: InboxRunnerOptions['inbox'] & Pick<DaemonInbox, 'prBinding'>;
+  inbox: InboxRunnerOptions['inbox'] &
+    Pick<DaemonInbox, 'prBinding' | 'lookup'>;
   auditFilePath: string;
   isClosing(): boolean;
   requestedSessionIdAdmission?: RequestedSessionIdAdmission;
@@ -97,6 +104,13 @@ interface DaemonAgentDeps
     | 'connect'
   >;
   adapters?: InboxAgentAdapters;
+  modelRouteHealthTracker?: Pick<
+    ModelRouteHealthTracker,
+    'snapshot' | 'recordLocalEvent'
+  >;
+  onConfirmedPreferencesReady?: (
+    readPreferences: NonNullable<InboxExecutionDeps['readPreferences']>,
+  ) => void;
   boot?: {
     settings: InboxAgentSettings;
     routes: readonly InboxModelRoute[];
@@ -117,6 +131,12 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
   const gates = {
     runtimeToken: deps.runtimeToken,
     strictGate: deps.strictGate,
+  };
+  const parseEventNumber = (raw: string) => {
+    const eventNumber = Number(raw);
+    return /^[1-9]\d*$/.test(raw) && Number.isSafeInteger(eventNumber)
+      ? eventNumber
+      : undefined;
   };
   const shutdown = new AbortController();
   const closing = () => shutdown.signal.aborted || deps.isClosing();
@@ -140,6 +160,11 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
   const routesFor = (config: InboxModelConfig) =>
     boot ? [...boot.routes] : inboxRoutes(config);
   const models = () => routesFor(deps.config());
+  const readEffectiveSettings = () =>
+    resolveInboxAgentSettings(
+      readUserInboxAgentSettings(),
+      routesFor(deps.config()).map((route) => route.id),
+    ).settings;
   let restrictedRuntime: InboxRestrictedRuntime | undefined;
   const reconcileRestrictedAuthorization = () => {
     const runtime = restrictedRuntime;
@@ -247,6 +272,14 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     app.use('/daemon/inbox/agent/cases', gate, (_req, res) =>
       res.status(503).json({ error: 'Inbox cases unavailable' }),
     );
+    app.get(
+      '/daemon/inbox/agent/events/:eventNumber/trace',
+      gate,
+      (req, res) =>
+        parseEventNumber(req.params['eventNumber']) === undefined
+          ? res.status(400).json({ error: 'Invalid event number' })
+          : res.status(503).json({ error: 'Inbox trace unavailable' }),
+    );
     mountUnavailableLearningRoutes(app, gate);
     return { stop: async () => {} };
   }
@@ -271,9 +304,12 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       registry,
       stateDir,
       requestedSessionIdAdmission: deps.requestedSessionIdAdmission,
-      readAgentSettings: readUserInboxAgentSettings,
+      readAgentSettings: readEffectiveSettings,
       readUserSettings: deps.userSettings ?? (() => ({})),
       readEnv: () => deps.config().env,
+      listModelRoutes: models,
+      onModelRouteHealth: (event) =>
+        deps.modelRouteHealthTracker?.recordLocalEvent(event),
       isClosing: closing,
       turns,
       ...deps.restrictedRuntimeOptions,
@@ -312,19 +348,95 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     gate,
     inbox,
     models,
+    readEffectiveSettings,
     resolveDefaultModelId: () => {
       const config = deps.config();
       const routes = routesFor(config);
       return config.fastModel
         ? resolveInboxFastModelId(routes, config.fastModel)
-        : routes[0]?.id;
+        : routes.find((route) => !isInboxHttpModelId(route.id))?.id;
     },
     onSettingsUpdated: () => {
       reconcileRestrictedAuthorization();
       if (runner) wake();
     },
   });
+  app.get('/daemon/inbox/agent/events/:eventNumber/trace', gate, (req, res) => {
+    const eventNumber = parseEventNumber(req.params['eventNumber']);
+    if (eventNumber === undefined)
+      return res.status(400).json({ error: 'Invalid event number' });
+    try {
+      const event = inbox.lookup(eventNumber);
+      const workspaceId = event?.workspaceId;
+      if (
+        event?.eventNumber !== eventNumber ||
+        !workspaceId ||
+        !trusted(workspaceId) ||
+        !readUserInboxAgentSettings().workspaceIds.includes(workspaceId)
+      )
+        return res.status(404).json({ error: 'Inbox event not found' });
+      const cases = store.trace(workspaceId, event);
+      const audit = executor
+        .listAudit()
+        .filter(
+          (entry) =>
+            entry.workspaceId === workspaceId &&
+            [entry, ...(entry.mergedEvents ?? [])].some(
+              (r) => r.eventId === event.id && r.eventVersion === event.version,
+            ),
+        )
+        .map((a) => ({
+          executionId: a.executionId,
+          actionId: a.actionId,
+          sessionId: a.sessionId,
+          kind: a.kind,
+          status: a.status,
+          executedAt: a.executedAt,
+          undoneAt: a.undoneAt,
+        }));
+      const undoKeys = new Set(
+        audit.map((a) =>
+          inboxEpisodeUndoCorrelationKey(workspaceId, a.executionId),
+        ),
+      );
+      const episodes = learning
+        .listVisibleEpisodes(workspaceId)
+        .filter(
+          (e) =>
+            e.workspaceId === workspaceId &&
+            (cases.some(
+              (c) =>
+                c.caseId === e.caseId &&
+                c.decisions.some((d) => d.id === e.decisionId),
+            ) ||
+              (e.humanAction === 'undo' && undoKeys.has(e.correlationKey))),
+        )
+        .map(
+          ({ id, caseId, decisionId, humanAction, outcome, recordedAt }) => ({
+            id,
+            caseId,
+            decisionId,
+            humanAction,
+            outcome,
+            recordedAt,
+          }),
+        );
+      return res.json({
+        eventNumber,
+        workspaceId,
+        sessionId: event.sessionId,
+        cases,
+        audit,
+        episodes,
+      });
+    } catch {
+      return res.status(503).json({ error: 'Inbox trace unavailable' });
+    }
+  });
   const unsubscribeUndo = executor.onUndo?.(learning.recordUndo);
+  if (learning.readPreferences) {
+    deps.onConfirmedPreferencesReady?.(learning.readPreferences);
+  }
   registerInboxAgentCaseRoutes(app, {
     ...gates,
     store,
@@ -373,7 +485,11 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     result: (id, receipt) => adapters.result?.(id, receipt),
     targetCurrent: (...args) =>
       !closing() && adapters.targetCurrent?.(...args) === true,
+    readPreferences: learning.readPreferences,
     readActiveExperience: learning.readActiveExperience,
+    listModelRoutes: models,
+    getModelRouteHealthSnapshot: () => deps.modelRouteHealthTracker?.snapshot(),
+    onObservation: learning.recordObservation,
     onCaseOutcome: learning.recordOutcome,
   });
   function accept(event: InboxEvent) {

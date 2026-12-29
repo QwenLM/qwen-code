@@ -76,6 +76,15 @@ export type {
   DaemonInboxManagementProposal,
   DaemonInboxMineProposalsRequest,
   DaemonInboxMineProposalsResult,
+  DaemonInboxObservation,
+  DaemonInboxObservationModelSummary,
+  DaemonInboxObservationPage,
+  DaemonInboxObservationPlaybook,
+  DaemonInboxObservationPrSignal,
+  DaemonInboxObservationsQuery,
+  DaemonInboxObservationSummary,
+  DaemonInboxObservationTokenTotals,
+  DaemonInboxObservationUsage,
   DaemonInboxPolicyProposal,
   DaemonInboxProposalDecideRequest,
   DaemonInboxProposalDecideResult,
@@ -95,6 +104,18 @@ export type {
   DaemonInboxSessionOwnership,
 } from './inbox-learning.js';
 export type {
+  DaemonInboxKnowledgeDraft,
+  DaemonInboxKnowledgeListRequest,
+  DaemonInboxKnowledgeListResponse,
+  DaemonInboxKnowledgePreference,
+  DaemonInboxKnowledgeRevokeRequest,
+  DaemonInboxKnowledgeRevokeResponse,
+  DaemonInboxKnowledgeSaveRequest,
+  DaemonInboxKnowledgeSaveResponse,
+  DaemonInboxKnowledgePreviewRequest,
+  DaemonInboxKnowledgePreviewResponse,
+} from './inbox-knowledge-client.js';
+export type {
   DaemonCleanupCategory,
   DaemonCleanupCategoryReport,
   DaemonCleanupLastRunSummary,
@@ -105,6 +126,14 @@ export type {
   DaemonCleanupSnapshot,
   DaemonCleanupStatusResponse,
 } from './cleanup-types.js';
+export type {
+  DaemonLogEntry,
+  DaemonLogEntryLevel,
+  DaemonLogLevelFilter,
+  DaemonLogsQuery,
+  DaemonLogsResponse,
+  DaemonLogsUnavailableReason,
+} from './logs-types.js';
 export type {
   DaemonModelHealthResponse,
   DaemonModelRouteHealth,
@@ -121,6 +150,18 @@ export type {
   ManagedPackagePreparationRequest,
   ManagedPackagePreparation,
 } from './managed-extension-package-types.js';
+export type {
+  DaemonGitConflictPreflightOptions,
+  DaemonGitConflictPreflightResult,
+  DaemonGitConflictPreflightStatus,
+  DaemonGitConflictPreflightUnavailableReason,
+} from './git-conflict-preflight.js';
+export type {
+  DaemonSessionCompactOptions,
+  DaemonSessionCompactResult,
+  DaemonSessionCompactStatus,
+  DaemonWorkspaceSessionCompactOptions,
+} from './session-compact.js';
 export type {
   DaemonSessionTitleSuggestionOptions,
   DaemonSessionTitleSuggestionReason,
@@ -855,6 +896,7 @@ export type {
   DaemonWorktreeBranchResult,
   DaemonWorktreeHandoffResult,
   DaemonSessionMoveResult,
+  DaemonSessionMoveWorktreeOutcome,
   DaemonBranchInfo,
   DaemonSessionIssueInfo,
   DaemonSessionPrActivity,
@@ -1527,6 +1569,32 @@ export type {
   ServeProtocolVersion,
   ServeProtocolVersions,
 } from './capabilities.js';
+
+export {
+  DAEMON_GITHUB_PR_DISCUSSION_REVIEW_DECISIONS,
+  DAEMON_GITHUB_PR_DISCUSSION_STATES,
+  DAEMON_GITHUB_PR_RECENT_COMMENT_KINDS,
+  DAEMON_GITHUB_PR_THREAD_SEVERITIES,
+  DAEMON_GITHUB_PR_VERIFICATION_REASONS,
+  DAEMON_GITHUB_PR_VERIFICATION_STATUSES,
+  isDaemonGitHubPullRequestDiscussion,
+  parseGitHubPullRequestDiscussionResult,
+} from './github-pr-discussion-summary.js';
+export type {
+  DaemonGitHubPrDiscussionReviewDecision,
+  DaemonGitHubPrDiscussionState,
+  DaemonGitHubPrSummaryRecentComment,
+  DaemonGitHubPrRecentCommentKind,
+  DaemonGitHubPrThreadComment,
+  DaemonGitHubPrThreadSeverity,
+  DaemonGitHubPrUnresolvedThread,
+  DaemonGitHubPrVerificationReason,
+  DaemonGitHubPrVerificationReport,
+  DaemonGitHubPrVerificationStatus,
+  DaemonGitHubPullRequestDiscussion,
+  DaemonGitHubPullRequestDiscussionOptions,
+  DaemonGitHubPullRequestDiscussionResult,
+} from './github-pr-discussion-summary.js';
 
 export type {
   DaemonDiskHeadroomSummary,

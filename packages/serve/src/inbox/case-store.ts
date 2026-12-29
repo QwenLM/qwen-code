@@ -16,6 +16,10 @@ import {
 import { dirname } from 'node:path';
 import { z } from 'zod';
 import {
+  inboxModelRoutingAuditSchema,
+  type InboxModelRoutingAudit,
+} from './model-pool-runtime.js';
+import {
   RESTRICTED_READONLY_PLAYBOOK_ID,
   sanitizeReadOnlyDiagnosisSummary,
 } from './readonly-diagnosis.js';
@@ -73,6 +77,7 @@ const item = z.strictObject({
   createdAt: revision,
   updatedAt: revision,
   decision: decision.optional(),
+  modelRouting: inboxModelRoutingAuditSchema.optional(),
 });
 const receipt = z.strictObject({ id, sessionId: id, turnId: id.optional() });
 const failure = z.strictObject({
@@ -96,6 +101,17 @@ const entry = z.strictObject({
   eventSummary: z.string().max(2048).optional(),
   case: item,
   seen: z.array(ref).min(1),
+  proposals: z
+    .array(
+      z.strictObject({
+        id,
+        action: decision.shape.action,
+        targetSessionId: id.optional(),
+        eventRefs: z.array(ref).min(1),
+      }),
+    )
+    .optional(),
+  legacyRefs: z.array(ref).min(1).optional(),
   history: z.array(
     z.strictObject({
       at: revision,
@@ -129,6 +145,7 @@ const entry = z.strictObject({
       title: z.string().max(512).optional(),
       worktree: z.boolean().optional(),
       threads: z.array(id).optional(),
+      modelRouting: inboxModelRoutingAuditSchema.optional(),
       receipt: receipt.optional(),
       failure: failure.optional(),
     }),
@@ -346,16 +363,28 @@ export function createInboxCaseStore(deps: Dependencies) {
     writeRows(recovered);
     for (const [id, row] of recovered) rows.set(id, row);
   }
-  function settleUndelivered(row: Entry, key: string) {
+  function settleUndelivered(
+    row: Entry,
+    key: string,
+    reason = 'not_delivered',
+    modelRouting?: InboxModelRoutingAudit,
+  ) {
     const intent = row.intents.at(-1);
     check(intent && intent.key === key && !intent.receipt && !intent.failure);
     // Only a proven negative can release the slot. Never fabricate a receipt.
     row.intents.pop();
-    record(row, 'result', 'not_delivered');
+    if (modelRouting !== undefined) {
+      row.case.modelRouting = inboxModelRoutingAuditSchema.parse(
+        structuredClone(modelRouting),
+      );
+    } else {
+      delete row.case.modelRouting;
+    }
+    record(row, 'result', reason);
     return save(
       row,
       row.case.state === 'cancelled' ? 'cancelled' : 'awaiting_user',
-      'not_delivered',
+      reason,
     );
   }
   return {
@@ -374,8 +403,12 @@ export function createInboxCaseStore(deps: Dependencies) {
       for (const original of rows.values()) {
         const row = structuredClone(original);
         let touched = false;
+        const seenHasFrom = row.seen.some(
+          (r) => r.id === id && r.version === from,
+        );
+        const singleSeen = seenHasFrom && row.seen.length === 1;
         if (
-          row.seen.some((r) => r.id === id && r.version === from) &&
+          seenHasFrom &&
           !row.seen.some((r) => r.id === id && r.version === to)
         ) {
           row.seen.push({ id, version: to });
@@ -391,6 +424,33 @@ export function createInboxCaseStore(deps: Dependencies) {
           if (!row.seen.some((r) => r.id === id && r.version === to)) {
             row.seen.push({ id, version: to });
           }
+          touched = true;
+        }
+        for (const proposal of row.proposals ?? []) {
+          if (
+            proposal.eventRefs.some((r) => r.id === id && r.version === from) &&
+            !proposal.eventRefs.some((r) => r.id === id && r.version === to)
+          ) {
+            proposal.eventRefs.push({ id, version: to });
+            if (!row.seen.some((r) => r.id === id && r.version === to)) {
+              row.seen.push({ id, version: to });
+            }
+            touched = true;
+          }
+        }
+        if (singleSeen) {
+          // `seen` is append-only, so a single-ref legacy reset can only run
+          // before an alias chain exists; later recoveries extend it.
+          row.legacyRefs = [
+            { id, version: from },
+            { id, version: to },
+          ];
+          touched = true;
+        } else if (
+          row.legacyRefs?.some((r) => r.id === id && r.version === from) &&
+          !row.legacyRefs.some((r) => r.id === id && r.version === to)
+        ) {
+          row.legacyRefs.push({ id, version: to });
           touched = true;
         }
         if (!touched) continue;
@@ -618,6 +678,70 @@ export function createInboxCaseStore(deps: Dependencies) {
           : {}),
       };
     },
+    trace(workspaceId: string, event: z.infer<typeof ref>) {
+      if (!deps.visible(workspaceId)) return [];
+      const matches = (r: z.infer<typeof ref>) =>
+        r.id === event.id && r.version === event.version;
+      return [...rows.values()].flatMap((row) => {
+        const c = row.case;
+        if (c.workspaceId !== workspaceId || !row.seen.some(matches)) return [];
+        const snapshots = row.proposals ?? [];
+        const plans = new Map(
+          snapshots
+            .filter((p) => p.eventRefs.some(matches))
+            .map((p) => [p.id, p]),
+        );
+        const ids = new Set(plans.keys());
+        // Legacy aliases fail closed unless they cover every seen ref; see
+        // docs/design/inbox-number-s3.md for the recovery invariant.
+        const legacyUnambiguous =
+          row.seen.length === 1 ||
+          (row.legacyRefs !== undefined &&
+            row.seen.length === row.legacyRefs.length &&
+            row.seen.every((r) =>
+              row.legacyRefs!.some(
+                (l) => l.id === r.id && l.version === r.version,
+              ),
+            ));
+        if (legacyUnambiguous) {
+          const snapshotted = new Set(snapshots.map((p) => p.id));
+          if (c.decision && !snapshotted.has(c.decision.id))
+            ids.add(c.decision.id);
+          for (const h of row.history)
+            if (h.decisionId && !snapshotted.has(h.decisionId))
+              ids.add(h.decisionId);
+        }
+        const decisions = [...ids].map((id) => {
+          const plan =
+            plans.get(id) ?? (c.decision?.id === id ? c.decision : undefined);
+          return {
+            id,
+            action: plan?.action,
+            targetSessionId: plan?.targetSessionId,
+          };
+        });
+        const history = row.history.filter(
+          (h) => h.decisionId && ids.has(h.decisionId),
+        );
+        const executions = row.intents
+          .filter((i) => ids.has(i.decisionId))
+          .map((i) => ({
+            decisionId: i.decisionId,
+            action: i.action,
+            sessionId: i.receipt?.sessionId ?? i.failure?.sessionId ?? i.target,
+            acknowledged: !!i.receipt,
+            failure: i.failure?.terminal,
+          }));
+        return [
+          {
+            caseId: c.id,
+            decisions,
+            history: structuredClone(history),
+            executions,
+          },
+        ];
+      });
+    },
     get(caseId: string) {
       const { case: c, history } = lookup(caseId);
       return structuredClone({ case: c, history });
@@ -703,6 +827,12 @@ export function createInboxCaseStore(deps: Dependencies) {
       if (d.action === 'dispatch_playbook') check(d.playbookId, 400);
       row.evidence = snapshot;
       row.case.decision = d;
+      (row.proposals ??= []).push({
+        id: d.id,
+        action: d.action,
+        targetSessionId: d.targetSessionId,
+        eventRefs: row.case.eventRefs,
+      });
       row.case.policyIds = policyIds;
       row.review = false;
       row.proposedMode = mode;
@@ -789,7 +919,13 @@ export function createInboxCaseStore(deps: Dependencies) {
       if (choice === 'redirect') clearPlan(row);
       return save(row, state, choice, decisionId);
     },
-    hold(caseId: string, expected: number, reason: string, manual = false) {
+    hold(
+      caseId: string,
+      expected: number,
+      reason: string,
+      manual = false,
+      modelRouting?: InboxModelRoutingAudit,
+    ) {
       const row = edit(caseId, expected, [
         'ready',
         'analyzing',
@@ -801,6 +937,13 @@ export function createInboxCaseStore(deps: Dependencies) {
       record(row, 'result', reason);
       delete row.failureReviewHead;
       row.review = false;
+      if (modelRouting !== undefined) {
+        row.case.modelRouting = inboxModelRoutingAuditSchema.parse(
+          structuredClone(modelRouting),
+        );
+      } else {
+        delete row.case.modelRouting;
+      }
       if (manual) {
         row.manual = true;
         clearPlan(row);
@@ -821,6 +964,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       decisionId: string,
       target?: string,
       worktree?: boolean,
+      modelRouting?: InboxModelRoutingAudit,
     ) {
       const current = lookup(caseId);
       const previous = current.intents.find((i) => i.decisionId === decisionId);
@@ -844,8 +988,17 @@ export function createInboxCaseStore(deps: Dependencies) {
       );
       const key = randomUUID();
       check(!target || !d.targetSessionId || target === d.targetSessionId);
+      const parsedRouting =
+        modelRouting !== undefined
+          ? inboxModelRoutingAuditSchema.parse(structuredClone(modelRouting))
+          : undefined;
       row.review = false;
       if (d.action !== 'archive_session') delete row.verified;
+      if (parsedRouting !== undefined) {
+        row.case.modelRouting = parsedRouting;
+      } else {
+        delete row.case.modelRouting;
+      }
       row.intents.push({
         key,
         decisionId,
@@ -859,18 +1012,43 @@ export function createInboxCaseStore(deps: Dependencies) {
         title: row.case.title,
         worktree,
         threads: row.evidence?.threads,
+        ...(parsedRouting !== undefined ? { modelRouting: parsedRouting } : {}),
       });
       row.case.attempts++;
       save(row, 'dispatching', 'intent');
       return { fresh: true, key };
     },
+    recordModelRouting(
+      caseId: string,
+      key: string,
+      modelRouting: InboxModelRoutingAudit,
+    ) {
+      const row = structuredClone(lookup(caseId));
+      const intent = row.intents.find((i) => i.key === key);
+      check(intent);
+      const parsedRouting = inboxModelRoutingAuditSchema.parse(
+        structuredClone(modelRouting),
+      );
+      intent.modelRouting = parsedRouting;
+      row.case.modelRouting = parsedRouting;
+      row.case.updatedAt = Date.now();
+      const next = new Map(rows).set(caseId, row);
+      writeRows(next);
+      rows.set(caseId, row);
+      return structuredClone(row.case);
+    },
     notDelivered(caseId: string, key: string) {
       return settleUndelivered(structuredClone(lookup(caseId)), key);
     },
-    notDeliveredInternal(caseId: string, key: string) {
+    notDeliveredInternal(
+      caseId: string,
+      key: string,
+      reason?: string,
+      modelRouting?: InboxModelRoutingAudit,
+    ) {
       const row = rows.get(caseId);
       check(row);
-      return settleUndelivered(structuredClone(row), key);
+      return settleUndelivered(structuredClone(row), key, reason, modelRouting);
     },
     recordFailure(caseId: string, key: string, value: z.input<typeof failure>) {
       const row = structuredClone(lookup(caseId));
@@ -1084,11 +1262,12 @@ export function createInboxCaseStore(deps: Dependencies) {
         'awaiting_user',
         'ready',
       ]);
+      const d = row.case.decision;
       check(!unresolved(row));
       record(row, 'retry', 'pending');
       clearPlan(row);
       row.review = false;
-      return save(row, 'pending', 'retry');
+      return save(row, 'pending', 'retry', d?.id);
     },
     openEventIds() {
       const ids = new Set<string>();

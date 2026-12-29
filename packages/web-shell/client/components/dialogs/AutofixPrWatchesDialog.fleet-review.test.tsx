@@ -45,6 +45,7 @@ vi.mock('../../session-catalog/session-catalog-store', () => ({
     client && sessionId
       ? hoisted.catalog.summaries.get(`${cwd ?? ''}\n${sessionId}`)
       : undefined,
+  subscribeSessionCatalogWorkspacePages: () => () => undefined,
 }));
 
 import { I18nProvider } from '../../i18n';

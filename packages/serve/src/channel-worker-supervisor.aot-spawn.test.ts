@@ -89,15 +89,17 @@ describe('channel worker relaunch mechanism', () => {
     await supervisor.stop();
   }
 
-  it('spawns the compiled application over IPC in an AOT install', async () => {
-    const libDir = path.join(tempRoot, 'lib');
-    mkdirSync(libDir, { recursive: true });
-    const application = path.join(libDir, 'qwen-aot');
+  it.each([
+    ['an AOT install', 'lib/qwen-aot'],
+    ['a single-file executable', 'bin/qwen'],
+  ])('spawns the compiled application over IPC in %s', async (_name, file) => {
+    const application = path.join(tempRoot, file);
+    mkdirSync(path.dirname(application), { recursive: true });
     process.execPath = application;
     process.versions['bun'] = '1.5.0';
     vi.stubGlobal('Bun', { isStandaloneExecutable: true });
 
-    await startWorker(path.join(libDir, 'cli-entry.js'));
+    await startWorker('/$bunfs/root/entry.js');
 
     // fork() re-enters the runtime through BUN_BE_BUN, which the compiled
     // application does not carry, so it must not be the launch mechanism.

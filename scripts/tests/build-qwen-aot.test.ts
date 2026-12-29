@@ -20,9 +20,10 @@ import { parseBuildArgs, resolveTarget } from '../build-qwen-aot.ts';
 import {
   collectAssets,
   collectNatives,
-  digestNatives,
+  digestFiles,
   findPackage,
   isHarnessSource,
+  LEGACY_CORE_PATCHES,
   patchOnce,
 } from '../lib/qwen-aot-compile.ts';
 
@@ -106,8 +107,10 @@ describe('qwen-aot-compile', () => {
     // The kernel looks for ripgrep by architecture first.
     const rg = `vendor/ripgrep/${process.arch}-${process.platform}/rg`;
     expect(natives.get(rg)?.mode).toBe(0o755);
+    // The daemon loads this file; the version of the kernel has it elsewhere.
+    const pty = `node_modules/@lydell/node-pty-${target}`;
+    expect(natives.has(`${pty}/prebuilds/${target}/pty.node`)).toBe(true);
     for (const name of [
-      '@lydell/node-pty',
       `@lydell/node-pty-${target}`,
       `@img/sharp-${target}`,
       `@img/sharp-libvips-${target}`,
@@ -132,13 +135,20 @@ describe('qwen-aot-compile', () => {
     expect(() => patchOnce('b b', 'b', 'x')).toThrow('exactly one');
   });
 
-  it('gives native files with other contents another digest', () => {
+  it('still finds what it replaces in packages/core', () => {
+    for (const [file, ...edits] of LEGACY_CORE_PATCHES) {
+      const source = readFileSync(file, 'utf8');
+      for (const [from] of edits) patchOnce(source, from, '');
+    }
+  });
+
+  it('gives files with other contents another digest', () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'qwen-aot-test-'));
     try {
       const source = path.join(dir, 'rg');
       const digest = (contents: string) => {
         writeFileSync(source, contents);
-        return digestNatives(new Map([['rg', { source, mode: 0o755 }]]));
+        return digestFiles([['rg', source]]);
       };
       const first = digest('a');
       expect(digest('b')).not.toBe(first);
