@@ -972,6 +972,11 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       params.workspace === 'share' ? 'branch' : (params.workspace ?? 'inherit');
     const role: Exclude<SwarmMemberRole, 'coordinator'> =
       params.role ?? 'worker';
+    const parentSessionId =
+      callerName === SWARM_COORDINATOR_NAME
+        ? active.coordinatorSessionId
+        : roster.find((m) => m.name === callerName)?.sessionId ||
+          active.coordinatorSessionId;
 
     const added: Array<{
       name: string;
@@ -990,7 +995,13 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       const workerSessionId = await spawnSwarmWorker(
         this.runtime,
         this.worktreeOps,
-        { worktree: checkout, model: params.model },
+        {
+          worktree: checkout,
+          model: params.model,
+          parentSessionId,
+          swarmId,
+          displayName: `@${target.name}`,
+        },
         async (workerSessionId) => {
           if (active.disposed) throw new Error('Swarm has stopped.');
           await this.attachSwarmMcp(active, workerSessionId, target.name, role);

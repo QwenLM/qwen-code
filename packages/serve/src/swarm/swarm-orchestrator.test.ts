@@ -135,6 +135,7 @@ function createFakeRuntime(baseDir: string, workspaceCwd: string) {
         closedSessions.push(sessionId);
         streams.get(sessionId)?.close();
       }),
+      updateSessionMetadata: vi.fn(() => ({})),
       setSessionModel: vi.fn(
         async (sessionId: string, req: { modelId: string }) => {
           modelSwitches.push({ sessionId, modelId: req.modelId });
@@ -1159,5 +1160,64 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
     await vi.waitFor(() =>
       expect(swarm.getActiveSwarmForSession('coord')).toBeUndefined(),
     );
+  });
+
+  it('propagates sub-session lineage and initial @name display labels for coordinator and worker spawns', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 0 });
+    await swarm.activateSwarm('coord', { swarmId: 'demo' });
+
+    // Coordinator spawns a top-level worker -> parentSessionId is coordinatorSessionId
+    await swarm.addWorkers('demo', 'coordinator', {
+      name: 'builder',
+      brief: 'Build feature',
+    });
+    expect(fake.runtime.bridge.spawnOrAttach).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        parentSessionId: 'coord',
+        sourceType: 'sub_session',
+        sourceId: 'demo',
+      }),
+    );
+    expect(fake.runtime.bridge.updateSessionMetadata).toHaveBeenNthCalledWith(
+      1,
+      'worker-session-1',
+      { displayName: '@builder', titleSource: 'auto' },
+    );
+
+    // Worker spawns a helper -> parentSessionId is the calling worker's sessionId
+    await swarm.addWorkers('demo', 'builder', {
+      name: 'helper',
+      brief: 'Verify edge cases',
+    });
+    expect(fake.runtime.bridge.spawnOrAttach).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        parentSessionId: 'worker-session-1',
+        sourceType: 'sub_session',
+        sourceId: 'demo',
+      }),
+    );
+    expect(fake.runtime.bridge.updateSessionMetadata).toHaveBeenNthCalledWith(
+      2,
+      'worker-session-2',
+      { displayName: '@helper', titleSource: 'auto' },
+    );
+
+    // Throwing updateSessionMetadata does not fail worker spawn
+    vi.mocked(fake.runtime.bridge.updateSessionMetadata).mockImplementationOnce(
+      () => {
+        throw new Error('metadata store unavailable');
+      },
+    );
+    const resilient = await swarm.addWorkers('demo', 'coordinator', {
+      name: 'auditor',
+      brief: 'Audit changes',
+    });
+    expect(resilient.added).toEqual([
+      { name: 'auditor', sessionId: 'worker-session-3' },
+    ]);
+    await swarm.stopSwarm('coord');
   });
 });

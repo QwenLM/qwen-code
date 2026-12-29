@@ -9,9 +9,14 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
-import { defaultWorktreeOps } from './swarm-worktree.js';
+import type { WorkspaceRuntime } from '../workspace-registry.js';
+import {
+  defaultWorktreeOps,
+  spawnSwarmWorker,
+  type SwarmWorktreeOperations,
+} from './swarm-worktree.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -86,5 +91,111 @@ describe('defaultWorktreeOps.removeWorktree', () => {
     await expect(remove(true)).resolves.toBeUndefined();
     await expect(fs.access(worktreePath)).rejects.toThrow();
     expect(await branchExists()).toBe(false);
+  });
+});
+
+describe('spawnSwarmWorker', () => {
+  const noopOps: SwarmWorktreeOperations = {
+    createWorktree: vi.fn(async () => {}),
+    removeWorktree: vi.fn(async () => {}),
+  };
+
+  it('passes sub-session lineage on spawn and sets initial displayName after registration', async () => {
+    const order: string[] = [];
+    const spawnOrAttach = vi.fn(async () => {
+      order.push('spawn');
+      return { sessionId: 'worker-1' };
+    });
+    const updateSessionMetadata = vi.fn(() => {
+      order.push('metadata');
+      return { displayName: '@auditor', titleSource: 'auto' as const };
+    });
+    const runtime = {
+      workspaceCwd: '/tmp/ws',
+      bridge: {
+        spawnOrAttach,
+        closeSession: vi.fn(async () => {}),
+        updateSessionMetadata,
+      },
+    } as unknown as WorkspaceRuntime;
+
+    const sessionId = await spawnSwarmWorker(
+      runtime,
+      noopOps,
+      {
+        parentSessionId: 'coord-1',
+        swarmId: 'swarm-abc',
+        displayName: '@auditor',
+      },
+      async (sid) => {
+        expect(sid).toBe('worker-1');
+        order.push('register');
+      },
+    );
+
+    expect(sessionId).toBe('worker-1');
+    expect(spawnOrAttach).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceCwd: '/tmp/ws',
+        sessionScope: 'thread',
+        parentSessionId: 'coord-1',
+        sourceType: 'sub_session',
+        sourceId: 'swarm-abc',
+      }),
+    );
+    expect(updateSessionMetadata).toHaveBeenCalledWith('worker-1', {
+      displayName: '@auditor',
+      titleSource: 'auto',
+    });
+    expect(order).toEqual(['spawn', 'register', 'metadata']);
+  });
+
+  it('does not fail worker spawn when updateSessionMetadata is missing or throws', async () => {
+    const closeSession = vi.fn(async () => {});
+    const runtimeWithoutUpdate = {
+      workspaceCwd: '/tmp/ws',
+      bridge: {
+        spawnOrAttach: vi.fn(async () => ({ sessionId: 'worker-no-meta' })),
+        closeSession,
+      },
+    } as unknown as WorkspaceRuntime;
+
+    await expect(
+      spawnSwarmWorker(
+        runtimeWithoutUpdate,
+        noopOps,
+        {
+          parentSessionId: 'coord-1',
+          swarmId: 'swarm-abc',
+          displayName: '@reader',
+        },
+        async () => {},
+      ),
+    ).resolves.toBe('worker-no-meta');
+
+    const runtimeThrowingUpdate = {
+      workspaceCwd: '/tmp/ws',
+      bridge: {
+        spawnOrAttach: vi.fn(async () => ({ sessionId: 'worker-throw-meta' })),
+        closeSession,
+        updateSessionMetadata: vi.fn(() => {
+          throw new Error('metadata unavailable');
+        }),
+      },
+    } as unknown as WorkspaceRuntime;
+
+    await expect(
+      spawnSwarmWorker(
+        runtimeThrowingUpdate,
+        noopOps,
+        {
+          parentSessionId: 'coord-1',
+          swarmId: 'swarm-abc',
+          displayName: '@reader',
+        },
+        async () => {},
+      ),
+    ).resolves.toBe('worker-throw-meta');
+    expect(closeSession).not.toHaveBeenCalled();
   });
 });

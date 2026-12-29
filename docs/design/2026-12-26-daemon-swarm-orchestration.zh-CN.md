@@ -60,6 +60,7 @@ Swarm 状态严格持久化在所属工作区运行时的 `sessionRuntimeBaseDir
 ### 关键不变量
 
 - **规范成员名**：匹配 `/^[a-z0-9][a-z0-9-_]{0,23}$/`；禁止 `'all'`、`'coordinator'`、`'coordinator-*'` 及 `Object.prototype` 保留键（如 `toString`、`constructor`、`__proto__`）。
+- **Sub-Session 父子谱系与初始显示名称**：每个 Worker 会话在创建时均写入 `parentSessionId`（由 Coordinator 派生时为 `coordinatorSessionId`，由 Worker 派生助手时为调用方 Worker 的 `sessionId`，缺失时回退到 `coordinatorSessionId`）、`sourceType: 'sub_session'` 与 `sourceId: swarmId`。在完成成员名册注册后，Daemon 通过 `updateSessionMetadata` 尽力（best-effort）设置初始显示名 `@<memberName>`（`titleSource: 'auto'`），使 Worker 在 Web Shell 侧边栏与会话目录中归属并嵌套于其派生父会话之下，同时在元数据更新不可用或抛错时不影响 Worker 正常启动。
 - **活跃 Worker 上限**：每个 Swarm 默认最多 `8` 个非 `killed` Worker（不含 `coordinator`）。
 - **工作区隔离模式**：
   - `inherit`（默认）：共享工作区根目录（`runtime.workspaceCwd`），适合只读调研与验证角色。
@@ -104,5 +105,5 @@ Swarm 状态严格持久化在所属工作区运行时的 `sessionRuntimeBaseDir
   - `packages/qwen` 薄 `AppPlugin` 代理——待新 CLI 全面替代 0.x 且需要无前缀工具名或原生命令时再按需叠加。
 - **验收标准**：
   1. `git diff origin/main` 对 `packages/harness/`、`packages/core/`、`packages/cli/`、`packages/managed-agent-server/`、`packages/settings/` 与 `packages/vscode-ide-companion/` 的改动均为 0 文件。
-  2. 单元测试覆盖 `SwarmStore`、`SwarmMcpServer`（角色隔离、防身份伪造、非阻塞等待、原型键与 coordinator 切模型护栏）、`SwarmOrchestrator`（激活、Worker 创建/worktree/终止、双向唤醒、私信、停止清理）、HTTP 路由（工作区/会话隔离 fail-closed）以及 Web Shell `SwarmPanel`。
+  2. 单元测试覆盖 `SwarmStore`、`SwarmMcpServer`（角色隔离、防身份伪造、非阻塞等待、原型键与 coordinator 切模型护栏）、`SwarmOrchestrator`（激活、Worker 创建/Sub-Session 父子谱系/worktree/终止、双向唤醒、私信、停止清理）、HTTP 路由（工作区/会话隔离 fail-closed）以及 Web Shell `SwarmPanel`。
   3. 在真实 Daemon 中验证启动、聊天快捷入口、隔离目录、私信收件人离开和停止后的历史记录。

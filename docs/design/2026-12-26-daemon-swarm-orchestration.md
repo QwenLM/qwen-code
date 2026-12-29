@@ -60,6 +60,7 @@ Swarm state is persisted strictly inside the workspace runtime's `sessionRuntime
 ### Invariants
 
 - **Canonical member names**: `/^[a-z0-9][a-z0-9-_]{0,23}$/`; forbids `'all'`, `'coordinator'`, `'coordinator-*'`, and `Object.prototype` keys (`toString`, `constructor`, `__proto__`, etc.).
+- **Sub-Session lineage & initial display name**: Every worker session is spawned with `parentSessionId` set to its spawning member's session ID (`coordinatorSessionId` for coordinator-spawned workers, or the calling worker's `sessionId` for worker-spawned helpers, falling back to `coordinatorSessionId`), `sourceType: 'sub_session'`, and `sourceId: swarmId`. After roster registration succeeds, the daemon applies a best-effort initial display name `@<memberName>` (`titleSource: 'auto'`) via `updateSessionMetadata` so workers appear nested under their spawning parent in the Web Shell sidebar and session catalog without failing spawn if metadata persistence is unavailable.
 - **Live worker cap**: Default maximum `8` non-killed workers per Swarm (excluding `coordinator`).
 - **Workspace modes**:
   - `inherit` (default): Worker runs in the workspace root (`runtime.workspaceCwd`). Best for read-only investigators and verifiers.
@@ -104,5 +105,5 @@ All HTTP/SSE routes live in `packages/serve/src/routes/session-swarm.ts` (mounte
   - Optional `packages/qwen` `AppPlugin` thin proxy — can be added once `packages/qwen` replaces 0.x ACP if unprefixed tool names or native slash commands are desired.
 - **Acceptance criteria**:
   1. `git diff origin/main` touches zero files in `packages/harness/`, `packages/core/`, `packages/cli/`, `packages/managed-agent-server/`, `packages/settings/`, and `packages/vscode-ide-companion/`.
-  2. Unit tests verify `SwarmStore`, `SwarmMcpServer` (role isolation, caller spoofing prevention, non-blocking wait, prototype-key & coordinator-model guards), `SwarmOrchestrator` (activation, worker spawn/worktree/kill, bidirectional wake, direct messaging, stop cleanup), HTTP routes (fail-closed workspace/session isolation), and Web Shell `SwarmPanel`.
+  2. Unit tests verify `SwarmStore`, `SwarmMcpServer` (role isolation, caller spoofing prevention, non-blocking wait, prototype-key & coordinator-model guards), `SwarmOrchestrator` (activation, worker spawn/sub-session lineage/worktree/kill, bidirectional wake, direct messaging, stop cleanup), HTTP routes (fail-closed workspace/session isolation), and Web Shell `SwarmPanel`.
   3. Verify activation, chat shortcuts, isolated working directories, recipient removal during drafting and stopped history against a running daemon.

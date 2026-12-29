@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
+import { SUB_SESSION_SOURCE_TYPE } from '@qwen-code/acp-bridge/sessionSource';
 import {
   GitWorktreeService,
   worktreeHasWork,
@@ -123,6 +124,9 @@ export async function spawnSwarmWorker(
   options: {
     worktree?: WorkerWorktree;
     model?: string;
+    parentSessionId: string;
+    swarmId: string;
+    displayName?: string;
   },
   register: (sessionId: string) => Promise<void>,
 ): Promise<string> {
@@ -143,6 +147,9 @@ export async function spawnSwarmWorker(
     const session = await bridge.spawnOrAttach({
       workspaceCwd,
       sessionScope: 'thread',
+      parentSessionId: options.parentSessionId,
+      sourceType: SUB_SESSION_SOURCE_TYPE,
+      sourceId: options.swarmId,
       ...(options.model ? { modelServiceId: options.model } : {}),
       ...wtInit.buildWorktreeSpawnFields(
         worktreeMeta,
@@ -167,6 +174,16 @@ export async function spawnSwarmWorker(
       });
     }
     await register(sessionId);
+    if (options.displayName) {
+      try {
+        bridge.updateSessionMetadata?.(sessionId, {
+          displayName: options.displayName,
+          titleSource: 'auto',
+        });
+      } catch {
+        // Best-effort initial label; the worker session still works without it.
+      }
+    }
     return sessionId;
   } catch (err) {
     if (sessionId) {
