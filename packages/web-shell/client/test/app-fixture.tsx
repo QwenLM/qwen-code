@@ -136,7 +136,12 @@ vi.mock('../components/managed/ManagedSessionsPage', async () => {
       onWorkspaceCreationOpenChange?: (open: boolean) => void;
       onOpenLocalWorkspace?: () => void;
       onWorkspaceCreated?: (workspaceId: string) => void;
+      onSidebarSnapshotChange?: (snapshot: {
+        workspaces: unknown[];
+        canCreateWorkspace?: boolean;
+      }) => void;
     }) => {
+      testState.onSidebarSnapshotChange = props.onSidebarSnapshotChange;
       const [draft, setDraft] = React.useState('');
       const modelHealthEnabled = React.useContext(ModelHealthEnabledContext);
       return (
@@ -1156,6 +1161,12 @@ const {
         | import('../components/sidebar/command-palette-items').CommandPaletteContextProps
         | null,
       latestSidebarSelectedWorkspaceCwd: undefined as string | undefined,
+      onSidebarSnapshotChange: undefined as
+        | ((snapshot: {
+            workspaces: unknown[];
+            canCreateWorkspace?: boolean;
+          }) => void)
+        | undefined,
       latestSidebarOnSelectWorkspace: undefined as
         | ((workspaceCwd: string | undefined) => void)
         | undefined,
@@ -2800,6 +2811,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
         meta?: { attachedSessionId?: string },
       ) => void;
       onOpenAddWorkspace?: () => void;
+      newWorkspaceLabeled?: boolean;
       onOpenGitDiff?: (workspaceCwd: string) => void;
       onOpenCommit?: (workspaceCwd: string) => void;
       onOpenGitPrs?: (workspaceCwd: string) => void;
@@ -2906,6 +2918,9 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
           {
             'data-testid': 'open-add-workspace',
             'data-has-add-workspace': String(Boolean(props.onOpenAddWorkspace)),
+            'data-new-workspace-labeled': String(
+              Boolean(props.newWorkspaceLabeled),
+            ),
             type: 'button',
             onClick: props.onOpenAddWorkspace,
           },
@@ -5022,6 +5037,7 @@ beforeEach(() => {
   testState.messageListIsMessageSettled = undefined;
   testState.latestBtwMessageProps = null;
   testState.latestAddWorkspaceDialogProps = null;
+  testState.onSidebarSnapshotChange = undefined;
   testState.latestSessionOverviewProps = null;
   testState.latestPluginManagerProps = null;
   testState.latestChannelsManagerProps = null;
