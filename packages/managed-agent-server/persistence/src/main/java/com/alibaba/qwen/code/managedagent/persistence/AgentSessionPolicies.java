@@ -302,15 +302,19 @@ final class AgentSessionPolicies {
             throw new ManagedAgentException(409, "unsupported_feature", "Extension management is unavailable.");
         }
         requireSessionStatus(session.status(), "ACTIVE");
+        boolean move = ManagedConfigStore.isMove(jdbc, configRecords, tenantId, sessionId, body);
         var lineage = sessionQueries.findChildLineage(tenantId, sessionId);
         if (lineage != null) {
-            requireChildExtensionBootstrap(session, lineage, body);
+            requireChildExtensionBootstrap(session, lineage, body, move);
+            return;
+        }
+        if (move) {
             return;
         }
         Map<String, Object> initial = creationSkills.initialSelection(tenantId, sessionId);
         if (initial != null) {
             if (initial.get("operationId").equals(body.path("command").path("operationId").asText())) {
-                if (!beforeInitialTurnSubmission(tenantId, sessionId) || !ManagedConfigStore.isBootstrapRevision(body)
+                if (!ManagedConfigStore.beforeInitialTurnSubmission(jdbc, tenantId, sessionId) || !ManagedConfigStore.isBootstrapRevision(body)
                         || !objectMapper.valueToTree(initial).equals(body.path("command"))) {
                     throw new ManagedAgentException(409, "extension_initialization_conflict", "Initial extension selection conflicts with its creation receipt.");
                 }
@@ -326,19 +330,13 @@ final class AgentSessionPolicies {
         requireMcpManagementIdle(session);
     }
 
-    void requireChildExtensionBootstrap(SessionRecord child, StoreModels.SessionLineage lineage, JsonNode body) {
-        JsonNode command = ExternalPackageChildAdmission.childExtensionBootstrapCommand(jdbc, configRecords, objectMapper, child, lineage);
-        if (!beforeInitialTurnSubmission(child.tenantId(), child.sessionId()) || !ManagedConfigStore.isBootstrapRevision(body)
-                || !command.equals(body.path("command"))) {
+    void requireChildExtensionBootstrap(SessionRecord child, StoreModels.SessionLineage lineage, JsonNode body, boolean move) {
+        if (move || !ManagedConfigStore.beforeInitialTurnSubmission(jdbc, child.tenantId(), child.sessionId())
+                || !ManagedConfigStore.isBootstrapRevision(body)
+                || !ExternalPackageChildAdmission.childExtensionBootstrapCommand(jdbc, configRecords, objectMapper, child, lineage)
+                        .equals(body.path("command"))) {
             throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "Child extension bootstrap conflicts with its launch snapshot");
         }
-    }
-
-    private boolean beforeInitialTurnSubmission(String tenantId, String sessionId) {
-        return jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id=? AND session_id=? AND (status NOT IN ('CANCELLED', 'FAILED')"
-                        + " OR harness_event_epoch IS NOT NULL)", Integer.class, tenantId, sessionId) <= 1
-                && jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE tenant_id=? AND session_id=? AND is_submission_attempted=TRUE LIMIT 1"
-                        + JdbcLockClauses.share(jdbc), tenantId, sessionId).isEmpty();
     }
 
     void requireConfigurationOpenForTurn(String tenantId, String sessionId) {

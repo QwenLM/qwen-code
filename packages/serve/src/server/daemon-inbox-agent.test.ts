@@ -21,7 +21,11 @@ import type { WorkspaceRegistry } from '../workspace-registry.js';
 import type { InboxAgentAdapters } from '../inbox/daemon-agent.js';
 import type { InboxEvent } from '../inbox/events.js';
 import type { InboxAgentExecutor } from '../inbox/executor.js';
-import { mountDaemonInboxAgent } from './daemon-inbox-agent.js';
+import {
+  createInboxExecutorModelPoolBindings,
+  mountDaemonInboxAgent,
+} from './daemon-inbox-agent.js';
+import { InboxKnowledgePreferencesUnavailableError } from '../inbox/knowledge-preference-store.js';
 
 let home: string;
 beforeEach(() => {
@@ -173,4 +177,30 @@ it('does not admit work when settings turn off before admission', async () => {
   expect(existsSync(result.casesFile)).toBe(false);
   expect(result.journal.seen).toEqual([]);
   expect(result.config).toHaveBeenCalled();
+});
+
+it('reports an unavailable preference source until the learning reader is mounted', () => {
+  const bindings = createInboxExecutorModelPoolBindings({
+    modelRouteHealthTracker: {
+      snapshot: () => ({
+        v: 1,
+        generatedAt: 0,
+        windowMs: 0,
+        activeSessionWindowMs: 0,
+        routes: [],
+      }),
+      recordLocalEvent: vi.fn(),
+    },
+    getRoutesConfig: vi.fn(modelConfig) as never,
+    loadDaemonSettings: () => ({
+      user: { originalSettings: { serve: { inboxAgent: enabled } } },
+    }),
+  });
+  expect(() => bindings.executorDeps.readConfirmedPreferences('a')).toThrow(
+    InboxKnowledgePreferencesUnavailableError,
+  );
+  const reader = vi.fn(() => []);
+  bindings.mountDeps.onConfirmedPreferencesReady(reader);
+  expect(bindings.executorDeps.readConfirmedPreferences('a')).toEqual([]);
+  expect(reader).toHaveBeenCalledWith('a');
 });
