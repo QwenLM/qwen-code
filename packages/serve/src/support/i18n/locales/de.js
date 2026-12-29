@@ -853,7 +853,7 @@ export default {
   'Installing extension "{{name}}".':
     'Erweiterung "{{name}}" wird installiert.',
   '**Extensions may introduce unexpected behavior. Ensure you have investigated the extension source and trust the author.**':
-    '**Erweiterungen können unerwartetes Verhalten verursachen. Stellen Sie sicher, dass Sie die Quelle der Erweiterung geprüft haben und ihrer Herkunft vertrauen.**',
+    '**Erweiterungen können unerwartetes Verhalten verursachen. Stellen Sie sicher, dass Sie die Quelle der Erweiterung geprüft haben und den Personen dahinter vertrauen.**',
   'This extension will run the following MCP servers:':
     'Diese Erweiterung wird folgende MCP-Server ausführen:',
   local: 'lokal',
@@ -1617,7 +1617,7 @@ export default {
   // MCP Management Dialog (translations for MCP UI components)
   'Manage MCP servers': 'MCP-Server verwalten',
   'Server Detail': 'Serverdetails',
-  Tools: 'Tool-Prüfung',
+  Tools: 'Werkzeuge',
   'Tool Detail': 'Tool-Details',
   'Loading...': 'Wird geladen...',
   'Unknown step': 'Unbekannter Schritt',
@@ -1807,7 +1807,7 @@ export default {
   'For teams · Paid · Up to 6,000 requests/5 hrs · All Alibaba Cloud Coding Plan Models':
     'Für Teams · Kostenpflichtig · Bis zu 6.000 Anfragen/5 Std. · Alle Modelle des Alibaba Cloud Coding Plan',
   'For individual developers · Pay per model call · 5-hour/weekly quotas':
-    'Für die Einzelentwicklung · Abrechnung pro Modellaufruf · 5-Stunden-/Wochenkontingente',
+    'Für Einzelpersonen · Abrechnung pro Modellaufruf · 5-Stunden-/Wochenkontingente',
   Subscribe: 'Abonnieren',
   'Paid subscription plans from Alibaba Cloud ModelStudio':
     'Kostenpflichtige Abonnements von Alibaba Cloud ModelStudio',
@@ -1866,7 +1866,7 @@ export default {
   'Retry Connection': 'Verbindung erneut versuchen',
   'View Plans': 'Pläne anzeigen',
   'Opens the Qwen Code plans page in your browser':
-    'Öffnet die Seite mit den Qwen Code Plänen im Browser',
+    'Öffnet die Seite mit den Qwen-Code-Plänen im Browser',
   'Switch Provider': 'Anbieter wechseln',
   'Use another account': 'Anderes Konto verwenden',
   'Choose another model provider': 'Anderen Modellanbieter auswählen',
@@ -2232,7 +2232,7 @@ export default {
   '{{count}} dropped': '{{count}} verworfen',
   'pid {{pid}}': 'PID {{pid}}',
   'exit {{exitCode}}': 'Exit-Code {{exitCode}}',
-  'Sessions reviewing': 'Geprüfte Sitzungen',
+  'Sessions reviewing': 'Sitzungen in Prüfung',
   Progress: 'Fortschritt',
   'Resume blocked': 'Fortsetzen blockiert',
   'Working dir': 'Arbeitsverzeichnis',
