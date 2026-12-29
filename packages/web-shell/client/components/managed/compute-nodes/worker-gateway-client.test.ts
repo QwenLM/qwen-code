@@ -436,6 +436,8 @@ describe('worker-gateway-client', () => {
     ['runner_changed', 'Refresh nodes', '刷新节点'],
     ['runner_pool_unavailable', 'new pool ID', '新池 ID'],
     ['worker_revoked', 'revoked', '已被撤销'],
+    ['worker_gateway_timeout', 'timed out', '超时'],
+    ['worker_gateway_request_failed', 'complete the request', '未能完成请求'],
   ])('explains %s even when Serve replaces the message', (code, en, zh) => {
     const error = new WorkerGatewayClientError(409, code, 'Request failed');
     expect(

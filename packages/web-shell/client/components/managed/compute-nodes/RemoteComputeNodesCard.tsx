@@ -5,7 +5,14 @@
  */
 
 import * as React from 'react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
@@ -317,6 +324,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   ref,
 ) {
   const copy = useComputeNodesMessages();
+  const fleetHostId = useId();
   const [supported, setSupported] = useState<boolean | null>(
     alwaysVisible || fleetOnly ? true : null,
   );
@@ -435,6 +443,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           return;
         if (!nodeResult.supported) {
           if (background) {
+            setError(null);
             setLoadError(copy.loadFailed);
             return;
           }
@@ -715,7 +724,12 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       );
       await loadData();
     } catch (failure) {
-      actionError = formatWorkerGatewayError(failure, copy);
+      actionError =
+        isWorkerGatewayClientError(failure) && failure.isUnsupported
+          ? copy.nodeActionUnsupported(
+              fleet.enabled ? copy.drainRunner : copy.enableRunner,
+            )
+          : formatWorkerGatewayError(failure, copy);
     } finally {
       setRunnerActions((prev) => {
         const next = new Map(prev);
@@ -782,6 +796,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     const { pending, error: runnerError } =
       runnerActions.get(node.nodeId) ?? {};
     const { resources, runner } = fleet.report ?? {};
+    const hostLabelId = `${fleetHostId}-${node.nodeId}`;
     return (
       <div className="space-y-1 border-t border-border pt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center gap-2">
@@ -793,6 +808,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
             type="button"
             size="sm"
             variant="outline"
+            aria-describedby={hostLabelId}
             disabled={
               !!pending ||
               busyActions.has(node.nodeId) ||
@@ -845,7 +861,10 @@ const RemoteComputeNodesCardBody = React.forwardRef<
             {summary}
             {hosts.map((node) => (
               <div key={node.nodeId}>
-                <p className="text-sm break-all">
+                <p
+                  id={`${fleetHostId}-${node.nodeId}`}
+                  className="text-sm break-all"
+                >
                   {node.displayName} · {node.nodeId}
                 </p>
                 {renderFleet(node)}
@@ -953,7 +972,10 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                     className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-start sm:justify-between"
                   >
                     <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div
+                        id={`${fleetHostId}-${node.nodeId}`}
+                        className="flex flex-wrap items-center gap-1.5"
+                      >
                         <span className="max-w-full truncate text-xs font-medium text-foreground">
                           {node.displayName}
                         </span>

@@ -923,6 +923,43 @@ test('a 422 with a rate-limit marker backs off before retrying JIT', async (t) =
   assert.deepEqual(attempts, [0, 15000]);
 });
 
+test('a rejected JIT keeps its rate-limit marker when cleanup fails', async (t) => {
+  const f = await managerFixture(t);
+  t.mock.method(Math, 'random', () => 0);
+  let elapsed = 0;
+  let listCalls = 0;
+  const attempts = [];
+  const manager = createManager(f.config, {
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.includes('/repos/owner/repo/actions/runners/generate-jitconfig')
+      ) {
+        attempts.push(elapsed);
+        if (attempts.length === 2) manager.stop();
+        throw Object.assign(new Error('rejected'), {
+          status: 422,
+          limitMessage: true,
+        });
+      }
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('/actions/runners?')) &&
+        ++listCalls === 1
+      ) {
+        throw Object.assign(new Error('gh failed (exit 1)'), { status: 500 });
+      }
+      return f.command(program, args, options);
+    },
+    async sleep(ms) {
+      elapsed += ms;
+      if (elapsed > 30000) manager.stop();
+    },
+  });
+  await manager.start();
+  assert.deepEqual(attempts, [0, 15000]);
+});
+
 for (const status of [403, 422])
   test(`ordinary JIT ${status} rejection uses the ordinary backoff ladder`, async (t) => {
     const f = await managerFixture(t);

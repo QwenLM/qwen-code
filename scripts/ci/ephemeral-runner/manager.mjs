@@ -160,7 +160,7 @@ function parseSshDockerHost(value) {
 
 function validate(c) {
   if (
-    !/^[\w.-]+\/[\w.-]+$/.test(c.repo || '') ||
+    !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(c.repo || '') ||
     !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$/.test(c.poolId || '') ||
     !/^(?:[a-zA-Z0-9][a-zA-Z0-9._:/-]*@)?sha256:[a-f0-9]{64}$/.test(
       c.image || '',
@@ -913,6 +913,10 @@ export function createManager(config, dependencies = {}) {
               { cause: error },
             );
             rejected.status = error.status;
+            if (error.limitMessage) rejected.limitMessage = true;
+            if (error.remaining !== undefined)
+              rejected.remaining = error.remaining;
+            if (error.retryAt !== undefined) rejected.retryAt = error.retryAt;
             throw rejected;
           }
         }
@@ -1000,6 +1004,10 @@ export function createManager(config, dependencies = {}) {
             { cause: error },
           );
           rejected.status = error.status;
+          if (error.limitMessage) rejected.limitMessage = true;
+          if (error.remaining !== undefined)
+            rejected.remaining = error.remaining;
+          if (error.retryAt !== undefined) rejected.retryAt = error.retryAt;
           throw rejected;
         }
       }
@@ -1223,7 +1231,19 @@ export function createManager(config, dependencies = {}) {
       ) {
         state.rejected = true;
         await save(slot, state);
-        await cleanup(slot, { ...state, uncertain: false });
+        try {
+          await cleanup(slot, { ...state, uncertain: false });
+        } catch (cleanupError) {
+          if (cleanupError.ownershipLost) throw cleanupError;
+          const failure = new Error(cleanupError.message, { cause: error });
+          failure.status = cleanupError.status;
+          if (cleanupError.limitMessage) failure.limitMessage = true;
+          if (cleanupError.remaining !== undefined)
+            failure.remaining = cleanupError.remaining;
+          if (cleanupError.retryAt !== undefined)
+            failure.retryAt = cleanupError.retryAt;
+          throw failure;
+        }
       } else {
         await cleanup(slot, state);
       }
@@ -1803,7 +1823,9 @@ export function createManager(config, dependencies = {}) {
               const rateLimited =
                 error.status === 429 ||
                 error.limitMessage ||
-                error.remaining === 0;
+                error.remaining === 0 ||
+                error.cause?.limitMessage ||
+                error.cause?.remaining === 0;
               const delay =
                 retryAt > Date.now()
                   ? retryAt - Date.now()

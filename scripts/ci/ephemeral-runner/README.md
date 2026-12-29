@@ -427,7 +427,9 @@ not remote Docker capacity. The manager still checks the Docker disk itself.
 Disable the node to drain. A rejected, invalid or timed-out report (5 seconds)
 also stops replenishment. In-flight jobs get the existing `drainTimeoutSeconds`
 plus `shutdownGraceSeconds` window, followed by cleanup. Reports continue
-while draining; re-enabling requires a fresh grant after cleanup. SIGTERM or
+while draining; re-enabling requires a current grant revision and the manager
+starts only after cleanup completes. An expired report needs a fresh grant.
+SIGTERM or
 SIGINT drains and exits without changing the saved enablement. If cleanup
 verification fails during shutdown, fleet retries once and exits nonzero if
 resources still cannot be verified clean. Restart after changing either

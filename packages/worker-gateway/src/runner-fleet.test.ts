@@ -166,22 +166,21 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     now = sampleAt + 29_999;
     expect((await a.read()).fleet?.remainingMs).toBe(1);
     now = sampleAt - 1_000;
-    expect((await a.read()).fleet?.remainingMs).toBe(30_000);
+    expect((await a.read()).fleet?.remainingMs).toBe(1);
     now = sampleAt + 30_000;
     expect(await a.read()).not.toHaveProperty('fleet');
     now = sampleAt + 2500;
-    expect(await a.read()).toMatchObject({
-      fleet: {
-        revision: node.fleet?.revision,
-        remainingMs: 27500,
-        report: sample,
-      },
+    expect(await a.read()).not.toHaveProperty('fleet');
+    expect((await a.report(sample)).status).toBe(200);
+    const refreshed = await a.read();
+    expect(refreshed).toMatchObject({
+      fleet: { remainingMs: 30_000, report: sample },
     });
     expect(node).toMatchObject({
       online: false,
       fleet: { enabled: false, report: body },
     });
-    const enable = { enabled: true, revision: node.fleet?.revision };
+    const enable = { enabled: true, revision: refreshed.fleet?.revision };
     now += 10_000;
     vi.advanceTimersByTime(10_000);
     expect((await a.read()).fleet?.revision).toBe(enable.revision);

@@ -204,6 +204,67 @@ describe('RemoteComputeNodesCard maintenance edges', () => {
     },
   );
 
+  it('clears a stale action error when a background refresh becomes unsupported', async () => {
+    let listCalls = 0;
+    const request: WorkerGatewayRequester = async (path, init) => {
+      if (path === '/v1/personal-workers/nodes') {
+        listCalls++;
+        return listCalls === 1
+          ? jsonResponse({ nodes: [fleetHost('a', 30_000)] })
+          : jsonResponse({ error: { code: 'not_found' } }, 404);
+      }
+      if (
+        path === '/v1/personal-workers/nodes/a/probe' &&
+        init?.method === 'POST'
+      ) {
+        return jsonResponse(
+          { error: { code: 'boom', message: 'Probe failed' } },
+          500,
+        );
+      }
+      if (path === '/v1/personal-workers/workspaces') {
+        return jsonResponse({ workspaces: [] });
+      }
+      return jsonResponse({}, 404);
+    };
+    await renderTimed(request, false);
+    await act(async () => button('Probe')!.click());
+    expect(screen.getByRole('alert').textContent).toContain('Probe failed');
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(listCalls).toBe(2);
+    expect(screen.getByRole('alert').textContent).toContain(
+      'Failed to load remote compute nodes',
+    );
+    expect(screen.getByRole('alert').textContent).not.toContain('Probe failed');
+  });
+
+  it('localizes unsupported runner actions and links the button to its host', async () => {
+    const request: WorkerGatewayRequester = async (path, init) => {
+      if (path === '/v1/personal-workers/nodes') {
+        return jsonResponse({ nodes: [fleetHost('a', 30_000)] });
+      }
+      if (
+        path === '/v1/personal-workers/nodes/a/runner' &&
+        init?.method === 'POST'
+      ) {
+        return jsonResponse({ error: { code: 'not_found' } }, 404);
+      }
+      return jsonResponse({}, 404);
+    };
+    await renderTimed(request, true);
+    const runnerButton = button('Enable runner')!;
+    const describedBy = runnerButton.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)?.textContent).toContain(
+      'Host a',
+    );
+    await act(async () => runnerButton.click());
+    expect(screen.getByRole('alert').textContent).toBe(
+      'Enable runner is not enabled on this worker gateway yet.',
+    );
+    expect(button('Enable runner')?.disabled).toBe(false);
+  });
+
   it('surfaces a newer background failure instead of a stale foreground error', async () => {
     let listCalls = 0;
     const request: WorkerGatewayRequester = async (path, init) => {

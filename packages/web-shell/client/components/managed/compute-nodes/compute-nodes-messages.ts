@@ -191,6 +191,7 @@ export interface ComputeNodesMessages {
   errManagementUnauthorized: string;
   errActorRequired: string;
   errNetwork: string;
+  errGatewayRequestFailed: string;
   errTimeout: string;
 }
 
@@ -430,6 +431,8 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
     'Management authentication is required for this worker gateway.',
   errActorRequired: 'Tenant or actor identity headers are missing.',
   errNetwork: 'Could not reach the worker gateway.',
+  errGatewayRequestFailed:
+    'The worker gateway could not complete the request. Please try again.',
   errTimeout: 'The worker gateway request timed out. Please try again.',
 };
 
@@ -658,6 +661,7 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   errManagementUnauthorized: '访问 Worker 网关管理接口需要有效的管理凭据。',
   errActorRequired: '缺少租户或操作者身份请求头。',
   errNetwork: '无法连接到 Worker 网关。',
+  errGatewayRequestFailed: 'Worker 网关未能完成请求，请重试。',
   errTimeout: 'Worker 网关请求超时，请重试。',
 };
 
@@ -710,6 +714,10 @@ export function formatWorkerGatewayError(
         return copy.errActorRequired;
       case 'network_error':
         return `${copy.errNetwork} (${error.message})`;
+      case 'worker_gateway_timeout':
+        return copy.errTimeout;
+      case 'worker_gateway_request_failed':
+        return copy.errGatewayRequestFailed;
       default:
         return error.message || fallback || copy.loadFailed;
     }
