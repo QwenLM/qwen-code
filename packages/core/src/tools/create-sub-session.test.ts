@@ -198,10 +198,18 @@ describe('CreateSubSessionTool', () => {
     },
   );
 
-  it('has the correct name', () => {
-    expect(new CreateSubSessionTool(makeConfig()).name).toBe(
-      'create_sub_session',
+  it('has the correct name and documents recovery before resending', () => {
+    const tool = new CreateSubSessionTool(makeConfig());
+    expect(tool.name).toBe('create_sub_session');
+    expect(tool.description).toContain('## Recovery\n');
+    expect(tool.description).toContain(
+      'wait_sub_sessions (taskIds: [taskId], timeoutMs: 0)',
     );
+    expect(tool.description).toContain(
+      'otherwise first check list_sub_sessions',
+    );
+    expect(tool.description).toContain('No match does not prove non-dispatch');
+    expect(tool.description).toContain('sessionId addresses a new follow-up');
   });
 
   it('rejects an unsafe model id at validation, matching the daemon boundary', () => {
@@ -622,10 +630,13 @@ describe('CreateSubSessionTool', () => {
     });
     controller.abort('cancelled while resolving');
 
-    await expect(Promise.race([execution, timeout])).resolves.toMatchObject({
+    const res = await Promise.race([execution, timeout]);
+    expect(res).toMatchObject({
       returnDisplay: 'Cancelled',
       interruptedBeforeCompletion: true,
     });
+    expect(res.llmContent).not.toContain('Dispatch outcome unknown');
+    expect(res.llmContent).not.toContain('list_sub_sessions');
     expect(spawner).not.toHaveBeenCalled();
   });
 
@@ -1066,8 +1077,10 @@ describe('CreateSubSessionTool', () => {
     const res = await tool
       .build({ prompt: 'do X' })
       .execute(new AbortController().signal);
+    expect(res.error?.message).toMatch(/^Prompt not sent\. /);
     expect(res.error?.message).toContain('qwen serve');
     expect(res.error?.message.match(/Prompt not sent\./g)).toHaveLength(1);
+    expect(res.llmContent).toBe(res.error?.message);
     expect(res.returnDisplay).toContain('daemon-only');
   });
 
@@ -1188,6 +1201,23 @@ describe('CreateSubSessionTool', () => {
     },
   );
 
+  it('prefers an explicit taskId for a timed-out fresh first turn', async () => {
+    const spawner = vi.fn(async () => ({
+      sessionId: 'sub-3',
+      taskId: 'sub-3:turn',
+      stopReason: 'timeout',
+    }));
+    const res = await new CreateSubSessionTool(makeConfig(spawner))
+      .build({ prompt: 'summarize' })
+      .execute(new AbortController().signal);
+
+    expect(res.llmContent).toContain('taskId: sub-3:turn');
+    expect(res.llmContent).toContain(
+      'wait_sub_sessions snapshot with {"taskIds":["sub-3:turn"],"timeoutMs":0}',
+    );
+    expect(res.llmContent).not.toContain('taskId: sub-3\n');
+  });
+
   it('first-turn: warns when the parent link is live-only (parentSessionPersisted:false)', async () => {
     // The daemon reported the parent lineage was NOT durably written — surface
     // the degraded link so the caller knows it won't survive a daemon restart.
@@ -1254,6 +1284,7 @@ describe('CreateSubSessionTool', () => {
     const res = await new CreateSubSessionTool(makeConfig(spawner))
       .build({ prompt: 'x', sessionId: 'kid' })
       .execute(new AbortController().signal);
+    expect(res.llmContent).toContain('taskId: kid:turn');
     expect(res.llmContent).toContain(
       'wait_sub_sessions snapshot with {"taskIds":["kid:turn"],"timeoutMs":0}',
     );
@@ -1328,6 +1359,25 @@ describe('CreateSubSessionTool', () => {
     // Nothing was created, so the message must not hedge.
     expect(res.llmContent).toMatch(/no sub-session was created/i);
     expect(res.llmContent).not.toMatch(/may already have been created/i);
+    expect(res.llmContent).not.toContain('Dispatch outcome unknown');
+    expect(res.llmContent).not.toContain('list_sub_sessions');
+    expect(res.interruptedBeforeCompletion).toBe(true);
+  });
+
+  it('does not add dispatch guidance to an already-cancelled follow-up', async () => {
+    const spawner = vi.fn(async () => ({ sessionId: 'kid' }));
+    const ac = new AbortController();
+    ac.abort();
+
+    const res = await new CreateSubSessionTool(makeConfig(spawner))
+      .build({ prompt: 'x', sessionId: 'kid' })
+      .execute(ac.signal);
+
+    expect(spawner).not.toHaveBeenCalled();
+    expect(res.llmContent).toContain('cancelled before sending the follow-up');
+    expect(res.llmContent).not.toContain('Dispatch outcome unknown');
+    expect(res.llmContent).not.toContain('list_sub_sessions');
+    expect(res.interruptedBeforeCompletion).toBe(true);
   });
 
   it('reports that a cancelled follow-up may already be queued', async () => {
@@ -1344,6 +1394,11 @@ describe('CreateSubSessionTool', () => {
       ),
       interruptedBeforeCompletion: true,
     });
+    const resolved = await result;
+    expect(resolved.llmContent).toContain(
+      'Dispatch outcome unknown. First use list_sub_sessions',
+    );
+    expect(resolved.llmContent).not.toContain('taskId: kid');
   });
 
   it('does not report cancellation when the spawn wins the race', async () => {
