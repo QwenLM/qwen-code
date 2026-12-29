@@ -453,7 +453,7 @@ test('stopping queued sends preserves in-flight delivery and result focus @smoke
   await expect(results.getByRole('button', { name: 'Dismiss' })).toBeFocused();
 });
 
-test('keeps focus in the results panel when the queue drains automatically', async ({
+test('keeps focus in the results panel when the queue drains automatically @smoke', async ({
   page,
 }, testInfo) => {
   const { panel } = await openOverview(page, testInfo);
@@ -486,6 +486,9 @@ test('keeps focus in the results panel when the queue drains automatically', asy
     await expect.poll(() => releases.length).toBe(4);
     await expect(results).toContainText('4 sending · 0 queued');
     await expect(results).toBeFocused();
+    await expect(
+      results.getByRole('button', { name: 'Dismiss' }),
+    ).toBeEnabled();
     while (releases.length > 0) releases.shift()!();
     await expect(results).toContainText('7 of 7 succeeded');
     await page.keyboard.press('Tab');
@@ -495,6 +498,77 @@ test('keeps focus in the results panel when the queue drains automatically', asy
   } finally {
     while (releases.length > 0) releases.shift()!();
   }
+});
+
+test('offline queue entries stay selected across a filtered manual retry', async ({
+  page,
+}, testInfo) => {
+  const { panel } = await openOverview(page, testInfo);
+  await panel.locator('[data-web-shell-overview-view="subSessions"]').click();
+  const local = panel.locator(
+    '[data-web-shell-subsession-row]:not([data-daemon-link]) [data-web-shell-subsession-select]',
+  );
+  await expect(local).toHaveCount(6);
+  const sends: string[] = [];
+  const held = Promise.withResolvers<void>();
+  await page.route('**/session/parent-alpha/sub-sessions', async (route) => {
+    const sessionId = route.request().postDataJSON().targetSessionId as string;
+    sends.push(sessionId);
+    await held.promise;
+    await route.fulfill({ status: 202, json: { sessionId } });
+  });
+  const submit = async (message: string) => {
+    await panel.locator('[data-web-shell-subsession-batch-follow-up]').click();
+    await page
+      .getByRole('textbox', { name: 'Follow-up message' })
+      .fill(message);
+    await page.getByTestId('subsessions-follow-up-confirm').click();
+  };
+  const results = panel.locator('[data-web-shell-subsession-batch-results]');
+  const offline = page.getByText(/You are currently offline/);
+  try {
+    for (const box of await local.all()) await box.click();
+    await submit('Check progress');
+    await expect.poll(() => sends.length).toBe(4);
+    await expect(results).toContainText('4 sending · 2 queued');
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+    await expect(offline).toBeVisible();
+  } finally {
+    held.resolve();
+  }
+  await expect(results).toContainText('4 of 6 succeeded');
+  await expect(
+    results.locator('[data-web-shell-subsession-batch-result="failure"]'),
+  ).toHaveCount(2);
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(offline).toBeHidden();
+  const checked = panel.locator(
+    '[data-web-shell-subsession-select][data-state="checked"]',
+  );
+  await expect(checked).toHaveCount(2);
+  const [retry, hidden] = await checked.evaluateAll((boxes) =>
+    boxes.map((box) => box.getAttribute('data-web-shell-subsession-select')!),
+  );
+  expect(sends).toHaveLength(4);
+  expect(sends).not.toContain(retry);
+  expect(sends).not.toContain(hidden);
+  const search = panel.getByRole('textbox', {
+    name: 'Search title, branch, PR or ID…',
+  });
+  await search.fill(retry!);
+  await expect(
+    panel.getByText('Clear all selections (1 hidden)'),
+  ).toBeVisible();
+  await submit('Retry just this one');
+  await expect(results).toContainText('1 of 1 succeeded');
+  await search.fill('');
+  await expect(checked).toHaveCount(1);
+  await expect(checked).toHaveAttribute(
+    'data-web-shell-subsession-select',
+    hidden!,
+  );
+  expect(sends).toHaveLength(5);
+  expect(sends[4]).toBe(retry);
 });
 
 test('older daemons without subSessions report task delivery as unknown', async ({

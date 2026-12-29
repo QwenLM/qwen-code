@@ -163,6 +163,8 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.selectRow': (v) =>
     `Select ${v?.['name'] ?? ''}`,
   'sessionsOverview.subSessions.selectAll': 'Select all visible sub-sessions',
+  'sessionsOverview.subSessions.clearAll': (v) =>
+    `Clear all selections (${v?.['count']} hidden)`,
   'sessionsOverview.subSessions.selectedCount': (v) =>
     `${v?.['count'] ?? 0} selected`,
   'sessionsOverview.subSessions.batchBarLabel': 'Sub-session batch actions',
@@ -614,6 +616,8 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.selectRow': (v) => `選択 ${v?.['name'] ?? ''}`,
   'sessionsOverview.subSessions.selectAll':
     '表示中のサブセッションをすべて選択',
+  'sessionsOverview.subSessions.clearAll': (v) =>
+    `すべての選択を解除（非表示の ${v?.['count']} 件を含む）`,
   'sessionsOverview.subSessions.selectedCount': (v) =>
     `${v?.['count'] ?? 0} 選択中`,
   'sessionsOverview.subSessions.batchBarLabel': 'サブセッションの一括操作',
@@ -1054,6 +1058,8 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.openUnavailable': '无法从这里打开该会话。',
   'sessionsOverview.subSessions.selectRow': (v) => `选择 ${v?.['name'] ?? ''}`,
   'sessionsOverview.subSessions.selectAll': '全选当前可见子会话',
+  'sessionsOverview.subSessions.clearAll': (v) =>
+    `取消全部勾选（含隐藏的 ${v?.['count']} 项）`,
   'sessionsOverview.subSessions.selectedCount': (v) =>
     `已选 ${v?.['count'] ?? 0} 项`,
   'sessionsOverview.subSessions.batchBarLabel': '子会话批量操作',
@@ -1474,6 +1480,8 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.openUnavailable': '無法從這裡開啟該工作階段。',
   'sessionsOverview.subSessions.selectRow': (v) => `選擇 ${v?.['name'] ?? ''}`,
   'sessionsOverview.subSessions.selectAll': '全選目前可見子工作階段',
+  'sessionsOverview.subSessions.clearAll': (v) =>
+    `取消全部勾選（含隱藏的 ${v?.['count']} 項）`,
   'sessionsOverview.subSessions.selectedCount': (v) =>
     `已選 ${v?.['count'] ?? 0} 項`,
   'sessionsOverview.subSessions.batchBarLabel': '子工作階段批次操作',
@@ -1909,6 +1917,8 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.selectRow': (v) =>
     `Выбрать ${v?.['name'] ?? ''}`,
   'sessionsOverview.subSessions.selectAll': 'Выбрать все видимые подсессии',
+  'sessionsOverview.subSessions.clearAll': (v) =>
+    `Снять всё выделение (скрыто ${v?.['count']})`,
   'sessionsOverview.subSessions.selectedCount': (v) =>
     `Выбрано: ${v?.['count'] ?? 0}`,
   'sessionsOverview.subSessions.batchBarLabel':
@@ -2357,6 +2367,8 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
     'لا يمكن فتح هذه الجلسة من هنا.',
   'sessionsOverview.subSessions.selectRow': (v) => `تحديد ${v?.['name'] ?? ''}`,
   'sessionsOverview.subSessions.selectAll': 'تحديد كل الجلسات الفرعية الظاهرة',
+  'sessionsOverview.subSessions.clearAll': (v) =>
+    `إلغاء تحديد الكل (بما في ذلك ${v?.['count']} مخفية)`,
   'sessionsOverview.subSessions.selectedCount': (v) =>
     `تم تحديد ${v?.['count'] ?? 0}`,
   'sessionsOverview.subSessions.batchBarLabel':

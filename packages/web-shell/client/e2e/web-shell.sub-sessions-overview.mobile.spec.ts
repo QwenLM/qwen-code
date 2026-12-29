@@ -116,7 +116,7 @@ test('sub-sessions overview is touch-usable and opens sessions in the side panel
   });
 });
 
-test('stopping queued follow-ups keeps in-flight sends on mobile', async ({
+test('stopping queued follow-ups keeps in-flight sends on mobile @smoke', async ({
   page,
 }, testInfo) => {
   const { panel } = await openOverviewOnMobile(page, testInfo);

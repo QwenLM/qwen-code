@@ -225,12 +225,38 @@ function setTextareaValue(textarea: HTMLTextAreaElement, value: string): void {
   textarea.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-function submitFollowUp(message: string) {
+function openFollowUp() {
   const trigger = '[data-web-shell-subsession-batch-follow-up]';
-  const confirm = '[data-testid="subsessions-follow-up-confirm"]';
   act(() => click(container!.querySelector(trigger)!));
-  act(() => setTextareaValue(document.querySelector('textarea')!, message));
+  return document.querySelector('textarea')!;
+}
+
+function submitFollowUp(message: string) {
+  const confirm = '[data-testid="subsessions-follow-up-confirm"]';
+  const textarea = openFollowUp();
+  act(() => setTextareaValue(textarea, message));
   act(() => click(document.querySelector(confirm)!));
+}
+
+function holdFollowUps(count: number) {
+  cardsState = Array.from({ length: count }, (_, i) =>
+    makeCard({
+      sessionId: `child-${i}`,
+      parentSessionId: 'parent-1',
+      workspaceCwd: '/ws/a',
+    }),
+  );
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const send = workspaceClient.sendToSubSession!;
+  send.mockImplementation(async (_caller, request) => {
+    await promise;
+    return { sessionId: request.targetSessionId };
+  });
+  renderOverview();
+  act(() =>
+    click(container!.querySelector('[data-web-shell-subsession-select-all]')!),
+  );
+  return { send, resolve };
 }
 
 function rows(): HTMLElement[] {
@@ -775,8 +801,8 @@ describe('SubSessionsOverview', () => {
     ).toEqual(['success', 'failure']);
     expect(items[0]!.textContent).toContain('Sent');
     expect(items[1]!.textContent).toContain('Invalid target');
-    expect(results.querySelector('.sr-only')?.textContent).toContain(
-      'Child One: Sent',
+    expect(results.querySelector('[role="status"]')?.textContent).not.toContain(
+      'Child One',
     );
     expect(results.querySelector('.sr-only')?.textContent).toContain(
       'Child Two: Failed: Invalid target',
@@ -791,7 +817,11 @@ describe('SubSessionsOverview', () => {
       'checked',
     );
     workspaceClient.sendToSubSession!.mockRejectedValueOnce(
-      new TypeError('offline'),
+      new DaemonHttpError(
+        409,
+        { code: 'sub_session_send_refused' },
+        'Open the destination worktree session before sending a follow-up.',
+      ),
     );
     submitFollowUp('Retry');
     await flushAsync();
@@ -804,7 +834,82 @@ describe('SubSessionsOverview', () => {
     expect(selectCheckbox('child-2').getAttribute('data-state')).toBe(
       'unchecked',
     );
-    expect(container!.textContent).toContain('Delivery unknown');
+    const unknown = container!.querySelector(
+      '[data-web-shell-subsession-batch-result="unknown"]',
+    );
+    expect(unknown?.textContent).toContain('Delivery unknown');
+    expect(unknown?.textContent).toContain('Open the destination worktree');
+  });
+
+  it('drops drafts and pending stop confirmations on caller changes', async () => {
+    renderOverview();
+    await flushAsync();
+    act(() => click(selectCheckbox('child-a1')));
+    const draft = openFollowUp();
+    act(() => setTextareaValue(draft, 'Private to the old caller'));
+    connectionState = { ...connectionState, sessionId: 'other' };
+    renderOverview();
+    expect(
+      document.querySelector('[data-testid="subsessions-follow-up-dialog"]'),
+    ).toBeNull();
+    act(() => click(selectCheckbox('child-a1')));
+    expect(openFollowUp().value).toBe('');
+    connectionState = { ...connectionState, sessionId: 'third' };
+    renderOverview();
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-web-shell-subsession-row-stop="child-a1"]',
+        )!,
+      ),
+    );
+    const stop = '[data-testid="subsessions-stop-dialog"]';
+    expect(document.querySelector(stop)).not.toBeNull();
+    connectionState = { ...connectionState, clientId: 'client-2' };
+    renderOverview();
+    expect(document.querySelector(stop)).toBeNull();
+    expect(workspaceClient.cancel).not.toHaveBeenCalled();
+    expect(workspaceClient.sendToSubSession).not.toHaveBeenCalled();
+  });
+
+  it('drops queued sends and late refreshes on unmount', async () => {
+    const { send, resolve } = holdFollowUps(6);
+    submitFollowUp('Unmount');
+    expect(send).toHaveBeenCalledTimes(4);
+    unmountOverview();
+    resolve();
+    await flushAsync();
+    expect(send).toHaveBeenCalledTimes(4);
+    expect(onRefreshCatalog).not.toHaveBeenCalled();
+    expect(onRefreshWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('can dismiss in-flight results without cancelling sends or reopening the panel', async () => {
+    const { send, resolve } = holdFollowUps(3);
+    submitFollowUp('In flight');
+    const selector = '[data-web-shell-subsession-batch-results]';
+    const dismiss = container!.querySelector(`${selector} button`);
+    expect(dismiss?.textContent).toBe('Dismiss');
+    act(() => click(dismiss!));
+    expect(container!.querySelector(selector)).toBeNull();
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(
+      'Sub-session batch actions',
+    );
+    resolve();
+    await flushAsync();
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(onRefreshWorkspace).toHaveBeenCalledExactlyOnceWith('/ws/a');
+    expect(onRefreshCatalog).toHaveBeenCalledTimes(1);
+    expect(container!.querySelector(selector)).toBeNull();
+    expect(selectCheckbox('child-0').getAttribute('data-state')).toBe(
+      'unchecked',
+    );
+    act(() => click(selectCheckbox('child-0')));
+    submitFollowUp('New batch');
+    await flushAsync();
+    expect(container!.querySelector(selector)?.textContent).toContain(
+      '1 of 1 succeeded',
+    );
   });
 
   it.each([
@@ -841,26 +946,7 @@ describe('SubSessionsOverview', () => {
   ])(
     'does not send queued items or apply late results after %s change',
     async (_name, change) => {
-      cardsState = Array.from({ length: 6 }, (_, i) =>
-        makeCard({
-          sessionId: `child-${i}`,
-          parentSessionId: 'parent-1',
-          workspaceCwd: '/ws/a',
-        }),
-      );
-      const { promise, resolve } = Promise.withResolvers<void>();
-      const send = workspaceClient.sendToSubSession!;
-      send.mockImplementation(async (_caller, request) => {
-        await promise;
-        return { sessionId: request.targetSessionId };
-      });
-      renderOverview();
-      await flushAsync();
-      act(() =>
-        click(
-          container!.querySelector('[data-web-shell-subsession-select-all]')!,
-        ),
-      );
+      const { send, resolve } = holdFollowUps(6);
       submitFollowUp('Check');
       expect(container!.textContent).toContain('4 sending · 2 queued');
       expect(send).toHaveBeenCalledTimes(4);
@@ -879,7 +965,9 @@ describe('SubSessionsOverview', () => {
       expect(container!.textContent).toContain('4 sending · 2 queued');
       searchQueryState = '';
       renderOverview();
-      act(() => click(selectCheckbox('child-0')));
+      expect(selectCheckbox('child-0').getAttribute('data-state')).toBe(
+        'checked',
+      );
       change();
       renderOverview();
       resolve();
@@ -889,6 +977,7 @@ describe('SubSessionsOverview', () => {
         'unchecked',
       );
       expect(onRefreshCatalog).not.toHaveBeenCalled();
+      expect(onRefreshWorkspace).not.toHaveBeenCalled();
       expect(
         container!.querySelector('[data-web-shell-subsession-batch-results]'),
       ).toBeNull();
@@ -896,34 +985,9 @@ describe('SubSessionsOverview', () => {
   );
 
   it('ignores a duplicate confirmation before React commits', async () => {
-    cardsState = Array.from({ length: 6 }, (_, i) =>
-      makeCard({
-        sessionId: `child-${i}`,
-        parentSessionId: 'parent-1',
-        workspaceCwd: '/ws/a',
-      }),
-    );
-    const { promise, resolve } = Promise.withResolvers<void>();
-    const send = workspaceClient.sendToSubSession!;
-    send.mockImplementation(async (_caller, request) => {
-      await promise;
-      return { sessionId: request.targetSessionId };
-    });
-    renderOverview();
-    await flushAsync();
-    act(() =>
-      click(
-        container!.querySelector('[data-web-shell-subsession-select-all]')!,
-      ),
-    );
-    act(() =>
-      click(
-        container!.querySelector(
-          '[data-web-shell-subsession-batch-follow-up]',
-        )!,
-      ),
-    );
-    act(() => setTextareaValue(document.querySelector('textarea')!, 'Check'));
+    const { send, resolve } = holdFollowUps(6);
+    const textarea = openFollowUp();
+    act(() => setTextareaValue(textarea, 'Check'));
     const confirm = document.querySelector(
       '[data-testid="subsessions-follow-up-confirm"]',
     )!;
@@ -940,46 +1004,23 @@ describe('SubSessionsOverview', () => {
   });
 
   it('restores focus when the queue and in-flight sends settle together', async () => {
-    cardsState = Array.from({ length: 5 }, (_, i) =>
-      makeCard({
-        sessionId: `child-${i}`,
-        parentSessionId: 'parent-1',
-        workspaceCwd: '/ws/a',
-      }),
-    );
-    const gates = Array.from({ length: 4 }, () =>
-      Promise.withResolvers<void>(),
-    );
-    let call = 0;
-    const send = workspaceClient.sendToSubSession!;
-    send.mockImplementation(async (_caller, request) => {
-      const index = call++;
-      if (index < 4) await gates[index]!.promise;
-      return { sessionId: request.targetSessionId };
-    });
-    renderOverview();
-    await flushAsync();
-    act(() =>
-      click(
-        container!.querySelector('[data-web-shell-subsession-select-all]')!,
-      ),
-    );
+    const { resolve } = holdFollowUps(5);
     submitFollowUp('Focus final');
     const results = container!.querySelector(
       '[data-web-shell-subsession-batch-results="followUp"]',
     )!;
     const stop = results.querySelector('button') as HTMLButtonElement;
     stop.focus();
-    act(() => {
-      for (const gate of gates) gate.resolve();
-    });
-    await flushAsync();
+    expect(document.activeElement).toBe(stop);
+    resolve();
     await flushAsync();
     expect(container!.textContent).toContain('5 of 5 succeeded');
-    const panel = container!.querySelector(
-      '[data-web-shell-subsession-batch-results="followUp"]',
-    )!;
-    expect(panel.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(results);
+    expect(results.getAttribute('role')).toBe('region');
+    expect(results.getAttribute('aria-label')).toBe('Batch results');
+    expect(results.querySelector('[role="status"]')?.textContent).toBe(
+      '5 of 5 succeeded',
+    );
   });
 
   it('clears hidden retained failures when select-all is unchecked', async () => {
@@ -1024,11 +1065,14 @@ describe('SubSessionsOverview', () => {
     );
     searchQueryState = 'child-1';
     renderOverview();
-    act(() =>
-      click(
-        container!.querySelector('[data-web-shell-subsession-select-all]')!,
-      ),
+    const selectAll = container!.querySelector(
+      '[data-web-shell-subsession-select-all]',
+    )!;
+    expect(selectAll.getAttribute('aria-label')).toBe(
+      'Clear all selections (1 hidden)',
     );
+    expect(selectAll.closest('label')?.textContent).toContain('1 hidden');
+    act(() => click(selectAll));
     searchQueryState = '';
     renderOverview();
     expect(selectCheckbox('child-1').getAttribute('data-state')).toBe(
@@ -1037,43 +1081,55 @@ describe('SubSessionsOverview', () => {
     expect(selectCheckbox('child-2').getAttribute('data-state')).toBe(
       'unchecked',
     );
+    act(() => click(selectCheckbox('child-1')));
+    searchQueryState = 'child-1';
+    renderOverview();
+    expect(selectCheckbox('child-1').getAttribute('data-state')).toBe(
+      'unchecked',
+    );
   });
 
-  it('keeps targets blocked by local offline guard selected and does not retry', async () => {
-    cardsState = Array.from({ length: 6 }, (_, i) =>
-      makeCard({
-        sessionId: `child-${i}`,
-        parentSessionId: 'parent-1',
-        workspaceCwd: '/ws/a',
-      }),
+  it('treats a rechecked failure as a new manual selection', async () => {
+    workspaceClient.sendToSubSession!.mockRejectedValueOnce(
+      new DaemonUnavailableError(),
     );
-    const gates = Array.from({ length: 4 }, () =>
-      Promise.withResolvers<void>(),
-    );
-    let call = 0;
-    const send = workspaceClient.sendToSubSession!;
-    send.mockImplementation(async (_caller, request) => {
-      const index = call++;
-      if (index < 4) {
-        await gates[index]!.promise;
-        return { sessionId: request.targetSessionId };
-      }
-      throw new DaemonUnavailableError();
-    });
     renderOverview();
     await flushAsync();
-    act(() =>
-      click(
-        container!.querySelector('[data-web-shell-subsession-select-all]')!,
-      ),
+    act(() => click(selectCheckbox('child-a1')));
+    submitFollowUp('Try once');
+    await flushAsync();
+    expect(selectCheckbox('child-a1').getAttribute('data-state')).toBe(
+      'checked',
     );
+    act(() => click(selectCheckbox('child-a1')));
+    act(() => click(selectCheckbox('child-a1')));
+    searchQueryState = 'child-a1';
+    renderOverview();
+    expect(selectCheckbox('child-a1').getAttribute('data-state')).toBe(
+      'unchecked',
+    );
+  });
+
+  it('retains offline rejections but not a lost response, without automatic retries', async () => {
+    const { send, resolve } = holdFollowUps(6);
+    send.mockRejectedValueOnce(new TypeError('Lost response'));
     submitFollowUp('Offline check');
     expect(send).toHaveBeenCalledTimes(4);
-    for (const gate of gates) gate.resolve();
-    await flushAsync();
+    send.mockRejectedValue(new DaemonUnavailableError());
+    resolve();
     await flushAsync();
     expect(send).toHaveBeenCalledTimes(6);
-    expect(container!.textContent).toContain('4 of 6 succeeded');
+    expect(container!.textContent).toContain('3 of 6 succeeded');
+    expect(
+      container!.querySelector(
+        '[data-web-shell-subsession-batch-result="unknown"]',
+      )?.textContent,
+    ).toContain('Lost response');
+    expect(
+      container!.querySelectorAll(
+        '[data-web-shell-subsession-batch-result="failure"]',
+      ),
+    ).toHaveLength(2);
     expect(selectCheckbox('child-0').getAttribute('data-state')).toBe(
       'unchecked',
     );

@@ -12,6 +12,10 @@ Snapshot eligible requests at confirmation. Up to 4 workers share a cursor; each
 
 Keep unambiguous pre-dispatch rejections selected for manual retry through the existing confirmation flow, including a failed linked-daemon capability check or a local daemon-unavailable guard. Clear successes, unsent and uncertain outcomes from the batch selection. HTTP 409 refusals can follow dispatch, so treat them, 5xx (except HTTP 501, returned before dispatch when no launcher exists), timeouts and transport failures as uncertain: show uncertainty and never replay automatically. Compare returned session IDs with the daemon's caller-UUID normalization. No persistent queue or server changes.
 
+Once the queue is empty, users can dismiss the results panel while requests are still in flight. Replies still update selection and refresh the catalog without reopening the panel. The completion announcement gives the success count and details only for targets that need attention.
+
+Retrying a filtered subset preserves other selected failures. Unchecking a row ends its retry selection. Unchecking the header clears all selections, with the number of hidden selections shown before clearing.
+
 ## Verification and open question
 
 Hold more than 4 sends, settle out of order, stop, then confirm again: only explicit failures should be selected for retry. Check teardown, touch and desktop controls, existing stop behavior and managed-host isolation. Confirm the parent reset key with B1 before integration.
