@@ -865,6 +865,7 @@ export interface WebShellFooterRenderInfo {
   tasks: readonly WebShellTaskInfo[];
   availableModes: readonly string[];
   availableModels: readonly WebShellModelInfo[];
+  /** Skills visible in the composer after applying `hiddenSlashCommands`. */
   skills: readonly WebShellSkillInfo[];
 
   onSelectMode: (mode: string) => void;

@@ -32376,7 +32376,7 @@ export function App({
                                   label: getModelDisplayName(m.label || m.id),
                                   contextWindow: m.contextWindow,
                                 }))}
-                              skills={composerSkills}
+                              skills={visibleSkills}
                               onSelectMode={handleSetMode}
                               onSelectModel={handleModelSelect}
                             />
@@ -32404,7 +32404,7 @@ export function App({
                                 label: getModelDisplayName(m.label || m.id),
                                 contextWindow: m.contextWindow,
                               }))}
-                            skills={composerSkills}
+                            skills={visibleSkills}
                             onSelectMode={handleSetMode}
                             onSelectModel={handleModelSelect}
                           />

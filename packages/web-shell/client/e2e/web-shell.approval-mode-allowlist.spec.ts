@@ -111,6 +111,15 @@ function modeRequests(daemon: MockDaemonController) {
   );
 }
 
+async function expectApprovalCommandInHelp(page: Page, count: 0 | 1) {
+  await submitLocalCommand(page, '/help');
+  await page.getByRole('button', { name: 'Built-in commands' }).click();
+  const rows = page.locator('article button');
+  await expect(rows.filter({ hasText: '/help' }).first()).toBeVisible();
+  await expect(rows.filter({ hasText: '/approval-mode' })).toHaveCount(count);
+  await page.keyboard.press('Escape');
+}
+
 async function expectCycle(
   page: Page,
   daemon: MockDaemonController,
@@ -180,6 +189,8 @@ test('empty host override disables selection and cycling but keeps /approval-mod
   ).toBeVisible();
   await expect(page.locator(dialogOptions)).toHaveCount(0);
   expect(modeRequests(daemon)).toHaveLength(0);
+  await page.keyboard.press('Escape');
+  await expectApprovalCommandInHelp(page, 1);
 });
 
 test('singleton current mode does not submit a redundant request', async ({
@@ -352,12 +363,7 @@ test('hides the approval command in the main composer, help and side tasks @smok
     sideTask: true,
   });
   await expectApprovalCommandHidden(page, page.locator('body'));
-  await submitLocalCommand(page, '/help');
-  await page.getByRole('button', { name: 'Built-in commands' }).click();
-  const rows = page.locator('article button');
-  await expect(rows.filter({ hasText: '/help' }).first()).toBeVisible();
-  await expect(rows.filter({ hasText: '/approval-mode' })).toHaveCount(0);
-  await page.keyboard.press('Escape');
+  await expectApprovalCommandInHelp(page, 0);
   await submitLocalCommand(page, '/btw side Check fixture behavior');
   await completeReplay(page, daemon, 'previous-session');
   await expectApprovalCommandHidden(page, page.getByTestId('chat-pane'));

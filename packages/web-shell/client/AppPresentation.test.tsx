@@ -32,6 +32,7 @@ import {
   type DaemonSettingDescriptor,
 } from '@qwen-code/sdk/daemon';
 import type { WebShellApi } from './App';
+import type { WebShellFooterRenderInfo } from './customization';
 
 import { type WebShellSidebarPrimaryNavItem } from './components/sidebar/WebShellSidebar';
 
@@ -2508,6 +2509,33 @@ describe('App view navigation shortcuts (#13175)', () => {
       terminal.remove();
     }
   });
+});
+
+describe('host footer skills', () => {
+  it.each([false, true])(
+    'updates visible skills when hiddenSlashCommands changes (mobile welcome middle: %s)',
+    async (mobileWelcomeFooterMiddle) => {
+      mockConnection.sessionId = undefined;
+      mockWorkspaceActions.loadSkillsStatus.mockResolvedValue({
+        skills: ['Deploy', 'review'].map((name) => ({ name, status: 'ok' })),
+      });
+      let footerSkills: string[] = [];
+      const renderFooter = ({ skills }: WebShellFooterRenderInfo) => {
+        footerSkills = skills.map((skill) => skill.name);
+        return null;
+      };
+      const props = { renderFooter, mobileWelcomeFooterMiddle };
+      const { rerender } = renderApp({
+        ...props,
+        hiddenSlashCommands: [' /DEPLOY '],
+      });
+      await flush();
+      expect(footerSkills).toEqual(['review']);
+      rerender(props);
+      await flush();
+      expect(footerSkills).toEqual(['Deploy', 'review']);
+    },
+  );
 });
 
 describe('approval mode allowlist', () => {
