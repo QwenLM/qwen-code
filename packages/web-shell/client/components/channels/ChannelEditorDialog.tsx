@@ -443,6 +443,7 @@ export function ChannelEditorDialog({
   const dismissedRef = useRef(false);
   /** The token draft as it stood before local gh auth overrode it. */
   const tokenBeforeLocalGh = useRef<ChannelSecretDraft | undefined>(undefined);
+  const scopeBeforeMultiSession = useRef<string | undefined>(undefined);
   const accessFields = descriptor.fields.filter(
     (field) =>
       SHARED_ACCESS_FIELD_KEYS.has(field.key) &&
@@ -485,6 +486,7 @@ export function ChannelEditorDialog({
     if (!open) return;
     dismissedRef.current = false;
     tokenBeforeLocalGh.current = undefined;
+    scopeBeforeMultiSession.current = undefined;
     const fresh = createChannelEditorDraft(descriptor, instance);
     setDraft(fresh);
     setSessionOpen(
@@ -894,12 +896,31 @@ export function ChannelEditorDialog({
     const value = draft.values[field.key];
     const error = errors[field.key];
     const update = (next: string | boolean) => {
+      let restoredScope: string | undefined;
+      if (field.key === 'multiSession') {
+        if (next === true) {
+          const currentScope = draft.values['sessionScope'];
+          scopeBeforeMultiSession.current =
+            currentScope !== 'user' &&
+            typeof currentScope === 'string' &&
+            currentScope
+              ? currentScope
+              : undefined;
+        } else if (
+          draft.values['sessionScope'] === 'user' &&
+          scopeBeforeMultiSession.current
+        ) {
+          restoredScope = scopeBeforeMultiSession.current;
+        }
+        if (next === false) scopeBeforeMultiSession.current = undefined;
+      }
       const nextValues = {
         ...draft.values,
         [field.key]: next,
         ...(field.key === 'multiSession' && next === true
           ? { sessionScope: 'user' }
           : {}),
+        ...(restoredScope ? { sessionScope: restoredScope } : {}),
       };
       refreshErrors({ values: nextValues });
       setDraft((current) => ({
@@ -910,6 +931,7 @@ export function ChannelEditorDialog({
           ...(field.key === 'multiSession' && next === true
             ? { sessionScope: 'user' }
             : {}),
+          ...(restoredScope ? { sessionScope: restoredScope } : {}),
         },
       }));
     };

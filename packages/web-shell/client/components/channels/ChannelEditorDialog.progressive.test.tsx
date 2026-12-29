@@ -397,6 +397,60 @@ it('blocks saving retained bound templates after delivery is disabled and restor
   );
 });
 
+it('restores the previous isolation when Named tasks is switched off', async () => {
+  const save = await render({
+    descriptor: {
+      type: 'github',
+      displayName: 'GitHub',
+      manageable: true,
+      fields: [
+        {
+          key: 'useLocalGh',
+          label: 'Use Local GitHub CLI Authentication',
+          kind: 'boolean',
+        },
+        {
+          key: 'sessionScope',
+          label: 'Conversation isolation',
+          kind: 'enum',
+          required: true,
+          default: 'chat_thread',
+          options: [
+            { value: 'chat_thread', label: 'By chat or thread' },
+            { value: 'user', label: 'By user' },
+          ],
+        },
+        {
+          key: 'multiSession',
+          label: 'Named tasks',
+          kind: 'boolean',
+          default: 'false',
+        },
+      ],
+    },
+  });
+  await fill('name', 'bot');
+  await act(async () => field('useLocalGh').click());
+  const advanced = button('Advanced settings');
+  await act(async () => advanced.click());
+  const named = field('multiSession');
+  await act(async () => named.click());
+  expect(
+    document
+      .querySelector('[role="radio"][value="user"]')
+      ?.getAttribute('data-state'),
+  ).toBe('checked');
+  await act(async () => named.click());
+  expect(
+    document
+      .querySelector('[role="radio"][value="chat_thread"]')
+      ?.getAttribute('data-state'),
+  ).toBe('checked');
+  await act(async () => button('Save').click());
+  expect(save).toHaveBeenCalledOnce();
+  expect(save.mock.calls[0][1].config.sessionScope).toBe('chat_thread');
+});
+
 it('clears the duplicate-name error when the instance name is edited', async () => {
   const save = await render({ existingNames: ['duplicate'] });
   await fill('name', 'duplicate');
