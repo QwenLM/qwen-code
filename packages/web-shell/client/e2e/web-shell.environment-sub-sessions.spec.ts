@@ -156,6 +156,11 @@ test('the environment panel keeps settled launches and names foreign ones', asyn
   // The settled launch has no composer chip; the panel is where it stays.
   await expect(panel).toContainText('Summarize the release notes');
   await expect(panel).toContainText('Completed');
+  await expect(
+    panel
+      .getByTestId('sub-session-fleet-row')
+      .filter({ hasText: 'Summarize the release notes' }),
+  ).toContainText('Ended');
   await expect(panel).toContainText('User input needed');
   await expect(panel).toContainText(
     'Waiting for approval · Latest turn started',
@@ -528,6 +533,9 @@ test('keeps task names visible and clear of status and acknowledge controls on n
   await chip.click();
   const list = page.getByTestId('composer-task-list');
   await expect(list).toBeVisible();
+  await expect(list).toContainText('Status unknown');
+  await expect(list).toContainText('Started');
+  await expect(list).not.toContainText('Ended');
 
   for (const width of [390, 360]) {
     await page.setViewportSize({ width, height: 844 });

@@ -460,6 +460,55 @@ describe('SubSessionFleetPanel', () => {
     expect(container.querySelector('time')).toBeNull();
   });
 
+  it('shows start time rather than ended for unknown and interrupted observations', () => {
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SubSessionFleetPanel
+            subSessions={[
+              makeTask('lost', {
+                status: 'failed',
+                lostContact: true,
+                startTime: 1000,
+                endTime: 2000,
+              }),
+              makeTask('interrupted', {
+                status: 'interrupted',
+                startTime: 1000,
+                endTime: 2000,
+              }),
+              makeTask('failed', {
+                status: 'failed',
+                startTime: 1000,
+                endTime: 2000,
+              }),
+              makeTask('done', {
+                status: 'completed',
+                startTime: 1000,
+                endTime: 2000,
+              }),
+            ]}
+            baseWorkspaceCwd="/work/qwen-code"
+          />
+        </I18nProvider>,
+      );
+    });
+    const rowText = (label: string) =>
+      Array.from(
+        container.querySelectorAll('[data-testid="sub-session-fleet-row"]'),
+      ).find((row) => row.textContent?.includes(label))?.textContent ?? '';
+    expect(rowText('Slice lost')).toContain('Status unknown');
+    expect(rowText('Slice lost')).toContain('Started');
+    expect(rowText('Slice lost')).not.toContain('Ended');
+    expect(rowText('Slice interrupted')).toContain('Interrupted');
+    expect(rowText('Slice interrupted')).toContain('Started');
+    expect(rowText('Slice interrupted')).not.toContain('Ended');
+    expect(rowText('Slice failed')).toContain('Failed');
+    expect(rowText('Slice failed')).toContain('Ended');
+    expect(rowText('Slice done')).toContain('Completed');
+    expect(rowText('Slice done')).toContain('Ended');
+  });
+
   it('localizes activity time labels in every shipped catalog', () => {
     for (const language of WEB_SHELL_LANGUAGES) {
       act(() => {

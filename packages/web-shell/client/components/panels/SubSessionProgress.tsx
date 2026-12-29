@@ -10,7 +10,7 @@ import type { SubSessionFleetEntry } from './sub-session-fleet-model';
 
 export function SubSessionProgress({ entry }: { entry: SubSessionFleetEntry }) {
   const { t } = useI18n();
-  const { task, lastTurnAt } = entry;
+  const { task, lastTurnAt, bucket } = entry;
   const running = task.status === 'running';
   const tracking = running ? task.trackingStatus : undefined;
   const notes = [
@@ -22,6 +22,8 @@ export function SubSessionProgress({ entry }: { entry: SubSessionFleetEntry }) {
   const now = Date.now();
   const ended =
     !running &&
+    bucket !== 'unknown' &&
+    bucket !== 'interrupted' &&
     task.endTime != null &&
     task.endTime >= task.startTime &&
     task.endTime <= now;
