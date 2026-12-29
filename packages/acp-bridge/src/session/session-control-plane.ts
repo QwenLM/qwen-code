@@ -5,6 +5,13 @@
  */
 
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  buildModelSwitchedEventData,
+  publishReasoningEffortUpdateFromResponse,
+  rememberAdvertisedSessionState,
+  resolveAdvertisedReasoningEffort,
+  type AdvertisedSessionState,
+} from './session-timeline-events.js';
 import { privateThreads } from './private-restricted-thread.js';
 import { createApprovalModeGuardTracker } from './approval-mode-guard.js';
 import { hydrateRestoredTitle } from './session-title-hydration.js';
@@ -852,7 +859,7 @@ interface ChannelInfo {
   userLanguageDelivery?: Promise<void>;
 }
 
-interface SessionEntry {
+interface SessionEntry extends AdvertisedSessionState {
   mcpAppCalls?: Map<string, { clientId: string; cancel: () => void }>;
   sessionId: string;
   workspaceCwd: string;
@@ -7562,7 +7569,10 @@ export function createSessionControlPlane(
     modelId: string,
     originatorClientId: string | undefined,
     subscriptionSignedOut?: boolean,
+    opts?: { reconciled?: boolean },
   ): void => {
+    const previousModelId = entry.currentModelId;
+    if (previousModelId === modelId && !subscriptionSignedOut) return;
     entry.currentModelId = modelId;
     entry.modelPublishGeneration++;
     // `EventBus.publish` never throws (a closed bus is a return-undefined
@@ -7572,11 +7582,14 @@ export function createSessionControlPlane(
     entry.events.publish({
       type: 'model_switched',
       ...(entry.activePromptId ? { promptId: entry.activePromptId } : {}),
-      data: {
+      data: buildModelSwitchedEventData({
         sessionId: entry.sessionId,
         modelId,
-        ...(subscriptionSignedOut ? { subscriptionSignedOut: true } : {}),
-      },
+        previousModelId,
+        modelsState: entry.advertisedModels,
+        reconciled: opts?.reconciled,
+        subscriptionSignedOut,
+      }),
       ...(originatorClientId ? { originatorClientId } : {}),
     });
   };
@@ -7695,6 +7708,9 @@ export function createSessionControlPlane(
         return;
       }
 
+      // A model switch can move the effective effort: refresh the cache.
+      rememberAdvertisedSessionState(entry, status?.state);
+
       if (target === 'model') {
         const actual = (
           status?.state?.models as { currentModelId?: string } | undefined
@@ -7707,7 +7723,9 @@ export function createSessionControlPlane(
           writeStderrLine(
             `[reconcile] session=${entry.sessionId} target=model action=corrected cached=${entry.currentModelId ?? '<unset>'} actual=${actual}`,
           );
-          publishModelSwitched(entry, actual, undefined);
+          publishModelSwitched(entry, actual, undefined, undefined, {
+            reconciled: true,
+          });
         }
       } else {
         const modes = status?.state?.modes as
@@ -8240,6 +8258,7 @@ export function createSessionControlPlane(
       entry.generatedUiReceiptKnown = true;
       entry.generatedUi = generatedUi;
     }
+    rememberAdvertisedSessionState(entry, resp);
     Object.assign(entry, extractAutomaticMemoryMeta(resp._meta));
     const model = resp.models?.currentModelId;
     if (typeof model === 'string' && model.length > 0) {
@@ -16319,8 +16338,11 @@ export function createSessionControlPlane(
       const normalized: SetSessionConfigOptionRequest = { ...req, sessionId };
       const transportClosed = getTransportClosedReject(entry);
       const isModelChange = normalized.configId === 'model';
+      const isReasoningEffortChange =
+        normalized.configId === 'reasoning_effort';
       const work = entry.modelChangeQueue.then(async () => {
         assertCurrentOwner();
+        const previousReasoningEffort = resolveAdvertisedReasoningEffort(entry);
         if (isModelChange) entry.modelRoundtripInFlight = true;
         try {
           const response = await statusCache.withInvalidation(
@@ -16337,14 +16359,17 @@ export function createSessionControlPlane(
               ),
           );
           assertCurrentOwner();
-          if (entry.restoreState) {
-            entry.restoreState.configOptions = response.configOptions;
-          }
+          rememberAdvertisedSessionState(entry, response);
           if (isModelChange) {
             const currentModel = modelIdFromConfigOptionResponse(response);
             if (currentModel) {
               publishModelSwitched(entry, currentModel, undefined);
             }
+          } else if (isReasoningEffortChange) {
+            publishReasoningEffortUpdateFromResponse(entry, response, {
+              previousEffort: previousReasoningEffort,
+              originatorClientId: context?.clientId,
+            });
           }
           return response;
         } finally {
