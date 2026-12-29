@@ -3337,6 +3337,7 @@ export function createSubSessionLauncher(
               let status: Exclude<OutgoingSubSessionStatus, 'running'> =
                 'failed';
               let result: string | undefined;
+              let lostContact = false;
               try {
                 const completion = await Promise.race([
                   awaitFirstTurn(
@@ -3356,6 +3357,9 @@ export function createSubSessionLauncher(
                 ]);
                 status = sentCompletionStatus(completion.stopReason);
                 result = completion.result;
+                lostContact =
+                  completion.stopReason === 'timeout' ||
+                  completion.stopReason === 'incomplete';
               } catch {
                 if (followSignal.aborted) status = 'cancelled';
               } finally {
@@ -3364,7 +3368,7 @@ export function createSubSessionLauncher(
                 listed.settled(
                   status,
                   result,
-                  undefined,
+                  lostContact,
                   captureDeliveryMetadata,
                 );
                 releaseListed();
@@ -4574,6 +4578,7 @@ export function createSubSessionLauncher(
       let linkedResult: string | undefined;
       let deliveredStatus: FinalStatus | undefined;
       let settledStatus: FinalStatus | undefined;
+      let settledLostContact = false;
       let firstTurnTimer: ReturnType<typeof setTimeout> | undefined;
       const unlistedRead = !sent && !record ? new AbortController() : undefined;
       const answer = (result: LaunchResult | Error) => {
@@ -4736,6 +4741,7 @@ export function createSubSessionLauncher(
               return;
             case 'settled':
               settledStatus = event.status;
+              settledLostContact = event.lostContact === true;
               return;
             default:
               return;
@@ -4750,7 +4756,11 @@ export function createSubSessionLauncher(
             const ended = `Daemon "${link.name}" ended the launch without a result.`;
             answer(new Error(ended));
             if (sent) deliver(undefined, ended);
-            record?.settled(settledStatus ?? 'failed', linkedResult);
+            record?.settled(
+              settledStatus ?? 'failed',
+              linkedResult,
+              settledLostContact,
+            );
           },
           (error: unknown) => {
             const message =

@@ -422,6 +422,29 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
     expect(snapshot).not.toHaveProperty('tasks.0.result');
   });
 
+  it('marks a linked first-turn observation timeout as lost contact', async () => {
+    const { url, streams } = await heldTarget();
+    const { launcherA } = linkedCaller(url);
+    const launch = launcherA.launch(launchInfo('first-turn'));
+    await vi.waitFor(() => expect(streams).toHaveLength(1));
+    streams[0]!.write(
+      'event: first_turn\ndata: {"result":"partial","stopReason":"timeout"}\n\n',
+    );
+    await expect(launch).resolves.toMatchObject({
+      result: 'partial',
+      stopReason: 'timeout',
+    });
+    streams[0]!.end(
+      'event: settled\ndata: {"status":"failed","lostContact":true}\n\n',
+    );
+    await vi.waitFor(() =>
+      expect(launcherA.listOutgoing('caller')[0]).toMatchObject({
+        status: 'failed',
+        lostContact: true,
+      }),
+    );
+  });
+
   it('wakes concurrent any/all waits on distinct changes after a timeout', async () => {
     const { url, streams } = await heldTarget();
     const { launcherA } = linkedCaller(url);
