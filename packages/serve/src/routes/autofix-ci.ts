@@ -46,7 +46,10 @@ import {
   sendGenerationClosedError,
   sendUntrustedWorkspaceResponse,
 } from '../workspace-route-runtime.js';
-import type { WorkspaceRegistry } from '../workspace-registry.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from '../workspace-registry.js';
 
 const NO_FOLLOW =
   typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
@@ -140,6 +143,7 @@ export interface AutofixCiRouteDeps {
   isWorkspaceTrusted?: () => boolean;
   captureGenerationAssertion?: () => (() => void) | undefined;
   runProbeImpl?: (options: ProbeOptions) => ReturnType<typeof runProbe>;
+  effectiveEnv?: Readonly<NodeJS.ProcessEnv>;
 }
 
 export interface WorkspaceQualifiedAutofixCiRouteDeps {
@@ -203,6 +207,7 @@ export async function readAutofixCiStatus(
   workspaceCwd: string,
   branchOverride?: string,
   assertGenerationOpen?: () => void,
+  effectiveEnv?: Readonly<NodeJS.ProcessEnv>,
 ): Promise<DaemonAutofixCiStatus> {
   assertGenerationOpen?.();
   const resolved = resolveRepoRootWithinWorkspace(workspaceCwd);
@@ -215,7 +220,11 @@ export async function readAutofixCiStatus(
           ? 'workspace-not-repo-root'
           : 'not-a-repository',
       health: 'unknown',
-      config: loadCiGuardConfig(resolved.root) as DaemonAutofixCiConfig,
+      config: loadCiGuardConfig(
+        resolved.root,
+        {},
+        effectiveEnv,
+      ) as DaemonAutofixCiConfig,
       lastProbe: null,
       openFixPrs: [],
       recentAttempts: [],
@@ -227,6 +236,7 @@ export async function readAutofixCiStatus(
     const result = await runStatus({
       cwd: workspaceRoot,
       branch: branchOverride,
+      env: effectiveEnv,
     });
     assertGenerationOpen?.();
     return {
@@ -287,7 +297,11 @@ export async function readAutofixCiStatus(
         available: false,
         reason: 'unconfigured-remote',
         health: 'unknown',
-        config: loadCiGuardConfig(workspaceRoot) as DaemonAutofixCiConfig,
+        config: loadCiGuardConfig(
+          workspaceRoot,
+          {},
+          effectiveEnv,
+        ) as DaemonAutofixCiConfig,
         lastProbe: null,
         openFixPrs: [],
         recentAttempts: [],
@@ -410,6 +424,7 @@ async function handleGetStatus(
   res: Response,
   workspaceCwd: string,
   assertGenerationOpen?: () => void,
+  effectiveEnv?: Readonly<NodeJS.ProcessEnv>,
 ): Promise<void> {
   const branch =
     typeof req.query['branch'] === 'string' && req.query['branch'].trim()
@@ -427,6 +442,7 @@ async function handleGetStatus(
       workspaceCwd,
       branch,
       assertGenerationOpen,
+      effectiveEnv,
     );
     res.status(200).json(status);
   } catch (err) {
@@ -451,6 +467,7 @@ async function handlePostProbe(
   workspaceCwd: string,
   runProbeImpl: (options: ProbeOptions) => ReturnType<typeof runProbe>,
   assertGenerationOpen?: () => void,
+  effectiveEnv?: Readonly<NodeJS.ProcessEnv>,
 ): Promise<void> {
   const parsed = probeRequestSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
@@ -476,12 +493,14 @@ async function handlePostProbe(
       branch: parsed.data.branch,
       applyRerun: parsed.data.applyRerun,
       force: parsed.data.force,
+      env: effectiveEnv,
     });
     assertGenerationOpen?.();
     const status = await readAutofixCiStatus(
       workspaceCwd,
       probe.branch,
       assertGenerationOpen,
+      effectiveEnv,
     );
     const payload: DaemonAutofixCiProbeResponse = {
       v: 1,
@@ -542,6 +561,7 @@ async function handlePutConfig(
   res: Response,
   workspaceCwd: string,
   assertGenerationOpen?: () => void,
+  effectiveEnv?: Readonly<NodeJS.ProcessEnv>,
 ): Promise<void> {
   const parsed = configPatchSchema.safeParse(req.body ?? {});
   if (!parsed.success) {
@@ -568,7 +588,10 @@ async function handlePutConfig(
             : 'Workspace directory is a subdirectory of a Git repository; refusing to write settings outside the workspace root.',
       );
     }
-    if (parsed.data.enabled === true && isOperatorCiGuardEnabledLockedOff()) {
+    if (
+      parsed.data.enabled === true &&
+      isOperatorCiGuardEnabledLockedOff(effectiveEnv)
+    ) {
       res.status(409).json({
         code: 'operator_policy_locked',
         error:
@@ -581,6 +604,7 @@ async function handlePutConfig(
       workspaceCwd,
       undefined,
       assertGenerationOpen,
+      effectiveEnv,
     );
     res.status(200).json(status);
   } catch (err) {
@@ -621,6 +645,7 @@ export function registerAutofixCiRoutes(
       res,
       deps.boundWorkspace,
       deps.captureGenerationAssertion?.(),
+      deps.effectiveEnv,
     );
   });
 
@@ -638,6 +663,7 @@ export function registerAutofixCiRoutes(
         deps.boundWorkspace,
         probeFn,
         deps.captureGenerationAssertion?.(),
+        deps.effectiveEnv,
       );
     },
   );
@@ -655,6 +681,7 @@ export function registerAutofixCiRoutes(
         res,
         deps.boundWorkspace,
         deps.captureGenerationAssertion?.(),
+        deps.effectiveEnv,
       );
     },
   );
@@ -667,6 +694,25 @@ export function registerAutofixCiRoutes(
  * - `POST /workspaces/:workspace/autofix-ci/probe`
  * - `PUT /workspaces/:workspace/autofix-ci/config`
  */
+function runtimeOverlayEffectiveEnv(
+  runtime: WorkspaceRuntime,
+): { ok: true; env?: Readonly<NodeJS.ProcessEnv> } | { ok: false } {
+  if (runtime.env?.effectiveEnv) {
+    return { ok: true, env: runtime.env.effectiveEnv };
+  }
+  if (runtime.env?.mode === 'runtime-overlay') {
+    return { ok: false };
+  }
+  return { ok: true };
+}
+
+function sendRuntimeEnvUnavailable(res: Response): void {
+  res.status(422).json({
+    code: 'workspace_runtime_env_unavailable',
+    error: 'Workspace runtime environment overlay is unavailable.',
+  });
+}
+
 export function registerWorkspaceQualifiedAutofixCiRoutes(
   app: Application,
   deps: WorkspaceQualifiedAutofixCiRouteDeps,
@@ -681,8 +727,17 @@ export function registerWorkspaceQualifiedAutofixCiRoutes(
     );
     if (!runtime) return;
     if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
-    await handleGetStatus(req, res, runtime.workspaceCwd, () =>
-      runtime.generationGuard?.assertOpen(),
+    const envResult = runtimeOverlayEffectiveEnv(runtime);
+    if (!envResult.ok) {
+      sendRuntimeEnvUnavailable(res);
+      return;
+    }
+    await handleGetStatus(
+      req,
+      res,
+      runtime.workspaceCwd,
+      () => runtime.generationGuard?.assertOpen(),
+      envResult.env,
     );
   });
 
@@ -697,8 +752,18 @@ export function registerWorkspaceQualifiedAutofixCiRoutes(
       );
       if (!runtime) return;
       if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
-      await handlePostProbe(req, res, runtime.workspaceCwd, probeFn, () =>
-        runtime.generationGuard?.assertOpen(),
+      const envResult = runtimeOverlayEffectiveEnv(runtime);
+      if (!envResult.ok) {
+        sendRuntimeEnvUnavailable(res);
+        return;
+      }
+      await handlePostProbe(
+        req,
+        res,
+        runtime.workspaceCwd,
+        probeFn,
+        () => runtime.generationGuard?.assertOpen(),
+        envResult.env,
       );
     },
   );
@@ -714,8 +779,17 @@ export function registerWorkspaceQualifiedAutofixCiRoutes(
       );
       if (!runtime) return;
       if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
-      await handlePutConfig(req, res, runtime.workspaceCwd, () =>
-        runtime.generationGuard?.assertOpen(),
+      const envResult = runtimeOverlayEffectiveEnv(runtime);
+      if (!envResult.ok) {
+        sendRuntimeEnvUnavailable(res);
+        return;
+      }
+      await handlePutConfig(
+        req,
+        res,
+        runtime.workspaceCwd,
+        () => runtime.generationGuard?.assertOpen(),
+        envResult.env,
       );
     },
   );

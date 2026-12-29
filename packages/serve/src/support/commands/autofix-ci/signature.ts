@@ -358,17 +358,16 @@ const MARKER_GLOBAL_RE =
   /<!--\s*qwen-autofix-ci:(v\d+)\s+branch=([^\s>]+)\s+sig=([0-9a-f]{8,16})(?:\s+run=(\d+))?(?:\s+wf=([^\s>]+))?(?:\s+wfid=(\d+))?\s*-->/gi;
 
 export function stripAutofixCiMarkers(text: string): string {
-  const lower = text.toLowerCase();
   const marker = 'qwen-autofix-ci';
   let out = '';
   let lastOut = 0;
   let i = 0;
   while (i < text.length) {
-    const start = lower.indexOf('<!--', i);
+    const start = text.indexOf('<!--', i);
     if (start < 0) break;
-    const newline = lower.indexOf('\n', start + 4);
+    const newline = text.indexOf('\n', start + 4);
     const lineEnd = newline < 0 ? text.length : newline;
-    const gt = lower.indexOf('>', start + 4);
+    const gt = text.indexOf('>', start + 4);
     if (gt < 0) break;
     if (gt >= lineEnd) {
       i = lineEnd + 1;
@@ -378,7 +377,10 @@ export function stripAutofixCiMarkers(text: string): string {
       gt >= start + 6 &&
       text[gt - 2] === '-' &&
       text[gt - 1] === '-' &&
-      lower.slice(start + 4, gt - 2).includes(marker)
+      text
+        .slice(start + 4, gt - 2)
+        .toLowerCase()
+        .includes(marker)
     ) {
       out += text.slice(lastOut, start);
       lastOut = gt + 1;
@@ -517,18 +519,11 @@ export function matchGlobPath(filePath: string, pattern: string): boolean {
 
 const UNDER_TEST_DIR_RE = /(?:^|\/)(?:__tests__|tests?|specs?)\//i;
 const JS_TS_EXT_RE = /\.[cm]?[jt]sx?$/i;
-const JS_TS_STRONG_TEST_FILE_RE =
-  /(?:^|\/)(?:test\.[cm]?[jt]sx?|[^/]+\.(?:test|spec)\.[cm]?[jt]sx?)$/i;
 const JS_TS_TEST_FILE_RE =
   /(?:^|\/)(?:test\.[cm]?[jt]sx?|test-[^/]+\.[cm]?[jt]sx?|[^/]+[-_]test\.[cm]?[jt]sx?|[^/]+\.(?:test|spec)\.[cm]?[jt]sx?)$/i;
 const isJsTsTestFile = (file: string): boolean =>
   JS_TS_EXT_RE.test(file) &&
   (JS_TS_TEST_FILE_RE.test(file) || UNDER_TEST_DIR_RE.test(file));
-const isStrongJsTsTestFile = (file: string): boolean =>
-  JS_TS_EXT_RE.test(file) &&
-  (JS_TS_STRONG_TEST_FILE_RE.test(file) || UNDER_TEST_DIR_RE.test(file));
-const TEST_ROOT_CALL_RE =
-  /(?:^|[^.\w$])(?:it|test|describe|suite)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/;
 
 const BRACKET_SKIP_KEYS = new Set(['skip', 'todo', 'skipIf', 'runIf', 'fixme']);
 const REGEX_START_PREV_RE =
@@ -848,12 +843,7 @@ const JS_SKIP_ASSIGN_RE =
   /(?:^|[;\s{])(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf|fixme)['"`]?\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!\{[^;{}]*\})(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|void\s+0\b|NaN\b|!\s*1|[+-]?(?:0(?:[xX]0[0_]*|[bB]0[0_]*|[oO]0[0_]*|[0_]*[0_])?(?:\.0[0_]*)?(?:[eE][+-]?0[0_]*)?n?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^&|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
 
 const JS_SKIP_BARE_ASSIGN_RE =
-  /(?:^|[;\s{])(?:(?:const|let|var)\s+)?(?:skip|todo|skipIf|runIf|fixme)\b\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!\{[^;{}]*\})(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|void\s+0\b|NaN\b|!\s*1|[+-]?(?:0(?:[xX]0[0_]*|[bB]0[0_]*|[oO]0[0_]*|[0_]*[0_])?(?:\.0[0_]*)?(?:[eE][+-]?0[0_]*)?n?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^&|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
-
-const JS_SKIP_BARE_NUMERIC_ASSIGN_RE =
-  /(?:^|[;\s{])(?:(?:const|let|var)\s+)?(?:skip|todo|skipIf|runIf|fixme)\b\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*[+-]?(?:\d|\.\d)/;
-const isBareNumericSkipAssignment = (line: string): boolean =>
-  JS_SKIP_BARE_NUMERIC_ASSIGN_RE.test(line);
+  /(?:^|[;\s{])(?:(?:const|let|var)\s+)?(?:skip|todo|skipIf|runIf|fixme)\b\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?:true\b|!0\b|!!|['"`][^'"`]+['"`]|(?!(?:false|null|undefined|NaN)\b)[A-Za-z_$][\w$]*(?!\s*[.([]))\s*(?:[,;}\])]|$)/;
 
 const PENDING_TEST_ROOT_RE =
   /(?:^|[;\s{(=!:,&?>)[\]}])(?:it|test|describe|suite)(?:\s*\??\.\s*(?:concurrent|sequential|describe))*\s*\??\.?\s*$/;
@@ -3098,21 +3088,21 @@ const ADDED_SKIP_PATTERNS: ReadonlyArray<{
   },
   {
     label: 'pytest_skip',
-    re: /(?:^|[;\s:])(?:@pytest\.mark\.skip(?:if)?\b|@unittest\.skip(?:If|Unless)?\b|pytest\.skip\s*\()/,
+    re: /(?:^|[;\s:])(?:@pytest\.mark\.skip(?:if)?\b|@unittest\.skip(?:If|Unless)?\b|pytest\.skip\s*\(|self\.skipTest\s*\(|unittest\.SkipTest\b)/,
     matchesFile: (file) =>
       /(?:^|\/)test_[^/]+\.py$|_test\.py$/i.test(file) ||
       (/\.py$/i.test(file) && UNDER_TEST_DIR_RE.test(file)),
   },
   {
     label: 'junit_disabled',
-    re: /(?:^|\s)@(?:Disabled|DisabledIf|Ignore)\b/,
+    re: /(?:^|\s)@(?:[A-Za-z_$][\w$]*\.)*(?:Disabled|DisabledIf|Ignore)\b/,
     matchesFile: (file) =>
       /(?:Tests?|Spec)\.(?:java|kt|kts|scala)$/.test(file) ||
       /(?:^|\/)src\/test\//.test(file),
   },
   {
     label: 'rust_ignore',
-    re: /(?:^|[\s\]])#\[(?:[^\]\n]*,\s*)?ignore(?:\s*=|\s*[,\]])/,
+    re: /(?:^|[\s\]])#\[(?:[^\]\n]*,\s*)?ignore(?:\s*=|\s*[),\]]|\s*$)/,
     matchesFile: (file) => file.endsWith('.rs'),
   },
   {
@@ -3192,8 +3182,6 @@ function detectJsTestSkipsInSource(
   let pendingAliasReceiver: string | null = null;
   let pendingAliasDot = false;
   const lines = prepareSourceLines(source, testRootAliases);
-  const sourceHasTestRootContext =
-    testRootAliases.size > 0 || TEST_ROOT_CALL_RE.test(source);
   for (
     let idx = 0;
     idx < lines.length &&
@@ -3856,15 +3844,6 @@ function detectJsTestSkipsInSource(
             continue;
           }
         }
-        if (
-          re === JS_SKIP_BARE_ASSIGN_RE &&
-          isBareNumericSkipAssignment(sanitized) &&
-          !isStrongJsTsTestFile(file) &&
-          !sourceHasTestRootContext &&
-          !TEST_ROOT_CALL_RE.test(sanitized)
-        ) {
-          continue;
-        }
         if (addedSkipPatternMatches(re, sanitized)) hits.add(label);
       }
     }
@@ -3884,7 +3863,6 @@ export function detectAddedTestSkips(
   // `undefined` means a headerless diff (callers may pass a hunk alone);
   // once a `+++` file header is seen, non-test files are skipped per language.
   let currentFile: string | null | undefined = undefined;
-  let fileHasTestRootContext = false;
   let inHunk = false;
   let expectPlusHeader = false;
   let lineNumber = 1;
@@ -4031,7 +4009,6 @@ export function detectAddedTestSkips(
     if (line.startsWith('diff --git ')) {
       flushDiffAst();
       flushSourceFile();
-      fileHasTestRootContext = false;
       inHunk = false;
       expectPlusHeader = false;
       resetLineState();
@@ -4061,7 +4038,6 @@ export function detectAddedTestSkips(
       }
       flushDiffAst();
       flushSourceFile();
-      fileHasTestRootContext = false;
       currentFile =
         raw === '/dev/null' ? null : raw.replace(/^b\//, '') || null;
       if (options.readSource && currentFile && isJsTsTestFile(currentFile)) {
@@ -4127,9 +4103,6 @@ export function detectAddedTestSkips(
         testRootAliases,
         jsBraceDepth,
       );
-      if (TEST_ROOT_CALL_RE.test(sanitized)) {
-        fileHasTestRootContext = true;
-      }
     }
     inJsTemplate = isJsTs && sanitizedState.inTemplate;
     jsTemplateBraceDepths = isJsTs ? sanitizedState.templateBraceDepths : [];
@@ -4769,17 +4742,6 @@ export function detectAddedTestSkips(
             continue;
           }
         }
-        if (
-          re === JS_SKIP_BARE_ASSIGN_RE &&
-          isBareNumericSkipAssignment(sanitized) &&
-          currentFile !== undefined &&
-          !isStrongJsTsTestFile(currentFile) &&
-          !fileHasTestRootContext &&
-          !TEST_ROOT_CALL_RE.test(sanitized) &&
-          testRootAliases.size === 0
-        ) {
-          continue;
-        }
         if (addedSkipPatternMatches(re, sanitized)) {
           hits.add(label);
         }
@@ -4793,6 +4755,83 @@ export function detectAddedTestSkips(
   flushDiffAst();
   flushSourceFile();
   return [...hits];
+}
+
+function isTestSourceFile(file: string): boolean {
+  return (
+    JS_TS_TEST_FILE_RE.test(file) ||
+    /(?:^|\/)test_[^/]+\.py$|_test\.py$/i.test(file) ||
+    /_test\.go$/.test(file) ||
+    /(?:Tests?|Spec)\.(?:java|kt|kts|scala)$/.test(file) ||
+    (UNDER_TEST_DIR_RE.test(file) &&
+      /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|kts|scala)$/i.test(file))
+  );
+}
+
+function detectRemovedTests(patch: string): string | null {
+  const testRegistrationRe =
+    /(?:^|[^\w$])(?:x(?:it|test|describe)|it|test|describe|suite)\s*(?:\.\s*(?:only|skip|each|concurrent|sequential|todo|fixme|skipIf|runIf))?\s*(?:\(|`|<)|^\s*(?:async\s+)?def\s+test_|#\[\s*test\s*\]|@(?:Test|org\.junit\.[^\s]*|kotlin\.test\.Ignore)\b|\bfunc\s+Test[A-Z_\w]*\s*\(/;
+  const assertionRe =
+    /\bexpect\s*\(|\.assert[A-Za-z_]*\s*\(|\bassert(?:_eq|_ne)?!?\s*\(|\bassert\s+[^=\n]|\bt\.(?:Error|Fatal|Fatalf|Errorf)\s*\(/;
+  const stats = new Map<
+    string,
+    {
+      removed: number;
+      added: number;
+      removedAsserts: number;
+      addedAsserts: number;
+    }
+  >();
+  let oldPath: string | null = null;
+  let currentFile: string | null = null;
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('--- ')) {
+      oldPath = line.startsWith('--- a/') ? line.slice(6) : null;
+      continue;
+    }
+    if (line.startsWith('+++ ')) {
+      if (line === '+++ /dev/null') {
+        if (oldPath && isTestSourceFile(oldPath)) {
+          return `deletes test file ${oldPath}`;
+        }
+        currentFile = null;
+      } else if (line.startsWith('+++ b/')) {
+        currentFile = line.slice(6);
+      } else {
+        currentFile = null;
+      }
+      continue;
+    }
+    if (!currentFile || !isTestSourceFile(currentFile)) continue;
+    if (line.startsWith('-') && !line.startsWith('---')) {
+      const body = line.slice(1);
+      let entry = stats.get(currentFile);
+      if (!entry) {
+        entry = { removed: 0, added: 0, removedAsserts: 0, addedAsserts: 0 };
+        stats.set(currentFile, entry);
+      }
+      if (testRegistrationRe.test(body)) entry.removed++;
+      if (assertionRe.test(body)) entry.removedAsserts++;
+    } else if (line.startsWith('+') && !line.startsWith('+++')) {
+      const body = line.slice(1);
+      let entry = stats.get(currentFile);
+      if (!entry) {
+        entry = { removed: 0, added: 0, removedAsserts: 0, addedAsserts: 0 };
+        stats.set(currentFile, entry);
+      }
+      if (testRegistrationRe.test(body)) entry.added++;
+      if (assertionRe.test(body)) entry.addedAsserts++;
+    }
+  }
+  for (const [file, entry] of stats) {
+    if (entry.removed > entry.added) {
+      return `removes test registration(s) in ${file}`;
+    }
+    if (entry.removedAsserts > entry.addedAsserts) {
+      return `removes assertion(s) in ${file}`;
+    }
+  }
+  return null;
 }
 
 export function evaluateDiffGuardrails(
@@ -4842,6 +4881,26 @@ export function evaluateDiffGuardrails(
         code: 'test_skip_detected',
         message: `Refusing to publish fix that adds skipped/disabled tests (${skips.join(', ')})`,
       };
+    }
+    const removedTests = detectRemovedTests(input.patch);
+    if (removedTests) {
+      return {
+        ok: false,
+        code: 'test_skip_detected',
+        message: `Refusing to publish fix that weakens tests (${removedTests})`,
+      };
+    }
+    if (input.readSource) {
+      for (const file of input.files) {
+        if (!isJsTsTestFile(file)) continue;
+        if (input.readSource(file) === null) {
+          return {
+            ok: false,
+            code: 'test_skip_detected',
+            message: `Refusing to publish fix: could not read JS/TS test file ${file} for skip analysis`,
+          };
+        }
+      }
     }
   }
   return { ok: true };

@@ -20,7 +20,24 @@ import {
 import { dirname, join } from 'node:path';
 import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
-import { git, gitOpt, refExists, releaseWorktree } from '../review/lib/git.js';
+import {
+  git as reviewGit,
+  gitOpt as reviewGitOpt,
+  refExists,
+  releaseWorktree,
+} from '../review/lib/git.js';
+
+const HARDENED_CLEANUP_GIT_ARGS = [
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'core.hooksPath=/dev/null',
+] as const;
+
+const gitOpt = (...args: string[]) =>
+  reviewGitOpt(...HARDENED_CLEANUP_GIT_ARGS, ...args);
+const git = (...args: string[]) =>
+  reviewGit(...HARDENED_CLEANUP_GIT_ARGS, ...args);
 import {
   assertOwnedBySession,
   autofixPrPaths,

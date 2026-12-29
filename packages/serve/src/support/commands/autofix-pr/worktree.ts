@@ -17,7 +17,26 @@ import {
   resolve,
   sep,
 } from 'node:path';
-import { GIT_TIMEOUT_MS, gitOpt, gitProbe, gitRaw } from '../review/lib/git.js';
+import {
+  GIT_TIMEOUT_MS,
+  gitOpt as reviewGitOpt,
+  gitProbe as reviewGitProbe,
+  gitRaw as reviewGitRaw,
+} from '../review/lib/git.js';
+
+const HARDENED_WORKTREE_GIT_ARGS = [
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'core.hooksPath=/dev/null',
+] as const;
+
+const gitOpt = (...args: string[]) =>
+  reviewGitOpt(...HARDENED_WORKTREE_GIT_ARGS, ...args);
+const gitRaw = (...args: string[]) =>
+  reviewGitRaw(...HARDENED_WORKTREE_GIT_ARGS, ...args);
+const gitProbe = (...args: string[]) =>
+  reviewGitProbe(...HARDENED_WORKTREE_GIT_ARGS, ...args);
 import { shellQuotePath } from '../review/lib/shell-quote.js';
 import { redirectedAncestor } from '../review/lib/review-mount.js';
 import { sanitizedGitEnv } from '../review/lib/sanitized-git-env.js';
@@ -175,7 +194,7 @@ export function untrustedSubmodules(
  * all. Any other reading could pass a path git resolves elsewhere, inside
  * the worktree.
  */
-function gitfilePointer(text: string): string | { refused: string } {
+export function gitfilePointer(text: string): string | { refused: string } {
   if (!text.startsWith('gitdir: ')) {
     return { refused: 'is not a gitfile git reads' };
   }
@@ -191,7 +210,7 @@ function gitfilePointer(text: string): string | { refused: string } {
  * after the link it follows. A lexical resolve() reads `link/..`
  * differently, so the joined string goes to the native realpath as is.
  */
-function asGitNames(base: string, named: string): string {
+export function asGitNames(base: string, named: string): string {
   return realpathSync.native(
     isAbsolute(named) ? named : `${base}${sep}${named}`,
   );
@@ -563,7 +582,7 @@ export function networkGitEnv(): NodeJS.ProcessEnv {
 
 /** Runs a git command that reaches a remote; throws when it fails. */
 export function networkGit(args: string[], timeoutMs = GIT_TIMEOUT_MS): string {
-  return execFileSync('git', args, {
+  return execFileSync('git', [...HARDENED_WORKTREE_GIT_ARGS, ...args], {
     encoding: 'utf8',
     timeout: timeoutMs,
     stdio: ['ignore', 'pipe', 'pipe'],

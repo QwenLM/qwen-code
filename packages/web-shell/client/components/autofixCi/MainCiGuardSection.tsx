@@ -36,6 +36,9 @@ interface Copy {
   checking: string;
   settings: string;
   unavailable: string;
+  unavailableNotRepo: string;
+  unavailableNotRepoRoot: string;
+  unavailableNoRemote: string;
   modeLabel: string;
   strategyLabel: string;
   intervalLabel: string;
@@ -57,6 +60,10 @@ const EN_COPY: Copy = {
   checking: 'Checking…',
   settings: 'Settings',
   unavailable: 'No GitHub repository detected in this workspace',
+  unavailableNotRepo: 'This workspace is not a GitHub repository',
+  unavailableNotRepoRoot:
+    'Open the repository or worktree root to use the CI guard',
+  unavailableNoRemote: 'No GitHub remote is configured for this repository',
   modeLabel: 'Mode',
   strategyLabel: 'Strategy',
   intervalLabel: 'Interval (min)',
@@ -92,6 +99,9 @@ const ZH_COPY: Copy = {
   checking: '检查中…',
   settings: '配置',
   unavailable: '当前工作区未检测到 GitHub 仓库',
+  unavailableNotRepo: '当前工作区不是 GitHub 仓库',
+  unavailableNotRepoRoot: '请打开仓库或 worktree 根目录以使用 CI 守护',
+  unavailableNoRemote: '此仓库未配置 GitHub remote',
   modeLabel: '模式',
   strategyLabel: '策略',
   intervalLabel: '间隔（分）',
@@ -127,6 +137,9 @@ const ZH_TW_COPY: Copy = {
   checking: '檢查中…',
   settings: '設定',
   unavailable: '目前工作區未偵測到 GitHub 儲存庫',
+  unavailableNotRepo: '目前工作區不是 GitHub 儲存庫',
+  unavailableNotRepoRoot: '請開啟儲存庫或 worktree 根目錄以使用 CI 守護',
+  unavailableNoRemote: '此儲存庫未設定 GitHub remote',
   modeLabel: '模式',
   strategyLabel: '策略',
   intervalLabel: '間隔（分）',
@@ -162,6 +175,10 @@ const JA_COPY: Copy = {
   checking: '確認中…',
   settings: '設定',
   unavailable: 'このワークスペースに GitHub リポジトリが見つかりません',
+  unavailableNotRepo: 'このワークスペースは GitHub リポジトリではありません',
+  unavailableNotRepoRoot:
+    'CI ガードを使うにはリポジトリまたは worktree のルートを開いてください',
+  unavailableNoRemote: 'このリポジトリには GitHub remote が設定されていません',
   modeLabel: 'モード',
   strategyLabel: '戦略',
   intervalLabel: '間隔（分）',
@@ -197,6 +214,11 @@ const RU_COPY: Copy = {
   checking: 'Проверка…',
   settings: 'Настройки',
   unavailable: 'В этом рабочем пространстве нет репозитория GitHub',
+  unavailableNotRepo:
+    'Это рабочее пространство не является репозиторием GitHub',
+  unavailableNotRepoRoot:
+    'Откройте корень репозитория или worktree, чтобы использовать защиту CI',
+  unavailableNoRemote: 'Для этого репозитория не настроен GitHub remote',
   modeLabel: 'Режим',
   strategyLabel: 'Стратегия',
   intervalLabel: 'Интервал (мин)',
@@ -232,6 +254,9 @@ const AR_COPY: Copy = {
   checking: 'جارٍ التحقق…',
   settings: 'الإعدادات',
   unavailable: 'لم يتم اكتشاف مستودع GitHub في مساحة العمل هذه',
+  unavailableNotRepo: 'مساحة العمل هذه ليست مستودع GitHub',
+  unavailableNotRepoRoot: 'افتح جذر المستودع أو worktree لاستخدام حماية CI',
+  unavailableNoRemote: 'لم يتم تكوين GitHub remote لهذا المستودع',
   modeLabel: 'الوضع',
   strategyLabel: 'الاستراتيجية',
   intervalLabel: 'الفاصل (دقائق)',
@@ -524,6 +549,16 @@ export function MainCiGuardSection({
       ? `${status.owner}/${status.repo}@${status.branch ?? 'main'}`
       : null;
   const effectiveConfig = status ? (optimisticConfig ?? status.config) : null;
+  const unavailableCopy =
+    status?.available === false
+      ? status.reason === 'workspace-not-repo-root'
+        ? copy.unavailableNotRepoRoot
+        : status.reason === 'not-a-repository'
+          ? copy.unavailableNotRepo
+          : status.reason === 'unconfigured-remote'
+            ? copy.unavailableNoRemote
+            : copy.unavailable
+      : copy.unavailable;
 
   return (
     <section
@@ -541,7 +576,7 @@ export function MainCiGuardSection({
           !loading && (
             <>
               <span className="text-muted-foreground">
-                {loadError ? copy.loadFailed : copy.unavailable}
+                {loadError ? copy.loadFailed : unavailableCopy}
               </span>
               {loadError && (
                 <Button
@@ -683,6 +718,17 @@ export function MainCiGuardSection({
               defaultValue={effectiveConfig.pollIntervalMinutes}
               disabled={saving}
               className="h-7 w-16 rounded border border-border bg-background px-1.5 text-xs text-foreground"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.currentTarget.blur();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.currentTarget.value = String(
+                    effectiveConfig.pollIntervalMinutes,
+                  );
+                  e.currentTarget.blur();
+                }
+              }}
               onBlur={(e) => {
                 const raw = e.target.value.trim();
                 const parsed = Number.parseInt(raw, 10);

@@ -63,6 +63,7 @@ export interface ProbeOptions {
   force?: boolean;
   respectPollInterval?: boolean;
   provider?: CiGuardProvider;
+  env?: Readonly<NodeJS.ProcessEnv>;
 }
 
 export function matchesWorkflowFilter(
@@ -637,14 +638,15 @@ async function confirmGreenBaselineSha(input: {
 export async function runProbe(
   options: ProbeOptions = {},
 ): Promise<ProbeResult> {
-  const provider = options.provider ?? new GitHubActionsCiProvider();
+  const provider =
+    options.provider ?? new GitHubActionsCiProvider(undefined, options.env);
   const now = () => Date.now();
   const root = resolveWorkspaceRoot(options.cwd);
   const repoInfo = resolveGitHubRepo(root, {
     repo: options.repo,
     host: options.host,
   });
-  const config = loadCiGuardConfig(root);
+  const config = loadCiGuardConfig(root, {}, options.env);
 
   if (!config.enabled) {
     const checkedAt = new Date(now()).toISOString();
@@ -1257,14 +1259,16 @@ export async function runCiLog(options: {
   branch?: string;
   lines?: number;
   provider?: CiGuardProvider;
+  env?: Readonly<NodeJS.ProcessEnv>;
 }): Promise<{ runId: number; logPath: string; jobs: number; sig12: string }> {
-  const provider = options.provider ?? new GitHubActionsCiProvider();
+  const provider =
+    options.provider ?? new GitHubActionsCiProvider(undefined, options.env);
   const root = resolveWorkspaceRoot(options.cwd);
   const repoInfo = resolveGitHubRepo(root, {
     repo: options.repo,
     host: options.host,
   });
-  const config = loadCiGuardConfig(root);
+  const config = loadCiGuardConfig(root, {}, options.env);
   const branch = await resolveTargetBranch(
     root,
     repoInfo,
@@ -1328,6 +1332,7 @@ export async function runRerunCi(options: {
   host?: string;
   branch?: string;
   provider?: CiGuardProvider;
+  env?: Readonly<NodeJS.ProcessEnv>;
 }): Promise<{ rerun: true; runId: number; branch: string }> {
   if (!Number.isSafeInteger(options.runId) || options.runId <= 0) {
     throw new AutofixCiRefusal(
@@ -1335,13 +1340,14 @@ export async function runRerunCi(options: {
       `Invalid run id "${String(options.runId)}"; expected a positive integer.`,
     );
   }
-  const provider = options.provider ?? new GitHubActionsCiProvider();
+  const provider =
+    options.provider ?? new GitHubActionsCiProvider(undefined, options.env);
   const root = resolveWorkspaceRoot(options.cwd);
   const repoInfo = resolveGitHubRepo(root, {
     repo: options.repo,
     host: options.host,
   });
-  const config = loadCiGuardConfig(root);
+  const config = loadCiGuardConfig(root, {}, options.env);
   if (!config.enabled) {
     throw new AutofixCiRefusal(
       'invalid_config',
@@ -1544,13 +1550,17 @@ export const probeCommand: CommandModule<
         await execute();
       } catch (err) {
         // --gate is a cron probe: stay silent and exit 0 on transient errors,
-        // but surface permanent refusals so the next tick can report them.
-        if (
-          err instanceof AutofixCiRefusal &&
-          !GATE_TRANSIENT_REFUSALS.has(err.code)
-        ) {
-          writeStdoutLine(JSON.stringify(ciRefusalLine(err)));
+        // surface permanent refusals, and fail visibly on real helper errors.
+        if (err instanceof AutofixCiRefusal) {
+          if (!GATE_TRANSIENT_REFUSALS.has(err.code)) {
+            writeStdoutLine(JSON.stringify(ciRefusalLine(err)));
+          }
+          return;
         }
+        process.exitCode = 1;
+        process.stderr.write(
+          `${err instanceof Error ? err.message : String(err)}\n`,
+        );
       }
       return;
     }

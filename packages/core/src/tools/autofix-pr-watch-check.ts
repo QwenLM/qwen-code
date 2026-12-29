@@ -223,7 +223,7 @@ function execGitAsync(
   return new Promise((resolvePromise) => {
     execFile(
       'git',
-      args,
+      ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args],
       {
         encoding: 'buffer',
         env: options.env,

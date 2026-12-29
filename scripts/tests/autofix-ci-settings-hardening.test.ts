@@ -43,6 +43,7 @@ describe('ciGuard settings loading', () => {
       `\uFEFF{ // workspace slows polling down\n "ciGuard": { "pollIntervalMinutes": 40 } }`,
     );
     vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
     vi.stubEnv('QWEN_HOME', '~/qwen-home');
     expect(loadCiGuardConfig(repo)).toMatchObject({
       enabled: true,
@@ -61,6 +62,7 @@ describe('ciGuard settings loading', () => {
       },
     });
     vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
     vi.stubEnv('QWEN_HOME', join(home, '.qwen'));
     vi.stubEnv('GUARD_BRANCH', 'main');
     vi.stubEnv('AUTOFIX_REMOTE', 'origin');
@@ -82,6 +84,7 @@ describe('ciGuard settings loading', () => {
       ciGuard: { enabled: true, autoRerunInfra: true },
     });
     vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
     vi.stubEnv('QWEN_HOME', join(home, '.qwen'));
     vi.stubEnv('CI_GUARD_ENABLED', 'false');
     vi.stubEnv('CI_GUARD_AUTORERUN', 'false');
@@ -102,6 +105,7 @@ describe('ciGuard settings loading', () => {
       writeJson(dotfiles, { ciGuard: config });
       symlinkSync(dotfiles, join(qwen, 'settings.json'));
       vi.stubEnv('HOME', home);
+      vi.stubEnv('USERPROFILE', home);
       vi.stubEnv('QWEN_HOME', qwen);
       expect(loadCiGuardConfig(repo)).toMatchObject(config);
     },
@@ -129,6 +133,7 @@ describe('ciGuard settings loading', () => {
       },
     });
     vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
     vi.stubEnv('QWEN_HOME', qwen);
     expect(loadCiGuardConfig(repo)).toMatchObject(locked);
   });
@@ -145,6 +150,7 @@ describe('ciGuard settings loading', () => {
       ciGuard: { enabled: true },
     });
     vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
     vi.stubEnv('QWEN_HOME', qwen);
     vi.stubEnv('QWEN_CODE_TRUSTED_FOLDERS_PATH', trustedFolders);
     expect(loadCiGuardConfig(repo).enabled).toBe(false);

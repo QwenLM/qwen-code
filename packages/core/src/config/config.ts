@@ -11526,10 +11526,6 @@ export class Config {
     }
   }
 
-  /**
-   * Registers the `autofix_pr` tool on demand when the bundled `/autofix-pr`
-   * skill activates, so ordinary sessions do not carry it in their tool list.
-   */
   private canEnableAutofixHelperTool(): boolean {
     return !(
       isDerivedConfig(this) ||
@@ -11543,6 +11539,10 @@ export class Config {
     );
   }
 
+  /**
+   * Registers the `autofix_pr` tool on demand when the bundled `/autofix-pr`
+   * skill activates, so ordinary sessions do not carry it in their tool list.
+   */
   async enableAutofixPrTool(): Promise<void> {
     if (!this.canEnableAutofixHelperTool()) return;
     const registry = this.getToolRegistry();

@@ -4,24 +4,29 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import type { CommandModule } from 'yargs';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import { git, gitOpt, gitRaw } from '../review/lib/git.js';
+import { sanitizedGitEnv } from '../review/lib/sanitized-git-env.js';
 import {
+  asGitNames,
+  gitfilePointer,
   networkGit,
   untrustedGitfile,
   untrustedSubmodules,
@@ -93,6 +98,8 @@ const HARDENED_GIT_CONFIG_ARGS = [
   'core.fsmonitor=false',
   '-c',
   'core.hooksPath=/dev/null',
+  '-c',
+  'log.showSignature=false',
 ] as const;
 
 function safeGit(...args: string[]): string {
@@ -205,7 +212,7 @@ function buildBriefMarkdown(input: {
     '1. Reproduce the failure locally inside the isolated worktree (`fail-before`). If not reproducible, stop and output a triage-only report.',
     '2. Decide between a minimal forward fix and a clean single-commit `git revert --no-edit <sha>` (honoring configured `fixStrategy`).',
     '3. Verify the reproduced command passes (`pass-after`) without skipping tests or weakening checks.',
-    '4. Commit cleanly in the worktree and submit via `autofix-ci publish` (never push or open PRs directly).',
+    '4. Commit cleanly in the worktree and submit via `autofix_ci(command:"publish", ...)` or `qwen autofix-ci publish` (never push or open PRs directly).',
     '',
   ].join('\n');
 }
@@ -358,6 +365,19 @@ export async function runPrepare(options: {
       openFixPrs: [],
     };
 
+    assertPreparedUserGitBaseline(state.activeWorktree);
+    const persistedRunId = state.lastProbe?.failure?.runId;
+    if (
+      persistedRunId !== undefined &&
+      (typeof persistedRunId !== 'number' ||
+        !Number.isSafeInteger(persistedRunId) ||
+        persistedRunId <= 0)
+    ) {
+      throw new AutofixCiRefusal(
+        'invalid_config',
+        `Persisted lastProbe.failure.runId (${String(persistedRunId)}) is not a positive integer; refusing to use it as a target run.`,
+      );
+    }
     const runs = sortRunsNewestFirst(
       await provider.listBranchRuns({
         host: repoInfo.host,
@@ -425,6 +445,10 @@ export async function runPrepare(options: {
         networkGit([
           '-C',
           root,
+          '-c',
+          'core.fsmonitor=false',
+          '-c',
+          'core.hooksPath=/dev/null',
           'fetch',
           repoInfo.remote,
           `+refs/heads/${branch}:refs/remotes/${repoInfo.remote}/${branch}`,
@@ -629,6 +653,59 @@ export async function runPrepare(options: {
   });
 }
 
+function localPushTargetProblem(
+  root: string,
+  remoteName: string,
+): string | null {
+  const raw = safeGitOpt('-C', root, 'remote', 'get-url', '--push', remoteName);
+  if (!raw) return null;
+  let target = raw.trim();
+  if (target.startsWith('file://')) target = target.slice('file://'.length);
+  if (TRANSPORT_HELPER_RE.test(target)) {
+    return `push remote "${remoteName}" uses a transport helper`;
+  }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target) || /^[^/]+@[^:]+:/.test(target)) {
+    return null;
+  }
+  const resolved = resolve(root, target);
+  const st = lstatSync(resolved, { throwIfNoEntry: false });
+  if (!st || !st.isDirectory()) return null;
+  for (const hooksDir of [
+    join(resolved, 'hooks'),
+    join(resolved, '.git', 'hooks'),
+  ]) {
+    let entries: Array<{ name: string }> = [];
+    try {
+      entries = readdirSync(hooksDir, { withFileTypes: true });
+    } catch {
+      entries = [];
+    }
+    for (const entry of entries) {
+      if (entry.name.endsWith('.sample')) continue;
+      try {
+        const hookStat = lstatSync(join(hooksDir, entry.name));
+        if (hookStat.isFile() && (hookStat.mode & 0o111) !== 0) {
+          return `push remote "${remoteName}" local target ${resolved} has executable hook ${entry.name}`;
+        }
+      } catch {
+        // Unreadable hook entries are not trusted as absent.
+        return `push remote "${remoteName}" local target ${resolved} has an unreadable hook ${entry.name}`;
+      }
+    }
+  }
+  const hooksPath = safeGitOpt(
+    '-C',
+    resolved,
+    'config',
+    '--get',
+    'core.hooksPath',
+  );
+  if (hooksPath && hooksPath.trim() && hooksPath.trim() !== '/dev/null') {
+    return `push remote "${remoteName}" local target ${resolved} sets core.hooksPath`;
+  }
+  return null;
+}
+
 function inspectRemotePushDestinations(
   root: string,
   remoteName: string,
@@ -670,6 +747,9 @@ function inspectRemotePushDestinations(
     };
   }
   const resolvedUrl = effectiveUrls[0]!;
+  if (TRANSPORT_HELPER_RE.test(resolvedUrl)) {
+    return { ambiguous: false, urls: effectiveUrls, parsed: null };
+  }
   const resolvedParsed = parseGitHubRemoteUrl(resolvedUrl);
   if (resolvedParsed) {
     return { ambiguous: false, urls: effectiveUrls, parsed: resolvedParsed };
@@ -798,18 +878,47 @@ export const VERIFICATION_TIMEOUT_MS = 5 * 60 * 1000;
 const activeVerificationChildren = new Set<ChildProcess>();
 let verificationCleanupHandlersInstalled = false;
 
+function killVerificationProcessTree(child: ChildProcess): void {
+  const pid = child.pid;
+  if (!pid) {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // Already gone.
+    }
+    return;
+  }
+  if (process.platform === 'win32') {
+    try {
+      const result = spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      if (!result.error && result.status === 0) return;
+    } catch {
+      // Fall through to child.kill.
+    }
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // Already gone.
+    }
+    return;
+  }
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // Already gone.
+    }
+  }
+}
+
 function killTrackedVerificationChildren(): void {
   for (const child of activeVerificationChildren) {
-    if (!child.pid) continue;
-    try {
-      process.kill(-child.pid, 'SIGKILL');
-    } catch {
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        // Already gone.
-      }
-    }
+    killVerificationProcessTree(child);
   }
   activeVerificationChildren.clear();
 }
@@ -830,6 +939,10 @@ function ensureVerificationCleanupHandlers(): void {
 
 function hashFileSafe(path: string): string | null {
   try {
+    const st = lstatSync(path);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > 1024 * 1024) {
+      return null;
+    }
     return createHash('sha256').update(readFileSync(path)).digest('hex');
   } catch {
     return null;
@@ -843,7 +956,7 @@ function verificationTreeProblem(
   const dotGit = join(worktreePath, '.git');
   const st = lstatSync(dotGit, { throwIfNoEntry: false });
   if (!st) return `${worktreePath} has no .git gitfile`;
-  if (!st.isFile()) {
+  if (!st.isFile() || st.isSymbolicLink()) {
     return `${dotGit} is not the gitfile of a disposable verification tree`;
   }
   let text: string;
@@ -852,20 +965,65 @@ function verificationTreeProblem(
   } catch {
     return `${dotGit} cannot be read safely`;
   }
-  if (!text.startsWith('gitdir: ')) {
-    return `${dotGit} is not a gitfile git reads`;
-  }
-  const pointer = text.slice('gitdir: '.length).replace(/[\r\n]+$/, '');
+  const pointer = gitfilePointer(text);
+  if (typeof pointer !== 'string') return `${dotGit} ${pointer.refused}`;
   try {
     const expected = realpathSync.native(expectedGitDir);
-    const actual = realpathSync.native(resolve(worktreePath, pointer));
+    const actual = asGitNames(worktreePath, pointer);
     if (actual !== expected) {
       return `${dotGit} points to ${pointer}, not this verification tree's own git directory`;
+    }
+    if (lstatSync(join(expected, 'commondir'), { throwIfNoEntry: false })) {
+      return `${expected} contains a commondir file; refusing a relocated verification gitdir`;
     }
   } catch {
     return `${dotGit} points to ${pointer}, which cannot be resolved safely`;
   }
   return null;
+}
+
+function trackedContentProblem(worktreePath: string): string | null {
+  const tempDir = mkdtempSync(join(tmpdir(), 'autofix-ci-index-'));
+  const indexFile = join(tempDir, 'index');
+  const env = {
+    ...sanitizedGitEnv(),
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_INDEX_FILE: indexFile,
+  };
+  try {
+    const read = spawnSync(
+      'git',
+      ['-C', worktreePath, ...HARDENED_GIT_CONFIG_ARGS, 'read-tree', 'HEAD'],
+      { env, encoding: 'utf8', timeout: 60_000 },
+    );
+    if (read.error || read.status !== 0) {
+      return `${worktreePath} tracked content could not be indexed against HEAD`;
+    }
+    const refresh = spawnSync(
+      'git',
+      [
+        '-C',
+        worktreePath,
+        ...HARDENED_GIT_CONFIG_ARGS,
+        'update-index',
+        '--refresh',
+        '--',
+      ],
+      { env, encoding: 'utf8', timeout: 60_000 },
+    );
+    if (refresh.error) {
+      return `${worktreePath} tracked content could not be compared against HEAD`;
+    }
+    if (refresh.status === 1 && refresh.stdout.trim().length > 0) {
+      return `${worktreePath} has tracked file contents that differ from HEAD`;
+    }
+    if (refresh.status !== 0) {
+      return `${worktreePath} tracked content could not be compared against HEAD`;
+    }
+    return null;
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
 }
 
 function verificationTreeFingerprint(
@@ -926,11 +1084,13 @@ const UNSAFE_LOCAL_GIT_CONFIG = [
   /^diff\.external$/,
   /^diff\..*\.(textconv|command)$/,
   /^merge\..*\.driver$/,
-  /^gpg\.program$/,
+  /^gpg\.(?:.*\.)?program$/,
+  /^log\.showsignature$/,
   /^remote\..*\.(uploadpack|receivepack|proxy)$/,
-  /^protocol\..*\.allow$/,
+  /^protocol\.(?:.*\.)?allow$/,
   /^include(?:if\..*)?\.path$/,
 ];
+const TRANSPORT_HELPER_RE = /^[a-z][a-z0-9+.-]*::/i;
 
 function unsafeLocalGitConfigKeys(
   root: string,
@@ -943,7 +1103,6 @@ function unsafeLocalGitConfigKeys(
       target,
       'config',
       '--list',
-      '--name-only',
       '--show-scope',
       '--no-includes',
     );
@@ -953,8 +1112,19 @@ function unsafeLocalGitConfigKeys(
       if (tab < 0) continue;
       const scope = line.slice(0, tab);
       if (scope !== 'local' && scope !== 'worktree') continue;
-      const key = line.slice(tab + 1).toLowerCase();
+      const eq = line.indexOf('=', tab + 1);
+      const key = (
+        eq < 0 ? line.slice(tab + 1) : line.slice(tab + 1, eq)
+      ).toLowerCase();
+      const value = eq < 0 ? '' : line.slice(eq + 1);
       if (UNSAFE_LOCAL_GIT_CONFIG.some((pattern) => pattern.test(key))) {
+        keys.add(key);
+        continue;
+      }
+      if (
+        /^url\..*\.(insteadof|pushinsteadof)$/.test(key) &&
+        TRANSPORT_HELPER_RE.test(value)
+      ) {
         keys.add(key);
       }
     }
@@ -1085,8 +1255,7 @@ function unsafeRootAttributesProblem(root: string): string | null {
   return null;
 }
 
-function userGitConfigFingerprint(): string {
-  const hash = createHash('sha256');
+function collectUserGitConfigFiles(): string[] {
   const home = homedir();
   const candidates = new Set<string>([
     join(home, '.gitconfig'),
@@ -1115,6 +1284,54 @@ function userGitConfigFingerprint(): string {
   };
   addConfigOrigins('--global');
   addConfigOrigins('--system');
+  const addIncludesFrom = (
+    configFile: string,
+    baseDir: string,
+    depth: number,
+    seen: Set<string>,
+  ): void => {
+    if (depth > 8) return;
+    const resolvedConfig = resolve(baseDir, configFile);
+    if (seen.has(resolvedConfig)) return;
+    seen.add(resolvedConfig);
+    candidates.add(resolvedConfig);
+    const listing = safeGitOpt(
+      'config',
+      '--file',
+      resolvedConfig,
+      '--no-includes',
+      '--get-regexp',
+      '^include',
+    );
+    if (!listing) return;
+    for (const line of listing.split('\n')) {
+      const space = line.indexOf(' ');
+      if (space < 0) continue;
+      const key = line.slice(0, space).toLowerCase();
+      if (!key.endsWith('.path')) continue;
+      let includePath = line.slice(space + 1).trim();
+      if (!includePath) continue;
+      if (includePath.startsWith('~/')) {
+        includePath = join(home, includePath.slice(2));
+      }
+      const resolvedInclude = resolve(dirname(resolvedConfig), includePath);
+      candidates.add(resolvedInclude);
+      addIncludesFrom(
+        resolvedInclude,
+        dirname(resolvedInclude),
+        depth + 1,
+        seen,
+      );
+    }
+  };
+  const includeSeen = new Set<string>();
+  addIncludesFrom(join(home, '.gitconfig'), home, 0, includeSeen);
+  addIncludesFrom(
+    join(home, '.config', 'git', 'config'),
+    join(home, '.config', 'git'),
+    0,
+    includeSeen,
+  );
   const attributesFile = safeGitOpt(
     'config',
     '--global',
@@ -1126,35 +1343,50 @@ function userGitConfigFingerprint(): string {
   if (attributesFile && attributesFile.trim()) {
     candidates.add(resolve(home, attributesFile.trim()));
   }
-  for (const file of [...candidates].sort()) {
+  return [...candidates].sort();
+}
+
+function hashUserGitConfigFiles(files: readonly string[]): string {
+  const hash = createHash('sha256');
+  for (const file of files) {
     hash.update(file);
+    let linkStat;
     try {
-      const stat = lstatSync(file);
-      if (stat.isFile() && !stat.isSymbolicLink() && stat.size <= 1024 * 1024) {
-        hash.update(readFileSync(file));
+      linkStat = lstatSync(file);
+    } catch (err) {
+      hash.update(
+        err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT'
+          ? 'missing'
+          : 'unreadable',
+      );
+      continue;
+    }
+    try {
+      const resolved = linkStat.isSymbolicLink()
+        ? realpathSync.native(file)
+        : file;
+      const stat = statSync(resolved);
+      if (stat.isFile() && stat.size <= 1024 * 1024) {
+        hash.update(`file:${resolved}\0`).update(readFileSync(resolved));
       } else {
         hash.update('special');
       }
-    } catch (err) {
-      if (
-        err &&
-        typeof err === 'object' &&
-        'code' in err &&
-        err.code === 'ENOENT'
-      ) {
-        hash.update('missing');
-      } else {
-        hash.update('unreadable');
-      }
+    } catch {
+      hash.update('unreadable');
     }
   }
   return hash.digest('hex');
+}
+
+function userGitConfigFingerprint(files?: readonly string[]): string {
+  return hashUserGitConfigFiles(files ?? collectUserGitConfigFiles());
 }
 
 function assertGitExecutionSafe(
   root: string,
   worktreePath: string,
   userGitBaseline?: string,
+  userGitBaselineFiles?: readonly string[],
 ): void {
   assertSafeLocalGitConfig(root, worktreePath);
   const attributesProblem = unsafeRootAttributesProblem(root);
@@ -1163,11 +1395,30 @@ function assertGitExecutionSafe(
   }
   if (
     userGitBaseline !== undefined &&
-    userGitConfigFingerprint() !== userGitBaseline
+    userGitConfigFingerprint(userGitBaselineFiles) !== userGitBaseline
   ) {
     throw new AutofixCiRefusal(
       'worktree_untrusted',
       'User git configuration or attributes changed during verification; refusing to run git operations that could execute newly planted drivers.',
+    );
+  }
+}
+
+function assertPreparedUserGitBaseline(
+  active: { gitUserConfigFingerprint?: string } | undefined,
+  currentFingerprint = userGitConfigFingerprint(),
+): void {
+  if (!active) return;
+  if (typeof active.gitUserConfigFingerprint !== 'string') {
+    throw new AutofixCiRefusal(
+      'worktree_untrusted',
+      'Prepared worktree state has no user git configuration fingerprint; refusing to run git operations that could execute newly planted drivers.',
+    );
+  }
+  if (currentFingerprint !== active.gitUserConfigFingerprint) {
+    throw new AutofixCiRefusal(
+      'worktree_untrusted',
+      'User git configuration or attributes changed after the worktree was prepared; refusing to run git operations that could execute newly planted drivers.',
     );
   }
 }
@@ -1178,8 +1429,11 @@ function createVerificationTree(
   gitDirPath: string,
   rev: string,
   label: string,
+  userGitBaseline?: string,
+  userGitBaselineFiles?: readonly string[],
 ): { gitDir: string; fingerprint: string } {
   try {
+    assertGitExecutionSafe(root, root, userGitBaseline, userGitBaselineFiles);
     safeGit(
       '-C',
       root,
@@ -1191,6 +1445,7 @@ function createVerificationTree(
       root,
       targetPath,
     );
+    assertGitExecutionSafe(root, root, userGitBaseline, userGitBaselineFiles);
     safeGit('-C', targetPath, 'checkout', '--detach', rev);
   } catch (err) {
     throw new AutofixCiRefusal(
@@ -1263,15 +1518,7 @@ function executeVerificationCommand(
     };
     const timer = setTimeout(() => {
       timedOut = true;
-      try {
-        if (useGroup && child.pid) {
-          process.kill(-child.pid, 'SIGKILL');
-        } else {
-          child.kill('SIGKILL');
-        }
-      } catch {
-        // Process already exited.
-      }
+      killVerificationProcessTree(child);
     }, VERIFICATION_TIMEOUT_MS);
     child.on('error', (err) => {
       finish({
@@ -1335,12 +1582,20 @@ export function computeRevertTreeInDisposableWorktree(
   baseSha: string,
   revertedSha: string,
   tempNamePrefix = 'autofix-ci-revert-tree',
+  userGitBaseline?: string,
+  userGitBaselineFiles?: readonly string[],
 ): string | null {
   const tempPath = join(
     dirname(worktreePath),
     `${tempNamePrefix}-${randomUUID().slice(0, 8)}`,
   );
   try {
+    assertGitExecutionSafe(
+      worktreePath,
+      worktreePath,
+      userGitBaseline,
+      userGitBaselineFiles,
+    );
     if (
       safeGitOpt(
         '-C',
@@ -1375,39 +1630,70 @@ export function computeRevertTreeInDisposableWorktree(
   }
 }
 
+function gitWithStatus(args: string[]): {
+  status: number | null;
+  stdout: string;
+} {
+  const result = spawnSync('git', [...HARDENED_GIT_CONFIG_ARGS, ...args], {
+    encoding: 'utf8',
+    timeout: 120_000,
+    env: { ...sanitizedGitEnv(), GIT_TERMINAL_PROMPT: '0' },
+  });
+  return {
+    status: result.error ? null : result.status,
+    stdout: String(result.stdout ?? ''),
+  };
+}
+
 function validateRevertCandidate(
   worktreePath: string,
   baseSha: string,
   branchSlug: string,
-): { ok: boolean; revertedSha?: string; reason?: string } {
-  if (
-    safeGitOpt(
-      '-C',
-      worktreePath,
-      'merge-base',
-      '--is-ancestor',
-      baseSha,
-      'HEAD',
-    ) === null
-  ) {
+  userGitBaseline?: string,
+  userGitBaselineFiles?: readonly string[],
+): { ok: boolean; revertedSha?: string; reason?: string; retriable?: boolean } {
+  assertGitExecutionSafe(
+    worktreePath,
+    worktreePath,
+    userGitBaseline,
+    userGitBaselineFiles,
+  );
+  const descendant = gitWithStatus([
+    '-C',
+    worktreePath,
+    'merge-base',
+    '--is-ancestor',
+    baseSha,
+    'HEAD',
+  ]);
+  if (descendant.status !== 0) {
+    if (descendant.status === 1) {
+      return {
+        ok: false,
+        reason: `HEAD does not descend from prepared base ${baseSha.slice(0, 12)}`,
+      };
+    }
     return {
       ok: false,
-      reason: `HEAD does not descend from prepared base ${baseSha.slice(0, 12)}`,
+      retriable: true,
+      reason: 'git could not validate HEAD ancestry before revert',
     };
   }
-  const rangeParents = safeGitOpt(
+  const rangeRes = gitWithStatus([
     '-C',
     worktreePath,
     'rev-list',
     '--parents',
     `${baseSha}..HEAD`,
-  );
-  if (rangeParents === null) {
+  ]);
+  if (rangeRes.status !== 0) {
     return {
       ok: false,
+      retriable: true,
       reason: 'unable to inspect commits ahead of the prepared base',
     };
   }
+  const rangeParents = rangeRes.stdout;
   const commitLines = rangeParents
     .split('\n')
     .filter((line) => line.trim().length > 0);
@@ -1445,33 +1731,45 @@ function validateRevertCandidate(
     };
   }
   const revertedSha = match[1]!.toLowerCase();
-  if (
-    safeGitOpt(
-      '-C',
-      worktreePath,
-      'cat-file',
-      '-e',
-      `${revertedSha}^{commit}`,
-    ) === null
-  ) {
+  const revertedExists = gitWithStatus([
+    '-C',
+    worktreePath,
+    'cat-file',
+    '-e',
+    `${revertedSha}^{commit}`,
+  ]);
+  if (revertedExists.status !== 0) {
+    if (revertedExists.status === 1) {
+      return {
+        ok: false,
+        reason: `reverted commit ${revertedSha.slice(0, 12)} does not exist locally`,
+      };
+    }
     return {
       ok: false,
-      reason: `reverted commit ${revertedSha.slice(0, 12)} does not exist locally`,
+      retriable: true,
+      reason: `unable to inspect reverted commit ${revertedSha.slice(0, 12)}`,
     };
   }
-  if (
-    safeGitOpt(
-      '-C',
-      worktreePath,
-      'merge-base',
-      '--is-ancestor',
-      revertedSha,
-      baseSha,
-    ) === null
-  ) {
+  const revertedAncestor = gitWithStatus([
+    '-C',
+    worktreePath,
+    'merge-base',
+    '--is-ancestor',
+    revertedSha,
+    baseSha,
+  ]);
+  if (revertedAncestor.status !== 0) {
+    if (revertedAncestor.status === 1) {
+      return {
+        ok: false,
+        reason: `reverted commit ${revertedSha.slice(0, 12)} is not an ancestor of base ${baseSha.slice(0, 12)}`,
+      };
+    }
     return {
       ok: false,
-      reason: `reverted commit ${revertedSha.slice(0, 12)} is not an ancestor of base ${baseSha.slice(0, 12)}`,
+      retriable: true,
+      reason: `git could not validate ancestry of reverted commit ${revertedSha.slice(0, 12)}`,
     };
   }
   const revertedParentsRaw = safeGitOpt(
@@ -1535,6 +1833,8 @@ function validateRevertCandidate(
       baseSha,
       revertedSha,
       `autofix-ci-${branchSlug}-revert-tree`,
+      userGitBaseline,
+      userGitBaselineFiles,
     );
   }
   const expectedTree =
@@ -1678,7 +1978,8 @@ export async function runPublish(options: {
   const now = options.now ?? (() => Date.now());
   const root = resolveWorkspaceRoot(options.cwd);
   assertGitExecutionSafe(root, root);
-  const userGitBaseline = userGitConfigFingerprint();
+  const userGitBaselineFiles = collectUserGitConfigFiles();
+  const userGitBaseline = hashUserGitConfigFiles(userGitBaselineFiles);
   const repoInfo = resolveGitHubRepo(root, {
     repo: options.repo,
     host: options.host,
@@ -1715,17 +2016,14 @@ export async function runPublish(options: {
         `No prepared autofix-ci worktree for branch "${branch}". Run "autofix-ci prepare" first.`,
       );
     }
-    if (
-      typeof active.gitUserConfigFingerprint === 'string' &&
-      active.gitUserConfigFingerprint !== userGitBaseline
-    ) {
-      throw new AutofixCiRefusal(
-        'worktree_untrusted',
-        'User git configuration or attributes changed after the worktree was prepared; refusing to run git operations that could execute newly planted drivers.',
-      );
-    }
+    assertPreparedUserGitBaseline(active, userGitBaseline);
     const safeWorktreePath = assertManagedWorktreePath(root, active.path);
-    assertGitExecutionSafe(root, safeWorktreePath, userGitBaseline);
+    assertGitExecutionSafe(
+      root,
+      safeWorktreePath,
+      userGitBaseline,
+      userGitBaselineFiles,
+    );
     const strategy: 'fix' | 'revert' = options.strategy ?? 'fix';
     if (strategy === 'revert' && config.fixStrategy === 'fix_only') {
       throw new AutofixCiRefusal(
@@ -1842,7 +2140,13 @@ export async function runPublish(options: {
     ).toString('utf8');
     const revertValidation =
       strategy === 'revert'
-        ? validateRevertCandidate(safeWorktreePath, active.baseSha, paths.slug)
+        ? validateRevertCandidate(
+            safeWorktreePath,
+            active.baseSha,
+            paths.slug,
+            userGitBaseline,
+            userGitBaselineFiles,
+          )
         : null;
     const readCandidateSource = (file: string): string | null => {
       const rel = file;
@@ -1925,6 +2229,9 @@ export async function runPublish(options: {
     }
     if (strategy === 'revert' && revertValidation?.ok !== true) {
       const msg = `Strategy "revert" requires a clean single-commit inverse of an ancestor of base ${active.baseSha.slice(0, 12)}: ${revertValidation?.reason ?? 'revert validation failed'}`;
+      if (revertValidation?.retriable) {
+        throw new AutofixCiRefusal('verification_failed', msg, 'retry');
+      }
       recordOrUpdateAttempt(state, {
         sig12: active.sig12,
         signatureKey: active.signatureKey,
@@ -2052,7 +2359,12 @@ export async function runPublish(options: {
       }
     };
     const assertCandidateClean = (phase: string): void => {
-      assertGitExecutionSafe(root, safeWorktreePath, userGitBaseline);
+      assertGitExecutionSafe(
+        root,
+        safeWorktreePath,
+        userGitBaseline,
+        userGitBaselineFiles,
+      );
       const postProblem = untrustedGitfile(safeWorktreePath, root);
       if (postProblem) {
         throw new AutofixCiRefusal('worktree_untrusted', postProblem);
@@ -2097,6 +2409,14 @@ export async function runPublish(options: {
           'triage_only',
         );
       }
+      const candidateContent = trackedContentProblem(safeWorktreePath);
+      if (candidateContent) {
+        throw new AutofixCiRefusal(
+          'verification_failed',
+          `Candidate worktree ${candidateContent} after ${phase}; refusing to publish.`,
+          'triage_only',
+        );
+      }
     };
     const assertVerificationWorktreeClean = (
       worktreePath: string,
@@ -2105,7 +2425,12 @@ export async function runPublish(options: {
       fingerprint: string,
       expectedGitDir: string,
     ): void => {
-      assertGitExecutionSafe(root, safeWorktreePath, userGitBaseline);
+      assertGitExecutionSafe(
+        root,
+        safeWorktreePath,
+        userGitBaseline,
+        userGitBaselineFiles,
+      );
       const worktreeStat = lstatSync(worktreePath, { throwIfNoEntry: false });
       if (
         !worktreeStat ||
@@ -2137,6 +2462,14 @@ export async function runPublish(options: {
         throw new AutofixCiRefusal(
           'verification_failed',
           `Verification worktree ${hiddenIndex} during ${phase}; refusing to rely on verification evidence.`,
+          'triage_only',
+        );
+      }
+      const verifiedContent = trackedContentProblem(worktreePath);
+      if (verifiedContent) {
+        throw new AutofixCiRefusal(
+          'verification_failed',
+          `Verification worktree ${verifiedContent} during ${phase}; refusing to rely on verification evidence.`,
           'triage_only',
         );
       }
@@ -2237,6 +2570,8 @@ export async function runPublish(options: {
         verificationGitDir,
         active.baseSha,
         'base',
+        userGitBaseline,
+        userGitBaselineFiles,
       );
       const checkedOutBase = safeGitOpt(
         '-C',
@@ -2284,6 +2619,8 @@ export async function runPublish(options: {
         candidateVerifyGitDir,
         candidateHead,
         'candidate',
+        userGitBaseline,
+        userGitBaselineFiles,
       );
       const checkedOutCandidate = safeGitOpt(
         '-C',
@@ -2323,6 +2660,31 @@ export async function runPublish(options: {
           candidateVerifyGitDir,
         );
         assertCandidateClean('post-fix reproduction check');
+        if (
+          safeGitOpt(
+            '-C',
+            candidateVerifyPath,
+            'reset',
+            '--hard',
+            '--quiet',
+            candidateHead,
+          ) === null ||
+          safeGitOpt('-C', candidateVerifyPath, 'clean', '-fdx', '--quiet') ===
+            null
+        ) {
+          throw new AutofixCiRefusal(
+            'verification_failed',
+            `Could not restore a fresh candidate verification checkout before the pass-after command for ${candidateHead.slice(0, 12)}.`,
+            'triage_only',
+          );
+        }
+        assertVerificationWorktreeClean(
+          candidateVerifyPath,
+          candidateHead,
+          'post-fix cleanup',
+          candidateFingerprint,
+          candidateVerifyGitDir,
+        );
       }
       const verifyOutcome = await executeVerificationCommand(
         options.verifyCommand,
@@ -2396,6 +2758,33 @@ export async function runPublish(options: {
     writeCiState(paths.statePath, state);
     const branchName = `${AUTOFIX_CI_BRANCH_PREFIX}${paths.slug}-${active.sig12.slice(0, 8)}-${active.baseSha.slice(0, 7)}`;
 
+    const localTargetProblem = localPushTargetProblem(root, remoteName);
+    if (localTargetProblem) {
+      throw new AutofixCiRefusal('push_failed', localTargetProblem);
+    }
+    let forceWithLease: string | null = null;
+    try {
+      const listing = networkGit([
+        '-C',
+        safeWorktreePath,
+        'ls-remote',
+        '--heads',
+        remoteName,
+        branchName,
+      ]);
+      const remoteSha = listing
+        .split('\n')
+        .map((line) => line.trim().split(/\s+/))
+        .find((parts) => parts[1] === `refs/heads/${branchName}`)?.[0];
+      const ownedByOpenPr = state.openFixPrs.some(
+        (entry) => entry.headRefName === branchName,
+      );
+      if (remoteSha && /^[0-9a-f]{40,64}$/i.test(remoteSha) && !ownedByOpenPr) {
+        forceWithLease = `--force-with-lease=refs/heads/${branchName}:${remoteSha}`;
+      }
+    } catch {
+      // ls-remote failure leaves the normal non-force push in place.
+    }
     try {
       networkGit([
         '-C',
@@ -2404,6 +2793,7 @@ export async function runPublish(options: {
         'core.fsmonitor=false',
         '-c',
         'core.hooksPath=/dev/null',
+        ...(forceWithLease ? [forceWithLease] : []),
         'push',
         '--no-verify',
         remoteName,
@@ -2414,6 +2804,17 @@ export async function runPublish(options: {
         'push_failed',
         `Failed to push fix branch "${branchName}" to remote "${remoteName}": ${err instanceof Error ? err.message : String(err)}`,
       );
+    }
+    try {
+      safeGitOpt(
+        '-C',
+        safeWorktreePath,
+        'update-ref',
+        `refs/remotes/${remoteName}/${branchName}`,
+        candidateHead,
+      );
+    } catch {
+      // Cleanup can still rely on recorded publication evidence.
     }
 
     const headRef =
@@ -2564,6 +2965,7 @@ export async function runReconcile(options: {
 
     const closedPrs: ReconcileResult['closedPrs'] = [];
     const skippedPrs: ReconcileResult['skippedPrs'] = [];
+    const observedClosedPrs = new Set<number>();
     const state = readCiStateForRepoOrRefuse(paths.statePath, repoInfo, branch);
     const persistedOpenFixPrs = state?.openFixPrs ?? [];
     const persistedOpenNumbers = new Set(
@@ -2738,6 +3140,7 @@ export async function runReconcile(options: {
         });
         continue;
       }
+      if (!freshPr) observedClosedPrs.add(pr.number);
       const freshPrReason = prIneligibleReason(freshPr, initialMarker);
       if (freshPrReason) {
         skippedPrs.push({
@@ -2826,6 +3229,7 @@ export async function runReconcile(options: {
         skippedPrs.push({ number: pr.number, url: pr.url, reason });
         continue;
       }
+      if (!finalPr) observedClosedPrs.add(pr.number);
       const finalPrReason = prIneligibleReason(finalPr, initialMarker);
       if (finalPrReason) {
         skippedPrs.push({
@@ -2857,6 +3261,7 @@ export async function runReconcile(options: {
             (pr) =>
               pr.baseRefName === branch &&
               !closedSet.has(pr.number) &&
+              !observedClosedPrs.has(pr.number) &&
               isTrustedAutofixCiPr(pr, persistedOpenNumbers),
           )
           .map((pr) => pr.number),
@@ -2954,13 +3359,14 @@ export async function runStatus(options: {
   host?: string;
   branch?: string;
   configOverrides?: Partial<CiGuardConfig>;
+  env?: Readonly<NodeJS.ProcessEnv>;
 }): Promise<CiGuardStatusResult> {
   const root = resolveWorkspaceRoot(options.cwd);
   const repoInfo = resolveGitHubRepo(root, {
     repo: options.repo,
     host: options.host,
   });
-  const config = loadCiGuardConfig(root, options.configOverrides);
+  const config = loadCiGuardConfig(root, options.configOverrides, options.env);
   // Purely local read: never invoke remote gh API from periodic status polls.
   const rawBranch =
     options.branch?.trim() ||
@@ -3057,31 +3463,26 @@ export async function runCleanup(options: {
     const state = repoInfo
       ? readCiStateForRepoOrRefuse(paths.statePath, repoInfo, branch)
       : readCiState(paths.statePath);
+    assertPreparedUserGitBaseline(state?.activeWorktree);
     let removedWorktree = false;
     const candidatePaths = new Set<string>();
     if (state?.activeWorktree?.path) {
       candidatePaths.add(state.activeWorktree.path);
     }
     if (options.all) {
-      // Explicit --all discard sweeps every managed worktree for this branch.
+      // Explicit --all discards registered managed worktrees for this branch;
+      // unrecognized entries under the prefix are left untouched.
       const prefix = `autofix-ci-${paths.slug}-`;
-      try {
-        for (const entry of readdirSync(paths.tmpDir, {
-          withFileTypes: true,
-        })) {
-          const name = entry.name;
-          if (!name.startsWith(prefix)) continue;
-          if (
-            name.endsWith('.md') ||
-            name.endsWith('.log') ||
-            name.endsWith('.json')
-          ) {
-            continue;
-          }
-          candidatePaths.add(join(paths.tmpDir, name));
+      const tmpRoot = `${resolve(paths.tmpDir)}${sep}`;
+      const listing = safeGitOpt('-C', root, 'worktree', 'list', '--porcelain');
+      if (listing !== null) {
+        for (const line of listing.split('\n')) {
+          if (!line.startsWith('worktree ')) continue;
+          const candidate = resolve(line.slice('worktree '.length));
+          if (!candidate.startsWith(tmpRoot)) continue;
+          if (!basename(candidate).startsWith(prefix)) continue;
+          candidatePaths.add(candidate);
         }
-      } catch {
-        // tmpDir may not exist yet; nothing to sweep.
       }
     }
     for (const candidate of candidatePaths) {
@@ -3315,13 +3716,16 @@ export const cleanupCommand: CommandModule<
         describe:
           'Force-discard ALL managed autofix-ci worktrees for this branch (including uncommitted changes) and delete the persisted state file',
       }),
-  handler: withCiRefusalHandler(async (argv) => {
-    const result = await runCleanup({
-      repo: argv.repo,
-      host: argv.host,
-      branch: argv.branch,
-      all: argv.all,
-    });
-    writeStdoutLine(JSON.stringify(result));
-  }),
+  handler: withCiRefusalHandler(
+    async (argv) => {
+      const result = await runCleanup({
+        repo: argv.repo,
+        host: argv.host,
+        branch: argv.branch,
+        all: argv.all,
+      });
+      writeStdoutLine(JSON.stringify(result));
+    },
+    { command: 'cleanup' },
+  ),
 };

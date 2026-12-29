@@ -2706,6 +2706,7 @@ export default {
   'toolDisplayName.CronList': '予約タスク一覧',
   'toolDisplayName.CronDelete': '予約タスクを削除',
   'toolDisplayName.AutofixPr': 'PR 自動修正',
+  'toolDisplayName.AutofixCi': 'CI 自動修正',
   'toolDisplayName.LoopWakeup': 'ループ起床',
   'toolDisplayName.CreateSubSession': 'サブセッションを作成',
   'toolDisplayName.ListSubSessions': 'サブセッション一覧',

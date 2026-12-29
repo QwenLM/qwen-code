@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { sanitizedGitEnv } from '../../review/lib/sanitized-git-env.js';
 export const ADD = 'export const add = (a, b) => a + b;\n';
 export const SUB = 'export const add = (a, b) => a - b;\n';
 export const REPO = { repo: 'acme/demo', branch: 'main' } as const;
@@ -14,7 +15,15 @@ export const GITHUB_URL = 'https://github.com/acme/demo.git';
 export const CALC_CHECK =
   "node -e \"process.exit(require('fs').readFileSync('calc.js','utf8').includes('a + b')?0:1)\"";
 export function gitIn(cwd: string, ...args: string[]): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      ...sanitizedGitEnv(),
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1',
+    },
+  }).trim();
 }
 export function writeCalc(dir: string, src: string, msg: string): string {
   writeFileSync(join(dir, 'calc.js'), src);
@@ -29,6 +38,7 @@ export function setupCiGuardRepo(prefix: string) {
   execFileSync('git', ['init', '--bare', bareDir], { stdio: 'ignore' });
   execFileSync('git', ['clone', bareDir, cloneDir], { stdio: 'ignore' });
   gitIn(cloneDir, 'config', 'core.hooksPath', '/dev/null');
+  gitIn(cloneDir, 'config', 'commit.gpgsign', 'false');
   gitIn(cloneDir, 'config', 'user.email', 'dev@example.com');
   gitIn(cloneDir, 'config', 'user.name', 'Dev');
   gitIn(cloneDir, 'checkout', '-b', 'main');

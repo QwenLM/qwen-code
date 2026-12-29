@@ -72,7 +72,7 @@ describe('AutofixCiTool', () => {
       buildAutofixCiArgs({ command: 'ci-log', run_id: 42, lines: 120 }),
     ).toEqual(['ci-log', '42', '--lines=120']);
   });
-  it('defaults read-only commands to allow, mutating to ask, and honors shell ask rules', async () => {
+  it('defaults status to allow, probe/mutating to ask, and honors shell ask rules', async () => {
     const tool = new AutofixCiTool(makeFakeConfig());
     const signal = new AbortController().signal;
     expect([
@@ -85,7 +85,7 @@ describe('AutofixCiTool', () => {
       await tool
         .build({ command: 'probe', branch: 'main', apply_rerun: true })
         .getDefaultPermission(),
-    ]).toEqual(['allow', 'allow', 'ask']);
+    ]).toEqual(['allow', 'ask', 'ask']);
     const publishInv = tool.build({
       command: 'publish',
       repro_cmd: 'npm test',

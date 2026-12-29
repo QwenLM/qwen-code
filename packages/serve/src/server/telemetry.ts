@@ -1342,22 +1342,22 @@ function computeDaemonTelemetryRoute(
   }
   if (
     method === 'GET' &&
-    (path === '/autofix-ci/status' ||
-      /^\/workspaces\/[^/]+\/autofix-ci\/status$/.test(path))
+    (path.toLowerCase() === '/autofix-ci/status' ||
+      /^\/workspaces\/[^/]+\/autofix-ci\/status$/i.test(path))
   ) {
     return { route: 'GET /workspaces/:workspace/autofix-ci/status' };
   }
   if (
     method === 'POST' &&
-    (path === '/autofix-ci/probe' ||
-      /^\/workspaces\/[^/]+\/autofix-ci\/probe$/.test(path))
+    (path.toLowerCase() === '/autofix-ci/probe' ||
+      /^\/workspaces\/[^/]+\/autofix-ci\/probe$/i.test(path))
   ) {
     return { route: 'POST /workspaces/:workspace/autofix-ci/probe' };
   }
   if (
     method === 'PUT' &&
-    (path === '/autofix-ci/config' ||
-      /^\/workspaces\/[^/]+\/autofix-ci\/config$/.test(path))
+    (path.toLowerCase() === '/autofix-ci/config' ||
+      /^\/workspaces\/[^/]+\/autofix-ci\/config$/i.test(path))
   ) {
     return { route: 'PUT /workspaces/:workspace/autofix-ci/config' };
   }

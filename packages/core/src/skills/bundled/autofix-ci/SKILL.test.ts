@@ -54,8 +54,9 @@ describe('bundled autofix-ci skill', () => {
     );
     expect(config.body).toContain('unless `next` is `report`');
     expect(config.body).toContain(
-      'autofix-ci probe --gate --apply-rerun --branch <resolved-branch>',
+      "autofix-ci probe --gate --apply-rerun --branch '<resolved-branch>'",
     );
+    expect(config.body).toContain('emit the POSIX escape');
     expect(config.body).toContain(
       '/autofix-ci tick --branch <resolved-branch>',
     );

@@ -11,6 +11,7 @@
  */
 
 import { ApprovalMode } from '../config/approval-mode.js';
+import { resolveInteractionMode } from '../core/prompts.js';
 import type { Config } from '../config/config.js';
 import {
   buildPermissionCheckContext,
@@ -26,7 +27,7 @@ import { getErrorMessage } from '../utils/errors.js';
 import { sanitizeChildEnv } from '../utils/sanitize-child-env.js';
 import { sessionIdContext } from '../utils/sessionIdContext.js';
 import { normalizePathEnvForWindows } from '../utils/windowsPath.js';
-import { resolveAutofixPrLaunch } from './autofix-pr.js';
+import { codedRefusal, resolveAutofixPrLaunch } from './autofix-pr.js';
 import { ToolErrorType } from './tool-error.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
 import type {
@@ -92,11 +93,7 @@ const ALLOWED_OPTIONS: Readonly<
   cleanup: ['repo', 'host', 'branch', 'all'],
 };
 
-const READ_ONLY_COMMANDS = new Set<AutofixCiCommand>([
-  'probe',
-  'ci-log',
-  'status',
-]);
+const READ_ONLY_COMMANDS = new Set<AutofixCiCommand>(['ci-log', 'status']);
 
 export const AUTOFIX_CI_TIMEOUT_MS = 25 * 60 * 1000;
 const OUTPUT_CAP_BYTES = 2 * 1024 * 1024;
@@ -128,20 +125,6 @@ export function buildAutofixCiArgs(params: AutofixCiParams): string[] {
   if (params.verify_cmd) args.push(`--verify-cmd=${params.verify_cmd}`);
   if (params.all) args.push('--all');
   return args;
-}
-
-function lastCodedRefusal(stderr: string): string | null {
-  const lines = stderr
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean);
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i]!;
-    if (line.startsWith('{') && line.includes('"refused"')) {
-      return line;
-    }
-  }
-  return null;
 }
 
 class AutofixCiInvocation extends BaseToolInvocation<
@@ -231,7 +214,12 @@ class AutofixCiInvocation extends BaseToolInvocation<
   }
 
   override requiresUserInteraction(): boolean {
-    return this.shellAsks && !this.yolo();
+    if (this.shellAsks && !this.yolo()) return true;
+    return (
+      this.params.command === 'publish' &&
+      this.config.getApprovalMode() === ApprovalMode.AUTO &&
+      resolveInteractionMode(this.config) !== 'headless'
+    );
   }
 
   override async getConfirmationDetails(): Promise<ToolCallConfirmationDetails> {
@@ -384,7 +372,7 @@ class AutofixCiInvocation extends BaseToolInvocation<
       }
       const trimmedOut = stdout.trim();
       if (outcome.exitCode !== 0) {
-        const coded = lastCodedRefusal(stderr);
+        const coded = codedRefusal(stderr)?.line ?? null;
         const detail =
           coded ??
           (stderr.trim() ||

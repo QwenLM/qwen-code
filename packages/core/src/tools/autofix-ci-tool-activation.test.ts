@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Config } from '../config/config.js';
+import { Config, deriveConfig } from '../config/config.js';
 import { shouldAutoEnableAutofixCiTool } from './autofix-ci-tool-activation.js';
 import type { LlmChat } from '../core/llm-chat.js';
 import type { SkillConfig } from '../skills/types.js';
@@ -131,5 +131,14 @@ describe('autofix_ci on-demand tool activation', () => {
     await expect(applySkillSideEffects(failingConfig, skill())).rejects.toThrow(
       /boom/,
     );
+  });
+  it('refuses autofix helpers on derived config', async () => {
+    const child = deriveConfig((await setupSession()).config);
+    await child.enableAutofixPrTool();
+    await child.enableAutofixCiTool('/autofix-ci --once');
+    const names = child.getToolRegistry()?.getAllToolNames() ?? [];
+    expect(child.isAutofixCiSessionActive()).toBe(false);
+    expect(names).not.toContain(ToolNames.AUTOFIX_CI);
+    expect(names).not.toContain(ToolNames.AUTOFIX_PR);
   });
 });

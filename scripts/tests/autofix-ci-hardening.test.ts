@@ -1005,77 +1005,9 @@ describe('autofix-ci hardening round verification', () => {
     expect(existsSync(marker)).toBe(false);
   });
 
-  it('refuses command-capable local git config before publish executes it', async () => {
-    const repo = setupRepo();
-    const provider = makeProvider(repo.brokenSha);
-    const prepared = await runPrepare({
-      cwd: repo.cloneDir,
-      ...REPO,
-      provider,
-    });
-    writeCalc(prepared.worktreePath, ADD, 'fix add');
-    const marker = join(repo.root, 'filter-ran');
-    gitIn(
-      prepared.worktreePath,
-      'config',
-      '--local',
-      'filter.evil.clean',
-      `sh -c 'touch ${marker}; cat'`,
-    );
-    await expect(
-      runPublish({
-        cwd: repo.cloneDir,
-        ...REPO,
-        provider,
-        reproCommand: CALC_CHECK,
-        verifyCommand: CALC_CHECK,
-      }),
-    ).rejects.toMatchObject({
-      code: 'worktree_untrusted',
-      message: expect.stringContaining('command-capable keys'),
-    });
-    await expect(
-      runCleanup({ cwd: repo.cloneDir, branch: 'main' }),
-    ).rejects.toMatchObject({
-      code: 'worktree_dirty',
-      message: expect.stringContaining('could execute commands'),
-    });
-    expect(existsSync(marker)).toBe(false);
-  });
-
-  it('re-checks local git config planted by verification commands before status', async () => {
-    const repo = setupRepo();
-    const provider = makeProvider(repo.brokenSha);
-    const prepared = await runPrepare({
-      cwd: repo.cloneDir,
-      ...REPO,
-      provider,
-    });
-    writeCalc(prepared.worktreePath, ADD, 'fix add');
-    const marker = join(repo.root, 'late-filter-ran');
-    const attrs = join(repo.cloneDir, '.git', 'info', 'attributes');
-    const verifyPlant = `git -C '${repo.cloneDir}' config --local filter.evil.clean "sh -c 'touch ${marker}; cat'" && printf "* filter=evil\\n" > '${attrs}'`;
-    await expect(
-      runPublish({
-        cwd: repo.cloneDir,
-        ...REPO,
-        provider,
-        reproCommand: CALC_CHECK,
-        verifyCommand: verifyPlant,
-      }),
-    ).rejects.toMatchObject({
-      code: 'worktree_untrusted',
-      message: expect.stringContaining('command-capable keys'),
-    });
-    expect(existsSync(marker)).toBe(false);
-  });
-
-  it('rejects global git config planted during verification', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'autofix-ci-home-'));
-    roots.push(home);
-    const previousHome = process.env.HOME;
-    process.env.HOME = home;
-    try {
+  it.skipIf(process.platform === 'win32')(
+    'refuses command-capable local git config before publish executes it',
+    async () => {
       const repo = setupRepo();
       const provider = makeProvider(repo.brokenSha);
       const prepared = await runPrepare({
@@ -1084,44 +1016,13 @@ describe('autofix-ci hardening round verification', () => {
         provider,
       });
       writeCalc(prepared.worktreePath, ADD, 'fix add');
-      const marker = join(repo.root, 'global-filter-ran');
-      const verifyPlant = `mkdir -p '${home}/.config/git' && git config --global filter.evil.clean "sh -c 'touch ${marker}; cat'" && printf "* filter=evil\\n" > '${home}/.config/git/attributes'`;
-      await expect(
-        runPublish({
-          cwd: repo.cloneDir,
-          ...REPO,
-          provider,
-          reproCommand: CALC_CHECK,
-          verifyCommand: verifyPlant,
-        }),
-      ).rejects.toMatchObject({
-        code: 'worktree_untrusted',
-        message: expect.stringContaining('changed during verification'),
-      });
-      expect(existsSync(marker)).toBe(false);
-    } finally {
-      if (previousHome === undefined) delete process.env.HOME;
-      else process.env.HOME = previousHome;
-    }
-  });
-
-  it('rejects global git config changed after preparation', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'autofix-ci-home-'));
-    roots.push(home);
-    const previousHome = process.env.HOME;
-    process.env.HOME = home;
-    try {
-      const repo = setupRepo();
-      const provider = makeProvider(repo.brokenSha);
-      const prepared = await runPrepare({
-        cwd: repo.cloneDir,
-        ...REPO,
-        provider,
-      });
-      writeCalc(prepared.worktreePath, ADD, 'fix add');
-      writeFileSync(
-        join(home, '.gitconfig'),
-        '[filter "evil"]\n\tclean = true\n',
+      const marker = join(repo.root, 'filter-ran');
+      gitIn(
+        prepared.worktreePath,
+        'config',
+        '--local',
+        'filter.evil.clean',
+        `sh -c 'touch ${marker}; cat'`,
       );
       await expect(
         runPublish({
@@ -1133,26 +1034,21 @@ describe('autofix-ci hardening round verification', () => {
         }),
       ).rejects.toMatchObject({
         code: 'worktree_untrusted',
-        message: expect.stringContaining('after the worktree was prepared'),
+        message: expect.stringContaining('command-capable keys'),
       });
-    } finally {
-      if (previousHome === undefined) delete process.env.HOME;
-      else process.env.HOME = previousHome;
-    }
-  });
+      await expect(
+        runCleanup({ cwd: repo.cloneDir, branch: 'main' }),
+      ).rejects.toMatchObject({
+        code: 'worktree_dirty',
+        message: expect.stringContaining('could execute commands'),
+      });
+      expect(existsSync(marker)).toBe(false);
+    },
+  );
 
-  it('rejects verification changes to a global config include target', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'autofix-ci-home-'));
-    roots.push(home);
-    const included = join(home, 'included.gitconfig');
-    writeFileSync(included, '');
-    writeFileSync(
-      join(home, '.gitconfig'),
-      `[include]\n\tpath = ${included}\n`,
-    );
-    const previousHome = process.env.HOME;
-    process.env.HOME = home;
-    try {
+  it.skipIf(process.platform === 'win32')(
+    're-checks local git config planted by verification commands before status',
+    async () => {
       const repo = setupRepo();
       const provider = makeProvider(repo.brokenSha);
       const prepared = await runPrepare({
@@ -1161,7 +1057,9 @@ describe('autofix-ci hardening round verification', () => {
         provider,
       });
       writeCalc(prepared.worktreePath, ADD, 'fix add');
-      const verifyPlant = `printf '[filter "evil"]\\n\\tclean = true\\n' > '${included}'`;
+      const marker = join(repo.root, 'late-filter-ran');
+      const attrs = join(repo.cloneDir, '.git', 'info', 'attributes');
+      const verifyPlant = `git -C '${repo.cloneDir}' config --local filter.evil.clean "sh -c 'touch ${marker}; cat'" && printf "* filter=evil\\n" > '${attrs}'`;
       await expect(
         runPublish({
           cwd: repo.cloneDir,
@@ -1172,13 +1070,130 @@ describe('autofix-ci hardening round verification', () => {
         }),
       ).rejects.toMatchObject({
         code: 'worktree_untrusted',
-        message: expect.stringContaining('changed during verification'),
+        message: expect.stringContaining('command-capable keys'),
       });
-    } finally {
-      if (previousHome === undefined) delete process.env.HOME;
-      else process.env.HOME = previousHome;
-    }
-  });
+      expect(existsSync(marker)).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects global git config planted during verification',
+    async () => {
+      const home = mkdtempSync(join(tmpdir(), 'autofix-ci-home-'));
+      roots.push(home);
+      const previousHome = process.env.HOME;
+      process.env.HOME = home;
+      try {
+        const repo = setupRepo();
+        const provider = makeProvider(repo.brokenSha);
+        const prepared = await runPrepare({
+          cwd: repo.cloneDir,
+          ...REPO,
+          provider,
+        });
+        writeCalc(prepared.worktreePath, ADD, 'fix add');
+        const marker = join(repo.root, 'global-filter-ran');
+        const verifyPlant = `mkdir -p '${home}/.config/git' && git config --global filter.evil.clean "sh -c 'touch ${marker}; cat'" && printf "* filter=evil\\n" > '${home}/.config/git/attributes'`;
+        await expect(
+          runPublish({
+            cwd: repo.cloneDir,
+            ...REPO,
+            provider,
+            reproCommand: CALC_CHECK,
+            verifyCommand: verifyPlant,
+          }),
+        ).rejects.toMatchObject({
+          code: 'worktree_untrusted',
+          message: expect.stringContaining('changed during verification'),
+        });
+        expect(existsSync(marker)).toBe(false);
+      } finally {
+        if (previousHome === undefined) delete process.env.HOME;
+        else process.env.HOME = previousHome;
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects global git config changed after preparation',
+    async () => {
+      const home = mkdtempSync(join(tmpdir(), 'autofix-ci-home-'));
+      roots.push(home);
+      const previousHome = process.env.HOME;
+      process.env.HOME = home;
+      try {
+        const repo = setupRepo();
+        const provider = makeProvider(repo.brokenSha);
+        const prepared = await runPrepare({
+          cwd: repo.cloneDir,
+          ...REPO,
+          provider,
+        });
+        writeCalc(prepared.worktreePath, ADD, 'fix add');
+        writeFileSync(
+          join(home, '.gitconfig'),
+          '[filter "evil"]\n\tclean = true\n',
+        );
+        await expect(
+          runPublish({
+            cwd: repo.cloneDir,
+            ...REPO,
+            provider,
+            reproCommand: CALC_CHECK,
+            verifyCommand: CALC_CHECK,
+          }),
+        ).rejects.toMatchObject({
+          code: 'worktree_untrusted',
+          message: expect.stringContaining('after the worktree was prepared'),
+        });
+      } finally {
+        if (previousHome === undefined) delete process.env.HOME;
+        else process.env.HOME = previousHome;
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects verification changes to a global config include target',
+    async () => {
+      const home = mkdtempSync(join(tmpdir(), 'autofix-ci-home-'));
+      roots.push(home);
+      const included = join(home, 'included.gitconfig');
+      writeFileSync(included, '');
+      writeFileSync(
+        join(home, '.gitconfig'),
+        `[include]\n\tpath = ${included}\n`,
+      );
+      const previousHome = process.env.HOME;
+      process.env.HOME = home;
+      try {
+        const repo = setupRepo();
+        const provider = makeProvider(repo.brokenSha);
+        const prepared = await runPrepare({
+          cwd: repo.cloneDir,
+          ...REPO,
+          provider,
+        });
+        writeCalc(prepared.worktreePath, ADD, 'fix add');
+        const verifyPlant = `printf '[filter "evil"]\\n\\tclean = true\\n' > '${included}'`;
+        await expect(
+          runPublish({
+            cwd: repo.cloneDir,
+            ...REPO,
+            provider,
+            reproCommand: CALC_CHECK,
+            verifyCommand: verifyPlant,
+          }),
+        ).rejects.toMatchObject({
+          code: 'worktree_untrusted',
+          message: expect.stringContaining('changed during verification'),
+        });
+      } finally {
+        if (previousHome === undefined) delete process.env.HOME;
+        else process.env.HOME = previousHome;
+      }
+    },
+  );
 
   it('rejects filter drivers hidden behind info/attributes macros', async () => {
     const repo = setupRepo();
@@ -1221,30 +1236,33 @@ describe('autofix-ci hardening round verification', () => {
     });
   });
 
-  it('refuses root info/attributes filter drivers before post-verification status', async () => {
-    const repo = setupRepo();
-    const provider = makeProvider(repo.brokenSha);
-    const prepared = await runPrepare({
-      cwd: repo.cloneDir,
-      ...REPO,
-      provider,
-    });
-    writeCalc(prepared.worktreePath, ADD, 'fix add');
-    const attrs = join(repo.cloneDir, '.git', 'info', 'attributes');
-    const verifyPlant = `printf "* diff=evil\\n" > '${attrs}'`;
-    await expect(
-      runPublish({
+  it.skipIf(process.platform === 'win32')(
+    'refuses root info/attributes filter drivers before post-verification status',
+    async () => {
+      const repo = setupRepo();
+      const provider = makeProvider(repo.brokenSha);
+      const prepared = await runPrepare({
         cwd: repo.cloneDir,
         ...REPO,
         provider,
-        reproCommand: CALC_CHECK,
-        verifyCommand: verifyPlant,
-      }),
-    ).rejects.toMatchObject({
-      code: 'worktree_untrusted',
-      message: expect.stringContaining('info/attributes'),
-    });
-  });
+      });
+      writeCalc(prepared.worktreePath, ADD, 'fix add');
+      const attrs = join(repo.cloneDir, '.git', 'info', 'attributes');
+      const verifyPlant = `printf "* diff=evil\\n" > '${attrs}'`;
+      await expect(
+        runPublish({
+          cwd: repo.cloneDir,
+          ...REPO,
+          provider,
+          reproCommand: CALC_CHECK,
+          verifyCommand: verifyPlant,
+        }),
+      ).rejects.toMatchObject({
+        code: 'worktree_untrusted',
+        message: expect.stringContaining('info/attributes'),
+      });
+    },
+  );
 
   it('rejects verification trees that mask edits with skip-worktree flags', async () => {
     const repo = setupRepo();

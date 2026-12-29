@@ -73,7 +73,7 @@ CLI Helpers      `qwen autofix-ci probe | ci-log | rerun | prepare | publish | r
    - **本地 + 远端双去重**：
      - 检查本地状态文件（`autofix-ci-<branchSlug>-state.json`）中的在途锁、同签名退避冷却、单签名最大尝试次数与 `maxOpenFixPrs` 上限。
      - 扫描远端 open PR 列表，匹配分支前缀 `autofix-ci/` 或正文隐藏 HTML 标记 `<!-- qwen-autofix-ci:v1 sig=<sig12> ... -->`，防止团队多位开发者同时开启本地守护时重复开 PR。
-   - 在 cron `--gate` 模式下始终以退出码 `0` 结束：仅当存在可操作事项（`fix`、`reconcile`，或未带 `--apply-rerun` 的 `rerun_infra`）时向 stdout 输出结构化 JSON，安静时完全不输出；计划门禁在未传 `--force` 时还会遵守 `ciGuard.pollIntervalMinutes`，保持周期巡检零 LLM token 消耗。
+   - 在 cron `--gate` 模式下始终以退出码 `0` 结束：当存在可操作事项（`fix`、`reconcile`，或未带 `--apply-rerun` 的 `rerun_infra`）或发生永久拒绝（向 stdout 输出带编码的拒绝 JSON 行）时输出结构化 JSON，健康/安静或瞬时（`busy`）情况完全不输出；计划门禁在未传 `--force` 时还会遵守 `ciGuard.pollIntervalMinutes`，保持周期巡检零 LLM token 消耗。
 
 2. **隔离工作树准备（`qwen autofix-ci prepare`）**
    - 在 `.qwen/tmp/autofix-ci-<branchSlug>-<sig8>` 基于失败提交创建 detached linked worktree；若 fetch 远端分支后仍无法解析该提交，`prepare` 以 `no_failed_job` 拒绝，绝不替换成分支尖端。复用 `autofix-pr` 同源的 `.git` gitfile 完整性校验（`untrustedGitfile`）与文件锁。

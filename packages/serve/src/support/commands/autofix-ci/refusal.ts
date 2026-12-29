@@ -124,21 +124,28 @@ export interface CiRefusalLine {
   message: string;
 }
 
-export function ciRefusalLine(err: unknown): CiRefusalLine {
+export function ciRefusalLine(
+  err: unknown,
+  command?: 'cleanup',
+): CiRefusalLine {
   const code: CiRefusalCode =
     err instanceof AutofixCiRefusal ? err.code : 'failed';
-  const next: CiRefusalNext =
+  let next: CiRefusalNext =
     err instanceof AutofixCiRefusal ? err.next : ciNextStep(code);
+  if (command === 'cleanup' && code === 'worktree_untrusted') {
+    next = 'report';
+  }
   return { refused: code, next, message: boundMessage(errorMessage(err)) };
 }
 
-export function reportCiRefusal(err: unknown): void {
-  writeStderrLine(JSON.stringify(ciRefusalLine(err)));
+export function reportCiRefusal(err: unknown, command?: 'cleanup'): void {
+  writeStderrLine(JSON.stringify(ciRefusalLine(err, command)));
   process.exitCode = 1;
 }
 
 export function withCiRefusalHandler<T>(
   handler: (argv: ArgumentsCamelCase<T>) => void | Promise<void>,
+  options?: { command?: 'cleanup' },
 ): NonNullable<CommandModule<object, T>['handler']> {
   return async (argv) => {
     try {
@@ -150,7 +157,7 @@ export function withCiRefusalHandler<T>(
           .filter((line) => /^\s+at /.test(line));
         if (frames.length > 0) writeStderrLine(frames.join('\n'));
       }
-      reportCiRefusal(err);
+      reportCiRefusal(err, options?.command);
     }
   };
 }

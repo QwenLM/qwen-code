@@ -1521,6 +1521,7 @@ export function createDaemonWorkspaceActions({
           body: JSON.stringify(req ?? {}),
         }),
         'Probe branch CI timed out',
+        180_000,
       );
       if (!res.ok) {
         throw new Error(await readDaemonError(res, `POST ${path}`));

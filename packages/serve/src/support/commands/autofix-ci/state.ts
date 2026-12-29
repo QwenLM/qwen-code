@@ -257,6 +257,18 @@ function resolveRootFromGitDir(targetDir: string): {
       if (!existsSync(join(realGit, 'HEAD'))) {
         return { problem: `${dotGit} is not a valid git directory` };
       }
+      const commondirPath = join(realGit, 'commondir');
+      if (existsSync(commondirPath)) {
+        const commondirRaw = readRegularTextFile(commondirPath);
+        if (
+          commondirRaw === null ||
+          realpathSync.native(resolve(realGit, commondirRaw.trim())) !== realGit
+        ) {
+          return {
+            problem: `${dotGit} has a commondir redirect that is not itself`,
+          };
+        }
+      }
     } catch (err) {
       return {
         problem: `${dotGit} cannot be resolved safely: ${err instanceof Error ? err.message : String(err)}`,
@@ -305,6 +317,16 @@ function resolveRootFromGitDir(targetDir: string): {
     ) {
       return {
         problem: `${dotGit} does not match the admin entry's back-pointer`,
+      };
+    }
+    const commondirRaw = readRegularTextFile(join(entry, 'commondir'));
+    if (
+      commondirRaw === null ||
+      realpathSync.native(resolve(entry, commondirRaw.trim())) !==
+        realpathSync.native(commonDir)
+    ) {
+      return {
+        problem: `${dotGit} points to ${pointer}, whose commondir does not match this clone's git directory`,
       };
     }
   } catch {
@@ -538,13 +560,18 @@ function readTrustLayerRaw(settingsPath: string): {
   error?: true;
 } {
   try {
-    const st = statSync(settingsPath);
-    if (!st.isFile() || st.size > 4 * 1024 * 1024) return { error: true };
-    return { raw: readFileSync(settingsPath, 'utf8') };
+    lstatSync(settingsPath);
   } catch (err) {
     return (err as NodeJS.ErrnoException)?.code === 'ENOENT'
       ? { missing: true }
       : { error: true };
+  }
+  try {
+    const st = statSync(settingsPath);
+    if (!st.isFile() || st.size > 4 * 1024 * 1024) return { error: true };
+    return { raw: readFileSync(settingsPath, 'utf8') };
+  } catch {
+    return { error: true };
   }
 }
 
@@ -582,16 +609,19 @@ function folderTrustLayer(
   return typeof enabled === 'boolean' ? { value: enabled } : { error: true };
 }
 
-function isWorkspaceCiGuardConfigTrusted(root: string): boolean {
+function isWorkspaceCiGuardConfigTrusted(
+  root: string,
+  env: Readonly<NodeJS.ProcessEnv> = process.env,
+): boolean {
   try {
     const userSettingsPath = join(
-      expandQwenHome(process.env['QWEN_HOME']),
+      expandQwenHome(env['QWEN_HOME']),
       'settings.json',
     );
-    const system = folderTrustLayer(getSystemSettingsPath(), 'System');
+    const system = folderTrustLayer(getSystemSettingsPath(env), 'System');
     const user = folderTrustLayer(userSettingsPath, 'User');
     const defaults = folderTrustLayer(
-      getSystemDefaultsPath(),
+      getSystemDefaultsPath(env),
       'SystemDefaults',
     );
     if (system.error || user.error || defaults.error) return false;
@@ -632,12 +662,14 @@ function isWorkspaceCiGuardConfigTrusted(root: string): boolean {
   }
 }
 
-export function isOperatorCiGuardEnabledLockedOff(): boolean {
-  const qwenHome = expandQwenHome(process.env['QWEN_HOME']);
+export function isOperatorCiGuardEnabledLockedOff(
+  env: Readonly<NodeJS.ProcessEnv> = process.env,
+): boolean {
+  const qwenHome = expandQwenHome(env['QWEN_HOME']);
   const layers = [
-    readOperatorCiGuardLayer(getSystemDefaultsPath()),
+    readOperatorCiGuardLayer(getSystemDefaultsPath(env)),
     readOperatorCiGuardLayer(join(qwenHome, 'settings.json')),
-    readOperatorCiGuardLayer(getSystemSettingsPath()),
+    readOperatorCiGuardLayer(getSystemSettingsPath(env)),
   ];
   if (layers.some((layer) => layer.error)) return true;
   const merged = {
@@ -664,12 +696,13 @@ const MODE_RANK: Record<CiGuardMode, number> = {
 export function loadCiGuardConfig(
   root: string,
   overrides: Partial<CiGuardConfig> = {},
+  env: Readonly<NodeJS.ProcessEnv> = process.env,
 ): CiGuardConfig {
-  const qwenHome = expandQwenHome(process.env['QWEN_HOME']);
+  const qwenHome = expandQwenHome(env['QWEN_HOME']);
   const layers = [
-    readOperatorCiGuardLayer(getSystemDefaultsPath()),
+    readOperatorCiGuardLayer(getSystemDefaultsPath(env)),
     readOperatorCiGuardLayer(join(qwenHome, 'settings.json')),
-    readOperatorCiGuardLayer(getSystemSettingsPath()),
+    readOperatorCiGuardLayer(getSystemSettingsPath(env)),
   ];
   if (layers.some((layer) => layer.error)) {
     layers.push({ block: FAIL_CLOSED_OPERATOR_CI_GUARD, error: false });
@@ -689,7 +722,7 @@ export function loadCiGuardConfig(
       : null;
 
   let workspaceBlock = readWorkspaceCiGuardBlock(root);
-  if (workspaceBlock !== null && !isWorkspaceCiGuardConfigTrusted(root)) {
+  if (workspaceBlock !== null && !isWorkspaceCiGuardConfigTrusted(root, env)) {
     workspaceBlock = null;
   }
 
@@ -802,12 +835,17 @@ export function loadCiGuardConfig(
         DEFAULT_CI_GUARD_CONFIG.ignoreWorkflows,
       );
     }
-    return [
-      ...new Set([
-        ...stringList(operatorBlock?.['ignoreWorkflows'], []),
-        ...stringList(workspaceBlock?.['ignoreWorkflows'], []),
-      ]),
-    ];
+    const opIgnored = stringList(operatorBlock?.['ignoreWorkflows'], []);
+    const opList = stringList(operatorBlock?.['workflows'], []).map((w) =>
+      w.toLowerCase(),
+    );
+    const opSet = new Set(opList);
+    const wsIgnored = stringList(workspaceBlock?.['ignoreWorkflows'], []);
+    const clampedWsIgnored =
+      opList.length > 0
+        ? wsIgnored.filter((workflow) => opSet.has(workflow.toLowerCase()))
+        : wsIgnored;
+    return [...new Set([...opIgnored, ...clampedWsIgnored])];
   })();
 
   const effectiveAutoRerun = (() => {
@@ -954,9 +992,23 @@ export function readCiState(statePath: string): AutofixCiState | null {
     activeWorktree = obj['activeWorktree'] as unknown as NonNullable<
       AutofixCiState['activeWorktree']
     >;
+    const validPositiveInt = (value: unknown): value is number =>
+      typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
     if (
       typeof activeWorktree.path !== 'string' ||
-      !isValidGitSha(activeWorktree.baseSha)
+      !isValidGitSha(activeWorktree.baseSha) ||
+      typeof activeWorktree.sig12 !== 'string' ||
+      typeof activeWorktree.signatureKey !== 'string' ||
+      !validPositiveInt(activeWorktree.runId) ||
+      typeof activeWorktree.runUrl !== 'string' ||
+      typeof activeWorktree.workflowName !== 'string' ||
+      (activeWorktree.workflowId !== undefined &&
+        !validPositiveInt(activeWorktree.workflowId)) ||
+      (activeWorktree.workflowPath !== undefined &&
+        typeof activeWorktree.workflowPath !== 'string') ||
+      typeof activeWorktree.briefPath !== 'string' ||
+      typeof activeWorktree.logPath !== 'string' ||
+      typeof activeWorktree.preparedAt !== 'string'
     ) {
       activeWorktree = undefined;
     } else if (

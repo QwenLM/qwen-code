@@ -73,7 +73,7 @@ CLI Helpers      `qwen autofix-ci probe | ci-log | rerun | prepare | publish | r
    - **Local + remote deduplication**:
      - Checks local state (`autofix-ci-<branchSlug>-state.json`) for active attempt locks, signature cooldown backoff, per-signature retry cap, and `maxOpenFixPrs`.
      - Scans remote open pull requests for either branch prefix `autofix-ci/` or hidden HTML marker `<!-- qwen-autofix-ci:v1 sig=<sig12> ... -->` to prevent duplicate PRs across multiple developers' machines.
-   - In cron `--gate` mode, always exits `0`: prints structured JSON only when actionable work exists (`fix`, `reconcile`, or `rerun_infra` without `--apply-rerun`), and stays silent (empty stdout) when quiet — keeping recurring cron checks at zero LLM token cost. Scheduled gates also honour `ciGuard.pollIntervalMinutes` unless `--force` is passed.
+   - In cron `--gate` mode, always exits `0`: prints structured JSON when actionable work exists (`fix`, `reconcile`, or `rerun_infra` without `--apply-rerun`) or a permanent refusal is raised (a coded refusal JSON line on stdout), and stays silent (empty stdout) on healthy/quiet or transient (`busy`) outcomes — keeping recurring cron checks at zero LLM token cost. Scheduled gates also honour `ciGuard.pollIntervalMinutes` unless `--force` is passed.
 
 2. **Isolated Worktree Preparation (`qwen autofix-ci prepare`)**
    - Creates a detached linked worktree under `.qwen/tmp/autofix-ci-<branchSlug>-<sig8>` checked out at the failing commit; if that commit cannot be resolved even after fetching the branch from the remote, `prepare` refuses (`no_failed_job`) instead of substituting the branch tip. Guarded by the same `.git` gitfile integrity verification (`untrustedGitfile`) and file locking used by `autofix-pr`.

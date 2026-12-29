@@ -3906,7 +3906,7 @@ ${v.url}`
   'skilldesc.autofixPr':
     'プルリクエストを監視し、CI、レビューのフィードバック、コンフリクトを修正します',
   'skilldesc.autofixCi':
-    'ブランチの CI を監視し、ノイズを除外して修正の Draft PR を作成します',
+    'ブランチの CI を監視し、ノイズを除外して分離ワークツリーで検証し、修正またはリバートの Draft PR を作成します',
   'skilldesc.batch': '多数のファイルに対する一括操作を並列で実行する',
   'skilldesc.dataviz': 'グラフとデータ可視化のデザインガイド',
   'skilldesc.extensionCreator':

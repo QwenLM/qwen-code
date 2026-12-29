@@ -296,7 +296,6 @@ export interface CollectedAvailableSkills {
 interface CachedCollect {
   promise: Promise<CollectedAvailableSkills>;
   ts: number;
-  config: Config;
   autofixCiActive: boolean;
 }
 
@@ -343,7 +342,6 @@ export async function collectAvailableSkillEntries(
   const cached = collectCache.get(skillManager);
   if (
     cached &&
-    cached.config === config &&
     cached.autofixCiActive === autofixCiActive &&
     Date.now() - cached.ts < COLLECT_CACHE_TTL_MS
   ) {
@@ -367,7 +365,6 @@ export async function collectAvailableSkillEntries(
   collectCache.set(skillManager, {
     promise,
     ts: Date.now(),
-    config,
     autofixCiActive,
   });
 

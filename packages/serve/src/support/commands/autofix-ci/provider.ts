@@ -111,7 +111,12 @@ export interface CiGuardProvider {
 
 export type GhExecRunner = (
   args: string[],
-  options: { host: string; input?: string; retry?: boolean },
+  options: {
+    host: string;
+    input?: string;
+    retry?: boolean;
+    env?: Readonly<NodeJS.ProcessEnv>;
+  },
 ) => Promise<string>;
 
 const GH_MAX_RETRIES = 2;
@@ -121,13 +126,16 @@ const GH_MAX_STDOUT_BYTES = 64 * 1024 * 1024;
 const TRANSIENT_GH_RE =
   /HTTP 5\d\d|502 Bad Gateway|503 Service Unavailable|504 Gateway|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up/i;
 
-function envForHost(host: string): NodeJS.ProcessEnv {
+function envForHost(
+  host: string,
+  baseEnv?: Readonly<NodeJS.ProcessEnv>,
+): NodeJS.ProcessEnv {
   const trimmed = host.trim();
   if (!trimmed || !HOSTNAME_RE.test(trimmed)) {
     throw new TypeError(`Invalid GitHub host: ${JSON.stringify(host)}`);
   }
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...(baseEnv ?? process.env),
     CLICOLOR_FORCE: '0',
     GH_HOST: trimmed,
   };
@@ -137,11 +145,15 @@ function envForHost(host: string): NodeJS.ProcessEnv {
 
 function runGhOnceAsync(
   args: string[],
-  options: { host: string; input?: string },
+  options: {
+    host: string;
+    input?: string;
+    env?: Readonly<NodeJS.ProcessEnv>;
+  },
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn('gh', args, {
-      env: envForHost(options.host),
+      env: envForHost(options.host, options.env),
       stdio: [options.input !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     });
     const stdoutChunks: Buffer[] = [];
@@ -208,14 +220,19 @@ function runGhOnceAsync(
 
 async function defaultGhRunner(
   args: string[],
-  options: { host: string; input?: string; retry?: boolean },
+  options: {
+    host: string;
+    input?: string;
+    retry?: boolean;
+    env?: Readonly<NodeJS.ProcessEnv>;
+  },
 ): Promise<string> {
   const maxAttempts = options.retry ? GH_MAX_RETRIES + 1 : 1;
   for (let attempt = 0; ; attempt++) {
     try {
       return await runGhOnceAsync(args, options);
     } catch (err) {
-      const msg = `${String((err as { stderr?: unknown } | null)?.stderr ?? '')} ${err instanceof Error ? err.message : ''}`;
+      const msg = `${String((err as { stderr?: unknown } | null)?.stderr ?? '')} ${String((err as { code?: unknown } | null)?.code ?? '')} ${err instanceof Error ? err.message : ''}`;
       if (attempt + 1 < maxAttempts && TRANSIENT_GH_RE.test(msg)) {
         await new Promise((r) =>
           setTimeout(r, GH_RETRY_BASE_MS * (attempt + 1)),
@@ -265,7 +282,16 @@ function parseWorkflowRun(r: Record<string, unknown>): CiWorkflowRun {
 }
 
 export class GitHubActionsCiProvider implements CiGuardProvider {
-  constructor(private readonly execGh: GhExecRunner = defaultGhRunner) {}
+  private readonly execGh: GhExecRunner;
+
+  constructor(
+    execGh: GhExecRunner = defaultGhRunner,
+    env?: Readonly<NodeJS.ProcessEnv>,
+  ) {
+    this.execGh = env
+      ? (args, options) => execGh(args, { ...options, env })
+      : execGh;
+  }
 
   async getAuthenticatedUser(repo: { host: string }): Promise<string | null> {
     try {

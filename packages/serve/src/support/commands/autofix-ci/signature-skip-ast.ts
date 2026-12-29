@@ -1268,6 +1268,16 @@ class SkipDetector {
         continue;
       }
       const name = decl.id.name;
+      if (SKIP_KEYS.has(name) && init) {
+        const lines = new Set<number>();
+        if (
+          this.unwrap(init)?.type !== 'NumericLiteral' &&
+          this.truthiness(init, lines)
+        ) {
+          this.mark(decl);
+          this.markLines(lines);
+        }
+      }
       if (init) {
         const requiredModule = this.requireModuleName(init);
         if (requiredModule && TEST_MODULE_RE.test(requiredModule)) {
@@ -1455,6 +1465,22 @@ class SkipDetector {
         }
         if (left?.type === 'Identifier') {
           const rhs = node.right;
+          if (
+            SKIP_KEYS.has(left.name) &&
+            (node.operator === '=' ||
+              node.operator === '||=' ||
+              node.operator === '??=' ||
+              node.operator === '&&=')
+          ) {
+            const lines = new Set<number>();
+            if (
+              this.unwrap(rhs)?.type !== 'NumericLiteral' &&
+              this.truthiness(rhs, lines)
+            ) {
+              this.mark(node);
+              this.markLines(lines);
+            }
+          }
           const requiredModule = this.requireModuleName(rhs);
           const resolved = this.resolveExpr(rhs);
           if (

@@ -117,16 +117,11 @@ describe('MainCiGuardSection', () => {
     await expectHealth('Healthy');
     expect(probeAutofixCi).toHaveBeenCalledWith({ applyRerun: false }, 'ws-1');
   });
-  it('applies the latest queued save when a probe overlaps in-flight patches', async () => {
+  it('applies the latest queued save while probe is disabled during saving', async () => {
     const config = makeCiGuardConfig({ enabled: false });
     const initial = makeCiGuardStatus({ config, health: 'healthy' });
     const a = Promise.withResolvers<DaemonAutofixCiStatus>();
     const b = Promise.withResolvers<DaemonAutofixCiStatus>();
-    const p = Promise.withResolvers<{
-      v: 1;
-      probe: NonNullable<DaemonAutofixCiStatus['lastProbe']>;
-      status: DaemonAutofixCiStatus;
-    }>();
     const update = vi
       .fn()
       .mockReturnValueOnce(a.promise)
@@ -138,7 +133,6 @@ describe('MainCiGuardSection', () => {
         actions={{
           getAutofixCiStatus: vi.fn().mockResolvedValue(initial),
           updateAutofixCiConfig: update,
-          probeAutofixCi: vi.fn().mockReturnValueOnce(p.promise),
         }}
       />,
     );
@@ -147,7 +141,6 @@ describe('MainCiGuardSection', () => {
     fireEvent.click(screen.getByTestId('main-ci-guard-toggle'));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
     expect(screen.getByTestId('main-ci-guard-probe').disabled).toBe(true);
-    fireEvent.click(screen.getByTestId('main-ci-guard-probe'));
     fireEvent.change(screen.getByLabelText('Mode'), {
       target: { value: 'draft_pr_and_watch' },
     });
@@ -161,19 +154,6 @@ describe('MainCiGuardSection', () => {
         config: { ...config, enabled: true, mode: 'draft_pr_and_watch' },
       }),
     );
-    p.resolve({
-      v: 1,
-      probe: {
-        action: 'healthy',
-        actionable: false,
-        branch: 'main',
-        tipSha: 'abc',
-        lastGreenSha: 'abc',
-        checkedAt: '2026-12-19T06:05:00Z',
-        reason: 'ok',
-      },
-      status: initial,
-    });
     await waitFor(() =>
       expect((screen.getByLabelText('Mode') as HTMLSelectElement).value).toBe(
         'draft_pr_and_watch',

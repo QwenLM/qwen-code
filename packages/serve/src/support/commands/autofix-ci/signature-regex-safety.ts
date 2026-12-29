@@ -136,8 +136,11 @@ function characterClassWildcard(
       continue;
     }
     if (el.type !== 'CharacterSet') continue;
-    if (el.negate) negated.add(el.kind);
-    else seen.add(el.kind);
+    if (el.negate) {
+      negated.add(el.kind);
+      return true;
+    }
+    seen.add(el.kind);
   }
   return [...negated].some((kind) => seen.has(kind));
 }
@@ -219,7 +222,9 @@ function convertAlternatives(
 function isSupportedCharacterRaw(raw: string): boolean {
   if (!raw.startsWith('\\')) return true;
   return (
-    /^\\(?:[nrtfv0]|\^|\$|\.|\*|\+|\?|\(|\)|\[|\]|\{|\}|\||\/|-)$/.test(raw) ||
+    /^\\(?:[nrtfv0\\]|\^|\$|\.|\*|\+|\?|\(|\)|\[|\]|\{|\}|\||\/|-)$/.test(
+      raw,
+    ) ||
     /^\\x[0-9a-fA-F]{2}$/.test(raw) ||
     /^\\u[0-9a-fA-F]{4}$/.test(raw)
   );
