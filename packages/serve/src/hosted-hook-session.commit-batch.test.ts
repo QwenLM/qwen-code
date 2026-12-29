@@ -248,6 +248,7 @@ it('marks adjacent hook registration and pre-model execution commits batchWithNe
     undefined,
     { batchSettled: true },
   );
+  expect(spy.mock.calls).toHaveLength(3);
   expect(
     spy.mock.calls.every(([, , , opts]) => opts?.batchWithNext !== true),
   ).toBe(true);

@@ -119,7 +119,7 @@
 | G2  | #4, #5     | #6       | 工具准入和批次资源。Turn 中第一个需要 Runtime 的工具在发 Runtime Broker 请求前先发出 #4，所以那一轮分为 {#4} 和 {#5, #6}                                                                                                                                                                                                       |
 | G3  | #7         | #8       | 循环顶部的 claim；若领到消息，再执行它们的 Hook、召回和消息提交，该消息提交像 #2 一样暂存                                                                                                                                                                                                                                      |
 
-Turn 开始处另有一组（#21907）：暂存本 Turn 自己的输入记录，随下一次提交发出，通常是第一次模型尝试。两者之间会运行循环顶部的 claim、memory 召回、工具声明，以及触发时上下文压缩的模型请求，与 G1 相同。输入本身已经持久化，因为 `submitInput` 在 prompt 被接纳之前就已提交。有两种情况不暂存该记录：workflow Turn 会在下一次提交之前运行工作流；带 Hook 的 Session 在第一次派发前会读取 Store，这会把该记录单独发出，省不下请求。
+Turn 开始处另有一组（#21907）：暂存本 Turn 自己的输入记录，随下一次提交发出，通常是第一次模型尝试。两者之间会运行循环顶部的 claim、memory 召回、工具声明，以及触发时上下文压缩的模型请求，与 G1 相同。输入本身已经持久化，因为 `submitInput` 在 prompt 被接纳之前就已提交。只有一种情况不暂存该记录：workflow Turn 会在下一次提交之前运行工作流。带 Hook 的 Session 会把该记录随第一个首字前 Hook 提交一并发出；若之前先有 Store 或 Broker 请求，则会单独发出。
 
 暂存点的规则：
 
@@ -260,7 +260,7 @@ Turn 开始处另有一组（#21907）：暂存本 Turn 自己的输入记录，
 
 ## 10. 附录：冷/热 Turn 首字前（pre-model）状态转移合并（#22879）
 
-冷/热 Managed Agent Turn 的生产 trace 显示，当配置了 Hook、MCP Server 或扩展时，单次简单提示在首次模型请求前后会触发 25–40 次串行 `transactions:commit` HTTP 往返。在不改变落盘日志格式、不削弱任何崩溃恢复持久化边界的前提下，将上述批处理机制扩展到 pre-model 链路：
+冷/热 Managed Agent Turn 的生产 trace 显示，当配置了 Hook、MCP Server 或扩展时，在 Turn 开始前与 Turn 进行中会出现 25–40 次串行 `transactions:commit` HTTP 往返。在不改变落盘日志格式、不削弱任何崩溃恢复持久化边界的前提下，将上述批处理机制扩展到 pre-model 链路：
 
 ### 扩展可合并操作与能力协商
 
