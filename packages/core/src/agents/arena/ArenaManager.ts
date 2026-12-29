@@ -24,8 +24,13 @@ import { atomicWriteJSON } from '../../utils/atomicFileWrite.js';
 import { runSideQuery } from '../../utils/sideQuery.js';
 import type { AnsiOutput } from '../../utils/terminalSerializer.js';
 import { ArenaEventEmitter, ArenaEventType } from './arena-events.js';
-import type { AgentSpawnConfig, Backend, DisplayMode } from '../index.js';
-import { detectBackend, DISPLAY_MODE } from '../index.js';
+import type {
+  AgentSpawnConfig,
+  Backend,
+  DisplayMode,
+} from '../backends/types.js';
+import { DISPLAY_MODE } from '../backends/types.js';
+import { detectBackend } from '../backends/detect.js';
 import type { InProcessBackend } from '../backends/InProcessBackend.js';
 import {
   AgentEventType,
