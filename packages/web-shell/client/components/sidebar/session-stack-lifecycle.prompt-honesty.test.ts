@@ -139,7 +139,7 @@ describe('sync prompt ref honesty', () => {
     expect(prompt).not.toContain('feat/moved');
   });
 
-  it('verifies the fetched branch tip matches the observed head before rebasing', () => {
+  it('requests the full branch ref and checks its fetched tip', () => {
     const upstream = session('up', {
       worktree: { slug: 'up', path: '/wt/up', branch: 'feat/moved' },
       prs: [
@@ -172,17 +172,17 @@ describe('sync prompt ref honesty', () => {
       'If either fails or their commit ids differ, stop and report.',
     );
     expect(prompt).toContain(
-      '2. Run git fetch origin feat/up. If it fails, stop and report.',
+      '2. Run git fetch origin refs/heads/feat/up. If it fails, stop and report.',
     );
     expect(prompt).not.toContain('rebase this branch onto origin/feat/up');
   });
 
-  it('strips origin/ from a PR head ref before verifying the fetched tip', () => {
+  it('trims the PR head before stripping origin/ for the fetch', () => {
     const upstream = session('up', {
       worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
       prs: [
         pr(11, {
-          headRefName: 'origin/feat/up',
+          headRefName: '  origin/feat/up  ',
           baseRefName: 'main',
           activity: {
             observedAt: '2026-12-14T00:00:00Z',
@@ -205,7 +205,7 @@ describe('sync prompt ref honesty', () => {
     expect(lifecycle?.state).toBe('upstream-updated-stale');
     const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target)!;
     expect(prompt).toContain(
-      '2. Run git fetch origin feat/up. If it fails, stop and report.',
+      '2. Run git fetch origin refs/heads/feat/up. If it fails, stop and report.',
     );
     expect(prompt).toContain('branch feat/up');
     expect(prompt).toContain('git rev-parse --verify FETCH_HEAD^{commit}');
@@ -213,12 +213,12 @@ describe('sync prompt ref honesty', () => {
     expect(prompt).not.toContain('origin/origin');
   });
 
-  it('drops a leading-dash branch ref instead of passing it as a fetch option', () => {
+  it.each(['--prune', '-f'])('drops the option-like branch %s', (ref) => {
     const upstream = session('up', {
       worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
       prs: [
         pr(11, {
-          headRefName: '--prune',
+          headRefName: ref,
           baseRefName: 'main',
           activity: {
             observedAt: '2026-12-14T00:00:00Z',
@@ -235,7 +235,7 @@ describe('sync prompt ref honesty', () => {
         baseBranch: 'main',
         baseCommit: OTHER_SHA,
       },
-      prs: [pr(12, { headRefName: 'feat/down', baseRefName: '--prune' })],
+      prs: [pr(12, { headRefName: 'feat/down', baseRefName: ref })],
     });
     const lifecycle = deriveStackLifecycle([upstream, target], target);
     expect(lifecycle?.state).toBe('upstream-updated-stale');
@@ -243,13 +243,13 @@ describe('sync prompt ref honesty', () => {
     expect(prompt).toContain(
       '2. Run git fetch origin. If it fails, stop and report.',
     );
-    expect(prompt).not.toContain('--prune');
+    expect(prompt).not.toContain(ref);
     expect(step(prompt)).toBe(
       `3. Run git rev-parse --is-shallow-repository. Unless it returns false, stop and report. Run git merge-base --is-ancestor ${UPSTREAM_SHA} HEAD. On exit 0 (already included) or error, stop and report. Only on exit 1, rebase this branch to include ${UPSTREAM_SHA}.`,
     );
   });
 
-  it('does not double the origin prefix when a merged binding has no base ref', () => {
+  it.each([undefined, 'origin/main'])('normalizes merged base %s', (base) => {
     const upstream = session('up', {
       worktree: {
         slug: 'up',
@@ -261,6 +261,7 @@ describe('sync prompt ref honesty', () => {
         pr(11, {
           state: 'merged',
           headRefName: 'feat/up',
+          baseRefName: base,
           activity: {
             observedAt: '2026-12-14T00:00:00Z',
             headSha: UPSTREAM_SHA,

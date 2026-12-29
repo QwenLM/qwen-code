@@ -391,6 +391,32 @@ describe('explicit session dependency', () => {
       prs: [pr(21, { baseRefName: 'main' })],
     });
     expect(collectStackDownstream([a, u1, u2, y], a)).toEqual([]);
+    // Reversing the id tie-break changes which edge the sidebar drops.
+    const z = { ...u2, sessionId: 'z' };
+    expect(collectStackDownstream([a, u1, z, y], a)).toEqual([]);
+    const independent = { ...z, dependsOnSessionIds: [] };
+    expect(
+      collectStackDownstream([a, u1, independent, y], a).map(
+        (item) => item.target.sessionId,
+      ),
+    ).toEqual(['y']);
+  });
+
+  it('ignores a path through another workspace when excluding cycles', () => {
+    const a = session('a', {
+      prs: [{ ...delivery, baseRefName: 'feat/other' }],
+    });
+    const other = session('other', {
+      workspaceCwd: '/other',
+      prs: [pr(12, { headRefName: 'feat/other', baseRefName: 'feat/down' })],
+    });
+    const down = session('down', {
+      dependsOnSessionIds: ['a'],
+      prs: [pr(21, { headRefName: 'feat/down', baseRefName: 'main' })],
+    });
+    expect(
+      collectStackDownstream([a, other, down], a).map((item) => item.target),
+    ).toEqual([down]);
   });
 
   it('normalizes whitespace around PR base refs across both derivations', () => {

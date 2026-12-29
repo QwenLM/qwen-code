@@ -272,7 +272,7 @@ describe('SessionStackSyncCard confirmation gate', () => {
     expect(onSendSyncFollowUp).toHaveBeenCalledTimes(1);
     const [targetId, prompt] = vi.mocked(onSendSyncFollowUp).mock.calls[0]!;
     expect(targetId).toBe('downstream-session');
-    expect(prompt).toContain('git fetch origin feat/up');
+    expect(prompt).toContain('git fetch origin refs/heads/feat/up');
     expect(prompt).toContain('FETCH_HEAD');
     expect(prompt).toContain(UPSTREAM_SHA);
     expect(prompt).toContain('git status');

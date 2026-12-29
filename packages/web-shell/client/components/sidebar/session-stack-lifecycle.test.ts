@@ -193,6 +193,21 @@ describe('deriveStackLifecycle', () => {
     expect(deriveStackLifecycle(sessions, target)?.state).toBe('up-to-date');
   });
 
+  it('checks branch freshness for an upstream with no recorded state', () => {
+    const { sessions, upstream, target } = stack();
+    const binding = { ...upstream.prs![0]! };
+    delete binding.state;
+    upstream.prs = [binding];
+    expect(deriveStackLifecycle(sessions, target)?.state).toBe('up-to-date');
+
+    target.worktree = { ...target.worktree!, baseCommit: OTHER_SHA };
+    const lifecycle = deriveStackLifecycle(sessions, target)!;
+    expect(lifecycle.state).toBe('upstream-updated-stale');
+    expect(buildStackSyncFollowUpPrompt(lifecycle, target)).toContain(
+      `git merge-base --is-ancestor ${UPSTREAM_SHA} HEAD`,
+    );
+  });
+
   it('treats an abbreviated base commit as the same commit', () => {
     const { sessions, target } = stack({
       worktree: {
@@ -493,7 +508,7 @@ describe('buildStackSyncFollowUpPrompt', () => {
     });
     const lifecycle = deriveStackLifecycle(sessions, target)!;
     const prompt = buildStackSyncFollowUpPrompt(lifecycle, target)!;
-    expect(prompt).toContain('git fetch origin feat/up');
+    expect(prompt).toContain('git fetch origin refs/heads/feat/up');
     expect(prompt).toContain('FETCH_HEAD');
     expect(prompt).toContain(UPSTREAM_SHA);
     expect(prompt).toContain(OTHER_SHA);
@@ -616,7 +631,7 @@ describe('buildStackSyncFollowUpPrompt', () => {
     target.prs = [pr(12, { baseRefName: 'release/v1.2+hotfix' })];
     const lifecycle = deriveStackLifecycle(sessions, target)!;
     const prompt = buildStackSyncFollowUpPrompt(lifecycle, target)!;
-    expect(prompt).toContain('git fetch origin release/v1.2+hotfix');
+    expect(prompt).toContain('git fetch origin refs/heads/release/v1.2+hotfix');
     expect(prompt).toContain('FETCH_HEAD');
   });
 

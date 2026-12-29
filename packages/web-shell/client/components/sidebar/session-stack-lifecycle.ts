@@ -8,7 +8,7 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import { deriveSessionStacks, prRepoKey } from './session-stack';
+import { collectStackCandidates, prRepoKey } from './session-stack';
 
 /**
  * Stack lifecycle derivation for sibling sessions whose delivery units form a
@@ -459,7 +459,8 @@ export function deriveStackLifecycle(
   }
   if (
     downstreamInFlight &&
-    upstreamPr?.state === 'open' &&
+    upstreamPr &&
+    isActivePr(upstreamPr) &&
     upstreamHeadSha &&
     targetBaseCommit &&
     !sameCommit(upstreamHeadSha, targetBaseCommit)
@@ -471,7 +472,8 @@ export function deriveStackLifecycle(
   }
   if (
     reasons.length === 0 &&
-    upstreamPr?.state === 'open' &&
+    upstreamPr &&
+    isActivePr(upstreamPr) &&
     upstreamHeadSha &&
     targetBaseCommit &&
     sameCommit(upstreamHeadSha, targetBaseCommit)
@@ -497,53 +499,29 @@ export function collectStackDownstream(
   sessions: readonly StackSession[],
   anchor: StackSession,
 ): StackDownstream[] {
-  const sameWorkspaceById = new Map<string, StackSession[]>();
-  for (const session of sessions) {
-    if (session.workspaceCwd !== anchor.workspaceCwd) continue;
-    const entries = sameWorkspaceById.get(session.sessionId);
-    if (entries) entries.push(session);
-    else sameWorkspaceById.set(session.sessionId, [session]);
+  const workspace = sessions.filter(
+    (session) => session.workspaceCwd === anchor.workspaceCwd,
+  );
+  // Display order drops one edge per cycle. Exclusion needs every path,
+  // including weaker evidence and the header's own snapshot of the anchor.
+  const { edges } = collectStackCandidates(
+    workspace.includes(anchor) ? workspace : [...workspace, anchor],
+  );
+  const upstreamOf = new Map<string, string[]>();
+  for (const { downstream, upstream } of edges) {
+    const ids = upstreamOf.get(downstream);
+    if (ids) ids.push(upstream);
+    else upstreamOf.set(downstream, [upstream]);
   }
-  const excluded = new Set<string>([anchor.sessionId]);
-  const visited = new Set<StackSession>();
-  const queue: StackSession[] = [anchor];
-  while (queue.length > 0) {
-    const current = queue.pop()!;
-    if (visited.has(current)) continue;
-    visited.add(current);
-    for (const id of declaredDependencyIds(current)) {
-      excluded.add(id);
-      for (const dependency of sameWorkspaceById.get(id) ?? []) {
-        if (!visited.has(dependency)) queue.push(dependency);
-      }
-    }
-    const next = resolveStackUpstream(sessions, current);
-    if (next) {
-      excluded.add(next.sessionId);
-      for (const entry of sameWorkspaceById.get(next.sessionId) ?? [next]) {
-        if (!visited.has(entry)) queue.push(entry);
-      }
-    }
-  }
-  const stacks = deriveSessionStacks(sessions);
-  const stackUpstreams = new Set<string>([anchor.sessionId]);
-  const stackQueue = [anchor.sessionId];
-  while (stackQueue.length > 0) {
-    const id = stackQueue.pop()!;
-    for (const upstreamId of stacks.get(id)?.upstreamSessionIds ?? []) {
-      if (!stackUpstreams.has(upstreamId)) {
-        stackUpstreams.add(upstreamId);
-        stackQueue.push(upstreamId);
-      }
-    }
+  const excluded = new Set([anchor.sessionId]);
+  for (const id of excluded) {
+    for (const upstream of upstreamOf.get(id) ?? []) excluded.add(upstream);
   }
 
   const items: StackDownstream[] = [];
-  for (const target of sessions) {
+  for (const target of workspace) {
     if (excluded.has(target.sessionId)) continue;
-    if (stackUpstreams.has(target.sessionId)) continue;
-    if (target.workspaceCwd !== anchor.workspaceCwd) continue;
-    const lifecycle = deriveStackLifecycle(sessions, target);
+    const lifecycle = deriveStackLifecycle(workspace, target);
     if (!lifecycle || lifecycle.upstream.sessionId !== anchor.sessionId) {
       continue;
     }
@@ -647,13 +625,12 @@ export function buildStackSyncFollowUpPrompt(
   let step: string;
   const fetchStep =
     state === 'upstream-updated-stale' && upstreamRef
-      ? `Run git fetch origin ${upstreamRef}. If it fails, stop and report.`
+      ? `Run git fetch origin refs/heads/${upstreamRef}. If it fails, stop and report.`
       : 'Run git fetch origin. If it fails, stop and report.';
   if (state === 'upstream-merged-retarget') {
-    const declaredBase = nonEmpty(upstreamPr?.baseRefName);
-    const mergedBase = declaredBase
-      ? refToken(declaredBase)
-      : branchRefToken(baseBranch(upstream));
+    const mergedBase = branchRefToken(
+      nonEmpty(upstreamPr?.baseRefName) ?? baseBranch(upstream),
+    );
     lines.push(
       `Upstream state: merged${headSha ? ` at commit ${headSha}` : ''}.`,
     );

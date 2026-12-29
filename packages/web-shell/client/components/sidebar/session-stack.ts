@@ -203,20 +203,10 @@ function topologicalOrder(
   return ordered;
 }
 
-/**
- * Derives stacked-session relations from one workspace's session page.
- *
- * Three kinds of evidence produce an edge, strongest first: a PR whose base
- * branch is another session's PR head (same repository), a worktree or branch
- * cut from another session's branch, and an explicit dependency id. All of them
- * are collected — a session may legitimately build on two others — and an edge
- * that would close a cycle is dropped instead of hanging the traversal.
- *
- * Only sessions in a stack of two or more appear in the result.
- */
-export function deriveSessionStacks(
+/** All PR, Git and explicit edges before the sidebar breaks cycles for display. */
+export function collectStackCandidates(
   sessions: readonly DaemonSessionSummary[],
-): Map<string, SessionStackInfo> {
+) {
   const byId = new Map<string, DaemonSessionSummary>();
   for (const session of sessions) byId.set(session.sessionId, session);
 
@@ -308,6 +298,24 @@ export function deriveSessionStacks(
     }
   }
 
+  return { byId, edges: [...candidates.values()] };
+}
+
+/**
+ * Derives stacked-session relations from one workspace's session page.
+ *
+ * Three kinds of evidence produce an edge, strongest first: a PR whose base
+ * branch is another session's PR head (same repository), a worktree or branch
+ * cut from another session's branch, and an explicit dependency id. All of them
+ * are collected — a session may legitimately build on two others — and an edge
+ * that would close a cycle is dropped instead of hanging the traversal.
+ *
+ * Only sessions in a stack of two or more appear in the result.
+ */
+export function deriveSessionStacks(
+  sessions: readonly DaemonSessionSummary[],
+): Map<string, SessionStackInfo> {
+  const { byId, edges } = collectStackCandidates(sessions);
   const upstreamOf = new Map<string, string[]>();
   const downstreamOf = new Map<string, string[]>();
   // Equal-strength edges break ties by session id, not by catalog position:
@@ -315,7 +323,7 @@ export function deriveSessionStacks(
   // the same direction on every page order, and a session with several
   // upstreams must list them in the same order, or the pill's jump target
   // changes as pages load.
-  const orderedEdges = [...candidates.values()].sort(
+  const orderedEdges = edges.sort(
     (a, b) =>
       RELATION_PRIORITY[a.source] - RELATION_PRIORITY[b.source] ||
       (a.downstream < b.downstream

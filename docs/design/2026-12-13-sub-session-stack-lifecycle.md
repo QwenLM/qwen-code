@@ -106,16 +106,16 @@ PR the session reviewed, not its own work.
 
 ### Cycle guard
 
-`collectStackDownstream` traverses every declared dependency path in the same
-workspace alongside the resolved upstream chain, with a visited set, and
-excludes every reached session. A cycle (A depends on B, B depends on A),
-including a longer multi-dependency cycle, therefore cannot make two sessions
-each other's upstream and downstream at the same time.
+`collectStackDownstream` follows all PR, Git and explicit dependency edges
+within the anchor's workspace before the sidebar breaks cycles for display.
+Every reachable upstream is excluded from the sync queue. This also covers
+cycles that mix evidence types, regardless of session ID ordering.
 
 ## Lifecycle states
 
 `deriveStackLifecycle` returns one state. The order below is the precedence
-order.
+order. For both ends of a branch edge, an existing legacy binding with no
+recorded state counts as `open`.
 
 | State                      | Evidence                                                                                                                                                                                                                       |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -166,8 +166,9 @@ must read the same way for every operator. It names the upstream session, the
 PR number, the branch, and the commit ids. It then gives five ordered steps:
 
 1. Run `git status`. Stop and report on a dirty worktree.
-2. Run `git fetch origin` (with the safe branch name when a stale prompt names
-   one). Stop and report if fetch fails.
+2. Run `git fetch origin`. When a stale prompt names a safe branch, use
+   `git fetch origin refs/heads/<branch>` so a same-named tag cannot supply
+   the tip. Stop and report if fetch fails.
 3. For a merged upstream, rebase onto the merged base and retarget the PR. For
    a stale upstream, first check that the clone is not shallow. When the prompt
    names a branch, verify `FETCH_HEAD` and the observed upstream commit resolve
