@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
+import com.alibaba.qwen.code.runtimebroker.RuntimeToolMeasurements;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
@@ -101,6 +102,64 @@ class RuntimeExecutionReconcilerTest {
                 reconciler.acknowledgeMeasured(mock(SessionContext.class), original, Map.of())
                         .toCompletableFuture().join());
         verifyNoInteractions(registry, transport);
+    }
+
+    @Test
+    @Timeout(15)
+    void settledCancelledMeasuredResultSkipsWorkerStatus() {
+        var registry = mock(RuntimeBindingRegistry.class);
+        var transport = mock(RuntimeTransport.class);
+        var original = mock(ToolExecutionRecord.class);
+        when(original.isSettled()).thenReturn(true);
+        when(original.getReference()).thenReturn(Map.of("resultProtocol", 4));
+        when(original.getResult()).thenReturn(Map.of("executionStatus", "cancelled"));
+        var clock = Clock.systemUTC();
+        var reconciler = new RuntimeExecutionReconciler(registry, mock(RuntimeExecutionState.class),
+                mock(ToolExecutionRepository.class), mock(RuntimeProvisioner.class), transport, null,
+                Duration.ofSeconds(10), clock, mock(ScheduledExecutorService.class), new AtomicBoolean(),
+                new ExecutionObservationCooldown(clock, mock(ScheduledExecutorService.class)));
+        assertEquals(original, reconciler.measuredResult(original, 0).toCompletableFuture().join());
+        assertEquals(Map.of("state", "settled"),
+                reconciler.acknowledgeMeasured(mock(SessionContext.class), original, Map.of())
+                        .toCompletableFuture().join());
+        verifyNoInteractions(registry, transport);
+    }
+
+    @Test
+    @Timeout(15)
+    void settledMeasuredWithDiagnosticsStillAcknowledgesWorker() {
+        var registry = mock(RuntimeBindingRegistry.class);
+        var transport = mock(RuntimeTransport.class);
+        var original = mock(ToolExecutionRecord.class);
+        var context = mock(SessionContext.class);
+        var session = mock(RuntimeSession.class);
+        var lease = mock(RuntimeLease.class);
+        Map<String, Object> reference = Map.of("resultProtocol", 4);
+        Map<String, Object> result = Map.of(
+                "executionStatus", "not_started",
+                RuntimeToolMeasurements.FIELD, Map.of(
+                        "protocolVersion", 4,
+                        "executionProtocol", 2,
+                        "measurements", Map.of(),
+                        "resultDigest", "0".repeat(64)));
+        when(original.isSettled()).thenReturn(true);
+        when(original.getReference()).thenReturn(reference);
+        when(original.getResult()).thenReturn(result);
+        when(context.lease()).thenReturn(lease);
+        when(context.session()).thenReturn(session);
+        when(transport.acknowledgeV4(eq(lease), eq(session), eq(reference), eq(result), eq(Map.of())))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        var clock = Clock.systemUTC();
+        var reconciler = new RuntimeExecutionReconciler(registry, mock(RuntimeExecutionState.class),
+                mock(ToolExecutionRepository.class), mock(RuntimeProvisioner.class), transport, null,
+                Duration.ofSeconds(10), clock, mock(ScheduledExecutorService.class), new AtomicBoolean(),
+                new ExecutionObservationCooldown(clock, mock(ScheduledExecutorService.class)));
+        assertEquals(original, reconciler.measuredResult(original, 0).toCompletableFuture().join());
+        assertEquals(Map.of("state", "settled"),
+                reconciler.acknowledgeMeasured(context, original, Map.of())
+                        .toCompletableFuture().join());
+        verify(transport).acknowledgeV4(eq(lease), eq(session), eq(reference), eq(result), eq(Map.of()));
+        verifyNoInteractions(registry);
     }
 
     @ParameterizedTest

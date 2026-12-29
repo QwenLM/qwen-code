@@ -84,8 +84,10 @@ final class RuntimeExecutionReconciler {
 
     CompletionStage<ToolExecutionRecord> measuredResult(ToolExecutionRecord original, int attempt) {
         if (!original.isSettled() || !RuntimeToolMeasurements.selected(original.getReference())
+                || original.getResult() == null
                 || original.getResult().containsKey(RuntimeToolMeasurements.FIELD)
-                || "not_started".equals(original.getResult().get("executionStatus"))
+                || RuntimeToolMeasurements.locallySettledWithoutDiagnostics(
+                        original.getReference(), original.getResult())
                 || attempt >= 100) {
             return CompletableFuture.completedFuture(original);
         }
@@ -149,9 +151,8 @@ final class RuntimeExecutionReconciler {
     CompletionStage<Map<String, Object>> acknowledgeMeasured(SessionContext context, ToolExecutionRecord original,
             Map<String, Object> receipt) {
         return measuredResult(original, 0).thenCompose(record -> {
-            if (RuntimeToolMeasurements.selected(record.getReference())
-                    && !record.getResult().containsKey(RuntimeToolMeasurements.FIELD)
-                    && "not_started".equals(record.getResult().get("executionStatus"))) {
+            if (RuntimeToolMeasurements.locallySettledWithoutDiagnostics(
+                    record.getReference(), record.getResult())) {
                 return CompletableFuture.completedFuture(Map.of("state", "settled"));
             }
             return transport.acknowledgeV4(context.lease(), context.session(),

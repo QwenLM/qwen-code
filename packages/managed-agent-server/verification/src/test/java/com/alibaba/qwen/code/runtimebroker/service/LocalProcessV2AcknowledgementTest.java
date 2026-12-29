@@ -309,6 +309,47 @@ class LocalProcessV2AcknowledgementTest {
         RuntimeTransport transport = mock(RuntimeTransport.class);
         new RuntimeToolAcknowledgements(sessions, transport)
                 .acknowledgePersistedTools(binding, settled).toCompletableFuture().join();
+        if (withDiagnostics) {
+            Map<String, Object> expectedReceipt = new LinkedHashMap<>();
+            expectedReceipt.put("executionCallId", "exec-ssh");
+            expectedReceipt.put("manifest", null);
+            expectedReceipt.put("deliveryStatus", "committed");
+            expectedReceipt.put("historyRevision", null);
+            verify(transport).acknowledgeV4(
+                    eq(binding.getLease()), any(), eq(reference), eq(result), eq(expectedReceipt));
+            verify(transport, never()).acknowledge(any(), any(), any(), any());
+            verify(transport, never()).acknowledgeV3(any(), any(), any(), any());
+        } else {
+            verifyNoInteractions(transport);
+        }
+    }
+
+    @Test
+    void localProcessV4SettledCancelledSkipsWorkerAcknowledgement() {
+        JdbcDataSource source = newH2("local-v4-cancel-ack");
+        ManagedSchema.initialize(source);
+        RuntimeBindingRepository bindings = new JdbcRuntimeBindingRepository(source, PROTECTOR);
+        RuntimeSessionRepository sessions = new JdbcRuntimeSessionRepository(source);
+        RuntimeScope scope = new RuntimeScope("tenant-1", "ws-1", "1", "/workspace",
+                WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST, "workspace");
+        RuntimeProvisionRequest request = new RuntimeProvisionRequest(
+                scope, null, "local-process", "storage-1");
+        RuntimeBindingRecord binding = readyBinding(bindings, request);
+        RuntimeSession rtSession = new RuntimeSession("harness-4", "rt-sess-4", "bootstrap", scope);
+        admitReadySession(bindings, sessions, binding, rtSession);
+        Map<String, Object> reference = Map.of(
+                "sessionId", "rt-sess-4", "promptId", "prompt-4", "callId", "call-v4",
+                "argsDigest", "sha256:" + "d".repeat(64), "resultProtocol", 4);
+        ToolExecutionRecord settled = new ToolExecutionRecord(
+                "exec-v4", "idem-v4", binding.getBindingId(), binding.getGeneration(),
+                "harness-4", "rt-sess-4", "prompt-4", "call-v4",
+                "sha256:" + "d".repeat(64), reference,
+                ToolExecutionRecord.State.SETTLED, "cancelled",
+                Map.of("executionStatus", "cancelled"), 1L, false,
+                null, null, 0L, 0L, Instant.now());
+        RuntimeTransport transport = mock(RuntimeTransport.class);
+        new RuntimeToolAcknowledgements(sessions, transport)
+                .acknowledgePersistedTools(binding, settled).toCompletableFuture().join();
         verifyNoInteractions(transport);
     }
 
