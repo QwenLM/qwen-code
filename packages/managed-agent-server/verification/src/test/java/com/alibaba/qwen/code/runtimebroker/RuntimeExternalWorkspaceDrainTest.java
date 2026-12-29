@@ -147,19 +147,21 @@ class RuntimeExternalWorkspaceDrainTest {
 
             assertTrue(fixture.forgottenBindings.isEmpty());
             int retryStart = fixture.events.size();
+            if (!fenceLost) {
+                fixture.clock.now = fixture.clock.now.plusSeconds(30);
+            }
             fixture.service.close();
             assertEquals(RuntimeBindingRecord.State.DRAINING, fixture.binding().getState());
             if (fenceLost) {
                 fenceDrainedBindingLost(fixture);
                 assertCommittedExecution(fixture, original, committed);
-            } else {
-                fixture.clock.now = fixture.clock.now.plusSeconds(30);
             }
             fixture.service = fixture.newService();
             assertTrue(fixture.forgottenBindings.isEmpty());
+            fixture.recordForgetEvent = true;
             fixture.failCleanup = false;
             assertDoesNotThrow(fixture::drain);
-            assertEquals(List.of("cleanup"), fixture.events.subList(retryStart, fixture.events.size()));
+            assertEquals(List.of("cleanup", "forget"), fixture.events.subList(retryStart, fixture.events.size()));
             assertEquals(List.of("runtime"), fixture.acquiredSessionIds);
             assertEquals(1, fixture.forgottenBindings.size());
             var forgotten = fixture.forgottenBindings.getFirst();
@@ -1497,6 +1499,7 @@ class RuntimeExternalWorkspaceDrainTest {
         private final List<RuntimeBindingRecord> forgottenBindings = new ArrayList<>();
         private boolean failAck;
         private boolean failCleanup;
+        private boolean recordForgetEvent;
         private boolean refuseDetach;
         private HttpServer providerServer;
         private ExternalHttpRuntimeClient providerClient;
@@ -1554,6 +1557,9 @@ class RuntimeExternalWorkspaceDrainTest {
             @Override
             public void forgetPlacement(RuntimeBindingRecord binding) {
                 forgottenBindings.add(binding);
+                if (recordForgetEvent) {
+                    events.add("forget");
+                }
                 bootIdentity.forgetPlacement(binding);
             }
         };
