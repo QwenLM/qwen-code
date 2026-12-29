@@ -51,8 +51,8 @@ describe('createChannelWorkerSupervisor IPC failures', () => {
       stream: 'stderr',
       line: 'Channel worker IPC send failed: write EPIPE <redacted>',
     });
-    child.emit('message', { ...unregister, id: 'c' });
     Object.assign(child, { connected: false });
+    child.emit('message', { ...unregister, id: 'c' });
     await new Promise((resolve) => setImmediate(resolve));
     expect(child.send).toHaveBeenCalledTimes(2);
     expect(child.kill).not.toHaveBeenCalled();
