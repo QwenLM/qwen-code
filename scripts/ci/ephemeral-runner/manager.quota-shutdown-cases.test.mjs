@@ -321,6 +321,237 @@ test('normal cleanup rejects ownership loss before touching resources', async (t
   assert.equal(f.runnerList().length, 1);
 });
 
+for (const [label, props] of [
+  ['retry', { status: 503, reset: 1005, retry: 60 }],
+  ['limit marker', { status: 503, reset: 1005, limitMessage: true }],
+  ['zero remaining', { status: 503, reset: 1005, remaining: 0 }],
+])
+  test(`stale-window ${label} JIT failure keeps a rejected anchor`, async (t) => {
+    const f = await managerFixture(t);
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+    const advance = (ms) => t.mock.timers.tick(ms);
+    const slot = join(f.config.stateDir, 'slot-1.json');
+    const manager = createManager(f.config, {
+      ...f,
+      async command(program, args, options) {
+        if (
+          program === 'gh' &&
+          args.some((arg) => arg.includes('generate-jitconfig'))
+        ) {
+          advance(5000);
+          throw Object.assign(new Error('gh failed (exit 1, HTTP 503)'), props);
+        }
+        if (
+          program === 'gh' &&
+          args.some((arg) => arg.includes('/actions/runners?'))
+        )
+          throw Object.assign(new Error('GitHub budget paused'), {
+            retryAt: 1_060_000,
+          });
+        return f.command(program, args, options);
+      },
+    });
+    await assert.rejects(manager.cycle(1), /budget paused/);
+    const saved = JSON.parse(await readFile(slot, 'utf8'));
+    assert.equal(saved.rejected, true);
+    assert.equal(saved.uncertain, true);
+  });
+
+test('stale-window Retry-After uses rate-limit backoff in start loop', async (t) => {
+  const f = await managerFixture(t);
+  let now = 1_000_000;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(Math, 'random', () => 0);
+  const times = [];
+  let manager;
+  manager = createManager(f.config, {
+    ...f,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('generate-jitconfig'))
+      ) {
+        times.push(now);
+        if (times.length === 2) manager.stop();
+        now += 5000;
+        throw Object.assign(new Error('gh failed (exit 1, HTTP 503)'), {
+          status: 503,
+          reset: 1005,
+          retry: 60,
+        });
+      }
+      return f.command(program, args, options);
+    },
+    async sleep(ms) {
+      now += ms;
+    },
+  });
+  await manager.start();
+  assert.equal(times.length, 2);
+  assert.ok(times[1] - times[0] >= 15000);
+});
+
+for (const quotaSlot of [1, 2])
+  test(`quota pause and real cleanup error both surface (quota slot ${quotaSlot})`, async (t) => {
+    const f = await managerFixture(t);
+    for (const slot of [1, 2])
+      await writeFile(
+        join(f.config.stateDir, `slot-${slot}.json`),
+        JSON.stringify({
+          name: `ecs-qwen-trial-${slot}-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa`,
+          runnerName: `ecs-qwen-trial-0${slot}-aaaaaaaa`,
+          runnerId: slot,
+          uncertain: false,
+        }),
+      );
+    const manager = createManager(
+      { ...f.config, slots: 2 },
+      {
+        ...f,
+        async command(program, args, options) {
+          if (program === 'docker' && args[0] === 'ps') {
+            for (const slot of [1, 2]) {
+              if (!args.includes(`label=qwen.slot=${slot}`)) continue;
+              if (slot === quotaSlot)
+                throw Object.assign(new Error('GitHub budget paused'), {
+                  retryAt: 1_060_000,
+                });
+              throw new Error('real cleanup failure');
+            }
+          }
+          return f.command(program, args, options);
+        },
+      },
+    );
+    await assert.rejects(manager.start({ cleanupOnly: true }), (error) => {
+      assert.equal(error.message, 'real cleanup failure');
+      assert.equal(error.retryAt, 1_060_000);
+      return true;
+    });
+  });
+
+test('cleanup-only removes an orphan rejected marker with no slot state', async (t) => {
+  const f = await managerFixture(t);
+  const name = 'ecs-qwen-trial-1-22222222-2222-4222-8222-222222222222';
+  const { createHash } = await import('node:crypto');
+  const digest = createHash('sha256').update(name).digest('hex').slice(0, 16);
+  const marker = join(f.config.stateDir, `slot-1.${digest}.rejected.json`);
+  await writeFile(marker, JSON.stringify({ name, rejected: true }));
+  const manager = createManager(f.config, f);
+  await manager.start({ cleanupOnly: true });
+  await assert.rejects(readFile(marker), { code: 'ENOENT' });
+});
+
+test('zero Retry-After on a 503 JIT error does not pause quota', async (t) => {
+  const f = await managerFixture(t);
+  const quota = {};
+  const manager = createManager(f.config, {
+    ...f,
+    quota,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('generate-jitconfig'))
+      )
+        throw Object.assign(new Error('gh failed (exit 1, HTTP 503)'), {
+          status: 503,
+          retry: 0,
+        });
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1), /JIT response was lost/);
+  assert.equal(quota.until, undefined);
+});
+
+test('ownership loss keeps priority over quota without inheriting retryAt', async (t) => {
+  const f = await managerFixture(t);
+  for (const slot of [1, 2])
+    await writeFile(
+      join(f.config.stateDir, `slot-${slot}.json`),
+      JSON.stringify({
+        name: `ecs-qwen-trial-${slot}-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa`,
+        runnerName: `ecs-qwen-trial-0${slot}-aaaaaaaa`,
+        runnerId: slot,
+        uncertain: false,
+      }),
+    );
+  const manager = createManager(
+    { ...f.config, slots: 2 },
+    {
+      ...f,
+      async command(program, args, options) {
+        if (program === 'docker' && args[0] === 'ps') {
+          if (args.includes('label=qwen.slot=1'))
+            throw Object.assign(new Error('Manager lock ownership lost'), {
+              ownershipLost: true,
+            });
+          if (args.includes('label=qwen.slot=2'))
+            throw Object.assign(new Error('GitHub budget paused'), {
+              retryAt: 1_060_000,
+            });
+        }
+        return f.command(program, args, options);
+      },
+    },
+  );
+  await assert.rejects(manager.start({ cleanupOnly: true }), (error) => {
+    assert.equal(error.ownershipLost, true);
+    assert.equal(error.retryAt, undefined);
+    return true;
+  });
+});
+
+test('multiple quota pauses and wrapped quota failure do not hide real errors', async (t) => {
+  for (const slots of [3, 2]) {
+    const f = await managerFixture(t);
+    const count = slots;
+    for (let slot = 1; slot <= count; slot++)
+      await writeFile(
+        join(f.config.stateDir, `slot-${slot}.json`),
+        JSON.stringify({
+          name: `ecs-qwen-trial-${slot}-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa`,
+          runnerName: `ecs-qwen-trial-0${slot}-aaaaaaaa`,
+          runnerId: slot,
+          uncertain: false,
+        }),
+      );
+    const manager = createManager(
+      { ...f.config, slots: count },
+      {
+        ...f,
+        async command(program, args, options) {
+          if (program === 'docker' && args[0] === 'ps') {
+            if (args.includes(`label=qwen.slot=${count}`))
+              throw new Error('real cleanup failure');
+            for (let slot = 1; slot < count; slot++) {
+              if (!args.includes(`label=qwen.slot=${slot}`)) continue;
+              if (count === 3)
+                throw Object.assign(new Error('GitHub budget paused'), {
+                  retryAt: 1_060_000,
+                });
+              throw Object.assign(
+                new Error('Runner 1 deletion was rejected; retrying'),
+                {
+                  cause: Object.assign(new Error('gh failed'), {
+                    retryAt: 1_060_000,
+                  }),
+                },
+              );
+            }
+          }
+          return f.command(program, args, options);
+        },
+      },
+    );
+    await assert.rejects(manager.start({ cleanupOnly: true }), (error) => {
+      assert.equal(error.message, 'real cleanup failure');
+      assert.equal(error.retryAt, 1_060_000);
+      return true;
+    });
+  }
+});
+
 for (const [label, buildError, expected] of [
   [
     'real cleanup error',

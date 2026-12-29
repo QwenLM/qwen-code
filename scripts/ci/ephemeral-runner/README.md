@@ -295,13 +295,16 @@ disk quotas or a dedicated data volume as appropriate for the host.
 Failed cycles retry with jittered exponential backoff: 10 s doubling to a
 60 s cap for ordinary failures (including permission-only 403). For 429 or
 confirmed rate limiting (including secondary-rate-limit or abuse-detection
-markers on any status) the pool honors numeric or HTTP-date Retry-After on
-non-2xx responses (2xx Retry-After is ignored) and exhausted Core reset times
-even beyond 300 s up to a two-hour sanity bound,
+markers on any status) the pool honors positive numeric or future HTTP-date
+Retry-After on non-2xx responses (2xx, zero and already-past values are
+ignored) and exhausted Core reset times even beyond 300 s up to a two-hour
+sanity bound,
 falling back to 30 s doubling to a 300 s cap with jitter. Responses to requests
 sent before a window expired do not alter the new window's supply or cooldown;
 fresh non-2xx responses still honor Retry-After even when their reset header is stale.
-Multi-slot pools stagger post-reset wakes by up to 5 s; a single slot wakes at
+Confirmed rate-limit signals on a JIT failure whose status could still have
+created a registration (3xx/408/5xx) retain a rejected cleanup anchor instead
+of falling into the uncertain/lost-JIT fail-closed path. Multi-slot pools stagger post-reset wakes by up to 5 s; a single slot wakes at
 the reset time. Shutdown interrupts the wait. The pool reserves two requests per slot
 for reconciliation before requesting JIT or checking health. This estimate
 cannot account for other clients or guarantee enough pages for cleanup.
@@ -525,11 +528,13 @@ label-recovered identity, the network anchor, and is retried, instead of
 dropping the only record that can remove the registration. The identity-less
 sweep deletes registrations before removing the resources for the same
 reason: a rejected deletion is still retried on the next cycle while the pile
-remains. If filesystem failures prevent persisting the rejected marker, or a
-reconciled registration is deleted but the slot record cannot be removed, the
-manager (shared across fleet manager replacements) remembers that identity for
-its retries; after a restart the unmarked preflight fails closed for manual
-reconciliation.
+remains. A manager that has already lost the pool lock records the rejection
+in a separate identity-scoped marker instead of rewriting shared slot state,
+so a successor's record cannot be overwritten. If filesystem failures prevent
+persisting the rejected marker, or a reconciled registration is deleted but
+the slot record cannot be removed, the manager (shared across fleet manager
+replacements) remembers that identity for its retries; after a restart the
+unmarked preflight fails closed for manual reconciliation.
 
 ```sh
 sudo systemctl stop qwen-ephemeral-runner.service

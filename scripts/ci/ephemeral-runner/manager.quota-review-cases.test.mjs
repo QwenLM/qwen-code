@@ -44,13 +44,18 @@ for (const status of [429, 422])
       },
     });
     await assert.rejects(manager.start(), /Manager lock ownership lost/);
-    if (status === 429) {
-      await assert.rejects(readFile(slot), { code: 'ENOENT' });
-    } else {
-      assert.equal(JSON.parse(await readFile(slot, 'utf8')).rejected, true);
-    }
+    const pending = JSON.parse(await readFile(slot, 'utf8'));
+    assert.equal(pending.uncertain, true);
+    assert.equal(pending.rejected, undefined);
     await rm(lock);
     await createManager(f.config, f).start({ cleanupOnly: true });
+    await assert.rejects(readFile(slot), { code: 'ENOENT' });
+    assert.deepEqual(
+      (await readdir(f.config.stateDir)).filter((name) =>
+        name.endsWith('.rejected.json'),
+      ),
+      [],
+    );
   });
 
 test('ownership loss with failed rejected marker save retries the anchor', async (t) => {
@@ -80,11 +85,9 @@ test('ownership loss with failed rejected marker save retries the anchor', async
     },
   });
   await assert.rejects(manager.start(), /Manager lock ownership lost/);
-  assert.equal(
-    JSON.parse(await readFile(slot, 'utf8')).rejected,
-    true,
-    'the ownership-loss path still retries persisting the cleanup anchor',
-  );
+  const pending = JSON.parse(await readFile(slot, 'utf8'));
+  assert.equal(pending.uncertain, true);
+  assert.equal(pending.rejected, undefined);
   await rm(lock);
   await createManager(f.config, f).start({ cleanupOnly: true });
   await assert.rejects(readFile(slot), { code: 'ENOENT' });
@@ -172,6 +175,9 @@ test('positive remaining inside reserve falls back without reset header', async 
   assert.equal(quota.resetAt, 1_030_000);
   await assert.rejects(manager.cycle(1), /budget paused/);
   assert.equal(jitCalls, 1);
+  await assert.rejects(readFile(join(f.config.stateDir, 'slot-1.json')), {
+    code: 'ENOENT',
+  });
 });
 
 for (const [label, payload] of [
@@ -216,6 +222,7 @@ for (const [label, payload] of [
 
 for (const [label, props] of [
   ['422 limit marker', { status: 422, limitMessage: true, retry: 60 }],
+  ['500 limit marker', { status: 500, limitMessage: true, retry: 60 }],
   ['503 Retry-After', { status: 503, retry: 60 }],
 ])
   test(`${label} pauses the whole pool`, async (t) => {
@@ -238,6 +245,11 @@ for (const [label, props] of [
       assert.equal(error.retryAt, 1_060_000);
       return true;
     });
+    const preflightFile = join(f.config.stateDir, 'slot-1.json');
+    assert.equal(
+      JSON.parse(await readFile(preflightFile, 'utf8')).rejected,
+      true,
+    );
     assert.equal(quota.until, 1_060_000);
     await assert.rejects(manager.cycle(2), /budget paused/);
   });

@@ -106,6 +106,14 @@ export async function runFleet(
           console.log(
             `fleet: cleanup paused by GitHub quota until ${new Date(retryAt).toISOString()}; remaining in drain`,
           );
+          if (
+            error.retryAt !== undefined &&
+            error.message !== 'GitHub budget paused'
+          )
+            console.error(
+              'fleet: cleanup failed; remaining in drain',
+              error.message,
+            );
         } else if (!(signal.aborted && error.shutdownInterrupted)) {
           reconcileRetryAt = 0;
           console.error(

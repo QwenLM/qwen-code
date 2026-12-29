@@ -445,7 +445,7 @@ export function createManager(config, dependencies = {}) {
     const now = Date.now();
     expireWindow(now);
     if (requestGeneration !== (quota.generation ?? 0)) return;
-    const retryHonored = status >= 300 && retry !== undefined;
+    const retryHonored = status >= 300 && retry !== undefined && retry > 0;
     const limited =
       status === 429 ||
       limitMessage ||
@@ -589,17 +589,46 @@ export function createManager(config, dependencies = {}) {
           (!Number.isSafeInteger(state.runnerId) || state.runnerId < 1))
       )
         throw new Error('Invalid slot state; manual reconciliation required');
-      if (
-        state.uncertain &&
-        !state.rejected &&
-        knownRejected.get(slot) === state.name
-      )
-        state.rejected = true;
+      if (state.uncertain && !state.rejected) {
+        if (knownRejected.get(slot) === state.name) {
+          state.rejected = true;
+        } else {
+          try {
+            await readFile(rejectedMarkerPath(slot, state.name), 'utf8');
+            state.rejected = true;
+            knownRejected.set(slot, state.name);
+          } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+          }
+        }
+      }
       return state;
     } catch (error) {
       if (error.code === 'ENOENT') return null;
       throw error;
     }
+  }
+
+  function rejectedMarkerPath(slot, name) {
+    const digest = hash('sha256', name).slice(0, 16);
+    return join(stateDir, `slot-${slot}.${digest}.rejected.json`);
+  }
+
+  async function markOwnershipLostRejected(slot, state) {
+    const path = rejectedMarkerPath(slot, state.name);
+    let caught;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await writeState(path, { name: state.name, rejected: true });
+        return;
+      } catch (error) {
+        caught = error;
+      }
+    }
+    knownRejected.set(slot, state.name);
+    log(
+      `slot ${slot}: could not record rejected JIT (${caught?.code ?? 'error'})`,
+    );
   }
 
   async function ownedSlotName(slot) {
@@ -1149,8 +1178,16 @@ export function createManager(config, dependencies = {}) {
     }
     await assertStillOwner();
     await rm(slotPath(slot), { force: true });
-    if (state?.name && knownRejected.get(slot) === state.name)
-      knownRejected.delete(slot);
+    if (state?.name) {
+      await rm(rejectedMarkerPath(slot, state.name), { force: true }).catch(
+        () => {},
+      );
+      if (knownRejected.get(slot) === state.name) knownRejected.delete(slot);
+    }
+    for (const entry of await readdir(stateDir)) {
+      if (entry.startsWith(`slot-${slot}.`) && entry.endsWith('.rejected.json'))
+        await rm(join(stateDir, entry), { force: true }).catch(() => {});
+    }
     log(`slot ${slot}: cleaned`);
   }
 
@@ -1218,17 +1255,30 @@ export function createManager(config, dependencies = {}) {
       }
       // No registration was created. A list request during cooldown would
       // strand the preflight intent as an ambiguous lost JIT response.
-      if (
-        error.status === 403 ||
-        error.status === 429 ||
-        (!error.status && error.retryAt)
-      ) {
-        await discardPreflight(slot, state);
-      } else if (
+      const rejected4xx =
         error.status >= 400 &&
         error.status < 500 &&
-        error.status !== 408
-      ) {
+        error.status !== 408 &&
+        error.status !== 403 &&
+        error.status !== 429;
+      const rateLimited = Boolean(
+        error.retryAt ||
+          error.limitMessage ||
+          error.remaining === 0 ||
+          error.retry > 0,
+      );
+      const discard =
+        error.status === 403 ||
+        error.status === 429 ||
+        (!error.status && rateLimited);
+      if (ownershipError) {
+        if (discard || rejected4xx || rateLimited)
+          await markOwnershipLostRejected(slot, state);
+        throw ownershipError;
+      }
+      if (discard) {
+        await discardPreflight(slot, state);
+      } else if (rejected4xx || rateLimited) {
         state.rejected = true;
         let rejectedSaved = false;
         try {
@@ -1238,41 +1288,29 @@ export function createManager(config, dependencies = {}) {
           }
         } catch (caught) {
           knownRejected.set(slot, state.name);
-          if (!ownershipError)
-            log(
-              `slot ${slot}: could not record rejected JIT (${caught.code ?? 'error'})`,
-            );
+          log(
+            `slot ${slot}: could not record rejected JIT (${caught.code ?? 'error'})`,
+          );
         }
-        if (!ownershipError) {
-          try {
-            await cleanup(slot, { ...state, uncertain: false });
-          } catch (cleanupError) {
-            if (!rejectedSaved) {
-              try {
-                if ((await ownedSlotName(slot)) === state.name)
-                  await save(slot, state);
-              } catch (caught) {
-                knownRejected.set(slot, state.name);
-                log(
-                  `slot ${slot}: could not record rejected JIT (${caught.code ?? 'error'})`,
-                );
-              }
+        try {
+          await cleanup(slot, { ...state, uncertain: false });
+        } catch (cleanupError) {
+          if (!rejectedSaved) {
+            try {
+              if ((await ownedSlotName(slot)) === state.name)
+                await save(slot, state);
+            } catch (caught) {
+              knownRejected.set(slot, state.name);
+              log(
+                `slot ${slot}: could not record rejected JIT (${caught.code ?? 'error'})`,
+              );
             }
-            throw cleanupError;
           }
-        } else if (!rejectedSaved) {
-          try {
-            if ((await ownedSlotName(slot)) === state.name)
-              await save(slot, state);
-          } catch {
-            knownRejected.set(slot, state.name);
-            // Preserve the ownership-loss error; the successor reconciles.
-          }
+          throw cleanupError;
         }
-      } else if (!ownershipError) {
+      } else {
         await cleanup(slot, state);
       }
-      if (ownershipError) throw ownershipError;
       throw error;
     }
     try {
@@ -1783,7 +1821,11 @@ export function createManager(config, dependencies = {}) {
         .split('\n')
         .filter(Boolean);
       const states = (await readdir(stateDir))
-        .map((name) => name.match(/^slot-(\d+)\.json$/)?.[1])
+        .map(
+          (name) =>
+            name.match(/^slot-(\d+)\.json$/)?.[1] ??
+            name.match(/^slot-(\d+)\.[0-9a-f]{16}\.rejected\.json$/)?.[1],
+        )
         .filter(Boolean);
       const networkSlots = await Promise.all(
         (await listNetworks()).map(async (id) =>
@@ -1857,10 +1899,16 @@ export function createManager(config, dependencies = {}) {
               // still escalates instead of restarting from the base delay.
               consecutiveFailures += 1;
               const retryAt = error.retryAt ?? error.cause?.retryAt;
+              const retrySignal = (value) =>
+                Boolean(
+                  value?.limitMessage ||
+                    value?.remaining === 0 ||
+                    value?.retry > 0,
+                );
               const rateLimited =
                 error.status === 429 ||
-                error.limitMessage ||
-                error.remaining === 0;
+                retrySignal(error) ||
+                retrySignal(error.cause);
               const remaining = retryAt - Date.now();
               const rateLimitWait = remaining > 0;
               if (rateLimitWait) {
@@ -1895,10 +1943,27 @@ export function createManager(config, dependencies = {}) {
       const failures = results
         .filter((result) => result.status === 'rejected')
         .map((result) => result.reason);
+      const isQuotaFailure = (error) =>
+        !error?.ownershipLost &&
+        !error?.shutdownInterrupted &&
+        Boolean(error?.retryAt ?? error?.cause?.retryAt);
+      const quotaFailure = failures.find(isQuotaFailure);
       const failure =
         failures.find((error) => error?.ownershipLost) ??
-        failures.find((error) => !error?.shutdownInterrupted) ??
+        failures.find(
+          (error) => !error?.shutdownInterrupted && !isQuotaFailure(error),
+        ) ??
+        failures.find(
+          (error) => !error?.shutdownInterrupted && isQuotaFailure(error),
+        ) ??
         failures[0];
+      if (
+        failure &&
+        quotaFailure &&
+        !failure.ownershipLost &&
+        !isQuotaFailure(failure)
+      )
+        failure.retryAt ??= quotaFailure.retryAt ?? quotaFailure.cause?.retryAt;
       if (failure) throw failure;
     }
     const lock = await acquireLock();

@@ -172,3 +172,52 @@ test(
     );
   },
 );
+
+test(
+  'mixed quota pause and cleanup error logs both',
+  { timeout: 5000 },
+  async (t) => {
+    const shutdown = new AbortController();
+    const logs = t.mock.method(console, 'log', () => {});
+    const errors = t.mock.method(console, 'error', () => {});
+    let cleanups = 0;
+    await runFleet(config, worker, shutdown.signal, {
+      statfs: async () => ({ bavail: 3, bsize: 4096 }),
+      makeManager() {
+        return {
+          start(options) {
+            if (options?.cleanupOnly) {
+              cleanups++;
+              if (cleanups === 1) {
+                shutdown.abort();
+                return Promise.reject(
+                  Object.assign(new Error('real cleanup failure'), {
+                    retryAt: Date.now() + 60000,
+                  }),
+                );
+              }
+              return Promise.resolve();
+            }
+            return new Promise(() => {});
+          },
+          stop() {},
+        };
+      },
+      request() {
+        throw new Error('no report expected');
+      },
+      wait: async () => {},
+    });
+    assert.equal(cleanups, 2);
+    assert.ok(
+      logs.mock.calls.some((call) =>
+        String(call.arguments[0]).includes('cleanup paused by GitHub quota'),
+      ),
+    );
+    assert.ok(
+      errors.mock.calls.some((call) =>
+        String(call.arguments[0]).includes('cleanup failed'),
+      ),
+    );
+  },
+);
