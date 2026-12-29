@@ -1576,6 +1576,9 @@ describe('StandaloneRecents', () => {
     )!;
     expect(group.getAttribute('aria-label')).toBe('Recent tasks');
     expect(group.textContent).toContain('Recent tasks');
+    expect(
+      group.querySelector('span[class*="projectsHeaderStatic"]'),
+    ).not.toBeNull();
     expect(group.textContent).toContain('2+');
     expect(group.querySelector('button[aria-expanded]')).toBeNull();
     expect(

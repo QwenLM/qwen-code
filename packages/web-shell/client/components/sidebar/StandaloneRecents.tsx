@@ -794,7 +794,9 @@ export function StandaloneRecents({
             }
           >
             {isSimpleLabelHeader ? (
-              <span className={sidebarStyles.projectsHeaderToggle}>
+              <span
+                className={`${sidebarStyles.projectsHeaderToggle} ${sidebarStyles.projectsHeaderStatic}`}
+              >
                 <span>{resolvedGroupLabel}</span>
               </span>
             ) : (
