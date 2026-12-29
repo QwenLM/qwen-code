@@ -690,7 +690,10 @@ import {
   readDaemonInputAnnotations,
   readPromptSource,
 } from './daemon-prompt-context.js';
-import { subSessionCreateParams } from './sub-session-request.js';
+import {
+  createSubSessionRequester,
+  subSessionCreateParams,
+} from './sub-session-request.js';
 import { createSubSessionQuerier } from './session-sub-session-querier.js';
 const debugLogger = createDebugLogger('SESSION');
 const MAX_RETAINED_SESSION_ROUTE_COUNTS = 8;
@@ -3620,27 +3623,7 @@ export class Session implements SessionContext {
     ) {
       return;
     }
-    const request = async (
-      method: string,
-      params: Record<string, unknown>,
-    ): Promise<Record<string, unknown>> => {
-      try {
-        return await this.client.extMethod(method, {
-          ...params,
-          callerSessionId: this.sessionId,
-        });
-      } catch (error) {
-        // The daemon's refusal reason arrives as the RPC error's data.details.
-        const details =
-          isRecord(error) && isRecord(error['data'])
-            ? error['data']['details']
-            : undefined;
-        if (typeof details === 'string' && details.length > 0) {
-          throw new Error(details);
-        }
-        throw error;
-      }
-    };
+    const request = createSubSessionRequester(this.client, this.sessionId);
     this.config.setSubSessionQuerier(createSubSessionQuerier(request));
     this.config.setSubSessionSpawner(
       async (req) => {
@@ -3721,18 +3704,20 @@ export class Session implements SessionContext {
       const promptId =
         getInvocationContext()?.promptId ?? promptIdContext.getStore();
       if (!promptId) throw new Error('No active prompt for Watch and Fix');
-      const result = await this.client.extMethod(
-        SERVE_CONTROL_EXT_METHODS.updateAutofixWatch,
-        {
-          callerSessionId: this.sessionId,
-          promptId,
-          action,
-          prUrl,
-          task,
-          autonomous,
-          ...(takeOver === true ? { takeOver: true } : {}),
-        },
-      );
+      const result: Partial<Record<'ok' | 'task', unknown>> =
+        await requestDaemon(
+          this.client,
+          SERVE_CONTROL_EXT_METHODS.updateAutofixWatch,
+          {
+            callerSessionId: this.sessionId,
+            promptId,
+            action,
+            prUrl,
+            task,
+            autonomous,
+            ...(takeOver === true ? { takeOver: true } : {}),
+          },
+        );
       if (result['ok'] !== true || result['task'] !== task) {
         throw new Error('Invalid Watch and Fix acknowledgment');
       }
@@ -10194,7 +10179,8 @@ export class Session implements SessionContext {
     if (this.config.getShellExecutionSandbox?.()) return;
     const method = SERVE_CONTROL_EXT_METHODS.sessionReference;
     const request = { callerSessionId: this.sessionId, promptId, sessionId };
-    const { workspaceGeneration } = await this.client.extMethod(
+    const { workspaceGeneration } = await requestDaemon(
+      this.client,
       method,
       request,
     );
@@ -10203,7 +10189,7 @@ export class Session implements SessionContext {
     return async (cursor, signal) => {
       const params = { ...request, workspaceGeneration, cursor };
       const page = await raceWithAbort(signal, () =>
-        this.client.extMethod(method, params),
+        requestDaemon(this.client, method, params),
       );
       const { text, truncated, nextCursor } = page;
       if (typeof text !== 'string' || typeof truncated !== 'boolean') return;
@@ -10431,7 +10417,8 @@ export class Session implements SessionContext {
     }
     let sessionId: string;
     try {
-      const response = await this.client.extMethod(
+      const response = await requestDaemon(
+        this.client,
         SERVE_CONTROL_EXT_METHODS.createSubSession,
         {
           prompt: buildScheduledTaskRunPrompt({

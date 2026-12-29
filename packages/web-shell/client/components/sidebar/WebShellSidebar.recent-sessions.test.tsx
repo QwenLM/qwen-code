@@ -1,0 +1,553 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
+import sidebarStyles from './WebShellSidebar.module.css';
+import {
+  clickSidebarElement as click,
+  createSidebarMocks,
+  DAEMON_APPROVAL_MODES,
+  flushSidebar,
+  installSidebarDomShims,
+  makeSidebarSession as makeSession,
+  sidebarSessionPage,
+  useResolvedWebShellSessions,
+  useSidebarSessionCatalogQuery,
+} from '../../test/sidebarHarness';
+
+const mocks = createSidebarMocks({
+  connection: { capabilities: undefined },
+});
+const {
+  connection,
+  workspace,
+  workspaceActions,
+  active,
+  pinned,
+  archived,
+  refreshSessionCatalogQueries,
+  useSessionCatalogQueries,
+  loadSession,
+} = mocks;
+
+const sessionCatalogController = {
+  refreshQueries: refreshSessionCatalogQueries,
+  invalidateWorkspace: vi.fn(),
+  refreshWorkspace: vi.fn(),
+  renamed: vi.fn(),
+  toggleSessionPinned: vi.fn(),
+};
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  DAEMON_APPROVAL_MODES,
+  useConnection: () => mocks.connection,
+  useActions: () => mocks.actions,
+  useWorkspace: () => mocks.workspace,
+  useWorkspaceActions: () => mocks.workspaceActions,
+  useChannels: () => mocks.channels,
+  useSessions: (options?: { archiveState?: string; group?: string }) =>
+    sidebarSessionPage(mocks, options),
+  useStreamingState: () => 'idle',
+}));
+
+vi.mock('../../session-catalog/session-catalog-hooks', () => ({
+  useWebShellSessions: (options?: {
+    enabled?: boolean;
+    archiveState?: string;
+    group?: string;
+  }) => useResolvedWebShellSessions(mocks, options),
+  useSessionCatalogController: () => sessionCatalogController,
+  useSessionCatalogPolling: () => undefined,
+  useSessionCatalogQuery: (
+    client: typeof mocks.workspace.client,
+    query: { workspaceCwd: string; options?: Record<string, unknown> },
+    options: { autoLoad?: boolean; enabled?: boolean },
+  ) => useSidebarSessionCatalogQuery(client, query, options),
+  useSessionCatalogQueries,
+}));
+
+const { I18nProvider } = await import('../../i18n');
+const { WebShellSidebar } = await import('./WebShellSidebar');
+
+installSidebarDomShims();
+
+let root: Root;
+let container: HTMLDivElement;
+
+function enableRecentSessions(workspaces?: DaemonWorkspaceCapability[]) {
+  const capabilities = {
+    qwenCodeVersion: '1.2.3',
+    features: [
+      'session_organization',
+      'session_archive',
+      'workspace_qualified_rest_core',
+      'standalone_sessions_v1',
+    ],
+    ...(workspaces ? { workspaces } : {}),
+  };
+  connection.capabilities = capabilities;
+  workspace.capabilities = capabilities;
+}
+
+function renderSidebar(
+  props: {
+    lockedWorkspaceCwd?: string;
+    onLoadStandaloneSession?: (
+      sessionId: string,
+      displayName?: string,
+    ) => Promise<void> | void;
+    onStandaloneNotice?: (message: string) => void;
+    onSelectCurrentSession?: () => void;
+    onError?: React.ComponentProps<typeof WebShellSidebar>['onError'];
+  } = {},
+) {
+  act(() => {
+    root.render(
+      <I18nProvider language="en">
+        <WebShellSidebar
+          collapsed={false}
+          lockedWorkspaceCwd={props.lockedWorkspaceCwd}
+          onCollapsedChange={() => {}}
+          onOpenSettings={() => {}}
+          onOpenDaemonStatus={() => {}}
+          onOpenScheduledTasks={() => {}}
+          onOpenWorkflows={() => {}}
+          onOpenGoals={() => {}}
+          onOpenSessions={() => {}}
+          onOpenSplitView={() => {}}
+          onNewSession={() => false}
+          onLoadSession={loadSession}
+          onLoadStandaloneSession={props.onLoadStandaloneSession}
+          onStandaloneNotice={props.onStandaloneNotice}
+          onSelectCurrentSession={props.onSelectCurrentSession}
+          onError={props.onError ?? (() => {})}
+        />
+      </I18nProvider>,
+    );
+  });
+}
+
+async function hoverRow(row: HTMLElement) {
+  await act(async () => {
+    row.dispatchEvent(new Event('pointerover', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 350));
+  });
+}
+
+async function unhoverRow(row: HTMLElement) {
+  await act(async () => {
+    row.dispatchEvent(new Event('pointerout', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 350));
+  });
+}
+
+describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation coverage', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    connection.status = 'connected';
+    connection.sessionId = 'session-primary';
+    connection.workspaceCwd = '/tmp/project';
+    connection.error = undefined;
+    connection.loadingTranscript = false;
+    connection.sessionContext = undefined;
+    connection.capabilities = undefined;
+    workspace.capabilities = undefined;
+
+    const primarySession = makeSession('session-primary', {
+      workspaceCwd: '/tmp/project',
+      displayName: 'Primary chat',
+      updatedAt: '2026-10-20T10:00:00.000Z',
+    });
+    active.sessions = [primarySession];
+    active.data = [primarySession];
+    active.archiveSession.mockReset();
+    pinned.sessions = [];
+    pinned.data = [];
+    archived.sessions = [];
+    archived.data = [];
+
+    loadSession.mockReset();
+    loadSession.mockResolvedValue(undefined);
+    workspaceActions.updateSessionOrganization.mockReset();
+    workspaceActions.updateSessionOrganization.mockResolvedValue(undefined);
+    workspace.client.listWorkspaceSessionsPage.mockReset();
+    workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [],
+    });
+    workspace.client.listStandaloneSessionsPage.mockReset();
+    workspace.client.listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [],
+    });
+    workspace.client.workspaceByCwd.mockReset();
+    workspace.client.workspaceByCwd.mockImplementation((cwd: string) => ({
+      suggestSessionTitle: workspace.client.suggestSessionTitle,
+      listWorkspaceSessions: vi.fn().mockResolvedValue([]),
+      listSessionGroups: vi.fn().mockResolvedValue({
+        groups: [],
+        colorOptions: [],
+      }),
+      updateSessionMetadata: vi.fn().mockResolvedValue({ prs: [] }),
+      updateSessionOrganization: vi.fn().mockResolvedValue(undefined),
+      archiveSessionsData: vi.fn().mockResolvedValue({
+        archived: [],
+        alreadyArchived: [],
+        errors: [],
+      }),
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: cwd,
+        available: true,
+        pullRequests: [],
+      }),
+    }));
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  it('routes open, archive, and pin for a Recent row from a second trusted workspace through its workspace scope', async () => {
+    const workspaces: DaemonWorkspaceCapability[] = [
+      { id: 'ws-primary', cwd: '/tmp/project', primary: true, trusted: true },
+      { id: 'ws-second', cwd: '/tmp/second', primary: false, trusted: true },
+    ];
+    enableRecentSessions(workspaces);
+
+    const secondarySession = makeSession('second-chat', {
+      workspaceCwd: '/tmp/second',
+      displayName: 'Second workspace chat',
+      updatedAt: '2026-10-20T12:00:00.000Z',
+    });
+    workspace.client.listWorkspaceSessionsPage.mockImplementation(
+      async (cwd: string) => ({
+        sessions: cwd === '/tmp/second' ? [secondarySession] : active.sessions,
+      }),
+    );
+
+    const secondaryArchiveSessionsData = vi.fn().mockResolvedValue({
+      archived: ['second-chat'],
+      alreadyArchived: [],
+      errors: [],
+    });
+    const secondaryUpdateSessionOrganization = vi
+      .fn()
+      .mockResolvedValue(undefined);
+    const defaultByCwd =
+      workspace.client.workspaceByCwd.getMockImplementation()!;
+    workspace.client.workspaceByCwd.mockImplementation((cwd: string) => {
+      const base = defaultByCwd(cwd);
+      if (cwd !== '/tmp/second') return base;
+      return {
+        ...base,
+        archiveSessionsData: secondaryArchiveSessionsData,
+        updateSessionOrganization: secondaryUpdateSessionOrganization,
+      };
+    });
+
+    renderSidebar();
+    await flushSidebar();
+
+    const recent = container.querySelector('[data-testid="recent-sessions"]')!;
+    const secondaryRow = [
+      ...recent.querySelectorAll<HTMLElement>(
+        `div.${sidebarStyles.sessionRow}`,
+      ),
+    ].find((row) => row.textContent?.includes('Second workspace chat'))!;
+    expect(secondaryRow).toBeDefined();
+
+    await act(async () => click(secondaryRow));
+    await flushSidebar();
+    expect(loadSession).toHaveBeenCalledWith('second-chat', '/tmp/second');
+
+    await act(async () => {
+      click(
+        secondaryRow.querySelector<HTMLButtonElement>(
+          '[aria-label="Archive"]',
+        )!,
+      );
+    });
+    await flushSidebar();
+    expect(secondaryArchiveSessionsData).toHaveBeenCalledWith(['second-chat']);
+    expect(active.archiveSession).not.toHaveBeenCalled();
+
+    await act(async () => {
+      click(
+        secondaryRow.querySelector<HTMLButtonElement>('[aria-label="Pin"]')!,
+      );
+    });
+    await flushSidebar();
+    expect(secondaryUpdateSessionOrganization).toHaveBeenCalledWith(
+      'second-chat',
+      { isPinned: true },
+    );
+    expect(workspaceActions.updateSessionOrganization).not.toHaveBeenCalled();
+  });
+
+  it('restricts Recent sessions to the locked workspace when lockedWorkspaceCwd is set', async () => {
+    const workspaces: DaemonWorkspaceCapability[] = [
+      { id: 'ws-primary', cwd: '/tmp/project', primary: true, trusted: true },
+      { id: 'ws-second', cwd: '/tmp/second', primary: false, trusted: true },
+    ];
+    enableRecentSessions(workspaces);
+
+    const secondarySession = makeSession('locked-chat', {
+      workspaceCwd: '/tmp/second',
+      displayName: 'Locked workspace chat',
+      updatedAt: '2026-10-20T12:00:00.000Z',
+    });
+    workspace.client.listWorkspaceSessionsPage.mockImplementation(
+      async (cwd: string) => ({
+        sessions: cwd === '/tmp/second' ? [secondarySession] : active.sessions,
+      }),
+    );
+
+    const secondaryArchiveSessionsData = vi.fn().mockResolvedValue({
+      archived: ['locked-chat'],
+      alreadyArchived: [],
+      errors: [],
+    });
+    const defaultByCwd =
+      workspace.client.workspaceByCwd.getMockImplementation()!;
+    workspace.client.workspaceByCwd.mockImplementation((cwd: string) => {
+      const base = defaultByCwd(cwd);
+      if (cwd !== '/tmp/second') return base;
+      return {
+        ...base,
+        archiveSessionsData: secondaryArchiveSessionsData,
+      };
+    });
+
+    renderSidebar({ lockedWorkspaceCwd: '/tmp/second' });
+    await flushSidebar();
+
+    const recent = container.querySelector('[data-testid="recent-sessions"]')!;
+    expect(recent.textContent).toContain('Locked workspace chat');
+    expect(recent.textContent).not.toContain('Primary chat');
+
+    const lockedRow = recent.querySelector<HTMLElement>(
+      `div.${sidebarStyles.sessionRow}`,
+    )!;
+    await act(async () => {
+      click(
+        lockedRow.querySelector<HTMLButtonElement>('[aria-label="Archive"]')!,
+      );
+    });
+    await flushSidebar();
+    expect(secondaryArchiveSessionsData).toHaveBeenCalledWith(['locked-chat']);
+    expect(active.archiveSession).not.toHaveBeenCalled();
+  });
+
+  it('shows the workspace path in hover details for a workspace Recent row and No workspace for a standalone Recent row', async () => {
+    const workspaces: DaemonWorkspaceCapability[] = [
+      { id: 'ws-primary', cwd: '/tmp/project', primary: true, trusted: true },
+      { id: 'ws-second', cwd: '/tmp/second', primary: false, trusted: true },
+    ];
+    enableRecentSessions(workspaces);
+
+    const secondarySession = makeSession('second-hover', {
+      workspaceCwd: '/tmp/second',
+      displayName: 'Workspace hover chat',
+      updatedAt: '2026-10-20T12:00:00.000Z',
+    });
+    const standaloneSession = makeSession('standalone-hover', {
+      sourceType: 'standalone',
+      workspaceCwd: '/conversations',
+      displayName: 'Standalone hover chat',
+      updatedAt: '2026-10-20T11:00:00.000Z',
+    });
+    workspace.client.listWorkspaceSessionsPage.mockImplementation(
+      async (cwd: string) => ({
+        sessions: cwd === '/tmp/second' ? [secondarySession] : [],
+      }),
+    );
+    workspace.client.listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [standaloneSession],
+    });
+
+    renderSidebar({
+      onLoadStandaloneSession: vi.fn(),
+      onStandaloneNotice: vi.fn(),
+    });
+    await flushSidebar();
+
+    const recent = container.querySelector('[data-testid="recent-sessions"]')!;
+    const rows = [
+      ...recent.querySelectorAll<HTMLElement>(
+        `div.${sidebarStyles.sessionRow}`,
+      ),
+    ];
+    const workspaceRow = rows.find((row) =>
+      row.textContent?.includes('Workspace hover chat'),
+    )!;
+    const standaloneRow = rows.find((row) =>
+      row.textContent?.includes('Standalone hover chat'),
+    )!;
+    expect(workspaceRow).toBeDefined();
+    expect(standaloneRow).toBeDefined();
+
+    await hoverRow(workspaceRow);
+    const workspaceDialog = document.querySelector('[role="dialog"]');
+    expect(workspaceDialog?.textContent).toContain('Workspace hover chat');
+    expect(workspaceDialog?.textContent).toContain('/tmp/second');
+    await unhoverRow(workspaceRow);
+
+    await hoverRow(standaloneRow);
+    const standaloneDialog = document.querySelector('[role="dialog"]');
+    expect(standaloneDialog?.textContent).toContain('Standalone hover chat');
+    expect(standaloneDialog?.textContent).toContain('No workspace');
+    expect(standaloneDialog?.textContent).not.toContain('/conversations');
+  });
+
+  it('re-attempts onLoadStandaloneSession when clicking the current standalone Recent row after a connection error', async () => {
+    enableRecentSessions();
+    connection.sessionId = 'standalone-retry';
+    connection.sessionContext = { kind: 'standalone' };
+    connection.error = new Error('restore failed');
+
+    const standalone = makeSession('standalone-retry', {
+      sourceType: 'standalone',
+      workspaceCwd: '/conversations',
+      displayName: 'Standalone retry chat',
+    });
+    workspace.client.listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [standalone],
+    });
+
+    const onLoadStandaloneSession = vi.fn().mockResolvedValue(undefined);
+    const onSelectCurrentSession = vi.fn();
+    renderSidebar({
+      onLoadStandaloneSession,
+      onSelectCurrentSession,
+      onStandaloneNotice: vi.fn(),
+    });
+    await flushSidebar();
+
+    const recent = container.querySelector('[data-testid="recent-sessions"]')!;
+    const row = recent.querySelector<HTMLElement>(
+      `div.${sidebarStyles.sessionRow}`,
+    )!;
+    await act(async () => click(row));
+    await flushSidebar();
+
+    expect(onLoadStandaloneSession).toHaveBeenCalledTimes(1);
+    expect(onLoadStandaloneSession).toHaveBeenCalledWith(
+      'standalone-retry',
+      'Standalone retry chat',
+    );
+    expect(onSelectCurrentSession).not.toHaveBeenCalled();
+  });
+
+  it('forwards displayName when opening a non-current standalone Recent row and reports switchFailed when a workspace Recent row load rejects', async () => {
+    enableRecentSessions();
+    connection.sessionId = 'session-primary';
+
+    const otherWorkspaceSession = makeSession('session-other', {
+      workspaceCwd: '/tmp/project',
+      displayName: 'Failing workspace chat',
+      updatedAt: '2026-10-20T12:00:00.000Z',
+    });
+    const standaloneSession = makeSession('standalone-other', {
+      sourceType: 'standalone',
+      workspaceCwd: '/conversations',
+      displayName: 'Standalone target title',
+      updatedAt: '2026-10-20T11:00:00.000Z',
+    });
+    workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [otherWorkspaceSession],
+    });
+    workspace.client.listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [standaloneSession],
+    });
+
+    const switchError = new Error('load failed');
+    loadSession.mockRejectedValueOnce(switchError);
+    const onLoadStandaloneSession = vi.fn().mockResolvedValue(undefined);
+    const onError = vi.fn();
+
+    renderSidebar({
+      onLoadStandaloneSession,
+      onStandaloneNotice: vi.fn(),
+      onError,
+    });
+    await flushSidebar();
+
+    const recent = container.querySelector('[data-testid="recent-sessions"]')!;
+    const rows = [
+      ...recent.querySelectorAll<HTMLElement>(
+        `div.${sidebarStyles.sessionRow}`,
+      ),
+    ];
+    const standaloneRow = rows.find((row) =>
+      row.textContent?.includes('Standalone target title'),
+    )!;
+    const workspaceRow = rows.find((row) =>
+      row.textContent?.includes('Failing workspace chat'),
+    )!;
+
+    await act(async () => click(standaloneRow));
+    await flushSidebar();
+    expect(onLoadStandaloneSession).toHaveBeenCalledTimes(1);
+    expect(onLoadStandaloneSession).toHaveBeenCalledWith(
+      'standalone-other',
+      'Standalone target title',
+    );
+
+    await act(async () => click(workspaceRow));
+    await flushSidebar();
+    expect(loadSession).toHaveBeenCalledWith('session-other', '/tmp/project');
+    expect(onError).toHaveBeenCalledWith(
+      switchError,
+      'Failed to switch session',
+    );
+  });
+
+  it('forwards displayName from Recent even when the standalone group list has not loaded that session yet', async () => {
+    enableRecentSessions();
+    connection.sessionId = 'session-primary';
+
+    const recentOnlyStandalone = makeSession('standalone-recent-only', {
+      sourceType: 'standalone',
+      workspaceCwd: '/conversations',
+      displayName: 'Recent-only standalone title',
+      updatedAt: '2026-10-20T12:00:00.000Z',
+    });
+    // StandaloneRecents reads first with an empty list; RecentSessions reads
+    // second and discovers the standalone session.
+    workspace.client.listStandaloneSessionsPage
+      .mockResolvedValueOnce({ sessions: [] })
+      .mockResolvedValue({ sessions: [recentOnlyStandalone] });
+
+    const onLoadStandaloneSession = vi.fn().mockResolvedValue(undefined);
+    renderSidebar({
+      onLoadStandaloneSession,
+      onStandaloneNotice: vi.fn(),
+    });
+    await flushSidebar();
+
+    const recent = container.querySelector('[data-testid="recent-sessions"]')!;
+    const standaloneRow = recent.querySelector<HTMLElement>(
+      `div.${sidebarStyles.sessionRow}`,
+    )!;
+    expect(standaloneRow.textContent).toContain('Recent-only standalone title');
+
+    await act(async () => click(standaloneRow));
+    await flushSidebar();
+    expect(onLoadStandaloneSession).toHaveBeenCalledTimes(1);
+    expect(onLoadStandaloneSession).toHaveBeenCalledWith(
+      'standalone-recent-only',
+      'Recent-only standalone title',
+    );
+  });
+});

@@ -7,7 +7,7 @@
 import path from 'node:path';
 import ts from 'typescript';
 import { readModFile } from './discovery.js';
-import { MOD_MAX_BYTES, type ModSource } from './types.js';
+import { MOD_MAX_SOURCE_BYTES, type ModSource } from './types.js';
 
 // Claude Code's order, which is also the order an extensionless import tries.
 const suffixes = ['.ts', '.tsx', '.jsx', '.js', '.mjs', '.cjs', '.mts', '.cts'];
@@ -18,7 +18,8 @@ const jsx = {
   jsxFactory: 'h',
   jsxFragmentFactory: 'Fragment',
 };
-const maxGraphBytes = 1024 * 1024;
+const maxGraphBytes = 2 * 1024 * 1024;
+const maxGraphFiles = 256;
 
 async function resolveImport(
   root: string,
@@ -78,11 +79,13 @@ export async function compileModModules(input: ModSource) {
     const bytes = Buffer.byteLength(source);
     inputBytes += bytes;
     if (
-      bytes > MOD_MAX_BYTES ||
+      bytes > MOD_MAX_SOURCE_BYTES ||
       inputBytes > maxGraphBytes ||
-      modules.size >= 64
+      modules.size >= maxGraphFiles
     ) {
-      throw new Error('Mod source graph exceeds its file or byte limit.');
+      throw new Error(
+        'Mod sources exceed 1 MiB in one file, 2 MiB in total or 256 files.',
+      );
     }
     const kind = /\.[cm]?ts$/.test(entry)
       ? { file: 'mod.ts', script: ts.ScriptKind.TS, label: 'TypeScript' }
@@ -156,18 +159,21 @@ export async function compileModModules(input: ModSource) {
     }
     outputBytes += Buffer.byteLength(output);
     if (outputBytes > maxGraphBytes)
-      throw new Error('Compiled Mod graph exceeds the 1 MiB limit.');
+      throw new Error('Compiled Mod graph exceeds the 2 MiB limit.');
     modules.set(entry, output);
     const edges = new Map<string, string>();
     imports.set(entry, edges);
-    const emitted = ts.createSourceFile(
-      'mod.js',
-      output,
-      ts.ScriptTarget.ES2022,
-      true,
-      ts.ScriptKind.JS,
-    );
-    check(emitted);
+    let emitted = syntax;
+    if (kind) {
+      emitted = ts.createSourceFile(
+        'mod.js',
+        output,
+        ts.ScriptTarget.ES2022,
+        true,
+        ts.ScriptKind.JS,
+      );
+      check(emitted);
+    }
     for (const statement of emitted.statements) {
       if (
         !ts.isImportDeclaration(statement) &&
