@@ -357,6 +357,9 @@ describe('WebShellSidebar session row actions stylesheet', () => {
 
   it('covers coarse-pointer touch devices and mobile drawers with enlarged touch targets without tripping on fine-pointer hover:none', () => {
     expect(touchMedia).toMatch(/@media\s+\(pointer:\s*coarse\)/);
+    expect(touchMedia).toMatch(
+      /\.unifiedFooterRow\s+\[data-web-shell-settings-shortcut\]\s*\{[^}]*min-width:\s*var\(--sidebar-touch-target\);[^}]*min-height:\s*var\(--sidebar-touch-target\);/,
+    );
     expect(mediaText(/hover:\s*none\)\s*,/)).toBe('');
     const touchRow = declsOf(`${WIDE} ${ROW}`);
     expect(touchRow.get('min-height')).toBe('40px');

@@ -1,0 +1,273 @@
+import { realpathSync } from 'node:fs';
+import { mkdir, readFile, statfs } from 'node:fs/promises';
+import os from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { createManager } from './manager.mjs';
+
+const interval = 10_000;
+const timeout = 5_000;
+
+function reportUrl({ version, serverUrl, nodeId, deviceToken }) {
+  const url = URL.parse(serverUrl);
+  if (
+    version !== 1 ||
+    typeof nodeId !== 'string' ||
+    !nodeId.trim() ||
+    typeof deviceToken !== 'string' ||
+    !/^\S+$/.test(deviceToken) ||
+    !url ||
+    url.username ||
+    url.password ||
+    /[?#]/.test(serverUrl) ||
+    (url.protocol !== 'https:' &&
+      !(
+        url.protocol === 'http:' &&
+        (url.hostname === 'localhost' ||
+          url.hostname === '[::1]' ||
+          /^127\.\d+\.\d+\.\d+$/.test(url.hostname))
+      ))
+  ) {
+    throw new Error('Invalid paired worker configuration or insecure URL');
+  }
+  url.pathname = `${url.pathname.replace(/\/+$/, '')}/v1/worker/v1/runner-report`;
+  return url;
+}
+
+export async function runFleet(
+  config,
+  worker,
+  signal,
+  {
+    request = fetch,
+    makeManager = createManager,
+    wait = sleep,
+    statfs: diskStats = statfs,
+    reportTimeout = timeout,
+  } = {},
+) {
+  const url = reportUrl(worker);
+  const { repo, poolId, labels, slots, stateDir } = config;
+  if (config.dockerHost !== undefined)
+    throw new Error('Fleet requires local Docker');
+  const quota = {};
+  const newManager = () =>
+    makeManager(config, {
+      fleetNodeId: worker.nodeId,
+      quota,
+      observeSlots: true,
+    });
+  let manager = newManager();
+  let previousCpu;
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  if (signal.aborted) return;
+  let state = 'draining';
+  let completion;
+  let lease;
+  // A stopped manager can resolve even when its final slot cleanup failed.
+  // Verify under the pool lock before advertising stopped or accepting grants.
+  async function reconcile() {
+    let stopped = false;
+    const stopCleanup = () => {
+      if (stopped || state === 'stopped') return;
+      stopped = true;
+      manager.stop();
+    };
+    signal.addEventListener('abort', stopCleanup, { once: true });
+    if (signal.aborted) stopCleanup();
+    try {
+      await manager.start({ cleanupOnly: true });
+      state = 'stopped';
+    } catch (error) {
+      console.error('fleet: cleanup failed; remaining in drain', error.message);
+      manager = newManager();
+    } finally {
+      signal.removeEventListener('abort', stopCleanup);
+      completion = undefined;
+    }
+  }
+  function drain() {
+    clearTimeout(lease);
+    if (state !== 'running') return;
+    state = 'draining';
+    manager.stop();
+  }
+  signal.addEventListener('abort', drain, { once: true });
+  try {
+    while (!signal.aborted) {
+      if (state === 'draining' && !completion) await reconcile();
+      if (signal.aborted) break;
+      const started = performance.now();
+      const deadline = AbortSignal.any([
+        signal,
+        AbortSignal.timeout(reportTimeout),
+      ]);
+      const reported = state;
+      let enabled = false;
+      let failure;
+      try {
+        const [{ bavail, bsize, blocks }, memory] = await Promise.all([
+          diskStats(stateDir),
+          readFile('/proc/meminfo', 'utf8').catch(() => ''),
+        ]);
+        const memoryBytes = os.totalmem();
+        const available =
+          Number(memory.match(/^MemAvailable:\s+(\d+) kB/m)?.[1]) * 1024;
+        const diskBytes = blocks * bsize;
+        const processors = os.cpus();
+        const cpu = { count: processors.length, total: 0, idle: 0 };
+        for (const { times } of processors) {
+          cpu.total +=
+            times.user + times.nice + times.sys + times.idle + times.irq;
+          cpu.idle += times.idle;
+        }
+        const elapsed = cpu.total - previousCpu?.total;
+        const idle = cpu.idle - previousCpu?.idle;
+        const cpuUsagePercent =
+          previousCpu?.count === cpu.count &&
+          elapsed > 0 &&
+          idle >= 0 &&
+          idle <= elapsed
+            ? Math.round(1000 * (1 - idle / elapsed)) / 10
+            : undefined;
+        previousCpu = cpu;
+        const slotUsage =
+          reported === 'stopped'
+            ? { busy: 0, idle: slots, failed: 0, unknown: 0, draining: 0 }
+            : {
+                busy: 0,
+                idle: 0,
+                failed: 0,
+                unknown: slots,
+                ...manager.slotUsage?.(),
+                draining: reported === 'draining' ? slots : 0,
+              };
+        failure = 'transport or invalid response';
+        deadline.throwIfAborted();
+        const response = await request(url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${worker.deviceToken}`,
+            'Content-Type': 'application/json',
+          },
+          redirect: 'error',
+          signal: deadline,
+          body: JSON.stringify({
+            resources: {
+              cpuCount: cpu.count || os.availableParallelism(),
+              cpuUsagePercent,
+              memoryBytes,
+              ...(available <= memoryBytes && {
+                availableMemoryBytes: available,
+                usedMemoryBytes: memoryBytes - available,
+              }),
+              ...(Number.isSafeInteger(diskBytes) &&
+                diskBytes > 0 &&
+                diskBytes >= bavail * bsize && { diskBytes }),
+              slotUsage,
+              freeDiskBytes: bavail * bsize,
+              slots,
+            },
+            runner: { repo, poolId, labels, state: reported },
+          }),
+        });
+        if (!response.ok) {
+          failure = `HTTP ${response.status}`;
+          void response.body?.cancel().catch(() => {});
+          throw new Error();
+        }
+        const reply = await response.json();
+        if (typeof reply?.enabled !== 'boolean') throw new Error();
+        enabled = reply.enabled;
+      } catch (error) {
+        if (!signal.aborted) {
+          if (!failure)
+            failure = `disk check failed (${error?.code ?? 'unknown'})`;
+          else if (deadline.aborted) failure = 'timeout';
+          console.error(`fleet: report failed (${failure}); disabling runners`);
+        }
+      }
+      if (!enabled || deadline.aborted) drain();
+      else if (reported === 'stopped' && state === 'stopped') {
+        state = 'running';
+        completion = manager
+          .start()
+          .catch((error) => {
+            console.error('fleet: manager failed', error.message);
+          })
+          .finally(() => {
+            clearTimeout(lease);
+            state = 'draining';
+            manager = newManager();
+            return reconcile();
+          });
+      }
+      // Expire independently of a stuck disk check or transport. A report
+      // started during drain cannot grant a new manager permission to run.
+      if (state === 'running') {
+        clearTimeout(lease);
+        lease = setTimeout(drain, interval + reportTimeout);
+      }
+      if (signal.aborted) break;
+      await wait(
+        Math.max(1, interval - (performance.now() - started)),
+        undefined,
+        {
+          signal,
+        },
+      ).catch((error) => {
+        if (!signal.aborted) throw error;
+      });
+    }
+  } finally {
+    signal.removeEventListener('abort', drain);
+    drain();
+    await completion;
+    // The reporting loop can no longer retry a failed reconciliation.
+    if (state === 'draining') {
+      if (signal.aborted) manager.stop();
+      await manager.start({ cleanupOnly: true });
+    }
+  }
+}
+
+async function readConfig(path) {
+  const contents = await readFile(path, 'utf8');
+  try {
+    return JSON.parse(contents);
+  } catch {
+    throw new Error(`Invalid JSON in ${path}`);
+  }
+}
+
+if (
+  process.argv[1] &&
+  realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
+  const shutdown = new AbortController();
+  const stop = () => shutdown.abort();
+  process.on('SIGTERM', stop);
+  process.on('SIGINT', stop);
+  try {
+    if (process.argv.length !== 4 || !process.env.GH_TOKEN?.trim()) {
+      console.error(
+        'Requires GH_TOKEN. Usage: node fleet.mjs CONFIG WORKER_CONFIG',
+      );
+      process.exitCode = 1;
+    } else {
+      await runFleet(
+        await readConfig(process.argv[2]),
+        await readConfig(process.argv[3]),
+        shutdown.signal,
+      );
+    }
+  } catch (error) {
+    console.error(
+      shutdown.signal.aborted
+        ? 'fleet: shutdown cleanup failed:'
+        : 'fleet: startup failed:',
+      error.message,
+    );
+    process.exitCode = 1;
+  }
+}
