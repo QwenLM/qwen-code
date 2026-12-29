@@ -32,6 +32,8 @@ import {
   DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
 } from '../../config/config-constants.js';
 import { CoreToolScheduler } from '../../core/coreToolScheduler.js';
+import { runUserPromptSubmit } from '../../hooks/user-prompt-submit.js';
+import { recordMcpEventAttendance } from './attendance.js';
 import { MonitorRegistry } from '../../services/monitorRegistry.js';
 import type { McpEventsConnection } from '../../tools/mcp-client.js';
 import { ToolErrorType } from '../../tools/tool-error.js';
@@ -41,6 +43,7 @@ import {
   ToolConfirmationOutcome,
   type ToolCallConfirmationDetails,
 } from '../../tools/tools.js';
+import { MAX_UNATTENDED_NOTICES } from './event-subscriptions.js';
 import {
   getMcpEventSubscriptions,
   McpEventsTool,
@@ -418,6 +421,34 @@ describe('MCP event tools', () => {
         error: 'The session switched to YOLO mode.',
       });
       expect(tracker.stream.cancel).toHaveBeenCalled();
+    });
+
+    it('resumes paused notices only for a newly accepted channel message', async () => {
+      await (await approved()).execute(never);
+      const notified = vi.fn();
+      session.monitors.setNotificationCallback(notified);
+      const acceptedMessage = ['accepted-message'];
+      recordMcpEventAttendance(session.config, acceptedMessage);
+      const read = new McpEventsTool(session.config).build({ action: 'read' });
+      for (let n = 0; n < MAX_UNATTENDED_NOTICES; n++) {
+        tracker.push({ n });
+        await vi.waitFor(() => expect(notified).toHaveBeenCalledTimes(n + 1));
+        await read.execute(never);
+      }
+      tracker.push({});
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      notified.mockClear();
+
+      await runUserPromptSubmit(session.config, 'hi', 'hi', never);
+      recordMcpEventAttendance(session.config, acceptedMessage);
+      expect(notified).not.toHaveBeenCalled();
+
+      recordMcpEventAttendance(session.config, ['new-message']);
+      expect(notified).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining('1 unread'),
+        expect.stringContaining('1 unread'),
+        expect.anything(),
+      );
     });
 
     it('rejects parameters that the schema does not allow', () => {

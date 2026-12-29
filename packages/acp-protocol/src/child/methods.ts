@@ -85,6 +85,7 @@ export const SERVE_CONTROL_EXT_METHODS = {
   /** Record a daemon-side model call (Live, voice) as session API usage. */
   sessionModelUsage: 'qwen/control/session/model-usage',
   sessionBackgroundNotification: 'qwen/control/session/background_notification',
+  sessionUserMessageAccepted: 'qwen/control/session/user_message_accepted',
   sessionRecoveredShellsDelivered:
     'qwen/control/session/recovered-shells-delivered',
   /**
@@ -328,6 +329,7 @@ export const CHILD_NOTIFICATIONS = {
   sessionGenerationEvent: 'qwen/notify/session/generation/event',
   goalChanged: 'qwen/notify/session/goal-changed',
   lastUserPrompt: 'qwen/notify/session/last-user-prompt',
+  llmRequestDispatched: 'qwen/notify/session/llm-request-dispatched',
   mcpBudgetEvent: 'qwen/notify/session/mcp-budget-event',
   mcpChanged: 'qwen/notify/session/mcp-changed',
   modeUpdate: 'qwen/notify/session/mode-update',

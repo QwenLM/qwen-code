@@ -1195,6 +1195,12 @@ export function registerManagedContextRoutes(
         hooks: eagerHooks,
         executor,
         mount,
+        ...(allowMissingInstallDirectory
+          ? {
+              ensureDirectory: (cwdRelative: string) =>
+                mount.ensureDirectory(cwdRelative),
+            }
+          : {}),
         installations,
         activations,
         requiresActivation,
