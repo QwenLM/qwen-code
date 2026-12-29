@@ -111,7 +111,10 @@ interface SentRequest {
   promptTokens: number;
 }
 
-function mockSideQuery(config: Config): SentRequest[] {
+function mockSideQuery(
+  config: Config,
+  options?: { withUsage?: boolean },
+): SentRequest[] {
   const sent: SentRequest[] = [];
   const generateText = vi.fn(async (opts: GenerateTextOptions) => {
     const contents = opts.contents as Content[];
@@ -136,10 +139,14 @@ function mockSideQuery(config: Config): SentRequest[] {
     });
     return {
       text: '<state_snapshot><overall_goal>port parser</overall_goal></state_snapshot>',
-      usage: {
-        promptTokenCount: 3_445,
-        candidatesTokenCount: 500,
-      },
+      ...(options?.withUsage === false
+        ? {}
+        : {
+            usage: {
+              promptTokenCount: 3_445,
+              candidatesTokenCount: 500,
+            },
+          }),
     };
   });
   vi.mocked(config.getBaseLlmClient).mockReturnValue({
@@ -166,6 +173,8 @@ async function compress(
 function historyWithToolCallSignature(signature: string): Content[] {
   return [
     userText('original request: port the parser'),
+    modelText('older context '.repeat(300)),
+    userText('please inspect x.ts'),
     content('model', {
       ...fnCall('read_file', { path: 'x.ts' }, 'call-1'),
       thoughtSignature: signature,
@@ -181,6 +190,8 @@ function historyWithToolCallSignature(signature: string): Content[] {
 function historyWithThoughtSignature(signature: string): Content[] {
   return [
     userText('original request: port the parser'),
+    modelText('older context '.repeat(300)),
+    userText('check the notes'),
     content(
       'model',
       { text: 'old reasoning', thought: true, thoughtSignature: signature },
@@ -189,6 +200,12 @@ function historyWithThoughtSignature(signature: string): Content[] {
     userText('follow up'),
     modelText('visible final answer'),
   ];
+}
+
+function hasThoughtSignature(contents: Content[], signature: string): boolean {
+  return contents.some((entry) =>
+    (entry.parts ?? []).some((part) => part.thoughtSignature === signature),
+  );
 }
 
 function signatureChars(contents: Content[]): number {
@@ -223,7 +240,7 @@ describe('cold compression signature routing', () => {
     const history = historyWithToolCallSignature('s'.repeat(WINDOW * 4));
     const before = structuredClone(history);
 
-    const result = await compress(config, history, 67_583);
+    const result = await compress(config, history, 4_000);
 
     expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
     expect(result.info.newTokenCount).toBeLessThan(10_000);
@@ -250,7 +267,7 @@ describe('cold compression signature routing', () => {
     const sent = mockSideQuery(config);
     const chat = new LlmChat(config, {}, []);
     chat.setHistory(historyWithToolCallSignature('s'.repeat(WINDOW * 4)));
-    chat.setLastPromptTokenCount(67_583);
+    chat.setLastPromptTokenCount(4_000);
 
     const info = await chat.tryCompress('manual', true);
     expect(info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
@@ -702,6 +719,53 @@ describe('cold compression signature routing', () => {
     );
     expect(reduced.stats.unsentThoughtSignaturesDropped).toBe(1);
     expect(reduced.stats.thoughtsStripped).toBe(1);
+
+    const textlessThought = {
+      thought: true as const,
+      thoughtSignature: 'gAAAAAB' + 's'.repeat(40_000),
+    };
+    const textlessSlim = slimCompactionInput(
+      [content('model', textlessThought, { text: 'visible answer' })],
+      undefined,
+      {
+        stripUnsignedThoughts: true,
+        targetAuthType: AuthType.USE_OPENAI,
+      },
+    );
+    expect(textlessSlim.stats.unsentThoughtSignaturesDropped).toBe(1);
+    expect(textlessSlim.stats.thoughtsStripped).toBe(0);
+    const textlessOnlySlim = slimCompactionInput(
+      [content('model', textlessThought)],
+      undefined,
+      {
+        stripUnsignedThoughts: true,
+        targetAuthType: AuthType.USE_OPENAI,
+      },
+    );
+    expect(textlessOnlySlim.stats.unsentThoughtSignaturesDropped).toBe(1);
+    expect(textlessOnlySlim.stats.thoughtsStripped).toBe(1);
+  });
+
+  it('counts an all-dropped wire-silent signed thought as reduced because of the placeholder', () => {
+    const slimmed = slimCompactionInput(
+      [
+        content('model', {
+          text: '',
+          thought: true,
+          thoughtSignature: 'gAAAAAB' + 's'.repeat(40_000),
+        }),
+      ],
+      undefined,
+      {
+        stripUnsignedThoughts: true,
+        targetAuthType: AuthType.USE_OPENAI,
+      },
+    );
+    expect(slimmed.stats.unsentThoughtSignaturesDropped).toBe(1);
+    expect(slimmed.stats.thoughtsStripped).toBe(1);
+    expect(slimmed.slimmedHistory[0]!.parts).toEqual([
+      { text: '[thought omitted]' },
+    ]);
   });
 
   it('keeps usage-derived post-compression accounting when only unsent signatures were dropped', async () => {
@@ -723,6 +787,127 @@ describe('cold compression signature routing', () => {
     // 4_000 - (3_445 - 1_000) + 500 + small restoration overhead.
     expect(result.info.newTokenCount).toBeGreaterThan(1_800);
     expect(result.info.newTokenCount).toBeLessThan(2_300);
+  });
+
+  it('keeps the provider system/tool remainder when the side query omits usage', async () => {
+    const config = fakeConfig({
+      model: 'gpt-6.3-astra',
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://proxy.example.org/v1',
+    });
+    const sent = mockSideQuery(config, { withUsage: false });
+    const history: Content[] = [
+      userText('original request'),
+      content(
+        'model',
+        {
+          text: '',
+          thought: true,
+          thoughtSignature: 'gAAAAAB' + 's'.repeat(80_000),
+        },
+        { text: 'visible answer '.repeat(200) },
+      ),
+      userText('follow up'),
+      modelText('visible final '.repeat(200)),
+    ];
+    const wireVisible = estimateContentTokens(
+      history,
+      undefined,
+      undefined,
+      AuthType.USE_OPENAI,
+      'https://proxy.example.org/v1',
+    );
+    const systemRemainder = 20_000;
+
+    const result = await compress(
+      config,
+      history,
+      wireVisible + systemRemainder,
+    );
+
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(sent).toHaveLength(1);
+    expect(signatureChars(sent[0]!.contents)).toBe(0);
+    expect(result.info.newTokenCount).toBeGreaterThan(systemRemainder);
+    expect(result.info.newTokenCount).toBeLessThan(
+      wireVisible + systemRemainder,
+    );
+  });
+
+  it('re-slims cold input under the DashScope dialect after a distinct Responses compaction model resolves', async () => {
+    const dashBaseUrl = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
+    const config = fakeConfig(
+      {
+        model: 'claude-sonnet-4-6',
+        authType: AuthType.USE_ANTHROPIC,
+        baseUrl: 'https://anthropic.example.org',
+      },
+      {
+        authType: AuthType.USE_OPENAI_RESPONSES,
+        baseUrl: dashBaseUrl,
+        contextWindowSize: WINDOW,
+      },
+    );
+    (config as unknown as Record<string, unknown>)['getCompactionModel'] = () =>
+      'openai-responses:qwen-resp';
+    vi.mocked(config.getAllConfiguredModels).mockReturnValue([
+      {
+        id: 'qwen-resp',
+        label: 'qwen-resp',
+        authType: AuthType.USE_OPENAI_RESPONSES,
+        contextWindowSize: WINDOW,
+      } as never,
+    ]);
+    const sent = mockSideQuery(config);
+    const plaintextPart = {
+      text: 'plain reasoning',
+      thought: true as const,
+      thoughtSignature: JSON.stringify({ id: 'rs_2', plaintext: true }),
+    };
+    const history: Content[] = [
+      userText('original request'),
+      content('model', plaintextPart, { text: 'visible answer' }),
+      userText('follow up'),
+      modelText('visible final answer'),
+    ];
+
+    const result = await compress(config, history, 12_000);
+
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.model).toBe('openai-responses:qwen-resp');
+    expect(
+      hasThoughtSignature(sent[0]!.contents, plaintextPart.thoughtSignature),
+    ).toBe(true);
+  });
+
+  it('keeps a plaintext Responses reasoning signature on a DashScope main route', async () => {
+    const dashBaseUrl = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
+    const config = fakeConfig({
+      model: 'qwen3.8-omni-flash',
+      authType: AuthType.USE_OPENAI_RESPONSES,
+      baseUrl: dashBaseUrl,
+    });
+    const sent = mockSideQuery(config);
+    const plaintextPart = {
+      text: 'plain reasoning',
+      thought: true as const,
+      thoughtSignature: JSON.stringify({ id: 'rs_2', plaintext: true }),
+    };
+    const history: Content[] = [
+      userText('original request'),
+      content('model', plaintextPart, { text: 'visible answer' }),
+      userText('follow up'),
+      modelText('visible final answer'),
+    ];
+
+    const result = await compress(config, history, 12_000);
+
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(sent).toHaveLength(1);
+    expect(
+      hasThoughtSignature(sent[0]!.contents, plaintextPart.thoughtSignature),
+    ).toBe(true);
   });
 
   it('sizes a distinct OpenAI compactionModel window guard without billing Anthropic thought signatures', async () => {

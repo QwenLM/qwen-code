@@ -4,13 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Content, GenerateContentResponse } from '@google/genai';
+import type { Content, GenerateContentResponse, Part } from '@google/genai';
 import { getStartupContextLength } from './environmentContext.js';
 import { clampOutputTokensToWindow } from './tokenLimits.js';
 import { CompressionStatus, type ChatCompressionInfo } from './turn.js';
 import {
   CONSERVATIVE_NEW_CONTENT_SAFETY_FACTOR,
   estimateContentTokens,
+  estimateContextTextTokens,
   estimatePromptTokens,
 } from '../services/tokenEstimation.js';
 import { isThoughtSignatureSentOnWire } from '../services/compactionInputSlimming.js';
@@ -204,7 +205,7 @@ function estimateLastAssistantVisibleTokens(
   for (let index = contents.length - 1; index >= 0; index--) {
     const entry = contents[index]!;
     if (entry.role !== 'model' || !entry.parts?.length) continue;
-    const parts = entry.parts.map((part) => {
+    const parts: Part[] = entry.parts.map((part) => {
       if (
         typeof part.thoughtSignature !== 'string' ||
         isThoughtSignatureSentOnWire(part, authType, baseUrl)
@@ -214,7 +215,24 @@ function estimateLastAssistantVisibleTokens(
       const { thoughtSignature: _signature, ...rest } = part;
       return rest;
     });
-    return estimateContentTokens([{ ...entry, parts }], imageTokenEstimate);
+    let tokens = 0;
+    for (const part of parts) {
+      if (!part.inlineData && !part.fileData && typeof part.text === 'string') {
+        tokens += estimateContextTextTokens(part.text);
+        if (
+          typeof part.thoughtSignature === 'string' &&
+          part.thoughtSignature.length > 0
+        ) {
+          tokens += estimateContextTextTokens(part.thoughtSignature);
+        }
+      } else {
+        tokens += estimateContentTokens(
+          [{ role: entry.role, parts: [part] }],
+          imageTokenEstimate,
+        );
+      }
+    }
+    return Math.ceil(tokens);
   }
   return 0;
 }

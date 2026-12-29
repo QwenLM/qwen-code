@@ -371,6 +371,21 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
     expect(result).toBeGreaterThan(24_000);
   });
 
+  it('prices CJK placeholder output conservatively', () => {
+    const recoveryUserContent = userText('continue');
+    const contents = [userText('earlier turn'), modelText('中'.repeat(20_000))];
+    const result = computeRecoveryPromptEstimate({
+      recoveryUserContent,
+      lastResponseReportedUsage: true,
+      lastPromptTokenCount: 20_000,
+      lastOutputTokenCount: 1,
+      imageTokenEstimate: 1_200,
+      authType: AuthType.USE_ANTHROPIC,
+      getRecoveryContents: () => contents,
+    });
+    expect(result).toBeGreaterThanOrEqual(20_000 + 25_000);
+  });
+
   it('does not let a placeholder output_tokens=1 drop truncated visible output from the recovery prompt estimate', async () => {
     const capturedMaxOutputs: Array<number | undefined> = [];
     let callCount = 0;

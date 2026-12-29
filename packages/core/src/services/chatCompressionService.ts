@@ -2267,13 +2267,15 @@ export class ChatCompressionService {
         // restoration/temporal context, not the retained tail, a second time.
         newTokenCount += restorationTokenCount;
       } else {
-        // Keep the pre-compression visible estimate on the conservative basis
-        // (all recorded signatures counted) so it still matches an
-        // `originalTokenCount` that may have been reported by an earlier route
-        // or included stripped signatures.
+        // Both visible estimates use the active route's wire rules so the
+        // provider-reported system/tool remainder stays anchored on the same
+        // basis as originalHistoryTokenCount.
         const estimatedOriginalVisibleTokenCount = estimateContentTokens(
           curatedHistory,
           slimmingConfig.imageTokenEstimate,
+          undefined,
+          contentGeneratorConfig.authType,
+          contentGeneratorConfig.baseUrl,
         );
         // The recovery turn and the provider's system/tool remainder both
         // occupy the retry window, even when one is much larger than the other.
