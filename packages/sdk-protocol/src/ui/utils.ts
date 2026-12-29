@@ -245,6 +245,19 @@ export function detachString(value: string): string {
   return new TextDecoder('utf-8').decode(new TextEncoder().encode(value));
 }
 
+export const MAX_TOOL_NAME_LENGTH = 256;
+
+export function capToolName(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  if (value.length <= MAX_TOOL_NAME_LENGTH) return value;
+  const last = value.charCodeAt(MAX_TOOL_NAME_LENGTH - 1);
+  const end =
+    last >= 0xd800 && last <= 0xdbff
+      ? MAX_TOOL_NAME_LENGTH - 1
+      : MAX_TOOL_NAME_LENGTH;
+  return detachString(value.slice(0, end));
+}
+
 /**
  * Caps a rendered details string so a single unbounded payload cannot grow a
  * transcript block without limit.

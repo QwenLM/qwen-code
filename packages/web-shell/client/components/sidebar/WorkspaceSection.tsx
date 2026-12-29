@@ -4,7 +4,6 @@ import {
 } from '../../daemon/availability-context.js';
 import { isDaemonUnavailableError } from '../../daemon/availability.js';
 import {
-  Fragment,
   useCallback,
   useEffect,
   useMemo,
@@ -72,7 +71,10 @@ import {
   type SessionTreeRenderOptions,
 } from './sessionTree';
 import { useSessionTree } from './useSessionTree';
-import { buildSessionTreeSection } from './SessionTreeControls';
+import {
+  buildSessionTreeSection,
+  renderSessionTreeRows,
+} from './SessionTreeControls';
 import {
   collectScheduledTaskSession,
   type ScheduledTaskSessionSection,
@@ -1087,6 +1089,8 @@ export function WorkspaceSection({
     searchActive,
     {
       activeSessionId,
+      editingSessionId: editingSessionIdForWorkspace,
+      isTouchActions,
       isSessionUnread,
       stackPageSessions,
     },
@@ -1202,6 +1206,8 @@ export function WorkspaceSection({
     rows: directTreeRows,
     baseRootLimit: visibleSessionCount,
     activeSessionId,
+    focusedSessionId: sessionTree.focusedSessionId ?? undefined,
+    menuAnchorSessionId: sessionTree.menuAnchorSessionId ?? undefined,
     canLimit: limitSessions && !searchActive,
     isEditingSession: isEditingSessionRow,
   });
@@ -1300,6 +1306,8 @@ export function WorkspaceSection({
       baseRootLimit:
         groupVisibleCounts.get(groupKey) ?? SIDEBAR_SESSION_PREVIEW_LIMIT,
       activeSessionId,
+      focusedSessionId: sessionTree.focusedSessionId ?? undefined,
+      menuAnchorSessionId: sessionTree.menuAnchorSessionId ?? undefined,
       canLimit: limitSessions && !searchActive,
       isEditingSession: isEditingSessionRow,
     });
@@ -1690,6 +1698,7 @@ export function WorkspaceSection({
         },
       }}
       sectionProps={{
+        'data-web-shell-workspace-section': '',
         className: [!renderSessions && headerSticky && styles.stickyHeader]
           .filter(Boolean)
           .join(' '),
@@ -1757,6 +1766,7 @@ export function WorkspaceSection({
             scopeId={`ws:${storageId}`}
             count={searchedPartition.workingRootCount}
             itemCount={workingTree.rootCount}
+            focusedRootIndex={workingTree.focusedRootIndex}
             forceExpanded={searchActive}
             limitSessions={limitSessions}
             renderChildren={(limit) => workingTree.renderNodes(limit)}
@@ -1949,19 +1959,11 @@ export function WorkspaceSection({
             )}
         </>
       ) : (
-        <>
-          {directSessions.map((row) => {
-            if (readOnly) return renderReadOnlySessionRow(row.session);
-            return (
-              <Fragment key={row.session.sessionId}>
-                {renderSessionWithSnippet(
-                  row.session,
-                  sessionTree.renderOptions(row),
-                )}
-              </Fragment>
-            );
-          })}
-        </>
+        renderSessionTreeRows(sessionTree, directSessions, (row, tree) =>
+          readOnly
+            ? renderReadOnlySessionRow(row.session)
+            : renderSessionWithSnippet(row.session, tree),
+        )
       )}
       {canShowLoadMoreServerPage && pagedWorkspaceSessions.loadMoreError && (
         <div className={styles.error} role="status">

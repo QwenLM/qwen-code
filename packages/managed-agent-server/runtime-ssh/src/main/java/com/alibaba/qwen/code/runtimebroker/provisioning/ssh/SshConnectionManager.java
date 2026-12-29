@@ -68,12 +68,24 @@ public final class SshConnectionManager implements SshConnections {
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
     private volatile boolean closed;
 
+    private static final CommandRunner HOST_RUNNER = new CommandRunner() {
+        @Override
+        public Result run(List<String> command, byte[] input, Duration timeout) {
+            return HostCommandRunner.run(command, input, timeout);
+        }
+
+        @Override
+        public Result run(List<String> command, byte[] input, Duration timeout, int maxOutputBytes) {
+            return HostCommandRunner.run(command, input, timeout, maxOutputBytes);
+        }
+    };
+
     public SshConnectionManager(URI publicationEndpoint) {
-        this(publicationEndpoint, defaultDirectory(publicationEndpoint), HostCommandRunner::run);
+        this(publicationEndpoint, defaultDirectory(publicationEndpoint), HOST_RUNNER);
     }
 
     public SshConnectionManager(URI publicationEndpoint, Path controlDirectory) {
-        this(publicationEndpoint, controlDirectory, HostCommandRunner::run);
+        this(publicationEndpoint, controlDirectory, HOST_RUNNER);
     }
 
     SshConnectionManager(URI publicationEndpoint, CommandRunner runner) {
@@ -140,16 +152,42 @@ public final class SshConnectionManager implements SshConnections {
             command.add(node.sshHost());
             command.add(quote(node.nodeExecutable()) + " " + quote(node.qwenEntry())
                     + " managed-runtime-bootstrap");
+            if (fields.containsKey("git")) {
+                List<String> help = new ArrayList<>(command);
+                help.set(help.size() - 1, help.getLast() + " --help");
+                Result probe = runner.run(List.copyOf(help), new byte[]{'{', '}'}, COMMAND_TIMEOUT);
+                if (probe.exitCode() == 255) {
+                    throw new RuntimeBrokerException(502, "workspace_git_unavailable", "SSH Git capability probe failed.", true);
+                }
+                WorkspaceFileProcess.requireCapability(probe, "workspaceGit");
+                if (Map.of("protocolVersion", 1, "operation", "capabilities").equals(fields.get("git"))) {
+                    return Map.of("workspaceGit", 1);
+                }
+                return WorkspaceFileProcess.gitResult(runner.run(List.copyOf(command), input,
+                        Duration.ofSeconds(30), WorkspaceFileProcess.MAX_GITHUB_RESPONSE_BYTES));
+            }
             if (fields.containsKey("files")) {
                 List<String> help = new ArrayList<>(command);
                 help.set(help.size() - 1, help.getLast() + " --help");
-                WorkspaceFileProcess.requireCapability(runner.run(List.copyOf(help), new byte[]{'{', '}'}, COMMAND_TIMEOUT), upload);
+                WorkspaceFileProcess.requireCapability(runner.run(List.copyOf(help), new byte[]{'{', '}'}, COMMAND_TIMEOUT),
+                        WorkspaceFileProcess.capability(fields, upload));
+            }
+            boolean github = fields.containsKey("github");
+            if (github) {
+                List<String> help = new ArrayList<>(command);
+                help.set(help.size() - 1, help.getLast() + " --help");
+                WorkspaceFileProcess.requireGitHubCapability(
+                        runner.run(List.copyOf(help), new byte[]{'{', '}'}, COMMAND_TIMEOUT));
             }
             if (upload) {
                 command.set(command.size() - 1, command.getLast() + " --workspace-file-upload");
             }
             try {
-                exchange = runner.run(List.copyOf(command), input, COMMAND_TIMEOUT);
+                int outputLimit = github ? WorkspaceFileProcess.MAX_GITHUB_RESPONSE_BYTES : RECORD_LIMIT;
+                Duration timeout = github ? Duration.ofSeconds(30) : COMMAND_TIMEOUT;
+                exchange = github
+                        ? runner.run(List.copyOf(command), input, timeout, outputLimit)
+                        : runner.run(List.copyOf(command), input, timeout);
             } catch (RuntimeException failure) {
                 // The request left this process; the remote side may already
                 // have executed it. Callers must not treat this as not sent.
@@ -158,7 +196,9 @@ public final class SshConnectionManager implements SshConnections {
         } finally {
             bootstraps.readLock().unlock();
         }
-        if (exchange.exitCode() != 0 || exchange.stdout().length > RECORD_LIMIT) {
+        int responseLimit = fields.containsKey("github")
+                ? WorkspaceFileProcess.MAX_GITHUB_RESPONSE_BYTES : RECORD_LIMIT;
+        if (exchange.exitCode() != 0 || exchange.stdout().length > responseLimit) {
             throw outcomeUnknown(null);
         }
         Map<String, Object> envelope;
@@ -762,6 +802,10 @@ public final class SshConnectionManager implements SshConnections {
     @FunctionalInterface
     interface CommandRunner {
         Result run(List<String> command, byte[] input, Duration timeout);
+
+        default Result run(List<String> command, byte[] input, Duration timeout, int maxOutputBytes) {
+            return run(command, input, timeout);
+        }
     }
 
     private record Forward(URI endpoint, boolean ready) {

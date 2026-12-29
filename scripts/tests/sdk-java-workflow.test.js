@@ -333,10 +333,12 @@ describe('SDK Java self-hosted workflow guards', () => {
   it('builds native producer prerequisites before either Server test lane', () => {
     const jobs = parse(workflow).jobs;
     for (const name of ['mysql-integration', 'hosted-harness-mysql']) {
+      expect(jobs[name].needs, name).toContain('build-cli-bundle');
       const steps = jobs[name].steps;
       const install = steps.findIndex((s) =>
         s.run?.includes('corepack pnpm install --frozen-lockfile'),
       );
+      const unpack = steps.findIndex((s) => s.name === 'Unpack the built tree');
       const verify = steps.findIndex(
         (s) =>
           (s.run?.includes('-f packages/managed-agent-server/pom.xml') ||
@@ -344,7 +346,8 @@ describe('SDK Java self-hosted workflow guards', () => {
           s.run?.includes('clean verify'),
       );
       expect(install, name).toBeGreaterThan(-1);
-      expect(verify, name).toBeGreaterThan(install);
+      expect(unpack, name).toBeGreaterThan(install);
+      expect(verify, name).toBeGreaterThan(unpack);
       expect(steps[install].run, name).not.toContain('--ignore-scripts');
     }
   });
@@ -429,6 +432,7 @@ describe('SDK Java self-hosted workflow guards', () => {
     // free bytes run out, which no absolute floor can express (#16003).
     const heavyFloors = {
       test: 8388608,
+      'build-cli-bundle': 8388608,
       'mysql-integration': 8388608,
       'hosted-harness-mysql': 8388608,
       'hosted-failover-e2e': 8388608,
@@ -6631,10 +6635,15 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
     expect(verify.env.MYSQL_VALIDATION_MODE).toBe(
       '${{ steps.managed_validation.outputs.mode }}',
     );
-    expect(
-      mysql.steps.find((s) => s.name === 'Build native producer prerequisites')
-        .if,
-    ).toBe(active);
+    for (const stepName of [
+      'Install native producer dependencies',
+      'Download the built tree',
+      'Unpack the built tree',
+    ]) {
+      const step = mysql.steps.find((s) => s.name === stepName);
+      expect(step, stepName).toBeDefined();
+      expect(step.if, stepName).toBe(active);
+    }
     const command = verify.run
       .replace(/\\\n/g, ' ')
       .match(/^\s*mvn .*-Pmysql-integration.*$/m)[0];
@@ -7255,6 +7264,7 @@ describe('SDK Java pre-checkout hygiene on the ECS pool', () => {
   const poolJobs = [
     ['sdk-java.yml', 'test'],
     ['sdk-java.yml', 'flyway-migrations'],
+    ['sdk-java.yml', 'build-cli-bundle'],
     ['sdk-java.yml', 'mysql-integration'],
     ['sdk-java.yml', 'hosted-harness-mysql'],
     ['sdk-java.yml', 'hosted-failover-e2e'],
@@ -7267,21 +7277,26 @@ describe('SDK Java pre-checkout hygiene on the ECS pool', () => {
   ];
 
   it.each(poolJobs)(
-    'restores ownership, sweeps stale .qwen, then checks out in %s %s',
+    'restores ownership, sweeps stale .qwen, resets git metadata, then checks out in %s %s',
     (file, name) => {
       const steps = docs[file].jobs[name].steps;
       const names = steps.map((s) => s.name);
       const restoreIdx = names.indexOf('Restore workspace ownership');
       const sweepIdx = names.indexOf('Clean stale .qwen before checkout');
+      const resetIdx = names.indexOf('Recreate runner Git metadata');
       const checkoutIdx = steps.findIndex((s) =>
         String(s.uses ?? '').includes('actions/checkout'),
       );
       expect(restoreIdx, name).toBeGreaterThanOrEqual(0);
       expect(sweepIdx, name).toBeGreaterThan(restoreIdx);
-      expect(sweepIdx, name).toBeLessThan(checkoutIdx);
+      expect(resetIdx, name).toBeGreaterThan(sweepIdx);
+      expect(resetIdx, name).toBeLessThan(checkoutIdx);
       // The matrix legs on fresh hosted VMs never take this branch, and
       // Windows would run it under pwsh — the recipe is bash.
       expect(steps[sweepIdx].if).toBe(
+        "${{ runner.environment == 'self-hosted' }}",
+      );
+      expect(steps[resetIdx].if).toBe(
         "${{ runner.environment == 'self-hosted' }}",
       );
     },
@@ -7485,7 +7500,7 @@ describe('SDK Java install-transient retry', () => {
 
   it('finds every install step', () => {
     expect(installs.map(([jobName]) => jobName).sort()).toEqual([
-      'event-transport-multi-node',
+      'build-cli-bundle',
       'hosted-failover-e2e',
       'hosted-harness-mysql',
       'mysql-integration',

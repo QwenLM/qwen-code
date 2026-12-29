@@ -8,7 +8,7 @@ Status: accepted implementation design, not runtime acceptance evidence. Investi
 
 Ordinary local Workspaces already admit multiple execution members. Sharing a directory does not inherently serialize siblings. The gaps are public-child question admission, the single automatically selected WebShell Action, and unnecessary execution membership during human waits.
 
-Support ordinary local files/Shell roots and built-in depth-1 public children. Multiple questions may wait concurrently and users may answer any first. Running background commands do not prohibit questions; retain their real occupancy rather than stopping them. SSH, resident, MCP, Hooks, Team members, workflows, snapshots, extension-defined and deeper children remain excluded.
+Support ordinary local files/Shell roots and built-in depth-1 public children. Multiple questions may wait concurrently and users may answer any first. Running background commands do not prohibit questions; retain their real occupancy rather than stopping them. SSH, resident, MCP, Hooks, Team members, workflows, snapshots, extension-defined and deeper children remain excluded. Root Sessions with MCP or Hooks were [added on 2026-12-25](2026-11-06-managed-user-questions.md#sessions-with-hooks-or-mcp).
 
 Keep one question per tool batch, profile allowlists, absolute expiry/Turn deadlines, depth 1, four active children and 64 lifetime launches. Waiting children count as active. Root Plan remains within existing admission. Questions, answers and results belong to the originating Session; the parent aggregates them and cannot answer through its model.
 

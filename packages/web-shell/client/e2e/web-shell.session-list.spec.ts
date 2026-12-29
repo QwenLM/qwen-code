@@ -94,7 +94,7 @@ test('sidebar session drag appends a reference and waits for explicit send', asy
   });
 });
 
-test('Narrow drawers preserve fine-pointer width and use 85 percent only for touch @smoke', async ({
+test('Narrow drawers preserve fine-pointer width and use 85 percent only for touch', async ({
   page,
   context,
 }, testInfo) => {
@@ -242,7 +242,7 @@ async function expectDetailedBackgroundRowLayout(
   );
 }
 
-test('Detailed background-only row keeps its two-line height when a tree toggle shares the title line @smoke', async ({
+test('Detailed background-only row keeps its two-line height when a tree toggle shares the title line', async ({
   page,
 }, testInfo) => {
   const scenario = createDetailedBackgroundScenario();
@@ -258,7 +258,7 @@ test('Detailed background-only row keeps its two-line height when a tree toggle 
   await expectDetailedBackgroundRowLayout(page, 44, 52);
 });
 
-test('Action-sheet detailed background-only row keeps its two-line height with a tree toggle @smoke', async ({
+test('Action-sheet detailed background-only row keeps its two-line height with a tree toggle', async ({
   browser,
 }, testInfo) => {
   const scenario = createDetailedBackgroundScenario();

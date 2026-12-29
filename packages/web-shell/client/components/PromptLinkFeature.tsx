@@ -17,6 +17,7 @@ import { PromptLinkManagerContext } from '../config/standalone';
 import type { EditorHandle } from '../hooks/useComposerCore';
 import type { PromptLinkAttributionController } from '../hooks/use-prompt-link-attribution';
 import { promptLinkWorkspaceId } from '../utils/prompt-link';
+import { expandPromptWithReplyQuotes } from '../utils/reply-quote';
 import {
   createDaemonPromptLinkTransport,
   type DaemonPromptLinksClient,
@@ -97,7 +98,14 @@ export function PromptLinkFeature({
           open={managerOpen}
           onOpenChange={setManagerOpen}
           transport={transport}
-          initialDraft={editor.current?.getText()}
+          initialDraft={
+            editor.current
+              ? expandPromptWithReplyQuotes(
+                  editor.current.getReplyQuotes?.() ?? [],
+                  editor.current.getText(),
+                )
+              : ''
+          }
           cwd={cwd}
           workspaceId={workspaceId}
           sessionId={sessionId}

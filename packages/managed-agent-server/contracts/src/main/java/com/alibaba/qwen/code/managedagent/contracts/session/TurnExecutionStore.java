@@ -182,10 +182,12 @@ public interface TurnExecutionStore {
     /**
      * Clears non-terminal text from a continuation epoch that did not reach
      * a public terminal event, so the replacement stream is the only copy.
+     * Text with a source id before {@code fromSourceId} belongs to replies the
+     * Session saved. The replacement does not send those again, so it stays.
      */
     public void retractContinuationOutput(String tenantId, String sessionId,
             String turnId, String owner, String harnessBootId,
-            String eventEpoch);
+            String eventEpoch, long fromSourceId);
 
     /**
      * Retracts the published text of the in-flight message a restarted model

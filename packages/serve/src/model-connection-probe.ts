@@ -73,6 +73,22 @@ function isMatchingAuthFamily(
   );
 }
 
+export function resolveVendorDefaultBaseUrl(
+  authType: string,
+): string | undefined {
+  switch (authType) {
+    case AuthType.USE_OPENAI:
+    case AuthType.USE_OPENAI_RESPONSES:
+      return DEFAULT_OPENAI_BASE_URL;
+    case AuthType.USE_ANTHROPIC:
+      return DEFAULT_ANTHROPIC_BASE_URL;
+    case AuthType.USE_GEMINI:
+      return DEFAULT_GEMINI_BASE_URL;
+    default:
+      return undefined;
+  }
+}
+
 export function resolveDefaultBaseUrl(
   authType: string,
   loaded: LoadedSettings,
@@ -90,17 +106,7 @@ export function resolveDefaultBaseUrl(
     ? loaded.merged.security?.auth?.baseUrl?.trim()
     : undefined;
   if (authBaseUrl) return authBaseUrl;
-  switch (authType) {
-    case AuthType.USE_OPENAI:
-    case AuthType.USE_OPENAI_RESPONSES:
-      return DEFAULT_OPENAI_BASE_URL;
-    case AuthType.USE_ANTHROPIC:
-      return DEFAULT_ANTHROPIC_BASE_URL;
-    case AuthType.USE_GEMINI:
-      return DEFAULT_GEMINI_BASE_URL;
-    default:
-      return undefined;
-  }
+  return resolveVendorDefaultBaseUrl(authType);
 }
 
 function buildProbeTarget(

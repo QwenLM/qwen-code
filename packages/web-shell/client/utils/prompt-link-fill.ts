@@ -17,20 +17,22 @@ export interface ComposerTextReplacementOptions {
   readonly fillToken?: string;
   readonly prepend?: boolean;
   readonly exitShellMode?: boolean;
+  readonly allowQuotes?: boolean;
 }
 
 export const promptLinkFillEffect = StateEffect.define<PromptLinkFillMarker>();
 
 export function withPromptLinkFillEffect(
-  baseEffect: StateEffect<unknown>,
+  baseEffect: StateEffect<unknown> | null,
   options?: ComposerTextReplacementOptions,
 ): StateEffect<unknown>[] {
-  return options?.fillToken
-    ? [
-        baseEffect,
-        promptLinkFillEffect.of({ token: options.fillToken, active: true }),
-      ]
-    : [baseEffect];
+  const effects: StateEffect<unknown>[] = baseEffect ? [baseEffect] : [];
+  if (options?.fillToken) {
+    effects.push(
+      promptLinkFillEffect.of({ token: options.fillToken, active: true }),
+    );
+  }
+  return effects;
 }
 
 export const promptLinkFillInvertedEffects = invertedEffects.of((tr) => {

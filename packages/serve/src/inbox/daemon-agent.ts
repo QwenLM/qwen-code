@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
 import type { IRouter, RequestHandler } from 'express';
+import { isInboxHttpModelId } from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
 import {
   inboxAgentSettingsSchema,
   type InboxAgentSettings,
@@ -23,7 +24,10 @@ import {
   startInboxAgentRunner,
   type InboxRunnerOptions,
 } from './agent-runner.js';
-import { createInboxAgentSettingsService } from './agent-settings.js';
+import {
+  createInboxAgentSettingsService,
+  resolveInboxAgentSettings,
+} from './agent-settings.js';
 import {
   createInboxCaseExecution,
   type InboxExecutionDeps,
@@ -38,10 +42,17 @@ import {
   type InboxModelConfig,
   type InboxModelRoute,
 } from './conversation-model.js';
+import {
+  createDaemonInboxLearning,
+  mountUnavailableLearningRoutes,
+} from './daemon-agent-learning.js';
+import { resolveInboxFastModelId } from './runtime-adapter.js';
 import type { InboxEvent } from './events.js';
+import { inboxEpisodeUndoCorrelationKey } from './episode-store.js';
 import type { DaemonInbox } from './collector.js';
 import type { InboxFact } from './policy.js';
 import { createInboxPrEvidence } from './pr-evidence.js';
+import { inboxExpectedHeadCurrent } from './expected-head.js';
 import { createInboxRestrictedAdmission } from './restricted-admission.js';
 import {
   createInboxRestrictedRuntime,
@@ -77,7 +88,8 @@ interface DaemonAgentDeps
   runtimeToken?: string;
   strictGate: RequestHandler;
   config(): InboxModelConfig;
-  inbox: InboxRunnerOptions['inbox'] & Pick<DaemonInbox, 'prBinding'>;
+  inbox: InboxRunnerOptions['inbox'] &
+    Pick<DaemonInbox, 'prBinding' | 'lookup'>;
   auditFilePath: string;
   isClosing(): boolean;
   requestedSessionIdAdmission?: RequestedSessionIdAdmission;
@@ -112,6 +124,12 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     runtimeToken: deps.runtimeToken,
     strictGate: deps.strictGate,
   };
+  const parseEventNumber = (raw: string) => {
+    const eventNumber = Number(raw);
+    return /^[1-9]\d*$/.test(raw) && Number.isSafeInteger(eventNumber)
+      ? eventNumber
+      : undefined;
+  };
   const shutdown = new AbortController();
   const closing = () => shutdown.signal.aborted || deps.isClosing();
   const trusted = (id: string) => {
@@ -134,6 +152,11 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
   const routesFor = (config: InboxModelConfig) =>
     boot ? [...boot.routes] : inboxRoutes(config);
   const models = () => routesFor(deps.config());
+  const readEffectiveSettings = () =>
+    resolveInboxAgentSettings(
+      readUserInboxAgentSettings(),
+      routesFor(deps.config()).map((route) => route.id),
+    ).settings;
   let restrictedRuntime: InboxRestrictedRuntime | undefined;
   const reconcileRestrictedAuthorization = () => {
     const runtime = restrictedRuntime;
@@ -220,10 +243,11 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     return res.status(503).json({ error: 'Inbox Agent unavailable' });
   });
 
+  const caseFilePath = `${auditFilePath}.cases`;
   let store: InboxCaseStore;
   try {
     store = createInboxCaseStore({
-      file: `${auditFilePath}.cases`,
+      file: caseFilePath,
       visible: (id) =>
         trusted(id) && readUserInboxAgentSettings().workspaceIds.includes(id),
       settingsRevision: () => service.current().revision,
@@ -240,9 +264,19 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     app.use('/daemon/inbox/agent/cases', gate, (_req, res) =>
       res.status(503).json({ error: 'Inbox cases unavailable' }),
     );
+    app.get(
+      '/daemon/inbox/agent/events/:eventNumber/trace',
+      gate,
+      (req, res) =>
+        parseEventNumber(req.params['eventNumber']) === undefined
+          ? res.status(400).json({ error: 'Invalid event number' })
+          : res.status(503).json({ error: 'Inbox trace unavailable' }),
+    );
+    mountUnavailableLearningRoutes(app, gate);
     return { stop: async () => {} };
   }
   let invalidate: (() => void) | undefined;
+  let clearCooldown: ((correlationKey: string) => void) | undefined;
   let retainRetry:
     | ((correlationKey: string, sessionId?: string) => void)
     | undefined;
@@ -257,11 +291,12 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       completedTurn: turns.completedTurn,
     });
     invalidate = evidence.invalidate;
+    clearCooldown = evidence.clearCooldown;
     restrictedRuntime = createInboxRestrictedRuntime({
       registry,
       stateDir,
       requestedSessionIdAdmission: deps.requestedSessionIdAdmission,
-      readAgentSettings: readUserInboxAgentSettings,
+      readAgentSettings: readEffectiveSettings,
       readUserSettings: deps.userSettings ?? (() => ({})),
       readEnv: () => deps.config().env,
       isClosing: closing,
@@ -291,9 +326,129 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       }),
     };
   }
+  const learning = createDaemonInboxLearning({
+    app,
+    ...gates,
+    auditFilePath,
+    caseFilePath,
+    registry,
+    service,
+    caseStore: store,
+    gate,
+    inbox,
+    models,
+    readEffectiveSettings,
+    resolveDefaultModelId: () => {
+      const config = deps.config();
+      const routes = routesFor(config);
+      return config.fastModel
+        ? resolveInboxFastModelId(routes, config.fastModel)
+        : routes.find((route) => !isInboxHttpModelId(route.id))?.id;
+    },
+    onSettingsUpdated: () => {
+      reconcileRestrictedAuthorization();
+      if (runner) wake();
+    },
+  });
+  app.get('/daemon/inbox/agent/events/:eventNumber/trace', gate, (req, res) => {
+    const eventNumber = parseEventNumber(req.params['eventNumber']);
+    if (eventNumber === undefined)
+      return res.status(400).json({ error: 'Invalid event number' });
+    try {
+      const event = inbox.lookup(eventNumber);
+      const workspaceId = event?.workspaceId;
+      if (
+        event?.eventNumber !== eventNumber ||
+        !workspaceId ||
+        !trusted(workspaceId) ||
+        !readUserInboxAgentSettings().workspaceIds.includes(workspaceId)
+      )
+        return res.status(404).json({ error: 'Inbox event not found' });
+      const cases = store.trace(workspaceId, event);
+      const audit = executor
+        .listAudit()
+        .filter(
+          (entry) =>
+            entry.workspaceId === workspaceId &&
+            [entry, ...(entry.mergedEvents ?? [])].some(
+              (r) => r.eventId === event.id && r.eventVersion === event.version,
+            ),
+        )
+        .map((a) => ({
+          executionId: a.executionId,
+          actionId: a.actionId,
+          sessionId: a.sessionId,
+          kind: a.kind,
+          status: a.status,
+          executedAt: a.executedAt,
+          undoneAt: a.undoneAt,
+        }));
+      const undoKeys = new Set(
+        audit.map((a) =>
+          inboxEpisodeUndoCorrelationKey(workspaceId, a.executionId),
+        ),
+      );
+      const episodes = learning
+        .listVisibleEpisodes(workspaceId)
+        .filter(
+          (e) =>
+            e.workspaceId === workspaceId &&
+            (cases.some(
+              (c) =>
+                c.caseId === e.caseId &&
+                c.decisions.some((d) => d.id === e.decisionId),
+            ) ||
+              (e.humanAction === 'undo' && undoKeys.has(e.correlationKey))),
+        )
+        .map(
+          ({ id, caseId, decisionId, humanAction, outcome, recordedAt }) => ({
+            id,
+            caseId,
+            decisionId,
+            humanAction,
+            outcome,
+            recordedAt,
+          }),
+        );
+      return res.json({
+        eventNumber,
+        workspaceId,
+        sessionId: event.sessionId,
+        cases,
+        audit,
+        episodes,
+      });
+    } catch {
+      return res.status(503).json({ error: 'Inbox trace unavailable' });
+    }
+  });
+  const unsubscribeUndo = executor.onUndo?.(learning.recordUndo);
   registerInboxAgentCaseRoutes(app, {
     ...gates,
     store,
+    isExpectedHeadCurrent: (caseId, expectedHead) =>
+      inboxExpectedHeadCurrent(
+        store,
+        {
+          livePrAttention: () =>
+            inbox.livePrAttention
+              ? inbox.livePrAttention()
+              : inbox.current().flatMap((e) =>
+                  e.kind === 'pr_attention'
+                    ? [
+                        {
+                          id: e.id,
+                          version: e.version,
+                          headSha: inbox.prBinding(e)?.activity?.headSha,
+                        },
+                      ]
+                    : [],
+                ),
+        },
+        caseId,
+        expectedHead,
+      ),
+    captureDecision: learning.recordDecision,
     onDecision(decision) {
       if (decision?.choice === 'retry') {
         retainRetry?.(decision.correlationKey, decision.sessionId);
@@ -316,6 +471,10 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     result: (id, receipt) => adapters.result?.(id, receipt),
     targetCurrent: (...args) =>
       !closing() && adapters.targetCurrent?.(...args) === true,
+    readPreferences: learning.readPreferences,
+    readActiveExperience: learning.readActiveExperience,
+    onObservation: learning.recordObservation,
+    onCaseOutcome: learning.recordOutcome,
   });
   function accept(event: InboxEvent) {
     const { id, version, workspaceId, sessionId, summary } = event;
@@ -348,7 +507,59 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     const authorization = restrictedRuntime?.reconcileAuthorization();
     const { mode, revision } = execution.settings();
     if (authorization) await authorization.catch(() => undefined);
+    if (!closing()) learning.reconcileScope();
     if (mode === 'off' || closing()) return;
+    const resolvedPr = inbox.resolvedPrAttention?.();
+    if (resolvedPr && resolvedPr.size > 0 && inbox.durable?.() !== false) {
+      try {
+        const liveIds = inbox.hasEventRow
+          ? undefined
+          : new Set(inbox.current().map((e) => e.id));
+        const isLiveRow = (id: string) =>
+          inbox.hasEventRow ? inbox.hasEventRow(id) : liveIds!.has(id);
+        const confirmed = new Map<string, string>();
+        for (const [id, version] of resolvedPr) {
+          if (!isLiveRow(id)) confirmed.set(id, version);
+        }
+        const livePrKeys = new Set<string>();
+        if (inbox.livePrAttention) {
+          for (const p of inbox.livePrAttention()) {
+            livePrKeys.add(p.correlationKey);
+          }
+        } else {
+          for (const e of inbox.current()) {
+            if (e.kind !== 'pr_attention' || !e.workspaceId) continue;
+            const source = adapters.resolvePr?.(e);
+            if (source && 'repository' in source) {
+              livePrKeys.add(
+                JSON.stringify([
+                  e.workspaceId,
+                  'pr',
+                  source.repository.toLowerCase(),
+                  source.pr,
+                ]),
+              );
+            }
+          }
+        }
+        const settled = store.resolveByEventRefs(
+          confirmed,
+          'pr_attention_resolved',
+          livePrKeys,
+        );
+        for (const c of settled) clearCooldown?.(c.correlationKey);
+        if (inbox.forgetResolvedPrAttention) {
+          const referenced = store.openEventIds();
+          const staleIds: string[] = [];
+          for (const id of resolvedPr.keys()) {
+            if (!isLiveRow(id) && !referenced.has(id)) staleIds.push(id);
+          }
+          if (staleIds.length > 0) inbox.forgetResolvedPrAttention(staleIds);
+        }
+      } catch {
+        // Keep scheduling loop moving; the next wake re-checks remaining rows.
+      }
+    }
     const cases = new Map(
       [...store.scheduling(), ...store.reconciling()].map((c) => [c.id, c]),
     );
@@ -458,12 +669,14 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         if (settings.revision !== evidenceRevision || settings.mode === 'off') {
           invalidate?.();
           reconcileRestrictedAuthorization();
+          learning.reconcileScope();
         }
         evidenceRevision = settings.revision;
         return settings;
       } catch (error) {
         invalidate?.();
         reconcileRestrictedAuthorization();
+        learning.reconcileScope();
         throw error;
       }
     },
@@ -528,6 +741,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
   return {
     async stop() {
       clearInterval(timer);
+      unsubscribeUndo?.();
       shutdown.abort();
       restrictedRuntime?.seal();
       invalidate?.();

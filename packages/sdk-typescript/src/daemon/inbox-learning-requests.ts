@@ -5,6 +5,17 @@
  */
 
 import type { DaemonClient } from './DaemonClient.js';
+import { DaemonHttpError } from './DaemonHttpError.js';
+import {
+  knowledgeListValidator,
+  knowledgePreviewValidator,
+  parseKnowledgeRequest,
+  parseKnowledgeList,
+  parseKnowledgeRevoke,
+  parseKnowledgeRevoked,
+  parseKnowledgeSave,
+  parseKnowledgeSaved,
+} from './inbox-knowledge-client.js';
 import type { InboxSchedulerJsonRequest } from './inbox-scheduler-requests.js';
 import {
   learningItemPath,
@@ -68,6 +79,27 @@ function withQuery(
 export function makeInboxLearning(
   send: InboxSchedulerJsonRequest,
 ): DaemonInboxLearningClient {
+  const sendKnowledge: InboxSchedulerJsonRequest = async (
+    path,
+    label,
+    options,
+  ) => {
+    try {
+      return await send(path, label, options);
+    } catch (error) {
+      const message = 'Inbox knowledge request failed';
+      if (error instanceof DaemonHttpError) {
+        throw new DaemonHttpError(error.status, undefined, message);
+      }
+      if (
+        options?.signal?.aborted ||
+        (error instanceof Error && error.name === 'AbortError')
+      ) {
+        throw new DOMException('Inbox knowledge request aborted', 'AbortError');
+      }
+      throw new Error(message);
+    }
+  };
   return {
     listInboxEpisodes(
       { workspaceId, eventKind, cursor, limit }: DaemonInboxEpisodesQuery = {},
@@ -219,6 +251,60 @@ export function makeInboxLearning(
         signal,
         'POST',
         request,
+      );
+    },
+
+    async previewInboxKnowledge(request, signal) {
+      const body = parseKnowledgeRequest({ ...request });
+      return sendInboxLearning(
+        sendKnowledge,
+        'manage/knowledge/preview',
+        knowledgePreviewValidator(body),
+        signal,
+        'POST',
+        body,
+      );
+    },
+
+    async saveInboxKnowledge(request, signal) {
+      const body = parseKnowledgeSave({
+        ...request,
+        preview: { ...request?.preview },
+      });
+      return sendInboxLearning(
+        sendKnowledge,
+        'manage/knowledge/save',
+        parseKnowledgeSaved,
+        signal,
+        'POST',
+        body,
+      );
+    },
+
+    async listInboxKnowledge(request, signal) {
+      const body = parseKnowledgeList({ ...request });
+      return sendInboxLearning(
+        sendKnowledge,
+        'manage/knowledge/list',
+        knowledgeListValidator(body.workspaceId),
+        signal,
+        'POST',
+        body,
+      );
+    },
+
+    async revokeInboxKnowledge(request, signal) {
+      const body = parseKnowledgeRevoke({
+        ...request,
+        item: { ...request?.item },
+      });
+      return sendInboxLearning(
+        sendKnowledge,
+        'manage/knowledge/revoke',
+        parseKnowledgeRevoked,
+        signal,
+        'POST',
+        body,
       );
     },
 

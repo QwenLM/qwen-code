@@ -22,6 +22,7 @@ import {
   setWorkspaceRouteContext,
 } from '../workspace-route-runtime.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
+import { resolveFileScope } from './workspace-file-scope.js';
 
 /**
  * Hard cap on entries returned from `GET /list`. The boundary probes
@@ -189,7 +190,8 @@ function getFsFactory(
   res: Response,
 ): WorkspaceFileSystemFactory | null {
   const context = getWorkspaceRouteContext(req);
-  if (context) return context.runtime.routeFileSystemFactory;
+  if (context)
+    return context.fileScope?.factory ?? context.runtime.routeFileSystemFactory;
   const factory = (req.app.locals as { fsFactory?: WorkspaceFileSystemFactory })
     .fsFactory;
   if (!factory) {
@@ -543,8 +545,11 @@ async function handleGetGlob(
  * `/file`, `/stat`, `/list`, and `/glob` response paths.
  */
 export function workspaceRelative(req: Request, resolved: string): string {
+  const context = getWorkspaceRouteContext(req);
+  context?.fileScope?.assertCurrent(resolved);
   const boundWorkspace =
-    getWorkspaceRouteContext(req)?.runtime.workspaceCwd ??
+    context?.fileScope?.cwd ??
+    context?.runtime.workspaceCwd ??
     (req.app.locals as { boundWorkspace?: string }).boundWorkspace;
   if (!boundWorkspace) {
     throw new Error('bound workspace is not configured');
@@ -604,6 +609,18 @@ export function registerWorkspaceQualifiedFileReadRoutes(
     });
     return true;
   };
+  for (const [suffix, handle] of [
+    ['/file', handleGetFile],
+    ['/file/bytes', handleGetFileBytes],
+    ['/list', handleGetList],
+    ['/stat', handleGetStat],
+  ] as const) {
+    app.get(`/workspaces/:workspace/files${suffix}`, async (req, res) => {
+      if (await resolveFileScope(req, res, deps.workspaceRegistry)) {
+        await handle(req, res, deps);
+      }
+    });
+  }
   app.get('/workspaces/:workspace/file', (req, res) => {
     if (!resolve(req, res)) return;
     void handleGetFile(req, res, deps);

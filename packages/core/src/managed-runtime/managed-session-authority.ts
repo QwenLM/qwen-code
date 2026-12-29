@@ -758,8 +758,14 @@ export class LocalManagedSessionAuthority {
     Omit<ManagedSessionExtensionReceipt, 'receipt'>
   >();
 
+  /** Goes back to what the journal holds once a refusal stopped the writes. */
   get committedSequence(): number {
-    return this.committed;
+    return this.writesStopped ? this.durableSequence : this.committed;
+  }
+
+  /** What the journal is known to hold; held commits are past it. */
+  get durableSequence(): number {
+    return this.journal.durableSequence?.() ?? this.committed;
   }
 
   /**
@@ -1263,7 +1269,7 @@ export class LocalManagedSessionAuthority {
       throw new ManagedSessionRecordError('readEvents limit must be positive.');
     }
     const startSeq = Math.max(1, (Math.floor(after) || 0) + 1);
-    const endSeq = Math.min(this.committed, startSeq + limit - 1);
+    const endSeq = Math.min(this.committedSequence, startSeq + limit - 1);
     if (startSeq > endSeq) return [];
     const expectedCount = endSeq - startSeq + 1;
     const inMemory = this.log.range(startSeq, endSeq);
@@ -4526,14 +4532,16 @@ export class LocalManagedSessionAuthority {
    * that is already gone is not an error: there is nothing left to fence.
    */
   async releaseActivation(): Promise<void> {
-    const expected = this.activation;
-    if (this.unsettledActivationRenewal) await this.settlePendingAppend();
+    if (
+      this.unsettledAppend !== undefined ||
+      this.unsettledActivationRenewal !== undefined
+    ) {
+      await this.settlePendingAppend();
+    }
     if (this.recoveryBlocked) return;
     const current = this.activation;
     if (
       current === undefined ||
-      current.activationId !== expected?.activationId ||
-      current.epoch !== expected?.epoch ||
       current.phase === 'released' ||
       current.phase === 'revoked'
     ) {

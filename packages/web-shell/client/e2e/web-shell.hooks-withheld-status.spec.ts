@@ -13,7 +13,7 @@ import {
 // Real browser surface for the trust-withheld hooks state: the Daemon Status
 // panel reads the workspace hooks section, which now carries the listing's
 // disabledReason for trust-withheld project hooks.
-test('daemon status shows trust-withheld project hooks @smoke', async ({
+test('daemon status shows trust-withheld project hooks', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({

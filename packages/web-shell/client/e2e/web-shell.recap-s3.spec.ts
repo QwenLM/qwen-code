@@ -8,7 +8,7 @@ import {
   userTextEvent,
 } from './utils/mockDaemon';
 
-test('a busy return waits for the completed answer before recapping @smoke', async ({
+test('a busy return waits for the completed answer before recapping', async ({
   page,
   baseURL,
 }, testInfo) => {

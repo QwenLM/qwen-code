@@ -235,6 +235,25 @@ const FIX_AUDIT_BANNER =
   `finding), and never inflate one to clear the floor.`;
 
 /**
+ * Fix-induced regression shapes rendered on EVERY incremental re-review round,
+ * independent of `isFixAuditRound` so non-critical re-reviews get the checklist
+ * without changing topology or round-cap gating.
+ */
+const RE_REVIEW_REGRESSION_SHAPES =
+  `**Fix-induced regressions — check what the fix commits could break.** ` +
+  `Fix commits answering earlier findings are the largest single source of new ` +
+  `blockers. For each change since the anchor, check specifically for:\n` +
+  `- **A pre-flight check hoisted above the replay or idempotency lookup**, causing retries of an already-committed command to be refused.\n` +
+  `- **A widened condition that collides with an existing classification** (e.g. blocking on every "non-retryable" error when 408/429 are classified non-retryable, locking a resource permanently).\n` +
+  `- **A fix that handles one state of an enum and leaves sibling states stuck** (e.g. covering \`READY\` while leaving \`ACQUIRING\`/\`RELEASING\` stuck).\n` +
+  `- **A predicate that is only true on the first turn** or first pass.\n` +
+  `- **A re-drive placed before the work loop with no terminal classification**, where one permanently refused item starves the loop.\n` +
+  `- **A new forced ordering that never completes on a host lacking the capability.**\n` +
+  `- **Dropping rows that fail to parse**, turning "unknown" into "gone" (fail-open).\n` +
+  `- **A strict allowlist compared against objects the server or an admission layer rewrites.**\n` +
+  `- **A repair applied after the input was already consumed.**`;
+
+/**
  * The per-file scope bullets for ONE chunk's files — uncapped, because the
  * agent holding that chunk is the sole reviewer of those files and has no
  * other source for their class.
@@ -427,6 +446,8 @@ const FINDING_FORMAT = `Format each finding using this structure:
 - Fill in **File** and the line number anyway. The path selects the file and the line breaks a tie when the snippet genuinely repeats. Neither is trusted as the answer.
 
 **The failure scenario is the finding's evidence, and it gates reporting.** For a quality finding, state the concrete cost instead of a crash — what is duplicated, wasted, or made harder to change — or quote the rule it violates. A **Suggestion** or **Nice to have** whose failure scenario you cannot fill in concretely **is not a finding: do not report it.** A suspected **Critical** whose trigger you cannot pin down IS still reported, at \`Confidence: low\`, with the scenario naming the mechanism and what remains uncertain — a later verification stage rules on it. "This looks risky", with no nameable trigger and no nameable cost, is how a hallucinated finding reaches a pull request.
+
+**Calibrate unexecuted claims and Critical triggers.** Any runtime, UI, or "CI covers X" claim made from reading alone must carry \`witness: not run — <why>\` — never state an unexecuted check as observed fact. Every **Critical** must name a reachable trigger and state whether the default configuration reaches it (or what non-default setting is required). When a **Suggested fix** touches locking, retry, ordering, or replay, state what invariant it must preserve (e.g. concurrency/deadlock freedom, idempotency, terminal classification) and label it **unverified** unless executed.
 
 **A fix that adds a guard owes a test that fails without it — say so in the finding.** The fix round is this loop's largest single source of its own next round: measured across six multi-round pull requests, roughly a third of every post-first-round finding was introduced by the fix immediately before it, and the dominant shape was a guard or branch added with no test of its own. The suite re-runs only the tests that exist, so an unwitnessed guard passes every gate and its hole comes back as next round's finding. So when your **Suggested fix** adds or changes a guard, a branch, or a behaviour, fill **Fix witness** with the test that must go red without it — the file and what it asserts — and, where you can, the mutation that proves it: remove the guard, run that test, watch it fail. Write \`N/A\` when there is genuinely nothing to pin — a rename, a comment, a docs line, a type-only change, a fix whose whole content is deleting code. **This field never gates reporting**: a finding whose fix you cannot pin is still filed, with \`N/A\`. It is an acceptance criterion for the author, not a bar for you.
 
@@ -777,13 +798,13 @@ export function buildChunkAgentPrompt(
     );
     const lines = [
       '',
+      ...(isFixAuditRound(report) ? [FIX_AUDIT_BANNER, ''] : []),
+      RE_REVIEW_REGRESSION_SHAPES,
+      '',
       `**This is an INCREMENTAL round** — the diff holds only what changed since the ` +
         `previous clean review round (anchor \`${inertPath(displayAnchor(incremental.anchor))}\`), ` +
         `plus still-clean files one import hop from a change. Your files' scopes:`,
     ];
-    if (isFixAuditRound(report)) {
-      lines.splice(1, 0, FIX_AUDIT_BANNER, '');
-    }
     if (deltaHere.length > 0) {
       lines.push(
         ...deltaHere.map(
@@ -1170,6 +1191,8 @@ function diffReadingBlock(
           // owed a full review from the one owed a seam check. Capped so a
           // wide round cannot flood the brief; the chunk briefs always carry
           // their own files' classes in full.
+          RE_REVIEW_REGRESSION_SHAPES,
+          '',
           ...scopeFileLists(incremental),
           '',
         ]

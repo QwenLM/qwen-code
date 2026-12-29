@@ -116,6 +116,7 @@ const {
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: useConnectionMock,
+  useChannelEvents: () => ({}),
   useChannels: (options: unknown) => {
     useChannelsMock(options);
     return channelState.current;
@@ -383,6 +384,856 @@ describe('ChannelsManagerPage', () => {
     expect(inputByLabel('Client ID (AppKey)')).toBeNull();
   });
 
+  it('returns focus to the platform heading when authority is revoked', async () => {
+    channelState.current.catalog.push(webhookType);
+    await renderPage();
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    trigger.focus();
+    await act(async () => trigger.click());
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    workspaceState.current.token = '';
+    await renderPage();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(trigger.disabled).toBe(true);
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(
+        container.querySelector('#channel-platforms'),
+      );
+    });
+    workspaceState.current.token = 'secret';
+    await renderPage();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('moves focus from the search input when the host hides the platform section', async () => {
+    await renderPage('en');
+    const input = container.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    await renderPage('en', { channelSetupTypes: [] });
+    expect(container.querySelector('input[type="search"]')).toBeNull();
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(
+        container.querySelector('#configured-channels'),
+      );
+    });
+  });
+
+  it('preserves focus outside the platform section when the host hides it', async () => {
+    await renderPage('en');
+    const input = container.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    const refresh = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent?.trim() === 'Refresh')!;
+    refresh.focus();
+    expect(document.activeElement).toBe(refresh);
+    await renderPage('en', { channelSetupTypes: [] });
+    expect(container.querySelector('input[type="search"]')).toBeNull();
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(refresh);
+    });
+  });
+
+  it('moves focus to the platform heading when filtering removes the focused platform', async () => {
+    await renderPage('en');
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    card.focus();
+    expect(document.activeElement).toBe(card);
+    await renderPage('en', { channelSetupTypes: ['feishu'] });
+    expect(
+      container.querySelector('[data-testid="channel-platform-dingtalk"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="channel-platform-feishu"]'),
+    ).not.toBeNull();
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(
+        container.querySelector('#channel-platforms'),
+      );
+    });
+  });
+
+  it('moves focus to the platform heading when the focused platform becomes disabled', async () => {
+    await renderPage('en');
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    card.focus();
+    expect(document.activeElement).toBe(card);
+    workspaceState.current.token = '';
+    await renderPage('en');
+    expect(card.disabled).toBe(true);
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(
+        container.querySelector('#channel-platforms'),
+      );
+    });
+  });
+
+  it('moves focus from search when hiding the platform section inside a shadow root', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    const shadowContainer = document.createElement('div');
+    shadow.appendChild(shadowContainer);
+    const shadowRoot = createRoot(shadowContainer);
+    try {
+      await act(async () => {
+        shadowRoot.render(
+          <I18nProvider language="en">
+            <ChannelsManagerPage onClose={vi.fn()} />
+          </I18nProvider>,
+        );
+      });
+      const input = shadowContainer.querySelector<HTMLInputElement>(
+        'input[type="search"]',
+      )!;
+      input.focus();
+      expect(shadow.activeElement).toBe(input);
+      await act(async () => setInputValue(input, 'di'));
+      expect(input.value).toBe('di');
+      expect(shadow.activeElement).toBe(input);
+      expect(
+        shadowContainer.querySelectorAll('[data-testid^="channel-platform-"]'),
+      ).toHaveLength(1);
+      expect(
+        shadowContainer.querySelector(
+          '[data-testid="channel-platform-dingtalk"]',
+        ),
+      ).not.toBeNull();
+      await act(async () => {
+        shadowRoot.render(
+          <I18nProvider language="en">
+            <ChannelsManagerPage onClose={vi.fn()} channelSetupTypes={[]} />
+          </I18nProvider>,
+        );
+      });
+      await vi.waitFor(() => {
+        expect(shadow.activeElement).toBe(
+          shadowContainer.querySelector('#configured-channels'),
+        );
+      });
+    } finally {
+      act(() => shadowRoot.unmount());
+      host.remove();
+    }
+  });
+
+  it('returns focus to the triggering platform when the method dialog is dismissed', async () => {
+    channelState.current.catalog.push(webhookType);
+    await renderPage();
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    trigger.focus();
+    await act(async () => trigger.click());
+    const close = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).find((button) => button.textContent?.trim() === 'Close')!;
+    expect(close).toBeDefined();
+    await act(async () => close.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    });
+  });
+
+  it('closes the method dialog and moves focus when the snapshot disappears', async () => {
+    channelState.current.catalog.push(webhookType);
+    await renderPage();
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    trigger.focus();
+    await act(async () => trigger.click());
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    channelState.current.snapshot = undefined;
+    await renderPage();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(
+        container.querySelector('#channel-platforms'),
+      );
+    });
+  });
+
+  it('keeps focus inside the editor after choosing a method and restores it on cancel', async () => {
+    channelState.current.catalog.push(webhookType);
+    await renderPage();
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    trigger.focus();
+    const cardFocusEvents: string[] = [];
+    const recordFocus = () => cardFocusEvents.push('focused');
+    trigger.addEventListener('focus', recordFocus);
+    await act(async () => trigger.click());
+    const method = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).find((button) => button.textContent?.includes('Application bot'))!;
+    await act(async () => method.click());
+    await vi.waitFor(() => {
+      const dialog = document.querySelector('[role="dialog"]');
+      expect(dialog?.textContent).toContain('Access control');
+      expect(dialog?.contains(document.activeElement)).toBe(true);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(cardFocusEvents).toEqual([]);
+    trigger.removeEventListener('focus', recordFocus);
+    const cancel = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).find((button) => button.textContent?.trim() === 'Cancel')!;
+    await act(async () => cancel.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    });
+  });
+
+  it('falls back to the configured heading if the returning platform card disappears', async () => {
+    await renderPage('en');
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    card.focus();
+    await act(async () => card.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Access control',
+      );
+    });
+    await renderPage('en', { channelSetupTypes: [] });
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    const cancel = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).find((button) => button.textContent?.trim() === 'Cancel')!;
+    await act(async () => cancel.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(
+        container.querySelector('#configured-channels'),
+      );
+    });
+  });
+
+  it('returns focus to the platform card after closing a direct editor', async () => {
+    await renderPage();
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    await act(async () => card.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Access control',
+      );
+    });
+    const cancel = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).find((button) => button.textContent?.trim() === 'Cancel')!;
+    await act(async () => cancel.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(card);
+    });
+  });
+
+  it('returns focus to a configured row Edit button after closing its editor', async () => {
+    await renderPage('en');
+    const edit = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find(
+      (button) => button.getAttribute('aria-label') === 'Edit DingTalk Bot',
+    )!;
+    edit.focus();
+    await act(async () => edit.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Edit DingTalk',
+      );
+    });
+    const cancel = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).find((button) => button.textContent?.trim() === 'Cancel')!;
+    await act(async () => cancel.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(edit);
+    });
+  });
+
+  it('falls back to the configured heading when a row Edit button becomes unavailable', async () => {
+    await renderPage('en');
+    const edit = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find(
+      (button) => button.getAttribute('aria-label') === 'Edit DingTalk Bot',
+    )!;
+    edit.focus();
+    await act(async () => edit.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Edit DingTalk',
+      );
+    });
+    workspaceState.current.token = '';
+    await renderPage('en');
+    expect(edit.disabled).toBe(true);
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    const cancel = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).find((button) => button.textContent?.trim() === 'Cancel')!;
+    await act(async () => cancel.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(
+        container.querySelector('#configured-channels'),
+      );
+    });
+  });
+
+  it('falls back to the platform heading when the picker editor workspace is removed', async () => {
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'primary',
+            cwd: '/workspace/main',
+            displayName: 'Main repo',
+            primary: true,
+            trusted: true,
+          },
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: false,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    await renderPage('en', { workspaceCwd: '/workspace/main' });
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    const originalCatalog = channelState.current.catalog;
+    const originalSnapshot = channelState.current.snapshot;
+    card.focus();
+    await act(async () => card.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Access control',
+      );
+    });
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: true,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    channelState.current.catalog = [];
+    channelState.current.snapshot = undefined;
+    channelState.current.loading = true;
+    await renderPage('en', { workspaceCwd: '/workspace/secondary' });
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    });
+    expect(document.activeElement).not.toBe(
+      container.querySelector('#configured-channels'),
+    );
+    expect(document.activeElement).not.toBe(
+      container.querySelector('#channel-platforms'),
+    );
+    channelState.current.catalog = originalCatalog;
+    channelState.current.snapshot = originalSnapshot;
+    channelState.current.loading = false;
+    await renderPage('en', { workspaceCwd: '/workspace/secondary' });
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(
+        container.querySelector('#channel-platforms'),
+      );
+    });
+  });
+
+  it('does not steal focus moved elsewhere while waiting for the replacement catalog', async () => {
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'primary',
+            cwd: '/workspace/main',
+            displayName: 'Main repo',
+            primary: true,
+            trusted: true,
+          },
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: false,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    await renderPage('en', { workspaceCwd: '/workspace/main' });
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    const originalCatalog = channelState.current.catalog;
+    const originalSnapshot = channelState.current.snapshot;
+    await act(async () => card.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Access control',
+      );
+    });
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: true,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    channelState.current.catalog = [];
+    channelState.current.snapshot = undefined;
+    channelState.current.loading = true;
+    await renderPage('en', { workspaceCwd: '/workspace/secondary' });
+    const external = document.createElement('button');
+    container.appendChild(external);
+    external.focus();
+    expect(document.activeElement).toBe(external);
+    channelState.current.catalog = originalCatalog;
+    channelState.current.snapshot = originalSnapshot;
+    channelState.current.loading = false;
+    await renderPage('en', { workspaceCwd: '/workspace/secondary' });
+    await vi.waitFor(() => {
+      expect(document.querySelector('#channel-platforms')).not.toBeNull();
+      expect(document.activeElement).toBe(external);
+    });
+  });
+
+  it('falls back to the configured heading when the replacement workspace catalog stays empty', async () => {
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'primary',
+            cwd: '/workspace/main',
+            displayName: 'Main repo',
+            primary: true,
+            trusted: true,
+          },
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: false,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    await renderPage('en', { workspaceCwd: '/workspace/main' });
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    card.focus();
+    await act(async () => card.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Access control',
+      );
+    });
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: true,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    channelState.current.catalog = [];
+    channelState.current.snapshot = undefined;
+    channelState.current.loading = true;
+    await renderPage('en', { workspaceCwd: '/workspace/secondary' });
+    channelState.current.loading = false;
+    await renderPage('en', { workspaceCwd: '/workspace/secondary' });
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(
+        container.querySelector('#configured-channels'),
+      );
+    });
+  });
+
+  it('keeps external focus when the replacement workspace catalog stays empty', async () => {
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'primary',
+            cwd: '/workspace/main',
+            displayName: 'Main repo',
+            primary: true,
+            trusted: true,
+          },
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: false,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    await renderPage('en', { workspaceCwd: '/workspace/main' });
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    await act(async () => card.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Access control',
+      );
+    });
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: true,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    channelState.current.catalog = [];
+    channelState.current.snapshot = undefined;
+    channelState.current.loading = true;
+    await renderPage('en', { workspaceCwd: '/workspace/secondary' });
+    const external = document.createElement('button');
+    container.appendChild(external);
+    external.focus();
+    expect(document.activeElement).toBe(external);
+    channelState.current.loading = false;
+    await renderPage('en', { workspaceCwd: '/workspace/secondary' });
+    await vi.waitFor(() => {
+      expect(document.querySelector('#channel-platforms')).toBeNull();
+      expect(document.activeElement).toBe(external);
+    });
+  });
+
+  it('does not persist IME preedit across a temporary platform unload', async () => {
+    await renderPage('en');
+    const input = container.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    const initialCards = container.querySelectorAll(
+      '[data-testid^="channel-platform-"]',
+    ).length;
+    act(() => {
+      input.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+      setInputValue(input, 'dingding');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(input.value).toBe('dingding');
+    expect(
+      container.querySelectorAll('[data-testid^="channel-platform-"]').length,
+    ).toBe(initialCards);
+    await renderPage('en', { channelSetupTypes: [] });
+    expect(container.querySelector('input[type="search"]')).toBeNull();
+    await renderPage('en');
+    const restored = container.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    expect(restored.value).toBe('');
+    expect(
+      container.querySelectorAll('[data-testid^="channel-platform-"]').length,
+    ).toBe(initialCards);
+  });
+
+  it('falls back to the configured heading when the editor workspace is removed', async () => {
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'primary',
+            cwd: '/workspace/main',
+            displayName: 'Main repo',
+            primary: true,
+            trusted: true,
+          },
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: false,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    await renderPage('en', { workspaceCwd: '/workspace/main' });
+    const edit = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find(
+      (button) => button.getAttribute('aria-label') === 'Edit DingTalk Bot',
+    )!;
+    edit.focus();
+    await act(async () => edit.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Edit DingTalk',
+      );
+    });
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: true,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    await renderPage('en', { workspaceCwd: '/workspace/secondary' });
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(
+        container.querySelector('#configured-channels'),
+      );
+    });
+  });
+
+  it('closes the method dialog when navigation is requested', async () => {
+    channelState.current.catalog.push(webhookType);
+    await renderPage();
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    await act(async () => card.click());
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    await renderPage('en', { navigationRequest: 1 });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('does not restore a heading when navigation and editor workspace removal coincide', async () => {
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'primary',
+            cwd: '/workspace/main',
+            displayName: 'Main repo',
+            primary: true,
+            trusted: true,
+          },
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: false,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    await renderPage('en', { workspaceCwd: '/workspace/main' });
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    await act(async () => card.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Access control',
+      );
+    });
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: true,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    await renderPage('en', {
+      workspaceCwd: '/workspace/secondary',
+      navigationRequest: 1,
+    });
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).not.toBe(
+        container.querySelector('#channel-platforms'),
+      );
+      expect(document.activeElement).not.toBe(
+        container.querySelector('#configured-channels'),
+      );
+    });
+  });
+
+  it('falls back to the platform heading when authority is revoked before closing a direct editor', async () => {
+    await renderPage('en');
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    card.focus();
+    await act(async () => card.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Access control',
+      );
+    });
+    workspaceState.current.token = '';
+    await renderPage('en');
+    expect(card.disabled).toBe(true);
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    const cancel = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).find((button) => button.textContent?.trim() === 'Cancel')!;
+    await act(async () => cancel.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(
+        container.querySelector('#channel-platforms'),
+      );
+    });
+  });
+
+  it('does not move focus after leaving platform content for the page body', async () => {
+    await renderPage('en');
+    const input = container.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    await act(async () => {
+      input.blur();
+      await Promise.resolve();
+    });
+    await renderPage('en');
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('preserves the platform search while the catalog is temporarily empty', async () => {
+    await renderPage('en');
+    const input = container.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    act(() => setInputValue(input, 'Git'));
+    expect(input.value).toBe('Git');
+    await renderPage('en', { channelSetupTypes: [] });
+    expect(container.querySelector('input[type="search"]')).toBeNull();
+    await renderPage('en');
+    expect(
+      container.querySelector<HTMLInputElement>('input[type="search"]')?.value,
+    ).toBe('Git');
+  });
+
+  it('resets the platform search when switching workspaces', async () => {
+    workspaceState.current = {
+      ...workspaceState.current,
+      capabilities: {
+        features: ['channel_management'],
+        workspaces: [
+          {
+            id: 'primary',
+            cwd: '/workspace/main',
+            displayName: 'Main repo',
+            primary: true,
+            trusted: true,
+          },
+          {
+            id: 'secondary',
+            cwd: '/workspace/secondary',
+            displayName: 'Secondary repo',
+            primary: false,
+            trusted: true,
+          },
+        ],
+      },
+    };
+    await renderPage('en', { workspaceCwd: '/workspace/main' });
+    const input = container.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    act(() => setInputValue(input, 'Git'));
+    expect(input.value).toBe('Git');
+    await renderPage('en', { workspaceCwd: '/workspace/secondary' });
+    expect(
+      container.querySelector<HTMLInputElement>('input[type="search"]')?.value,
+    ).toBe('');
+    await renderPage('en', { workspaceCwd: '/workspace/main' });
+    expect(
+      container.querySelector<HTMLInputElement>('input[type="search"]')?.value,
+    ).toBe('');
+  });
+
   it('removes unavailable methods from an open chooser when the host changes the filter', async () => {
     channelState.current.catalog.push(webhookType);
     await renderPage();
@@ -401,6 +1252,11 @@ describe('ChannelsManagerPage', () => {
 
     await renderPage('en', { channelSetupTypes: [] });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(
+        container.querySelector('#configured-channels'),
+      );
+    });
     await renderPage();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
@@ -815,9 +1671,18 @@ describe('ChannelsManagerPage', () => {
   it('updates whether a Channel starts with serve', async () => {
     await renderPage();
 
-    const toggle =
-      container.querySelector<HTMLButtonElement>('[role="switch"]');
-    expect(toggle).not.toBeNull();
+    const more = container.querySelector(
+      '[aria-label="More actions for DingTalk Bot"]',
+    );
+    await act(async () => {
+      more?.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+    });
+    const toggle = document.querySelector<HTMLElement>(
+      '[role="menuitemcheckbox"]',
+    );
+    expect(toggle?.getAttribute('aria-checked')).toBe('false');
     await act(async () => {
       toggle?.click();
     });

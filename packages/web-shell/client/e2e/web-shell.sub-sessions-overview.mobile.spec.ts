@@ -40,7 +40,7 @@ async function openOverviewOnMobile(page: Page, testInfo: TestInfo) {
   return { scenario, daemon, panel };
 }
 
-test('sub-sessions overview is touch-usable and opens sessions in the side panel on mobile @smoke', async ({
+test('sub-sessions overview is touch-usable and opens sessions in the side panel on mobile', async ({
   page,
 }, testInfo) => {
   const { panel } = await openOverviewOnMobile(page, testInfo);
@@ -116,7 +116,7 @@ test('sub-sessions overview is touch-usable and opens sessions in the side panel
   });
 });
 
-test('mobile batch follow-up and stop report per-item results @smoke', async ({
+test('mobile batch follow-up and stop report per-item results', async ({
   page,
 }, testInfo) => {
   const { panel } = await openOverviewOnMobile(page, testInfo);

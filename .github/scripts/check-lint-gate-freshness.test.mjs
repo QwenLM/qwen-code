@@ -1644,8 +1644,8 @@ test('a base-side helper-test list change still stales the branch', async () => 
 
 test('a base-side profile classifier change still stales the branch', async () => {
   const base = realCi.replace(
-    '            docs_only|github_ci_only|full) ;;',
-    '            docs_only|github_ci_only|java_only|full) ;;',
+    '            docs_only|github_ci_only|ci_meta_only|full) ;;',
+    '            docs_only|github_ci_only|ci_meta_only|java_only|full) ;;',
   );
   assert.notEqual(base, realCi, 'classifier anchor not found');
   const stale = await findStaleGateFiles({

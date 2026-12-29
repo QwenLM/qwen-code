@@ -2011,6 +2011,36 @@ describe('Managed Tool worker admission seal', () => {
   );
 });
 
+describe('Managed Tool executor MCP input validation', () => {
+  it('rejects deeply nested MCP input without overflowing the stack', async () => {
+    const mcp = new ManagedMcpRuntime(
+      {
+        tenantId: 'tenant-a',
+        workspaceId: 'workspace-a',
+        workspaceGeneration: '1',
+      },
+      async () => '/fixture',
+      { version: 1, servers: [] },
+    );
+    const executor = new ManagedToolExecutor(
+      async () => ({
+        sessionId: reference.sessionId,
+        directory: '/fixture',
+        admitsDirectory: () => true,
+        tools: new Map(),
+      }),
+      undefined,
+      mcp,
+    );
+    const nested = `${'['.repeat(10_000)}0${']'.repeat(10_000)}`;
+    const input = JSON.parse(`{"extra":${nested}}`) as Record<string, unknown>;
+    await expect(
+      executor.execute(reference, 'managed_mcp_call', input),
+    ).rejects.toBeInstanceOf(ManagedToolInvalidError);
+    await executor.close();
+  });
+});
+
 describe('Managed Tool executor shutdown', () => {
   it('refuses an original file-history snapshot during ordinary shutdown', async () => {
     const directory = await mkdtemp(

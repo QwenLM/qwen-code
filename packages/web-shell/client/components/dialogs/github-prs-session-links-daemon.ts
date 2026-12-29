@@ -1,0 +1,112 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { DaemonSessionPrActivity } from '@qwen-code/sdk/daemon';
+import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
+import { canonicalSessionPrUrl } from '../../utils/pr-command';
+import {
+  appendUniqueSession,
+  indexPrActivitiesFromLinks,
+  indexPrActivitiesFromSessions,
+  indexPrLinksFromSessions,
+  indexPrSessionLinks,
+  mergePrActivityMaps,
+  mergePrSessionLinkMaps,
+  shortSessionLabel,
+  type LinkedPrSession,
+} from './github-prs-session-links';
+
+/**
+ * Daemon-only hook: indexes the current workspace's session↔PR links through
+ * `useWorkspace`. Kept out of the daemon-free `github-prs-session-links` module
+ * so the Managed host can import the pure link helpers without the daemon SDK.
+ */
+export function useWorkspacePrSessionLinks(workspaceCwd: string) {
+  const workspace = useWorkspace();
+  const client = workspace.client;
+  const listPrLinks = workspace.actions?.listPrLinks;
+  const [linksByPrUrl, setLinksByPrUrl] = useState<
+    ReadonlyMap<string, readonly LinkedPrSession[]>
+  >(() => new Map());
+  const [activityByPrUrl, setActivityByPrUrl] = useState<
+    ReadonlyMap<string, DaemonSessionPrActivity>
+  >(() => new Map());
+  const sessionTitlesRef = useRef<Map<string, string>>(new Map());
+
+  useEffect(() => {
+    let cancelled = false;
+    sessionTitlesRef.current = new Map();
+    const ws = client.workspaceByCwd(workspaceCwd);
+    const prLinksPromise =
+      typeof listPrLinks === 'function'
+        ? Promise.resolve(listPrLinks(workspaceCwd)).catch(() => null)
+        : Promise.resolve(null);
+    const sessionsPromise =
+      typeof ws.listWorkspaceSessions === 'function'
+        ? Promise.resolve(ws.listWorkspaceSessions({ pageSize: 100 })).catch(
+            () => null,
+          )
+        : Promise.resolve(null);
+
+    void Promise.all([prLinksPromise, sessionsPromise]).then(
+      ([prLinksRes, sessions]) => {
+        if (cancelled) return;
+        const titles = new Map<string, string>();
+        if (Array.isArray(sessions)) {
+          for (const session of sessions) {
+            if (session.displayName?.trim()) {
+              titles.set(session.sessionId, session.displayName.trim());
+            }
+          }
+        }
+        sessionTitlesRef.current = titles;
+        const fromLinks = prLinksRes
+          ? indexPrSessionLinks(prLinksRes.links, titles)
+          : new Map<string, LinkedPrSession[]>();
+        const fromSessions = Array.isArray(sessions)
+          ? indexPrLinksFromSessions(sessions)
+          : new Map<string, LinkedPrSession[]>();
+        setLinksByPrUrl(mergePrSessionLinkMaps(fromLinks, fromSessions));
+
+        const activitiesFromLinks = prLinksRes
+          ? indexPrActivitiesFromLinks(prLinksRes.links)
+          : new Map<string, DaemonSessionPrActivity>();
+        const activitiesFromSessions = Array.isArray(sessions)
+          ? indexPrActivitiesFromSessions(sessions)
+          : new Map<string, DaemonSessionPrActivity>();
+        setActivityByPrUrl(
+          mergePrActivityMaps(activitiesFromLinks, activitiesFromSessions),
+        );
+      },
+    );
+
+    return () => {
+      cancelled = true;
+    };
+  }, [client, listPrLinks, workspaceCwd]);
+
+  const recordBoundSession = useCallback((prUrl: string, sessionId: string) => {
+    const key = canonicalSessionPrUrl(prUrl);
+    if (!key) return;
+    setLinksByPrUrl((prev) => {
+      const next = new Map<string, LinkedPrSession[]>();
+      for (const [k, list] of prev) {
+        next.set(k, [...list]);
+      }
+      appendUniqueSession(next, key, {
+        sessionId,
+        label: shortSessionLabel(
+          sessionId,
+          sessionTitlesRef.current.get(sessionId),
+        ),
+      });
+      return next;
+    });
+  }, []);
+
+  return { linksByPrUrl, activityByPrUrl, recordBoundSession };
+}

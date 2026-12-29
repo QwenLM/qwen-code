@@ -743,8 +743,8 @@ export function createHostedSessionSuspension({
           session.ownershipRelease !== undefined ||
           session.lifecycle !== undefined ||
           session.mcpClosing === true ||
-          // A drain releases idle owners itself, but not a Turn between steps.
-          (instance?.accepting === false && !step)
+          // A drain releases idle owners itself, but not a running Turn.
+          (instance?.accepting === false && !actionPark)
         ) {
           suspensionStats.eligibilityFailures += 1;
           return false;
@@ -1025,6 +1025,16 @@ export function createHostedSessionSuspension({
       reconcileTimer.unref?.();
     }
   };
+  // A drain does not wait for the idle delay of a Turn that waits for the user.
+  const parkWaitingTurn = async (sessionId: string): Promise<void> => {
+    const session = sessions.get(sessionId);
+    if (
+      session?.stores?.supportsActionParking?.() === true &&
+      hostedActionParkRegistration(session.managed)
+    )
+      await attemptSuspend(sessionId);
+  };
+
   async function evictSupersededResident(
     sessionId: string,
     resident: HostedSession,
@@ -1107,6 +1117,7 @@ export function createHostedSessionSuspension({
   return {
     suspensions,
     releaseIdleOwner,
+    parkWaitingTurn,
     evictSupersededResident,
     dropSuspension,
     armFor,

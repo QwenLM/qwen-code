@@ -1,7 +1,4 @@
-import {
-  ModelRefreshError,
-  type ModelRefreshState,
-} from './ModelRefreshControl';
+import type { ModelRefreshState } from './ModelRefreshControl';
 import {
   forwardRef,
   memo,
@@ -20,8 +17,6 @@ import type {
   RefObject,
   DragEvent as ReactDragEvent,
   ChangeEvent as ReactChangeEvent,
-  MouseEvent as ReactMouseEvent,
-  PointerEvent as ReactPointerEvent,
 } from 'react';
 import { Tooltip as TooltipPrimitive } from 'radix-ui';
 import { useOptionalComposerWorkspace } from '../hooks/useComposerWorkspace.js';
@@ -46,10 +41,9 @@ import type {
 import { useI18n } from '../i18n';
 import {
   ComposerReasoningControls,
-  getReasoningRowLabel,
+  getReasoningStatusLabel,
 } from './ComposerReasoningControls';
-import { useModelHoverCard } from './ModelHoverCard';
-import { useComposerHover, useDesktopModelReveal } from './use-composer-hover';
+import { useComposerHover } from './use-composer-hover';
 import { useMobileEditingFocus } from './use-mobile-editing-focus';
 import { useComposerEffort, type SelectionResult } from './use-composer-effort';
 import type {
@@ -59,21 +53,11 @@ import type {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useWebShellPortalRoot } from '../portalRoot';
 import { useTheme } from '../themeContext';
-import type {
-  WebShellModelPickerContext,
-  WebShellModelPickerOptions,
-} from '../model-picker';
-import {
-  isModelPickerOverlayEvent,
-  ModelPickerContent,
-  useModelPickerOverlays,
-} from './ModelPickerContent';
+import type { WebShellModelPickerContext } from '../model-picker';
 import type { WebShellModelRouteHealth } from './model-health';
 import {
   buildModelTriggerTooltip,
-  ModelPickerHeaderBar,
   ModelTriggerButton,
-  useModelHealthPickerState,
 } from './ModelHealthBadge';
 import {
   useWebShellCustomization,
@@ -138,6 +122,8 @@ import { ModeIcon } from './ModeIcon';
 import {
   ApprovalModeContent,
   ApprovalModeMeasurements,
+  getApprovalModeItems,
+  getModeLabel,
 } from './ChatEditor-approval-mode';
 import { getWorkflowModeControlState } from './workflow-mode-control-state';
 import { planSlashSectionRows } from '../utils/slashSectionPlan';
@@ -156,15 +142,8 @@ import type {
 } from '../unavailableModels';
 import { ModelChannel } from './ModelChannel';
 import { useModelChannelsEnabled } from '../ModelChannelsEnabledContext';
-import {
-  aliasItems,
-  isChannelAliasInput,
-  useChannelAliasRevision,
-} from './model-picker-alias';
 import { channelKeyIf } from '../utils/model-channel';
-import { usePreserveImeEscape } from '../hooks/usePreserveImeEscape';
 import { useModelShortcuts } from './model-shortcuts';
-import { ModelShortcutRow, ModelShortcutRows } from './ModelShortcuts';
 import type { VoiceButtonHandle } from '../voice/VoiceButton';
 import type {
   VoiceStatusRevision,
@@ -189,6 +168,7 @@ import {
   ComposerVoiceControls,
   useComposerVoiceBridge,
 } from './composer/ComposerVoiceControls';
+import { useComposerButtonPress } from './composer/useComposerButtonPress';
 import { useSimpleComposerPress } from './composer/useSimpleComposerPress';
 import type { ComposerIntegrations } from './composer/composer-integrations';
 import { WorkspaceIndicator } from './WorkspaceIndicator';
@@ -202,7 +182,7 @@ import {
   ChevronRightIcon,
   GitBranchIcon,
   PanelBottomCloseIcon,
-  SettingsIcon,
+  PlayIcon,
   Settings2Icon,
   FolderClosedIcon,
   HistoryIcon,
@@ -215,19 +195,15 @@ import {
   XIcon,
 } from 'lucide-react';
 import { FileTypeIcon } from './FileTypeIcon';
+import { ComposerReplyQuotes } from './composer/ComposerReplyQuotes';
+import type { ReplyQuote } from '../utils/reply-quote';
 import { FileAttachmentContent } from './FileAttachmentContent';
 import {
   WorkspaceSelector,
   type WorkspaceSelectorMenuItems,
   type WorkspaceSelectorOption,
 } from './WorkspaceSelector';
-import {
-  Popover,
-  PopoverAnchor,
-  PopoverContent,
-  PopoverTrigger,
-} from './ui/popover';
-import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from './ui/drawer';
+import { Popover, PopoverAnchor, PopoverContent } from './ui/popover';
 import { Button } from './ui/button';
 import { Switch } from './ui/switch';
 import {
@@ -249,19 +225,13 @@ import {
   useRestoreMovedSessionControlFocus,
 } from '../hooks/useMobileComposerTier';
 import {
-  filterToolbarDropdownItems,
   getToolbarItemVisibilityWithHysteresis,
   measureMobileLiveToolbarBudget,
   resolveMobileComposerRows,
   resolveToolbarModelLabel,
 } from './toolbarDropdown';
-import {
-  ModelIcon,
-  ToolbarDropdownRow,
-  type DropdownItem,
-  type ModelPickerContext,
-} from './ToolbarDropdownRow';
-import { ToolbarPopoverTooltip } from './ToolbarPopoverTooltip';
+import { ModelIcon, type ModelPickerContext } from './ToolbarDropdownRow';
+import { ToolbarPopover } from './ToolbarPopover';
 import styles from './ChatEditor.module.css';
 import popoverStyles from './GitModePopover.module.css';
 
@@ -321,7 +291,10 @@ interface ChatEditorProps {
     commitAccepted?: import('../hooks/useComposerCore').ComposerSubmitCommit,
     metadata?: ComposerSubmitMetadata,
   ) => boolean | void;
-  onInputTextChange?: (text: string) => void;
+  onInputTextChange?: (
+    text: string,
+    suppressSessionSuggestion?: boolean,
+  ) => void;
   onPromptLinkFillMarkers?: (markers: readonly PromptLinkFillMarker[]) => void;
   onDraftReplaced?: () => void;
   onAttachmentsChange?: (hasAttachments: boolean) => void;
@@ -330,6 +303,7 @@ interface ChatEditorProps {
   cycleModeOnTab?: boolean;
   onToggleShortcuts?: () => void;
   onCancel?: () => void;
+  continueAction?: { label: string; pending: boolean; onClick: () => void };
   isRunning?: boolean;
   isPreparing?: boolean;
   /** First Esc armed a cancel — the send button shows an "Esc to stop" hint. */
@@ -339,6 +313,8 @@ interface ChatEditorProps {
   submitDisabled?: boolean;
   placeholderText?: string;
   commands: CommandInfo[];
+  reservedSlashCommandNames?: readonly string[];
+  resolveSlashCommand?: (input: string) => boolean;
   skills?: SkillInfo[];
   onSkillsOpenChange?: (open: boolean) => void;
   skillsLoading?: boolean;
@@ -520,11 +496,13 @@ interface ChatEditorProps {
   composerInputVersion?: number;
   builtinAtProviders?: WebShellBuiltinAtProvidersConfig;
   atProviders?: readonly WebShellAtProvider[];
+  assetSource?: import('../hooks/use-asset-reference').AssetSource;
   composerTagIcons?: WebShellComposerTagIconMap;
   voiceTarget?: VoiceWorkspaceTarget;
   voiceStatusRevision?: VoiceStatusRevision;
   composerIntegrations?: ComposerIntegrations;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
+  onLocateReplyQuote?: (quote: ReplyQuote) => void;
   preparePastedImage?: PreparePastedImage;
   /** Click a pasted image in the composer to preview it in the right panel. */
   onImagePreview?: (src: string, alt?: string) => void;
@@ -837,561 +815,6 @@ function WidthModeIcon({ mode }: { mode: '1000' | 'wide' }) {
         fill="currentColor"
       />
     </svg>
-  );
-}
-
-function getModeLabel(modeId: string, t: (key: string) => string): string {
-  const labels: Record<string, string> = {
-    plan: t('mode.label.plan'),
-    default: t('mode.label.default'),
-    'auto-edit': t('mode.label.auto-edit'),
-    auto: t('mode.label.auto'),
-    yolo: t('mode.label.yolo'),
-  };
-  return labels[modeId] ?? modeId;
-}
-
-function getModeListLabel(modeId: string, t: (key: string) => string): string {
-  const labels: Record<string, string> = {
-    plan: t('mode.listLabel.plan'),
-    default: t('mode.listLabel.default'),
-    'auto-edit': t('mode.listLabel.auto-edit'),
-    auto: t('mode.listLabel.auto'),
-    yolo: t('mode.listLabel.yolo'),
-  };
-  return labels[modeId] ?? getModeLabel(modeId, t);
-}
-
-function ToolbarPopover({
-  open,
-  items,
-  activeId,
-  onOpenChange,
-  onSelect,
-  trigger,
-  tooltip,
-  modelRefresh,
-  modelHealthById,
-  onConnectModel,
-  recentChoices,
-  reasoningControls,
-  currentReasoning,
-  effortBusy = false,
-  onSelectEffort,
-  compact = false,
-  modePopover = false,
-  onSelectCloseAutoFocus,
-  itemTooltipMount,
-  modelPicker,
-  pickerContext,
-  hover,
-}: {
-  hover?: ReturnType<typeof useComposerHover>['hover']['model'];
-  open: boolean;
-  items: DropdownItem[];
-  activeId: string;
-  onOpenChange: (open: boolean) => void;
-  onSelect: (id: string, source?: 'sheet') => void;
-  trigger: ReactNode;
-  tooltip?: ReactNode;
-  modelRefresh?: ModelRefreshState;
-  modelHealthById?: ReadonlyMap<string, WebShellModelRouteHealth>;
-  onConnectModel?: () => void;
-  recentChoices?: ReactNode;
-  reasoningControls?: ReactNode;
-  currentReasoning?: DaemonReasoningControls;
-  effortBusy?: boolean;
-  onSelectEffort?: (
-    modelId: string,
-    value: ReasoningSelection,
-  ) => SelectionResult;
-  compact?: boolean;
-  modePopover?: boolean;
-  onSelectCloseAutoFocus?: () => void;
-  itemTooltipMount?: WebShellUnavailableModelTooltipMount;
-  modelPicker?: WebShellModelPickerOptions;
-  pickerContext?: ModelPickerContext;
-}) {
-  const { t, language, isRtl } = useI18n();
-  const channelsOn = useChannelAliasRevision();
-  const [searchQuery, setSearchQuery] = useState('');
-  usePreserveImeEscape(open);
-  // Touch and narrow viewports open toolbar pickers (model and approval mode)
-  // as bottom sheets instead of anchored popovers.
-  const mobileSheet = useIsLargeScreen(MODEL_SHEET_QUERY);
-  const [collisionBoundary, setCollisionBoundary] =
-    useState<HTMLElement | null>(null);
-  const selectionRef = useRef(false);
-  const handoffRef = useRef(false);
-  const escapeRef = useRef(false);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const sheetBodyRef = useRef<HTMLDivElement>(null);
-  const sheetFooterRef = useRef<HTMLDivElement>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const [popoverElement, setPopoverElement] = useState<HTMLDivElement | null>(
-    null,
-  );
-  useLayoutEffect(() => {
-    if (!open || mobileSheet) return;
-    selectionRef.current = handoffRef.current = escapeRef.current = false;
-    setCollisionBoundary(
-      triggerRef.current?.closest<HTMLElement>('[data-web-shell-root]') ?? null,
-    );
-  }, [open, mobileSheet]);
-  const searchable = Boolean(pickerContext) && items.length > 8;
-  const hoverEnabled = !mobileSheet && open && Boolean(pickerContext);
-  const scopeKey = JSON.stringify([
-    pickerContext?.sessionId,
-    pickerContext?.workspaceId,
-    pickerContext?.workspaceCwd,
-    pickerContext?.daemonBaseUrl,
-  ]);
-  const hasPickerContent = Boolean(
-    modelPicker?.mountHeader ||
-      modelPicker?.displayContentByModelId ||
-      modelPicker?.mountItemDetails,
-  );
-  const overlayRoot = useModelPickerOverlays(hasPickerContent && open);
-  const manageModels = modelPicker?.onManageModels;
-  const isHostOverlayEvent = (event: Event) =>
-    isModelPickerOverlayEvent(overlayRoot, event);
-  const hasRichItems =
-    !pickerContext && items.some((item) => item.description || item.icon);
-  const searchableItems = searchable ? aliasItems(items, channelsOn) : items;
-  const filteredItems = searchable
-    ? filterToolbarDropdownItems(searchableItems, searchQuery)
-    : items;
-  const { sortMode, hasModelHealth, visibleItems, hoverItems, toggleSortMode } =
-    useModelHealthPickerState(
-      items,
-      filteredItems,
-      open ? modelHealthById : undefined,
-      language,
-      hoverEnabled,
-    );
-  const touchSizing = mobileSheet && isCoarsePointerDevice();
-  const hoverCard = useModelHoverCard({
-    hoverEnabled,
-    visibleItems: hoverItems,
-    activeId,
-    currentReasoning,
-    effortBusy,
-    modelPicker,
-    pickerContext,
-    overlayRoot,
-    scopeKey,
-    popoverElement,
-    collisionBoundary,
-    isRtl,
-    onSelectEffort,
-    popoverHoverContent: hover?.content,
-  });
-  useDesktopModelReveal(popoverElement, hoverEnabled);
-
-  useEffect(() => {
-    if (!open || !searchable) setSearchQuery('');
-  }, [open, searchable]);
-
-  useEffect(() => {
-    if (!mobileSheet || !open) return;
-    // Keep the software keyboard closed when the drawer mounts.
-    queueMicrotask(() => sheetBodyRef.current?.focus());
-  }, [mobileSheet, open]);
-
-  const hasCheckItems = hasRichItems || Boolean(pickerContext);
-  const pickerHeader = pickerContext && modelPicker?.mountHeader && (
-    <ModelPickerContent
-      key={scopeKey}
-      mount={modelPicker.mountHeader}
-      context={pickerContext}
-      overlayRoot={overlayRoot}
-      revision={modelPicker}
-      className={`${styles.modelPickerContent} shrink-0`}
-    />
-  );
-  const positioned = useRef(false);
-  useLayoutEffect(() => {
-    if (!open || !mobileSheet) positioned.current = false;
-  }, [open, mobileSheet]);
-  const renderDropdownItem = (item: DropdownItem, previous?: DropdownItem) => {
-    const rowReasoning =
-      !pickerContext || item.disabled
-        ? undefined
-        : item.id === activeId
-          ? currentReasoning
-          : item.reasoningPreview;
-    const reasoningLabel = rowReasoning
-      ? getReasoningRowLabel(rowReasoning, t)
-      : undefined;
-    return (
-      <ModelShortcutRow
-        key={JSON.stringify([scopeKey, item.id])}
-        item={item}
-        previous={previous}
-        mobile={touchSizing}
-      >
-        <ToolbarDropdownRow
-          item={item}
-          activeId={activeId}
-          hasRichItems={hasRichItems}
-          hasCheckItems={hasCheckItems}
-          onSelect={(id) => {
-            selectionRef.current = true;
-            hoverCard.dismissHoverCard();
-            if (mobileSheet && !modePopover) {
-              setSearchQuery('');
-              sheetFooterRef.current?.focus();
-              onSelect(id, 'sheet');
-              return;
-            }
-            onSelect(id);
-          }}
-          itemTooltipMount={itemTooltipMount}
-          itemTooltipSide={mobileSheet ? 'top' : undefined}
-          modelPicker={modelPicker}
-          pickerContext={pickerContext}
-          overlayRoot={overlayRoot}
-          hoverCardManaged={Boolean(
-            !mobileSheet && modelPicker?.mountItemDetails,
-          )}
-          reasoningLabel={reasoningLabel}
-          mobileSheet={mobileSheet}
-          health={modelHealthById?.get(item.id)}
-          language={language}
-          {...hoverCard.rowHoverProps}
-        />
-      </ModelShortcutRow>
-    );
-  };
-  const dropdownItems = (
-    <div
-      ref={(list) => {
-        if (!list || !open || !mobileSheet || modePopover || positioned.current)
-          return;
-        const row = list.querySelector<HTMLElement>(
-          '[data-model-id][aria-pressed="true"]',
-        );
-        if (!row || searchQuery) return;
-        // The drawer portal and its rows can mount separately. Position once per opening.
-        positioned.current = true;
-        const bounds = list.getBoundingClientRect();
-        const selected = row.getBoundingClientRect();
-        if (selected.top < bounds.top || selected.bottom > bounds.bottom) {
-          list.scrollTop +=
-            selected.top -
-            bounds.top -
-            (list.clientHeight - selected.height) / 2;
-        }
-      }}
-      className={`${styles.dropdownList} ${hasRichItems ? styles.dropdownRich : pickerContext ? styles.dropdownCheck : ''}`}
-      data-desktop-model-list={pickerContext && !mobileSheet ? '' : undefined}
-      onScroll={hoverEnabled ? hoverCard.handleListScroll : undefined}
-    >
-      {modelRefresh?.refresh && modelRefresh.error && (
-        <div className="flex shrink-0 items-center gap-2 px-2 [overflow-wrap:anywhere]">
-          <ModelRefreshError state={modelRefresh} />
-          <Button
-            size="sm"
-            variant="outline"
-            data-web-shell-model-sheet-retry={mobileSheet ? '' : undefined}
-            onClick={() => void modelRefresh.refresh?.()}
-          >
-            {t('common.retry')}
-          </Button>
-        </div>
-      )}
-      {mobileSheet && pickerHeader}
-      <ModelShortcutRows
-        items={visibleItems}
-        recentChoices={
-          searchQuery || sortMode === 'health' ? undefined : recentChoices
-        }
-        pickerContext={Boolean(pickerContext)}
-        renderItem={renderDropdownItem}
-      />
-      {visibleItems.length === 0 &&
-        pickerContext &&
-        (onConnectModel && !searchQuery ? (
-          <Button
-            type="button"
-            variant="ghost"
-            className="w-full"
-            onClick={() => {
-              onOpenChange(false);
-              onConnectModel();
-            }}
-          >
-            {t('auth.connectModel')}
-          </Button>
-        ) : (
-          <div className={styles.dropdownEmpty} role="status">
-            {searchQuery
-              ? t('model.noMatch', { query: searchQuery })
-              : t('model.none')}
-          </div>
-        ))}
-    </div>
-  );
-  // iOS zooms the page when a focused field is under 16px. The sheet also
-  // opens on landscape tablets, which still match the Input's md: shrink to
-  // text-sm, so the touch field holds text-base at every breakpoint. The
-  // sheet doubles as the popover in narrow desktop windows, where a mouse
-  // wants the compact field and its spell-check, so gate on the pointer too.
-  const touchSearchField = touchSizing;
-  const list = (
-    <>
-      {!mobileSheet && pickerHeader}
-      <ModelPickerHeaderBar
-        searchable={searchable}
-        searchInputRef={searchInputRef}
-        searchQuery={searchQuery}
-        searchPlaceholder={t('model.search')}
-        touchSearchField={touchSearchField}
-        onSearchChange={setSearchQuery}
-        hasModelHealth={hasModelHealth}
-        sortMode={sortMode}
-        touchSizing={touchSizing}
-        language={language}
-        onToggleSort={toggleSortMode}
-      />
-      {dropdownItems}
-      {pickerContext && manageModels && (
-        <div className="-mx-2 mt-1 shrink-0 border-t px-2 pt-1">
-          <Button
-            type="button"
-            variant="ghost"
-            className="w-full justify-start gap-2 px-2 text-xs font-normal text-muted-foreground pointer-coarse:min-h-11"
-            onClick={() => {
-              handoffRef.current = true;
-              hoverCard.dismissHoverCard();
-              onOpenChange(false);
-              manageModels(pickerContext);
-            }}
-          >
-            <SettingsIcon className="size-3.5" aria-hidden="true" />
-            {t('model.manage')}
-          </Button>
-        </div>
-      )}
-    </>
-  );
-
-  if (mobileSheet) {
-    return (
-      <Drawer
-        open={open}
-        onOpenChange={(nextOpen) => {
-          if (nextOpen) selectionRef.current = handoffRef.current = false;
-          onOpenChange(nextOpen);
-        }}
-        shouldScaleBackground={false}
-      >
-        <DrawerTrigger ref={triggerRef} asChild>
-          {trigger}
-        </DrawerTrigger>
-        <DrawerContent
-          aria-describedby={undefined}
-          data-web-shell-model-sheet={modePopover ? undefined : ''}
-          data-web-shell-mode-sheet={modePopover ? '' : undefined}
-          // Override vaul's runtime-injected unlayered `[data-vaul-drawer]{touch-action:none}`
-          // so native vertical touch scrolling works inside the sheet on iOS/Android.
-          style={{ touchAction: 'pan-y' }}
-          className="max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))]! pb-[max(1rem,env(safe-area-inset-bottom))]"
-          onClick={(event) => event.stopPropagation()}
-          onOpenAutoFocus={(event) => event.preventDefault()}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            if (handoffRef.current) {
-              handoffRef.current = false;
-              return;
-            }
-            if (modePopover && selectionRef.current) {
-              selectionRef.current = false;
-              onSelectCloseAutoFocus?.();
-              return;
-            }
-            selectionRef.current = false;
-            triggerRef.current?.focus();
-          }}
-          onEscapeKeyDown={(event) => {
-            if (isChannelAliasInput(event) || isHostOverlayEvent(event)) {
-              event.preventDefault();
-            }
-          }}
-          onPointerDownOutside={(event) => {
-            if (isHostOverlayEvent(event.detail.originalEvent)) {
-              event.preventDefault();
-            }
-          }}
-          onInteractOutside={(event) => {
-            if (isHostOverlayEvent(event.detail.originalEvent)) {
-              event.preventDefault();
-            }
-          }}
-        >
-          <DrawerTitle className="sr-only">
-            {modePopover ? t('status.mode') : t('model.select')}
-          </DrawerTitle>
-          <div
-            ref={sheetBodyRef}
-            tabIndex={-1}
-            className={`flex min-h-0 flex-col overflow-clip px-3 outline-none ${modePopover ? '' : 'pt-2'}`}
-            data-web-shell-model-sheet-list={modePopover ? undefined : ''}
-            data-vaul-no-drag
-          >
-            {list}
-          </div>
-          <div
-            ref={sheetFooterRef}
-            tabIndex={-1}
-            className="shrink-0 outline-none"
-            data-web-shell-model-sheet-footer={modePopover ? undefined : ''}
-          >
-            {reasoningControls && (
-              <div className={styles.sheetSectionRow} data-vaul-no-drag>
-                {reasoningControls}
-              </div>
-            )}
-            <div className="px-3 pt-2">
-              <Button
-                className="w-full"
-                data-web-shell-model-sheet-done={modePopover ? undefined : ''}
-                data-web-shell-mode-sheet-done={modePopover ? '' : undefined}
-                onClick={() => onOpenChange(false)}
-              >
-                {t('common.done')}
-              </Button>
-            </div>
-          </div>
-        </DrawerContent>
-      </Drawer>
-    );
-  }
-
-  return (
-    <Popover open={open} onOpenChange={onOpenChange}>
-      {tooltip ? (
-        <ToolbarPopoverTooltip open={open} content={tooltip}>
-          <PopoverTrigger ref={triggerRef} asChild>
-            {trigger}
-          </PopoverTrigger>
-        </ToolbarPopoverTooltip>
-      ) : (
-        <PopoverTrigger ref={triggerRef} asChild>
-          {trigger}
-        </PopoverTrigger>
-      )}
-      <PopoverContent
-        ref={setPopoverElement}
-        side="top"
-        align="start"
-        collisionPadding={8}
-        collisionBoundary={collisionBoundary ?? undefined}
-        data-web-shell-toolbar-popover
-        data-web-shell-compact-overlay={compact ? '' : undefined}
-        data-web-shell-model-picker={pickerContext ? '' : undefined}
-        aria-label={pickerContext ? t('model.select') : undefined}
-        data-web-shell-mode-popover={modePopover ? '' : undefined}
-        onClick={(event) => event.stopPropagation()}
-        onPointerMove={hoverCard.popoverPointerProps.onPointerMove}
-        onPointerEnter={() => {
-          hover?.content.onPointerEnter?.();
-          hoverCard.popoverPointerProps.onPointerEnter?.();
-        }}
-        onPointerLeave={() => {
-          hover?.content.onPointerLeave?.();
-          hoverCard.popoverPointerProps.onPointerLeave?.();
-        }}
-        onPointerDownCapture={hover?.content.onPointerDownCapture}
-        onFocusCapture={hover?.content.onFocusCapture}
-        onEscapeKeyDown={(event) => {
-          if (isChannelAliasInput(event)) {
-            event.preventDefault();
-            return;
-          }
-          if (isHostOverlayEvent(event) || hoverCard.handleEscapeKeyDown()) {
-            event.preventDefault();
-          } else {
-            escapeRef.current = true;
-          }
-        }}
-        onOpenAutoFocus={(event) => {
-          if (!pickerContext) return;
-          event.preventDefault();
-          if (!hover?.active)
-            (searchInputRef.current ?? (event.target as HTMLElement)).focus();
-        }}
-        onPointerDownOutside={(event) => {
-          if (isHostOverlayEvent(event.detail.originalEvent)) {
-            event.preventDefault();
-            return;
-          }
-          const target = event.target;
-          if (!(target instanceof Element)) return;
-          if (target.closest('[data-web-shell-toolbar-popover-trigger]')) {
-            handoffRef.current = true;
-          }
-          if (
-            target.closest(
-              '[data-web-shell-unavailable-model-tooltip], [data-web-shell-model-hover-card]',
-            )
-          ) {
-            event.preventDefault();
-          }
-        }}
-        onInteractOutside={(event) => {
-          if (isHostOverlayEvent(event.detail.originalEvent)) {
-            event.preventDefault();
-            return;
-          }
-          const target = event.target;
-          if (
-            target instanceof Element &&
-            target.closest(
-              '[data-web-shell-unavailable-model-tooltip], [data-web-shell-model-hover-card]',
-            )
-          ) {
-            event.preventDefault();
-          }
-        }}
-        onCloseAutoFocus={(event) => {
-          if (hover?.passiveClose(event)) return;
-          if (handoffRef.current) {
-            event.preventDefault();
-            handoffRef.current = false;
-            escapeRef.current = false;
-            return;
-          }
-          if (
-            document.activeElement instanceof HTMLElement &&
-            document.activeElement.closest('[data-web-shell-toolbar-popover]')
-          ) {
-            event.preventDefault();
-            selectionRef.current = false;
-            if (escapeRef.current) triggerRef.current?.focus();
-            escapeRef.current = false;
-            return;
-          }
-          if (!selectionRef.current) {
-            escapeRef.current = false;
-            return;
-          }
-          event.preventDefault();
-          selectionRef.current = false;
-          if (
-            !(document.activeElement instanceof HTMLElement) ||
-            document.activeElement === document.body ||
-            document.activeElement === document.documentElement
-          ) {
-            triggerRef.current?.focus();
-          }
-          escapeRef.current = false;
-        }}
-      >
-        {list}
-        {hoverCard.hoverCard}
-      </PopoverContent>
-    </Popover>
   );
 }
 
@@ -1961,6 +1384,8 @@ export const ChatEditor = memo(
       submitDisabled = false,
       placeholderText = 'Type a message...',
       commands,
+      reservedSlashCommandNames,
+      resolveSlashCommand,
       skills = [],
       onSkillsOpenChange,
       skillsLoading = false,
@@ -2084,6 +1509,7 @@ export const ChatEditor = memo(
       voiceStatusRevision,
       composerIntegrations,
       onImageIngestionNotice,
+      onLocateReplyQuote,
       preparePastedImage,
       onImagePreview,
       draftImagePreviewInComposer,
@@ -2274,6 +1700,8 @@ export const ChatEditor = memo(
       fileDragEnabled: attachmentsEnabled,
       placeholderText,
       commands,
+      reservedSlashCommandNames,
+      resolveSlashCommand,
       skills,
       allowEmptySlashMenu:
         Boolean(onSkillsOpenChange) &&
@@ -2297,6 +1725,7 @@ export const ChatEditor = memo(
       composerInputVersion,
       builtinAtProviders: resolvedBuiltinAtProviders,
       atProviders: resolvedAtProviders,
+      assetSource: props.assetSource,
       atWorkspaceCwd,
       composerScopeKey,
       disableLegacyHistoryFallback:
@@ -2741,17 +2170,8 @@ export const ChatEditor = memo(
     const planDescriptionId = useId();
     const workflowChipDescriptionId = useId();
     const workflowSwitchDescriptionId = useId();
-    const modeItems = useMemo<DropdownItem[]>(
-      () =>
-        EXECUTION_APPROVAL_MODES.filter((id) =>
-          availableModes.includes(id),
-        ).map((id) => ({
-          id,
-          label: getModeListLabel(id, t),
-          description: t(`mode.desc.${id}`),
-          icon: <ModeIcon mode={id} />,
-          danger: id === 'yolo',
-        })),
+    const modeItems = useMemo(
+      () => getApprovalModeItems(availableModes, t),
       [availableModes, t],
     );
     const modeItemIds = modeItems.map((item) => item.id).join(',');
@@ -2895,30 +2315,8 @@ export const ChatEditor = memo(
     const gitModeDraft = gitModeDraftProp ?? internalGitModeDraft;
     const setGitModeDraft = onGitModeDraftChange ?? setInternalGitModeDraft;
     const isMobile = Boolean(core.mobileComposer);
-    // Touch-down blur guard shared by the mobile Send and Stop controls. Do
-    // not dismiss the software keyboard between touch-down and click: the
-    // resulting viewport resize would move the control out from under the same
-    // tap before its click is dispatched (#12462).
-    //
-    // Gate it on the pointer that started the press, not the composer backend:
-    // the history-search panel closes on an *unprevented* window `mousedown`
-    // (useComposerCore's outside handler bails on `defaultPrevented`), so
-    // swallowing a real mouse press would leave the panel open over the
-    // just-sent draft. A finger always emits `touchstart` first — which closes
-    // the panel — before the compatibility `mousedown`, so only touch presses
-    // suppress the blur.
-    const pressWasTouchRef = useRef(false);
-    const touchDownGuard = {
-      onTouchStart: () => {
-        pressWasTouchRef.current = true;
-      },
-      onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
-        pressWasTouchRef.current = event.pointerType !== 'mouse';
-      },
-      onMouseDown: (event: ReactMouseEvent<HTMLButtonElement>) => {
-        if (pressWasTouchRef.current) event.preventDefault();
-      },
-    };
+    const { touchDownGuard, recordContinuePress, isRepeatedStopPress } =
+      useComposerButtonPress();
     const [mobileFocused, setMobileFocused] = useState(false);
     const mobileFocus = useMobileEditingFocus();
     const [expandedEditor, setExpandedEditor] = useState(false);
@@ -3283,13 +2681,19 @@ export const ChatEditor = memo(
     // must stay usable throughout (mobile/simple have no other composer exit).
     const cancelPreparing = isPreparing || core.pendingImageBatchCount > 0;
     const composerPreparing = cancelPreparing || core.submitPreparing;
-    const simpleIdle =
-      isSimple && !core.hasContent && !isRunning && !composerPreparing;
+    const idle = !core.hasContent && !isRunning && !composerPreparing;
+    const continueAction =
+      idle && !voiceActive ? props.continueAction : undefined;
+    const showPrimaryButton = !idle || voiceActive || Boolean(continueAction);
+    const simpleIdle = isSimple && idle;
+    const replyQuotes = core.replyQuotes ?? [];
     const simpleEditing =
       isSimple &&
       isMobile &&
       !voiceActive &&
-      (mobileFocused || Boolean(core.mobileComposer?.value));
+      (mobileFocused ||
+        Boolean(core.mobileComposer?.value) ||
+        replyQuotes.length > 0);
     const canHold =
       simpleIdle &&
       core.mobileComposer?.value === '' &&
@@ -3458,15 +2862,8 @@ export const ChatEditor = memo(
         : currentModelLabel,
       lastConfirmedModelLabel,
     });
-    const effortLabel = !reasoning?.enabled
-      ? t('reasoning.thinkingOff')
-      : reasoning.efforts.length > 0 &&
-          reasoning.effort !== 'none' &&
-          reasoning.effort !== 'default'
-        ? t(`reasoning.effort.${reasoning.effort}`)
-        : t('reasoning.thinking');
     const modelChipLabel = reasoning
-      ? `${modelLabel} · ${effortLabel}`
+      ? `${modelLabel} · ${getReasoningStatusLabel(reasoning, t)}`
       : modelLabel;
     const normalizedModelChipLabel = modelChipLabel.endsWith(' · ')
       ? modelLabel
@@ -3891,6 +3288,9 @@ export const ChatEditor = memo(
             showAddMenuAction: Boolean(showAddMenuAction),
             mobileVoiceActive,
             liveVoiceSupported: voiceBridge.liveVoiceSupported,
+            liveInlineAllowed:
+              voiceBridge.liveVoiceSupported &&
+              (!showPrimaryButton || voiceBridge.liveVoiceActive),
           });
         const itemVisibility = getToolbarItemVisibilityWithHysteresis({
           availableWidth: labelBudget,
@@ -3981,6 +3381,7 @@ export const ChatEditor = memo(
       voiceActive,
       mobileVoiceActive,
       showMobileStopButton,
+      showPrimaryButton,
       voiceBridge.liveVoiceSupported,
       voiceBridge.liveVoiceActive,
       modelLabelReady,
@@ -4135,7 +3536,8 @@ export const ChatEditor = memo(
               ? {
                   onSelect: handleAddMenuBtw,
                   disabledReason:
-                    core.hasAttachments || core.pendingImageBatchCount > 0
+                    core.handle.hasAttachments() ||
+                    core.pendingImageBatchCount > 0
                       ? t('composerAdd.btw.textOnly')
                       : isPreparing
                         ? t('common.loading')
@@ -4842,6 +4244,7 @@ export const ChatEditor = memo(
                   liveVoicePortalContainer={liveVoicePortalContainer}
                   liveVoicePortalVariant={collapsedVoice?.livePortalVariant}
                   hideInactiveLiveTrigger={
+                    showPrimaryButton ||
                     isSimple ||
                     (isMobile &&
                       Boolean(showAddMenuAction) &&
@@ -4891,6 +4294,10 @@ export const ChatEditor = memo(
               </button>
             )}
             <button
+              type="button"
+              hidden={!showPrimaryButton}
+              data-web-shell-composer-continue={continueAction ? '' : undefined}
+              aria-disabled={continueAction?.pending || undefined}
               className={
                 submitLoading || stopAffordance
                   ? `${styles.sendBtn} ${styles.sendBtnRunning}${
@@ -4899,42 +4306,59 @@ export const ChatEditor = memo(
                   : styles.sendBtn
               }
               disabled={
-                submitLoading
-                  ? true
-                  : stopAffordance
-                    ? !onCancel
-                    : core.submitBlocked || (!core.hasContent && !voiceActive)
+                continueAction
+                  ? disabled
+                  : submitLoading ||
+                    (stopAffordance
+                      ? !onCancel
+                      : core.submitBlocked ||
+                        (!core.hasContent && !voiceActive))
               }
-              data-web-shell-composer-submit
+              data-web-shell-composer-submit={continueAction ? undefined : true}
               {...touchDownGuard}
+              onKeyDown={(e) => {
+                // Key auto-repeat must not activate the Stop button that replaces Play.
+                if (e.repeat && (e.key === 'Enter' || e.key === ' ')) {
+                  e.preventDefault();
+                }
+              }}
               onClick={(e) => {
                 e.stopPropagation();
+                if (continueAction) {
+                  if (continueAction.pending) return;
+                  recordContinuePress(e);
+                  continueAction.onClick();
+                  return;
+                }
                 if (submitLoading) {
                   return;
                 }
                 if (stopAffordance) {
-                  onCancel?.();
+                  if (!isRepeatedStopPress(e)) onCancel?.();
                   return;
                 }
                 core.submitText();
               }}
               aria-label={
-                submitLoading
+                continueAction?.label ??
+                (submitLoading
                   ? t('common.loading')
                   : stopAffordance
                     ? cancelArmed && !isMobile
                       ? t('stream.cancelArmed')
                       : t(isMobile ? 'composerMobile.stop' : 'stream.cancel')
-                    : t('editor.send')
+                    : t('editor.send'))
               }
               title={
                 isRunning && cancelArmed && !isMobile
                   ? t('stream.cancelArmed')
-                  : undefined
+                  : continueAction?.label
               }
             >
-              {submitLoading ? (
+              {submitLoading || continueAction?.pending ? (
                 <LoadingIcon />
+              ) : continueAction ? (
+                <PlayIcon size={16} fill="currentColor" aria-hidden="true" />
               ) : stopAffordance ? (
                 cancelArmed && !isMobile ? (
                   <span className={styles.escLabel} aria-hidden="true">
@@ -5237,11 +4661,23 @@ export const ChatEditor = memo(
                 })}
               </div>
             )}
-            {(core.composerTags.length > 0 || core.pastedFiles.length > 0) && (
+            {(replyQuotes.length > 0 ||
+              core.composerTags.length > 0 ||
+              core.pastedFiles.length > 0) && (
               <div
                 className={styles.attachments}
                 data-web-shell-composer-attachments
               >
+                <ComposerReplyQuotes
+                  quotes={replyQuotes}
+                  isMobile={isMobile}
+                  disabled={disabled}
+                  onLocate={onLocateReplyQuote}
+                  onRemove={(i) => {
+                    core.removeReplyQuote?.(i);
+                    core.focus();
+                  }}
+                />
                 {core.composerTags.length > 0 && (
                   <TooltipPrimitive.Provider
                     delayDuration={0}
@@ -5281,7 +4717,8 @@ export const ChatEditor = memo(
                                 : undefined
                             }
                             onRemove={
-                              tag.removable !== false
+                              tag.removable !== false &&
+                              (!disabled || tag.kind !== 'table-selection')
                                 ? () => {
                                     core.removeTopTag(tag.id);
                                     core.viewRef.current?.focus();

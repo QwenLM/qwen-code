@@ -145,6 +145,44 @@ describe('HttpManagedChannelControlPlane', () => {
     });
   });
 
+  it('carries the channel credential on registration when the platform supplies one', async () => {
+    const { plane, calls } = client([{ status: 200, body: {} }]);
+    await plane.register({
+      platform: 'github',
+      accountId: 'octocat',
+      accountGeneration: 1,
+      policy: {
+        adapter: 'github',
+        senderPolicy: 'allowlist',
+        allowedSenders: ['octocat'],
+        dispatchMode: 'followup',
+      },
+      credential: { token: 'ghp_channel_token', host: 'github.com' },
+    });
+    expect(JSON.parse(calls[0]!.init.body as string)).toMatchObject({
+      platform: 'github',
+      credential: { token: 'ghp_channel_token', host: 'github.com' },
+    });
+  });
+
+  it('omits the credential key when the platform supplies none', async () => {
+    const { plane, calls } = client([{ status: 200, body: {} }]);
+    await plane.register({
+      platform: 'email',
+      accountId: 'agent@example.com',
+      accountGeneration: 1,
+      policy: {
+        adapter: 'email',
+        senderPolicy: 'allowlist',
+        allowedSenders: ['alice@example.com'],
+        dispatchMode: 'followup',
+      },
+    });
+    expect(JSON.parse(calls[0]!.init.body as string)).not.toHaveProperty(
+      'credential',
+    );
+  });
+
   it('injectPrEvent composes the model-facing prompt, not the raw evidence', async () => {
     const headSha = 'a'.repeat(40);
     const evidence = `CI failed on head ${headSha}. Failed checks: build.`;

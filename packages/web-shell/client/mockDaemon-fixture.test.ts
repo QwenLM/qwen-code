@@ -12,6 +12,7 @@ import playwrightConfig from '../playwright.config';
 import {
   createWebShellDaemonScenario,
   daemonUrlPattern,
+  handleDaemonRoute,
   installMockDaemon,
   isDaemonPath,
 } from './e2e/utils/mockDaemon';
@@ -177,6 +178,128 @@ describe('createWebShellDaemonScenario fixture ownership', () => {
 
     expect(scenario.midTurnMessages).toHaveLength(2);
     expect(fixture).toEqual([{ messageId: 'seed', text: 'seed text' }]);
+  });
+});
+
+describe('mock daemon POST /session startupConfig validation', () => {
+  it('does not apply startupConfig or persist reasoning when workspace validation rejects the create', async () => {
+    const scenario = createWebShellDaemonScenario({
+      currentModel: 'qwen-test',
+      state: {
+        configOptions: [
+          {
+            id: 'reasoning_effort',
+            name: 'Reasoning effort',
+            type: 'select',
+            currentValue: 'xhigh',
+            options: [
+              { value: 'xhigh', name: 'Extra high' },
+              { value: 'medium', name: 'Medium' },
+            ],
+          },
+        ],
+      },
+    });
+    const before = {
+      currentModel: scenario.currentModel,
+      state: structuredClone(scenario.state),
+      providers: structuredClone(scenario.providers),
+      savedReasoningDefault: scenario.savedReasoningDefault,
+      allocatedSessions: scenario.allocatedSessions.length,
+    };
+    let response: { status?: number; body?: string } | undefined;
+    const route = {
+      fulfill: async (fulfilled: { status?: number; body?: string }) => {
+        response = fulfilled;
+      },
+    } as unknown as Parameters<typeof handleDaemonRoute>[0];
+
+    await handleDaemonRoute(route, 'POST', '/session', scenario, {
+      cwd: '/unregistered-workspace',
+      startupConfig: {
+        modelServiceId: 'qwen-test-alt',
+        reasoningEffort: 'medium',
+      },
+      persistReasoningPreference: true,
+    });
+
+    expect(response?.status).toBe(400);
+    expect(JSON.parse(response?.body ?? 'null')).toMatchObject({
+      code: 'workspace_mismatch',
+    });
+    expect(scenario.currentModel).toBe(before.currentModel);
+    expect(scenario.state).toEqual(before.state);
+    expect(scenario.providers).toEqual(before.providers);
+    expect(scenario.savedReasoningDefault).toBe(before.savedReasoningDefault);
+    expect(scenario.allocatedSessions).toHaveLength(before.allocatedSessions);
+  });
+
+  it('does not apply startupConfig or persist reasoning when the workspace is untrusted', async () => {
+    const scenario = createWebShellDaemonScenario({
+      currentModel: 'qwen-test',
+      state: {
+        configOptions: [
+          {
+            id: 'reasoning_effort',
+            name: 'Reasoning effort',
+            type: 'select',
+            currentValue: 'xhigh',
+            options: [
+              { value: 'xhigh', name: 'Extra high' },
+              { value: 'medium', name: 'Medium' },
+            ],
+          },
+        ],
+      },
+      capabilities: {
+        workspaces: [
+          {
+            id: 'primary',
+            cwd: '/tmp/qwen-web-shell-e2e',
+            primary: true,
+            trusted: true,
+          },
+          {
+            id: 'untrusted',
+            cwd: '/untrusted-workspace',
+            primary: false,
+            trusted: false,
+          },
+        ],
+      },
+    });
+    const before = {
+      currentModel: scenario.currentModel,
+      state: structuredClone(scenario.state),
+      providers: structuredClone(scenario.providers),
+      savedReasoningDefault: scenario.savedReasoningDefault,
+      allocatedSessions: scenario.allocatedSessions.length,
+    };
+    let response: { status?: number; body?: string } | undefined;
+    const route = {
+      fulfill: async (fulfilled: { status?: number; body?: string }) => {
+        response = fulfilled;
+      },
+    } as unknown as Parameters<typeof handleDaemonRoute>[0];
+
+    await handleDaemonRoute(route, 'POST', '/session', scenario, {
+      cwd: '/untrusted-workspace',
+      startupConfig: {
+        modelServiceId: 'qwen-test-alt',
+        reasoningEffort: 'medium',
+      },
+      persistReasoningPreference: true,
+    });
+
+    expect(response?.status).toBe(403);
+    expect(JSON.parse(response?.body ?? 'null')).toMatchObject({
+      code: 'untrusted_workspace',
+    });
+    expect(scenario.currentModel).toBe(before.currentModel);
+    expect(scenario.state).toEqual(before.state);
+    expect(scenario.providers).toEqual(before.providers);
+    expect(scenario.savedReasoningDefault).toBe(before.savedReasoningDefault);
+    expect(scenario.allocatedSessions).toHaveLength(before.allocatedSessions);
   });
 });
 
@@ -504,5 +627,148 @@ describe('globalSetup Vite dev-server warmup', () => {
       './client/e2e/utils/global-setup.ts',
     );
     expect(playwrightConfig.use?.video).toBe('on-first-retry');
+  });
+});
+
+describe('mock daemon startup reasoning validation and effective reasoning', () => {
+  const qwenReasoningOptions = (currentValue = 'xhigh') => [
+    {
+      id: 'reasoning_effort',
+      name: 'Reasoning effort',
+      type: 'select',
+      currentValue,
+      options: [
+        { value: 'none', name: 'Thinking off' },
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'xhigh', name: 'Extra high' },
+      ],
+      _meta: { 'qwenCode/reasoning': { defaultEffort: 'xhigh' } },
+    },
+  ];
+
+  async function postSession(scenario: unknown, body: unknown) {
+    let response: { status?: number; body?: string } | undefined;
+    const route = {
+      fulfill: async (fulfilled: { status?: number; body?: string }) => {
+        response = fulfilled;
+      },
+    } as unknown as Parameters<typeof handleDaemonRoute>[0];
+    await handleDaemonRoute(
+      route,
+      'POST',
+      '/session',
+      scenario as Parameters<typeof handleDaemonRoute>[3],
+      body,
+    );
+    return response;
+  }
+
+  it('rejects a startup reasoning effort the selected model does not offer', async () => {
+    const scenario = createWebShellDaemonScenario({
+      currentModel: 'qwen3.8-max',
+      state: { configOptions: qwenReasoningOptions() },
+    });
+    const before = structuredClone(scenario.state.configOptions);
+
+    const response = await postSession(scenario, {
+      cwd: scenario.workspaceCwd,
+      startupConfig: {
+        modelServiceId: 'qwen3.8-max',
+        reasoningEffort: 'max',
+      },
+    });
+
+    expect(response?.status).toBe(400);
+    expect(scenario.state.configOptions).toEqual(before);
+  });
+
+  it('derives effectiveReasoning from the resolved default effort', async () => {
+    const scenario = createWebShellDaemonScenario({
+      currentModel: 'qwen3.8-max',
+      state: { configOptions: qwenReasoningOptions('low') },
+    });
+
+    const response = await postSession(scenario, {
+      cwd: scenario.workspaceCwd,
+      startupConfig: {
+        modelServiceId: 'qwen3.8-max',
+        reasoningEffort: 'default',
+      },
+    });
+
+    expect(response?.status).toBe(200);
+    expect(
+      JSON.parse(response?.body ?? 'null').startupConfigApplied,
+    ).toMatchObject({
+      reasoningEffort: 'default',
+      effectiveReasoning: { state: 'enabled', effort: 'xhigh' },
+    });
+  });
+
+  it('updates a provider reasoning option before deriving effectiveReasoning', async () => {
+    const scenario = createWebShellDaemonScenario({
+      currentModel: 'qwen3.8-max',
+    });
+    delete (scenario.state as { configOptions?: unknown }).configOptions;
+    (
+      scenario.providers.providers[0].models[0] as unknown as Record<
+        string,
+        unknown
+      >
+    ).configOptions = qwenReasoningOptions('xhigh');
+
+    const response = await postSession(scenario, {
+      cwd: scenario.workspaceCwd,
+      startupConfig: {
+        modelServiceId: 'qwen3.8-max',
+        reasoningEffort: 'medium',
+      },
+    });
+
+    expect(response?.status).toBe(200);
+    expect(
+      JSON.parse(response?.body ?? 'null').startupConfigApplied,
+    ).toMatchObject({
+      reasoningEffort: 'medium',
+      effectiveReasoning: { state: 'enabled', effort: 'medium' },
+    });
+  });
+
+  it('reports toggle-only default reasoning as enabled', async () => {
+    const scenario = createWebShellDaemonScenario({
+      currentModel: 'qwen-toggle',
+      state: {
+        configOptions: [
+          {
+            id: 'reasoning_effort',
+            name: 'Reasoning effort',
+            type: 'select',
+            currentValue: 'default',
+            options: [
+              { value: 'none', name: 'Thinking off' },
+              { value: 'default', name: 'Thinking on' },
+            ],
+            _meta: { 'qwenCode/reasoning': { toggleOnly: true } },
+          },
+        ],
+      },
+    });
+
+    const response = await postSession(scenario, {
+      cwd: scenario.workspaceCwd,
+      startupConfig: {
+        modelServiceId: 'qwen-toggle',
+        reasoningEffort: 'default',
+      },
+    });
+
+    expect(response?.status).toBe(200);
+    expect(
+      JSON.parse(response?.body ?? 'null').startupConfigApplied,
+    ).toMatchObject({
+      reasoningEffort: 'default',
+      effectiveReasoning: { state: 'enabled' },
+    });
   });
 });

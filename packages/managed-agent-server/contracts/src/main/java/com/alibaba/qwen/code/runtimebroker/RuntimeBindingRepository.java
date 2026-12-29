@@ -231,6 +231,17 @@ public interface RuntimeBindingRepository {
         return Map.copyOf(active);
     }
 
+    /** Advisory only. Implementations without an atomic drain fence must refuse. */
+    public default boolean isIdleBinding(RuntimeBindingRecord expected) {
+        return false;
+    }
+
+    /** Rechecks idleness under both the Turn and Runtime admission locks before sealing READY. */
+    public default RuntimeBindingRecord beginIdleDrain(RuntimeBindingRecord expected,
+            RuntimeBindingRecord draining) {
+        return null;
+    }
+
     public RuntimeBindingRecord compareAndSet(RuntimeBindingRecord expected,
             RuntimeBindingRecord replacement);
 

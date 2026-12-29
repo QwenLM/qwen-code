@@ -89,6 +89,7 @@ export interface EventInboxSidePaneProps extends InboxPrProps {
   onSelectEventId: (eventId: string) => void;
   onDoneAndNext: (item: EventInboxItem) => void;
   onAck: (item: EventInboxItem) => void;
+  onPrHandled?: (item: EventInboxItem, meta?: { headSha?: string }) => void;
   onSessionMutation: (
     item: EventInboxItem,
     mutation: EventInboxSessionMutation,
@@ -121,6 +122,7 @@ export function EventInboxSidePane({
   onSelectEventId,
   onDoneAndNext,
   onAck,
+  onPrHandled,
   onSessionMutation,
   onOpenSessionFull,
   onOpenDaemonStatus,
@@ -370,6 +372,7 @@ export function EventInboxSidePane({
                   card={card}
                   prOwner={actionBusy || isResolved ? undefined : prOwner}
                   onPrChange={onPrChange}
+                  onHandled={onPrHandled}
                   narrow={narrow}
                 />,
                 prSlot,

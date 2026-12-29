@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { Application } from 'express';
+import type { Application, Request, Response } from 'express';
 import { minimatch } from 'minimatch';
 import {
   parseManagedExtensionApplyCommand,
@@ -17,6 +17,7 @@ import {
   type ManagedExtensionPin,
   type ManagedExtensionMcpPin,
   type ManagedExtensionPrepareResult,
+  type ManagedDegradedComponent,
   type ManagedExtensionRuntimeControl,
   type ManagedExtensionPreparedPackage,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-package.js';
@@ -25,6 +26,7 @@ import type { ManagedPackageContributions } from '@qwen-code/qwen-code-core/exte
 import { atomicWriteJSON } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import {
   authorizeManagedRuntime,
+  handleManagedRuntimeJsonError,
   managedRuntimeJsonBody,
   managedRuntimeNoStore,
   type ManagedRuntimeRequestIdentity,
@@ -52,6 +54,7 @@ export {
 const PACKAGE_DIGEST_PATTERN = /^[0-9a-f]{64}$/u;
 const MAX_PROBE_DIGESTS = 256;
 const PREPARE_CONCURRENCY = 6;
+const BACKGROUND_WARM_CONCURRENCY = 4;
 
 export type ManagedRuntimeExtensionPackage = ManagedExtensionPreparedPackage;
 
@@ -152,6 +155,11 @@ export class ManagedExtensionRuntime {
   >();
   private readonly sessionOwners = new Map<string, string>();
   private readonly ownerSessions = new Map<string, string>();
+  private closed = false;
+  private readonly pendingWarmDigests: string[] = [];
+  private readonly queuedOrActiveWarmDigests = new Set<string>();
+  private readonly activeWarmTasks = new Set<Promise<void>>();
+  private activeWarmWorkers = 0;
 
   constructor(
     private readonly dependencies: ManagedExtensionRuntimeDependencies,
@@ -183,7 +191,69 @@ export class ManagedExtensionRuntime {
   }
 
   async closeSkillSnapshots(): Promise<void> {
+    this.closed = true;
+    this.pendingWarmDigests.length = 0;
+    this.queuedOrActiveWarmDigests.clear();
+    await this.drainBackgroundWarmups();
     await this.skillSources?.close();
+  }
+
+  schedulePackageWarm(digest: string): void {
+    if (
+      this.closed ||
+      !PACKAGE_DIGEST_PATTERN.test(digest) ||
+      this.queuedOrActiveWarmDigests.has(digest)
+    ) {
+      return;
+    }
+    this.queuedOrActiveWarmDigests.add(digest);
+    this.pendingWarmDigests.push(digest);
+    this.pumpBackgroundWarms();
+  }
+
+  async drainBackgroundWarmups(): Promise<void> {
+    while (this.activeWarmTasks.size > 0) {
+      await Promise.allSettled([...this.activeWarmTasks]);
+    }
+  }
+
+  private pumpBackgroundWarms(): void {
+    while (
+      !this.closed &&
+      this.activeWarmWorkers < BACKGROUND_WARM_CONCURRENCY &&
+      this.pendingWarmDigests.length > 0
+    ) {
+      this.activeWarmWorkers++;
+      const task = (async () => {
+        try {
+          while (!this.closed && this.pendingWarmDigests.length > 0) {
+            const digest = this.pendingWarmDigests.shift()!;
+            try {
+              const templateDir = await this.cache.prematerialize(digest);
+              if (!this.closed) {
+                await this.warmCompiledPackages(
+                  [digest],
+                  new Map([[digest, templateDir]]),
+                );
+              }
+            } catch {
+              // Best-effort background warmup; prepare() extracts and compiles on demand.
+            } finally {
+              this.queuedOrActiveWarmDigests.delete(digest);
+            }
+          }
+        } finally {
+          this.activeWarmWorkers--;
+          if (!this.closed && this.pendingWarmDigests.length > 0) {
+            this.pumpBackgroundWarms();
+          }
+        }
+      })();
+      this.activeWarmTasks.add(task);
+      void task.finally(() => {
+        this.activeWarmTasks.delete(task);
+      });
+    }
   }
 
   async warmCompiledPackages(
@@ -975,7 +1045,7 @@ export class ManagedExtensionRuntime {
           }
         : {}),
       packages: value.packages.map((pkg) => {
-        const degradedComponents: Array<'agents' | 'mcp' | 'hooks'> = [];
+        const degradedComponents: ManagedDegradedComponent[] = [];
         const agentsUnavailable =
           !this.admitsAgents(value.base) && pkg.contributions.agents.length > 0;
         if (agentsUnavailable) degradedComponents.push('agents');
@@ -990,6 +1060,7 @@ export class ManagedExtensionRuntime {
                 ).length > 0,
             ),
           );
+        if (pkg.contributions.workflows) degradedComponents.push('workflows');
         return degradedComponents.length
           ? {
               ...pkg,
@@ -1119,7 +1190,7 @@ export function registerManagedExtensionRuntimeRoutes(
     managedRuntimeNoStore,
     authorizeManagedRuntime(identity),
     managedRuntimeJsonBody(64 * 1024),
-    async (req, res) => {
+    async (req: Request, res: Response) => {
       let digests: string[];
       let prematerialize: boolean;
       try {
@@ -1177,6 +1248,7 @@ export function registerManagedExtensionRuntimeRoutes(
         res.status(503).json({ code: 'managed_extension_probe_failed' });
       }
     },
+    handleManagedRuntimeJsonError,
   );
   app.put(
     MANAGED_EXTENSION_UPLOAD_ROUTE.path,
@@ -1186,8 +1258,10 @@ export function registerManagedExtensionRuntimeRoutes(
       try {
         if (req.headers['content-type'] !== 'application/gzip')
           throw new Error('Invalid package content type.');
-        await runtime.cache.upload(String(req.params['digest']), req);
-        res.json({ protocolVersion: 1, packageDigest: req.params['digest'] });
+        const digest = String(req.params['digest']);
+        await runtime.cache.upload(digest, req);
+        runtime.schedulePackageWarm(digest);
+        res.json({ protocolVersion: 1, packageDigest: digest });
       } catch {
         res.status(400).json({ code: 'managed_extension_package_invalid' });
       }
@@ -1198,7 +1272,7 @@ export function registerManagedExtensionRuntimeRoutes(
     managedRuntimeNoStore,
     authorizeManagedRuntime(identity),
     managedRuntimeJsonBody(512 * 1024),
-    async (req, res) => {
+    async (req: Request, res: Response) => {
       try {
         const body = req.body as Record<string, unknown>;
         if (
@@ -1370,6 +1444,7 @@ export function registerManagedExtensionRuntimeRoutes(
         });
       }
     },
+    handleManagedRuntimeJsonError,
   );
 }
 

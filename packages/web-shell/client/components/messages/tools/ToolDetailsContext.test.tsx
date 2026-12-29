@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { ACPToolCall } from '../../../adapters/types';
 import { I18nProvider } from '../../../i18n';
 import { managedEventsToMessages } from '../../managed/managed-session-messages';
+import { managedToolDetailsLoader } from '../../managed/managed-tool-details';
 import {
   ToolDetailsContext,
   useToolDetails,
@@ -542,4 +543,152 @@ it('returns a stable empty notes array while no details are loaded', () => {
   render(<Probe />);
   expect(seen).toHaveLength(2);
   expect(seen[0]).toBe(seen[1]);
+});
+
+it('batches several expanded cards during replay into one request while keeping collapsed cards lazy', async () => {
+  const get = vi.fn();
+  const getBatch = vi.fn().mockResolvedValue({
+    items: {
+      'item-read': {
+        status: 'available',
+        details: {
+          input: { file_path: 'README.md' },
+          inputStatus: 'available',
+          output: 'readme body',
+          error: null,
+          truncated: false,
+          resultStatus: 'available',
+          mediaOmitted: false,
+        },
+      },
+      'item-shell': {
+        status: 'available',
+        details: {
+          input: { command: 'exit 7' },
+          inputStatus: 'available',
+          output: 'shell failure text',
+          error: 'shell failure text',
+          truncated: false,
+          resultStatus: 'available',
+          mediaOmitted: false,
+        },
+      },
+    },
+  });
+  const loader = managedToolDetailsLoader(
+    { get, getBatch, maxBatchItems: 20 },
+    'session-1',
+    'client-1',
+    '[truncated]',
+  );
+
+  await act(async () => {
+    render(
+      <ToolDetailsContext.Provider value={loader}>
+        <ToolLine
+          tool={tool({
+            callId: 'turn:item-read',
+            toolName: 'read_file',
+            status: 'completed',
+          })}
+          forceExpanded
+        />
+        <ToolLine
+          tool={tool({
+            callId: 'turn:item-shell',
+            toolName: 'run_shell_command',
+            status: 'failed',
+          })}
+          forceExpanded
+        />
+        <ToolLine
+          tool={tool({
+            callId: 'turn:item-collapsed',
+            toolName: 'mcp_0123456789abcdef',
+            status: 'completed',
+          })}
+        />
+      </ToolDetailsContext.Provider>,
+    );
+  });
+
+  expect(getBatch).toHaveBeenCalledTimes(1);
+  expect(getBatch).toHaveBeenCalledWith(
+    'session-1',
+    ['item-read', 'item-shell'],
+    expect.objectContaining({ clientId: 'client-1' }),
+  );
+  expect(get).not.toHaveBeenCalled();
+  expect(container.textContent).toContain('readme body');
+  expect(container.textContent).toContain('shell failure text');
+});
+
+it('renders cards via single-item fallback when the batch endpoint marks an entry limit_exceeded', async () => {
+  const get = vi.fn().mockResolvedValue({
+    input: { command: 'cat big.log' },
+    inputStatus: 'available',
+    output: 'recovered via single get',
+    error: null,
+    truncated: false,
+    resultStatus: 'available',
+    mediaOmitted: false,
+  });
+  const getBatch = vi.fn().mockResolvedValue({
+    items: {
+      'item-first': {
+        status: 'available',
+        details: {
+          input: { file_path: 'README.md' },
+          inputStatus: 'available',
+          output: 'batch first body',
+          error: null,
+          truncated: false,
+          resultStatus: 'available',
+          mediaOmitted: false,
+        },
+      },
+      'item-tail': {
+        status: 'limit_exceeded',
+      },
+    },
+  });
+  const loader = managedToolDetailsLoader(
+    { get, getBatch, maxBatchItems: 20 },
+    'session-1',
+    'client-1',
+    '[truncated]',
+  );
+
+  await act(async () => {
+    render(
+      <ToolDetailsContext.Provider value={loader}>
+        <ToolLine
+          tool={tool({
+            callId: 'turn:item-first',
+            toolName: 'read_file',
+            status: 'completed',
+          })}
+          forceExpanded
+        />
+        <ToolLine
+          tool={tool({
+            callId: 'turn:item-tail',
+            toolName: 'run_shell_command',
+            status: 'completed',
+          })}
+          forceExpanded
+        />
+      </ToolDetailsContext.Provider>,
+    );
+  });
+
+  expect(getBatch).toHaveBeenCalledTimes(1);
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(get).toHaveBeenCalledWith(
+    'session-1',
+    'item-tail',
+    expect.objectContaining({ clientId: 'client-1' }),
+  );
+  expect(container.textContent).toContain('batch first body');
+  expect(container.textContent).toContain('recovered via single get');
 });

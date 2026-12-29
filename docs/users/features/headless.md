@@ -234,12 +234,12 @@ Output (streaming as events occur):
 
 #### Terminal Reasons (`terminal_reason`)
 
-JSON and stream-JSON `result` messages include an optional `terminal_reason` string identifying why the turn ended. It is absent on results from older CLIs and on exit paths that do not emit a `result` message; callers should tolerate missing or unfamiliar values.
+JSON and stream-JSON `result` messages include an optional `terminal_reason` string identifying why the turn ended. It can be absent, for example on results from older CLIs; callers should tolerate missing or unfamiliar values.
 
-- **Non-error completions (`is_error: false`):** `completed`, `max_tokens`, `model_refusal`, `hook_stopped`, `tool_ended_turn`, `session_token_limit`, `user_prompt_blocked`
-- **Error terminations (`is_error: true`):** `loop_detected`, `prompt_too_long`, `api_error`, `budget_exceeded`, `cancelled`, `structured_output_missing`, `execution_error`
+- **Non-error completions (`is_error: false`):** `completed`, `model_refusal`, `hook_stopped`, `tool_ended_turn`, `session_token_limit`, `user_prompt_blocked`
+- **Error terminations (`is_error: true`):** `max_tokens`, `max_turns`, `loop_detected`, `prompt_too_long`, `api_error`, `budget_exceeded`, `cancelled`, `structured_output_missing`, `execution_error`
 
-Note that `max_tokens` and `model_refusal` do not set `is_error: true` — inspect `terminal_reason` to distinguish a truncated or content-filtered response from a normal `completed` turn.
+For one-shot runs, an unrecovered output limit on the final foreground answer sets `terminal_reason` to `max_tokens` and `is_error` to `true`. A content-filtered response uses `model_refusal` and keeps `is_error` set to `false`.
 
 When combined with `--include-partial-messages`, additional stream events are emitted in real-time (message_start, content_block_delta, etc.) for real-time UI updates.
 
@@ -254,6 +254,30 @@ session, JSONL event, tool input, or partial message.
 ```bash
 qwen -p "Write a Python script" --output-format stream-json --include-partial-messages
 ```
+
+### The last message is the result
+
+Once a one-shot run has started, its JSON or stream-JSON output ends with its `result`, also when the run does not finish. Errors during startup, such as an invalid setting, are only on stderr. The turn limit has the subtype `error_max_turns`; an exceeded run budget and an interruption (Ctrl-C or SIGTERM) have `error_during_execution`. The reason is also on stderr, and the [exit code](../support/troubleshooting.md#exit-codes) tells these endings apart.
+
+Read the output to the end, because a `result` can also appear earlier: for a subagent that failed or, in stream-JSON output, for a message that a `SessionStart` hook put before the prompt. Only the last one is the result of the run. A signal that arrives after it was written, while the run waits for [memory work](#managed-memory-completion), changes only the exit code.
+
+If the model returned no text at all, the run says so on stderr. The exit code stays `0`, because the work may have been done with tools.
+
+### Truncated responses
+
+A one-shot headless run exits with code `1` if its final answer is cut off
+by the model’s output token limit and automatic recovery does not complete
+the answer. In text mode, the CLI reports
+`Response truncated due to token limits.` on stderr. Any partial answer
+from the final foreground turn goes to stdout. With `--json-schema`,
+stdout stays empty in text mode. JSON and stream-JSON report the same
+message in a terminal `result` with `is_error: true` and
+`subtype: error_during_execution`. A successfully recovered answer exits
+with code `0`.
+
+In a reusable stream-JSON session, truncation emits one error result for the
+affected user request or resumed turn. The session can still process the next
+input message.
 
 ### Managed Memory Completion
 

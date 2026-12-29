@@ -678,13 +678,13 @@ describe('usage-stats route SWR duration, trust invalidation, and background cac
   it('serves a settled snapshot immediately during SWR and refreshes once in the background', async () => {
     vi.useFakeTimers();
     try {
-      const baseTime = new Date('2026-12-14T12:00:00Z').getTime();
+      const baseTime = new Date('2026-12-14T12:00:00').getTime();
       vi.setSystemTime(baseTime);
       let loads = 0;
       let resolveRefresh: (r: UsageDashboardSources) => void = () => {};
       const app = mount({
         cacheTtlMs: 1_000,
-        staleWhileRevalidateMs: 10_000,
+        staleWhileRevalidateMs: 600_000,
         loadSources: () => {
           loads++;
           if (loads === 1) {
@@ -714,6 +714,18 @@ describe('usage-stats route SWR duration, trust invalidation, and background cac
       expect(r3.body.summary.totalTokens).toBe(10);
       expect(loads).toBe(2);
 
+      // A new range or date rebuilds the dashboard, not the underlying sources.
+      vi.setSystemTime(baseTime + 6 * 60_000);
+      const rebuiltAt = new Date().toISOString();
+      for (const query of ['range=week', 'date=yesterday']) {
+        const rebuilt = await request(app).get(`/usage/dashboard?${query}`);
+        expect(rebuilt.body.generatedAt).toBe(rebuiltAt);
+        expect(rebuilt.body.serverTime).toBe(rebuiltAt);
+        expect(rebuilt.body.dataAsOf).toBe(new Date(baseTime).toISOString());
+      }
+      expect(r2.body.dataAsOf).toBe(new Date(baseTime).toISOString());
+      expect(loads).toBe(2);
+
       // Once background refresh settles, subsequent reads see the new totals.
       resolveRefresh({
         records: [makeRec(baseTime, 99)],
@@ -724,6 +736,7 @@ describe('usage-stats route SWR duration, trust invalidation, and background cac
       const r4 = await request(app).get('/usage/dashboard?range=today');
       expect(r4.status).toBe(200);
       expect(r4.body.summary.totalTokens).toBe(99);
+      expect(r4.body.dataAsOf).toBe(rebuiltAt);
       expect(loads).toBe(2);
     } finally {
       vi.useRealTimers();

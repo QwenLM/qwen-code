@@ -209,7 +209,14 @@
 
 .actionSlot {
   display: flex;
-  justify-content: flex-end;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.actionSlot > * {
+  margin-inline-start: 0;
 }
 
 @media (pointer: coarse), (max-width: 639px) {

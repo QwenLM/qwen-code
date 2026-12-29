@@ -29,6 +29,7 @@ import {
   createConversationSearchSnippet,
   type ConversationSearchMatch,
 } from '../../utils/conversation-search-snippet.js';
+import { stripReplyQuotesForPreview } from '../../utils/reply-quote.js';
 import {
   HistoricalTranscriptPageTooLargeError,
   HistoricalTranscriptWindowFullError,
@@ -1243,7 +1244,10 @@ export function createDaemonTurnNavigationStore(
           ? ids.includes(targetRecordId)
             ? { snippet: '', matchStart: 0, matchEnd: 0 }
             : undefined
-          : createConversationSearchSnippet(text, query);
+          : createConversationSearchSnippet(
+              block.kind === 'user' ? stripReplyQuotesForPreview(text) : text,
+              query,
+            );
         if (match && messageTurn && recordId !== lastMatchedRecordId) {
           lastMatchedRecordId = recordId;
           result.matchCount += 1;

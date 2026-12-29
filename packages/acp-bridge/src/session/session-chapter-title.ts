@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { SessionChapterTitleParams } from '@qwen-code/acp-protocol/child/families/generation.js';
 import { SessionNotFoundError } from '../bridgeErrors.js';
 import type { AcpSessionBridge } from '../bridgeTypes.js';
 import { SERVE_CONTROL_EXT_METHODS } from '../status.js';
@@ -22,8 +23,8 @@ export function createSessionChapterTitleHandler<
   beginSideRequest: (entry: Entry) => () => void;
   requestSessionStatus: (
     sessionId: string,
-    method: string,
-    params: Record<string, unknown>,
+    method: typeof SERVE_CONTROL_EXT_METHODS.sessionChapterTitle,
+    params: Omit<SessionChapterTitleParams, 'sessionId'>,
     timeoutMs: number,
   ) => Promise<{ title: string | null }>;
 }): NonNullable<AcpSessionBridge['generateSessionChapterTitle']> {

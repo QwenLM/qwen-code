@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import { getMemoryBaseDir } from '@qwen-code/qwen-code-core/memory/paths.js';
 import {
   getProjectKey,
+  isSubpath,
   realpathNearestExisting,
 } from '@qwen-code/qwen-code-core/utils/paths.js';
 import {
@@ -132,10 +133,12 @@ export interface WorkspaceGenerationGuard {
   readonly closed: boolean;
   assertOpen(): void;
   close(): void;
+  onClose?(listener: () => void): () => void;
 }
 
 export function createWorkspaceGenerationGuard(): WorkspaceGenerationGuard {
   let closed = false;
+  const listeners = new Set<() => void>();
   return {
     id: randomUUID(),
     get closed() {
@@ -145,7 +148,26 @@ export function createWorkspaceGenerationGuard(): WorkspaceGenerationGuard {
       if (closed) throw new WorkspaceGenerationClosedError();
     },
     close() {
+      if (closed) return;
       closed = true;
+      for (const listener of listeners) {
+        try {
+          listener();
+        } catch {
+          // Guard listeners must not interrupt workspace teardown.
+        }
+      }
+      listeners.clear();
+    },
+    onClose(listener) {
+      if (closed) {
+        listener();
+        return () => {};
+      }
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
     },
   };
 }
@@ -204,6 +226,30 @@ export interface WorkspaceSessionOwnerIndex {
   isWorkspaceUnavailable(workspaceCwd: string): boolean;
   removeWorkspace(workspaceCwd: string): void;
   handleBridgeSessionLifecycle(event: WorkspaceSessionLifecycleEvent): void;
+}
+
+export function resolveSessionAccess(
+  registry: WorkspaceRegistry | undefined,
+  source: string,
+  directory: string,
+): { root: string; generation?: string } | undefined {
+  const caller = registry?.getByWorkspaceCwd(source);
+  if (!registry || !caller?.trusted || caller.generationGuard?.closed) return;
+  const owner = registry
+    .listAllEntries()
+    .filter((entry) => isSubpath(entry.workspaceCwd, directory))
+    .sort((a, b) => b.workspaceCwd.length - a.workspaceCwd.length)[0];
+  if (!owner) return { root: directory };
+  const guard = owner.current?.guard;
+  if (
+    owner.internal ||
+    owner.state !== 'active' ||
+    !owner.current?.runtime.trusted ||
+    !guard?.id ||
+    guard.closed
+  )
+    return;
+  return { root: owner.workspaceCwd, generation: guard.id };
 }
 
 export interface WorkspaceRegistry {

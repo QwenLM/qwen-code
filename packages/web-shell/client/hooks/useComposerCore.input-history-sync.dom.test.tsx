@@ -14,6 +14,7 @@ import { I18nProvider } from '../i18n';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { TOUCH_COMPOSER_QUERY } from './useIsTouchComposer';
 import { createFakeIndexedDB } from '../test/fake-indexeddb';
+import { createInputAnnotationsFromComposerTags } from '../utils/composerTag';
 import { publishSidechannelRemotePrompt } from '../daemon/remotePromptSidechannel';
 import type {
   DaemonInputHistoryResult,
@@ -228,6 +229,52 @@ describe('useComposerCore cross-device input history sync', () => {
     await act(async () => latest!.searchState.openHistorySearch());
     expect(latest!.searchState.searchMatches).toEqual([]);
   });
+
+  it.each(['tag', 'restored range'])(
+    'keeps only the question across remote revisions after a table send with a %s',
+    async (mode) => {
+      const onSubmit = vi.fn();
+      let revision = 0;
+      const loadInputHistory = vi.fn(async () => ({
+        notModified: false,
+        kind: 'prompt',
+        entries: [],
+        revision: `rev${++revision}`,
+      }));
+      currentWorkspace = {
+        workspaceCwd: '/repo/primary',
+        capabilities: { features: ['workspace_input_history'] },
+        actions: { loadInputHistory },
+        client: makeFakeClient(),
+      };
+      await mount({ onSubmit });
+      const tag = {
+        id: 'table-selection:a',
+        kind: 'table-selection',
+        serialized: 'PREVIEW',
+      };
+      const text = 'PREVIEW\n\ncompare';
+      act(() => {
+        if (mode === 'tag') {
+          latest!.handle.setText('compare');
+          latest!.handle.addTags([tag]);
+        } else {
+          latest!.handle.setText(text);
+          latest!.handle.restoreInputAnnotations?.(
+            createInputAnnotationsFromComposerTags(text, [tag]),
+          );
+        }
+      });
+      await act(async () => latest!.submitText());
+      expect(onSubmit.mock.calls[0][0]).toBe(text);
+      for (let i = 0; i < 3; i++) {
+        await act(async () => latest!.searchState.openHistorySearch());
+        expect(latest!.searchState.searchMatches).toEqual(['compare']);
+        act(() => latest!.searchState.closeSearch(true));
+      }
+      expect(loadInputHistory).toHaveBeenCalledTimes(4);
+    },
+  );
 
   it('stashes a shell-mode draft into shell history before editing a command', async () => {
     const recordInputHistory = vi.fn().mockResolvedValue(undefined);

@@ -32,6 +32,7 @@ import {
 } from '@qwen-code/settings/config/settings.js';
 import * as path from 'node:path';
 import type { DaemonWorkspaceService } from './workspace-service/types.js';
+import * as generatedUi from './server/lazy-generated-ui.js';
 import { createWorkspaceRegistry } from './workspace-registry.js';
 import type {
   ServeSessionHooksStatus,
@@ -727,6 +728,46 @@ describe('createServeApp', () => {
       expect(res.body.code).toBe('token_required');
       expect(bridge.setToolEnabledCalls).toHaveLength(0);
     });
+
+    it.each(['/workspace', '/workspaces/primary'])(
+      'notifies policy watchers only on successful tool changes via %s',
+      async (prefix) => {
+        const notifier = generatedUi.createGeneratedUiPolicyNotifier();
+        const onChange = vi.fn();
+        notifier.subscribe(onChange);
+        vi.spyOn(
+          generatedUi,
+          'createGeneratedUiPolicyNotifier',
+        ).mockReturnValueOnce(notifier);
+        const bridge = fakeBridge();
+        const workspaceRegistry = createWorkspaceRegistry([
+          makeWorkspaceRuntimeForTest({
+            workspaceId: 'primary',
+            workspaceCwd: WS_BOUND,
+            primary: true,
+            bridge,
+            workspaceService: {
+              setWorkspaceToolEnabled: vi
+                .fn()
+                .mockResolvedValue({ toolName: 'Bash', enabled: false }),
+            } as unknown as DaemonWorkspaceService,
+          }),
+        ]);
+        const app = createServeApp(tokenOpts, undefined, {
+          bridge,
+          workspaceRegistry,
+          persistDisabledTools: async () => {},
+        });
+        const post = (enabled: unknown) =>
+          auth(request(app).post(`${prefix}/tools/Bash/enable`)).send({
+            enabled,
+          });
+        await post('no').expect(400);
+        expect(onChange).not.toHaveBeenCalled();
+        await post(false).expect(200);
+        expect(onChange).toHaveBeenCalledTimes(1);
+      },
+    );
 
     it('200 with the typed result on success (disable)', async () => {
       const bridge = fakeBridge();

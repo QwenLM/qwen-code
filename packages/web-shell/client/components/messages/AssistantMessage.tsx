@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { Markdown } from './Markdown';
 import { SelectionCopyMenu } from './SelectionCopyMenu';
+import type { ReplyQuote } from '../../utils/reply-quote';
 import { ThinkingBody, useThinkingBodyRewrite } from './ThinkingBody';
 import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
 import { TurnSources } from '../sources/TurnSources';
@@ -90,6 +91,7 @@ export interface AssistantMessageProps {
   onSourceOpen?: (source: WebShellSource) => void;
   displayContent?: string;
   copySource?: RefObject<HTMLDivElement | null>;
+  onQuoteReply?: (quote: ReplyQuote) => void;
 }
 
 export const AssistantMessage = memo(function AssistantMessage({
@@ -116,6 +118,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   onSourceOpen,
   displayContent = content,
   copySource,
+  onQuoteReply,
 }: AssistantMessageProps) {
   const { t } = useI18n();
   const renderMode = useTranscriptRenderMode();
@@ -272,6 +275,9 @@ export const AssistantMessage = memo(function AssistantMessage({
             className={styles.contentBody}
             content={displayContent}
             enabled={renderMode === 'interactive' && !isStreaming}
+            messageId={messageId}
+            recordId={sourceRecordIds?.[0]}
+            onQuote={onQuoteReply}
           >
             <Markdown
               content={displayContent}

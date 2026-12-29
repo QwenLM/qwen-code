@@ -98,9 +98,17 @@ async function runRuntimeWorker(args: string[]): Promise<void> {
   const { runManagedRuntimeAttestationWorker } = await import(
     './managed-runtime-attestation-worker.js'
   );
-  const runtimeOptions = options.passthroughEnv
-    ? { passthroughEnv: options.passthroughEnv }
-    : undefined;
+  const runtimeOptions =
+    options.publicationPort !== undefined || options.passthroughEnv
+      ? {
+          ...(options.publicationPort === undefined
+            ? {}
+            : { publicationPort: options.publicationPort }),
+          ...(options.passthroughEnv
+            ? { passthroughEnv: options.passthroughEnv }
+            : {}),
+        }
+      : undefined;
   if (options.standby) {
     await runManagedRuntimeAttestationWorker(undefined, undefined, {
       standby: true,

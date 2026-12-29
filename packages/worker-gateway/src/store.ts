@@ -42,6 +42,11 @@ export interface GatewayStore {
   // Pairing sessions & enrollment tokens
   insertPairing(record: PairingSessionRecord): void;
   countActivePendingPairings(now: number): number;
+  findOwnedPairing(
+    tenantId: string,
+    actorId: string,
+    pairingId: string,
+  ): PairingSessionRecord | null;
   findPairingByDeviceCodeHash(hash: string): PairingSessionRecord | null;
   findPendingPairingByUserCodeHash(
     userCodeHash: string,
@@ -128,6 +133,10 @@ export interface GatewayStore {
   listWorkspacesByOwner(
     tenantId: string,
     actorId: string,
+  ): PersonalWorkspaceRecord[];
+  listWorkspacesByNode(
+    tenantId: string,
+    nodeId: string,
   ): PersonalWorkspaceRecord[];
 
   // Runtime leases
@@ -466,6 +475,20 @@ export class SqliteGatewayStore implements GatewayStore {
     return row ? num(row, 'cnt') : 0;
   }
 
+  findOwnedPairing(
+    tenantId: string,
+    actorId: string,
+    pairingId: string,
+  ): PairingSessionRecord | null {
+    const row = this.#db
+      .prepare(
+        `SELECT * FROM pairing_sessions
+         WHERE tenant_id = ? AND actor_id = ? AND pairing_id = ?`,
+      )
+      .get(tenantId, actorId, pairingId);
+    return row ? mapPairingRow(row) : null;
+  }
+
   findPairingByDeviceCodeHash(hash: string): PairingSessionRecord | null {
     const row = this.#db
       .prepare('SELECT * FROM pairing_sessions WHERE device_code_hash = ?')
@@ -582,8 +605,18 @@ export class SqliteGatewayStore implements GatewayStore {
       .prepare(
         `DELETE FROM pairing_sessions
          WHERE pairing_id IN (
-           SELECT pairing_id FROM pairing_sessions
-           WHERE state IN ('CONSUMED', 'DENIED', 'EXPIRED') AND updated_at <= ?
+           SELECT p.pairing_id FROM pairing_sessions AS p
+           LEFT JOIN worker_nodes AS n
+             ON n.tenant_id = p.tenant_id AND n.node_id = p.node_id
+           WHERE p.updated_at <= ?
+             AND (
+               p.state IN ('DENIED', 'EXPIRED')
+               OR (
+                 p.state = 'CONSUMED'
+                 AND (n.status IS NULL OR n.status <> 'ACTIVE')
+               )
+             )
+           ORDER BY p.updated_at ASC
            LIMIT ?
          )`,
       )
@@ -921,6 +954,20 @@ export class SqliteGatewayStore implements GatewayStore {
          ORDER BY created_at DESC`,
       )
       .all(tenantId, actorId);
+    return rows.map(mapWorkspaceRow);
+  }
+
+  listWorkspacesByNode(
+    tenantId: string,
+    nodeId: string,
+  ): PersonalWorkspaceRecord[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT * FROM personal_workspaces
+         WHERE tenant_id = ? AND node_id = ?
+         ORDER BY created_at DESC`,
+      )
+      .all(tenantId, nodeId);
     return rows.map(mapWorkspaceRow);
   }
 

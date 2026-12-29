@@ -163,6 +163,9 @@ both tracks side by side, pass `--managed-only` together with `--managed`:
 qwen serve --managed --managed-only --open
 ```
 
+- **Path selection**: `--workspace` rejects leading or trailing whitespace and paths where collapsing `..` across a symlink would select a different directory. Spaces inside a quoted path such as `--workspace "/projects/my repo"` are fine.
+- **In-place updates**: Before stopping the running service, the launcher rechecks all explicit directories. If a directory has moved, restore it and retry the update or start manually with the new path.
+- **Reuse**: Repeating the same canonical path with `--workspace` reuses its CLI registration in the same local catalog. An independently created Web Shell workspace can have its own ID for the same directory.
 - **When to use it**: Recommended when you want a single-track Managed-only
   WebShell with lower memory footprint, no legacy `WorkspaceRegistry`, no legacy
   ACP bridge, and no `~/.qwen/projects` JSONL scanning.
@@ -177,19 +180,20 @@ qwen serve --managed --managed-only --open
   - Keeps `qwen daemon` discovery and health/status probe compatibility
     (`/health`, `/daemon/status`, and `managedLocal.managedOnly: true` in the
     discovery record).
-- **Supported flags**: `--managed`, `--managed-only`, `--managed-data-dir`,
+- **Existing projects**: `qwen serve --managed --managed-only --workspace /repo/a --workspace /repo/b` registers or reuses each existing absolute directory alongside the default Workspace. Repeating a path is safe. Do not nest directories or specify a symlink. Admission failure stops startup; earlier registrations may persist. Omitting `--workspace` does not import the launch directory. No session history is migrated. Channels without `cwd` still use the default Workspace. For background use, run `qwen daemon start --managed --managed-only --workspace /repo/a --workspace /repo/b`. The daemon keeps the caller's working directory. `qwen daemon restart` replays only recorded explicit directories, never the internal storage root from older records. If the final preflight finds a missing or redirected path, the running daemon stays up. Keep directories unchanged until restart finishes; preflight does not lock them.
+- **Supported flags**: `--managed`, `--managed-only`, `--workspace`, `--managed-data-dir`,
   `--managed-approval-mode`, `--managed-db-url`, `--managed-db-username`,
   `--managed-db-password`, `--managed-db-password-file`, `--channel`, `--port`,
   `--hostname`, `--tls-cert`, `--tls-key`,
   `--allow-origin`, `--token`, `--require-auth`, `--web`, `--open`,
   `--no-open`, `--open-with-auth`, `--no-open-with-auth`, `--token-qr`, and
   `--no-token-qr`. Passing `--managed-only` without `--managed` fails
-  immediately, and legacy Local Daemon flags (`--workspace`,
-  `--conversations-dir`, `--openai-logging-dir`, `--max-sessions`,
+  immediately, and legacy Local Daemon flags (`--conversations-dir`,
+  `--openai-logging-dir`, `--max-sessions`,
   `--event-ring-*`, `--memory-budget-mb`, `--rate-limit*`, etc.) are rejected
   fail-closed because no legacy Local Daemon is started.
 
-This one command starts both the ordinary daemon and Managed Agent. The same
+In contrast, `qwen serve --managed` starts both the ordinary daemon and Managed Agent. The same
 WebShell lists ordinary and Managed workspaces and sessions together under Workspaces, with a Managed label on Managed workspaces and no execution-mode tabs. New session follows the selected workspace or conversation. Local sessions use
 the configured `--workspace` directories (or launch directory when omitted), while Managed sessions use their
 application-created Workspaces or explicitly imported local projects. Both use
@@ -369,7 +373,7 @@ through the existing idempotent Workspace API. To use an existing local project,
 open **Workspace → Choose existing directory**, browse or enter its absolute
 path, then add the folder. The service grants OWNER access and keeps existing files in place. New tasks start in the selected project. New imports are shared external directories: independent local installations can import the same project without transferring its parent or replacing an existing global storage marker. The parent remains the shared navigation and worktree-layout boundary within each installation. You can also create an empty Workspace.
 
-The launch directory (or any `--workspace` directories passed on the command
+In dual-track mode, the launch directory (or any `--workspace` directories passed on the command
 line) remains available to Local sessions only and is not imported into Managed
 storage automatically unless `--channel` binds a channel to that directory;
 otherwise select local projects for Managed explicitly in the UI.

@@ -601,6 +601,11 @@ describe('Hosted tool span correlation and structured metadata', () => {
       async ({ session, harness, commit }) => {
         const hashedName = 'mcp_0123456789abcdef0123456789abcdef';
         const mcpStub = {
+          broker: new HostedWorkspaceBroker(
+            { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+            session.authority.sessionHeader.sessionKey,
+            'mcp-billing',
+          ),
           mountHeld: false,
           ensureReady: vi.fn().mockResolvedValue(undefined),
           refresh: vi.fn().mockResolvedValue(undefined),
