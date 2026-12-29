@@ -53,12 +53,22 @@ interface Layout {
 let layout: Layout;
 let originalMemoryBaseDir: string | undefined;
 
-function makeConfig(overrides: { plansDir?: string } = {}): Config {
+function makeConfig(
+  overrides: { plansDir?: string; validatedSkillRoots?: string[] } = {},
+): Config {
   const workspaceContext = new WorkspaceContext(layout.workspace);
   return {
     getWorkspaceContext: () => workspaceContext,
     getTargetDir: () => layout.workspace,
     getPlansDir: () => overrides.plansDir ?? layout.plansDir,
+    getSkillManager: () => ({
+      getCachedSkills: () =>
+        (overrides.validatedSkillRoots ?? []).map((skillRoot) => ({
+          level: 'user',
+          skillRoot,
+          filePath: path.join(skillRoot, 'SKILL.md'),
+        })),
+    }),
     storage: {
       getProjectTempDir: () => layout.projectTempDir,
       getProjectDir: () => layout.projectDir,
@@ -298,4 +308,63 @@ describe('getFileReadDefaultPermission', () => {
       });
     },
   );
+  describe.skipIf(skipOnWindows)('symlinked user skills', () => {
+    function makeSymlinkedSkill(name: string) {
+      const realSkill = path.join(layout.base, 'dotfiles', name);
+      fs.mkdirSync(path.join(realSkill, 'references'), { recursive: true });
+      fs.writeFileSync(
+        path.join(realSkill, 'SKILL.md'),
+        `---\nname: ${name}\ndescription: demo\n---\nRead references/guide.md\n`,
+        'utf8',
+      );
+      const guide = path.join(realSkill, 'references', 'guide.md');
+      fs.writeFileSync(guide, 'hello\n', 'utf8');
+      const link = path.join(layout.userSkillsDir, name);
+      fs.symlinkSync(realSkill, link, 'dir');
+      return { realSkill, guide, link };
+    }
+
+    it('allows companion files of a discovery-validated symlinked skill', () => {
+      const { guide, link } = makeSymlinkedSkill('demo-skill');
+      const config = makeConfig({ validatedSkillRoots: [link] });
+      expect(
+        getFileReadDefaultPermission(
+          config,
+          path.join(link, 'references', 'guide.md'),
+        ),
+      ).toBe('allow');
+      expect(getFileReadDefaultPermission(config, guide)).toBe('allow');
+    });
+
+    it('asks for a symlinked skill discovery never validated', () => {
+      const { link } = makeSymlinkedSkill('unvalidated-skill');
+      expect(permissionFor(path.join(link, 'references', 'guide.md'))).toBe(
+        'ask',
+      );
+    });
+
+    it('asks for a planted link to a directory with no SKILL.md', () => {
+      const link = path.join(layout.userSkillsDir, 'evil');
+      fs.symlinkSync(layout.secretsDir, link, 'dir');
+      const config = makeConfig({ validatedSkillRoots: [link] });
+      expect(
+        getFileReadDefaultPermission(config, path.join(link, 'credentials')),
+      ).toBe('ask');
+    });
+
+    it('asks when a nested symlink escapes the validated skill', () => {
+      const { realSkill, link } = makeSymlinkedSkill('nested-escape');
+      fs.symlinkSync(
+        layout.secretFile,
+        path.join(realSkill, 'references', 'escape'),
+      );
+      const config = makeConfig({ validatedSkillRoots: [link] });
+      expect(
+        getFileReadDefaultPermission(
+          config,
+          path.join(link, 'references', 'escape'),
+        ),
+      ).toBe('ask');
+    });
+  });
 });

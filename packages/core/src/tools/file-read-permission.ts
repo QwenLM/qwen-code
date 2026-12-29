@@ -4,12 +4,50 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
 import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
 import { isAnyAutoMemPath } from '../memory/paths.js';
 import type { PermissionDecision } from '../permissions/types.js';
+import type { SkillConfig } from '../skills/types.js';
 import { isSubpaths, realpathNearestExisting } from '../utils/paths.js';
+
+/**
+ * Canonical roots of user skills that skill discovery has already validated
+ * (a loaded SKILL.md with the required frontmatter). A user skill is commonly
+ * a top-level symlink into a dotfiles repo, so canonicalizing only the parent
+ * skills dir leaves its companion files outside every allowed root.
+ *
+ * Trust comes from the discovery cache, never from scanning the skills dirs
+ * here: canonicalizing every top-level entry would let a planted
+ * `evil -> ~/.aws` widen the roots (#8635). The SKILL.md re-check at the
+ * canonical target keeps a stale cache entry from trusting a link that was
+ * retargeted after discovery. A nested symlink inside the skill still
+ * resolves outside this root and stays gated.
+ */
+export function getValidatedUserSkillRoots(config: Config): string[] {
+  let skills: SkillConfig[];
+  try {
+    skills = config.getSkillManager?.()?.getCachedSkills?.('user') ?? [];
+  } catch {
+    return [];
+  }
+  const roots = new Set<string>();
+  for (const skill of skills) {
+    if (skill.level !== 'user') continue;
+    const skillRoot = skill.skillRoot ?? path.dirname(skill.filePath);
+    if (!skillRoot || !path.isAbsolute(skillRoot)) continue;
+    const canonical = realpathNearestExisting(path.resolve(skillRoot));
+    try {
+      if (!fs.statSync(path.join(canonical, 'SKILL.md')).isFile()) continue;
+    } catch {
+      continue;
+    }
+    roots.add(canonical);
+  }
+  return [...roots];
+}
 
 export function getFileReadDefaultPermission(
   config: Config,
@@ -38,6 +76,7 @@ export function getFileReadDefaultPermission(
     path.join(config.storage.getProjectDir(), 'subagents'),
     Storage.getGlobalTempDir(),
     ...config.storage.getUserSkillsDirs(),
+    ...getValidatedUserSkillRoots(config),
     Storage.getUserExtensionsDir(),
     // Approved plans are persisted here (default ~/.qwen/plans, outside
     // the workspace) and after approval nothing re-injects the plan text,
