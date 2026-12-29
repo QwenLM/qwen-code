@@ -14,6 +14,7 @@ import type {
   STATUS_SCHEMA_VERSION,
   ServeStatusCell,
 } from './context-status.js';
+import { isMcpEndpointId } from '../mcp-endpoint.js';
 
 /**
  * A refusal has its reason in `data.errorKind` and, except for an MCP App, the
@@ -452,7 +453,7 @@ export interface WorkspaceMcpManageResult {
   serverName: string;
   action: McpManageAction;
   ok: true;
-  /** Absent for `authenticate`. */
+  /** Scoped Clear reports saved grant changes here. Absent for `authenticate`. */
   changed?: boolean;
   /** For the user, from `authenticate`. */
   messages?: string[];
@@ -470,6 +471,20 @@ export interface WorkspaceMcpManageResult {
    * saved login. Null when the other children have nothing to do.
    */
   oauthEndpointId?: string | null;
+}
+
+export function toPublicWorkspaceMcpManageResult(
+  result: WorkspaceMcpManageResult,
+): Omit<WorkspaceMcpManageResult, 'oauthAttemptId' | 'oauthEndpointId'> {
+  const {
+    oauthAttemptId: _oauthAttemptId,
+    oauthEndpointId,
+    ...response
+  } = result;
+  if (response.action === 'clear-auth' && isMcpEndpointId(oauthEndpointId)) {
+    response.changed = true;
+  }
+  return response;
 }
 
 /** Available only to the private daemon parent that started the attempt. */

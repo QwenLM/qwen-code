@@ -78,6 +78,7 @@ async function makeTempWorkspace(): Promise<{
 
 function fakeSessionConfig(options: {
   cwd: string;
+  admissionRoot?: string;
   servers: Record<string, MCPServerConfig>;
   statuses?: Record<string, MCPServerStatus>;
   disabledNames?: Set<string>;
@@ -101,6 +102,7 @@ function fakeSessionConfig(options: {
         : undefined,
   };
   return {
+    getSessionArtifactProjectRoot: () => options.admissionRoot,
     getTargetDir: () => options.cwd,
     getWorkingDir: () => options.cwd,
     getBlockedMcpServers: () => blocked,
@@ -683,16 +685,27 @@ describe('workspace MCP control handlers', () => {
     ).toBe(false);
   });
 
-  it('reconnects the endpoint selected for workspace status across matching sessions', async () => {
-    const { workspaceCwd, userSettingsPath, workspaceSettingsPath } =
+  it('reconnects the endpoint selected for workspace status across owned sessions and restored worktrees', async () => {
+    const { root, workspaceCwd, userSettingsPath, workspaceSettingsPath } =
       await makeTempWorkspace();
+    const projectSubdirectory = path.join(workspaceCwd, 'docs');
+    const restoredCwd = path.join(
+      workspaceCwd,
+      '.qwen',
+      'worktrees',
+      'restored',
+    );
+    const workspaceAlias = path.join(root, 'workspace-link');
+    await symlink(workspaceCwd, workspaceAlias, 'junction');
     const peerStatus = { docs: MCPServerStatus.CONNECTED };
     const sessions = new Map(
       ['docs-a', 'docs-b', 'docs-a-other-session', 'docs-a-project'].map(
         (sessionId) => [
           sessionId,
           fakeSessionConfig({
-            cwd: workspaceCwd,
+            cwd: sessionId === 'docs-a-project' ? restoredCwd : workspaceCwd,
+            admissionRoot:
+              sessionId === 'docs-a-project' ? projectSubdirectory : undefined,
             statuses:
               sessionId === 'docs-a-other-session' ? peerStatus : undefined,
             clientKey: {
@@ -723,6 +736,7 @@ describe('workspace MCP control handlers', () => {
       getActiveSessionIds: () => [...sessions.keys()],
       getSessionConfig: (sessionId) => sessions.get(sessionId),
       isTrustedParent: () => true,
+      boundWorkspaceCwd: workspaceCwd,
       reconnectMcp,
       toggleMcp: vi.fn(async () => ({ ok: true })),
       reloadMcp: vi.fn(async () => ({ ok: true })),
@@ -763,7 +777,8 @@ describe('workspace MCP control handlers', () => {
       emitSessionMcpChanged.mockClear();
     }
 
-    const endpointId = mcpEndpointId({ url: 'https://docs-b.example/sse' });
+    const endpointId = mcpEndpointId({ url: 'https://docs-a.example/sse' });
+    peerStatus.docs = MCPServerStatus.CONNECTED;
     await expect(
       handleWorkspaceMcpRestart(
         { ...params, entryIndex: 'endpoint', endpointId },
@@ -773,13 +788,20 @@ describe('workspace MCP control handlers', () => {
       restarted: true,
       restartEndpointId: endpointId,
     });
-    expect(reconnectMcp.mock.calls).toEqual([['docs-b', 'docs']]);
+    expect(reconnectMcp.mock.calls).toEqual([
+      ['docs-a', 'docs'],
+      ['docs-a-project', 'docs'],
+    ]);
     reconnectMcp.mockClear();
 
-    peerStatus.docs = MCPServerStatus.CONNECTED;
-    for (const entryIndex of [undefined, '*']) {
+    for (const [cwd, entryIndex] of [
+      [workspaceCwd, undefined],
+      [workspaceCwd, '*'],
+      [workspaceAlias, 0],
+      [undefined, undefined],
+    ] as const) {
       const restart = handleWorkspaceMcpRestart(
-        { ...params, entryIndex, includePrivateEndpoint: true },
+        { serverName: 'docs', cwd, entryIndex, includePrivateEndpoint: true },
         host,
       );
       await expect(restart).resolves.toMatchObject({ restarted: true });
@@ -792,6 +814,11 @@ describe('workspace MCP control handlers', () => {
       ]);
       reconnectMcp.mockClear();
     }
+
+    await expect(
+      handleWorkspaceMcpRestart({ ...params, cwd: projectSubdirectory }, host),
+    ).rejects.toMatchObject({ code: -32602 });
+    expect(reconnectMcp).not.toHaveBeenCalled();
   });
 
   it('does not leak workspace-scoped reload or restart to sessions in another cwd', async () => {
@@ -808,6 +835,7 @@ describe('workspace MCP control handlers', () => {
     const host: WorkspaceMcpControlHost = {
       getActiveSessionIds: () => ['sA'],
       getSessionConfig: () => cfgA,
+      boundWorkspaceCwd: wsA.workspaceCwd,
       reconnectMcp,
       toggleMcp: vi.fn(async () => ({ ok: true })),
       reloadMcp,

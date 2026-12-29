@@ -2015,6 +2015,7 @@ describe('ACP child session sharding (single-factory)', () => {
       } else {
         const result = await manage;
         expect(result).not.toHaveProperty('oauthEndpointId');
+        expect(result.changed).toBe(changed || expectChange);
         expect(result.messages).toEqual(
           (changed || endpointId !== undefined) && endpointId !== null
             ? [expect.stringContaining('Other sessions may still be connected')]

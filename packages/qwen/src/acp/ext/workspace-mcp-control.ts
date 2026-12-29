@@ -74,6 +74,8 @@ export interface WorkspaceMcpControlHost {
   getActiveSessionIds(): readonly string[];
   getSessionConfig(sessionId: string): Config | undefined;
   isTrustedParent?: () => boolean;
+  /** The workspace the authenticated daemon parent launched this child for. */
+  readonly boundWorkspaceCwd?: string;
   defaultCwd?: () => string;
   reconnectMcp(sessionId: string, serverName: string): Promise<unknown>;
   toggleMcp(
@@ -524,11 +526,24 @@ interface LiveSessionTarget {
 function resolveTargetWorkspaceCwd(
   params: Record<string, unknown>,
   host: WorkspaceMcpControlHost,
+  boundWorkspaceCwd?: string,
 ): string {
   const requested =
     typeof params['cwd'] === 'string' && params['cwd'].trim().length > 0
       ? params['cwd'].trim()
       : undefined;
+  if (boundWorkspaceCwd !== undefined) {
+    if (
+      requested &&
+      normalizeCwdKey(requested) !== normalizeCwdKey(boundWorkspaceCwd)
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        'cwd must match the workspace bound to this ACP child',
+      );
+    }
+    return boundWorkspaceCwd;
+  }
   if (requested) return requested;
 
   const distinctRoots = new Map<string, string>();
@@ -563,9 +578,10 @@ function getWorkspaceLiveSessions(
   host: WorkspaceMcpControlHost,
   filterByCwd: boolean,
 ): LiveSessionTarget[] {
-  const normalizedTarget = normalizeCwdKey(workspaceCwd);
-  const all: LiveSessionTarget[] = [];
-  const matching: LiveSessionTarget[] = [];
+  const normalizedTarget = filterByCwd
+    ? normalizeCwdKey(workspaceCwd)
+    : undefined;
+  const sessions: LiveSessionTarget[] = [];
 
   for (const sessionId of host.getActiveSessionIds()) {
     let config: Config | undefined;
@@ -574,18 +590,20 @@ function getWorkspaceLiveSessions(
     } catch {
       continue;
     }
-    if (!config) continue;
-    const entry: LiveSessionTarget = {
+    if (
+      !config ||
+      (normalizedTarget !== undefined &&
+        !servesWorkspace(config, normalizedTarget))
+    ) {
+      continue;
+    }
+    sessions.push({
       sessionId,
       config,
       mcpManager: config.getSessionMcpManager?.(),
-    };
-    all.push(entry);
-    if (servesWorkspace(config, normalizedTarget)) matching.push(entry);
+    });
   }
-
-  if (!filterByCwd) return all;
-  return matching;
+  return sessions;
 }
 
 async function listCombinedDaemonMcpServers(
@@ -944,16 +962,23 @@ export async function handleWorkspaceMcpRestart(
     );
   }
 
-  const workspaceCwd = resolveTargetWorkspaceCwd(params, host);
+  const boundWorkspaceCwd = trustedParent ? host.boundWorkspaceCwd : undefined;
+  const workspaceCwd = resolveTargetWorkspaceCwd(
+    params,
+    host,
+    boundWorkspaceCwd,
+  );
   const targeted =
     typeof selector === 'object' ? selector.endpointId : undefined;
   const configured =
     selector === 'configured'
       ? resolveWorkspaceMcpConfig({ cwd: workspaceCwd }, host)
       : undefined;
+  // A restored session can retain a worktree or subdirectory cwd in this child.
   const filterByCwd =
-    Boolean(configured || targeted) ||
-    (typeof params['cwd'] === 'string' && params['cwd'].trim().length > 0);
+    boundWorkspaceCwd === undefined &&
+    (Boolean(configured || targeted) ||
+      (typeof params['cwd'] === 'string' && params['cwd'].trim().length > 0));
   const sessions = getWorkspaceLiveSessions(workspaceCwd, host, filterByCwd);
   const excluded = readMergedExcludedMcpServers(
     workspaceCwd,

@@ -49,6 +49,18 @@ describe('MCP login clear across shards', () => {
   } as const;
   const endpointId = 'a'.repeat(64);
 
+  it('reports a disconnect without a saved grant for unsharded Clear', async () => {
+    const primary = makeTarget('primary', async () => ({}));
+    await expect(
+      finishWorkspaceMcpManage(
+        undefined,
+        primary,
+        { ...response, changed: false, oauthEndpointId: endpointId },
+        1000,
+      ),
+    ).resolves.toEqual(response);
+  });
+
   it.each([
     ['acknowledges', { v: 1, revision: 0, acknowledged: true }, true],
     ['skips', { v: 1, revision: 0, acknowledged: true, skipped: true }, false],
@@ -69,7 +81,7 @@ describe('MCP login clear across shards', () => {
           retireUnacknowledged,
         }),
         primary,
-        { ...response, oauthEndpointId: endpointId },
+        { ...response, changed: false, oauthEndpointId: endpointId },
         1000,
       );
       expect(invokeChannel).toHaveBeenCalledExactlyOnceWith(

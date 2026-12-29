@@ -1306,9 +1306,8 @@ export class QwenAcpServer extends AcpServer {
         getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
         getSessionConfig: (sessionId) =>
           this.manager.get?.(sessionId)?.requireConfig?.(),
-        isTrustedParent: () =>
-          this.options.parentCapability !== undefined &&
-          this.parentState === 'accepted',
+        isTrustedParent,
+        boundWorkspaceCwd: getPrimaryDirectory(),
         reconnectMcp: (sessionId, serverName) =>
           this.manager.reconnectMcp(
             this.getCallContext(sessionId),

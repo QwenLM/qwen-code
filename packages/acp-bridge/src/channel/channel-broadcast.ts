@@ -13,6 +13,7 @@ import {
 import type { WorkspaceChangeParams } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import {
   MCP_OAUTH_CLEAR_PARTIAL_MESSAGE,
+  toPublicWorkspaceMcpManageResult,
   type RestartMcpServerResult,
   type WorkspaceMcpManageResult,
 } from '@qwen-code/acp-protocol/child/families/mcp.js';
@@ -736,7 +737,7 @@ async function reconcileWorkspaceMcpOAuth<T extends ShardBroadcastTarget>(
   const { serverName, action, endpointId } = target;
   if (!ctx || endpointId === null) return true;
   // An older owner may not be able to prove which endpoint it cleared.
-  if (!endpointId || !/^[a-f0-9]{64}$/.test(endpointId)) {
+  if (!isMcpEndpointId(endpointId)) {
     return liveSiblingShards(ctx, primary).length === 0;
   }
   const outcomes = await fanOutExtMethodToSiblingShards(
@@ -771,11 +772,8 @@ export async function finishWorkspaceMcpManage<T extends ShardBroadcastTarget>(
   result: WorkspaceMcpManageResult,
   timeoutMs: number,
 ) {
-  const {
-    oauthAttemptId: _oauthAttemptId,
-    oauthEndpointId,
-    ...response
-  } = result;
+  const { oauthEndpointId } = result;
+  const response = toPublicWorkspaceMcpManageResult(result);
   if (
     !ctx ||
     response.action !== 'clear-auth' ||

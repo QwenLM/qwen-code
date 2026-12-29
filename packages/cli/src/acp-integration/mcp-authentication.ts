@@ -8,6 +8,8 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import {
   MCP_OAUTH_CLEAR_PARTIAL_MESSAGE,
+  toPublicWorkspaceMcpManageResult,
+  type WorkspaceMcpManageResult,
   type WorkspaceMcpOAuthOutcome,
 } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import { mcpEndpointId } from '@qwen-code/settings/config/mcp-endpoint.js';
@@ -38,19 +40,17 @@ export function workspaceMcpClearResponse(
   result: { changed: boolean; endpointId?: string },
   parent: { trusted: boolean; scoped: boolean },
 ) {
-  return {
+  const response: WorkspaceMcpManageResult = {
     serverName,
-    action: 'clear-auth' as const,
-    ok: true as const,
-    // Legacy callers also count disconnecting the endpoint as a change.
-    changed:
-      result.changed || (!parent.scoped && result.endpointId !== undefined),
-    // Connection cleanup can be needed even when the stored grant did not change.
-    ...(parent.scoped ? { oauthEndpointId: result.endpointId ?? null } : {}),
+    action: 'clear-auth',
+    ok: true,
+    changed: result.changed,
+    oauthEndpointId: result.endpointId ?? null,
     ...(parent.trusted && !parent.scoped && result.changed && result.endpointId
       ? { messages: [MCP_OAUTH_CLEAR_PARTIAL_MESSAGE] }
       : {}),
   };
+  return parent.scoped ? response : toPublicWorkspaceMcpManageResult(response);
 }
 
 function startMcpAuthentication(

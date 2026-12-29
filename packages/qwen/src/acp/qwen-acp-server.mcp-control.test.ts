@@ -8,6 +8,7 @@ import {
   CHILD_NOTIFICATIONS,
   SERVE_CONTROL_EXT_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
+import { PRIVATE_PARENT_CAPABILITY_META_KEY } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type { AcpServerParams } from '@qwen-code/cli/acp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -112,7 +113,11 @@ describe('QwenAcpServer MCP control ext methods wiring', () => {
         manager,
         managerReady: Promise.resolve(),
       } as unknown as AcpServerParams,
-      { parentCapability: 'secret', toolGuardInstalled: false },
+      {
+        parentCapability: 'secret',
+        primaryDirectory: '/runtime',
+        toolGuardInstalled: false,
+      },
     );
     vi.spyOn(
       server as unknown as {
@@ -121,6 +126,11 @@ describe('QwenAcpServer MCP control ext methods wiring', () => {
       'getCallContext',
     ).mockImplementation((sessionId: string) => ({ sessionId }));
     createdServers.push(server);
+    await server.initialize({
+      protocolVersion: 1,
+      clientCapabilities: {},
+      _meta: { [PRIVATE_PARENT_CAPABILITY_META_KEY]: 'secret' },
+    });
 
     expect(
       await server.extMethod('qwen/control/workspace/mcp/initialize', {
@@ -135,6 +145,7 @@ describe('QwenAcpServer MCP control ext methods wiring', () => {
     expect(
       await server.extMethod('qwen/control/workspace/mcp/restart', {
         serverName: 'demo',
+        cwd: '/runtime',
       }),
     ).toMatchObject({ serverName: 'demo', restarted: true });
     expect(reconnectMcp).toHaveBeenCalledTimes(1);
