@@ -751,6 +751,7 @@ export function GitWorktreesContent({
   );
   const governanceCacheRef = useRef(new Map<string, GovernanceCacheRecord>());
   const batchUnsupportedRef = useRef(false);
+  const statusEpochRef = useRef(0);
 
   const updateStatuses = useCallback(
     (update: Record<string, DaemonGitWorktreeStatus | null>) => {
@@ -761,6 +762,7 @@ export function GitWorktreesContent({
   );
 
   const resetStatuses = useCallback(() => {
+    statusEpochRef.current += 1;
     statusesRef.current = {};
     setStatuses({});
   }, []);
@@ -783,6 +785,7 @@ export function GitWorktreesContent({
   const removePathsLocally = useCallback(
     (paths: ReadonlySet<string>) => {
       if (paths.size === 0) return;
+      statusEpochRef.current += 1;
       setList((prev) =>
         prev
           ? {
@@ -857,6 +860,7 @@ export function GitWorktreesContent({
     ])
       .then(([result, sessionList]) => {
         if (cancelled) return;
+        statusEpochRef.current += 1;
         listWorkspaceRef.current = workspaceCwd;
         setList(result);
         // Read after every removal that has succeeded — each one restarts
@@ -892,6 +896,8 @@ export function GitWorktreesContent({
   useEffect(() => {
     if (!list?.available || listWorkspaceRef.current !== workspaceCwd) return;
     let cancelled = false;
+    const epoch = statusEpochRef.current;
+    const isCurrent = () => !cancelled && epoch === statusEpochRef.current;
     const ws = client.workspaceByCwd(workspaceCwd);
     const liveWorktrees = list.worktrees.filter(
       (w) => w.prunable === undefined && !w.bare,
@@ -904,7 +910,7 @@ export function GitWorktreesContent({
     const probeSinglePaths = async (paths: readonly string[]) => {
       const queue = [...paths];
       const worker = async () => {
-        while (!cancelled) {
+        while (isCurrent()) {
           const next = queue.shift();
           if (next === undefined) return;
           let status: DaemonGitWorktreeStatus | null;
@@ -913,7 +919,7 @@ export function GitWorktreesContent({
           } catch {
             status = null;
           }
-          if (cancelled) return;
+          if (!isCurrent()) return;
           updateStatuses({ [next]: status });
         }
       };
@@ -941,15 +947,15 @@ export function GitWorktreesContent({
         index < missingPaths.length;
         index += STATUS_BATCH_SIZE
       ) {
-        if (cancelled) return;
+        if (!isCurrent()) return;
         const chunk = missingPaths.slice(index, index + STATUS_BATCH_SIZE);
         let update: Record<string, DaemonGitWorktreeStatus | null>;
         try {
           const result = await ws.workspaceGitWorktreeStatuses(chunk);
-          if (cancelled) return;
+          if (!isCurrent()) return;
           update = batchStatusUpdates(chunk, result.items);
         } catch (err) {
-          if (cancelled) return;
+          if (!isCurrent()) return;
           if (isBatchStatusUnsupported(err)) {
             batchUnsupportedRef.current = true;
             await probeSinglePaths(missingPaths.slice(index));
@@ -957,7 +963,7 @@ export function GitWorktreesContent({
           }
           update = Object.fromEntries(chunk.map((path) => [path, null]));
         }
-        if (cancelled) return;
+        if (!isCurrent()) return;
         updateStatuses(update);
       }
     };

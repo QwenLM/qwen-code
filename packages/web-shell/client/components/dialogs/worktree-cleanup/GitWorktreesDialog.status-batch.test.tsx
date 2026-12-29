@@ -560,6 +560,42 @@ describe('GitWorktreesDialog batched status probing', () => {
     expect(rowFor('swift-fox').textContent).toContain('clean');
   });
 
+  it('re-probes surviving paths when a removal settles with an in-flight batch rejection', async () => {
+    workspaceGitWorktrees.mockResolvedValue(listPayload([MAIN, FEATURE]));
+    listWorkspaceSessions.mockResolvedValue([]);
+    const statuses = Promise.withResolvers<never>();
+    const removal = Promise.withResolvers<{ removed: true; path: string }>();
+    workspaceGitWorktreeStatuses
+      .mockImplementationOnce(() => statuses.promise)
+      .mockResolvedValueOnce({
+        v: 1 as const,
+        items: [batchItem(MAIN.path)],
+      });
+    workspaceGitRemoveWorktree.mockReturnValue(removal.promise);
+
+    mount();
+    await flush();
+    expect(workspaceGitWorktreeStatuses).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      button('Remove worktree swift-fox').click();
+    });
+    await act(async () => {
+      button('Remove').click();
+    });
+
+    await act(async () => {
+      removal.resolve({ removed: true, path: FEATURE.path });
+      statuses.reject(rejection({ code: 'internal', error: 'boom' }, 500));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await flush();
+
+    expect(workspaceGitWorktreeStatuses).toHaveBeenCalledTimes(2);
+    expect(workspaceGitWorktreeStatuses.mock.calls[1]![0]).toEqual([MAIN.path]);
+    expect(rowFor('main').textContent).toContain('clean');
+    expect(rowFor('main').textContent).not.toContain('status unavailable');
+  });
+
   it.each(['batch', 'single'])(
     'blocks force during a %s status retry after removal',
     async (mode) => {

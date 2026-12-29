@@ -98,9 +98,10 @@ export function WorktreeCleanupWizard({
     const forceConfirmed = state.forceConfirmed === true;
     const forceTargetCount = forceConfirmed ? forceCandidates.length : 0;
     const totalTargetCount = safeTargets.length + forceTargetCount;
+    const previewCount = safeTargets.length + forceCandidates.length;
     const title =
       forceCandidates.length > 0
-        ? t('worktreeOps.wizard.batchTitle', { count: totalTargetCount })
+        ? t('worktreeOps.wizard.batchTitle', { count: previewCount })
         : t('worktreeOps.wizard.previewTitle', { count: safeTargets.length });
 
     return (

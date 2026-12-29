@@ -155,27 +155,34 @@ describe('WorktreeCleanupWizard force flow', () => {
     renderWizard({
       stage: 'preview',
       targetPaths: [],
-      forceTargetPaths: [dirtyForceEntry.worktree.path],
+      forceTargetPaths: [
+        dirtyForceEntry.worktree.path,
+        lockedForceEntry.worktree.path,
+      ],
       forceConfirmed: false,
     });
     const confirm = container.querySelector<HTMLButtonElement>(
       '[data-testid="worktree-batch-confirm"]',
     )!;
     expect(confirm.disabled).toBe(true);
-    expect(container.textContent).toContain('Preview batch removal (0)');
+    expect(confirm.textContent).toBe('Confirm removal (0)');
+    expect(container.textContent).toContain('Preview batch removal (2)');
 
     renderWizard({
       stage: 'preview',
       targetPaths: [],
-      forceTargetPaths: [dirtyForceEntry.worktree.path],
+      forceTargetPaths: [
+        dirtyForceEntry.worktree.path,
+        lockedForceEntry.worktree.path,
+      ],
       forceConfirmed: true,
     });
     const enabled = container.querySelector<HTMLButtonElement>(
       '[data-testid="worktree-batch-confirm"]',
     )!;
     expect(enabled.disabled).toBe(false);
-    expect(enabled.textContent).toBe('Confirm force removal (1)');
-    expect(container.textContent).toContain('Preview batch removal (1)');
+    expect(enabled.textContent).toBe('Confirm force removal (2)');
+    expect(container.textContent).toContain('Preview batch removal (2)');
     expect(container.textContent).not.toContain('excluded automatically');
     expect(container.textContent).not.toContain('always skipped');
     expect(container.textContent).not.toContain('Preview safe removal');

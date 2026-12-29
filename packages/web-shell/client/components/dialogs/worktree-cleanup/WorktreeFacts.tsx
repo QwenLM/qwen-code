@@ -47,7 +47,8 @@ export function WorktreeFacts({ entry }: { entry: WorktreeGovernanceEntry }) {
       entry.sessions[0]?.sessionId,
     `${t('worktreeOps.activity')}: ${activity}`,
     summary?.hasOpenPr && t('worktreeOps.openPr'),
-    (prRefs.size > 0 || (!summary?.hasOpenPr && !entry.hasMergedOrClosedPr)) &&
+    (prRefs.size > 0 ||
+      (summary === undefined && !entry.hasMergedOrClosedPr)) &&
       `${t('sidebar.pullRequests')}: ${[...prRefs].join(', ') || unknown}`,
   ];
   return (

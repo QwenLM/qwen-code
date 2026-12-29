@@ -175,6 +175,7 @@ describe('GitWorktreesDialog multi-workspace scope & server sessionSummary owner
       .closest('[data-testid="git-worktree-row"]')!;
     expect(archived.textContent).toContain('Sessions: 3');
     expect(archived.textContent).not.toContain('Pull requests: Unknown');
+    expect(container.textContent).not.toContain('Pull requests: Unknown');
 
     // No-session filter count is 0 (not misclassified as orphan).
     const noSessionChip = container.querySelector<HTMLButtonElement>(

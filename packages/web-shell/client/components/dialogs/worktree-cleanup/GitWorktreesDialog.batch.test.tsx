@@ -268,7 +268,23 @@ describe('GitWorktreesDialog batch governance & safe cleanup', () => {
     expect(panel.textContent).toContain('Session activity: just now');
     expect(panel.textContent).toContain('Push status unknown');
     expect(panel.textContent).not.toContain('orphan-wt');
+    expect(panel.textContent).not.toContain('protected worktree');
     expect(workspaceGitRemoveWorktree).not.toHaveBeenCalled();
+  });
+
+  it('summarizes only visible safe worktrees when nothing is selected', async () => {
+    setupMixedFixture();
+    mount();
+    await flush();
+    await flush();
+
+    search('dirty-wt');
+    expect(container.textContent).toContain('0 selected · 0 safe');
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="worktree-safe-cleanup-trigger"]',
+    )!;
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.textContent).toContain('Safe remove (0)');
   });
 
   it('keeps the selection and its preview counts independent of subsequent searches', async () => {
@@ -295,14 +311,15 @@ describe('GitWorktreesDialog batch governance & safe cleanup', () => {
         )!
         .click(),
     );
-    const panel = container.querySelector(
-      '[data-testid="worktree-batch-panel"]',
-    )!;
-    expect(panel.textContent).toContain('merged-wt');
-    expect(panel.textContent).not.toContain('orphan-wt');
-    expect(panel.textContent).toContain('3 protected worktrees excluded');
+    const preview = () =>
+      container.querySelector('[data-testid="worktree-batch-panel"]');
+    expect(preview()?.textContent).toContain('merged-wt');
+    expect(preview()?.textContent).not.toContain('orphan-wt');
+    expect(preview()?.textContent).toContain('3 protected worktrees excluded');
     search('orphan-wt');
-    expect(panel.textContent).toContain('3 protected worktrees excluded');
+    expect(preview()).not.toBeNull();
+    expect(preview()?.textContent).toContain('merged-wt');
+    expect(preview()?.textContent).toContain('3 protected worktrees excluded');
     expect(workspaceGitRemoveWorktree).not.toHaveBeenCalled();
   });
 
