@@ -7,6 +7,31 @@
 import { describe, expect, it } from 'vitest';
 import { deriveStackWatchAdvice } from './stack-watch-advice';
 
+const open = {
+  upstreamSessionId: 'a',
+  state: 'blocked',
+  reason: 'open',
+} as const;
+const unknown = {
+  upstreamSessionId: 'a',
+  state: 'unknown',
+  reason: 'ambiguous-pr',
+} as const;
+const merged = {
+  upstreamSessionId: 'a',
+  state: 'satisfied',
+  reason: 'merged',
+} as const;
+const closed = {
+  upstreamSessionId: 'a',
+  state: 'blocked',
+  reason: 'closed',
+} as const;
+const mixed = {
+  state: 'blocked',
+  edges: [unknown, open, merged, closed],
+} as const;
+
 describe('deriveStackWatchAdvice', () => {
   it.each([
     ['none', 'none', false, 'none'],
@@ -27,7 +52,8 @@ describe('deriveStackWatchAdvice', () => {
     ) => {
       for (const upstreamUpdated of [false, true]) {
         const facts = Object.freeze({
-          conflictEdge: { state: 'blocked', reason: 'open' } as const,
+          dependencies: mixed,
+          conflictEdge: open,
           confirmedRootConflict,
           memberConflict,
           upstreamUpdated,
@@ -42,13 +68,18 @@ describe('deriveStackWatchAdvice', () => {
   );
 
   it.each([
-    undefined,
-    { state: 'unknown', reason: 'ambiguous-pr' },
-    { state: 'blocked', reason: 'closed' },
-    { state: 'satisfied', reason: 'merged' },
-  ] as const)('does not defer on an ineligible edge: %j', (conflictEdge) => {
+    ['missing edge', mixed, undefined],
+    ['unknown edge', mixed, unknown],
+    ['closed edge', mixed, closed],
+    ['merged edge', mixed, merged],
+    ['different snapshot', mixed, { ...open }],
+    ['missing summary', undefined, open],
+    ['unknown summary', { state: 'unknown', edges: [unknown] }, open],
+    ['satisfied summary', { state: 'satisfied', edges: [merged] }, open],
+  ] as const)('does not defer: %s', (_, dependencies, conflictEdge) => {
     expect(
       deriveStackWatchAdvice({
+        dependencies,
         conflictEdge,
         confirmedRootConflict: 'upstream',
         memberConflict: 'confirmed-inherited',

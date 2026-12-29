@@ -4,12 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+interface DependencyEdge {
+  readonly upstreamSessionId: string;
+  readonly state: 'blocked' | 'unknown' | 'satisfied';
+  readonly reason: string;
+}
+
 interface StackWatchFacts {
-  /** Exact A4 edge for the conflict evidence, not the aggregate verdict. */
-  readonly conflictEdge?: {
-    readonly state: 'blocked' | 'unknown' | 'satisfied';
-    readonly reason: string;
+  readonly dependencies?: {
+    readonly state: DependencyEdge['state'];
+    readonly edges: readonly DependencyEdge[];
   };
+  /** Repeated session IDs are valid; use the exact edge from this snapshot. */
+  readonly conflictEdge?: DependencyEdge;
   readonly confirmedRootConflict: 'self' | 'upstream' | 'none';
   readonly memberConflict:
     | 'none'
@@ -25,6 +32,8 @@ export function deriveStackWatchAdvice(facts: StackWatchFacts) {
     confirmedRootConflict === 'upstream' &&
     facts.conflictEdge?.state === 'blocked' &&
     facts.conflictEdge.reason === 'open' &&
+    facts.dependencies?.state === 'blocked' &&
+    facts.dependencies.edges.includes(facts.conflictEdge) &&
     memberConflict === 'confirmed-inherited';
 
   return {
