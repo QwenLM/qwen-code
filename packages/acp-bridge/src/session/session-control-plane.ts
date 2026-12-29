@@ -6499,8 +6499,11 @@ export function createSessionControlPlane(
         ...(entry.baseCommit ? { baseCommit: entry.baseCommit } : {}),
       };
     } finally {
-      if (suppressStartup && !keepSuppressed && initializedSessionId)
-        byId.get(initializedSessionId)?.events.setPublishSuppressed(false);
+      if (suppressStartup && !keepSuppressed && initializedSessionId) {
+        const failedEntry = byId.get(initializedSessionId);
+        if (failedEntry?.channel === ci.channel)
+          finishStartupEventSuppression(failedEntry, 'discard');
+      }
       if (requestedSessionId !== undefined) {
         ci.client.clearSessionRegistrationInFlight(requestedSessionId);
         if (
@@ -6982,6 +6985,20 @@ export function createSessionControlPlane(
     }
     return undefined;
   };
+
+  function finishStartupEventSuppression(
+    entry: SessionEntry,
+    bufferedEvents: 'publish' | 'discard',
+  ): void {
+    if (!entry.events.isPublishSuppressed) return;
+    entry.events.setPublishSuppressed(false);
+    const client = channelInfoForEntry(entry)?.client;
+    if (bufferedEvents === 'publish') {
+      client?.drainEarlyEvents(entry.sessionId, entry);
+    } else {
+      client?.discardEarlyEvents(entry.sessionId);
+    }
+  }
 
   const assertAttachableSessionEntry = (
     sessionId: string,
@@ -10375,7 +10392,6 @@ export function createSessionControlPlane(
         approvalModeGuards.recordTermination(sessionId);
       throw new SessionNotFoundError(sessionId);
     }
-    entry.events.setPublishSuppressed(false);
     if (entry.closing && !(forDeletion && entry.deleteCloseUnconfirmed)) {
       throw new SessionNotFoundError(
         sessionId,
@@ -10593,6 +10609,7 @@ export function createSessionControlPlane(
     // from the (now-defunct) child can't seed the early-event buffer
     // and leak into a future load/resume of the same persisted id.
     ci?.client.markSessionClosed(sessionId);
+    finishStartupEventSuppression(entry, 'discard');
     // DAEMON-002/005: publish the formal terminal for every still-pending
     // prompt (active AND queued) before `session_closed` and the bus close
     // below — afterwards the bus swallows publishes and subscribers keyed
@@ -12240,7 +12257,7 @@ export function createSessionControlPlane(
       }
       entry.pendingPromptCount += 1;
       entry.hasAdmittedPrompt = true;
-      entry.events.setPublishSuppressed(false);
+      finishStartupEventSuppression(entry, 'publish');
       let promptSlotReleased = false;
       const releasePromptSlot = () => {
         if (promptSlotReleased) return;

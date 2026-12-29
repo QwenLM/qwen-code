@@ -7,14 +7,16 @@
 import { MOD_LOG_NOTIFICATION } from '@qwen-code/acp-protocol/child/methods.js';
 import { describe, expect, it, vi } from 'vitest';
 import { BridgeClient, type BridgeClientSessionEntry } from './bridgeClient.js';
+import { EventBus } from './eventBus.js';
 
 function setup(owner?: 'local' | 'foreign', spawning = false) {
   const sessionId = 'session-1';
   const plugin = 'zh-display';
-  const publish = vi.fn().mockReturnValue(true);
+  const events = new EventBus();
+  const publish = vi.spyOn(events, 'publish');
   const entry = {
     sessionId,
-    events: { publish },
+    events,
   } as unknown as BridgeClientSessionEntry;
   const client = new BridgeClient(
     (id) => (owner === 'local' && id === sessionId ? entry : undefined),
@@ -44,7 +46,7 @@ function setup(owner?: 'local' | 'foreign', spawning = false) {
     owner = 'local';
     client.drainEarlyEvents(sessionId, entry);
   };
-  return { client, sessionId, plugin, publish, send, register };
+  return { client, sessionId, plugin, events, publish, send, register };
 }
 
 describe('BridgeClient — Mod log lines', () => {
@@ -129,5 +131,45 @@ describe('BridgeClient — Mod log lines', () => {
       type: 'mod_log',
       data: { sessionId, plugin, text: 'restore' },
     });
+  });
+
+  it('retains registered startup logs even if the caller delays the first prompt', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { client, sessionId, plugin, events, publish, send, register } =
+        setup();
+      client.markSessionRegistrationInFlight(sessionId);
+      await send('before registration');
+      events.setPublishSuppressed(true);
+      register();
+
+      vi.setSystemTime(Date.now() + 61_000);
+      await send('after registration');
+      expect(events.lastEventId).toBe(0);
+      expect(publish).not.toHaveBeenCalled();
+
+      events.setPublishSuppressed(false);
+      register();
+      expect(publish.mock.calls.map(([frame]) => frame.data)).toEqual([
+        { sessionId, plugin, text: 'before registration' },
+        { sessionId, plugin, text: 'after registration' },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('discards paused startup logs on close before the first prompt', async () => {
+    const { client, sessionId, events, publish, send, register } = setup();
+    client.markSessionRegistrationInFlight(sessionId);
+    await send('before registration');
+    events.setPublishSuppressed(true);
+    register();
+    await send('after registration');
+
+    client.markSessionClosed(sessionId);
+    events.setPublishSuppressed(false);
+    register();
+    expect(publish).not.toHaveBeenCalled();
   });
 });
