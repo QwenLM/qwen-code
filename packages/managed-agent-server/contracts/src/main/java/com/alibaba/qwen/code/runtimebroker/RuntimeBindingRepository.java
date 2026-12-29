@@ -9,6 +9,9 @@ import java.util.Optional;
 
 /** Persistence boundary for physical Runtime generations. */
 public interface RuntimeBindingRepository {
+    /** Reserve a control dispatch until its transport completes; returns the exact release action. */
+    public Runnable beginControlDispatch(RuntimeBindingRecord binding);
+
     /** Inserts only while the parent generation is READY and not draining.
      * Must share the generation lock used by compareAndSet. */
     public RuntimeSessionRecord admitSession(RuntimeSessionRepository sessions,

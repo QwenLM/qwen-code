@@ -14,6 +14,7 @@ import {
   type ChildSessionRun,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-record.js';
 import { isTerminalRunState } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-record.js';
+import type { ManagedShellEnvironment } from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-environment.js';
 import { managedChildTaskId } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-projection.js';
 import {
   memberPlanModeRequired,
@@ -173,6 +174,7 @@ export const HOSTED_TEAM_PLAN_TOOL: FunctionDeclaration = {
 export interface HostedTeamDeliveryContext {
   readonly closing: boolean;
   readonly childWorkspaces?: boolean;
+  readonly shellEnvironment?: ManagedShellEnvironment;
 }
 
 export function teamPlanInstruction(

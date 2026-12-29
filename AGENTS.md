@@ -182,6 +182,29 @@ npm run preflight  # Full check: clean → install → format → lint → build
   `noUnusedLocals`, `verbatimModuleSyntax`
 - **Formatting**: Prettier — single quotes, semicolons, trailing commas,
   2-space indent, 80-char width
+- **License headers (newly created files only)**: Add the standard Qwen
+  Apache-2.0 header to newly created original JS/TS source and test files
+  (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`; excluding
+  `.d.ts`, `*.generated.*`, `__snapshots__/`, `fixtures/`, and `testdata/`):
+
+  ```ts
+  /**
+   * @license
+   * Copyright 2026 Qwen Team
+   * SPDX-License-Identifier: Apache-2.0
+   */
+  ```
+
+  Do not copy `Copyright ... Google LLC` onto newly created original files.
+  Leave existing modified files untouched (do not backfill or rewrite legacy
+  headers). Preserve original attribution on third-party ports
+  (`Portions Copyright`, `Adapted from`, `Derived from`, `Ported from`, or
+  `SPDX-FileCopyrightText`). Follow the local license and comment conventions of
+  Java, non-JS/TS, and independently licensed or synced subtrees
+  (`packages/sdk-java/`, `packages/managed-agent-server/`,
+  `packages/cua-driver/`, `packages/harness/`); in particular, do not use JS
+  Javadoc-style `/** @license ... */` headers in Java files.
+
 - **Linting**: No `any` types, consistent type imports, no relative imports
   between packages
 - **Core imports in cli**: production code in `packages/cli/src` imports core values from the module that defines them (`@qwen-code/qwen-code-core/utils/debugLogger.js`), not the package root, which evaluates all of core in every test that reaches the file. Type-only imports are exempt. Files that predate the rule are allowlisted in `eslint.legacy-core-barrel-imports.mjs`; drop an entry when you move its file off the root, never add one.
