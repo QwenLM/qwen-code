@@ -27,6 +27,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -70,6 +71,8 @@ class WorkspaceGitLocalRunnerTest {
     @Test
     void preDispatchWitnessIsScopedAndPermanentlyBarsDispatch() throws Exception {
         begin();
+        assertThatThrownBy(() -> runner.begin("operation", 1, runner.host(), TARGET))
+                .isInstanceOf(ManagedAgentException.class);
         runner.cancel(start);
         var proof = runner.proof(start);
         assertThat(witness.verify(entry(false), proof)).isTrue();
@@ -88,6 +91,7 @@ class WorkspaceGitLocalRunnerTest {
         assertThatThrownBy(() -> runner.prepare(start, ROOT, Map.of("operation", "stage")))
                 .isInstanceOf(ManagedAgentException.class);
         runner.end(start);
+        assertThatThrownBy(() -> runner.proof(start)).isInstanceOf(ManagedAgentException.class);
         assertThat(witness.verify(entry(false), proof)).isFalse();
         verify(supervisor, never()).reserve(any());
     }
@@ -108,11 +112,20 @@ class WorkspaceGitLocalRunnerTest {
                 "capabilities", Map.of("workspaceGitIndex", 1, "workspaceGitPlan", 1))));
         when(supervisor.read(eq(ROOT), any())).thenReturn(reply("gitPlan", "prepare",
                 Map.of("v", 1, "before", snapshot, "intended", snapshot)));
-        runner.prepare(start, ROOT, Map.of("operation", "stage", "files", List.of()));
+        var input = Map.<String, Object>of("operation", "stage", "files", List.of());
+        runner.prepare(start, ROOT, input);
+        runner.cancel(start);
+        assertThat(runner.proof(start).get("kind")).isEqualTo("notDispatched");
+        assertThat(witness.verify(entry(false), runner.proof(start))).isTrue();
+        assertThatThrownBy(() -> runner.run(write, ROOT, input)).isInstanceOf(ManagedAgentException.class);
+        runner.end(start);
+        begin();
+        runner.prepare(start, ROOT, input);
         when(domain.dispatch(any())).thenReturn(reply("gitIndex", "stage", Map.of("v", 1, "head", HEAD)));
-        runner.run(write, ROOT, Map.of("operation", "stage", "files", List.of()));
+        runner.run(write, ROOT, input);
         assertThatThrownBy(() -> runner.cancel(write)).isInstanceOf(ManagedAgentException.class);
         runner.end(start);
+        verify(domain, times(2)).close();
     }
 
     @ParameterizedTest
@@ -325,11 +338,35 @@ class WorkspaceGitLocalRunnerTest {
         assertThat(sent.at("/localRootIdentity/device").asText()).isEqualTo("16777220");
         assertThat(sent.at("/localRootIdentity/inode").asText()).isEqualTo("2");
         assertThat(sent.at("/localRootIdentity/inode").asText()).isNotEqualTo("99");
-        var swapped = new Target(null, ROOT, rootKey, rootKey, gitKey, HASH);
+        var swapped = new Target(null, ROOT, rootKey, rootKey, rootKey, HASH);
         assertThatThrownBy(() -> local.inspect(swapped, Map.of("operation", "preview")))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
         var foreign = new Target(null, ROOT, PHYSICAL, gitKey, PHYSICAL, HASH);
         assertThatThrownBy(() -> local.inspect(foreign, Map.of("operation", "preview")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        var bound = new Target(null, ROOT, LocalStorageOwners.physicalKey(rootCurrent),
+                LocalStorageOwners.physicalKey(gitCurrent), LocalStorageOwners.physicalKey(rootCurrent), HASH);
+        StorageIdentityReader drifted = new StorageIdentityReader() {
+            @Override
+            public StorageIdentityReader.Identity read(Path path) {
+                return path.equals(ROOT.resolve(".git")) ? gitCurrent : rootCurrent;
+            }
+
+            @Override
+            public StorageIdentityReader.Identity readLegacy(Path path) {
+                return new StorageIdentityReader.Identity(path.toString(), "host", "16777220",
+                        path.equals(ROOT.resolve(".git")) ? "99" : "777", "2026-10-15T00:00:00.123456789Z");
+            }
+        };
+        assertThatThrownBy(() -> new WorkspaceGitLocalRunner(witness, drifted).inspect(bound, Map.of("operation", "preview")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        StorageIdentityReader nonNumeric = new StorageIdentityReader() {
+            @Override
+            public StorageIdentityReader.Identity read(Path path) {
+                return path.equals(ROOT.resolve(".git")) ? gitCurrent : rootCurrent;
+            }
+        };
+        assertThatThrownBy(() -> new WorkspaceGitLocalRunner(witness, nonNumeric).inspect(bound, Map.of("operation", "preview")))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
         assertThat(requests).hasSize(1);
     }
