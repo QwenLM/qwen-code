@@ -14,7 +14,7 @@ Keep each edge and its reason in input order, even for repeated session IDs. Ign
 
 ## Joining declarations
 
-`assembleStackDependencyEdges(sessions, target)` consumes raw summaries, not the graph (which drops unresolved edges). Pass the complete catalog for one runtime. Match within a known workspace only. For each create/worktree delivery, resolve its single A2 reference by HTTPS host, repository and number. Exclude review sources and review/verify roles on both sides. Deduplicate by PR identity; two distinct prerequisites can share an owner. Retain an unowned or ambiguous reference as `upstreamPrRef` with an empty `upstreamSessionId` (no navigation), never a guessed session.
+`assembleStackDependencyEdges(sessions, target)` consumes raw summaries, not the graph (which drops unresolved edges). Pass the complete catalog for one runtime. Match within a known workspace only. If another workspace reuses the same session ID, ignore its candidates and leave that edge's navigation ID empty while retaining local evidence. For each create/worktree delivery, resolve its single A2 reference by HTTPS host, repository and number. Exclude review sources and review/verify roles on both sides. Deduplicate by PR identity; two distinct prerequisites can share an owner. Retain an unowned or ambiguous reference as `upstreamPrRef` with an empty `upstreamSessionId` (no navigation), never a guessed session.
 
 A different delivery in the target session can satisfy a PR reference without creating a session self-loop. Keep its `upstreamPrRef` but leave `upstreamSessionId` empty. A second owner makes the reference ambiguous, even if its snapshot says merged.
 

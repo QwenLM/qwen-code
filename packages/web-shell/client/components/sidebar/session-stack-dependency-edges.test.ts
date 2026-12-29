@@ -142,6 +142,33 @@ describe('assembleStackDependencyEdges', () => {
     expect(summary([], session('t', child, first))?.state).toBe('satisfied');
   });
 
+  it('keeps reused cross-workspace IDs out of navigation without dropping local evidence', () => {
+    const remote = { ...parent, workspaceCwd: '/other' };
+    const down = { ...session('t', pr(4)), dependsOnSessionIds: ['a'] };
+    expect(summary([parent, remote, sibling], target)).toMatchObject({
+      state: 'satisfied',
+      edges: [
+        { upstreamSessionId: '', candidates: [first] },
+        { upstreamSessionId: 'b', reason: 'merged' },
+      ],
+    });
+    expect(summary([session('a', first), remote], down)).toMatchObject({
+      state: 'satisfied',
+      edges: [{ upstreamSessionId: '', reason: 'merged' }],
+    });
+    expect(
+      summary(
+        [
+          session('a', {
+            ...first,
+            url: first.url.replace('/pull/', '/PULL/'),
+          }),
+        ],
+        down,
+      )?.state,
+    ).toBe('satisfied');
+  });
+
   it('does not assume an owner for duplicate PR claims or duplicate local rows', () => {
     expect(
       summary([parent, session('other', first)], session('t', child))?.edges,

@@ -91,7 +91,7 @@ function repository(pr: PrRef): string | undefined {
     return undefined;
   const path = parsed.pathname.replace(/\/+$/, '');
   const match =
-    /^\/([\w.-]+)\/([\w.-]+)\/pull\/\d+(?:\/(?:files|commits))?$/.exec(path);
+    /^\/([\w.-]+)\/([\w.-]+)\/pull\/\d+(?:\/(?:files|commits))?$/i.exec(path);
   if (!match) return undefined;
   return `${parsed.host.toLowerCase()}/${match[1]}/${match[2]}`.toLowerCase();
 }
@@ -125,6 +125,18 @@ export function assembleStackDependencyEdges(
     if (own && key && key !== own) refs.set(key, ref);
   }
   if (!ids.size && !refs.size) return [];
+
+  const workspacesById = new Map<string, string | undefined>();
+  const reusedIds = new Set<string>();
+  for (const row of sessions) {
+    if (!workspacesById.has(row.sessionId)) {
+      workspacesById.set(row.sessionId, row.workspaceCwd);
+    } else if (workspacesById.get(row.sessionId) !== row.workspaceCwd) {
+      reusedIds.add(row.sessionId);
+    }
+  }
+  const navigationId = (id: string): string =>
+    id === target.sessionId || reusedIds.has(id) ? '' : id;
 
   const byId = new Map<string, DaemonSessionPrInfo[]>();
   const matches = new Map<string, { id: string; pr: DaemonSessionPrInfo }[]>();
@@ -167,8 +179,7 @@ export function assembleStackDependencyEdges(
       candidates.length = 1;
     }
     edges.push({
-      upstreamSessionId:
-        upstreamSessionId === target.sessionId ? '' : upstreamSessionId,
+      upstreamSessionId: navigationId(upstreamSessionId),
       upstreamPrRef,
       candidates,
     });
@@ -180,7 +191,10 @@ export function assembleStackDependencyEdges(
       if (!repo || targets.some((pr) => repository(pr) !== repo))
         candidates = [];
     }
-    edges.push({ upstreamSessionId, candidates });
+    edges.push({
+      upstreamSessionId: navigationId(upstreamSessionId),
+      candidates,
+    });
   }
   return edges;
 }

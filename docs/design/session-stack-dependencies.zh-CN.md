@@ -14,7 +14,7 @@
 
 ## 组装声明
 
-`assembleStackDependencyEdges(sessions, target)` 读取原始摘要，不依赖会丢弃未解析边的关系图。调用方传入单一运行时的完整目录，只在已知且相同的工作区匹配。每条 create/worktree 交付按 HTTPS 主机、仓库及编号解析单条 A2 引用。两端都排除 review 来源及 review/verify 角色。按 PR 身份去重；两个不同前置 PR 可以属于同一会话。归属缺失或歧义时保留 `upstreamPrRef`，`upstreamSessionId` 为空串（不可导航），不猜测会话。
+`assembleStackDependencyEdges(sessions, target)` 读取原始摘要，不依赖会丢弃未解析边的关系图。调用方传入单一运行时的完整目录，只在已知且相同的工作区匹配。若其他工作区复用同一会话 ID，忽略其候选，并在保留本地证据的同时清空该边的导航 ID。每条 create/worktree 交付按 HTTPS 主机、仓库及编号解析单条 A2 引用。两端都排除 review 来源及 review/verify 角色。按 PR 身份去重；两个不同前置 PR 可以属于同一会话。归属缺失或歧义时保留 `upstreamPrRef`，`upstreamSessionId` 为空串（不可导航），不猜测会话。
 
 目标会话内另一条交付可以满足 PR 引用，但不构成会话自环。保留 `upstreamPrRef`，`upstreamSessionId` 留空。若还有其他归属，即使其快照显示已合并，引用也存在歧义。
 
