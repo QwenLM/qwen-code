@@ -19,15 +19,19 @@ import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
 import java.net.URI;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
@@ -583,6 +587,39 @@ class DurableLocalProcessRuntimeProvisionerTest {
                 "a non-ENOENT read failure is uncertainty, even if ProcessHandle reports absent");
         Files.delete(stat);
         assertTrue(LocalRuntimeStore.linuxProcessAbsent(stat, "ticks:987654321"));
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void procStatThatDisappearsDuringReadIsAbsent() throws Exception {
+        Path stat = directory.resolve("stat");
+        assertEquals(0, new ProcessBuilder("mkfifo", stat.toString()).start().waitFor());
+        try (var writer = FileChannel.open(stat, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+            var absent = new CompletableFuture<Boolean>();
+            var reader = new Thread(() -> absent.complete(LocalRuntimeStore.linuxProcessAbsent(stat, "ticks:987654321")));
+            reader.start();
+            long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            while (openDescriptors(stat) < 2) {
+                assertTrue(System.nanoTime() < deadline, "reader did not open the stat entry");
+                Thread.sleep(10);
+            }
+            Files.delete(stat);
+            writer.close();
+            assertTrue(absent.get(5, TimeUnit.SECONDS));
+            reader.join(5000);
+        }
+    }
+
+    private static long openDescriptors(Path target) throws IOException {
+        try (var descriptors = Files.list(Path.of("/proc/self/fd"))) {
+            return descriptors.filter(descriptor -> {
+                try {
+                    return Files.readSymbolicLink(descriptor).equals(target);
+                } catch (IOException gone) {
+                    return false;
+                }
+            }).count();
+        }
     }
 
     @Test

@@ -431,7 +431,16 @@ export function setupManagedExtensionContext(
             },
           });
           staged.set(`${sessionId}\0${command.operationId}`, manifests);
-          return manifests;
+          const hookCatalogSnapshot = manifests.hookCatalog
+            ? await hooks.describeManifestCatalog(
+                manifests.hookManifest,
+                manifests.hookCatalog,
+              )
+            : undefined;
+          return {
+            ...manifests,
+            ...(hookCatalogSnapshot ? { hookCatalogSnapshot } : {}),
+          };
         } finally {
           clearSessionHydrated(sessionId);
         }

@@ -134,6 +134,7 @@ describe('Mod session renders', () => {
         return sites.includes(site) ? this.renderHooks : [];
       },
       failed: new Map<string, string>(),
+      skipped: new Map<string, string[]>(),
       turnHooks: { start: false, complete: [] as string[] },
       getCommands: () => [],
       runTool: vi.fn<ModToolCall>(async (call, next, signal) =>
