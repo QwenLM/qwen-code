@@ -163,4 +163,23 @@ describe('DaemonSessionClient worker role hint', () => {
     });
     expect(calls[0]?.headers['x-qwen-client-id']).toBeUndefined();
   });
+
+  it('retains no hint for a non-hint client id', async () => {
+    const { fetch, calls } = recordingFetch(() =>
+      jsonResponse(200, {
+        sessionId: 's-2',
+        workspaceCwd: '/work/a',
+        attached: false,
+        state: {},
+      }),
+    );
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    await DaemonSessionClient.resetWorktree(
+      client,
+      's-1',
+      {},
+      'client_deadbeef',
+    );
+    expect(calls[0]?.headers['x-qwen-client-id']).toBeUndefined();
+  });
 });

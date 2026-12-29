@@ -502,6 +502,18 @@ describe('POST /session/:id/worktree-reset', () => {
     );
   });
 
+  it('rejects a malformed x-qwen-client-id before any reset work (R2-7)', async () => {
+    const fixture = makeFixture();
+    const res = await request(fixture.app)
+      .post(`/session/${randomUUID()}/worktree-reset`)
+      .set('x-qwen-client-id', 'not a token!')
+      .send({});
+
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('invalid_client_id');
+    expect(fixture.fake.spawnOrAttach).not.toHaveBeenCalled();
+  });
+
   it('carries the superseded session start onto the replacement (R9-13)', async () => {
     // The superseded plain session recorded start S; the worktree was created
     // at a later tip T (sidecar worktreeBase 'abc123'). The replacement must

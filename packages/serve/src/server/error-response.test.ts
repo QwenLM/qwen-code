@@ -1002,6 +1002,7 @@ describe('sendBridgeError session writer errors', () => {
       'Invalid transcript cursor',
       'InvalidSessionTranscriptCursorError',
     ],
+    ['invalid_transcript_limit', 'Invalid transcript limit', 'Error'],
   ])(
     'keeps raw %s details out of warnings and traces',
     (errorKind, safeMessage, errorType) => {

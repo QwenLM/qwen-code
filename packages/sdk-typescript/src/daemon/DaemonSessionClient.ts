@@ -539,10 +539,11 @@ export class DaemonSessionClient {
 
   /**
    * Transfer a worktree session's checkout ownership to a fresh replacement
-   * session and return a client bound to the replacement's identity. That
-   * client carries whatever `clientId` the response had: a fresh transfer
-   * mints and registers an owner-style one for the spawn it performs, while
-   * an idempotent resume of a committed transfer returns none. The
+   * session and return a client bound to the replacement's identity. Only a
+   * channel-worker hint is forwarded as `X-Qwen-Client-Id`; a fresh transfer
+   * registers the supplied hint (or mints an owner-style id) for the spawn it
+   * performs, while an idempotent resume of a committed transfer returns
+   * none. That client carries whatever `clientId` the response had. The
    * registration is not an attachment (the replacement's attach count is
    * unaffected), but it is a client registration, and a non-empty one is what
    * holds the daemon's idle cleanup off — so detach a minted id you do not
@@ -561,7 +562,8 @@ export class DaemonSessionClient {
     req: WorktreeResetSessionRequest = {},
     clientId?: string,
   ): Promise<DaemonSessionClient> {
-    const session = await client.resetWorktreeSession(sessionId, req, clientId);
+    const hint = workerRegistrationHint(clientId);
+    const session = await client.resetWorktreeSession(sessionId, req, hint);
     return new DaemonSessionClient({
       client,
       session,
@@ -570,7 +572,7 @@ export class DaemonSessionClient {
       // so events fired during the transfer window are not skipped.
       lastEventId: 0,
       eventEpoch: session.eventEpoch,
-      registrationHint: workerRegistrationHint(clientId),
+      registrationHint: hint,
     });
   }
 

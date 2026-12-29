@@ -73,7 +73,13 @@ import {
 import { randomUUID } from 'node:crypto';
 import * as desktopProject from '../desktop-project-permission.js';
 import { forwardPrompt } from '../channel/channel-connection.js';
-import { isChannelWorkerClientIdHint } from '../channel/channel-worker-client-id.js';
+import {
+  capacityCloseStillAllowed,
+  channelSubscribersAreEvictable,
+  forgetChannelWorkerClient,
+  recordChannelWorkerClient,
+  type ChannelWorkerRole,
+} from './channel-worker-eviction.js';
 import { requestChild } from '../channel/request-child.js';
 import * as modelSwitch from './model-switch-guard.js';
 import * as path from 'node:path';
@@ -1113,13 +1119,7 @@ interface SessionEntry extends AdvertisedSessionState {
    * it as trusted originator metadata if it appears in this set.
    */
   clientIds: Map<string, number>;
-  /**
-   * Worker role armed by a `qwen-channel-worker:<pid>` registration hint.
-   * `clientIds` tracks every daemon-issued id minted for that role so capacity
-   * LRU eviction can recognize the worker's sole SSE pump across concurrent
-   * worker registrations and hint-less re-attaches.
-   */
-  channelWorker?: { clientIds: Set<string> };
+  channelWorker?: ChannelWorkerRole;
   suspendedWorkflowApprovalRefs?: Map<string, Set<symbol>>;
   /**
    * Admitted id for the prompt currently running on this session. ACP enforces
@@ -3528,6 +3528,7 @@ export function createSessionControlPlane(
       trigger: string;
       closeReason: string;
       allowCondemnedOwnerClose: boolean;
+      recheckCapacitySubscribers?: boolean;
       context?: BridgeClientRequestContext;
       closeOpts?: CloseSessionOpts;
     },
@@ -3552,6 +3553,13 @@ export function createSessionControlPlane(
       // Without this, the stale continuation tears down the newly restored
       // Session under its just-attached client.
       if (byId.get(entry.sessionId) !== entry) return;
+      // Re-check the capacity worker-only subscriber policy after the child probe.
+      if (
+        opts.recheckCapacitySubscribers === true &&
+        !capacityCloseStillAllowed(entry)
+      ) {
+        return;
+      }
       // On a condemned channel we skipped the bounded hold probe above; the
       // agent close that follows must not be unbounded in its place, or we
       // trade one wait on a wedged child for a worse one. Bounding it routes a
@@ -4601,19 +4609,24 @@ export function createSessionControlPlane(
     getUsedSlots: activeSessionSlots,
     isAutoCloseCandidate: (entry, channelSubscribers) =>
       entryIsAutoCloseCandidate(entry, {
-        allowChannelSubscribers:
-          channelSubscribers === 'all' ||
-          entry.events.isOnlySubscriber(entry.channelWorker?.clientIds),
+        allowChannelSubscribers: channelSubscribersAreEvictable(
+          entry,
+          channelSubscribers,
+        ),
       }),
+    hasSubscribers: (entry) => entry.events.subscriberCount > 0,
     hasLocalBlocker: (entry, ignoreParkedDeferredRestore) =>
       hasLocalIdleEvictionBlocker(entry, retiringSessions, {
         ignoreParkedDeferredRestore,
       }),
-    closeForReason: (entry, reason) =>
+    closeForReason: (entry, reason, options) =>
       closeIfChildUnheld(entry, {
         trigger: reason,
         closeReason: reason,
         allowCondemnedOwnerClose: true,
+        ...(options?.recheckCapacitySubscribers
+          ? { recheckCapacitySubscribers: true }
+          : {}),
       }),
     reclaimDetachedForCapacity: promptSettledClose.reclaimForCapacity,
     writeLog: writeStderrLine,
@@ -5036,19 +5049,7 @@ export function createSessionControlPlane(
     }
     const clientId = createClientId();
     entry.clientIds.set(clientId, 1);
-    if (requestedClientId && isChannelWorkerClientIdHint(requestedClientId)) {
-      (entry.channelWorker ??= { clientIds: new Set<string>() }).clientIds.add(
-        clientId,
-      );
-    } else if (
-      requestedClientId === undefined &&
-      entry.channelWorker &&
-      entry.channelWorker.clientIds.size === 0
-    ) {
-      // Re-attach after a client-id heal cannot resend the stale issued id;
-      // re-arm the worker role on the fresh registration.
-      entry.channelWorker.clientIds.add(clientId);
-    }
+    recordChannelWorkerClient(entry, requestedClientId, clientId);
     return clientId;
   };
 
@@ -5074,7 +5075,7 @@ export function createSessionControlPlane(
     if (count === undefined) return;
     if (count <= 1) {
       entry.clientIds.delete(clientId);
-      entry.channelWorker?.clientIds.delete(clientId);
+      forgetChannelWorkerClient(entry, clientId);
       entry.suspendedWorkflowApprovalRefs?.delete(clientId);
       cancelUnavailableWorkflowApprovals(entry, clientId);
       entry.attachments.cancelClientUploads(clientId);

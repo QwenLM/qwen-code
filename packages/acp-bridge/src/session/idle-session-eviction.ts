@@ -596,7 +596,12 @@ export function createSessionIdleControls<
     entry: T,
     ignoreParkedDeferredRestore?: boolean,
   ) => boolean;
-  readonly closeForReason: (entry: T, reason: string) => Promise<void>;
+  readonly closeForReason: (
+    entry: T,
+    reason: string,
+    options?: { recheckCapacitySubscribers?: boolean },
+  ) => Promise<void>;
+  readonly hasSubscribers: (entry: T) => boolean;
   readonly reclaimDetachedForCapacity: (
     excludeSessionId?: string,
     shouldStop?: () => boolean,
@@ -640,10 +645,13 @@ export function createSessionIdleControls<
       isEligible: (entry) =>
         deps.isAutoCloseCandidate(entry, 'worker-only') &&
         !deps.hasLocalBlocker(entry),
-      evictCandidate: async (entry) => (
-        await deps.closeForReason(entry, 'max_sessions_eviction'),
-        deps.getEntries().get(entry.sessionId) !== entry
-      ),
+      evictCandidate: async (entry) => {
+        const recheckCapacitySubscribers = deps.hasSubscribers(entry);
+        await deps.closeForReason(entry, 'max_sessions_eviction', {
+          recheckCapacitySubscribers,
+        });
+        return deps.getEntries().get(entry.sessionId) !== entry;
+      },
       minIdleMs: resolveEffectiveIdleEvictionMinIdleMs(
         deps.sessionIdleTimeoutMs,
       ),

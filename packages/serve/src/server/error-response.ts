@@ -1449,24 +1449,21 @@ export function sendBridgeError(
       }
       if (
         kind === 'invalid_transcript_cursor' ||
-        kind === 'invalid_turn_anchor'
+        kind === 'invalid_turn_anchor' ||
+        kind === 'invalid_transcript_limit'
       ) {
-        // ACP messages can quote the supplied record id. Keep it on the wire only.
+        // ACP messages and RangeErrors can quote caller-supplied record ids or
+        // limits. Keep the raw message on the wire only.
         recordExpectedBridgeError(
           kind === 'invalid_transcript_cursor'
             ? new InvalidSessionTranscriptCursorError()
-            : new InvalidSessionTranscriptTurnAnchorError(),
+            : kind === 'invalid_turn_anchor'
+              ? new InvalidSessionTranscriptTurnAnchorError()
+              : new Error('Invalid transcript limit'),
           { ...ctx, errorCode: kind },
           daemonLog,
         );
         res.status(400).json({ error: errorMessage(err), code: kind });
-        return;
-      }
-      if (kind === 'invalid_transcript_limit') {
-        res.status(400).json({
-          error: errorMessage(err),
-          code: 'invalid_transcript_limit',
-        });
         return;
       }
       if (kind === 'transcript_snapshot_unavailable') {

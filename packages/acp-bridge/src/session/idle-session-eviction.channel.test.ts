@@ -284,7 +284,7 @@ describe('maxSessions LRU eviction for channel sessions', () => {
     }
   });
 
-  it('re-arms the worker role on a hint-less re-attach after the issued registration detaches', async () => {
+  it('does not enroll a hint-less attachment into the worker role after the worker registration detaches', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-28T06:00:00.000Z'));
     const handle = makeChannel({
@@ -298,110 +298,44 @@ describe('maxSessions LRU eviction for channel sessions', () => {
     });
     const bridge = makeBridge({
       channelFactory: async () => handle.channel,
-      maxSessions: 2,
+      maxSessions: 1,
       sessionScope: 'thread',
       sessionReapIntervalMs: 0,
     });
     try {
       const older = await bridge.spawnOrAttach(workerRequest);
       // A separate registration keeps the entry alive while the worker's
-      // issued id detaches before an SDK client-id-heal re-attach.
+      // issued id detaches before a foreground client attaches without a hint.
       await bridge.loadSession({
         sessionId: older.sessionId,
         workspaceCwd: WS_A,
       });
       await bridge.detachClient(older.sessionId, older.clientId);
 
-      const reattached = await bridge.loadSession({
+      const attached = await bridge.loadSession({
         sessionId: older.sessionId,
         workspaceCwd: WS_A,
       });
-      expect(reattached.clientId).toBeDefined();
-      expect(reattached.clientId).not.toBe(older.clientId);
-      const pump = openSseCollector(bridge, reattached);
+      expect(attached.clientId).toBeDefined();
+      expect(attached.clientId).not.toBe(older.clientId);
+      const pump = openSseCollector(bridge, attached);
       await vi.waitFor(() =>
         expect(
           bridge.getDaemonStatusSnapshot().sessions[0]?.subscriberCount,
         ).toBe(1),
       );
       await vi.advanceTimersByTimeAsync(5_000);
-      const anchor = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
       await vi.advanceTimersByTimeAsync(
         DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
       );
 
-      const admitted = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      expect(admitted.sessionId).not.toBe(older.sessionId);
+      await expect(
+        bridge.spawnOrAttach({ workspaceCwd: WS_A }),
+      ).rejects.toBeInstanceOf(SessionLimitExceededError);
       expect(
         bridge.getDaemonStatusSnapshot().sessions.map((s) => s.sessionId),
-      ).toEqual(expect.arrayContaining([anchor.sessionId, admitted.sessionId]));
-      expect(
-        bridge.getDaemonStatusSnapshot().sessions.map((s) => s.sessionId),
-      ).not.toContain(older.sessionId);
-      expect(pump.events).toContainEqual(
-        expect.objectContaining({
-          type: 'session_closed',
-          data: {
-            sessionId: older.sessionId,
-            reason: 'max_sessions_eviction',
-          },
-        }),
-      );
-      await pump.close();
-    } finally {
-      await bridge.shutdown();
-    }
-  });
-
-  it('evicts an idle worktree-reset replacement channel session carrying the worker hint', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-28T06:00:00.000Z'));
-    const handle = makeChannel({
-      initializeImpl: () => activeWorkInitializeResponse(),
-      extMethodImpl: (method) =>
-        method === SERVE_CONTROL_EXT_METHODS.sessionSource
-          ? { persisted: true }
-          : method === SERVE_CONTROL_EXT_METHODS.sessionClose
-            ? { closed: true, holds: [] }
-            : {},
-    });
-    const bridge = makeBridge({
-      channelFactory: async () => handle.channel,
-      maxSessions: 2,
-      sessionScope: 'thread',
-      sessionReapIntervalMs: 0,
-    });
-    try {
-      const replacement = await bridge.spawnOrAttach(workerRequest);
-      const pump = openSseCollector(bridge, replacement);
-      await vi.waitFor(() =>
-        expect(
-          bridge.getDaemonStatusSnapshot().sessions[0]?.subscriberCount,
-        ).toBe(1),
-      );
-      await vi.advanceTimersByTimeAsync(5_000);
-      const anchor = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      await vi.advanceTimersByTimeAsync(
-        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
-      );
-
-      const admitted = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      expect(admitted.sessionId).not.toBe(replacement.sessionId);
-      expect(
-        bridge.getDaemonStatusSnapshot().sessions.map((s) => s.sessionId),
-      ).toEqual(expect.arrayContaining([anchor.sessionId, admitted.sessionId]));
-      expect(
-        bridge.getDaemonStatusSnapshot().sessions.map((s) => s.sessionId),
-      ).not.toContain(replacement.sessionId);
-      expect(pump.events).toContainEqual(
-        expect.objectContaining({
-          type: 'session_closed',
-          data: {
-            sessionId: replacement.sessionId,
-            reason: 'max_sessions_eviction',
-          },
-        }),
-      );
+      ).toEqual([older.sessionId]);
+      expect(pump.events.some((e) => e.type === 'session_closed')).toBe(false);
       await pump.close();
     } finally {
       await bridge.shutdown();
@@ -621,6 +555,100 @@ describe('maxSessions LRU eviction for channel sessions', () => {
       await subIdle.close();
       promptGate.resolve({ stopReason: 'end_turn' });
       await Promise.allSettled([inFlightPrompt]);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('re-checks the worker-only subscriber policy after the child close probe and skips to the next candidate (R2-2)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-28T06:00:00.000Z'));
+    const probeStarted = deferred<undefined>();
+    const probeRelease = deferred<undefined>();
+    let probeTarget = '';
+    const handle = makeChannel({
+      sessionIdPrefix: 'probe',
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: async (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionSource) {
+          return { persisted: true };
+        }
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          const sessionId = String(params['sessionId']);
+          if (
+            params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true &&
+            sessionId === probeTarget
+          ) {
+            probeStarted.resolve(undefined);
+            await probeRelease.promise;
+          }
+          return { closed: true, holds: [] };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 2,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const chA = await bridge.spawnOrAttach(workerRequest);
+      probeTarget = chA.sessionId;
+      await vi.advanceTimersByTimeAsync(5_000);
+      const chB = await bridge.spawnOrAttach(workerRequest);
+      const pumpA = openSseCollector(bridge, chA);
+      const pumpB = openSseCollector(bridge, chB);
+      await vi.waitFor(() =>
+        expect(
+          bridge
+            .getDaemonStatusSnapshot()
+            .sessions.every((s) => s.subscriberCount === 1),
+        ).toBe(true),
+      );
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+
+      const admission = bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await probeStarted.promise;
+      const viewerSub = openSseCollector(bridge, {
+        sessionId: chA.sessionId,
+        clientId: 'client_probe_viewer',
+      });
+      await vi.waitFor(() =>
+        expect(
+          bridge
+            .getDaemonStatusSnapshot()
+            .sessions.find((s) => s.sessionId === chA.sessionId)
+            ?.subscriberCount,
+        ).toBe(2),
+      );
+      probeRelease.resolve(undefined);
+      const admitted = await admission;
+
+      const liveIds = bridge
+        .getDaemonStatusSnapshot()
+        .sessions.map((s) => s.sessionId);
+      expect(liveIds).toEqual(
+        expect.arrayContaining([chA.sessionId, admitted.sessionId]),
+      );
+      expect(liveIds).not.toContain(chB.sessionId);
+      expect(pumpA.events.some((e) => e.type === 'session_closed')).toBe(false);
+      expect(viewerSub.events.some((e) => e.type === 'session_closed')).toBe(
+        false,
+      );
+      expect(pumpB.events).toContainEqual(
+        expect.objectContaining({
+          type: 'session_closed',
+          data: { sessionId: chB.sessionId, reason: 'max_sessions_eviction' },
+        }),
+      );
+
+      await viewerSub.close();
+      await pumpA.close();
+      await pumpB.close();
     } finally {
       await bridge.shutdown();
     }

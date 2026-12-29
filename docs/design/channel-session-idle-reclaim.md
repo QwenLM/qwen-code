@@ -4,7 +4,9 @@
 
 **Status:** Implemented
 **Date:** 2026-11-07
-**Scope:** `packages/acp-bridge/src/session/`, `packages/acp-bridge/src/eventBus.ts`,
+**Scope:** `packages/acp-bridge/src/session/`, `packages/acp-bridge/src/channel/`,
+`packages/acp-bridge/src/eventBus.ts`, `packages/sdk-typescript/src/daemon/`,
+`packages/serve/src/routes/session/`, `packages/serve/src/support/commands/channel/`,
 `packages/web-shell/client/**`
 
 ## 1. Problem
@@ -76,11 +78,12 @@ create, resume, or worktree reset the worker sends `qwen-channel-worker:<pid>`
 as its client ID hint (the reset replacement spawn carries the same hint).
 The bridge records the worker role on the entry and tracks every issued ID
 minted for that role; each detaching registration removes only its own ID.
-When the role is present and no issued worker ID remains registered, a
-hint-less re-registration (SDK client-id heal re-attach) re-arms the role on
-the fresh ID. Only a sole subscription whose client ID belongs to the
-recorded worker IDs qualifies. An anonymous stream, an unrecognized ID or a
-second subscription protects the session. The hint grants no permissions.
+A registration without this hint never arms the role, so a foreground
+client's own subscription always protects the session. The SDK retains the
+hint and re-sends it on client-id-heal re-attach, so a worker's heal re-arms
+through the hint path. Only a sole subscription whose client ID belongs to
+the recorded worker IDs qualifies. An anonymous stream, an unrecognized ID or
+a second subscription protects the session. The hint grants no permissions.
 
 All other guards remain unchanged:
 
