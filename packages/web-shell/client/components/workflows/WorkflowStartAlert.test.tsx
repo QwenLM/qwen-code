@@ -16,6 +16,7 @@ const { actions, connection } = vi.hoisted(() => {
   const connection = {
     sessionId: 'a',
     supportedCommands: {
+      workflowToolFeatures: { runSavedArgs: false },
       savedWorkflows: [{ name: 'audit', source: 'project' }],
     },
   };
@@ -28,6 +29,11 @@ const { actions, connection } = vi.hoisted(() => {
         tasks: [],
         now: 1000,
         v: 1,
+      })),
+      readSavedWorkflow: vi.fn(async () => ({
+        ...connection.supportedCommands.savedWorkflows[0],
+        sessionId: connection.sessionId,
+        inputs: [{ name: 'dry', type: 'boolean', default: false }],
       })),
       runSavedWorkflow: vi.fn(),
     },
@@ -71,6 +77,37 @@ afterEach(() => {
   container.remove();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+  connection.supportedCommands.workflowToolFeatures.runSavedArgs = false;
+});
+
+it('requires confirmation for each parameterized attempt and classifies the rejection', async () => {
+  connection.supportedCommands.workflowToolFeatures.runSavedArgs = true;
+  await show();
+  actions.runSavedWorkflow
+    .mockRejectedValueOnce(
+      new DaemonHttpError(409, { code: 'session_busy' }, 'secret-input'),
+    )
+    .mockResolvedValueOnce({ started: true });
+
+  for (const attempt of [1, 2]) {
+    await act(async () => run().click());
+    expect(actions.runSavedWorkflow).toHaveBeenCalledTimes(attempt - 1);
+    const confirm = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).find((button) => button.textContent === 'Confirm run');
+    await act(async () => confirm!.click());
+    expect(actions.runSavedWorkflow).toHaveBeenNthCalledWith(attempt, 'audit', {
+      dry: false,
+    });
+    if (attempt === 1) {
+      expect(alert()?.textContent).toContain('busy');
+      expect(document.body.textContent).not.toContain('secret-input');
+      expect(started).not.toHaveBeenCalled();
+    }
+  }
+  expect(actions.runSavedWorkflow).toHaveBeenCalledTimes(2);
+  expect(started).toHaveBeenCalledOnce();
+  expect(alert()).toBeNull();
 });
 
 it.each([

@@ -4689,7 +4689,15 @@ export function createDaemonSessionActions({
         return { started: changed, ...result };
       } catch (error) {
         throw dispatchActionError(
-          noticeForSession(session),
+          ({ severity, category, operation, code, recoverable }) =>
+            noticeForSession(session)({
+              severity,
+              category,
+              operation,
+              code,
+              recoverable,
+              message: 'Run saved workflow failed',
+            }),
           'Run saved workflow failed',
           error,
           'run_saved_workflow',
