@@ -8,10 +8,7 @@ import {
   RequestError,
   type SessionConfigOption,
 } from '@agentclientprotocol/sdk';
-import type {
-  RestrictedTurnFailureCode,
-  TurnModelOverride,
-} from '@qwen-code/acp-protocol/child/families/turn-control.js';
+import type { TurnModelOverride } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { DAEMON_TURN_MODEL_OVERRIDE_META_KEY } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type { Config, ContentGeneratorConfig } from '@qwen-code/qwen-code-core';
 import {
@@ -22,6 +19,7 @@ import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { RUNTIME_SNAPSHOT_PREFIX } from '@qwen-code/qwen-code-core/utils/runtimeModelPrefix.js';
+import { classifyRestrictedTurnFailure } from '@qwen-code/serve/support/acp-integration/turn-model-failure.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import {
   ACP_ROUTE_ID_PREFIX,
@@ -39,6 +37,8 @@ import {
   validateReasoningSelection,
   type ModelReasoningConfiguration,
 } from '../model-configuration.js';
+
+export { classifyRestrictedTurnFailure };
 
 const debugLogger = createDebugLogger('TURN_MODEL_OVERRIDE');
 
@@ -441,63 +441,6 @@ export async function withSessionTurnModelOverride<T>(
   }
 }
 
-function readNumericStatus(error: unknown): number | undefined {
-  if (!error || typeof error !== 'object') return undefined;
-  const obj = error as Record<string, unknown>;
-  for (const key of ['status', 'statusCode']) {
-    const val = obj[key];
-    if (typeof val === 'number' && Number.isInteger(val)) return val;
-  }
-  const response = obj['response'];
-  if (response && typeof response === 'object') {
-    const status = (response as Record<string, unknown>)['status'];
-    if (typeof status === 'number' && Number.isInteger(status)) return status;
-  }
-  if (obj['cause']) return readNumericStatus(obj['cause']);
-  return undefined;
-}
-
-function readErrorKindOrCode(error: unknown): string | undefined {
-  if (!error || typeof error !== 'object') return undefined;
-  const obj = error as Record<string, unknown>;
-  const data = obj['data'];
-  if (data && typeof data === 'object') {
-    const dataObj = data as Record<string, unknown>;
-    if (typeof dataObj['errorKind'] === 'string') return dataObj['errorKind'];
-    if (typeof dataObj['code'] === 'string') return dataObj['code'];
-  }
-  if (typeof obj['code'] === 'string') return obj['code'];
-  if (obj['cause']) return readErrorKindOrCode(obj['cause']);
-  return undefined;
-}
-
-function collectErrorText(error: unknown, depth = 0): string {
-  if (depth > 3 || error === undefined || error === null) return '';
-  if (typeof error === 'string') return error;
-  if (error instanceof Error) {
-    const causeText = collectErrorText(error.cause, depth + 1);
-    return causeText ? `${error.message} ${causeText}` : error.message;
-  }
-  if (typeof error === 'object') {
-    const obj = error as Record<string, unknown>;
-    const msg = typeof obj['message'] === 'string' ? obj['message'] : '';
-    const causeText = collectErrorText(obj['cause'], depth + 1);
-    return causeText ? `${msg} ${causeText}` : msg;
-  }
-  return '';
-}
-
-const QUOTA_RE =
-  /insufficient[_ ]quota|quota[_ ]?(exceeded|exhausted|limit)|allocationquota|exceeded your current quota|billing[_ ]?(hard[_ ]?limit|not[_ ]?active)|out of (credits|quota)|credit balance|token[_ ]?plan.*quota|额度/i;
-const RATE_LIMIT_RE =
-  /\bhttp\s*429\b|\bstatus(?:\s+code)?\s*[:=]?\s*429\b|\b429\s+too\s+many\s+requests\b|rate[_ -]?limit|too many requests|throttl(ed|ing)|requests per minute|\brpm\b|\btpm\b|concurrency limit/i;
-const CONFIG_INVALID_RE =
-  /model_not_found|\bunknown model\b|\bno such model\b|unknown or stale model route|invalid[_ ]api[_ ]key|authentication[_ ]?(failed|error)|unauthorized|not authorized|authType cannot be determined|\bnot registered\b|\bnot configured\b|restricted by policy/i;
-const CONTEXT_INCOMPATIBLE_RE =
-  /reasoning effort cannot be applied|reasoning is not supported|reasoning selection was not applied|unknown reasoning effort|unsupported reasoning effort|context[_ ]length[_ ]exceeded|maximum context length/i;
-const SERVICE_UNAVAILABLE_RE =
-  /\bhttp\s*(500|502|503|504|529)\b|\bstatus(?:\s+code)?\s*[:=]?\s*(500|502|503|504|529)\b|service[_ ]?unavailable|overloaded|temporarily unavailable|bad gateway|gateway timeout|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN/i;
-
 export function extractTrustedTurnModelOverride(
   privateParentState: unknown,
   meta: Record<string, unknown>,
@@ -620,67 +563,4 @@ export function createTurnModelFailFastGuard(
       return false;
     },
   };
-}
-
-export function classifyRestrictedTurnFailure(
-  error: unknown,
-): RestrictedTurnFailureCode | undefined {
-  const code = readErrorKindOrCode(error)?.toLowerCase();
-  const status = readNumericStatus(error);
-  const text = collectErrorText(error);
-
-  if (code === 'model_context_incompatible') return 'context_incompatible';
-  if (code === 'model_config_invalid' || code === 'auth_type_enforced') {
-    return 'config_invalid';
-  }
-  if (
-    status === 402 ||
-    code === 'insufficient_quota' ||
-    code === 'quota_exceeded' ||
-    code === 'billing_hard_limit_reached' ||
-    code === 'throttling.allocationquota' ||
-    QUOTA_RE.test(text)
-  ) {
-    return 'quota';
-  }
-  if (
-    status === 401 ||
-    status === 403 ||
-    code === 'model_not_found' ||
-    code === 'invalid_api_key' ||
-    code === 'authentication_error' ||
-    code === 'permission_error' ||
-    CONFIG_INVALID_RE.test(text)
-  ) {
-    return 'config_invalid';
-  }
-  if (CONTEXT_INCOMPATIBLE_RE.test(text)) {
-    return 'context_incompatible';
-  }
-  if (
-    status === 429 ||
-    code === 'rate_limit_exceeded' ||
-    code === 'too_many_requests' ||
-    RATE_LIMIT_RE.test(text)
-  ) {
-    return 'rate_limit';
-  }
-  if (
-    status === 500 ||
-    status === 502 ||
-    status === 503 ||
-    status === 504 ||
-    status === 529 ||
-    code === 'service_unavailable' ||
-    code === 'overloaded' ||
-    code === 'econnrefused' ||
-    code === 'econnreset' ||
-    code === 'etimedout' ||
-    code === 'enotfound' ||
-    code === 'eai_again' ||
-    SERVICE_UNAVAILABLE_RE.test(text)
-  ) {
-    return 'service_unavailable';
-  }
-  return undefined;
 }

@@ -11,6 +11,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -105,10 +106,12 @@ function toolCompletion(
   };
 }
 
-it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
+it.skipIf(
+  !existsSync(bundle) || !['linux', 'darwin'].includes(process.platform),
+)(
   'runs read-only-workspace tools in real bundled worker, cold restores cleanly, and fails closed on escapes or forbidden tools',
   async () => {
-    const root = mkdtempSync(join(tmpdir(), 'v2e2-'));
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'v2e2-')));
     const cwd = join(root, 'project');
     const outside = join(root, 'outside');
     const stateDir = join(root, 'state');

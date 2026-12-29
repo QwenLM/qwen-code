@@ -376,6 +376,16 @@ describe('withSessionTurnModelOverride', () => {
 
 describe('classifyRestrictedTurnFailure & runRestrictedTurn modelOverride', () => {
   it('distinguishes quota, rate-limit, config-invalid, context-incompatible, and service-unavailable', () => {
+    expect(classifyRestrictedTurnFailure({ code: 429 })).toBe('rate_limit');
+    expect(classifyRestrictedTurnFailure({ cause: { code: 503 } })).toBe(
+      'service_unavailable',
+    );
+    expect(
+      classifyRestrictedTurnFailure({ data: { errorKind: 'quota' } }),
+    ).toBe('quota');
+    expect(
+      classifyRestrictedTurnFailure({ name: 'AbortError', status: 429 }),
+    ).toBeUndefined();
     expect(
       classifyRestrictedTurnFailure(
         Object.assign(new Error('You exceeded your current quota'), {

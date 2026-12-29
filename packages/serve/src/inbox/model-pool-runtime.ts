@@ -15,6 +15,7 @@ import {
   type InboxAgentSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { z } from 'zod';
+import { classifyRestrictedTurnFailure } from '../support/acp-integration/turn-model-failure.js';
 import type {
   DaemonModelHealthResponse,
   DaemonModelRouteHealth,
@@ -273,105 +274,6 @@ export function selectAuthorizedInboxModelPool(input: {
   };
 }
 
-function readNumericStatus(error: unknown): number | undefined {
-  if (!error || typeof error !== 'object') return undefined;
-  const obj = error as Record<string, unknown>;
-  for (const key of ['status', 'statusCode']) {
-    const val = obj[key];
-    if (typeof val === 'number' && Number.isInteger(val)) return val;
-  }
-  const code = obj['code'];
-  if (
-    typeof code === 'number' &&
-    Number.isInteger(code) &&
-    code >= 400 &&
-    code <= 599
-  ) {
-    return code;
-  }
-  const response = obj['response'];
-  if (response && typeof response === 'object') {
-    const status = (response as Record<string, unknown>)['status'];
-    if (typeof status === 'number' && Number.isInteger(status)) return status;
-  }
-  if (obj['cause']) return readNumericStatus(obj['cause']);
-  return undefined;
-}
-
-function readErrorKindOrCode(error: unknown): string | undefined {
-  if (!error || typeof error !== 'object') return undefined;
-  const obj = error as Record<string, unknown>;
-  const data = obj['data'];
-  if (data && typeof data === 'object') {
-    const dataObj = data as Record<string, unknown>;
-    if (typeof dataObj['errorKind'] === 'string') return dataObj['errorKind'];
-    if (typeof dataObj['code'] === 'string') return dataObj['code'];
-  }
-  if (typeof obj['errorKind'] === 'string') return obj['errorKind'];
-  if (typeof obj['code'] === 'string') return obj['code'];
-  if (obj['cause']) return readErrorKindOrCode(obj['cause']);
-  return undefined;
-}
-
-function readErrorName(error: unknown): string {
-  if (error instanceof Error) return error.name;
-  if (error && typeof error === 'object') {
-    const name = (error as Record<string, unknown>)['name'];
-    if (typeof name === 'string') return name;
-  }
-  return '';
-}
-
-function collectErrorText(error: unknown, depth = 0): string {
-  if (depth > 3 || error === undefined || error === null) return '';
-  if (typeof error === 'string') return error;
-  if (error instanceof Error) {
-    const causeText = collectErrorText(error.cause, depth + 1);
-    return causeText ? `${error.message} ${causeText}` : error.message;
-  }
-  if (typeof error === 'object') {
-    const obj = error as Record<string, unknown>;
-    const msg = typeof obj['message'] === 'string' ? obj['message'] : '';
-    const causeText = collectErrorText(obj['cause'], depth + 1);
-    return causeText ? `${msg} ${causeText}` : msg;
-  }
-  return '';
-}
-
-const NON_RETRYABLE_ERROR_NAMES = new Set([
-  'AbortError',
-  'WorkspaceGenerationClosedError',
-  'DaemonDrainingError',
-  'PromptQueueFullError',
-  'InvalidClientIdError',
-  'SessionNotFoundError',
-  'SessionBusyError',
-  'SessionClosedError',
-]);
-
-const NON_RETRYABLE_CODES = new Set([
-  'abort_err',
-  'workspace_generation_closed',
-  'daemon_draining',
-  'prompt_queue_full',
-  'prompt_deadline_exceeded',
-  'workspace_change_in_progress',
-  'session_busy',
-  'session_closed',
-  'session_not_found',
-]);
-
-const QUOTA_RE =
-  /insufficient[_ ]quota|quota[_ ]?(exceeded|exhausted|limit)|allocationquota|exceeded your current quota|billing[_ ]?(hard[_ ]?limit|not[_ ]?active)|out of (credits|quota)|credit balance|token[_ ]?plan.*quota|额度/i;
-const RATE_LIMIT_RE =
-  /\bhttp\s*429\b|\bstatus(?:\s+code)?\s*[:=]?\s*429\b|\b429\s+too\s+many\s+requests\b|rate[_ -]?limit|too many requests|throttl(ed|ing)|requests per minute|\brpm\b|\btpm\b|concurrency limit/i;
-const CONFIG_INVALID_RE =
-  /model_not_found|\bunknown model\b|\bno such model\b|unknown or stale model route|invalid[_ ]api[_ ]key|authentication[_ ]?(failed|error)|unauthorized|not authorized|authType cannot be determined|\bnot registered\b|\bnot configured\b|restricted by policy/i;
-const CONTEXT_INCOMPATIBLE_RE =
-  /reasoning effort cannot be applied|reasoning is not supported|reasoning selection was not applied|unknown reasoning effort|unsupported reasoning effort|context[_ ]length[_ ]exceeded|maximum context length/i;
-const SERVICE_UNAVAILABLE_RE =
-  /\bhttp\s*(500|502|503|504|529)\b|\bstatus(?:\s+code)?\s*[:=]?\s*(500|502|503|504|529)\b|service[_ ]?unavailable|overloaded|temporarily unavailable|bad gateway|gateway timeout|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN/i;
-
 export function mapRestrictedFailureCodeToPoolReason(
   code: RestrictedTurnFailureCode | undefined,
 ): InboxModelPoolFailureReason | undefined {
@@ -394,88 +296,9 @@ export function mapRestrictedFailureCodeToPoolReason(
 export function classifyInboxModelPoolFailure(
   error: unknown,
 ): InboxModelPoolFailureReason | undefined {
-  const name = readErrorName(error);
-  const code = readErrorKindOrCode(error)?.toLowerCase();
-  if (
-    NON_RETRYABLE_ERROR_NAMES.has(name) ||
-    (code !== undefined && NON_RETRYABLE_CODES.has(code))
-  ) {
-    return undefined;
-  }
-
-  const status = readNumericStatus(error);
-  const text = collectErrorText(error);
-
-  if (code === 'model_context_incompatible' || code === 'context_incompatible')
-    return 'context-incompatible';
-  if (
-    code === 'model_config_invalid' ||
-    code === 'config_invalid' ||
-    code === 'auth_type_enforced'
-  ) {
-    return 'config-invalid';
-  }
-  if (code === 'quota') return 'quota';
-  if (code === 'rate_limit') return 'rate-limit';
-  if (code === 'service_unavailable') return 'service-unavailable';
-
-  // Quota takes precedence over generic 429 rate-limit signals so HTTP 429
-  // quota exhaustion (e.g. insufficient_quota / Throttling.AllocationQuota)
-  // is accurately attributed as `quota`.
-  if (
-    status === 402 ||
-    code === 'insufficient_quota' ||
-    code === 'quota_exceeded' ||
-    code === 'billing_hard_limit_reached' ||
-    code === 'throttling.allocationquota' ||
-    QUOTA_RE.test(text)
-  ) {
-    return 'quota';
-  }
-
-  if (
-    status === 401 ||
-    status === 403 ||
-    code === 'model_not_found' ||
-    code === 'invalid_api_key' ||
-    code === 'authentication_error' ||
-    code === 'permission_error' ||
-    CONFIG_INVALID_RE.test(text)
-  ) {
-    return 'config-invalid';
-  }
-
-  if (CONTEXT_INCOMPATIBLE_RE.test(text)) {
-    return 'context-incompatible';
-  }
-
-  if (
-    status === 429 ||
-    code === 'rate_limit_exceeded' ||
-    code === 'too_many_requests' ||
-    RATE_LIMIT_RE.test(text)
-  ) {
-    return 'rate-limit';
-  }
-
-  if (
-    status === 500 ||
-    status === 502 ||
-    status === 503 ||
-    status === 504 ||
-    status === 529 ||
-    code === 'overloaded' ||
-    code === 'econnrefused' ||
-    code === 'econnreset' ||
-    code === 'etimedout' ||
-    code === 'enotfound' ||
-    code === 'eai_again' ||
-    SERVICE_UNAVAILABLE_RE.test(text)
-  ) {
-    return 'service-unavailable';
-  }
-
-  return undefined;
+  return mapRestrictedFailureCodeToPoolReason(
+    classifyRestrictedTurnFailure(error),
+  );
 }
 
 export interface InboxModelPoolCandidateAttempt {
