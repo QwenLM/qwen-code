@@ -11,6 +11,7 @@ import {
   type QuickJSHandle,
 } from 'quickjs-emscripten-core';
 import { CLAUDE_CODE_EVENTS_VERSION } from './claude-events.js';
+import { orderResolvedModPlugins } from './dependencies.js';
 import { MOD_GUEST_FACTORY } from './guest.js';
 import { compileModModules } from './module-loader.js';
 import { modToolInputView } from './tool-dialect.js';
@@ -215,6 +216,7 @@ class Realm {
   // Beside each pattern, the render sites its matcher's component allows;
   // null where it names no component.
   renderSites: Array<readonly string[] | null> = [];
+  private loadDeadline = Infinity;
   private sliceDeadline = Infinity;
   private executingCall?: ModInvocation;
   private notifying = false;
@@ -345,8 +347,10 @@ class Realm {
   execute<T>(action: () => T, call?: ModInvocation): T {
     executing++;
     updateActivity();
-    this.sliceDeadline =
-      performance.now() + (this.notifying ? 25 : MOD_TIMEOUT_MS);
+    this.sliceDeadline = Math.min(
+      this.loadDeadline,
+      performance.now() + (this.notifying ? 25 : MOD_TIMEOUT_MS),
+    );
     this.executingCall = call;
     try {
       return action();
@@ -415,26 +419,29 @@ class Realm {
   }
   async load(): Promise<void> {
     const compiled = await compileModModules(this.plugin.source);
-    // A Mod that never finishes loading must not spend the time of the others.
+    // Module evaluation, registration and their pending jobs share one limit.
+    const deadline = (this.loadDeadline = performance.now() + MOD_TIMEOUT_MS);
+    const timeout = new Error('Loading timed out.');
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        this.register(compiled),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new Error('Loading timed out.')),
-            MOD_TIMEOUT_MS,
-          );
+          timer = setTimeout(() => reject(timeout), MOD_TIMEOUT_MS);
         }),
+        this.register(compiled, deadline),
       ]);
+    } catch (error) {
+      throw performance.now() >= deadline ? timeout : error;
     } finally {
+      this.loadDeadline = Infinity;
       clearTimeout(timer);
     }
+    if (performance.now() >= deadline) throw timeout;
   }
-  private async register({
-    modules,
-    imports,
-  }: Awaited<ReturnType<typeof compileModModules>>): Promise<void> {
+  private async register(
+    { modules, imports }: Awaited<ReturnType<typeof compileModModules>>,
+    deadline: number,
+  ): Promise<void> {
     this.runtime.setModuleLoader(
       (name) => {
         const source = modules.get(name);
@@ -463,6 +470,7 @@ class Realm {
     const register = this.vm.getProp(namespace, 'register');
     const options = this.vm.newString(JSON.stringify(this.plugin.options));
     try {
+      if (performance.now() >= deadline) return;
       const hooks = (await this.settle(
         this.execute(() =>
           this.vm.unwrapResult(
@@ -1446,7 +1454,7 @@ port.on('message', async (request: ModWorkerRequest) => {
                   : sites.length > 0),
       );
       const failed = new Map<string, string>();
-      for (const plugin of request.plugins) {
+      for (const plugin of orderResolvedModPlugins(request.plugins)) {
         assertLive();
         const realm = new Realm(plugin);
         realms.push(realm);
@@ -1463,20 +1471,25 @@ port.on('message', async (request: ModWorkerRequest) => {
         }
       }
       // No hook has run yet, so a Mod can still leave without a trace.
-      for (const { plugin } of [...realms]) {
+      for (const { plugin } of realms) {
         const missing = request.plugins.find(
-          ({ id }) => plugin.requires?.includes(id) && failed.has(id),
+          ({ id }) =>
+            failed.has(id) &&
+            plugin.requires?.some((required) => required.id === id),
         );
         if (!missing) continue;
-        realms.splice(
-          realms.findIndex((realm) => realm.plugin === plugin),
-          1,
-        );
         failed.set(
           plugin.id,
           'Its dependency ' + missing.name + ' did not load.',
         );
       }
+      const loaded = new Map(realms.map((realm) => [realm.plugin.id, realm]));
+      const remaining = request.plugins.filter(({ id }) => !failed.has(id));
+      realms.splice(
+        0,
+        realms.length,
+        ...orderResolvedModPlugins(remaining).map(({ id }) => loaded.get(id)!),
+      );
       for (const realm of realms) {
         const skipped = skippedPatterns(realm);
         if (skipped.length)

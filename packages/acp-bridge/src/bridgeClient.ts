@@ -1096,8 +1096,10 @@ export class BridgeClient implements Client {
       event: BridgeWorkspaceGenerationNotificationEvent,
     ) => void,
     private readonly onChannelDelivery?: ChannelDeliveryHandler,
-    /** Permits pre-registration client-MCP discovery without trusting its id. */
-    private readonly hasSessionSpawnInFlight: () => boolean = () => false,
+    /** With an id, only matches a spawn for a still-unregistered session. */
+    private readonly hasSessionSpawnInFlight: (
+      unregisteredId?: string,
+    ) => boolean = () => false,
     private readonly getLiveScreenContextCaptureHandler: () =>
       | LiveScreenContextCaptureHandler
       | undefined = () => undefined,
@@ -3875,9 +3877,12 @@ export class BridgeClient implements Client {
       const { sessionId, plugin, text } = params;
       if (
         typeof sessionId !== 'string' ||
+        sessionId.length === 0 ||
         typeof plugin !== 'string' ||
         typeof text !== 'string' ||
-        !this.ownsSession(sessionId)
+        (!this.ownsSession(sessionId) &&
+          !this.inFlightSessionRegistrationIds.has(sessionId) &&
+          !this.hasSessionSpawnInFlight(sessionId))
       )
         return;
       this.publishExtNotification(sessionId, 'mod_log', {
@@ -4160,6 +4165,7 @@ export class BridgeClient implements Client {
       return;
     }
     const entry = this.resolveEntry(sessionId);
+    if (entry && !this.ownsSession(sessionId)) return;
     const { promptId, ...originator } = currentTurnMetadata(entry);
     const frame: Omit<BridgeEvent, 'id' | 'v'> = {
       type,
@@ -4488,6 +4494,8 @@ export class BridgeClient implements Client {
    */
   markSessionRegistrationInFlight(sessionId: string): void {
     this.clearAbandonedRestoreFence(sessionId);
+    // Frames buffered before this request belong to an earlier attempt.
+    this.earlyEvents.delete(sessionId);
     this.inFlightSessionRegistrationIds.add(sessionId);
   }
 

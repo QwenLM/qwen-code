@@ -5234,7 +5234,9 @@ export function createSessionControlPlane(
           .catch(() => undefined);
       },
       opts.onChannelDelivery,
-      () => (infoRef.current?.sessionSpawnsInFlight ?? 0) > 0,
+      (unregisteredId) =>
+        (infoRef.current?.sessionSpawnsInFlight ?? 0) > 0 &&
+        (unregisteredId === undefined || !byId.has(unregisteredId)),
       () => liveScreenContextCaptureHandler,
       () => liveTaskToolRequestHandler,
       () => liveSpeakToUserHandler,

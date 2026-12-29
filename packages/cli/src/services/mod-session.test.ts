@@ -2268,8 +2268,8 @@ describe('Mod session ownership', () => {
     },
   );
 
-  it('orders Mod consumers before providers and accepts an ordinary extension dependency', async () => {
-    const extensions = ['base', 'ordinary', 'consumer'].map((name) => ({
+  it('shares the ordinary dependency read across Mod preflight checks', async () => {
+    const extensions = ['consumer', 'ordinary', 'base'].map((name) => ({
       id: name + '-id',
       name,
       path: '/' + name,
@@ -2284,18 +2284,17 @@ describe('Mod session ownership', () => {
             root: path,
             entry: path + '/entry.js',
             source: '',
-            dependencies:
-              path === '/consumer'
-                ? [{ name: 'base' }, { name: 'ordinary' }]
-                : [],
+            dependencies: [
+              { name: path === '/consumer' ? 'base' : 'ordinary' },
+            ],
           },
     );
+    mocks.dependencies
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error('Ordinary extension was removed'));
     await session.initialize(new AbortController().signal);
-    expect(
-      mocks.create.mock.calls[0][0].map(
-        (plugin: { source: { root: string } }) => plugin.source.root,
-      ),
-    ).toEqual(['/consumer', '/base']);
+    expect(mocks.dependencies).toHaveBeenCalledExactlyOnceWith('/ordinary');
+    expect(loadedIds()).toEqual(['consumer-id', 'base-id']);
   });
 
   it('checks transitive ordinary dependencies but ignores unrelated declarations', async () => {
@@ -2347,11 +2346,10 @@ describe('Mod session ownership', () => {
     );
     mocks.dependencies.mockResolvedValue([{ name: 'base' }]);
     await session.initialize(new AbortController().signal);
-    expect(
-      mocks.create.mock.calls[0][0].map(
-        (plugin: { source: { root: string } }) => plugin.source.root,
-      ),
-    ).toEqual(['/base', '/consumer']);
+    expect(mocks.create.mock.calls[0][0]).toMatchObject([
+      { id: 'base', requires: [] },
+      { id: 'consumer', requires: [{ id: 'base', direct: false }] },
+    ]);
   });
 
   describe.each(['direct', 'ordinary'] as const)(

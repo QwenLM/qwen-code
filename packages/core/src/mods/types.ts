@@ -73,8 +73,8 @@ export interface ModPlugin {
   options: ModOptions;
   toolDialect?: ModToolDialect;
   unsupportedEvents?: ModUnsupportedEvents;
-  /** The ids of the Mods it depends on, direct or not; it loads only with them. */
-  requires?: string[];
+  /** All required Mods. Only direct Mod dependencies affect hook order. */
+  requires?: Array<{ id: string; direct: boolean }>;
 }
 
 export interface ModLog {
