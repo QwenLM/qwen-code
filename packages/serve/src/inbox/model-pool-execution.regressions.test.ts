@@ -300,7 +300,7 @@ describe('model-pool-execution review regressions', () => {
     });
     expect(states.get(flashARoute.id)?.failure).toBe('rate-limit');
 
-    const notFound = buildInboxModelPoolModelStates({
+    const notFoundByReason = buildInboxModelPoolModelStates({
       routes: [flashARoute],
       healthSnapshot: {
         ...snapshot,
@@ -313,7 +313,25 @@ describe('model-pool-execution review regressions', () => {
         ],
       },
     });
-    expect(notFound.get(flashARoute.id)?.failure).toBe('config-invalid');
+    expect(notFoundByReason.get(flashARoute.id)?.failure).toBe(
+      'config-invalid',
+    );
+    const notFoundByStatus = buildInboxModelPoolModelStates({
+      routes: [flashARoute],
+      healthSnapshot: {
+        ...snapshot,
+        routes: [
+          {
+            ...row,
+            lastError: { at: 1_800, statusCode: 404 },
+            local: undefined,
+          },
+        ],
+      },
+    });
+    expect(notFoundByStatus.get(flashARoute.id)?.failure).toBe(
+      'config-invalid',
+    );
   });
 
   it('distinguishes ambiguous pool pause causes and routes low_cost and high_capability preferences accurately', () => {
