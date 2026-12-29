@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, it, vi } from 'vitest';
+import { join } from 'node:path';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { makeFakeConfig } from '../test-utils/config.js';
+import {
+  cleanupTmpDir,
+  createTmpDir,
+} from '../test-utils/file-system-test-helpers.js';
+import { ReadFileTool } from '../tools/read-file.js';
 import { attachToolOutputProvenance } from '../tools/tool-output-size.js';
 import { StalledToolGuard } from './stalled-tool-guard.js';
 
@@ -576,13 +583,28 @@ it('allows pagination and changes at already covered positions', () => {
   }
 });
 
-it('escalates repeated reads at a nonzero offset with a continuation hint', () => {
+it('escalates repeated reads at a nonzero offset with a continuation hint', async () => {
+  const dir = await createTmpDir({
+    'page.txt': 'one\ntwo\nthird line here\nfourth line here\nfive',
+  });
+  onTestFinished(() => cleanupTmpDir(dir));
+  const config = makeFakeConfig({
+    targetDir: dir,
+    cwd: dir,
+    truncateToolOutputThreshold: 20,
+  });
+  onTestFinished(() => config.shutdown());
+  const args = { file_path: join(dir, 'page.txt'), offset: 2, limit: 3 };
+  const { llmContent } = await new ReadFileTool(config).buildAndExecute(
+    args,
+    new AbortController().signal,
+  );
+  if (typeof llmContent !== 'string') throw new Error('Expected a text page');
+  expect(llmContent).toContain('offset=3');
+
   const send = sequence();
-  const page =
-    'Showing lines 3-4 of 10 total lines. Line 4 is truncated. Continue with offset=3 to reread it.\n\n---\n\n' +
-    'third\nfour... [truncated]';
   const actions = Array.from({ length: 11 }, () =>
-    send('read_file', { file_path: '/a', offset: 2, limit: 3 }, page, true),
+    send('read_file', args, llmContent, true),
   );
   expect(actions.filter(Boolean)).toEqual(['warn', 'compact', 'stop']);
 });
@@ -591,8 +613,9 @@ it('tracks the first file line at offset zero after a continuation hint', () => 
   const send = sequence();
   const read = (limit: number, page: string) =>
     send('read_file', { file_path: '/a', offset: 0, limit }, page, true);
+  // Use different wording to keep the parser independent of the hint text.
   const hinted =
-    'Showing lines 1-2 of at least 4 total lines. Line 2 is truncated. Continue with offset=1 to reread it.\n\n---\n\n' +
+    'Showing lines 1-2 of at least 4 total lines. Resume at offset=1.\n\n---\n\n' +
     'first\nsec... [truncated]';
   expect(read(3, hinted)).toBeUndefined();
 
