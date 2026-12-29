@@ -981,7 +981,38 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // and macOS (Node 24.12.0), with component CSS unchanged at 2,062,472,
 // third-party inputs unchanged, and the forbidden-input guard passing.
 // Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_161_824;
+// Main 51496322574c measures 2,163,524 injected JS bytes on macOS (Node
+// 24.12.0, component CSS 2,068,155), leaving 13 bytes below the previous
+// 2,163,537 ceiling. Moving StatsMessage's unavailable notice off
+// transcript-stubbed tokenUsage.unavailable onto stats.unavailable adds 209
+// injected JS bytes across the transcript-inlined EN/ZH-CN/AR catalogs,
+// measuring 2,163,733 bytes with component CSS unchanged at 2,068,155,
+// third-party inputs unchanged, and the forbidden-input guard passing.
+// PR #22582's transcript-side parsing (AST-backed trailing Answer JSON
+// stripping, shell command gate, and secondary transcript readers) adds
+// 16,785 bytes, measuring 2,180,518 injected JS bytes on Node 22.23.4 and
+// Node 26.12.1 (component CSS 2,068,155), with the forbidden-input guard
+// passing and third-party inputs unchanged. Re-track with the same 713 /
+// 1,713 margins.
+// Chat timeline dividers (#22893: compaction, model switch, and Thinking Effort
+// dividers in SystemMessage, transcriptToMessages, timeline-dividers, and the
+// transcript-inlined EN/ZH-CN/AR catalogs) measure 2,187,504 injected JS bytes
+// on Node 24 (component CSS 2,072,239), with the forbidden-input guard passing
+// and third-party inputs unchanged. Re-track with the same 713 / 1,713 margins.
+// Daemon log viewer copy reaches the eager EN/ZH-CN/AR catalogs; the transcript
+// build swaps the message module for an empty stub, so only the catalog
+// import/spread lands here. On this workspace (Linux, Node 26.12.1) merged main
+// 3dd31cedeeb6b with the daemon log viewer measures 2,188,628 injected JS bytes
+// with component CSS at 2,073,163, the third-party input mix unchanged from
+// merged main, and the forbidden-input guard passing. Re-track with the same
+// 713 / 1,713 margins.
+// Merging main 814e08adfc5 (with the daemon log viewer baseline above; main
+// alone measures 2,188,628 JS bytes / 2,074,127 CSS bytes on this host's macOS
+// arm64 Node 24.18.1) with D25's 49 managed.git* keys measures 2,194,330 JS
+// bytes (+5,702) and 2,074,127 component CSS bytes (+0), third-party top
+// inputs unchanged and the forbidden-input guard passing. Re-track with the
+// same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_194_330;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

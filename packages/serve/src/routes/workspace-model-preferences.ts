@@ -25,6 +25,7 @@ import {
   writeStderrLine,
 } from '../support/utils/stdioHelpers.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
+import { isAcpMethodNotFoundError } from '../server/acp-method-not-found.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
 import type {
   WorkspaceRegistry,
@@ -304,8 +305,8 @@ async function notifyPreferencesChanged(
   runtime: WorkspaceRuntime,
   scope: Scope,
   clientId?: string,
-): Promise<boolean> {
-  let refreshed = true;
+): Promise<'refreshed' | 'not_implemented' | 'failed'> {
+  let result: 'refreshed' | 'not_implemented' | 'failed' = 'refreshed';
   try {
     runtime.generationGuard?.assertOpen();
     await runtime.bridge.invokeWorkspaceCommand(
@@ -313,11 +314,13 @@ async function notifyPreferencesChanged(
       { cwd: runtime.workspaceCwd, modelPreferencesOnly: true },
     );
   } catch (error) {
-    if (
+    if (isAcpMethodNotFoundError(error)) {
+      result = 'not_implemented';
+    } else if (
       !(error instanceof SessionNotFoundError) &&
       !isGenerationClosedError(error)
     ) {
-      refreshed = false;
+      result = 'failed';
       logPreferenceError('Model preferences refresh failed', error);
     }
   }
@@ -331,7 +334,7 @@ async function notifyPreferencesChanged(
   } catch (error) {
     logPreferenceError('Model preferences event failed', error);
   }
-  return refreshed;
+  return result;
 }
 
 function logPreferenceError(message: string, error: unknown): void {
@@ -391,6 +394,7 @@ export function registerWorkspaceModelPreferencesRoutes(
           const env = deps.getEnv(runtime);
           const catalog = (settings: LoadedSettings) =>
             listWorkspacePreferenceModels(workspaceCwd, settings, env);
+          let requiresRestart = false;
           if (method === 'PATCH') {
             const clientId = parseAndValidateWorkspaceClientId(
               req,
@@ -478,7 +482,7 @@ export function registerWorkspaceModelPreferencesRoutes(
               ),
             );
             requireOpen();
-            if (refreshResults.includes(false)) {
+            if (refreshResults.includes('failed')) {
               res.status(500).json({
                 error:
                   'Model preferences were saved. Restart the daemon to finish applying them.',
@@ -487,6 +491,7 @@ export function registerWorkspaceModelPreferencesRoutes(
               });
               return;
             }
+            requiresRestart = refreshResults.includes('not_implemented');
           }
 
           const settings = readSettingsSnapshot(workspaceCwd, {
@@ -498,6 +503,7 @@ export function registerWorkspaceModelPreferencesRoutes(
             models: catalog(settings).map((model) =>
               serializeModel(settings, model),
             ),
+            ...(requiresRestart ? { requiresRestart: true } : {}),
           });
         } catch (error) {
           if (sendGenerationClosedError(res, error)) return;

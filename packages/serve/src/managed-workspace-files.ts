@@ -28,7 +28,7 @@ function refuse(code = 'unavailable'): never {
   throw new WorkspaceFileError(`ssh_runtime_file_${code}`);
 }
 
-function isPrivateWorkspaceSegment(segment: string): boolean {
+export function isPrivateWorkspaceSegment(segment: string): boolean {
   const lower = segment.toLowerCase();
   return (
     lower === '.git' ||
@@ -37,23 +37,25 @@ function isPrivateWorkspaceSegment(segment: string): boolean {
   );
 }
 
-export function workspaceFilePath(value: unknown): string {
-  if (value === '.') return '.';
-  if (
-    typeof value !== 'string' ||
-    value.length > 1024 ||
-    /[\\\p{Cc}\p{Cs}]/u.test(value) ||
+export function isWorkspaceFilePath(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= 1024 &&
+    !/[\\\p{Cc}\p{Cs}]/u.test(value) &&
     value
       .split('/')
-      .some(
+      .every(
         (part) =>
-          !part ||
-          part === '.' ||
-          part === '..' ||
-          isPrivateWorkspaceSegment(part),
+          part &&
+          part !== '.' &&
+          part !== '..' &&
+          !isPrivateWorkspaceSegment(part),
       )
-  )
-    refuse('invalid_path');
+  );
+}
+
+export function workspaceFilePath(value: unknown): string {
+  if (value !== '.' && !isWorkspaceFilePath(value)) refuse('invalid_path');
   return value;
 }
 
@@ -120,7 +122,7 @@ export function sessionWorkspaceFileScope(
   return scope as unknown as SessionWorkspaceFileScope;
 }
 
-function signature(stat: BigIntStats): string {
+export function signature(stat: BigIntStats): string {
   return [
     stat.dev,
     stat.ino,

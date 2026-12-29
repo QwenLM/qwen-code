@@ -238,7 +238,7 @@ export async function createNonInteractiveCliTestFixture() {
       finalize: vi.fn().mockResolvedValue(undefined),
     }),
     getToolRegistry: vi.fn().mockReturnValue(mockToolRegistry),
-    getMaxSessionTurns: vi.fn().mockReturnValue(10),
+    getMaxSessionTurns: vi.fn().mockReturnValue(-1),
     getMaxWallTimeSeconds: vi.fn().mockReturnValue(-1),
     getMaxToolCalls: vi.fn().mockReturnValue(-1),
     getProjectRoot: vi.fn().mockReturnValue('/test/project'),

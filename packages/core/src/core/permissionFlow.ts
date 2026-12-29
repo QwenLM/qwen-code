@@ -24,12 +24,22 @@ import type { AnyToolInvocation } from '../tools/tools.js';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import { ToolNames } from '../tools/tool-names.js';
+import { getGlobPatternConcreteTargets } from '../tools/glob-native.js';
+import {
+  canUsePlanFullAccess,
+  getPlanExecutionPolicy,
+} from './plan-execution-policy.js';
 import {
   buildPermissionCheckContext,
   evaluatePermissionRules,
 } from './permission-helpers.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
-import { parseRule, SHELL_TOOL_NAMES } from '../permissions/rule-parser.js';
+import {
+  parseRule,
+  resolveToolName,
+  SHELL_TOOL_NAMES,
+  toolMatchesRuleToolName,
+} from '../permissions/rule-parser.js';
 import type {
   PermissionCheckContext,
   PermissionDecision,
@@ -128,11 +138,7 @@ export function getToolApprovalMode(
     mode === ApprovalMode.PLAN &&
     (toolName === ToolNames.SHELL || toolName === ToolNames.MONITOR)
   ) {
-    return (
-      config.getPlanExecutionMode?.() ??
-      config.getPrePlanMode?.() ??
-      ApprovalMode.DEFAULT
-    );
+    return getPlanExecutionPolicy(config);
   }
   return mode;
 }
@@ -183,21 +189,68 @@ export async function evaluatePermissionFlow(
   // ── L3: Tool's default permission ───────────────────────────────────
   const defaultPermission = await invocation.getDefaultPermission(signal);
 
+  // Skill checks its own contents before granting a text-only load.
+  // Using YOLO at confirmation time would also skip an explicit ask rule.
+  const allowPlanRead =
+    defaultPermission === 'ask' &&
+    !invocation.mcpIdentity &&
+    (toolMatchesRuleToolName(ToolNames.READ_FILE, toolName) ||
+      toolName === ToolNames.WEB_SEARCH ||
+      toolName === ToolNames.WEB_FETCH) &&
+    canUsePlanFullAccess(config, toolName);
+
   // ── L4: PermissionManager override ──────────────────────────────────
   const pm = config.getPermissionManager?.();
+  const matchParams = invocation.getPermissionMatchParams?.() ?? toolParams;
+  const targetDir = config.getTargetDir?.() ?? '';
   const pmCtx = buildPermissionCheckContext(
     toolName,
     // Some tools scope their rules by values derived during the L3 check.
-    invocation.getPermissionMatchParams?.() ?? toolParams,
-    config.getTargetDir?.() ?? '',
+    matchParams,
+    targetDir,
     invocation.permissionAliases,
     invocation.mcpIdentity,
   );
-  const {
+  const baseDefault = allowPlanRead ? 'allow' : defaultPermission;
+  let {
     finalPermission: ruled,
     pmForcedAsk,
     pmExplicitAllow,
-  } = await evaluatePermissionRules(pm, defaultPermission, pmCtx);
+  } = await evaluatePermissionRules(pm, baseDefault, pmCtx);
+  const explicitGlobPath =
+    typeof matchParams['path'] === 'string' &&
+    matchParams['path'].trim() !== '';
+  if (
+    pm &&
+    !invocation.mcpIdentity &&
+    resolveToolName(toolName) === ToolNames.GLOB &&
+    !explicitGlobPath &&
+    typeof matchParams['pattern'] === 'string' &&
+    ruled !== 'deny'
+  ) {
+    // GlobTool searches a pathless pattern in every workspace directory, so
+    // the rules have to be resolved against all of them, not just targetDir.
+    const searchDirs = config.getWorkspaceContext?.()?.getDirectories?.() ?? [];
+    for (const target of getGlobPatternConcreteTargets(
+      matchParams['pattern'],
+      searchDirs.length > 0 ? searchDirs : [targetDir],
+    )) {
+      if (target === pmCtx.filePath) continue;
+      const targetEval = await evaluatePermissionRules(pm, baseDefault, {
+        ...pmCtx,
+        filePath: target,
+      });
+      if (targetEval.finalPermission === 'deny') {
+        ruled = 'deny';
+        break;
+      }
+      if (targetEval.finalPermission === 'ask') {
+        ruled = 'ask';
+        pmForcedAsk ||= targetEval.pmForcedAsk;
+        pmExplicitAllow = false;
+      }
+    }
+  }
   // The manager answers `deny` for a write inside a command, for callers that
   // cannot ask a hook. Here a hook still can approve it.
   const isUnattendedCommandWrite =
@@ -370,8 +423,9 @@ export function isPlanModeBlocked(
  * Check if AUTO_EDIT mode auto-approves the tool.
  *
  * This must be called AFTER getting confirmationDetails because it needs
- * `confirmationDetails.type`. With `editsOnly`, for one-shot runs, it does not
- * approve calls that only inform, such as a web fetch.
+ * `confirmationDetails.type`. It approves edits and, without `editsOnly` (for
+ * one-shot runs), calls that only inform, such as a web fetch, unless they set
+ * `autoEditAsks`.
  */
 export function isAutoEditApproved(
   approvalMode: ApprovalMode,
@@ -381,6 +435,8 @@ export function isAutoEditApproved(
   return (
     approvalMode === ApprovalMode.AUTO_EDIT &&
     (confirmationDetails?.type === 'edit' ||
-      (confirmationDetails?.type === 'info' && !editsOnly))
+      (confirmationDetails?.type === 'info' &&
+        !editsOnly &&
+        !confirmationDetails.autoEditAsks))
   );
 }

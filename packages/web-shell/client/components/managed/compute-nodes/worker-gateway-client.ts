@@ -33,6 +33,36 @@ export interface WorkerGatewayNodeCapacity {
 }
 
 export interface WorkerGatewayNode {
+  readonly fleet?: {
+    enabled: boolean;
+    revision?: string;
+    remainingMs?: number;
+    report?: {
+      resources: {
+        cpuUsagePercent?: number;
+        availableMemoryBytes?: number;
+        usedMemoryBytes?: number;
+        diskBytes?: number;
+        slotUsage?: {
+          busy: number;
+          idle: number;
+          failed: number;
+          unknown: number;
+          draining: number;
+        };
+        cpuCount: number;
+        memoryBytes: number;
+        freeDiskBytes: number;
+        slots: number;
+      };
+      runner: {
+        repo: string;
+        poolId: string;
+        labels: readonly string[];
+        state: 'stopped' | 'running' | 'draining';
+      };
+    };
+  };
   readonly nodeId: string;
   readonly displayName: string;
   readonly status: WorkerNodeStatus;
@@ -190,8 +220,46 @@ export interface WorkerGatewayClientOptions {
   readonly managementToken?: string;
 }
 
+export type EffectiveExternalWorkspaceMode =
+  | 'files-and-shell'
+  | 'files-only-server-disabled'
+  | 'files-only-node-disabled'
+  | 'files-only-workspace-isolation'
+  | 'unknown';
+
+export interface WorkerGatewayOpsPolicy {
+  readonly externalShellEnabled: boolean | null;
+}
+
+export function resolveEffectiveNodeWorkspaceMode(
+  nodeCapabilities: readonly string[] | undefined,
+  externalShellEnabled: boolean | null | undefined,
+  isolationClass?: WorkspaceIsolationClass,
+): EffectiveExternalWorkspaceMode {
+  if (isolationClass === 'workspace') {
+    return 'files-only-workspace-isolation';
+  }
+  if (!nodeCapabilities || nodeCapabilities.length === 0) {
+    return 'unknown';
+  }
+  const nodeSupportsShell = nodeCapabilities.includes('fg-shell/1');
+  if (!nodeSupportsShell) {
+    return 'files-only-node-disabled';
+  }
+  if (externalShellEnabled === false) {
+    return 'files-only-server-disabled';
+  }
+  if (externalShellEnabled === true) {
+    return 'files-and-shell';
+  }
+  return 'unknown';
+}
+
 export interface WorkerGatewayClient {
   readonly baseUrl: string;
+  // No AbortSignal: the ops-policy promise is shared across callers, so one
+  // caller's abort must not cancel the others' fetch.
+  getOpsPolicy?(): Promise<WorkerGatewayOpsPolicy | null>;
   approveDeviceCode(
     request: DeviceCodeApproveRequest,
     signal?: AbortSignal,
@@ -221,6 +289,11 @@ export interface WorkerGatewayClient {
   ): Promise<WorkerGatewayNode>;
   removeNode(nodeId: string, signal?: AbortSignal): Promise<WorkerGatewayNode>;
   probeNode(nodeId: string, signal?: AbortSignal): Promise<WorkerGatewayNode>;
+  setRunnerEnabled(
+    nodeId: string,
+    body: { enabled: true; revision: string } | { enabled: false },
+    signal?: AbortSignal,
+  ): Promise<{ enabled: boolean }>;
   drainNode(nodeId: string, signal?: AbortSignal): Promise<WorkerGatewayNode>;
   enableNode(nodeId: string, signal?: AbortSignal): Promise<WorkerGatewayNode>;
   probeDirectory(
@@ -357,6 +430,128 @@ function optionalNumber(value: unknown): number | null | undefined {
   return undefined;
 }
 
+function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
+  const fleet = value as WorkerGatewayNode['fleet'];
+  if (typeof fleet?.enabled !== 'boolean') return undefined;
+  const { runner, resources } = fleet.report ?? {};
+  if (
+    typeof fleet.revision !== 'string' ||
+    !fleet.revision ||
+    !runner ||
+    typeof runner.repo !== 'string' ||
+    !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(runner.repo) ||
+    typeof runner.poolId !== 'string' ||
+    !/^[a-zA-Z0-9][\w.-]{0,39}$/.test(runner.poolId) ||
+    !Array.isArray(runner.labels) ||
+    !runner.labels.length ||
+    runner.labels.length > 100 ||
+    !runner.labels.every(
+      (label) => typeof label === 'string' && /^[\w-]{1,63}$/.test(label),
+    ) ||
+    !['running', 'draining', 'stopped'].includes(runner.state) ||
+    !resources ||
+    !Number.isSafeInteger(resources.cpuCount) ||
+    resources.cpuCount < 1 ||
+    !Number.isSafeInteger(resources.memoryBytes) ||
+    resources.memoryBytes < 1 ||
+    !Number.isSafeInteger(resources.freeDiskBytes) ||
+    resources.freeDiskBytes < 0 ||
+    !Number.isSafeInteger(resources.slots) ||
+    resources.slots < 1 ||
+    resources.slots > 64
+  ) {
+    return fleet.enabled ? { enabled: true } : undefined;
+  }
+  const { remainingMs } = fleet;
+  if (
+    remainingMs !== undefined &&
+    (!Number.isSafeInteger(remainingMs) ||
+      remainingMs <= 0 ||
+      remainingMs > 30_000)
+  )
+    return { enabled: fleet.enabled };
+  const {
+    slotUsage: usage,
+    slots,
+    cpuUsagePercent,
+    usedMemoryBytes,
+    availableMemoryBytes,
+    diskBytes,
+  } = resources;
+  if (
+    usage !== undefined &&
+    (!usage ||
+      ![usage.busy, usage.idle, usage.failed, usage.unknown].every(
+        (n) => Number.isSafeInteger(n) && n >= 0,
+      ) ||
+      usage.busy + usage.idle + usage.failed + usage.unknown !== slots ||
+      usage.draining !== (runner.state === 'draining' ? slots : 0) ||
+      (runner.state === 'stopped' && usage.idle !== slots))
+  )
+    delete resources.slotUsage;
+  if (
+    cpuUsagePercent !== undefined &&
+    (!Number.isFinite(cpuUsagePercent) ||
+      cpuUsagePercent < 0 ||
+      cpuUsagePercent > 100)
+  )
+    delete resources.cpuUsagePercent;
+  if (
+    diskBytes !== undefined &&
+    (!Number.isSafeInteger(diskBytes) ||
+      diskBytes < resources.freeDiskBytes ||
+      diskBytes <= 0)
+  )
+    delete resources.diskBytes;
+  if (
+    [usedMemoryBytes, availableMemoryBytes].some(
+      (n) =>
+        n !== undefined &&
+        (!Number.isSafeInteger(n) || n < 0 || n > resources.memoryBytes),
+    ) ||
+    (usedMemoryBytes !== undefined &&
+      availableMemoryBytes !== undefined &&
+      usedMemoryBytes + availableMemoryBytes !== resources.memoryBytes)
+  ) {
+    delete resources.usedMemoryBytes;
+    delete resources.availableMemoryBytes;
+  }
+  return {
+    enabled: fleet.enabled,
+    revision: fleet.revision,
+    ...(remainingMs !== undefined ? { remainingMs } : {}),
+    report: {
+      runner: {
+        repo: runner.repo,
+        poolId: runner.poolId,
+        labels: [...runner.labels],
+        state: runner.state,
+      },
+      resources: {
+        cpuCount: resources.cpuCount,
+        memoryBytes: resources.memoryBytes,
+        freeDiskBytes: resources.freeDiskBytes,
+        slots,
+        ...(resources.cpuUsagePercent !== undefined
+          ? { cpuUsagePercent: resources.cpuUsagePercent }
+          : {}),
+        ...(resources.usedMemoryBytes !== undefined
+          ? { usedMemoryBytes: resources.usedMemoryBytes }
+          : {}),
+        ...(resources.availableMemoryBytes !== undefined
+          ? { availableMemoryBytes: resources.availableMemoryBytes }
+          : {}),
+        ...(resources.diskBytes !== undefined
+          ? { diskBytes: resources.diskBytes }
+          : {}),
+        ...(resources.slotUsage !== undefined
+          ? { slotUsage: resources.slotUsage }
+          : {}),
+      },
+    },
+  };
+}
+
 function normalizeWorkerNode(raw: Record<string, unknown>): WorkerGatewayNode {
   const readString = (key: string): string =>
     typeof raw[key] === 'string' ? (raw[key] as string) : '';
@@ -392,6 +587,7 @@ function normalizeWorkerNode(raw: Record<string, unknown>): WorkerGatewayNode {
     typeof rawOnline === 'boolean' ? rawOnline : onlineState === 'ONLINE';
   return {
     ...(raw as unknown as WorkerGatewayNode),
+    fleet: normalizeFleet(raw['fleet']),
     nodeId,
     displayName: readString('displayName') || nodeId,
     status: readString('status') || 'ACTIVE',
@@ -744,6 +940,10 @@ export function createWorkerGatewayClient(
   const encodeNodePath = (nodeId: string, suffix = ''): string =>
     `${API_BASE_PATH}/nodes/${encodeURIComponent(nodeId)}${suffix}`;
 
+  // A non-null policy is cached for this client's lifetime; a remount (new
+  // client instance) refreshes it. A null result clears the cache so it retries.
+  let opsPolicyCache: Promise<WorkerGatewayOpsPolicy | null> | undefined;
+
   const resolveManagedLocalGatewayOrigin = async (
     signal?: AbortSignal,
   ): Promise<string | undefined> => {
@@ -790,6 +990,49 @@ export function createWorkerGatewayClient(
 
   return {
     baseUrl,
+
+    getOpsPolicy() {
+      if (!options.request || baseUrl) {
+        return Promise.resolve(null);
+      }
+      if (opsPolicyCache) {
+        return opsPolicyCache;
+      }
+      const load = (async (): Promise<WorkerGatewayOpsPolicy | null> => {
+        let status: {
+          workerGateway?: {
+            enabled?: boolean;
+            externalShellEnabled?: boolean;
+          };
+        } | null = null;
+        try {
+          status = await requestJson<{
+            workerGateway?: {
+              enabled?: boolean;
+              externalShellEnabled?: boolean;
+            };
+          }>('/managed/local/ops/status', { method: 'GET' });
+        } catch {
+          return null;
+        }
+        const gateway = status?.workerGateway;
+        if (!gateway?.enabled) {
+          return null;
+        }
+        const externalShellEnabled =
+          typeof gateway.externalShellEnabled === 'boolean'
+            ? gateway.externalShellEnabled
+            : null;
+        return { externalShellEnabled };
+      })();
+      opsPolicyCache = load;
+      void load.then((value) => {
+        if (value === null && opsPolicyCache === load) {
+          opsPolicyCache = undefined;
+        }
+      });
+      return load;
+    },
 
     async approveDeviceCode(request, signal) {
       return requestJson<DeviceCodeApproveResponse>(
@@ -909,6 +1152,17 @@ export function createWorkerGatewayClient(
         },
       );
       return unwrapNodePayload(parsed);
+    },
+
+    async setRunnerEnabled(nodeId, body, signal) {
+      return requestJson<{ enabled: boolean }>(
+        encodeNodePath(nodeId, '/runner'),
+        {
+          method: 'POST',
+          body,
+          signal,
+        },
+      );
     },
 
     async drainNode(nodeId, signal) {

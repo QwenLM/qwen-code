@@ -109,6 +109,7 @@ export interface ManagedSidebarSearchCandidate {
 
 export interface ManagedSidebarSnapshot {
   readonly workspaces: readonly ManagedSidebarWorkspaceOption[];
+  readonly canCreateWorkspace?: boolean;
   readonly searchCandidates: readonly ManagedSidebarSearchCandidate[];
   readonly searchLoading?: boolean;
   readonly searchFailed?: boolean;
@@ -222,6 +223,22 @@ export function replaceManagedSessionCatalog(
       ? withManagedListAttention(previous, session)
       : session;
   });
+}
+
+export function mergeManagedSessionCatalog(
+  current: readonly ManagedAgentSessionSummary[],
+  page: readonly ManagedAgentSessionSummary[],
+): ManagedAgentSessionSummary[] {
+  const merged = new Map(
+    replaceManagedSessionCatalog(current, page).map((session) => [
+      session.sessionId,
+      session,
+    ]),
+  );
+  for (const session of current) {
+    if (!merged.has(session.sessionId)) merged.set(session.sessionId, session);
+  }
+  return [...merged.values()];
 }
 
 export const MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS =
@@ -550,6 +567,7 @@ export function useManagedSidebarBridge({
   const [knownWorkspaces, setKnownWorkspaces] = useState<
     ManagedAgentWorkspace[]
   >([]);
+  const [canCreateWorkspace, setCanCreateWorkspace] = useState(false);
   const workspaceLabelMap = useMemo(
     () => buildManagedWorkspaceLabelMap(knownWorkspaces),
     [knownWorkspaces],
@@ -583,8 +601,9 @@ export function useManagedSidebarBridge({
     personalWorkerCatalog.workspaces,
   ]);
   const handleKnownWorkspacesChange = useCallback(
-    (next: ManagedAgentWorkspace[]) => {
+    (next: ManagedAgentWorkspace[], canCreate = false) => {
       setKnownWorkspaces(next);
+      setCanCreateWorkspace(canCreate);
       onWorkspacesChange?.(next);
     },
     [onWorkspacesChange],
@@ -715,6 +734,7 @@ export function useManagedSidebarBridge({
   useEffect(() => {
     callbackRef.current?.({
       workspaces,
+      canCreateWorkspace,
       searchCandidates,
       ...(searchLoading !== undefined ? { searchLoading } : {}),
       ...(searchFailed !== undefined ? { searchFailed } : {}),
@@ -728,6 +748,7 @@ export function useManagedSidebarBridge({
   }, [
     hasCallback,
     workspaces,
+    canCreateWorkspace,
     searchCandidates,
     searchLoading,
     searchFailed,

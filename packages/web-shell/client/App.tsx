@@ -101,7 +101,15 @@ import {
   hasModelSwitchSinceLastTurn,
 } from './components/status-actions/pr-suggestion-runtime';
 import { createPrSubmit } from './components/status-actions/pr-suggestion-submit';
-import { useAsyncUserQuestionTail } from './components/messages/AsyncUserQuestions';
+import {
+  collectPendingAsyncUserQuestions,
+  useAsyncUserQuestionTail,
+  type PendingAsyncUserQuestion,
+} from './components/messages/AsyncUserQuestions';
+import {
+  collectPendingDetailsRequestIds,
+  resolveReusableDetailsChild,
+} from './App-ask-user-details';
 import {
   createRef,
   useCallback,
@@ -178,6 +186,7 @@ import type {
 
 import {
   CANCELLED_TURN_SETTLE_TIMEOUT_MS,
+  retryOwnerMatchesCurrent,
   settlesCancelledPrompt,
   type CancelledPromptTakeBack,
   type CancelledRetryOwner,
@@ -235,6 +244,11 @@ import {
 import { SessionPreview } from './components/SessionPreview';
 import { useRecentSession } from './hooks/useRecentSession';
 import { TurnOutlineSlot } from './components/TurnOutline';
+import {
+  LocalFilesComposer,
+  useLocalFileReferenceGuard,
+  useLocalFilesComposer,
+} from './components/LocalFilesComposer';
 import { reorderChildrenUnderParents } from './components/messages/agentForest';
 import { SubagentDetailsProvider } from './subagentDetailsContext';
 import { useMessageSenderContextValue } from './messageSenderContext';
@@ -259,7 +273,7 @@ import {
   getRemoteRunChipTasks,
   isComposerTask,
   lockedWorkspaceTabs,
-  sessionTabId,
+  sessionTabIdForTask,
   type ComposerChipTask,
 } from './utils/composerTasks';
 import {
@@ -361,6 +375,7 @@ import {
   type ComposerSubmitMetadata,
   type EditorHandle,
 } from './hooks/useComposerCore';
+import { resolveCodexShellInput } from './hooks/composer-codex-tags';
 import type { PromptFile, PromptImage } from './adapters/promptTypes';
 import {
   discardSubmittedPastedImages,
@@ -490,8 +505,14 @@ import {
   createRecordedMentionTextsKeySelector,
   useAgentChatEntry,
 } from './components/workspace-agents/useAgentChatEntry';
-import { createSessionAgentsHttpApi } from './components/workspace-agents/session-agents-api';
-import { useSessionAgentRuns } from './components/workspace-agents/use-session-agent-runs';
+import {
+  createSessionAgentsHttpApi,
+  sessionAgentErrorMessage,
+} from './components/workspace-agents/session-agents-api';
+import {
+  useSessionAgentRuns,
+  useSessionRunStream,
+} from './components/workspace-agents/use-session-agent-runs';
 import {
   StopAllAgentsButton,
   useSessionAgentSurfaces,
@@ -547,6 +568,9 @@ import {
   type SideTaskListItem,
 } from './components/artifacts/ArtifactPanel';
 import * as teamTabs from './components/team/team-tab-persistence';
+import * as swarmTabs from './components/swarm/swarm-tab-persistence';
+import { SwarmProgressProvider } from './components/swarm/SwarmChatProgress';
+import { useAppSwarmCommand } from './components/swarm/swarm-command-handler';
 import {
   buildUnifiedChangesTab,
   dedupeRestoredChangesTabs,
@@ -666,7 +690,12 @@ import {
 } from './utils/autofixPrWatches';
 import { WorkflowRunsPage } from './components/workflows/WorkflowRunsPage';
 import { parseWebShellGoalCommand } from './utils/goalCondition';
-import { buildGoalControlRequest } from './utils/goalControlRequest';
+import {
+  buildGoalControlRequest,
+  goalControlChangedSince,
+  type GoalControlExpectation,
+} from './utils/goalControlRequest';
+import { focusIfFocusLost, useGoalFocusFallback } from './utils/goalFocus';
 import {
   canRunDirectPrCommand,
   dispatchDirectPrCommand,
@@ -759,6 +788,10 @@ import {
   navigateToDaemon,
 } from './config/daemon';
 import { Button } from './components/ui/button';
+import {
+  ParentSubSessionOverview,
+  useParentSubSessionOverview,
+} from './App-parent-sub-session-overview';
 import { isDesktopShell, openExternalUrl } from './utils/externalOpen';
 import {
   installWebShellShadowStyles,
@@ -791,6 +824,7 @@ import {
 import {
   daemonWorkspacePresentation,
   isAgentCollaborationEnabledForWorkspace,
+  isLocalCodexEnabledForWorkspace,
   workspaceLabel,
   disambiguateWorkspaceLabels,
   workspaceLabelForCwd,
@@ -850,6 +884,7 @@ import {
   useAppTranscriptSummary,
 } from './hooks/useAppTranscriptSummary';
 import { useSessionSources } from './hooks/useSessionSources';
+import { usePlanSubSession } from './hooks/use-plan-sub-session';
 import {
   SessionSourceNavigation,
   useSessionSourceNavigation,
@@ -1143,22 +1178,6 @@ interface OptimisticUserMessage {
   owner: CancelledRetryOwner;
 }
 
-function retryOwnerMatchesCurrent(
-  owner: CancelledRetryOwner,
-  sessionId: string | undefined,
-  workspaceCwd: string | undefined,
-  sourceVersion: number,
-): boolean {
-  const workspaceMatches =
-    (owner.workspaceCwd !== undefined && owner.workspaceCwd === workspaceCwd) ||
-    owner.snapshot.isCurrent();
-  return (
-    owner.sessionId === sessionId &&
-    owner.sourceVersion === sourceVersion &&
-    workspaceMatches
-  );
-}
-
 interface CancelledRetryEntry {
   owner?: CancelledRetryOwner;
   state: CancelledRetryState;
@@ -1364,6 +1383,14 @@ export interface WebShellSidebarOptions {
   primaryNav?: WebShellSidebarPrimaryNavOptions;
   /** Whether to hide the "Workspaces" header row (with search and add workspace). Defaults to false (shown). */
   hideProjectHeader?: boolean;
+  /** Override or hide the standalone session group label. */
+  standaloneGroupLabel?: string | false;
+  /** Show the standalone session count next to its section label. */
+  standaloneShowCount?: boolean;
+  /** Hide the sort and bulk-select controls next to the primary New session button. */
+  hideSessionActionControls?: boolean;
+  /** Show a collapse/expand button in the sidebar top row. */
+  showTopCollapseToggle?: boolean;
   /** Customize which action buttons appear on session rows. */
   sessionActions?: WebShellSidebarSessionActionsOptions;
   /** Hide the footer completely or select the built-in entries it exposes. */
@@ -1736,6 +1763,7 @@ export interface WebShellProps extends ThemePresetOptions {
   fileUploadDirectory?: string;
   /** Additional @ mention categories shown alongside built-in files/extensions. */
   atProviders?: readonly WebShellAtProvider[];
+  assetProvider?: WebShellCustomization['assetProvider'];
   /** Icon URLs for custom composer tag kinds used by @ mention chips. */
   composerTagIcons?: WebShellComposerTagIconMap;
   /** Custom renderer for the tool-card header content after the status icon and tool name. */
@@ -1757,6 +1785,8 @@ export interface WebShellProps extends ThemePresetOptions {
   renderWelcomeFooter?: WelcomeFooterRenderer;
   /** Host-driven task suggestions for the workspace bound to the welcome editor. */
   welcomeSuggestions?: WebShellWelcomeSuggestionsOptions;
+  /** Empty-state vertical layout: `'centered'` (default) or `'bottom-composer'`. */
+  welcomeLayout?: 'centered' | 'bottom-composer';
   /**
    * Show renderWelcomeFooter between the welcome header and composer on
    * mobile empty state. Requires renderWelcomeFooter to be provided for the
@@ -2005,19 +2035,14 @@ const RIGHT_PANEL_STATE_STORAGE_KEY = 'qwen-code-web-shell-right-panel-state';
 const DETAILS_CHILDREN_STORAGE_KEY = 'qwen-code-web-shell-details-children';
 const DETAILS_TAB_ID_PREFIX = 'side-task:details:';
 
-function resolveSidebarOptions(sidebar: WebShellProps['sidebar']): {
+function resolveSidebarOptions(
+  sidebar: WebShellProps['sidebar'],
+): WebShellSidebarOptions & {
   enabled: boolean;
   defaultCollapsed: boolean;
   showCompactToggle: boolean;
   showSessionSourceSwitch: boolean;
   showLive: boolean;
-  branding?: false | WebShellSidebarBranding;
-  primaryNav?: WebShellSidebarPrimaryNavOptions;
-  hideProjectHeader?: boolean;
-  sessionActions?: WebShellSidebarSessionActionsOptions;
-  footer?: false | WebShellSidebarFooterOptions;
-  lockedWorkspace?: WebShellSidebarLockedWorkspace;
-  workspaceOverview?: false | WebShellSidebarWorkspaceOverviewOptions;
 } {
   const options = typeof sidebar === 'object' ? sidebar : {};
   return {
@@ -2032,6 +2057,10 @@ function resolveSidebarOptions(sidebar: WebShellProps['sidebar']): {
       items: options.primaryNav?.items ?? ['newTask'],
     },
     hideProjectHeader: options.hideProjectHeader,
+    standaloneGroupLabel: options.standaloneGroupLabel,
+    standaloneShowCount: options.standaloneShowCount,
+    hideSessionActionControls: options.hideSessionActionControls,
+    showTopCollapseToggle: options.showTopCollapseToggle,
     sessionActions: options.sessionActions,
     footer:
       options.footer === false
@@ -2124,9 +2153,9 @@ function writeStoredBooleanMap(
 
 // Pending AskUser request -> details side-task child, per parent session.
 // Survives closing the details tab (and reloads) so "Ask for details" reopens
-// the existing child instead of provisioning a duplicate. One entry per
-// parent: a session has at most one pending question, so a newer details
-// task supersedes the resolved question's association.
+// the existing child instead of provisioning a duplicate. Entries for
+// currently pending questions are retained while resolved questions'
+// associations are pruned when a newer details task is recorded.
 type StoredDetailsChildren = Record<string, Record<string, string>>;
 
 function readStoredDetailsChildren(key: string): StoredDetailsChildren {
@@ -2283,6 +2312,7 @@ type PersistedArtifactPanelTab =
       'id' | 'kind' | 'title' | 'sessionId'
     >
   | teamTabs.TeamPanelTabData
+  | swarmTabs.SwarmPanelTabData
   | Pick<
       Extract<ArtifactPanelTab, { kind: 'artifacts' }>,
       'id' | 'kind' | 'title' | 'sessionId'
@@ -2642,6 +2672,8 @@ function parsePersistedArtifactPanelTab(
       } as PersistedArtifactPanelTab;
     case 'team':
       return teamTabs.parsePersistedTeamTab(tab, common);
+    case 'swarm':
+      return swarmTabs.parsePersistedSwarmTab(tab, common);
     case 'artifacts':
       return {
         ...common,
@@ -2822,6 +2854,8 @@ function serializeArtifactPanelTabs(
         return [{ id, kind: tab.kind, title, sessionId: tab.sessionId }];
       case 'team':
         return [teamTabs.serializePersistedTeamTab(tab)];
+      case 'swarm':
+        return [swarmTabs.serializePersistedSwarmTab(tab)];
       case 'artifacts':
         return [{ id, kind: tab.kind, title, sessionId: tab.sessionId }];
       case 'pr':
@@ -3728,6 +3762,7 @@ export function App({
   onSlashCommand,
   builtinAtProviders,
   atProviders,
+  assetProvider,
   composerTagIcons,
   fileUploadEnabled,
   fileUploadDirectory,
@@ -3741,6 +3776,7 @@ export function App({
   renderWelcomeHeader,
   renderWelcomeFooter,
   welcomeSuggestions,
+  welcomeLayout = 'centered',
   mobileWelcomeFooterMiddle = false,
   parseUserMessageContent,
   renderUserMessageContent,
@@ -4186,6 +4222,7 @@ export function App({
       composerGlowEnabled,
       builtinAtProviders,
       atProviders,
+      assetProvider,
       renderToolHeaderExtra,
       alignManagedChatWithHost,
       showManagedSessionHeader,
@@ -4233,6 +4270,7 @@ export function App({
       composerGlowEnabled,
       builtinAtProviders,
       atProviders,
+      assetProvider,
       renderToolHeaderExtra,
       alignManagedChatWithHost,
       showManagedSessionHeader,
@@ -5376,7 +5414,7 @@ export function App({
   const btwAbortControllerRef = useRef<AbortController | null>(null);
   const chatPaneRef = useRef<HTMLDivElement | null>(null);
   const contextBodyRef = useRef<HTMLDivElement | null>(null);
-  const [contextBodyWidth, setContextBodyWidth] = useState<number | null>(null);
+  const [environmentPanelCanDock, setEnvironmentPanelCanDock] = useState(true);
   const currentSessionIdRef = useRef(connection.sessionId);
   const lastNotifiedSessionIdRef = useRef<string | undefined>(undefined);
   const lastNotifiedWorkspaceIdRef = useRef<string | undefined>(undefined);
@@ -5734,9 +5772,14 @@ export function App({
     readStoredDetailsChildren(DETAILS_CHILDREN_STORAGE_KEY),
   );
   const detailsChildrenRef = useRef(initialDetailsChildren);
-  // Details creations that are still in flight, keyed by tab id: the parent
-  // identity must survive the draft tab closing before creation resolves.
-  const detailsParentByTabRef = useRef(new Map<string, string>());
+  const getPendingDetailsRequestIdsRef = useRef<
+    (parentSessionId: string) => ReadonlySet<string> | null
+  >(() => null);
+  // Maps a newly created side-task child sessionId back to its parentSessionId
+  // so handleSideTaskCreated always updates the creating session's tab/storage
+  // even if the draft tab closed or another session reuses the same tabId
+  // (e.g. deterministic per-session async toolCallIds like call_qwen_1).
+  const sideTaskParentByChildRef = useRef(new Map<string, string>());
   const initialArtifactPanelOpen = Boolean(
     panelStateKey && initialArtifactPanelPersistedStates[panelStateKey]?.open,
   );
@@ -6320,10 +6363,9 @@ export function App({
       // A details side task is one-per-pending-question: repeat clicks focus
       // the existing tab instead of provisioning a duplicate child session.
       // /btw side keeps the unique draft id — each invocation is a new task.
-      // The id must stay short: SideTaskPanel derives the pane's clientId as
-      // `side-task:<parentSessionId>:<tabId>` and the daemon rejects client
-      // ids over 128 chars. The request id alone is unique (uuid); tabs are
-      // already bucketed per parent session.
+      // Tabs are bucketed per parent session, and SideTaskPanel bounds and
+      // sanitizes the derived daemon clientId when detailsRequestId (such as
+      // a provider toolCallId) is long or contains disallowed characters.
       const id = detailsRequestId
         ? `${DETAILS_TAB_ID_PREFIX}${detailsRequestId}`
         : `side-task:draft:${Date.now()}:${++nextSideTaskTabIdRef.current}`;
@@ -6437,7 +6479,8 @@ export function App({
   );
   const createSideTaskSession = useCallback(
     (tabId: string, parentSessionId: string, title: string) => {
-      const pending = sideTaskCreationPromisesRef.current.get(tabId);
+      const creationKey = `${parentSessionId}\0${tabId}`;
+      const pending = sideTaskCreationPromisesRef.current.get(creationKey);
       if (pending) return pending;
       if (overloadPausedRef.current && !managedModeRef.current) {
         // A failed tab's Retry bypasses the tab-opening guard.
@@ -6450,11 +6493,6 @@ export function App({
             _alreadyDispatched: true,
           }),
         );
-      }
-      if (tabId.startsWith(DETAILS_TAB_ID_PREFIX)) {
-        // Capture the parent identity now: the draft tab may close before
-        // creation resolves, and the association must still be recorded.
-        detailsParentByTabRef.current.set(tabId, parentSessionId);
       }
       const creation = (async () => {
         const owner = sessionOwnerGuard.capture();
@@ -6479,20 +6517,18 @@ export function App({
         await workspace.client
           .detachSession(session.sessionId, session.clientId)
           .catch(() => undefined);
+        sideTaskParentByChildRef.current.set(
+          session.sessionId,
+          parentSessionId,
+        );
         return {
           sessionId: session.sessionId,
           displayName: session.displayName,
         };
-      })()
-        .catch((error: unknown) => {
-          // A failed creation never reaches handleSideTaskCreated, so release
-          // the captured parent identity here or it leaks until reload. The
-          // success path keeps it: handleSideTaskCreated reads then deletes it.
-          detailsParentByTabRef.current.delete(tabId);
-          throw error;
-        })
-        .finally(() => sideTaskCreationPromisesRef.current.delete(tabId));
-      sideTaskCreationPromisesRef.current.set(tabId, creation);
+      })().finally(() =>
+        sideTaskCreationPromisesRef.current.delete(creationKey),
+      );
+      sideTaskCreationPromisesRef.current.set(creationKey, creation);
       return creation;
     },
     [
@@ -6508,15 +6544,16 @@ export function App({
   );
   const handleSideTaskCreated = useCallback(
     (tabId: string, sessionId: string) => {
-      let createdTab = artifactPanelTabsRef.current.find(
-        (candidate) => candidate.id === tabId,
-      );
+      const expectedParentId = sideTaskParentByChildRef.current.get(sessionId);
+      sideTaskParentByChildRef.current.delete(sessionId);
+      const matchesTab = (candidate: ArtifactPanelTab) =>
+        candidate.id === tabId &&
+        candidate.kind === 'side_task' &&
+        (expectedParentId === undefined ||
+          candidate.parentSessionId === expectedParentId);
+      let createdTab = artifactPanelTabsRef.current.find(matchesTab);
       setArtifactPanelTabs((tabs) =>
-        tabs.map((tab) =>
-          tab.id === tabId && tab.kind === 'side_task'
-            ? { ...tab, sessionId }
-            : tab,
-        ),
+        tabs.map((tab) => (matchesTab(tab) ? { ...tab, sessionId } : tab)),
       );
       if (!createdTab) {
         // Creation can resolve after we navigate away from the parent session;
@@ -6527,15 +6564,11 @@ export function App({
           sessionKey,
           state,
         ] of artifactPanelStateBySessionRef.current) {
-          const candidate = state.tabs.find(
-            (bucketTab) => bucketTab.id === tabId,
-          );
+          const candidate = state.tabs.find(matchesTab);
           if (!candidate) continue;
           createdTab = candidate;
           state.tabs = state.tabs.map((bucketTab) =>
-            bucketTab.id === tabId && bucketTab.kind === 'side_task'
-              ? { ...bucketTab, sessionId }
-              : bucketTab,
+            matchesTab(bucketTab) ? { ...bucketTab, sessionId } : bucketTab,
           );
           const previousPersistedState =
             artifactPanelPersistedStatesRef.current[sessionKey];
@@ -6568,22 +6601,32 @@ export function App({
         // Remember which child explains this pending question so closing the
         // tab (or reloading) cannot trick "Ask for details" into provisioning
         // a duplicate. Record it even when the draft tab already closed:
-        // server-side creation is not cancelled by closing the tab. One entry
-        // per parent supersedes the resolved question's association.
+        // server-side creation is not cancelled by closing the tab. Retain
+        // sibling pending questions (multiple async questions can coexist) and
+        // prune resolved questions' associations.
         const requestId = tabId.slice(DETAILS_TAB_ID_PREFIX.length);
         const parentId =
           (createdTab?.kind === 'side_task'
             ? createdTab.parentSessionId
-            : undefined) ?? detailsParentByTabRef.current.get(tabId);
-        detailsParentByTabRef.current.delete(tabId);
+            : undefined) ?? expectedParentId;
         if (requestId && parentId) {
           // Re-insert the parent so a re-recorded entry moves to the newest
           // key slot: the writer evicts the oldest key, and a plain spread
           // would leave a live, frequently re-recorded parent first in line
           // (see utils/bounded-map.ts).
           const nextParents = { ...detailsChildrenRef.current };
+          const existingEntries = nextParents[parentId];
           delete nextParents[parentId];
-          nextParents[parentId] = { [requestId]: sessionId };
+          const pendingIds = getPendingDetailsRequestIdsRef.current(parentId);
+          const nextEntries: Record<string, string> = pendingIds
+            ? Object.fromEntries(
+                Object.entries(existingEntries ?? {}).filter(([id]) =>
+                  pendingIds.has(id),
+                ),
+              )
+            : { ...existingEntries };
+          nextEntries[requestId] = sessionId;
+          nextParents[parentId] = nextEntries;
           detailsChildrenRef.current = nextParents;
           writeStoredDetailsChildren(
             DETAILS_CHILDREN_STORAGE_KEY,
@@ -7169,10 +7212,10 @@ export function App({
       const locked = !task.remote && !task.repliedHere && lockedWorkspaceCwd;
       if (locked && task.workspaceCwd !== lockedWorkspaceCwd) {
         pushToast('error', t('send.workspaceLocked'));
-        return;
+        return false;
       }
       const tab: ArtifactPanelTab = {
-        id: sessionTabId(task),
+        id: sessionTabIdForTask(artifactPanelTabsRef.current, task),
         kind: 'session',
         title: task.label || task.sessionId.slice(0, 8),
         sessionId: task.sessionId,
@@ -7188,6 +7231,7 @@ export function App({
         artifactPanelOpenRef.current ? width : getDefaultReviewPanelWidth(),
       );
       setArtifactPanelOpen(true);
+      return true;
     },
     [getDefaultReviewPanelWidth, lockedWorkspaceCwd, pushToast, t],
   );
@@ -8333,6 +8377,7 @@ export function App({
         (tab) =>
           previousSessionId === nextSessionId &&
           ((tab.kind === 'team' && tab.sessionId === nextSessionId) ||
+            (tab.kind === 'swarm' && tab.sessionId === nextSessionId) ||
             (trajectoryAvailable &&
               tab.kind === 'trajectory' &&
               tab.loadPage ===
@@ -8784,6 +8829,8 @@ export function App({
                     : undefined;
                 case 'team':
                   return teamTabs.restoreTeamTab(tab, connection.sessionId);
+                case 'swarm':
+                  return swarmTabs.restoreSwarmTab(tab, connection.sessionId);
                 case 'artifacts':
                   // A stored tab outlives the host's opt-in, like the sibling
                   // restore arms: a host that hides the artifacts header entry
@@ -9194,6 +9241,13 @@ export function App({
       if (onRightPanelOpen && !hostDeclined) {
         return;
       }
+      const activateTab = (id: string) => {
+        setActiveArtifactPanelTabId(id);
+        setArtifactPanelWidth((width) =>
+          artifactPanelOpenRef.current ? width : getDefaultReviewPanelWidth(),
+        );
+        setArtifactPanelOpen(true);
+      };
       if (request.kind === 'background_task') {
         if (!request.sourceSessionId) return;
         const turn = request.backgroundTurn;
@@ -9224,11 +9278,7 @@ export function App({
         setArtifactPanelTabs((tabs) =>
           tabs.some((item) => item.id === tab.id) ? tabs : [...tabs, tab],
         );
-        setActiveArtifactPanelTabId(tab.id);
-        setArtifactPanelWidth((width) =>
-          artifactPanelOpenRef.current ? width : getDefaultReviewPanelWidth(),
-        );
-        setArtifactPanelOpen(true);
+        activateTab(tab.id);
         if (tab.kind === 'pending') {
           const existing = artifactPanelTabsRef.current.find(
             (item) => item.id === tab.id,
@@ -9308,20 +9358,16 @@ export function App({
         );
         return;
       }
-      if (request.kind === 'team') {
-        const tab = teamTabs.createTeamPanelTab(
+      if (request.kind === 'team' || request.kind === 'swarm') {
+        const id = swarmTabs.applyTeamOrSwarmTab(
           request,
           connection.sessionId,
           connection.workspaceCwd,
+          setArtifactPanelTabs,
         );
-        if (!tab) return;
+        if (!id) return;
         rememberArtifactPanelTrigger();
-        setArtifactPanelTabs((t) => teamTabs.upsertTeamPanelTab(t, tab));
-        setActiveArtifactPanelTabId(tab.id);
-        setArtifactPanelWidth((w) =>
-          artifactPanelOpenRef.current ? w : getDefaultReviewPanelWidth(),
-        );
-        setArtifactPanelOpen(true);
+        activateTab(id);
         return;
       }
       const previewUrl =
@@ -9355,11 +9401,7 @@ export function App({
             ? tabs.map((item) => (item.id === tab.id ? tab : item))
             : [...tabs, tab],
         );
-        setActiveArtifactPanelTabId(tab.id);
-        setArtifactPanelWidth((width) =>
-          artifactPanelOpenRef.current ? width : getDefaultReviewPanelWidth(),
-        );
-        setArtifactPanelOpen(true);
+        activateTab(tab.id);
         return;
       }
       // Cache the opened row so the tab keeps rendering through transient
@@ -9398,11 +9440,7 @@ export function App({
             )
           : [...tabs, tab],
       );
-      setActiveArtifactPanelTabId(tab.id);
-      setArtifactPanelWidth((width) =>
-        artifactPanelOpenRef.current ? width : getDefaultReviewPanelWidth(),
-      );
-      setArtifactPanelOpen(true);
+      activateTab(tab.id);
     },
     [
       getDefaultReviewPanelWidth,
@@ -9827,6 +9865,7 @@ export function App({
     bottomStatusItems ?? EMPTY_BOTTOM_STATUS_ITEMS;
   const isTouchComposer = useIsTouchComposer();
   const composerTextRef = useRef('');
+  const suppressSessionSuggestionRef = useRef(false);
   const followupListSyncRef = useRef<(text: string) => void>(() => {});
   const [composerShellMode, setComposerShellMode] = useState(false);
   const [hasComposerText, setHasComposerText] = useState(false);
@@ -10545,6 +10584,11 @@ export function App({
       failedPromptRetryIsCurrent &&
       (!failedPromptRetry.admitted || failedPromptRetry.settled),
   );
+  const transcriptIsResponding =
+    Boolean(activePendingWelcomePrompt) ||
+    (streamingState !== 'idle' && !suppressFailedPromptRetryStreaming);
+  const transcriptIsRespondingRef = useRef(transcriptIsResponding);
+  transcriptIsRespondingRef.current = transcriptIsResponding;
   const streamingStateRef = useRef<DaemonStreamingState>(streamingState);
   streamingStateRef.current = streamingState;
   // Cleared in three places: the session-switch effect, the drain loop, and
@@ -11082,6 +11126,9 @@ export function App({
               return;
             if (status.sessionId !== sessionId)
               throw new Error('Skills belong to another session');
+            if (status.unavailable) {
+              return false as const;
+            }
             const sessionSkills = availableSessionSkillInfos(
               status.availableSkills,
               mapSupportedCommands(status).commands,
@@ -12627,6 +12674,9 @@ export function App({
   );
   const splitReturnTargetRef = useRef<SplitReturnTarget>('sessions');
   const focusComposerAfterSplitCloseRef = useRef(false);
+  const flushDeferredSplitPruneRef = useRef<(discard?: boolean) => void>(
+    () => {},
+  );
   // Open the in-window split view showing 2+ sessions side by side. `splitSessionIds`
   // is the live pane set — SplitView mirrors add/remove back into it via
   // onPanesChange — so it must be preserved across entries, not blindly reset.
@@ -12686,6 +12736,7 @@ export function App({
             splitClassificationGenerationRef.current
           ) {
             setSplitViewSettled(true);
+            flushDeferredSplitPruneRef.current();
           }
           return;
         }
@@ -12696,8 +12747,10 @@ export function App({
           pushToast('info', t('session.splitAddFailed'));
         }
         if (result.kept.length === 0) {
+          flushDeferredSplitPruneRef.current();
           return;
         }
+        flushDeferredSplitPruneRef.current(true);
         setSplitSessionIds(result.kept);
         setMainView('split');
       });
@@ -13152,7 +13205,11 @@ export function App({
   );
   const resolvedPaneHeaderActions =
     renderPaneHeaderActions ?? defaultPaneHeaderActions;
-  useSplitViewPersistence({
+  // True while the split view is only *temporarily* folded away because the
+  // container is narrower than the large-screen breakpoint. Growing back past the
+  // breakpoint restores it, so a transient resize doesn't drop the user's panes.
+  const splitFoldedByShrinkRef = useRef(false);
+  const { handleSessionsDeletedCleanup } = useSplitViewPersistence({
     capabilitiesReady: Boolean(workspace.capabilities),
     externalSplitControlled,
     mainView,
@@ -13160,16 +13217,23 @@ export function App({
     splitReturnTargetRef,
     openSplitView,
     setSplitViewSettled,
+    pendingSplitOpenRef,
+    splitClassificationGenerationRef,
+    splitSessionIdsRef,
+    splitFoldedByShrinkRef,
+    mainViewRef,
+    onSplitSessionIdsChangeRef,
+    setPendingSplitPaneIds,
+    setSplitSessionIds,
+    handleSplitExit,
+    closeUsageTabs,
+    flushDeferredSplitPruneRef,
   });
   // If the viewport shrinks below the large-screen breakpoint, fold away the
   // split view. It is only folded, not discarded: growing back past the
   // breakpoint restores it, so a transient resize is lossless. When a shrink
   // folds the split, its panes unmount and take keyboard focus with them; flag
   // the composer to be refocused once the chat is shown again.
-  // True while the split view is only *temporarily* folded away because the
-  // container is narrower than the large-screen breakpoint. Growing back past the
-  // breakpoint restores it, so a transient resize doesn't drop the user's panes.
-  const splitFoldedByShrinkRef = useRef(false);
   // The manual title an armed `/clear` carries into the next created session
   // (consumed by the deferred creation in ensureSessionForPrompt). Session
   // binding outside the carry flow — sidebar navigation, workspace switches,
@@ -13569,6 +13633,8 @@ export function App({
         if (
           owner.isCurrent() &&
           connectionRef.current.sessionId === activeConnection.sessionId &&
+          connectionRef.current.sessionContext?.kind === 'standalone' &&
+          !connectionRef.current.displayName &&
           !('state' in summary) &&
           summary.displayName?.trim()
         ) {
@@ -13622,19 +13688,32 @@ export function App({
     refreshActiveSessionDisplayName,
   );
   refreshActiveSessionDisplayNameRef.current = refreshActiveSessionDisplayName;
+  type PendingDisplayNameRefreshTarget =
+    | { kind: 'workspace'; sessionId: string; workspaceCwd: string }
+    | { kind: 'standalone'; sessionId: string };
   const delayedDisplayNameRefreshTimerRef = useRef<ReturnType<
     typeof setTimeout
   > | null>(null);
   const pendingDisplayNameRefreshRef = useRef<
-    { sessionId: string; workspaceCwd: string } | undefined
+    PendingDisplayNameRefreshTarget | undefined
   >(undefined);
+  const sessionDisplayNameRef = useRef<string | undefined>(undefined);
   const refreshDisplayNameIfCurrent = useCallback(
-    (sessionId: string, workspaceCwd: string) => {
+    (target: PendingDisplayNameRefreshTarget) => {
       const activeConnection = connectionRef.current;
       if (
-        activeConnection.sessionId !== sessionId ||
-        activeConnection.workspaceCwd !== workspaceCwd ||
-        activeConnection.displayName
+        activeConnection.sessionId !== target.sessionId ||
+        activeConnection.displayName ||
+        sessionDisplayNameRef.current
+      ) {
+        return;
+      }
+      if (target.kind === 'standalone') {
+        if (activeConnection.sessionContext?.kind !== 'standalone') return;
+      } else if (
+        activeConnection.workspaceCwd !== target.workspaceCwd ||
+        (activeConnection.sessionContext &&
+          activeConnection.sessionContext.kind !== 'workspace')
       ) {
         return;
       }
@@ -13643,7 +13722,7 @@ export function App({
     [],
   );
   const scheduleDelayedActiveSessionDisplayNameRefresh = useCallback(
-    (sessionId: string, workspaceCwd: string) => {
+    (target: PendingDisplayNameRefreshTarget) => {
       pendingDisplayNameRefreshRef.current = undefined;
       if (delayedDisplayNameRefreshTimerRef.current !== null) {
         clearTimeout(delayedDisplayNameRefreshTimerRef.current);
@@ -13651,10 +13730,10 @@ export function App({
       delayedDisplayNameRefreshTimerRef.current = setTimeout(() => {
         delayedDisplayNameRefreshTimerRef.current = null;
         if (typeof document !== 'undefined' && document.hidden) {
-          pendingDisplayNameRefreshRef.current = { sessionId, workspaceCwd };
+          pendingDisplayNameRefreshRef.current = target;
           return;
         }
-        refreshDisplayNameIfCurrent(sessionId, workspaceCwd);
+        refreshDisplayNameIfCurrent(target);
       }, SESSION_CATALOG_TRAILING_REFRESH_MS);
     },
     [refreshDisplayNameIfCurrent],
@@ -13665,7 +13744,7 @@ export function App({
       const pending = pendingDisplayNameRefreshRef.current;
       if (!pending) return;
       pendingDisplayNameRefreshRef.current = undefined;
-      refreshDisplayNameIfCurrent(pending.sessionId, pending.workspaceCwd);
+      refreshDisplayNameIfCurrent(pending);
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
@@ -13693,6 +13772,7 @@ export function App({
       untitledSessionLabel: t('sidebar.untitledSession'),
       loadingLabel: t('session.resolving'),
     });
+  sessionDisplayNameRef.current = sessionDisplayName;
   useEffect(() => {
     onSessionInfoChange?.({
       sessionId: connection.sessionId,
@@ -14255,6 +14335,8 @@ export function App({
     connectionRef,
     ensureComposerSessionRef,
   );
+  const assetProviderRef = useRef(assetProvider);
+  assetProviderRef.current = assetProvider;
   const onSubmitBeforeRef = useRef(onSubmitBefore);
   onSubmitBeforeRef.current = onSubmitBefore;
   const prepareSubmitRef = useRef(prepareSubmit);
@@ -14603,6 +14685,8 @@ export function App({
       workspace.client,
     ],
   );
+  const { grantRef: localFilesGrantRef, refuseStale: refuseStaleLocalFile } =
+    useLocalFileReferenceGuard(pushToast, t);
   const refuseModelSetup = useCallback(
     (text: string) => {
       if (
@@ -14632,6 +14716,7 @@ export function App({
         skipPrepareSubmit?: boolean;
         skipSubmitBefore?: boolean;
         submittedPrompt?: string;
+        assetReference?: boolean;
         suppressInputHistory?: boolean;
         extraBlocks?: readonly PromptContentBlock[];
         inputAnnotations?: DaemonInputAnnotation[];
@@ -14717,6 +14802,7 @@ export function App({
       );
       const admissionSource = {
         owner: sessionOwnerGuard.capture(),
+        assetProvider: assetProviderRef.current,
         sessionId: connectionRef.current.sessionId,
         workspaceCwd: getComposerWorkspaceCwd(),
         sourceVersion: composerSourceVersionRef.current,
@@ -14758,6 +14844,8 @@ export function App({
       };
       const admissionSourceIsCurrent = (allocatedSessionId?: string) =>
         admissionOwnerIsCurrent(allocatedSessionId) &&
+        (!opts?.assetReference ||
+          assetProviderRef.current === admissionSource.assetProvider) &&
         (opts?.isCurrent?.() ?? true) &&
         !sessionWriteBlockedRef.current &&
         sessionWriteBlockGenerationRef.current ===
@@ -14842,6 +14930,10 @@ export function App({
       if (refuseModelSetup(preparedPrompt)) {
         restoreCancelledSubmitState();
         return;
+      }
+      if (refuseStaleLocalFile(preparedInputAnnotations)) {
+        restoreCancelledSubmitState();
+        return false;
       }
       opts?.onPreparedSubmit?.({
         prompt: preparedPrompt,
@@ -15102,7 +15194,8 @@ export function App({
           !preserveComposer &&
           !opts?.retry &&
           opts?.optimisticUserMessage !== false &&
-          !isSlashPreparedSubmit
+          !isSlashPreparedSubmit &&
+          !opts?.assetReference
         ) {
           lastSubmittedPromptRef.current = preparedPrompt;
           lastSubmittedImagesRef.current = images;
@@ -15135,7 +15228,7 @@ export function App({
           !preserveComposer &&
           !opts?.retry &&
           opts?.optimisticUserMessage !== false &&
-          isSlashPreparedSubmit
+          (isSlashPreparedSubmit || opts?.assetReference)
         ) {
           // A slash submit is never retried; disarm the previous submit's
           // recorded retry state so a turn error on the slash turn cannot
@@ -15177,7 +15270,8 @@ export function App({
             inFlightPrompt ||
             opts?.retry ||
             opts?.optimisticUserMessage === false ||
-            isSlashPreparedSubmit
+            isSlashPreparedSubmit ||
+            opts?.assetReference
           ) {
             return;
           }
@@ -15356,6 +15450,7 @@ export function App({
       getComposerWorkspaceCwd,
       reportError,
       refuseModelSetup,
+      refuseStaleLocalFile,
       sessionCatalogController,
       sessionActions,
       sessionOwnerGuard,
@@ -15986,6 +16081,7 @@ export function App({
     editLastQueuedPrompt,
     clearQueuedPrompts,
   } = useQueuedPrompts({
+    localFilesGrantRef,
     getPromptDispatchError: (text) =>
       !modelManagementRef.current.allowAdd &&
       isModelSetupCommand(text, connectionRef.current.commands)
@@ -16026,6 +16122,8 @@ export function App({
     ),
   });
 
+  const queuedPromptsRef = useRef(queuedPrompts);
+  queuedPromptsRef.current = queuedPrompts;
   const mcpAppQueueBusyRef = useRef(queuedPrompts.length > 0);
   mcpAppQueueBusyRef.current = queuedPrompts.length > 0;
   const submitMcpAppMessage = useCallback(
@@ -18136,28 +18234,34 @@ export function App({
           ? new Error(`Turn error (block ${lastTurnErrorIdRef.current})`)
           : undefined;
       const productContext = connectionRef.current.sessionContext;
+      const triggerMissingDisplayNameRefresh = (
+        target: PendingDisplayNameRefreshTarget,
+      ) => {
+        scheduleDelayedActiveSessionDisplayNameRefresh(target);
+        if (typeof document !== 'undefined' && document.hidden) {
+          pendingDisplayNameRefreshRef.current = target;
+        } else {
+          void refreshActiveSessionDisplayNameRef.current();
+        }
+      };
       if (
         workspaceCwd &&
         (!productContext || productContext.kind === 'workspace')
       ) {
         sessionCatalogController.turnCompleted(workspaceCwd, sessionId);
         if (!sessionDisplayName) {
-          scheduleDelayedActiveSessionDisplayNameRefresh(
+          triggerMissingDisplayNameRefresh({
+            kind: 'workspace',
             sessionId,
             workspaceCwd,
-          );
-          if (typeof document !== 'undefined' && document.hidden) {
-            pendingDisplayNameRefreshRef.current = {
-              sessionId,
-              workspaceCwd,
-            };
-          } else {
-            void refreshActiveSessionDisplayNameRef.current();
-          }
+          });
         }
       }
       if (productContext?.kind === 'standalone' && !sessionDisplayName) {
-        void refreshActiveSessionDisplayNameRef.current();
+        triggerMissingDisplayNameRefresh({
+          kind: 'standalone',
+          sessionId,
+        });
       }
       dispatchSessionChangeRef.current?.({
         type: 'turn_complete',
@@ -18418,6 +18522,7 @@ export function App({
       : null;
   const liveGoalSnapshot =
     goalSnapshot?.goal?.status === 'complete' ? null : goalSnapshot;
+  useGoalFocusFallback(liveGoalSnapshot?.goal, focusChatAfterNavigation);
 
   const autoRecapEnabled =
     connection.capabilities?.features.includes('session_recap') === true &&
@@ -18968,7 +19073,6 @@ export function App({
       // click chose to leave is dropped — a workspace connection still
       // inherits its cwd on the next prompt.
       const dropSessionContextOnClear =
-        nextContext === undefined &&
         connectionRef.current.sessionContext?.kind === 'live';
       let focusRequest: number | undefined;
       try {
@@ -19535,6 +19639,7 @@ export function App({
           origin: hostOrigin,
           workspaceCwd: cwd,
           draftText: composerTextRef.current.trim() || undefined,
+          suppressSessionSuggestion: suppressSessionSuggestionRef.current,
         },
       );
     },
@@ -19704,15 +19809,16 @@ export function App({
   });
 
   const handleComposerTextChange = useCallback(
-    (text: string) => {
+    (text: string, suppressSessionSuggestion = false) => {
       if (text !== composerTextRef.current) dismissAutoRecap();
       composerTextRef.current = text;
+      suppressSessionSuggestionRef.current = suppressSessionSuggestion;
       prFill.syncDraft(text);
       followupListSyncRef.current(text);
       if (effectiveComposerCollapsedRef.current) {
         setHasComposerText(text.trim().length > 0);
       }
-      updateNewSessionSuggestionInput(text);
+      updateNewSessionSuggestionInput(text, suppressSessionSuggestion);
       trackSendCompletionTarget(text);
     },
     [
@@ -19906,8 +20012,20 @@ export function App({
     [reportError, t],
   );
 
+  const followPlan = usePlanSubSession(
+    store,
+    mainView === 'chat'
+      ? (id) => handleOpenSessionFromOverview(id, connection.workspaceCwd)
+      : undefined,
+    t('approval.planSubSessionFailed'),
+    portalRoot,
+  );
   const submitMainPermission = useCallback(
-    async (id: string, selectedOption: string): Promise<Admission> => {
+    async (
+      id: string,
+      selectedOption: string,
+      planSelection?: import('./chat-core/contract').PlanApprovalSelection,
+    ): Promise<Admission> => {
       pendingPermissionFailureRef.current = null;
       const request = pendingApprovalRef.current;
       const isPlan = request?.id === id && isExitPlanApprovalRequest(request);
@@ -19949,10 +20067,34 @@ export function App({
             ? await sessionActions.respondToPermission(id, {
                 outcome: { outcome: 'selected', optionId: selectedOption },
                 expectedPlanExecutionMode: connection.planExecutionMode,
+                ...(planSelection?.planExecutionMode &&
+                planSelection.planExecutionMode !== connection.planExecutionMode
+                  ? { planExecutionMode: planSelection.planExecutionMode }
+                  : {}),
+                ...(selectedOption === 'execute_in_sub_session' &&
+                planSelection?.subSessionModel
+                  ? { subSessionModel: planSelection.subSessionModel }
+                  : {}),
+                ...(selectedOption === 'execute_in_sub_session' &&
+                planSelection?.subSessionReasoningEffort !== undefined
+                  ? {
+                      subSessionReasoningEffort:
+                        planSelection.subSessionReasoningEffort,
+                    }
+                  : {}),
               })
             : await sessionActions.submitPermission(id, selectedOption);
         if (transition && (!approvesPlan || applied === false)) {
           releaseModeTransition(transition);
+        }
+        if (
+          applied !== false &&
+          isPlan &&
+          selectedOption === 'execute_in_sub_session' &&
+          request.toolCallId &&
+          owner.isCurrent()
+        ) {
+          followPlan({ requestId: id, toolCallId: request.toolCallId, owner });
         }
         return applied !== false ? 'accepted' : 'rejected';
       } catch (error) {
@@ -19970,6 +20112,7 @@ export function App({
       sessionActions,
       sessionOwnerGuard,
       releaseModeTransition,
+      followPlan,
       connection.planExecutionMode,
       t,
     ],
@@ -20459,8 +20602,13 @@ export function App({
     // carried draft text back into the composer.
     if (taken.draftText) {
       expandMobileComposerIfCollapsed();
-      handleComposerTextChange(taken.draftText);
-      editorRef.current?.insertText(taken.draftText);
+      handleComposerTextChange(
+        taken.draftText,
+        taken.suppressSessionSuggestion,
+      );
+      editorRef.current?.insertText(taken.draftText, {
+        suppressSessionSuggestion: taken.suppressSessionSuggestion,
+      });
     }
     if (taken.workspaceCwd) {
       handleSelectComposerWorkspace(taken.workspaceCwd);
@@ -20866,6 +21014,14 @@ export function App({
     notificationNavigationTarget,
     lockedWorkspaceCwd,
   ]);
+
+  useEffect(() => {
+    const handler = () => {
+      void createNewSession({ kind: 'inherit', leaveLive: true });
+    };
+    window.addEventListener('qwen:new-session', handler);
+    return () => window.removeEventListener('qwen:new-session', handler);
+  }, [createNewSession]);
 
   // Listen for toast requests from deeply nested components (markdown links
   // and artifact actions reporting a failed external open, for example).
@@ -22373,6 +22529,7 @@ export function App({
     async (
       action: 'create' | 'replace' | 'edit' | 'pause' | 'resume' | 'clear',
       objective?: string,
+      expected?: GoalControlExpectation,
     ) => {
       const busyOwner = sessionOwnerGuard.capture();
       const busySessionId = connectionRef.current.sessionId;
@@ -22381,8 +22538,16 @@ export function App({
       goalControlOwnerRef.current = { opId, sessionId: busySessionId };
       setGoalControlBusy(true);
       try {
-        const snapshot = await refreshGoal();
+        const goalResponse = await sessionActions.getGoal();
+        if (busyOwner.isCurrent()) setGoalSnapshot(goalResponse.snapshot);
+        if (goalResponse.readOnly) {
+          throw new Error(t('goals.error.goalUnavailable'));
+        }
+        const snapshot = goalResponse.snapshot;
         const goal = snapshot.goal;
+        if (expected && goalControlChangedSince(action, goal, expected)) {
+          throw new Error(t('goals.error.goalChanged'));
+        }
         if (
           (action === 'replace' || action === 'edit') &&
           goal?.goalId !== expectedGoalId
@@ -22898,12 +23063,25 @@ export function App({
   );
 
   const runGoalControl = useCallback(
-    (action: 'pause' | 'resume' | 'clear') => {
-      void controlCurrentGoal(action).catch((error: unknown) => {
-        reportError(error, t(`goals.error.${action}Failed`));
-      });
+    (
+      action: 'pause' | 'resume' | 'clear',
+      expected?: GoalControlExpectation,
+      source?: Element | null,
+    ) => {
+      const owner = sessionOwnerGuard.capture();
+      void controlCurrentGoal(action, undefined, expected)
+        .then(() => {
+          if (action === 'clear' && expected && owner.isCurrent()) {
+            focusIfFocusLost(() => {
+              if (!isCoarsePointerDevice()) editorRef.current?.focus();
+            }, source);
+          }
+        })
+        .catch((error: unknown) => {
+          reportError(error, t(`goals.error.${action}Failed`));
+        });
     },
-    [controlCurrentGoal, reportError, t],
+    [controlCurrentGoal, reportError, sessionOwnerGuard, t],
   );
 
   const goalStagesWorkflow = useGoalStagesWorkflow({
@@ -22959,13 +23137,13 @@ export function App({
     loadedSkills,
     useWorkspaceSkillSnapshot,
   });
-  const artifactsCommandShadowed =
-    additionalSlashCommands.some((command) => command.name === 'artifacts') ||
+  const commandShadowed = (name: string) =>
+    additionalSlashCommands.some((command) => command.name === name) ||
     retainedCommands.some(
-      (command) =>
-        command.name === 'artifacts' && command.source !== 'builtin-command',
+      (cmd) => cmd.name === name && cmd.source !== 'builtin-command',
     ) ||
-    composerSkills.some((skill) => skill.name === 'artifacts');
+    composerSkills.some((skill) => skill.name === name);
+  const artifactsCommandShadowed = commandShadowed('artifacts');
   const artifactsAvailable =
     workspaceContextActive &&
     projectFeaturesAvailable &&
@@ -23041,6 +23219,18 @@ export function App({
     ],
   );
 
+  const swarm = useAppSwarmCommand({
+    eligible:
+      workspaceContextActive && !managedMode && Boolean(composerWorkspaceCwd),
+    shadowed: commandShadowed('swarm'),
+    settings: workspaceSettings,
+    settingsState: workspaceSettingsState,
+    t,
+    connectionRef,
+    ensureComposerSessionRef,
+    onOpenSwarm: handleTurnOutputOpen,
+    pushToast,
+  });
   const lastSubmitDeferredRef = useRef(false);
   const handleSubmit = useCallback(
     (
@@ -23111,14 +23301,18 @@ export function App({
       const sessionActive =
         streamingStateRef.current !== 'idle' ||
         sessionHasActivePromptRef.current;
+      if (metadata?.assetReference && sessionActive) return false;
       const commandBlocked = sessionActive || goalBlocked;
+      const shell = resolveCodexShellInput(submittedText, text, metadata);
       const hasCommandAttachments =
         (images?.length ?? 0) > 0 ||
         (files?.length ?? 0) > 0 ||
         (metadata?.inputAnnotations?.some(
-          ({ reference }) =>
-            !metadata?.continuationCommand ||
-            reference?.id !== metadata.continuationCommand.referenceId,
+          (annotation) =>
+            annotation !== shell.chip &&
+            (!metadata?.continuationCommand ||
+              annotation.reference?.id !==
+                metadata.continuationCommand.referenceId),
         ) ??
           false);
       const enqueueBlockedCommand = (commandText: string) => {
@@ -23143,6 +23337,7 @@ export function App({
           optimisticUserMessage?: boolean;
           retry?: boolean;
           trackSendFailure?: boolean;
+          suppressInputHistory?: boolean;
         },
       ) => {
         if (!daemonAvailableRef.current) return false;
@@ -23218,6 +23413,7 @@ export function App({
             promptFiles,
             {
               submittedPrompt: submittedText,
+              assetReference: metadata?.assetReference,
               ownerRef: admissionAttachment,
               ...sendOptions,
               inputAnnotations: submittedInputAnnotations,
@@ -23288,6 +23484,7 @@ export function App({
             }
             if (
               !recovering &&
+              !metadata?.assetReference &&
               !admissionStarted &&
               !admitted &&
               metadata?.isCurrentDraft &&
@@ -23519,6 +23716,15 @@ export function App({
             openWorkflows();
             return true;
           }
+          const swarmResult = swarm.trySubmit(
+            cmd,
+            text,
+            hasCommandAttachments,
+            commandBlocked,
+            commitComposerAccepted,
+            metadata?.retainDraftDuringSessionCreation,
+          );
+          if (swarmResult !== undefined) return swarmResult;
           if (cmd === 'goal') {
             return handleGoalSlashCommand(
               text,
@@ -23610,7 +23816,16 @@ export function App({
           }
           if (cmd === 'copy') {
             const copyArg = text.slice(match[0].length).trim();
-            copyFromLastAssistantMessage(messagesRef.current, copyArg)
+            copyFromLastAssistantMessage(
+              messagesRef.current,
+              copyArg,
+              undefined,
+              {
+                isResponding: transcriptIsRespondingRef.current,
+                isMessageSettled: (message) =>
+                  messageListRef.current?.isMessageSettled?.(message.id),
+              },
+            )
               .then((result) => {
                 store.dispatch([
                   {
@@ -24621,7 +24836,7 @@ export function App({
         startsWithShellBang(text) &&
         (metadata?.shellMode === true || !/[\r\n]/.test(text))
       ) {
-        const cmd = text.slice(1).trim();
+        const cmd = shell.text.slice(1).trim();
         if (!cmd) return false;
         if (hasCommandAttachments) {
           pushToast('error', t('composerShell.attachmentsUnsupported'));
@@ -24732,7 +24947,8 @@ export function App({
           files,
           'Failed to send message',
           {
-            trackSendFailure: true,
+            trackSendFailure: !metadata?.assetReference,
+            ...(metadata?.assetReference ? { suppressInputHistory: true } : {}),
           },
         );
       }
@@ -24768,6 +24984,7 @@ export function App({
       sessionWorktree,
       gitHubPrsSupported,
       handleOpenPrs,
+      swarm,
       handleGoalSlashCommand,
       handleSubscriptionLogout,
       handleThemeChange,
@@ -24854,78 +25071,90 @@ export function App({
     [promptLinkAttribution, resumeChatBottomFollow],
   );
 
-  // The composer is hidden while a question is pending, so the panel itself
-  // offers the /btw-side escape hatch: a side task that explains the question
-  // without answering it or touching the main session.
-  const handleAskUserDetails = useCallback(async () => {
-    const request = pendingAskUserApproval;
-    const parentSessionId = connection.sessionId;
-    const workspaceCwd = connection.workspaceCwd;
-    if (!request || !parentSessionId) return;
-    // The association outlives the details tab (and reloads): a closed tab
-    // must reopen its existing child, not provision a second one.
-    const existingChild =
-      detailsChildrenRef.current[parentSessionId]?.[request.id];
-    const questions = formatAskUserQuestions(request.rawInput);
-    const prompt = t('askUser.detailsPrompt', { questions });
-    let childToReuse: string | undefined = existingChild;
-    if (existingChild && workspaceCwd) {
-      // A child can be archived from any surface (sidebar, overview, activity
-      // catalog) or another browser tab, none of which touch this binding.
-      // Confirm it is still active before attaching: an archived child's load
-      // 409s (session_archived), which would otherwise trap every later click.
-      // On a query failure fall back to the persisted binding (no worse than
-      // trusting it outright).
-      try {
-        const page = await loadSessionCatalogOnce(
-          workspace.client,
-          {
-            routeKind: resolveSessionCatalogRouteKind(
-              workspace.client,
-              workspace.capabilities,
+  getPendingDetailsRequestIdsRef.current = (parentSessionId) => {
+    const current = connectionRef.current;
+    return collectPendingDetailsRequestIds({
+      parentSessionId,
+      activeSessionId: current.sessionId,
+      transcriptSettling: Boolean(
+        current.loadingTranscript || current.catchingUp,
+      ),
+      blocks: getLatestBlocks(),
+      queuedPrompts: queuedPromptsRef.current,
+      blockingRequestId: pendingAskUserApprovalRef.current?.id,
+    });
+  };
+
+  // Opens (or reopens) a details side task that explains a pending question
+  // without answering it or touching the main session. Shared by blocking
+  // ask_user_question cards and inline ask_user_question_async cards.
+  const openAskUserDetailsSideTask = useCallback(
+    async (
+      request: { id: string; rawInput?: Record<string, unknown> },
+      isStillPending: () => boolean,
+    ) => {
+      const parentSessionId = connection.sessionId;
+      const workspaceCwd = connection.workspaceCwd;
+      if (!parentSessionId) return;
+      // The association outlives the details tab (and reloads): a closed tab
+      // must reopen its existing child, not provision a second one.
+      const existingChild =
+        detailsChildrenRef.current[parentSessionId]?.[request.id];
+      const questions = formatAskUserQuestions(request.rawInput);
+      const prompt = t('askUser.detailsPrompt', { questions });
+      const childToReuse =
+        existingChild && workspaceCwd
+          ? await resolveReusableDetailsChild({
+              existingChild,
+              parentSessionId,
               workspaceCwd,
-            ),
-            workspaceCwd,
-            options: {
-              pageSize: SESSION_LIST_PAGE_SIZE,
-              archiveState: 'active',
-              sourceType: WEB_SHELL_SIDE_TASK_SOURCE_TYPE,
-              sourceId: parentSessionId,
-            },
-          },
-          { fresh: true },
-        );
-        if (
-          !page.sessions.some((session) => session.sessionId === existingChild)
-        ) {
-          forgetDetailsChildren(new Set([existingChild]));
-          childToReuse = undefined;
-        }
-      } catch {
-        // Keep the persisted binding when the check cannot run.
+              client: workspace.client,
+              capabilities: workspace.capabilities,
+              forgetDetailsChildren,
+            })
+          : existingChild;
+      // The catalog query is async: the question may have been answered, ignored
+      // or cancelled, or the user may have switched sessions, during the
+      // round-trip. Re-check before opening a tab so we do not add a details tab
+      // for a resolved question or into another session's tab list.
+      if (
+        !isStillPending() ||
+        connectionRef.current.sessionId !== parentSessionId
+      ) {
+        return;
       }
-    }
-    // The catalog query is async: the question may have been answered, ignored
-    // or cancelled, or the user may have switched sessions, during the
-    // round-trip. Re-check before opening a tab so we do not add a details tab
-    // for a resolved question or into another session's tab list.
-    if (
-      pendingAskUserApprovalRef.current?.id !== request.id ||
-      connectionRef.current.sessionId !== parentSessionId
-    ) {
-      return;
-    }
-    createSideTask(prompt, request.id, childToReuse);
-  }, [
-    pendingAskUserApproval,
-    connection.sessionId,
-    connection.workspaceCwd,
-    createSideTask,
-    forgetDetailsChildren,
-    t,
-    workspace.capabilities,
-    workspace.client,
-  ]);
+      createSideTask(prompt, request.id, childToReuse);
+    },
+    [
+      connection.sessionId,
+      connection.workspaceCwd,
+      createSideTask,
+      forgetDetailsChildren,
+      t,
+      workspace.capabilities,
+      workspace.client,
+    ],
+  );
+
+  const handleAskUserDetails = useCallback(() => {
+    const request = pendingAskUserApproval;
+    if (!request) return;
+    return openAskUserDetailsSideTask(
+      request,
+      () => pendingAskUserApprovalRef.current?.id === request.id,
+    );
+  }, [openAskUserDetailsSideTask, pendingAskUserApproval]);
+
+  const handleAsyncAskUserDetails = useCallback(
+    (request: PendingAsyncUserQuestion) =>
+      openAskUserDetailsSideTask(request, () =>
+        collectPendingAsyncUserQuestions(
+          getLatestBlocks(),
+          queuedPromptsRef.current,
+        ).some((entry) => entry.id === request.id),
+      ),
+    [getLatestBlocks, openAskUserDetailsSideTask],
+  );
 
   // Runs once the daemon has settled the cancelled turn, so the transcript
   // holds everything the turn produced.
@@ -26544,6 +26773,7 @@ export function App({
         getLocalCommands(t, {
           artifactsAvailable,
           sideTaskAvailable: sideTasksAvailable,
+          swarmAvailable: swarm.menuAvailable,
           subscriptionAvailable,
           sendAvailable: sendCommandAvailable,
           sendDaemonAvailable,
@@ -26601,6 +26831,7 @@ export function App({
     sendCommandAvailable,
     sendDaemonAvailable,
     sideTasksAvailable,
+    swarm.menuAvailable,
     t,
     useWorkspaceSkillSnapshot,
     workspaceContextActive,
@@ -26835,7 +27066,7 @@ export function App({
   // the session's workspace.
   const sessionAgentsApi = useMemo(
     () =>
-      collaborationAvailable && legacyWorkspaceContextCwd
+      !managedMode && legacyWorkspaceContextCwd
         ? createSessionAgentsHttpApi(
             workspace.baseUrl,
             workspace.token,
@@ -26844,7 +27075,7 @@ export function App({
           )
         : undefined,
     [
-      collaborationAvailable,
+      managedMode,
       legacyWorkspaceContextCwd,
       workspace.baseUrl,
       workspace.token,
@@ -26893,10 +27124,21 @@ export function App({
     () => new Set(settledAgentRunsKey ? settledAgentRunsKey.split('\n') : []),
     [settledAgentRunsKey],
   );
+  const localCodexAvailable = isLocalCodexEnabledForWorkspace(
+    workspace.capabilities,
+    legacyWorkspaceContextCwd,
+  );
+  const { streamApi, activate } = useSessionRunStream(
+    sessionAgentsApi,
+    connection.sessionId,
+    collaborationAvailable,
+    localCodexAvailable,
+  );
   const sessionAgentRuns = useSessionAgentRuns({
-    api: sessionAgentsApi,
+    api: streamApi,
     sessionId: connection.sessionId,
     settledRunIds: settledAgentRunIds,
+    collaboration: collaborationAvailable,
   });
   const composerChipTasks = useMemo<ComposerChipTask[]>(() => {
     const remoteRuns = getRemoteRunChipTasks(sessionAgentRuns.runs);
@@ -26904,12 +27146,31 @@ export function App({
       ? [...sessionTasks, ...subSessions.tasks, ...remoteRuns]
       : sessionTasks;
   }, [sessionTasks, subSessions.tasks, sessionAgentRuns.runs]);
+  const parentOverview = useParentSubSessionOverview(
+    managedMode,
+    lockedWorkspaceCwd,
+  );
   const composerSubSessionFleet = useMemo(
-    () =>
-      environmentPanelReachable && environmentPanelItems.includes('subSessions')
-        ? subSessions.fleet
-        : { ...subSessions.fleet, onOpenPanel: undefined },
-    [environmentPanelItems, environmentPanelReachable, subSessions.fleet],
+    () => ({
+      ...subSessions.fleet,
+      // Keep acknowledgement available without the history panel so
+      // reminders can still be dismissed.
+      onOpenPanel:
+        environmentPanelReachable &&
+        environmentPanelItems.includes('subSessions')
+          ? subSessions.fleet.onOpenPanel
+          : undefined,
+      onOpenOverview: subSessions.hasTaskSnapshot
+        ? parentOverview.open
+        : undefined,
+    }),
+    [
+      environmentPanelItems,
+      environmentPanelReachable,
+      parentOverview.open,
+      subSessions.fleet,
+      subSessions.hasTaskSnapshot,
+    ],
   );
   useEffect(() => {
     if (
@@ -26950,9 +27211,9 @@ export function App({
     (error: unknown) =>
       pushToast(
         'error',
-        error instanceof Error ? error.message : String(error),
+        sessionAgentErrorMessage(error, t('collab.codex.unavailable')),
       ),
-    [pushToast],
+    [pushToast, t],
   );
   const cancelSessionAgentRun = useCallback(
     async (runId: string) => {
@@ -27014,7 +27275,7 @@ export function App({
   const recordedMentionTextsKey = useSyncExternalStore(
     subscribeStore,
     () =>
-      collaborationAvailable
+      sessionAgentsApi
         ? mentionTextsKeySelector(store.getSnapshot().blocks)
         : '[]',
     () => '[]',
@@ -27026,10 +27287,11 @@ export function App({
   const handleAgentMentionAccepted = useCallback(
     (sessionId: string) => {
       if (connectionRef.current.sessionId !== sessionId) return;
+      activate(sessionId);
       clearFollowup();
       dismissAutoRecap();
     },
-    [clearFollowup, dismissAutoRecap],
+    [clearFollowup, dismissAutoRecap, activate],
   );
   const agentChatEntry = useAgentChatEntry({
     enabled: collaborationAvailable,
@@ -27045,6 +27307,7 @@ export function App({
     onError: handleAgentCollaborationError,
     sessionId: connection.sessionId,
     recordedMentionTexts,
+    localCodexAvailable,
     onCreateAgent: () => {
       setAgentsNav((current) => ({
         view: 'new-agent',
@@ -27059,15 +27322,19 @@ export function App({
     (...args: Parameters<typeof handleEditorSubmit>) => {
       if (sessionWriteBlockedRef.current) return false;
       const [submittedText, , , , metadata] = args;
+      if (refuseStaleLocalFile(metadata?.inputAnnotations)) return false;
       const command = metadata?.continuationCommand;
       const text = command?.text ?? submittedText;
-      if (
-        !collaborationAvailable ||
+      const shellSubmission =
         metadata?.shellMode === true ||
-        (command ? startsWithShellBang(command.text) : false) ||
-        (/^\/send(?:\s|$)/i.test(text) &&
-          (sendCommandAvailable ||
-            getSendWorkspace(text.slice('/send'.length)) === null))
+        (command ? startsWithShellBang(command.text) : false);
+      if (
+        shellSubmission ||
+        (!metadata?.codexTags &&
+          (!collaborationAvailable ||
+            (/^\/send(?:\s|$)/i.test(text) &&
+              (sendCommandAvailable ||
+                getSendWorkspace(text.slice('/send'.length)) === null))))
       ) {
         return handleEditorSubmit(...args);
       }
@@ -27076,6 +27343,7 @@ export function App({
     [
       collaborationAvailable,
       handleEditorSubmit,
+      refuseStaleLocalFile,
       sendCommandAvailable,
       submitAgentChat,
     ],
@@ -27101,7 +27369,7 @@ export function App({
     isDisabled ||
     approvalOverlayActive ||
     isStartingNewSessionSuggestion ||
-    (collaborationAvailable && agentChatEntry.pending);
+    agentChatEntry.pending;
   const tailDisabled =
     composerSubmitBlocked || interactionBlocked || composerUnavailable;
   const recoveryModels = buildRecoveryModels(
@@ -27218,6 +27486,7 @@ export function App({
       worktreePath: sessionWorktree?.path,
       git: selectedWorkspaceGitStatus,
       tasks: subSessions.currentTasks,
+      acknowledgedTasks: subSessions.acknowledgedTasks,
       showTasks: environmentPanelItems.includes('subSessions'),
       onTasks: subSessions.fleet.onOpenPanel,
       onGit: handleOpenGitDiff,
@@ -27258,7 +27527,7 @@ export function App({
   });
   visibleReminderRef.current = longSession?.dismiss;
   const composerDisabled =
-    (collaborationAvailable && agentChatEntry.pending) ||
+    agentChatEntry.pending ||
     composerInputDisabled ||
     isStartingNewSessionSuggestion ||
     interactionBlocked ||
@@ -27307,6 +27576,7 @@ export function App({
     queuedPrompts,
     enqueuePrompt: rawEnqueuePrompt,
     onError: reportError,
+    onAskDetails: sideTasksAvailable ? handleAsyncAskUserDetails : undefined,
     disabled:
       tailDisabled ||
       !connected ||
@@ -27315,12 +27585,18 @@ export function App({
     customInputLabel: askUserFreeTextLabel,
     tail: followupTail,
   });
+  const assetWorkspace =
+    assetProvider && workspaceContextActive && !managedMode
+      ? ordinaryWorkspaces.find(
+          (entry) => entry.cwd === composerWorkspaceCwd && entry.trusted,
+        )
+      : undefined;
   const composerAtProviders = useMemo(
     () =>
-      collaborationAvailable
+      agentChatEntry.providers.length
         ? [...(atProviders ?? []), ...agentChatEntry.providers]
         : atProviders,
-    [atProviders, collaborationAvailable, agentChatEntry.providers],
+    [atProviders, agentChatEntry.providers],
   );
   const visibleComposerToolbarActions = useMemo<
     readonly ComposerToolbarAction[]
@@ -27504,13 +27780,12 @@ export function App({
   // docking at the same window widths hosts had before the rail (1440px
   // laptops included): the message area yields those 56px rather than the
   // panel losing its dock.
-  const environmentPanelCanDock =
-    contextBodyWidth === null ||
-    contextBodyWidth +
-      (navigationRailVisible && !sidebarCollapsedEffective
-        ? SIDEBAR_RAIL_WIDTH
-        : 0) >=
-      MIN_DOCKED_MESSAGE_AREA_WIDTH + DOCKED_ENVIRONMENT_PANEL_WIDTH;
+  const minDockWidth =
+    MIN_DOCKED_MESSAGE_AREA_WIDTH +
+    DOCKED_ENVIRONMENT_PANEL_WIDTH -
+    (navigationRailVisible && !sidebarCollapsedEffective
+      ? SIDEBAR_RAIL_WIDTH
+      : 0);
   const environmentPanelFits =
     chatWidthMode !== 'wide' && environmentPanelCanDock;
   const environmentPanelVisible =
@@ -27723,15 +27998,40 @@ export function App({
     },
     [closeArtifactPanel],
   );
+  const previousDock = useRef<{
+    minDockWidth: number;
+    canDock: boolean;
+  } | null>(null);
   useLayoutEffect(() => {
+    if (!environmentPanelOpen) {
+      previousDock.current = null;
+      return;
+    }
     const body = contextBodyRef.current;
     if (!body) return;
     const updateWidth = () => {
       const availableWidth = body.getBoundingClientRect().width;
       if (availableWidth <= 0) return;
-      setContextBodyWidth((current) =>
-        current === availableWidth ? current : availableWidth,
-      );
+      // Only a breakpoint crossing should re-render the shell during a resize.
+      const canDock = availableWidth >= minDockWidth;
+      const previous = previousDock.current;
+      if (
+        previous?.canDock === canDock &&
+        previous.minDockWidth === minDockWidth
+      )
+        return;
+      // Collapse can raise the threshold before the chat has grown. Expansion
+      // lowers it, so a narrower first measurement is already a real crossing.
+      if (
+        previous?.canDock &&
+        minDockWidth <= previous.minDockWidth &&
+        !canDock &&
+        !preserveEnvironmentPanelOnArtifactOpenRef.current
+      ) {
+        setEnvironmentPanelOpen(false);
+      }
+      previousDock.current = { minDockWidth, canDock };
+      setEnvironmentPanelCanDock(canDock);
     };
     const handleWindowResize = () => {
       preserveEnvironmentPanelOnArtifactOpenRef.current = false;
@@ -27745,19 +28045,7 @@ export function App({
       window.removeEventListener('resize', handleWindowResize);
       observer.disconnect();
     };
-  }, []);
-  const previousEnvironmentCanDockRef = useRef(environmentPanelCanDock);
-  useLayoutEffect(() => {
-    const crossedDockBreakpoint =
-      previousEnvironmentCanDockRef.current && !environmentPanelCanDock;
-    previousEnvironmentCanDockRef.current = environmentPanelCanDock;
-    if (
-      crossedDockBreakpoint &&
-      !preserveEnvironmentPanelOnArtifactOpenRef.current
-    ) {
-      setEnvironmentPanelOpen(false);
-    }
-  }, [environmentPanelCanDock]);
+  }, [minDockWidth, environmentPanelOpen]);
   const previousArtifactPanelOpenForEnvironmentRef = useRef(artifactPanelOpen);
   useLayoutEffect(() => {
     const artifactPanelJustOpened =
@@ -28050,6 +28338,17 @@ export function App({
     }
     expandMobileComposerIfCollapsed();
   };
+  const localFilesComposer = useLocalFilesComposer({
+    enabled: chatActive && !dialogOpen && !showMissingSessionState,
+    grantRef: localFilesGrantRef,
+    editorRef,
+    closeMobileDrawer,
+    revealComposer: revealPanelComposer,
+    titleLabel: t('localFiles.title'),
+    descriptionLabel: t('localFiles.browser.description'),
+    deviceLabel: t('localFiles.device'),
+    baseProviders: composerAtProviders,
+  });
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
@@ -28727,6 +29026,7 @@ export function App({
             onClose={navigationRailVisible ? undefined : returnToChat}
             onOpenSession={handleOpenSessionFromOverview}
             onCurrentSessionRemoved={handleCurrentSessionRemoved}
+            onSessionsDeleted={handleSessionsDeletedCleanup}
             onOpenDaemonStatus={handleOpenDaemonStatus}
             includeOtherWorkspaces={!lockedWorkspaceCwd}
             workspaceCwd={lockedWorkspaceCwd}
@@ -28753,6 +29053,7 @@ export function App({
             // panel hides the action when the prop is absent.
             onOpenSplit={isLargeScreen ? openSplitView : undefined}
             onCurrentSessionRemoved={handleCurrentSessionRemoved}
+            onSessionsDeleted={handleSessionsDeletedCleanup}
             includeOtherWorkspaces={!lockedWorkspaceCwd}
             workspaceCwd={lockedWorkspaceCwd}
             manageLiveState={false}
@@ -28857,6 +29158,7 @@ export function App({
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <prPanel.PrPanelIntegrationProvider value={prPanelIntegration}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
+          <SwarmProgressProvider enabled={swarm.enabled} sessionId={connection.sessionId} panelId={artifactPanelOpen ? activeArtifactPanelTabId : null} connectionStatus={connection.status} swarmUpdate={connection.swarmUpdate} getSwarm={sessionActions.getSwarm}>
           <SessionSourceNavigation.Provider value={resolveSessionSource}>
           <ImageProxyContext.Provider value={imageProxyConfig}>
           <ModelChannelsEnabledContext.Provider value={showModelChannels}>
@@ -28895,6 +29197,9 @@ export function App({
           data-web-shell-ui-font={edits?.font}
           data-web-shell-root
           data-web-shell-shadcn
+          data-web-shell-welcome-layout={
+            welcomeLayout === 'bottom-composer' ? 'bottom-composer' : undefined
+          }
           data-web-shell-care-mode={careMode ? 'true' : undefined}
           data-compact-sidebar={compactShell ? '' : undefined}
           lang={selectedLanguage}
@@ -29118,6 +29423,7 @@ export function App({
               objective={goalSnapshot.goal.objective}
               saving={goalControlBusy}
               error={goalEditError}
+              goalFocusOwner={goalSnapshot.goal.goalId}
               onSave={handleGoalEditSave}
               onClose={() => {
                 if (goalControlBusy) return;
@@ -29186,7 +29492,7 @@ export function App({
               <DeleteSessionDialog
                 workspaceCwd={lockedWorkspaceCwd}
                 onDeleted={(sessionIds, meta) => {
-                  closeUsageTabs(sessionIds);
+                  handleSessionsDeletedCleanup(sessionIds);
                   // Deleting the attached session must leave the deleted
                   // conversation: open a fresh draft in the same context,
                   // mirroring the Session Overview (#12619). The daemon's
@@ -29436,6 +29742,7 @@ export function App({
                   onClick={closeMobileDrawer}
                   aria-hidden="true"
                 />
+                <LocalFilesComposer.Provider value={localFilesComposer.contextValue}>
                 <WebShellSidebar
                   creations={creations}
                   sessionHeader={
@@ -29747,7 +30054,7 @@ export function App({
                   onSelectCurrentSession={selectCurrentSidebarSession}
                   onSessionRenameConfirmed={reconcileCatalogRename}
                   onSessionsDeleted={(sessionIds, meta) => {
-                    closeUsageTabs(sessionIds);
+                    handleSessionsDeletedCleanup(sessionIds);
                     // Deleting the attached session must leave the deleted
                     // conversation: open a fresh draft in the same context,
                     // mirroring the Session Overview (#12619). The daemon's
@@ -29842,9 +30149,16 @@ export function App({
                   onOpenAddWorkspace={
                     dynamicWorkspaceRegistrationSupported ||
                     hasRemoteWorkspaceLocation ||
-                    Boolean(managedAgentProvider?.workspaceBinding?.createWorkspace)
+                    Boolean(
+                      managedAgentProvider?.workspaceBinding?.createWorkspace,
+                    )
                       ? handleOpenExistingWorkspace
                       : undefined
+                  }
+                  newWorkspaceLabeled={
+                    managedMode &&
+                    managedSidebarSnapshot?.canCreateWorkspace &&
+                    Boolean(managedAgentProvider?.workspaceBinding?.createWorkspace)
                   }
                   workspaces={workspaces}
                   lockedWorkspaceCwd={lockedWorkspaceCwd}
@@ -29895,10 +30209,17 @@ export function App({
                   }
                   showLive={sidebarOptions.showLive}
                   hideProjectHeader={sidebarOptions.hideProjectHeader}
+                  standaloneGroupLabel={sidebarOptions.standaloneGroupLabel}
+                  standaloneShowCount={sidebarOptions.standaloneShowCount}
+                  hideSessionActionControls={
+                    sidebarOptions.hideSessionActionControls
+                  }
+                  showTopCollapseToggle={sidebarOptions.showTopCollapseToggle}
                   sessionActions={sidebarOptions.sessionActions}
                   footer={sidebarOptions.footer}
                   onSelectCustomItem={handleSelectCustomSidebarItem}
                 />
+                </LocalFilesComposer.Provider>
               </div>
             )}
             <div
@@ -31180,11 +31501,7 @@ export function App({
                                     ? reloadTranscript
                                     : undefined
                                 }
-                                isResponding={
-                                  Boolean(activePendingWelcomePrompt) ||
-                                  (streamingState !== 'idle' &&
-                                    !suppressFailedPromptRetryStreaming)
-                                }
+                                isResponding={transcriptIsResponding}
                                 transcriptReloadPaused={
                                   streamingState !== 'idle'
                                 }
@@ -31533,6 +31850,7 @@ export function App({
                         }
                         composerStatus={
                           <>
+                        <div className="flex min-w-0 empty:hidden" ref={localFilesComposer.setSlot} />
                         {connection.worktreeRestoreCode && (
                           <div
                             className={styles.composerActionTip}
@@ -31786,6 +32104,17 @@ export function App({
                             />
                           )}
                         </div>
+                        {parentOverview.dialog && (
+                          <ParentSubSessionOverview
+                            {...parentOverview.dialog}
+                            tasks={subSessions.tasks}
+                            refresh={() => setSubSessionTasksRefresh((n) => n + 1)}
+                            workspaceCwd={lockedWorkspaceCwd}
+                            onOpenSession={handleOpenSessionFromOverview}
+                            onOpenSessionInPanel={openSubSessionInPanel}
+                            onReturnFocus={handleReturnToEditor}
+                          />
+                        )}
                         {prBar}
                         {goalStagesWorkflow.inlineCardProps && (
                           <GoalStagesInlineCard
@@ -31823,13 +32152,20 @@ export function App({
                                 ? {
                                     snapshot: liveGoalSnapshot,
                                     busy: goalControlBusy,
+                                    readOnly: connection.goalReadOnly,
                                     onEdit: () => {
                                       setGoalEditError(null);
                                       setGoalEditOpen(true);
                                     },
                                     onPause: () => runGoalControl('pause'),
-                                    onResume: () => runGoalControl('resume'),
-                                    onClear: () => runGoalControl('clear'),
+                                    onResume: (expected) =>
+                                      runGoalControl('resume', expected),
+                                    onClear: (expected, source) =>
+                                      runGoalControl(
+                                        'clear',
+                                        expected,
+                                        source,
+                                      ),
                                     onOpenGoals: projectFeaturesAvailable
                                       ? openGoals
                                       : undefined,
@@ -31963,7 +32299,11 @@ export function App({
                           builtinAtProviders: workspaceContextActive
                             ? builtinAtProviders
                             : false,
-                          atProviders: composerAtProviders,
+                          atProviders: localFilesComposer.atProviders,
+                          assetSource: assetProvider && assetWorkspace && !sessionHasActivePrompt && streamingState === 'idle'
+                            ? { catalog: assetProvider, owner: workspace.client, sessionId: connection.sessionId,
+                                workspaceCwd: assetWorkspace.cwd, workspaceId: assetWorkspace.id, revision: assetWorkspace.workspaceGeneration }
+                            : undefined,
                           composerTagIcons,
                           voiceTarget:
                             activePanel !== null || mainView !== 'chat'
@@ -32541,6 +32881,7 @@ export function App({
         </ModelChannelsEnabledContext.Provider>
         </ImageProxyContext.Provider>
         </SessionSourceNavigation.Provider>
+        </SwarmProgressProvider>
         </WorkspaceRuntimeContext.Provider>
         </prPanel.PrPanelIntegrationProvider>
         </AutofixPrContext.Provider>

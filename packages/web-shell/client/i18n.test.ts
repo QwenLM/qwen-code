@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { AUTO_MODE_MESSAGES } from '@qwen-code/qwen-code-core/permissions/auto-mode-messages.js';
 import { formatSubscriptionQuotaDisplay } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import {
   WEB_SHELL_LANGUAGES,
@@ -15,6 +16,8 @@ import {
 } from './i18n';
 import type { WebShellLanguage } from './i18n';
 import { ZH_TW } from './i18n-zh-tw';
+import { JA } from './i18n-ja';
+import { AR } from './i18n-ar';
 import { SIMPLIFIED_ONLY_GLYPHS } from './test/zh-tw-glyphs';
 import { CHANNEL_METHOD_PLATFORMS } from './components/channels/channel-platform';
 import { RU_PART6 } from './i18n-ru-part6';
@@ -322,6 +325,15 @@ describe('web-shell i18n catalog', () => {
     expect(
       getTranslator('zh-CN')('sidebar.showMoreSessions', { count: 3 }),
     ).toBe('再显示 3 个');
+  });
+
+  it('labels the context-remaining tool in both Chinese catalogs', () => {
+    expect(getTranslator('zh-CN')('toolName.get_context_remaining')).toBe(
+      '查询剩余上下文',
+    );
+    expect(getTranslator('zh-TW')('toolName.get_context_remaining')).toBe(
+      '查詢剩餘上下文',
+    );
   });
 
   it('translates the too-large preview notice wherever the activity row is localized', () => {
@@ -674,6 +686,24 @@ describe('web-shell i18n catalog', () => {
       expect(zh(key, vars)).not.toBe(en(key, vars));
     }
   });
+
+  it.each(WEB_SHELL_LANGUAGES)(
+    'translates every AUTO reason and preserves diagnostics in %s',
+    (language) => {
+      const t = getTranslator(language);
+      const en = getTranslator('en');
+      const vars = { detail: ' (timeout)' };
+      for (const [reason, template] of Object.entries(AUTO_MODE_MESSAGES)) {
+        const key = `approval.autoMode.${reason}`;
+        const value = t(key, vars);
+        expect(value).not.toBe(key);
+        if (language !== 'en') expect(value).not.toBe(en(key, vars));
+        if (template.includes('{{detail}}')) {
+          expect(value).toContain('(timeout)');
+        }
+      }
+    },
+  );
 
   it('keeps every browser notification translation in both locales', () => {
     const en = getTranslator('en');
@@ -1674,6 +1704,29 @@ describe('touch follow-up catalog parity', () => {
   });
 });
 
+it('localizes managed.gitChanges keys in every non-EN full managed catalog', () => {
+  const keys = Object.keys(ZH).filter((k) => k.includes('gitChanges'));
+  const catalogs = { 'zh-CN': ZH, 'zh-TW': ZH_TW, ja: JA, ru: RU, ar: AR };
+  expect(keys).toHaveLength(9);
+  const enT = getTranslator('en');
+  for (const key of keys) {
+    const vars = { base: 'abc1234', count: 7 };
+    const en = enT(key, vars);
+    for (const [lang, catalog] of Object.entries(catalogs)) {
+      expect(Object.hasOwn(catalog, key), `${lang}:${key}`).toBe(true);
+      const text = getTranslator(lang as WebShellLanguage)(key, vars);
+      expect(text).not.toBe(en);
+      expect(text).not.toBe(key);
+      if (key.endsWith('summary')) expect(text).toContain('abc1234');
+      if (key.endsWith('summary')) expect(text).toContain('7');
+      if (lang === 'zh-TW') expect(text).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+    }
+  }
+  const sKey = 'managed.gitChanges.summary';
+  expect(enT(sKey, { base: 'b', count: 1 })).toMatch(/· 1 file$/);
+  expect(enT(sKey, { base: 'b', count: 7 })).toMatch(/· 7 files$/);
+});
+
 const SETTINGS_NAV_KEYS = [
   'settings.category.Review',
   'settings.localControl.openDaemonStatus',
@@ -2253,6 +2306,9 @@ const ZH_COVERAGE_NEW_KEYS = [
   'artifact.value.status.available',
   'artifact.value.status.missing',
   'artifact.value.status.changed',
+  ...'managed.gitIndex,managed.gitRefs,managed.gitIndex.commitAria,managed.gitIndex.changes,managed.gitIndex.updating,managed.gitIndex.verifyFailed,managed.gitRetry,managed.gitIndex.empty,managed.gitIndex.stage,managed.gitIndex.unstage,managed.gitIndex.allStaged,managed.gitIndex.previewRequired,managed.gitIndex.authorName,managed.gitIndex.email,managed.gitIndex.message,managed.gitIndex.confirm,managed.gitIndex.commitButton,managed.gitRefs.branches,managed.gitRefs.updating,managed.gitRefs.verifyFailed,managed.gitRefs.noAttachedHead,managed.gitRefs.ahead,managed.gitRefs.behind,managed.gitRefs.noUpstream,managed.gitRefs.current,managed.gitRefs.inUse,managed.gitRefs.switch,managed.gitRefs.switchTo,managed.gitRefs.createBranch,managed.gitRefs.newBranchAria,managed.gitRefs.branchNamePlaceholder,managed.gitRefs.remotes,managed.gitRefs.noRemotes,managed.gitRefs.removeRemote,managed.gitRefs.urlHidden,managed.gitRefs.remoteName,managed.gitRefs.remoteNamePlaceholder,managed.gitRefs.githubUrl,managed.gitRefs.updateRemote,managed.gitRefs.addRemote,managed.gitCancel,managed.gitConfirm,managed.gitIndex.nameHelp,managed.gitIndex.emailHelp,managed.gitIndex.messageConfirmHelp,managed.gitRefs.nameUnsupported,managed.gitRevoked,managed.gitRecheck,managed.gitRefs.urlHelp'.split(
+    ',',
+  ),
 ] as const;
 
 // Protocol tokens and acronyms deliberately stay identical across locales;

@@ -51,7 +51,8 @@ export function portableRoute(
       res.status(error.status).json({
         code: error.code,
         error: error.message,
-        retryable: error.status >= 500,
+        retryable:
+          error.status >= 500 || error.code === 'operation_in_progress',
       });
     }
   };

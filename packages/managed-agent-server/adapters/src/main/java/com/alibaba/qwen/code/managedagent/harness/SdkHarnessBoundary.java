@@ -64,6 +64,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsAskUserQuestionControl() {
+        return call(delegate::supportsAskUserQuestionControl);
+    }
+
+    @Override
     public boolean supportsLiveApprovalSelection() {
         return call(delegate::supportsLiveApprovalSelection);
     }
@@ -89,8 +94,18 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsShellEnvironment() {
+        return call(delegate::supportsShellEnvironment);
+    }
+
+    @Override
     public boolean supportsReasoningEffort() {
         return call(delegate::supportsReasoningEffort);
+    }
+
+    @Override
+    public boolean supportsHostModelCatalog() {
+        return call(delegate::supportsHostModelCatalog);
     }
 
     @Override
@@ -106,6 +121,16 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public boolean supportsUserMessageQueue() {
         return call(delegate::supportsUserMessageQueue);
+    }
+
+    @Override
+    public boolean supportsUserMessageSendNow() {
+        return call(delegate::supportsUserMessageSendNow);
+    }
+
+    @Override
+    public boolean sendUserMessagesNow(String tenantId, String sessionId) {
+        return call(() -> delegate.sendUserMessagesNow(tenantId, sessionId));
     }
 
     @Override
@@ -457,6 +482,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public RecoveryStatus inspectRecovery(String tenantId, String sessionId, String promptId) {
         return call(() -> delegate.inspectRecovery(tenantId, sessionId, promptId));
+    }
+
+    @Override
+    public RecoveryStatus confirmRecovery(String tenantId, String sessionId, String promptId) {
+        return call(() -> delegate.confirmRecovery(tenantId, sessionId, promptId));
     }
 
     @Override

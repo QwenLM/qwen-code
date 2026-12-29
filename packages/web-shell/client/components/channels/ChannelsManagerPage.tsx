@@ -8,6 +8,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -20,12 +21,12 @@ import {
   ArrowLeftIcon,
   EllipsisVerticalIcon,
   PencilIcon,
-  PlusIcon,
   RadioTowerIcon,
   RefreshCwIcon,
   RotateCwIcon,
   Trash2Icon,
 } from 'lucide-react';
+import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import type {
   DaemonChannelInstanceSnapshot,
   DaemonChannelRuntimeState,
@@ -40,7 +41,9 @@ import {
   useStatusReport,
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
+import { useDaemonAvailability } from '../../daemon/availability-context.js';
 import { useI18n } from '../../i18n';
+import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
 import { extractErrorDetail } from '../../utils/errorDetail';
 import { Alert, AlertDescription, AlertTitle } from '../ui/alert';
 import {
@@ -95,6 +98,12 @@ import {
 } from '../ui/select';
 import { workspaceLabel } from '../../utils/workspace';
 import { ChannelEditorDialog } from './ChannelEditorDialog';
+import { ChannelPairingManager } from './ChannelPairingManager';
+import {
+  ChannelPlatformPicker,
+  ChannelMethodDetails,
+} from './ChannelPlatformPicker';
+import { ChannelSaveCheck, type SavedChannel } from './ChannelSaveCheck';
 import type { WeixinLoginApi } from './WeixinLoginPanel';
 import {
   cancelWeixinLoginFlow,
@@ -201,6 +210,16 @@ function badgeVariant(
   return 'outline';
 }
 
+function hasPlatformFocus(section: HTMLElement | null): boolean {
+  const active = getShadowAwareActiveElement(section);
+  return (
+    active !== null &&
+    active !== document.body &&
+    section?.contains(active) === true &&
+    !(active instanceof HTMLButtonElement && active.disabled)
+  );
+}
+
 export function ChannelsManagerPage({
   channelSetupTypes,
   onClose,
@@ -242,6 +261,7 @@ export function ChannelsManagerPage({
   }, [workspace.baseUrl, workspace.token, workspace.client]);
   const supportsManagement =
     workspace.capabilities?.features.includes('channel_management') === true;
+  const daemonAvailable = useDaemonAvailability() === 'available';
   const bearerConfigured = Boolean(workspace.token);
   const { report: statusReport, loading: statusLoading } = useStatusReport({
     autoLoad: supportsManagement && !bearerConfigured,
@@ -294,14 +314,42 @@ export function ChannelsManagerPage({
     instance?: DaemonChannelInstanceSnapshot;
   }>();
   const [methodPlatformType, setMethodPlatformType] = useState<string>();
+  const [platformSearch, setPlatformSearch] = useState({
+    workspaceCwd: selectedManagementWorkspace?.cwd,
+    query: '',
+  });
+  const platformQuery =
+    platformSearch.workspaceCwd === selectedManagementWorkspace?.cwd
+      ? platformSearch.query
+      : '';
+  useLayoutEffect(() => {
+    setPlatformSearch((current) =>
+      current.workspaceCwd === selectedManagementWorkspace?.cwd
+        ? current
+        : { workspaceCwd: selectedManagementWorkspace?.cwd, query: '' },
+    );
+  }, [selectedManagementWorkspace?.cwd]);
+  const methodTrigger = useRef<HTMLButtonElement | null>(null);
+  const platformSection = useRef<HTMLElement>(null);
+  const platformHeading = useRef<HTMLHeadingElement>(null);
+  const configuredHeading = useRef<HTMLHeadingElement>(null);
+  const editorReturnTrigger = useRef<HTMLButtonElement | null>(null);
+  const editorReturnSource = useRef<'platform' | 'configured'>('platform');
+  const pendingEditorFocus = useRef(false);
+  const deferredPlatformFocus = useRef(false);
+  const sawCatalogLoading = useRef(false);
+  const methodChosenRef = useRef(false);
   const getPlatformName = (platform: { type: string; displayName: string }) => {
     const key = `channels.platform.name.${platform.type}`;
     const name = t(key);
     return name === key ? platform.displayName : name;
   };
   const editorRef = useRef(editor);
-  useEffect(() => {
+  useLayoutEffect(() => {
     editorRef.current = editor;
+    return () => {
+      editorRef.current = undefined;
+    };
   }, [editor]);
   const activeWorkspaceCwd =
     editor?.workspaceCwd ?? selectedManagementWorkspace?.cwd;
@@ -371,16 +419,6 @@ export function ChannelsManagerPage({
   }, [activeWorkspaceCwd]);
 
   useEffect(() => {
-    if (navigationRequest === undefined) return;
-    if (initialWorkspaceCwd !== undefined) {
-      setManagementWorkspaceCwd(initialWorkspaceCwd);
-    }
-    setEditor(undefined);
-    setDeleteTarget(undefined);
-    setDeleteError(undefined);
-  }, [initialWorkspaceCwd, navigationRequest]);
-
-  useEffect(() => {
     if (
       managementWorkspaceCwd &&
       !registeredWorkspaces.some(
@@ -393,9 +431,35 @@ export function ChannelsManagerPage({
       editor &&
       !registeredWorkspaces.some((entry) => entry.cwd === editor.workspaceCwd)
     ) {
+      editorReturnTrigger.current = null;
+      deferredPlatformFocus.current =
+        editorReturnSource.current === 'platform' &&
+        registeredWorkspaces.some((entry) => entry.cwd !== editor.workspaceCwd);
+      sawCatalogLoading.current = false;
+      pendingEditorFocus.current = true;
+      editorRef.current = undefined;
       setEditor(undefined);
     }
   }, [editor, managementWorkspaceCwd, registeredWorkspaces]);
+
+  useEffect(() => {
+    if (navigationRequest === undefined) return;
+    if (initialWorkspaceCwd !== undefined) {
+      setManagementWorkspaceCwd(initialWorkspaceCwd);
+    }
+    editorReturnTrigger.current = null;
+    editorReturnSource.current = 'platform';
+    pendingEditorFocus.current = false;
+    deferredPlatformFocus.current = false;
+    sawCatalogLoading.current = false;
+    methodChosenRef.current = false;
+    methodTrigger.current = null;
+    setMethodPlatformType(undefined);
+    editorRef.current = undefined;
+    setEditor(undefined);
+    setDeleteTarget(undefined);
+    setDeleteError(undefined);
+  }, [initialWorkspaceCwd, navigationRequest]);
 
   const manageableTypes = useMemo(
     () => catalog.filter(isChannelPlatformAvailable),
@@ -429,9 +493,69 @@ export function ChannelsManagerPage({
     }
     return [...groups.values()];
   }, [manageableTypes, channelSetupTypes]);
-  const methodChoices = platformGroups.find(
-    (platform) => platform.type === methodPlatformType,
-  );
+  useLayoutEffect(() => {
+    if (editor || !pendingEditorFocus.current) return;
+    const trigger = editorReturnTrigger.current;
+    if (trigger?.isConnected && !trigger.disabled) {
+      pendingEditorFocus.current = false;
+      editorReturnTrigger.current = null;
+      deferredPlatformFocus.current = false;
+      sawCatalogLoading.current = false;
+      trigger.focus();
+      return;
+    }
+    const focusAnchor = platformSection.current ?? configuredHeading.current;
+    const active = getShadowAwareActiveElement(focusAnchor);
+    const focusRoot = focusAnchor?.getRootNode();
+    const userMovedFocus =
+      active !== null
+        ? active !== document.body && !platformSection.current?.contains(active)
+        : focusRoot
+          ? !isFocusUnclaimed(focusRoot)
+          : false;
+    const source = editorReturnSource.current;
+    if (source === 'platform' && deferredPlatformFocus.current) {
+      if (supportsManagement && daemonAvailable) {
+        if (loading) {
+          sawCatalogLoading.current = true;
+          return;
+        }
+        if (!sawCatalogLoading.current) return;
+        if (platformHeading.current) {
+          pendingEditorFocus.current = false;
+          deferredPlatformFocus.current = false;
+          sawCatalogLoading.current = false;
+          if (!userMovedFocus) platformHeading.current.focus();
+          return;
+        }
+      }
+    }
+    pendingEditorFocus.current = false;
+    editorReturnTrigger.current = null;
+    deferredPlatformFocus.current = false;
+    sawCatalogLoading.current = false;
+    const fallback =
+      source === 'configured' || !supportsManagement || !daemonAvailable
+        ? (configuredHeading.current ?? platformHeading.current)
+        : (platformHeading.current ?? configuredHeading.current);
+    if (!userMovedFocus) fallback?.focus();
+  });
+  const platformHadFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!platformHadFocus.current) return;
+    if (hasPlatformFocus(platformSection.current)) return;
+    if (platformSection.current) {
+      platformHeading.current?.focus();
+      platformHadFocus.current = Boolean(platformHeading.current);
+    } else {
+      configuredHeading.current?.focus();
+      platformHadFocus.current = false;
+    }
+  });
+  const methodChoices =
+    canManage && snapshot
+      ? platformGroups.find((platform) => platform.type === methodPlatformType)
+      : undefined;
   const methodPlatformVariables = methodChoices && {
     platform: getPlatformName(methodChoices),
   };
@@ -479,12 +603,28 @@ export function ChannelsManagerPage({
     supportsManagement &&
     activeWorkspace?.trusted === true &&
     instances.length > 0;
-  const { data: journal } = useChannelEvents({
+  const {
+    data: journal,
+    error: journalError,
+    loading: journalLoading,
+  } = useChannelEvents({
     enabled: showActivity,
     workspaceCwd: activeWorkspaceCwd,
     types: ACTIVITY_TYPES,
     limit: 200,
   });
+  const ambiguousNames = useMemo(() => {
+    const names = new Set<string>();
+    // Match the journal writer, including channels the picker cannot manage.
+    for (const name of Object.keys(channels)) {
+      const label = sanitizeLogText(name, 255);
+      if (label !== name) {
+        names.add(name);
+        names.add(label);
+      }
+    }
+    return names;
+  }, [channels]);
   const activity = useMemo(() => {
     const byChannel = new Map<string, Map<ActivityType, number>>();
     for (const { channel, type, at, outcome } of journal?.events ?? []) {
@@ -546,16 +686,44 @@ export function ChannelsManagerPage({
     [manageableTypes],
   );
 
+  const [saved, setSaved] = useState<SavedChannel>();
+  const savedInstance =
+    saved &&
+    instances.find(
+      (item) => item.name === saved.name && item.config.type === saved.type,
+    );
+  if (
+    saved &&
+    (saved.workspaceCwd !== activeWorkspaceCwd ||
+      !canManage ||
+      !daemonAvailable ||
+      (activeFilter && activeFilter !== savedInstance?.runtime.state) ||
+      (!loading && !error && !savedInstance))
+  ) {
+    setSaved(undefined);
+  }
   const saveChannel = useCallback(
     async (name: string, request: DaemonChannelUpsertRequest) => {
-      const workspaceCwd = editor?.workspaceCwd;
       const result = await createOrUpdate(name, request);
-      if (workspaceCwd && editorRef.current?.workspaceCwd === workspaceCwd) {
-        setManagementWorkspaceCwd(workspaceCwd);
+      if (editor && editorRef.current === editor) {
+        const { workspaceCwd, descriptor } = editor;
+        handleSelectWorkspace(workspaceCwd);
+        setFilter(undefined);
+        setSaved({
+          workspaceCwd,
+          name,
+          type: descriptor.type,
+          outboundOnly: descriptor.outboundOnly,
+          trigger: editorReturnTrigger.current,
+          at: Date.now(),
+        });
+        // The check owns focus restoration after a successful save, even if
+        // switching workspaces replaces the original platform button.
+        editorReturnTrigger.current = null;
       }
       return result;
     },
-    [createOrUpdate, editor?.workspaceCwd],
+    [createOrUpdate, editor, handleSelectWorkspace],
   );
 
   const deleteChannel = useCallback(async () => {
@@ -822,12 +990,37 @@ export function ChannelsManagerPage({
           </Alert>
         ) : null}
 
+        {saved ? (
+          <ChannelSaveCheck
+            key={saved.at}
+            saved={saved}
+            ambiguous={ambiguousNames.has(saved.name)}
+            fallbackFocus={configuredHeading}
+            state={error ? undefined : savedInstance?.runtime.state}
+            journal={journal}
+            activityTime={activityTime}
+            journalLoading={journalLoading}
+            unavailable={Boolean(journalError || error || !savedInstance)}
+            onDismiss={() => {
+              setSaved(undefined);
+              const trigger = saved.trigger;
+              if (trigger?.isConnected && !trigger.disabled) trigger.focus();
+              else configuredHeading.current?.focus();
+            }}
+          />
+        ) : null}
+
         <section
           className={styles.section}
           aria-labelledby="configured-channels"
         >
           <div className={styles.sectionHeader}>
-            <h2 id="configured-channels" className={styles.sectionTitle}>
+            <h2
+              ref={configuredHeading}
+              tabIndex={-1}
+              id="configured-channels"
+              className={styles.sectionTitle}
+            >
               {t('channels.configured')}
             </h2>
             <p className={styles.sectionDescription}>
@@ -973,7 +1166,9 @@ export function ChannelsManagerPage({
                               )}
                             </span>
                           </CardDescription>
-                          {showActivity && journal ? (
+                          {showActivity &&
+                          journal &&
+                          !ambiguousNames.has(channel.name) ? (
                             <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground tabular-nums">
                               {recent
                                 ? ACTIVITY_TYPES.map((type) => {
@@ -1002,6 +1197,14 @@ export function ChannelsManagerPage({
                       </div>
                       <CardAction className={styles.cardActionGroup}>
                         {renderPrimaryAction(channel)}
+                        {canManage && activeWorkspaceCwd && descriptor ? (
+                          <ChannelPairingManager
+                            descriptor={descriptor}
+                            workspaceCwd={activeWorkspaceCwd}
+                            instance={channel}
+                            pairing={pairing}
+                          />
+                        ) : null}
                         {onInspectLogs ? (
                           <Button
                             size="sm"
@@ -1031,13 +1234,15 @@ export function ChannelsManagerPage({
                             aria-label={t('channels.action.editNamed', {
                               name: channel.name,
                             })}
-                            onClick={() =>
+                            onClick={(event) => {
+                              editorReturnTrigger.current = event.currentTarget;
+                              editorReturnSource.current = 'configured';
                               setEditor({
                                 workspaceCwd: activeWorkspaceCwd!,
                                 descriptor,
                                 instance: channel,
-                              })
-                            }
+                              });
+                            }}
                           >
                             <PencilIcon />
                             {t('channels.action.edit')}
@@ -1165,58 +1370,65 @@ export function ChannelsManagerPage({
 
         {platformGroups.length > 0 ? (
           <section
+            ref={platformSection}
             className={`${styles.section} ${styles.platformSection}`}
             aria-labelledby="channel-platforms"
+            onFocusCapture={() => {
+              platformHadFocus.current = true;
+            }}
+            onBlurCapture={(event) => {
+              if (event.relatedTarget) {
+                platformHadFocus.current = false;
+                return;
+              }
+              // A removed or disabled control can blur before the layout effect.
+              queueMicrotask(() => {
+                platformHadFocus.current = hasPlatformFocus(
+                  platformSection.current,
+                );
+              });
+            }}
           >
             <div className={styles.sectionHeader}>
-              <h2 id="channel-platforms" className={styles.sectionTitle}>
+              <h2
+                ref={platformHeading}
+                tabIndex={-1}
+                id="channel-platforms"
+                className={styles.sectionTitle}
+              >
                 {t('channels.availablePlatforms')}
               </h2>
               <p className={styles.sectionDescription}>
                 {t('channels.availablePlatforms.description')}
               </p>
             </div>
-            <div className={styles.platformGrid}>
-              {platformGroups.map((platform) => (
-                <button
-                  key={platform.type}
-                  type="button"
-                  className={styles.platformCard}
-                  data-testid={`channel-platform-${platform.type}`}
-                  disabled={!canManage || !snapshot || loading || busy !== null}
-                  aria-label={t('channels.platform.configureNamed', {
-                    platform: getPlatformName(platform),
-                  })}
-                  onClick={() => {
-                    if (platform.methods.length > 1) {
-                      setMethodPlatformType(platform.type);
-                    } else {
-                      setEditor({
-                        workspaceCwd: activeWorkspaceCwd!,
-                        descriptor: platform.methods[0],
-                      });
-                    }
-                  }}
-                >
-                  <span className={styles.platformMark} aria-hidden="true">
-                    {PLATFORM_MARKS[platform.type] ??
-                      platform.displayName[0]?.toUpperCase() ??
-                      '?'}
-                  </span>
-                  <span className={styles.platformCopy}>
-                    <span className={styles.platformName}>
-                      {getPlatformName(platform)}
-                    </span>
-                    <span className={styles.platformHint}>
-                      {t('channels.platform.add')}
-                    </span>
-                  </span>
-                  <span className={styles.platformAction} aria-hidden="true">
-                    <PlusIcon />
-                  </span>
-                </button>
-              ))}
-            </div>
+            <ChannelPlatformPicker
+              key={selectedManagementWorkspace?.cwd}
+              platforms={platformGroups}
+              disabled={!canManage || !snapshot || loading || busy !== null}
+              getPlatformName={getPlatformName}
+              query={platformQuery}
+              onQueryChange={(query) =>
+                setPlatformSearch({
+                  workspaceCwd: selectedManagementWorkspace?.cwd,
+                  query,
+                })
+              }
+              onSelect={(platform, trigger) => {
+                methodTrigger.current = trigger;
+                if (platform.methods.length > 1) {
+                  methodChosenRef.current = false;
+                  setMethodPlatformType(platform.type);
+                } else {
+                  editorReturnTrigger.current = trigger;
+                  editorReturnSource.current = 'platform';
+                  setEditor({
+                    workspaceCwd: activeWorkspaceCwd!,
+                    descriptor: platform.methods[0],
+                  });
+                }
+              }}
+            />
           </section>
         ) : null}
       </div>
@@ -1227,8 +1439,23 @@ export function ChannelsManagerPage({
           if (!open) setMethodPlatformType(undefined);
         }}
       >
-        <DialogContent>
-          <DialogHeader>
+        <DialogContent
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            if (methodChosenRef.current) {
+              methodChosenRef.current = false;
+              return;
+            }
+            if (editorRef.current) return;
+            const trigger = methodTrigger.current;
+            if (trigger?.isConnected && !trigger.disabled) {
+              trigger.focus();
+            } else {
+              (platformHeading.current ?? configuredHeading.current)?.focus();
+            }
+          }}
+        >
+          <DialogHeader className="pe-6">
             <DialogTitle>
               {t('channels.method.title', methodPlatformVariables)}
             </DialogTitle>
@@ -1244,28 +1471,14 @@ export function ChannelsManagerPage({
                 disabled={!canManage || !snapshot || loading || busy !== null}
                 className="h-auto flex-col items-start gap-1 whitespace-normal py-3 text-start"
                 onClick={() => {
+                  methodChosenRef.current = true;
+                  editorReturnTrigger.current = methodTrigger.current;
+                  editorReturnSource.current = 'platform';
                   setEditor({ workspaceCwd: activeWorkspaceCwd!, descriptor });
                   setMethodPlatformType(undefined);
                 }}
               >
-                <span>
-                  {t(
-                    descriptor.outboundOnly
-                      ? 'channels.method.webhook'
-                      : descriptor.type === 'wecom'
-                        ? 'channels.method.intelligentBot'
-                        : 'channels.method.applicationBot',
-                  )}
-                </span>
-                <span className="text-xs font-normal text-muted-foreground">
-                  {t(
-                    descriptor.outboundOnly
-                      ? 'channels.method.webhook.description'
-                      : descriptor.type === 'wecom'
-                        ? 'channels.method.intelligentBot.description'
-                        : 'channels.method.applicationBot.description',
-                  )}
-                </span>
+                <ChannelMethodDetails descriptor={descriptor} />
               </Button>
             ))}
           </div>
@@ -1291,7 +1504,11 @@ export function ChannelsManagerPage({
             )
           }
           onOpenChange={(open) => {
-            if (!open) setEditor(undefined);
+            if (!open && editorRef.current === editor) {
+              pendingEditorFocus.current = Boolean(editorReturnTrigger.current);
+              editorRef.current = undefined;
+              setEditor(undefined);
+            }
           }}
           onSave={saveChannel}
           onReload={reloadWithErrorClear}

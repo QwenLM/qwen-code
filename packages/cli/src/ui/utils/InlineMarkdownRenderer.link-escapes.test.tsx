@@ -338,4 +338,68 @@ describe('inline markdown link label escape handling', () => {
       './notes.md',
     ]);
   });
+
+  it('protects inner links and brackets inside code spans within link labels', () => {
+    const BT = '\u0060';
+    const label = `Fix ${BT}a [x](https://evil.com)${BT} [v2]`;
+    const text = `[${label}](./outer.md)`;
+    expect([...text.matchAll(new RegExp(MD_LINK_PATTERN, 'g'))]).toHaveLength(
+      1,
+    );
+    expect(text.match(new RegExp(MD_LINK_PATTERN))?.[0]).toBe(text);
+    expect(text.match(MD_LINK_CAPTURE)?.slice(1)).toEqual([
+      label,
+      './outer.md',
+    ]);
+
+    const { lastFrame } = renderWithProviders(<RenderInline text={text} />);
+    const frame = stripAnsi(lastFrame() ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    expect(frame).toBe(`${label} (./outer.md)`);
+  });
+
+  it('links labels with three or more nested bracket levels and scans overflow linearly', () => {
+    const nest = (depth: number): string => {
+      let label = 'd';
+      for (let i = 0; i < depth; i++) label = `b${i} [${label}]`;
+      return label;
+    };
+    for (const depth of [3, 4, 8]) {
+      const label = nest(depth);
+      const text = `[${label}](https://example.com)`;
+      expect(text.match(new RegExp(MD_LINK_PATTERN))?.[0]).toBe(text);
+      expect(text.match(MD_LINK_CAPTURE)?.slice(1)).toEqual([
+        label,
+        'https://example.com',
+      ]);
+      const { lastFrame } = renderWithProviders(<RenderInline text={text} />);
+      const frame = stripAnsi(lastFrame() ?? '').replace(/\s+/g, ' ');
+      expect(frame).toContain(`${label} (https://example.com)`);
+      expect(frame).not.toContain('](https://example.com)');
+    }
+
+    const literal = '[a [b [c [d]]]](https://example.com)';
+    expect(literal.match(MD_LINK_CAPTURE)?.slice(1)).toEqual([
+      'a [b [c [d]]]',
+      'https://example.com',
+    ]);
+
+    const innerFirst =
+      '[outer [victim](https://bank.com) and tail](https://evil.com)';
+    const tokens = [...innerFirst.matchAll(new RegExp(MD_LINK_PATTERN, 'g'))];
+    expect(tokens).toHaveLength(1);
+    expect(tokens[0]?.[0].match(MD_LINK_CAPTURE)?.[2]).toBe('https://bank.com');
+
+    const unclosed =
+      Array.from(
+        { length: 8_000 },
+        (_, i) => '['.repeat((i % 12) + 1) + 'a [b ',
+      ).join('') + ' trailing';
+    const t0 = performance.now();
+    [
+      ...unclosed.matchAll(new RegExp(INK_INLINE_MARKDOWN_PATTERN, 'g')),
+    ].forEach(() => undefined);
+    expect(performance.now() - t0).toBeLessThan(300);
+  });
 });

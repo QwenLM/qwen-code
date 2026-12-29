@@ -7,7 +7,6 @@ import com.alibaba.qwen.code.runtimebroker.ExecutionReconciliation;
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
-import com.alibaba.qwen.code.runtimebroker.RuntimeMountOperation.Mode;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -53,7 +52,6 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
@@ -127,6 +125,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     private final RuntimeExecutionCancellation executionCancellation;
     private final RuntimeSessionRelease sessionRelease;
     private final RuntimeMountOperations mounts;
+    private final RuntimeTermination termination;
     private final RuntimeDrainCoordinator drainCoordinator;
     private final RuntimeHarnessLifecycle harnessLifecycle;
     private final RuntimeHoldInventory holdInventory;
@@ -278,6 +277,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         this.bindingProvisioning = new RuntimeBindingProvisioning(bindingRegistry, bindingRepository,
                 sessionRepository, executionRepository, provisioner, transport, this.brokerOwnerId,
                 this.operationLeaseDuration, clock, scheduler, closed, this::newBindingRenewal);
+        this.termination = new RuntimeTermination(bindingRepository, bindingRegistry, bindingProvisioning,
+                provisioner, scheduler);
+        this.bindingRegistry.setWorkerFailure(termination::workerFailed);
         this.terminalHolds = new TerminalHolds(this, bindingRegistry, bindingRepository,
                 sessionRepository, executionRepository, clock, closed);
         this.backgroundProcessAdmission = new BackgroundProcessAdmission(bindingRepository,
@@ -374,6 +376,12 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         return harnessLifecycle.retireStorageBinding(tenantId, storageId, operationId, bindingId, generation);
     }
 
+    public Long registeredLocalPid(String requestId, String handleJson) { return provisioner.registeredLocalPid(requestId, handleJson); }
+
+    public boolean isIdleBinding(String tenantId, String bindingId, long generation) { return harnessLifecycle.idleBinding(tenantId, bindingId, generation) != null; }
+
+    public CompletionStage<Boolean> releaseIdleBinding(String tenantId, String bindingId, long generation) { return harnessLifecycle.releaseIdleBinding(tenantId, bindingId, generation); }
+
     public CompletionStage<RuntimeBindingRecord> warm(String harnessSessionId) {
         return warm(harnessSessionId, null);
     }
@@ -402,8 +410,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     public CompletionStage<List<Map<String, Object>>> mcpDefinitions(String harnessSessionId, String runtimeSessionId) {
         requireOpen(closed);
         String harnessId = BrokerValues.requireHarnessSessionId(harnessSessionId, "harnessSessionId");
-        return resolveScope(harnessId, true, null).thenCompose(scope -> {
+        CompletionStage<List<Map<String, Object>>> definitions = resolveScope(harnessId, true, null).thenCompose(scope -> {
             bindingRepository.requireHarnessAdmission(scope, harnessId, null);
+            bindingRegistry.checkDeployment();
             RuntimeSessionRecord owner = McpOwners.resolve(sessionRepository, scope, harnessId, runtimeSessionId);
             CompletionStage<RuntimeBindingRecord> selected;
             if (owner != null) {
@@ -439,14 +448,16 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                         || current.getState() != RuntimeBindingRecord.State.READY || current.isDrainRequested()) {
                     throw conflict("managed_mcp_owner_unavailable", "The selected MCP Runtime changed.");
                 }
-                bindingRegistry.requireLiveBinding(current);
+                bindingRegistry.requireLiveBindingForUse(current);
                 if (!provisioner.isUsable(current.getLease())) {
                     throw unavailable("managed_mcp_owner_unavailable", "The selected MCP Runtime is not alive.");
                 }
                 bindingRepository.requireHarnessAdmission(current.getRequest(), scope, harnessId, null);
-                return transport.mcpDefinitions(current);
+                return bindingRegistry.handoffDeployment(() -> bindingRegistry.dispatchControl(current, () -> transport.mcpDefinitions(current)));
             });
         });
+        return runtimeSessionId == null ? definitions
+                : termination.orLost(definitions, () -> termination.bindingOf(harnessId, runtimeSessionId));
     }
 
     public CompletionStage<Map<String, Object>> extensionControl(String harnessSessionId, String expectedBindingId,
@@ -460,6 +471,13 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         if ((expectedBindingId == null) != (expectedGeneration == null) || expectedBindingId == null && !status) {
             throw invalid("runtime_control_operation_invalid", "Extension mutations require the original Runtime identity.");
         }
+        return termination.orLost(extensionControl(harnessId, expectedBindingId, expectedGeneration, immutable, recovery),
+                () -> termination.extensionBinding(() -> resolveScope(harnessId, !recovery, null), harnessId,
+                        expectedBindingId, expectedGeneration, recovery));
+    }
+
+    private CompletionStage<Map<String, Object>> extensionControl(String harnessId, String expectedBindingId,
+            Long expectedGeneration, Map<String, Object> immutable, boolean recovery) {
         return resolveScope(harnessId, !recovery, null).thenCompose(scope -> {
             if (!ManagedExtensionExecutionProfile.admits(scope.getCapabilityDigest())) {
                 throw conflict("managed_extension_unavailable", "The selected Runtime profile does not support extensions.");
@@ -501,25 +519,20 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 }
                 original = found;
             }
-            boolean shared = original != null && HarnessOwnership.sharesRuntimeSessions(original.getRequest());
-            if (original == null || expectedGeneration != null && original.getGeneration() != expectedGeneration
-                    || !original.getRequest().getScope().equals(scope)
-                    || !shared && (!harnessId.equals(original.getRequest().getIsolationKey())
-                            || !"session".equals(original.getRequest().getScope().getIsolationClass()))
+            if (!RuntimeBrokerSupport.ownsExtensionRuntime(original, expectedGeneration, scope, harnessId)
                     || original.getLease() == null
                     || original.getState() != RuntimeBindingRecord.State.READY
                     && !(recovery && original.getState() == RuntimeBindingRecord.State.DRAINING)
                     || !recovery && original.isDrainRequested()) {
                 throw conflict("managed_extension_owner_unavailable", "The original extension Runtime changed.");
             }
-            if (recovery) {
-                bindingRepository.requireHarnessRecovery(original.getRequest(), scope, harnessId, null);
-            } else {
-                bindingRepository.requireHarnessAdmission(original.getRequest(), scope, harnessId, null);
-            }
+            bindingRegistry.requireExtensionAccess(recovery, original.getRequest(), scope, harnessId);
             return observeExtensionOwner(original).thenCompose(ignored -> {
+                if (!recovery) {
+                    bindingRegistry.checkDeployment();
+                }
                 requireExtensionOwner(original, recovery);
-                return transport.extensionControl(original, harnessId, immutable);
+                return bindingRegistry.handoffDeployment(!recovery, () -> bindingRegistry.dispatchControl(original, () -> transport.extensionControl(original, harnessId, immutable)));
             }).thenApply(result -> {
                 requireExtensionOwner(original, recovery);
                 return Map.of("protocolVersion", 1, "harnessSessionId", harnessId,
@@ -554,6 +567,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         return safeStage(() -> provisioner.reconcile(original.getRequest(), original.getProvisionSeed(),
                 original.getResourceHandle(), original.getLease())).thenComposeAsync(observation -> {
                     RuntimeLease lease = original.getLease();
+                    RuntimeTermination.requireNotTerminated(observation);
                     if (observation == null || observation.getOutcome() != RuntimeObservation.Outcome.READY
                             || !observation.matchesRuntime(original.getResourceHandle(), lease)) {
                         throw conflict("managed_extension_owner_unavailable", "The original extension Runtime cannot be observed.");
@@ -655,13 +669,14 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
      */
     public CompletionStage<RuntimeSessionRecord> acquire(String harnessSessionId, String runtimeSessionId,
             String turnKind, RuntimeLifecycleAuthority authority, String mountClaimId) {
-        requireOpen(closed);
-        String harnessId = BrokerValues.requirePathSafe(
-                BrokerValues.requireHarnessSessionId(harnessSessionId, "harnessSessionId"),
-                "harnessSessionId");
-        String runtimeId = BrokerValues.requirePathSafe(
-                BrokerValues.requireRuntimeSessionId(runtimeSessionId, "runtimeSessionId"),
-                "runtimeSessionId");
+        RuntimeBrokerSupport.requireAcquireIds(closed, harnessSessionId, runtimeSessionId);
+        return termination.orLost(
+                acquireAdmitted(harnessSessionId, runtimeSessionId, turnKind, authority, mountClaimId),
+                () -> termination.bindingOf(harnessSessionId, runtimeSessionId));
+    }
+
+    private CompletionStage<RuntimeSessionRecord> acquireAdmitted(String harnessId, String runtimeId,
+            String turnKind, RuntimeLifecycleAuthority authority, String mountClaimId) {
         CompletableFuture<SessionContext> current = bindingRegistry.session(runtimeId);
         if (current != null) {
             return current.thenCompose(context -> {
@@ -672,11 +687,11 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                             context.session().getScope(), harnessId, authority);
                     requireSameSession(context.session(), new RuntimeSession(harnessId,
                             runtimeId, turnKind, context.session().getScope()));
-                    record = requireAcquireSessionRecord(context);
+                    record = bindingRegistry.requireAcquireSessionRecord(context);
                 } finally {
                     context.unlock();
                 }
-                return reclaimMount(context, record, authority, mountClaimId);
+                return mounts.reclaim(context, record, authority, mountClaimId, transport::reclaimMount, bindingRegistry);
             });
         }
         // A Runtime Session this process does not hold yet admits new work
@@ -717,11 +732,14 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     public CompletionStage<RuntimeSessionRecord> acquireRecovery(String harnessSessionId, String runtimeSessionId,
             String bindingId, long generation, RuntimeLifecycleAuthority authority, String mountClaimId) {
         requireOpen(closed);
+        return termination.orLost(acquireOriginal(harnessSessionId, runtimeSessionId, bindingId, generation,
+                authority, mountClaimId), () -> termination.bindingOf(harnessSessionId, runtimeSessionId));
+    }
+
+    private CompletionStage<RuntimeSessionRecord> acquireOriginal(String harnessSessionId, String runtimeSessionId,
+            String bindingId, long generation, RuntimeLifecycleAuthority authority, String mountClaimId) {
         RuntimeBindingRecord original = bindingRepository.findById(bindingId);
-        boolean shared = original != null && HarnessOwnership.sharesRuntimeSessions(original.getRequest());
-        if (original == null || original.getGeneration() != generation
-                || !shared && (!harnessSessionId.equals(original.getRequest().getIsolationKey())
-                        || !"session".equals(original.getRequest().getScope().getIsolationClass()))
+        if (!RuntimeBrokerSupport.ownsRuntime(original, generation, harnessSessionId)
                 || original.getState() != RuntimeBindingRecord.State.READY) {
             return failed(conflict("workspace_close_identity_unverified", "Original Hook Runtime is unavailable"));
         }
@@ -739,7 +757,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             if (record.getState() != RuntimeBindingRecord.State.READY || !record.sameIdentity(original)) {
                 throw conflict("workspace_close_identity_unverified", "Original Hook Runtime cannot be recovered");
             }
-            BindingContext live = bindingRegistry.requireLiveBinding(record);
+            BindingContext live = bindingRegistry.requireLiveBindingForUse(record);
             var context = CompletableFuture.completedFuture(new SessionContext(saved.getSession(), record, live.lease()));
             var existing = bindingRegistry.registerSession(runtimeSessionId, context);
             SessionContext selected;
@@ -755,39 +773,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     throw conflict("workspace_close_identity_unverified", "Hook Runtime identity changed");
                 }
             }
-            return reclaimSavedRecoveryMount(selected, saved, authority, mountClaimId);
+            return mounts.reclaim(selected, saved, authority, mountClaimId, transport::reclaimRecoveryMount, bindingRegistry);
         });
-    }
-
-    // A recovery-blocked turn may have handed the mount back (#13800); the
-    // Session that acquires this identity again needs it held, or every
-    // tool and recovery control would answer workspace_busy. The claim is
-    // holder-conditioned, so a mount still held is left as it is and one a
-    // rival took answers the retryable busy refusal.
-    private CompletionStage<RuntimeSessionRecord> reclaimMount(SessionContext context,
-            RuntimeSessionRecord record, RuntimeLifecycleAuthority authority, String mountClaimId) {
-        return mounts.run(context, Mode.ACQUIRE, mountClaimId, op -> transport.reclaimMount(
-                context.lease(), mountSession(context, authority).withMountOperation(op.id()))
-                .thenApply(ignored -> record));
-    }
-
-    // A saved Session recovered from the repository re-claims through its own
-    // transport hook: the Runtime may hold the recorded mount under a
-    // different identity than ordinary admission would derive.
-    private CompletionStage<RuntimeSessionRecord> reclaimSavedRecoveryMount(SessionContext context,
-            RuntimeSessionRecord record, RuntimeLifecycleAuthority authority, String mountClaimId) {
-        return mounts.run(context, Mode.ACQUIRE, mountClaimId, op -> transport.reclaimRecoveryMount(
-                context.lease(), mountSession(context, authority).withMountOperation(op.id()))
-                .thenApply(ignored -> record));
-    }
-
-    private RuntimeSession mountSession(SessionContext context, RuntimeLifecycleAuthority authority) {
-        // Always derive lifecycle authority from the caller's admitted request (clearing any
-        // cached context authority when authority is null) so ordinary work never enters recovery.
-        return authority == null && context.session().getScope().getLifecycleAuthority() == null
-                ? context.session()
-                : new RuntimeSession(context.session().getHarnessSessionId(), context.session().getRuntimeSessionId(),
-                        context.session().getTurnKind(), context.session().getScope().withLifecycleAuthority(authority));
     }
 
     public CompletionStage<RuntimeScope> authorizeLifecycle(String harnessSessionId, RuntimeLifecycleAuthority authority) {
@@ -822,7 +809,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 && !ManagedMonitorProtocol.isOperation(immutable)) {
             ProviderRuntimeProtocol.control(immutable, harnessSessionId, runtimeSessionId);
         }
-        return (ManagedMonitorProtocol.isOperation(immutable)
+        return termination.orLost((ManagedMonitorProtocol.isOperation(immutable)
                 ? observationCoordinator.requireOrAdoptReadySession(harnessSessionId, runtimeSessionId)
                 : observationCoordinator.requireRequestSession(harnessSessionId, runtimeSessionId))
                 .thenCompose(context -> {
@@ -838,8 +825,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     if (ManagedExtensionCommandProtocol.isOperation(immutable)) {
                         ManagedExtensionCommandProtocol.validateSession(context.session(), immutable);
                     }
-                    ToolExecutionRecord watch = ManagedMonitorProtocol.isOperation(immutable)
-                            ? requireMonitorWatch(context, immutable) : null;
+                    ToolExecutionRecord watch = ManagedMonitorProtocol.isOperation(immutable) ? requireMonitorWatch(context, immutable) : null;
                     boolean recovery = ManagedMcpProtocol.isRecovery(immutable) || ManagedHookProtocol.isRecovery(immutable)
                             || ManagedExtensionCommandProtocol.isRecovery(immutable)
                             || ManagedMonitorProtocol.isRecovery(immutable);
@@ -851,6 +837,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                         }
                     }
                     if (!recovery) {
+                        bindingRegistry.checkDeployment();
                         if (authority != null && !ManagedHookProtocol.isOperation(immutable)) {
                             throw conflict("runtime_lifecycle_operation_invalid", "Only Hook control may use lifecycle authority");
                         }
@@ -891,13 +878,12 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     CompletionStage<Object> result;
                     try {
                         bindingRegistry.requireUsableLease(context);
-                        result = mapFailure(safeStage(() ->
-                                transport.control(context.lease(),
+                        result = mapFailure(bindingRegistry.handoffDeployment(!recovery, () ->
+                                bindingRegistry.dispatchControl(context.binding(), () -> transport.control(context.lease(),
                                         authority == null && context.session().getScope().getLifecycleAuthority() == null ? context.session()
                                                 : new RuntimeSession(context.session().getHarnessSessionId(), context.session().getRuntimeSessionId(),
-                                                        context.session().getTurnKind(), context.session().getScope().withLifecycleAuthority(authority)), immutable)),
-                                "runtime_control_failed",
-                                "Runtime control operation failed");
+                                                        context.session().getTurnKind(), context.session().getScope().withLifecycleAuthority(authority)), immutable))),
+                                "runtime_control_failed", "Runtime control operation failed");
                     } catch (RuntimeException | Error failure) {
                         if (fenced) {
                             context.endControl();
@@ -921,7 +907,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                             context.endControl();
                         }
                     });
-                });
+                }), () -> termination.bindingOf(harnessSessionId, runtimeSessionId));
     }
 
     /**
@@ -1081,7 +1067,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                             }
                             RuntimePublicationGrant grant = publicationVerifier.verify(record,
                                     publicationId, publicationToken);
-                            if (!shouldDriveDispatch(record)) {
+                            if (!RuntimeBrokerSupport.shouldDriveDispatch(record)) {
                                 return CompletableFuture.completedFuture(record);
                             }
                             bindingRegistry.requireUsableLease(context);
@@ -1091,11 +1077,11 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                             // The external worker holds no control-plane credential:
                             // the Broker opens its own capture channel and becomes
                             // the producer, so no grant is installed there.
-                            CompletionStage<?> installed = externalShell == null
+                            boolean resuming = externalShell != null && executionState.lostItsBroker(context, record);
+                            CompletionStage<?> installed = bindingRegistry.handoffDeployment(!resuming, () -> externalShell == null
                                     ? safeStage(() -> transport.installPublication(
                                             context.lease(), context.session(), grant))
-                                    : safeStage(() -> externalShell.begin(context.lease(),
-                                            context.binding(), record, grant));
+                                    : safeStage(() -> externalShell.begin(context.lease(), context.binding(), record, grant)));
                             return mapFailure(installed,
                                     "runtime_publication_install_failed", "Publication installation failed")
                                     .thenApply(channel -> {
@@ -1103,7 +1089,12 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                         try {
                                             ToolExecutionRecord current = executionRepository
                                                     .findByExecutionCallId(executionId);
-                                            if (current == null || current.isTerminal()
+                                            if (current != null && executionState.lostItsBroker(context, current)) {
+                                                executionDispatcher.resumeExternalShell(context, current,
+                                                        grant, channel instanceof String id ? id : null);
+                                                return executionRepository.findByExecutionCallId(executionId);
+                                            }
+                                            if (resuming || current == null || current.isTerminal()
                                                     || current.isCancelRequested()
                                                     || current.getState() == ToolExecutionRecord.State.UNKNOWN) {
                                                 return current == null ? record : current;
@@ -1136,7 +1127,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                         }
                                     });
                         }
-                        if (shouldDriveDispatch(record)) {
+                        if (RuntimeBrokerSupport.shouldDriveDispatch(record)) {
                             executionDispatcher.beginDispatch(context, record, payload,
                                     null, verifiedPayload);
                         }
@@ -1164,7 +1155,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                         throw invalid("runtime_payload_invalid", "Deferred execution requires payloadJson");
                     }
                     ProviderRuntimeProtocol.reference(record.getReference(), runtimeSessionId);
-                    if (shouldDriveDispatch(record)) {
+                    if (RuntimeBrokerSupport.shouldDriveDispatch(record)) {
                         executionDispatcher.beginDispatch(context, record);
                     }
                     return executionState.requireExecution(context, executionId);
@@ -1227,21 +1218,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             }
             return executionState.unknownWhenAdmissionClosed(
                     observationCoordinator.requireRequestSession(harnessSessionId, runtimeSessionId)
-                            .thenCompose(context -> {
-                                ToolExecutionRecord current = executionState.requireExecution(context, executionId);
-                                // Adoption may have checked while the tool was still running.
-                                if ((current.getState() == ToolExecutionRecord.State.EXECUTING
-                                        || current.getState() == ToolExecutionRecord.State.CANCEL_REQUESTED)
-                                        && current.getDispatchOwner() != null
-                                        && !brokerOwnerId.equals(current.getDispatchOwner())) {
-                                    return executionReconciler.reconcileInContext(context, current, true, true)
-                                            .thenApply(ExecutionReconciliation::getRecord)
-                                            .toCompletableFuture()
-                                            // Bound this poll without abandoning the shared Worker lookup.
-                                            .completeOnTimeout(current, 2, TimeUnit.SECONDS);
-                                }
-                                return CompletableFuture.completedFuture(current);
-                            }),
+                            .thenCompose(context -> executionReconciler.observeForeign(context,
+                                    executionState.requireExecution(context, executionId))),
                     harnessSessionId, runtimeSessionId, executionId);
         }));
     }
@@ -1457,12 +1435,10 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             String bindingId, long generation, RuntimeLifecycleAuthority authority, boolean drain) {
         requireOpen(closed);
         RuntimeBindingRecord binding = bindingRepository.findById(bindingId);
-        boolean shared = binding != null && HarnessOwnership.sharesRuntimeSessions(binding.getRequest());
-        if (binding == null || binding.getGeneration() != generation
-                || !shared && (!harnessSessionId.equals(binding.getRequest().getIsolationKey())
-                        || !"session".equals(binding.getRequest().getScope().getIsolationClass()))) {
+        if (!RuntimeBrokerSupport.ownsRuntime(binding, generation, harnessSessionId)) {
             return failed(conflict("runtime_session_conflict", "Cleanup owner differs from original binding"));
         }
+        boolean shared = HarnessOwnership.sharesRuntimeSessions(binding.getRequest());
         RuntimeSessionRecord stored = sessionRepository.findById(binding.getRequest().getScope(), runtimeSessionId);
         if (stored == null && shared) {
             // Nothing on a shared binding proves this Harness owns an unused Runtime Session id.
@@ -1505,6 +1481,11 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         requireOpen(closed);
         String harnessId = BrokerValues.requireHarnessSessionId(harnessSessionId, "harnessSessionId");
         String runtimeId = BrokerValues.requireRuntimeSessionId(runtimeSessionId, "runtimeSessionId");
+        return termination.orReleased(releaseSession(harnessId, runtimeId, drain, authority), harnessId, runtimeId);
+    }
+
+    private CompletionStage<Boolean> releaseSession(String harnessId, String runtimeId, boolean drain,
+            RuntimeLifecycleAuthority authority) {
         CompletableFuture<SessionContext> local = bindingRegistry.session(runtimeId);
         if (local == null) {
             return releasedSession(harnessId, runtimeId, drain, authority);
@@ -1530,8 +1511,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     @Override
     public CompletionStage<Boolean> drain(String harnessSessionId, String runtimeSessionId,
             String mountClaimId, RuntimeLifecycleAuthority authority) {
-        return claimedMount(harnessSessionId, runtimeSessionId, mountClaimId, authority)
-                .thenCompose(context -> sessionRelease.drainBackgroundProcesses(context, mountClaimId));
+        return termination.orReleased(claimedMount(harnessSessionId, runtimeSessionId, mountClaimId, authority)
+                .thenCompose(context -> sessionRelease.drainBackgroundProcesses(context, mountClaimId)),
+                harnessSessionId, runtimeSessionId);
     }
 
     /** Observe finished runs, then return only the mount under the latest acquire's claim. */
@@ -1539,8 +1521,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     public CompletionStage<Boolean> releaseMount(String harnessSessionId,
             String runtimeSessionId, String mountClaimId,
             RuntimeLifecycleAuthority authority) {
-        return claimedMount(harnessSessionId, runtimeSessionId, mountClaimId, authority)
-                .thenCompose(context -> sessionRelease.releaseMount(context, mountClaimId));
+        return termination.orReleased(claimedMount(harnessSessionId, runtimeSessionId, mountClaimId, authority)
+                .thenCompose(context -> sessionRelease.releaseMount(context, mountClaimId)),
+                harnessSessionId, runtimeSessionId);
     }
 
     private CompletionStage<SessionContext> claimedMount(String harnessSessionId, String runtimeSessionId,
@@ -1629,19 +1612,13 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         context.lock();
         try {
             bindingRegistry.requireReadySessionRecord(context);
-            Map<String, Object> safeReference = immutableMap(reference,
-                    "reference");
+            Map<String, Object> safeReference = immutableMap(reference, "reference");
             RuntimeBrokerSupport.requireConfinedExecutionReference(context.session().getScope(), safeReference, dispatch);
-            String referenceSessionId = referenceString(safeReference,
-                    "sessionId");
-            if (!context.session().getRuntimeSessionId().equals(
-                    referenceSessionId)) {
-                throw invalid("runtime_reference_invalid",
-                        "reference sessionId does not match the Runtime "
-                                + "Session");
+            if (!context.session().getRuntimeSessionId().equals(referenceString(safeReference, "sessionId"))) {
+                throw invalid("runtime_reference_invalid", "reference sessionId does not match the Runtime Session");
             }
             ToolExecutionRecord candidate = ToolExecutionRecord.prepared(
-                    nextExecutionId(), idempotencyKey,
+                    TerminalHolds.checkedExecutionCallId(executionIdSupplier.get()), idempotencyKey,
                     context.binding().getBindingId(),
                     context.binding().getGeneration(),
                     context.session().getHarnessSessionId(),
@@ -1662,7 +1639,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         } finally {
             context.unlock();
         }
-        if (dispatch && shouldDriveDispatch(record)) {
+        if (dispatch && RuntimeBrokerSupport.shouldDriveDispatch(record)) {
             executionDispatcher.beginDispatch(context, record);
         }
         ToolExecutionRecord current = executionRepository
@@ -1739,14 +1716,14 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 if (pinned != null && !pinned.sameIdentity(context.binding())) {
                     throw conflict("runtime_binding_changed", "The Runtime member belongs to a different generation");
                 }
-                record = requireAcquireSessionRecord(context);
+                record = bindingRegistry.requireAcquireSessionRecord(context);
             } finally {
                 context.unlock();
             }
             if (freshlyAcquired.get()) {
                 return CompletableFuture.completedFuture(record);
             }
-            return reclaimMount(context, record, session.getScope().getLifecycleAuthority(), mountClaimId);
+            return mounts.reclaim(context, record, session.getScope().getLifecycleAuthority(), mountClaimId, transport::reclaimMount, bindingRegistry);
         });
     }
 
@@ -1769,8 +1746,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         return bindingProvisioning.recoverBinding(bindingId, expectedGeneration, false, expectedVersion);
     }
 
-    private RuntimeSessionRecord requireAcquireSessionRecord(SessionContext context) {
-        return bindingRegistry.requireReadySessionRecord(context);
+    /** Before traffic, one-shot binding of all routes and reusable resources to one host-verified deployment; returned evidence starts closed. */
+    public DeploymentEvidence requireDeploymentEvidence(DeploymentEvidence.Scope deployment) {
+        return bindingRegistry.requireDeploymentEvidence(deployment);
     }
 
     @Override
@@ -1784,6 +1762,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         observationCoordinator.close();
         scheduler.shutdownNow();
         renewalScheduler.shutdownNow();
+        executionDispatcher.releaseExternalShells();
         bindingRegistry.releaseObservationClaims();
         provisioner.close();
     }
@@ -1799,15 +1778,10 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         return RuntimeBrokerSupport.provisionRequest(provisioner, scope, harnessSessionId);
     }
 
-    private String nextExecutionId() {
-        return TerminalHolds.checkedExecutionCallId(
-                executionIdSupplier.get());
-    }
-
-    private boolean shouldDriveDispatch(ToolExecutionRecord record) {
-        // The repository judges the lease: claimDispatch leaves a live claim
-        // alone and fences a lapsed EXECUTING or CANCEL_REQUESTED record.
-        return !record.isTerminal()
-                && record.getState() != ToolExecutionRecord.State.UNKNOWN;
+    /** Whether the caller has to repeat its start request, because this Broker cannot finish the call without it. */
+    public boolean isResumable(ToolExecutionRecord record) {
+        CompletableFuture<SessionContext> session = bindingRegistry.session(record.getRuntimeSessionId());
+        return session != null && session.isDone() && !session.isCompletedExceptionally()
+                && executionState.lostItsBroker(session.join(), record);
     }
 }

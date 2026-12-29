@@ -14,6 +14,7 @@ import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordin
 import { SessionWriterLease } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import { LocalManagedSessionAuthority } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
+import { LoopType } from '@qwen-code/qwen-code-core/telemetry/types.js';
 import {
   CHANNEL_CAPACITY_NOTICE,
   CHANNEL_TRUNCATION_NOTICE,
@@ -28,6 +29,7 @@ import {
   HostedChannelSession,
   type ChannelSubmitInputParams,
 } from './hosted-channel-session.js';
+import type { HostedLoopStop } from './hosted-turn-tool-call-cap.js';
 
 // The H5 gates are real: both domains are enabled and the email adapter is
 // admitted, so this suite drives the hosted funnel with no enablement mock.
@@ -255,11 +257,17 @@ async function settleInJournal(
   authority: LocalManagedSessionAuthority,
   turnId: string,
   outcome: 'completed' | 'error' | 'cancelled' = 'completed',
+  loopStop?: HostedLoopStop,
 ): Promise<void> {
   // The wake turn's journal settle, as `commitTurnComplete` records it:
   // the only thing that consumes a pending input. The commit-time fence
   // refuses a turn.settled whose result is not a published reader-facing
   // record, so the settle publishes one first.
+  const stopReason = loopStop
+    ? 'loop_detected'
+    : outcome === 'completed'
+      ? 'end_turn'
+      : outcome;
   const resultRef = await harness.store.publish(
     'managed-turn-result',
     Buffer.from(
@@ -275,8 +283,9 @@ async function settleInJournal(
         systemPayload: {
           promptId: turnId,
           state: outcome,
-          stopReason: outcome === 'completed' ? 'end_turn' : outcome,
+          stopReason,
           endedAt: Date.now(),
+          ...(loopStop ? { loopStop } : {}),
         },
       }),
       'utf8',
@@ -301,7 +310,7 @@ async function settleInJournal(
         payload: {
           turnId,
           outcome,
-          stopReason: outcome === 'completed' ? 'end_turn' : outcome,
+          stopReason,
           resultRef,
           usageRef: null,
           pendingOwnersRef: null,
@@ -489,6 +498,12 @@ describe('HostedChannelSession inbound', () => {
 });
 
 describe('HostedChannelSession outbound', () => {
+  const toolCallCap = {
+    loopType: LoopType.TURN_TOOL_CALL_CAP,
+    toolCallCount: 1001,
+    toolCallLimit: 1000,
+  } as const;
+
   it('plans one reply per settled turn, idempotently, and reconciles on open', async () => {
     const harness = await createHarness();
     const inputId = (await withSession(
@@ -527,22 +542,80 @@ describe('HostedChannelSession outbound', () => {
     );
   });
 
-  it('plans nothing for a turn that did not complete with an answer', async () => {
-    const harness = await createHarness();
-    await withSession(harness, async (channels, authority) => {
-      const errored = (await channels.submitInput(inbound())).inputId;
-      settleTurn(harness, errored, 'partial', 'error');
-      await settleInJournal(harness, authority, errored, 'error');
-      expect(await channels.planReply(errored)).toBeUndefined();
-      const empty = (
-        await channels.submitInput(inbound({ platformEventId: '1700:50' }))
-      ).inputId;
-      settleTurn(harness, empty, '   ');
-      await settleInJournal(harness, authority, empty);
-      expect(await channels.planReply(empty)).toBeUndefined();
-      expect(await channels.reconcileReplies()).toEqual([]);
-    });
-  });
+  it.each([true, false])(
+    'delivers a capped turn once with live planning %s',
+    async (live) => {
+      const harness = await createHarness();
+      const draft = live ? 'Partial status report.' : '';
+      const inputId = await withSession(
+        harness,
+        async (channels, authority) => {
+          const { inputId } = await channels.submitInput(inbound());
+          settleTurn(harness, inputId, draft, 'error', [
+            { thought: true, text: 'Internal reasoning' },
+            { text: draft },
+          ]);
+          await settleInJournal(
+            harness,
+            authority,
+            inputId,
+            'error',
+            toolCallCap,
+          );
+          const events = authority.eventsInSequenceRange(
+            1,
+            authority.committedSequence,
+          );
+          expect(pendingSessionInputs(events)).toEqual([]);
+          if (live) expect(await channels.planReply(inputId)).toBeDefined();
+          return inputId;
+        },
+      );
+
+      await withSession(
+        harness,
+        async (channels, authority) => {
+          expect(await channels.reconcileReplies()).toEqual(
+            live ? [] : [inputId],
+          );
+          const deliveryId = `${inputId}:reply`;
+          expect(channels.pendingDeliveries().map((d) => d.deliveryId)).toEqual(
+            [deliveryId],
+          );
+          expect(await channels.reconcileReplies()).toEqual([]);
+          expect(
+            authority.extensionRecord('channel_delivery', deliveryId)?.revision,
+          ).toBe(1);
+          const claim = await channels.claim(deliveryId);
+          expect(claim.reply.replyContext).toEqual(inbound().replyContext);
+          const [notice, ...draftParts] = claim.reply.text.split('\n\n');
+          expect(notice).toContain('`model.maxToolCallsPerTurn` (1000)');
+          expect(draftParts.join('\n\n')).toBe(draft);
+          expect(claim.segments).toMatchObject([{ text: claim.reply.text }]);
+        },
+        { create: false },
+      );
+    },
+  );
+
+  it.each([
+    ['completed', '   ', undefined],
+    ['cancelled', 'partial', undefined],
+    ['error', 'partial', undefined],
+    ['error', 'partial', { loopType: LoopType.GLOBAL_TOOL_CALL_DUPLICATE }],
+  ] as const)(
+    'plans no reply for %s with text %j and loop stop %j',
+    async (outcome, text, loopStop) => {
+      const harness = await createHarness();
+      await withSession(harness, async (channels, authority) => {
+        const { inputId } = await channels.submitInput(inbound());
+        settleTurn(harness, inputId, text, outcome);
+        await settleInJournal(harness, authority, inputId, outcome, loopStop);
+        expect(await channels.planReply(inputId)).toBeUndefined();
+        expect(await channels.reconcileReplies()).toEqual([]);
+      });
+    },
+  );
 
   it('plans from the journal settle of the production wiring, and one unplannable turn breaks nothing behind it', async () => {
     const harness = await createHarness();
@@ -1131,22 +1204,26 @@ describe('HostedChannelSession outbound', () => {
     });
   });
 
-  it('refuses a reply against a route re-keyed since the input', async () => {
-    const harness = await createHarness();
-    await withSession(harness, async (channels, authority) => {
-      const inputId = (await channels.submitInput(inbound())).inputId;
-      await channels.submitInput(
-        inbound({ accountGeneration: 2, platformEventId: '1800:1' }),
-      );
-      settleTurn(harness, inputId, 'Late answer.');
-      await settleInJournal(harness, authority, inputId);
-      // The plan pins the input's revision; the binding has moved on, so
-      // the old generation creates no new effect AND no orphan byte pair
-      // (R10 P2: the pin is checked before anything is published).
-      const publishes = vi.spyOn(harness.store, 'publish');
-      expect(await channels.planReply(inputId)).toBeUndefined();
-      expect(publishes).not.toHaveBeenCalled();
-      expect(channels.delivery(`${inputId}:reply`)).toBeUndefined();
-    });
-  });
+  it.each([undefined, toolCallCap])(
+    'refuses a reply against a route re-keyed since the input (loop stop %j)',
+    async (loopStop) => {
+      const harness = await createHarness();
+      const outcome = loopStop ? 'error' : 'completed';
+      await withSession(harness, async (channels, authority) => {
+        const inputId = (await channels.submitInput(inbound())).inputId;
+        await channels.submitInput(
+          inbound({ accountGeneration: 2, platformEventId: '1800:1' }),
+        );
+        settleTurn(harness, inputId, 'Late answer.', outcome);
+        await settleInJournal(harness, authority, inputId, outcome, loopStop);
+        // The plan pins the input's revision; the binding has moved on, so
+        // the old generation creates no new effect AND no orphan byte pair
+        // (R10 P2: the pin is checked before anything is published).
+        const publishes = vi.spyOn(harness.store, 'publish');
+        expect(await channels.planReply(inputId)).toBeUndefined();
+        expect(publishes).not.toHaveBeenCalled();
+        expect(channels.delivery(`${inputId}:reply`)).toBeUndefined();
+      });
+    },
+  );
 });

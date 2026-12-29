@@ -708,6 +708,111 @@ it('lets the Turn go on beside an async Hook found running after an outage', asy
   expect(execution()).toMatchObject({ execution: 'settled', reason: null });
 });
 
+/**
+ * Loses the Worker after the next `kind`. `confirmed` tells whether the
+ * provider says that it is gone for good.
+ */
+function loseWorker(kind: string, confirmed: boolean) {
+  started = 'running';
+  let lost = false;
+  const body = JSON.stringify({
+    error: 'lost',
+    code: 'runtime_broker_runtime_lost',
+    retryable: true,
+    ...(confirmed ? { details: { terminated: true } } : {}),
+  });
+  beforeAnswer = (current) => {
+    if (lost) faults = { [current]: [{ status: 503, body }] };
+    lost ||= current === kind;
+  };
+}
+
+it('lets a cancel settle a Hook whose Worker is gone for good', async () => {
+  loseWorker('hook-execute', true);
+  await expect(
+    hooks.fire(
+      HookEventName.PreToolUse,
+      'call',
+      { tool_name: 'read_file' },
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow('requires reconciliation');
+  // Nobody can answer any more, so the wait for an answer is over.
+  expect(count(received, 'hook-status')).toBe(1);
+  expect(execution()).toMatchObject({ execution: 'outcome_unknown' });
+
+  await hooks.reconcileUnsettled();
+  expect(hooks.hasPendingOperations).toBe(true);
+  await hooks.reconcileUnsettled(undefined, Date.now() + 5_000);
+  expect(hooks.hasPendingOperations).toBe(false);
+  expect(execution()).toMatchObject({ execution: 'settled', reason: null });
+  expect(count(forwarded, 'hook-execute')).toBe(1);
+});
+
+it('ends a Turn that is cancelled while it waits for a Hook on a deleted Worker', async () => {
+  loseWorker('hook-execute', true);
+  const lose = beforeAnswer;
+  const cancel = new AbortController();
+  beforeAnswer = (kind) => {
+    lose(kind);
+    if (kind === 'hook-execute') cancel.abort();
+  };
+  await expect(
+    hooks.fire(
+      HookEventName.PreToolUse,
+      'call',
+      { tool_name: 'read_file' },
+      cancel.signal,
+    ),
+  ).resolves.toMatchObject({ continue: false });
+  expect(execution()).toMatchObject({ execution: 'settled', reason: null });
+});
+
+it('settles an async Hook on a deleted Worker, because no Turn waits for it', async () => {
+  async = true;
+  started = 'running';
+  cancelReply = 'lost';
+  await hooks.fire(
+    HookEventName.PreToolUse,
+    'call',
+    { tool_name: 'read_file' },
+    new AbortController().signal,
+  );
+  expect(execution().execution).toBe('dispatch_started');
+  loseWorker('hook-status', true);
+  await vi.waitFor(
+    () =>
+      expect(execution()).toMatchObject({
+        state: 'cancelled',
+        execution: 'settled',
+        reason: null,
+      }),
+    { timeout: 5_000 },
+  );
+  expect(hooks.hasPendingOperations).toBe(false);
+});
+
+it('keeps waiting for a Hook on a lost Worker that may still run', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  loseWorker('hook-execute', false);
+  const lose = beforeAnswer;
+  beforeAnswer = (kind) => {
+    lose(kind);
+    if (kind === 'hook-status') vi.setSystemTime(Date.now() + 50_000);
+  };
+  await expect(
+    hooks.fire(
+      HookEventName.PreToolUse,
+      'call',
+      { tool_name: 'read_file' },
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow('requires reconciliation');
+  expect(count(received, 'hook-status')).toBe(4);
+  await hooks.reconcileUnsettled(undefined, Date.now() + 1_000);
+  expect(hooks.hasPendingOperations).toBe(true);
+});
+
 it.each([
   { budgetMs: undefined, repeatsMs: 25_000 },
   { budgetMs: 180_000, repeatsMs: 175_000 },

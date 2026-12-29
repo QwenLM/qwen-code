@@ -71,11 +71,12 @@ export function preToolUseReplacement(
  * What a PermissionRequest output decides about the input PreToolUse left:
  * a stop, block or deny refuses the call, and only an allow may replace the
  * whole input — with a JSON object, or the call is refused. Only the user can
- * answer a question, so an allow decides nothing about one.
+ * answer a question or approve a public plan exit, so an allow decides nothing
+ * about either.
  */
 export function permissionRequestDecision(
   output: HookOutput | undefined,
-  question = false,
+  humanOnly = false,
 ): {
   refusal?: string;
   allowed?: boolean;
@@ -89,7 +90,7 @@ export function permissionRequestDecision(
     decision?.behavior === 'deny'
   )
     return { refusal: 'PermissionRequest Hook denied the call.' };
-  if (question || decision?.behavior !== 'allow') return {};
+  if (humanOnly || decision?.behavior !== 'allow') return {};
   const input = parsed!.getUpdatedToolInput();
   return input === null
     ? {

@@ -230,6 +230,13 @@ describe('table selection snapshot', () => {
       {},
       null,
     )!;
+    expect(selection).toMatchObject({ totalRows: 3, filteredRows: 2 });
+    expect(subset).toMatchObject({
+      totalRows: 3,
+      filteredRows: 2,
+      rowCount: 1,
+    });
+    expect(data(subset)).not.toHaveProperty('totalRows');
     expect(data(subset)).toMatchObject({
       scope: 'selection',
       rows: [{ row: 1, values: ['X'] }],
@@ -421,7 +428,7 @@ describe('table selection snapshot', () => {
       {},
       null,
     )!;
-    expect(single.dataRevision).toBeUndefined();
+    expect(single.dataRevision).toBeDefined();
     const counted = row('East', '8');
     let reads = 0;
     Object.defineProperty(counted.cells[0], 'text', {
@@ -436,6 +443,19 @@ describe('table selection snapshot', () => {
       columnCount: 2,
       headers: row('City', 'Sales').cells,
     };
+    const cell = (start: number) =>
+      markdownSelection(
+        countedTable,
+        countedRows,
+        [0],
+        { minRow: start, maxRow: start },
+        '',
+        {},
+        null,
+      )!;
+    expect(cell(0).dataRevision).toBe(cell(0).dataRevision);
+    expect(cell(0).dataRevision).not.toBe(cell(1).dataRevision);
+    expect(reads).toBe(0);
     const first = markdownSelection(
       countedTable,
       countedRows,

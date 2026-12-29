@@ -498,7 +498,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       saveTemplateFailed: '保存默认模板失败，当前草稿已保留。',
       templateTooLong: '模板超过 2000 字符上限。',
       saveTemplateModeWarning:
-        '保存模板会将 PR 看守投递切换为模板映射模式；没有匹配模板的事件将不再投递给已绑定角色。',
+        '保存模板会将 PR 监视投递切换为模板映射模式；没有匹配模板的事件将不再投递给已绑定角色。',
       saveTemplateModeConfirm: '保存并切换',
     },
   },
@@ -608,7 +608,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       saveTemplateFailed: '儲存預設範本失敗，目前草稿已保留。',
       templateTooLong: '範本超過 2000 字元上限。',
       saveTemplateModeWarning:
-        '儲存範本會將 PR 看守投遞切換為範本對應模式；沒有符合範本的事件將不再投遞給已綁定角色。',
+        '儲存範本會將 PR 監視投遞切換為範本對應模式；沒有符合範本的事件將不再投遞給已綁定角色。',
       saveTemplateModeConfirm: '儲存並切換',
     },
   },

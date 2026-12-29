@@ -21,7 +21,17 @@ Daemon 的子会话任务目前只保存在内存中：launcher 的 `outgoing`�
   `resultUnavailable: true`。唯一的例外是 outbox 中保留“已经构造完成、等待父
   会话持久化接受”的完成通知信封，父会话接受后立即删除。S1、S2、S3 随 PR A
   一起交付，上述切片名只表示职责边界，不是独立发布。
-- 注册表不保存原始 prompt，也不会自动重跑恢复出来的任务。
+- 注册表不保存原始 prompt，也不会自动重跑恢复出来的任务。由 prompt 派生的
+  标题在持久化任务行和持久化 outbox 通知的标题槽位（`label`、`displayText`
+  中的链接标签和 `modelText` 的 `<summary>` 标题）中脱敏为 8 位短会话 id。
+  本地 outbox 按**完成时**的标题来源判定脱敏：手动标题（含 turn 中途改名为
+  手动）和未变的显式 `name` 标签原样保留，而 auto 或无来源标记的标题及 prompt
+  派生的兜底标签会被脱敏。linked 信封没有 `remote.label` 的来源字段，因此非
+  person 的 linked outbox 只要远端给了非空 `label` 或本地未传 `name`，就一律
+  脱敏标题槽位；只有当远端 `label` 为空且本地给了显式 `name` 时才保留该 `name`
+  （person 的 linked 信封本身已使用短 id）。信封内的结果正文、`/send` 消息与
+  `sentMessageContext` 绝不脱敏。实时投递仍发送未脱敏标题，而重启后的补投
+  使用这份持久化的 outbox 信封。
 
 ## 身份与隔离
 

@@ -43,17 +43,23 @@ Issue #14449 跟踪 FG13，即 Hosted Hook 两个域 `hook_registration` 与
   durable worker，以及委派的 cgroup v2 根。
 - `HostedHookFaultProcess`（`src/test/resources/hosted-hook-fault-process.mjs`）
   记录 PID、start ticks、boot id 与 cgroup，可选带存活后代保持运行。
+- #15750 承接的 FG13c 剩余格子复用同一测试类，且不依赖命令 cgroup：prompt Hook
+  崩溃用例在模型 HTTP 夹具上挂起进程内 `PreToolUse` prompt Hook（`runtime: null`）；
+  生命周期 DELETE 崩溃用例通过本地回环 HTTP 服务在 durable worker 中挂起
+  `SessionEnd` 与 `SessionDelete` HTTP Hook。
 
 模型夹具只声明 files profile 的 `read_file`；由 IT 断言 Hook 阻断时不会返回文件
 正文，因此"工具从未运行"是物理证据，而不是状态读数。
 
 ## 用例
 
-| 用例                          | 注入                                                                           | 期望                                                                                                                                                                                                                                                                                                                                                           |
-| ----------------------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `harness-kill-during-command` | `PreToolUse` 命令 Hook 带存活后代保持运行；SIGKILL Harness；启动替换 Harness。 | 恰好一次物理调用。替换者的 load 回答被杀 Harness 的调用；命令仍持有时新 prompt 返回 409。随后把 Session 重新 attach 到替换者（被动恢复 load），通过 Harness 的认证状态路由读取该操作——该路由向记录里的原 `runtimeSessionId` 取证，用 worker 内存中的回执结算记录。记录结算为 `settled` 且有 result；单元到达 `populated 0`，结算时 worker 与 generation 不变。 |
-| `worker-kill-during-command`  | 同样的保持型 Hook；SIGKILL durable worker。                                    | 记录变为 `recovery_blocked` / `outcome_unknown`，绝不是 `settled` 或 `cancelled`。恰好一次物理调用。父进程死亡回收器杀死命令与后代并清空单元（`populated 0`）。关闭被拒（409 `turn_active` 或 503），Session 保持打开。generation 不被重铸。                                                                                                                   |
-| `command-kill`                | 命令运行中 SIGKILL，且无后代。                                                 | 在已保存的 `failClosed` 策略下得到 `non_blocking_error`：记录结算，读取绝不返回文件正文，模型看到 Hook 的阻断。单元为空。                                                                                                                                                                                                                                      |
+| 用例                                         | 注入                                                                                                                                                                                                                                                               | 期望                                                                                                                                                                                                                                                                                                                                                                                                   |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `harness-kill-during-command`                | `PreToolUse` 命令 Hook 带存活后代保持运行；SIGKILL Harness；启动替换 Harness。                                                                                                                                                                                     | 恰好一次物理调用。替换者的 load 回答被杀 Harness 的调用；命令仍持有时新 prompt 返回 409。随后把 Session 重新 attach 到替换者（被动恢复 load），通过 Harness 的认证状态路由读取该操作——该路由向记录里的原 `runtimeSessionId` 取证，用 worker 内存中的回执结算记录。记录结算为 `settled` 且有 result；单元到达 `populated 0`，结算时 worker 与 generation 不变。                                         |
+| `worker-kill-during-command`                 | 同样的保持型 Hook；SIGKILL durable worker。                                                                                                                                                                                                                        | 记录变为 `recovery_blocked` / `outcome_unknown`，绝不是 `settled` 或 `cancelled`。恰好一次物理调用。父进程死亡回收器杀死命令与后代并清空单元（`populated 0`）。关闭被拒（409 `turn_active` 或 503），Session 保持打开。generation 不被重铸。                                                                                                                                                           |
+| `command-kill`                               | 命令运行中 SIGKILL，且无后代。                                                                                                                                                                                                                                     | 在已保存的 `failClosed` 策略下得到 `non_blocking_error`：记录结算，读取绝不返回文件正文，模型看到 Hook 的阻断。单元为空。                                                                                                                                                                                                                                                                              |
+| `harness-kill-during-prompt-hook`            | `PreToolUse` prompt Hook（`runtime: null`）在模型 HTTP 夹具上挂起在途；SIGKILL Harness；启动替换 Harness。                                                                                                                                                         | 恰好一次 prompt Hook 模型请求。未结算期间新 prompt 返回 409。通过替换 Harness 的状态路由查询该操作会将记录如实隔离为 `recovery_blocked` / `outcome_unknown`（`runtime: null` 且 `resultRef: null`），绝不结算为 `settled` 或 `cancelled`。工具从未执行（`proof.txt` 未到达模型），`POST /close` 被拒且 Session 保持打开。                                                                              |
+| `harness-kill-during-delete-lifecycle-hooks` | 首个 Turn 完成后，在 durable worker 中配置 `SessionEnd` 与 `SessionDelete` HTTP Hook 并发起 `DELETE /v1/agents/sessions/{id}`；`SessionEnd` 挂起时 SIGKILL Harness #1 并放行 `SessionEnd`，随后 `SessionDelete` 挂起时 SIGKILL Harness #2 并放行 `SessionDelete`。 | `SessionLifecycleCoordinator` 在两次 Harness 替换后自动续跑在途 `DELETE`。Harness #2 从幸存 worker 的回执结算 `SessionEnd` 而不重放，并派发 `SessionDelete`；Harness #3 从 worker 回执结算 `SessionDelete` 而不重放并完成 `DELETE`。物理调用严格按序各一次（`SessionEnd`、`SessionDelete`），两条 `hook_execution` 记录均在原 worker generation 上结算，操作到达 `completed`，Session 到达 `DELETED`。 |
 
 ## 变异见证
 
@@ -70,6 +76,14 @@ Issue #14449 跟踪 FG13，即 Hosted Hook 两个域 `hook_registration` 与
   `reapOnParentExit: true`。单元会继续保有命令与后代，`running` 与
   `populated 0` 断言失败。
 - `command-kill`：让 `failClosed` 放行非成功结果。阻断断言失败。
+- `harness-kill-during-prompt-hook`：让 `HostedHookSession.lookup` 在
+  `record.run.runtime === null` 的非取消查询上伪造返回 `settled` 而不是
+  `outcome_unknown`。`recovery_blocked` 状态断言失败（`expected:
+"recovery_blocked" but was: "settled"`）。
+- `harness-kill-during-delete-lifecycle-hooks`：在 `lifecycle-routes.ts` 调用
+  `runHostedLifecycleHook` 时为 `authority.operationId` 追加每次尝试不同的后缀，
+  破坏确定性的生命周期 occurrence 标识。替换 Harness 无法干净结算原 occurrence，
+  也无法严格各执行一次地推进 `SessionEnd` 与 `SessionDelete`。
 
 ## 非目标
 

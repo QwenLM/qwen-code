@@ -4,7 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useRef, type MutableRefObject } from 'react';
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  type MutableRefObject,
+} from 'react';
 import type { PromptFile, PromptImage } from '../../adapters/promptTypes';
 import {
   clearComposerDraftIfMatches,
@@ -58,33 +63,74 @@ export function clearAcceptedManagedDraft(
   }
 }
 
+export function restorePendingSnapshots(
+  editor: EditorHandle | null,
+  current: PendingPrompt,
+) {
+  if (!current.snapshots) return;
+  editor?.addTags(
+    current.snapshots.map(({ id, value, start, end }) => ({
+      id,
+      value,
+      kind: 'table-selection',
+      serialized: current.text.slice(start, end),
+    })),
+    { placement: 'top' },
+  );
+}
+
 export function useRestorePendingDraft(
   pendingHere: PendingPrompt | undefined,
   canRestore: boolean,
   composerRef: MutableRefObject<EditorHandle | null>,
   setText: (text: string) => void,
+  allowSnapshots = false,
 ) {
-  const restoredKeyRef = useRef<string | undefined>(undefined);
+  const snapshotsAllowedRef = useRef(allowSnapshots);
+  snapshotsAllowedRef.current = allowSnapshots;
+  const restored = useRef<{ key: string; snapshots: boolean } | undefined>(
+    undefined,
+  );
   const restorePendingDraft = useCallback(
-    (current: PendingPrompt) => {
+    (
+      current: PendingPrompt,
+      includeSnapshots = snapshotsAllowedRef.current,
+    ) => {
       setText(restoreManagedPendingDraft(composerRef.current, current));
+      if (includeSnapshots) {
+        restorePendingSnapshots(composerRef.current, current);
+      }
     },
     [composerRef, setText],
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!pendingHere) {
-      restoredKeyRef.current = undefined;
+      restored.current = undefined;
       return;
     }
-    if (
-      !canRestore ||
-      !composerRef.current ||
-      restoredKeyRef.current === pendingHere.idempotencyKey
-    ) {
-      return;
+    if (!canRestore || !composerRef.current) return;
+    const key = pendingHere.idempotencyKey;
+    const snapshots = Boolean(pendingHere.snapshots?.length && allowSnapshots);
+    const previous = restored.current;
+    restored.current = { key, snapshots };
+    if (previous?.key !== key) {
+      restorePendingDraft(pendingHere);
+    } else if (previous.snapshots !== snapshots) {
+      // Late queue support changes only the chips. Preserve the body and caret.
+      if (snapshots) {
+        restorePendingSnapshots(composerRef.current, pendingHere);
+      } else {
+        for (const tag of pendingHere.snapshots ?? []) {
+          composerRef.current.removeTag(tag.id);
+        }
+      }
     }
-    restoredKeyRef.current = pendingHere.idempotencyKey;
-    restorePendingDraft(pendingHere);
-  }, [pendingHere, canRestore, composerRef, restorePendingDraft]);
+  }, [
+    pendingHere,
+    canRestore,
+    composerRef,
+    allowSnapshots,
+    restorePendingDraft,
+  ]);
   return restorePendingDraft;
 }

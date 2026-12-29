@@ -115,6 +115,40 @@ describe('worker-gateway-client', () => {
     },
   );
 
+  it('caches ops policy for the client lifetime and retries failed reads without caching null', async () => {
+    let mode: 'fail' | 'ok' | 'disabled' = 'fail';
+    const request = vi.fn(async (path: string) => {
+      expect(path).toBe('/managed/local/ops/status');
+      if (mode === 'fail') {
+        return jsonResponse({ error: 'unavailable' }, 404);
+      }
+      if (mode === 'disabled') {
+        return jsonResponse({ workerGateway: { enabled: false } });
+      }
+      return jsonResponse({
+        workerGateway: { enabled: true, externalShellEnabled: false },
+      });
+    });
+    const client = createWorkerGatewayClient({ request });
+
+    await expect(client.getOpsPolicy!()).resolves.toBeNull();
+    mode = 'disabled';
+    await expect(client.getOpsPolicy!()).resolves.toBeNull();
+    mode = 'ok';
+    const [first, second] = await Promise.all([
+      client.getOpsPolicy!(),
+      client.getOpsPolicy!(),
+    ]);
+    expect(first).toEqual({ externalShellEnabled: false });
+    expect(second).toEqual({ externalShellEnabled: false });
+    expect(request).toHaveBeenCalledTimes(3);
+
+    await expect(client.getOpsPolicy!()).resolves.toEqual({
+      externalShellEnabled: false,
+    });
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
   it('accepts the full loopback range for pairing gateway hosts', () => {
     for (const host of [
       'localhost',
@@ -398,9 +432,28 @@ describe('worker-gateway-client', () => {
     );
   });
 
+  it.each([
+    ['runner_changed', 'Refresh nodes', '刷新节点'],
+    ['runner_pool_unavailable', 'new pool ID', '新池 ID'],
+    ['worker_revoked', 'revoked', '已被撤销'],
+    ['worker_gateway_timeout', 'timed out', '超时'],
+    ['worker_gateway_request_failed', 'complete the request', '未能完成请求'],
+  ])('explains %s even when Serve replaces the message', (code, en, zh) => {
+    const error = new WorkerGatewayClientError(409, code, 'Request failed');
+    expect(
+      formatWorkerGatewayError(error, COMPUTE_NODES_MESSAGES_EN),
+    ).toContain(en);
+    expect(
+      formatWorkerGatewayError(error, COMPUTE_NODES_MESSAGES_ZH),
+    ).toContain(zh);
+  });
+
   it('keeps EN and ZH message catalogs symmetric and formats helper outputs', () => {
     expect(Object.keys(COMPUTE_NODES_MESSAGES_ZH).sort()).toEqual(
       Object.keys(COMPUTE_NODES_MESSAGES_EN).sort(),
+    );
+    expect(COMPUTE_NODES_MESSAGES_ZH.slotCounts(1, 2, 3, 4, 5)).toContain(
+      '排空中（含前述槽位）：5',
     );
     expect(formatCapacityBytes(16 * 1024 * 1024 * 1024)).toBe('16.0 GiB');
     expect(formatCapacityBytes(512 * 1024 * 1024)).toBe('512 MiB');

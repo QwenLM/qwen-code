@@ -6,14 +6,17 @@
  */
 
 import type { DaemonSessionSubSessionTaskStatus } from '@qwen-code/sdk/daemon';
-import { act, createElement } from 'react';
+import { act, createElement, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { persistDaemonToken } from '../config/daemon';
 import { DaemonTargetProvider } from '../config/daemon-target';
 import { rememberRemoteConnection } from '../config/remote-connections';
 import { I18nProvider } from '../i18n';
 import { cleanupReact, mountReact } from '../test/reactHarness';
-import { sessionSourceNavigation } from '../components/sources/session-source-navigation';
+import {
+  sessionSourceNavigation,
+  useSessionSourceNavigation,
+} from '../components/sources/session-source-navigation';
 import {
   TOAST_REQUEST_EVENT,
   type ToastRequestDetail,
@@ -29,7 +32,14 @@ import {
 } from '../components/messages/session-link';
 
 const workspacesByOrigin = vi.hoisted(
-  () => new Map<string, Array<Record<string, unknown>> | Error | 'hang'>(),
+  () =>
+    new Map<
+      string,
+      | Array<Record<string, unknown>>
+      | Error
+      | 'hang'
+      | (() => Promise<Array<Record<string, unknown>> | undefined>)
+    >(),
 );
 const tokensByOrigin = vi.hoisted(() => new Map<string, string>());
 
@@ -50,6 +60,9 @@ vi.mock('@qwen-code/sdk/daemon', async (importOriginal) => ({
       const workspaces = workspacesByOrigin.get(this.baseUrl);
       if (workspaces === 'hang') return new Promise(() => {});
       if (workspaces instanceof Error) throw workspaces;
+      if (typeof workspaces === 'function') {
+        return { workspaces: await workspaces() };
+      }
       return { workspaces };
     }
     dispose() {}
@@ -445,6 +458,255 @@ describe('session links to a linked daemon', () => {
     await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
     expect(events).toEqual(['beforeOpen', 'open']);
   });
+
+  it.each([
+    {
+      name: 'late match',
+      result: [{ id: 'ws-a', cwd: '/srv/a', workspaceGeneration: 'gen-a' }],
+    },
+    { name: 'late miss', result: [] },
+  ])(
+    'ignores a stale remote lookup ($name) after a newer selection resolves',
+    async ({ result }) => {
+      window.history.replaceState(
+        null,
+        '',
+        `/?fanout=${encodeURIComponent(B)}&fanout=${encodeURIComponent(C)}`,
+      );
+      rememberRemoteConnection(B);
+      rememberRemoteConnection(C);
+      const delayedA = Promise.withResolvers<
+        Array<Record<string, unknown>> | undefined
+      >();
+      workspacesByOrigin.set(B, () => delayedA.promise);
+      workspacesByOrigin.set(C, [
+        { id: 'ws-c', cwd: '/srv/c', workspaceGeneration: 'gen-c' },
+      ]);
+      const open = vi.fn();
+      const unavailable = listenForNotices();
+      let openRemote!: ReturnType<typeof useOpenRemoteSession>;
+      function Capture() {
+        openRemote = useOpenRemoteSession(open, closedPanel);
+        return null;
+      }
+      mountReact(
+        createElement(
+          I18nProvider,
+          { language: 'en' },
+          createElement(DaemonTargetProvider, null, createElement(Capture)),
+        ),
+      );
+
+      act(() => {
+        openRemote({
+          daemonLink: 'devbox-a',
+          sessionId: 'child-a',
+          workspaceId: 'ws-a',
+          workspaceGeneration: 'gen-a',
+        });
+        openRemote({
+          daemonLink: 'devbox-c',
+          sessionId: 'child-c',
+          workspaceId: 'ws-c',
+          workspaceGeneration: 'gen-c',
+        });
+      });
+
+      await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+      expect(open).toHaveBeenCalledWith({
+        sessionId: 'child-c',
+        workspaceCwd: '/srv/c',
+        label: '',
+        daemonLink: 'devbox-c',
+        remote: {
+          daemonLink: 'devbox-c',
+          origin: C,
+          workspaceGeneration: 'gen-c',
+        },
+      });
+
+      await act(async () => {
+        delayedA.resolve(result);
+        await Promise.resolve();
+      });
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(unavailable).not.toHaveBeenCalled();
+    },
+  );
+
+  it('invalidates a pending async lookup on synchronous origin open and unmount', async () => {
+    window.history.replaceState(null, '', `/?fanout=${encodeURIComponent(B)}`);
+    rememberRemoteConnection(B);
+    const firstLookup = Promise.withResolvers<
+      Array<Record<string, unknown>> | undefined
+    >();
+    workspacesByOrigin.set(B, () => firstLookup.promise);
+    const open = vi.fn();
+    const unavailable = listenForNotices();
+    let openRemote!: ReturnType<typeof useOpenRemoteSession>;
+    function Capture() {
+      openRemote = useOpenRemoteSession(open, closedPanel);
+      return null;
+    }
+    mountReact(
+      createElement(
+        I18nProvider,
+        { language: 'en' },
+        createElement(DaemonTargetProvider, null, createElement(Capture)),
+      ),
+    );
+
+    act(() => {
+      openRemote({
+        daemonLink: 'devbox-a',
+        sessionId: 'child-a',
+        workspaceId: 'ws-a',
+        workspaceGeneration: 'gen-a',
+      });
+      openRemote({
+        daemonLink: 'devbox-sync',
+        sessionId: 'child-sync',
+        origin: C,
+        workspaceCwd: '/srv/sync',
+      });
+    });
+    expect(open).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      firstLookup.resolve([
+        { id: 'ws-a', cwd: '/srv/a', workspaceGeneration: 'gen-a' },
+      ]);
+      await Promise.resolve();
+    });
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(unavailable).not.toHaveBeenCalled();
+
+    const unmountLookup = Promise.withResolvers<
+      Array<Record<string, unknown>> | undefined
+    >();
+    workspacesByOrigin.set(B, () => unmountLookup.promise);
+    act(() => {
+      openRemote({
+        daemonLink: 'devbox-a',
+        sessionId: 'child-a',
+        workspaceId: 'ws-a',
+        workspaceGeneration: 'gen-a',
+      });
+    });
+    cleanupReact();
+    await act(async () => {
+      unmountLookup.resolve([]);
+      await Promise.resolve();
+    });
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(unavailable).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      name: 'delayed match',
+      result: [
+        { id: 'ws-b', cwd: '/srv/b', workspaceGeneration: 'generation-b' },
+      ],
+    },
+    { name: 'delayed miss', result: [] },
+  ])(
+    'suppresses a pending remote source $name when workspace lock changes mid-lookup',
+    async ({ result }) => {
+      window.history.replaceState(
+        null,
+        '',
+        `/?fanout=${encodeURIComponent(B)}`,
+      );
+      rememberRemoteConnection(B);
+      let nextLookup = Promise.withResolvers<
+        Array<Record<string, unknown>> | undefined
+      >();
+      workspacesByOrigin.set(B, () => nextLookup.promise);
+
+      const open = vi.fn();
+      const unavailable = listenForNotices();
+      const lockedWorkspaceCwdRef: { current: string | undefined } = {
+        current: undefined,
+      };
+      const sessionOpenInvocationRef = { current: 0 };
+      const owner = { isCurrent: () => true };
+
+      function SourcesHost({
+        lockedWorkspaceCwd,
+      }: {
+        lockedWorkspaceCwd?: string;
+      }) {
+        lockedWorkspaceCwdRef.current = lockedWorkspaceCwd;
+        const openRemote = useOpenRemoteSession(open, closedPanel);
+        const navigate = useSessionSourceNavigation({
+          parentSessionId: 'parent',
+          view: ['chat', null, false, undefined],
+          settingsView: [undefined, undefined],
+          settingsWorkspace: undefined,
+          context: {
+            owner,
+            connectionRef: { current: { workspaceCwd: '/parent' } },
+            workspaceCapabilitiesRef: { current: undefined },
+          },
+          prepareSessionLoad: vi.fn(),
+          openSession: vi.fn(),
+          openRemote,
+          lockedWorkspaceCwd,
+          lockedWorkspaceCwdRef,
+          sessionOpenInvocationRef,
+          isKnownLiveWorkspaceCwd: () => false,
+          reportError: vi.fn(),
+        });
+        return createElement('button', {
+          onClick: navigate({
+            type: 'session',
+            scope: 'remote',
+            daemonLink: 'devbox',
+            sessionId: 'child',
+            ...binding,
+          }),
+        });
+      }
+
+      let setLock!: (next: string | undefined) => void;
+      function Wrapper() {
+        const [lock, setLockState] = useState<string | undefined>(undefined);
+        setLock = setLockState;
+        return createElement(SourcesHost, { lockedWorkspaceCwd: lock });
+      }
+
+      const container = mountReact(
+        createElement(
+          I18nProvider,
+          { language: 'en' },
+          createElement(DaemonTargetProvider, null, createElement(Wrapper)),
+        ),
+      );
+
+      act(() => container.querySelector('button')!.click());
+      act(() => setLock('/locked'));
+      await act(async () => {
+        nextLookup.resolve(result);
+        await Promise.resolve();
+      });
+      expect(open).not.toHaveBeenCalled();
+      expect(unavailable).not.toHaveBeenCalled();
+
+      // Fresh click after unlocking works again.
+      nextLookup = Promise.withResolvers<
+        Array<Record<string, unknown>> | undefined
+      >();
+      act(() => setLock(undefined));
+      act(() => container.querySelector('button')!.click());
+      await act(async () => {
+        nextLookup.resolve([
+          { id: 'ws-b', cwd: '/srv/b', workspaceGeneration: 'generation-b' },
+        ]);
+        await Promise.resolve();
+      });
+      expect(open).toHaveBeenCalledTimes(1);
+    },
+  );
 });
 
 describe('useOpenSubSessionInPanel', () => {
@@ -503,5 +765,52 @@ describe('useOpenSubSessionInPanel', () => {
       workspaceCwd: '/srv/c',
       label: 'Remote minimal',
     });
+  });
+
+  it('reports local success and forwards remote open options', () => {
+    const openRemote = vi.fn();
+    const openLocal = vi
+      .fn()
+      .mockReturnValueOnce(true)
+      .mockReturnValueOnce(false);
+    let openSubSession!: ReturnType<typeof useOpenSubSessionInPanel>;
+    function Capture() {
+      openSubSession = useOpenSubSessionInPanel(openRemote, openLocal);
+      return null;
+    }
+    mountReact(createElement(Capture));
+    const onOpened = vi.fn();
+    const isCurrent = vi.fn(() => true);
+    const local = {
+      sessionId: 'local-1',
+      workspaceCwd: '/ws/a',
+      label: 'Local child',
+    };
+    openSubSession(local, { onOpened, isCurrent });
+    expect(onOpened).toHaveBeenCalledTimes(1);
+    openSubSession(local, { onOpened, isCurrent });
+    expect(onOpened).toHaveBeenCalledTimes(1);
+
+    const remote = {
+      daemonLink: 'devbox',
+      sessionId: 'remote-1',
+      workspaceCwd: '/srv/b',
+      workspaceId: 'ws-b',
+      workspaceGeneration: 'gen-b',
+      label: 'Remote child',
+    };
+    openSubSession(remote, { onOpened, isCurrent });
+    expect(openRemote).toHaveBeenLastCalledWith(
+      {
+        daemonLink: 'devbox',
+        sessionId: 'remote-1',
+        workspaceCwd: '/srv/b',
+        workspaceId: 'ws-b',
+        workspaceGeneration: 'gen-b',
+        label: 'Remote child',
+      },
+      false,
+      { beforeOpen: onOpened, isCurrent },
+    );
   });
 });

@@ -161,6 +161,109 @@ describe('extensionsCommand', () => {
     });
   });
 
+  describe('list subcommand display name disambiguation', () => {
+    afterEach(async () => {
+      await setLanguageAsync('en');
+    });
+
+    it('appends manifest name when extensions share a localized displayName', async () => {
+      const sharedDisplayName = { en: 'Order Helper', zh: '订单助手' };
+      mockGetExtensions.mockReturnValue([
+        {
+          name: 'order-tools',
+          isActive: true,
+          config: {
+            name: 'order-tools',
+            version: '1.0.0',
+            _rawLocalizable: { displayName: sharedDisplayName },
+          },
+        },
+        {
+          name: 'another-order',
+          isActive: true,
+          config: {
+            name: 'another-order',
+            version: '1.0.0',
+            _rawLocalizable: { displayName: sharedDisplayName },
+          },
+        },
+      ]);
+      const list = extensionsCommand.subCommands!.find(
+        (command) => command.name === 'list',
+      )!;
+
+      await setLanguageAsync('en');
+      const enResult = await list.action!(mockContext, '');
+      expect(enResult).toMatchObject({
+        type: 'message',
+        content: expect.stringContaining(
+          '- [✓] **Order Helper** (order-tools)',
+        ),
+      });
+      expect(enResult).toMatchObject({
+        type: 'message',
+        content: expect.stringContaining(
+          '- [✓] **Order Helper** (another-order)',
+        ),
+      });
+
+      await setLanguageAsync('zh');
+      const zhResult = await list.action!(mockContext, '');
+      expect(zhResult).toMatchObject({
+        type: 'message',
+        content: expect.stringContaining('- [✓] **订单助手** (order-tools)'),
+      });
+      expect(zhResult).toMatchObject({
+        type: 'message',
+        content: expect.stringContaining('- [✓] **订单助手** (another-order)'),
+      });
+    });
+
+    it('omits manifest name suffix when displayName is absent or matches name, and preserves status, capabilities, and description', async () => {
+      mockGetExtensions.mockReturnValue([
+        {
+          name: 'plain-ext',
+          isActive: true,
+        },
+        {
+          name: 'same-label',
+          displayName: 'same-label',
+          isActive: false,
+        },
+        {
+          name: 'order-tools',
+          displayName: 'Order Helper',
+          config: {
+            name: 'order-tools',
+            version: '1.0.0',
+            description: 'Manages order workflows',
+          },
+          isActive: false,
+          mcpServers: { orders: {} },
+        },
+      ]);
+      const list = extensionsCommand.subCommands!.find(
+        (command) => command.name === 'list',
+      )!;
+      const result = await list.action!(mockContext, '');
+
+      expect(result).toMatchObject({
+        type: 'message',
+        content: expect.stringContaining('- [✓] **plain-ext**\n'),
+      });
+      expect(result).toMatchObject({
+        type: 'message',
+        content: expect.stringContaining('- [✗] **same-label**\n'),
+      });
+      expect(result).toMatchObject({
+        type: 'message',
+        content: expect.stringContaining(
+          '- [✗] **Order Helper** (order-tools) [1 MCP server]\n  Manages order workflows\n',
+        ),
+      });
+    });
+  });
+
   describe('list subcommand capability counts', () => {
     afterEach(async () => {
       await setLanguageAsync('en');
