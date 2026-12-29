@@ -15,8 +15,8 @@ if (process.platform !== 'linux' || !device || !inode || !qwenVersion) {
       await exchange(
         process.stdin,
         {
-          root: '/checkout',
-          reservation: { device, inode, socket: '/run/github.sock' },
+          root: '/tmp/checkout',
+          reservation: { device, inode, socket: '/tmp/github.sock' },
           signal: controller.signal,
           progress: (percent) => process.stderr.write(`${percent}\n`),
         },

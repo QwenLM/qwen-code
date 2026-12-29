@@ -171,7 +171,8 @@ public final class LinuxGitCloneSupervisor implements LocalGitCloneSupervisor {
 
     @Override
     public Domain reserve(Path root) {
-        if (root.startsWith(image) || root.startsWith(groups)) {
+        if (!root.isAbsolute() || root.getParent() == null || root.getParent().getParent() == null
+                || root.startsWith(image) || root.startsWith(groups)) {
             throw unavailable();
         }
         try {
@@ -213,8 +214,8 @@ public final class LinuxGitCloneSupervisor implements LocalGitCloneSupervisor {
             var builder = new ProcessBuilder(BWRAP.toString(), "--unshare-user", "--disable-userns", "--unshare-pid",
                     "--unshare-net", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup", "--die-with-parent",
                     "--new-session", "--cap-drop", "ALL", "--ro-bind", image.toString(), "/", "--dev", "/dev",
-                    "--proc", "/proc", "--tmpfs", "/tmp", "--chdir", "/", "--ro-bind", socket.toString(), "/run/github.sock",
-                    "--bind", target.root().toString(), "/checkout", "/usr/bin/node", "/opt/qwen/clone.mjs");
+                    "--proc", "/proc", "--tmpfs", "/tmp", "--chdir", "/", "--ro-bind", socket.toString(), "/tmp/github.sock",
+                    "--bind", target.root().toString(), "/tmp/checkout", "/usr/bin/node", "/opt/qwen/clone.mjs");
             builder.directory(Path.of("/").toFile());
             builder.environment().clear();
             builder.environment().put("PATH", "/usr/bin:/bin");
@@ -299,7 +300,10 @@ public final class LinuxGitCloneSupervisor implements LocalGitCloneSupervisor {
 
         private void sealEmptyGroup() throws IOException, InterruptedException {
             awaitEmpty(group, Duration.ofSeconds(2));
-            Files.delete(groups.resolve("qwen-runtime-" + group.resourceId()));
+            group.removeEmpty();
+            if (Files.exists(groups.resolve("qwen-runtime-" + group.resourceId()), LinkOption.NOFOLLOW_LINKS)) {
+                throw unavailable();
+            }
             sealed = true;
         }
 
@@ -312,6 +316,11 @@ public final class LinuxGitCloneSupervisor implements LocalGitCloneSupervisor {
         public synchronized void close() {
             consumed = true;
             if (!sealed) {
+                try {
+                    group.killAndWait(Duration.ofSeconds(2));
+                } catch (IOException ignored) {
+                    // An unsealed unit is never evidence of a stop.
+                }
                 group.removeEmpty();
             }
         }

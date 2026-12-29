@@ -148,26 +148,35 @@ export async function run(ctx: Context, input: Input): Promise<Output> {
     if ((await command('remote', 'get-url', '--all', 'origin')) !== input.url)
       throw new Error();
     const tunnel = await openTunnel(socket);
+    let branch: string;
     try {
+      // `followRemoteHEAD` needs git 2.48; the sandbox image ships 2.39.
+      const remote = await command(
+        '-c',
+        `http.proxy=${tunnel.proxy}`,
+        'ls-remote',
+        '--symref',
+        'origin',
+        'HEAD',
+      );
+      const symref = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(remote)?.[1];
+      if (!symref) throw new Error();
+      branch = symref;
+      await command('check-ref-format', '--branch', branch);
       await command(
         '-c',
         `http.proxy=${tunnel.proxy}`,
-        '-c',
-        'remote.origin.followRemoteHEAD=create',
         'fetch',
         '--no-auto-maintenance',
         '--no-recurse-submodules',
         'origin',
+        `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
       );
     } finally {
       tunnel.close();
     }
     progress(75);
-    const ref = await command('symbolic-ref', 'refs/remotes/origin/HEAD');
-    const prefix = 'refs/remotes/origin/';
-    if (!ref.startsWith(prefix)) throw new Error();
-    const branch = ref.slice(prefix.length);
-    await command('check-ref-format', '--branch', branch);
+    const ref = `refs/remotes/origin/${branch}`;
     const head = await command('rev-parse', '--verify', `${ref}^{commit}`);
     if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) throw new Error();
     const tree = await command('ls-tree', '-rz', head);
@@ -202,9 +211,7 @@ export async function run(ctx: Context, input: Input): Promise<Output> {
     progress(100);
     signal.throwIfAborted();
     return { operation: 'cloneStart', data: { v: 1, head } };
-  } catch (error) {
-    if (error instanceof Error && error.message === 'Clone stop unconfirmed')
-      throw error;
+  } catch {
     throw new Error(ctx.signal.aborted ? 'Clone cancelled' : 'Clone failed');
   }
 }

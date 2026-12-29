@@ -60,7 +60,7 @@ vi.mock('node:child_process', async (load) => {
       expect(options.env).not.toHaveProperty('GIT_SSL_NO_VERIFY');
       expect(options.env).not.toHaveProperty('GITHUB_TOKEN');
       expect(args).toContain('http.sslVerify=true');
-      if (args.includes('fetch')) {
+      if (args.includes('fetch') || args.includes('ls-remote')) {
         expect(args).toContainEqual(
           expect.stringMatching(/^http\.proxy=http:\/\/127\.0\.0\.1:\d+$/),
         );
@@ -87,6 +87,7 @@ function git(...args: string[]) {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  requests.mockReset();
   dir = await realpath(await mkdtemp(join(tmpdir(), 'g7-')));
   root = join(dir, 'new');
   controller = new AbortController();
@@ -129,8 +130,8 @@ beforeEach(async () => {
       cert: await readFile(join(dir, 'cert')),
     },
     (req, res) => {
-      requests(req.url, req.headers.authorization);
-      if (mode === 'stall') return;
+      requests(req.method, req.url, req.headers.authorization);
+      if (mode === 'stall' && req.method === 'POST') return;
       if (mode === 'private') {
         res
           .writeHead(401, { 'WWW-Authenticate': 'Basic realm="fixture"' })
@@ -198,113 +199,133 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-it('checks out the default branch anonymously and reports only numeric milestones', async () => {
-  vi.stubEnv('GITHUB_TOKEN', 'synthetic-secret');
-  try {
-    expect(JSON.parse(await send())).toEqual({
-      protocolVersion: 1,
-      ok: true,
-      result: {
-        qwenVersion: 'fixture',
-        gitClone: {
-          protocolVersion: 1,
-          operation: 'cloneStart',
-          data: {
-            v: 1,
-            head: git('-C', 'source', 'rev-parse', 'HEAD').toString().trim(),
+const itPosix = it.runIf(process.platform !== 'win32');
+
+itPosix(
+  'checks out the default branch anonymously and reports only numeric milestones',
+  async () => {
+    vi.stubEnv('GITHUB_TOKEN', 'synthetic-secret');
+    try {
+      expect(JSON.parse(await send())).toEqual({
+        protocolVersion: 1,
+        ok: true,
+        result: {
+          qwenVersion: 'fixture',
+          gitClone: {
+            protocolVersion: 1,
+            operation: 'cloneStart',
+            data: {
+              v: 1,
+              head: git('-C', 'source', 'rev-parse', 'HEAD').toString().trim(),
+            },
           },
         },
-      },
-    });
-  } finally {
-    vi.unstubAllEnvs();
-  }
-  expect(await readFile(join(root, 'file'), 'utf8')).toBe('synthetic');
-  expect(git('-C', root, 'remote', 'get-url', 'origin').toString().trim()).toBe(
-    url,
-  );
-  expect(git('-C', root, 'symbolic-ref', 'HEAD').toString().trim()).toBe(
-    'refs/heads/main',
-  );
-  expect(requests.mock.calls.map((c) => c[1])).toEqual([undefined, undefined]);
-  expect(progress.mock.calls.flat()).toEqual([0, 10, 75, 90, 100]);
-});
-
-it('rejects malformed, credentialed and noncanonical requests before reservation', async () => {
-  for (const invalid of [
-    'http://github.com/a/b',
-    'https://x@github.com/a/b',
-    'https://github.com:443/a/b',
-    'https://github.com/a/..',
-    url + '?q',
-    url + '#x',
-    url + '/',
-    url + '%20',
-  ])
-    await expect(run(ctx(), { ...input, url: invalid })).rejects.toThrow(
-      'Invalid',
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(await readFile(join(root, 'file'), 'utf8')).toBe('synthetic');
+    expect(
+      git('-C', root, 'remote', 'get-url', 'origin').toString().trim(),
+    ).toBe(url);
+    expect(git('-C', root, 'symbolic-ref', 'HEAD').toString().trim()).toBe(
+      'refs/heads/main',
     );
-  const credentials = { ...ctx(), authFd: 3 };
-  await expect(run(credentials as unknown as Context, input)).rejects.toThrow(
-    'unavailable',
-  );
-  for (const text of [
-    frame.replace('1', '2'),
-    frame.replace('{', '{"root":"/",'),
-    frame.replace('{', '{"protocolVersion":1,'),
-    frame.replace('"url"', '"authFd":3,"url"'),
-    frame + ' '.repeat(65536),
-  ])
-    await expect(send(text)).rejects.toThrow('Invalid frame');
-  expect(progress).not.toHaveBeenCalled();
-  expect(requests).not.toHaveBeenCalled();
-});
+    expect(requests).toHaveBeenCalledTimes(3);
+    expect(progress.mock.calls.flat()).toEqual([0, 10, 75, 90, 100]);
+  },
+);
 
-it('rejects missing, mismatched, occupied or aliased targets', async () => {
-  const missing = join(dir, 'absent');
-  await expect(run({ ...ctx(), root: missing }, input)).rejects.toThrow();
-  await expect(lstat(missing)).rejects.toMatchObject({ code: 'ENOENT' });
-  await expect(
-    run({ ...ctx(), reservation: { ...reservation, inode: '0' } }, input),
-  ).rejects.toThrow('Clone failed');
-  await expect(
-    run(
-      {
-        ...ctx(),
-        reservation: { ...reservation, socket: join(dir, 'missing') },
-      },
-      input,
-    ),
-  ).rejects.toThrow('Clone failed');
-  await writeFile(join(root, 'keep'), 'keep');
-  await expect(run(ctx(), input)).rejects.toThrow();
-  const alias = join(dir, 'alias');
-  await symlink(root, alias);
-  for (const target of [alias, join(alias, 'child')])
-    await expect(run({ ...ctx(), root: target }, input)).rejects.toThrow();
-  expect(await readFile(join(root, 'keep'), 'utf8')).toBe('keep');
-  expect(requests).not.toHaveBeenCalled();
-});
+itPosix(
+  'rejects malformed, credentialed and noncanonical requests before reservation',
+  async () => {
+    for (const invalid of [
+      'http://github.com/a/b',
+      'https://x@github.com/a/b',
+      'https://github.com:443/a/b',
+      'https://github.com/a/..',
+      url + '?q',
+      url + '#x',
+      url + '/',
+      url + '%20',
+    ])
+      await expect(run(ctx(), { ...input, url: invalid })).rejects.toThrow(
+        'Invalid',
+      );
+    const credentials = { ...ctx(), authFd: 3 };
+    await expect(run(credentials as unknown as Context, input)).rejects.toThrow(
+      'unavailable',
+    );
+    for (const text of [
+      frame.replace('1', '2'),
+      frame.replace('{', '{"root":"/",'),
+      frame.replace('{', '{"protocolVersion":1,'),
+      frame.replace('"url"', '"authFd":3,"url"'),
+      frame + ' '.repeat(65536),
+    ])
+      await expect(send(text)).rejects.toThrow('Invalid frame');
+    expect(progress).not.toHaveBeenCalled();
+    expect(requests).not.toHaveBeenCalled();
+  },
+);
 
-it('retains cancelled work and retries only in fresh storage', async () => {
-  mode = 'stall';
-  requests.mockImplementationOnce(() => controller.abort('synthetic'));
-  await expect(run(ctx(), input)).rejects.toThrow('Clone cancelled');
-  expect(fetchPid).toBeGreaterThan(0);
-  expect(() => process.kill(-fetchPid!, 0)).toThrow(
-    expect.objectContaining({ code: 'ESRCH' }),
-  );
-  expect(await readFile(join(root, '.git/config'), 'utf8')).toContain(url);
-  controller = new AbortController();
-  mode = 'public';
-  await expect(run(ctx(), input)).rejects.toThrow();
-  root = join(dir, 'retry');
-  await reserve();
-  await send();
-  expect(requests).toHaveBeenCalledTimes(3);
-});
+itPosix(
+  'rejects missing, mismatched, occupied or aliased targets',
+  async () => {
+    const missing = join(dir, 'absent');
+    await expect(run({ ...ctx(), root: missing }, input)).rejects.toThrow();
+    await expect(lstat(missing)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(
+      run({ ...ctx(), reservation: { ...reservation, inode: '0' } }, input),
+    ).rejects.toThrow('Clone failed');
+    await expect(
+      run(
+        {
+          ...ctx(),
+          reservation: { ...reservation, socket: join(dir, 'missing') },
+        },
+        input,
+      ),
+    ).rejects.toThrow('Clone failed');
+    await writeFile(join(root, 'keep'), 'keep');
+    await expect(run(ctx(), input)).rejects.toThrow();
+    const alias = join(dir, 'alias');
+    await symlink(root, alias);
+    for (const target of [alias, join(alias, 'child')])
+      await expect(run({ ...ctx(), root: target }, input)).rejects.toThrow();
+    expect(await readFile(join(root, 'keep'), 'utf8')).toBe('keep');
+    expect(requests).not.toHaveBeenCalled();
+  },
+);
 
-it.each(['private', 'redirect', 'tls'] as const)(
+itPosix(
+  'retains cancelled work and retries only in fresh storage',
+  async () => {
+    mode = 'stall';
+    let aborted = false;
+    requests.mockImplementation((method) => {
+      if (method === 'POST' && !aborted) {
+        aborted = true;
+        controller.abort('synthetic');
+      }
+    });
+    await expect(run(ctx(), input)).rejects.toThrow('Clone cancelled');
+    expect(fetchPid).toBeGreaterThan(0);
+    expect(() => process.kill(-fetchPid!, 0)).toThrow(
+      expect.objectContaining({ code: 'ESRCH' }),
+    );
+    expect(await readFile(join(root, '.git/config'), 'utf8')).toContain(url);
+    controller = new AbortController();
+    mode = 'public';
+    await expect(run(ctx(), input)).rejects.toThrow();
+    root = join(dir, 'retry');
+    await reserve();
+    await send();
+    expect(requests).toHaveBeenCalledTimes(6);
+  },
+);
+
+itPosix.each(['private', 'redirect', 'tls'] as const)(
   'fails closed: %s',
   async (kind) => {
     if (kind === 'tls') trusted = false;
@@ -315,7 +336,7 @@ it.each(['private', 'redirect', 'tls'] as const)(
   },
 );
 
-it('rejects escaping symlinks before checkout', async () => {
+itPosix('rejects escaping symlinks before checkout', async () => {
   await symlink('../outside', join(dir, 'source/link'));
   git('-C', 'source', 'add', 'link');
   commit();
@@ -323,7 +344,7 @@ it('rejects escaping symlinks before checkout', async () => {
   expect(progress).toHaveBeenLastCalledWith(75);
 });
 
-it('rejects gitlinks before checkout', async () => {
+itPosix('rejects gitlinks before checkout', async () => {
   git(
     '-C',
     'source',

@@ -36,7 +36,10 @@ export async function openTunnel(path: string) {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const addr = server.address();
-  if (!addr || typeof addr === 'string') throw new Error('Clone unavailable');
+  if (!addr || typeof addr === 'string') {
+    server.close();
+    throw new Error('Clone unavailable');
+  }
   return {
     proxy: `http://127.0.0.1:${addr.port}`,
     close() {
