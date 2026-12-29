@@ -290,7 +290,8 @@ const GCP_API_KEY_RE = /\bAIza[\w-]{35,}/g;
 const SLACK_TOKEN_RE = /\bxox[baprs]-[A-Za-z0-9-]{10,}/g;
 const AWS_QUERY_SIGNATURE_RE =
   /\b(X-Amz-(?:Signature|Credential|Security-Token)=)[^&\s"'<>]+/gi;
-const AZURE_QUERY_SIGNATURE_RE = /([?&]sig=)[^&\s"'<>}\]]+/gi;
+const AZURE_QUERY_SIGNATURE_RE =
+  /((?:[?&]|&amp;|&#0*38;?|&#x0*26;?|%26|\\{1,16}u0026|\\{1,16}x26|%3f|\\{1,16}u003f|\\{1,16}x3f)sig(?:=|%3d|\\{1,16}u003d|\\{1,16}x3d))(?:(?!%26)[^&\s"'<>}])+/gi;
 const JWT_TOKEN_RE =
   /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const GLUED_AFTER_REDACTED_QUOTE_RE =
@@ -384,9 +385,11 @@ function valueEndBefore(
 ): number {
   // Keep the closing escape itself; backslashes ahead of it belong to the
   // value and must not survive redaction.
+  const closingBodyLength =
+    closingToken.end - closingToken.start - closingToken.run;
   return Math.max(
     closingToken.start,
-    closingToken.end - (open.run + (open.unicode ? 5 : 1)),
+    closingToken.end - (open.run + closingBodyLength),
   );
 }
 
@@ -494,43 +497,18 @@ function collectEscapedQuoteTokens(line: string): EscapedQuoteToken[] {
       index += 1;
       continue;
     }
-    const escape = line.slice(index, index + 6).toLowerCase();
-    let escapeLen = 0;
-    let quoteChar = '';
-    if (escape.startsWith('u0022')) {
-      escapeLen = 5;
-      quoteChar = '"';
-    } else if (escape.startsWith('u0027')) {
-      escapeLen = 5;
-      quoteChar = "'";
-    } else if (escape.startsWith('x22')) {
-      escapeLen = 3;
-      quoteChar = '"';
-    } else if (escape.startsWith('x27')) {
-      escapeLen = 3;
-      quoteChar = "'";
-    } else if (escape.startsWith('u{22}')) {
-      escapeLen = 5;
-      quoteChar = '"';
-    } else if (escape.startsWith('u{27}')) {
-      escapeLen = 5;
-      quoteChar = "'";
-    } else if (escape.startsWith('x{22}')) {
-      escapeLen = 5;
-      quoteChar = '"';
-    } else if (escape.startsWith('x{27}')) {
-      escapeLen = 5;
-      quoteChar = "'";
-    }
-    if (quoteChar) {
+    const escapeMatch = /^(?:u002[27]|x2[27]|u\{0*2[27]\}|x\{0*2[27]\})/i.exec(
+      line.slice(index, index + 16),
+    );
+    if (escapeMatch) {
       tokens.push({
         start,
-        end: index + escapeLen,
+        end: index + escapeMatch[0].length,
         run,
         unicode: true,
-        char: quoteChar,
+        char: /22\}?$/.test(escapeMatch[0]) ? '"' : "'",
       });
-      index += escapeLen;
+      index += escapeMatch[0].length;
     }
   }
   return tokens;
@@ -930,7 +908,8 @@ function redactEscapedJsonPairs(line: string): string {
   return out ? out + line.slice(cursor) : line;
 }
 
-const COOKIE_ESCAPED_QUOTE_TOKEN_RE = /\\["']|\\u002[27]/i;
+const COOKIE_ESCAPED_QUOTE_TOKEN_RE =
+  /\\["']|\\u002[27]|\\x2[27]|\\u\{0*2[27]\}|\\x\{0*2[27]\}/i;
 
 function countPrecedingBackslashes(line: string, index: number): number {
   let count = 0;
@@ -1446,6 +1425,41 @@ const COOKIE_HEADER_PREFIX_RE = new RegExp(
   `((?:(?<![A-Za-z0-9])|(?<=\\\\u002[27])|(?<=\\\\n)|(?<=\\\\r)|(?<=\\\\t))(?:set-)?cookie${AUTH_WS_OR_EMPTY_SRC}(?:\\\\*:|\\\\+u003a|\\\\+U0{6}3a|\\\\+N\\{U\\+0*3a\\}|\\\\+x3a|\\\\+0?72|%3a|\\\\+u\\{0{0,8}3a\\}|\\\\+x\\{0{0,8}3a\\}|&#0*58;?|&#x0*3a;?|&colon;?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:(?:${AUTH_WS_TOKEN_SRC})+(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*)*(?:3a|${AUTH_WS_OR_EMPTY_SRC}(?::|\\\\+u003a|\\\\+U0{6}3a|\\\\+N\\{U\\+0*3a\\}|\\\\+x3a|\\\\+0?72|\\\\+u\\{0{0,8}3a\\}|\\\\+x\\{0{0,8}3a\\}|&#0*58;?|&#x0*3a;?|&colon;?)))${AUTH_WS_OR_EMPTY_SRC})`,
   'gi',
 );
+
+const ESCAPED_COOKIE_QUOTED_PREFIX_RE =
+  /(?:set-)?cookie[ \t]*(?:[:=]|\\+u003a|\\+x3a|%3a)[ \t]*(?=\\+)/gi;
+
+function redactEscapedQuotedCookieHeaders(line: string): string {
+  if (!/(?:set-)?cookie/i.test(line) || !line.includes('\\')) return line;
+  ESCAPED_COOKIE_QUOTED_PREFIX_RE.lastIndex = 0;
+  let match = ESCAPED_COOKIE_QUOTED_PREFIX_RE.exec(line);
+  if (!match) return line;
+  const tokens = collectEscapedQuoteTokens(line);
+  let out = '';
+  let cursor = 0;
+  let changed = false;
+  while (match) {
+    const valueStart = ESCAPED_COOKIE_QUOTED_PREFIX_RE.lastIndex;
+    if (match.index < cursor) {
+      match = ESCAPED_COOKIE_QUOTED_PREFIX_RE.exec(line);
+      continue;
+    }
+    const tokenIndex = firstEscapedTokenAtOrAfter(tokens, valueStart);
+    const open = tokens[tokenIndex];
+    if (!open || open.start !== valueStart) {
+      match = ESCAPED_COOKIE_QUOTED_PREFIX_RE.exec(line);
+      continue;
+    }
+    const closeIndex = findClosingEscapedToken(tokens, tokenIndex);
+    const close = closeIndex >= 0 ? tokens[closeIndex] : undefined;
+    out += line.slice(cursor, match.index) + match[0] + '[REDACTED]';
+    cursor = close ? close.end : line.length;
+    changed = true;
+    ESCAPED_COOKIE_QUOTED_PREFIX_RE.lastIndex = cursor;
+    match = ESCAPED_COOKIE_QUOTED_PREFIX_RE.exec(line);
+  }
+  return changed ? out + line.slice(cursor) : line;
+}
 
 function redactEscapedCookieHeaders(line: string): string {
   let out = '';
@@ -1980,12 +1994,13 @@ function redactAuthorizationQuotedValues(line: string): string {
         quoteChar = line[j]!;
         j += 1;
       } else {
-        const escapeMatch = /^(?:u002[27]|x2[27]|u\{2[27]\}|x\{2[27]\})/i.exec(
-          line.slice(j, j + 6),
-        );
+        const escapeMatch =
+          /^(?:u002[27]|x2[27]|u\{0*2[27]\}|x\{0*2[27]\})/i.exec(
+            line.slice(j, j + 16),
+          );
         if (escapeMatch) {
           unicode = true;
-          quoteChar = /22/.test(escapeMatch[0]) ? '"' : "'";
+          quoteChar = /22\}?$/.test(escapeMatch[0]) ? '"' : "'";
           j += escapeMatch[0].length;
         }
       }
@@ -2244,18 +2259,57 @@ interface PlainQuoteSpan {
   close: number;
 }
 
+interface TailScanContext {
+  line: string;
+  nextWhitespace: Int32Array | null;
+  safeTailMemo: Map<number, boolean>;
+}
+
+let activeTailScanContext: TailScanContext | null = null;
+
+function resetTailScanContext(line: string): void {
+  activeTailScanContext = {
+    line,
+    nextWhitespace: null,
+    safeTailMemo: new Map(),
+  };
+}
+
+function nextWhitespaceIndex(line: string, index: number): number {
+  if (index >= line.length) return line.length;
+  if (activeTailScanContext === null || activeTailScanContext.line !== line) {
+    resetTailScanContext(line);
+  }
+  const context = activeTailScanContext!;
+  if (context.nextWhitespace === null) {
+    const next = new Int32Array(line.length + 1);
+    let nextWs = line.length;
+    for (let i = line.length - 1; i >= 0; i -= 1) {
+      if (/\s/.test(line[i]!)) nextWs = i;
+      next[i] = nextWs;
+    }
+    next[line.length] = line.length;
+    context.nextWhitespace = next;
+  }
+  return context.nextWhitespace[index]!;
+}
+
 function isSafeFieldTail(
   line: string,
   index: number,
   memo?: Map<number, boolean>,
 ): boolean {
+  if (activeTailScanContext === null || activeTailScanContext.line !== line) {
+    resetTailScanContext(line);
+  }
+  const effectiveMemo = memo ?? activeTailScanContext!.safeTailMemo;
   let i = index;
   const visited: number[] = [];
   let result = true;
   for (;;) {
     while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
-    if (memo && memo.has(i)) {
-      result = memo.get(i)!;
+    if (effectiveMemo.has(i)) {
+      result = effectiveMemo.get(i)!;
       break;
     }
     if (i >= line.length) {
@@ -2297,16 +2351,14 @@ function isSafeFieldTail(
       }
     } else {
       const valueStart = i;
-      while (i < line.length && !/\s/.test(line[i]!)) i += 1;
+      i = nextWhitespaceIndex(line, i);
       if (i === valueStart) {
         result = false;
         break;
       }
     }
   }
-  if (memo) {
-    for (const position of visited) memo.set(position, result);
-  }
+  for (const position of visited) effectiveMemo.set(position, result);
   return result;
 }
 
@@ -3245,11 +3297,14 @@ function redactStandaloneBearerQuotedCredentials(line: string): string {
 }
 
 function redactSingleLogLine(line: string): string {
+  resetTailScanContext(line);
   const withAuth = redactAuthorizationQuotedValues(
     redactAuthEscapedJsonSiblingValues(
       redactAuthorizationHeaderQuotedValue(
         redactEntityQuotedAuthorizationValues(
-          redactEscapedCookieHeaders(redactEscapedJsonPairs(line))
+          redactEscapedCookieHeaders(
+            redactEscapedQuotedCookieHeaders(redactEscapedJsonPairs(line)),
+          )
             .replace(BEARER_OR_BASIC_RE, '$1 [REDACTED]')
             .replace(
               URL_USERINFO_RE,

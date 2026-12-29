@@ -86,3 +86,5 @@
 - 全仓构建、typecheck、Prettier、Oxlint/ESLint，以及隔离真实 `qwen serve` + Chromium 桌面/移动（`390px`）端到端验证。
 
 第九十八轮脱敏类别：Azure SAS URL 查询签名（`?…&sig=…`）与普通 authorization 的 `\x{22}`/`\x{27}` 花括号十六进制引号拼写按 fail-closed 处理，`&sr=b` 等尾随查询参数保持完整。
+
+第九十九轮脱敏类别：Azure SAS `sig` 同时覆盖转义/编码分隔符（`&amp;`、`&#38;`、`%26`、`\u0026`、整段百分号编码 URL、首参 `?sig=`）并对 `[REDACTED]` 保持幂等；零填充花括号十六进制引号 token（`\x{0022}`、`\u{0022}`）与冒号形 cookie/set-cookie 转义引号值按 fail-closed 处理；转义值尾部判定改用每行预计算的下一空白索引与记忆缓存，使重复的 `password=\x{22}` / `\"` / `\x22` / `\u{22}` opener 保持线性耗时。

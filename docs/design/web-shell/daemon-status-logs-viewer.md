@@ -86,3 +86,5 @@ Non-sensitive fields such as `tokens=1500`, `max_tokens=4096`, `maxTokens=4096`,
 - Full workspace build, typecheck, Prettier, Oxlint/ESLint, and real isolated `qwen serve` + Chromium desktop/mobile (`390px`) end-to-end check.
 
 Round-98 redaction classes: Azure SAS URL query signatures (`?…&sig=…`) and plain-authorization `\x{22}`/`\x{27}` brace-hex quote spellings fail closed while trailing query parameters such as `&sr=b` stay intact.
+
+Round-99 redaction classes: Azure SAS `sig` is also redacted with escaped/encoded separators (`&amp;`, `&#38;`, `%26`, `\u0026`, percent-encoded URLs, first-parameter `?sig=`) and is idempotent on `[REDACTED]`; zero-padded brace-hex quote tokens (`\x{0022}`, `\u{0022}`) and colon-form cookie/set-cookie escaped-quote values fail closed; escaped-value tail checks use a per-line next-whitespace index plus memo so repeated `password=\x{22}` / `\"` / `\x22` / `\u{22}` openers stay linear-time.

@@ -916,4 +916,56 @@ describe('daemon log redaction separator rounds', () => {
       String.raw`{\x{22}password\x{22}:\x{22}[REDACTED]\x{22}}`,
     );
   });
+
+  it('redacts round-99 Azure SAS variants, zero-padded brace hex, and cookie colon escapes', () => {
+    const redacted = redactDaemonLogText(
+      [
+        'https://acct.blob.core.windows.net/c?sv=1&amp;sig=ZqAmpSigSecret&amp;sr=b',
+        'https://acct.blob.core.windows.net/c?sv=1&#38;sig=ZqEntityAmpSigSecret&#38;sr=b',
+        'https://acct.blob.core.windows.net/c?sv=1%26sig=ZqPctAmpSigSecret%26sr=b',
+        String.raw`https://acct.blob.core.windows.net/c?sv=1\u0026sig=ZqUniAmpSigSecret\u0026sr=b`,
+        'GET /redirect?url=https%3A%2F%2Facct.blob.core.windows.net%2Fc%3Fsv%3D1%26sig%3DZqEncodedSigSecret%26sr%3Db',
+        'https://acct.blob.core.windows.net/c?sig=ZqFirstSigSecret&sr=b',
+        String.raw`authorization: \x{0022}user=admin ZqZeroPadDqSecret\x{0022}`,
+        String.raw`authorization: \u{0022}user=admin ZqZeroPadUDqSecret\u{0022}`,
+        String.raw`{\x{0022}password\x{0022}:\x{0022}ZqZeroPadJsonSecret\x{0022}}`,
+        String.raw`cookie: \x{22}a=1 ZqCookieColonBraceSecret\x{22}`,
+        String.raw`cookie: \x22a=1 ZqCookieColonHexSecret\x22`,
+        String.raw`set-cookie: \x22a=1 ZqSetCookieColonHexSecret\x22 status=200`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'ZqAmpSigSecret',
+      'ZqEntityAmpSigSecret',
+      'ZqPctAmpSigSecret',
+      'ZqUniAmpSigSecret',
+      'ZqEncodedSigSecret',
+      'ZqFirstSigSecret',
+      'ZqZeroPadDqSecret',
+      'ZqZeroPadUDqSecret',
+      'ZqZeroPadJsonSecret',
+      'ZqCookieColonBraceSecret',
+      'ZqCookieColonHexSecret',
+      'ZqSetCookieColonHexSecret',
+    ]) {
+      expect(redacted).not.toContain(secret);
+    }
+    expect(redacted).toContain('sv=1&amp;sig=[REDACTED]&amp;sr=b');
+    expect(redacted).toContain('c%3Fsv%3D1%26sig%3D[REDACTED]%26sr%3Db');
+    expect(redacted).toContain(
+      'https://acct.blob.core.windows.net/c?sig=[REDACTED]&sr=b',
+    );
+    expect(redacted).toContain(
+      String.raw`{\x{0022}password\x{0022}:\x{0022}[REDACTED]\x{0022}}`,
+    );
+    expect(redacted).toContain('cookie: [REDACTED]');
+    expect(redacted).toContain('set-cookie: [REDACTED] status=200');
+    const azureUrl =
+      'https://acct.blob.core.windows.net/c?sv=2020-08-04&sig=ZqIdempotentSig&sr=b';
+    const once = redactDaemonLogText(azureUrl);
+    expect(once).toBe(
+      'https://acct.blob.core.windows.net/c?sv=2020-08-04&sig=[REDACTED]&sr=b',
+    );
+    expect(redactDaemonLogText(once)).toBe(once);
+  });
 });
