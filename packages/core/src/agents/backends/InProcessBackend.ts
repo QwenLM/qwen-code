@@ -14,14 +14,18 @@
 import path from 'node:path';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import {
-  type ApprovalMode,
   deriveAgentConfig,
-  deriveApprovalModeConfig,
   installSessionWorkflowRevisionWriteThrough,
-  matchesAnyServerPattern,
-  type Config,
+} from '../../config/config-derive.js';
+import {
+  deriveApprovalModeConfig,
   type DerivedApprovalModeConfigHooks,
-  type MCPServerConfig,
+} from '../../config/config-approval-mode.js';
+import { matchesAnyServerPattern } from '../../config/mcp-server-config.js';
+import type {
+  ApprovalMode,
+  Config,
+  MCPServerConfig,
 } from '../../config/config.js';
 import { exposeAgentMcpServers } from '../../config/config-agent-mcp.js';
 import { Storage } from '../../config/storage.js';
