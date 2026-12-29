@@ -884,7 +884,6 @@ const EN: Messages = {
   'gitWorktrees.unavailable': 'Git is not available for this workspace',
   'gitWorktrees.empty': 'No worktrees',
   'gitWorktrees.noMatches': 'No worktrees match',
-  'gitWorktrees.filter': 'Filter by path or branch',
   'gitWorktrees.newSession': 'New worktree session…',
   'gitWorktrees.main': 'main',
   'gitWorktrees.current': 'this workspace',
