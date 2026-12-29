@@ -119,8 +119,10 @@
 :global([data-web-shell-home-column])
   :global([data-web-shell-unified-footer])
   .groupSidebar {
-  gap: 4px;
+  flex: none;
+  gap: 3px;
   padding-inline: 4px;
+  scroll-padding-inline: 4px;
   overflow-x: auto;
   scrollbar-width: none;
 }

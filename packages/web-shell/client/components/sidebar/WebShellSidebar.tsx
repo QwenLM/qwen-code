@@ -11708,6 +11708,14 @@ export function WebShellSidebar({
             <div
               className={styles.sessionReadings}
               data-web-shell-unified-footer
+              onFocus={({ target }) => {
+                if (target.matches(':focus-visible')) {
+                  target.scrollIntoView({
+                    block: 'nearest',
+                    inline: 'nearest',
+                  });
+                }
+              }}
             >
               {waterline}
             </div>

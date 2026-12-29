@@ -4947,12 +4947,28 @@ button.livePendingSession:hover {
   padding-bottom: 0;
 }
 
+.homeColumn:has(> .sessionReadings) {
+  overflow-y: auto;
+}
+
+.body:has(+ .sessionReadings) {
+  /* Leave a session below the sticky workspace header and above the end gap. */
+  flex: 1 0 calc(2 * var(--sidebar-touch-target-lg) + 12px);
+  scroll-padding-block-start: var(--sidebar-touch-target-lg);
+}
+
 .sessionReadings {
   flex: none;
   display: flex;
   flex-direction: column;
   gap: 4px;
   margin-inline: -12px;
+}
+
+.sessionReadings:has(> :nth-child(2)) {
+  flex-shrink: 1;
+  min-height: var(--sidebar-touch-target-lg);
+  overflow-y: auto;
 }
 
 .railLayout .homeColumn:has(> .selectionActions) {

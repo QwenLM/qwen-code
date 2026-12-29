@@ -242,14 +242,11 @@ test('the hovered rail summary follows pressure changes without moving the point
   }
 });
 
-test('all three Japanese readings fit the narrow expanded sidebar', async ({
-  page,
-  baseURL,
-}) => {
-  await installMockDaemon(page, pinnedReadingsScenario(), { baseURL });
+function resourceReport() {
   const report = baseReport();
   const gib = 1024 ** 3;
-  Object.assign(report.runtime, {
+  const runtime = {
+    ...report.runtime,
     hostMemory: {
       enabled: true,
       level: 'ok',
@@ -272,9 +269,17 @@ test('all three Japanese readings fit the narrow expanded sidebar', async ({
         minFreeRatio: 0.25,
       },
     },
-  });
+  };
+  return { ...report, runtime };
+}
+
+test('all three Japanese readings fit the narrow expanded sidebar', async ({
+  page,
+  baseURL,
+}) => {
+  await installMockDaemon(page, pinnedReadingsScenario(), { baseURL });
   await page.route('**/daemon/status*', (route) =>
-    route.fulfill({ json: report }),
+    route.fulfill({ json: resourceReport() }),
   );
   await page.addInitScript(() =>
     localStorage.setItem('qwen-code-web-shell-sidebar-width', '276'),
@@ -305,36 +310,11 @@ test('all three Japanese readings fit the narrow expanded sidebar', async ({
 test('three Japanese readings stay untruncated at extra-large care text', async ({
   page,
   baseURL,
+  browserName,
 }) => {
   await installMockDaemon(page, pinnedReadingsScenario(), { baseURL });
-  const report = baseReport();
-  const gib = 1024 ** 3;
-  Object.assign(report.runtime, {
-    hostMemory: {
-      enabled: true,
-      level: 'ok',
-      scope: 'host',
-      source: 'meminfo',
-      usedBytes: 32 * gib,
-      availableBytes: 32 * gib,
-      totalBytes: 64 * gib,
-      usedRatio: 0.5,
-      sampledAtMs: 1000,
-    },
-    diskSpace: {
-      enabled: true,
-      level: 'ok',
-      sampledAtMs: 1000,
-      mounts: [],
-      headroom: {
-        minFreeBytes: 250 * gib,
-        minFreeTotalBytes: 1000 * gib,
-        minFreeRatio: 0.25,
-      },
-    },
-  });
   await page.route('**/daemon/status*', (route) =>
-    route.fulfill({ json: report }),
+    route.fulfill({ json: resourceReport() }),
   );
   await page.addInitScript(() => {
     localStorage.setItem('qwen-code-web-shell-sidebar-width', '276');
@@ -353,6 +333,15 @@ test('three Japanese readings stay untruncated at extra-large care text', async 
   expect(await group.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
     true,
   );
+  const tab =
+    browserName === 'webkit' && process.platform === 'darwin'
+      ? 'Alt+Tab'
+      : 'Tab';
+  await pills.first().focus();
+  await page.keyboard.press(tab);
+  await page.keyboard.press(tab);
+  await expect(pills.last()).toBeFocused();
+  await expect(pills.last()).toBeInViewport({ ratio: 1 });
   expect(
     await pills.evaluateAll((buttons) =>
       buttons.every(
@@ -364,6 +353,51 @@ test('three Japanese readings stay untruncated at extra-large care text', async 
       ),
     ),
   ).toBe(true);
+});
+
+test('short expanded sidebar keeps sessions and stacked alerts reachable', async ({
+  page,
+  baseURL,
+}) => {
+  const scenario = pinnedReadingsScenario();
+  scenario.settings.fastModelDiagnostic = {
+    state: 'invalid',
+    issue: 'model_not_found',
+  };
+  await installMockDaemon(page, scenario, { baseURL });
+  const report = resourceReport();
+  report.runtime.loadAdmission.overloaded = true;
+  report.runtime.hostMemory.level = 'critical';
+  report.runtime.diskSpace.level = 'critical';
+  await page.route('**/daemon/status*', (route) =>
+    route.fulfill({ json: report }),
+  );
+  await page.setViewportSize({ width: 1280, height: 320 });
+  await page.addInitScript(() =>
+    localStorage.setItem('qwen-code-web-shell-care-mode', 'true'),
+  );
+  await page.goto('/?language=en');
+  const dock = page.locator('[data-web-shell-unified-footer]');
+  await expect(dock.locator(':scope > button')).toHaveCount(4);
+  const readings = dock.locator('[data-daemon-resource-pills]');
+  await expect(readings).toBeInViewport({ ratio: 1 });
+  await dock.locator('[data-web-shell-overload-strip]').hover();
+  const lastAlert = dock.locator('[data-web-shell-fast-model-strip]');
+  for (const [delta, target] of [
+    [500, lastAlert],
+    [-500, readings],
+  ] as const) {
+    // Firefox caps each wheel event at less than one scrollport.
+    await page.mouse.wheel(0, delta);
+    await page.mouse.wheel(0, delta);
+    await expect(target).toBeInViewport({ ratio: 1 });
+  }
+
+  const sessions = page.locator('[data-web-shell-sidebar-body]');
+  await sessions.hover();
+  await page.mouse.wheel(0, 500);
+  await sessions.getByText('Previous Session', { exact: true }).click();
+  await expect(page).toHaveURL(/\/session\/previous-session/);
 });
 
 test('short collapsed rail keeps warnings visible before the pinned readings', async ({
