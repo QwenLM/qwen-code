@@ -535,8 +535,12 @@ export function getToolDescription(
   workspaceCwd?: string,
 ): string {
   if (isSkillToolName(tool.toolName)) {
-    const skillName = getStringArg(tool.args, 'skill');
-    if (skillName) return truncateText(skillName, MAX_DESCRIPTION_LENGTH);
+    const name = tool.args?.skill;
+    return typeof name === 'string' &&
+      /^[\p{L}\p{N}_-][\p{L}\p{N}_.:-]{0,127}$/u.test(name) &&
+      !/^(?:sk-|gh[pousr]_|github_pat_)/i.test(name)
+      ? name
+      : '';
   }
   if (tool.toolName === GENERATED_UI_TOOL_NAME) {
     // The card title says what the view shows; the tool title only repeats
@@ -736,6 +740,14 @@ export function getToolSummaryDescription(
   tool: ACPToolCall,
   workspaceCwd?: string,
 ): string {
+  if (isSkillToolName(tool.toolName)) {
+    return [
+      truncateText(getToolDescription(tool), 48),
+      getToolResultSummary(tool),
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
   if (!isShellToolName(tool.toolName)) {
     return getToolDescription(tool, workspaceCwd);
   }
@@ -790,7 +802,34 @@ export function getAdvisorDisplayText(tool: ACPToolCall): string | null {
   return extractRawOutputText(tool.rawOutput) ?? extractText(tool);
 }
 
+// ACP sends resultDisplay as rawOutput. History content can instead contain
+// model-only instructions, so never use it as a fallback for Skill.
+function skillDisplay(tool: ACPToolCall): string {
+  const text = tool.rawOutput;
+  if (
+    tool.status !== 'completed' ||
+    tool.wasCancelled ||
+    typeof text !== 'string' ||
+    text.length > 1024 ||
+    !/^[\p{L}\p{M}\p{N} .,，。、！？()（）!?-]+$/u.test(text) ||
+    /password|secret|token|bearer|api[ -]?key|sk-|skill\.md|[a-z0-9]{32}/i.test(
+      text,
+    )
+  )
+    return '';
+  for (const value of [tool.args?.args, tool.args?.query]) {
+    if (
+      typeof value === 'string' &&
+      value.trim() &&
+      text.includes(value.trim())
+    )
+      return '';
+  }
+  return truncateText(text.trim(), 64);
+}
+
 export function getToolResultSummary(tool: ACPToolCall): string {
+  if (isSkillToolName(tool.toolName)) return skillDisplay(tool);
   if (tool.status !== 'completed' && tool.status !== 'failed') return '';
 
   const name = tool.toolName.toLowerCase();
