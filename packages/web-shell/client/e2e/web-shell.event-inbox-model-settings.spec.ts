@@ -84,6 +84,7 @@ async function setupInbox(
 
   let revision = 1;
   let patches = 0;
+  let failCases = failCasesAfterSave;
   let saved = structuredClone(baseSettings);
   let patchFinished!: () => void;
   const patchDone = new Promise<void>((resolve) => {
@@ -143,7 +144,7 @@ async function setupInbox(
       });
     }
     if (sub === '/cases' && method === 'GET') {
-      if (failCasesAfterSave && patches > 0) {
+      if (failCases && patches > 0) {
         return route.fulfill({ status: 503, json: {} });
       }
       return route.fulfill({ json: { items: [] } });
@@ -156,6 +157,9 @@ async function setupInbox(
   return {
     patchCount: () => patches,
     patchDone,
+    setFailCases: (value: boolean) => {
+      failCases = value;
+    },
   };
 }
 
@@ -200,6 +204,7 @@ for (const viewport of [
 ]) {
   test(`Model settings keyboard focus stays clear of the action bar at ${viewport.width}x${viewport.height} @smoke`, async ({
     page,
+    browserName,
   }, testInfo) => {
     await setupInbox(page, testInfo, viewport);
     await openModelSettings(page);
@@ -208,9 +213,11 @@ for (const viewport of [
     await expect(actions).toBeVisible();
 
     await page.getByLabel('Mode', { exact: true }).focus();
-    const visited: string[] = [];
+    const advance = browserName === 'webkit' ? 'Alt+Tab' : 'Tab';
+    const focusedButtons: string[] = [];
+    let reachedActions = false;
     for (let step = 0; step < 100; step += 1) {
-      await page.keyboard.press('Tab');
+      await page.keyboard.press(advance);
       const focus = await page.evaluate(() => {
         const active = document.activeElement as HTMLElement | null;
         if (!active) return null;
@@ -229,9 +236,12 @@ for (const viewport of [
         );
         return {
           label:
-            active.getAttribute('aria-label') ||
-            active.textContent?.trim() ||
-            active.tagName,
+            active === document.body
+              ? 'BODY'
+              : active.getAttribute('aria-label') ||
+                active.textContent?.trim() ||
+                active.tagName,
+          tag: active.tagName,
           inActions: actionsElement.contains(active),
           inPanel: panel.contains(active),
           rect: {
@@ -262,20 +272,24 @@ for (const viewport of [
       });
       expect(focus).not.toBeNull();
       if (!focus) break;
-      visited.push(focus.label);
       if (focus.inActions) {
         expect(focus.hitSelf).toBe(true);
         expect(focus.visible).toBe(true);
+        reachedActions = true;
         break;
       }
       if (focus.inPanel) {
         expect(focus.intersectsActions, JSON.stringify(focus)).toBe(false);
         expect(focus.hitSelf, JSON.stringify(focus)).toBe(true);
         expect(focus.visible, JSON.stringify(focus)).toBe(true);
+        if (focus.tag === 'BUTTON') focusedButtons.push(focus.label);
+      } else if (focus.label === 'BODY') {
+        break;
       }
     }
-    expect(visited.join(' | ')).toContain('Add knowledge');
-    expect(visited.join(' | ')).toContain('Add policy');
+    expect(reachedActions).toBe(true);
+    expect(focusedButtons).toContain('Add knowledge');
+    expect(focusedButtons).toContain('Add policy');
     expect(
       await scroll.evaluate((element) => element.scrollTop),
     ).toBeGreaterThan(0);
@@ -455,5 +469,64 @@ test('Model settings keeps its save confirmation when refresh fails and clears i
     0,
   );
   expect(await scroll.evaluate((element) => element.scrollTop)).toBe(scrollTop);
+  expect(patchCount()).toBe(1);
+});
+
+test('Model settings shows one decision list retry across an off to assist save @smoke', async ({
+  page,
+}, testInfo) => {
+  const { patchCount, setFailCases } = await setupInbox(page, testInfo, {
+    width: 390,
+    height: 844,
+    failCasesAfterSave: true,
+  });
+  await page.goto('/event-inbox');
+  await page.getByTestId('event-inbox-workbench').waitFor({
+    state: 'visible',
+  });
+  await page.getByRole('button', { name: 'Inbox Agent', exact: true }).click();
+  const header = page.getByTestId('inbox-scheduler-header');
+  await expect(header).toBeVisible();
+  await header.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(
+    page.getByTestId('inbox-scheduler-settings-panel'),
+  ).toBeVisible();
+  await page.getByLabel('Mode', { exact: true }).selectOption('assist');
+  await page
+    .getByLabel('Decision model', { exact: true })
+    .selectOption('model1');
+  const patched = page.waitForResponse(
+    (response) =>
+      response.url().endsWith('/daemon/inbox/agent/settings') &&
+      response.request().method() === 'PATCH' &&
+      response.status() === 200,
+  );
+  await page
+    .getByRole('button', { name: 'Save settings', exact: true })
+    .click();
+  await patched;
+  await expect(page.getByTestId('event-inbox-scheduler-retry')).toBeVisible();
+  await expect(
+    page.getByTestId('event-inbox-scheduler-list-retry'),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole('button', { name: 'Retry', exact: true }),
+  ).toHaveCount(1);
+  await expect(
+    page.getByText("Couldn't load decisions.", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText('Request failed', { exact: false })).toHaveCount(
+    0,
+  );
+  setFailCases(false);
+  await page.getByTestId('event-inbox-scheduler-retry').click();
+  await expect(page.getByTestId('event-inbox-scheduler-retry')).toHaveCount(0);
+  await expect(
+    page.getByTestId('event-inbox-scheduler-list-retry'),
+  ).toHaveCount(0);
+  await expect(
+    page.getByText("Couldn't load decisions.", { exact: true }),
+  ).toHaveCount(0);
+  await expect(page.getByText('No cases in this view')).toBeVisible();
   expect(patchCount()).toBe(1);
 });

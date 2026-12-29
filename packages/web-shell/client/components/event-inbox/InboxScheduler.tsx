@@ -108,6 +108,7 @@ const buckets = {
 export type Bucket = keyof typeof buckets;
 type Filter = Bucket | DaemonInboxCase['state'];
 type SchedulerTab = 'cases' | 'settings' | 'learning';
+type ListError = 'decision-list' | 'request';
 
 async function readPage(
   client: DaemonClient,
@@ -334,7 +335,7 @@ export function InboxScheduler({
     value: DaemonInboxAgentPreview;
   }>();
   const [notice, setNotice] = useState('');
-  const [listError, setListError] = useState(false);
+  const [listError, setListError] = useState<ListError | null>(null);
   const preferenceSettings = useMemo(() => {
     const viewSettings = view?.settings;
     const viewWorkspaceIds = view?.workspaceIds;
@@ -427,6 +428,13 @@ export function InboxScheduler({
     snapshotUnavailable &&
     decisions?.reason !== undefined &&
     decisions.reason !== 'failed';
+  const snapshotOwnsDecisionList =
+    onSnapshotView &&
+    decisions !== undefined &&
+    (decisions.available || decisions.reason === 'failed');
+  const showListError =
+    listError !== null &&
+    (listError === 'request' || !snapshotOwnsDecisionList);
   const hasListResult = useSnapshotDecisions || page !== undefined;
   const wakeItem = useMemo(() => {
     if (!item) return undefined;
@@ -540,6 +548,16 @@ export function InboxScheduler({
   }, [entry, open, tab, notice, busy, view?.revision]);
 
   useEffect(() => {
+    if (
+      listError === 'decision-list' &&
+      onSnapshotView &&
+      decisions?.available
+    ) {
+      setListError(null);
+    }
+  }, [listError, onSnapshotView, decisions?.available]);
+
+  useEffect(() => {
     onSelectedCaseChange?.(open && tab === 'cases' ? detail?.case : undefined);
   }, [open, tab, detail, onSelectedCaseChange]);
 
@@ -625,7 +643,7 @@ export function InboxScheduler({
         closeDetail();
       }
       setPreview(undefined);
-      setListError(false);
+      setListError(null);
       const useSnapshot =
         state === 'decisions' && Boolean(decisionsRef.current?.available);
       setPage(undefined);
@@ -645,7 +663,11 @@ export function InboxScheduler({
         client.getInboxAgentStatus(signal),
         useSnapshot
           ? Promise.resolve(undefined)
-          : readPage(client, signal, state),
+          : readPage(client, signal, state).catch((error) => {
+              if (state !== 'decisions' || signal.aborted) throw error;
+              setListError('decision-list');
+              return undefined;
+            }),
         probeLearning(signal),
       ]);
       if (signal.aborted) return;
@@ -680,7 +702,7 @@ export function InboxScheduler({
     setStatus(undefined);
     closeDetail();
     setNotice('');
-    setListError(false);
+    setListError(null);
     setBucket(start);
     setFilter(start);
     setPendingDraftPolicy(undefined);
@@ -787,7 +809,7 @@ export function InboxScheduler({
         } catch {
           if (!signal.aborted) {
             setNotice('saved');
-            setListError(true);
+            setListError('request');
           }
         }
       },
@@ -800,7 +822,7 @@ export function InboxScheduler({
       try {
         await load(signal, filter, item);
       } catch {
-        if (!signal.aborted) setListError(true);
+        if (!signal.aborted) setListError('request');
       }
     });
   }
@@ -1217,7 +1239,7 @@ export function InboxScheduler({
             setPendingDraftPolicy(undefined);
             setTab('cases');
             if (key !== bucket || (!useSnapshotDecisions && !page)) {
-              setListError(false);
+              setListError(null);
               setBucket(key);
               setFilter(key);
               closeDetail();
@@ -1513,7 +1535,7 @@ export function InboxScheduler({
                   </select>
                 </details>
               )}
-              {listError && (
+              {showListError && (
                 <div className="shrink-0 space-y-1" role="alert">
                   <p>{label('failed')}</p>
                   <Button
