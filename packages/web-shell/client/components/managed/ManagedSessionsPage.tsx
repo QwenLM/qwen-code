@@ -107,7 +107,6 @@ import {
   buildManagedSessionHeaderLocation,
   ExternalWorkspaceExecutionBadge,
 } from './ExternalWorkspaceExecutionBadge';
-import { ManagedPendingInbox } from './ManagedPendingInbox';
 import { getComputeNodesMessages } from './compute-nodes/compute-nodes-messages';
 import type { ManagedCreationSkillsSource } from './managed-creation-skills';
 import {
@@ -115,6 +114,7 @@ import {
   ManagedSheetContext,
   ManagedStandaloneSidebar,
 } from './ManagedStandaloneSidebar';
+import { ManagedGatewayNavigation } from './ManagedGatewayNavigation';
 import { ManagedStatusEmbeddedEntry } from './status/ManagedStatusLauncher';
 import {
   EMPTY_MANAGED_SEARCH_STATE,
@@ -536,6 +536,8 @@ function ManagedSessionsContent({
   const home = hostSessionOnly || navigationTarget !== undefined;
   const gateway = useContext(ManagedGatewayContext) && !home;
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const sidebarTrigger = useRef<HTMLButtonElement>(null);
+  const [canOpenLibrary, setCanOpenLibrary] = useState(false);
   const [conversationSearchOpen, setConversationSearchOpen] = useState(false);
   const clientId = useMemo(
     () => getManagedClientId(provider.storageKey),
@@ -3044,16 +3046,20 @@ function ManagedSessionsContent({
 
   discardPendingRef.current = discardPending;
 
-  function newSession() {
+  function goHome() {
     approvals.cancelInboxFocus();
     onSelectSession(undefined);
-    setText('');
     setError(undefined);
     if (gateway) {
       setSidebarOpen(false);
       setTitleQuery(undefined);
       setArchiveState('unarchived');
     }
+  }
+
+  function newSession() {
+    goHome();
+    setText('');
   }
 
   function openSession(id: string, targetWorkspaceId?: string) {
@@ -3286,6 +3292,7 @@ function ManagedSessionsContent({
           onSelectWorkspace={onSelectWorkspace}
           onSelectSession={openSession}
           onWorkspacesChange={recordWorkspaces}
+          onArtifactLibraryChange={gateway ? setCanOpenLibrary : undefined}
           onOpenArtifactLibrary={
             interactive
               ? (workspaceId, label) =>
@@ -4923,6 +4930,9 @@ function ManagedSessionsContent({
             )}
           <ManagedGitHubPrsDialogs
             controller={githubPrs}
+            restoreFocusRef={
+              gateway && !sidebarOpen ? sidebarTrigger : undefined
+            }
             sessions={lifecycleSummaries}
             onOpenSession={openSession}
           />
@@ -5122,20 +5132,30 @@ function ManagedSessionsContent({
   );
   return gateway ? (
     <ManagedStandaloneSidebar
+      mobileTriggerRef={sidebarTrigger}
       navigation={navigation}
-      pendingInbox={
-        provider.actions && (
-          <ManagedPendingInbox
-            provider={provider}
-            clientId={clientId}
-            onOpenSession={(item) => {
-              if (item.ownerSessionId !== sessionId)
-                openSession(item.ownerSessionId);
-              else setSidebarOpen(false);
-              approvals.focusInboxAction(item);
-            }}
-          />
-        )
+      primaryNavigation={
+        <ManagedGatewayNavigation
+          provider={provider}
+          clientId={clientId}
+          sessionId={sessionId}
+          workspace={summary?.workspace}
+          workspaceLabels={workspaceLabelMap}
+          openPullRequests={githubPrs.openWorkspace}
+          onHome={goHome}
+          onSessions={() => {
+            setTitleQuery(undefined);
+            setArchiveState('unarchived');
+            sessionsNavRef.current?.focus({ preventScroll: true });
+            sessionsNavRef.current?.scrollIntoView?.({ block: 'start' });
+          }}
+          onCloseSidebar={() => setSidebarOpen(false)}
+          onOpenSession={openSession}
+          onFocusInboxItem={approvals.focusInboxAction}
+          onOpenArtifactLibrary={
+            canOpenLibrary ? setArtifactLibraryWorkspace : undefined
+          }
+        />
       }
       busy={busy}
       onNew={newSession}
