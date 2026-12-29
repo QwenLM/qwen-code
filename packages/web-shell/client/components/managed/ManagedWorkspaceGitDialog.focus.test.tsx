@@ -221,4 +221,65 @@ describe('ManagedWorkspaceGitDialog focus and cross-realm errors', () => {
     });
     expect(document.activeElement?.textContent).toBe('Other close');
   });
+
+  it('moves focus to Changes when inspect downgrade leaves focus unclaimed on body', async () => {
+    let setDowngrade: ((next: boolean) => void) | undefined;
+    const pending = Promise.withResolvers<never>();
+    const fullClient: Pick<
+      WorkspaceGitReadClient,
+      'readWorkspaceGit' | 'inspectWorkspaceGit'
+    > = {
+      readWorkspaceGit: vi.fn().mockResolvedValue(status),
+      inspectWorkspaceGit: vi.fn().mockReturnValue(pending.promise),
+    };
+    function Sibling({ active }: { active: boolean }) {
+      useLayoutEffect(() => {
+        if (!active) return;
+        const current = document.activeElement;
+        if (current instanceof HTMLElement) current.blur();
+      }, [active]);
+      return null;
+    }
+    function View() {
+      const [active, setActive] = useState(false);
+      setDowngrade = setActive;
+      return (
+        <>
+          <ManagedWorkspaceGitDialog
+            client={
+              active
+                ? { readWorkspaceGit: fullClient.readWorkspaceGit }
+                : fullClient
+            }
+            inspectTree={inspectTree}
+            locator={{ sessionId: 's1' }}
+            onClose={() => {}}
+          />
+          <Sibling active={active} />
+        </>
+      );
+    }
+    await render(<View />);
+    await vi.waitFor(() =>
+      expect(portal.textContent).toContain('Session changes'),
+    );
+    await act(async () => {
+      [...portal.querySelectorAll<HTMLButtonElement>('button')]
+        .find((b) => b.textContent === 'Session changes')!
+        .click();
+    });
+    const refresh = [
+      ...portal.querySelectorAll<HTMLButtonElement>('button'),
+    ].find((b) => b.textContent === 'Refresh')!;
+    await act(async () => refresh.focus());
+    expect(getShadowAwareActiveElement(portal)).toBe(refresh);
+    await act(async () => {
+      setDowngrade?.(true);
+      await new Promise((done) => setTimeout(done, 20));
+    });
+    const changes = [
+      ...portal.querySelectorAll<HTMLButtonElement>('button'),
+    ].find((b) => b.textContent === 'Changes');
+    expect(getShadowAwareActiveElement(portal)).toBe(changes);
+  });
 });

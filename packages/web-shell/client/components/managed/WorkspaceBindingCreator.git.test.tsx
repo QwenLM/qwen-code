@@ -19,6 +19,19 @@ import { useManagedGitDialog } from './use-managed-git-dialog';
 
 vi.mock('../ChatEditor', () => ({ ChatEditor: () => null }));
 
+const statusReply = {
+  operation: 'status' as const,
+  data: {
+    v: 2 as const,
+    branch: 'main',
+    detached: false,
+    hasHead: true,
+    staged: 0,
+    unstaged: 0,
+    untracked: 0,
+    conflicted: 0,
+  },
+};
 const workspace = {
   workspaceId: 'ws-a',
   displayName: 'A',
@@ -162,6 +175,7 @@ it('does not loop indefinitely when the parent passes an inline onGitSelection c
   try {
     await act(async () => root.render(<Wrapper />));
     await act(flush);
+    expect(received.length).toBeGreaterThan(0);
     const afterInitial = received.length;
     await act(async () => bump?.());
     await act(flush);
@@ -229,7 +243,7 @@ it('suspends publication when an on-page retention get fails transiently until r
     'qwen-managed-workspace-selection:git-creator',
     'ws-a',
   );
-  const { render, container, onGitSelection, provider, get } = setup();
+  const { render, container, onGitSelection, get } = setup();
   get
     .mockReset()
     .mockResolvedValueOnce(workspace)
@@ -253,7 +267,11 @@ it('suspends publication when an on-page retention get fails transiently until r
     workspaceId: 'ws-a',
     cwdRelative: '.',
   });
-  expect(provider.workspaceBinding?.get).toBe(get);
+  expect(get).toHaveBeenCalledWith(
+    'ws-a',
+    expect.objectContaining({ clientId: 'client' }),
+  );
+  expect(get.mock.calls.length).toBeGreaterThan(2);
 });
 
 it('resumes publication when an explicit request confirms the same workspace after retention failure', async () => {
@@ -399,19 +417,7 @@ it.each([
     ).toBe(true);
     if (storage === 'missing') db.stores.clear();
     const capabilities = vi.fn().mockResolvedValue({ gitInspect: false });
-    const readWorkspaceGit = vi.fn().mockResolvedValue({
-      operation: 'status',
-      data: {
-        v: 2,
-        branch: 'main',
-        detached: false,
-        hasHead: true,
-        staged: 0,
-        unstaged: 0,
-        untracked: 0,
-        conflicted: 0,
-      },
-    });
+    const readWorkspaceGit = vi.fn().mockResolvedValue(statusReply);
     const provider = {
       ...base,
       gitDiscovery: { capabilities, readWorkspaceGit },
@@ -492,19 +498,7 @@ function makeDiscoveryProvider(
     canCancel: false,
     gitDiscovery: {
       capabilities,
-      readWorkspaceGit: vi.fn().mockResolvedValue({
-        operation: 'status',
-        data: {
-          v: 2,
-          branch: 'main',
-          detached: false,
-          hasHead: true,
-          staged: 0,
-          unstaged: 0,
-          untracked: 0,
-          conflicted: 0,
-        },
-      }),
+      readWorkspaceGit: vi.fn().mockResolvedValue(statusReply),
     },
     workspaceBinding: {
       agentId: 'agent',
@@ -600,7 +594,7 @@ it('never renders or clicks an old-key pending banner on a new provider before r
         /abandon/i.test(b.textContent || ''),
       );
       layoutBannerLabels.push(abandon ? abandon.textContent || '' : 'none');
-      abandon?.click();
+      if (p.storageKey === 'pkb') abandon?.click();
     }, [p]);
     return (
       <WorkspaceBindingCreator
@@ -616,9 +610,13 @@ it('never renders or clicks an old-key pending banner on a new provider before r
     </I18nProvider>
   );
   await act(async () => root.render(view(providerA)));
-  await act(async () => {
-    await new Promise((done) => setTimeout(done, 20));
-  });
+  await vi.waitFor(() =>
+    expect(
+      [...container.querySelectorAll('button')].some((b) =>
+        /abandon/i.test(b.textContent || ''),
+      ),
+    ).toBe(true),
+  );
   await act(async () => root.render(view(providerB)));
   await act(async () => {
     await new Promise((done) => setTimeout(done, 20));
@@ -775,6 +773,33 @@ it('does not loop when the caller constructs a fresh provider object on every re
   });
   expect(renders).toBeLessThan(12);
   expect(sidebarTarget).toEqual({ workspaceId: 'ws-a', cwdRelative: '.' });
+});
+
+it('resets the cwd input and cwdEdited flag when an explicit workspace request fails', async () => {
+  const { render, container, get } = setup();
+  await render();
+  const input = container.querySelector<HTMLInputElement>(
+    '#managed-workspace-cwd',
+  )!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(input, 'services/api');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(input.value).toBe('services/api');
+  get.mockRejectedValueOnce(new Error('explicit not found'));
+  await render('ws-a');
+  await act(flush);
+  expect(input.value).toBe('.');
+  get.mockResolvedValue({ ...workspace, defaultCwdRelative: 'refreshed-dir' });
+  const refresh = [...container.querySelectorAll('button')].find(
+    (b) => b.textContent === 'Refresh',
+  )!;
+  await act(async () => refresh.click());
+  await act(flush);
+  expect(input.value).toBe('refreshed-dir');
 });
 
 it('does not show provider A failed-restore Discard on provider B first layout or delete B record', async () => {

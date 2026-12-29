@@ -153,6 +153,29 @@ describe('Managed workspace navigation', () => {
     },
   );
 
+  it.each(['archived', 'recovery_blocked'] as const)(
+    'hides discovered Git for a %s workspace group',
+    async (state) => {
+      list.mockResolvedValue({
+        data: [{ ...workspace, state }],
+        supported: true,
+      });
+      await render({
+        provider: {
+          ...provider,
+          gitDiscovery: { capabilities: vi.fn(), readWorkspaceGit: vi.fn() },
+        },
+        gitWorkspace: { workspaceId: 'a', cwdRelative: 'src' },
+        onOpenGit: vi.fn(),
+      });
+      await vi.waitFor(() => expect(list).toHaveBeenCalled());
+      await act(async () => {
+        await new Promise((done) => setTimeout(done, 20));
+      });
+      expect(container.querySelector('[aria-label="Git: Project"]')).toBeNull();
+    },
+  );
+
   it('scopes discovered Git to its matching group without relying on caller filtering', async () => {
     const onOpenGit = vi.fn();
     list.mockResolvedValue({

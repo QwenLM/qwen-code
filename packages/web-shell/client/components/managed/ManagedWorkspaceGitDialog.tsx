@@ -357,9 +357,9 @@ function Repository({
           ? root.activeElement
           : null;
       if (
-        isFocusUnclaimed(root) ||
         active === dialog ||
-        (active !== null && dialog.contains(active))
+        (active !== null && dialog.contains(active)) ||
+        isFocusUnclaimed(root)
       )
         button.focus();
     });
