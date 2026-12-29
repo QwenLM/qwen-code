@@ -193,9 +193,6 @@ import {
   SKIP_RETRY_DELAY_EXT_METHOD,
   STATUS_SCHEMA_VERSION,
   type BridgeModRowAnswer,
-  type ServeSessionAgentsStatus,
-  type ServeSessionTeamStatus,
-  type ServeSessionAgentTrace,
   type ServeSessionContextStatus,
   type ServeSessionResourcesStatus,
   type ServeWorkspaceMcpResourcesStatus,
@@ -215,6 +212,7 @@ import {
   META_KEYS,
   QWEN_AGENT_MESSAGE_META_KEY,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import type { SessionForkAgentResult } from '@qwen-code/acp-protocol/child/families/agents.js';
 import type {
   DeleteMessageGroupsResponse,
   SessionBranchParams,
@@ -15620,34 +15618,31 @@ export function createSessionControlPlane(
     },
 
     async getSessionAgentsStatus(sessionId) {
-      return requestSessionStatus<ServeSessionAgentsStatus>(
+      return requestSessionStatus(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionAgents,
+        {},
       );
     },
 
     async getSessionTeamStatus(sessionId, opts) {
-      return requestSessionStatus<ServeSessionTeamStatus>(
+      return requestSessionStatus(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionTeam,
-        opts && (opts.teamName !== undefined || opts.createdAt !== undefined)
-          ? {
-              ...(opts.teamName !== undefined
-                ? { teamName: opts.teamName }
-                : {}),
-              ...(opts.createdAt !== undefined
-                ? { createdAt: opts.createdAt }
-                : {}),
-            }
-          : undefined,
+        {
+          ...(opts?.teamName !== undefined ? { teamName: opts.teamName } : {}),
+          ...(opts?.createdAt !== undefined
+            ? { createdAt: opts.createdAt }
+            : {}),
+        },
       );
     },
 
     async getSessionAgentTrace(sessionId, rootAgentId) {
-      return requestSessionStatus<ServeSessionAgentTrace>(
+      return requestSessionStatus(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionAgentTrace,
-        rootAgentId === undefined ? undefined : { rootAgentId },
+        rootAgentId === undefined ? {} : { rootAgentId },
       );
     },
 
@@ -17497,14 +17492,12 @@ export function createSessionControlPlane(
           'info',
         );
 
-        let response: {
-          description?: string;
-          launched?: boolean;
-        };
+        let response: Partial<SessionForkAgentResult>;
         try {
-          response = (await raceLongLived(
+          response = await raceLongLived(
             withTimeout(
-              entry.connection.extMethod(
+              requestChild(
+                entry.connection,
                 SERVE_CONTROL_EXT_METHODS.sessionForkAgent,
                 {
                   sessionId,
@@ -17515,10 +17508,7 @@ export function createSessionControlPlane(
               SERVE_CONTROL_EXT_METHODS.sessionForkAgent,
             ),
             getTransportClosedReject(entry),
-          )) as {
-            description?: string;
-            launched?: boolean;
-          };
+          );
         } catch (error) {
           opts.onDiagnosticLine?.(
             `qwen serve: launchSessionForkAgent failed for session=${sessionId}: ${
@@ -18389,9 +18379,10 @@ export function createSessionControlPlane(
       return await harness.withWorkspaceControl(
         info.harness,
         async () =>
-          (await raceLongLived(
+          await raceLongLived(
             withTimeout(
-              info.connection.extMethod(
+              requestChild(
+                info.connection,
                 SERVE_CONTROL_EXT_METHODS.workspaceAgentGenerate,
                 { description },
               ),
@@ -18399,11 +18390,7 @@ export function createSessionControlPlane(
               SERVE_CONTROL_EXT_METHODS.workspaceAgentGenerate,
             ),
             getChannelClosedReject(info),
-          )) as {
-            name: string;
-            description: string;
-            systemPrompt: string;
-          },
+          ),
       );
     },
 
