@@ -59,6 +59,26 @@ describe('evaluateStackDependencies', () => {
     },
   );
 
+  it.each(['review', 'verify'] as const)(
+    'ignores a %s role without source before counting delivery candidates',
+    (role) => {
+      const ignored = { ...pr(2, 'merged'), role };
+      const other = { ...missing, candidates: [ignored] };
+      expect(evaluateStackDependencies([landed, other])).toMatchObject({
+        state: 'unknown',
+        edges: [
+          { state: 'satisfied' },
+          { state: 'unknown', reason: 'missing-pr' },
+        ],
+      });
+      const mixed = { ...missing, candidates: [ignored, pr(3, 'open')] };
+      expect(evaluateStackDependencies([mixed])).toMatchObject({
+        state: 'blocked',
+        edges: [{ state: 'blocked', reason: 'open' }],
+      });
+    },
+  );
+
   it('keeps separate edges for the same session and ignores reviews', () => {
     const review = { ...pr(3, 'merged'), source: 'review' as const };
     const blocked = {
