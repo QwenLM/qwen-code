@@ -54,10 +54,7 @@ import {
   discardStagedLoadReplayState,
   resolveStagedLoadReplayState,
 } from '../utils/same-host-staging.js';
-import {
-  resolveSessionTasksStatus,
-  type SessionTasksResponseWithAnchor,
-} from './workflow-history.js';
+import { resolveSessionTasksStatus } from './workflow-history.js';
 import {
   SessionRetirementError,
   SessionRetirementLedger,
@@ -197,9 +194,6 @@ import {
   type ServeSessionAgentTrace,
   type ServeSessionContextStatus,
   type ServeSessionResourcesStatus,
-  type ServeSessionSavedWorkflowStatus,
-  type ServeSessionTaskRuntimeStatus,
-  type ServeSessionWorkflowTaskStatus,
   type ServeWorkspaceMcpResourcesStatus,
   type ServeWorkspaceMcpStatus,
   type ServeWorkspaceMcpToolsStatus,
@@ -363,7 +357,6 @@ import {
   type BridgeRestoreSessionRequest,
   type BridgeSessionState,
   type BridgeRestoredSession,
-  type BridgeSessionGoal,
   type BridgeSessionSummary,
   type SessionRetryStatus,
   type BridgeRuntimeStopRequest,
@@ -15568,7 +15561,7 @@ export function createSessionControlPlane(
         includeWorkflows: reqOpts?.includeWorkflows === true,
         includeMonitorEvents: reqOpts?.includeMonitorEvents === true,
         request: (p) =>
-          requestSessionStatus<SessionTasksResponseWithAnchor>(
+          requestSessionStatus(
             sessionId,
             SERVE_STATUS_EXT_METHODS.sessionTasks,
             p,
@@ -15580,7 +15573,7 @@ export function createSessionControlPlane(
     },
 
     async getSessionTaskRuntime(sessionId, taskId, options) {
-      return requestSessionStatus<ServeSessionTaskRuntimeStatus>(
+      return requestSessionStatus(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionTaskRuntime,
         options?.tailBytes !== undefined
@@ -15701,7 +15694,7 @@ export function createSessionControlPlane(
     },
 
     async getSessionSavedWorkflow(sessionId, name) {
-      return requestSessionStatus<ServeSessionSavedWorkflowStatus>(
+      return requestSessionStatus(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionSavedWorkflow,
         { name },
@@ -15735,7 +15728,7 @@ export function createSessionControlPlane(
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
       resolveTrustedClientId(entry, context?.clientId);
-      return requestSessionStatus<{ cancelled: boolean }>(
+      return requestSessionStatus(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionTaskCancel,
         { taskId, taskKind, ...(source ? { source } : {}) },
@@ -15749,7 +15742,7 @@ export function createSessionControlPlane(
       assertSessionResetNotPending(sessionId);
       const release = beginSideRequest(entry);
       try {
-        return await requestSessionStatus<{ retried: boolean }>(
+        return await requestSessionStatus(
           sessionId,
           SERVE_CONTROL_EXT_METHODS.retryVideoDownload,
           { taskId },
@@ -15779,21 +15772,21 @@ export function createSessionControlPlane(
         ? beginSideRequest(entry)
         : undefined;
       try {
-        return await requestSessionStatus<{
-          changed: boolean;
-          status?: ServeSessionWorkflowTaskStatus['status'];
-          taskId?: string;
-        }>(sessionId, SERVE_CONTROL_EXT_METHODS.sessionWorkflowTaskAction, {
-          taskId,
-          action,
-          // Forwarded only when present, so a control action's request body
-          // stays byte-identical to what it was before start input existed.
-          ...(input?.args !== undefined ? { args: input.args } : {}),
-          ...(input?.sourceRef !== undefined
-            ? { sourceRef: input.sourceRef }
-            : {}),
-          ...(input?.script !== undefined ? { script: input.script } : {}),
-        });
+        return await requestSessionStatus(
+          sessionId,
+          SERVE_CONTROL_EXT_METHODS.sessionWorkflowTaskAction,
+          {
+            taskId,
+            action,
+            // Forwarded only when present, so a control action's request body
+            // stays byte-identical to what it was before start input existed.
+            ...(input?.args !== undefined ? { args: input.args } : {}),
+            ...(input?.sourceRef !== undefined
+              ? { sourceRef: input.sourceRef }
+              : {}),
+            ...(input?.script !== undefined ? { script: input.script } : {}),
+          },
+        );
       } finally {
         endSideRequest?.();
       }
@@ -15826,16 +15819,18 @@ export function createSessionControlPlane(
     },
 
     async clearSessionGoal(sessionId) {
-      return requestSessionStatus<{ cleared: boolean; condition?: string }>(
+      return requestSessionStatus(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionGoalClear,
+        {},
       );
     },
 
     async getSessionGoal(sessionId) {
-      return requestSessionStatus<BridgeSessionGoal>(
+      return requestSessionStatus(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionGoalGet,
+        {},
       );
     },
 
