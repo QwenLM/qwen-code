@@ -5310,6 +5310,11 @@ ${v.url}`
     'この参照はこのワークスペースでは利用できなくなりました。',
   'environment.attachments': '添付ファイル',
   'environment.artifacts': 'アーティファクト',
+  'artifactList.search': 'タイトル、名前、パスで検索',
+  'artifactList.deliverables': '成果物',
+  'artifactList.references': '参考資料',
+  'artifactList.earlier': '以前',
+  'artifactList.noMatches': '一致する成果物はありません',
   'environment.artifactsEmpty':
     'このセッションで生成されたアーティファクトがここに表示されます。',
   'rightPanel.attachmentLoadFailed': (v) =>

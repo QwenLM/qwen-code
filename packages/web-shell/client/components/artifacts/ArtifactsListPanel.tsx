@@ -1,8 +1,11 @@
+import { useState } from 'react';
 import { useWebShellCustomization } from '../../customization';
 import { useI18n } from '../../i18n';
 import { FileTypeIcon } from '../FileTypeIcon';
+import { Button } from '../ui/button';
+import { Input } from '../ui/input';
 import { Skeleton } from '../ui/skeleton';
-import { artifactDisplayName } from './artifactUtils';
+import { artifactDisplayName, formatArtifactSize } from './artifactUtils';
 import { ArtifactIcon } from './ArtifactIcon';
 import type { WebShellSessionArtifact } from './session-artifact-contract';
 import styles from './ArtifactsListPanel.module.css';
@@ -10,6 +13,7 @@ import styles from './ArtifactsListPanel.module.css';
 interface ArtifactsListPanelProps {
   artifacts: readonly WebShellSessionArtifact[];
   sessionId?: string;
+  currentTurnId?: string;
   loading?: boolean;
   onOpenArtifact?: (artifactId: string) => void;
 }
@@ -19,16 +23,21 @@ interface ArtifactsListPanelProps {
  * `artifacts` prop rather than a tab payload, so the tab stays serializable and
  * never shows a stale snapshot.
  */
-export function ArtifactsListPanel({
+export function ArtifactsListPanel(props: ArtifactsListPanelProps) {
+  return <SessionList key={props.sessionId} {...props} />;
+}
+
+function SessionList({
   artifacts,
   sessionId,
+  currentTurnId,
   loading = false,
   onOpenArtifact,
 }: ArtifactsListPanelProps) {
-  const { t } = useI18n();
-  const { artifact: artifactCustomization } = useWebShellCustomization();
-  const resolveMeta = artifactCustomization?.resolveMeta;
-  const onHostArtifactClick = artifactCustomization?.onClick;
+  const { t, language } = useI18n();
+  const [search, setSearch] = useState('');
+  const [role, setRole] = useState('all');
+  const { artifact: host } = useWebShellCustomization();
 
   if (loading) {
     return (
@@ -56,70 +65,202 @@ export function ArtifactsListPanel({
     );
   }
 
-  return (
-    <ul className={styles.files} data-testid="artifacts-list">
-      {artifacts.map((artifact) => {
-        const hookContext = {
-          turnId: artifact.turnId,
-          sourceSessionId: artifact.sessionId ?? sessionId,
-        };
-        const resolvedMeta = resolveMeta?.(artifact, hookContext) ?? undefined;
-        const displayName =
-          resolvedMeta?.title?.trim() || artifactDisplayName(artifact);
-        const clickable = resolvedMeta?.clickable !== false;
-        const subtitle = resolvedMeta?.subtitle?.trim();
-        const badge = resolvedMeta?.badge?.trim();
-        const iconKey = resolvedMeta?.iconKey?.trim();
-        // Mirrors `TurnOutputs`: an explicit host badge wins over the marker.
-        const trailingLabel =
-          badge ||
-          (artifact.role === 'reference'
-            ? t('turnOutputs.artifactReference')
-            : undefined);
-        return (
-          <li key={artifact.id}>
-            <button
-              type="button"
-              className={styles.file}
-              title={subtitle ? `${displayName} — ${subtitle}` : displayName}
-              disabled={!clickable}
-              onClick={() => {
-                if (!clickable) return;
-                if (onHostArtifactClick?.(artifact, hookContext) === true) {
-                  return;
-                }
-                onOpenArtifact?.(artifact.id);
-              }}
-            >
-              {iconKey ? (
-                <ArtifactIcon
-                  artifact={artifact}
-                  iconKey={iconKey}
-                  className={styles.fileIcon}
-                />
-              ) : (
-                <FileTypeIcon
-                  name={artifact.workspacePath ?? artifact.title}
-                  mimeType={artifact.mimeType}
-                  size={16}
-                  strokeWidth={1.7}
-                  className={styles.fileIcon}
-                  aria-hidden
-                />
+  const query = search.trim().toLowerCase();
+  const date = new Intl.DateTimeFormat(language, {
+    dateStyle: 'short',
+    timeStyle: 'short',
+  });
+  const rows = artifacts.map((artifact) => {
+    const context = {
+      turnId: artifact.turnId,
+      sourceSessionId: artifact.sessionId ?? sessionId,
+    };
+    const meta = host?.resolveMeta?.(artifact, context);
+    const name = meta?.title?.trim() || artifactDisplayName(artifact);
+    const turnIds = artifact.turnAttributions?.length
+      ? artifact.turnAttributions
+          .filter((entry) => entry.action !== 'removed')
+          .map((entry) => entry.turnId.trim())
+      : [artifact.turnId?.trim()];
+    const current =
+      currentTurnId &&
+      turnIds.length &&
+      turnIds.every(Boolean) &&
+      context.sourceSessionId === sessionId
+        ? turnIds.includes(currentTurnId)
+        : undefined;
+    const timestamp = Date.parse(artifact.updatedAt);
+    return {
+      artifact,
+      context,
+      meta,
+      name,
+      current,
+      updated: Number.isFinite(timestamp) ? timestamp : -Infinity,
+    };
+  });
+  const grouped =
+    rows.every((row) => row.current !== undefined) &&
+    rows.some((row) => row.current) &&
+    rows.some((row) => !row.current);
+  const visible = rows
+    .filter(
+      ({ artifact, name }) =>
+        (role === 'all' || (artifact.role ?? 'deliverable') === role) &&
+        (!query ||
+          [name, artifact.title, artifact.workspacePath].some((value) =>
+            value?.toLowerCase().includes(query),
+          )),
+    )
+    .sort((a, b) => b.updated - a.updated);
+
+  function renderRow({
+    artifact,
+    context,
+    meta,
+    name,
+    updated,
+  }: (typeof rows)[number]) {
+    const subtitle = meta?.subtitle?.trim();
+    const iconKey = meta?.iconKey?.trim();
+    // Mirrors `TurnOutputs`: an explicit host badge wins over the marker.
+    const badge =
+      meta?.badge?.trim() ||
+      (artifact.role === 'reference'
+        ? t('turnOutputs.artifactReference')
+        : undefined);
+    return (
+      <li key={artifact.id}>
+        <button
+          type="button"
+          className={styles.file}
+          title={subtitle ? `${name} — ${subtitle}` : name}
+          disabled={meta?.clickable === false}
+          onClick={() => {
+            if (host?.onClick?.(artifact, context) !== true)
+              onOpenArtifact?.(artifact.id);
+          }}
+        >
+          {iconKey ? (
+            <ArtifactIcon
+              artifact={artifact}
+              iconKey={iconKey}
+              className={styles.fileIcon}
+            />
+          ) : (
+            <FileTypeIcon
+              name={artifact.workspacePath ?? artifact.title}
+              mimeType={artifact.mimeType}
+              size={16}
+              strokeWidth={1.7}
+              className={styles.fileIcon}
+              aria-hidden
+            />
+          )}
+          <span className={styles.details}>
+            <span className={styles.artifactFileName}>{name}</span>
+            <span className={styles.metadata}>
+              {badge && <span data-testid="artifact-list-badge">{badge}</span>}
+              {artifact.sizeBytes !== undefined && (
+                <span>{formatArtifactSize(artifact.sizeBytes)}</span>
               )}
-              <span className={styles.artifactFileName}>{displayName}</span>
-              {trailingLabel ? (
-                <span
-                  data-testid="artifact-list-badge"
-                  className="ml-auto shrink-0 text-[11px] opacity-70"
-                >
-                  {trailingLabel}
-                </span>
+              {Number.isFinite(updated) && (
+                <time dateTime={artifact.updatedAt}>
+                  <span className="sr-only">
+                    {t('artifact.field.updated')}{' '}
+                  </span>
+                  {date.format(updated)}
+                </time>
+              )}
+              {artifact.status === 'missing' && (
+                <span>{t('artifact.value.status.missing')}</span>
+              )}
+              {artifact.status === 'changed' && (
+                <span>{t('artifact.value.status.changed')}</span>
+              )}
+              {artifact.contentStatus === 'oversized' ? (
+                <span>{t('turnOutputs.artifactOversized')}</span>
+              ) : artifact.contentStatus === 'unavailable' ||
+                artifact.canReadContent === false ? (
+                <span>{t('turnOutputs.artifactContentUnavailable')}</span>
               ) : null}
-            </button>
-          </li>
-        );
-      })}
-    </ul>
+            </span>
+          </span>
+        </button>
+      </li>
+    );
+  }
+
+  function renderGroup(items: typeof rows, label?: string) {
+    if (!items.length) return null;
+    return (
+      <>
+        {label && (
+          <h3 className="px-2 py-1 text-xs font-medium text-muted-foreground">
+            {label}
+          </h3>
+        )}
+        <ul className={styles.files} aria-label={label}>
+          {items.map(renderRow)}
+        </ul>
+      </>
+    );
+  }
+
+  return (
+    <div className="min-w-0 p-1">
+      <Input
+        type="search"
+        aria-label={t('artifactList.search')}
+        placeholder={t('artifactList.search')}
+        value={search}
+        onChange={(event) => setSearch(event.target.value)}
+      />
+      <div
+        className="my-2 flex flex-wrap gap-1"
+        role="group"
+        aria-label={t('environment.artifacts')}
+      >
+        {(
+          [
+            ['all', t('common.all')],
+            ['deliverable', t('artifactList.deliverables')],
+            ['reference', t('artifactList.references')],
+          ] as const
+        ).map(([value, label]) => (
+          <Button
+            key={value}
+            type="button"
+            size="sm"
+            variant={role === value ? 'secondary' : 'ghost'}
+            aria-pressed={role === value}
+            onClick={() => setRole(value)}
+          >
+            {label}
+          </Button>
+        ))}
+      </div>
+      <div data-testid="artifacts-list">
+        {!visible.length && (
+          <p role="status" className={styles.emptyDescription}>
+            {t('artifactList.noMatches')}
+          </p>
+        )}
+        {grouped ? (
+          <>
+            {renderGroup(
+              visible.filter((row) => row.current),
+              t('queue.thisTurn'),
+            )}
+            {renderGroup(
+              visible.filter((row) => !row.current),
+              t('artifactList.earlier'),
+            )}
+          </>
+        ) : (
+          renderGroup(visible)
+        )}
+      </div>
+    </div>
   );
 }

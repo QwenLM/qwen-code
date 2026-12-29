@@ -5100,6 +5100,11 @@ export const ZH: Messages = {
   'sources.unavailable': '此引用在当前工作区中不可用。',
   'environment.attachments': '附件',
   'environment.artifacts': '产物',
+  'artifactList.search': '搜索标题、名称或路径',
+  'artifactList.deliverables': '交付物',
+  'artifactList.references': '参考资料',
+  'artifactList.earlier': '更早',
+  'artifactList.noMatches': '没有匹配的产物',
   'environment.artifactsEmpty': '此会话生成的产物会显示在这里。',
   'rightPanel.attachmentLoadFailed': (v) =>
     `附件加载失败：${v?.error ?? '未知错误'}`,

@@ -49,6 +49,14 @@ function mount(
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
+  renderPanel(props, customization);
+  return container;
+}
+
+function renderPanel(
+  props: Partial<Parameters<typeof ArtifactsListPanel>[0]>,
+  customization: WebShellCustomization = {},
+) {
   act(() => {
     root!.render(
       <I18nProvider language="en">
@@ -58,10 +66,158 @@ function mount(
       </I18nProvider>,
     );
   });
-  return container;
+}
+
+function search(view: HTMLElement, query: string) {
+  const input = view.querySelector('input[type=search]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(input, query);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
 }
 
 describe('ArtifactsListPanel', () => {
+  it('sorts stably without mutating props and shows only known metadata', () => {
+    const artifacts = Object.freeze([
+      artifact({
+        id: 'unknown',
+        workspacePath: 'unknown',
+        updatedAt: 'invalid',
+        contentStatus: 'unavailable',
+      }),
+      artifact({
+        id: 'first',
+        workspacePath: 'first',
+        sizeBytes: 0,
+        status: 'changed',
+      }),
+      artifact({ id: 'second', workspacePath: 'second', status: 'missing' }),
+      artifact({
+        id: 'new',
+        workspacePath: 'new',
+        updatedAt: '2026-08-25T23:30:00-02:00',
+        sizeBytes: 2048,
+        contentStatus: 'oversized',
+      }),
+    ]);
+    const view = mount({ artifacts });
+    const rows = Array.from(
+      view.querySelectorAll<HTMLButtonElement>('li button'),
+    );
+    expect(rows.map((row) => row.title)).toEqual([
+      'new',
+      'first',
+      'second',
+      'unknown',
+    ]);
+    expect(rows[0].textContent).toContain('2.0 KB');
+    expect(rows[0].textContent).toContain('Oversized');
+    expect(rows[0].querySelector('time')?.dateTime).toBe(
+      artifacts[3].updatedAt,
+    );
+    expect(rows[1].textContent).toContain('0 B');
+    expect(rows[1].textContent).toContain('changed');
+    expect(rows[2].textContent).toContain('missing');
+    expect(rows[3].querySelector('time')).toBeNull();
+    expect(rows[3].textContent).toContain('Unavailable');
+  });
+
+  it('uses live turn attributions over the top-level ID and never guesses from recency', () => {
+    const old = artifact({
+      id: 'old',
+      workspacePath: 'old.md',
+      turnId: 'new',
+      turnAttributions: [
+        {
+          turnId: 'old',
+          action: 'created',
+          revision: 1,
+          updatedAt: '2026-01-01',
+        },
+        {
+          turnId: 'new',
+          action: 'removed',
+          revision: 2,
+          updatedAt: '2026-02-01',
+        },
+      ],
+    });
+    const current = artifact({
+      id: 'new',
+      workspacePath: 'new.md',
+      turnId: 'new',
+    });
+    const artifacts = [old, current];
+    const view = mount({ artifacts });
+    expect(view.querySelector('h3')).toBeNull();
+    renderPanel({ artifacts, currentTurnId: 'new' });
+    expect(
+      view.querySelector('ul[aria-label="This turn"]')?.textContent,
+    ).toContain('new.md');
+    expect(
+      view.querySelector('ul[aria-label="Earlier"]')?.textContent,
+    ).toContain('old.md');
+    renderPanel({ artifacts, currentTurnId: 'next' });
+    expect(view.querySelector('h3')).toBeNull();
+    renderPanel({
+      artifacts: [...artifacts, artifact({ id: 'unknown', turnId: '  ' })],
+      currentTurnId: 'new',
+    });
+    expect(view.querySelector('h3')).toBeNull();
+  });
+
+  it('combines host name, title and path search with role filters and resets on session change', () => {
+    const ref = artifact({
+      id: 'ref',
+      title: 'Raw title',
+      workspacePath: 'research/source.md',
+      role: 'reference',
+    });
+    const props = {
+      sessionId: 'one',
+      artifacts: [artifact({ id: 'legacy' }), ref],
+    };
+    const host = {
+      artifact: {
+        resolveMeta: (item: WebShellSessionArtifact) =>
+          item.id === 'ref'
+            ? { title: 'Host name', badge: 'Custom' }
+            : undefined,
+      },
+    };
+    const view = mount(props, host);
+    const [, deliverables, references] =
+      view.querySelectorAll<HTMLButtonElement>('button[aria-pressed]');
+    act(() => deliverables.click());
+    expect(view.querySelectorAll('li')).toHaveLength(1);
+    expect(view.textContent).toContain('report.md');
+    for (const term of [' HOST ', 'raw title', 'Research/', 'SOURCE.MD']) {
+      search(view, term);
+      expect(view.querySelector('[role=status]')?.textContent).toBe(
+        'No matching artifacts',
+      );
+      act(() => references.click());
+      expect(view.querySelector('li')?.textContent).toContain('Custom');
+      act(() => deliverables.click());
+    }
+    renderPanel(
+      {
+        ...props,
+        artifacts: [artifact({ id: 'fresh', workspacePath: 'source.md' })],
+      },
+      host,
+    );
+    expect(view.querySelector('li')?.textContent).toContain('source.md');
+    expect(view.querySelector('input')?.value).toBe('SOURCE.MD');
+    renderPanel({ ...props, sessionId: 'two' }, host);
+    expect(view.querySelector('input')?.value).toBe('');
+    expect(view.querySelector('[aria-pressed=true]')?.textContent).toBe('All');
+    expect(view.querySelectorAll('li')).toHaveLength(2);
+  });
+
   it('lists one row per artifact by display name', () => {
     const view = mount({
       artifacts: [

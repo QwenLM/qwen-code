@@ -28341,6 +28341,13 @@ export function App({
     onSelectTurnCallsPrompt: openTurnCalls,
     artifacts: artifactPanelArtifacts,
     sessionArtifacts: artifacts,
+    artifactTurnId:
+      connection.sessionId &&
+      activeArtifactPanelTabId === `artifacts:${connection.sessionId}` &&
+      !connection.loadingTranscript &&
+      !connection.catchingUp
+        ? getLatestUserBlock(getLatestBlocks())?.promptId?.trim()
+        : undefined,
     onOpenArtifact: openArtifactPanel,
     tabs: lockedWorkspaceTabs(artifactPanelTabs, lockedWorkspaceCwd),
     contextUsageControls,

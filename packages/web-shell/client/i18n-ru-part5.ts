@@ -892,6 +892,11 @@ export const RU_PART5: Record<
   'sources.unavailable': 'Эта ссылка больше недоступна в этой рабочей области.',
   'environment.attachments': 'Вложения',
   'environment.artifacts': 'Артефакты',
+  'artifactList.search': 'Поиск по заголовку, имени или пути',
+  'artifactList.deliverables': 'Результаты',
+  'artifactList.references': 'Материалы',
+  'artifactList.earlier': 'Ранее',
+  'artifactList.noMatches': 'Подходящих артефактов нет',
   'environment.artifactsEmpty':
     'Артефакты, созданные в этой сессии, появятся здесь.',
   'rightPanel.attachmentLoadFailed': (v) =>

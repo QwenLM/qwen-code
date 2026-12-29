@@ -546,6 +546,7 @@ interface ArtifactPanelProps {
    * carries pane/open-time extras used for preview-tab icon lookup).
    */
   sessionArtifacts?: readonly DaemonSessionArtifact[];
+  artifactTurnId?: string;
   /** Open an artifact preview tab from the artifacts list tab. */
   onOpenArtifact?: (artifactId: string) => void;
   tabs: readonly ArtifactPanelTab[];
@@ -849,6 +850,7 @@ export function ArtifactPanel({
   contextUsageControls,
   artifacts,
   sessionArtifacts,
+  artifactTurnId,
   onOpenArtifact,
   tabs,
   activeTabId,
@@ -1961,9 +1963,18 @@ export function ArtifactPanel({
             />
           ) : activeTab.kind === 'artifacts' ? (
             <ArtifactsListPanel
-              key={activeTab.id}
+              key={`${workspaceCwd}:${activeTab.id}`}
               sessionId={activeTab.sessionId}
-              artifacts={sessionArtifacts ?? artifacts}
+              currentTurnId={
+                activeTab.sessionId === currentSessionId
+                  ? artifactTurnId
+                  : undefined
+              }
+              artifacts={
+                currentSessionId && activeTab.sessionId !== currentSessionId
+                  ? []
+                  : (sessionArtifacts ?? artifacts)
+              }
               loading={loading}
               onOpenArtifact={onOpenArtifact}
             />

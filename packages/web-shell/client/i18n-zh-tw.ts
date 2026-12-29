@@ -5367,6 +5367,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sources.unavailable': '此引用在當前工作區中不可用。',
   'environment.attachments': '附件',
   'environment.artifacts': '產物',
+  'artifactList.search': '搜尋標題、名稱或路徑',
+  'artifactList.deliverables': '交付物',
+  'artifactList.references': '參考資料',
+  'artifactList.earlier': '更早',
+  'artifactList.noMatches': '沒有符合的產物',
   'environment.artifactsEmpty': '此會話生成的產物會顯示在這裡。',
   'rightPanel.attachmentLoadFailed': (v) =>
     `附件載入失敗：${v?.error ?? '未知錯誤'}`,

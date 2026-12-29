@@ -5418,6 +5418,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'This reference is no longer available in this workspace.',
   'environment.attachments': 'Attachments',
   'environment.artifacts': 'Artifacts',
+  'artifactList.search': 'Search by title, name or path',
+  'artifactList.deliverables': 'Deliverables',
+  'artifactList.references': 'References',
+  'artifactList.earlier': 'Earlier',
+  'artifactList.noMatches': 'No matching artifacts',
   'environment.artifactsEmpty':
     'Artifacts generated in this session will appear here.',
   'rightPanel.attachmentLoadFailed': (v) =>
