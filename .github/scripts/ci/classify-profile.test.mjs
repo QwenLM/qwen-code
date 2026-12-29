@@ -605,15 +605,11 @@ test('keeps core CI, dist-requiring tests, and product-read .github files full',
     '.github/workflows/codeql.yml',
     '.github/workflows/build-and-publish-image.yml',
     '.github/workflows/qwen-autofix.yml',
-    '.github/scripts/ci/classify-profile.mjs',
-    '.github/scripts/ci/classify-profile.test.mjs',
-    '.github/scripts/ci/classify-comment-only.mjs',
-    '.github/scripts/ci/comment-only-diff.mjs',
-    '.github/scripts/ci/comment-only-diff.test.mjs',
-    '.github/scripts/ci/pr-test-scope.mjs',
+    '.github/scripts/ci/build-cache-key.sh',
+    '.github/scripts/ci/reap-isolated-home.sh',
+    '.github/scripts/ci/run-in-isolated-netns.sh',
     '.github/scripts/ci/run-unit-test-lanes.sh',
-    '.github/scripts/ci/isolated-workspace.mjs',
-    '.github/scripts/ci/select-scripts-tests.mjs',
+    '.github/scripts/check-ci-budget.mjs',
     '.github/scripts/ci-flaky-rerun.mjs',
     '.github/scripts/ensure-tiered-review-cli.sh',
     'scripts/tests/bench-transcript-index.test.js',
@@ -715,13 +711,47 @@ test('falls back to full for main CI workflow changes', () => {
   assert.equal(classifyChangedFiles(['.github/workflows/codeql.yml']), 'full');
 });
 
-test('falls back to full for classifier changes', () => {
+test('routes pure CI classifier and scope-selection scripts to ci_meta_only', () => {
+  for (const file of [
+    '.github/scripts/ci/classify-platform-sensitivity.mjs',
+    '.github/scripts/ci/classify-platform-sensitivity.test.mjs',
+    '.github/scripts/ci/classify-pr-profile.sh',
+    '.github/scripts/ci/classify-pr-profile.test.mjs',
+    '.github/scripts/ci/classify-profile.mjs',
+    '.github/scripts/ci/classify-profile.test.mjs',
+    '.github/scripts/ci/classify-web-shell-smoke.mjs',
+    '.github/scripts/ci/classify-web-shell-smoke.test.mjs',
+    '.github/scripts/ci/classify-comment-only.mjs',
+    '.github/scripts/ci/comment-only-diff.mjs',
+    '.github/scripts/ci/comment-only-diff.test.mjs',
+    '.github/scripts/ci/isolated-workspace.mjs',
+    '.github/scripts/ci/lint-needs-install.mjs',
+    '.github/scripts/ci/lint-needs-install.test.mjs',
+    '.github/scripts/ci/merge-base-tip.sh',
+    '.github/scripts/ci/pr-test-scope.mjs',
+    '.github/scripts/ci/pr-test-scope.test.mjs',
+    '.github/scripts/ci/resolve-affected-shard.mjs',
+    '.github/scripts/ci/run-unit-test-lanes.test.mjs',
+    '.github/scripts/ci/select-scripts-tests.mjs',
+    '.github/scripts/ci/select-scripts-tests.test.mjs',
+  ]) {
+    assert.equal(classifyChangedFiles([file]), 'ci_meta_only', file);
+  }
   assert.equal(
-    classifyChangedFiles(['.github/scripts/ci/classify-profile.mjs']),
-    'full',
+    classifyChangedFiles([
+      '.github/scripts/ci/classify-profile.mjs',
+      '.github/scripts/ci/pr-test-scope.mjs',
+      '.github/scripts/ci/pr-test-scope.test.mjs',
+      'docs/design/2026-12-25-ci-speedup-and-scoped-testing.md',
+    ]),
+    'ci_meta_only',
   );
+  // Mixing a classifier script with any product source still fails closed to full.
   assert.equal(
-    classifyChangedFiles(['.github/scripts/ci/classify-profile.test.mjs']),
+    classifyChangedFiles([
+      '.github/scripts/ci/pr-test-scope.mjs',
+      'packages/cli/src/ui/App.tsx',
+    ]),
     'full',
   );
 });
