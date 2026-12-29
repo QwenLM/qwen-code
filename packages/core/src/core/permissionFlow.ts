@@ -28,7 +28,9 @@ import { ToolNames } from '../tools/tool-names.js';
 import {
   getFileReadDefaultPermission,
   getSearchDefaultPermission,
+  isNetworkReadOutsidePosixWorkspace,
   isNetworkReadOutsideWorkspace,
+  isPathWithinPosixWorkspace,
 } from '../tools/file-read-permission.js';
 import {
   canUsePlanFullAccess,
@@ -171,6 +173,19 @@ export interface PermissionFlowResult {
   needsRuleOrHook?: boolean;
 }
 
+function resolveRemoteReadPaths(
+  searchTool: boolean,
+  matchParams: Record<string, unknown>,
+  remoteWorkspaceRoot: string,
+): string[] {
+  const field = searchTool ? 'path' : 'file_path';
+  const raw = matchParams[field];
+  if (typeof raw === 'string' && raw.length > 0) {
+    return [raw];
+  }
+  return searchTool ? [remoteWorkspaceRoot] : [];
+}
+
 /**
  * Execute the L3→L4 permission flow.
  *
@@ -222,11 +237,14 @@ export async function evaluatePermissionFlow(
     invocation.permissionAliases,
     invocation.mcpIdentity,
   );
+  const remoteWorkspaceRoot = invocation.getRemoteWorkspaceRoot?.();
   const readPaths =
     readTool && !invocation.mcpIdentity
-      ? pmCtx.filePath
-        ? [pmCtx.filePath]
-        : []
+      ? remoteWorkspaceRoot !== undefined
+        ? resolveRemoteReadPaths(searchTool, matchParams, remoteWorkspaceRoot)
+        : pmCtx.filePath
+          ? [pmCtx.filePath]
+          : []
       : toolName === ToolNames.LSP && !invocation.mcpIdentity
         ? resolveLspReadPaths(
             matchParams,
@@ -238,9 +256,11 @@ export async function evaluatePermissionFlow(
   if (
     config.blockReadsOutsideWorkingDirectories &&
     readPaths.some((readPath) =>
-      searchTool
-        ? getSearchDefaultPermission(config, readPath) !== 'allow'
-        : getFileReadDefaultPermission(config, readPath) !== 'allow',
+      remoteWorkspaceRoot !== undefined
+        ? !isPathWithinPosixWorkspace(readPath, remoteWorkspaceRoot)
+        : searchTool
+          ? getSearchDefaultPermission(config, readPath) !== 'allow'
+          : getFileReadDefaultPermission(config, readPath) !== 'allow',
     )
   ) {
     return {
@@ -276,7 +296,9 @@ export async function evaluatePermissionFlow(
     invocation.requiresUserInteraction?.() === true ||
     (config.getApprovalMode?.() !== ApprovalMode.YOLO &&
       readPaths.some((readPath) =>
-        isNetworkReadOutsideWorkspace(config, readPath),
+        remoteWorkspaceRoot !== undefined
+          ? isNetworkReadOutsidePosixWorkspace(readPath, remoteWorkspaceRoot)
+          : isNetworkReadOutsideWorkspace(config, readPath),
       ));
   const effectivePermission =
     requiresUserInteraction && finalPermission !== 'deny'

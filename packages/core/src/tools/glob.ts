@@ -38,7 +38,7 @@ import {
 import { searchGlobDirectoryContainedNative } from './glob-contained-native.js';
 import {
   searchGlobDirectoryNative,
-  globPatternLeavesRoot,
+  globPatternLeavesRoots,
 } from './glob-native.js';
 export type { GlobPath } from './glob-search.js';
 
@@ -154,13 +154,21 @@ class GlobToolInvocation extends BaseToolInvocation<
 
   override requiresAutoReviewOnAllow(): boolean {
     // An allow rule for the search directory cannot authorize a pattern
-    // that also searches outside it.
-    return globPatternLeavesRoot(
-      this.params.pattern,
-      path.resolve(
-        resolvePath(this.config.getTargetDir(), this.params.path || '.'),
-      ),
-    );
+    // that also searches outside it. When no path is supplied, execute()
+    // searches every configured workspace directory.
+    const roots = this.params.path
+      ? [
+          path.resolve(
+            resolvePath(this.config.getTargetDir(), this.params.path),
+          ),
+        ]
+      : this.config
+          .getWorkspaceContext()
+          .getDirectories()
+          .map((dir) => path.resolve(dir));
+    const effectiveRoots =
+      roots.length > 0 ? roots : [path.resolve(this.config.getTargetDir())];
+    return globPatternLeavesRoots(this.params.pattern, effectiveRoots);
   }
 
   override async getDefaultPermission(): Promise<PermissionDecision> {

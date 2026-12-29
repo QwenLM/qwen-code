@@ -611,6 +611,39 @@ describe('evaluateAutoMode', () => {
         toolParams: { pattern: `${PROJECT}/src/**/*.ts` },
       }),
     ).toEqual({ via: 'fast-path:non-shell' });
+    // A path-less glob searches every configured workspace directory, so an
+    // absolute pattern inside an added workspace directory stays on the fast
+    // path while an explicit `path` or an outside absolute pattern still asks.
+    const extraWorkspace = '/workspace/extra-lib';
+    const multiWorkspaceConfig = {
+      ...makeConfig([PROJECT, extraWorkspace]),
+      getWorkspaceContext: () => ({
+        getDirectories: () => [PROJECT, extraWorkspace],
+        isPathWithinWorkspace: (p: string) =>
+          p === PROJECT ||
+          p.startsWith(`${PROJECT}/`) ||
+          p === extraWorkspace ||
+          p.startsWith(`${extraWorkspace}/`),
+      }),
+    } as unknown as Config;
+    expect(
+      await evaluate(onFile(ToolNames.GLOB, PROJECT), {
+        config: multiWorkspaceConfig,
+        toolParams: { pattern: `${extraWorkspace}/**/*.ts` },
+      }),
+    ).toEqual({ via: 'fast-path:non-shell' });
+    expect(
+      await evaluate(onFile(ToolNames.GLOB, PROJECT), {
+        config: multiWorkspaceConfig,
+        toolParams: { path: PROJECT, pattern: `${extraWorkspace}/**/*.ts` },
+      }),
+    ).toEqual({ via: 'fallback', reason: 'external_read' });
+    expect(
+      await evaluate(onFile(ToolNames.GLOB, PROJECT), {
+        config: multiWorkspaceConfig,
+        toolParams: { pattern: '/etc/host*' },
+      }),
+    ).toEqual({ via: 'fallback', reason: 'external_read' });
     expect(classifyAction).not.toHaveBeenCalled();
   });
 

@@ -624,12 +624,28 @@ class GrepToolInvocation extends BaseToolInvocation<
       const gitAvailable = isGit && isCommandAvailable('git').available;
 
       // A git pathspec can choose a different root from the approved search.
-      // Let the directory-scoped backends handle such filters instead.
-      const scopedGlob =
-        !glob ||
-        (!glob.startsWith(':') &&
-          !path.isAbsolute(glob) &&
-          !glob.split(/[\\/]/).includes('..'));
+      // Relativize an absolute filter that stays within `absolutePath`, and
+      // keep git-magic or escaping filters off git grep.
+      let gitGlob: string | undefined = glob;
+      let scopedGlob = true;
+      if (glob) {
+        if (glob.startsWith(':') || glob.split(/[\\/]/).includes('..')) {
+          scopedGlob = false;
+        } else if (path.isAbsolute(glob)) {
+          const rel = path.relative(absolutePath, glob);
+          if (
+            !rel ||
+            rel === '..' ||
+            rel.startsWith(`..${path.sep}`) ||
+            path.isAbsolute(rel) ||
+            rel.startsWith(':')
+          ) {
+            scopedGlob = false;
+          } else {
+            gitGlob = rel.split(path.sep).join('/');
+          }
+        }
+      }
       if (gitAvailable && scopedGlob) {
         strategyUsed = 'git grep';
         // The pattern goes behind `-e` so that one beginning with a dash is
@@ -651,8 +667,8 @@ class GrepToolInvocation extends BaseToolInvocation<
           '-e',
           pattern,
         ];
-        if (glob) {
-          gitArgs.push('--', glob);
+        if (gitGlob) {
+          gitArgs.push('--', gitGlob);
         }
 
         try {

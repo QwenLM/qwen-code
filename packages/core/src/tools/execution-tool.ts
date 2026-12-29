@@ -130,6 +130,14 @@ class ExecutionToolInvocation extends BaseToolInvocation<object, ToolResult> {
     return this.details?.locations ?? [];
   }
 
+  getRemoteWorkspaceRoot(): string | undefined {
+    return this.owner.environment.remoteWorkspaceDirectory;
+  }
+
+  getPermissionMatchParams(): Record<string, unknown> {
+    return this.params as Record<string, unknown>;
+  }
+
   private async prepare(signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
     this.preparationAbort.signal.throwIfAborted();

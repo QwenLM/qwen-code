@@ -29,7 +29,7 @@ export type { PermissionDeniedReason } from '../hooks/types.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { getToolCallRepeatKey } from '../tools/tool-call-repeat-key.js';
 import { resolveLspReadPaths } from '../tools/lsp-path.js';
-import { globPatternLeavesRoot } from '../tools/glob-native.js';
+import { globPatternLeavesRoots } from '../tools/glob-native.js';
 import { getFileReadDefaultPermission } from '../tools/file-read-permission.js';
 import type {
   AnyToolInvocation,
@@ -865,17 +865,37 @@ export async function evaluateAutoMode(
     }
     // The fast path below only sees the search root, but a glob pattern can
     // reach past it, so an escaping pattern needs review like an external read.
+    // A path-less glob searches every configured workspace directory.
     const globPattern = input.toolParams['pattern'];
-    const globRoot =
-      input.ctx.filePath ??
-      input.config.getTargetDir?.() ??
-      input.config.getCwd();
     if (
       input.ctx.toolName === ToolNames.GLOB &&
-      typeof globPattern === 'string' &&
-      (!globRoot || globPatternLeavesRoot(globPattern, globRoot))
+      typeof globPattern === 'string'
     ) {
-      return { via: 'fallback', reason: 'external_read' };
+      const hasExplicitPath =
+        typeof input.toolParams['path'] === 'string' &&
+        input.toolParams['path'].length > 0;
+      const targetDir = input.config.getTargetDir?.() ?? input.config.getCwd();
+      const fallbackRoot = input.ctx.filePath ?? targetDir;
+      const ctxMatchesTargetDir =
+        !input.ctx.filePath ||
+        (typeof targetDir === 'string' &&
+          path.resolve(input.ctx.filePath) === path.resolve(targetDir));
+      const workspaceDirs =
+        !hasExplicitPath && ctxMatchesTargetDir
+          ? (input.config.getWorkspaceContext?.()?.getDirectories?.() ?? [])
+          : [];
+      const globRoots =
+        workspaceDirs.length > 0
+          ? workspaceDirs
+          : fallbackRoot
+            ? [fallbackRoot]
+            : [];
+      if (
+        globRoots.length === 0 ||
+        globPatternLeavesRoots(globPattern, globRoots)
+      ) {
+        return { via: 'fallback', reason: 'external_read' };
+      }
     }
     if (
       !input.forceReview &&

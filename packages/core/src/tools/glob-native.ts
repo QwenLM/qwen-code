@@ -184,7 +184,13 @@ export function prepareNativeGlobPattern(
  * path under `root`, which `isPathWithinRoot` judges after normalization, so a
  * `..` hidden inside braces (`/repo/{..,src}/x`) is not an ordinary segment.
  */
-export function globPatternLeavesRoot(pattern: string, root: string): boolean {
+export function globPatternLeavesRoots(
+  pattern: string,
+  roots: readonly string[],
+): boolean {
+  if (roots.length === 0) {
+    return true;
+  }
   let matcher: Minimatch;
   try {
     matcher = new Minimatch(pattern, NATIVE_MINIMATCH_OPTIONS);
@@ -196,9 +202,13 @@ export function globPatternLeavesRoot(pattern: string, root: string): boolean {
   }
   return matcher.globSet.some((expanded) =>
     path.isAbsolute(expanded)
-      ? !isPathWithinRoot(expanded, root)
+      ? !roots.some((root) => isPathWithinRoot(expanded, root))
       : process.platform === 'win32' && WINDOWS_DRIVE_PREFIX_RE.test(expanded),
   );
+}
+
+export function globPatternLeavesRoot(pattern: string, root: string): boolean {
+  return globPatternLeavesRoots(pattern, [root]);
 }
 
 function hasSymlinkAncestorBetween(

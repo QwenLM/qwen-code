@@ -86,6 +86,9 @@ function preserveFileFormat(current: string | null, content: string): string {
 
 export class SshExecutionEnvironment implements ExecutionEnvironment {
   readonly toolNames = SSH_EXECUTION_TOOL_NAMES;
+  get remoteWorkspaceDirectory(): string {
+    return this.workspace.directory;
+  }
   private readonly client: SshWorkspaceClient;
   private readonly shellDefaultTimeoutMs: number;
   private readonly invocations = new Map<string, PendingExecution>();

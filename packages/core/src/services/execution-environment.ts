@@ -116,6 +116,12 @@ export interface ExecutionEnvironment {
   readonly toolNames?: ReadonlySet<string>;
   /** Temporary output store shared with the harness and owned by this session. */
   readonly outputDirectory?: string;
+  /**
+   * Validated POSIX workspace root on a remote host (such as SSH), when
+   * prepared tool paths belong to a remote filesystem rather than the local
+   * workspace.
+   */
+  readonly remoteWorkspaceDirectory?: string;
   prepare(
     request: ExecutionPreparation,
     signal: AbortSignal,

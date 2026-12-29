@@ -1130,6 +1130,29 @@ describe('GlobTool', () => {
       expect(permission).toBe('allow');
     });
 
+    it('should allow a path-less absolute pattern under an additional workspace directory', async () => {
+      const extraDir = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'glob-extra-ws-'),
+      );
+      try {
+        const multiWsTool = toolWith({
+          getWorkspaceContext: () =>
+            createMockWorkspaceContext(tempRootDir, [extraDir]),
+        });
+        const insideExtra = multiWsTool.build({
+          pattern: `${extraDir.split(path.sep).join('/')}/**/*.ts`,
+        });
+        expect(insideExtra.requiresAutoReviewOnAllow?.()).toBe(false);
+        expect(await insideExtra.getDefaultPermission()).toBe('allow');
+
+        const outsideAll = multiWsTool.build({ pattern: '/etc/host*' });
+        expect(outsideAll.requiresAutoReviewOnAllow?.()).toBe(true);
+        expect(await outsideAll.getDefaultPermission()).toBe('ask');
+      } finally {
+        await fs.rm(extraDir, { recursive: true, force: true });
+      }
+    });
+
     it('should return ask for an absolute pattern hiding .. in braces', async () => {
       const root = tempRootDir.split(path.sep).join('/');
       const permission = await globTool

@@ -670,6 +670,43 @@ describe('GrepTool', () => {
       }
     });
 
+    it('relativizes an absolute glob inside the search directory for git grep and skips escaping or magic ones', async () => {
+      const subDir = path.join(tempRootDir, 'sub');
+      await grepTool
+        .build({
+          path: 'sub',
+          pattern: 'world',
+          glob: path.join(subDir, '*.js'),
+        })
+        .execute(abortSignal);
+
+      const insideGitArgs = argsFor('git').filter((a) => a[4] === 'grep');
+      expect(insideGitArgs.length).toBeGreaterThan(0);
+      expect(
+        insideGitArgs.every((args) => hasAdjacent(args, '--', '*.js')),
+      ).toBe(true);
+
+      vi.mocked(spawn).mockClear();
+      await grepTool
+        .build({
+          path: 'sub',
+          pattern: 'world',
+          glob: path.join(tempRootDir, 'other', '*.js'),
+        })
+        .execute(abortSignal);
+      expect(argsFor('git').filter((a) => a[4] === 'grep')).toHaveLength(0);
+
+      vi.mocked(spawn).mockClear();
+      await grepTool
+        .build({
+          path: 'sub',
+          pattern: 'world',
+          glob: path.join(subDir, ':(top)secret.txt'),
+        })
+        .execute(abortSignal);
+      expect(argsFor('git').filter((a) => a[4] === 'grep')).toHaveLength(0);
+    });
+
     // Guards against over-correcting: the surrounding argv has to keep its
     // shape. These assertions hold both before and after the fix.
     it('leaves the rest of the argument list unchanged', async () => {

@@ -616,6 +616,41 @@ describe('blockReadsOutsideWorkingDirectories', () => {
     ).toBe('allow');
   });
 
+  it('takes precedence over matching permissions.allow rules and stays terminal', async () => {
+    const posixSecret = layout.secretFile.replace(/\\/g, '/');
+    const allowRule = `Read(//${posixSecret.replace(/^\/+/, '')})`;
+    const runWithAllowRule = async (
+      blockReadsOutsideWorkingDirectories: boolean,
+    ) => {
+      const config = Object.assign(makeConfig(), {
+        blockReadsOutsideWorkingDirectories,
+        getApprovalMode: () => ApprovalMode.YOLO,
+        getPermissionsAllow: () => [allowRule],
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => [],
+      }) as Config;
+      const pm = new PermissionManager(config);
+      pm.initialize();
+      config.getPermissionManager = () => pm;
+      const invocation = {
+        getDefaultPermission: async () => 'ask',
+      } as AnyToolInvocation;
+      return evaluatePermissionFlow(config, invocation, ToolNames.READ_FILE, {
+        file_path: layout.secretFile,
+      });
+    };
+
+    const blocked = await runWithAllowRule(true);
+    expect(blocked.finalPermission).toBe('deny');
+    expect(blocked.requiresUserInteraction).toBe(false);
+    expect(blocked.denyMessage).toContain(
+      'blockReadsOutsideWorkingDirectories',
+    );
+
+    const unblocked = await runWithAllowRule(false);
+    expect(unblocked.finalPermission).toBe('allow');
+  });
+
   it('resolves LSP file paths like the tool, including literal tilde directories', async () => {
     const tildeDir = path.join(layout.workspace, '~');
     fs.mkdirSync(tildeDir, { recursive: true });

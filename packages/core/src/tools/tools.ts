@@ -89,6 +89,12 @@ export interface ToolInvocation<
   getPermissionMatchParams?(): Record<string, unknown>;
 
   /**
+   * Validated remote POSIX workspace root when this invocation executes
+   * against a remote filesystem (such as SSH) rather than the local host.
+   */
+  getRemoteWorkspaceRoot?(): string | undefined;
+
+  /**
    * Whether a host-level allow decision may be confirmed without forwarding
    * an interaction payload. Tools that collect data through their approval
    * surface should return false so the host-provided payload is preserved.

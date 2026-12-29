@@ -420,6 +420,49 @@ export function isNetworkReadOutsideWorkspace(
   return result.touchedNetwork && !result.allowed;
 }
 
+/**
+ * Pure POSIX containment check for remote execution environments (such as SSH)
+ * whose prepared paths belong to a validated remote Linux workspace rather than
+ * the local filesystem. Never probes local files.
+ */
+export function isPathWithinPosixWorkspace(
+  candidatePath: string,
+  remoteRoot: string,
+): boolean {
+  if (
+    !candidatePath ||
+    candidatePath.includes('\0') ||
+    !remoteRoot.startsWith('/') ||
+    remoteRoot.includes('\0') ||
+    candidatePath.includes('\\')
+  ) {
+    return false;
+  }
+  const normalizedRoot = path.posix.resolve(remoteRoot);
+  const resolvedCandidate = path.posix.resolve(normalizedRoot, candidatePath);
+  const rel = path.posix.relative(normalizedRoot, resolvedCandidate);
+  return (
+    rel === '' ||
+    (!path.posix.isAbsolute(rel) && rel !== '..' && !rel.startsWith('../'))
+  );
+}
+
+/**
+ * Lexical network-path check for a remote POSIX workspace. A path inside the
+ * validated remote workspace (for example `/net/storage/project/src/a.ts`) is
+ * allowed without forcing local network interaction, and local symlinks are
+ * never consulted for remote paths.
+ */
+export function isNetworkReadOutsidePosixWorkspace(
+  candidatePath: string,
+  remoteRoot: string,
+): boolean {
+  if (isPathWithinPosixWorkspace(candidatePath, remoteRoot)) {
+    return false;
+  }
+  return isNetworkPathSpelling(candidatePath);
+}
+
 function getWorkspaceAnchors(
   config: Config,
 ): Array<{ resolved: string; canonical: string }> {

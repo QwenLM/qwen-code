@@ -5,9 +5,26 @@
  */
 
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApprovalMode } from '../config/approval-mode.js';
+import type { Config } from '../config/config.js';
+import { evaluatePermissionFlow } from '../core/permissionFlow.js';
+import { PermissionManager } from '../permissions/permission-manager.js';
+import { wrapExecutionTool } from '../tools/execution-tool.js';
+import { GlobTool } from '../tools/glob.js';
+import { GrepTool } from '../tools/grep.js';
+import { LSTool } from '../tools/ls.js';
+import { ReadFileTool } from '../tools/read-file.js';
 import { ToolNames } from '../tools/tool-names.js';
-import { ToolConfirmationOutcome } from '../tools/tools.js';
+import {
+  ToolConfirmationOutcome,
+  type AnyDeclarativeTool,
+} from '../tools/tools.js';
+import { WorkspaceContext } from '../utils/workspaceContext.js';
+import type { ExecutionEnvironment } from './execution-environment.js';
 import { SshExecutionEnvironment } from './ssh-execution-environment.js';
 
 const transport = vi.hoisted(() => ({
@@ -703,5 +720,296 @@ describe('SshExecutionEnvironment', () => {
         signal,
       ),
     ).rejects.toThrow('does not support modification');
+  });
+
+  describe('permission flow against validated remote workspace', () => {
+    const makeLocalConfig = (
+      overrides: Partial<Config> = {},
+      allow: string[] = [],
+      deny: string[] = [],
+    ): Config => {
+      const workspaceContext = new WorkspaceContext(anchor);
+      const base = {
+        getTargetDir: () => anchor,
+        getProjectRoot: () => anchor,
+        getCwd: () => anchor,
+        getWorkspaceContext: () => workspaceContext,
+        getFileReadCache: () => ({
+          getClearGeneration: () => 0,
+        }),
+        getFileSystemService: () => ({}),
+        getFileExclusions: () => ({
+          getGlobExcludes: () => [],
+        }),
+        getFileService: () => ({
+          shouldGitIgnoreFile: () => false,
+          shouldQwenIgnoreFile: () => false,
+          filterFiles: (paths: string[]) => paths,
+          filterFilesWithReport: (paths: string[]) => ({
+            filteredPaths: paths,
+            gitIgnoredCount: 0,
+            qwenIgnoredCount: 0,
+          }),
+        }),
+        getFileFilteringOptions: () => ({
+          respectGitIgnore: true,
+          respectQwenIgnore: true,
+        }),
+        getPermissionsAllow: () => allow,
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => deny,
+        getPermissionManager: () => null as PermissionManager | null,
+        getApprovalMode: () => ApprovalMode.AUTO,
+        getSessionApprovalMode: () => ApprovalMode.AUTO,
+        blockReadsOutsideWorkingDirectories: true,
+        permissionsAllowOnly: [],
+        ...overrides,
+      } as unknown as Config;
+      if (allow.length > 0 || deny.length > 0) {
+        const pm = new PermissionManager(base);
+        pm.initialize();
+        base.getPermissionManager = () => pm;
+      }
+      return base;
+    };
+
+    it('allows all four SSH-wrapped read tools inside the remote workspace when external reads are blocked', async () => {
+      const config = makeLocalConfig({
+        blockReadsOutsideWorkingDirectories: true,
+        getApprovalMode: () => ApprovalMode.AUTO,
+      });
+      const cases = [
+        {
+          tool: new ReadFileTool(config),
+          params: { file_path: 'file.txt' },
+        },
+        {
+          tool: new ReadFileTool(config),
+          params: { file_path: remoteFile },
+        },
+        {
+          tool: new GlobTool(config),
+          params: { pattern: '*.ts' },
+        },
+        {
+          tool: new GrepTool(config),
+          params: { pattern: 'first' },
+        },
+        {
+          tool: new LSTool(config),
+          params: { path: '.' },
+        },
+      ];
+
+      for (const { tool, params } of cases) {
+        const wrapped = wrapExecutionTool(tool, environment, config);
+        const invocation = wrapped.build({ ...params });
+        // Pass a fresh shallow copy (not invocation.params) to verify
+        // getPermissionMatchParams forwards prepared remote paths.
+        const flow = await evaluatePermissionFlow(
+          config,
+          invocation,
+          tool.name,
+          { ...params },
+          signal,
+        );
+        expect(flow.finalPermission).toBe('allow');
+        expect(flow.requiresUserInteraction).toBe(false);
+        await invocation.release?.();
+      }
+    });
+
+    it('rejects paths outside the remote workspace and keeps the block terminal on remote escape', async () => {
+      const config = makeLocalConfig({
+        blockReadsOutsideWorkingDirectories: true,
+        getApprovalMode: () => ApprovalMode.YOLO,
+      });
+      const realOutsideCases = [
+        {
+          tool: new ReadFileTool(config),
+          params: { file_path: '/etc/passwd' },
+        },
+        {
+          tool: new GlobTool(config),
+          params: { pattern: '*.ts', path: '/etc' },
+        },
+        {
+          tool: new GrepTool(config),
+          params: { pattern: 'root', path: '/etc' },
+        },
+        { tool: new LSTool(config), params: { path: '/etc' } },
+      ];
+      for (const { tool, params } of realOutsideCases) {
+        const wrapped = wrapExecutionTool(tool, environment, config);
+        const invocation = wrapped.build({ ...params });
+        await expect(
+          evaluatePermissionFlow(
+            config,
+            invocation,
+            tool.name,
+            invocation.params as Record<string, unknown>,
+            signal,
+          ),
+        ).rejects.toThrow('outside the SSH workspace');
+      }
+
+      // Defense in depth: if a remote environment ever prepared a path outside
+      // its validated remote root, the block must still return terminal deny.
+      const permissiveRemoteEnv: ExecutionEnvironment = {
+        remoteWorkspaceDirectory: remote,
+        prepare: async (request) => ({
+          params: request.params,
+          description: request.toolName,
+          locations: [],
+        }),
+        permission: async () => 'allow',
+        confirmation: async () => ({
+          type: 'info',
+          title: 'stub',
+          prompt: 'stub',
+        }),
+        confirm: async () => undefined,
+        execute: async () => ({ llmContent: '', returnDisplay: '' }),
+        modificationContent: async () => ({ current: '', proposed: '' }),
+        release: async () => undefined,
+        invalidateReadCache: async () => undefined,
+        dispose: async () => undefined,
+      };
+      for (const { tool, params } of realOutsideCases) {
+        const wrapped = wrapExecutionTool(tool, permissiveRemoteEnv, config);
+        const invocation = wrapped.build({ ...params });
+        const flow = await evaluatePermissionFlow(
+          config,
+          invocation,
+          tool.name,
+          invocation.params as Record<string, unknown>,
+          signal,
+        );
+        expect(flow.finalPermission).toBe('deny');
+        expect(flow.requiresUserInteraction).toBe(false);
+        expect(flow.denyMessage).toContain(
+          'blockReadsOutsideWorkingDirectories',
+        );
+        await invocation.release?.();
+      }
+    });
+
+    it('preserves explicit deny rules for SSH-wrapped reads inside the remote workspace', async () => {
+      const config = makeLocalConfig(
+        {
+          blockReadsOutsideWorkingDirectories: true,
+          getApprovalMode: () => ApprovalMode.AUTO,
+        },
+        [],
+        ['Read(//srv/project/file.txt)'],
+      );
+      const wrapped = wrapExecutionTool(
+        new ReadFileTool(config),
+        environment,
+        config,
+      );
+      const invocation = wrapped.build({ file_path: 'file.txt' });
+      const flow = await evaluatePermissionFlow(
+        config,
+        invocation,
+        ToolNames.READ_FILE,
+        invocation.params as Record<string, unknown>,
+        signal,
+      );
+      expect(flow.finalPermission).toBe('deny');
+      expect(flow.denyMessage).toContain('Read(//srv/project/file.txt)');
+      await invocation.release?.();
+    });
+
+    it('does not force user interaction for a /net remote SSH workspace in Auto', async () => {
+      const netRemote = '/net/storage/project';
+      const netEnv = new SshExecutionEnvironment(
+        { host: 'dev-host', directory: netRemote },
+        anchor,
+      );
+      try {
+        const config = makeLocalConfig({
+          blockReadsOutsideWorkingDirectories: false,
+          getApprovalMode: () => ApprovalMode.AUTO,
+        });
+        const cases = [
+          { tool: new ReadFileTool(config), params: { file_path: 'file.txt' } },
+          { tool: new GlobTool(config), params: { pattern: '*.ts' } },
+          { tool: new GrepTool(config), params: { pattern: 'first' } },
+          { tool: new LSTool(config), params: { path: '.' } },
+        ];
+        for (const { tool, params } of cases) {
+          const wrapped = wrapExecutionTool(tool, netEnv, config);
+          const invocation = wrapped.build({ ...params });
+          const flow = await evaluatePermissionFlow(
+            config,
+            invocation,
+            tool.name,
+            invocation.params as Record<string, unknown>,
+            signal,
+          );
+          expect(flow.finalPermission).toBe('allow');
+          expect(flow.requiresUserInteraction).toBe(false);
+          await invocation.release?.();
+        }
+      } finally {
+        await netEnv.dispose();
+      }
+    });
+
+    it('keeps unwrapped local tools bound to the local workspace even when an SSH environment exists', async () => {
+      const tempBase = fs.mkdtempSync(path.join(os.tmpdir(), 'ssh-local-'));
+      try {
+        const localWorkspace = path.join(tempBase, 'workspace');
+        const outsideDir = path.join(tempBase, 'outside');
+        const outsideFile = path.join(outsideDir, 'secret.txt');
+        fs.mkdirSync(localWorkspace, { recursive: true });
+        fs.mkdirSync(outsideDir, { recursive: true });
+        fs.writeFileSync(outsideFile, 'local outside\n', 'utf8');
+
+        const workspaceContext = new WorkspaceContext(localWorkspace);
+        const config = makeLocalConfig({
+          getTargetDir: () => localWorkspace,
+          getProjectRoot: () => localWorkspace,
+          getCwd: () => localWorkspace,
+          getWorkspaceContext: () => workspaceContext,
+          blockReadsOutsideWorkingDirectories: true,
+          getApprovalMode: () => ApprovalMode.YOLO,
+          getExecutionEnvironment: () => environment,
+        });
+        const localCases: Array<{
+          tool: AnyDeclarativeTool;
+          params: Record<string, unknown>;
+        }> = [
+          {
+            tool: new ReadFileTool(config),
+            params: { file_path: outsideFile },
+          },
+          {
+            tool: new GlobTool(config),
+            params: { pattern: '*.txt', path: outsideDir },
+          },
+          {
+            tool: new GrepTool(config),
+            params: { pattern: 'outside', path: outsideDir },
+          },
+          { tool: new LSTool(config), params: { path: outsideDir } },
+        ];
+        for (const { tool, params } of localCases) {
+          const invocation = tool.build(params);
+          const flow = await evaluatePermissionFlow(
+            config,
+            invocation,
+            tool.name,
+            invocation.params as Record<string, unknown>,
+            signal,
+          );
+          expect(flow.finalPermission).toBe('deny');
+          expect(flow.requiresUserInteraction).toBe(false);
+        }
+      } finally {
+        fs.rmSync(tempBase, { recursive: true, force: true });
+      }
+    });
   });
 });
