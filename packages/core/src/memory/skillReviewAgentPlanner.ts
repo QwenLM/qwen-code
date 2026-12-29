@@ -7,7 +7,8 @@
 import type { Content } from '@google/genai';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { deriveConfig, type Config } from '../config/config.js';
+import { deriveConfig } from '../config/config-derive.js';
+import type { Config } from '../config/config.js';
 import type {
   PermissionManager,
   ToolRegistrationStatus,
