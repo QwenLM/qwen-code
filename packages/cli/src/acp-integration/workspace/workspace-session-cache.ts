@@ -115,14 +115,6 @@ function nonHookSettingsHaveEnvReferences(settings: LoadedSettings): boolean {
   );
 }
 
-function mergedNonHookSettingsHaveEnvReferences(
-  settings: LoadedSettings,
-): boolean {
-  return Object.entries(settings.merged as Record<string, unknown>).some(
-    ([key, value]) => key !== 'hooks' && containsEnvReference(value),
-  );
-}
-
 function hookSettingsHaveEnvReferences(settings: LoadedSettings): boolean {
   return settingsObjectsForEnvScan(settings).some((obj) =>
     containsEnvReference(obj['hooks']),
@@ -499,11 +491,7 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
     // pending application and neither `process.env` writes nor env file stamps
     // have changed since the snapshot was captured.
     if (nonHookSettingsHaveEnvReferences(settings)) {
-      // A literal placeholder still in the merged view cannot prove it matches
-      // the environment that will be in effect, so file stamps alone must not
-      // enable reuse.
       if (
-        mergedNonHookSettingsHaveEnvReferences(settings) ||
         snapshot.hasUnappliedWorkspaceEnv ||
         !this.isSameEnvGeneration(snapshot.envGeneration) ||
         snapshot.ownEnvStamp === undefined ||

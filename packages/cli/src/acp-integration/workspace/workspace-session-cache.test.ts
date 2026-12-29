@@ -646,28 +646,6 @@ describe('env re-expansion parity against workspace .env under settings reuse', 
     },
   );
 
-  it('does not reuse settings while a literal env placeholder remains in the merged view', () => {
-    fs.writeFileSync(
-      path.join(qwenHome, 'settings.json'),
-      JSON.stringify({
-        security: { folderTrust: { enabled: false } },
-        fastModel: '$MISSING_FAST_MODEL',
-      }),
-    );
-    const settings = loadSettings(wsDir, {
-      preserveInvalidWorkspaceSettings: true,
-    });
-    expect(settings.merged.fastModel).toBe('$MISSING_FAST_MODEL');
-    const cache = new AcpWorkspaceSessionCache();
-    const snapshot = cache.captureSettingsSnapshot(settings, wsDir, {
-      providerReloadRevision: 0,
-      generatedUiReloadRevision: 0,
-      hooksReloadRevision: 0,
-      modelPreferencesReloadRevision: 0,
-    });
-    expect(cache.isSettingsFilesUnchanged(settings, snapshot)).toBe(false);
-  });
-
   it.each([
     ['WS_SECRET', '$WS_SECRET'],
     ['S4_WS.DOT', '${S4_WS.DOT}'],
