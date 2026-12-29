@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { validators, type DaemonInboxModelRouting } from './inbox-scheduler.js';
+
 export type DaemonInboxActionKind =
   | 'archive_session'
   | 'dispatch_playbook'
@@ -57,6 +59,7 @@ export interface DaemonInboxAuditEntry {
   undoneAt?: number;
   canUndo: boolean;
   source?: DaemonInboxExecutionSource;
+  modelRouting?: DaemonInboxModelRouting;
 }
 
 export interface DaemonInboxAutopilotStatus {
@@ -229,6 +232,8 @@ function isAuditEntry(value: unknown): value is DaemonInboxAuditEntry {
     typeof value['status'] === 'string' &&
     AUDIT_STATUSES.has(value['status']) &&
     isOptionalString(value['detail']) &&
+    (value['modelRouting'] === undefined ||
+      validators().isModelRouting(value['modelRouting'])) &&
     typeof value['executedAt'] === 'number' &&
     Number.isFinite(value['executedAt']) &&
     (value['undoneAt'] === undefined ||

@@ -116,6 +116,19 @@ export type {
   DaemonInboxKnowledgePreviewResponse,
 } from './inbox-knowledge-client.js';
 export type {
+  DaemonInboxManagedSkillDriftStatus,
+  DaemonInboxManagedSkillRecord,
+  DaemonInboxManagedSkillSourceStatus,
+  DaemonInboxSkillDraftBlockReason,
+  DaemonInboxSkillDraftSummary,
+  DaemonInboxSkillInstallRequest,
+  DaemonInboxSkillInstallResponse,
+  DaemonInboxSkillsListResponse,
+  DaemonInboxSkillsQuery,
+  DaemonInboxSkillUninstallRequest,
+  DaemonInboxSkillUninstallResponse,
+} from './inbox-learning-skills.js';
+export type {
   DaemonCleanupCategory,
   DaemonCleanupCategoryReport,
   DaemonCleanupLastRunSummary,
@@ -925,6 +938,8 @@ export type {
   DaemonSessionPrVerification,
   DaemonSessionPrVerificationReason,
   DaemonSessionPrVerificationStatus,
+  PrAttention,
+  PrAttentionReason,
   DaemonSessionGoalInfo,
   DaemonBranchPoint,
   DaemonSessionExportFormat,
