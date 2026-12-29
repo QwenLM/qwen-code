@@ -239,7 +239,7 @@ function estimateResponseOutputTokens(
     if (hasSignature) {
       const { thoughtSignature: _signature, ...rest } = part;
       withoutSignatures.push(rest);
-      if (signature !== undefined && signatureSent) {
+      if (signatureSent) {
         sentSignatureTokens += estimateContextTextTokens(signature);
       } else {
         conservativePart = rest;
@@ -253,7 +253,7 @@ function estimateResponseOutputTokens(
       typeof conservativePart.text === 'string'
     ) {
       tokens += estimateContextTextTokens(conservativePart.text);
-      if (signature !== undefined && signatureSent) {
+      if (signatureSent) {
         tokens += estimateContextTextTokens(signature);
       }
     } else {
