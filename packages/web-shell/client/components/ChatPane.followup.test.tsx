@@ -144,7 +144,10 @@ vi.mock(
 
 vi.mock('../session-catalog/session-catalog-hooks', () => ({
   useSessionCatalogController: () => catalogController,
-  useDaemonActivePromptBridge: () => false,
+  useDaemonSessionActivityBridge: () => ({
+    hasActivePrompt: false,
+    activeWorkState: undefined,
+  }),
 }));
 
 vi.mock('../hooks/useQueuedPrompts', () => ({
