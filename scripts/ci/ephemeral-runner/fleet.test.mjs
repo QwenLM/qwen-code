@@ -260,7 +260,7 @@ test('a malformed predecessor cannot select a standalone pool for cleanup', asyn
   assert.deepEqual(f.calls, []);
 });
 
-test('orphan cleanup leaves another pairing with the same pool name alone', async (t) => {
+test('orphan cleanup sweeps only this slot offline registration when labels disagree', async (t) => {
   const a = await managerFixture(t);
   const b = await managerFixture(t);
   for (const [host, fleetNodeId] of [
@@ -271,19 +271,48 @@ test('orphan cleanup leaves another pairing with the same pool name alone', asyn
     const manager = createManager(host.config, { ...host, fleetNodeId });
     await assert.rejects(manager.cycle(1), /docker unavailable/);
   }
-  const [other] = b.runnerList();
-  a.setRunner({ ...a.runnerList()[0], status: 'offline' });
-  a.setExtraRunners([{ ...other, id: 99 }]);
+  const own = a.runnerList()[0];
+  const other = b.runnerList()[0];
+  const poolId = /^ecs-qwen-(.+)-01-[0-9a-f]{8}$/.exec(own.name)?.[1];
+  assert.ok(poolId);
+  const prefix = `qwen-${poolId}-1-`;
+  const messages = [];
+  t.mock.method(console, 'log', (message) => messages.push(message));
+  a.addOrphanContainer({
+    'qwen.pool': poolId,
+    'qwen.slot': '1',
+    'qwen.instance': `ecs-${prefix}aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa`,
+  });
+  a.addOrphanContainer({
+    'qwen.pool': poolId,
+    'qwen.slot': '1',
+    'qwen.instance': `ecs-${prefix}bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb`,
+  });
+  a.setRunner({ ...own, status: 'offline' });
+  a.setExtraRunners([
+    { ...other, id: 99, status: 'offline' },
+    { id: 98, name: `ecs-qwen-${poolId}-01-nothex`, status: 'offline' },
+    { id: 97, name: `ecs-qwen-${poolId}-01`, status: 'offline' },
+  ]);
   await rm(join(a.config.stateDir, 'slot-1.json'));
   a.setFailRemove(false);
   await createManager(a.config, { ...a, fleetNodeId: 'a' }).start({
     cleanupOnly: true,
   });
+  assert.ok(
+    messages.some((message) =>
+      /sweeping orphaned resources without a recorded identity/.test(message),
+    ),
+  );
   assert.deepEqual(
-    a.runnerList().map((r) => r.id),
-    [99],
+    a
+      .runnerList()
+      .map((r) => r.id)
+      .sort((x, y) => x - y),
+    [98, 99],
   );
   assert.deepEqual(a.networkIds(), []);
+  assert.equal(await a.command('docker', ['ps']), '');
 });
 
 test(
