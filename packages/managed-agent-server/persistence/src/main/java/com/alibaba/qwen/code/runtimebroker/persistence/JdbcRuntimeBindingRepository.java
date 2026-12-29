@@ -842,21 +842,20 @@ public final class JdbcRuntimeBindingRepository
         return JdbcRepositorySupport.transaction(
                 dataSource,
                 connection -> {
-                    String tenant = hint.getRequest().getScope().getTenantId(), storage = hint.getRequest().getStorageId();
-                    String workspace = hint.getRequest().getScope().getWorkspaceId();
                     boolean nonSession = !"session".equals(hint.getRequest().getScope().getIsolationClass());
-                    byte[] locked = nonSession ? RuntimeAdmissionFences.storagePair(connection, tenant, storage, workspace, true) : null;
+                    if (nonSession) {
+                        RuntimeAdmissionFences.lockStoragePair(connection, hint);
+                    }
                     lockBindingControl(connection, expected.getBindingId(), true);
                     if (!nonSession) {
-                        locked = RuntimeAdmissionFences.storagePair(connection, tenant, storage, workspace, true);
+                        RuntimeAdmissionFences.lockStoragePair(connection, hint);
                     }
                     RuntimeBindingRecord binding = selectById(connection, expected.getBindingId(), LockMode.SHARE, 10);
                     RuntimeAdmission.requireReady(binding, expected.getRuntimeGeneration());
-                    if (!hint.sameIdentity(binding) || !Objects.deepEquals(locked, RuntimeAdmissionFences.storagePair(connection, tenant, storage, workspace, false))) {
+                    if (!hint.sameIdentity(binding)) {
                         throw admissionClosed();
                     }
-                    RuntimeAdmission.requireSession(jdbcSessions.findByIdForUpdate(
-                            connection, binding.getRequest().getScope(), expected.getRuntimeSessionId()), expected);
+                    RuntimeAdmission.requireSession(jdbcSessions.findByIdForUpdate(connection, binding.getRequest().getScope(), expected.getRuntimeSessionId()), expected);
                     return JdbcToolExecutionRepository.authorizeDispatch(
                             connection, expected, owner, dispatchGeneration, binding.getVersion());
                 });
