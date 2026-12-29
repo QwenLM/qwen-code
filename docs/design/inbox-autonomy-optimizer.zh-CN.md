@@ -54,6 +54,7 @@ Event Inbox 已经记录决策、事件片段结果和用户反馈，而操作�
 
 - `outcome: 'dispatched'` 计入 `dispatchOnlyCount`，即使携带 `verification: 'verified'` 也绝不计入 `verifiedSuccessCount`。
 - `outcome: 'success'` 且 `verification: 'unverified'`（或运行时非法 `verification` 枚举值）计入 `unverifiedSuccessCount` 并阻止晋级（`unverified_success`）。
+- 任何结果（含 `unknown`）的 `verification` 缺失或非法时都阻止晋级（`invalid_verification`）。回放时将这类记录与合法的 `unverified` 状态区分开。
 - `verification: 'stale'`、在提供 `currentHead` 时缺少或不匹配 `verifiedHead`（无论 `verification` 取值如何），或显式传入空白 `verifiedHead` / `currentHead`，均计入 `staleVerificationCount` 并阻止晋级（`stale_verification`）。
 - `outcome: 'unknown'` 是合法的中性结果：仅计入 `sampleCount` 与成功率分母（稀释已验证成功率），既不算已验证成功，也不算失败或派发。
 - 空白 `sample.id` 缺乏可审计身份：不能计为已验证成功，不计入 `sampleCount` 与近期/早期比率分母，增加 `blankIdSampleCount`，并独立阻止晋级（`missing_sample_id`）；同时其失败、回滚、人工介入、重复派发、重试、冲突与过期信号仍然生效。
@@ -86,7 +87,7 @@ Event Inbox 已经记录决策、事件片段结果和用户反馈，而操作�
 - **晋级阻断条件（维持裁剪后当前等级）**：命中任一条件即禁止晋级：
   - `sampleCount < minSamples` 或 `verifiedSuccessCount < minVerifiedSuccesses`（`insufficient_samples`）
   - 精确已验证成功率 `< minSuccessRate`（`low_success_rate`；成功率指标返回未舍入的精确比值，因此判定与展示值一致，而 `confidence` 仍保留 4 位小数）
-  - `dispatchOnlyCount > 0`（`dispatch_not_verified`）、`staleVerificationCount > 0`（`stale_verification`）、`blankIdSampleCount > 0`（`missing_sample_id`）或 `unverifiedSuccessCount > 0`（`unverified_success`）
+  - `dispatchOnlyCount > 0`（`dispatch_not_verified`）、`staleVerificationCount > 0`（`stale_verification`）、`blankIdSampleCount > 0`（`missing_sample_id`）、`unverifiedSuccessCount > 0`（`unverified_success`）或验证状态缺失或非法（`invalid_verification`）
   - `conflictCount > 0`（`conflicting_feedback`，来自显式 `feedback: 'conflict'`、`agree` 与 `disagree` 并存，或同 `sample.id` 矛盾记录）或 `disagreementCount > 0`（`negative_feedback`）
   - `retryCount > 0`（`multiple_attempts`）
   - `hasRecentDegradation`（`recent_degradation`）：`recentNegativeCount > maxRecentNegativeSamples`，或早期存在已验证成功基线且近期按精确比值跌落（`recentSuccess / recentSamples < minSuccessRate` 且 `recentSuccess * earlierSamples < earlierSuccess * recentSamples`）。
@@ -94,13 +95,14 @@ Event Inbox 已经记录决策、事件片段结果和用户反馈，而操作�
 
 ### 质量优先候选选择与成本 Tie-Breaker
 
-在 `optimizeInboxAutonomy` 内部，成本仅统计到 `metrics.totalCost`（无已知成本样本时为 `0`）与 `metrics.averageCost`（无已知成本样本时为 `null`；否则为各组最大已知成本的均值，每个 `sample.id` 组贡献其最大成本），对无冲突样本绝不影响 `nextLevel`、`change` 或 `rollback`。
+每个非空白 `sample.id` 按该组最大已知成本计入 `metrics.totalCost` 和 `metrics.averageCost`。没有这类成本时，总额为 `0`，均价为 `null`。对于无冲突样本，成本不影响 `nextLevel`、`change` 或 `rollback`。
 
 在 `selectInboxAutonomyCandidate` 中，合规候选按严格字典序全序比较：
 
 1. **质量严格优先（绝不被成本覆盖）**：
    - `rollback === false` 优于 `rollback === true`
    - 严重缺陷数更少（`failureCount + rollbackCount + humanInterventionCount + duplicateDispatchCount`）
+   - 空白 ID 样本更少，其次是未命中 `invalid_verification`。缺失 ID 会使样本退出成功率分母，因此这两项先于近期证据和成功率比较。
    - 无 `recent_degradation` 且 `recentNegativeCount` 更低
    - 优先选择样本充足（未命中 `insufficient_samples`）且达标（未命中 `low_success_rate`）的候选，再比较原始成功率
    - 精确已验证成功率（`verifiedSuccessCount / sampleCount`，使用 `BigInt` 交叉相乘）更高
@@ -109,7 +111,7 @@ Event Inbox 已经记录决策、事件片段结果和用户反馈，而操作�
 2. **仅作同质量成本 Tie-Breaker**：仅当候选在上述所有质量维度完全相等时才比较未舍入的精确 `effectiveCost`（样本上报成本时为各组最大观测成本的精确十进制均值，否则为精确 `estimatedCostPerRun`，更低者胜出），并通过十进制有理数算术比较以保留 6 位小数以下以及超越 double 精度的差异（`metrics.totalCost` 与 `metrics.averageCost` 仍为 6 位小数的展示指标）。未知成本（`null`）绝不伪装为 `0` 并排在已知有限成本之后。只要成本在同质量的第一、第二名之间做出裁决（包括已知成本胜过未知成本），就标记 `costTieBreakApplied: true` 与 `selectionReason: 'cost_tie_breaker'`。
 3. **确定性兜底**：当第一、第二名在质量与精确成本上均打平（或双方均无已知成本）时，按 `candidateId` 码元顺序决定（`selectionReason: 'deterministic_tie_breaker'`）。
 
-候选拒绝与去重遵循与评估一致的归一化语义：控制入参 `routineId`、样本 `routineId`、候选 `routineId`、`candidateId`、工作区/模型池 id 与权限均一致地 trim；缺失或空白的 `workspaceId`/`modelPoolId` 等价，缺失或空数组 `permissions` 等价；缺失 `hardCeiling` 默认取有效授权上限；非对象候选逐个按 `invalid_candidate` 拒绝；非有限时间戳样本在去重前按相同规则归一。显式 `maxCostPerRun` 下完全没有任何已知成本遥测的候选以 `cost_unknown` 拒绝，已知成本超预算则以 `budget_exceeded` 拒绝。
+候选拒绝与去重采用和评估相同的归一化规则。去除 routine、候选、工作区、模型池 ID 和权限的首尾空白。工作区和模型池 ID 缺失与空白等价，权限缺失与空数组等价。`hardCeiling` 缺失时默认取授权上限。非对象候选逐个按 `invalid_candidate` 拒绝。非有限时间戳在去重前归一化。
 
 ### 确定性、可回放性与指纹
 
@@ -120,7 +122,7 @@ Event Inbox 已经记录决策、事件片段结果和用户反馈，而操作�
 ## 约束、风险与限制
 
 - **窗口重置由调用方负责**：只要 `sampleWindow` 内仍包含严重回滚触发样本，优化器就会持续返回 `rollback: true`，直到调用方将 `sampleWindow.startAt` 前移到已处理故障之后的新纪元。
-- **单次成本预算语义**：`authority.maxCostPerRun` 同时校验 `estimatedCostPerRun`（若提供）和基于精确十进制有理数运算的未舍入分组观测成本（既防 6 位四舍五入绕过，也避免二进制浮点如 `(0.1 + 0.2) / 2` 对 `0.15` 的误杀），遇到未知成本或非法成本（`NaN`、`Infinity`、`< 0`）按 fail-closed 拒绝。显式预算下完全没有任何已知成本遥测的候选以 `cost_unknown` 拒绝；已知成本超预算的以 `budget_exceeded` 拒绝。若仅部分样本上报成本，`averageCost` 按各组最大已知成本求均值，而不因单次遥测缺省整批拒收。
+- **单次成本预算**同时将 `estimatedCostPerRun` 和按非空白 ID 分组的已知成本精确十进制均值与 `authority.maxCostPerRun` 比较。0.1 和 0.2 的均值符合 0.15 的上限。空白 ID 的成本不能拉低均价或替代估价。若该条记录单独超限，则以 `budget_exceeded` 拒绝候选。其余情况下，显式预算下既无可归属成本又无估价的候选以 `cost_unknown` 拒绝。非法成本（`NaN`、`Infinity`、`< 0`）会使候选无效。
 - **切片 D 不含线上接线**：与 `episode-store.ts` 读取、设置持久化、Daemon HTTP 路由及执行器门禁的集成留待后续切片。
 
 ## 验证计划
@@ -132,7 +134,7 @@ Event Inbox 已经记录决策、事件片段结果和用户反馈，而操作�
 
 1. `optimizeInboxAutonomy` 与 `selectInboxAutonomyCandidate` 均为纯函数，无 IO、无网络，且不修改现有 settings、UI、SDK 或 `episode-store.ts`。
 2. `nextLevel` 永不超过 `hardCeiling`，`grantsAuthority` 恒为 `false`，越权的工作区、模型池、权限与预算均按 fail-closed 拒绝。
-3. `dispatched`、`unverified` 与 `stale`（含无论 `verification` 取值如何的 head 不匹配或缺失 `verifiedHead`）永不计入已验证成功且永不触发晋级；畸形运行时 `outcome` / `feedback` / `rolledBack` 值按 fail-closed 保守处理。
-4. 样本不足、冲突/负向反馈、重试、近期退化与空白 ID 样本均阻止晋级；失败、回滚、人工介入/接管与重复派发均立即降级或标记 `rollback: true`（包含 `observe` 层），且空白 ID 的失败记录仍会触发回滚。
+3. 仅派发、未验证成功和过期记录阻止晋级。提交头一致且状态为 `unverified` 的合法 `unknown` 记录可计入样本数。默认阈值下，四条已验证成功和一条这样的记录达到 4/5 的晋级要求。若验证状态缺失或非法，同一组样本必须阻止晋级。非法的 `outcome`、`feedback` 和 `rolledBack` 仍按保守规则处理。
+4. 样本不足、冲突或负向反馈、重试、近期退化、空白 ID 和非法验证状态均阻止晋级。失败、回滚、人工介入或重复派发仍会触发回滚，包括已处于 `observe` 层或记录的 ID 为空白时。
 5. 成本仅在同质量候选之间使用未舍入精确十进制比较作为 tie-breaker（含已知成本优于未知成本），绝不以低质量换低成本。
 6. 重放乱序输入或重复行产生完全一致的输出与 `fingerprint`。

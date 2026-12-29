@@ -54,6 +54,7 @@ Dispatch is never treated as success:
 
 - `outcome: 'dispatched'` is counted in `dispatchOnlyCount` and never counts toward `verifiedSuccessCount`, even if `verification: 'verified'`.
 - `verification: 'unverified'` (or any unrecognized runtime `verification` value) on `outcome: 'success'` is counted in `unverifiedSuccessCount` and blocks promotion (`unverified_success`).
+- Missing or unrecognized `verification` blocks promotion for every outcome (`invalid_verification`), including `unknown`. Replay distinguishes these records from a valid `unverified` status.
 - `verification: 'stale'`, a supplied `currentHead` with a missing or mismatched `verifiedHead` (regardless of `verification`), or an explicitly supplied blank `verifiedHead` / `currentHead` is counted in `staleVerificationCount` and blocks promotion (`stale_verification`).
 - `outcome: 'unknown'` is a valid neutral outcome: it counts toward `sampleCount` and rate denominators only (diluting the verified success rate) and is neither a verified success, a failure, nor a dispatch.
 - A blank `sample.id` has no auditable identity: it cannot count as a verified success, is excluded from `sampleCount` and recent/earlier rate denominators, increments `blankIdSampleCount`, and independently blocks promotion (`missing_sample_id`), while its failure, rollback, human intervention, duplicate-dispatch, retry, conflict, and staleness signals still apply.
@@ -86,7 +87,7 @@ Decision rules:
 - **Promotion blockers (hold at clamped level)**: Promotion is blocked if any of the following holds:
   - `sampleCount < minSamples` or `verifiedSuccessCount < minVerifiedSuccesses` (`insufficient_samples`)
   - Exact verified success ratio `< minSuccessRate` (`low_success_rate`; rate metrics are exact unrounded ratios so decisions match the reported values, while `confidence` remains rounded to 4 decimal places)
-  - `dispatchOnlyCount > 0` (`dispatch_not_verified`), `staleVerificationCount > 0` (`stale_verification`), `blankIdSampleCount > 0` (`missing_sample_id`), or `unverifiedSuccessCount > 0` (`unverified_success`)
+  - `dispatchOnlyCount > 0` (`dispatch_not_verified`), `staleVerificationCount > 0` (`stale_verification`), `blankIdSampleCount > 0` (`missing_sample_id`), `unverifiedSuccessCount > 0` (`unverified_success`), or missing or invalid verification (`invalid_verification`)
   - `conflictCount > 0` (`conflicting_feedback`, triggered by `feedback: 'conflict'`, mixed `agree` + `disagree`, or contradictory duplicate `sample.id`) or `disagreementCount > 0` (`negative_feedback`)
   - `retryCount > 0` (`multiple_attempts`)
   - `hasRecentDegradation` (`recent_degradation`): `recentNegativeCount > maxRecentNegativeSamples`, or an earlier verified baseline followed by an exact drop where `recentSuccess / recentSamples < minSuccessRate` and `recentSuccess * earlierSamples < earlierSuccess * recentSamples`.
@@ -94,13 +95,14 @@ Decision rules:
 
 ### Quality-first candidate selection and cost tie-breaking
 
-Inside `optimizeInboxAutonomy`, cost is recorded in `metrics.totalCost` (`0` when no sample reports a known cost) and `metrics.averageCost` (`null` when no sample reports a known cost; otherwise the mean of per-group maximum known costs, where each `sample.id` group contributes its maximum cost), and never alters `nextLevel`, `change`, or `rollback` for non-conflicting samples.
+Each nonblank `sample.id` contributes its maximum known cost to `metrics.totalCost` and `metrics.averageCost`. Without any such cost, the total is `0` and the average is `null`. For non-conflicting samples, cost never alters `nextLevel`, `change`, or `rollback`.
 
 In `selectInboxAutonomyCandidate`, eligible candidates are ranked by a strict lexicographical total order:
 
 1. **Quality first** (strictly dominates cost):
    - `rollback === false` over `rollback === true`
    - Fewer severe defects (`failureCount + rollbackCount + humanInterventionCount + duplicateDispatchCount`)
+   - Fewer blank-ID samples, then absence of `invalid_verification`. Compare these before recent evidence and rates because omitting an ID can remove a sample from the denominators.
    - Absence of `recent_degradation` and lower `recentNegativeCount`
    - Sufficient verified evidence (not blocked by `insufficient_samples`) and meeting rate threshold (not blocked by `low_success_rate`) before raw rate
    - Higher exact verified success ratio (`verifiedSuccessCount / sampleCount`, compared via `BigInt` cross-multiplication)
@@ -109,7 +111,7 @@ In `selectInboxAutonomyCandidate`, eligible candidates are ranked by a strict le
 2. **Cost tie-breaker only**: Consulted only when two candidates are equal across every quality dimension above, comparing exact unrounded `effectiveCost` (exact decimal mean of per-group maximum observed costs when samples report cost, otherwise exact `estimatedCostPerRun`, lower wins) via decimal rational arithmetic so differences below 6 decimal places and beyond double precision are preserved (`metrics.totalCost` and `metrics.averageCost` remain 6-decimal display metrics). Unknown cost (`null`) never masquerades as `0` and ranks after known finite costs. `costTieBreakApplied: true` and `selectionReason: 'cost_tie_breaker'` are reported whenever cost decides between an equal-quality winner and runner-up, including a known cost beating an unknown cost.
 3. **Deterministic fallback**: Code-unit ordering of `candidateId` (`selectionReason: 'deterministic_tie_breaker'`) when the winner and runner-up tie on quality and exact cost (or both have unknown cost).
 
-Candidate rejection and dedupe follow the same normalization as evaluation: control `routineId`, sample `routineId`, candidate `routineId`, `candidateId`, workspace/model-pool ids, and permissions are trimmed consistently; omitted/blank `workspaceId`/`modelPoolId` and omitted/empty `permissions` are equivalent; omitted `hardCeiling` defaults to the effective authority ceiling; non-record candidates are each rejected individually as `invalid_candidate`; and non-finite-timestamp samples are normalized identically before dedupe. Candidates without any known cost telemetry under an explicit `maxCostPerRun` are rejected with `cost_unknown`, while known costs above budget use `budget_exceeded`.
+Candidate rejection and deduplication use the same normalization as evaluation. Trim routine, candidate, workspace and model pool IDs and permissions. Treat omitted and blank workspace or pool IDs as equivalent, and omitted permissions as an empty list. An omitted `hardCeiling` defaults to the authority ceiling. Reject each non-record candidate as `invalid_candidate`. Normalize non-finite timestamps before deduplication.
 
 ### Determinism, replayability, and fingerprint
 
@@ -120,7 +122,7 @@ Candidate rejection and dedupe follow the same normalization as evaluation: cont
 ## Constraints, risks, and limitations
 
 - **Caller-owned window reset**: Any severe rollback trigger inside `sampleWindow` keeps firing `rollback: true` until the caller advances `sampleWindow.startAt` past the resolved incident epoch.
-- **Per-run budget semantics**: `authority.maxCostPerRun` validates both `estimatedCostPerRun` (if supplied) and exact unrounded per-group observed costs via decimal rational arithmetic (preventing both 6-digit rounding bypasses and binary floating-point false rejections such as `(0.1 + 0.2) / 2` vs `0.15`), and fails closed when cost is unknown or invalid (`NaN`, `Infinity`, `< 0`). A candidate with no known cost telemetry at all under an explicit budget is rejected as `cost_unknown`; known costs above the budget are rejected as `budget_exceeded`. If only a subset of samples reports cost, `averageCost` averages the per-group maximum known costs rather than rejecting missing telemetry on individual runs.
+- **Per-run budget** checks `estimatedCostPerRun` and the exact decimal mean of known costs grouped by nonblank ID against `authority.maxCostPerRun`. The mean of 0.1 and 0.2 meets a 0.15 limit. A blank-ID cost cannot dilute the mean or replace an estimate. If it exceeds the limit on its own, the candidate is rejected with `budget_exceeded`. Otherwise, a candidate without an attributable cost or estimate is rejected with `cost_unknown` under an explicit budget. Invalid costs (`NaN`, `Infinity`, `< 0`) invalidate the candidate.
 - **No live integration in Slice D**: Connecting episode-store readers, settings persistence, daemon HTTP routes, and executor gating belongs to follow-up slices.
 
 ## Validation plan
@@ -132,7 +134,7 @@ Candidate rejection and dedupe follow the same normalization as evaluation: cont
 
 1. `optimizeInboxAutonomy` and `selectInboxAutonomyCandidate` are pure functions with zero IO, zero network calls, and zero modifications to existing settings, UI, SDK, or `episode-store.ts`.
 2. `nextLevel` never exceeds `hardCeiling`, `grantsAuthority` is always `false`, and unauthorized workspaces/model pools/permissions/budgets are rejected fail-closed.
-3. `dispatched`, `unverified`, and `stale` (including head mismatch or missing `verifiedHead` regardless of `verification`) never count as verified success and never trigger promotion; malformed runtime `outcome` / `feedback` / `rolledBack` values fail closed conservatively.
-4. Insufficient samples, conflicting/negative feedback, retries, recent degradation, and blank-ID samples block promotion; failures, rollbacks, human intervention, and duplicate dispatches immediately demote or flag `rollback: true` (including at `observe`), while blank-ID failures still trigger rollback.
+3. Dispatches, unverified successes and stale records block promotion. A valid `unknown` outcome with `unverified` status and matching heads can count toward the sample threshold. With default thresholds, four verified successes and one such record meet the 4/5 requirement. Missing or invalid verification must block the same promotion. Malformed `outcome`, `feedback` and `rolledBack` values still fail closed.
+4. Insufficient samples, conflicting or negative feedback, retries, recent degradation, blank IDs and invalid verification block promotion. Failures, rollbacks, human intervention and duplicate dispatches still trigger rollback, including at `observe` and on blank-ID records.
 5. Cost breaks ties only between equal-quality candidates using exact unrounded decimal comparison (including known-cost precedence over unknown cost) and never selects a lower-quality candidate over a higher-quality one.
 6. Replaying permuted inputs or duplicate rows produces identical outputs and `fingerprint`.

@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   optimizeInboxAutonomy,
   selectInboxAutonomyCandidate,
+  type InboxAutonomyAuthorityBounds,
   type InboxAutonomyCandidate,
   type InboxAutonomySample,
 } from './autonomy-optimizer.js';
@@ -24,7 +25,7 @@ import {
 
 const selectionBase = (
   candidates: InboxAutonomyCandidate[],
-  authority = { hardCeiling: 'autonomous' as const },
+  authority: InboxAutonomyAuthorityBounds = { hardCeiling: 'autonomous' },
   routineId = 'pr-maintenance',
 ) =>
   selectInboxAutonomyCandidate({
@@ -174,6 +175,124 @@ describe('autonomy-optimizer review regressions', () => {
       metrics: { sampleCount: 4, failureCount: 1, blankIdSampleCount: 1 },
     });
   });
+
+  it('does not reward a higher rate obtained by losing a neutral sample ID', () => {
+    const samples = verifiedSamples(5);
+    const neutral = verifiedSample(6, {
+      outcome: 'unknown',
+      verification: 'unverified',
+    });
+    const complete = makeCandidate('z', { samples: [...samples, neutral] });
+    const missing = makeCandidate('a', {
+      samples: [...samples, { ...neutral, id: ' ' }],
+    });
+    const result = selectionBase([missing, complete]);
+    expect(result.selected?.candidateId).toBe('z');
+    expect(result.selectionReason).toBe('quality');
+    expect(selectionBase([complete, missing])).toEqual(result);
+  });
+
+  it('does not dilute the observed cost with anonymous runs', () => {
+    const anonymous = verifiedSample(6, {
+      id: ' ',
+      outcome: 'unknown',
+      cost: 0,
+    });
+    const samples = verifiedSamples(5, { cost: 0.18 });
+    const candidate = makeCandidate('paid', {
+      samples: [...samples, anonymous],
+    });
+    const limit = { hardCeiling: 'autonomous', maxCostPerRun: 0.15 } as const;
+    expect(selectionBase([candidate], limit).rejected).toEqual([
+      { candidateId: 'paid', reasons: ['budget_exceeded'] },
+    ]);
+    expect(selectionBase([candidate]).selected).toMatchObject({
+      effectiveCost: 0.18,
+      recommendation: { metrics: { totalCost: 0.9, averageCost: 0.18 } },
+    });
+    const identified = { ...anonymous, id: 'six' };
+    expect(
+      selectionBase(
+        [{ ...candidate, samples: [...samples, identified] }],
+        limit,
+      ).selected?.effectiveCost,
+    ).toBe(0.15);
+  });
+
+  it('keeps unknown costs and estimates when only anonymous rows report cost', () => {
+    const candidate = makeCandidate('unknown', {
+      samples: [
+        ...verifiedSamples(5, { cost: undefined }),
+        verifiedSample(6, { id: '', cost: 0 }),
+      ],
+    });
+    expect(selectionBase([candidate]).selected?.effectiveCost).toBeNull();
+    expect(
+      selectionBase([candidate], {
+        hardCeiling: 'autonomous',
+        maxCostPerRun: 0,
+      }).rejected,
+    ).toEqual([{ candidateId: 'unknown', reasons: ['cost_unknown'] }]);
+    expect(
+      selectionBase([{ ...candidate, estimatedCostPerRun: 0.2 }]).selected
+        ?.effectiveCost,
+    ).toBe(0.2);
+  });
+
+  it('preserves over-budget evidence on an anonymous row', () => {
+    const candidate = makeCandidate('paid', {
+      samples: [
+        ...verifiedSamples(5, { cost: 0.1 }),
+        verifiedSample(6, { id: ' ', cost: 1 }),
+      ],
+    });
+    expect(
+      selectionBase([candidate], {
+        hardCeiling: 'autonomous',
+        maxCostPerRun: 0.15,
+      }).rejected,
+    ).toEqual([{ candidateId: 'paid', reasons: ['budget_exceeded'] }]);
+  });
+
+  it.each(['pending', null, undefined])(
+    'blocks a neutral outcome with invalid verification %s',
+    (verification) => {
+      const neutral = verifiedSample(5, {
+        outcome: 'unknown',
+        verification: 'unverified',
+      });
+      const clean = verifiedSamples(4);
+      const valid = makeCandidate('z', { samples: [...clean, neutral] });
+      const samples = [
+        ...clean,
+        {
+          ...neutral,
+          verification: verification as InboxAutonomySample['verification'],
+        },
+      ];
+      const result = optimizeInboxAutonomy(baseInput({ samples }));
+      expect(result).toMatchObject({
+        change: 'hold',
+        reason: 'invalid_verification',
+        metrics: { verifiedSuccessCount: 4, unverifiedSuccessCount: 0 },
+      });
+      const control = optimizeInboxAutonomy(
+        baseInput({ samples: valid.samples }),
+      );
+      expect(control.change).toBe('raise');
+      expect(result.fingerprint).not.toBe(control.fingerprint);
+      const invalid = makeCandidate('a', { samples });
+      expect(selectionBase([invalid]).selected?.recommendation).toEqual(result);
+      expect(
+        selectionBase([invalid, valid], { hardCeiling: 'recommend' }).selected
+          ?.candidateId,
+      ).toBe('z');
+      const sameId = { ...valid, candidateId: 'a' };
+      expect(selectionBase([sameId, invalid]).rejected).toEqual([
+        { candidateId: 'a', reasons: ['duplicate_candidate_id'] },
+      ]);
+    },
+  );
 
   it('keeps candidate rejection and fingerprint invariant to order with cross-routine samples', () => {
     const candidateWithInvalidSample = makeCandidate('same', {

@@ -88,6 +88,7 @@ export type InboxAutonomyReasonCode =
   | 'stale_verification'
   | 'missing_sample_id'
   | 'unverified_success'
+  | 'invalid_verification'
   | 'insufficient_samples'
   | 'low_success_rate'
   | 'promotion_ready'
@@ -234,6 +235,8 @@ const REASON_EXPLANATIONS: Record<InboxAutonomyReasonCode, string> = {
     'A sample with a blank identifier cannot be audited for promotion.',
   unverified_success:
     'Unverified success is not sufficient evidence for promotion.',
+  invalid_verification:
+    'A missing or unrecognized verification status blocks promotion.',
   insufficient_samples:
     'There are not enough distinct verified samples for promotion.',
   low_success_rate: 'Verified success rate is below the promotion threshold.',
@@ -248,7 +251,7 @@ interface NormalizedSample {
   readonly routineId: string;
   readonly recordedAt: number;
   readonly outcome: InboxAutonomyOutcome;
-  readonly verification: InboxAutonomyVerification;
+  readonly verification: InboxAutonomyVerification | null;
   readonly verifiedHead: string | null;
   readonly currentHead: string | null;
   readonly headInvalid: boolean;
@@ -440,10 +443,12 @@ function normalizeSample(sample: InboxAutonomySample): NormalizedSample {
     VALID_OUTCOMES.has(sample.outcome as InboxAutonomyOutcome)
       ? sample.outcome
       : 'failure';
-  const verification: InboxAutonomyVerification =
-    sample.verification === 'verified' || sample.verification === 'stale'
+  const verification =
+    sample.verification === 'verified' ||
+    sample.verification === 'unverified' ||
+    sample.verification === 'stale'
       ? sample.verification
-      : 'unverified';
+      : null;
   const verifiedHead = trimOrNull(sample.verifiedHead);
   const currentHead = trimOrNull(sample.currentHead);
   const headInvalid =
@@ -822,7 +827,7 @@ function evaluateInboxAutonomy(input: InboxAutonomyOptimizerInput): {
     counts.retry = saturateAdd(counts.retry, Math.max(0, attempts - 1));
     counts.totalAttempts = saturateAdd(counts.totalAttempts, attempts);
 
-    if (maxGroupCost !== null) {
+    if (!blankId && maxGroupCost !== null) {
       groupCosts.push(maxGroupCost);
       totalCostRaw += maxGroupCost;
       counts.costSamples++;
@@ -914,9 +919,11 @@ function evaluateInboxAutonomy(input: InboxAutonomyOptimizerInput): {
   const hasEnoughSamples =
     sampleCount >= thresholds.minSamples &&
     counts.verifiedSuccess >= thresholds.minVerifiedSuccesses;
+  const invalidVerification = normalized.some((s) => s.verification === null);
   const promotionEligible =
     hasEnoughSamples &&
     meetsMinSuccessRate &&
+    !invalidVerification &&
     counts.unverifiedSuccess === 0 &&
     counts.stale === 0 &&
     counts.blankId === 0 &&
@@ -951,6 +958,7 @@ function evaluateInboxAutonomy(input: InboxAutonomyOptimizerInput): {
   if (counts.stale > 0) reasonCodes.push('stale_verification');
   if (counts.blankId > 0) reasonCodes.push('missing_sample_id');
   if (counts.unverifiedSuccess > 0) reasonCodes.push('unverified_success');
+  if (invalidVerification) reasonCodes.push('invalid_verification');
   if (!hasEnoughSamples) reasonCodes.push('insufficient_samples');
   if (hasEnoughSamples && !meetsMinSuccessRate) {
     reasonCodes.push('low_success_rate');
@@ -978,7 +986,7 @@ function evaluateInboxAutonomy(input: InboxAutonomyOptimizerInput): {
         : 'hold';
   const rollback = change === 'lower' || hasRollbackTrigger;
   const fingerprint = sha256Hex({
-    version: 2,
+    version: 3,
     routineId,
     currentLevel: input.currentLevel,
     hardCeiling: input.hardCeiling,
@@ -1091,6 +1099,8 @@ function compareCandidateQuality(
   return (
     Number(ra.rollback) - Number(rb.rollback) ||
     compareBigInt(severe(ma), severe(mb)) ||
+    cmpNum(ma.blankIdSampleCount, mb.blankIdSampleCount) ||
+    flag(ra, 'invalid_verification') - flag(rb, 'invalid_verification') ||
     flag(ra, 'recent_degradation') - flag(rb, 'recent_degradation') ||
     cmpNum(ma.recentNegativeCount, mb.recentNegativeCount) ||
     flag(ra, 'insufficient_samples') - flag(rb, 'insufficient_samples') ||
@@ -1407,16 +1417,22 @@ export function selectInboxAutonomyCandidate(
           : null;
 
     if (maxCostPerRun !== undefined) {
-      if (effectiveCost === null) {
-        reject(candidateId, ['cost_unknown']);
-        continue;
-      }
       if (
         (rawEstimated !== undefined && rawEstimated > maxCostPerRun) ||
+        windowSamples.some(
+          (s) =>
+            s.cost !== undefined &&
+            s.cost > maxCostPerRun &&
+            trimOrNull(s.id) === null,
+        ) ||
         (groupCosts.length > 0 &&
           exceedsPerRunBudget(groupCosts, maxCostPerRun))
       ) {
         reject(candidateId, ['budget_exceeded']);
+        continue;
+      }
+      if (effectiveCost === null) {
+        reject(candidateId, ['cost_unknown']);
         continue;
       }
     }
@@ -1480,7 +1496,7 @@ export function selectInboxAutonomyCandidate(
   }
 
   const fingerprint = sha256Hex({
-    version: 2,
+    version: 3,
     routineId,
     authority: {
       hardCeiling: input.authority.hardCeiling,
