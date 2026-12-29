@@ -46,9 +46,20 @@ class WorkspaceGitWitnessTest {
         return new Entry("tenant", "actor", "op", 1, "running", Map.of("evidence", facts), "stage");
     }
 
-    private static Map<String, Object> notDispatchedProof(WorkspaceGitWitness.Attempt attempt) {
-        return Map.of("operationId", "op", "generation", 1, "executionId", attempt.executionId(),
+    private static Map<String, Object> notDispatchedProof(String operationId, WorkspaceGitWitness.Attempt attempt) {
+        return Map.of("operationId", operationId, "generation", 1, "executionId", attempt.executionId(),
                 "hostId", "host", "bootId", "boot", "kind", "notDispatched");
+    }
+
+    private static Map<String, Object> snapshot(String indexHash) {
+        var snap = new HashMap<String, Object>();
+        snap.put("head", "b".repeat(40));
+        snap.put("symbolicRef", "a".repeat(64));
+        snap.put("index", indexHash);
+        snap.put("files", "a".repeat(64));
+        snap.put("refs", "a".repeat(64));
+        snap.put("config", "a".repeat(64));
+        return snap;
     }
 
     @Test
@@ -57,7 +68,7 @@ class WorkspaceGitWitnessTest {
         var attempt = witness.begin("op", 1, "host", "boot");
         assertThatThrownBy(() -> witness.begin("op", 1, "host", "boot")).isInstanceOf(ManagedAgentException.class);
         attempt.reserve(ROOT);
-        var proof = notDispatchedProof(attempt);
+        var proof = notDispatchedProof("op", attempt);
         assertThat(witness.verify(entry(attempt, false), proof)).isFalse();
         attempt.cancel();
         assertThat(witness.verify(entry(attempt, false), proof)).isTrue();
@@ -115,7 +126,7 @@ class WorkspaceGitWitnessTest {
         var cancelled = witness.begin("op", 1, "host", "boot");
         cancelled.cancel();
         assertThatThrownBy(() -> cancelled.reserve(ROOT)).isInstanceOf(ManagedAgentException.class);
-        var notDispatched = notDispatchedProof(cancelled);
+        var notDispatched = notDispatchedProof("op", cancelled);
         assertThat(witness.verify(entry(cancelled, false), notDispatched)).isTrue();
         var cancelledExtraKey = new HashMap<>(notDispatched);
         cancelledExtraKey.put("extra", "x");
@@ -126,6 +137,7 @@ class WorkspaceGitWitnessTest {
         cancelled.end();
 
         var attempt = witness.begin("op", 1, "host", "boot");
+        assertThatThrownBy(() -> attempt.dispatch("unit", new byte[0])).isInstanceOf(ManagedAgentException.class);
         var crossThreadCancel = new FutureTask<>(() -> {
             attempt.cancel();
             return true;
@@ -135,7 +147,27 @@ class WorkspaceGitWitnessTest {
                 .hasCauseInstanceOf(ManagedAgentException.class);
         assertThat(attempt.reserve(ROOT)).isEqualTo("unit");
         assertThatThrownBy(() -> attempt.reserve(ROOT)).isInstanceOf(ManagedAgentException.class);
-        assertThat(witness.verify(entry(attempt, false), notDispatchedProof(attempt))).isFalse();
+        assertThat(witness.verify(entry(attempt, false), notDispatchedProof("op", attempt))).isFalse();
+        attempt.end();
+    }
+
+    @Test
+    @Timeout(value = 20, unit = TimeUnit.SECONDS)
+    void reserveAndDispatchRequireClaimingThread() throws Exception {
+        var attempt = witness.begin("op", 1, "host", "boot");
+        var crossThreadReserve = new FutureTask<>(() -> attempt.reserve(ROOT));
+        Thread.ofVirtual().name("git-witness-reserve").start(crossThreadReserve);
+        assertThatThrownBy(() -> crossThreadReserve.get(5, TimeUnit.SECONDS))
+                .hasCauseInstanceOf(ManagedAgentException.class);
+        assertThat(attempt.reserve(ROOT)).isEqualTo("unit");
+
+        var crossThreadDispatch = new FutureTask<>(() -> attempt.dispatch("unit", new byte[0]));
+        Thread.ofVirtual().name("git-witness-dispatch").start(crossThreadDispatch);
+        assertThatThrownBy(() -> crossThreadDispatch.get(5, TimeUnit.SECONDS))
+                .hasCauseInstanceOf(ManagedAgentException.class);
+        when(domain.sealed()).thenReturn(true);
+        attempt.dispatch("unit", new byte[0]);
+        assertThat(attempt.sealed("unit")).isTrue();
         attempt.end();
     }
 
@@ -204,16 +236,28 @@ class WorkspaceGitWitnessTest {
                 new DataSourceTransactionManager(source), witness::verify);
 
         // Window 1: journal already running with an executionId before A creates an Attempt
-        Entry runningPre = admitAndStart(journal, "reqW1", "b".repeat(64));
+        Entry runningPre = admitAndStart(journal, "reqW1", "b".repeat(32));
         String publicExec = (String) ((Map<?, ?>) ((Map<?, ?>) runningPre.data().get("evidence"))).get("executionId");
         runForeignAttempt(journal, runningPre, publicExec);
 
-        // A's own claim uses the witness-minted executionId and succeeds
-        var attemptA = witness.begin("opA", 1, "host", "boot");
-        Entry runningA = admitAndStart(journal, "reqA", attemptA.executionId());
+        // Positive control: legitimate notDispatched settlement through real journal.move on H2
+        Entry pendingNd = admitPending(journal, "reqPosNd");
+        var attemptNd = witness.begin(pendingNd.operationId(), pendingNd.generation() + 1, "host", "boot");
+        Entry runningNd = journal.move(pendingNd, "running",
+                Map.of("executionId", attemptNd.executionId(), "hostId", "host", "bootId", "boot"), () -> {});
+        attemptNd.cancel();
+        Entry settledNd = journal.move(runningNd, "failed",
+                Map.of("proof", notDispatchedProof(pendingNd.operationId(), attemptNd)), () -> {});
+        assertThat(settledNd.state()).isEqualTo("failed");
+        attemptNd.end();
+
+        // Concurrent window: B tries while A is active on the claiming thread
+        Entry pendingA = admitPending(journal, "reqA");
+        var attemptA = witness.begin(pendingA.operationId(), pendingA.generation() + 1, "host", "boot");
+        Entry runningA = journal.move(pendingA, "running",
+                Map.of("executionId", attemptA.executionId(), "hostId", "host", "bootId", "boot"), () -> {});
         String isolationId = attemptA.reserve(ROOT);
 
-        // B starts while A is running and tries public facts from journal
         Entry freshA = journal.get("tenant", "actor", runningA.operationId());
         String execA = (String) ((Map<?, ?>) ((Map<?, ?>) freshA.data().get("evidence"))).get("executionId");
         assertThat(execA).isEqualTo(attemptA.executionId()).isNotEqualTo(publicExec);
@@ -222,17 +266,31 @@ class WorkspaceGitWitnessTest {
         Entry isolated = journal.move(freshA, "running", Map.of("isolationId", isolationId), () -> {});
         assertThat(isolated.state()).isEqualTo("running");
         assertThat(((Map<?, ?>) isolated.data().get("evidence")).get("isolationId")).isEqualTo("unit");
+
+        // Positive control: legitimate exited settlement through real journal.move on H2
+        Map<String, Object> beforeSnap = snapshot("a".repeat(64));
+        Map<String, Object> intendedSnap = snapshot("c".repeat(64));
+        Entry withSnapshots = journal.move(isolated, "running", Map.of("before", beforeSnap, "intended", intendedSnap), () -> {});
+        attemptA.dispatch(isolationId, new byte[0]);
+        when(domain.sealed()).thenReturn(true);
+        var proof = Map.<String, Object>of("operationId", pendingA.operationId(), "generation", 1,
+                "executionId", attemptA.executionId(), "hostId", "host", "bootId", "boot",
+                "kind", "exited", "isolationId", isolationId);
+        Entry settled = journal.move(withSnapshots, "succeeded", Map.of("proof", proof, "actual", intendedSnap), () -> {});
+        assertThat(settled.state()).isEqualTo("succeeded");
         attemptA.end();
 
-        // Window 2: journal left running without isolationId after an Attempt ended on another thread
-        var attemptEnded = witness.begin("opEnded", 1, "host", "boot");
-        Entry runningEnded = admitAndStart(journal, "reqEnded", attemptEnded.executionId());
+        // Window 2: journal left running without isolationId after the owning thread ended its Attempt
+        Entry pendingEnded = admitPending(journal, "reqW2");
+        var attemptEnded = witness.begin(pendingEnded.operationId(), pendingEnded.generation() + 1, "host", "boot");
+        Entry runningEnded = journal.move(pendingEnded, "running",
+                Map.of("executionId", attemptEnded.executionId(), "hostId", "host", "bootId", "boot"), () -> {});
         attemptEnded.end();
         String execEnded = (String) ((Map<?, ?>) ((Map<?, ?>) runningEnded.data().get("evidence"))).get("executionId");
         runForeignAttempt(journal, runningEnded, execEnded);
     }
 
-    private Entry admitAndStart(WorkspaceGitJournal journal, String requestId, String execId) {
+    private Entry admitPending(WorkspaceGitJournal journal, String requestId) {
         String digest = "a".repeat(64);
         var physical = LocalStorageOwners.physicalKey(new Identity("/root", digest, "123", "45", "2026-10-15T00:00:00Z"));
         var common = LocalStorageOwners.physicalKey(new Identity("/root/.git", digest, "123", "46", "2026-10-15T00:00:00Z"));
@@ -240,8 +298,12 @@ class WorkspaceGitWitnessTest {
                 "physicalId", physical, "commonId", common, "worktreeId", physical,
                 "expectedHead", "b".repeat(40), "previewId", digest,
                 "files", List.of(Map.of("path", "a.txt", "version", digest))));
-        Entry pending = journal.admit("tenant", "actor", "req-" + requestId + "-" + UUID.randomUUID(), "stage",
+        return journal.admit("tenant", "actor", "req-" + requestId + "-" + UUID.randomUUID(), "stage",
                 digest, digest, intent, () -> {});
+    }
+
+    private Entry admitAndStart(WorkspaceGitJournal journal, String requestId, String execId) {
+        Entry pending = admitPending(journal, requestId);
         return journal.move(pending, "running",
                 Map.of("executionId", execId, "hostId", "host", "bootId", "boot"), () -> {});
     }
@@ -251,13 +313,19 @@ class WorkspaceGitWitnessTest {
             var attemptB = witness.begin(runningRow.operationId(), runningRow.generation(), "host", "boot");
             assertThat(attemptB.executionId()).isNotEqualTo(factsExecId);
             attemptB.cancel();
-            var forgedNotDispatched = Map.<String, Object>of("operationId", runningRow.operationId(),
-                    "generation", (int) runningRow.generation(), "executionId", factsExecId,
-                    "hostId", "host", "bootId", "boot", "kind", "notDispatched");
             try {
+                var forgedNotDispatched = new HashMap<>(notDispatchedProof(runningRow.operationId(), attemptB));
+                forgedNotDispatched.put("executionId", factsExecId);
                 assertThat(witness.verify(runningRow, forgedNotDispatched)).isFalse();
                 assertThatThrownBy(() ->
                         journal.move(runningRow, "failed", Map.of("proof", forgedNotDispatched), () -> {}))
+                        .isInstanceOf(ManagedAgentException.class);
+                assertThat(journal.get("tenant", "actor", runningRow.operationId()).state()).isEqualTo("running");
+
+                var ownIdForged = notDispatchedProof(runningRow.operationId(), attemptB);
+                assertThat(witness.verify(runningRow, ownIdForged)).isFalse();
+                assertThatThrownBy(() ->
+                        journal.move(runningRow, "failed", Map.of("proof", ownIdForged), () -> {}))
                         .isInstanceOf(ManagedAgentException.class);
                 assertThat(journal.get("tenant", "actor", runningRow.operationId()).state()).isEqualTo("running");
             } finally {
