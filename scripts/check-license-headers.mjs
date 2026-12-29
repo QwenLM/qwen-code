@@ -60,9 +60,11 @@ const SPDX_APACHE_RE = /SPDX-License-Identifier:\s*Apache-2\.0\b/;
 const GOOGLE_COPYRIGHT_RE =
   /Copyright\s+(?:\(c\)\s*)?20\d\d(?:-20\d\d)?\s+Google\s+LLC\b/i;
 // Qwen, Google and port-attributed headers returned above, so any remaining
-// dated notice (©, (c), 19xx, `-present`, comma ranges) is another holder's.
+// dated notice (year before or after the holder, ©, (c), 19xx, `-present`,
+// comma ranges) is another holder's. Word/whitespace boundaries keep code like
+// `copyright2020`, `/(c) 2024/` or `TODO(c) 2024` from matching.
 const OTHER_COPYRIGHT_RE =
-  /(?:copyright|\(c\)|©)\s*(?:\(c\)|©)?\s*(?:19|20)\d\d/i;
+  /(?:\bcopyright\b|©|(?<![A-Za-z0-9/])\(c\))[^\n]*(?:19|20)\d\d/i;
 const THIRD_PARTY_PORT_RE =
   /(?:Portions\s+Copyright|Adapted\s+from|Derived\s+from|Ported\s+from|Origin\s+licen[cs]e|SPDX-FileCopyrightText)/i;
 

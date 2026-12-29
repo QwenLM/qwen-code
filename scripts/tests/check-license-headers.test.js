@@ -176,6 +176,10 @@ describe('checkContent', () => {
       'Copyright 1999 Acme Corp',
       '© 2026 Acme Corp',
       'Copyright 2020, 2026 Acme Corp',
+      'Copyright Acme Corp 2026',
+      'Copyright (c) Acme Corp 2026',
+      'Copyright by Acme Corp 2026',
+      '© Acme Corp 2026',
     ]) {
       const check = checkContent(
         `/**\n * @license\n * ${notice}\n * SPDX-License-Identifier: Apache-2.0\n */\nexport const a = 1;\n`,
@@ -184,6 +188,21 @@ describe('checkContent', () => {
         notice,
         'other-holder-copyright',
         false,
+      ]);
+    }
+  });
+
+  it('does not mistake code text for a third-party copyright notice', () => {
+    for (const body of [
+      'export const re = /(c) 2024/;\nexport const a = 1;\n',
+      'const copyright2020 = 1;\nexport const a = 1;\n',
+      '// TODO(c) 2024: revisit this path\nexport const a = 1;\n',
+    ]) {
+      const check = checkContent(body);
+      expect([body, check.code, check.fixable]).toEqual([
+        body,
+        'missing-header',
+        true,
       ]);
     }
   });
@@ -240,6 +259,7 @@ describe('fixContent', () => {
     for (const notice of [
       'Copyright 2026 Alibaba Group Holding Limited',
       'Copyright © 2019-present Acme Corp',
+      'Copyright Acme Corp 2026',
     ]) {
       const original = `/**\n * @license\n * ${notice}\n * SPDX-License-Identifier: Apache-2.0\n */\nexport const x = 1;\n`;
       const fixed = fixContent(
@@ -354,6 +374,18 @@ describe('diff-only git repository behavior', () => {
     commit('rename');
 
     const result = checkLicenseHeaders({ cwd: root, baseSha, ci: true });
+    expect(result.violations.map((v) => v.file)).toEqual([
+      'packages/core/src/moved.ts',
+    ]);
+  });
+
+  it('counts a staged renamed legacy headerless file as newly added', () => {
+    const { root, git, put, commit } = createTempRepo();
+    put('packages/core/src/legacy.ts', 'export const legacy = 1;\n');
+    commit('base');
+    git('mv', 'packages/core/src/legacy.ts', 'packages/core/src/moved.ts');
+
+    const result = checkLicenseHeaders({ cwd: root, staged: true });
     expect(result.violations.map((v) => v.file)).toEqual([
       'packages/core/src/moved.ts',
     ]);
