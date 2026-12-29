@@ -455,7 +455,9 @@ describe('createContentGenerator', () => {
   });
 
   it('rejects Qwen credential failures before returning a lazy generator', async () => {
-    qwenMockState.oauthError = new Error('cached credentials are missing');
+    qwenMockState.oauthError = new Error('OAuth refresh failed', {
+      cause: new Error('offline'),
+    });
 
     await expect(
       createContentGenerator(
@@ -463,7 +465,7 @@ describe('createContentGenerator', () => {
         fakeConfig(),
         true,
       ),
-    ).rejects.toThrow('cached credentials are missing');
+    ).rejects.toBe(qwenMockState.oauthError);
     expect(qwenMockState.oauthCount).toBe(1);
     expect(qwenMockState.constructorCount).toBe(0);
   });
