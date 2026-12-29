@@ -305,6 +305,13 @@ const MAX_STATUS_SIDECAR_BYTES = 64 * 1024;
 const MAX_SIDECAR_COMMAND_CHARS = 32 * 1024;
 const MAX_SIDECAR_DESCRIPTION_CHARS = 4 * 1024;
 const SIDECAR_TRUNCATION_SUFFIX = '... [truncated]';
+const SIDECAR_DISPLAY_FIELDS = [
+  'command',
+  'description',
+  'error',
+  'cwd',
+  'signal',
+] as const;
 const SIDECAR_IDENTITY_FIELD_SET = new Set<string>(SIDECAR_IDENTITY_FIELDS);
 
 function truncateSidecarField(text: string, maxChars: number): string {
@@ -314,31 +321,12 @@ function truncateSidecarField(text: string, maxChars: number): string {
     .replace(/[\uD800-\uDBFF]$/, '')}${SIDECAR_TRUNCATION_SUFFIX}`;
 }
 
-function serializeBoundedSidecar(payload: Record<string, unknown>): string {
-  let json = JSON.stringify(payload, null, 2);
-  if (Buffer.byteLength(json, 'utf8') <= MAX_STATUS_SIDECAR_BYTES) return json;
-
-  // Multibyte UTF-8 (e.g. CJK) or heavily JSON-escaped payloads (quotes,
-  // control chars) can exceed 64 KiB even below the UTF-16 char cap. Shrink
-  // large string fields in priority order by binary search so every sidecar
-  // written here stays readable by `readEvictedShellTaskFromDisk`. Identity
-  // fields are only touched after text fields and recorded in `truncatedIds`
-  // so recovery never exact-matches a truncated identifier.
+function shrinkSidecarKeys(
+  payload: Record<string, unknown>,
+  keys: readonly string[],
+): string | null {
   const truncatedIds: SidecarIdentityField[] = [];
-  const encodedLen = (value: unknown): number =>
-    typeof value === 'string'
-      ? Buffer.byteLength(JSON.stringify(value), 'utf8')
-      : 0;
-  // Shrink oversized metadata before sacrificing ordinary recovery IDs.
-  const metadataBySize = ['cwd', 'signal', ...SIDECAR_IDENTITY_FIELDS]
-    .map((key) => ({ key, bytes: encodedLen(payload[key]) }))
-    .sort((a, b) => b.bytes - a.bytes);
-  for (const key of [
-    'command',
-    'description',
-    'error',
-    ...metadataBySize.map(({ key }) => key),
-  ] as const) {
+  for (const key of keys) {
     const raw = payload[key];
     if (typeof raw !== 'string' || raw.length === 0) continue;
     const isIdKey = SIDECAR_IDENTITY_FIELD_SET.has(key);
@@ -382,11 +370,44 @@ function serializeBoundedSidecar(payload: Record<string, unknown>): string {
       }
     }
     payload[key] = truncateSidecarField(raw, lo);
-    json = JSON.stringify(payload, null, 2);
-    if (Buffer.byteLength(json, 'utf8') <= MAX_STATUS_SIDECAR_BYTES)
+    const json = JSON.stringify(payload, null, 2);
+    if (Buffer.byteLength(json, 'utf8') <= MAX_STATUS_SIDECAR_BYTES) {
       return json;
+    }
   }
-  return JSON.stringify(payload, null, 2);
+  return null;
+}
+
+function serializeBoundedSidecar(payload: Record<string, unknown>): string {
+  const json = JSON.stringify(payload, null, 2);
+  if (Buffer.byteLength(json, 'utf8') <= MAX_STATUS_SIDECAR_BYTES) return json;
+
+  // Multibyte UTF-8 (e.g. CJK) or heavily JSON-escaped payloads (quotes,
+  // control chars) can exceed 64 KiB even below the UTF-16 char cap. First try
+  // shrinking display/metadata fields largest-first on a copy so exact
+  // recovery IDs remain intact whenever display trimming suffices. If an
+  // oversized identity field still pushes the payload past 64 KiB, restart
+  // from the original payload and shrink all fields largest-first so ordinary
+  // commands or descriptions are never destroyed before an oversized ID.
+  const encodedLen = (value: unknown): number =>
+    typeof value === 'string'
+      ? Buffer.byteLength(JSON.stringify(value), 'utf8')
+      : 0;
+  const sortByEncodedSize = (keys: readonly string[]): string[] =>
+    [...keys].sort((a, b) => encodedLen(payload[b]) - encodedLen(payload[a]));
+
+  const displayResult = shrinkSidecarKeys(
+    { ...payload },
+    sortByEncodedSize(SIDECAR_DISPLAY_FIELDS),
+  );
+  if (displayResult !== null) return displayResult;
+
+  const combined = { ...payload };
+  const combinedResult = shrinkSidecarKeys(
+    combined,
+    sortByEncodedSize([...SIDECAR_DISPLAY_FIELDS, ...SIDECAR_IDENTITY_FIELDS]),
+  );
+  return combinedResult ?? JSON.stringify(combined, null, 2);
 }
 
 function parseSidecarTimestamp(value: unknown): number | undefined {

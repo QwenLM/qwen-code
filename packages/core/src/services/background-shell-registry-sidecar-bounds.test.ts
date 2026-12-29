@@ -196,4 +196,57 @@ describe('BackgroundShellRegistry status sidecar identity bounds', () => {
     expect(tightRecovered?.toolUseId).toBe('\x01'.repeat(512));
     expect(tightRecovered?.ownerCallId).toBe('\x01'.repeat(512));
   });
+
+  it('keeps normal command and description intact when only an identity field exceeds 64 KiB', () => {
+    const dir = makeTempDir();
+    const reg = new BackgroundShellRegistry();
+    const outputPath = join(dir, 'shell-bg_cmdkeep.output');
+    reg.register({
+      shellId: 'bg_cmdkeep',
+      command: 'npm run build -- --watch',
+      description: 'watch production build',
+      cwd: '/repo/packages/core',
+      status: 'running',
+      startTime: 1_000,
+      outputPath,
+      abortController: new AbortController(),
+      toolUseId: 't'.repeat(70 * 1024),
+    });
+    reg.abortAll('daemon_shutdown');
+
+    const raw = readFileSync(statusFilePathFor(outputPath), 'utf8');
+    expect(Buffer.byteLength(raw, 'utf8')).toBeLessThanOrEqual(64 * 1024);
+    const recovered = readEvictedShellTaskFromDisk(dir, 'bg_cmdkeep');
+    expect(recovered).not.toBeNull();
+    expect(recovered?.command).toBe('npm run build -- --watch');
+    expect(recovered?.description).toBe('watch production build');
+    expect(recovered?.cwd).toBe('/repo/packages/core');
+    expect(recovered?.truncatedIds).toEqual(['toolUseId']);
+  });
+
+  it('shrinks a 60 KiB cwd before sacrificing a 61 KiB toolUseId', () => {
+    const dir = makeTempDir();
+    const reg = new BackgroundShellRegistry();
+    const outputPath = join(dir, 'shell-bg_cwdvs.output');
+    const longId = 't'.repeat(61 * 1024);
+    reg.register({
+      shellId: 'bg_cwdvs',
+      command: 'sleep 30',
+      cwd: `/${'d'.repeat(60 * 1024)}`,
+      status: 'running',
+      startTime: 1_000,
+      outputPath,
+      abortController: new AbortController(),
+      toolUseId: longId,
+    });
+    reg.abortAll('daemon_shutdown');
+
+    const raw = readFileSync(statusFilePathFor(outputPath), 'utf8');
+    expect(Buffer.byteLength(raw, 'utf8')).toBeLessThanOrEqual(64 * 1024);
+    const recovered = readEvictedShellTaskFromDisk(dir, 'bg_cwdvs');
+    expect(recovered).not.toBeNull();
+    expect(recovered?.toolUseId).toBe(longId);
+    expect(recovered?.truncatedIds).toBeUndefined();
+    expect(recovered?.cwd).toMatch(/\.\.\. \[truncated\]$/);
+  });
 });
