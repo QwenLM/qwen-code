@@ -1,0 +1,17 @@
+# Sub-session task activity
+
+[English](fleet-progress.md) | [简体中文](fleet-progress.zh-CN.md)
+
+## Problem and scope
+
+The environment panel labels every input wait as an answer and exposes tracking health only as an attribute. Show the latest evidenced event and the reason for waiting without opening a child. No new entry points, acknowledgements (#22958), batch sends, polling, model calls or managed-host dependencies.
+
+## Decisions
+
+In `sub-session-fleet-model.ts`, use only a local catalog match on session and workspace. For running tasks show `recencyAt` (latest turn start) if within the launch so far, otherwise label `startTime` as start. For settled tasks use `endTime` when valid. Never turn runtime, maintenance writes or silence into progress. Catalog data can lag; it cannot override task state.
+
+Share `SubSessionProgress.tsx` between `SubSessionFleetPanel.tsx` and the existing `ComposerTaskChips.tsx` popover. Keep the waiting status compact. Only refine `waitingForInput` for running tasks with explicit permission or question flags; show both if present. Show `trackingStatus: no-progress` only while running. Leave reconnecting (`lost-contact`) to #22958 so it is not repeated. Wrap details below controls. No transcript, interaction payload, goal or error text.
+
+## Acceptance and open questions
+
+Check desktop and phone layouts, both tracking states, absent or invalid times, remote and workspace collisions, and stale flags after settlement. Preserve stop, open and filter behavior. Verify the managed-host build. No open questions; per-tool activity would need separate evidence.

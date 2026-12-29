@@ -144,6 +144,62 @@ describe('SubSessionFleetPanel', () => {
     expect(onOpen).toHaveBeenCalledWith(tasks[3]);
   });
 
+  it('limits task details to matching local activity and current wait flags', () => {
+    const task = makeTask('a', { waitingForInput: true });
+    const summary = {
+      sessionId: task.sessionId,
+      workspaceCwd: task.workspaceCwd,
+      recencyAt: new Date(1500).toISOString(),
+      isWaitingForPermission: true,
+      isWaitingForUserQuestion: true,
+      displayName: 'PRIVATE',
+      turnError: { message: 'PRIVATE' },
+    };
+    function render(overrides: Partial<DaemonSessionSubSessionTaskStatus>) {
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SubSessionFleetPanel
+              subSessions={[{ ...task, ...overrides }]}
+              catalogSummaries={new Map([[task.sessionId, summary]])}
+            />
+          </I18nProvider>,
+        ),
+      );
+      expect(container.innerHTML).not.toContain('PRIVATE');
+      return container.textContent;
+    }
+    expect(render({})).toContain(
+      'Waiting for approval · Needs your answer · Latest turn started',
+    );
+    expect(container.querySelector('time')?.dateTime).toBe(summary.recencyAt);
+    for (const mismatch of [
+      { daemonLink: 'other' },
+      { workspaceCwd: '/other' },
+    ]) {
+      expect(render(mismatch)).toContain('Started');
+      expect(container.textContent).not.toMatch(
+        /approval|your answer|Latest turn/,
+      );
+    }
+    expect(render({ waitingForInput: false })).not.toMatch(
+      /approval|your answer/,
+    );
+    expect(render({ startTime: 1600 })).not.toContain('Latest turn');
+    expect(
+      render({
+        status: 'completed',
+        endTime: 2000,
+        trackingStatus: 'no-progress',
+      }),
+    ).toContain('Ended');
+    expect(container.textContent).not.toMatch(
+      /approval|your answer|no progress|Latest turn/,
+    );
+    render({ startTime: NaN });
+    expect(container.querySelector('time')).toBeNull();
+  });
+
   it('omits fleet overview for a single sub-session and localizes in zh-CN', () => {
     act(() => {
       root.render(

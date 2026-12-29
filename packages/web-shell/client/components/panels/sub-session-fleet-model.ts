@@ -38,6 +38,9 @@ export interface SubSessionFleetEntry {
   prs?: DaemonSessionPrInfo[];
   prSignal?: LiveMonitorPrSignal;
   canCancel: boolean;
+  lastTurnAt?: number;
+  waitingForApproval?: boolean;
+  waitingForAnswer?: boolean;
 }
 
 export interface SubSessionFleetSummary {
@@ -94,6 +97,14 @@ export function buildSubSessionFleetEntries(
     const summary = !task.daemonLink
       ? options.catalogSummaries?.get(task.sessionId)
       : undefined;
+    const live =
+      task.status === 'running' &&
+      task.workspaceCwd &&
+      summary?.sessionId === task.sessionId &&
+      summary.workspaceCwd === task.workspaceCwd
+        ? summary
+        : undefined;
+    const turn = Date.parse(live?.recencyAt ?? '');
     const gitBranch =
       summary?.worktree?.branch ||
       summary?.worktree?.slug ||
@@ -103,6 +114,12 @@ export function buildSubSessionFleetEntries(
       displayLabel: task.label.trim() || task.sessionId.slice(0, 8),
       location: resolveSubSessionLocation(task, options.baseWorkspaceCwd),
       bucket,
+      lastTurnAt:
+        turn >= task.startTime && turn <= Date.now() ? turn : undefined,
+      waitingForApproval:
+        bucket === 'waiting' && live?.isWaitingForPermission === true,
+      waitingForAnswer:
+        bucket === 'waiting' && live?.isWaitingForUserQuestion === true,
       gitBranch,
       prs: summary?.prs,
       prSignal: derivePrQuickSignal(summary?.prs),
