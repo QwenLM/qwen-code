@@ -47,7 +47,7 @@ class RuntimeMountOperationsTest {
                 .thenAnswer(call -> renewal);
 
         var work = new CompletableFuture<Boolean>();
-        var result = new RuntimeMountOperations(sessions, scheduler, lease, mock(RuntimeBindingRegistry.class))
+        var result = new RuntimeMountOperations(sessions, scheduler, lease)
                 .run(context, Mode.CLAIMED, "claim", ignored -> work);
         tick.getValue().run();
         tick.getValue().run();

@@ -9,11 +9,17 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import type { ManagedAgentSessionSummary } from './managed-agent-provider';
+import type {
+  ManagedAgentSessionSummary,
+  ManagedSessionWorktree,
+} from './managed-agent-provider';
 import { useManagedGitCatalogSync } from './managed-git-session';
 import { makeManagedSessionSummary } from './managed-sessions-page.test-helpers';
 
-function row(branch?: string, gitOperations: string[] = ['preview', 'stage']) {
+function row(
+  branch?: string,
+  gitOperations: ManagedSessionWorktree['gitOperations'] = ['preview', 'stage'],
+) {
   return makeManagedSessionSummary('s1', {
     workspace: { workspaceId: 'ws', cwdRelative: '.', state: 'ready' },
     worktree: branch
