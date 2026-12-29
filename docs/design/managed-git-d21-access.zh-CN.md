@@ -4,11 +4,11 @@
 
 ## 边界
 
-读取文件或创建会话不代表有权更改共享 Git 元数据。`WorkspaceGitAccess` 是持久层内部校验，不是写入口。它不获取 D20 围栏、不派发任务、不开启能力、不改数据库结构，也不授权重试。`exclusiveWriters` 是运行器/监督器的进程独占谓词（后续接线为 `supervisor::exclusive`），绝不能检查 `holder_id IS NULL`，因为合法持有者的持锁复核也会执行它。遍历中拒绝所有符号链接（含被仓库跟踪的符号链接）是 v1 有意的失败关闭边界。遍历包含未跟踪与被忽略的内容：包安装产生的符号链接（如 `node_modules/.bin`）或超过 100000 项，会使该工作区的托管 Git 被拒绝，且本切片将其报成与“检出失效”无法区分；收窄到被跟踪路径或改用独立错误码属于后续工作。普通校验会在遍历期间持有会话、工作区、存储与所有者锁；把遍历移出事务会让校验与绑定之间出现竞态，因此元数据预过滤属于启用写入前的后续工作。本类校验磁盘形状，不读取 `.git/config` 内容；派发方必须在执行目标前使用加固配置（`ChildWorktreeGit.requireSafeConfig` 或等价的按键拒绝 `core.worktree`、promisor remote、外部命令、textconv 与合并驱动），同时保留 `addRemote`、`setRemote`、`removeRemote` 的合法配置写入。
+读取文件或创建会话不代表有权更改共享 Git 元数据。`WorkspaceGitAccess` 是持久层内部校验，不是写入口。它不获取 D20 围栏、不派发任务、不开启能力、不改数据库结构，也不授权重试。`exclusiveWriters` 是运行器/监督器的进程独占谓词（后续接线为 `supervisor::exclusive`），绝不能检查 `holder_id IS NULL`，因为合法持有者的持锁复核也会执行它。调用方必须原样抛出可重试的 broker 失败，而不是折叠成通用冲突，以便派发层区分重试与拒绝。遍历中拒绝所有符号链接（含被仓库跟踪的符号链接）是 v1 有意的失败关闭边界。遍历包含未跟踪与被忽略的内容：包安装产生的符号链接（如 `node_modules/.bin`）或超过 100000 项，会使该工作区的托管 Git 被拒绝，且本切片将其报成与“检出失效”无法区分；收窄到被跟踪路径或改用独立错误码属于后续工作。普通校验会在遍历期间持有会话、工作区、存储与所有者锁；把遍历移出事务会让校验与绑定之间出现竞态，因此元数据预过滤属于启用写入前的后续工作。本类校验磁盘形状，不读取 `.git/config` 内容；派发方必须在执行目标前使用加固配置（`ChildWorktreeGit.requireSafeConfig` 或等价的按键拒绝 `core.worktree`、promisor remote、外部命令、textconv 与合并驱动），同时保留 `addRemote`、`setRemote`、`removeRemote` 的合法配置写入。
 
 ## 解析与身份
 
-在新 `READ_COMMITTED` 事务中执行（`requireFreshTransaction` 拒绝嵌套调用）。按会话定位时，先对 `ma_session` 加共享锁并核对所有者，再读取绑定。已完成的会话删除会使目标失效。如果复核先获得锁，并发删除就必须等待。解析作用域时不提前锁定存储，随后按 D20 的顺序先锁 ROOT OWNER 所在的工作区，再锁存储。普通校验通过 `verifiedRoot` 锁定 `ma_storage` 和 `ma_storage_owner`。持锁复核在验证持有者时锁定 `ma_storage_owner`。对于会话工作树，最后对 `ma_session_worktree` 做 `FOR UPDATE` 当前读，核对 `READY`、存储、物理标识及哈希中的修订，使复核与阻断或清理操作串行化。
+在新 `READ_COMMITTED` 事务中执行（`requireFreshTransaction` 拒绝嵌套调用）。按会话定位时，先对 `ma_session` 加共享锁并核对所有者，再读取绑定。已完成的会话删除会使目标失效。如果复核先获得锁，并发删除就必须等待。解析作用域时不提前锁定存储，随后按 D20 的顺序先锁 ROOT OWNER 所在的工作区，再锁存储。普通校验通过 `verifiedRoot` 锁定 `ma_storage` 和 `ma_storage_owner`。持锁复核在验证持有者时锁定 `ma_storage_owner`。对于会话工作树，最后对 `ma_session_worktree` 做 `FOR UPDATE` 当前读，核对 `READY`、存储、物理标识及哈希目标中的修订，使复核与阻断或清理操作串行化。
 
 要求写入者受独占管理，唯一托管 LOCAL 存储具备完成创建回执且注册挂载匹配，拒绝导入、外部存储与复用。与 D20 一致，统计共用存储的工作区时，仅忽略已标为 `discarded` 的 `CHILD_GIT` 行。禁止父目录查找、嵌套仓库、符号链接和元数据硬链接。每次遍历最多 100000 项、深度小于 128。
 

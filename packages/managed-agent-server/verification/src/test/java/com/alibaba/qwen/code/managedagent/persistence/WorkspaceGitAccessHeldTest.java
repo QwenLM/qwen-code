@@ -50,13 +50,19 @@ class WorkspaceGitAccessHeldTest extends WorkspaceFileStoreFixture {
         assertThat(jdbc.update("UPDATE ma_storage_owner SET member_count = 1 WHERE physical_id = ?",
                 ManagedSchemaKeys.identity(t.physicalId()))).isOne();
         assertThatThrownBy(held::run).isInstanceOfSatisfying(ManagedAgentException.class,
-                error -> assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid"));
+                error -> {
+                    assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid");
+                    assertThat(error.getCause()).isNull();
+                });
         assertThat(jdbc.update("UPDATE ma_storage_owner SET member_count = 0 WHERE physical_id = ?",
                 ManagedSchemaKeys.identity(t.physicalId()))).isOne();
         assertThat(jdbc.update("UPDATE ma_storage_owner SET mount_operation_id = ? WHERE physical_id = ?",
                 "b".repeat(32), ManagedSchemaKeys.identity(t.physicalId()))).isOne();
         assertThatThrownBy(held::run).isInstanceOfSatisfying(ManagedAgentException.class,
-                error -> assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid"));
+                error -> {
+                    assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid");
+                    assertThat(error.getCause()).isInstanceOf(RuntimeBrokerException.class);
+                });
         assertThat(jdbc.update("UPDATE ma_storage_owner SET mount_operation_id = NULL WHERE physical_id = ?",
                 ManagedSchemaKeys.identity(t.physicalId()))).isOne();
         held.run();

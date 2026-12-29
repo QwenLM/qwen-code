@@ -217,16 +217,16 @@ class WorkspaceGitAccessTest extends WorkspaceFileStoreFixture {
     void refusesHardLinkedMetadataAlternatesAndCommonDir() throws Exception {
         var metadata = repo.resolve(".git");
         Files.createLink(metadata.resolve("config-hard"), metadata.resolve("config"));
-        denied(main, "preview");
+        scopeInvalid(main, "preview");
         Files.delete(metadata.resolve("config-hard"));
         resolve(main, "preview");
         Files.createDirectories(metadata.resolve("objects/info"));
         Files.writeString(metadata.resolve("objects/info/alternates"), "/tmp/other\n");
-        denied(main, "preview");
+        scopeInvalid(main, "preview");
         Files.delete(metadata.resolve("objects/info/alternates"));
         resolve(main, "preview");
         Files.writeString(metadata.resolve("commondir"), "../other\n");
-        denied(main, "preview");
+        scopeInvalid(main, "preview");
         Files.delete(metadata.resolve("commondir"));
         resolve(main, "preview");
     }
@@ -349,6 +349,11 @@ class WorkspaceGitAccessTest extends WorkspaceFileStoreFixture {
 
     private void denied(Locator locator, String operation) {
         assertThatThrownBy(() -> resolve(locator, operation)).isInstanceOf(ManagedAgentException.class);
+    }
+
+    private void scopeInvalid(Locator locator, String operation) {
+        assertThatThrownBy(() -> resolve(locator, operation)).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid"));
     }
 
     private void stale(Locator locator, String operation, String target) {
