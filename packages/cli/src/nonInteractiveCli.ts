@@ -1661,8 +1661,8 @@ export async function runNonInteractive(
                 slashCommandResult.messageType !== 'error' &&
                 modSession?.hasSubmittedPrompts
               ) {
-                // Text output prints only the run's last answer, which is
-                // the Mod turn's, so the reply is written as it comes.
+                // Text output prints the replies of the model, so this one is
+                // written here.
                 if (outputFormat === OutputFormat.TEXT)
                   process.stdout.write(`${slashCommandResult.content}\n`);
                 else
@@ -2124,6 +2124,19 @@ export async function runNonInteractive(
       let plainTextPreview = '';
       let foregroundRoundText = '';
       let drainRoundText = '';
+      // `--json-schema` keeps stdout for its one value. A turn that brings its
+      // own adapter only comes before the prompt's, for a `SessionStart` hook.
+      const printsReplies =
+        ownsAdapter &&
+        outputFormat === OutputFormat.TEXT &&
+        !config.getJsonSchema();
+      let replyPrinted = false;
+      /** Text output prints each reply when its turn ends. */
+      const printReply = (text: string): void => {
+        if (!printsReplies || !text.trim()) return;
+        process.stdout.write(`${text}\n`);
+        replyPrinted = true;
+      };
       const truncationMessage = 'Response truncated due to token limits.';
       const PLAIN_TEXT_PREVIEW_LIMIT = 200;
       let loopDetected = false;
@@ -2917,13 +2930,12 @@ export async function runNonInteractive(
               ledgerTurnKey: `${prompt_id}/goal/${goalTurn.turnKey}`,
             }),
         };
-        let shouldFinalizeTurn: boolean;
+        let foregroundResult: AgentLoopResult | undefined;
         if (replyOnly) {
           isFirstTurn = false;
-          shouldFinalizeTurn = true;
         } else {
           const finish = createFinishReasonTracker();
-          const result = await runOnSharedLoop(
+          foregroundResult = await runOnSharedLoop(
             {
               parts: currentMessages[0]?.parts || [],
               promptId: currentPromptId,
@@ -2961,14 +2973,17 @@ export async function runNonInteractive(
           // A Goal continuation or teammate-triggered leader reply can
           // replace the final answer. Tool rounds and the notification drain
           // do not decide the exit status.
-          if (tracksForegroundTruncation && result.reason !== 'next_round') {
+          if (
+            tracksForegroundTruncation &&
+            foregroundResult.reason !== 'next_round'
+          ) {
             truncationError =
-              result.turn?.finishReason === 'MAX_TOKENS'
+              foregroundResult.turn?.finishReason === 'MAX_TOKENS'
                 ? truncationMessage
                 : undefined;
           }
-          terminalReason = finish.reasonFor(result.reason);
-          switch (result.reason) {
+          terminalReason = finish.reasonFor(foregroundResult.reason);
+          switch (foregroundResult.reason) {
             case 'surface_ended':
               // Awaited, so the run's finally closes the Mods after it.
               return await emitStructuredResult(truncationError);
@@ -2988,43 +3003,24 @@ export async function runNonInteractive(
               // The client counts turns across the whole session (#15325).
               return await exitForSessionTurnLimit();
             case 'next_round':
-              currentMessages = [{ role: 'user', parts: result.parts ?? [] }];
+              currentMessages = [
+                { role: 'user', parts: foregroundResult.parts ?? [] },
+              ];
               hasUnsentToolResponse = true;
-              shouldFinalizeTurn = false;
               break;
-            case 'tool_ended_turn': {
-              shouldFinalizeTurn = true;
-              if (!activeGoalTurn) break;
-              await references.close();
-              await modTurn?.complete();
-              llmClient.addHistory({ role: 'user', parts: result.parts ?? [] });
-              await config.getChatRecordingService?.()?.flush();
-              await finishGoalTurn(activeGoalTurn);
-              activeGoalTurn = undefined;
-              selectActiveInteraction(currentPromptId);
-              endActiveInteraction('ok');
-              const nextGoalTurn = queuedGoalTurns.shift();
-              if (nextGoalTurn) {
-                teammateTurnActive = false;
-                activeGoalTurn = nextGoalTurn;
-                markGoalTurnDelivered(nextGoalTurn);
-                isFirstGoalSegment = true;
-                currentMessages = [
-                  {
-                    role: 'user',
-                    parts: await buildGoalTurnParts(nextGoalTurn),
-                  },
-                ];
-                hasUnsentToolResponse = false;
-                continue;
-              }
-              break;
-            }
             default:
-              shouldFinalizeTurn = true;
+              break;
           }
         }
-        if (shouldFinalizeTurn) {
+        if (foregroundResult?.reason !== 'next_round') {
+          // A tool call splits the assistant message before ending a Goal turn.
+          const reply =
+            printsReplies &&
+            foregroundResult?.reason === 'tool_ended_turn' &&
+            adapter instanceof JsonOutputAdapter
+              ? adapter.getRoundAssistantText()
+              : foregroundRoundText;
+          if (!truncationError) printReply(reply);
           await references.close();
           // The turn ended; a subsequent foreground turn must not inherit a
           // teammate turn's registered prompt id (R8-F2).
@@ -3032,6 +3028,12 @@ export async function runNonInteractive(
           await modTurn?.complete();
           if (activeGoalTurn) {
             const completedGoalTurn = activeGoalTurn;
+            if (foregroundResult?.reason === 'tool_ended_turn') {
+              llmClient.addHistory({
+                role: 'user',
+                parts: foregroundResult.parts ?? [],
+              });
+            }
             await config.getChatRecordingService?.()?.flush();
             await finishGoalTurn(completedGoalTurn);
             if (activeGoalTurn === completedGoalTurn) {
@@ -3129,6 +3131,11 @@ export async function runNonInteractive(
           // Also drain any final teammate messages.
           if (pendingTeammateMessages.length > 0) {
             continue;
+          }
+
+          // Only now is it clear that no later turn replaces the cut-off reply.
+          if (truncationError) {
+            printReply(sanitizeTerminalText(reply));
           }
 
           let lastDrainReplyTruncated = false;
@@ -3295,6 +3302,9 @@ export async function runNonInteractive(
             } else if (result.reason === 'max_session_turns') {
               await exitForSessionTurnLimit();
             }
+            if (!loopDetected && !notificationTruncated) {
+              printReply(drainRoundText);
+            }
             // A duplicate provider call raises no LoopDetected event, so the
             // turn ends as an error here.
             await itemTurn?.complete(
@@ -3325,9 +3335,9 @@ export async function runNonInteractive(
               }
             })();
             drainPromise = p;
-            void p.finally(() => {
+            p.finally(() => {
               if (drainPromise === p) drainPromise = null;
-            });
+            }).catch(() => {});
             return p;
           };
 
@@ -3575,6 +3585,7 @@ export async function runNonInteractive(
           }
 
           if (
+            ownsAdapter &&
             errorMessage === undefined &&
             modelReplies.finished &&
             !modelReplies.hasText
@@ -3590,11 +3601,7 @@ export async function runNonInteractive(
             numTurns: turnCount,
             errorMessage,
             ...(lastDrainReplyTruncated ? { summary: lastCompleteReply } : {}),
-            ...(!config.getJsonSchema() &&
-            truncationError &&
-            foregroundRoundText
-              ? { partialText: foregroundRoundText }
-              : {}),
+            replyPrinted,
             usage,
             stats,
           });
