@@ -43,8 +43,7 @@ export const inboxSettingsMessages = {
     modelTransport:
       'Prefer HTTPS. Only 127.0.0.1 and [::1] are exempt by default; any other HTTP base URL, including localhost, must be listed exactly in the user setting serve.inboxHttpModelBaseUrls. HTTP exposes credentials and event content in plain text.',
     pools: 'Model pools',
-    poolHint:
-      'Configuration only. Pools do not switch models automatically or replace the decision model. Requested effort levels may not be supported by every model.',
+    poolHint: 'Not all models support the requested reasoning effort.',
     pool: 'Pool',
     poolId: 'Pool ID',
     poolName: 'Pool name',
@@ -145,8 +144,7 @@ export const inboxSettingsMessages = {
     modelTransport:
       '请优先使用 HTTPS。默认仅 127.0.0.1 和 [::1] 例外；其他 HTTP 基础 URL（包括 localhost）必须精确列在用户级设置 serve.inboxHttpModelBaseUrls 中。HTTP 会以明文暴露凭证和事件内容。',
     pools: '模型池',
-    poolHint:
-      '这里只保存配置，不会自动切换模型，也不能替代决策模型。请求的推理档位不代表模型一定支持。',
+    poolHint: '并非所有模型都支持请求的推理档位。',
     pool: '模型池',
     poolId: '模型池 ID',
     poolName: '模型池名称',
@@ -247,8 +245,7 @@ export const inboxSettingsMessages = {
     modelTransport:
       '請優先使用 HTTPS。預設僅 127.0.0.1 和 [::1] 例外；其他 HTTP 基底 URL（包括 localhost）必須精確列在使用者層級設定 serve.inboxHttpModelBaseUrls 中。HTTP 會以明文暴露認證資訊和事件內容。',
     pools: '模型池',
-    poolHint:
-      '這裡僅儲存設定，不會自動切換模型，也不能取代決策模型。模型不一定支援所要求的推理等級。',
+    poolHint: '模型不一定支援所要求的推理等級。',
     pool: '模型池',
     poolId: '模型池 ID',
     poolName: '模型池名稱',
@@ -350,8 +347,7 @@ export const inboxSettingsMessages = {
     modelTransport:
       'Предпочитайте HTTPS. По умолчанию исключение составляют только 127.0.0.1 и [::1]; любой другой базовый URL с HTTP, включая localhost, должен быть точно указан в пользовательской настройке serve.inboxHttpModelBaseUrls. HTTP передаёт учётные данные и содержимое событий открытым текстом.',
     pools: 'Пулы моделей',
-    poolHint:
-      'Только настройка. Пулы не переключают модели автоматически и не заменяют модель принятия решений. Не все модели поддерживают запрошенный уровень рассуждения.',
+    poolHint: 'Не все модели поддерживают запрошенный уровень рассуждения.',
     pool: 'Пул',
     poolId: 'ID пула',
     poolName: 'Название пула',
@@ -453,8 +449,7 @@ export const inboxSettingsMessages = {
     modelTransport:
       'يُفضّل استخدام HTTPS. افتراضيًا يُستثنى فقط 127.0.0.1 و[::1] (loopback)؛ يجب إدراج أي عنوان URL أساسي آخر يستخدم HTTP، بما في ذلك localhost، حرفيًا في إعداد المستخدم serve.inboxHttpModelBaseUrls. يكشف HTTP بيانات الاعتماد ومحتوى الأحداث بنص صريح غير مشفّر.',
     pools: 'مجموعات النماذج',
-    poolHint:
-      'لضبط الإعدادات فقط. لا تبدّل المجموعات النماذج تلقائيًا ولا تحل محل نموذج القرار. قد لا يدعم النموذج مستوى الاستدلال المطلوب.',
+    poolHint: 'قد لا يدعم النموذج مستوى الاستدلال المطلوب.',
     pool: 'المجموعة',
     poolId: 'معرّف المجموعة',
     poolName: 'اسم المجموعة',
@@ -556,8 +551,7 @@ export const inboxSettingsMessages = {
     modelTransport:
       'HTTPS を推奨します。既定では 127.0.0.1 と [::1] のみが例外です。localhost を含むそれ以外の HTTP ベース URL は、ユーザー設定 serve.inboxHttpModelBaseUrls に完全一致で記載する必要があります。HTTP では認証情報とイベント内容が平文で送信され、漏えいの危険があります。',
     pools: 'モデルプール',
-    poolHint:
-      '設定の保存のみです。モデルの自動切り替えは行わず、判断モデルの代わりにはなりません。指定した推論レベルに対応していないモデルもあります。',
+    poolHint: '指定した推論レベルに対応していないモデルもあります。',
     pool: 'プール',
     poolId: 'プール ID',
     poolName: 'プール名',

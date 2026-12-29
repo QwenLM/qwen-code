@@ -41,6 +41,45 @@ function open() {
 }
 
 describe('InboxModelPicker', () => {
+  it('describes the current selection and distinguishes IDs only when needed', () => {
+    const picker = (value: string) => (
+      <I18nProvider language="en">
+        <InboxModelPicker
+          {...props}
+          value={value}
+          models={[...models, { id: 'bare', label: 'bare' }]}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(picker('alpha'));
+    expect(
+      screen.getByRole('button', {
+        name: 'Decision',
+        description: 'Shared alpha',
+      }),
+    ).toBe(trigger());
+    open();
+    const selected = screen.getByRole('option', {
+      name: 'Shared alpha',
+      selected: true,
+    });
+    for (const item of [trigger(), selected]) {
+      expect(
+        Array.from(item.querySelectorAll('bdi'), (node) => node.textContent),
+      ).toEqual(['Shared', 'alpha']);
+    }
+    expect(screen.getByRole('option', { name: 'bare' }).textContent).toBe(
+      'bare',
+    );
+    fireEvent.click(trigger());
+    rerender(picker('bare'));
+    expect(screen.getByRole('button', { description: 'bare' })).toBe(trigger());
+    rerender(picker(''));
+    expect(screen.getByRole('button', { description: 'Choose' })).toBe(
+      trigger(),
+    );
+  });
+
   it('limits groups and searches to allowed IDs, with no provider inference', () => {
     const onChange = vi.fn();
     render(
@@ -91,12 +130,18 @@ describe('InboxModelPicker', () => {
           ids={[]}
           onChange={onChange}
         />
+        <span id="error">Invalid value</span>
       </I18nProvider>,
     );
     ref.current?.focus();
     expect(document.activeElement).toBe(trigger());
     expect(trigger().getAttribute('aria-invalid')).toBe('true');
-    expect(trigger().getAttribute('aria-describedby')).toBe('error');
+    expect(
+      screen.getByRole('button', {
+        description: 'hidden — Unavailable Invalid value',
+      }),
+    ).toBe(trigger());
+    expect(trigger().textContent).not.toContain('Secret');
     expect(trigger().textContent).toContain('hidden — Unavailable');
     open();
     const only = screen.getByRole('option');

@@ -42,7 +42,7 @@ const action = {
   type: 'button',
   variant: 'outline',
   size: 'sm',
-  className: 'h-auto min-h-8 max-w-full whitespace-normal',
+  className: 'h-auto min-h-11 min-w-0 max-w-full whitespace-normal',
 } as const;
 
 export function InboxModelPools({
@@ -128,10 +128,10 @@ export function InboxModelPools({
     field = name,
   ) {
     return (
-      <label className="grid min-w-0 gap-1">
+      <label className="grid min-w-0 flex-[1_1_12rem] content-start gap-1">
         {label(name)}
         <select
-          className="h-8 w-full min-w-0 rounded-md border bg-background px-1"
+          className="h-11 w-full min-w-0 rounded-md border bg-background px-1"
           aria-label={label(name)}
           {...invalid(field)}
           data-focus={field}
@@ -201,7 +201,7 @@ export function InboxModelPools({
                       {label(name)}
                       <Input
                         aria-label={label(name)}
-                        className="h-8"
+                        className="h-11"
                         {...invalid(path)}
                         data-focus={`${prop}-${i}`}
                         value={pool[prop]}
@@ -259,8 +259,8 @@ export function InboxModelPools({
                     <legend>
                       {label('member')} {j + 1}
                     </legend>
-                    <div className={grid}>
-                      <div className="min-w-0">
+                    <div className="flex min-w-0 flex-wrap items-start gap-2">
+                      <div className="min-w-0 flex-[2_1_16rem]">
                         <InboxModelPicker
                           label={label('memberModel')}
                           value={member.modelServiceId}
@@ -290,8 +290,8 @@ export function InboxModelPools({
                         (v) => v || label('defaultEffort'),
                       )}
                     </div>
-                    <div className={row}>
-                      <label className="flex min-h-8 items-center gap-2">
+                    <div className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-2">
+                      <label className="flex min-h-11 min-w-0 items-center gap-2">
                         <Checkbox
                           checked={member.enabled}
                           onCheckedChange={(v) =>
@@ -385,7 +385,7 @@ export function InboxModelPools({
       })}
       <Button
         {...action}
-        className="min-h-8 justify-self-start"
+        className={`${action.className} justify-self-start`}
         data-focus="addPool"
         disabled={!sessionModels.length}
         onClick={() => append()}

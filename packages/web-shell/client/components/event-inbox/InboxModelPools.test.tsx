@@ -101,7 +101,17 @@ describe('InboxModelPools', () => {
   });
   it('shows draft summaries and assigns editable IDs without changing existing IDs', () => {
     const { latest, cards } = setup([pool, { ...pool, id: 'pool-3' }]);
-    expect(screen.getByText(/Configuration only · No routing/)).toBeTruthy();
+    expect(
+      screen.getByRole('heading', {
+        name: 'Model pools (2) · Configuration only · No routing',
+      }),
+    ).toBeTruthy();
+    expect(screen.getAllByText(/Configuration only/)).toHaveLength(1);
+    expect(
+      screen.getByText(
+        'Not all models support the requested reasoning effort.',
+      ),
+    ).toBeTruthy();
     expect(cards()[0].open).toBe(false);
     expect(cards()[0].querySelector('summary')?.textContent).toContain(
       'custom · high · Enabled 1/2',
@@ -247,10 +257,14 @@ describe('InboxModelPools', () => {
       target.focus();
       expect(document.activeElement).toBe(target);
       expect(target.getAttribute('aria-label')).toBe(name);
+      const descriptions = target.getAttribute('aria-describedby')!.split(' ');
       expect(
-        document.getElementById(target.getAttribute('aria-describedby')!)
-          ?.textContent,
-      ).toBe('Invalid value');
+        descriptions.map((id) => document.getElementById(id)?.textContent),
+      ).toEqual(
+        suffix === 'member:1'
+          ? ['b — Unavailable', 'Invalid value']
+          : ['Invalid value'],
+      );
       expect(cards()[0].open).toBe(false);
     },
   );

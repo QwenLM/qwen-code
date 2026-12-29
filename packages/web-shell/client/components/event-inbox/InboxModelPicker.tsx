@@ -42,6 +42,7 @@ export const InboxModelPicker = forwardRef<HTMLButtonElement, Props>(
     const [query, setQuery] = useState('');
     const [highlight, setHighlight] = useState<string>();
     const listId = useId();
+    const valueId = useId();
     const activeRef = useRef<HTMLDivElement>(null);
     const catalog = new Map(models?.map((model) => [model.id, model]));
     const term = query.trim().toLowerCase();
@@ -94,12 +95,15 @@ export const InboxModelPicker = forwardRef<HTMLButtonElement, Props>(
     }
     function display(id: string) {
       if (!id) return emptyLabel;
-      const name = catalog.get(id)?.label;
+      const name = catalog.get(id)?.label?.trim();
+      if (!name || name === id) return <bdi>{id}</bdi>;
       return (
-        <bdi>
-          {name && name !== id && `${name} · `}
-          {id}
-        </bdi>
+        <span className="block min-w-0">
+          <bdi className="font-medium">{name}</bdi>{' '}
+          <bdi className="block text-xs font-normal text-muted-foreground">
+            {id}
+          </bdi>
+        </span>
       );
     }
     function option(id: string) {
@@ -133,9 +137,12 @@ export const InboxModelPicker = forwardRef<HTMLButtonElement, Props>(
               disabled={disabled}
               aria-label={label}
               {...aria}
-              className="h-auto min-h-10 min-w-0 justify-between py-1 text-start whitespace-normal"
+              aria-describedby={[valueId, aria['aria-describedby']]
+                .filter(Boolean)
+                .join(' ')}
+              className="h-auto min-h-11 min-w-0 justify-between py-1 text-start whitespace-normal"
             >
-              <span>
+              <span id={valueId} className="min-w-0">
                 {value && !ids.includes(value) ? (
                   <>
                     <bdi>{value}</bdi> —{' '}
@@ -156,6 +163,7 @@ export const InboxModelPicker = forwardRef<HTMLButtonElement, Props>(
             onEscapeKeyDown={(event) => event.stopPropagation()}
           >
             <Input
+              className="min-h-11"
               role="combobox"
               aria-label={copy.search}
               placeholder={copy.search}
