@@ -188,6 +188,22 @@ describe('deriveSessionStacks — PR branch evidence', () => {
     expect(chainOf(stacks, 'b')).toEqual(['a', 'b']);
   });
 
+  it('matches branch evidence for uppercase PULL URL spellings', () => {
+    const stacks = deriveSessionStacks([
+      session('a', {
+        prs: [
+          {
+            ...pr(101, { head: 'feat/a' }),
+            url: 'https://github.com/o/r/PULL/101',
+          },
+        ],
+      }),
+      session('b', { prs: [pr(102, { head: 'feat/b', base: 'feat/a' })] }),
+    ]);
+
+    expect(chainOf(stacks, 'b')).toEqual(['a', 'b']);
+  });
+
   it('ignores a trunk base so the whole workspace does not chain', () => {
     const stacks = deriveSessionStacks([
       session('a', { prs: [pr(101, { head: 'main', base: 'release' })] }),

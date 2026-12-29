@@ -90,7 +90,7 @@ function prRepoKey(url: string): string | undefined {
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     return undefined;
   }
-  const match = /^\/([\w.-]+)\/([\w.-]+)\/pull\/\d+/.exec(parsed.pathname);
+  const match = /^\/([\w.-]+)\/([\w.-]+)\/pull\/\d+/i.exec(parsed.pathname);
   if (!match) return undefined;
   return `${parsed.host.toLowerCase()}/${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}`;
 }

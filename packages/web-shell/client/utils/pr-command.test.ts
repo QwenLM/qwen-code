@@ -234,6 +234,18 @@ describe('parsePrCommandInput & canonicalPrUrl & canonicalSessionPrUrl', () => {
     }
   });
 
+  it('does not depend on URL.canParse for binding identity', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(URL, 'canParse');
+    Reflect.deleteProperty(URL, 'canParse');
+    try {
+      expect(
+        canonicalSessionPrBindingUrl('https://github.com/o/r/pull/5'),
+      ).toBe('https://github.com/o/r/pull/5');
+    } finally {
+      if (descriptor) Object.defineProperty(URL, 'canParse', descriptor);
+    }
+  });
+
   it.each([
     '0',
     '0123',

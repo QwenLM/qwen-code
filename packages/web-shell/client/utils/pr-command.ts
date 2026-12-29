@@ -161,8 +161,12 @@ export function canonicalSessionPrUrl(url: string): string {
  * across host case, http vs https, and `/files`/`.diff`/`.patch` spellings.
  */
 export function canonicalDependencyBindingUrl(url: string): string | undefined {
-  if (!URL.canParse(url)) return undefined;
-  const parsed = new URL(url);
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return undefined;
+  }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
     return undefined;
   const match =
