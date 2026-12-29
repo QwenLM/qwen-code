@@ -113,13 +113,37 @@ describe('explicit session dependency', () => {
     },
   );
 
+  it.each(['merged', 'closed'] as const)(
+    'ignores stale PR activity on a %s upstream',
+    (state) => {
+      const old = pr(11, {
+        state,
+        activity: {
+          observedAt: OBSERVED_AT,
+          checks: 'failing',
+          reviewDecision: 'changes_requested',
+          mergeable: 'conflicting',
+        },
+      });
+      const lifecycle = deriveStackLifecycle(
+        [session('up', { prs: [old] }), target],
+        target,
+      )!;
+      expect(lifecycle.upstreamPr).toBe(old);
+      expect(lifecycle.blockedReasons).toEqual([]);
+      expect(lifecycle.state).toBe('unknown');
+    },
+  );
+
   it.each([
     [pr(11, { source: 'review' })],
     [pr(11, { role: 'review' })],
     [pr(11, { role: 'verify' })],
     [pr(11, { url: 'invalid' })],
+    [pr(11, { url: 'https://github.com/acme/widgets/pull/11junk' })],
     [pr(11, { url: 'https://github.com/acme/other/pull/11' })],
     [delivery, pr(12, { state: 'merged' })],
+    [delivery, pr(12, { url: 'invalid' })],
   ])('does not borrow an ineligible or ambiguous PR: %o', (...prs) => {
     const upstream = session('up', { prs });
     const lifecycle = deriveStackLifecycle([target, upstream], target)!;
@@ -145,31 +169,176 @@ describe('explicit session dependency', () => {
     expect(buildStackSyncFollowUpPrompt(lifecycle, down)).toBeUndefined();
   });
 
+  it('ignores a review-only downstream binding', () => {
+    const down = { ...target, prs: [pr(22, { role: 'review' })] };
+    const upstream = session('up', { prs: [delivery] });
+    const lifecycle = deriveStackLifecycle([down, upstream], down)!;
+    expect(lifecycle.upstreamPr).toBe(delivery);
+    expect(lifecycle.targetPr).toBeUndefined();
+    expect(lifecycle.state).toBe('upstream-blocked');
+  });
+
   it.each([
-    [pr(22, { role: 'review' })],
-    [pr(22, { url: 'invalid' })],
-    [pr(22, { url: 'https://github.com/acme/other/pull/22' }), pr(21)],
+    ['up', 'up'],
+    ['up', 'down'],
   ])(
-    'rejects downstream bindings without a clear delivery repository: %o',
-    (...prs) => {
-      const down = { ...target, prs };
+    'deduplicates declared dependencies and self ids: %o',
+    (...dependsOnSessionIds) => {
+      const down = { ...target, dependsOnSessionIds };
       const upstream = session('up', { prs: [delivery] });
-      expect(
-        deriveStackLifecycle([down, upstream], down)?.upstreamPr,
-      ).toBeUndefined();
+      const lifecycle = deriveStackLifecycle([down, upstream], down)!;
+      expect(lifecycle.upstreamPr).toBe(delivery);
+      expect(lifecycle.state).toBe('upstream-blocked');
     },
   );
 
-  it('does not assume the only visible dependency is the only upstream', () => {
-    const down = { ...target, dependsOnSessionIds: ['up', 'missing'] };
+  it('treats legacy deliveries without state as active', () => {
+    const legacyDown = pr(21);
+    delete legacyDown.state;
+    const legacyUp = pr(11, {
+      activity: { observedAt: OBSERVED_AT, checks: 'failing' },
+    });
+    delete legacyUp.state;
+    const down = { ...target, prs: [legacyDown] };
+    const upstream = session('up', { prs: [legacyUp] });
+    const lifecycle = deriveStackLifecycle([down, upstream], down)!;
+    expect(lifecycle.upstreamPr).toBe(legacyUp);
+    expect(lifecycle.blockedReasons).toEqual(['checks-failing']);
+    expect(lifecycle.state).toBe('upstream-blocked');
+  });
+
+  it('prefers the active downstream delivery over a newer terminal one', () => {
+    const down = { ...target, prs: [pr(21), pr(22, { state: 'merged' })] };
+    const upstream = session('up', { prs: [delivery] });
+    const lifecycle = deriveStackLifecycle([down, upstream], down)!;
+    expect(lifecycle.targetPr?.number).toBe(21);
+    expect(lifecycle.state).toBe('upstream-blocked');
+  });
+
+  it('does not bind when the declared upstream id appears twice', () => {
+    const upstream = session('up', { prs: [delivery] });
+    const page = [target, upstream, { ...upstream }];
+    const lifecycle = deriveStackLifecycle(page, target)!;
+    expect(lifecycle.upstreamPr).toBeUndefined();
+    expect(lifecycle.blockedReasons).toEqual([]);
+    expect(lifecycle.state).toBe('unknown');
+  });
+
+  it('ignores malformed dependency metadata without throwing', () => {
+    const down = {
+      ...target,
+      dependsOnSessionIds: 'up' as unknown as string[],
+    };
+    const upstream = session('up', { prs: [delivery] });
+    expect(deriveStackLifecycle([down, upstream], down)).toBeUndefined();
+  });
+
+  it('excludes declared upstreams from downstreams in a dependency cycle', () => {
+    const a = session('a', {
+      dependsOnSessionIds: ['b', 'c'],
+      prs: [delivery],
+    });
+    const b = session('b');
+    const c = session('c', {
+      dependsOnSessionIds: ['a'],
+      prs: [pr(21, { baseRefName: 'main' })],
+    });
+    expect(collectStackDownstream([a, b, c], a)).toEqual([]);
+  });
+
+  it.each(['merged', 'closed'] as const)(
+    'does not offer blockers for a %s downstream delivery',
+    (state) => {
+      const down = { ...target, prs: [pr(21, { state })] };
+      const upstream = session('up', { prs: [delivery] });
+      const lifecycle = deriveStackLifecycle([down, upstream], down)!;
+      expect(lifecycle.state).toBe('unknown');
+      expect(collectStackDownstream([down, upstream], upstream)).toEqual([]);
+    },
+  );
+
+  it.each([
+    [pr(22, { url: 'invalid' })],
+    [pr(22, { url: 'https://github.com/acme/other/pull/22' }), pr(21)],
+    [pr(21), pr(22, { url: 'https://github.com/acme/other/pull/22' })],
+  ])('rejects foreign or invalid downstream deliveries: %o', (...prs) => {
+    const down = { ...target, prs };
     const upstream = session('up', { prs: [delivery] });
     expect(
       deriveStackLifecycle([down, upstream], down)?.upstreamPr,
     ).toBeUndefined();
   });
+
+  it('normalizes the repository across http and https', () => {
+    const upstream = pr(11, {
+      url: 'http://github.com/acme/widgets/pull/11',
+      activity: { observedAt: OBSERVED_AT, checks: 'failing' },
+    });
+    const down = {
+      ...target,
+      prs: [pr(21, { url: 'https://github.com/acme/widgets/pull/21/files' })],
+    };
+    const lifecycle = deriveStackLifecycle(
+      [down, session('up', { prs: [upstream] })],
+      down,
+    )!;
+    expect(lifecycle.upstreamPr).toBe(upstream);
+    expect(lifecycle.state).toBe('upstream-blocked');
+  });
+
+  it.each([
+    [pr(11, { url: 'invalid' }), []],
+    [pr(11, { url: 'invalid' }), [pr(21, { url: 'invalid' })]],
+    [pr(11, { url: 'https://github.com/acme/widgets/pull/11junk' }), []],
+    [pr(11, { url: 'https://github.com/acme/widgets/pull/11/bogus' }), []],
+    [pr(11, { url: 'ftp://github.com/acme/widgets/pull/11' }), []],
+  ])('requires a valid upstream delivery repository: %o', (bad, prs) => {
+    const down = { ...target, prs };
+    const lifecycle = deriveStackLifecycle(
+      [down, session('up', { prs: [bad] })],
+      down,
+    )!;
+    expect(lifecycle.upstreamPr).toBeUndefined();
+    expect(lifecycle.state).toBe('unknown');
+  });
+
+  it('does not leak session blockers from a multi-upstream graph', () => {
+    const upA = session('up-a', { hasTurnError: true, prs: [delivery] });
+    const upB = session('up-b');
+    const down = { ...target, dependsOnSessionIds: ['up-a', 'up-b'] };
+    const lifecycle = deriveStackLifecycle([down, upA, upB], down)!;
+    expect(lifecycle.upstreamPr).toBeUndefined();
+    expect(lifecycle.blockedReasons).toEqual([]);
+    expect(lifecycle.state).toBe('unknown');
+  });
+
+  it('does not assume the only visible dependency is the only upstream', () => {
+    const down = { ...target, dependsOnSessionIds: ['up', 'missing'] };
+    const upstream = session('up', { prs: [delivery] });
+    const lifecycle = deriveStackLifecycle([down, upstream], down)!;
+    expect(lifecycle.upstreamPr).toBeUndefined();
+    expect(lifecycle.blockedReasons).toEqual([]);
+    expect(lifecycle.state).toBe('unknown');
+  });
 });
 
 describe('the edge binding drives the verdict', () => {
+  it('treats a legacy downstream binding as in flight on a branch edge', () => {
+    const { target, sessions } = twoOpenBindings();
+    const legacy = pr(target.prs![0]!.number, {
+      headRefName: 'feat/down',
+      baseRefName: 'feat/up',
+    });
+    delete legacy.state;
+    const down = {
+      ...target,
+      worktree: { ...target.worktree!, baseCommit: OTHER_SHA },
+      prs: [legacy],
+    };
+    const lifecycle = deriveStackLifecycle([sessions[0]!, down], down)!;
+    expect(lifecycle.state).toBe('upstream-updated-stale');
+  });
+
   it('reports up-to-date when the matched binding head equals the base', () => {
     const { target, sessions } = twoOpenBindings();
 

@@ -76,14 +76,22 @@ workspace, excluding the target itself. It applies three tiers in order:
    holding a merged PR on the branch the target builds on plus a newer open PR
    on another branch still owns that edge, and the lifecycle is decided on the
    binding that named it. Both PR URLs must resolve to the same repository. The
-   repository key is `origin/owner/repo` from a `/pull/<n>` URL, and a trailing
-   `/files` or `/commits` subpath is accepted. Both selection rules match
-   `session-stack.ts`, so the pill and the sync card agree on whether a stack
-   exists. A branch name that exists in two repositories never matches across
-   them.
+   repository key is `host/owner/repo` from a `/pull/<n>` URL, HTTP and HTTPS
+   spellings name the same repository, and a trailing `/files` or `/commits`
+   subpath is accepted while malformed suffixes are rejected. Both selection
+   rules match `session-stack.ts`, so the pill and the sync card agree on
+   whether a stack exists. A branch name that exists in two repositories never
+   matches across them.
 2. **Git base.** `worktree.baseBranch` or `branch.baseBranch` of the target
    equals `worktree.branch` or `branch.name` of the candidate.
 3. **Explicit dependency.** `dependsOnSessionIds` contains the candidate id.
+   For a unique declared upstream (after deduplicating ids and dropping self),
+   its sole delivery binding supplies blockers when that delivery is not a
+   review/verify binding and its valid repository agrees with every downstream
+   delivery. Ambiguous or missing siblings expose no PR or session blockers.
+   Dependency-only edges never trigger stale, retarget, or sync prompts. See
+   [Web Shell: single session dependency (A1)](web-shell-stack-a1.md) for the
+   terminal-PR, legacy-state, and repository rules.
 
 A leading `origin/` is dropped from both sides of a branch comparison, so a
 base recorded from a remote-tracking ref names the same branch as the
@@ -99,9 +107,10 @@ PR the session reviewed, not its own work.
 ### Cycle guard
 
 `collectStackDownstream` walks the anchor's own upstream chain with a visited
-set and stops on a repeat. It then skips every session in that set. A cycle
-(A depends on B, B depends on A) therefore cannot make two sessions each
-other's upstream and downstream at the same time.
+set, stops on a repeat, and excludes every declared dependency of each visited
+session as well as the chain itself. A cycle (A depends on B, B depends on A),
+including a declared multi-dependency cycle, therefore cannot make two sessions
+each other's upstream and downstream at the same time.
 
 ## Lifecycle states
 
@@ -121,14 +130,17 @@ Three rules keep the signal honest:
 - **No fabricated stale.** A missing or malformed id yields `unknown`. The
   accepted id shape is 7 to 64 lowercase hex characters. A prefix of the other
   id counts as the same commit, because Git accepts abbreviated ids.
-- **Blockers stay visible.** `blockedReasons` is populated in every state. A
+- **Blockers stay visible.** `blockedReasons` is populated in every state. PR
+  activity contributes only while the binding is open or legacy state-less;
+  merged or closed PRs never contribute stale check or review blockers. A
   stale verdict therefore still lists the upstream blockers in the panel.
 - **Every actionable state requires work in flight.** "In flight" means an
-  `open` downstream PR, or no PR at all but a checkout still on the upstream
-  branch. A landed or closed downstream is finished, so it never gets a stale
-  warning or another sync offer; it keeps only the non-actionable verdicts
-  (`up-to-date` or `unknown`). A retarget request is likewise satisfied once the
-  downstream PR targets a different base.
+  `open` downstream PR (or a legacy binding without state), or no PR at all
+  but a checkout still on the upstream branch. A landed or closed downstream is
+  finished, so it never gets a stale warning or another sync offer; it keeps
+  only the non-actionable verdicts (`up-to-date` or `unknown`). A retarget
+  request is likewise satisfied once the downstream PR targets a different
+  base.
 
 The base is the downstream's **creation** commit: `worktree.baseCommit`, then
 `branch.baseCommit`, then the top-level `baseCommit` a plain session carries.
@@ -153,8 +165,10 @@ PR number, the branch, and the commit ids. It then gives five ordered steps:
 
 1. Run `git status`. Stop and report on a dirty worktree.
 2. Run `git fetch origin`.
-3. Rebase onto the merged base and retarget the PR, or rebase onto the upstream
-   head.
+3. For a merged upstream, rebase onto the merged base and retarget the PR. For
+   a stale upstream, first check that the clone is not shallow and that the
+   upstream commit is not already an ancestor of `HEAD`; only exit 1 permits a
+   rebase onto the upstream head.
 4. Run the targeted checks for the changed files.
 5. Report. No force-push without explicit human approval. No skipped conflict
    checks. Stop and list conflicting files on a conflict.
@@ -171,8 +185,9 @@ cutting it would name a different, wrong ref.
 
 A dropped head ref removes the branch clause; it never substitutes the
 upstream's current checkout, which may have moved off the branch this edge
-depends on. The stale step then reads "Rebase this branch so it includes
-upstream commit `<sha>`" — the sha still comes from the matched binding. A
+depends on. The stale step then checks shallow history and live ancestry before
+instructing a rebase to include upstream commit `<sha>` — the sha still comes
+from the matched binding. A
 merged binding whose declared `baseRefName` is unusable drops the base clause
 the same way and falls back to "read the base branch of upstream PR #N"; it
 never borrows the upstream's recorded `baseBranch`. A

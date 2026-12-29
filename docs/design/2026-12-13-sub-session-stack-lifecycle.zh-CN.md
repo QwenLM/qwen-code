@@ -69,12 +69,16 @@ target 自身。按顺序应用三档证据：
    若某会话在 target 所基于的分支上有一个已合入 PR，同时在另一分支上有更新的
    open PR，这条边仍归它所有，且生命周期按真正命名这条边的绑定来判定。
    两个 PR URL 必须解析到同一个仓库。仓库键取自 `/pull/<n>` URL 的
-   `origin/owner/repo`，并接受尾随的 `/files`、`/commits` 子路径。两条选取规则
-   都与 `session-stack.ts` 一致，因此标记与同步卡片对「是否存在栈」判断相同。
-   两个仓库里同名的分支绝不会跨仓匹配。
+   `host/owner/repo`，HTTP 与 HTTPS 写法视为同一仓库，接受尾随的 `/files`、
+   `/commits` 子路径并拒绝畸形后缀。两条选取规则都与 `session-stack.ts` 一致，
+   因此标记与同步卡片对「是否存在栈」判断相同。两个仓库里同名的分支绝不会跨仓匹配。
 2. **Git 基线。** target 的 `worktree.baseBranch` 或 `branch.baseBranch`
    等于候选的 `worktree.branch` 或 `branch.name`。
-3. **显式依赖。** `dependsOnSessionIds` 包含候选会话 id。
+3. **显式依赖。** `dependsOnSessionIds` 包含候选会话 id。去重并剔除自身后
+   仅声明一个同工作区上游时，该上游的唯一交付绑定在排除 review/verify 且
+   有效仓库与所有下游交付一致时提供阻塞。多上游或缺失兄弟不暴露 PR 或会话阻塞。
+   纯依赖边绝不触发 stale、改目标或同步提示。终态 PR、旧状态与仓库规则见
+   [Web Shell：单一会话依赖（A1）](web-shell-stack-a1.zh-CN.md)。
 
 分支比较的两侧都会去掉开头的 `origin/`，因此从远端跟踪 ref 记录的基线与上游的
 短头分支命名同一分支。只去掉该前缀：本地分支名正当地含有斜杠（`feat/lower`）。
@@ -87,8 +91,8 @@ target 自身。按顺序应用三档证据：
 ### 防环
 
 `collectStackDownstream` 用 visited 集合走锚点自身的上游链，遇到重复即停，
-随后跳过集合中的每个会话。因此环依赖（A 依赖 B、B 依赖 A）不会让两个会话
-同时互为上游和下游。
+并排除链上以及每个已访问会话声明的全部依赖。因此环依赖（A 依赖 B、B 依赖 A，
+包括多依赖声明形成的环）不会让两个会话同时互为上游和下游。
 
 ## 生命周期状态
 
@@ -107,12 +111,13 @@ target 自身。按顺序应用三档证据：
 - **不伪造 stale。** id 缺失或格式非法一律得到 `unknown`。接受的 id 形态是
   7 到 64 位小写十六进制。一个 id 是另一个的前缀即视为同一提交，因为 Git
   接受缩写 id。
-- **阻塞项始终可见。** `blockedReasons` 在任何状态下都会填充。因此 stale
-  判定下面板仍会列出上游阻塞项。
-- **每个可执行状态都要求下游在途。** 「在途」指下游有 `open` PR，或没有 PR
-  但检出仍基于上游分支。已合入或已关闭的下游已经结束，因此绝不会得到 stale
-  警告或又一次同步邀约，只保留非动作态判定（`up-to-date` 或 `unknown`）。
-  同理，下游 PR 一旦改以别的分支为基线，换基请求即视为已完成。
+- **阻塞项始终可见。** `blockedReasons` 在任何状态下都会填充。PR 活动仅在
+  绑定为 open 或缺少状态的旧绑定时贡献阻塞；已合入或已关闭的 PR 不会贡献旧的
+  检查或评审阻塞。因此 stale 判定下面板仍会列出上游阻塞项。
+- **每个可执行状态都要求下游在途。** 「在途」指下游有 `open` PR（或缺少状态
+  的旧绑定），或没有 PR 但检出仍基于上游分支。已合入或已关闭的下游已经结束，
+  因此绝不会得到 stale 警告或又一次同步邀约，只保留非动作态判定（`up-to-date`
+  或 `unknown`）。同理，下游 PR 一旦改以别的分支为基线，换基请求即视为已完成。
 
 基线取下游的**创建**提交：先 `worktree.baseCommit`，再 `branch.baseCommit`，
 最后是普通会话携带的顶层 `baseCommit`。按 SDK 契约，该顶层字段仅在会话存活时
@@ -133,7 +138,8 @@ Prompt 在所有界面语言下都是英文。命令、ref 与停止条件必须
 
 1. 跑 `git status`。工作区脏就停下并汇报。
 2. 跑 `git fetch origin`。
-3. rebase 到已合入的基线并 retarget PR，或 rebase 到上游 head。
+3. 上游已合入时，rebase 到已合入的基线并 retarget PR；上游落后时，先确认不是
+   浅克隆且上游提交还不是 `HEAD` 的祖先，只有退出码 1 才允许 rebase 到上游 head。
 4. 对改动文件跑定向验证。
 5. 汇报结果。未经人明确批准不得 force-push，不得跳过冲突检查；
    出现冲突就停下并列出冲突文件。
@@ -146,8 +152,8 @@ ref 多一条规则。Git 允许 ref 名里出现 `$`、`;`、`(` 等字符，�
 「读上游 PR #N 的目标分支」。超长 ref 同样丢弃：截断它会指向另一个错误的 ref。
 
 head ref 被丢弃时只去掉分支从句，绝不改用上游**当前**的检出——它可能已经离开
-这条边所依赖的分支。此时落后步骤读作「Rebase this branch so it includes
-upstream commit `<sha>`」，sha 仍来自命名该边的绑定。已合入绑定的 `baseRefName`
+这条边所依赖的分支。此时落后步骤会先检查浅克隆与实时祖先关系，再决定是否
+rebase 以包含 upstream commit `<sha>`；sha 仍来自命名该边的绑定。已合入绑定的 `baseRefName`
 不可用时同样丢弃基线从句，退回「读上游 PR #N 的目标分支」，绝不借用上游记录的
 `baseBranch`。记录的基线或检出可能带
 远端前缀，因此 prompt 先剥掉前导 `origin/` 再补自己的，绝不会写成

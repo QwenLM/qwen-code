@@ -68,7 +68,9 @@ function prRepoKey(url: string): string | undefined {
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     return undefined;
   }
-  const match = /^\/([\w.-]+)\/([\w.-]+)\/pull\/\d+/.exec(parsed.pathname);
+  const path = parsed.pathname.replace(/\/+$/, '');
+  const match =
+    /^\/([\w.-]+)\/([\w.-]+)\/pull\/\d+(?:\/(?:files|commits))?$/.exec(path);
   if (!match) return undefined;
   return `${parsed.host.toLowerCase()}/${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}`;
 }
