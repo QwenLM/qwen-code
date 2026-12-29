@@ -131,7 +131,7 @@ describe('sync prompt ref honesty', () => {
 
     const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target);
     expect(step(prompt)).toBe(
-      `3. Rebase this branch so it includes upstream commit ${UPSTREAM_SHA}.`,
+      `3. Run git rev-parse --is-shallow-repository. Unless it returns false, stop and report. Run git merge-base --is-ancestor ${UPSTREAM_SHA} HEAD. On exit 0 (already included) or error, stop and report. Only on exit 1, rebase this branch to include ${UPSTREAM_SHA}.`,
     );
     expect(prompt).not.toContain('feat/moved');
   });
@@ -163,7 +163,7 @@ describe('sync prompt ref honesty', () => {
     const lifecycle = deriveStackLifecycle([upstream, target], target);
     const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target);
     expect(step(prompt)).toBe(
-      `3. Rebase this branch onto origin/feat/up so it includes upstream commit ${UPSTREAM_SHA}.`,
+      `3. Run git rev-parse --is-shallow-repository. Unless it returns false, stop and report. Run git merge-base --is-ancestor ${UPSTREAM_SHA} HEAD. On exit 0 (already included) or error, stop and report. Only on exit 1, rebase this branch onto origin/feat/up to include ${UPSTREAM_SHA}.`,
     );
   });
 

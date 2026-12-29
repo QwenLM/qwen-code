@@ -43,12 +43,7 @@ export type StackBlockedReason =
 export interface StackLifecycle {
   state: StackLifecycleState;
   upstream: StackSession;
-  /**
-   * The binding the decision was made on — always the one whose head names the
-   * edge. Absent when no delivered binding names it (a dependency edge, or a Git
-   * edge whose branch no PR head matches), which degrades the verdict to
-   * `unknown` rather than substituting an unrelated PR.
-   */
+  /** The branch-matched delivery or the sole delivery of a single dependency. */
   upstreamPr?: StackPrInfo;
   targetPr?: StackPrInfo;
   upstreamHeadSha?: string;
@@ -105,11 +100,11 @@ function stackPr(session: StackSession): StackPrInfo | undefined {
   const prs = (session.prs ?? []) as readonly StackPrInfo[];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source !== 'review' && pr.state === 'open') return pr;
+    if (isDelivery(pr) && pr.state === 'open') return pr;
   }
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source !== 'review') return pr;
+    if (isDelivery(pr)) return pr;
   }
   return undefined;
 }
@@ -194,7 +189,7 @@ function matchingUpstreamPr(
   const prs = (candidate.prs ?? []) as readonly StackPrInfo[];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source === 'review') continue;
+    if (!isDelivery(pr)) continue;
     const head = pr.headRefName?.trim();
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
     if (shortBranchName(head) !== targetBase) continue;
@@ -206,8 +201,33 @@ function matchingUpstreamPr(
 
 interface UpstreamEdge {
   upstream: StackSession;
-  /** The binding that named the edge, when the PR tier resolved it. */
   matchedPr?: StackPrInfo;
+  dependencyOnly?: boolean;
+}
+
+function isDelivery(pr: StackPrInfo): boolean {
+  return pr.source !== 'review' && pr.role !== 'review' && pr.role !== 'verify';
+}
+
+function dependencyPr(
+  upstream: StackSession,
+  target: StackSession,
+): StackPrInfo | undefined {
+  const deliveries = upstream.prs?.filter(isDelivery);
+  if (deliveries?.length !== 1) return undefined;
+  const pr = deliveries[0]!;
+  const repo = prRepository(pr.url);
+  if (!repo) return undefined;
+  if (target.prs?.length) {
+    const targets = target.prs.filter(isDelivery);
+    if (
+      !targets.length ||
+      targets.some((other) => prRepository(other.url) !== repo)
+    ) {
+      return undefined;
+    }
+  }
+  return pr;
 }
 
 /**
@@ -224,7 +244,7 @@ function bindingForBranch(
   const prs = (session.prs ?? []) as readonly StackPrInfo[];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source === 'review') continue;
+    if (!isDelivery(pr)) continue;
     const head = pr.headRefName?.trim();
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
     if (shortBranchName(head) === branch) return pr;
@@ -243,7 +263,7 @@ function baseNamingPr(session: StackSession): StackPrInfo | undefined {
   const prs = (session.prs ?? []) as readonly StackPrInfo[];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source === 'review') continue;
+    if (!isDelivery(pr)) continue;
     if (!pr.baseRefName?.trim()) continue;
     return pr;
   }
@@ -307,7 +327,17 @@ function resolveUpstreamEdge(
     const byDependency = candidates.filter((session) =>
       dependsOn.includes(session.sessionId),
     );
-    if (byDependency.length > 0) return { upstream: lowestId(byDependency) };
+    if (byDependency.length > 0) {
+      const upstream = lowestId(byDependency);
+      return {
+        upstream,
+        dependencyOnly: true,
+        matchedPr:
+          dependsOn.length === 1 && byDependency.length === 1
+            ? dependencyPr(upstream, target)
+            : undefined,
+      };
+    }
   }
   return undefined;
 }
@@ -388,6 +418,13 @@ export function deriveStackLifecycle(
   const downstreamInFlight = targetPr
     ? targetPr.state === 'open'
     : branchBaseMatches(target, upstream);
+  // A dependency names work, not a Git base. Only blockers transfer.
+  if (edge.dependencyOnly) {
+    const active = targetPr ? downstreamInFlight : !!upstreamPr;
+    return active && reasons.length > 0
+      ? { ...base, state: 'upstream-blocked' }
+      : base;
+  }
   // A retarget request is satisfied once the downstream PR no longer targets
   // the upstream branch. Without this the merged prompt keeps asking for a
   // retarget the operator already performed.
@@ -574,10 +611,11 @@ export function buildStackSyncFollowUpPrompt(
       ? `Rebase this branch onto origin/${mergedBase}${retarget}.`
       : `Read the base branch of upstream ${upstreamPrLabel} and rebase this branch onto it${retarget}.`;
   } else {
-    lines.push(`Upstream state: new commits at ${headSha}.`);
-    step = upstreamRef
-      ? `Rebase this branch onto origin/${upstreamRef} so it includes upstream commit ${headSha}.`
-      : `Rebase this branch so it includes upstream commit ${headSha}.`;
+    lines.push(
+      `Observed upstream head: ${headSha}. The creation base does not establish current ancestry.`,
+    );
+    const onto = upstreamRef ? ` onto origin/${upstreamRef}` : '';
+    step = `Run git rev-parse --is-shallow-repository. Unless it returns false, stop and report. Run git merge-base --is-ancestor ${headSha} HEAD. On exit 0 (already included) or error, stop and report. Only on exit 1, rebase this branch${onto} to include ${headSha}.`;
   }
   lines.push(
     `Downstream (you): ${describeSession(target)}${

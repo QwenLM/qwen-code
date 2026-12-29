@@ -72,6 +72,103 @@ function twoOpenBindings() {
   return { upstream, target, sessions: [upstream, target] };
 }
 
+describe('explicit session dependency', () => {
+  const delivery = pr(11, {
+    source: 'create',
+    activity: { observedAt: OBSERVED_AT, checks: 'failing', headSha: EDGE_SHA },
+  });
+  const target = session('down', {
+    dependsOnSessionIds: ['up'],
+    prs: [pr(21, { baseRefName: 'main' })],
+    baseCommit: OTHER_SHA,
+  });
+
+  it('carries only the delivery blockers, not a creation-relative sync', () => {
+    const upstream = session('up', {
+      prs: [delivery, pr(12, { source: 'review' })],
+    });
+    const page = [target, upstream];
+    const lifecycle = deriveStackLifecycle(page, target)!;
+    expect(lifecycle.upstreamPr).toBe(delivery);
+    expect(lifecycle.state).toBe('upstream-blocked');
+    expect(lifecycle.blockedReasons).toEqual(['checks-failing']);
+    expect(buildStackSyncFollowUpPrompt(lifecycle, target)).toBeUndefined();
+    expect(collectStackDownstream(page, upstream)).toEqual([
+      { target, lifecycle },
+    ]);
+  });
+
+  it.each(['main', undefined])(
+    'does not infer retarget for base %s',
+    (baseRefName) => {
+      const merged = pr(11, { state: 'merged', headRefName: 'main' });
+      const down = { ...target, prs: [pr(21, { baseRefName })] };
+      const lifecycle = deriveStackLifecycle(
+        [session('up', { prs: [merged] }), down],
+        down,
+      )!;
+      expect(lifecycle.upstreamPr).toBe(merged);
+      expect(lifecycle.state).toBe('unknown');
+      expect(buildStackSyncFollowUpPrompt(lifecycle, down)).toBeUndefined();
+    },
+  );
+
+  it.each([
+    [pr(11, { source: 'review' })],
+    [pr(11, { role: 'review' })],
+    [pr(11, { role: 'verify' })],
+    [pr(11, { url: 'invalid' })],
+    [pr(11, { url: 'https://github.com/acme/other/pull/11' })],
+    [delivery, pr(12, { state: 'merged' })],
+  ])('does not borrow an ineligible or ambiguous PR: %o', (...prs) => {
+    const upstream = session('up', { prs });
+    const lifecycle = deriveStackLifecycle([target, upstream], target)!;
+    expect(lifecycle.upstream).toBe(upstream);
+    expect(lifecycle.upstreamPr).toBeUndefined();
+    expect(lifecycle.blockedReasons).toEqual([]);
+  });
+
+  it('keeps the open downstream delivery when a later binding only verifies', () => {
+    const down = { ...target, prs: [pr(21), pr(22, { role: 'verify' })] };
+    const upstream = session('up', { prs: [delivery] });
+    const lifecycle = deriveStackLifecycle([down, upstream], down)!;
+    expect(lifecycle.targetPr?.number).toBe(21);
+    expect(lifecycle.state).toBe('upstream-blocked');
+  });
+
+  it('shows blockers before a downstream PR exists without offering sync', () => {
+    const down = session('down', { dependsOnSessionIds: ['up'] });
+    const upstream = session('up', { prs: [delivery] });
+    const lifecycle = deriveStackLifecycle([down, upstream], down)!;
+    expect(lifecycle.state).toBe('upstream-blocked');
+    expect(lifecycle.blockedReasons).toEqual(['checks-failing']);
+    expect(buildStackSyncFollowUpPrompt(lifecycle, down)).toBeUndefined();
+  });
+
+  it.each([
+    [pr(22, { role: 'review' })],
+    [pr(22, { url: 'invalid' })],
+    [pr(22, { url: 'https://github.com/acme/other/pull/22' }), pr(21)],
+  ])(
+    'rejects downstream bindings without a clear delivery repository: %o',
+    (...prs) => {
+      const down = { ...target, prs };
+      const upstream = session('up', { prs: [delivery] });
+      expect(
+        deriveStackLifecycle([down, upstream], down)?.upstreamPr,
+      ).toBeUndefined();
+    },
+  );
+
+  it('does not assume the only visible dependency is the only upstream', () => {
+    const down = { ...target, dependsOnSessionIds: ['up', 'missing'] };
+    const upstream = session('up', { prs: [delivery] });
+    expect(
+      deriveStackLifecycle([down, upstream], down)?.upstreamPr,
+    ).toBeUndefined();
+  });
+});
+
 describe('the edge binding drives the verdict', () => {
   it('reports up-to-date when the matched binding head equals the base', () => {
     const { target, sessions } = twoOpenBindings();

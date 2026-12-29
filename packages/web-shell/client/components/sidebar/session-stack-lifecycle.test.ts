@@ -576,7 +576,7 @@ describe('buildStackSyncFollowUpPrompt', () => {
     expect(prompt).not.toContain('$(');
     expect(prompt).not.toContain('curl');
     expect(prompt).toContain(
-      `Rebase this branch so it includes upstream commit ${UPSTREAM_SHA}.`,
+      `Only on exit 1, rebase this branch to include ${UPSTREAM_SHA}.`,
     );
   });
 
