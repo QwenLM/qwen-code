@@ -155,7 +155,8 @@ export const DefaultAppLayout: React.FC = () => {
         borderColor={theme.border.default}
       >
         <Text color={theme.text.secondary} wrap="truncate-end">
-          ❯ {!isAgentTab && (uiState.buffer?.lines.at(-1) ?? '')}
+          {'> '}
+          {!isAgentTab && (uiState.buffer?.lines.at(-1) ?? '')}
         </Text>
       </Box>
     </Box>

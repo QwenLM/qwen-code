@@ -90,7 +90,7 @@ function Spinner({ waiting }: { waiting: boolean }) {
   }, [waiting]);
   return (
     <box width={2}>
-      <text fg={C.accent}>
+      <text fg={C.dim}>
         {waiting
           ? WAITING_SPINNER_FRAME
           : SPINNER_FRAMES[frame % SPINNER_FRAMES.length]}
@@ -232,20 +232,12 @@ export function OpenTuiFooter({
   const contextWindowSize = generationConfig?.contextWindowSize;
   // Original status-line parity: the context indicator only appears once tokens
   // have been used, never bare.
-  const contextRatio =
-    contextWindowSize && promptTokenCount > 0
-      ? promptTokenCount / contextWindowSize
-      : 0;
-  const contextGauge =
-    !screenReader && contextRatio > 0 && width >= 100
-      ? `${'▰'.repeat(Math.round(Math.max(0, Math.min(1, contextRatio)) * 5))}${'▱'.repeat(5 - Math.round(Math.max(0, Math.min(1, contextRatio)) * 5))} `
-      : '';
   const contextLabel =
     contextWindowSize &&
     promptTokenCount > 0 &&
     !statusLine.hideContextIndicator
-      ? `${contextGauge}${formatPercentageUsed(
-          contextRatio,
+      ? `${formatPercentageUsed(
+          promptTokenCount / contextWindowSize,
         )}${contextUsageLabel(width)}`
       : '';
   const sandboxLabel = formatExecutionSandbox(config);

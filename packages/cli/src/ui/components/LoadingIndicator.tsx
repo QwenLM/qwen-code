@@ -140,7 +140,7 @@ export const LoadingIndicator: React.FC<LoadingIndicatorProps> = ({
             />
           </Box>
           {primaryText && (
-            <Text bold color={theme.text.accent} wrap="truncate-end">
+            <Text color={theme.text.secondary} wrap="truncate-end">
               {primaryText}
             </Text>
           )}

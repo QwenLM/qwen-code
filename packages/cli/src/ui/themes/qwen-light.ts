@@ -7,24 +7,25 @@
 import { type ColorsTheme, Theme } from './theme.js';
 import { lightSemanticColors } from './semantic-tokens.js';
 
+// Restrained 6-token light palette: text, dim, single warm accent, success, warning, error.
 const qwenLightColors: ColorsTheme = {
   type: 'light',
-  Background: '#FAFBFD',
-  Foreground: '#1E2433',
-  LightBlue: '#0284C7',
-  AccentBlue: '#2563EB',
-  AccentPurple: '#7C3AED',
-  AccentCyan: '#0D9488',
-  AccentGreen: '#16A34A',
-  AccentYellow: '#B45309',
-  AccentRed: '#E11D48',
-  AccentYellowDim: '#92400E',
-  AccentRedDim: '#9F1239',
-  DiffAdded: '#DCFCE7',
-  DiffRemoved: '#FFE4E6',
-  Comment: '#64708A',
-  Gray: '#64708A',
-  GradientColors: ['#4F46E5', '#7C3AED', '#0284C7'],
+  Background: '#FAFAFA',
+  Foreground: '#1F2328',
+  LightBlue: '#1F2328',
+  AccentBlue: '#9A5B2F',
+  AccentPurple: '#9A5B2F',
+  AccentCyan: '#6E7781',
+  AccentGreen: '#2F7D4A',
+  AccentYellow: '#9A6B16',
+  AccentRed: '#B83B46',
+  AccentYellowDim: '#7A5612',
+  AccentRedDim: '#8C323B',
+  DiffAdded: '#E6F4EA',
+  DiffRemoved: '#FBE9EB',
+  Comment: '#6E7781',
+  Gray: '#6E7781',
+  GradientColors: undefined,
 };
 
 export const QwenLight: Theme = new Theme(
@@ -141,27 +142,35 @@ export const QwenLight: Theme = new Theme(
     ...lightSemanticColors,
     text: {
       ...lightSemanticColors.text,
+      primary: qwenLightColors.Foreground,
       secondary: qwenLightColors.Gray,
       link: qwenLightColors.AccentBlue,
       accent: qwenLightColors.AccentPurple,
-      code: qwenLightColors.LightBlue,
+      code: qwenLightColors.Foreground,
     },
     background: {
       ...lightSemanticColors.background,
       primary: qwenLightColors.Background,
-      surface: '#EEF1FA',
-      code: '#F2F4FB',
+      surface: undefined,
+      code: undefined,
       diff: {
         added: qwenLightColors.DiffAdded,
         removed: qwenLightColors.DiffRemoved,
       },
     },
-    border: { default: '#CED5E5', focused: '#6366F1' },
+    border: { default: '#D0D7DE', focused: '#9A5B2F' },
     ui: {
       ...lightSemanticColors.ui,
       comment: qwenLightColors.Comment,
       symbol: qwenLightColors.Gray,
-      gradient: qwenLightColors.GradientColors,
+      gradient: undefined,
+    },
+    status: {
+      error: qwenLightColors.AccentRed,
+      success: qwenLightColors.AccentGreen,
+      warning: qwenLightColors.AccentYellow,
+      errorDim: qwenLightColors.AccentRedDim,
+      warningDim: qwenLightColors.AccentYellowDim,
     },
   },
 );

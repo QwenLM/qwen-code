@@ -35,16 +35,20 @@ describe('<Header />', () => {
     }
   });
 
-  it('renders the ASCII logo on wide terminal', () => {
+  it('renders compact borderless header without default ASCII logo on wide terminal', () => {
     const { lastFrame } = render(<Header {...defaultProps} />);
-    expect(lastFrame()).toContain('██╔═══██╗');
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('Qwen Code');
+    expect(frame).not.toContain('██╔═══██╗');
+    expect(frame).not.toContain('╭');
+    expect(frame).not.toContain('┌');
   });
 
-  it('hides the ASCII logo on narrow terminal', () => {
+  it('stays compact on narrow terminal', () => {
     useTerminalSizeMock.mockReturnValue({ columns: 60, rows: 24 });
     const { lastFrame } = render(<Header {...defaultProps} />);
     expect(lastFrame()).not.toContain('██╔═══██╗');
-    expect(lastFrame()).toContain('>_ Qwen Code');
+    expect(lastFrame()).toContain('Qwen Code');
   });
 
   it('displays the version number', () => {
@@ -136,21 +140,22 @@ describe('<Header />', () => {
     expect(lastFrame()).toContain('/home/user/projects/test');
   });
 
-  it('renders with border around info panel', () => {
+  it('renders compact 3-line layout without decorative borders', () => {
     const { lastFrame } = render(<Header {...defaultProps} />);
-    expect(lastFrame()).toContain('╭');
-    expect(lastFrame()).toContain('╮');
+    const lines = (lastFrame() ?? '').split('\n').filter((l) => l.trim());
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toContain('Qwen Code (v1.0.0)');
   });
 
-  it('renders plain text when NO_COLOR disables gradient colors', () => {
+  it('renders cleanly when NO_COLOR is set', () => {
     process.env['NO_COLOR'] = '1';
 
     const { lastFrame } = render(<Header {...defaultProps} />);
 
-    expect(lastFrame()).toContain('██╔═══██╗');
+    expect(lastFrame()).toContain('Qwen Code');
   });
 
-  it('renders the custom subtitle in place of the blank spacer row', () => {
+  it('renders the custom subtitle between title and auth line', () => {
     const { lastFrame } = render(
       <Header
         {...defaultProps}
@@ -159,8 +164,7 @@ describe('<Header />', () => {
     );
     const frame = lastFrame() ?? '';
     expect(frame).toContain('Built-in DataWorks Official Skills');
-    // Subtitle sits between the title and the auth line.
-    const titleIdx = frame.indexOf('>_ Qwen Code');
+    const titleIdx = frame.indexOf('Qwen Code');
     const subtitleIdx = frame.indexOf('Built-in DataWorks Official Skills');
     const authIdx = frame.indexOf('Qwen OAuth');
     expect(titleIdx).toBeLessThan(subtitleIdx);
@@ -168,7 +172,7 @@ describe('<Header />', () => {
   });
 
   it.each([undefined, 'Custom subtitle'])(
-    'removes only the default subscription spacer and preserves subtitle %s',
+    'renders compact subscription header and preserves subtitle %s',
     (customBannerSubtitle) => {
       useTerminalSizeMock.mockReturnValue({ columns: 60, rows: 24 });
       const ui = render(
@@ -181,7 +185,7 @@ describe('<Header />', () => {
         />,
       );
       const lines = (ui.lastFrame() ?? '').split('\n');
-      const title = lines.findIndex((line) => line.includes('>_ Qwen Code'));
+      const title = lines.findIndex((line) => line.includes('Qwen Code'));
       const plan = lines.findIndex((line) =>
         line.includes('Qwen Pro | [Qwen Subscription]'),
       );
@@ -192,13 +196,10 @@ describe('<Header />', () => {
     },
   );
 
-  it('keeps the blank spacer row when no subtitle is set (back-compat)', () => {
+  it('keeps title and auth compact when no subtitle is set', () => {
     const { lastFrame } = render(<Header {...defaultProps} />);
     const frame = lastFrame() ?? '';
-    // Title and auth still both render at their usual positions; the
-    // spacer between them is just whitespace-padding, so we assert the
-    // visible chrome the user sees.
-    expect(frame).toContain('>_ Qwen Code');
+    expect(frame).toContain('Qwen Code');
     expect(frame).toContain('Qwen OAuth');
   });
 
@@ -207,7 +208,7 @@ describe('<Header />', () => {
       <Header {...defaultProps} customBannerTitle="Acme CLI" />,
     );
     expect(lastFrame()).toContain('Acme CLI');
-    expect(lastFrame()).not.toContain('>_ Qwen Code');
+    expect(lastFrame()).not.toContain('Qwen Code');
     // version suffix is still appended
     expect(lastFrame()).toContain('v1.0.0');
   });
@@ -252,13 +253,10 @@ describe('<Header />', () => {
     expect(lastFrame()).toContain('Qwen OAuth');
   });
 
-  it('falls back to the default Qwen logo when no custom art was provided at all', () => {
+  it('omits ASCII logo when no custom art was provided', () => {
     useTerminalSizeMock.mockReturnValue({ columns: 60, rows: 24 });
     const { lastFrame } = render(<Header {...defaultProps} />);
-    // With no customAsciiArt, narrow widths still hide the QWEN logo, but a
-    // wide enough terminal would show it — the previous test already covers
-    // the wide case. This one just confirms the no-custom-art path doesn't
-    // incidentally hide the logo.
-    expect(lastFrame()).toContain('>_ Qwen Code');
+    expect(lastFrame()).toContain('Qwen Code');
+    expect(lastFrame()).not.toContain('██╔═══██╗');
   });
 });

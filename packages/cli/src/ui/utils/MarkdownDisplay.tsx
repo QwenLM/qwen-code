@@ -587,32 +587,23 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
           />,
         );
         break;
-      case 'heading': {
-        const headingColor =
-          block.level === 1
-            ? theme.text.accent
-            : block.level === 2
-              ? theme.text.link
-              : block.level === 3
-                ? textColor
-                : theme.text.secondary;
+      case 'heading':
         addContentBlock(
           <Box key={key}>
             <Text
               bold={block.level <= 3}
               italic={block.level >= 4}
-              color={headingColor}
+              color={textColor}
             >
               <RenderInline
                 text={block.text}
-                textColor={headingColor}
+                textColor={textColor}
                 enableInlineMath={renderVisualBlocks}
               />
             </Text>
           </Box>,
         );
         break;
-      }
       case 'list':
         addContentBlock(
           <RenderListItem
@@ -944,13 +935,11 @@ interface RenderBlockquoteProps {
 
 const RenderBlockquoteInternal: React.FC<RenderBlockquoteProps> = ({
   quoteText,
-  textColor = theme.text.secondary,
+  textColor = theme.text.primary,
   enableInlineMath = true,
 }) => (
   <Box paddingLeft={BLOCKQUOTE_PREFIX_PADDING} flexDirection="row">
-    <Text bold color={theme.text.accent}>
-      │{' '}
-    </Text>
+    <Text color={theme.text.secondary}>│ </Text>
     <Box flexGrow={LIST_ITEM_TEXT_FLEX_GROW}>
       <Text wrap="wrap" color={textColor} italic>
         <RenderInline
@@ -993,11 +982,7 @@ const RenderListItemInternal: React.FC<RenderListItemProps> = ({
   const prefixWidth = stringWidth(prefix);
 
   const prefixColor =
-    checked !== undefined
-      ? checked
-        ? theme.status.success
-        : theme.text.secondary
-      : theme.text.accent;
+    checked === true ? theme.status.success : theme.text.secondary;
 
   return (
     <Box

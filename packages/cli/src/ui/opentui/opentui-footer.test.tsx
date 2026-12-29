@@ -687,7 +687,7 @@ describe('OpenTuiFooter', () => {
       row.textContent?.includes('>100% context used'),
     );
     expect(usage?.getAttribute('data-fg')).toBe(C.red);
-    expect(usage?.textContent).toBe('▰▰▰▰▰ >100% context used');
+    expect(usage?.textContent).toBe('>100% context used');
   });
 
   it('keeps the normal fallback percentage secondary and respects explicit hiding', () => {
@@ -704,7 +704,7 @@ describe('OpenTuiFooter', () => {
     const usage = renderedSpans(container).find((row) =>
       row.textContent?.includes('5.0% context used'),
     );
-    expect(usage?.textContent).toBe('▱▱▱▱▱ 5.0% context used');
+    expect(usage?.textContent).toBe('5.0% context used');
     expect(usage?.getAttribute('data-fg')).toBe(C.dim);
     rerender(
       <Footer

@@ -2192,27 +2192,18 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
           ? t('Voice: refining')
           : undefined;
   const columns = Math.max(width, 1);
-  const capWidth = columns >= 2 ? 2 : 0;
   const renderedLabel = truncateToWidth(
     sanitizeTerminalLine(voiceStatusLabel ?? topRightLabel ?? ''),
-    Math.max(0, columns - capWidth - 5),
+    Math.max(0, columns - 5),
   );
   const labelWidth = renderedLabel
     ? getCachedStringWidth(renderedLabel) + 4
     : 0;
-  const dashLine = '─'.repeat(Math.max(0, columns - capWidth - labelWidth));
-  const topBorderLine =
-    capWidth === 2
-      ? renderedLabel
-        ? `╭${dashLine} ${renderedLabel} ──╮`
-        : `╭${dashLine}╮`
-      : renderedLabel
-        ? `${dashLine} ${renderedLabel} ──`
-        : dashLine;
-  const bottomBorderLine =
-    capWidth === 2
-      ? `╰${'─'.repeat(Math.max(0, columns - 2))}╯`
-      : '─'.repeat(columns);
+  const dashLine = '─'.repeat(Math.max(0, columns - labelWidth));
+  const topBorderLine = renderedLabel
+    ? `${dashLine} ${renderedLabel} ──`
+    : dashLine;
+  const bottomBorderLine = '─'.repeat(columns);
   const { visible, startIndex, hasMoreAbove, hasMoreBelow } = suggestionWindow(
     suggestions,
     activeIndex,
@@ -2311,9 +2302,7 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
           );
         }}
       >
-        <text fg={chrome.color ?? C.accent} attributes={1}>
-          {chrome.prefix === '>' ? '❯' : chrome.prefix}{' '}
-        </text>
+        <text fg={chrome.color ?? C.accent}>{chrome.prefix} </text>
         <textarea
           id="screen-reader-prompt"
           ref={(el) => {

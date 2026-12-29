@@ -1322,7 +1322,9 @@ describe('OpenTuiTranscriptView', () => {
       />,
     );
     const glyphBoxes = rows.container.querySelectorAll('[data-width="2"]');
-    expect(glyphBoxes).toHaveLength(2);
+    // User row keeps its fixed-width `>` glyph column; assistant row omits
+    // decorative prefixes and aligns cleanly with the left edge.
+    expect(glyphBoxes).toHaveLength(1);
     for (const box of glyphBoxes) {
       const glyph = box.firstElementChild;
       expect(glyph?.textContent).toMatch(/^\S{1,2}$/u);

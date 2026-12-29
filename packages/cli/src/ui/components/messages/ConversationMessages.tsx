@@ -5,14 +5,13 @@
  */
 
 import type React from 'react';
-import { Box, Text, useIsScreenReaderEnabled } from 'ink';
+import { Box, Text } from 'ink';
 import stringWidth from 'string-width';
 import {
   MarkdownDisplay,
   type MarkdownSourceCopyIndexOffsets,
 } from '../../utils/MarkdownDisplay.js';
 import { theme } from '../../semantic-colors.js';
-import { themeManager } from '../../themes/theme-manager.js';
 import {
   SCREEN_READER_MODEL_PREFIX,
   SCREEN_READER_USER_PREFIX,
@@ -149,7 +148,7 @@ const PrefixedTextMessage: React.FC<PrefixedTextMessageProps> = ({
       alignSelf={alignSelf}
     >
       <Box width={prefixWidth} flexShrink={0}>
-        <Text bold color={prefixColor} aria-label={ariaLabel}>
+        <Text color={prefixColor} aria-label={ariaLabel}>
           {prefix}
         </Text>
       </Box>
@@ -176,7 +175,9 @@ const PrefixedMarkdownMessage: React.FC<PrefixedMarkdownMessageProps> = ({
   sourceCopyIndexOffsets,
   sourceCopyText,
 }) => {
-  const prefixWidth = getPrefixWidth(prefix);
+  const hasPrefix = prefix.length > 0;
+  const prefixWidth = hasPrefix ? getPrefixWidth(prefix) : 0;
+  const bodyWidth = contentWidth - prefixWidth;
   const imageHeightBudget =
     availableTerminalHeight !== undefined && images?.length
       ? Math.max(
@@ -190,18 +191,20 @@ const PrefixedMarkdownMessage: React.FC<PrefixedMarkdownMessageProps> = ({
 
   return (
     <Box flexDirection="row">
-      <Box width={prefixWidth} flexShrink={0}>
-        <Text bold color={prefixColor} aria-label={ariaLabel}>
-          {prefix}
-        </Text>
-      </Box>
+      {hasPrefix && (
+        <Box width={prefixWidth} flexShrink={0}>
+          <Text color={prefixColor} aria-label={ariaLabel}>
+            {prefix}
+          </Text>
+        </Box>
+      )}
       <Box flexGrow={1} flexDirection="column">
         {text.length > 0 && (
           <MarkdownDisplay
             text={text}
             isPending={isPending}
             availableTerminalHeight={availableTerminalHeight}
-            contentWidth={contentWidth - prefixWidth}
+            contentWidth={bodyWidth}
             textColor={textColor}
             sourceCopyIndexOffsets={sourceCopyIndexOffsets}
             sourceCopyText={sourceCopyText}
@@ -211,7 +214,7 @@ const PrefixedMarkdownMessage: React.FC<PrefixedMarkdownMessageProps> = ({
           <TerminalImage
             key={index}
             image={image}
-            contentWidth={contentWidth - prefixWidth}
+            contentWidth={bodyWidth}
             availableTerminalHeight={imageHeightBudget}
           />
         ))}
@@ -237,7 +240,8 @@ const ContinuationMarkdownMessage: React.FC<
   sourceCopyIndexOffsets,
   sourceCopyText,
 }) => {
-  const prefixWidth = getPrefixWidth(basePrefix);
+  const prefixWidth = basePrefix.length > 0 ? getPrefixWidth(basePrefix) : 0;
+  const bodyWidth = contentWidth - prefixWidth;
   const imageHeightBudget =
     availableTerminalHeight !== undefined && images?.length
       ? Math.max(
@@ -256,7 +260,7 @@ const ContinuationMarkdownMessage: React.FC<
           text={text}
           isPending={isPending}
           availableTerminalHeight={availableTerminalHeight}
-          contentWidth={contentWidth - prefixWidth}
+          contentWidth={bodyWidth}
           textColor={textColor}
           sourceCopyIndexOffsets={sourceCopyIndexOffsets}
           sourceCopyText={sourceCopyText}
@@ -266,7 +270,7 @@ const ContinuationMarkdownMessage: React.FC<
         <TerminalImage
           key={index}
           image={image}
-          contentWidth={contentWidth - prefixWidth}
+          contentWidth={bodyWidth}
           availableTerminalHeight={imageHeightBudget}
         />
       ))}
@@ -277,26 +281,17 @@ const ContinuationMarkdownMessage: React.FC<
   );
 };
 
-export const UserMessage: React.FC<UserMessageProps> = ({ text }) => {
-  const screenReader = useIsScreenReaderEnabled();
-  const surface = screenReader ? undefined : theme.background.surface;
-  return (
-    <Box marginTop={1} backgroundColor={surface} paddingRight={1}>
-      {!screenReader && <Text color={theme.text.accent}>▎ </Text>}
-      <PrefixedTextMessage
-        text={text}
-        prefix="❯"
-        prefixColor={theme.text.accent}
-        textColor={
-          surface
-            ? themeManager.getActiveTheme().defaultColor
-            : theme.text.primary
-        }
-        ariaLabel={SCREEN_READER_USER_PREFIX}
-      />
-    </Box>
-  );
-};
+export const UserMessage: React.FC<UserMessageProps> = ({ text }) => (
+  <Box marginTop={1}>
+    <PrefixedTextMessage
+      text={text}
+      prefix=">"
+      prefixColor={theme.text.accent}
+      textColor={theme.text.primary}
+      ariaLabel={SCREEN_READER_USER_PREFIX}
+    />
+  </Box>
+);
 
 export const UserShellMessage: React.FC<UserShellMessageProps> = ({ text }) => {
   const commandToDisplay = text.startsWith('!') ? text.substring(1) : text;
@@ -325,8 +320,8 @@ export const AssistantMessage: React.FC<AssistantMessageProps> = ({
     text={text}
     images={images}
     omittedImageCount={omittedImageCount}
-    prefix={ICON.DIAMOND}
-    prefixColor={theme.text.accent}
+    prefix=""
+    prefixColor={theme.text.primary}
     ariaLabel={SCREEN_READER_MODEL_PREFIX}
     isPending={isPending}
     availableTerminalHeight={availableTerminalHeight}
@@ -355,7 +350,7 @@ export const AssistantMessageContent: React.FC<
     isPending={isPending}
     availableTerminalHeight={availableTerminalHeight}
     contentWidth={contentWidth}
-    basePrefix={ICON.DIAMOND}
+    basePrefix=""
     sourceCopyIndexOffsets={sourceCopyIndexOffsets}
     sourceCopyText={sourceCopyText}
   />

@@ -973,14 +973,11 @@ function TranscriptItem({
 function UserRow({ text }: { text: string }) {
   const meta = userMessageMeta();
   return (
-    <box flexDirection="row" backgroundColor={C.surface} paddingRight={1}>
-      <text fg={C.accent}>{'▎ '}</text>
+    <box flexDirection="row">
       {/* A trailing space in the glyph's own text node is squeezed out as soon
           as the sibling needs the full width, so the gap is structural. */}
       <box width={STATUS_INDICATOR_WIDTH}>
-        <text fg={meta.color} attributes={1}>
-          {'❯'}
-        </text>
+        <text fg={meta.color}>{meta.glyph}</text>
       </box>
       <text fg={C.text} {...selectionProps()}>
         {sanitizeTerminalText(text)}
@@ -1028,9 +1025,11 @@ function AssistantRow({
   // reuse the unstamped one's and keep the flexGrow it was given (Decision 11).
   const row = (
     <box key="bare" flexDirection="row">
-      <box width={STATUS_INDICATOR_WIDTH}>
-        <text fg={meta.color}>{meta.glyph}</text>
-      </box>
+      {meta.glyph ? (
+        <box width={STATUS_INDICATOR_WIDTH}>
+          <text fg={meta.color}>{meta.glyph}</text>
+        </box>
+      ) : null}
       <box flexGrow={1}>
         <markdown
           content={content}
@@ -1444,11 +1443,11 @@ function CompactionRow({
     newTokenCountIsEstimated: compression.newTokenCountIsEstimated,
     apiErrorDetail: compression.apiErrorDetail,
   });
-  const color = compression.isPending ? C.accent : C.green;
+  const color = compression.isPending ? C.dim : C.green;
   return (
     <box flexDirection="row">
       <box width={2}>
-        <text fg={color}>{compression.isPending ? '…' : ICON.DIAMOND}</text>
+        <text fg={color}>{compression.isPending ? '…' : ICON.CHECK}</text>
       </box>
       <text fg={color} {...selectionProps()}>
         {text}

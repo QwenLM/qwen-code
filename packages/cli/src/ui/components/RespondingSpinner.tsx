@@ -84,14 +84,14 @@ export const Spinner: React.FC<SpinnerProps> = ({
     // Ink forbids <Box> nested inside <Text>. The 2-char fixed-width frames
     // already give us stable layout without an explicit width container.
     return (
-      <Text color={theme.text.accent}>
+      <Text color={theme.text.secondary}>
         {TMUX_SPINNER_FRAMES[tmuxFrameIndex]}
       </Text>
     );
   }
 
   return (
-    <Text color={theme.text.accent}>
+    <Text color={theme.text.secondary}>
       <InkSpinner type={spinnerType} />
     </Text>
   );

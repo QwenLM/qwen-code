@@ -2425,7 +2425,6 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
 
   const prefixNode = (
     <Text
-      bold
       color={statusColor ?? theme.text.accent}
       aria-label={statusText || undefined}
     >
@@ -2440,13 +2439,9 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
       ) : commandSearchActive ? (
         <Text color={theme.text.accent}>(r:) </Text>
       ) : approvalModePromptStyle ? (
-        approvalModePromptStyle.prefix === '>' ? (
-          '❯'
-        ) : (
-          approvalModePromptStyle.prefix
-        )
+        approvalModePromptStyle.prefix
       ) : (
-        '❯'
+        '>'
       )}{' '}
     </Text>
   );
