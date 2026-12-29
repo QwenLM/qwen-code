@@ -147,6 +147,7 @@ export interface CreateAcpSessionHostParams {
     sessionId: string,
     modeId: string,
   ) => Promise<void>;
+  readonly onEvent?: (event: ThreadEvent) => void;
 }
 
 export function createAcpSessionHost(params: CreateAcpSessionHostParams): {
@@ -193,6 +194,15 @@ export function createAcpSessionHost(params: CreateAcpSessionHostParams): {
   }
 
   function enqueueEvent(event: ThreadEvent): void {
+    try {
+      params.onEvent?.(event);
+    } catch (error) {
+      runLogger.warn('[acp] session event observer failed', {
+        sessionId: state.sessionId,
+        kind: event.kind,
+        error: getErrorMessage(error),
+      });
+    }
     state.eventChain = state.eventChain
       .then(() => handleEvent(event))
       .catch((error: unknown) => {

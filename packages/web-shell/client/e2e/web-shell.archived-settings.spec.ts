@@ -225,7 +225,7 @@ for (const variant of [
   { theme: 'dark', language: 'zh-CN', width: 390 },
   { theme: 'light', language: 'en', width: 390 },
 ]) {
-  test(`archive management lives in Settings ${variant.theme} ${variant.language} ${variant.width} @smoke`, async ({
+  test(`archive management lives in Settings ${variant.theme} ${variant.language} ${variant.width}`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width: variant.width, height: 900 });
@@ -392,7 +392,7 @@ for (const variant of [
   });
 }
 
-test('archive management remains reachable without a local workspace @smoke', async ({
+test('archive management remains reachable without a local workspace', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -475,7 +475,7 @@ test('archive management remains reachable without a local workspace @smoke', as
   await expect(noMatches).toBeVisible();
 });
 
-test('generates and persists an archived title through the row AI action @smoke', async ({
+test('generates and persists an archived title through the row AI action', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -577,7 +577,7 @@ test('generates and persists an archived title through the row AI action @smoke'
   await expect(archive.getByText('Archived title draft')).toHaveCount(0);
 });
 
-test('hides archive management when the daemon has no archive capability @smoke', async ({
+test('hides archive management when the daemon has no archive capability', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -607,7 +607,7 @@ test('hides archive management when the daemon has no archive capability @smoke'
   );
 });
 
-test('supports archived search, workspace filter, sort persistence, and per-workspace Load more @smoke', async ({
+test('supports archived search, workspace filter, sort persistence, and per-workspace Load more', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });

@@ -39,6 +39,7 @@ import {
   PRIVATE_EXTERNAL_TOOL_GUARD_ENV,
   PRIVATE_EXTERNAL_TOOL_GUARD_PROVIDER_ENV,
 } from '@qwen-code/acp-bridge/externalToolGuard';
+import { PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV } from '@qwen-code/acp-bridge/standbyChannelPool';
 import dns from 'node:dns';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -67,6 +68,7 @@ import {
   loadSettings,
   preResolveHomeEnvOverrides,
 } from './config/settings.js';
+import { loadSettingsCached } from './config/settings-cache.js';
 import { SettingsWatcher } from './config/settingsWatcher.js';
 import {
   registerDisableAllHooksHotReload,
@@ -90,6 +92,7 @@ import {
   registerCleanup,
   runExitCleanup,
 } from './utils/cleanup.js';
+import { exitAfterStdout } from './utils/flush-stdout.js';
 import { acquireSessionScannerWorkerLifecycle } from '@qwen-code/qwen-code-core/services/session-scanner-worker-lifecycle.js';
 import { persistRunUsageOnExit } from './utils/usage-persistence.js';
 import { AppEvent, appEvents } from './utils/events.js';
@@ -106,13 +109,16 @@ import {
   markAcpStartup,
   recordAcpConfigStartupEvent,
 } from './utils/acp-startup-profiler.js';
-import { maybeAwaitAcpStandbyBind } from './acp-integration/acp-standby-handoff.js';
+import {
+  consumeColdDirectBindBootstrapEnv,
+  maybeAwaitAcpStandbyBind,
+} from './acp-integration/acp-standby-handoff.js';
 import {
   exitWhenSupervisorExits,
   relaunchAppInChildProcess,
   relaunchOnExitCode,
 } from './utils/relaunch.js';
-import { start_sandbox } from './serve/sandbox.js';
+import { start_sandbox } from '@qwen-code/serve/sandbox.js';
 import { getStartupWarnings } from './utils/startupWarnings.js';
 import { getUserStartupWarnings } from './utils/userStartupWarnings.js';
 import { getInterruptedWorkflowRunsNotice } from './utils/interrupted-workflow-runs.js';
@@ -230,6 +236,7 @@ import {
 } from './utils/uncaught-exception-handler.js';
 
 let uncaughtExceptionHandler: ((error: unknown) => void) | undefined;
+const ignoreStderrWriteError = () => {};
 
 export function setupUncaughtExceptionHandler(config: Config) {
   // runCliEntryPoint() registered the basic handleUncaughtException at startup,
@@ -492,9 +499,15 @@ export async function main() {
       ? EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE
       : undefined;
   delete process.env[PRIVATE_EXTERNAL_TOOL_GUARD_PROVIDER_ENV];
+  const coldDirectBind = consumeColdDirectBindBootstrapEnv();
   const updateCompleteExitCode = resolveUpdateCompleteExitCode();
 
   const standbyBind = await maybeAwaitAcpStandbyBind();
+  const directBind =
+    standbyBind ??
+    (privateAcpParentCapability !== undefined ? coldDirectBind : undefined);
+  const lightweightStandbyBootstrap =
+    directBind?.standbyOnlyLightweightBootstrap === true;
   if (standbyBind) {
     privateAcpParentCapability = standbyBind.privateParentCapability;
     conversationsRuntimeMarkerSeen = standbyBind.conversationsRuntime;
@@ -520,6 +533,14 @@ export async function main() {
   markAcpStartup('argsParseEnd');
   profileCheckpoint('after_parse_arguments');
   const isAcpMode = argv.acp || argv.experimentalAcp;
+  if (!isAcpMode && !isInteractiveInvocation(argv)) {
+    // A failed diagnostic write can emit an async error while stdout still
+    // holds results. Keep it out of the process-wide exception handler even
+    // if the error that ends the run is reported after main() throws.
+    process.stderr
+      .off('error', ignoreStderrWriteError)
+      .on('error', ignoreStderrWriteError);
+  }
   // The daemon checked this launch environment for collisions before spawning.
   // Child settings and provider reloads can independently reload workspace .env.
   const daemonProjectMemoryBase =
@@ -591,9 +612,11 @@ export async function main() {
     settings = createMinimalSettings();
   } else if (argv.acp || argv.experimentalAcp) {
     try {
-      settings = loadSettings(undefined, {
-        preserveInvalidWorkspaceSettings: true,
-      });
+      settings = standbyBind
+        ? loadSettingsCached(process.cwd())
+        : loadSettings(undefined, {
+            preserveInvalidWorkspaceSettings: true,
+          });
     } catch {
       settings = loadSettings(undefined, {
         skipWorkspaceSettings: true,
@@ -622,6 +645,7 @@ export async function main() {
   // A user-level .env or settings reload may have reintroduced the marker;
   // the accepted value already lives in immutable local state.
   delete process.env[PRIVATE_CONVERSATIONS_RUNTIME_ENV];
+  delete process.env[PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV];
 
   // Propagate corruption state to child process via env vars so
   // relaunchAppInChildProcess() doesn't lose the marker.
@@ -629,7 +653,12 @@ export async function main() {
     process.env[ENV_CORRUPTED_PATH] = settings.corruptedPath;
     process.env[ENV_WAS_RECOVERED] = settings.wasRecovered ? '1' : '0';
   }
-  if (!executionSandboxSettings) await cleanupCheckpoints();
+  if (
+    !executionSandboxSettings &&
+    !(isAcpMode && lightweightStandbyBootstrap)
+  ) {
+    await cleanupCheckpoints();
+  }
   // Performance checkpoint
   profileCheckpoint('after_load_settings');
 
@@ -913,6 +942,7 @@ export async function main() {
             partialConfig,
             sandboxArgs,
             privateAcpChildEnv,
+            standbyBind ? { forwardStdin: true } : undefined,
           ),
         {
           onUpdateRelaunch,
@@ -1015,9 +1045,9 @@ export async function main() {
     }
     // `--json-schema` accepts either an inline schema or `@<path>`. The
     // `@`-prefixed form is read from disk inside `resolveJsonSchemaArg`
-    // (`packages/cli/src/config/config.ts`), AFTER chdir, so a relative
-    // value would resolve against the worktree — fix the prefix path
-    // here.
+    // (`packages/serve/src/support/config/config.ts`), AFTER chdir, so a
+    // relative value would resolve against the worktree — fix the prefix
+    // path here.
     if (typeof argv.jsonSchema === 'string') {
       const trimmedSchema = argv.jsonSchema.trim();
       if (trimmedSchema.startsWith('@')) {
@@ -1140,14 +1170,19 @@ export async function main() {
 
   // Initialize output language file before config loads to ensure it's included in context
   if (!isBareMode(argv.bare)) {
-    initializeLlmOutputLanguage(settings.merged.general?.outputLanguage);
+    initializeLlmOutputLanguage(
+      settings.system?.settings.general?.outputLanguage ??
+        settings.user?.settings.general?.outputLanguage ??
+        settings.systemDefaults?.settings.general?.outputLanguage,
+    );
   }
 
   {
-    // Start settings file watcher (skip in bare mode)
-    const settingsWatcher = isBareMode(argv.bare)
-      ? undefined
-      : new SettingsWatcher(settings);
+    // Start settings file watcher (skip in bare mode and standby-only lightweight ACP boot)
+    const settingsWatcher =
+      isBareMode(argv.bare) || (isAcpMode && lightweightStandbyBootstrap)
+        ? undefined
+        : new SettingsWatcher(settings);
     settingsWatcher?.startWatching();
 
     markAcpStartup('configConstructionStart');
@@ -1217,17 +1252,21 @@ export async function main() {
 
     // Subscribe the running Config to settings changes so MCP servers
     // reconnect / disconnect / restart without a session restart (#3696,
-    // sub-task 3). Skipped in bare mode (no watcher).
-    if (settingsWatcher && !config.getShellExecutionSandbox?.()) {
+    // sub-task 3). Skipped in bare mode (no watcher) and deferred until after
+    // ACP `initialize` in standby-only lightweight ACP boot.
+    const attachSettingsWatcherHotReload = (watcher: SettingsWatcher) => {
+      if (config.getShellExecutionSandbox?.()) {
+        return;
+      }
       registerCleanup(
-        settingsWatcher.addChangeListener(() => {
+        watcher.addChangeListener(() => {
           config.setWorkflowKeywordTriggerEnabled(
             settings.merged.ui?.disableWorkflowKeywordTrigger !== true,
           );
         }),
       );
       const disposeMcpHotReload = registerMcpHotReload(
-        settingsWatcher,
+        watcher,
         settings,
         config,
         config.getTopTierMcpServers(),
@@ -1238,7 +1277,7 @@ export async function main() {
       // registry in place so `/model` picks up new providers without a
       // session restart.
       const disposeModelProvidersHotReload = registerModelProvidersHotReload(
-        settingsWatcher,
+        watcher,
         settings,
         config,
       );
@@ -1250,12 +1289,17 @@ export async function main() {
       // so live sessions reconcile before the bootstrap config flips.
       if (!config.getExperimentalZedIntegration()) {
         const disposeDisableAllHooksHotReload =
-          registerDisableAllHooksHotReload(settingsWatcher, settings, config);
+          registerDisableAllHooksHotReload(watcher, settings, config);
         registerCleanup(disposeDisableAllHooksHotReload);
       }
+    };
+    if (settingsWatcher) {
+      attachSettingsWatcherHotReload(settingsWatcher);
     }
 
-    registerLspHotReload(config, registerCleanup);
+    if (!lightweightStandbyBootstrap) {
+      registerLspHotReload(config, registerCleanup);
+    }
 
     const extensionRefreshState = new ExtensionRefreshState();
     const extensionFileWatcher =
@@ -1358,7 +1402,7 @@ export async function main() {
 
     const wasRaw = process.stdin.isRaw;
     let kittyProtocolDetectionComplete: Promise<boolean> | undefined;
-    let themeAutoDetectionComplete: Promise<void> | undefined;
+    let terminalThemeReady: Promise<void> | undefined;
     if (config.isInteractive()) {
       registerCleanup(installInteractiveSignalHandlers(wasRaw));
     }
@@ -1381,21 +1425,13 @@ export async function main() {
       // Detect and enable Kitty keyboard protocol once at startup.
       kittyProtocolDetectionComplete = detectAndEnableKittyProtocol();
 
-      // Auto-detect theme (OSC 11 + COLORFGBG + macOS) when the user has
-      // opted into 'auto' or has not configured a theme at all. Kicked off
-      // here without awaiting so the OSC 11 timeout overlaps with the
-      // heavier startup work below (initializeApp, warnings) instead of
-      // blocking the critical path. The synchronous baseline picked above
-      // keeps the active theme valid in the meantime; this probe only
-      // refines it. Running inside the early-capture window is deliberate:
-      // the filter in startEarlyInputCapture absorbs the OSC 11 response
-      // bytes so they cannot leak into the TUI input, even though our
-      // probe attaches its own listener to parse the RGB value.
-      if (!configuredTheme || configuredTheme === AUTO_THEME_NAME) {
-        themeAutoDetectionComplete = themeManager
-          .resolveAutoThemeAsync()
+      // Probe while early input capture can consume OSC 11 replies. A fixed
+      // palette still needs the terminal background for dialog contrast.
+      if (process.stdout.isTTY && !process.env['NO_COLOR']) {
+        terminalThemeReady = themeManager
+          .initializeTerminalTheme(configuredTheme)
           .catch((err) => {
-            debugLogger.warn('Async theme auto-detection failed:', err);
+            debugLogger.warn('Terminal background detection failed:', err);
           });
       }
     }
@@ -1446,7 +1482,7 @@ export async function main() {
       // A Managed host runs its sessions' tools in Runtime workers.
       const managedRuntimeEnvironment =
         argv.acpExecutionEngine === 'managed'
-          ? (await import('./serve/managed-runtime-session-worker.js'))
+          ? (await import('@qwen-code/serve/managed-runtime-session-worker.js'))
               .createManagedRuntimeEnvironment
           : undefined;
       try {
@@ -1467,6 +1503,32 @@ export async function main() {
             privateExternalToolGuardProvider ===
               EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE,
           settingsWatcher,
+          ...(directBind?.compiledIndexPath
+            ? { compiledIndexPath: directBind.compiledIndexPath }
+            : {}),
+          ...(directBind?.extensionPins
+            ? { extensionPins: directBind.extensionPins }
+            : {}),
+          ...(lightweightStandbyBootstrap
+            ? {
+                standbyOnlyLightweightBootstrap: true,
+                onFirstTurnSettled: () => {
+                  registerLspHotReload(config, registerCleanup);
+                  if (
+                    isBareMode(argv.bare) ||
+                    config.getShellExecutionSandbox?.()
+                  ) {
+                    return undefined;
+                  }
+                  const deferredWatcher = new SettingsWatcher(settings);
+                  deferredWatcher.startWatching();
+                  config.setSettingsWatcher(deferredWatcher);
+                  registerCleanup(() => deferredWatcher.stopWatching());
+                  attachSettingsWatcherHotReload(deferredWatcher);
+                  return deferredWatcher;
+                },
+              }
+            : {}),
         });
       } finally {
         // Clean up child processes even when ACP setup or shutdown fails.
@@ -1550,11 +1612,11 @@ export async function main() {
       setInteractiveMode(true);
       // Need kitty detection to be complete before we can start the interactive UI.
       await kittyProtocolDetectionComplete;
-      // Drain the auto-theme probe before render so the OSC 11 response is
+      // Drain the terminal background probe before render so the OSC 11 response is
       // absorbed by the early-capture filter (which is closed inside
       // startInteractiveUI) and so the first paint uses the refined theme
       // when the probe finishes in time.
-      await themeAutoDetectionComplete;
+      await terminalThemeReady;
       if (modsWanted(settings)) {
         const { createInteractiveModSession } = await import(
           './services/interactive-mod-session.js'
@@ -1813,7 +1875,7 @@ export async function main() {
       // never reach this branch. If a future stream-json equivalent of
       // structured output is added, plumb the exit code through the
       // function's return value the way `runNonInteractive` below does.
-      process.exit(process.exitCode ?? 0);
+      return exitAfterStdout(Number(process.exitCode ?? 0));
     }
 
     const sessionStartMessage = nonInteractiveConfig
@@ -1821,9 +1883,9 @@ export async function main() {
       ?.takeInitialUserMessage();
     if (!input && !sessionStartMessage) {
       writeStderrLine(
-        `No input provided via stdin. Input can be provided by piping data into gemini or using the --prompt option.`,
+        'No input provided. Pass a prompt with qwen -p "<prompt>" or pipe it into qwen.',
       );
-      process.exit(1);
+      process.exit(42);
     }
 
     const { nextPromptId, runWithSessionStartMessage } = await import(
@@ -1870,7 +1932,7 @@ export async function main() {
     }
     // Capture the exit code BEFORE cleanup so any cleanup task that mutates
     // process.exitCode can't silently turn an explicit failure into success.
-    process.exit(exitCode);
+    return exitAfterStdout(exitCode);
   }
 }
 

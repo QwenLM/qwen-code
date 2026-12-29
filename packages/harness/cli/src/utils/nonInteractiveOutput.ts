@@ -40,6 +40,7 @@ export const WIRE_PROTOCOL_CAPABILITIES = [
   'interrupt_cancel_queued_v1',
   'msg_lifecycle_v1',
   'session_rewind_v1',
+  'agent_delete_rewind_v1',
   'background_tasks_v1',
   'side_question_v1',
   'custom_context_v1',

@@ -30,7 +30,7 @@ final class ExternalPackageMcpGrants {
 
     private record CatalogKey(String configurationId, JsonNode ref) { }
 
-    static void require(JdbcTemplate jdbc, JdbcManagedExtensionRecordStore records, SessionRecord parent, JsonNode owner,
+    static void require(JdbcTemplate jdbc, ManagedExtensionRecordReader records, SessionRecord parent, JsonNode owner,
             JsonNode bundle, JsonNode contributions, JsonNode agent, Set<String> allowed, Set<String> denied) {
         JsonNode grants = agent.get("mcpGrants");
         if (!grants.isArray() || grants.isEmpty() || grants.size() > 256) {

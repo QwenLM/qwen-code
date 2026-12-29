@@ -59,7 +59,7 @@ class ConsolidatedChannelStoreTest {
                 + "source_scope_id,payload_json,transport_state,reception_state,consumption_state,claimed_at,"
                 + "gmt_create,gmt_modified) VALUES ('SESSION_MESSAGE','tenant','delivery','session',"
                 + "'session','{}','sending','PENDING','PENDING',1,0,0)");
-        assertThat(instances.findExpiredClaims(2, 100)).hasSize(1);
+        assertThat(instances.findExpiredClaims(60_000, 100)).hasSize(1);
         assertThat(deliveries.listByChannel("tenant", "channel", null, 100).deliveries()).hasSize(1);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_delivery WHERE delivery_kind = 'CHANNEL'", Long.class))
                 .isEqualTo(1);
@@ -96,7 +96,9 @@ class ConsolidatedChannelStoreTest {
         assertThat(instances.claim("tenant", "channel", "delivery", "session").traceContext()).isEqualTo(first);
         tracer.spanBuilder("second").call(span -> deliveries.findOrCreate(planned("channel")));
         assertThat(instances.touchClaim("tenant", "channel", "delivery").traceContext()).isEqualTo(first);
-        assertThat(instances.findExpiredClaims(Long.MAX_VALUE, 100))
+        assertThat(instances.findExpiredClaims(60_000, 100)).isEmpty();
+        jdbc.update("UPDATE ma_delivery SET claimed_at = claimed_at - 61000");
+        assertThat(instances.findExpiredClaims(60_000, 100))
                 .singleElement().extracting(claim -> claim.traceContext()).isEqualTo(first);
     }
 

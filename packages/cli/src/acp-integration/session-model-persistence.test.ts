@@ -14,6 +14,7 @@ import {
   applyRestoredSessionModel,
   recordDaemonSessionModel,
   recordDaemonSessionModelFromConfig,
+  restoredSessionModelMatches,
   restoreSessionModelThenAuthenticate,
 } from './session-model-persistence.js';
 
@@ -1348,5 +1349,59 @@ describe('session-model-persistence', () => {
         authMethods: [{ id: AuthType.USE_OPENAI, type: 'terminal' }],
       },
     });
+  });
+
+  it('matches runtime-recorded models when no runtime snapshot is active', () => {
+    const config = {
+      getModel: () => 'api-model',
+      getAuthType: () => AuthType.USE_OPENAI,
+      getCurrentModelRegistryBaseUrl: () => undefined,
+      getActiveRuntimeModelSnapshot: () => undefined,
+    } as unknown as Config;
+    expect(
+      restoredSessionModelMatches(config, {
+        modelId: 'api-model',
+        authType: AuthType.USE_OPENAI,
+        isRuntime: true,
+      }),
+    ).toBe(true);
+  });
+
+  it('does not match a recorded explicit endpoint that no longer resolves', () => {
+    const baseUrl = 'http://127.0.0.1:1234/v1';
+    const config = {
+      getModel: () => 'api-model',
+      getAuthType: () => AuthType.USE_OPENAI,
+      getCurrentModelRegistryBaseUrl: () => undefined,
+      getResolvedModelConfig: () => undefined,
+      getActiveRuntimeModelSnapshot: () => undefined,
+    } as unknown as Config;
+    expect(
+      restoredSessionModelMatches(config, {
+        modelId: 'api-model',
+        authType: AuthType.USE_OPENAI,
+        baseUrl,
+        reasoningEffort: 'high',
+      }),
+    ).toBe(false);
+  });
+
+  it('matches a recorded explicit endpoint that still resolves', () => {
+    const baseUrl = 'http://127.0.0.1:1234/v1';
+    const config = {
+      getModel: () => 'api-model',
+      getAuthType: () => AuthType.USE_OPENAI,
+      getCurrentModelRegistryBaseUrl: () => baseUrl,
+      getResolvedModelConfig: () => ({}),
+      getActiveRuntimeModelSnapshot: () => undefined,
+    } as unknown as Config;
+    expect(
+      restoredSessionModelMatches(config, {
+        modelId: 'api-model',
+        authType: AuthType.USE_OPENAI,
+        baseUrl,
+        reasoningEffort: 'high',
+      }),
+    ).toBe(true);
   });
 });

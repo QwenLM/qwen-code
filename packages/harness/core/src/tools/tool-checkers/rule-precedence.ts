@@ -105,26 +105,26 @@ export function checkManagedToolRules(
 export function checkManagedContentRules(
   toolName: string,
   rules: PermissionPolicySnapshot['rules'],
-  matches: (content: string) => boolean,
+  matches: (content: string, behavior: 'deny' | 'ask') => boolean,
 ): ToolPermissionResult | undefined {
   return checkManagedRules(
     toolName,
     rules,
-    (content) => content !== undefined && matches(content),
+    (content, behavior) => content !== undefined && matches(content, behavior),
   );
 }
 
 function checkManagedRules(
   toolName: string,
   rules: PermissionPolicySnapshot['rules'],
-  matches: (content: string | undefined) => boolean,
+  matches: (content: string | undefined, behavior: 'deny' | 'ask') => boolean,
 ): ToolPermissionResult | undefined {
   for (const behavior of ['deny', 'ask'] as const) {
     for (const text of rules?.[behavior] ?? []) {
       const value = permissionRuleValueFromString(text);
       if (
         !toolNameMatchesRule(toolName, value.toolName) ||
-        !matches(value.ruleContent)
+        !matches(value.ruleContent, behavior)
       )
         continue;
       const reason: ToolPermissionReason = {
@@ -300,11 +300,7 @@ export function isBypassImmune(
   );
 }
 
-/**
- * A PreToolUse hook's ask takes precedence over rule and self-check asks.
- * The mode layer still resolves it (Yolo skips, DontAsk refuses); only a
- * deny on the merits outranks it.
- */
+/** A hook requires approval without erasing independent safety findings. */
 export function withHookAsk(checker: HostToolChecker): HostToolChecker {
   return {
     async check(input, ctx) {
@@ -313,18 +309,26 @@ export function withHookAsk(checker: HostToolChecker): HostToolChecker {
       if (
         verdict?.behavior !== 'ask' ||
         result.kind === 'deny' ||
-        isManagedAsk(result)
+        isManagedAsk(result) ||
+        (result.kind === 'ask' &&
+          result.reason.attribution.type === 'interaction')
       ) {
         return result;
       }
-      // A catastrophic finding keeps its own attribution: the hook's ask would
-      // be resolved by the mode layer like any other ask, and under Yolo that
-      // is an allow.
-      if (isBypassImmune(result)) {
-        return result;
+      const extra: ToolPermissionExtra = {
+        ...result.extra,
+        preToolUseHookAsk: true,
+      };
+      if (
+        result.kind === 'ask' &&
+        (result.reason.attribution.type === 'safetyCheck' ||
+          result.reason.blockedPath)
+      ) {
+        return { ...result, extra };
       }
       return {
         kind: 'ask',
+        extra,
         reason: {
           message:
             verdict.message ??
@@ -392,6 +396,14 @@ export function withToolLevelRules(
         return result;
       }
 
+      if (
+        ctx.preToolUseHookVerdict?.behavior === 'ask' &&
+        result.kind === 'ask' &&
+        isSafetyObjection(result)
+      ) {
+        return result;
+      }
+
       // A hook's approval is for this call, not a reusable broad grant.
       const explicitlyAllowed =
         !!firstRule(ctx.rulesForTool.toolLevel.allow) ||
@@ -455,24 +467,32 @@ export function findContentRule(
 export function checkContentRules(
   toolName: string,
   context: Pick<HostToolCheckContext, 'rulesForTool' | 'globalRules'>,
-  matches: (ruleContent: string) => boolean,
+  matches: (ruleContent: string, behavior: PermissionBehavior) => boolean,
   decisionPoints?: { deny?: string; ask?: string; allow?: string },
 ): ToolPermissionResult | undefined {
   const { rulesForTool, globalRules } = context;
   const managed = checkManagedContentRules(toolName, globalRules, matches);
   if (managed?.kind === 'deny') return managed;
-  const deny = findContentRule(rulesForTool, 'deny', matches);
+  const deny = findContentRule(rulesForTool, 'deny', (content) =>
+    matches(content, 'deny'),
+  );
   if (deny) {
     return stampPoint(denyByRule(toolName, deny), decisionPoints?.deny);
   }
   if (managed) return managed;
 
-  const ask = findContentRule(rulesForTool, 'ask', matches);
+  const ask = findContentRule(rulesForTool, 'ask', (content) =>
+    matches(content, 'ask'),
+  );
   if (ask) {
     return stampPoint(askByRule(toolName, ask), decisionPoints?.ask);
   }
 
-  if (findContentRule(rulesForTool, 'allow', matches)) {
+  if (
+    findContentRule(rulesForTool, 'allow', (content) =>
+      matches(content, 'allow'),
+    )
+  ) {
     return stampPoint({ kind: 'allow' }, decisionPoints?.allow);
   }
 

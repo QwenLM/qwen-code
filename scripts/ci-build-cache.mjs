@@ -50,6 +50,7 @@ const UNBUILT = new Set(['@qwen-code/mobile-mcp']);
 // instead include tests in their separate output keys.
 const compiledTestDirs = new Set([
   'packages/acp-bridge',
+  'packages/acp-protocol',
   'packages/audio-capture',
   'packages/harness/cli',
   'packages/harness/core',

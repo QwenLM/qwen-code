@@ -421,7 +421,11 @@ export function OverviewSideSessionPane({
               {card.label}
             </span>
             {!overlay && (
-              <SessionPrBadge prs={card.prs ?? []} sessionId={card.sessionId} />
+              <SessionPrBadge
+                prs={card.prs ?? []}
+                sessionId={card.sessionId}
+                workspaceCwd={sessionContext ? undefined : card.workspaceCwd}
+              />
             )}
           </div>
           {overlay ? (
@@ -439,6 +443,9 @@ export function OverviewSideSessionPane({
                   <SessionPrBadge
                     prs={card.prs ?? []}
                     sessionId={card.sessionId}
+                    workspaceCwd={
+                      sessionContext ? undefined : card.workspaceCwd
+                    }
                   />
                 </span>
               )}

@@ -19,6 +19,8 @@ import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.Sessio
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalShellPublication;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -29,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -42,7 +45,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -223,6 +229,91 @@ class ExternalShellDispatchLaneTest {
         assertTrue(fixture.events.contains("drain"));
     }
 
+    @Test
+    @Timeout(15)
+    void resumedShellMovesItsCaptureWithoutStartingTheCommandAgain() {
+        var fixture = new Fixture();
+        fixture.statusAnswers.add(CompletableFuture.completedFuture(Map.of("state", "executing")));
+        fixture.statusAnswers.add(CompletableFuture.completedFuture(Map.of(
+                "state", "settled", "result", fixture.workerEnvelope())));
+        when(fixture.executions.adoptDispatch("execution", "broker", Fixture.LEASE))
+                .thenReturn(fixture.executing);
+        fixture.dispatcher.resumeExternalShell(fixture.context, fixture.executing, fixture.grant, null);
+        fixture.awaitOutcome();
+
+        assertEquals(List.of("begin", "status", "status", "drain", "published"), fixture.events);
+        assertEquals(fixture.publishedEnvelope(), fixture.settled.get());
+        assertNull(fixture.unknown.get());
+    }
+
+    @Test
+    void shellAnotherBrokerStillHoldsIsNotResumed() {
+        var fixture = new Fixture();
+        fixture.dispatcher.resumeExternalShell(fixture.context, fixture.executing, fixture.grant, null);
+
+        assertEquals(List.of(), fixture.events);
+        assertNull(fixture.settled.get());
+        assertNull(fixture.unknown.get());
+    }
+
+    @Test
+    @Timeout(15)
+    void aFailureWhileClosingLeavesTheShellToTheNextBroker() throws Exception {
+        var fixture = new Fixture();
+        fixture.holdExecute = true;
+        fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, Fixture.PAYLOAD, fixture.grant, null, null);
+        assertTrue(fixture.shellStarted.await(5, TimeUnit.SECONDS));
+
+        fixture.closed.set(true);
+        fixture.dispatcher.releaseExternalShells();
+        verify(fixture.executions).renewDispatch("execution", "broker", 7L, Duration.ofMillis(1));
+        fixture.answer.completeExceptionally(new RuntimeBrokerException(409, "refused", "Refused", false));
+
+        assertNull(fixture.settled.get());
+        assertNull(fixture.unknown.get());
+    }
+
+    @Test
+    void aRenewalThatFailsWhileClosingDoesNotFenceTheShell() throws Exception {
+        var fixture = new Fixture();
+        fixture.holdExecute = true;
+        fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, Fixture.PAYLOAD, fixture.grant, null, null);
+        assertTrue(fixture.shellStarted.await(5, TimeUnit.SECONDS));
+        when(fixture.executions.renewDispatch("execution", "broker", 7L, Fixture.LEASE)).thenAnswer(call -> {
+            fixture.closed.set(true);
+            return null;
+        });
+        clearInvocations(fixture.executions);
+
+        fixture.tick.run();
+
+        verify(fixture.executions, never()).claimDispatch(any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aBrokerThatClosesDuringATakeoverLeavesTheShellToTheNextOne(boolean providerClosed) {
+        var fixture = new Fixture();
+        when(fixture.executions.adoptDispatch("execution", "broker", Fixture.LEASE)).thenAnswer(call -> {
+            fixture.closed.set(true);
+            if (providerClosed) {
+                when(fixture.provisioner.isUsable(fixture.lease)).thenReturn(false);
+            } else {
+                when(fixture.renewalScheduler.scheduleWithFixedDelay(any(Runnable.class), anyLong(), anyLong(),
+                        eq(TimeUnit.MILLISECONDS))).thenThrow(new RejectedExecutionException());
+            }
+            return fixture.executing;
+        });
+        try {
+            fixture.dispatcher.resumeExternalShell(fixture.context, fixture.executing, fixture.grant, null);
+        } catch (RuntimeBrokerException refused) {
+            assertEquals("runtime_execution_dispatch_failed", refused.getCode());
+        }
+
+        assertNull(fixture.unknown.get());
+        assertNull(fixture.settled.get());
+    }
+
     @SuppressWarnings("unchecked")
     private static Map<String, Object> capture(Map<String, Object> envelope) {
         return (Map<String, Object>) envelope.get("capture");
@@ -268,6 +359,7 @@ class ExternalShellDispatchLaneTest {
         private final RuntimeTransport transport = mock(RuntimeTransport.class);
         private final RuntimeProvisioner provisioner = mock(RuntimeProvisioner.class);
         private final ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
+        private final ScheduledExecutorService renewalScheduler = mock(ScheduledExecutorService.class);
         private final RuntimeExecutionState state = mock(RuntimeExecutionState.class);
         private final RuntimePublicationGrant grant = new RuntimePublicationGrant(
                 "publication", "token", "http://127.0.0.1:1", Map.of(
@@ -275,6 +367,7 @@ class ExternalShellDispatchLaneTest {
                         "turnId", "turn", "executionCallId", "execution",
                         "bindingGeneration", "1", "captureId", "capture-a"),
                 Instant.parse("2026-11-01T01:00:00Z").toEpochMilli());
+        private final AtomicBoolean closed = new AtomicBoolean();
         private final RuntimeExecutionDispatcher dispatcher;
 
         private Fixture() {
@@ -345,7 +438,6 @@ class ExternalShellDispatchLaneTest {
                         call.<Runnable>getArgument(0).run();
                         return mock(ScheduledFuture.class);
                     });
-            var renewalScheduler = mock(ScheduledExecutorService.class);
             // The tick is driven by hand: a case decides when a lease has
             // elapsed instead of waiting a third of one.
             when(renewalScheduler.scheduleWithFixedDelay(any(Runnable.class), anyLong(), anyLong(),
@@ -367,7 +459,7 @@ class ExternalShellDispatchLaneTest {
                     executions, provisioner, transport, verifier(), "broker", LEASE,
                     Duration.ofMinutes(30),
                     Clock.fixed(Instant.parse("2026-11-01T00:00:00Z"), ZoneOffset.UTC),
-                    scheduler, renewalScheduler, new AtomicBoolean());
+                    scheduler, renewalScheduler, closed);
         }
 
         /** The worker's own settled envelope: its manifest ref is worker-local. */
@@ -442,6 +534,10 @@ class ExternalShellDispatchLaneTest {
                 answer.complete(Map.of("state", "settled", "result", workerEnvelope()));
             }
             dispatcher.beginDispatch(context, prepared, PAYLOAD, grant, null, null);
+            awaitOutcome();
+        }
+
+        private void awaitOutcome() {
             // beginDispatch owns its stage and returns void, so the lane's own
             // terminal write is the only completion signal a caller has.
             long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();

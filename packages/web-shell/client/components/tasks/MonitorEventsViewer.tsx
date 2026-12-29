@@ -299,7 +299,11 @@ export function MonitorEventsViewer({
           </div>
         )}
 
-        {events === undefined && eventsLoadFailed ? (
+        {events === undefined && task.source ? (
+          <div className={styles.fieldValue}>
+            {t('tasks.obs.monitorEventsMcp')}
+          </div>
+        ) : events === undefined && eventsLoadFailed ? (
           <div className={styles.retryRow} role="status">
             <span className={styles.fieldValue}>
               {t('tasks.obs.monitorEventsLoadFailed')}

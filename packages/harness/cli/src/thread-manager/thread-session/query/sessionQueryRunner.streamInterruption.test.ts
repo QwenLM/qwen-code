@@ -482,7 +482,7 @@ describe('SessionQueryRunner input persistence receipt', () => {
 
 describe('SessionQueryRunner stream interruption', () => {
   it.each([false, true])(
-    'keeps complete output and durable history when compaction replay is ignored (partials=%s)',
+    'keeps output unique when compaction installs history before queued events are delivered (partials=%s)',
     async (includePartialMessages) => {
       const blocks: ModelContentBlock[] = [
         { type: 'thinking', thinking: 'Inspecting', signature: '' },
@@ -518,10 +518,11 @@ describe('SessionQueryRunner stream interruption', () => {
         for (const [index, block] of blocks.entries()) {
           yield { type: 'assistant_block', uuid: `kept-block-${index}`, index, message: makeModelMessage('kept', [block]) };
         }
+        await runner.applyPostCompact([kept, toolResult, user], history);
         yield kept;
         yield toolResult;
         yield user;
-        yield* core.getCompactionReplayMessages(history);
+        yield * core.getPostCompactMessages([kept, toolResult, user], history);
         yield makeAssistant('fresh', 'New answer');
         return makeTerminal();
       });
@@ -539,8 +540,17 @@ describe('SessionQueryRunner stream interruption', () => {
         expect(originals.flatMap((event) => event.type === 'assistant' ? event.message.content : []))
           .toMatchObject(blocks);
         const replays = events.filter((event) => event.type === 'assistant' && event.isVisibleInTranscriptOnly === true);
-        expect(replays.flatMap((event) => event.type === 'assistant' ? event.message.content : []))
-          .toMatchObject(blocks);
+        expect(replays).toEqual([]);
+        expect(
+          events.filter(
+            (event) => event.type === 'user' && event.uuid === toolResult.uuid,
+          ),
+        ).toHaveLength(1);
+        expect(
+          events.filter(
+            (event) => event.type === 'user' && event.uuid === user.uuid,
+          ),
+        ).toHaveLength(1);
         expect(runner.getMessages().filter((message) => message.uuid === kept.uuid)).toEqual([kept]);
         expect(runner.getMessages().filter((message) => message.uuid === toolResult.uuid)).toEqual([toolResult]);
         expect(runner.getMessages().filter((message) => message.uuid === user.uuid)).toEqual([user]);
@@ -663,7 +673,7 @@ describe('SessionQueryRunner stream interruption', () => {
     },
   );
 
-  it.each([false, true])('keeps interrupted thinking and text complete when compaction replay is ignored (partials=%s)', async (includePartialMessages) => {
+  it.each([false, true])('keeps interrupted thinking and text complete without compaction replay (partials=%s)', async (includePartialMessages) => {
     const thinking = makeAssistant('interrupted', 'thinking');
     thinking.message.content = [
       { type: 'thinking', thinking: 'let me see', signature: '' },
@@ -692,7 +702,11 @@ describe('SessionQueryRunner stream interruption', () => {
           messageUuids: [thinking.uuid, text.uuid],
         },
       });
-      yield* core.getCompactionReplayMessages([boundary, thinking, text]);
+      yield *
+        core.getPostCompactMessages(
+          [thinking, text],
+          [boundary, thinking, text],
+        );
       yield makeAssistant('continued', 'done');
       return makeTerminal();
     });
@@ -711,7 +725,7 @@ describe('SessionQueryRunner stream interruption', () => {
     );
     expect(texts).toEqual(['partial answer', 'done']);
     const replays = events.flatMap((event) => event.type === 'assistant' && event.isVisibleInTranscriptOnly === true ? event.message.content : []);
-    expect(replays).toMatchObject([...thinking.message.content, ...text.message.content]);
+    expect(replays).toEqual([]);
     expect(
       visible.filter(
         (event) =>

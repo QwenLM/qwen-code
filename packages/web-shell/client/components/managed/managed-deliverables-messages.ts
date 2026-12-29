@@ -40,6 +40,27 @@ export const MANAGED_DELIVERABLES_MESSAGES_EN: Record<
   'managed.deliverables.field.managedId': 'Managed ID',
   'managed.deliverables.turnHistory': 'Turn History',
 };
+export const MANAGED_DELIVERABLES_MESSAGES_JA: Record<
+  string,
+  ManagedDeliverablesMessage
+> = {
+  'managed.deliverables.groupDeliverables': (v) => `成果物 (${v?.count ?? 0})`,
+  'managed.deliverables.groupReferences': (v) => `参照 (${v?.count ?? 0})`,
+  'managed.deliverables.truncatedNotice': (v) =>
+    `最初の ${v?.count ?? 0} 件のアーティファクト。古い項目は省略されています。`,
+  'managed.deliverables.previewTooLarge':
+    'ファイルの内容がインラインプレビューのサイズ上限を超えています。',
+  'managed.deliverables.noticeOversized':
+    'ファイルの内容がインラインダウンロードのサイズ上限を超えています。メタデータのみ表示します。',
+  'managed.deliverables.noticeUnavailable':
+    'アーティファクトの内容は現在利用できません。メタデータのみです。',
+  'managed.deliverables.noticeManaged':
+    'マネージド論理アーティファクト (メタデータのみで、ダウンロード可能なバイナリペイロードはありません)。',
+  'managed.deliverables.field.id': 'ID',
+  'managed.deliverables.field.path': 'パス',
+  'managed.deliverables.field.managedId': 'マネージド ID',
+  'managed.deliverables.turnHistory': 'ターン履歴',
+};
 
 export const MANAGED_DELIVERABLES_MESSAGES_ZH: Record<
   string,

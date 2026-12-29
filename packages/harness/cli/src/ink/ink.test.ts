@@ -11,8 +11,30 @@
 import { EventEmitter } from 'node:events';
 import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const fsMocks = vi.hoisted(() => ({
+  writeSync: null as ((fd: number, data: string) => number) | null,
+}));
+
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  return {
+    ...actual,
+    writeSync: ((...args: Parameters<typeof actual.writeSync>) => {
+      if (fsMocks.writeSync) {
+        return fsMocks.writeSync(args[0], String(args[1]));
+      }
+      return actual.writeSync(...args);
+    }) as typeof actual.writeSync,
+  };
+});
+
 import Ink from './ink.js';
+import inkInstances from './instances.js';
 import InternalApp from './components/App.js';
+import Box from './components/Box.js';
+import Text from './components/Text.js';
+import { useDeclaredCursor } from './hooks/use-declared-cursor.js';
 import useStdout from './compat/use-stdout.js';
 import { AlternateScreen } from './components/AlternateScreen.js';
 import {
@@ -65,11 +87,13 @@ describe('Ink main-screen recovery', () => {
   const instances: Array<{ ink: Ink; stdout: MockWriteStream }> = [];
 
   afterEach(() => {
+    fsMocks.writeSync = null;
     vi.useRealTimers();
     for (const { ink, stdout } of instances.splice(0)) {
       // Avoid writing terminal-mode cleanup to the real test process stdout.
       stdout.isTTY = false;
       ink.unmount();
+      inkInstances.delete(stdout);
     }
   });
 
@@ -250,6 +274,201 @@ describe('Ink main-screen recovery', () => {
     const output = outputOf(stdout);
     expect(output).toContain(cursorDown(stdout.rows - 1));
     expect(output).not.toContain(cursorDown(100));
+  });
+
+  it('parks and updates main-screen declared cursor with absolute columns and no steady-state vertical bounce', () => {
+    vi.stubEnv('TERM_PROGRAM', 'Apple_Terminal');
+    try {
+      const { ink, stdout } = createInk({ captureStartupOutput: true });
+      const terminal = new PhysicalTerminalModel(stdout.columns, stdout.rows);
+      terminal.write(outputOf(stdout));
+      stdout.write.mockClear();
+
+      function InputProbe({
+        lines,
+        cursorLine,
+        cursorColumn,
+        active,
+      }: {
+        lines: string[];
+        cursorLine: number;
+        cursorColumn: number;
+        active: boolean;
+      }) {
+        const ref = useDeclaredCursor({
+          line: cursorLine,
+          column: cursorColumn,
+          active,
+        });
+        return createElement(
+          Box,
+          { flexDirection: 'column' },
+          createElement(Text, null, 'header'),
+          createElement(
+            Box,
+            { ref, flexDirection: 'column' },
+            ...lines.map((line, i) =>
+              createElement(Text, { key: `l-${i}` }, line),
+            ),
+          ),
+          createElement(Text, null, 'footer'),
+        );
+      }
+
+      // 1. Initial render with Chinese text ("按照" = 4 cols)
+      ink.render(
+        createElement(InputProbe, {
+          lines: ['按照'],
+          cursorLine: 0,
+          cursorColumn: 4,
+          active: true,
+        }),
+      );
+      ink.onRender();
+      const firstOutput = outputOf(stdout);
+      terminal.write(firstOutput);
+      expect(terminal.activeLines.slice(0, 3)).toEqual([
+        'header',
+        '按照',
+        'footer',
+      ]);
+      expect(terminal.cursor).toEqual({ x: 4, y: 1 });
+      stdout.write.mockClear();
+
+      // 2. Steady-state CJK update ("按照格式" = 8 cols) on Apple_Terminal:
+      // cursorBypass keeps output on row 1 (no vertical bounce or relative C/D)
+      // and parks at exact column 8.
+      ink.render(
+        createElement(InputProbe, {
+          lines: ['按照格式'],
+          cursorLine: 0,
+          cursorColumn: 8,
+          active: true,
+        }),
+      );
+      ink.onRender();
+      const steadyOutput = outputOf(stdout);
+      expect(steadyOutput).not.toMatch(/\x1b\[\d*[AB]/);
+      expect(steadyOutput).not.toMatch(/\x1b\[\d*[CD]/);
+      expect(steadyOutput).not.toContain('\n');
+      terminal.write(steadyOutput);
+      expect(terminal.activeLines.slice(0, 3)).toEqual([
+        'header',
+        '按照格式',
+        'footer',
+      ]);
+      expect(terminal.cursor).toEqual({ x: 8, y: 1 });
+      stdout.write.mockClear();
+
+      // 3. Growing to 2 input lines: cursor follows to row 2, col 4 without
+      // relative cursor-left drift.
+      ink.render(
+        createElement(InputProbe, {
+          lines: ['按照格式', '热库'],
+          cursorLine: 1,
+          cursorColumn: 4,
+          active: true,
+        }),
+      );
+      ink.onRender();
+      const growOutput = outputOf(stdout);
+      expect(growOutput).not.toMatch(/\x1b\[\d*D/);
+      terminal.write(growOutput);
+      expect(terminal.activeLines.slice(0, 4)).toEqual([
+        'header',
+        '按照格式',
+        '热库',
+        'footer',
+      ]);
+      expect(terminal.cursor).toEqual({ x: 4, y: 2 });
+      stdout.write.mockClear();
+
+      // 4. Shrinking back to 1 input line and clearing declaration restores
+      // cursor to the logical bottom row.
+      ink.render(
+        createElement(InputProbe, {
+          lines: ['按照'],
+          cursorLine: 0,
+          cursorColumn: 4,
+          active: false,
+        }),
+      );
+      ink.onRender();
+      terminal.write(outputOf(stdout));
+      expect(terminal.activeLines.slice(0, 3)).toEqual([
+        'header',
+        '按照',
+        'footer',
+      ]);
+      expect(terminal.cursor).toEqual({ x: 0, y: 3 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('pauses cleanly without throwing when stdout write fails with EIO', () => {
+    const { ink, stdout } = createInk();
+    const internals = ink as unknown as {
+      log: { render: (...args: unknown[]) => Array<{ type: string; content?: string }> };
+    };
+    vi.spyOn(internals.log, 'render').mockReturnValue([
+      { type: 'stdout', content: 'paint' },
+    ]);
+    stdout.write.mockImplementation(() => {
+      throw Object.assign(new Error('EIO: i/o error, write'), { code: 'EIO' });
+    });
+
+    expect(() => ink.onRender()).not.toThrow();
+    stdout.write.mockClear();
+    // Subsequent renders must stay paused once disconnected
+    expect(() => ink.onRender()).not.toThrow();
+    expect(stdout.write).not.toHaveBeenCalled();
+  });
+
+  it.each(['EIO', 'EPIPE', 'EBADF', 'ENXIO'] as const)(
+    'finishes unmount teardown cleanly when writeSync throws %s on a revoked TTY',
+    async (code) => {
+      const { ink, stdout } = createInk();
+      inkInstances.set(stdout, ink);
+      const exitPromise = ink.waitUntilExit();
+      const writeSyncSpy = vi.fn(() => {
+        throw Object.assign(new Error(`${code}: write failed`), { code });
+      });
+      fsMocks.writeSync = writeSyncSpy;
+
+      expect(() => ink.unmount()).not.toThrow();
+      expect(writeSyncSpy).toHaveBeenCalledTimes(1);
+      expect(inkInstances.has(stdout)).toBe(false);
+      await expect(exitPromise).resolves.toBeUndefined();
+
+      // Subsequent unmount must remain a no-op
+      writeSyncSpy.mockClear();
+      expect(() => ink.unmount()).not.toThrow();
+      expect(writeSyncSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  it('skips synchronous terminal reset writes on unmount when stdout already disconnected', async () => {
+    const { ink, stdout } = createInk();
+    inkInstances.set(stdout, ink);
+    const exitPromise = ink.waitUntilExit();
+    const internals = ink as unknown as {
+      log: { render: (...args: unknown[]) => Array<{ type: string; content?: string }> };
+    };
+    vi.spyOn(internals.log, 'render').mockReturnValue([
+      { type: 'stdout', content: 'paint' },
+    ]);
+    stdout.write.mockImplementation(() => {
+      throw Object.assign(new Error('EIO: i/o error, write'), { code: 'EIO' });
+    });
+    const writeSyncSpy = vi.fn(() => 0);
+    fsMocks.writeSync = writeSyncSpy;
+
+    expect(() => ink.onRender()).not.toThrow();
+    expect(() => ink.unmount()).not.toThrow();
+    expect(writeSyncSpy).not.toHaveBeenCalled();
+    expect(inkInstances.has(stdout)).toBe(false);
+    await expect(exitPromise).resolves.toBeUndefined();
   });
 });
 

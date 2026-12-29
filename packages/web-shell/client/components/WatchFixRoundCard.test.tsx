@@ -143,7 +143,7 @@ describe('WatchFixRoundCard', () => {
     expect(card!.textContent).toContain('修复');
 
     // Verify all 5 locales and fallback to English.
-    for (const lang of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+    for (const lang of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
       const m = getWatchFixRoundMessages(lang);
       expect(m.stageShort.sync.length).toBeGreaterThan(0);
       expect(m.chip({ kind: 'pushed', sha: 'f07eca0' })).toContain('f07eca0');

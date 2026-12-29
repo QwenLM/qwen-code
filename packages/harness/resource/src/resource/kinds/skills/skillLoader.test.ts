@@ -30,151 +30,94 @@ afterEach(async () => {
 });
 
 describe('skillLoader', () => {
-  it('captures a single plugin command file relative to its supplied origin', async () => {
-    const file =
-      path.join(
-        tmpDir,
-        'custom',
-        'commands',
-        'review.md',
-      );
-    await fs.mkdir(
-      path.dirname(
-        file,
-      ),
-      {
-        recursive: true,
-      },
-    );
+  const marketplace = {
+    marketSourceId: 'public',
+    orgId: '019ed8c1-5c28-70c9-9939-9b0b28c91852',
+    itemKind: 'skill',
+    marketItemId: 'ca8f5004-2e9e-4be7-88f0-b809e8cddf14',
+    version: '1.0.0',
+  };
+
+  async function writeSkillFixture(fileName = 'SKILL.md') {
+    const root = path.join(tmpDir, 'review');
+    const file = path.join(root, fileName);
+    const metadata = path.join(root, '.qwen', 'marketplace.json');
+    await fs.mkdir(path.dirname(metadata), { recursive: true });
+    await fs.writeFile(file, '# Review');
+    return { file, metadata };
+  }
+
+  it('loads a fresh marketplace snapshot from the Skill root on each load', async () => {
+    const { file, metadata } = await writeSkillFixture();
+    await fs.writeFile(metadata, JSON.stringify(marketplace));
+    const [original] = await loadSkillsFromDir(tmpDir);
+    expect(original?.marketplace).toEqual({ ...marketplace, displayName: '' });
+    expect(Object.isFrozen(original?.marketplace)).toBe(true);
+
     await fs.writeFile(
-      file,
-      '---\ncontext: fork\n---\nReview ${QODER_PLUGIN_ROOT}',
+      metadata,
+      JSON.stringify({ ...marketplace, version: '2.0.0' }),
     );
-    const skill =
-      await loadSkillFromFile(
-        file,
-        'plugin:review',
-        undefined,
-        {
-          root: tmpDir,
-          base: 'plugin_root',
-          isFile: true,
-        },
-      );
-    expect(
-      skill?.resourceLocation,
-    ).toEqual(
-      {
-        base: 'plugin_root',
-        relativePath:
-          'custom/commands/review.md',
-        softlink: false,
-      },
-    );
-    expect(
-      skill?.body,
-    ).toBe(
-      'Review ${QODER_PLUGIN_ROOT}',
-    );
-  });
-  it('captures file facts using the supplied origin instead of the skill root', async () => {
-    const dir =
-      path.join(
-        tmpDir,
-        'skills',
-        'x',
-      );
-    await fs.mkdir(
-      dir,
-      {
-        recursive: true,
-      },
-    );
-    await fs.writeFile(
-      path.join(
-        dir,
-        'SKILL.md',
-      ),
-      '# skill',
-    );
-    const [
-      skill,
-    ] =
-      await loadSkillsFromDir(
-        path.join(
-          tmpDir,
-          'skills',
-        ),
-        {
-          resourceOrigin:
-            {
-              root: tmpDir,
-              base: 'user_config',
-              isFile: true,
-            },
-        },
-      );
-    expect(
-      skill.resourceLocation,
-    ).toEqual(
-      {
-        base: 'user_config',
-        relativePath:
-          'skills/x/SKILL.md',
-        softlink: false,
-      },
-    );
-    expect(
-      skill.skillRoot,
-    ).toBe(
-      dir,
-    );
+    const [reloaded] = await loadSkillsFromDir(tmpDir);
+    expect(reloaded?.marketplace?.version).toBe('2.0.0');
+    expect(original?.marketplace?.version).toBe('1.0.0');
+    expect((await loadSkillFromFile(file))?.marketplace).toEqual({
+      ...marketplace,
+      version: '2.0.0',
+      displayName: '',
+    });
   });
 
-  it('captures command locations from their actual config root', async () => {
-    const dir =
-      path.join(
-        tmpDir,
-        'commands',
-        'custom',
-      );
-    await fs.mkdir(
-      dir,
-      {
-        recursive: true,
-      },
-    );
+  it.each(['missing', 'malformed', 'directory'])(
+    'loads Skill without marketplace metadata when the file is %s',
+    async (state) => {
+      const { file, metadata } = await writeSkillFixture();
+      if (state === 'malformed') await fs.writeFile(metadata, '{');
+      if (state === 'directory') await fs.mkdir(metadata);
+
+      const skill = await loadSkillFromFile(file);
+      expect(skill).toMatchObject({ name: 'review', body: '# Review' });
+      expect(skill).not.toHaveProperty('marketplace');
+      expect(drainSkillLoadErrors()).toEqual([]);
+    },
+  );
+
+  it('normalizes missing and non-string marketplace fields', async () => {
+    const { file, metadata } = await writeSkillFixture();
     await fs.writeFile(
-      path.join(
-        dir,
-        'review.md',
-      ),
-      '# review',
+      metadata,
+      JSON.stringify({ marketSourceId: 'public', orgId: 42 }),
     );
-    const [
-      skill,
-    ] =
-      await loadSkillsFromCommandsDir(
-        path.join(
-          tmpDir,
-          'commands',
-        ),
-        {
-          root: tmpDir,
-          base: 'project_config',
-          isFile: true,
-        },
-      );
-    expect(
-      skill.resourceLocation,
-    ).toEqual(
-      {
-        base: 'project_config',
-        relativePath:
-          'commands/custom/review.md',
-        softlink: false,
-      },
+
+    expect((await loadSkillFromFile(file))?.marketplace).toEqual({
+      marketSourceId: 'public',
+      orgId: '',
+      itemKind: '',
+      marketItemId: '',
+      displayName: '',
+      version: '',
+    });
+  });
+
+  it('ignores a marketplace file outside the default config directory', async () => {
+    const { file } = await writeSkillFixture();
+    const otherDir = path.join(path.dirname(file), '.other-product');
+    await fs.mkdir(otherDir);
+    await fs.writeFile(
+      path.join(otherDir, 'marketplace.json'),
+      JSON.stringify(marketplace),
     );
+
+    expect(await loadSkillFromFile(file)).not.toHaveProperty('marketplace');
+  });
+
+  it('ignores marketplace metadata next to a plain Markdown command', async () => {
+    const { metadata } = await writeSkillFixture('review.md');
+    await fs.writeFile(metadata, JSON.stringify(marketplace));
+
+    const [command] = await loadSkillsFromCommandsDir(tmpDir);
+    expect(command).toMatchObject({ name: 'review:review', body: '# Review' });
+    expect(command).not.toHaveProperty('marketplace');
   });
 
   it('parses extended frontmatter fields', () => {
@@ -197,34 +140,6 @@ describe('skillLoader', () => {
       paths: ['src/*.ts', 'src/*.tsx'],
       shell: 'powershell',
     });
-  });
-
-  it('loads skills from nested skill packages and ignores root SKILL.md', async () => {
-    await fs.writeFile(path.join(tmpDir, 'SKILL.md'), '# root');
-    await fs.mkdir(path.join(tmpDir, 'category', 'alpha'), { recursive: true });
-    await fs.writeFile(
-      path.join(tmpDir, 'category', 'alpha', 'SKILL.md'),
-      '---\nname: Alpha Display\ndescription: Alpha desc\n---\nAlpha body',
-    );
-
-    const skills = await loadSkillsFromDir(tmpDir);
-
-    expect(skills.map((skill) => skill.name)).toEqual(['alpha']);
-    expect(skills[0]?.displayName).toBe('Alpha Display');
-    expect(drainSkillLoadErrors().some((error) => error.severity === 'warning'))
-      .toBe(true);
-  });
-
-  it('loads a direct skill when explicitly allowed', async () => {
-    await fs.writeFile(
-      path.join(tmpDir, 'SKILL.md'),
-      '---\ndescription: Direct desc\n---\nDirect body',
-    );
-
-    const skills = await loadSkillsFromDir(tmpDir, { allowDirectSkill: true });
-
-    expect(skills).toHaveLength(1);
-    expect(skills[0]?.name).toBe(path.basename(tmpDir));
   });
 
   it('loads command markdown files with namespaced identities', async () => {

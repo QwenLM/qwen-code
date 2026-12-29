@@ -212,6 +212,46 @@ export function useVoiceModelPicker(params: {
     ],
   );
 
+  const applyVoiceCatalog = useCallback(
+    (status: Awaited<ReturnType<typeof loadVoiceStatus>>) => {
+      if (status.modelCatalogWarning)
+        pushToast('warning', status.modelCatalogWarning);
+      setVoiceModels(
+        status.availableVoiceModels.map((model) => ({
+          id: model.id,
+          label: model.transport
+            ? `${model.name || extractBareModelId(model.id)} · ${t(
+                model.transport === 'qwen-asr-chat'
+                  ? 'settings.dictation.batch'
+                  : 'settings.dictation.realtime',
+              )}`
+            : model.name,
+          channelKey: model.channelKey,
+          baseUrl: model.baseUrl,
+          contextWindow: model.contextWindow,
+          authType: model.authType ?? 'openai',
+          modalities: { audio: true },
+        })),
+      );
+    },
+    [pushToast, setVoiceModels, t],
+  );
+
+  const reloadVoicePicker = async () => {
+    const target = voicePickerTargetRef.current;
+    if (!target) return false;
+    const status = await loadVoiceStatus(client, target, {
+      refreshModels: true,
+    });
+    if (
+      target !== voicePickerTargetRef.current ||
+      target.ownerKey !== settingsVoiceTargetRef.current?.ownerKey
+    )
+      return false;
+    applyVoiceCatalog(status);
+    return true;
+  };
+
   const openVoiceModelPicker = useCallback(
     async (scope: 'workspace' | 'user', source: 'command' | 'settings') => {
       // Resolve from the scope being opened, not from `modelSettingScope`: that
@@ -272,18 +312,7 @@ export function useVoiceModelPicker(params: {
         pendingVoicePickerScopeRef.current = undefined;
         voicePickerSourceRef.current = source;
         voicePickerTargetRef.current = target;
-        if (status.modelCatalogWarning)
-          pushToast('warning', status.modelCatalogWarning);
-        setVoiceModels(
-          status.availableVoiceModels.map((model) => ({
-            id: model.id,
-            label: model.name,
-            baseUrl: model.baseUrl,
-            contextWindow: model.contextWindow,
-            authType: model.authType ?? 'openai',
-            modalities: { audio: true },
-          })),
-        );
+        applyVoiceCatalog(status);
         setModelSettingScope(scope);
         setModelSettingWorkspaceCwd(
           source === 'settings'
@@ -313,12 +342,11 @@ export function useVoiceModelPicker(params: {
       modelDialogModeRef,
       openVoiceDialog,
       ordinaryWorkspaces,
-      pushToast,
+      applyVoiceCatalog,
       reportError,
       secondarySettingsWorkspaceCwdRef,
       setModelSettingScope,
       setModelSettingWorkspaceCwd,
-      setVoiceModels,
       settingsPresentationRef,
       showAuthDialogRef,
       showFallbacksDialogRef,
@@ -464,6 +492,7 @@ export function useVoiceModelPicker(params: {
     voiceFeaturesRef,
     writeVoiceModelForTarget,
     openVoiceModelPicker,
+    reloadVoicePicker,
     handleVoiceModelSelect,
     cancelPendingSettingsVoicePicker,
     isPendingSettingsVoicePicker,

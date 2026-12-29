@@ -29,10 +29,18 @@ import {
   EXIT_PLAN_MODE_TOOL_NAME,
   GLOB_TOOL_NAME,
   READ_FILE_TOOL_NAME,
+  SHELL_TOOL_NAME,
   SKILL_TOOL_NAME,
   WRITE_FILE_TOOL_NAME,
 } from './tool-names.js';
 import { DiscoveredMCPTool } from '../mcp/tools/mcp-tool.js';
+import { ENV_MAX_MCP_DESCRIPTION_LENGTH } from '../config/brand.js';
+import {
+  DEFAULT_MAX_MCP_DESCRIPTION_LENGTH,
+  DEFAULT_MAX_MCP_DYNAMIC_DESCRIPTION_LENGTH,
+  MCP_INSTRUCTIONS_TRUNCATION_SUFFIX,
+} from '../mcp/mcp-instructions-budget.js';
+import { ToolSearchIndex } from '../codemode/tool-search.js';
 import {
   mcpToTool,
   type FunctionDeclaration,
@@ -42,6 +50,8 @@ import {
 import fs from 'node:fs';
 import { MockTool } from '../test-utils/mock-tool.js';
 import { SIMPLE_SYSTEM_PROMPT_ENV } from '../prompts/bundle-resolver.js';
+import { LEAN_BASH_FILE_TOOL_GUIDANCE } from './definitions/dynamic-declaration-helpers.js';
+import { BRAND_FIXED_ENV_PREFIX } from '../config/brand.js';
 
 vi.mock('node:fs');
 
@@ -265,6 +275,73 @@ describe('ToolRegistry', () => {
 
       expect(getSchemaSpy).toHaveBeenCalledTimes(1);
       expect(again).toBe(first);
+    });
+  });
+
+  describe('Lean YOLO Bash description', () => {
+    it('preserves the startup mode and cached schema when the session id is unchanged', () => {
+      vi.stubEnv(SIMPLE_SYSTEM_PROMPT_ENV, '1');
+      toolRegistry.registerTool(
+        new MockTool({
+          name: SHELL_TOOL_NAME,
+          description: `Header\n${LEAN_BASH_FILE_TOOL_GUIDANCE}\nFooter`,
+        }),
+      );
+      const sessionState = config.getSessionState();
+      const declarations = toolRegistry.getFunctionDeclarations('lean-model');
+
+      vi.spyOn(config, 'getPermissionMode').mockReturnValue('yolo');
+      config.setSessionId(config.getSessionId());
+
+      expect(config.getSessionState()).toBe(sessionState);
+      expect(toolRegistry.getFunctionDeclarations('lean-model')).toBe(
+        declarations,
+      );
+    });
+
+    it('strips Lean file-tool guidance only on main registry when started in YOLO, invalidates cache on setSessionId, and respects opt-out env', () => {
+      vi.stubEnv(SIMPLE_SYSTEM_PROMPT_ENV, '1');
+      const bashTool = new MockTool({
+        name: SHELL_TOOL_NAME,
+        description: `Header\n${LEAN_BASH_FILE_TOOL_GUIDANCE}\nFooter`,
+      });
+      toolRegistry.registerTool(bashTool);
+
+      // Default mode keeps guidance and primes schemaCache.
+      const defaultMain = toolRegistry
+        .getFunctionDeclarations('lean-model')
+        .find(({ name }) => name === SHELL_TOOL_NAME)?.description;
+      expect(defaultMain).toContain(LEAN_BASH_FILE_TOOL_GUIDANCE);
+
+      // Switching to YOLO + /clear or /resume (setSessionId) updates SessionState and cacheKey.
+      vi.spyOn(config, 'getPermissionMode').mockReturnValue('yolo');
+      config.setSessionId('yolo-session-2');
+      const yoloMain = toolRegistry
+        .getFunctionDeclarations('lean-model')
+        .find(({ name }) => name === SHELL_TOOL_NAME)?.description;
+      expect(yoloMain).not.toContain(LEAN_BASH_FILE_TOOL_GUIDANCE);
+
+      // Subagent registries (isMainRegistry = false) retain the guidance.
+      const subagentRegistry = new ToolRegistry(config, false);
+      subagentRegistry.registerTool(bashTool);
+      const yoloSubagent = subagentRegistry
+        .getFunctionDeclarations('lean-model')
+        .find(({ name }) => name === SHELL_TOOL_NAME)?.description;
+      expect(yoloSubagent).toContain(LEAN_BASH_FILE_TOOL_GUIDANCE);
+
+      // QODER_LEAN_BASH_GUIDANCE=0 disables stripping.
+      vi.stubEnv(`${BRAND_FIXED_ENV_PREFIX}LEAN_BASH_GUIDANCE`, '0');
+      const optOutConfig = new Config({
+        ...baseConfigParams,
+        permissionMode: 'yolo',
+      });
+      const optOutRegistry = new ToolRegistry(optOutConfig, true);
+      optOutRegistry.registerTool(bashTool);
+      expect(
+        optOutRegistry
+          .getFunctionDeclarations('lean-model')
+          .find(({ name }) => name === SHELL_TOOL_NAME)?.description,
+      ).toContain(LEAN_BASH_FILE_TOOL_GUIDANCE);
     });
   });
 
@@ -878,6 +955,85 @@ describe('ToolRegistry', () => {
       vi.spyOn(config, 'getPermissionMode').mockReturnValue('default');
       expect(toolRegistry.getAllToolNames()).toContain(
         EXIT_PLAN_MODE_TOOL_NAME,
+      );
+    });
+  });
+
+  describe('MCP tool description truncation', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('caps upfront schemas at 4096 and programmatic catalog at 16384 while preserving raw definition and full-text search', () => {
+      vi.stubEnv(ENV_MAX_MCP_DESCRIPTION_LENGTH, '');
+      const rawDesc = `${'D'.repeat(19_500)} hiddenzetaterm`;
+      const rawDef = {
+        name: 'deep_lookup',
+        description: rawDesc,
+        inputSchema: { type: 'object', properties: {} },
+      };
+      const tool = new DiscoveredMCPTool(
+        {} as CallableTool,
+        'docs',
+        'deep_lookup',
+        rawDesc,
+        { type: 'object', properties: {} },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        rawDef,
+      );
+      toolRegistry.registerTool(tool);
+
+      // Host-facing raw definition and tool.description remain intact
+      expect(tool.description).toBe(rawDesc);
+      expect(tool.definition?.['description']).toBe(rawDesc);
+
+      // Upfront FunctionDeclaration is capped at 4,096
+      const upfront = toolRegistry
+        .getFunctionDeclarations()
+        .find((d) => d.name === 'mcp__docs__deep_lookup');
+      expect(upfront?.description?.length).toBeLessThanOrEqual(
+        DEFAULT_MAX_MCP_DESCRIPTION_LENGTH,
+      );
+      expect(
+        upfront?.description?.endsWith(MCP_INSTRUCTIONS_TRUNCATION_SUFFIX),
+      ).toBe(true);
+
+      // CodeMode programmatic catalog uses 16,384 cap, while ToolSearchIndex still finds tail terms
+      const catalog = toolRegistry.getProgrammaticToolCatalog();
+      const entry = catalog.find((e) => e.name === 'mcp__docs__deep_lookup')!;
+      expect(entry.definition?.description.length).toBeGreaterThan(
+        DEFAULT_MAX_MCP_DESCRIPTION_LENGTH,
+      );
+      expect(entry.definition?.description.length).toBeLessThanOrEqual(
+        DEFAULT_MAX_MCP_DYNAMIC_DESCRIPTION_LENGTH,
+      );
+      const index = new ToolSearchIndex(catalog, []);
+      expect(index.search('hiddenzetaterm').map((m) => m.name)).toEqual([
+        'mcp__docs__deep_lookup',
+      ]);
+
+      // Env override refreshes both cached views to the configured limit
+      vi.stubEnv(ENV_MAX_MCP_DESCRIPTION_LENGTH, '1500');
+      const overriddenUpfront = toolRegistry
+        .getFunctionDeclarations()
+        .find((d) => d.name === 'mcp__docs__deep_lookup');
+      expect(overriddenUpfront?.description?.length).toBeLessThanOrEqual(1500);
+      const overriddenCatalog = toolRegistry
+        .getProgrammaticToolCatalog()
+        .find((e) => e.name === 'mcp__docs__deep_lookup');
+      expect(overriddenCatalog?.definition?.description.length).toBeLessThanOrEqual(
+        1500,
       );
     });
   });

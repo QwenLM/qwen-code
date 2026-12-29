@@ -1,3 +1,4 @@
+import { theme } from './semantic-colors.js';
 import { Box, Text, type DOMElement } from 'ink';
 import type React from 'react';
 import { useContext, useRef, useState } from 'react';
@@ -68,7 +69,7 @@ export const FeedbackDialog: React.FC<FeedbackDialogProps> = ({ onSelect }) => {
         />
       )}
       <Box>
-        <Text color="cyan">{ICON.CIRCLE_FILLED + ' '}</Text>
+        <Text color={theme.text.link}>{ICON.CIRCLE_FILLED + ' '}</Text>
         <Text bold>{t('How is Qwen doing this session? (optional)')}</Text>
       </Box>
       <Box ref={optionsContainerRef} marginTop={1} flexDirection="row">
@@ -82,7 +83,7 @@ export const FeedbackDialog: React.FC<FeedbackDialogProps> = ({ onSelect }) => {
               }}
               marginRight={1}
             >
-              <Text color="cyan" bold={isHovered}>
+              <Text color={theme.text.link} bold={isHovered}>
                 {FEEDBACK_OPTION_KEYS[option.rating]}:{' '}
               </Text>
               <Text color={isHovered ? 'cyan' : undefined} bold={isHovered}>

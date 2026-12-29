@@ -6,9 +6,12 @@
  */
 
 import type { AttachmentExternalContext } from '../../attachments/types.js';
-import { normalizeMessagesForAPI } from '../../protocol/index.js';
+import { normalizeMessagesWithInstructionBudget } from '../../protocol/provider/request-converter.js';
 import type { Message } from '../../protocol/transcript/message.js';
-import type { ModelStreamMessage } from '../../provider/modelStreamRequest.js';
+import type {
+  ModelStreamMessage,
+  ModelStreamTool,
+} from '../../provider/modelStreamRequest.js';
 import { consumeCommandContinuations } from '../../services/messageQueueManager.js';
 import {
   clearInFlightDrainBatch,
@@ -35,43 +38,48 @@ export function prepareRequestConversation(
     state: QueryRuntimeState;
     pendingTurnMessages: readonly Message[];
     startupMemoryPrefix: readonly Message[];
+    workingDirectory?: string;
+    projectRuleRoots?: readonly string[];
   } & Omit<RequestTokenInput, 'messages' | 'normalizedMessages'>,
 ) {
   const { state, pendingTurnMessages, startupMemoryPrefix } = options;
   const projectionOptions = options.projectionOptions ?? {};
   const history = getRequestBaseHistory(state, pendingTurnMessages);
   const prefixMessages = state.preProjectedMessages ? [] : startupMemoryPrefix;
-  let runtimeMessages: readonly Message[];
-  let messages: ModelStreamMessage[];
-  if (state.preProjectedMessages) {
-    // Fork path: pre-projected messages already include memory context.
-    const projectedBoundary = Math.min(
-      state.preProjectedMessageCount ?? 0,
-      history.length,
-    );
-    messages = [
-      ...state.preProjectedMessages,
-      ...normalizeMessagesForAPI(
-        [...history.slice(projectedBoundary), ...pendingTurnMessages],
-        projectionOptions,
-      ),
-    ];
-    // 预投影前缀没有完整的 transcript 对应关系，计数只使用投影结果。
-    runtimeMessages = [];
-  } else {
-    runtimeMessages = [...prefixMessages, ...history, ...pendingTurnMessages];
-    // Prefix and history are normalized together so adjacent user messages merge
-    // identically in the parent request and every cache-sharing fork. The prefix
-    // is ephemeral and never stored in conversation history.
-    messages = normalizeMessagesForAPI(runtimeMessages, projectionOptions);
-  }
+  const inheritedPrefix = state.preProjectedMessages;
+  const projectedBoundary = inheritedPrefix
+    ? Math.min(state.preProjectedMessageCount ?? 0, history.length)
+    : 0;
+  // Keep an inherited provider prefix byte-for-byte. An opaque prefix can
+  // already contain the full instruction budget, so it has no proven balance.
+  const projected = normalizeMessagesWithInstructionBudget(
+    [
+      ...prefixMessages,
+      ...history.slice(projectedBoundary),
+      ...pendingTurnMessages,
+    ],
+    projectionOptions,
+    inheritedPrefix?.length
+      ? (state.preProjectedProjectInstructionRemainingBytes ?? {
+          agentsMd: 0,
+          rules: 0,
+        })
+      : undefined,
+    options.workingDirectory,
+    options.projectRuleRoots,
+  );
+  const messages: ModelStreamMessage[] = inheritedPrefix
+    ? [...inheritedPrefix, ...projected.messages]
+    : projected.messages;
   const tokenCount = countRequestTokens({
     model: options.model,
     systemPrompt: options.systemPrompt,
     tools: options.tools,
     projectionOptions,
+    workingDirectory: options.workingDirectory,
     latestUsage: options.latestUsage,
-    messages: runtimeMessages,
+    // 预投影前缀没有完整的 transcript 对应关系，计数只使用投影结果。
+    messages: inheritedPrefix ? [] : projected.boundedMessages,
     normalizedMessages: messages,
   });
   return {
@@ -79,6 +87,8 @@ export function prepareRequestConversation(
     prefixMessages,
     messages,
     tokenCount,
+    limitedInstructionPaths: projected.limitedPaths,
+    projectInstructionRemainingBytes: projected.remainingBytes,
   };
 }
 
@@ -132,7 +142,7 @@ export function removeConsumedMidTurnCommands(
   const consumed = getConsumedMidTurnCommands(commands);
   if (consumed.length === 0) return [];
   consumeCommandContinuations(consumed);
-  removeFromQueue(consumed);
+  removeFromQueue(consumed, 'consumed');
   for (const cmd of consumed) {
     if (cmd.uuid) {
       runLogger.log(`[AgentLoop] Mid-turn command started: uuid=${cmd.uuid}`);
@@ -151,6 +161,8 @@ export function removeConsumedMidTurnCommands(
 export function buildInterTurnExternalContext(
   config: import('../../config/config.js').Config | undefined,
   toolRegistryOverride?: ToolRegistry,
+  effectiveModel?: string,
+  declaredTools?: readonly ModelStreamTool[],
 ): AttachmentExternalContext | undefined {
   const mgr = config?.getMemoryContextManager?.();
   const mcpClientManager = config?.getSessionMcpManager?.();
@@ -159,6 +171,8 @@ export function buildInterTurnExternalContext(
   if (!mgr && !mcpClientManager && !toolRegistry && !agentRegistry)
     return undefined;
   return {
+    effectiveModel,
+    declaredTools,
     ...(mgr ? { memoryContextManager: mgr } : {}),
     ...(mcpClientManager ? { mcpClientManager } : {}),
     ...(toolRegistry ? { toolRegistry } : {}),

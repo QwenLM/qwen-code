@@ -23,7 +23,25 @@ class LocalRuntimeProviderFactoryTest {
         var factory = new LocalRuntimeProviderFactory();
         assertThat(settings.getRuntimeBroker().isDurableLocalProcess()).isTrue();
         assertThat(settings.getRuntimeBroker().isTrustedLocalRebootRecovery()).isTrue();
+        assertThat(settings.getRuntimeBroker().getLocalWarmPoolSize()).isZero();
         factory.validate(settings);
+        assertThat(temporary.resolve("not-created")).doesNotExist();
+    }
+
+    @Test
+    void validatesLocalWarmPoolSizeBounds() {
+        var factory = new LocalRuntimeProviderFactory();
+        for (int invalid : List.of(-1, LocalWarmWorkerPool.MAX_POOL_SIZE + 1)) {
+            var settings = settings();
+            settings.getRuntimeBroker().setLocalWarmPoolSize(invalid);
+            assertThatThrownBy(() -> factory.validate(settings))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("local-warm-pool-size");
+        }
+        var valid = settings();
+        valid.getRuntimeBroker().setDurableLocalProcess(false);
+        valid.getRuntimeBroker().setLocalWarmPoolSize(2);
+        factory.validate(valid);
         assertThat(temporary.resolve("not-created")).doesNotExist();
     }
 

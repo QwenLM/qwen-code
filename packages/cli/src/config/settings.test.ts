@@ -841,7 +841,7 @@ describe('Settings Loading and Merging', () => {
       ]);
     });
 
-    it('warns that the removed agent-loop switches are ignored', () => {
+    it('warns that removed experimental settings are ignored', () => {
       (mockFsExistsSync as Mock).mockImplementation(
         (p: fs.PathLike) => p === USER_SETTINGS_PATH,
       );
@@ -853,6 +853,7 @@ describe('Settings Loading and Merging', () => {
                 experimental: {
                   unifiedAgentLoop: false,
                   eventBusAgentLoop: true,
+                  todoStopGuard: true,
                 },
               })
             : '{}',
@@ -863,6 +864,7 @@ describe('Settings Loading and Merging', () => {
       expect(getSettingsWarnings(settings)).toEqual([
         `Warning: Setting 'experimental.unifiedAgentLoop' was removed (the agent loop can no longer be switched) and will be ignored in ${USER_SETTINGS_PATH}.`,
         `Warning: Setting 'experimental.eventBusAgentLoop' was removed (the agent loop can no longer be switched) and will be ignored in ${USER_SETTINGS_PATH}.`,
+        `Warning: Setting 'experimental.todoStopGuard' was removed (the Todo Stop Guard no longer exists) and will be ignored in ${USER_SETTINGS_PATH}.`,
       ]);
     });
 

@@ -6,7 +6,7 @@
 
 import process from 'node:process';
 
-import { AuthType } from '../core/contentGenerator.js';
+import { AuthType } from '../utils/auth-type.js';
 import type { ContentGeneratorConfig } from '../core/contentGenerator.js';
 import type { ContentGeneratorConfigSources } from '../core/contentGenerator.js';
 import { DEFAULT_QWEN_MODEL } from '../config/models.js';
@@ -275,11 +275,12 @@ export class ModelsConfig {
   }
 
   constructor(options: ModelsConfigOptions = {}) {
-    this.subscriptionCatalogIdentity =
-      readCachedSubscriptionCatalog()?.revision;
+    const cachedSubscriptionCatalog = readCachedSubscriptionCatalog();
+    this.subscriptionCatalogIdentity = cachedSubscriptionCatalog?.revision;
     this.modelRegistry = new ModelRegistry(
       options.modelProvidersConfig,
       options.providerProtocolConfig,
+      { cachedSubscriptionCatalog: cachedSubscriptionCatalog ?? null },
     );
     this.onModelChange = options.onModelChange;
     this.baseUrlOverrideLayers = options.baseUrlOverrideLayers;
@@ -431,9 +432,9 @@ export class ModelsConfig {
 
   hasSubscriptionCatalog(scene?: SubscriptionScene): boolean {
     return (
+      this.modelRegistry.hasSubscriptionCatalog(scene) &&
       this.subscriptionCatalogIdentity ===
-        new QwenSubscriptionSession().getIdentity() &&
-      this.modelRegistry.hasSubscriptionCatalog(scene)
+        new QwenSubscriptionSession().getIdentity()
     );
   }
 
@@ -669,6 +670,7 @@ export class ModelsConfig {
       this.currentAuthType === AuthType.QWEN_OAUTH &&
       newModel === DEFAULT_QWEN_MODEL
     ) {
+      const routeChanged = this._generationConfig.model !== newModel;
       this.strictModelProviderSelection = false;
       this.currentRegistryBaseUrl = undefined;
       this._generationConfig.model = newModel;
@@ -676,6 +678,7 @@ export class ModelsConfig {
         kind: 'programmatic',
         detail: metadata?.reason || 'setModel',
       };
+      if (routeChanged) this.clearRawModelReasoning();
       // Refresh model-derived defaults (modalities, context window) for the new
       // model — otherwise the previous model's modalities linger and the vision
       // bridge gate misreads whether the current model accepts images.
@@ -714,6 +717,7 @@ export class ModelsConfig {
 
     // Raw model override: update generation config in-place
     const rollbackSnapshot = this.createStateSnapshotForRollback();
+    const routeChanged = this._generationConfig.model !== newModel;
     try {
       this.strictModelProviderSelection = false;
       this.currentRegistryBaseUrl = undefined;
@@ -722,6 +726,7 @@ export class ModelsConfig {
         kind: 'programmatic',
         detail: metadata?.reason || 'setModel',
       };
+      if (routeChanged) this.clearRawModelReasoning();
       this.applyRawModelDerivedDefaults(newModel);
 
       if (this.onModelChange && this.currentAuthType) {
@@ -731,6 +736,11 @@ export class ModelsConfig {
       this.rollbackToStateSnapshot(rollbackSnapshot);
       throw error;
     }
+  }
+
+  private clearRawModelReasoning(): void {
+    delete this._generationConfig.reasoning;
+    delete this.generationConfigSources['reasoning'];
   }
 
   /**
@@ -818,9 +828,14 @@ export class ModelsConfig {
           `Model '${modelId}' not found for authType '${authType}'`,
         );
       }
-      if (model.imageOnly || model.voiceOnly || model.realtimeOnly) {
+      if (
+        model.videoOnly ||
+        model.imageOnly ||
+        model.voiceOnly ||
+        model.realtimeOnly
+      ) {
         throw new Error(
-          `${model.imageOnly ? 'Image' : model.voiceOnly ? 'Voice' : 'Realtime'}-only model '${modelId}' cannot be used as the primary model`,
+          `${model.videoOnly ? 'Video' : model.imageOnly ? 'Image' : model.voiceOnly ? 'Voice' : 'Realtime'}-only model '${modelId}' cannot be used as the primary model`,
         );
       }
 
@@ -1426,9 +1441,14 @@ export class ModelsConfig {
         `Model '${modelId}' is no longer configured for authType '${authType}'. Select an available model.`,
       );
     }
-    if (resolved?.imageOnly || resolved?.voiceOnly || resolved?.realtimeOnly) {
+    if (
+      resolved?.videoOnly ||
+      resolved?.imageOnly ||
+      resolved?.voiceOnly ||
+      resolved?.realtimeOnly
+    ) {
       throw new Error(
-        `${resolved.imageOnly ? 'Image' : resolved.voiceOnly ? 'Voice' : 'Realtime'}-only model '${modelId}' cannot be used as the primary model`,
+        `${resolved.videoOnly ? 'Video' : resolved.imageOnly ? 'Image' : resolved.voiceOnly ? 'Voice' : 'Realtime'}-only model '${modelId}' cannot be used as the primary model`,
       );
     }
 
@@ -1562,6 +1582,9 @@ export class ModelsConfig {
       this.currentRegistryBaseUrl = undefined;
       // Preserve existing credentials, just update authType and modelId if provided
       if (modelId) {
+        if (modelId !== this._generationConfig.model) {
+          this.clearRawModelReasoning();
+        }
         this._generationConfig.model = modelId;
         if (!this.generationConfigSources['model']) {
           this.generationConfigSources['model'] = {
@@ -1587,6 +1610,9 @@ export class ModelsConfig {
     // resolveContentGeneratorConfigWithSources will throw exceptions as expected
     if (modelId) {
       this.currentRegistryBaseUrl = undefined;
+      if (modelId !== this._generationConfig.model || isAuthTypeChange) {
+        this.clearRawModelReasoning();
+      }
       this._generationConfig.model = modelId;
       if (!this.generationConfigSources['model']) {
         this.generationConfigSources['model'] = {
@@ -1753,6 +1779,7 @@ export class ModelsConfig {
       }
 
       // Apply generation config
+      this.clearRawModelReasoning();
       if (runtimeModelSnapshot.generationConfig) {
         Object.assign(
           this._generationConfig,

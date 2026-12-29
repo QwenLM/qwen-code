@@ -72,6 +72,7 @@ final class RuntimeToolAcknowledgements {
                     "External Shell drain requires a settled Tool v3 result"));
         }
         if (!terminalHold && ((!RuntimeProviderKinds.SSH_PROCESS.equals(binding.getRequest().getProvisionerKind())
+                        && !RuntimeProviderKinds.LOCAL_PROCESS.equals(binding.getRequest().getProvisionerKind())
                         && !RuntimeToolMeasurements.selected(execution.getReference()) && !external)
                 || !execution.isSettled() || execution.getResult() == null
                 || ProviderRuntimeProtocol.isReference(execution.getReference()))) {
@@ -117,7 +118,7 @@ final class RuntimeToolAcknowledgements {
             original = new RuntimeSession(original.getHarnessSessionId(), original.getRuntimeSessionId(),
                     original.getTurnKind(), original.getScope().withLifecycleAuthority(authority));
         }
-        return RuntimeToolMeasurements.selected(
+        CompletionStage<Void> acknowledgement = RuntimeToolMeasurements.selected(
                         execution.getReference())
                 ? transport.acknowledgeV4(
                         binding.getLease(),
@@ -126,5 +127,6 @@ final class RuntimeToolAcknowledgements {
                         execution.getResult(),
                         null)
                 : transport.acknowledgeV2(binding.getLease(), original, execution.getReference());
+        return acknowledgement == null ? CompletableFuture.completedFuture(null) : acknowledgement;
     }
 }

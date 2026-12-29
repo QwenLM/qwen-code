@@ -725,6 +725,7 @@ test('mobile viewport keeps every fleet interactive control >= 44px with zero ho
   await page.setViewportSize({ width: 390, height: 844 });
   const { scenario, daemon } = await setupFleetScenario(page, testInfo);
   await openPrWatchesPage(page, scenario, daemon, true);
+  await page.mouse.move(0, 0);
 
   const fleetBar = page.getByTestId('autofix-pr-fleet-bar');
   await expect(fleetBar).toBeVisible();
@@ -854,4 +855,207 @@ test('gracefully degrades when legacy daemon returns 404 on fleet and direct-sta
   );
   await expect(page.getByTestId('pr-watches-page')).toBeVisible();
   expect(pageErrors).toEqual([]);
+});
+
+test('mobile dark-theme empty PR watches avoids clipped scrollbar, bright disabled primary, inconsistent controls, and mid-command wrap', async ({
+  page,
+}, testInfo) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  const cwd = '/workspace/acme-widgets';
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd: cwd,
+    capabilities: {
+      workspaceCwd: cwd,
+      features: FEATURES,
+      workspaces: [
+        {
+          id: 'ws-main',
+          cwd,
+          displayName: 'acme/widgets',
+          primary: true,
+          trusted: true,
+        },
+      ],
+    },
+  });
+  const now = new Date().toISOString();
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  const origin = new URL(String(testInfo.project.use.baseURL)).origin;
+
+  await page.route(`${origin}/autofix-pr/watches`, (route) =>
+    route.fulfill({
+      json: { v: 1, available: true, root: cwd, now, watches: [] },
+    }),
+  );
+  await page.route(/\/workspaces\/[^/]+\/pr-links(?:\?.*)?$/, (route) =>
+    route.fulfill({ json: { links: [], partial: false } }),
+  );
+  await page.route(/\/workspaces\/[^/]+\/channels\/events(?:\?.*)?$/, (route) =>
+    route.fulfill({ json: { events: [], channelLinkMeta: {} } }),
+  );
+  await page.route(`${origin}/scheduled-tasks`, (route) =>
+    route.fulfill({ json: { v: 1, tasks: [] } }),
+  );
+  await page.route(
+    /\/workspaces\/[^/]+\/github\/pull-requests(?:\?.*)?$/,
+    (route) =>
+      route.fulfill({
+        json: { v: 1, workspaceCwd: cwd, available: true, pullRequests: [] },
+      }),
+  );
+  await page.route(`${origin}/autofix-pr/fleet`, (route) =>
+    route.fulfill({
+      json: {
+        strictSupported: false,
+        paused: false,
+        running: 0,
+        maxConcurrent: 2,
+        queued: 0,
+        updatedAt: now,
+        items: [],
+      },
+    }),
+  );
+
+  await openPrWatchesPage(page, scenario, daemon, true);
+  await page.mouse.move(0, 0);
+
+  const fleetBar = page.getByTestId('autofix-pr-fleet-bar');
+  await expect(fleetBar).toBeVisible();
+
+  // 1. Filter chips: identical height & alignment, hidden scrollbar, end scroll-fade affordance.
+  const filterMetrics = await fleetBar.evaluate((bar) => {
+    const group = bar.querySelector<HTMLElement>('[data-scroll-fade]')!;
+    const style = getComputedStyle(group);
+    const chips = Array.from(group.querySelectorAll<HTMLElement>('button')).map(
+      (chip) => {
+        const r = chip.getBoundingClientRect();
+        return { y: Math.round(r.y), height: Math.round(r.height) };
+      },
+    );
+    return {
+      fade: group.getAttribute('data-scroll-fade'),
+      scrollbarWidth: style.scrollbarWidth,
+      maskImage: style.maskImage || style.webkitMaskImage,
+      scrollWidth: group.scrollWidth,
+      clientWidth: group.clientWidth,
+      chips,
+    };
+  });
+  expect(filterMetrics.scrollbarWidth).toBe('none');
+  expect(filterMetrics.scrollWidth).toBeGreaterThan(filterMetrics.clientWidth);
+  expect(filterMetrics.fade).toBe('end');
+  expect(filterMetrics.maskImage).not.toBe('none');
+  const firstChip = filterMetrics.chips[0]!;
+  for (const chip of filterMetrics.chips) {
+    expect(chip.height).toBe(firstChip.height);
+    expect(chip.y).toBe(firstChip.y);
+  }
+
+  // 2. Disabled Watch selected button: muted dark surface (not bright primary) on same line as counter.
+  const selectionMetrics = await fleetBar.evaluate((bar) => {
+    const startBtn = bar.querySelector<HTMLButtonElement>(
+      '[data-testid="watch-fleet-start-selected"]',
+    )!;
+    const countEl = bar.querySelector<HTMLElement>(
+      '[data-testid="watch-fleet-selection-count"]',
+    )!;
+    const rootStyle = getComputedStyle(bar);
+    const btnStyle = getComputedStyle(startBtn);
+    const btnRect = startBtn.getBoundingClientRect();
+    const countRect = countEl.getBoundingClientRect();
+    return {
+      disabled: startBtn.disabled,
+      backgroundColor: btnStyle.backgroundColor,
+      primaryToken: rootStyle.getPropertyValue('--primary').trim(),
+      sameRow: Math.abs(btnRect.y - countRect.y) < 16,
+      gapPx: btnRect.left - countRect.right,
+      wrappedCleanly:
+        btnRect.top >= countRect.bottom - 1 &&
+        btnRect.left <= countRect.left + 8,
+    };
+  });
+  expect(selectionMetrics.disabled).toBe(true);
+  expect(selectionMetrics.backgroundColor).not.toBe(
+    selectionMetrics.primaryToken,
+  );
+  expect(
+    (selectionMetrics.sameRow && selectionMetrics.gapPx >= 8) ||
+      selectionMetrics.wrappedCleanly,
+  ).toBe(true);
+
+  // 3. Controls row: unavailable Strict hidden when off; Audit on start & Pause all match height/border/fill/width.
+  await expect(fleetBar.getByTestId('watch-fleet-strict-toggle')).toHaveCount(
+    0,
+  );
+  await expect
+    .poll(async () => {
+      const controlMetrics = await fleetBar.evaluate((bar) => {
+        const audit = bar.querySelector<HTMLButtonElement>(
+          '[data-testid="watch-fleet-audit-toggle"]',
+        )!;
+        const pause = bar.querySelector<HTMLButtonElement>(
+          '[data-testid="watch-fleet-pause-resume"]',
+        )!;
+        const read = (el: HTMLButtonElement) => {
+          const r = el.getBoundingClientRect();
+          const s = getComputedStyle(el);
+          return {
+            width: Math.round(r.width),
+            height: Math.round(r.height),
+            borderColor: s.borderColor,
+            backgroundColor: s.backgroundColor,
+            hasSvg: el.querySelector('svg') !== null,
+          };
+        };
+        const a = read(audit);
+        const p = read(pause);
+        return {
+          hasIcons: a.hasSvg && p.hasSvg,
+          sameHeight: a.height === p.height,
+          sameWidth: Math.abs(a.width - p.width) <= 2,
+          sameBorder: a.borderColor === p.borderColor,
+          sameBackground: a.backgroundColor === p.backgroundColor,
+        };
+      });
+      return controlMetrics;
+    })
+    .toEqual({
+      hasIcons: true,
+      sameHeight: true,
+      sameWidth: true,
+      sameBorder: true,
+      sameBackground: true,
+    });
+
+  // 4. Empty state: `/autofix-pr <PR>` never splits across lines even at 340px width.
+  await page.setViewportSize({ width: 340, height: 800 });
+  const commandLines = await page
+    .getByTestId('autofix-pr-empty-message')
+    .evaluate((el) => {
+      const code = Array.from(el.querySelectorAll('code')).find(
+        (node) => node.textContent === '/autofix-pr <PR>',
+      );
+      if (!code) return 0;
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      return range.getClientRects().length;
+    });
+  expect(commandLines).toBe(1);
+
+  const captureDir = process.env['WATCH_FLEET_CAPTURE_DIR'];
+  if (captureDir) {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({
+      path: join(captureDir, 'after-mobile-dark-empty.png'),
+    });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.screenshot({
+      path: join(captureDir, 'after-desktop-dark-empty.png'),
+    });
+  }
 });

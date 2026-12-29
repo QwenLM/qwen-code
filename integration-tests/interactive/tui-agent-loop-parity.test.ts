@@ -80,14 +80,6 @@ interface Scenario {
   sideReply?: (body: JsonObject) => FakeOpenAIResponse | undefined;
   /** The requests that do not stream the run must send, when checked. */
   sideRequests?: number;
-  /** What else differs per run in this scenario. */
-  volatile?: Volatile;
-  /**
-   * For requests from more than one agent, whose order across agents varies
-   * from run to run: which agent sent a request. Each agent's requests are
-   * kept in the order it sent them.
-   */
-  agent?: (messages: JsonObject[]) => string;
   /** The model requests the run must send, retries included. */
   requests: number;
   /**
@@ -117,13 +109,6 @@ interface Scenario {
     dir: string,
     index: number,
   ) => FakeOpenAIResponse | Promise<FakeOpenAIResponse>;
-}
-
-interface Volatile {
-  /** Fields to leave out. */
-  keys?: string[];
-  /** Text to replace, applied to the JSON text. */
-  text?: Array<[RegExp, string]>;
 }
 
 interface Run {
@@ -228,66 +213,6 @@ function files(directory: string): string[] {
   });
 }
 
-const RANDOM_ID =
-  /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
-
-// The startup context's date, in `formatDateForContext`'s format. Runs that
-// straddle midnight render it a day apart.
-const CONTEXT_DATE =
-  /\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (?:January|February|March|April|May|June|July|August|September|October|November|December) \d{1,2}, \d{4}\b/g;
-
-// Fields that differ between two runs of the same scenario.
-const VOLATILE_KEYS = new Set([
-  'uuid',
-  'parentUuid',
-  'sessionId',
-  'timestamp',
-  'cwd',
-  'version',
-  'gitBranch',
-  'durationMs',
-  'duration_ms',
-  'apiTimeMs',
-  'startedAt',
-  'endedAt',
-  'event.timestamp',
-  // When a write backed up the file it replaced.
-  'backupTime',
-  // A shell command's process.
-  'pid',
-]);
-
-// Timings, such as the telemetry recorded with each response.
-const TIMING_KEY = /(_ms|Ms)$/;
-
-// The sizes of a shell result's text. normalize() cannot recover them from
-// the normalized text: the kernel picks the process id's width, which sets
-// them, and the token estimates are ceilings of the same lengths, so they
-// step with it too.
-const SHELL_SIZE_VOLATILE_KEYS = [
-  'content_length',
-  'raw_content_length',
-  'processed_estimated_tokens',
-  'raw_estimated_tokens',
-];
-
-// The background shell scenario's launch text also names its task id, its
-// process and the project's runtime directory.
-const BACKGROUND_SHELL_VOLATILE: Volatile = {
-  keys: SHELL_SIZE_VOLATILE_KEYS,
-  text: [
-    [/\bbg_[0-9a-f]{8}\b/g, 'bg_<ID>'],
-    [/(pid: |pid |<pid>)\d+/g, '$1<PID>'],
-    [/\/tmp\/[0-9a-f]{64}\//g, '/tmp/<HASH>/'],
-  ],
-};
-
-// The queued-input scenario runs a foreground shell, whose result names its
-// process group and so carries the same size fields.
-const FOREGROUND_SHELL_VOLATILE: Volatile = {
-  keys: SHELL_SIZE_VOLATILE_KEYS,
-};
-
 const toolResults = (messages: JsonObject[]) =>
   messages.filter((message) => message['role'] === 'tool').length;
 
@@ -298,311 +223,33 @@ const userTurns = (messages: JsonObject[]) =>
       !JSON.stringify(message['content']).includes('<system-reminder>'),
   ).length;
 
-/**
- * `dir` is the workspace; `scratch`, which holds it, is the run's home;
- * `volatile`, what else differs per run in the scenario.
- */
-function normalize(
-  value: unknown,
-  dir: string,
-  scratch: string,
-  volatile: Volatile = {},
-): unknown {
-  const replaced = JSON.parse(
-    (volatile.text ?? []).reduce(
-      (text, [pattern, replacement]) => text.replace(pattern, replacement),
-      JSON.stringify(value ?? null)
-        .split(dir)
-        .join('<DIR>')
-        .split(scratch)
-        .join('<SCRATCH>')
-        .replace(RANDOM_ID, '<ID>')
-        .replace(CONTEXT_DATE, '<DATE>')
-        // A shell command's result names its process group.
-        .replace(/Process Group PGID: \d+/g, 'Process Group PGID: <PGID>'),
-    ),
-  );
-  const keys = new Set(volatile.keys);
-  const strip = (node: unknown): unknown => {
-    if (Array.isArray(node)) return node.map(strip);
-    if (node && typeof node === 'object') {
-      return Object.fromEntries(
-        Object.entries(node as JsonObject)
-          .filter(
-            ([key]) =>
-              !VOLATILE_KEYS.has(key) &&
-              !keys.has(key) &&
-              !TIMING_KEY.test(key),
-          )
-          .map(([key, child]) => [key, strip(child)]),
-      );
-    }
-    return node;
-  };
-  return strip(replaced);
-}
-
-describe('normalize', () => {
-  const startupContext = (today: string) => ({
-    messages: [
-      {
-        role: 'user',
-        content: [
-          {
-            text: `<system-reminder>\nToday's date is ${today}.\nMy operating system is: linux\n</system-reminder>`,
-          },
-        ],
-      },
-    ],
-  });
-
-  it('normalizes the date the startup context renders', () => {
+describe('isStandaloneDateReminder', () => {
+  it('keeps the startup context, which also names the date', () => {
     expect(
-      normalize(
-        startupContext('Wednesday, November 11, 2026'),
-        '/workspace',
-        '/scratch',
-      ),
-    ).toEqual(
-      normalize(
-        startupContext('Thursday, November 12, 2026'),
-        '/workspace',
-        '/scratch',
-      ),
-    );
-  });
-
-  it('preserves startup context when filtering standalone date reminders', () => {
-    const startup = startupContext('Wednesday, November 11, 2026');
-    expect(isStandaloneDateReminder(startup.messages[0].content[0])).toBe(
-      false,
-    );
+      isStandaloneDateReminder({
+        text: "<system-reminder>\nToday's date is Wednesday, November 11, 2026.\nMy operating system is: linux\n</system-reminder>",
+      }),
+    ).toBe(false);
     expect(
       isStandaloneDateReminder({
         text: "<system-reminder>\nToday's date is Wednesday, November 11, 2026.\n</system-reminder>",
       }),
     ).toBe(true);
   });
-
-  // The background shell's launch text names its process, whose width the
-  // kernel picks, so the telemetry record's byte and token counts of that text
-  // differ between the two parity runs even after the pid text is normalized.
-  // The recorded failure sat where both ceilings coincide; a pid one digit
-  // wider diverges only when the shorter text's length is a multiple of four.
-  it('normalizes a byte count derived from a process id', () => {
-    const launchText = (pid: number) =>
-      'Background shell started.\n' +
-      'id: bg_0123abcd\n' +
-      `pid: ${pid}\n` +
-      'output file: /tmp/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/bg_0123abcd.output\n' +
-      'status file: /tmp/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/bg_0123abcd.status\n' +
-      'To inspect: /tasks';
-    const record = (pid: number, output = 'The job is done.') => {
-      const text = launchText(pid);
-      return {
-        type: 'system',
-        subtype: 'ui_telemetry',
-        systemPayload: {
-          uiEvent: {
-            'event.name': 'tool_call',
-            call_id: 'call_job',
-            content_length: text.length,
-            raw_content_length: text.length,
-            raw_estimated_tokens: Math.ceil(text.length / 4),
-            processed_estimated_tokens: Math.ceil((text.length + 64) / 4),
-          },
-        },
-        message: {
-          role: 'user',
-          content: [
-            {
-              text:
-                `<task-notification>\nBackground shell bg_0123abcd (pid ${pid}) completed.\n` +
-                `${output}\n</task-notification>`,
-            },
-          ],
-        },
-      };
-    };
-    const launchRecord = (pid: number) => ({
-      type: 'tool_result',
-      message: {
-        role: 'user',
-        parts: [
-          {
-            functionResponse: {
-              id: 'call_job',
-              name: 'run_shell_command',
-              response: { output: launchText(pid) },
-            },
-          },
-        ],
-      },
-    });
-    const normalized = (pid: number, output?: string) =>
-      normalize(
-        [record(pid, output), launchRecord(pid)],
-        '/workspace',
-        '/scratch',
-        BACKGROUND_SHELL_VOLATILE,
-      );
-
-    // Both ceilings step only when the shorter text is a multiple of four.
-    expect(launchText(99).length % 4).toBe(0);
-    expect(normalized(99)).toEqual(normalized(100));
-    // The notification and the answer the scenario asserts still compare.
-    const [message] = normalized(99) as Array<{
-      message: { content: Array<{ text: string }> };
-    }>;
-    expect(message.message.content[0].text).toContain(
-      'Background shell bg_<ID> (pid <PID>) completed.\nThe job is done.',
-    );
-    // The runtime directory stays a directory in the launch text's paths.
-    expect(JSON.stringify(normalized(99))).toContain(
-      '/tmp/<HASH>/bg_<ID>.output',
-    );
-    // A real content difference still compares unequal.
-    expect(normalized(99)).not.toEqual(normalized(100, 'The job failed.'));
-    // The counts stay comparable outside this scenario, where no launch text
-    // derives them from a pid.
-    const plain = normalize(record(99), '/workspace', '/scratch') as {
-      systemPayload: { uiEvent: JsonObject };
-    };
-    expect(plain.systemPayload.uiEvent['content_length']).toBe(
-      launchText(99).length,
-    );
-    expect(plain.systemPayload.uiEvent['raw_content_length']).toBe(
-      launchText(99).length,
-    );
-    expect(plain.systemPayload.uiEvent['raw_estimated_tokens']).toBe(
-      Math.ceil(launchText(99).length / 4),
-    );
-    expect(plain.systemPayload.uiEvent['processed_estimated_tokens']).toBe(
-      Math.ceil((launchText(99).length + 64) / 4),
-    );
-
-    // A foreground shell's result ends with its process group too, so the
-    // queued-input scenario's sizes move with the pid's width in the same
-    // way. These texts cross a multiple of four, which steps both ceilings.
-    const shellText = (pid: number, output = 'queue-now') =>
-      'Directory: (root)\n' +
-      `Output (stdout and stderr combined): ${output}\n` +
-      'Execution Error: (none)\n' +
-      'Exit Code: 0\n' +
-      'Signal: (none)\n' +
-      `Process Group PGID: ${pid}`;
-    const shellRecord = (pid: number, output?: string) => {
-      const text = shellText(pid, output);
-      return [
-        {
-          type: 'system',
-          subtype: 'ui_telemetry',
-          systemPayload: {
-            uiEvent: {
-              'event.name': 'tool_call',
-              call_id: 'call_slow',
-              content_length: text.length,
-              raw_content_length: text.length,
-              raw_estimated_tokens: Math.ceil(text.length / 4),
-              processed_estimated_tokens: Math.ceil((text.length + 64) / 4),
-            },
-          },
-        },
-        {
-          type: 'tool_result',
-          message: {
-            role: 'user',
-            parts: [
-              {
-                functionResponse: {
-                  id: 'call_slow',
-                  name: 'run_shell_command',
-                  response: { output: text },
-                },
-              },
-            ],
-          },
-        },
-      ];
-    };
-    const normalizedShell = (
-      pid: number,
-      volatile?: Volatile,
-      output?: string,
-    ) =>
-      normalize(shellRecord(pid, output), '/workspace', '/scratch', volatile);
-    expect(shellText(999).length % 4).toBe(0);
-    // Without the scenario's keys the counts follow the pid's width; with
-    // them the records compare, while the PGID text is scrubbed either way.
-    expect(normalizedShell(999)).not.toEqual(normalizedShell(1000));
-    expect(JSON.stringify(normalizedShell(999))).toContain(
-      'Process Group PGID: <PGID>',
-    );
-    expect(normalizedShell(999, FOREGROUND_SHELL_VOLATILE)).toEqual(
-      normalizedShell(1000, FOREGROUND_SHELL_VOLATILE),
-    );
-    // A real output difference still compares unequal, so widening the keys
-    // to 'output' cannot quietly retire what the scenario detects. The
-    // replacement keeps the length, leaving the text as the only difference.
-    expect(normalizedShell(999, FOREGROUND_SHELL_VOLATILE)).not.toEqual(
-      normalizedShell(999, FOREGROUND_SHELL_VOLATILE, 'queue-noX'),
-    );
-  });
 });
 
 /**
- * Each request body as the client sent it, without the date reminder: every
- * message field, `reasoning_content` included, the tools offered and the
- * sampling options. `stream` picks the model's rounds or the side requests,
- * such as a Goal check.
+ * Each request body as the client sent it. `stream` picks the model's rounds
+ * or the side requests, such as a Goal check.
  */
-function modelRequests(
-  server: FakeOpenAIServer,
-  dir: string,
-  scratch: string,
-  scenario: Scenario,
-  stream = true,
-): unknown[] {
-  const sent = server.requests.filter(
-    (request) => (request.body['stream'] === true) === stream,
-  );
-  const agentOf = (request: (typeof sent)[number]) =>
-    scenario.agent?.((request.body['messages'] ?? []) as JsonObject[]) ?? '';
-  const agents = [...new Set(sent.map(agentOf))].sort();
-  return agents
-    .flatMap((name) => sent.filter((request) => agentOf(request) === name))
-    .map((request) =>
-      normalize(
-        {
-          ...request.body,
-          messages: ((request.body['messages'] ?? []) as JsonObject[])
-            .map((message) => ({
-              ...message,
-              content: Array.isArray(message['content'])
-                ? message['content'].filter(
-                    (part) => !isStandaloneDateReminder(part),
-                  )
-                : message['content'],
-            }))
-            .filter(
-              (message) =>
-                !Array.isArray(message.content) || message.content.length > 0,
-            ),
-        },
-        dir,
-        scratch,
-        scenario.volatile,
-      ),
-    );
+function modelRequests(server: FakeOpenAIServer, stream = true): unknown[] {
+  return server.requests
+    .filter((request) => (request.body['stream'] === true) === stream)
+    .map((request) => request.body);
 }
 
 /** The session's chat records: what was said, run and reported, in order. */
-function sessionRecords(
-  runtimeDir: string,
-  dir: string,
-  scratch: string,
-  volatile?: Volatile,
-): unknown[] {
+function sessionRecords(runtimeDir: string): unknown[] {
   return files(runtimeDir)
     .filter(
       (file) =>
@@ -615,23 +262,16 @@ function sessionRecords(
         .filter(Boolean)
         .map((line) => JSON.parse(line) as JsonObject),
     )
-    .map((record) =>
-      normalize(
-        {
-          type: record['type'],
-          subtype: record['subtype'],
-          message: record['message'],
-          toolCallResult: record['toolCallResult'],
-          systemPayload: record['systemPayload'],
-          usageMetadata: record['usageMetadata'],
-          model: record['model'],
-          contextWindowSize: record['contextWindowSize'],
-        },
-        dir,
-        scratch,
-        volatile,
-      ),
-    );
+    .map((record) => ({
+      type: record['type'],
+      subtype: record['subtype'],
+      message: record['message'],
+      toolCallResult: record['toolCallResult'],
+      systemPayload: record['systemPayload'],
+      usageMetadata: record['usageMetadata'],
+      model: record['model'],
+      contextWindowSize: record['contextWindowSize'],
+    }));
 }
 
 const hooks = (event: string, script: string) => ({
@@ -919,20 +559,9 @@ describeTui(SUITE, () => {
       );
       const debugLog = readDebugLogs(runtimeDir);
       return {
-        requests: modelRequests(server, workspace, scratch, scenario),
-        sideRequests: modelRequests(
-          server,
-          workspace,
-          scratch,
-          scenario,
-          false,
-        ),
-        records: sessionRecords(
-          runtimeDir,
-          workspace,
-          scratch,
-          scenario.volatile,
-        ),
+        requests: modelRequests(server),
+        sideRequests: modelRequests(server, false),
+        records: sessionRecords(runtimeDir),
         screen,
         rounds: debugLog.split(ROUND_LOG).length - 1,
         batches: debugLog.split(BATCH_LOG).length - 1,
@@ -1119,7 +748,6 @@ describeTui(SUITE, () => {
         },
       ],
       prompts: ['Have a helper write a.'],
-      agent: (messages) => (isHelper(messages) ? 'helper' : 'leader'),
       recorded: 'The helper wrote a.',
       reply: (messages, dir) =>
         isHelper(messages)
@@ -1273,7 +901,6 @@ describeTui(SUITE, () => {
       rounds: 2,
       batches: 1,
       prompts: ['Run the slow command.'],
-      volatile: FOREGROUND_SHELL_VOLATILE,
       queue: { on: 'queue-now', input: 'Also mention the weather.' },
       sent: 'Also mention the weather.',
       reply: (messages) =>
@@ -1329,8 +956,6 @@ describeTui(SUITE, () => {
                 '{"decision":"accept","reason":"The forecast was given."}',
             }
           : undefined,
-      // When the Goal was set and last changed.
-      volatile: { keys: ['createdAt', 'updatedAt'] },
     },
     {
       // The job outlasts the prompt, so its result starts a turn of its own,
@@ -1344,9 +969,6 @@ describeTui(SUITE, () => {
       files: { 'job.log': 'job log\n' },
       laterTurns: true,
       recorded: 'The job is done.',
-      // The job's task id, its process, the project's runtime directory and
-      // the launch text's byte counts, which the process id's width sets.
-      volatile: BACKGROUND_SHELL_VOLATILE,
       reply: (_messages, dir, index) =>
         index === 0
           ? {
@@ -1388,12 +1010,6 @@ describeTui(SUITE, () => {
       },
       laterTurns: true,
       recorded: 'It says readme body.',
-      // The job's id.
-      volatile: {
-        text: [
-          [/(Scheduled (?:one-shot task )?)[0-9a-z]{8}(?= \()/g, '$1<CRON>'],
-        ],
-      },
       reply: (_messages, dir, index) =>
         index === 0
           ? {
@@ -1427,7 +1043,6 @@ describeTui(SUITE, () => {
       files: { 'weather.txt': 'sunny\n' },
       env: { QWEN_CODE_ENABLE_AGENT_TEAM: '1' },
       laterTurns: true,
-      agent: (messages) => (isHelper(messages) ? 'helper' : 'leader'),
       recorded: 'The helper says it is sunny.',
       reply: (messages, dir) => {
         if (isHelper(messages)) {
@@ -1529,22 +1144,6 @@ describeTui(SUITE, () => {
   const scenarios = allScenarios.filter(
     (scenario) => renderer === 'ink' || !scenario.laterTurns,
   );
-
-  // The byte-count case pins the constant; this pins each scenario's use of
-  // it, which the parity run alone only notices when the two pids differ in
-  // width.
-  it('uses the normalizer the byte-count case pins', () => {
-    const background = allScenarios.find(
-      (candidate) =>
-        candidate.name ===
-        'a background shell whose result starts a notification turn',
-    );
-    expect(background?.volatile).toBe(BACKGROUND_SHELL_VOLATILE);
-    const queued = allScenarios.find(
-      (candidate) => candidate.name === 'input queued while a tool runs',
-    );
-    expect(queued?.volatile).toBe(FOREGROUND_SHELL_VOLATILE);
-  });
 
   // The TUI prints the shell command in the tool header before execution
   // begins; a literal sentinel in the command lets `cancelOn` / `queue.on`

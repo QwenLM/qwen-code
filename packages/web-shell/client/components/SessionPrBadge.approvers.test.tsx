@@ -211,4 +211,134 @@ describe('SessionPrBadge approver login display', () => {
     });
     expect(approvedItem?.detail).toBeUndefined();
   });
+
+  it('renders @login attribution for changes_requested and unresolved_threads without redundant count for single-author full coverage', () => {
+    const botPr = makePr({
+      observedAt: '2026-12-21T02:41:50Z',
+      commentsObservedAt: '2026-12-21T02:41:50Z',
+      reviewDecision: 'changes_requested',
+      changesRequestedBy: ['qwen-code-review-bot'],
+      unresolvedReviewThreads: 13,
+      unresolvedReviewThreadAuthors: [
+        { author: 'qwen-code-review-bot', count: 13 },
+      ],
+    });
+    const attention = derivePrAttention('s-20556', botPr);
+    const describedEn = describePrAttention(attention, getTranslator('en'));
+
+    expect(
+      describedEn.items.find((item) => item.kind === 'changes_requested'),
+    ).toEqual({
+      kind: 'changes_requested',
+      tone: 'warning',
+      label: 'Changes requested',
+      detail: '@qwen-code-review-bot',
+    });
+    expect(
+      describedEn.items.find((item) => item.kind === 'unresolved_threads'),
+    ).toEqual({
+      kind: 'unresolved_threads',
+      tone: 'warning',
+      label: '13 unresolved review threads',
+      detail: '@qwen-code-review-bot',
+    });
+    expect(describedEn.ariaLabels).toContain(
+      'Changes requested: @qwen-code-review-bot',
+    );
+    expect(describedEn.ariaLabels).toContain(
+      '13 unresolved review threads: @qwen-code-review-bot',
+    );
+
+    const { container, root } = mountRoot();
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <PrAttentionDetailList described={describedEn} />
+        </I18nProvider>,
+      );
+    });
+    expect(container.textContent).toContain('Changes requested');
+    expect(container.textContent).toContain('13 unresolved review threads');
+    expect(container.textContent).toContain('@qwen-code-review-bot');
+    expect(container.textContent).not.toContain('(13)');
+  });
+
+  it('shows per-author thread counts, multi-reviewer count title, and overflow suffixes when multiple authors or partial coverage exist', () => {
+    const multiPr = makePr({
+      observedAt: '2026-12-21T02:41:50Z',
+      commentsObservedAt: '2026-12-21T02:41:50Z',
+      reviewDecision: 'changes_requested',
+      changesRequestedBy: ['alice', 'qwen-code-review-bot'],
+      changesRequestedByTotal: 4,
+      unresolvedReviewThreads: 15,
+      unresolvedReviewThreadAuthors: [
+        { author: 'qwen-code-review-bot', count: 11 },
+        { author: 'alice', count: 2 },
+      ],
+      unresolvedReviewThreadAuthorsTotal: 4,
+    });
+    const attention = derivePrAttention('s-multi', multiPr);
+    const describedEn = describePrAttention(attention, getTranslator('en'));
+    const describedZh = describePrAttention(attention, getTranslator('zh-CN'));
+
+    expect(
+      describedEn.items.find((item) => item.kind === 'changes_requested'),
+    ).toEqual({
+      kind: 'changes_requested',
+      tone: 'warning',
+      label: 'Changes requested (4)',
+      detail: '@alice, @qwen-code-review-bot (+2 more)',
+    });
+    expect(
+      describedEn.items.find((item) => item.kind === 'unresolved_threads'),
+    ).toEqual({
+      kind: 'unresolved_threads',
+      tone: 'warning',
+      label: '15 unresolved review threads',
+      detail: '@qwen-code-review-bot (11), @alice (2) (+2 more)',
+    });
+    expect(
+      describedZh.items.find((item) => item.kind === 'changes_requested'),
+    ).toEqual({
+      kind: 'changes_requested',
+      tone: 'warning',
+      label: '需要修改（4）',
+      detail: '@alice, @qwen-code-review-bot (另有 2 人)',
+    });
+
+    // Single attributed author whose count is smaller than the total (e.g.
+    // another thread was authored by a deleted account) keeps `(12)`.
+    const partialPr = makePr({
+      observedAt: '2026-12-21T02:41:50Z',
+      commentsObservedAt: '2026-12-21T02:41:50Z',
+      unresolvedReviewThreads: 13,
+      unresolvedReviewThreadAuthors: [
+        { author: 'qwen-code-review-bot', count: 12 },
+      ],
+    });
+    const partialItem = describePrAttention(
+      derivePrAttention('s-partial', partialPr),
+      getTranslator('en'),
+    ).items.find((item) => item.kind === 'unresolved_threads');
+    expect(partialItem?.detail).toBe('@qwen-code-review-bot (12)');
+
+    // Legacy snapshot without attribution renders plain labels with no detail.
+    const legacyPr = makePr({
+      observedAt: '2026-12-21T02:41:50Z',
+      reviewDecision: 'changes_requested',
+      unresolvedReviewThreads: 3,
+    });
+    const legacyDescribed = describePrAttention(
+      derivePrAttention('s-legacy', legacyPr),
+      getTranslator('en'),
+    );
+    expect(
+      legacyDescribed.items.find((item) => item.kind === 'changes_requested')
+        ?.detail,
+    ).toBeUndefined();
+    expect(
+      legacyDescribed.items.find((item) => item.kind === 'unresolved_threads')
+        ?.detail,
+    ).toBeUndefined();
+  });
 });

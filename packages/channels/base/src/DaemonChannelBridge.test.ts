@@ -11,6 +11,7 @@ import {
 } from './DaemonChannelBridge.js';
 import {
   CHANNEL_PROMPT_AUTHORIZATION_META_KEY,
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_PROMPT_META_KEY,
   CHANNEL_OUTPUT_MODE_META_KEY,
   CHANNEL_TASK_OUTPUT_META_KEY,
@@ -18,6 +19,7 @@ import {
   ChannelPromptCancelledError,
   type ChannelPromptImage,
 } from './ChannelAgentBridge.js';
+import { CHANNEL_TOOL_CALL_CAP_CODE } from './channel-tool-call-cap.js';
 
 class EventQueue implements AsyncGenerator<DaemonChannelEvent> {
   private events: DaemonChannelEvent[] = [];
@@ -2695,48 +2697,72 @@ describe('DaemonChannelBridge', () => {
     bridge.stop();
   });
 
-  it('rejects prompt and emits protocol error on turn_error', async () => {
-    const events = new EventQueue();
-    const session = createFakeSession(events);
-    session.prompt.mockImplementation(
-      () =>
-        new Promise((_resolve, reject) => {
-          setTimeout(() => {
-            events.push({
-              v: 1,
-              type: 'turn_error',
-              data: {
-                sessionId: 'session-1',
-                message: 'model_overloaded',
-                code: 'overloaded',
-              },
-            });
-            reject(new Error('model_overloaded'));
-          }, 0);
-        }),
-    );
-    const bridge = new DaemonChannelBridge({
-      cwd: '/repo',
-      sessionFactory: vi.fn().mockResolvedValue(session),
-    });
-    const errors = vi.fn();
-    bridge.on('error', errors);
+  it.each(['overloaded', CHANNEL_TOOL_CALL_CAP_CODE])(
+    'rejects prompts on turn_error with code %s',
+    async (code) => {
+      const atCap = code === CHANNEL_TOOL_CALL_CAP_CODE;
+      const message = atCap ? 'Reached the tool-call cap' : 'model_overloaded';
+      const events = new EventQueue();
+      const session = createFakeSession(events);
+      session.prompt.mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            setTimeout(() => {
+              events.push({
+                v: 1,
+                type: 'session_update',
+                data: {
+                  sessionId: 'session-1',
+                  update: {
+                    sessionUpdate: 'agent_message_chunk',
+                    content: { type: 'text', text: 'Partial draft' },
+                  },
+                },
+              });
+              events.push({
+                v: 1,
+                type: 'turn_error',
+                data: {
+                  sessionId: 'session-1',
+                  message,
+                  code,
+                },
+              });
+              reject(Object.assign(new Error(message), { body: code }));
+            }, 0);
+          }),
+      );
+      const bridge = new DaemonChannelBridge({
+        cwd: '/repo',
+        sessionFactory: vi.fn().mockResolvedValue(session),
+      });
+      const errors = vi.fn();
+      bridge.on('error', errors);
 
-    await bridge.start();
-    await bridge.newSession('/repo');
+      await bridge.start();
+      await bridge.newSession('/repo');
 
-    await expect(bridge.prompt('session-1', 'summarize')).rejects.toThrow(
-      'model_overloaded',
-    );
-    expect(errors).toHaveBeenCalledWith(
-      expect.objectContaining({
-        message: expect.stringContaining('turn error'),
-      }),
-    );
+      const prompt = bridge.prompt('session-1', 'summarize', {
+        outputMode: 'per_task',
+      });
+      await expect(prompt).rejects.toThrow(message);
+      if (atCap) {
+        await expect(prompt).rejects.toMatchObject({
+          partialText: 'Partial draft',
+        });
+        expect(errors).not.toHaveBeenCalled();
+      } else {
+        expect(errors).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: expect.stringContaining('turn error'),
+          }),
+        );
+      }
 
-    events.close();
-    bridge.stop();
-  });
+      events.close();
+      bridge.stop();
+    },
+  );
 
   it('does not release the main turn barrier for a background terminal', async () => {
     const events = new EventQueue();
@@ -4869,6 +4895,7 @@ describe('DaemonChannelBridge', () => {
         threadId: 'launch-thread',
         userInitiated: true as const,
       };
+      const attendance = outputMode ? undefined : ['a'.repeat(64)];
       const events = new EventQueue();
       const session = createFakeSession(events);
       session.prompt.mockImplementation(async () => {
@@ -4926,7 +4953,11 @@ describe('DaemonChannelBridge', () => {
       await bridge.start();
       await bridge.newSession('/repo');
       await expect(
-        bridge.prompt('session-1', 'question', { outputMode, workflowOrigin }),
+        bridge.prompt('session-1', 'question', {
+          outputMode,
+          workflowOrigin,
+          attendance,
+        }),
       ).resolves.toBe(outputMode ? 'Task result' : 'Main result');
       expect(
         session.prompt.mock.calls[0]?.[0]?._meta?.[
@@ -4938,6 +4969,9 @@ describe('DaemonChannelBridge', () => {
           CHANNEL_WORKFLOW_ORIGIN_META_KEY
         ],
       ).toEqual(workflowOrigin);
+      expect(
+        session.prompt.mock.calls[0]?.[0]?._meta?.[CHANNEL_ATTENDANCE_META_KEY],
+      ).toEqual(attendance);
       expect(backgroundResponse).toHaveBeenCalledOnce();
       expect(backgroundResponse).toHaveBeenCalledWith(
         'session-1',

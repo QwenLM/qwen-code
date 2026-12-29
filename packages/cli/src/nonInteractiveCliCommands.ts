@@ -433,6 +433,7 @@ export interface NonInteractiveSlashCommandSessionHooks {
   startNewSession?: (sessionId: string) => void;
   confirmAction?: CommandContext['confirmAction'];
   setReasoningEffort?: CommandContext['session']['setReasoningEffort'];
+  recordModelChange?: CommandContext['session']['recordModelChange'];
 }
 
 export const handleSlashCommand = async (
@@ -736,6 +737,9 @@ export const handleSlashCommand = async (
     session: {
       stats: sessionStats,
       sessionShellAllowlist: new Set(),
+      ...(sessionHooks?.recordModelChange
+        ? { recordModelChange: sessionHooks.recordModelChange }
+        : {}),
       ...(sessionHooks?.setReasoningEffort
         ? { setReasoningEffort: sessionHooks.setReasoningEffort }
         : {}),

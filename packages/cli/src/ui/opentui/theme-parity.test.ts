@@ -27,6 +27,7 @@ import {
   HLJS_TO_SYNTAX_TOKEN,
 } from './theme-parity.js';
 import { themeManager } from '../themes/theme-manager.js';
+import * as detection from '../themes/detect-terminal-theme.js';
 import { QwenDark } from '../themes/qwen-dark.js';
 
 const PALETTE_KEYS = [
@@ -256,4 +257,27 @@ describe('createSyntaxStyle', () => {
     };
     expect(style.styles).toBe(definition.syntaxStyles);
   });
+});
+
+it('uses the same resolved surface, syntax and accent as Ink on a dark terminal', async () => {
+  const probe = vi
+    .spyOn(detection, 'detectTerminalThemeAsync')
+    .mockResolvedValue('dark');
+  const initial = themeManager.getActiveTheme().name;
+  try {
+    themeManager.setActiveTheme('Qwen Light');
+    await themeManager.initializeTerminalTheme('Qwen Light');
+    const active = getActiveOpenTuiTheme();
+    expect(active.name).toBe('Qwen Light');
+    expect(active.type).toBe('dark');
+    expect(active.palette.surface).toBeUndefined();
+    expect(active.palette.accent).toBe(QwenDark.semanticColors.text.accent);
+    expect(active.syntaxStyles['keyword'].fg).toBe(
+      QwenDark.getInkColor('hljs-keyword'),
+    );
+    expect(getOpenTuiTheme('Qwen Light')?.palette.surface).toBe('#ececf0');
+  } finally {
+    probe.mockRestore();
+    themeManager.setActiveTheme(initial);
+  }
 });

@@ -194,4 +194,34 @@ describe('updateBeforeRelaunch', () => {
       'Automatic update failed: registry boom. Re-run the installer to update manually.',
     );
   });
+
+  it('forwards releaseTag when updating a Bun AOT preview install before relaunch', async () => {
+    checkForUpdatesDetailed.mockResolvedValue({
+      status: 'update',
+      info: {
+        message: 'Update available',
+        update: {
+          current: '0.30.8',
+          latest: '0.30.9',
+          type: 'latest',
+          name: '@qwen-code/qwen-code',
+          releaseTag: 'bun-aot-preview-v0.30.9-r2',
+        },
+      },
+    });
+    getInstallationInfo.mockReturnValue({
+      isStandalone: true,
+      standaloneDir: '/qwen-aot',
+    });
+    performStandaloneUpdate.mockResolvedValue('done');
+
+    await expect(updateBeforeRelaunch(settings, '/repo', false)).resolves.toBe(
+      true,
+    );
+    expect(performStandaloneUpdate).toHaveBeenCalledWith(
+      '/qwen-aot',
+      '0.30.9',
+      { releaseTag: 'bun-aot-preview-v0.30.9-r2' },
+    );
+  });
 });

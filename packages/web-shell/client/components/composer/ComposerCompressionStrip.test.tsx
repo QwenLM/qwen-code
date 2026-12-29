@@ -16,6 +16,7 @@ import { WebShellCustomizationProvider } from '../../customization';
 import type { ContextCompressionControls } from '../../hooks/useContextUsageControls';
 import { getTranslator, I18nProvider } from '../../i18n';
 import { AR } from '../../i18n-ar';
+import { JA } from '../../i18n-ja';
 import { RU } from '../../i18n-ru';
 import { ZH } from '../../i18n-zh-cn';
 import { ZH_TW } from '../../i18n-zh-tw';
@@ -27,6 +28,7 @@ import {
 import {
   COMPOSER_COMPRESSION_STRIP_MESSAGES_AR,
   COMPOSER_COMPRESSION_STRIP_MESSAGES_EN,
+  COMPOSER_COMPRESSION_STRIP_MESSAGES_JA,
   COMPOSER_COMPRESSION_STRIP_MESSAGES_RU,
   COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH,
   COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW,
@@ -564,7 +566,10 @@ describe('ComposerCompressionStrip', () => {
     expect(Object.keys(COMPOSER_COMPRESSION_STRIP_MESSAGES_AR).sort()).toEqual(
       enKeys,
     );
-    for (const catalog of [ZH, ZH_TW, RU, AR]) {
+    expect(Object.keys(COMPOSER_COMPRESSION_STRIP_MESSAGES_JA).sort()).toEqual(
+      enKeys,
+    );
+    for (const catalog of [ZH, ZH_TW, RU, AR, JA]) {
       for (const key of enKeys) {
         expect(catalog).toHaveProperty(key);
       }
@@ -609,7 +614,7 @@ describe('ComposerCompressionStrip', () => {
       for (const fragment of parameterized[key] ?? []) {
         expect(en).toContain(fragment);
       }
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
         expect(`${language}:${key}`).not.toBe(`${language}:${translated}`);

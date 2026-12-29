@@ -143,9 +143,9 @@ public class JdbcSshWorkspaceStore
 
     public void reserve(Intent intent, String owner, Map<String, Object> registration) {
         transaction.executeWithoutResult(status -> {
-            WorkspaceStorageKindGuard.lockDomain(jdbc, intent.tenantId());
-            requireClaim(intent, owner);
             Map<String, Object> identity = SshWorkspaceStore.object(registration, "identity");
+            LocalStorageOwners.lockGuards(jdbc, intent.tenantId(), physicalIdentity(identity));
+            requireClaim(intent, owner);
             LocalStorageOwners.requireNonOverlapping(jdbc, physicalIdentity(identity));
             String physical = physicalKey(identity);
             String root = SshWorkspaceStore.string(identity, "root");

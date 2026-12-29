@@ -35,6 +35,11 @@ import {
   otherState,
 } from './overview-monitor-view.harness';
 
+vi.mock('../../utils/workspace-context', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../utils/workspace-context')>()),
+  useOptionalWorkspaceRuntime: () => ({ client: workspaceClient }),
+}));
+
 beforeEach(() => {
   resetOverviewMonitorHarness();
 });
@@ -326,6 +331,30 @@ describe('SessionOverviewPanel list / monitor cards view', () => {
       undefined,
       restored,
     );
+  });
+
+  it('offers task controls only for an unambiguous live owner', async () => {
+    const background = { hasRunningBackgroundTasks: true };
+    sessionsState.sessions = [
+      makeSession('unique', background),
+      makeSession('shared', background),
+      makeSession('unknown', { ...background, workspaceCwd: '/unknown' }),
+    ];
+    otherState.sessions = [
+      makeSession('shared', { ...background, workspaceCwd: '/ws-secondary' }),
+    ];
+    renderPanel();
+    await flushAsync();
+    act(() => click(viewSwitchButton('cards')));
+    await flushAsync();
+
+    const toggle = (id: string) =>
+      container
+        .querySelector(`[data-session-id="${id}"]`)!
+        .querySelector('[data-testid="live-monitor-card-tasks-toggle"]');
+    expect(toggle('unique')).not.toBeNull();
+    expect(toggle('shared')).toBeNull();
+    expect(toggle('unknown')).toBeNull();
   });
 
   it('stops turns from a card, routes current-session stop through actions, and wires SplitView selection', async () => {

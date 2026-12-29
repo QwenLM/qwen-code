@@ -245,6 +245,7 @@ export function createModelStreamResponse(
           }
         }
         if (event.type === 'content_block_stop' && completions.length === 0) {
+          if (aggregator.isToolStopAbandoned(event.index)) continue;
           const suffix = aggregator.getPendingToolInputSuffix(event.index);
           if (suffix !== undefined) {
             // 从当前 stop 起保留所有事件，避免后续工具或块回调越过待修复块。

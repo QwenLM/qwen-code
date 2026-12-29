@@ -38,11 +38,13 @@ const cliSelfUpdateHost: ServeSelfUpdateHost = {
       latestVersion,
     );
   },
-  async prepareStandaloneUpdate(standaloneDir, latestVersion) {
+  async prepareStandaloneUpdate(standaloneDir, latestVersion, options) {
     const { prepareStandaloneUpdate } = await import(
       './ui/standalone-update.js'
     );
-    return prepareStandaloneUpdate(standaloneDir, latestVersion);
+    return options
+      ? prepareStandaloneUpdate(standaloneDir, latestVersion, options)
+      : prepareStandaloneUpdate(standaloneDir, latestVersion);
   },
   async stageManagedNpmUpdate(latestVersion, launcher) {
     const {
@@ -56,12 +58,26 @@ const cliSelfUpdateHost: ServeSelfUpdateHost = {
       cleanup: () => cleanupManagedNpmUpdate(staged),
     };
   },
+  async ensureManagedNpmVersionLease() {
+    const { ensureProcessManagedNpmVersionLease } = await import(
+      './utils/managed-npm-update.js'
+    );
+    return ensureProcessManagedNpmVersionLease();
+  },
+  async pruneManagedNpmVersions(options) {
+    const { pruneManagedNpmUpdateVersions } = await import(
+      './utils/managed-npm-update.js'
+    );
+    return pruneManagedNpmUpdateVersions(options);
+  },
 };
 
 export const cliServeHost: ServeHost = {
   getVersion: getCliVersion,
   getDefaultSandboxImage: async () =>
     (await getPackageJson())?.config?.sandboxImageUri,
+  loadExtensionManagerFactory: async () =>
+    (await import('./commands/extensions/utils.js')).getExtensionManager,
   selfUpdate: cliSelfUpdateHost,
 };
 

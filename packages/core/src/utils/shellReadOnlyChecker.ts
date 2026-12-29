@@ -20,6 +20,7 @@ import {
   classifyAwkCommandSafety,
   classifySedCommandSafety,
   hasShellBraceExpansion,
+  psMayPrintEnvironment,
 } from './shell-safety-rules.js';
 
 const READ_ONLY_ROOT_COMMANDS = new Set([
@@ -38,7 +39,6 @@ const READ_ONLY_ROOT_COMMANDS = new Set([
   'grep',
   'head',
   'ls',
-  'printenv',
   'ps',
   'pwd',
   'sed',
@@ -203,7 +203,9 @@ function evaluateAwkCommand(tokens: string[]): boolean {
 
 function evaluateGitRemoteArgs(args: string[]): boolean {
   const action = args.find((arg) => !arg.startsWith('-'))?.toLowerCase();
-  if (action && !['show', 'get-url'].includes(action)) return false;
+  // `show` queries the remote unless `-n` reaches git as an option, which
+  // these tokens cannot prove, so only `get-url` is read-only (#14359).
+  if (action && action !== 'get-url') return false;
   for (const arg of args) {
     if (BLOCKED_GIT_REMOTE_ACTIONS.has(arg.toLowerCase())) return false;
   }
@@ -321,6 +323,10 @@ function evaluateShellSegment(segment: string): boolean {
 
   if (normalizedRoot === 'awk') {
     return evaluateAwkCommand([normalizedRoot, ...args]);
+  }
+
+  if (normalizedRoot === 'ps') {
+    return !psMayPrintEnvironment(args);
   }
 
   if (normalizedRoot === 'git') {

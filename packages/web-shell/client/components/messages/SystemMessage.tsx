@@ -22,6 +22,13 @@ import {
   formatCompressionTokens,
   parseContextCompressionMeta,
 } from '../../utils/contextCompression';
+import {
+  formatCompactCompressionTokens,
+  formatModelDividerName,
+  formatReasoningEffortDividerValue,
+  parseModelChangeDividerData,
+  parseReasoningEffortChangeDividerData,
+} from '../../utils/timeline-dividers';
 import { useCopiedFlash } from '../../hooks/useCopiedFlash';
 import { formatPromptCancelledText } from '../../utils/promptCancellation';
 import {
@@ -41,6 +48,7 @@ import { Markdown } from './Markdown';
 import { RecapCard } from './RecapCard';
 import { ManualRecap } from './manual-recap';
 import { UserMessage } from './UserMessage';
+import type { ReplyQuote } from '../../utils/reply-quote';
 import { Button } from '../ui/button';
 import styles from './SystemMessage.module.css';
 
@@ -65,6 +73,7 @@ interface SystemMessageProps {
     workspaceCwd: string,
   ) => void;
   onLocateBackgroundSource?: (messageId: string, callId?: string) => boolean;
+  onLocateReplyQuote?: (quote: ReplyQuote) => void;
   /** Click an image to preview it in the right panel. */
   onImagePreview?: (src: string, alt?: string) => void;
   onAttachmentPreview?: (file: {
@@ -122,32 +131,46 @@ function formatVisionBridgeNotice(
   });
 }
 
-/**
- * Localized replacement for the `/compress` sentences: the daemon formats its
- * own English lines (kept for text-only ACP hosts), so every row of the
- * compression flow is rendered here in this UI's language, with grouping that
- * follows the UI language rather than the browser locale.
- *
- * The warning is the one exception — it is server-authored prose, so it is
- * shown verbatim, on its own line (two trailing spaces = Markdown hard break,
- * matching how the daemon itself joins it).
- */
-function formatContextCompression(
+interface TimelineDividerView {
+  kind: 'compaction' | 'model' | 'thinking-effort';
+  label: string;
+  title?: string;
+  warning?: string;
+  pending?: boolean;
+}
+
+function buildContextCompressionDivider(
   data: unknown,
   t: ReturnType<typeof useI18n>['t'],
   language: string,
-): string | undefined {
+): TimelineDividerView | undefined {
   const meta = parseContextCompressionMeta(data);
-  if (!meta) return undefined;
-  if (meta.phase === 'notice') {
-    return t('contextCompression.instructionsTruncated', {
-      max: formatCompressionTokens(meta.instructionsLimit, false, language),
-    });
+  if (!meta || meta.phase === 'notice') return undefined;
+  if (meta.phase === 'progress') {
+    return {
+      kind: 'compaction',
+      label: t('contextUsage.compressing'),
+      pending: true,
+    };
   }
-  if (meta.phase === 'progress') return t('contextUsage.compressing');
-  if (meta.phase === 'noop') return t('contextCompression.noop');
+  if (meta.phase === 'noop') {
+    return {
+      kind: 'compaction',
+      label: t('contextCompression.noop'),
+    };
+  }
   const { result } = meta;
-  const line = t('contextCompression.result', {
+  const compactLabel = t('contextCompression.result', {
+    from: formatCompactCompressionTokens(
+      result.originalTokenCount,
+      result.originalTokenCountIsEstimated,
+    ),
+    to: formatCompactCompressionTokens(
+      result.newTokenCount,
+      result.newTokenCountIsEstimated,
+    ),
+  });
+  const exactTitle = t('contextCompression.result', {
     from: formatCompressionTokens(
       result.originalTokenCount,
       result.originalTokenCountIsEstimated,
@@ -159,7 +182,79 @@ function formatContextCompression(
       language,
     ),
   });
-  return result.warning ? `${line}  \n${result.warning}` : line;
+  return {
+    kind: 'compaction',
+    label: compactLabel,
+    ...(exactTitle !== compactLabel ? { title: exactTitle } : {}),
+    ...(result.warning ? { warning: result.warning } : {}),
+  };
+}
+
+function buildModelChangeDivider(
+  data: unknown,
+  t: ReturnType<typeof useI18n>['t'],
+): TimelineDividerView | undefined {
+  const change = parseModelChangeDividerData(data);
+  if (!change) return undefined;
+  const to = formatModelDividerName(change.modelId, change.modelLabel);
+  if (!to) return undefined;
+  const from = formatModelDividerName(
+    change.previousModelId,
+    change.previousModelLabel,
+  );
+  const hasFrom = Boolean(from && from !== to);
+  const label = change.pending
+    ? hasFrom
+      ? t('timelineDivider.modelPendingTransition', { from: from!, to })
+      : t('timelineDivider.modelPending', { to })
+    : hasFrom
+      ? t('timelineDivider.modelTransition', { from: from!, to })
+      : t('timelineDivider.model', { to });
+  return {
+    kind: 'model',
+    label,
+    ...(change.pending ? { pending: true } : {}),
+  };
+}
+
+function buildReasoningEffortChangeDivider(
+  data: unknown,
+  t: ReturnType<typeof useI18n>['t'],
+): TimelineDividerView | undefined {
+  const change = parseReasoningEffortChangeDividerData(data);
+  if (!change) return undefined;
+  const to = formatReasoningEffortDividerValue(change.next, t);
+  const from = change.previous
+    ? formatReasoningEffortDividerValue(change.previous, t)
+    : undefined;
+  const hasFrom = Boolean(from && from !== to);
+  const label = change.pending
+    ? hasFrom
+      ? t('timelineDivider.thinkingEffortPendingTransition', {
+          from: from!,
+          to,
+        })
+      : t('timelineDivider.thinkingEffortPending', { to })
+    : hasFrom
+      ? t('timelineDivider.thinkingEffortTransition', { from: from!, to })
+      : t('timelineDivider.thinkingEffort', { to });
+  return {
+    kind: 'thinking-effort',
+    label,
+    ...(change.pending ? { pending: true } : {}),
+  };
+}
+
+function formatContextCompressionNotice(
+  data: unknown,
+  t: ReturnType<typeof useI18n>['t'],
+  language: string,
+): string | undefined {
+  const meta = parseContextCompressionMeta(data);
+  if (meta?.phase !== 'notice') return undefined;
+  return t('contextCompression.instructionsTruncated', {
+    max: formatCompressionTokens(meta.instructionsLimit, false, language),
+  });
 }
 
 export const SystemMessage = memo(function SystemMessage({
@@ -172,6 +267,7 @@ export const SystemMessage = memo(function SystemMessage({
   onShowContextDetail,
   onOpenMemoryFile,
   onLocateBackgroundSource,
+  onLocateReplyQuote,
   onImagePreview,
   onAttachmentPreview,
   showRetryHint = false,
@@ -394,6 +490,7 @@ export const SystemMessage = memo(function SystemMessage({
         files={files}
         onImagePreview={onImagePreview}
         onAttachmentPreview={onAttachmentPreview}
+        onLocateReplyQuote={onLocateReplyQuote}
       />
     );
   }
@@ -537,13 +634,61 @@ export const SystemMessage = memo(function SystemMessage({
           ? CircleMinusIcon
           : InfoIcon;
 
+  const timelineDivider =
+    variant === 'info'
+      ? source === 'context_compression'
+        ? buildContextCompressionDivider(data, t, language)
+        : source === 'model_change'
+          ? buildModelChangeDivider(data, t)
+          : source === 'reasoning_effort_change'
+            ? buildReasoningEffortChangeDivider(data, t)
+            : undefined
+      : undefined;
+  if (timelineDivider) {
+    return (
+      <div
+        className={styles.timelineDividerGroup}
+        role="status"
+        data-timeline-divider={timelineDivider.kind}
+        {...(timelineDivider.pending ? { 'data-pending': 'true' } : {})}
+      >
+        <div
+          className={`${styles.timelineDivider} ${
+            timelineDivider.pending ? styles.timelineDividerPending : ''
+          }`}
+        >
+          <span
+            className={styles.timelineDividerLabel}
+            title={timelineDivider.title}
+          >
+            {timelineDivider.label}
+          </span>
+        </div>
+        {timelineDivider.warning && (
+          <div className={styles.timelineDividerWarning}>
+            {timelineDivider.warning}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (
+    variant === 'info' &&
+    source === 'model_change' &&
+    !timelineDivider &&
+    parseModelChangeDividerData(data)?.modelId.startsWith('qwen-route:')
+  ) {
+    return null;
+  }
+
   const visionBridgeContent =
     source === 'vision_bridge_notice'
       ? formatVisionBridgeNotice(data, t)
       : undefined;
   const contextCompressionContent =
     source === 'context_compression'
-      ? formatContextCompression(data, t, language)
+      ? formatContextCompressionNotice(data, t, language)
       : undefined;
   const displayContent =
     contextCompressionContent ?? visionBridgeContent ?? content;

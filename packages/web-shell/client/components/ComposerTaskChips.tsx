@@ -1,14 +1,18 @@
 import {
   forwardRef,
+  useCallback,
   useEffect,
+  useId,
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type Dispatch,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
+  type SetStateAction,
 } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -25,10 +29,12 @@ import {
   type LucideIcon,
   PanelRightIcon,
   SquareActivityIcon,
+  SquareIcon,
   SquareStopIcon,
   SquareTerminalIcon,
   WorkflowIcon,
   XCircleIcon,
+  XIcon,
 } from 'lucide-react';
 import type {
   DaemonSessionSubSessionTaskStatus,
@@ -47,10 +53,19 @@ import {
   type ComposerTaskChipGroup,
   type ComposerTaskChipKind,
 } from '../utils/composerTasks';
+import {
+  cancelComposerTask,
+  canStopComposerTask,
+  formatComposerTaskDuration,
+  getComposerTaskTitle,
+  isBackgroundChipTask,
+  requiresStopConfirmation,
+} from './composer/composerTaskHelpers';
 import { formatRuntime } from '../utils/formatRuntime';
 import { PrQuickSignalBadge } from './monitor/PrQuickSignalBadge';
 import {
   buildSubSessionFleetEntries,
+  fleetStatusNotes,
   summarizeSubSessionFleet,
   type SubSessionFleetBucket,
   type SubSessionFleetEntry,
@@ -69,11 +84,23 @@ export interface ComposerSubSessionFleetProps {
   ) => Promise<void> | void;
   cancellingSubSessionIds?: ReadonlySet<string>;
   onOpenPanel?: () => void;
+  onAcknowledge?: (tasks: readonly DaemonSessionSubSessionTaskStatus[]) => void;
 }
 
 export interface ComposerTaskChipsHandle {
   /** Focus the first chip; false when there is none to focus. */
   focus(): boolean;
+}
+
+export function useCancelComposerTask(
+  actions: Parameters<typeof cancelComposerTask>[0],
+  setTasksRefresh: Dispatch<SetStateAction<number>>,
+): (task: ComposerChipTask) => Promise<void> {
+  return useCallback(
+    (task: ComposerChipTask) =>
+      cancelComposerTask(actions, task, () => setTasksRefresh((v) => v + 1)),
+    [actions, setTasksRefresh],
+  );
 }
 
 export interface ComposerTaskChipsProps {
@@ -99,6 +126,10 @@ export interface ComposerTaskChipsProps {
   isTaskOpen?: (task: ComposerChipTask) => boolean;
   /** Ask the model to explain the task as a side question, without opening it. */
   onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
+  /** Stop or abandon a running/paused task directly from the chip or list row. */
+  onCancelTask?: (task: ComposerChipTask) => Promise<void> | void;
+  /** True when the main chat prompt is idle and only background work remains. */
+  mainPromptIdle?: boolean;
   /** Hand focus back to the composer, optionally with a typed character. */
   onReturnToInput?: (text?: string) => void;
   /** Count of active in-memory session-scoped cron jobs and pending wakeups. */
@@ -146,32 +177,8 @@ function kindIcon(kind: ComposerTaskChipKind): ReactNode | undefined {
   }
 }
 
-function shellTaskLabel(
-  task: Extract<ComposerChipTask, { kind: 'shell' }>,
-): string {
-  return (
-    task.label.trim() ||
-    task.description.trim() ||
-    task.command.trim() ||
-    task.id
-  );
-}
-
 function taskLabel(task: ComposerChipTask): string {
-  switch (task.kind) {
-    case 'shell':
-      return shellTaskLabel(task);
-    case 'monitor':
-      return task.description;
-    case 'session':
-      return task.daemonLink
-        ? `${task.daemonLink} · ${task.label}`
-        : task.label;
-    case 'agent':
-    case 'remote-run':
-    case 'workflow':
-      return task.label;
-  }
+  return sanitizeControlChars(getComposerTaskTitle(task));
 }
 
 /** Only the session's own background tasks can be explained. */
@@ -213,7 +220,12 @@ function ShellChipLabel({
     <>
       <span className="sr-only">{count}: </span>
       <bdi className={styles.chipLabel}>{name}</bdi>
-      <bdi className={styles.elapsed}> · {formatRuntime(liveRuntimeMs)}</bdi>
+      <bdi className={styles.elapsed}>
+        {' · '}
+        <span data-testid="composer-task-duration">
+          {formatRuntime(liveRuntimeMs)}
+        </span>
+      </bdi>
     </>
   );
 }
@@ -241,6 +253,8 @@ function TaskStatus({ task, now }: { task: ComposerChipTask; now: number }) {
 
 function FleetBucketIcon({ bucket }: { bucket: SubSessionFleetBucket }) {
   switch (bucket) {
+    case 'unknown':
+    case 'interrupted':
     case 'waiting':
       return (
         <span className={`${styles.rowIcon} ${styles.fleetRowIconWaiting}`}>
@@ -282,6 +296,16 @@ function FleetEntryStatus({
   now: number;
 }) {
   const { t } = useI18n();
+  if (
+    entry.task.status === 'running' &&
+    entry.task.trackingStatus === 'lost-contact'
+  ) {
+    return (
+      <span className={styles.waitingTag}>
+        {t('sessionsOverview.subSessions.tracking.lostContact')}
+      </span>
+    );
+  }
   switch (entry.bucket) {
     case 'waiting':
       return (
@@ -291,6 +315,18 @@ function FleetEntryStatus({
       const ms = Math.max(entry.task.runtimeMs, now - entry.task.startTime);
       return <span className={styles.elapsed}>{formatRuntime(ms)}</span>;
     }
+    case 'unknown':
+      return (
+        <span className={styles.waitingTag}>
+          {t('subSessionFleet.unknown')}
+        </span>
+      );
+    case 'interrupted':
+      return (
+        <span className={styles.waitingTag}>
+          {t('restartRecovery.interrupted')}
+        </span>
+      );
     case 'failed':
       return <span className={styles.failedTag}>{t('tasks.failed')}</span>;
     case 'completed':
@@ -320,6 +356,8 @@ export const ComposerTaskChips = forwardRef<
     onSelectTask,
     isTaskOpen,
     onExplainTask,
+    onCancelTask,
+    mainPromptIdle = false,
     onReturnToInput,
     activeScheduledCount = 0,
     onOpenScheduledTasks,
@@ -329,6 +367,7 @@ export const ComposerTaskChips = forwardRef<
   ref,
 ) {
   const { t, isRtl } = useI18n();
+  const descIdPrefix = useId();
   const fleetEntries = useMemo(
     () =>
       subSessionFleet?.subSessions.length
@@ -347,6 +386,11 @@ export const ComposerTaskChips = forwardRef<
     () => summarizeSubSessionFleet(fleetEntries),
     [fleetEntries],
   );
+  const issues = fleetEntries.filter(
+    ({ bucket }) =>
+      bucket === 'failed' || bucket === 'interrupted' || bucket === 'unknown',
+  );
+  const acknowledge = subSessionFleet?.onAcknowledge;
   const fleetActive = Boolean(
     subSessionFleet && fleetSummary.shouldShowFleetChip,
   );
@@ -368,6 +412,28 @@ export const ComposerTaskChips = forwardRef<
     return next;
   }, [baseGroups, fleetActive]);
   const [openKind, setOpenKind] = useState<ComposerTaskChipKind | null>(null);
+  const [confirmingStopKey, setConfirmingStopKey] = useState<string | null>(
+    null,
+  );
+  const [stoppingKeys, setStoppingKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [stopError, setStopError] = useState<{
+    key: string;
+    message: string;
+  } | null>(null);
+  const confirmSurfaceRef = useRef<'chip' | 'row' | null>(null);
+  const pendingStopFocusRef = useRef<{
+    surface: 'chip' | 'row';
+    key: string;
+  } | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   useEffect(() => {
     setOpenKind(null);
   }, [sessionKey]);
@@ -395,18 +461,26 @@ export const ComposerTaskChips = forwardRef<
     null,
   );
   const pointerDownInsideRef = useRef(false);
+  const hasSingleRunningLocal = groups.some(
+    (group) =>
+      group.tasks.length === 1 &&
+      isChildTask(group.tasks[0]) &&
+      isMoving(group.tasks[0]) &&
+      !isWaiting(group.tasks[0]),
+  );
   const now = useSharedNow(
-    Boolean(
-      openGroup &&
-        (openGroup.kind === 'session' && fleetActive
-          ? fleetEntries.some((entry) => entry.bucket === 'running')
-          : openGroup.tasks.some(
-              (task) =>
-                task.kind !== 'remote-run' &&
-                isMoving(task) &&
-                !isWaiting(task),
-            )),
-    ),
+    hasSingleRunningLocal ||
+      Boolean(
+        openGroup &&
+          (openGroup.kind === 'session' && fleetActive
+            ? fleetEntries.some((entry) => entry.bucket === 'running')
+            : openGroup.tasks.some(
+                (task) =>
+                  task.kind !== 'remote-run' &&
+                  isMoving(task) &&
+                  !isWaiting(task),
+              )),
+      ),
   );
 
   useImperativeHandle(
@@ -450,6 +524,80 @@ export const ComposerTaskChips = forwardRef<
   }, [openGroup, openKind]);
 
   useEffect(() => {
+    if (!confirmingStopKey) return;
+    const surface = confirmSurfaceRef.current;
+    const group = groups.find((candidate) =>
+      candidate.tasks.some(
+        (task) => `${task.kind}:${task.id}` === confirmingStopKey,
+      ),
+    );
+    const task = group?.tasks.find(
+      (candidate) => `${candidate.kind}:${candidate.id}` === confirmingStopKey,
+    );
+    const renderable =
+      Boolean(group && task && canStopComposerTask(task)) &&
+      (surface === 'row'
+        ? Boolean(group && group.tasks.length > 1 && openKind === group.kind)
+        : Boolean(group && group.tasks.length === 1));
+    if (!renderable) {
+      confirmSurfaceRef.current = null;
+      pendingStopFocusRef.current = null;
+      setConfirmingStopKey(null);
+    }
+  }, [confirmingStopKey, groups, openKind]);
+
+  const prevConfirmingStopKeyRef = useRef<string | null>(null);
+
+  useLayoutEffect(() => {
+    const prevConfirming = prevConfirmingStopKeyRef.current;
+    prevConfirmingStopKeyRef.current = confirmingStopKey;
+    if (confirmingStopKey) {
+      if (prevConfirming === confirmingStopKey) return;
+      const cancelButton =
+        rootRef.current?.querySelector<HTMLButtonElement>(
+          '[data-testid="composer-task-cancel-confirm"]',
+        ) ??
+        listRef.current?.querySelector<HTMLButtonElement>(
+          '[data-testid="composer-task-cancel-confirm"]',
+        );
+      cancelButton?.focus({ preventScroll: true });
+      return;
+    }
+    const pending = pendingStopFocusRef.current;
+    if (!pending) return;
+    pendingStopFocusRef.current = null;
+    const scope = pending.surface === 'row' ? listRef.current : rootRef.current;
+    if (!scope) return;
+    const target = Array.from(
+      scope.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="composer-task-stop"]',
+      ),
+    ).find(
+      (button) =>
+        button.getAttribute('data-stop-surface') === pending.surface &&
+        button.getAttribute('data-stop-task-key') === pending.key,
+    );
+    if (target && !target.disabled) {
+      target.focus({ preventScroll: true });
+      return;
+    }
+    const owningKind = pending.key.split(':')[0] as ComposerTaskChipKind;
+    chipRefs.current.get(owningKind)?.focus({ preventScroll: true });
+  }, [confirmingStopKey, stoppingKeys]);
+
+  useEffect(() => {
+    if (!stopError) return;
+    const taskStillStoppable = groups.some((group) =>
+      group.tasks.some(
+        (task) =>
+          `${task.kind}:${task.id}` === stopError.key &&
+          canStopComposerTask(task),
+      ),
+    );
+    if (!taskStillStoppable) setStopError(null);
+  }, [groups, stopError]);
+
+  useEffect(() => {
     if (openKind) {
       const target =
         listRef.current?.querySelector<HTMLButtonElement>(
@@ -464,12 +612,11 @@ export const ComposerTaskChips = forwardRef<
     if (!focused || focused.element.isConnected) return;
     focusedElementRef.current = null;
     if (!isFocusUnclaimed(focused.root)) return;
-    // A chip "?" unmounts when its group grows; reclaim focus to the owning
-    // group's chip, not to whichever group happens to sort first — and not
-    // to a different group whose list happens to be open. Row "?" buttons
-    // carry no kind attribute, so openKind stays as their fallback.
+    // A chip "?" or stop button unmounts when its group grows; reclaim focus
+    // to the owning group's chip, not to whichever group happens to sort first.
     const focusedKind =
       focused.element.getAttribute('data-explain-kind') ??
+      focused.element.getAttribute('data-stop-kind') ??
       focused.element.getAttribute('data-kind');
     const chip =
       (focusedKind &&
@@ -478,18 +625,19 @@ export const ComposerTaskChips = forwardRef<
       (firstKind && chipRefs.current.get(firstKind));
     if (chip) chip.focus({ preventScroll: true });
     else onReturnToInput?.();
-  }, [kinds, firstKind, openKind, onReturnToInput]);
+  }, [fleetEntries, kinds, firstKind, openKind, onReturnToInput]);
 
   const listOpen = Boolean(openGroup);
+  const dismissibleOpen = listOpen || confirmingStopKey !== null;
   const containsNode = (node: Node | null): boolean =>
     Boolean(
       node &&
         (rootRef.current?.contains(node) || listRef.current?.contains(node)),
     );
 
-  // The list closes on a click anywhere outside the chip row.
+  // The list and any inline stop confirmation close on a click anywhere outside.
   useEffect(() => {
-    if (!listOpen) return;
+    if (!dismissibleOpen) return;
     const closeOnOutsidePointerDown = (event: PointerEvent) => {
       const path = event.composedPath();
       if (
@@ -500,7 +648,10 @@ export const ComposerTaskChips = forwardRef<
       }
       pointerDownInsideRef.current = false;
       focusedElementRef.current = null;
+      confirmSurfaceRef.current = null;
+      pendingStopFocusRef.current = null;
       setOpenKind(null);
+      setConfirmingStopKey(null);
     };
     const clearInsidePointerDown = () => {
       if (!pointerDownInsideRef.current) return;
@@ -509,12 +660,18 @@ export const ComposerTaskChips = forwardRef<
         getShadowAwareActiveElement(rootRef.current) ?? document.activeElement;
       if (containsNode(activeElement)) return;
       focusedElementRef.current = null;
+      confirmSurfaceRef.current = null;
+      pendingStopFocusRef.current = null;
       setOpenKind(null);
+      setConfirmingStopKey(null);
     };
     const closeOnWindowBlur = () => {
       pointerDownInsideRef.current = false;
       focusedElementRef.current = null;
+      confirmSurfaceRef.current = null;
+      pendingStopFocusRef.current = null;
       setOpenKind(null);
+      setConfirmingStopKey(null);
     };
     document.addEventListener('pointerdown', closeOnOutsidePointerDown);
     document.addEventListener('pointerup', clearInsidePointerDown, true);
@@ -531,7 +688,7 @@ export const ComposerTaskChips = forwardRef<
       );
       window.removeEventListener('blur', closeOnWindowBlur);
     };
-  }, [listOpen]);
+  }, [dismissibleOpen]);
 
   if (!firstKind) return null;
 
@@ -549,6 +706,12 @@ export const ComposerTaskChips = forwardRef<
     }
   };
 
+  const cancelStopConfirmation = (surface: 'chip' | 'row', key: string) => {
+    confirmSurfaceRef.current = null;
+    pendingStopFocusRef.current = { surface, key };
+    setConfirmingStopKey(null);
+  };
+
   const openFleetTask = (task: DaemonSessionSubSessionTaskStatus) => {
     chipRefs.current.get('session')?.focus({ preventScroll: true });
     setOpenKind(null);
@@ -563,10 +726,159 @@ export const ComposerTaskChips = forwardRef<
     if (event.key !== 'Escape') return;
     event.preventDefault();
     event.stopPropagation();
+    if (confirmingStopKey && confirmSurfaceRef.current === 'row') {
+      cancelStopConfirmation('row', confirmingStopKey);
+      return;
+    }
     setOpenKind(null);
     if (openGroup) {
       chipRefs.current.get(openGroup.kind)?.focus({ preventScroll: true });
     }
+  };
+
+  const invokeStopTask = (task: ComposerChipTask, surface: 'chip' | 'row') => {
+    if (!onCancelTask || !canStopComposerTask(task)) return;
+    const key = `${task.kind}:${task.id}`;
+    if (stoppingKeys.has(key)) return;
+    confirmSurfaceRef.current = null;
+    pendingStopFocusRef.current = { surface, key };
+    setConfirmingStopKey(null);
+    setStopError(null);
+    setStoppingKeys((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+    void Promise.resolve()
+      .then(() => onCancelTask(task))
+      .catch((error: unknown) => {
+        if (!mountedRef.current) return;
+        const explicitCode =
+          error instanceof Error
+            ? typeof (error as Error & { code?: unknown }).code === 'string'
+              ? (error as Error & { code: string }).code.trim()
+              : ''
+            : '';
+        const code =
+          explicitCode || (error instanceof Error ? error.message : '');
+        if (code === 'not_running' || code === 'not_found') {
+          setStopError(null);
+          return;
+        }
+        const knownRefusal =
+          code === 'disabled' ||
+          code === 'not_session_scoped' ||
+          code === 'ambiguous';
+        setStopError({
+          key,
+          message: knownRefusal
+            ? t('bgStatus.composer.stopFailed')
+            : error instanceof Error && error.message
+              ? sanitizeControlChars(error.message)
+              : t('bgStatus.composer.stopFailed'),
+        });
+      })
+      .finally(() => {
+        if (!mountedRef.current) return;
+        setStoppingKeys((prev) => {
+          if (!prev.has(key)) return prev;
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
+      });
+  };
+
+  const stopControls = (
+    task: ComposerChipTask,
+    surface: 'chip' | 'row',
+    onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void,
+    stopKind?: ComposerTaskChipKind,
+  ) => {
+    if (!onCancelTask || !canStopComposerTask(task)) return null;
+    const key = `${task.kind}:${task.id}`;
+    const label = explainDisplayLabel(taskLabel(task));
+    const isStopping = stoppingKeys.has(key);
+    if (confirmingStopKey === key && confirmSurfaceRef.current === surface) {
+      return (
+        <span
+          className={styles.confirmGroup}
+          data-testid="composer-task-stop-confirm-group"
+        >
+          <button
+            type="button"
+            className={
+              surface === 'chip'
+                ? styles.chipConfirmStop
+                : styles.rowConfirmStop
+            }
+            data-testid="composer-task-confirm-stop"
+            data-stop-kind={stopKind}
+            data-stop-surface={surface}
+            disabled={isStopping}
+            title={t('tasks.action.confirmHint')}
+            onClick={() => invokeStopTask(task, surface)}
+            onKeyDown={onKeyDown}
+          >
+            {isStopping
+              ? t('bgStatus.composer.stopping')
+              : t('tasks.action.confirmStop')}
+          </button>
+          <button
+            type="button"
+            className={
+              surface === 'chip'
+                ? `${styles.stopButton} ${styles.chipStop}`
+                : `${styles.stopButton} ${styles.rowStop}`
+            }
+            data-testid="composer-task-cancel-confirm"
+            data-stop-kind={stopKind}
+            data-stop-surface={surface}
+            aria-label={t('bgStatus.composer.cancelConfirmAria')}
+            title={t('bgStatus.composer.cancelConfirmAria')}
+            onClick={() => cancelStopConfirmation(surface, key)}
+            onKeyDown={onKeyDown}
+          >
+            <XIcon aria-hidden="true" />
+          </button>
+        </span>
+      );
+    }
+    return (
+      <button
+        type="button"
+        className={
+          surface === 'chip'
+            ? `${styles.stopButton} ${styles.chipStop}`
+            : `${styles.stopButton} ${styles.rowStop}`
+        }
+        data-testid="composer-task-stop"
+        data-stop-kind={stopKind}
+        data-stop-surface={surface}
+        data-stop-task-key={key}
+        disabled={isStopping}
+        aria-label={
+          isStopping
+            ? t('bgStatus.composer.stopping')
+            : t('bgStatus.composer.stopAria', { label })
+        }
+        title={
+          isStopping ? t('bgStatus.composer.stopping') : t('tasks.action.stop')
+        }
+        onClick={() => {
+          if (requiresStopConfirmation(task)) {
+            confirmSurfaceRef.current = surface;
+            pendingStopFocusRef.current = null;
+            setConfirmingStopKey(key);
+            return;
+          }
+          invokeStopTask(task, surface);
+        }}
+        onKeyDown={onKeyDown}
+      >
+        <SquareIcon fill="currentColor" aria-hidden="true" />
+      </button>
+    );
   };
 
   const explainButton = (
@@ -625,6 +937,13 @@ export const ComposerTaskChips = forwardRef<
       focusChipAt(index + step);
       return;
     }
+    if (event.key === 'Escape' && confirmingStopKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      const surface = confirmSurfaceRef.current ?? 'chip';
+      cancelStopConfirmation(surface, confirmingStopKey);
+      return;
+    }
     if (event.key === 'Escape' && openGroup) {
       event.preventDefault();
       event.stopPropagation();
@@ -679,6 +998,8 @@ export const ComposerTaskChips = forwardRef<
         })}`
       : '';
 
+  const fleetNotes = fleetStatusNotes(fleetSummary, t);
+  const notesSuffix = fleetNotes ? ` · ${fleetNotes}` : '';
   const groupLabel = (group: ComposerTaskChipGroup) => {
     if (group.kind === 'session' && fleetActive) {
       const remoteWaiting = countRemoteWaiting(group);
@@ -703,6 +1024,8 @@ export const ComposerTaskChips = forwardRef<
           completed,
           total,
         });
+      } else if (failed === 0) {
+        label = t('subSessionFleet.chip.title', { completed, total });
       } else {
         label = t('subSessionFleet.chip.failed', {
           failed,
@@ -710,7 +1033,7 @@ export const ComposerTaskChips = forwardRef<
           total,
         });
       }
-      return `${label}${remoteWaitingSuffix(remoteWaiting)}`;
+      return `${label}${notesSuffix}${remoteWaitingSuffix(remoteWaiting)}`;
     }
     const waiting = group.tasks.filter(isWaiting).length;
     if (waiting > 0) return t('tasks.pill.sessionWaiting', { count: waiting });
@@ -761,7 +1084,7 @@ export const ComposerTaskChips = forwardRef<
           ? `${t('subSessionFleet.chip.title', {
               completed: fleetSummary.completed,
               total: fleetSummary.total,
-            })}${remoteWaitingSuffix(remoteWaitingInOpenGroup)}`
+            })}${notesSuffix}${remoteWaitingSuffix(remoteWaitingInOpenGroup)}`
           : groupLabel(openGroup)
       }
       // Keep Escape-handling ancestor queries working when the list portals out
@@ -805,6 +1128,19 @@ export const ComposerTaskChips = forwardRef<
                     })}
                   </span>
                 )}
+                {fleetNotes && (
+                  <span className={styles.fleetCountWaiting}>{fleetNotes}</span>
+                )}
+                {acknowledge && issues.length > 1 && (
+                  <button
+                    type="button"
+                    className={styles.fleetPanelButton}
+                    onKeyDown={handleListKeyDown}
+                    onClick={() => acknowledge(issues.map(({ task }) => task))}
+                  >
+                    {t('subSessionFleet.ackAll')}
+                  </button>
+                )}
                 {remoteWaitingInOpenGroup > 0 && (
                   <span className={styles.fleetCountWaiting}>
                     {t('subSessionFleet.chip.remoteWaiting', {
@@ -841,7 +1177,7 @@ export const ComposerTaskChips = forwardRef<
               waiting: fleetSummary.waiting,
               failed: fleetSummary.failed,
               total: fleetSummary.total,
-            })}${remoteWaitingSuffix(remoteWaitingInOpenGroup)}`}
+            })}${notesSuffix}${remoteWaitingSuffix(remoteWaitingInOpenGroup)}`}
             className={styles.fleetProgress}
           >
             {fleetSummary.completed > 0 && (
@@ -865,6 +1201,14 @@ export const ComposerTaskChips = forwardRef<
                 className={styles.fleetProgressWaiting}
                 style={{
                   width: `${(fleetSummary.waiting / fleetTotalSafe) * 100}%`,
+                }}
+              />
+            )}
+            {fleetSummary.interrupted + fleetSummary.unknown > 0 && (
+              <span
+                className={styles.fleetProgressWaiting}
+                style={{
+                  width: `${((fleetSummary.interrupted + fleetSummary.unknown) / fleetTotalSafe) * 100}%`,
                 }}
               />
             )}
@@ -896,12 +1240,20 @@ export const ComposerTaskChips = forwardRef<
                   onClick={() => openFleetTask(entry.task)}
                   onKeyDown={handleListKeyDown}
                 >
-                  <FleetBucketIcon bucket={entry.bucket} />
-                  <span className={styles.rowLabel} title={entry.displayLabel}>
-                    {entry.displayLabel}
+                  <span className={styles.fleetRowPrimary}>
+                    <FleetBucketIcon bucket={entry.bucket} />
+                    <span
+                      className={styles.rowLabel}
+                      title={entry.displayLabel}
+                    >
+                      {entry.displayLabel}
+                    </span>
                   </span>
                   {entry.location && (
-                    <span className={styles.fleetLocation}>
+                    <span
+                      className={styles.fleetLocation}
+                      title={entry.location}
+                    >
                       {entry.location}
                     </span>
                   )}
@@ -912,6 +1264,26 @@ export const ComposerTaskChips = forwardRef<
                     <PrQuickSignalBadge signal={entry.prSignal} />
                   </span>
                 )}
+                {acknowledge && issues.includes(entry) && (
+                  <button
+                    type="button"
+                    className={styles.fleetPanelButton}
+                    aria-label={[
+                      t('subSessionFleet.ack'),
+                      entry.displayLabel,
+                      entry.location,
+                      ...(entry.displayLabel.includes(entry.task.id)
+                        ? []
+                        : [entry.task.id]),
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                    onKeyDown={handleListKeyDown}
+                    onClick={() => acknowledge([entry.task])}
+                  >
+                    {t('subSessionFleet.ack')}
+                  </button>
+                )}
                 {entry.canCancel && subSessionFleet?.onCancelSubSession && (
                   <button
                     type="button"
@@ -919,7 +1291,15 @@ export const ComposerTaskChips = forwardRef<
                     data-testid="composer-fleet-stop"
                     aria-disabled={cancelling || undefined}
                     aria-label={t('subSessionFleet.stopAction', {
-                      name: entry.displayLabel,
+                      name: [
+                        entry.displayLabel,
+                        entry.location,
+                        ...(entry.displayLabel.includes(entry.task.id)
+                          ? []
+                          : [entry.task.id]),
+                      ]
+                        .filter(Boolean)
+                        .join(' · '),
                     })}
                     onClick={() => {
                       if (cancelling) return;
@@ -999,6 +1379,7 @@ export const ComposerTaskChips = forwardRef<
                   `${styles.explainButton} ${styles.rowExplain}`,
                   handleListKeyDown,
                 )}
+              {stopControls(task, 'row', handleListKeyDown)}
             </div>
           ))}
         </>
@@ -1029,6 +1410,7 @@ export const ComposerTaskChips = forwardRef<
       }}
       onBlur={(event) => {
         if (
+          pendingStopFocusRef.current ||
           (pointerDownInsideRef.current &&
             !(event.relatedTarget instanceof Node)) ||
           (event.relatedTarget instanceof Node &&
@@ -1037,7 +1419,10 @@ export const ComposerTaskChips = forwardRef<
           return;
         }
         focusedElementRef.current = null;
+        confirmSurfaceRef.current = null;
+        pendingStopFocusRef.current = null;
         setOpenKind(null);
+        setConfirmingStopKey(null);
       }}
     >
       {listNode &&
@@ -1077,15 +1462,56 @@ export const ComposerTaskChips = forwardRef<
           const failedOnly = isFleetChip && !waiting && fleetSummary.failed > 0;
           const multiple = isExpandableGroup(group);
           const single = multiple ? undefined : group.tasks[0];
+          const isSingleLocal = Boolean(
+            single && isChildTask(single) && !waiting,
+          );
+          const isSingleBackground = Boolean(
+            isSingleLocal && single && isBackgroundChipTask(single),
+          );
+          const singleSummary = single ? taskLabel(single) : undefined;
+          const singleDuration =
+            single && isSingleLocal
+              ? formatComposerTaskDuration(single, now)
+              : undefined;
+          const backgroundIdleSingle = Boolean(
+            isSingleBackground && mainPromptIdle && single && isMoving(single),
+          );
+          const srName =
+            isSingleLocal && singleSummary
+              ? [t(LABEL_KEYS[group.kind][0], { count: 1 }), singleSummary]
+                  .filter(Boolean)
+                  .join(' · ')
+              : undefined;
+          const srDetail =
+            isSingleLocal && singleSummary
+              ? [
+                  singleDuration,
+                  backgroundIdleSingle
+                    ? t('bgStatus.composer.backgroundIdleAria')
+                    : undefined,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : undefined;
+          const descId =
+            isSingleLocal && srDetail
+              ? `${descIdPrefix}-${group.kind}`
+              : undefined;
           const chip = (
             <button
               ref={chipRef(group.kind)}
               type="button"
-              className={styles.chip}
+              className={
+                isSingleLocal
+                  ? `${styles.chip} ${styles.chipRich}`
+                  : styles.chip
+              }
               data-kind={group.kind}
               data-fleet={isFleetChip ? 'true' : undefined}
               data-waiting={waiting ? '' : undefined}
+              data-background-idle={backgroundIdleSingle ? 'true' : undefined}
               data-failed={failedOnly ? '' : undefined}
+              data-warning={isFleetChip && fleetNotes ? '' : undefined}
               aria-expanded={
                 multiple
                   ? openGroup === group
@@ -1094,6 +1520,8 @@ export const ComposerTaskChips = forwardRef<
                     : undefined
               }
               aria-haspopup={multiple ? 'true' : undefined}
+              aria-label={srName}
+              aria-describedby={descId}
               title={
                 isFleetChip
                   ? `${t('subSessionFleet.progressLabel', {
@@ -1102,10 +1530,10 @@ export const ComposerTaskChips = forwardRef<
                       waiting: fleetSummary.waiting,
                       failed: fleetSummary.failed,
                       total: fleetSummary.total,
-                    })}${remoteWaitingSuffix(countRemoteWaiting(group))}`
+                    })}${notesSuffix}${remoteWaitingSuffix(countRemoteWaiting(group))}`
                   : single?.kind === 'remote-run'
-                    ? `${single.label} · ${t(REMOTE_STATUS_KEYS[single.status])}`
-                    : single && (taskLabel(single) || undefined)
+                    ? `${sanitizeControlChars(single.label)} · ${t(REMOTE_STATUS_KEYS[single.status])}`
+                    : single && (singleSummary || undefined)
               }
               onMouseDown={(event) => {
                 if (openGroup) event.preventDefault();
@@ -1116,6 +1544,8 @@ export const ComposerTaskChips = forwardRef<
               <span className={styles.state} aria-hidden="true">
                 {waiting ? (
                   <CircleAlertIcon />
+                ) : moving && isSingleLocal && kindIcon(group.kind) ? (
+                  kindIcon(group.kind)
                 ) : moving ? (
                   <LoaderCircleIcon className={styles.spinning} />
                 ) : failedOnly ? (
@@ -1128,12 +1558,51 @@ export const ComposerTaskChips = forwardRef<
                   <CirclePauseIcon />
                 )}
               </span>
-              {single?.kind === 'shell' && single.status === 'running' ? (
-                <ShellChipLabel
-                  task={single}
-                  receivedAt={taskSnapshotAt}
-                  count={groupLabel(group)}
-                />
+              {isSingleLocal && singleSummary ? (
+                <>
+                  {isSingleBackground && (
+                    <>
+                      <span
+                        className={
+                          backgroundIdleSingle
+                            ? `${styles.bgIdleTag} ${styles.bgIdleTagHighlighted}`
+                            : styles.bgIdleTag
+                        }
+                        data-testid="composer-task-bg-idle-tag"
+                        data-idle={backgroundIdleSingle ? 'true' : 'false'}
+                      >
+                        {t('bgStatus.composer.backgroundIdleTag')}
+                      </span>{' '}
+                    </>
+                  )}
+                  {single?.kind === 'shell' ? (
+                    single.status === 'running' ? (
+                      <ShellChipLabel
+                        task={single}
+                        receivedAt={taskSnapshotAt}
+                        count={groupLabel(group)}
+                      />
+                    ) : (
+                      <span className={styles.chipLabel}>
+                        {groupLabel(group)}
+                      </span>
+                    )
+                  ) : (
+                    <>
+                      <span className={styles.chipLabel} dir="auto">
+                        {singleSummary}
+                      </span>
+                      {singleDuration && (
+                        <span
+                          className={styles.elapsed}
+                          data-testid="composer-task-duration"
+                        >
+                          {singleDuration}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </>
               ) : (
                 <span className={styles.chipLabel}>{groupLabel(group)}</span>
               )}
@@ -1145,6 +1614,11 @@ export const ComposerTaskChips = forwardRef<
           return (
             <span key={group.kind} className={styles.chipWrap}>
               {chip}
+              {descId && srDetail && (
+                <span id={descId} className="sr-only">
+                  {srDetail}
+                </span>
+              )}
               {!multiple &&
                 single &&
                 onExplainTask &&
@@ -1152,6 +1626,14 @@ export const ComposerTaskChips = forwardRef<
                 explainButton(
                   single,
                   `${styles.explainButton} ${styles.chipExplain}`,
+                  (event) => handleChipExplainKeyDown(event, group.kind, index),
+                  group.kind,
+                )}
+              {!multiple &&
+                single &&
+                stopControls(
+                  single,
+                  'chip',
                   (event) => handleChipExplainKeyDown(event, group.kind, index),
                   group.kind,
                 )}
@@ -1213,6 +1695,15 @@ export const ComposerTaskChips = forwardRef<
           </div>
         )}
       </div>
+      {stopError && (
+        <div
+          className={styles.stopError}
+          role="alert"
+          data-testid="composer-task-stop-error"
+        >
+          {stopError.message}
+        </div>
+      )}
       {intents?.dismiss}
     </div>
   );

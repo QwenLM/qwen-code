@@ -15,8 +15,8 @@
  * the next turn (which lost state across resume).
  *
  * Covers:
- *   - file restoration         (collectRecentReadFileCandidates → post_compact_restored_files)
- *   - plan file reference      (createPlanAttachmentIfNeeded)
+ *   - file restoration         (most recently modified session files)
+ *   - approved plan path       (when missing from the new summary)
  *   - invoked skills           (createSkillAttachmentIfNeeded, MRU-sorted)
  *   - plan_mode instructions   (when currently in plan mode)
  *   - agent listing delta      (reset + re-announce full list as isInitial=true)
@@ -30,7 +30,6 @@
 
 import {
   restoreToolFileReadState,
-  readFileStateFromResult,
   readOutputReplacementPath,
 } from '../attachments/transcript-state.js';
 import * as fs from 'node:fs/promises';
@@ -39,11 +38,12 @@ import {
   type AttachmentMessage,
   type AttachmentToolUseContext,
   type AttachmentExternalContext,
+  isToolDeclaredForAttachment,
   PostCompactRestoredFilesAttachment,
+  PlanFileReferenceAttachment,
   PlanModeAttachment,
 } from '../attachments/types.js';
 import {
-  createPlanAttachmentIfNeeded,
   createSkillAttachmentIfNeeded,
   getAvailableAgentTypeNames,
   getAgentListingDeltaAttachments,
@@ -53,18 +53,17 @@ import {
   resetLazyMcpReminderState,
   getLazyMcpReminderAttachments,
   getSkillListingAttachments,
-  getSkillListingConfig,
+  getSkillListingConfigFor,
   resetSkillListingState,
   createAttachmentMessage,
   type InvokedSkillRecord,
 } from '../attachments/index.js';
 import { extractTodosFromHistory } from '../attachments/generators/todo-generators.js';
+import { getPostCompactLanguageAttachments } from '../attachments/generators/language-generators.js';
 import { getBackgroundTaskStatusAttachments } from '../attachments/generators/task-generators.js';
 import { seedStartupStaticMemoryFileReadState } from '../attachments/startup-memory-read-state.js';
-import {
-  estimateTextTokens,
-  limitTextToTokenBudget,
-} from '../utils/tokenCalculation.js';
+import { getInboundUploadDir } from '../messaging/peer-files.js';
+import { mapWithConcurrency } from '../utils/generators.js';
 import {
   POST_COMPACT_MAX_FILES,
   selectFilesWithinBudget,
@@ -79,10 +78,7 @@ import type {
   AssistantMessage,
   ContentBlockParam,
 } from '../protocol/transcript/message.js';
-import type {
-  ContentBlock,
-  ToolResultBlockParam,
-} from '../protocol/transcript/message.js';
+import type { ContentBlock } from '../protocol/transcript/message.js';
 import * as path from 'node:path';
 import { getContentBlocks, isToolUseBlock } from './message-types.js';
 import { pathPermissionContextOf } from '../attachments/path-permission.js';
@@ -90,9 +86,14 @@ import { restoreAttachment } from '../attachments/transcript-conversion.js';
 import { isFileReadDenied } from '../tools/filesystem-permissions/filesystem.js';
 import { ReadFileTool } from '../tools/read-file.js';
 import { ToolErrorType } from '../tools/tool-error.js';
-import { isFileReadResult } from '../tools/tools.js';
-import { createToolFileStateCache } from '../utils/fileStateCache.js';
 import { partListUnionToContent } from '../tools/tool-use-result-builder.js';
+import { isFileReadResult } from '../tools/tools.js';
+import {
+  createToolFileStateCache,
+  snapshotFileModificationTimes,
+} from '../utils/fileStateCache.js';
+import { TOOL_OUTPUTS_DIR } from '../utils/fileUtils.js';
+import { isSubpath } from '../utils/paths.js';
 
 // ============================================================================
 // File restore utilities
@@ -104,6 +105,12 @@ export { selectFilesWithinBudget };
 
 export type FileRestoreCandidate =
   PostCompactRestoredFilesAttachment['files'][number];
+
+type FileRestorePath = {
+  filePath: string;
+  mtime: number;
+  referenceOnly: boolean;
+};
 
 function isString(value: unknown): value is string {
   return typeof value === 'string';
@@ -129,21 +136,6 @@ function assistantContentBlocks(msg: AssistantMessage): ContentBlock[] {
   return Array.isArray(content) ? content : [];
 }
 
-function extractToolResultText(
-  content: ToolResultBlockParam['content'] | undefined,
-): string {
-  if (content === undefined) return '';
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .filter(
-      (p): p is { type: 'text'; text: string } =>
-        isRecord(p) && p['type'] === 'text' && isString(p['text']),
-    )
-    .map((p) => p.text)
-    .join('\n');
-}
-
 function extractMessageText(msg: Message): string {
   if (msg.type === 'assistant') {
     return assistantContentBlocks(msg)
@@ -158,20 +150,6 @@ function extractMessageText(msg: Message): string {
       .join('\n');
   }
   return '';
-}
-
-function truncateToTokenBudget(
-  text: string,
-  maxTokens: number,
-): { text: string; truncated: boolean } {
-  const fitted = limitTextToTokenBudget(text, maxTokens);
-  if (!fitted.truncated) return fitted;
-  const notice = '\n[Truncated for post-compact restore]';
-  const prefix = limitTextToTokenBudget(
-    fitted.text,
-    maxTokens - estimateTextTokens(notice),
-  );
-  return { text: prefix.text + notice, truncated: true };
 }
 
 function extractReadFilePath(input: unknown, targetDir: string): string | null {
@@ -221,42 +199,52 @@ function collectRestoredFilePaths(
 }
 
 /**
- * Walks the message history once and pairs each `read_file` tool_use with its
- * matching tool_result. Matching is id-based (tool_use.id ↔ tool_result.
- * tool_use_id); a small FIFO queue acts as a fallback if ids are absent.
- *
- * `onPair` fires for every successfully matched pair, receiving the resolved
- * absolute file path and the raw tool_result content for text extraction.
+ * Visits paths from successful Read results and file contents delivered by
+ * attachments. Pair legacy calls without IDs in transcript order.
  */
-function walkReadFilePairs(
+function walkPreservedReadPaths(
   history: readonly Message[],
   targetDir: string,
-  onPair: (
-    filePath: string,
-    content: ToolResultBlockParam['content'],
-    readState?: FileRestoreCandidate['readState'],
-  ) => void,
+  onPath: (filePath: string) => void,
 ): void {
-  type ReadCall = {
-    filePath: string;
-    input: Record<string, unknown>;
-    cwd?: string;
-  };
+  type ReadCall = { filePath: string; cwd?: string };
   const calls = new Map<string, ReadCall>();
   const anonymousCalls: ReadCall[] = [];
   for (const msg of history) {
     if (!isMessage(msg)) continue;
-    if (msg.type === 'assistant') {
+    if (msg.type === 'attachment') {
+      const attachment = restoreAttachment(msg.attachment);
+      if (
+        attachment?.type === 'file' &&
+        isString(attachment.filename) &&
+        attachment.filename &&
+        isString(attachment.content)
+      ) {
+        onPath(path.resolve(msg.cwd ?? targetDir, attachment.filename));
+      }
+      if (
+        attachment?.type === 'post_compact_restored_files' &&
+        Array.isArray(attachment.files)
+      ) {
+        for (const file of attachment.files) {
+          if (
+            isRecord(file) &&
+            isString(file.filePath) &&
+            file.filePath &&
+            isString(file.content) &&
+            !file.referenceOnly
+          ) {
+            onPath(path.resolve(msg.cwd ?? targetDir, file.filePath));
+          }
+        }
+      }
+    } else if (msg.type === 'assistant') {
       for (const block of assistantContentBlocks(msg)) {
-        if (
-          block.type !== 'tool_use' ||
-          block.name !== READ_FILE_TOOL_NAME ||
-          !isRecord(block.input)
-        )
+        if (block.type !== 'tool_use' || block.name !== READ_FILE_TOOL_NAME)
           continue;
         const filePath = extractReadFilePath(block.input, msg.cwd ?? targetDir);
         if (filePath) {
-          const call = { filePath, input: block.input, cwd: msg.cwd };
+          const call = { filePath, cwd: msg.cwd };
           if (typeof block.id === 'string' && block.id)
             calls.set(block.id, call);
           else anonymousCalls.push(call);
@@ -274,47 +262,22 @@ function walkReadFilePairs(
           results.length > 1 && Array.isArray(msg.toolUseResult)
             ? msg.toolUseResult[index]
             : msg.toolUseResult;
-        const resultFile =
-          isRecord(payload) && isRecord(payload['file'])
-            ? payload['file']
-            : undefined;
-        const resultPath = resultFile?.['filePath'];
+        const data = isRecord(payload) ? payload : undefined;
+        if (data?.['type'] === 'file_unchanged') continue;
+        const resultFile = data?.['file'];
+        const resultPath = isRecord(resultFile)
+          ? resultFile['filePath']
+          : undefined;
         const replacementPath = readOutputReplacementPath(
           msg,
           index,
           results.length,
         );
-        const filePath =
-          typeof replacementPath === 'string' || typeof resultPath === 'string'
-            ? path.resolve(
-                msg.cwd ?? call.cwd ?? targetDir,
-                replacementPath ?? (resultPath as string),
-              )
-            : call.filePath;
-        const state = readFileStateFromResult(
-          call.input,
-          payload,
-          extractToolResultText(block.content),
-          Date.parse(msg.timestamp),
-          replacementPath !== undefined,
-        );
-        const readState = state
-          ? {
-              timestamp: state.timestamp,
-              offset: state.offset,
-              limit: state.limit,
-              isPartialView: state.isPartialView,
-              contentNotInModelContext: state.contentNotInModelContext,
-            }
-          : undefined;
-        onPair(
-          filePath,
-          state &&
-            !state.isPartialView &&
-            !(isRecord(payload) && payload['type'] === 'notebook')
-            ? state.content
-            : block.content,
-          readState,
+        const actualPath = replacementPath ?? resultPath;
+        onPath(
+          isString(actualPath) && actualPath
+            ? path.resolve(msg.cwd ?? call.cwd ?? targetDir, actualPath)
+            : call.filePath,
         );
       }
     }
@@ -326,67 +289,68 @@ function collectPreservedReadFilePaths(
   targetDir: string,
 ): Set<string> {
   const restoredPaths = collectRestoredFilePaths(history, targetDir);
-  walkReadFilePairs(history, targetDir, (filePath) => {
+  walkPreservedReadPaths(history, targetDir, (filePath) => {
     restoredPaths.add(filePath);
   });
   return restoredPaths;
 }
 
 /**
- * Collect the most recent read file candidates from workingHistory that are
- * NOT in skippedPaths (i.e., not already present in the compressed tail).
- *
- * Returns up to POST_COMPACT_MAX_FILES_TO_RESTORE candidates, sorted by
- * most-recent occurrence (most recently read first).
- *
- * Called from QueryEngine.applyPostCompact after compression; input is the
- * pre-compression runtime Message[] (Anthropic-shaped).
+ * Rank ordinary reads and saved result references separately by observed mtime.
+ * Replayed tool results may only have message times, so check those paths on disk.
  */
-export function collectRecentReadFileCandidates(
-  workingHistory: readonly Message[],
-  targetDir: string,
+async function collectRecentFilePaths(
+  priorFileMtimes: ReadonlyMap<string, number | undefined>,
   skippedPaths: ReadonlySet<string>,
-): FileRestoreCandidate[] {
-  const candidates: Array<{
-    filePath: string;
-    text: string;
-    truncated: boolean;
-    order: number;
-    readState?: FileRestoreCandidate['readState'];
-  }> = [];
-
-  walkReadFilePairs(
-    workingHistory,
-    targetDir,
-    (filePath, content, readState) => {
-      if (skippedPaths.has(filePath)) return;
-      candidates.push({
-        filePath,
-        ...truncateToTokenBudget(
-          extractToolResultText(content),
-          POST_COMPACT_MAX_TOKENS_PER_FILE,
-        ),
-        order: candidates.length,
-        ...(readState ? { readState } : {}),
-      });
+  ctx: AttachmentToolUseContext,
+  config: Config,
+): Promise<FileRestorePath[]> {
+  const pathContext = pathPermissionContextOf(ctx);
+  const projectTempDir = config.storage?.getProjectTempDir();
+  const toolOutputsDir =
+    projectTempDir && path.join(projectTempDir, TOOL_OUTPUTS_DIR);
+  const toolResultsDir = config.getToolResultsDir?.();
+  const sessionId = config.getSessionId?.();
+  const uploadDirs = sessionId
+    ? [getInboundUploadDir(sessionId)]
+    : [];
+  if (projectTempDir && sessionId) {
+    uploadDirs.push(path.join(projectTempDir, 'images', sessionId));
+  }
+  const candidates = await mapWithConcurrency(
+    [...priorFileMtimes].filter(([filePath]) => !skippedPaths.has(filePath)),
+    8,
+    async ([filePath, mtime]) => {
+      if (uploadDirs.some((dir) => isSubpath(dir, filePath))) return undefined;
+      const isToolOutput =
+        !!toolOutputsDir && isSubpath(toolOutputsDir, filePath);
+      if (pathContext && isFileReadDenied(filePath, pathContext, ctx.cwd))
+        return undefined;
+      const referenceOnly =
+        isToolOutput || (!!toolResultsDir && isSubpath(toolResultsDir, filePath));
+      if (mtime !== undefined && !referenceOnly)
+        return { filePath, mtime, referenceOnly };
+      try {
+        const stats = await fs.stat(filePath);
+        return stats.isFile()
+          ? { filePath, mtime: mtime ?? Math.floor(stats.mtimeMs), referenceOnly }
+          : undefined;
+      } catch {
+        return undefined;
+      }
     },
   );
-
-  // Deduplicate by path (keep most recent occurrence)
-  const deduped = new Map<string, (typeof candidates)[0]>();
-  for (const candidate of candidates) {
-    deduped.set(candidate.filePath, candidate);
-  }
-
-  return Array.from(deduped.values())
-    .sort((a, b) => b.order - a.order)
-    .slice(0, POST_COMPACT_MAX_FILES)
-    .map(({ filePath, text: content, truncated, readState }) => ({
-      filePath,
-      content,
-      truncated,
-      ...(readState ? { readState } : {}),
-    }));
+  const ranked = candidates
+    .filter((candidate) => candidate !== undefined)
+    .sort((a, b) => b.mtime - a.mtime);
+  return [
+    ...ranked
+      .filter((file) => !file.referenceOnly)
+      .slice(0, POST_COMPACT_MAX_FILES),
+    ...ranked
+      .filter((file) => file.referenceOnly)
+      .slice(0, POST_COMPACT_MAX_FILES),
+  ];
 }
 
 /**
@@ -401,10 +365,7 @@ export function collectPreservedReadFilePathsFromHistory(
 }
 
 export interface FinalizePostCompactArgs {
-  /**
-   * The history BEFORE compression ran — used to scan for recent Read tool
-   * uses that should be re-injected after compaction.
-   */
+  /** The history before compression, used to recover discarded session state. */
   workingHistory: readonly Message[];
   /**
    * The history AFTER compression — summary (+ optional pending tool_use tail).
@@ -415,6 +376,8 @@ export interface FinalizePostCompactArgs {
   targetDir: string;
   /** Runtime attachment context (mutated: delta-tracker resets). */
   ctx: AttachmentToolUseContext;
+  /** Cached mtimes captured by the automatic compaction caller before reset. */
+  priorFileMtimes?: ReadonlyMap<string, number | undefined>;
   /** External context snapshot (provides agentRegistry + mcpClientManager). */
   externalContext?: AttachmentExternalContext;
   /** Config — for plan path + skill manager + plan-mode state. */
@@ -454,6 +417,8 @@ export async function finalizePostCompact(
     externalContext,
     config,
   } = args;
+  const priorFileMtimes =
+    args.priorFileMtimes ?? snapshotFileModificationTimes(ctx.fileReadState);
 
   // Detect whether the new history ends with an un-resolved tool_use tail.
   // When true, attachment injection must be deferred (can't insert messages
@@ -468,12 +433,19 @@ export async function finalizePostCompact(
   ctx.readFileState?.clear();
   restoreToolFileReadState(ctx.fileReadState, newHistory, targetDir);
 
+  // Post-compact attachments must describe the same tools/model the next request uses.
+  const attachmentContext: AttachmentExternalContext = {
+    ...externalContext,
+    toolRegistry: externalContext?.toolRegistry ?? config.getToolRegistry?.(),
+    effectiveModel: externalContext?.effectiveModel ?? config.getModel?.(),
+  };
+
   const attachmentMessages: AttachmentMessage[] = [];
   try {
     for (const att of getBackgroundTaskStatusAttachments(
       config,
       ctx,
-      externalContext?.toolRegistry,
+      attachmentContext.toolRegistry,
     )) {
       attachmentMessages.push(createAttachmentMessage(att));
     }
@@ -483,16 +455,28 @@ export async function finalizePostCompact(
   const preservesPrefix = newHistory.some(
     (m) => m.isCompactSummary && m.isCompactionPrefix,
   );
+  // Memory delivery state must describe the retained history, not discarded
+  // attachments. Restore surviving bodies and their change baselines in order.
+  ctx.loadedNestedMemoryPaths.clear();
+  ctx.pluginRuleReadStates?.clear();
   if (preservesPrefix) {
     // Rebuild only announcement baselines, preserving unrelated scopes/queues.
     resetSkillListingState(ctx);
     resetAgentListingDeltaState(ctx);
     resetMcpInstructionsDeltaState(ctx);
     resetLazyMcpReminderState(ctx);
-    for (const message of newHistory) {
-      if (message.type === 'attachment') {
-        restoreAttachment(message.attachment)?.restoreAttachmentContext(ctx);
-      }
+  }
+  for (const message of newHistory) {
+    if (message.type !== 'attachment') continue;
+    if (
+      preservesPrefix ||
+      message.attachment.type === 'relevant_memories' ||
+      message.attachment.type === 'edited_text_file'
+    ) {
+      restoreAttachment(message.attachment)?.restoreAttachmentContext(
+        ctx,
+        message.cwd,
+      );
     }
   }
 
@@ -500,10 +484,7 @@ export async function finalizePostCompact(
   // Track later edits against the same file versions used by that prefix.
   seedStartupStaticMemoryFileReadState(ctx, config.getMemoryContextManager?.());
 
-  // Cache plan file read — steps 2 (plan attachment) and 4 (plan_mode) both
-  // need the same content; read once and reuse.
   const planPath = config.getApprovedPlanPath?.() ?? null;
-  const planContent = planPath ? await readFileSafe(planPath) : null;
 
   // ── 1. File restoration ────────────────────────────────────────────────────
   try {
@@ -512,7 +493,7 @@ export async function finalizePostCompact(
       targetDir,
     );
     // These files have dedicated startup/memory/plan recovery paths. Filter
-    // before selecting the five candidates; leave history source/order intact.
+    // before selecting the five candidates.
     const memory =
       externalContext?.memoryContextManager ??
       config.getMemoryContextManager?.();
@@ -531,10 +512,11 @@ export async function finalizePostCompact(
     ];
     for (const filePath of excludedPaths)
       preservedPaths.add(path.resolve(targetDir, filePath));
-    const candidates = collectRecentReadFileCandidates(
-      workingHistory,
-      targetDir,
+    const candidates = await collectRecentFilePaths(
+      priorFileMtimes,
       preservedPaths,
+      ctx,
+      config,
     );
     const files = selectFilesWithinBudget(
       await readCurrentRestoreFiles(candidates, ctx, config),
@@ -551,19 +533,16 @@ export async function finalizePostCompact(
     runLogger.log('[finalizePostCompact] file restore error:', err);
   }
 
-  // ── 2. Plan file reference ────────────────────────────────────────────────
-  try {
-    if (planPath) {
-      const planAttachment = createPlanAttachmentIfNeeded(
-        planPath,
-        planContent ?? undefined,
-      );
-      if (planAttachment) {
-        attachmentMessages.push(createAttachmentMessage(planAttachment));
-      }
-    }
-  } catch (err) {
-    runLogger.log('[finalizePostCompact] plan attachment error:', err);
+  // ── 2. Approved plan path fallback ────────────────────────────────────────
+  if (planPath && !summaryMentionsPlan(workingHistory, newHistory, planPath)) {
+    attachmentMessages.push(
+      createAttachmentMessage(
+        new PlanFileReferenceAttachment({
+          type: 'plan_file_reference',
+          planFilePath: planPath,
+        }),
+      ),
+    );
   }
 
   // ── 3. Invoked skills ─────────────────────────────────────────────────────
@@ -612,9 +591,7 @@ export async function finalizePostCompact(
       if (!preservesPrefix) resetSkillListingState(ctx);
       const skills = getModelVisibleSkillsForTools(
         config,
-        (
-          externalContext?.toolRegistry ?? config.getToolRegistry()
-        ).hasToolEnabled(SKILL_TOOL_NAME)
+        isToolDeclaredForAttachment(attachmentContext, SKILL_TOOL_NAME)
           ? [SKILL_TOOL_NAME]
           : [],
         { isMainSession: ctx.isMainAgent !== false },
@@ -624,8 +601,8 @@ export async function finalizePostCompact(
           ctx,
           skills,
           true,
-          await getSkillListingConfig(config, {
-            model: externalContext?.effectiveModel,
+          await getSkillListingConfigFor(skills, config, {
+            model: attachmentContext.effectiveModel,
           }),
         );
         for (const attachment of skillListings) {
@@ -643,13 +620,17 @@ export async function finalizePostCompact(
   // prior reminders.
   try {
     if (config.isPlanMode?.()) {
-      const availableAgentTypes = getAvailableAgentTypeNames(externalContext);
+      const availableAgentTypes =
+        getAvailableAgentTypeNames(attachmentContext);
+      const planExists = planPath
+        ? await fs.stat(planPath).then((stat) => stat.isFile(), () => false)
+        : false;
       const planMode: PlanModeAttachment = new PlanModeAttachment({
         type: 'plan_mode',
         reminderType: 'full',
         isActive: true,
         planFilePath: planPath ?? '',
-        planExists: planContent !== null,
+        planExists,
         ...(config.isAsyncUserInteractionEnabled()
           ? { asyncUserInteraction: true }
           : {}),
@@ -668,7 +649,7 @@ export async function finalizePostCompact(
   // empty) sets and emit a full re-announcement.
   try {
     if (!preservesPrefix) resetAgentListingDeltaState(ctx);
-    for (const att of getAgentListingDeltaAttachments(ctx, externalContext)) {
+    for (const att of getAgentListingDeltaAttachments(ctx, attachmentContext)) {
       attachmentMessages.push(createAttachmentMessage(att));
     }
   } catch (err) {
@@ -678,7 +659,7 @@ export async function finalizePostCompact(
     if (!preservesPrefix) resetMcpInstructionsDeltaState(ctx);
     for (const att of getMcpInstructionsDeltaAttachments(
       ctx,
-      externalContext,
+      attachmentContext,
     )) {
       attachmentMessages.push(createAttachmentMessage(att));
     }
@@ -690,14 +671,26 @@ export async function finalizePostCompact(
   // continuation right after compaction can still see every server/tool.
   try {
     if (!preservesPrefix) resetLazyMcpReminderState(ctx);
-    for (const att of getLazyMcpReminderAttachments(ctx, externalContext)) {
+    for (const att of getLazyMcpReminderAttachments(ctx, attachmentContext)) {
       attachmentMessages.push(createAttachmentMessage(att));
     }
   } catch (err) {
     runLogger.log('[finalizePostCompact] lazy mcp reminder error:', err);
   }
 
-  // ── 6. Reset discarded-history baselines for next-turn generators ─────────
+  // ── 6. Reply language ────────────────────────────────────────────────────
+  // Compaction can discard the last reply-language reminder. Replay it from
+  // pre-compaction history so the model retains the established preference.
+  // The pending turn comes later, so its language reminder takes precedence.
+  try {
+    for (const attachment of getPostCompactLanguageAttachments(workingHistory)) {
+      attachmentMessages.push(createAttachmentMessage(attachment));
+    }
+  } catch (err) {
+    runLogger.log('[finalizePostCompact] language attachment error:', err);
+  }
+
+  // ── 7. Reset discarded-history baselines for next-turn generators ─────────
   // These reminders and first-turn seeds lived in discarded history/state:
   // replay current baselines, including auto-memory MEMORY.md readFileState
   // seeds used for later edited_text_file detection.
@@ -716,17 +709,21 @@ export async function finalizePostCompact(
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
-/** History still selects paths; only a successful current disk read supplies text. */
+/** Read current disk contents for the selected paths. */
 async function readCurrentRestoreFiles(
-  candidates: readonly FileRestoreCandidate[],
+  candidates: readonly FileRestorePath[],
   ctx: AttachmentToolUseContext,
   config: Config,
 ): Promise<FileRestoreCandidate[]> {
   const pathContext = pathPermissionContextOf(ctx);
   const files: FileRestoreCandidate[] = [];
-  for (const { filePath } of candidates) {
+  for (const { filePath, mtime, referenceOnly } of candidates) {
     if (pathContext && isFileReadDenied(filePath, pathContext, ctx.cwd))
       continue;
+    if (referenceOnly) {
+      files.push(fileReference(filePath, ctx.cwd, 'path_only', mtime));
+      continue;
+    }
     try {
       // Isolate tool baselines until the chosen attachments are actually
       // delivered. Rejected/over-budget reads must not grant Edit a baseline.
@@ -750,7 +747,7 @@ async function readCurrentRestoreFiles(
         read.error?.type === ToolErrorType.FILE_TOO_LARGE ||
         state?.isPartialView
       ) {
-        files.push(fileReference(filePath, ctx.cwd));
+        files.push(fileReference(filePath, ctx.cwd, 'too_large', mtime));
         continue;
       }
       if (
@@ -813,20 +810,51 @@ async function readCurrentRestoreFiles(
   return files;
 }
 
-function fileReference(filePath: string, cwd: string): FileRestoreCandidate {
+function fileReference(
+  filePath: string,
+  cwd: string,
+  reason: 'path_only' | 'too_large',
+  timestamp: number,
+): FileRestoreCandidate {
   return {
     filePath,
     displayPath: path.relative(cwd, filePath),
     content: '',
     truncated: false,
     referenceOnly: true,
+    referenceReason: reason,
+    // The model never saw the body, so record a partial baseline instead of
+    // leaving no record: Edit/Write then require a fresh Read rather than
+    // taking the missing-record recovery branch.
+    readState: {
+      timestamp,
+      offset: 1,
+      limit: undefined,
+      isPartialView: true,
+    },
   };
 }
 
-async function readFileSafe(filePath: string): Promise<string | null> {
-  try {
-    return await fs.readFile(filePath, 'utf8');
-  } catch {
-    return null;
-  }
+function summaryMentionsPlan(
+  workingHistory: readonly Message[],
+  newHistory: readonly Message[],
+  planPath: string,
+): boolean {
+  const previousIds = new Set(workingHistory.map((message) => message.uuid));
+  const summary = newHistory.findLast(
+    (message) =>
+      message.type === 'user' &&
+      message.isCompactSummary === true &&
+      !previousIds.has(message.uuid),
+  );
+  if (!summary) return false;
+
+  // Accept prose and Markdown delimiters without matching a different file
+  // such as a backup whose path starts with the approved plan path.
+  const escapedPath = planPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const reference = new RegExp(
+    '(?:^|[\\s`"\'(\\[{<])' + escapedPath +
+      '(?=$|[\\s`"\')\\]}>，。；：！？,;:!?]|\\.(?=\\s|$))',
+  );
+  return reference.test(extractMessageText(summary));
 }

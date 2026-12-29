@@ -22,6 +22,7 @@ import {
   getCommandQueueSnapshot,
 } from '../services/messageQueueManager.js';
 import { bridgeExecutionLifecycleToRegistry } from './execution-bridge.js';
+import { waitForExecutionWithSubagentEvents } from '../tool-executor/streaming/tool-execution-wait.js';
 import { stopTask } from './task-control.js';
 import { TaskRegistry } from './task-registry.js';
 import { ShellTerminationError } from '../utils/ShellCommand.js';
@@ -199,15 +200,175 @@ describe('bridgeExecutionLifecycleToRegistry', () => {
     cleanup();
   });
 
-  it('keeps an explicitly stopped Bash task killed when its process reports SIGTERM', async () => {
+  it.each([false, true])(
+    'registers long foreground Bash once and settles it (move to background: %s)',
+    (move) => {
+      const registry = new TaskRegistry();
+      const cleanup = bridgeExecutionLifecycleToRegistry(registry);
+      const sessionId = 'session-1';
+      const pid = 3100;
+      try {
+        ExecutionLifecycleService.attachExecution(pid, {
+          sessionId,
+          taskId: 'worker',
+          toolUseId: 'launch',
+          taskKind: 'bash',
+          label: 'Run worker',
+          executionMethod: 'child_process',
+        });
+        expect(ExecutionLifecycleService.backgroundTasks({ sessionId })).toBe(
+          false,
+        );
+        ExecutionLifecycleService.registerForegroundBash(pid);
+        expect(registry.getByPublicId('worker')).toMatchObject({
+          isBackgrounded: false,
+        });
+        if (move) {
+          expect(ExecutionLifecycleService.backgroundTasks({ sessionId })).toBe(
+            true,
+          );
+          expect(registry.getByPublicId('worker')).toMatchObject({
+            isBackgrounded: true,
+          });
+        }
+        ExecutionLifecycleService.completeExecution(pid, { exitCode: 0 });
+        const events = drainSubagentSdkEvents(sessionId, () => true).filter(
+          (e) => e.type === 'system',
+        );
+        expect(events.filter((e) => e.subtype === 'task_started')).toHaveLength(
+          1,
+        );
+        expect(
+          events.filter((e) => e.subtype === 'task_notification'),
+        ).toHaveLength(1);
+        if (!move) {
+          expect(registry.getByPublicId('worker')).toBeUndefined();
+          expect(getCommandQueueSnapshot()).toHaveLength(0);
+          expect(events).toContainEqual(
+            expect.objectContaining({
+              subtype: 'task_notification',
+              status: 'completed',
+              summary: 'Run worker',
+              output_file: '',
+            }),
+          );
+        }
+      } finally {
+        cleanup();
+      }
+    },
+  );
+
+  it.each([undefined, 'worker'])(
+    'keeps an explicitly stopped Bash task killed and notifies child owner (%s) after SIGTERM',
+    async (ownerAgentId) => {
+      const registry = new TaskRegistry();
+      const cleanup = bridgeExecutionLifecycleToRegistry(registry);
+      const pid = 3101;
+      try {
+        ExecutionLifecycleService.attachExecution(pid, {
+          sessionId: 'explicit-stop',
+          taskId: 'shell',
+          taskKind: 'bash',
+          ownerAgentId,
+          toolUseId: 'launch',
+          label: 'Worker',
+          outputPath: '/tmp/worker.output',
+          executionMethod: 'child_process',
+          kill: async () => {
+            ExecutionLifecycleService.completeWithResult(pid, {
+              pid,
+              exitCode: 143,
+              signal: 15,
+              aborted: true,
+              error: null,
+              output: '',
+              rawOutput: Buffer.alloc(0),
+              executionMethod: 'child_process',
+            });
+          },
+        });
+        ExecutionLifecycleService.background(pid);
+        await stopTask({
+          registry,
+          sessionId: 'explicit-stop',
+          taskId: 'shell',
+          source: 'sdk',
+        });
+        expect(registry.getByPublicId('shell')?.status).toBe('killed');
+        const notices = getCommandQueueSnapshot().filter(
+          (c) => c.sessionId === 'explicit-stop',
+        );
+        if (ownerAgentId) {
+          expect(notices).toHaveLength(1);
+          expect(notices[0].targetAgentId).toBe(ownerAgentId);
+          const message = String(notices[0].prompt);
+          expect(message).toContain('<tool-use-id>launch</tool-use-id>');
+          expect(message).toContain('<status>stopped</status>');
+          expect(message).toContain('was stopped by main session');
+          expect(message).not.toContain('<output-file>');
+        } else {
+          expect(notices).toHaveLength(0);
+        }
+      } finally {
+        drainSubagentSdkEvents('explicit-stop', () => true);
+        cleanup();
+      }
+    },
+  );
+
+  it.each([
+    ['grep missing README', 1, 'completed', 'No matches found'],
+    ['env grep missing README', 1, 'failed', 'exit code 1'],
+    ['LC_ALL=C grep missing README', 1, 'failed', 'exit code 1'],
+    ['/usr/bin/grep missing README', 1, 'failed', 'exit code 1'],
+    ['git -C repo -c color.ui=false diff --exit-code', 1, 'completed', 'Files differ'],
+    ['git diff --exit-code', 1, 'completed', 'Files differ'],
+    ['test -d missing', 1, 'completed', 'Condition is false'],
+    ['false && grep missing README', 1, 'failed', 'exit code 1'],
+    ['false && true; grep missing README', 1, 'completed', 'No matches found'],
+    ['pytest', 1, 'failed', 'exit code 1'],
+    ['grep missing README', 2, 'failed', 'exit code 2'],
+  ] as const)(
+    'projects %s exiting %i into the registry and model notification',
+    (command, exitCode, status, explanation) => {
+      const registry = new TaskRegistry();
+      const cleanup = bridgeExecutionLifecycleToRegistry(registry);
+      try {
+        ExecutionLifecycleService.attachExecution(1234, {
+          executionMethod: 'child_process',
+          taskKind: 'bash',
+          command,
+          label: 'Check files',
+          taskId: 'b12345678',
+          sessionId: 'session-1',
+        });
+        ExecutionLifecycleService.background(1234, 'model');
+        ExecutionLifecycleService.completeExecution(1234, { exitCode });
+        expect(registry.getByPublicId('b12345678')).toMatchObject({
+          status,
+          exitCode,
+        });
+        const [notification] = getCommandQueueSnapshot();
+        expect(notification?.prompt).toContain(`<status>${status}</status>`);
+        expect(notification?.prompt).toContain(explanation);
+      } finally {
+        cleanup();
+      }
+    },
+  );
+
+  it('suppresses terminal task-notification when SDK/Desktop explicitly stops a monitor task', async () => {
     const registry = new TaskRegistry();
-    const cleanup = bridgeExecutionLifecycleToRegistry(registry);
-    const pid = 3101;
+    const cleanup = bridgeExecutionLifecycleToRegistry(registry, {
+      sessionId: 'explicit-monitor-stop',
+    });
+    const pid = 900_124;
     try {
       ExecutionLifecycleService.attachExecution(pid, {
-        sessionId: 'explicit-stop',
-        taskId: 'shell',
-        taskKind: 'bash',
+        sessionId: 'explicit-monitor-stop',
+        taskId: 'bmon99999',
+        taskKind: 'monitor',
         executionMethod: 'child_process',
         kill: async () => {
           ExecutionLifecycleService.completeWithResult(pid, {
@@ -225,16 +386,18 @@ describe('bridgeExecutionLifecycleToRegistry', () => {
       ExecutionLifecycleService.background(pid);
       await stopTask({
         registry,
-        sessionId: 'explicit-stop',
-        taskId: 'shell',
+        sessionId: 'explicit-monitor-stop',
+        taskId: 'bmon99999',
         source: 'sdk',
       });
-      expect(registry.getByPublicId('shell')?.status).toBe('killed');
+      expect(registry.getByPublicId('bmon99999')?.status).toBe('killed');
       expect(
-        getCommandQueueSnapshot().filter((c) => c.sessionId === 'explicit-stop'),
+        getCommandQueueSnapshot().filter(
+          (c) => c.sessionId === 'explicit-monitor-stop',
+        ),
       ).toHaveLength(0);
     } finally {
-      drainSubagentSdkEvents('explicit-stop', () => true);
+      drainSubagentSdkEvents('explicit-monitor-stop', () => true);
       cleanup();
     }
   });
@@ -266,12 +429,49 @@ describe('bridgeExecutionLifecycleToRegistry', () => {
     drainSubagentSdkEvents('session-1', () => true);
     _resetQueueForTest();
 
-    await stopTask({
+    // TaskStop accepts the internal registry ID as well as the public launch ID.
+    const stop = stopTask({
       registry,
       sessionId: 'session-1',
-      taskId: 'b12345678',
+      taskId: 'b-b12345678',
+      toolUseId: 'stop-call',
     });
-
+    const stream = waitForExecutionWithSubagentEvents(
+      'session-1',
+      [
+        {
+          type: 'tool_use',
+          id: 'stop-call',
+          name: 'TaskStop',
+          input: { task_id: 'b-b12345678' },
+        },
+      ],
+      stop,
+      new AbortController().signal,
+      false,
+    );
+    expect(await stream.next()).toMatchObject({
+      done: false,
+      value: {
+        subtype: 'task_updated',
+        task_id: 'b12345678',
+        patch: { status: 'killed' },
+      },
+    });
+    expect(await stream.next()).toMatchObject({
+      done: false,
+      value: {
+        subtype: 'task_notification',
+        task_id: 'b12345678',
+        status: 'stopped',
+        tool_use_id: 'tool-1',
+        summary: 'sleep 60',
+      },
+    });
+    expect(await stream.next()).toMatchObject({
+      done: true,
+      value: { taskId: 'b12345678' },
+    });
     expect(registry.get('b-b12345678')).toMatchObject({
       status: 'killed',
       exitCode: 130,
@@ -279,18 +479,11 @@ describe('bridgeExecutionLifecycleToRegistry', () => {
     });
     expect(drainSubagentSdkEvents('session-1', () => true)).toEqual([
       expect.objectContaining({
-        type: 'system',
-        subtype: 'task_updated',
-        task_id: 'b12345678',
-        patch: expect.objectContaining({ status: 'killed' }),
-      }),
-      expect.objectContaining({
-        type: 'system',
         subtype: 'background_tasks_changed',
         tasks: [],
       }),
     ]);
-    expect(getCommandQueueSnapshot()).toContainEqual(
+    expect(getCommandQueueSnapshot()).not.toContainEqual(
       expect.objectContaining({
         commandMode: 'task-notification',
         prompt: expect.stringContaining('<status>killed</status>'),
@@ -300,7 +493,7 @@ describe('bridgeExecutionLifecycleToRegistry', () => {
     cleanup();
   });
 
-  it('reports a background deadline as a failure even when the command exits zero', async () => {
+  it('reports a background deadline as a stop even when the command exits zero', async () => {
     const registry = new TaskRegistry();
     const cleanup = bridgeExecutionLifecycleToRegistry(registry, {
       sessionId: 'session-1',
@@ -334,14 +527,14 @@ describe('bridgeExecutionLifecycleToRegistry', () => {
       });
 
       expect(registry.getByPublicId('btimeout')).toMatchObject({
-        status: 'failed',
+        status: 'killed',
         output: 'Partial test output',
         outputPath,
       });
       expect(drainSubagentSdkEvents('session-1', () => true)).toContainEqual(
         expect.objectContaining({
           subtype: 'task_updated',
-          patch: expect.objectContaining({ status: 'failed' }),
+          patch: expect.objectContaining({ status: 'killed' }),
         }),
       );
       const notifications = getCommandQueueSnapshot();
@@ -351,9 +544,12 @@ describe('bridgeExecutionLifecycleToRegistry', () => {
         priority: 'next',
         sessionId: 'session-1',
       });
-      expect(notifications[0]?.prompt).toContain('<status>failed</status>');
+      expect(notifications[0]?.prompt).toContain('<status>killed</status>');
       expect(notifications[0]?.prompt).toContain(
-        'Background command "Wait for tests" timed out after 600000 ms.',
+        'Background command "Wait for tests" was stopped after reaching its background time limit',
+      );
+      expect(notifications[0]?.prompt).toContain(
+        '<note>If the work in progress still needs it, start it again with `run_in_background` and a longer `timeout`. If it already had the longest `timeout` allowed, do not restart it. Either way, report that it was stopped.</note>',
       );
       expect(notifications[0]?.prompt).toContain(
         `<output-file>${outputPath}</output-file>`,
@@ -363,7 +559,66 @@ describe('bridgeExecutionLifecycleToRegistry', () => {
     }
   });
 
-  it('publishes failed when the shell exits but descendant cleanup fails', async () => {
+  it('propagates deadlineAt on direct background start and foreground-to-background promotion', () => {
+    const registry = new TaskRegistry();
+    const cleanup = bridgeExecutionLifecycleToRegistry(registry, {
+      sessionId: 'session-deadline',
+    });
+    try {
+      const direct = ExecutionLifecycleService.createExecution(
+        '',
+        undefined,
+        'child_process',
+        undefined,
+        'npm run e2e',
+        'notify',
+        {
+          taskId: 'direct-bg',
+          sessionId: 'session-deadline',
+          taskKind: 'bash',
+          deadlineAt: 7_200_500,
+        },
+      );
+      ExecutionLifecycleService.background(direct.pid!, 'model');
+      expect(registry.getByPublicId('direct-bg')).toMatchObject({
+        type: 'local_bash',
+        isBackgrounded: true,
+        deadlineAt: 7_200_500,
+      });
+
+      const promoted = ExecutionLifecycleService.createExecution(
+        '',
+        undefined,
+        'child_process',
+        undefined,
+        'npm run slow-build',
+        'notify',
+        {
+          taskId: 'promoted-bg',
+          sessionId: 'session-deadline',
+          taskKind: 'bash',
+        },
+      );
+      ExecutionLifecycleService.registerForegroundBash(promoted.pid!);
+      expect(registry.getByPublicId('promoted-bg')).toMatchObject({
+        type: 'local_bash',
+        isBackgrounded: false,
+      });
+      ExecutionLifecycleService.setTaskMetadata(promoted.pid!, {
+        deadlineAt: 1_802_000,
+      });
+      ExecutionLifecycleService.background(promoted.pid!, 'timeout');
+      expect(registry.getByPublicId('promoted-bg')).toMatchObject({
+        type: 'local_bash',
+        isBackgrounded: true,
+        deadlineAt: 1_802_000,
+      });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('settles a stopped shell as killed without terminationError even when descendant cleanup is unconfirmed', async () => {
     const registry = new TaskRegistry();
     const cleanup = bridgeExecutionLifecycleToRegistry(registry, {
       sessionId: 'session-1',
@@ -376,7 +631,7 @@ describe('bridgeExecutionLifecycleToRegistry', () => {
         undefined,
         'sleep 900',
         'notify',
-        { taskId: 'stop-failure', sessionId: 'session-1', taskKind: 'bash' },
+        { taskId: 'stop-unconfirmed', sessionId: 'session-1', taskKind: 'bash' },
       );
       ExecutionLifecycleService.background(handle.pid!, 'model');
       await handle.result;
@@ -396,21 +651,85 @@ describe('bridgeExecutionLifecycleToRegistry', () => {
         signal: null,
         error,
         aborted: true,
+        terminationError: 'descendant remains',
         pid: handle.pid!,
         executionMethod: 'child_process',
       });
-      expect(registry.get('b-stop-failure')?.status).toBe('failed');
+      expect(registry.get('b-stop-unconfirmed')?.status).toBe('killed');
+      expect(
+        (registry.get('b-stop-unconfirmed') as { terminationError?: string } | undefined)
+          ?.terminationError,
+      ).toBeUndefined();
       expect(drainSubagentSdkEvents('session-1', () => true)).toContainEqual(
         expect.objectContaining({
           subtype: 'task_updated',
-          patch: expect.objectContaining({ status: 'failed' }),
+          patch: expect.objectContaining({ status: 'killed' }),
         }),
       );
       expect(getCommandQueueSnapshot()).toContainEqual(
         expect.objectContaining({
-          prompt: expect.stringContaining('<status>failed</status>'),
+          prompt: expect.stringContaining('<status>killed</status>'),
         }),
       );
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('settles a Monitor task as killed immediately via stopBackgroundExecution while OS cleanup drains asynchronously', async () => {
+    const registry = new TaskRegistry();
+    const cleanup = bridgeExecutionLifecycleToRegistry(registry, {
+      sessionId: 'session-mon',
+    });
+    let releaseKill!: (error?: Error) => void;
+    const pid = 2_109_876;
+    try {
+      const handle = ExecutionLifecycleService.attachExecution(pid, {
+        executionMethod: 'child_process',
+        taskId: 'mon-exp',
+        sessionId: 'session-mon',
+        taskKind: 'monitor',
+        label: 'watch build log',
+        kill: () =>
+          new Promise<void>((_resolve, reject) => {
+            releaseKill = (err) => (err ? reject(err) : _resolve());
+          }),
+      });
+      ExecutionLifecycleService.background(pid, 'model');
+      await handle.result;
+      drainSubagentSdkEvents('session-mon', () => true);
+      _resetQueueForTest();
+
+      ExecutionLifecycleService.stopBackgroundExecution(pid, 'monitor_timeout');
+
+      // Task state is immediately killed & notified before OS cleanup finishes.
+      expect(registry.get('b-mon-exp')).toMatchObject({
+        status: 'killed',
+        notified: true,
+      });
+      const sdkEvents = drainSubagentSdkEvents('session-mon', () => true);
+      expect(sdkEvents).toContainEqual(
+        expect.objectContaining({
+          subtype: 'task_updated',
+          patch: expect.objectContaining({ status: 'killed' }),
+        }),
+      );
+      expect(getCommandQueueSnapshot()).toHaveLength(0);
+
+      // Even if async OS descendant cleanup later fails, the task stays killed.
+      releaseKill(
+        new Error('Could not confirm process tree exit after SIGKILL (pid=2109876)'),
+      );
+      await ExecutionLifecycleService.terminateAll();
+      expect(registry.get('b-mon-exp')).toMatchObject({
+        status: 'killed',
+        notified: true,
+      });
+      expect(
+        (registry.get('b-mon-exp') as { terminationError?: string } | undefined)
+          ?.terminationError,
+      ).toBeUndefined();
+      expect(getCommandQueueSnapshot()).toHaveLength(0);
     } finally {
       cleanup();
     }
@@ -676,7 +995,7 @@ describe('bridgeExecutionLifecycleToRegistry', () => {
       undefined,
       'qodersec scan .',
       'notify',
-      { taskKind: 'bash', toolUseId: 'tool-1' },
+      { taskKind: 'bash', toolUseId: 'tool-1', sessionId: 'bg-session' },
     );
     if (handle.pid === undefined) throw new Error('Expected execution ID.');
 
