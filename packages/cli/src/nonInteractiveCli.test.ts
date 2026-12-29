@@ -4706,7 +4706,11 @@ describe('runNonInteractive', () => {
       [{ text: 'Tool response' }],
       expect.any(AbortSignal),
       'prompt-id-2',
-      { type: SendMessageType.ToolResult, workflowModeEligible: false },
+      {
+        type: SendMessageType.ToolResult,
+        workflowModeEligible: false,
+        takePendingNotifications: expect.any(Function),
+      },
     );
     expect(processStdoutSpy).toHaveBeenCalledWith('Final answer\n');
     // Verify recordCompletedToolCall is called with the tool name and args.
@@ -6204,6 +6208,7 @@ describe('runNonInteractive', () => {
         type: SendMessageType.ToolResult,
         workflowModeEligible: false,
         modelOverride: model,
+        takePendingNotifications: expect.any(Function),
       },
     );
   });
@@ -6292,6 +6297,7 @@ describe('runNonInteractive', () => {
         type: SendMessageType.ToolResult,
         workflowModeEligible: false,
         modelOverride: first,
+        takePendingNotifications: expect.any(Function),
       },
     );
   });
@@ -6424,7 +6430,11 @@ describe('runNonInteractive', () => {
       [{ text: 'drain image a' }, { text: 'drain image b' }],
       expect.any(AbortSignal),
       'prompt-drain/automatic/3',
-      { type: SendMessageType.ToolResult, modelOverride: first },
+      {
+        type: SendMessageType.ToolResult,
+        modelOverride: first,
+        takePendingNotifications: expect.any(Function),
+      },
     );
   });
 
@@ -7490,7 +7500,11 @@ describe('runNonInteractive', () => {
       ],
       expect.any(AbortSignal),
       'prompt-id-3',
-      { type: SendMessageType.ToolResult, workflowModeEligible: false },
+      {
+        type: SendMessageType.ToolResult,
+        workflowModeEligible: false,
+        takePendingNotifications: expect.any(Function),
+      },
     );
     expect(processStdoutSpy).toHaveBeenCalledWith('Sorry, let me try again.\n');
   });
@@ -7790,6 +7804,7 @@ describe('runNonInteractive', () => {
         type: SendMessageType.ToolResult,
         workflowModeEligible: false,
         modelOverride: selector,
+        takePendingNotifications: expect.any(Function),
       },
     );
     expect(mockCoreExecuteToolCall).toHaveBeenCalledWith(
@@ -7860,7 +7875,11 @@ describe('runNonInteractive', () => {
       [{ text: 'drain tool response' }],
       expect.any(AbortSignal),
       'prompt-drain-isolation/automatic/2',
-      { type: SendMessageType.ToolResult, modelOverride: undefined },
+      {
+        type: SendMessageType.ToolResult,
+        modelOverride: undefined,
+        takePendingNotifications: expect.any(Function),
+      },
     );
     expect(mockCoreExecuteToolCall).toHaveBeenCalledWith(
       mockConfig,

@@ -491,7 +491,7 @@ export interface SendMessageOptions {
    * the hidden block the person never sees, ahead of it.
    */
   promptContext?: readonly string[];
-  /** Supplies host notifications after prompt preparation, before the first send. */
+  /** Supplies host notifications after prompt preparation and compaction. */
   takePendingNotifications?: () => Part[];
   /**
    * The Mod that submitted this UserQuery's prompt with `$.prompt.submit`.

@@ -679,13 +679,25 @@ export class SessionApiHistoryAccumulator {
         return;
       }
       if (record.subtype === 'input_rejected') {
+        let rejectedIndex = this.history.length - 1;
+        // A Shell completion collected during request preparation is a
+        // separate transcript entry, so it can follow the rejected prompt.
+        while (this.systemNotificationFlags[rejectedIndex]) rejectedIndex--;
+        const prompt = this.history[rejectedIndex];
         if (
+          prompt &&
           record.promptId &&
-          isTrailingUserPrompt(this.history, record.promptId)
+          isPromptEntry(prompt) &&
+          getApiHistoryPromptId(prompt) === record.promptId
         ) {
           this.rejectedPromptIds.add(record.promptId);
-          this.history.pop();
-          this.systemNotificationFlags.pop();
+          this.history.splice(rejectedIndex, 1);
+          this.systemNotificationFlags.splice(rejectedIndex, 1);
+          for (const [taskId, index] of this.notificationIndexByTaskId) {
+            if (index > rejectedIndex) {
+              this.notificationIndexByTaskId.set(taskId, index - 1);
+            }
+          }
           this.lastMaterialRecord = undefined;
         }
         return;

@@ -901,6 +901,52 @@ describe('trailingSystemNotifications provenance signal', () => {
     };
   }
 
+  it('omits a rejected prompt while keeping later system notifications', () => {
+    const rejected: ChatRecord = {
+      ...base,
+      uuid: 'rejection',
+      parentUuid: null,
+      type: 'system',
+      subtype: 'input_rejected',
+      promptId: 'declined',
+    };
+    const messages = [
+      userRecord('Earlier prompt'),
+      modelRecord('Earlier reply'),
+      userRecord('Declined prompt', { promptId: 'declined' }),
+      notificationRecord('Shell exited with code 7'),
+      {
+        ...notificationRecord('Background agent finished'),
+        notificationAwaitingDelivery: true,
+        systemPayload: {
+          displayText: 'Background agent finished',
+          backgroundTask: {
+            taskId: 'agent-1',
+            kind: 'agent',
+            status: 'completed',
+          },
+        },
+      },
+      rejected,
+      {
+        ...rejected,
+        uuid: 'delivery',
+        subtype: 'background_notification_delivery',
+        systemPayload: { taskId: 'agent-1', deliveredTurn: true },
+      },
+    ] satisfies ChatRecord[];
+    const restored = buildSessionHistoryFromConversation({ messages });
+    expect(restored.apiHistory.map(({ parts }) => parts?.[0]?.text)).toEqual([
+      'Earlier prompt',
+      'Earlier reply',
+      'Shell exited with code 7',
+      'Background agent finished',
+    ]);
+    expect(
+      isApiHistoryDeliveredNotificationTurn(restored.apiHistory.at(-1)!),
+    ).toBe(true);
+  });
+
   /** The record `recordMemoryCatalogSnapshot` persists. */
   function snapshotRecord(text: string): ChatRecord {
     seq += 1;

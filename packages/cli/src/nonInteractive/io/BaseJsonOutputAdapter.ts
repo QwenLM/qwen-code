@@ -97,13 +97,17 @@ export interface ResultOptions {
  */
 export interface MessageEmitter {
   emitMessage(message: CLIMessage): void;
-  emitUserMessage(parts: Part[], parentToolUseId?: string | null): void;
+  emitUserMessage(
+    parts: Part[],
+    parentToolUseId?: string | null,
+    sessionId?: string,
+  ): void;
   emitToolResult(
     request: ToolCallRequestInfo,
     response: ToolCallResponseInfo,
     parentToolUseId?: string | null,
   ): void;
-  emitSystemMessage(subtype: string, data?: unknown): void;
+  emitSystemMessage(subtype: string, data?: unknown, sessionId?: string): void;
   /**
    * Emits a tool progress stream event.
    * Only emits when the adapter supports partial messages (stream mode).
@@ -1068,12 +1072,16 @@ export abstract class BaseJsonOutputAdapter {
    * @param parts - Array of Part objects
    * @param parentToolUseId - Optional parent tool use ID for subagent messages
    */
-  emitUserMessage(parts: Part[], parentToolUseId?: string | null): void {
+  emitUserMessage(
+    parts: Part[],
+    parentToolUseId?: string | null,
+    sessionId = this.getSessionId(),
+  ): void {
     const content = partsToContentBlock(parts);
     const message: CLIUserMessage = {
       type: 'user',
       uuid: randomUUID(),
-      session_id: this.getSessionId(),
+      session_id: sessionId,
       parent_tool_use_id: parentToolUseId ?? null,
       message: {
         role: 'user',
@@ -1175,12 +1183,16 @@ export abstract class BaseJsonOutputAdapter {
    * @param subtype - System message subtype
    * @param data - Optional data payload
    */
-  emitSystemMessage(subtype: string, data?: unknown): void {
+  emitSystemMessage(
+    subtype: string,
+    data?: unknown,
+    sessionId = this.getSessionId(),
+  ): void {
     const systemMessage = {
       type: 'system',
       subtype,
       uuid: randomUUID(),
-      session_id: this.getSessionId(),
+      session_id: sessionId,
       parent_tool_use_id: null,
       data,
     } as const;

@@ -188,34 +188,45 @@ describe('background shells of a one-shot run', () => {
       recordNotification,
     });
     useSharedLoopWithModToolHooks();
-    fixture.mockCoreExecuteToolCall.mockImplementation(async () => {
-      exit();
-      return { callId: 'call', responseParts: [{ text: 'tool result' }] };
+    fixture.mockCoreExecuteToolCall.mockResolvedValue({
+      callId: 'call',
+      responseParts: [{ text: 'tool result' }],
     });
+    const modelRequests: string[] = [];
     // One tool call in the turn of the prompt, one in the turn of a notice.
-    mockLlmClient.sendMessageStream.mockImplementation(() => {
-      const request = mockLlmClient.sendMessageStream.mock.calls.length;
-      if (request === 1) running.forEach(startShell);
-      return createStreamFromEvents([
-        request % 2
-          ? {
-              type: LlmEventType.ToolCallRequest,
-              value: {
-                callId: `call_${request}`,
-                name: 'test-tool',
-                args: {},
-                isClientInitiated: false,
-                prompt_id: 'prompt-id',
-              },
-            }
-          : { type: LlmEventType.Content, value: replies.shift()! },
-      ]);
-    });
+    mockLlmClient.sendMessageStream.mockImplementation(
+      (parts, _, __, options) => {
+        const request = mockLlmClient.sendMessageStream.mock.calls.length;
+        if (request === 1) running.forEach(startShell);
+        // Completion can arrive while the tool-result request is being prepared.
+        if (request % 2 === 0) exit();
+        modelRequests.push(
+          JSON.stringify([
+            ...parts,
+            ...(options.takePendingNotifications?.() ?? []),
+          ]),
+        );
+        return createStreamFromEvents([
+          request % 2
+            ? {
+                type: LlmEventType.ToolCallRequest,
+                value: {
+                  callId: `call_${request}`,
+                  name: 'test-tool',
+                  args: {},
+                  isClientInitiated: false,
+                  prompt_id: 'prompt-id',
+                },
+              }
+            : { type: LlmEventType.Content, value: replies.shift()! },
+        ]);
+      },
+    );
     const exitCode = run();
     await until(() => stdout() === 'The answer.\n');
     exit();
     await until(() => exitCode() !== undefined, 100);
-    expect(notices()).toEqual([
+    expect(modelRequests.slice(1)).toEqual([
       expect.stringMatching(/tool result.*<task-id>bg_1</),
       expect.stringContaining('<task-id>bg_2<'),
       expect.stringMatching(/tool result.*<task-id>bg_3</),

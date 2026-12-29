@@ -107,6 +107,7 @@ import type { CLIUserMessage, PermissionMode } from './nonInteractive/types.js';
 import {
   extractTextFromBlocks,
   type JsonOutputAdapterInterface,
+  type ResultOptions,
 } from './nonInteractive/io/BaseJsonOutputAdapter.js';
 import { JsonOutputAdapter } from './nonInteractive/io/JsonOutputAdapter.js';
 import { StreamJsonOutputAdapter } from './nonInteractive/io/StreamJsonOutputAdapter.js';
@@ -526,7 +527,7 @@ async function emitNonInteractiveFinalMessage(params: {
   adapter: JsonOutputAdapterInterface;
   config: Config;
   startTimeMs: number;
-  beforeEmit: (isError: boolean) => Promise<void>;
+  emitResult: (result: ResultOptions) => Promise<void>;
 }): Promise<void> {
   const { message, isError, adapter, config } = params;
 
@@ -542,8 +543,7 @@ async function emitNonInteractiveFinalMessage(params: {
       ? uiTelemetryService.getMetrics()
       : undefined;
 
-  await params.beforeEmit(isError);
-  adapter.emitResult({
+  await params.emitResult({
     isError,
     durationMs: Date.now() - params.startTimeMs,
     apiDurationMs: 0,
@@ -556,6 +556,7 @@ async function emitNonInteractiveFinalMessage(params: {
 }
 
 interface OneShotShellEvent {
+  sessionId: string;
   subtype: 'task_started' | 'task_notification';
   data: {
     task_id: string;
@@ -574,7 +575,7 @@ interface LocalQueueItem {
   todoWorkChainId?: string;
   monitorId?: string;
   /** `stoppedByModel`: the model asked for this end and needs no notice. */
-  shell?: { stoppedByModel: boolean };
+  shell?: { sessionId: string; stoppedByModel: boolean };
   cancelSignal?: AbortSignal;
   workflowHandle?: WorkflowRunHandle;
   sdkNotification?: {
@@ -774,18 +775,18 @@ export async function runNonInteractive(
     };
     let resultEmitted = false;
     let modelErrorReason: 'prompt_too_long' | 'api_error' | undefined;
-    const emitPreparedResult = async (
-      result: Parameters<JsonOutputAdapterInterface['emitResult']>[0],
-    ): Promise<void> => {
+    const writeResult = async (result: ResultOptions): Promise<void> => {
+      if (resultEmitted) return;
+      // Claim the result after preparation, before yielding to another exit.
+      // The continuation caller only marks delivery if the write succeeds.
+      adapter.emitResult(result);
+      resultEmitted = true;
+      options.onResultEmitted?.();
+      await modSession?.flushOutput();
+    };
+    const emitPreparedResult = async (result: ResultOptions): Promise<void> => {
       try {
-        // Fire the callback only after a successful emit. The continue caller
-        // (session.ts) uses it to mark the result as delivered and swallow any
-        // later error; if emitResult itself throws, the flag must stay unset so
-        // the error still surfaces instead of losing both result and error.
-        adapter.emitResult(result);
-        resultEmitted = true;
-        options.onResultEmitted?.();
-        await modSession?.flushOutput();
+        await writeResult(result);
       } finally {
         // Write the result first, but keep the invocation alive for memory
         // writes — unbounded on a success terminal, as in the base; an
@@ -795,11 +796,13 @@ export async function runNonInteractive(
         }
       }
     };
-    const emitResult = async (
-      result: Parameters<JsonOutputAdapterInterface['emitResult']>[0],
-    ): Promise<void> => {
+    const emitResult = async (result: ResultOptions): Promise<void> => {
       await prepareTerminalResult(result.isError);
       await emitPreparedResult(result);
+    };
+    const emitLocalResult = async (result: ResultOptions): Promise<void> => {
+      await prepareTerminalResult(result.isError);
+      await writeResult(result);
     };
 
     // Get readonly values once at the start
@@ -1134,10 +1137,9 @@ export async function runNonInteractive(
       flushQueuedNotificationsToSdk(localQueue);
       finalizeOneShotMonitors();
       await prepare(true);
-      resultEmitted = true;
       const metrics = uiTelemetryService.getMetrics();
       try {
-        adapter.emitResult({
+        await writeResult({
           isError: true,
           subtype,
           terminalReason,
@@ -1147,7 +1149,6 @@ export async function runNonInteractive(
           errorMessage,
           usage: computeUsageFromMetrics(metrics),
         });
-        await modSession?.flushOutput();
       } catch (error) {
         // A reader that closed stdout must not change the exit code.
         debugLogger.error('Failed to emit the result of an ended run', error);
@@ -1169,7 +1170,7 @@ export async function runNonInteractive(
       );
       return handleMaxTurnsExceededError(config);
     };
-    const routeAbort = async (): Promise<never> => {
+    const finishAbortedRun = async (): Promise<never> => {
       beginShellShutdown();
       const exceeded = budgetEnforcer.getExceeded();
       const reason: unknown = abortController.signal.reason;
@@ -1224,6 +1225,13 @@ export async function runNonInteractive(
       );
       throw new Error(CANCELLED_MESSAGE);
     };
+    let abortExit: Promise<never> | undefined;
+    const routeAbort = () =>
+      (abortExit ??= finishAbortedRun().catch((error: unknown) => {
+        // A failed stderr write can be retried without re-emitting the result.
+        if (!abortExitCommitted) abortExit = undefined;
+        throw error;
+      }));
 
     const localQueue: LocalQueueItem[] = [];
     // The Mods' own prompts wait for the session to be idle, as the queue's
@@ -1257,15 +1265,21 @@ export async function runNonInteractive(
         shellHandoff.events.push(event);
       }
       if (shellOutput !== 'handoff') {
-        adapter.emitSystemMessage(event.subtype, event.data);
+        adapter.emitSystemMessage(event.subtype, event.data, event.sessionId);
       }
     };
     const emitNotificationToSdk = (item: LocalQueueItem) => {
       if (item.sendMessageType !== SendMessageType.Notification) return;
-      adapter.emitUserMessage([{ text: item.displayText }]);
+      const parts = [{ text: item.displayText }];
+      if (item.shell) {
+        adapter.emitUserMessage(parts, null, item.shell.sessionId);
+      } else {
+        adapter.emitUserMessage(parts);
+      }
       if (item.sdkNotification) {
         if (item.shell) {
           emitShellEvent({
+            sessionId: item.shell.sessionId,
             subtype: 'task_notification',
             data: item.sdkNotification,
           });
@@ -1356,7 +1370,10 @@ export async function runNonInteractive(
           : modelText,
         sendMessageType: SendMessageType.Notification,
         todoWorkChainId: meta.todoWorkChainId,
-        shell: { stoppedByModel: status === 'cancelled' && !timeout },
+        shell: {
+          sessionId,
+          stoppedByModel: status === 'cancelled' && !timeout,
+        },
         sdkNotification: {
           task_id: shellId,
           tool_use_id: meta.toolUseId,
@@ -1373,13 +1390,14 @@ export async function runNonInteractive(
       if (!shellRegistry || shellOutput !== 'unbound') return;
       shellOutput = 'active';
       if (shellHandoff?.phase === 'prompt') {
-        for (const { subtype, data } of shellHandoff.events) {
-          adapter.emitSystemMessage(subtype, data);
+        for (const event of shellHandoff.events) {
+          emitShellEvent(event);
         }
       }
       shellRegistry.setRegisterCallback((entry) => {
         if (shellOutput === 'closed') return;
         emitShellEvent({
+          sessionId,
           subtype: 'task_started',
           data: {
             task_id: entry.shellId,
@@ -1671,7 +1689,7 @@ export async function runNonInteractive(
             adapter,
             config,
             startTimeMs: startTime,
-            beforeEmit: prepareTerminalResult,
+            emitResult: emitLocalResult,
           });
           return 0;
         }
@@ -1810,7 +1828,7 @@ export async function runNonInteractive(
                   adapter,
                   config,
                   startTimeMs: startTime,
-                  beforeEmit: prepareTerminalResult,
+                  emitResult: emitLocalResult,
                 });
                 return 0;
               }
@@ -1858,7 +1876,7 @@ export async function runNonInteractive(
                 adapter,
                 config,
                 startTimeMs: startTime,
-                beforeEmit: prepareTerminalResult,
+                emitResult: emitLocalResult,
               });
               return slashCommandResult.messageType === 'error' ? 1 : 0;
             }
@@ -1873,7 +1891,7 @@ export async function runNonInteractive(
                 adapter,
                 config,
                 startTimeMs: startTime,
-                beforeEmit: prepareTerminalResult,
+                emitResult: emitLocalResult,
               });
               return 1;
             }
@@ -1915,7 +1933,7 @@ export async function runNonInteractive(
                 adapter,
                 config,
                 startTimeMs: startTime,
-                beforeEmit: prepareTerminalResult,
+                emitResult: emitLocalResult,
               });
               return 1;
             }
@@ -2350,6 +2368,30 @@ export async function runNonInteractive(
       let terminalReason: string | undefined;
       let loopDetectedMessage = formatLoopDetectedMessage(undefined);
 
+      const finishRun = async (
+        result: Pick<
+          ResultOptions,
+          | 'isError'
+          | 'terminalReason'
+          | 'errorMessage'
+          | 'replyPrinted'
+          | 'structuredResult'
+          | 'summary'
+        >,
+      ): Promise<0 | 1> => {
+        finalizeOneShotMonitors();
+        const metrics = uiTelemetryService.getMetrics();
+        await emitResult({
+          ...result,
+          durationMs: Date.now() - startTime,
+          apiDurationMs: totalApiDurationMs,
+          numTurns: turnCount,
+          usage: computeUsageFromMetrics(metrics),
+          stats: outputFormat === OutputFormat.JSON ? metrics : undefined,
+        });
+        return result.isError ? 1 : 0;
+      };
+
       // Shared terminal block when a structured submission ends the run.
       // Both the main-turn loop and the drain-turn post-loop
       // previously reproduced this block verbatim
@@ -2409,25 +2451,12 @@ export async function runNonInteractive(
           await new Promise((r) => setTimeout(r, 50));
         }
         flushQueuedNotificationsToSdk(localQueue);
-        finalizeOneShotMonitors();
-        const metrics = uiTelemetryService.getMetrics();
-        const usage = computeUsageFromMetrics(metrics);
-        const stats =
-          outputFormat === OutputFormat.JSON
-            ? uiTelemetryService.getMetrics()
-            : undefined;
-        await emitResult({
+        return finishRun({
           isError,
-          durationMs: Date.now() - startTime,
-          apiDurationMs: totalApiDurationMs,
-          numTurns: turnCount,
-          usage,
-          stats,
           errorMessage,
           structuredResult: isError ? undefined : structuredSubmission,
           terminalReason: isError ? 'max_tokens' : 'completed',
         });
-        return isError ? 1 : 0;
       };
 
       const emitLoopDetectedResult = async (): Promise<1> => {
@@ -2455,21 +2484,10 @@ export async function runNonInteractive(
           return 1;
         }
 
-        const metrics = uiTelemetryService.getMetrics();
-        const usage = computeUsageFromMetrics(metrics);
-        const stats =
-          outputFormat === OutputFormat.JSON
-            ? uiTelemetryService.getMetrics()
-            : undefined;
-        await emitResult({
+        await finishRun({
           isError: true,
-          durationMs: Date.now() - startTime,
-          apiDurationMs: totalApiDurationMs,
-          numTurns: turnCount,
           errorMessage: loopDetectedMessage,
           terminalReason: 'loop_detected',
-          usage,
-          stats,
         });
         return 1;
       };
@@ -2591,10 +2609,27 @@ export async function runNonInteractive(
         onEvent?: (event: ServerLlmStreamEvent) => void;
         tracksPreview: boolean;
       };
+      const withShellNotices = (round: AgentLoopRound): AgentLoopRound =>
+        shellRegistry &&
+        (round.options?.type === SendMessageType.ToolResult ||
+          (Array.isArray(round.parts) &&
+            round.parts.some(
+              (part) => typeof part !== 'string' && part.functionResponse,
+            )) ||
+          (isFirstTurn && shellHandoff?.phase === 'prompt'))
+          ? {
+              ...round,
+              options: {
+                ...round.options,
+                takePendingNotifications: takeShellNotices,
+              },
+            }
+          : round;
       const runOnSharedLoop = (
         first: AgentLoopRound,
         scope: SharedLoopScope,
       ): Promise<AgentLoopResult> => {
+        const { nextRound } = scope;
         const inputFormat =
           typeof config.getInputFormat === 'function'
             ? config.getInputFormat()
@@ -2707,7 +2742,7 @@ export async function runNonInteractive(
               activeGoalTurn.controller.signal,
             ]),
           }),
-          first:
+          first: withShellNotices(
             isOneShot && config.getMaxSessionTurns() > 0
               ? {
                   ...first,
@@ -2719,6 +2754,7 @@ export async function runNonInteractive(
                   },
                 }
               : first,
+          ),
           maxRounds: scope.maxRounds,
           duplicates: {
             handled: handledToolCallFingerprints,
@@ -2747,8 +2783,10 @@ export async function runNonInteractive(
             onModelEvent: async (event, discardedCalls) => {
               captureActiveInteractionOwner();
               if (abortController.signal.aborted) {
-                adapter.finalizeAssistantMessage();
-                scope.onAbort?.();
+                if (!resultEmitted) {
+                  adapter.finalizeAssistantMessage();
+                  scope.onAbort?.();
+                }
                 await routeAbort();
               }
               discardAbandonedAttempt(
@@ -2848,7 +2886,9 @@ export async function runNonInteractive(
               }
               totalApiDurationMs += Date.now() - roundStartedAt;
             },
-            nextRound: scope.nextRound,
+            nextRound:
+              nextRound &&
+              ((round, parts) => withShellNotices(nextRound(round, parts))),
             selectCalls: (executable, batch) => {
               structuredOutputActive =
                 Boolean(config.getJsonSchema()) &&
@@ -3093,10 +3133,6 @@ export async function runNonInteractive(
             sendType === SendMessageType.UserQuery &&
             promptContext?.length && { promptContext }),
           ...(isFirstTurn &&
-            shellHandoff?.phase === 'prompt' && {
-              takePendingNotifications: takeShellNotices,
-            }),
-          ...(isFirstTurn &&
             sendType === SendMessageType.UserQuery &&
             !options.continueInterrupted &&
             submittedPrompt.trim().length > 0 && { submittedPrompt }),
@@ -3216,14 +3252,25 @@ export async function runNonInteractive(
             case 'max_session_turns':
               // The client counts turns across the whole session (#15325).
               return await exitForSessionTurnLimit();
+            case 'user_prompt_blocked':
+              if (isOneShot) {
+                const errorMessage = config.getJsonSchema()
+                  ? 'UserPromptSubmit blocked the prompt before structured output was available.'
+                  : undefined;
+                flushQueuedNotificationsToSdk(localQueue);
+                return await finishRun({
+                  isError: errorMessage !== undefined,
+                  terminalReason,
+                  errorMessage,
+                  replyPrinted,
+                });
+              }
+              break;
             case 'next_round':
               currentMessages = [
                 {
                   role: 'user',
-                  parts: [
-                    ...(foregroundResult.parts ?? []),
-                    ...takeShellNotices(),
-                  ],
+                  parts: foregroundResult.parts ?? [],
                 },
               ];
               hasUnsentToolResponse = true;
@@ -3471,7 +3518,7 @@ export async function runNonInteractive(
                   return true;
                 },
                 nextRound: (_round, parts) => ({
-                  parts: [...parts, ...takeShellNotices()],
+                  parts,
                   promptId: itemPromptId,
                   options: {
                     type: SendMessageType.ToolResult,
@@ -3738,14 +3785,6 @@ export async function runNonInteractive(
 
           finalizeOneShotMonitors();
 
-          const metrics = uiTelemetryService.getMetrics();
-          const usage = computeUsageFromMetrics(metrics);
-          // Get stats for JSON format output
-          const stats =
-            outputFormat === OutputFormat.JSON
-              ? uiTelemetryService.getMetrics()
-              : undefined;
-
           // Drain submissions use the same shutdown and terminal result as
           // foreground submissions, including any existing truncation error
           // and truncation of the drain turn that supplied the payload.
@@ -3763,8 +3802,7 @@ export async function runNonInteractive(
           // returning whatever free-form summary the adapter collected.
           // Returning a non-zero exit code (rather than throwing) avoids
           // the outer catch re-emitting the result a second time.
-          let errorMessage = truncationError;
-          if (errorMessage === undefined && config.getJsonSchema()) {
+          if (truncationError === undefined && config.getJsonSchema()) {
             // Enrich the static contract message with diagnostic context:
             // turn count (how many tries the model got) + a preview of
             // what it actually said (truncated). Operators debugging a
@@ -3776,48 +3814,36 @@ export async function runNonInteractive(
                   plainTextPreview.length >= PLAIN_TEXT_PREVIEW_LIMIT ? '+' : ''
                 } chars): ${JSON.stringify(previewSnippet)}.`
               : '';
-            errorMessage =
+            const errorMessage =
               `Model produced plain text instead of calling the structured_output tool as required by --json-schema after ${turnCount} turn(s).` +
               previewSuffix;
             endActiveInteraction('error', {
               errorMessage: 'model did not produce structured output',
               errorType: 'structured_output_missing',
             });
-            await emitResult({
+            return await finishRun({
               isError: true,
               terminalReason: 'structured_output_missing',
-              durationMs: Date.now() - startTime,
-              apiDurationMs: totalApiDurationMs,
-              numTurns: turnCount,
               errorMessage,
-              usage,
-              stats,
             });
-            return 1;
           }
 
           if (
             ownsAdapter &&
-            errorMessage === undefined &&
+            truncationError === undefined &&
             modelReplies.finished &&
             !modelReplies.hasText
           ) {
             process.stderr.write('The model returned no text.\n');
           }
-          await emitResult({
-            isError: errorMessage !== undefined,
+          return await finishRun({
+            isError: truncationError !== undefined,
             terminalReason:
               truncationError !== undefined ? 'max_tokens' : terminalReason,
-            durationMs: Date.now() - startTime,
-            apiDurationMs: totalApiDurationMs,
-            numTurns: turnCount,
-            errorMessage,
+            errorMessage: truncationError,
             ...(lastDrainReplyTruncated ? { summary: lastCompleteReply } : {}),
             replyPrinted,
-            usage,
-            stats,
           });
-          return errorMessage === undefined ? 0 : 1;
         }
       }
     } catch (error) {

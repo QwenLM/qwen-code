@@ -118,6 +118,7 @@ function makeConfig(
 async function sendRestoringStartupContext(
   generateContentStream: ReturnType<typeof vi.fn>,
   message: string | Part[],
+  notification?: Part,
 ) {
   const recorder = {
     recordAssistantTurn: vi.fn(),
@@ -126,14 +127,20 @@ async function sendRestoringStartupContext(
   } as unknown as ConstructorParameters<typeof LlmChat>[3];
   const chat = new LlmChat(makeConfig(generateContentStream), {}, [], recorder);
   const events: StreamEventType[] = [];
+  const pending: Part[] = [];
   for await (const event of await chat.sendMessageStream(
     'test-model',
     { message },
     'prompt-id',
+    undefined,
+    notification
+      ? { takePendingNotifications: () => pending.splice(0) }
+      : undefined,
   )) {
     events.push(event.type);
     if (event.type !== StreamEventType.COMPRESSED) continue;
     chat.setHistory([user('startup context'), ...chat.getHistoryShallow()]);
+    if (notification) pending.push(notification);
   }
   return events;
 }
@@ -423,7 +430,7 @@ describe('the request sent after a compaction', () => {
     expect(sentInlineImages(generateContentStream)).toBe(20);
   });
 
-  it('retries with the startup context the caller restores after a reactive compaction', async () => {
+  it('retries with the restored startup context and newly queued notice after reactive compaction', async () => {
     vi.spyOn(ChatCompressionService.prototype, 'compress')
       .mockResolvedValueOnce(compression(null))
       .mockResolvedValueOnce(
@@ -439,6 +446,7 @@ describe('the request sent after a compaction', () => {
     const events = await sendRestoringStartupContext(
       generateContentStream,
       'latest',
+      { text: 'Build exited with code 7' },
     );
 
     expect(events).toContain(StreamEventType.COMPRESSED);
@@ -446,10 +454,14 @@ describe('the request sent after a compaction', () => {
     expect(sentContents(generateContentStream, 0)).not.toContain(
       'startup context',
     );
-    expect(sentContents(generateContentStream, 1)).toContain('startup context');
-    expect(generateContentStream.mock.calls[1][0].contents.at(-1)).toEqual(
-      user('latest'),
+    expect(sentContents(generateContentStream, 0)).not.toContain(
+      'Build exited with code 7',
     );
+    expect(sentContents(generateContentStream, 1)).toContain('startup context');
+    expect(generateContentStream.mock.calls[1][0].contents.at(-1)).toEqual({
+      role: 'user',
+      parts: [{ text: 'latest' }, { text: 'Build exited with code 7' }],
+    });
   });
 
   it('keeps the images of the turn being sent inline in the reactive retry', async () => {

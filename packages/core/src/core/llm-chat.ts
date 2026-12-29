@@ -722,7 +722,7 @@ export interface LlmChatSendOptions {
   /** The caller supplied only tool results before runtime context was added. */
   toolResultsOnly?: boolean;
   onPreparedRequest?: LlmPreparedRequestCallback;
-  /** Collects host notifications before adding this request to history. */
+  /** Collects host notifications when building the provider request. */
   takePendingNotifications?: () => Part[];
   onModelRequestDispatched?: () => void;
   preparedRequest?: LlmPreparedRequest;
@@ -3773,12 +3773,32 @@ export class LlmChat {
         startupContextLengthToSkip,
         livePrompt,
       );
+    const appendPendingNotifications = (content: Content) => {
+      if (!options?.takePendingNotifications) return;
+      params.config?.abortSignal?.throwIfAborted();
+      const notifications = options.takePendingNotifications();
+      if (notifications.length === 0) return;
+      const parts = (content.parts ??= []);
+      const offset = isUserPromptSubmitContextPartText(parts.at(-1)?.text ?? '')
+        ? parts.length - 1
+        : parts.length;
+      parts.splice(offset, 0, ...notifications);
+      return notifications;
+    };
     const rebuildAfterCompaction = (
       startupContextWasMissing: boolean,
       budget: WindowBudget,
     ) => {
       // The consumer can reinstall copies of the history at COMPRESSED.
       currentUserContent = this.history.at(-1);
+      const notifications =
+        currentUserContent?.role === 'user'
+          ? appendPendingNotifications(currentUserContent)
+          : undefined;
+      const notificationTokens = notifications
+        ? estimateContentTokens([{ role: 'user', parts: notifications }])
+        : 0;
+      promptTokensForClamp += notificationTokens;
       // Reactive compression can retain a prompt but drop its catalog base.
       // Include the replacement before fitting the retry's output budget.
       const { startupContextLengthToSkip, maxOutputTokens } =
@@ -3787,7 +3807,10 @@ export class LlmChat {
           this.history,
           startupContextWasMissing,
           params.config?.maxOutputTokens ?? outputCeiling,
-          budget,
+          {
+            ...budget,
+            promptEstimate: budget.promptEstimate + notificationTokens,
+          },
         );
       this.lastRequestMaxOutputTokens = maxOutputTokens;
       params = { ...params, config: { ...params.config, maxOutputTokens } };
@@ -4481,26 +4504,16 @@ export class LlmChat {
           }
         }
 
-        if (options?.takePendingNotifications) {
-          params.config?.abortSignal?.throwIfAborted();
-        }
-        const notifications = options?.takePendingNotifications?.();
-        if (notifications?.length) {
-          const parts = (userContent.parts ??= []);
-          const offset = isUserPromptSubmitContextPartText(
-            parts.at(-1)?.text ?? '',
-          )
-            ? parts.length - 1
-            : parts.length;
-          parts.splice(offset, 0, ...notifications);
-        }
+        const notificationsAdded =
+          compressionInfo.compressionStatus !== CompressionStatus.COMPRESSED &&
+          Boolean(appendPendingNotifications(userContent));
 
         // Reuse the gate estimate when preparation left the pending content
         // unchanged and the prior token count was zero.
         promptTokensForClamp =
           this.lastPromptTokenCount === 0 &&
           manualPlanExitNoticeVersion === undefined &&
-          !notifications?.length &&
+          !notificationsAdded &&
           userContent === contentBeforeAttachmentBudget
             ? effectiveTokens
             : estimatePendingPrompt(userContent, true);
