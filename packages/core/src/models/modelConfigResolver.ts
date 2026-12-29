@@ -19,6 +19,7 @@
  */
 
 import { AuthType } from '../utils/auth-type.js';
+import { readOwnEnvironmentEntry } from '../utils/process-environment.js';
 import type { ContentGeneratorConfig } from '../core/contentGenerator.js';
 import { DEFAULT_QWEN_MODEL } from '../config/models.js';
 import {
@@ -254,7 +255,7 @@ export function resolveModelConfig(
 
   // For modelProvider, read from the specified envKey
   if (authType && modelProvider?.envKey) {
-    const apiKeyFromEnv = env[modelProvider.envKey];
+    const apiKeyFromEnv = readOwnEnvironmentEntry(env, modelProvider.envKey);
     if (apiKeyFromEnv) {
       apiKeyLayers.push(
         layer(apiKeyFromEnv, {

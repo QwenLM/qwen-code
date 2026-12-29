@@ -11,6 +11,7 @@
 import { commandMetadata } from './command-metadata.js';
 import type { Argv, CommandModule } from 'yargs';
 import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { readOwnEnvironmentEntry } from '@qwen-code/qwen-code-core/utils/process-environment.js';
 import { isTlsVerificationDisabled } from '@qwen-code/qwen-code-core/utils/runtimeFetchOptions.js';
 import { loadSettings } from '../config/settings.js';
 import {
@@ -102,7 +103,10 @@ export function resolveEndpoint(
       );
     }
     const provider = matches[0];
-    if (!provider.baseUrl || !provider.envKey || !env[provider.envKey]) {
+    const apiKey = provider.envKey
+      ? readOwnEnvironmentEntry(env, provider.envKey)
+      : undefined;
+    if (!provider.baseUrl || !provider.envKey || !apiKey) {
       throw new Error(
         'The Batch provider needs baseUrl and an envKey with a non-empty value in settings.env or the environment.',
       );
@@ -115,7 +119,7 @@ export function resolveEndpoint(
       modelProviders: { openai: [provider] },
       security: { auth: { selectedType: AuthType.USE_OPENAI } },
     };
-    env = { [provider.envKey]: env[provider.envKey] };
+    env = { [provider.envKey]: apiKey };
   }
   const selectedAuthType =
     settings.security?.auth?.selectedType ?? getAuthTypeFromEnv(env);

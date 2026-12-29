@@ -5,7 +5,6 @@
  */
 
 import { buildAnthropicUsageMetadata } from '@qwen-code/qwen-code-core/core/anthropicContentGenerator/usage.js';
-import { resolveModelConfig } from '@qwen-code/qwen-code-core/models/modelConfigResolver.js';
 import {
   INBOX_HTTP_MODEL_ID_PREFIX,
   isInboxHttpModelId,
@@ -21,6 +20,7 @@ import type {
   ProviderProtocolConfig,
 } from '@qwen-code/qwen-code-core/models/types.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { readOwnEnvironmentEntry } from '@qwen-code/qwen-code-core/utils/process-environment.js';
 import { getServeHost } from '../host.js';
 import { buildAcpModelOptions } from '../support/utils/acpModelUtils.js';
 import { z } from 'zod';
@@ -178,10 +178,11 @@ export function inboxRoutes({
       NON_CHAT_MODEL_ID_PATTERN.test(id) ||
       !baseUrl ||
       !envKey ||
-      !Object.hasOwn(env, envKey) ||
       !URL.canParse(baseUrl)
     )
       return [];
+    const apiKey = readOwnEnvironmentEntry(env, envKey);
+    if (!apiKey?.trim()) return [];
     const url = new URL(baseUrl);
     if (
       url.username ||
@@ -226,14 +227,6 @@ export function inboxRoutes({
       const endpointPath = url.pathname.replace(/\/+$/, '');
       label = `${label} (HTTP · ${channels[0]} · ${url.host}${endpointPath} · ${modelId.slice(-8)})`;
     }
-    const {
-      config: { apiKey },
-    } = resolveModelConfig({
-      authType: model.authType,
-      modelProvider: { id, envKey, baseUrl },
-      env: { [envKey]: env[envKey] },
-    });
-    if (!apiKey?.trim()) return [];
     return [
       {
         id: modelId,

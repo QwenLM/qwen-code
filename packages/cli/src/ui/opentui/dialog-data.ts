@@ -81,6 +81,7 @@ import { getDisplayMcpServerConfig } from '../../config/mcpServers.js';
 import {
   applyGenerationModel,
   encodeGenerationModelSelector,
+  hydrateApiKeyEnvFromSettings,
   resolveModelPersistScope,
 } from '../models/model-selection.js';
 import { switchPrimaryModel } from '../models/primary-model-switch.js';
@@ -411,25 +412,6 @@ function persistScopeSuffix(persistScope?: 'workspace' | 'user'): string {
     : persistScope === 'user'
       ? t(' (global)')
       : '';
-}
-
-/** Parity of ModelDialog's `hydrateApiKeyEnvFromSettings`. */
-function hydrateApiKeyEnvFromSettings(
-  settings: LoadedSettings,
-  envKey: string | undefined,
-): void {
-  if (!envKey || process.env[envKey]) {
-    return;
-  }
-  const settingsEnvValue = (
-    settings?.merged?.env as Record<string, unknown> | undefined
-  )?.[envKey];
-  if (
-    typeof settingsEnvValue === 'string' &&
-    settingsEnvValue.trim().length > 0
-  ) {
-    process.env[envKey] = settingsEnvValue;
-  }
 }
 
 /** Outcome of one model-dialog selection (parity of ModelDialog.handleSelect). */

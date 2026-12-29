@@ -5,6 +5,7 @@
  */
 
 import {
+  buildWorkspaceRelaunchProvenance,
   isWorkspaceSourcedEnvKey,
   type RuntimeEnvironmentSnapshot,
 } from '@qwen-code/settings/config/environment.js';
@@ -64,11 +65,25 @@ export function createRuntimeEnvironmentExclusions(
   processEnv: NodeJS.ProcessEnv,
   exclude?: (name: string) => boolean,
 ) {
-  const baseWorkspaceKeys = Object.freeze(
-    Object.keys(baseEnv).filter(isWorkspaceSourcedEnvKey),
+  const workspaceOverlayKeys = Object.freeze(
+    Object.keys(baseEnv).filter(
+      (key) => baseEnv[key] !== undefined && isWorkspaceSourcedEnvKey(key),
+    ),
   );
+  // An upgrade passes on these launch values, so freeze their sources with them.
+  const baseSnapshot: RuntimeEnvironmentSnapshot = Object.freeze({
+    effectiveEnv: Object.freeze({
+      ...baseEnv,
+      ...buildWorkspaceRelaunchProvenance(workspaceOverlayKeys),
+    }),
+    overlayKeys: Object.freeze([]),
+    workspaceOverlayKeys,
+    envFilePaths: Object.freeze([]),
+    envFileReadFailed: false,
+    envFileReadFailures: Object.freeze([]),
+  });
   return {
-    baseWorkspaceKeys,
+    baseSnapshot,
     buildExcludedRuntimeEnvironment(
       environment: EnvironmentRuntime,
       settings: RuntimeEnvSettings,
@@ -79,10 +94,10 @@ export function createRuntimeEnvironmentExclusions(
         environment.buildRuntimeEnvironment(
           settings.merged,
           workspace,
-          baseEnv,
+          baseSnapshot.effectiveEnv,
           workspaceTrusted,
           {
-            baseWorkspaceKeys,
+            baseWorkspaceKeys: baseSnapshot.workspaceOverlayKeys,
             workspaceSettingsEnv: settings.workspaceSettingsEnv,
           },
         ),

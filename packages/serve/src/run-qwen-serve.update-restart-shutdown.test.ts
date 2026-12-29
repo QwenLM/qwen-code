@@ -13,6 +13,11 @@ import type {
   HttpAcpBridge,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
+import {
+  recordWorkspaceSourcedEnvKeys,
+  resetEnvironmentTrackingForTesting,
+} from '@qwen-code/settings/config/environment.js';
+import { PRIVATE_RELAUNCH_ENV_PROVENANCE } from '@qwen-code/settings/config/shared-env-keys.js';
 import type { ServiceInfo } from './support/commands/channel/pidfile.js';
 import type {
   ChannelWorkerSnapshot,
@@ -21,6 +26,7 @@ import type {
 
 const capturedRestarter = vi.hoisted(() => ({
   close: undefined as (() => Promise<void>) | undefined,
+  env: undefined as Readonly<NodeJS.ProcessEnv> | undefined,
 }));
 
 vi.mock('./daemon-update-restart.js', async (importOriginal) => {
@@ -30,6 +36,7 @@ vi.mock('./daemon-update-restart.js', async (importOriginal) => {
     ...actual,
     createDaemonUpdateRestarter: vi.fn((options) => {
       capturedRestarter.close = options.close;
+      capturedRestarter.env = options.env;
       return actual.createDaemonUpdateRestarter(options);
     }),
   };
@@ -147,6 +154,7 @@ describe('runQwenServe update-restart shutdown recovery', () => {
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-update-restart-close-')),
     );
     capturedRestarter.close = undefined;
+    capturedRestarter.env = undefined;
     capturedChannelManager.manager = undefined;
     vi.stubEnv('QWEN_HOME', path.join(tmpDir, '.qwen'));
     vi.stubEnv('QWEN_RUNTIME_DIR', path.join(tmpDir, 'runtime'));
@@ -155,6 +163,7 @@ describe('runQwenServe update-restart shutdown recovery', () => {
   afterEach(async () => {
     await handle?.close().catch(() => undefined);
     handle = undefined;
+    resetEnvironmentTrackingForTesting();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -163,6 +172,8 @@ describe('runQwenServe update-restart shutdown recovery', () => {
   it('allows update restart to proceed after an ACP process-registry shutdown error once the listener closes', async () => {
     const workspace = path.join(tmpDir, 'project');
     fs.mkdirSync(workspace);
+    vi.stubEnv('TEST_WORKSPACE_COLOR', 'blue');
+    recordWorkspaceSourcedEnvKeys(['TEST_WORKSPACE_COLOR']);
     const bridge = makeFakeBridge();
     const registryError = new AggregateError(
       [
@@ -195,6 +206,10 @@ describe('runQwenServe update-restart shutdown recovery', () => {
       },
     );
 
+    expect(capturedRestarter.env?.['TEST_WORKSPACE_COLOR']).toBe('blue');
+    expect(
+      JSON.parse(capturedRestarter.env![PRIVATE_RELAUNCH_ENV_PROVENANCE]!),
+    ).toMatchObject({ workspace: ['TEST_WORKSPACE_COLOR'] });
     expect(capturedRestarter.close).toBeTypeOf('function');
     await expect(capturedRestarter.close!()).resolves.toBeUndefined();
     expect(handle.server.listening).toBe(false);

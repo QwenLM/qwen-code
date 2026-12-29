@@ -16,7 +16,6 @@ import type {
 } from '@qwen-code/qwen-code-core/models/types.js';
 import type { Settings } from '@qwen-code/settings/config/settings.js';
 import { normalizeSettingsEnv } from '@qwen-code/settings/config/environment.js';
-import { readOwnEnvironmentEntry } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { requestWasAuthenticated } from '../auth.js';
 import { listenerIdentityOf } from '../local-control/index.js';
 import {
@@ -98,7 +97,6 @@ export function collectConfiguredProviderHealthTargets(
           ? model.baseUrl
           : undefined;
       const authMatches = settingsAuthMatches(authType);
-      const envKey = model.envKey;
       const resolvedConfig = resolveModelConfig({
         authType,
         settings: {
@@ -109,10 +107,7 @@ export function collectConfiguredProviderHealthTargets(
             ? { apiKey: settings.security.auth.apiKey }
             : {}),
         },
-        env:
-          envKey && process.platform === 'win32'
-            ? { ...env, [envKey]: readOwnEnvironmentEntry(env, envKey) }
-            : env,
+        env,
         modelProvider: model,
       });
       const resolvedBaseUrl =

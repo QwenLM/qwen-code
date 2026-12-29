@@ -7,8 +7,10 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-// Keep this literal in sync with core's QWEN_DIR. This lite module must not
-// import @qwen-code/qwen-code-core because it runs before serve listener ready.
+export { readOwnEnvironmentEntry } from '@qwen-code/qwen-code-core/utils/process-environment.js';
+
+// Keep this literal in sync with core's QWEN_DIR without loading Storage
+// before the serve listener is ready.
 export const SETTINGS_DIRECTORY_NAME = '.qwen';
 
 /**
@@ -111,21 +113,6 @@ export function readEnvironmentVariable(
 ): string | undefined {
   if (env === process.env) return env[name];
   return spawnedEnvironmentView(env)[name];
-}
-
-/** Read a single own entry using Windows environment name matching. */
-export function readOwnEnvironmentEntry<T>(
-  env: Readonly<Record<string, T>> | undefined,
-  name: string,
-): T | undefined {
-  if (!env) return undefined;
-  if (Object.hasOwn(env, name)) return env[name];
-  if (process.platform !== 'win32') return undefined;
-  const canonical = name.toUpperCase();
-  const key = Object.keys(env).find(
-    (entry) => entry.toUpperCase() === canonical,
-  );
-  return key === undefined ? undefined : env[key];
 }
 
 /**

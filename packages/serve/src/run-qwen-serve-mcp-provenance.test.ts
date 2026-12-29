@@ -74,6 +74,13 @@ describe('workspace environment provenance passed to daemon children', () => {
     );
     environment.resetEnvironmentTrackingForTesting();
     environment.recordWorkspaceSourcedEnvKeys(['OPERATOR_BASE']);
+    expect(runtime.baseSnapshot.effectiveEnv).toMatchObject({
+      WORKSPACE_BASE: 'repo',
+      OPERATOR_BASE: 'operator',
+    });
+    expect(workspaceMarks(runtime.baseSnapshot.effectiveEnv)).toEqual([
+      'WORKSPACE_BASE',
+    ]);
 
     const declarations: Array<Record<string, string>> = [
       { WORKSPACE_NEW: 'new' },

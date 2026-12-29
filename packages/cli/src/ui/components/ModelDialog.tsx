@@ -7,7 +7,6 @@
 import type React from 'react';
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
 import { subscriptionErrorMessage } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
-import process from 'node:process';
 import {
   useCallback,
   useContext,
@@ -49,6 +48,7 @@ import {
   buildModelSelectionKey,
   encodeAuxModelSelector,
   encodeGenerationModelSelector,
+  hydrateApiKeyEnvFromSettings,
   parseModelSelectionKey,
   resolveModelPersistScope as resolvePersistScope,
 } from '../models/model-selection.js';
@@ -183,24 +183,6 @@ function persistAuthTypeSelection(
 ): void {
   const scope = resolvePersistScope(settings, persistScope);
   settings.setValue(scope, 'security.auth.selectedType', authType);
-}
-
-function hydrateApiKeyEnvFromSettings(
-  settings: ReturnType<typeof useSettings>,
-  envKey: string | undefined,
-): void {
-  if (!envKey || process.env[envKey]) {
-    return;
-  }
-  const settingsEnvValue = (
-    settings?.merged?.env as Record<string, unknown> | undefined
-  )?.[envKey];
-  if (
-    typeof settingsEnvValue === 'string' &&
-    settingsEnvValue.trim().length > 0
-  ) {
-    process.env[envKey] = settingsEnvValue;
-  }
 }
 
 interface HandleModelSwitchSuccessParams {

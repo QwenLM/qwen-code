@@ -6,9 +6,19 @@
 
 import type { Config } from '@qwen-code/qwen-code-core';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { readOwnEnvironmentEntry } from '@qwen-code/qwen-code-core/utils/process-environment.js';
 import { getPersistScopeForModelSelection } from '../../config/modelProvidersScope.js';
 import { SettingScope, type LoadedSettings } from '../../config/settings.js';
 import { persistSubscriptionModel } from '../../config/subscription-model-persistence.js';
+
+export function hydrateApiKeyEnvFromSettings(
+  settings: Pick<LoadedSettings, 'merged'>,
+  envKey: string | undefined,
+): void {
+  if (!envKey || process.env[envKey]) return;
+  const value = readOwnEnvironmentEntry(settings.merged?.env, envKey);
+  if (typeof value === 'string' && value.trim()) process.env[envKey] = value;
+}
 
 /**
  * Build a unique selection key for a model entry in the model dialog.

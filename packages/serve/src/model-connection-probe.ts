@@ -10,6 +10,7 @@ import { Agent } from 'undici';
 import { DEFAULT_OPENAI_BASE_URL } from '@qwen-code/qwen-code-core/core/openaiContentGenerator/constants.js';
 import { AUTH_ENV_MAPPINGS } from '@qwen-code/qwen-code-core/models/constants.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { readOwnEnvironmentEntry } from '@qwen-code/qwen-code-core/utils/process-environment.js';
 import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import { findModelConfiguration } from './model-configuration.js';
 import {
@@ -316,7 +317,10 @@ export async function probeModelConfigurationConnection(
 
   const inlineApiKey = (model as { apiKey?: unknown }).apiKey;
   if (configuredEnvKey) {
-    const resolvedEnvValue = options.env[configuredEnvKey]?.trim();
+    const resolvedEnvValue = readOwnEnvironmentEntry(
+      options.env,
+      configuredEnvKey,
+    )?.trim();
     if (!resolvedEnvValue) {
       return {
         ok: false,

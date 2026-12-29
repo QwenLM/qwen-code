@@ -1374,13 +1374,15 @@ describe('<ModelDialog />', () => {
     expect(getByText('1,000,000 tokens')).toBeDefined();
   });
 
-  it('hydrates provider API key env from settings.env before switching', async () => {
-    const previousMinimaxKey = process.env['MINIMAX_API_KEY'];
-    delete process.env['MINIMAX_API_KEY'];
+  it('hydrates a Windows provider API key from settings.env before switching', async () => {
+    const envKey = 'minimax_Api_Key';
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    vi.stubEnv(envKey, undefined);
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
 
     try {
       const switchModel = vi.fn().mockImplementation(async () => {
-        expect(process.env['MINIMAX_API_KEY']).toBe('sk-minimax-from-settings');
+        expect(process.env[envKey]).toBe('sk-minimax-from-settings');
       });
 
       renderComponent(
@@ -1396,7 +1398,7 @@ describe('<ModelDialog />', () => {
               description: '',
               authType: AuthType.USE_OPENAI,
               baseUrl: 'https://api.minimaxi.com/v1',
-              envKey: 'MINIMAX_API_KEY',
+              envKey,
               modalities: { image: true, video: true },
               contextWindowSize: 1000000,
             },
@@ -1429,11 +1431,8 @@ describe('<ModelDialog />', () => {
         { baseUrl: 'https://api.minimaxi.com/v1', initializeIfNeeded: true },
       );
     } finally {
-      if (previousMinimaxKey === undefined) {
-        delete process.env['MINIMAX_API_KEY'];
-      } else {
-        process.env['MINIMAX_API_KEY'] = previousMinimaxKey;
-      }
+      Object.defineProperty(process, 'platform', platform);
+      vi.unstubAllEnvs();
     }
   });
 

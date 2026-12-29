@@ -243,25 +243,15 @@ export function hasLoadedEnvironmentValues(): boolean {
 }
 
 export function getRelaunchEnvProvenance(): Record<string, string> {
-  return {
-    [PRIVATE_RELAUNCH_ENV_PROVENANCE]: JSON.stringify({
-      dotEnv: [...new Set([...inheritedDotEnvKeys, ...dotEnvSourcedKeys])],
-      settingsEnv: [
-        ...new Set([...inheritedSettingsEnvKeys, ...settingsEnvSourcedKeys]),
-      ],
-      workspace: [
-        ...new Set([...inheritedWorkspaceKeys, ...workspaceSourcedKeys]),
-      ],
-    }),
-  };
+  return buildWorkspaceRelaunchProvenance([
+    ...inheritedWorkspaceKeys,
+    ...workspaceSourcedKeys,
+  ]);
 }
 
 /**
- * Builds a relaunch provenance payload carrying a specific workspace's marks.
- * The serve daemon snapshots the child env before it can record provenance into
- * process.env, and the child never relaunches, so the marks must ride the env
- * handed to the channel factory. Only this workspace's keys are carried so a
- * second workspace's child does not inherit the first workspace's marks.
+ * Serializes the workspace marks selected for the environment being passed on.
+ * Daemon children and upgrade restarts inherit the marks alongside the values.
  */
 export function buildWorkspaceRelaunchProvenance(
   workspaceKeys: Iterable<string>,

@@ -39,6 +39,33 @@ const env = {
 };
 
 describe('independent Batch model', () => {
+  it.each(['current', 'explicit'])(
+    'reads the %s model credential from a Windows environment snapshot',
+    (selection) => {
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      Object.defineProperty(process, 'platform', {
+        ...platform,
+        value: 'win32',
+      });
+      try {
+        const endpoint = resolveEndpoint(env, {
+          settings: {
+            model: { name: provider.id },
+            security: { auth: { selectedType: AuthType.USE_OPENAI } },
+            modelProviders: { openai: [{ ...provider, envKey: 'batch_Key' }] },
+            ...(selection === 'explicit' ? { batch: settings.batch } : {}),
+          },
+        });
+        expect(endpoint).toMatchObject({
+          model: provider.id,
+          apiKey: 'batch-secret',
+        });
+      } finally {
+        Object.defineProperty(process, 'platform', platform);
+      }
+    },
+  );
+
   it('resolves the registered route without chat or environment defaults leaking in', () => {
     const before = structuredClone(settings);
     const endpoint = resolveEndpoint(env, { settings });

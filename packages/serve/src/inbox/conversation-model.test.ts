@@ -126,6 +126,27 @@ async function checkStrict(
 }
 
 describe('inboxRoutes', () => {
+  it('selects the configured credential from a Windows runtime snapshot', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      const modelProviders = {
+        openai: [pm('gpt-mini', 'provider_Token', 'https://oai.example/v1')],
+      };
+      expect(
+        inboxRoutes({
+          modelProviders,
+          env: { PROVIDER_TOKEN: 'fixture-value' },
+        }),
+      ).toMatchObject([{ model: 'gpt-mini', apiKey: 'fixture-value' }]);
+      expect(
+        inboxRoutes({ modelProviders, env: { OPENAI_API_KEY: 'other-key' } }),
+      ).toEqual([]);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   it('discovers OpenAI, Anthropic, and Gemini routes with unique ACP IDs and normalized endpoints', () => {
     const [o, a, g, px] = [
       'https://oai.example',

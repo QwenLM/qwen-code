@@ -605,6 +605,35 @@ describe('applyModelSelection', () => {
       }
     });
 
+    it('hydrates a Windows provider key before switching', async () => {
+      const envKey = 'openTui_Provider_Key';
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      vi.stubEnv(envKey, undefined);
+      Object.defineProperty(process, 'platform', {
+        ...platform,
+        value: 'win32',
+      });
+      try {
+        const { settings } = createFakeSettings();
+        settings.merged.env = { OPENTUI_PROVIDER_KEY: 'fixture-value' };
+        const switchModel = vi.fn(async () => {
+          expect(process.env[envKey]).toBe('fixture-value');
+        });
+        const entry = modelRow({ id: 'm2', envKey });
+        await applyModelSelection({
+          config: resolvedConfig({ switchModel }),
+          settings,
+          entries: [entry],
+          mode: 'primary',
+          selectionKey: entry.key,
+        });
+        expect(switchModel).toHaveBeenCalledOnce();
+      } finally {
+        Object.defineProperty(process, 'platform', platform);
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('does not persist before the switch resolves', async () => {
       const writesSeenDuringSwitch: number[] = [];
       const { settings, written } = createFakeSettings();

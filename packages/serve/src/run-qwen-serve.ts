@@ -3382,17 +3382,16 @@ async function runQwenServeImpl(
   } else {
     delete baseEnv[MANAGED_LOCAL_ENV_EXCLUSIONS_ENV];
   }
-  const daemonRuntimeBaseEnv: Readonly<NodeJS.ProcessEnv> =
-    Object.freeze(baseEnv);
   const {
-    baseWorkspaceKeys,
+    baseSnapshot: daemonRuntimeBaseSnapshot,
     buildExcludedRuntimeEnvironment,
     reloadExcludedEnvironment,
   } = createRuntimeEnvironmentExclusions(
-    daemonRuntimeBaseEnv,
+    baseEnv,
     process.env,
     excludeChildEnvKey,
   );
+  const daemonRuntimeBaseEnv = daemonRuntimeBaseSnapshot.effectiveEnv;
   // The daemon process itself is done with loader vars either way:
   // session-shell subprocesses run here with process.env while their cwd is
   // another workspace. The scrub is reference-counted (see
@@ -5380,14 +5379,7 @@ async function runQwenServeImpl(
           boundWorkspace,
           trustedWorkspace,
         )
-      : {
-          effectiveEnv: { ...daemonRuntimeBaseEnv },
-          overlayKeys: Object.freeze([] as string[]),
-          workspaceOverlayKeys: baseWorkspaceKeys,
-          envFilePaths: Object.freeze([] as string[]),
-          envFileReadFailed: false,
-          envFileReadFailures: Object.freeze([]),
-        };
+      : daemonRuntimeBaseSnapshot;
     const logRuntimeEnvFileReadFailures = (
       workspace: string,
       snapshot: {
@@ -6973,14 +6965,7 @@ async function runQwenServeImpl(
             workspace,
             trusted,
           )
-        : {
-            effectiveEnv: { ...daemonRuntimeBaseEnv },
-            overlayKeys: Object.freeze([] as string[]),
-            workspaceOverlayKeys: baseWorkspaceKeys,
-            envFilePaths: Object.freeze([] as string[]),
-            envFileReadFailed: false,
-            envFileReadFailures: Object.freeze([]),
-          };
+        : daemonRuntimeBaseSnapshot;
       logRuntimeEnvFileReadFailures(workspace, snapshot);
       const sessionRuntimeBaseDir = resolveSessionRuntimeBaseDir(
         workspace,

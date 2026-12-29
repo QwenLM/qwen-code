@@ -173,6 +173,26 @@ describe('modelConfigResolver', () => {
         expect(result.sources['apiKey'].via?.kind).toBe('modelProviders');
       });
 
+      it.each([
+        ['win32', 'provider-key'],
+        ['linux', undefined],
+      ])('matches the configured credential name on %s', (platform, apiKey) => {
+        const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+        Object.defineProperty(process, 'platform', {
+          ...original,
+          value: platform,
+        });
+        try {
+          const result = resolve({
+            env: { PROVIDER_TOKEN: 'provider-key' },
+            modelProvider: { ...provider({}), envKey: 'provider_Token' },
+          });
+          expect(result.config.apiKey).toBe(apiKey);
+        } finally {
+          Object.defineProperty(process, 'platform', original);
+        }
+      });
+
       it('reads QWEN_MODEL as fallback for OPENAI_MODEL', () => {
         const result = resolve({
           env: { QWEN_MODEL: 'qwen-model', OPENAI_API_KEY: 'key' },

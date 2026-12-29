@@ -153,6 +153,30 @@ describe('probeModelConfigurationConnection', () => {
     }
   });
 
+  it('uses the configured credential from a Windows runtime snapshot', async () => {
+    const env = { PROVIDER_TOKEN: 'provider-fixture' };
+    const { loaded, key } = singleOpenAI(env, {
+      id: 'gpt-4o',
+      baseUrl: 'https://api.example.com/v1',
+      envKey: 'provider_Token',
+    });
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{}'));
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      const result = await probe(loaded, key, env, {
+        fetchImpl: asFetch(fetchMock),
+        lookupHost: PUBLIC_LOOKUP,
+      });
+      expect(result?.ok).toBe(true);
+      expect(
+        new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('authorization'),
+      ).toBe('Bearer provider-fixture');
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   it('short-circuits qwen-subscription models with unsupported_protocol before endpoint or credential resolution', async () => {
     writeUser({
       modelProviders: { 'qwen-subscription': [{ id: 'qwen3-coder-plus' }] },
