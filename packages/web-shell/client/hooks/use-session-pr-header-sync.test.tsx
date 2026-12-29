@@ -113,6 +113,51 @@ describe('mergeSessionSummary', () => {
       'status',
     );
     expect(review.prs?.[0]).not.toHaveProperty('dependsOnPrs');
+
+    const observedPrev = makeSummary('s1', {
+      prs: [
+        {
+          ...base,
+          dependsOnPrs: [upstream],
+          activity: { observedAt: '2026-12-12T06:00:00.000Z' },
+        },
+      ],
+    });
+    expect(
+      mergeSessionSummary(
+        observedPrev,
+        makeSummary('s1', { prs: [base] }),
+        'status',
+      ).prs?.[0]?.dependsOnPrs,
+    ).toEqual([upstream]);
+    expect(
+      mergeSessionSummary(
+        observedPrev,
+        makeSummary('s1', {
+          prs: [
+            {
+              ...base,
+              activity: { observedAt: '2026-12-11T06:00:00.000Z' },
+            },
+          ],
+        }),
+        'status',
+      ).prs?.[0]?.dependsOnPrs,
+    ).toEqual([upstream]);
+    expect(
+      mergeSessionSummary(
+        observedPrev,
+        makeSummary('s1', {
+          prs: [
+            {
+              ...base,
+              activity: { observedAt: '2026-12-13T06:00:00.000Z' },
+            },
+          ],
+        }),
+        'status',
+      ).prs?.[0],
+    ).not.toHaveProperty('dependsOnPrs');
   });
 
   it('prevents frozen bind-time /status snapshots from regressing merged/activity/source, handles comment skew, and matches daemon number identity and 10-PR cap', () => {

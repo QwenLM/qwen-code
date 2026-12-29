@@ -239,11 +239,15 @@ function mergeSingleStatusPr(
     ? (prev.issues ?? next.issues)
     : (next.issues ?? prev.issues);
   const role = next.role ?? prev.role;
+  const statusSnapshotIsStale =
+    hasPrevObs && (!hasNextObs || prevObsMs > nextObsMs);
   const dependsOnPrs =
     (source === 'create' || source === 'worktree') &&
     role !== 'review' &&
     role !== 'verify'
-      ? next.dependsOnPrs
+      ? statusSnapshotIsStale
+        ? prev.dependsOnPrs
+        : next.dependsOnPrs
       : undefined;
   const merged: DaemonSessionPrInfo = {
     ...prev,
