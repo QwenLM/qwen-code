@@ -321,7 +321,6 @@ export function SessionSearchDialog({
     daemonLoading || (includeManaged && Boolean(managedLoading));
   const effectiveFailed =
     daemonFailed || (includeManaged && Boolean(managedFailed));
-  const trimmed = query.trim();
   const normalizedQuery = trimmed.toLowerCase();
 
   const managedEntries = useMemo(() => {
