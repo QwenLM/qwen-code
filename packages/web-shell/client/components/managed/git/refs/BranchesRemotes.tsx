@@ -236,6 +236,7 @@ function Panel({
   }
 
   const initialLoad = useRef(load);
+  initialLoad.current = load;
   const refsGranted = gitOperations.includes('refs');
   useEffect(() => {
     if (unavailable || !refsGranted) setOpenKey(undefined);

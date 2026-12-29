@@ -202,6 +202,7 @@ function Checkout({
     }
   }
   const initialLoad = useRef(load);
+  initialLoad.current = load;
   useEffect(() => {
     void initialLoad.current();
     return () => {

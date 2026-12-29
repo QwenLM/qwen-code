@@ -123,13 +123,7 @@ export function ManagedWorkspaceGitDialog({
         <DialogTitle className="pe-8">{t('branchPicker.label')}</DialogTitle>
         {open && (
           <Repository
-            key={JSON.stringify([
-              target,
-              worktree?.id,
-              worktree?.revision,
-              worktree?.workspaceId,
-              worktree?.cwdRelative,
-            ])}
+            key={JSON.stringify(target)}
             worktree={worktree}
             gitOperations={gitOperations}
             inspectTree={inspectTree}
