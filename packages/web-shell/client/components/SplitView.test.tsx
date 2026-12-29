@@ -2079,6 +2079,68 @@ describe('SplitView', () => {
       await flushAsync();
     });
 
+    it('keeps a missing-parked pane whose workspace never resolved (cold mount)', async () => {
+      connectionState.capabilities = MULTI_WORKSPACE_CAPS;
+      const onPanesChange = vi.fn();
+      // x1 is in no loaded list: its owning workspace is unresolved, so the
+      // pane attaches under the fallback cwd, where the load 404s while the
+      // fan-out workspaces are still in flight. That transient park must not
+      // prune the pane — it remounts and loads once the workspace resolves.
+      setOtherWorkspace({
+        sessions: {},
+        loading: true,
+        queriedCwds: ['/wsB'],
+        notReadyCwds: [],
+      });
+      parked.set('x1', 'missing');
+      render({ sessionIds: ['s1', 'x1'], onPanesChange });
+      await flushAsync();
+      expect(onPanesChange).not.toHaveBeenCalled();
+      expect(panes()).toHaveLength(2);
+      // The unresolved pane has no workspaceCwd of its own yet: the provider
+      // attaches it under its primary cwd (the mock echoes the prop, which is
+      // undefined here), but the pane itself must survive.
+      expect(
+        container!
+          .querySelectorAll('[data-session]')[1]
+          ?.getAttribute('data-workspace'),
+      ).toBeNull();
+      // The owning workspace lands with x1 listed under it: the pane
+      // re-attaches and the reload succeeds (the park clears) — nothing to
+      // prune.
+      parked.delete('x1');
+      setOtherWorkspace({
+        sessions: {
+          '/wsB': [
+            { sessionId: 'x1', workspaceCwd: '/wsB', displayName: 'X-Ray' },
+          ],
+        },
+        loading: false,
+        queriedCwds: ['/wsB'],
+        notReadyCwds: [],
+      });
+      rerender({ sessionIds: ['s1', 'x1'], onPanesChange });
+      await flushAsync();
+      expect(
+        container!
+          .querySelectorAll('[data-session]')[1]
+          ?.getAttribute('data-workspace'),
+      ).toBe('/wsB');
+      expect(onPanesChange).not.toHaveBeenCalled();
+      expect(panes()).toHaveLength(2);
+      // x1 then leaves its own (now resolved) workspace and 404s there:
+      // the park is terminal and the pane prunes.
+      parked.set('x1', 'missing');
+      setOtherWorkspace({
+        sessions: { '/wsB': [] },
+        queriedCwds: ['/wsB'],
+        notReadyCwds: [],
+      });
+      rerender({ sessionIds: ['s1', 'x1'], onPanesChange });
+      await flushAsync();
+      expect(onPanesChange).toHaveBeenLastCalledWith(['s1']);
+    });
+
     it('prunes a terminal-closed pane whose session is still listed in the catalog', async () => {
       // The released session — closed without delete, still listed — is the
       // one shape only the per-pane park can prune: absence-from-list cannot
