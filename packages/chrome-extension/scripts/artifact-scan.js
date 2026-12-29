@@ -10,11 +10,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import yauzl from 'yauzl';
 
-// Scan plain sources and surviving literals. Minification can rewrite class
-// declarations in both the CLI and extension, so also scan esbuild inputs.
+// Check raw declarations and the names esbuild preserves on minified CLI
+// classes. Bundles without keepNames need the metafile provenance scan.
 const DEFAULT_SIGNATURES = [
   'class McpContext',
   'class PageCollector',
+  '(this,"McpContext")',
+  '(this,"PageCollector")',
   'chrome-devtools-mcp/build/src',
   'node_modules/chrome-devtools-mcp',
   'puppeteer-core/lib/cjs/puppeteer',
