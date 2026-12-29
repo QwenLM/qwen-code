@@ -182,7 +182,7 @@ Commands: `npm run build`, then `npm run typecheck` and `npm run test:ci` in
   reports it unreachable.
 - A launch in another workspace or on a linked daemon carries a location tag; a
   launch beside this session does not.
-- A launch waiting on a permission or question reads "Needs your answer".
+- A launch waiting on input reads the neutral "User input needed"; explicit live permission or question flags refine it to "Waiting for approval" or "Needs your answer", alongside the latest evidenced time ([task activity](../fleet-progress.md)).
 - With the sidebar locked to a workspace, launches into other workspaces are
   absent from the panel.
 - The header activity dot is lit while a listed launch runs.

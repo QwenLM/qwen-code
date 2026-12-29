@@ -375,6 +375,7 @@ export function useEnvironmentSubSessions(deps: {
     if (typeof store.subscribeWorkspacePages !== 'function') return;
     let active = true;
     const readAfterLiveUpdate = () => {
+      // applyLiveState notifies live listeners before rewriting cached page rows.
       queueMicrotask(() => {
         if (active) readSummaries();
       });

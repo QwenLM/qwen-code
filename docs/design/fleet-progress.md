@@ -4,7 +4,7 @@
 
 ## Problem and scope
 
-The environment panel labels every input wait as an answer and exposes tracking health only as an attribute. Show the latest evidenced event and the reason for waiting without opening a child. No new entry points, acknowledgements (#22958), batch sends, polling, model calls or managed-host dependencies.
+The environment panel labels every input wait as an answer and exposes tracking health only as an attribute. Show the latest evidenced event and the reason for waiting without opening a child. No new entry points, acknowledgements (#22958), batch sends, polling, model calls or managed-host dependencies. See the parent [sub-session environment panel](web-shell/web-shell-environment-sub-sessions.md) design for the surrounding listing and entry model.
 
 ## Decisions
 

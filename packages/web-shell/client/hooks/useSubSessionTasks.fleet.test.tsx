@@ -603,6 +603,177 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
     ).toBe(true);
   });
 
+  it('fills missing catalog recency and wait flags from live state', async () => {
+    const start = Date.now() - 10_000;
+    const task = {
+      ...localTask,
+      id: 'live-only',
+      sessionId: 'live-only',
+      workspaceCwd: '/work/qwen-code',
+      startTime: start,
+      waitingForInput: true,
+    };
+    harness.getTasksMock.mockResolvedValue({
+      sessionId: 'parent-1',
+      subSessions: [task],
+    });
+    harness.peekSessionSummary.mockReturnValue({
+      sessionId: 'live-only',
+      workspaceCwd: '/work/qwen-code',
+      branch: { name: 'feat/live-only' },
+    });
+    const recencyAt = new Date(start + 500).toISOString();
+    harness.getLiveSession.mockReturnValue(
+      makeLive('live-only', {
+        isWaitingForUserQuestion: true,
+        recencyAt,
+      }),
+    );
+    const ref: { current?: ReturnType<typeof useEnvironmentSubSessions> } = {};
+    const Probe = makeProbe(ref);
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <Probe />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      ref.current!.props.subSessionCatalogSummaries.get(
+        subSessionSummaryKey('live-only', '/work/qwen-code'),
+      ),
+    ).toMatchObject({
+      branch: { name: 'feat/live-only' },
+      recencyAt,
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: true,
+    });
+  });
+
+  it('rebuilds summaries when only live wait flags change', async () => {
+    const start = Date.now() - 10_000;
+    const task = {
+      ...localTask,
+      id: 'flags-only',
+      sessionId: 'flags-only',
+      workspaceCwd: '/work/qwen-code',
+      startTime: start,
+      waitingForInput: true,
+    };
+    harness.getTasksMock.mockResolvedValue({
+      sessionId: 'parent-1',
+      subSessions: [task],
+    });
+    const recencyAt = new Date(start + 100).toISOString();
+    const catalogSummary: DaemonSessionSummary = {
+      sessionId: 'flags-only',
+      workspaceCwd: '/work/qwen-code',
+      branch: { name: 'feat/flags' },
+      worktree: {
+        path: '/work/qwen-code/wt',
+        branch: 'feat/flags',
+        slug: 'wt-flags',
+      },
+      prs: [
+        {
+          number: 7,
+          url: 'https://github.com/org/repo/pull/7',
+          state: 'open',
+        },
+      ],
+      recencyAt,
+    };
+    harness.peekSessionSummary.mockReturnValue(catalogSummary);
+    const liveByCwd = new Map<string, DaemonSessionLiveState>([
+      ['/work/qwen-code', makeLive('flags-only', { recencyAt })],
+    ]);
+    harness.getLiveSession.mockImplementation((cwd, sessionId) => {
+      const live = liveByCwd.get(cwd);
+      return live?.sessionId === sessionId ? live : undefined;
+    });
+    const ref: { current?: ReturnType<typeof useEnvironmentSubSessions> } = {};
+    const Probe = makeProbe(ref);
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <Probe />
+        </I18nProvider>,
+      );
+    });
+    const key = subSessionSummaryKey('flags-only', '/work/qwen-code');
+    const firstMap = ref.current!.props.subSessionCatalogSummaries;
+    expect(firstMap.get(key)).toMatchObject({
+      recencyAt,
+      branch: { name: 'feat/flags' },
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: false,
+    });
+
+    const applyLiveFlags = async (
+      flags: Partial<
+        Pick<
+          DaemonSessionLiveState,
+          'isWaitingForPermission' | 'isWaitingForUserQuestion'
+        >
+      >,
+    ) => {
+      liveByCwd.set(
+        '/work/qwen-code',
+        makeLive('flags-only', { recencyAt, ...flags }),
+      );
+      await act(async () => {
+        for (const subscription of harness.liveSubscriptions.filter(
+          ({ cwd }) => cwd === '/work/qwen-code',
+        )) {
+          subscription.listener();
+        }
+        await Promise.resolve();
+      });
+      return ref.current!.props.subSessionCatalogSummaries.get(key);
+    };
+
+    const questionOnly = await applyLiveFlags({
+      isWaitingForUserQuestion: true,
+    });
+    expect(questionOnly).toMatchObject({
+      recencyAt,
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: true,
+      branch: { name: 'feat/flags' },
+      worktree: { slug: 'wt-flags' },
+    });
+    expect(questionOnly?.prs?.[0]?.number).toBe(7);
+    expect(ref.current!.props.subSessionCatalogSummaries).not.toBe(firstMap);
+
+    const cleared = await applyLiveFlags({
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: false,
+    });
+    expect(cleared).toMatchObject({
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: false,
+    });
+
+    const permissionOnly = await applyLiveFlags({
+      isWaitingForPermission: true,
+    });
+    expect(permissionOnly).toMatchObject({
+      recencyAt,
+      isWaitingForPermission: true,
+      isWaitingForUserQuestion: false,
+    });
+
+    const clearedAgain = await applyLiveFlags({
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: false,
+    });
+    expect(clearedAgain).toMatchObject({
+      recencyAt,
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: false,
+    });
+  });
+
   it('falls back to the base workspace for a local task with no workspaceCwd', async () => {
     const fallbackTask = {
       ...localTask,
