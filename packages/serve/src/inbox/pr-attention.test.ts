@@ -396,3 +396,85 @@ it('tracks checks and merge gates independently without emitting healthy cards',
     derivePrAttention(failing, { ...good, state: 'merged' }, interval),
   ).toBeUndefined();
 });
+
+it('rotates CI identity for a replacement Actions run while keeping repeats stable', () => {
+  const failedState: PrWatchState = {
+    ...current,
+    checks: 'failing',
+    failingChecks: ['Unit'],
+    failingChecksTotal: 1,
+  };
+  const ciKeyOf = (
+    summary: NonNullable<ReturnType<typeof derivePrAttention>>,
+  ) => summary.reasons.find((reason) => reason.kind === 'ci')?.key;
+  const first = derivePrAttention(
+    undefined,
+    failedState,
+    interval,
+    review,
+    'ci:9001:1',
+  )!;
+  expect(ciKeyOf(first)).toBe('ci:9001:1');
+  const repeatState: PrWatchState = {
+    ...failedState,
+    observedAt: '2026-12-28T04:45:00.000Z',
+    detailObservedAt: '2026-12-28T04:45:00.000Z',
+    commentsObservedAt: '2026-12-28T04:45:00.000Z',
+  };
+  const repeat = derivePrAttention(
+    { ...failedState, inboxAttention: first },
+    repeatState,
+    interval,
+    review,
+    undefined,
+    false,
+    { runId: 9001, jobId: 202 },
+  )!;
+  expect(ciKeyOf(repeat)).toBe('ci:9001:1');
+  const replacedState: PrWatchState = {
+    ...repeatState,
+    observedAt: '2026-12-28T04:50:00.000Z',
+    detailObservedAt: '2026-12-28T04:50:00.000Z',
+    commentsObservedAt: '2026-12-28T04:50:00.000Z',
+  };
+  const replaced = derivePrAttention(
+    { ...repeatState, inboxAttention: repeat },
+    replacedState,
+    interval,
+    review,
+    undefined,
+    false,
+    { runId: 9002, jobId: 303 },
+  )!;
+  expect(ciKeyOf(replaced)).toBe('ci:9002:job:303');
+  const repeatedReplacement = derivePrAttention(
+    { ...replacedState, inboxAttention: replaced },
+    {
+      ...replacedState,
+      observedAt: '2026-12-28T04:55:00.000Z',
+      detailObservedAt: '2026-12-28T04:55:00.000Z',
+      commentsObservedAt: '2026-12-28T04:55:00.000Z',
+    },
+    interval,
+    review,
+    undefined,
+    false,
+    { runId: 9002, jobId: 303 },
+  )!;
+  expect(ciKeyOf(repeatedReplacement)).toBe('ci:9002:job:303');
+  const jobChanged = derivePrAttention(
+    { ...replacedState, inboxAttention: replaced },
+    {
+      ...replacedState,
+      observedAt: '2026-12-28T05:00:00.000Z',
+      detailObservedAt: '2026-12-28T05:00:00.000Z',
+      commentsObservedAt: '2026-12-28T05:00:00.000Z',
+    },
+    interval,
+    review,
+    undefined,
+    false,
+    { runId: 9002, jobId: 404 },
+  )!;
+  expect(ciKeyOf(jobChanged)).toBe('ci:9002:job:404');
+});

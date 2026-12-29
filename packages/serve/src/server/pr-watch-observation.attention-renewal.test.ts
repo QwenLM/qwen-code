@@ -483,7 +483,7 @@ describe('pr-watch attention wiring and quiet renewal', () => {
         number: 42,
         state: 'open',
         activity: {
-          observedAt: state.observedAt,
+          observedAt: state.observedAt ?? T0,
           headSha: state.headSha,
           checks: state.checks,
           failingChecks: state.failingChecks,
