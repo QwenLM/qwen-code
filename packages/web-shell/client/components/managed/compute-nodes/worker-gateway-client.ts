@@ -1089,14 +1089,19 @@ export function createWorkerGatewayClient(
       if (!response.ok) {
         throw parseErrorPayload(response.status, parsed);
       }
+      if (!isRecord(parsed) || !Array.isArray(parsed['nodes'])) {
+        return { supported: false, nodes: [] };
+      }
       if (
-        !isRecord(parsed) ||
-        !Array.isArray(parsed['nodes']) ||
         !parsed['nodes'].every(
           (item) => isRecord(item) && typeof item['nodeId'] === 'string',
         )
       ) {
-        return { supported: false, nodes: [] };
+        throw new WorkerGatewayClientError(
+          502,
+          'invalid_response',
+          'Worker gateway returned an invalid node list.',
+        );
       }
       return {
         supported: true,

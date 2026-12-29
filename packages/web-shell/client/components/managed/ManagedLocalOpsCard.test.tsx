@@ -863,16 +863,17 @@ describe('ManagedLocalOpsCard', () => {
         pauseBtn.click();
       });
       expect(fetchCalls).toBe(4);
+      expect(nodeCalls).toBe(nodeCallsBeforePause + 1);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
       expect(fetchCalls).toBe(5);
-      expect(nodeCalls).toBe(nodeCallsBeforePause);
+      expect(nodeCalls).toBe(nodeCallsBeforePause + 1);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
       expect(fetchCalls).toBe(6);
-      expect(nodeCalls).toBe(nodeCallsBeforePause + 1);
+      expect(nodeCalls).toBe(nodeCallsBeforePause + 2);
     } finally {
       if (originalHidden) {
         Object.defineProperty(document, 'hidden', originalHidden);

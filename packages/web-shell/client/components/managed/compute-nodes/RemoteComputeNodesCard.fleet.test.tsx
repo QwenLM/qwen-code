@@ -912,6 +912,18 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     expect(container.textContent).not.toContain('Endpoint not found');
   });
 
+  it('surfaces a malformed node list instead of hiding the fleet panel', async () => {
+    const request: WorkerGatewayRequester = async () =>
+      jsonResponse({ nodes: [fleetHost('a', 30_000, false), { nodeId: 123 }] });
+    const container = await renderCard(request, true);
+    expect(container.textContent).toContain(
+      'Worker gateway returned an invalid node list.',
+    );
+    expect(screen.getByRole('alert').textContent).toContain(
+      'Worker gateway returned an invalid node list.',
+    );
+  });
+
   it('hides the whole busy-runner list when any entry is invalid', () => {
     const fleet: NonNullable<WorkerGatewayNode['fleet']> = {
       enabled: true,

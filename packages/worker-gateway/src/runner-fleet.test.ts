@@ -78,6 +78,41 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
           .status,
       ).toBe(401);
     }
+    for (const [raw, status, code] of [
+      ['{', 400, 'invalid_json'],
+      [
+        JSON.stringify({ resources: { padding: 'x'.repeat(8200) } }),
+        413,
+        'payload_too_large',
+      ],
+    ] as const) {
+      const rejected = await postJson(
+        gateway.publicUrl + '/v1/worker/v1/runner-report',
+        raw,
+        { Authorization: `Bearer ${a.token}` },
+      );
+      expect(rejected.status).toBe(status);
+      expect(
+        (rejected.json['error'] as { code?: string } | undefined)?.code,
+      ).toBe(code);
+    }
+    const exact = {
+      ...body,
+      resources: { ...body.resources, padding: '' },
+    };
+    const padLength = 8192 - Buffer.byteLength(JSON.stringify(exact));
+    const exactBody = JSON.stringify({
+      ...body,
+      resources: { ...body.resources, padding: 'x'.repeat(padLength) },
+    });
+    expect(Buffer.byteLength(exactBody)).toBe(8192);
+    const boundary = await postJson(
+      gateway.publicUrl + '/v1/worker/v1/runner-report',
+      exactBody,
+      { Authorization: `Bearer ${a.token}` },
+    );
+    expect(boundary.status).toBe(200);
+    expect(boundary.json).toEqual({ enabled: false });
     expect(
       (await a.report({ ...body, resources: { ...body.resources, slots: 65 } }))
         .status,

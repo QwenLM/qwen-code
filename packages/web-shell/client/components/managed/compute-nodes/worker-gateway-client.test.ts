@@ -405,7 +405,10 @@ describe('worker-gateway-client', () => {
       baseUrl: 'https://gw.example.com',
       fetch: fetchMalformed,
     });
-    expect(await client.listNodes()).toEqual({ supported: false, nodes: [] });
+    await expect(client.listNodes()).rejects.toMatchObject({
+      status: 502,
+      code: 'invalid_response',
+    });
   });
 
   it('gracefully degrades listNodes and listWorkspaces on 404 or non-gateway JSON', async () => {

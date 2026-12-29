@@ -221,6 +221,7 @@ function ManagedLocalOpsCardBody({
     if (paused) {
       setPaused(false);
       setStandalonePollKey((k) => k + 1);
+      setFleetRefreshKey((k) => k + 1);
     } else {
       setPaused(true);
     }

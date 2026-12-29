@@ -95,6 +95,7 @@ test('a malformed probe result reports a probe failure without a report', async 
     [{ bavail: 100, bsize: 0, blocks: 10 }, ''],
     [{ bavail: 100, bsize: 4096, blocks: 10 }, null],
   ]) {
+    errors.length = 0;
     const f = fixture(undefined, undefined, config, {
       probe: async () => result,
     });
@@ -146,8 +147,8 @@ test('renews a nearly-expired busy sample no sooner than five seconds', async (t
     now += ms;
   });
   assert.ok(
-    waits[0] >= 5000 && waits[0] <= 10_000,
-    `expected a five-second renewal floor, got ${waits[0]}ms`,
+    waits[1] >= 5000 && waits[1] <= 10_000,
+    `expected a five-second renewal floor, got ${waits[1]}ms`,
   );
 });
 
@@ -674,6 +675,7 @@ test(
   { timeout: 5000 },
   async (t) => {
     const f = await managerFixture(t);
+    t.mock.method(Math, 'random', () => 0);
     const shutdown = new AbortController();
     let now = 1000000;
     t.mock.method(Date, 'now', () => now);

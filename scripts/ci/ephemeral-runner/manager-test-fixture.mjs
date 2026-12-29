@@ -89,8 +89,8 @@ export async function managerFixture(t) {
       if (path.includes('generate-jitconfig')) {
         const body = JSON.parse(options.input);
         const runner = { id: ++runnerCounter, name: body.name };
-        runners.push(runner);
         if (jitFailure) throw jitFailure();
+        runners.push(runner);
         if (loseJit) throw new Error('network failure');
         return JSON.stringify({ runner, encoded_jit_config: 'jit-secret' });
       }

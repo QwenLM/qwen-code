@@ -90,16 +90,28 @@ test('a deterministic JIT rejection stays recoverable after failed cleanup', asy
   });
 });
 
+test('a refused generate-jitconfig leaves no runner in the fixture', async (t) => {
+  const f = await fixture(t);
+  f.setJitStatus(403);
+  await assert.rejects(
+    createManager(f.config, { command: f.command }).cycle(1),
+    (error) => error.status === 403 && !error.retryAt,
+  );
+  assert.deepEqual(f.runnerList(), []);
+});
+
 test('starts two slots concurrently with distinct registrations', async (t) => {
   const f = await fixture(t);
   const exit = Promise.withResolvers();
   let started = 0;
   let manager;
+  let fallback;
   const command = (program, args, options) => {
     if (program === 'docker' && args[0] === 'wait') return exit.promise;
     if (program === 'docker' && args[0] === 'start') {
       started += 1;
       if (started === 2) {
+        clearTimeout(fallback);
         manager.stop();
         exit.resolve('0');
       }
@@ -107,7 +119,16 @@ test('starts two slots concurrently with distinct registrations', async (t) => {
     return f.command(program, args, options);
   };
   manager = createManager({ ...f.config, slots: 2 }, { command });
-  await manager.start();
+  fallback = setTimeout(() => {
+    manager.stop();
+    exit.resolve('0');
+  }, 1000);
+  try {
+    await manager.start();
+  } finally {
+    clearTimeout(fallback);
+  }
+  assert.equal(started, 2);
   const registrations = f.calls.filter(
     (call) =>
       call.program === 'gh' &&

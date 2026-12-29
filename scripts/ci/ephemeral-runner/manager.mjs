@@ -1853,9 +1853,10 @@ export function createManager(config, dependencies = {}) {
                   cause?.remaining === 0 ||
                   (cause?.status === 403 && cause?.retry !== undefined),
               );
+              const now = Date.now();
               const delay =
-                retryAt > Date.now()
-                  ? retryAt - Date.now()
+                retryAt > now
+                  ? retryAt - now + Math.round(Math.random() * 5000)
                   : backoffDelay(consecutiveFailures, rateLimited);
               if (!stallAlerted && Date.now() - stalledSince >= stallAlertMs) {
                 stallAlerted = true;

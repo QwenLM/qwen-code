@@ -13,6 +13,7 @@ function clock(t) {
 test('Core exhaustion pauses the pool for 515s then replenishes without restart', async (t) => {
   const f = await managerFixture(t);
   const advance = clock(t);
+  t.mock.method(Math, 'random', () => 0);
   const messages = [];
   t.mock.method(console, 'log', (message) => messages.push(message));
   await writeFile(
@@ -521,4 +522,37 @@ for (const [label, fields, min, max] of [
       seconds >= min && seconds <= max,
       `expected ${min}-${max}s, got ${seconds}s`,
     );
+  });
+
+for (const [label, random, seconds] of [
+  ['minimum', 0, 30],
+  ['maximum', 0.999999, 35],
+])
+  test(`a shared retryAt deadline adds bounded retry jitter (${label})`, async (t) => {
+    const f = await managerFixture(t);
+    clock(t);
+    t.mock.method(Math, 'random', () => random);
+    const messages = [];
+    t.mock.method(console, 'log', (message) => messages.push(message));
+    let manager;
+    manager = createManager(f.config, {
+      async command(program, args, options) {
+        if (
+          program === 'gh' &&
+          args.some((arg) => arg.includes('generate-jitconfig'))
+        )
+          throw Object.assign(new Error('limited'), {
+            status: 429,
+            retry: 30,
+          });
+        return f.command(program, args, options);
+      },
+      async sleep() {
+        manager.stop();
+      },
+    });
+    await manager.start();
+    const match = /retrying in (\d+)s/.exec(messages.join(' '));
+    assert.ok(match, messages.join(' '));
+    assert.equal(Number(match[1]), seconds);
   });
