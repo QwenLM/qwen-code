@@ -8,6 +8,7 @@ import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/m
 import type { ToolResultEnvelope } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
 import type { HostedFileHistoryState } from './hosted-file-history-protocol.js';
 import {
+  commitHostedFileHistory,
   HostedFileHistoryRefusedError,
   readHostedFileHistory,
 } from './hosted-file-history.js';
@@ -15,6 +16,7 @@ import type { HostedHookSession } from './hosted-hook-session.js';
 import type { HostedMcpSession } from './hosted-mcp-session.js';
 import {
   HostedWorkspaceBrokerRejection,
+  isHostedFileHistoryRefusal,
   isRestartedWorkerRefusal,
   RUNTIME_UNREACHABLE,
   type HostedWorkspaceBroker,
@@ -90,11 +92,33 @@ export class HostedWorkerRestart {
     const saved = await readHostedFileHistory(this.turn.session);
     if (saved?.pendingUndo || saved?.pendingTurn)
       throw new Error('Hosted file history requires recovery.');
-    await this.turn.broker().fileHistory({
-      kind: 'raw-file-history',
-      action: 'bind',
-      state: saved?.state ?? null,
-    });
+    const broker = this.turn.broker();
+    const bind = (state: HostedFileHistoryState | null) =>
+      broker.fileHistory({ kind: 'raw-file-history', action: 'bind', state });
+    try {
+      await bind(saved?.state ?? null);
+    } catch (cause) {
+      const runtimeBindingId = broker.runtime?.bindingId;
+      if (
+        !saved ||
+        !this.external ||
+        !isHostedFileHistoryRefusal(cause) ||
+        !saved.runtimeBindingId ||
+        !runtimeBindingId ||
+        saved.runtimeBindingId === runtimeBindingId
+      )
+        throw cause;
+      // The backups are gone with the container that made them. The changes of
+      // earlier Turns can no longer be undone, but the Session can go on.
+      await commitHostedFileHistory(this.turn.session, {
+        schemaVersion: 1,
+        state: await bind(null),
+        runtimeBindingId,
+        pendingTurn: null,
+        pendingUndo: null,
+        undoReceipts: [],
+      });
+    }
   }
 
   async prepareFileHistory(paths: string[]): Promise<HostedFileHistoryState> {
