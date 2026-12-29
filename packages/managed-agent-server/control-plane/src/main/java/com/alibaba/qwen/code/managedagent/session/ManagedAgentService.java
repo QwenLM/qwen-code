@@ -13,6 +13,7 @@ import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationComma
 import com.alibaba.qwen.code.managedagent.contracts.session.UserMessagePolicy;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitCapabilities;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -161,6 +162,8 @@ public class ManagedAgentService implements UserMessagePolicy {
     private final HarnessConnector harness;
     private RuntimeWarmer runtimeWarmer;
     private SessionWorktreeService sessionWorktrees;
+    @Autowired(required = false)
+    private WorkspaceGitCapabilities gitCapabilities;
     private ManagedSessionPrStore sessionPrStore;
     private ExtensionPackages extensionPackages;
 
@@ -2264,7 +2267,8 @@ public class ManagedAgentService implements UserMessagePolicy {
                                 && (session.agentDefinitionDigest() == null || definitionApprovalSupported)
                                 && !(WorkspaceToolProfiles.isExternal(session.toolProfile())
                                         && childLineages.containsKey(session.sessionId()))
-                                && lifecycleOwners.contains(session.sessionId()), worktrees.get(session.sessionId()),
+                                && lifecycleOwners.contains(session.sessionId()),
+                        WorkspaceGitCapabilities.project(gitCapabilities, actorId, session, worktrees.get(session.sessionId())),
                         publicChildAgentsSupported,
                         childLineages.containsKey(session.sessionId()),
                         externalPackageAdmissions.contains(session.sessionId()),

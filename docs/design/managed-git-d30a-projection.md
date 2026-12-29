@@ -1,0 +1,17 @@
+# D30a: Checkout-specific Git operation hints
+
+[English](managed-git-d30a-projection.md) | [简体中文](managed-git-d30a-projection.zh-CN.md)
+
+## Problem and scope
+
+D23 describes commands but discovery cannot tell WebShell which operations the current actor may request. D30a adds optional `gitOperations` to WebShell responses only. Read or inspect access never implies write access. No new routes, provider implementation, storage changes or command dispatch.
+
+## Projection
+
+`WorkspaceDiscoveryController` asks `WorkspaceGitCapabilities` about the tenant, actor, active Workspace and default cwd. `ManagedAgentService` clears previous hints for Session lists and details. Only a ready worktree matching a non-deleted Session, tenant binding, Workspace and cwd qualifies for a fresh lookup. Without a provider or grants the field is omitted. Never substitute the primary checkout.
+
+The provider must return distinct operations from the nine OpenAPI values. UI #22926 matches the Workspace cwd and intersects Session list and detail hints. Neither `switchBranch` nor Clone is advertised. Future providers must verify ownership and execution support; command handlers must authorize each request again.
+
+## Acceptance
+
+Check missing providers, stale hints, draining Workspaces, mismatched cwd and unchanged public responses with `WorkspaceGitProjectionTest`. Compare all routes to D23, preserve main contracts, increase the version, stay below 1 MiB and regenerate WebShell types. Java verification belongs to D34; this slice does not demonstrate production writes.

@@ -58,7 +58,18 @@ public interface SessionWorktreeStore {
     }
 
     public record Descriptor(String id, String sessionId, String workspaceId, String state, String branch,
-            String baseCommit, String cwdRelative, String operationId, long revision, String errorCode) {
+            String baseCommit, String cwdRelative, String operationId, long revision, String errorCode,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> gitOperations) {
+        public Descriptor(String id, String sessionId, String workspaceId, String state, String branch,
+                String baseCommit, String cwdRelative, String operationId, long revision, String errorCode) {
+            this(id, sessionId, workspaceId, state, branch, baseCommit, cwdRelative, operationId, revision, errorCode, List.of());
+        }
+
+        public Descriptor withGitOperations(List<String> operations) {
+            return new Descriptor(id, sessionId, workspaceId, state, branch, baseCommit, cwdRelative,
+                    operationId, revision, errorCode, List.copyOf(operations));
+        }
+
         public String worktreeId() {
             return id;
         }

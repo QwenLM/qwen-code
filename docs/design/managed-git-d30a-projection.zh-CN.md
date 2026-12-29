@@ -1,0 +1,17 @@
+# D30a：按检出目标提供 Git 操作提示
+
+[English](managed-git-d30a-projection.md) | [简体中文](managed-git-d30a-projection.zh-CN.md)
+
+## 问题与范围
+
+D23 描述了命令，但发现接口无法告知 WebShell 当前用户可以请求哪些操作。D30a 仅在 WebShell 响应中添加可选的 `gitOperations`。读取或检查权限不代表写权限。不新增路由、不实现提供方、不改存储、不派发命令。
+
+## 投影
+
+`WorkspaceDiscoveryController` 按租户、用户、活跃工作区和默认 cwd 查询 `WorkspaceGitCapabilities`。`ManagedAgentService` 在会话列表和详情中清除旧提示。仅当工作树就绪，且与未删除的会话、租户绑定、工作区及 cwd 一致时才重新查询。缺少提供方或授权时省略该字段。不得替换为主检出目录。
+
+提供方必须从 OpenAPI 的九个值中返回不重复的操作。UI #22926 匹配工作区 cwd，并对会话列表和详情提示取交集。不发布 `switchBranch` 或 Clone。未来的提供方须核实所有权及执行支持，命令处理方须逐请求重新授权。
+
+## 验收
+
+用 `WorkspaceGitProjectionTest` 检查提供方缺失、旧提示、排空中的工作区、cwd 不匹配和公共响应不变。对照 D23 全量比对路由，保留主干契约，递增版本，保持文件小于 1 MiB 并重新生成 WebShell 类型。Java 验证归 D34，本切片不证明生产写入链路可用。
