@@ -204,6 +204,7 @@ function recordExpectedBridgeError(
   ctx: BridgeErrorContext | undefined,
   daemonLog: DaemonLogger | undefined,
 ): void {
+  const extraContext = bridgeErrorExtraContext(ctx);
   recordDaemonBridgeError(err);
   recordDaemonError(undefined, err, {
     ...(ctx?.route ? { 'http.route': ctx.route } : {}),
@@ -212,6 +213,7 @@ function recordExpectedBridgeError(
   emitDaemonLog('Daemon bridge request failed.', {
     ...(ctx?.route ? { 'http.route': ctx.route } : {}),
     ...(ctx?.sessionId ? { 'session.id': ctx.sessionId } : {}),
+    ...extraContext,
     'error.type': err.name,
     'error.message': err.message.slice(0, 1024),
   });
@@ -219,6 +221,7 @@ function recordExpectedBridgeError(
     ...(ctx?.route ? { route: ctx.route } : {}),
     ...(ctx?.sessionId ? { sessionId: ctx.sessionId } : {}),
     errorType: err.name,
+    ...extraContext,
   });
 }
 
@@ -629,6 +632,11 @@ export function sendBridgeError(
     return;
   }
   if (err instanceof InvalidSessionTranscriptCursorError) {
+    recordExpectedBridgeError(
+      err,
+      { ...ctx, errorCode: 'invalid_transcript_cursor' },
+      daemonLog,
+    );
     res.status(400).json({
       error: err.message,
       code: 'invalid_transcript_cursor',
@@ -637,6 +645,11 @@ export function sendBridgeError(
     return;
   }
   if (err instanceof InvalidSessionTranscriptTurnAnchorError) {
+    recordExpectedBridgeError(
+      err,
+      { ...ctx, errorCode: 'invalid_turn_anchor' },
+      daemonLog,
+    );
     res.status(400).json({
       error: err.message,
       code: 'invalid_turn_anchor',
@@ -1444,25 +1457,23 @@ export function sendBridgeError(
         });
         return;
       }
-      if (kind === 'invalid_transcript_cursor') {
-        res.status(400).json({
-          error: errorMessage(err),
-          code: 'invalid_transcript_cursor',
-        });
-        return;
-      }
-      if (kind === 'invalid_transcript_limit') {
-        res.status(400).json({
-          error: errorMessage(err),
-          code: 'invalid_transcript_limit',
-        });
-        return;
-      }
-      if (kind === 'invalid_turn_anchor') {
-        res.status(400).json({
-          error: errorMessage(err),
-          code: 'invalid_turn_anchor',
-        });
+      if (
+        kind === 'invalid_transcript_cursor' ||
+        kind === 'invalid_turn_anchor' ||
+        kind === 'invalid_transcript_limit'
+      ) {
+        // ACP messages and RangeErrors can quote caller-supplied record ids or
+        // limits. Keep the raw message on the wire only.
+        recordExpectedBridgeError(
+          kind === 'invalid_transcript_cursor'
+            ? new InvalidSessionTranscriptCursorError()
+            : kind === 'invalid_turn_anchor'
+              ? new InvalidSessionTranscriptTurnAnchorError()
+              : new Error('Invalid transcript limit'),
+          { ...ctx, errorCode: kind },
+          daemonLog,
+        );
+        res.status(400).json({ error: errorMessage(err), code: kind });
         return;
       }
       if (kind === 'transcript_snapshot_unavailable') {

@@ -553,6 +553,10 @@ import {
   withReasoningEffortChangeMeta,
 } from './session/reasoning-preference-persistence.js';
 import {
+  extractTrustedTurnModelOverride,
+  runWithOptionalTurnModelOverride,
+} from './session/turn-model-override.js';
+import {
   deleteManagedSkill,
   installManagedSkill,
   setManagedSkillEnabled,
@@ -4405,6 +4409,18 @@ class QwenAgent implements Agent {
     return this.privateParentState === 'trusted';
   }
 
+  private shouldDeferRecoveredShellReports(
+    provisionalStandalone: boolean,
+  ): boolean {
+    return (
+      this.isTrustedManagedParent() &&
+      this.clientCapabilities?._meta?.[
+        RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY
+      ] === true &&
+      !provisionalStandalone
+    );
+  }
+
   private assertManagedSessionAdmission(engine?: SessionExecutionEngine): void {
     if (
       this.expectedPrivateParentCapability !== undefined &&
@@ -7233,9 +7249,7 @@ class QwenAgent implements Agent {
                 replayEnvelope,
                 maxReplayBytes,
                 shouldHideInheritedHistory(params),
-                this.clientCapabilities?._meta?.[
-                  RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY
-                ] === true && !provisionalStandalone,
+                this.shouldDeferRecoveredShellReports(provisionalStandalone),
               );
               replayEnvelope = recoveredShells.replayEnvelope;
               interruptedShellLiveNotices = recoveredShells.liveNotices;
@@ -7329,10 +7343,9 @@ class QwenAgent implements Agent {
                     ? { liveNotices: interruptedShellLiveNotices }
                     : undefined,
                   {
-                    deferReported:
-                      this.clientCapabilities?._meta?.[
-                        RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY
-                      ] === true && !provisionalStandalone,
+                    deferReported: this.shouldDeferRecoveredShellReports(
+                      provisionalStandalone,
+                    ),
                   },
                 );
               });
@@ -7641,10 +7654,9 @@ class QwenAgent implements Agent {
                   createdSession,
                   undefined,
                   {
-                    deferReported:
-                      this.clientCapabilities?._meta?.[
-                        RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY
-                      ] === true && !provisionalStandalone,
+                    deferReported: this.shouldDeferRecoveredShellReports(
+                      provisionalStandalone,
+                    ),
                   },
                 );
               });
@@ -8225,6 +8237,11 @@ class QwenAgent implements Agent {
     const suppliedChannelDelivery = meta[DAEMON_CHANNEL_DELIVERY_META_KEY];
     delete meta[INVOCATION_CONTEXT_META_KEY];
     delete meta[DAEMON_MODEL_PROMPT_META_KEY];
+    const effectiveTurnModelOverride = extractTrustedTurnModelOverride(
+      this.privateParentState,
+      meta,
+      restricted?.modelOverride,
+    );
     delete meta[DAEMON_EXPECTED_APPROVAL_MODE_META_KEY];
     delete meta[DAEMON_APPROVAL_MODE_BEFORE_START_META_KEY];
     delete meta[PRIVATE_PARENT_CAPABILITY_META_KEY];
@@ -8370,23 +8387,39 @@ class QwenAgent implements Agent {
       this.activePromptCalls.set(sessionId, calls);
     }
     calls.add(call);
+    const runWithOverride = <T>(fn: () => Promise<T>): Promise<T> =>
+      runWithOptionalTurnModelOverride(
+        effectiveTurnModelOverride,
+        session,
+        {
+          buildConfigOptions: (cfg, def) => this.buildConfigOptions(cfg, def),
+          getModelReasoningConfiguration: (cfg) =>
+            this.getModelReasoningConfiguration(cfg),
+          resolveReasoningForModel,
+        },
+        fn,
+      );
     try {
       if (restricted) {
-        return await session.prompt(
-          sanitizedParams,
-          undefined,
-          call.controller.signal,
-          undefined,
-          undefined,
-          restricted,
+        return await runWithOverride(() =>
+          session.prompt(
+            sanitizedParams,
+            undefined,
+            call.controller.signal,
+            undefined,
+            undefined,
+            restricted,
+          ),
         );
       }
       const execute = () =>
-        session.prompt(
-          sanitizedParams,
-          invocationContext,
-          call.controller.signal,
-          modelPrompt,
+        runWithOverride(() =>
+          session.prompt(
+            sanitizedParams,
+            invocationContext,
+            call.controller.signal,
+            modelPrompt,
+          ),
         );
       if (!skillLeaseKey) return await execute();
       const lease = this.turnSkillLeases.claim(sessionId, skillLeaseKey);
@@ -11060,7 +11093,9 @@ class QwenAgent implements Agent {
         (method === PREPARE_SHUTDOWN_EXT_METHOD ||
           method === SERVE_CONTROL_EXT_METHODS.sessionUserMessageAccepted ||
           method === SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification ||
-          method === SERVE_CONTROL_EXT_METHODS.sessionExternalRecord) &&
+          method === SERVE_CONTROL_EXT_METHODS.sessionExternalRecord ||
+          method ===
+            SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered) &&
         this.privateParentState !== 'trusted'
       ) {
         throw RequestError.invalidParams(

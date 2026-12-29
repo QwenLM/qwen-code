@@ -71,6 +71,13 @@ import {
 import { randomUUID } from 'node:crypto';
 import * as desktopProject from '../desktop-project-permission.js';
 import { forwardPrompt } from '../channel/channel-connection.js';
+import {
+  capacityCloseStillAllowed,
+  channelSubscribersAreEvictable,
+  forgetChannelWorkerClient,
+  recordChannelWorkerClient,
+  type ChannelWorkerRole,
+} from './channel-worker-eviction.js';
 import { requestChild } from '../channel/request-child.js';
 import {
   isHumanPrompt,
@@ -325,6 +332,7 @@ import {
   TURN_SKILL_LEASE_META_KEY,
   TURN_SKILL_LEASE_METHOD,
   DAEMON_MODEL_PROMPT_META_KEY,
+  DAEMON_TURN_MODEL_OVERRIDE_META_KEY,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   IMAGE_ONLY_PROMPT_TEXT,
   DAEMON_SUBMITTED_PROMPT_META_KEY,
@@ -1115,6 +1123,7 @@ interface SessionEntry extends AdvertisedSessionState {
    * it as trusted originator metadata if it appears in this set.
    */
   clientIds: Map<string, number>;
+  channelWorker?: ChannelWorkerRole;
   suspendedWorkflowApprovalRefs?: Map<string, Set<symbol>>;
   /**
    * Admitted id for the prompt currently running on this session. ACP enforces
@@ -3523,6 +3532,7 @@ export function createSessionControlPlane(
       trigger: string;
       closeReason: string;
       allowCondemnedOwnerClose: boolean;
+      recheckCapacitySubscribers?: boolean;
       context?: BridgeClientRequestContext;
       closeOpts?: CloseSessionOpts;
     },
@@ -3535,6 +3545,15 @@ export function createSessionControlPlane(
     const graceStampAtStart = entry.promptSettledAt;
     let probeRefused = false;
     try {
+      // A granted child close destroys the child Session, so the capacity
+      // subscriber policy must block the probe before it starts rather than
+      // aborting local teardown after the child is already gone.
+      if (
+        opts.recheckCapacitySubscribers === true &&
+        !capacityCloseStillAllowed(entry)
+      ) {
+        return;
+      }
       if (!(await confirmChildUnheld(entry, opts.allowCondemnedOwnerClose))) {
         probeRefused = true;
         return;
@@ -3637,8 +3656,9 @@ export function createSessionControlPlane(
       );
       // The child answered, so the run of unanswered probes is over — granted
       // or refused. Hoisted above the `closed` branch because a granted close
-      // can still fail its local teardown and leave the entry registered and
-      // usable, and it must not carry a stale count into the next probe.
+      // still needs local teardown, and it must not carry a stale count into
+      // the next probe. A granted close has already destroyed the child
+      // Session, so local teardown must proceed even if a subscriber appears.
       entry.activeWorkCloseFailures = 0;
       entry.activeWorkCloseRetryAt = null;
       if (response.closed === true) {
@@ -4596,17 +4616,25 @@ export function createSessionControlPlane(
     isStopped: () => shuttingDown || Boolean(runtimeStop),
     getEntries: () => byId,
     getUsedSlots: activeSessionSlots,
-    isAutoCloseCandidate: (entry, allowChannelSubscribers) =>
-      entryIsAutoCloseCandidate(entry, { allowChannelSubscribers }),
+    isAutoCloseCandidate: (entry, channelSubscribers) =>
+      entryIsAutoCloseCandidate(entry, {
+        allowChannelSubscribers: channelSubscribersAreEvictable(
+          entry,
+          channelSubscribers,
+        ),
+      }),
     hasLocalBlocker: (entry, ignoreParkedDeferredRestore) =>
       hasLocalIdleEvictionBlocker(entry, retiringSessions, {
         ignoreParkedDeferredRestore,
       }),
-    closeForReason: (entry, reason) =>
+    closeForReason: (entry, reason, options) =>
       closeIfChildUnheld(entry, {
         trigger: reason,
         closeReason: reason,
         allowCondemnedOwnerClose: true,
+        ...(options?.recheckCapacitySubscribers
+          ? { recheckCapacitySubscribers: true }
+          : {}),
       }),
     reclaimDetachedForCapacity: promptSettledClose.reclaimForCapacity,
     writeLog: writeStderrLine,
@@ -5032,6 +5060,7 @@ export function createSessionControlPlane(
     }
     const clientId = createClientId();
     entry.clientIds.set(clientId, 1);
+    recordChannelWorkerClient(entry, requestedClientId, clientId);
     return clientId;
   };
 
@@ -5057,6 +5086,7 @@ export function createSessionControlPlane(
     if (count === undefined) return;
     if (count <= 1) {
       entry.clientIds.delete(clientId);
+      forgetChannelWorkerClient(entry, clientId);
       entry.suspendedWorkflowApprovalRefs?.delete(clientId);
       cancelUnavailableWorkflowApprovals(entry, clientId);
       entry.attachments.cancelClientUploads(clientId);
@@ -12636,6 +12666,7 @@ export function createSessionControlPlane(
                   if (context?.turnSkillLease)
                     meta[TURN_SKILL_LEASE_META_KEY] = context.turnSkillLease;
                   delete meta[DAEMON_MODEL_PROMPT_META_KEY];
+                  delete meta[DAEMON_TURN_MODEL_OVERRIDE_META_KEY];
                   delete meta[DAEMON_EXPECTED_APPROVAL_MODE_META_KEY];
                   delete meta[DAEMON_APPROVAL_MODE_BEFORE_START_META_KEY];
                   delete meta[DAEMON_ATTACHMENT_REFERENCES_META_KEY];
@@ -12683,6 +12714,18 @@ export function createSessionControlPlane(
                   }
                   if (modelPrompt !== undefined) {
                     meta[DAEMON_MODEL_PROMPT_META_KEY] = modelPrompt;
+                  }
+                  if (!isPromotedMidTurn && context?.turnModelOverride) {
+                    meta[DAEMON_TURN_MODEL_OVERRIDE_META_KEY] = {
+                      modelServiceId: context.turnModelOverride.modelServiceId,
+                      ...(context.turnModelOverride.reasoningEffort !==
+                      undefined
+                        ? {
+                            reasoningEffort:
+                              context.turnModelOverride.reasoningEffort,
+                          }
+                        : {}),
+                    };
                   }
                   if (context?.expectedApprovalMode !== undefined) {
                     meta[DAEMON_EXPECTED_APPROVAL_MODE_META_KEY] =
