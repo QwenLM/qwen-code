@@ -20,7 +20,7 @@ import type {
   DaemonSessionPrInfo,
 } from '@qwen-code/sdk/daemon';
 import type { components } from './generated/managed-agent-api';
-import type { WorkspaceGitReadClient } from './managed-workspace-git';
+import type { GitScope, WorkspaceGitReadClient } from './managed-workspace-git';
 import type {
   DirectoryListResult,
   PersonalWorkspaceRecord,
@@ -1117,6 +1117,15 @@ export interface ManagedAgentProvider {
     ): Promise<ManagedSessionWorktree>;
   };
   readonly workspaceGit?: WorkspaceGitReadClient;
+  readonly gitDiscovery?: Pick<
+    WorkspaceGitReadClient,
+    'readWorkspaceGit' | 'inspectWorkspaceGit'
+  > & {
+    capabilities(
+      scope: GitScope,
+      signal: AbortSignal,
+    ): Promise<{ gitInspect: boolean }>;
+  };
   readonly githubPrs?: {
     readonly preview?: {
       list(

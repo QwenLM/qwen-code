@@ -168,20 +168,23 @@ describe.skipIf(process.platform === 'win32')('LOCAL Git worker', () => {
   it('stages in the exact checkout and observes all six fields', async () => {
     git('read-tree', 'HEAD');
     writeFileSync(join(root, 'item'), 'here');
-    const { gitIndex } = await send({ gitIndex: preview });
-    expect(gitIndex).toMatchObject({
-      ...preview,
-      data: { files: [{ path: 'item' }] },
-    });
-    const { head, previewId, files } = (
-      gitIndex as Extract<index.Output, { operation: 'preview' }>
-    ).data;
-    await settle('gitIndex', {
-      operation: 'stage',
-      expectedHead: head,
-      previewId,
-      files: files.map(({ path, version }) => ({ path, version })),
-    });
+    for (const operation of ['stage', 'unstage', 'stage']) {
+      const { gitIndex } = await send({ gitIndex: preview });
+      expect(gitIndex).toMatchObject({
+        ...preview,
+        data: { files: [{ path: 'item' }] },
+      });
+      const { head, previewId, files } = (
+        gitIndex as Extract<index.Output, { operation: 'preview' }>
+      ).data;
+      await settle('gitIndex', {
+        operation,
+        expectedHead: head,
+        previewId,
+        files: files.map(({ path, version }) => ({ path, version })),
+      });
+      expect(git('ls-files')).toBe(operation === 'unstage' ? '' : 'item');
+    }
     expect(git('show', ':item')).toBe('here');
   });
 
