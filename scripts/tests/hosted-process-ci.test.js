@@ -391,11 +391,11 @@ describe('Hosted real-process gates', () => {
     {
       // After the unit tests, so that a Hosted failure cannot skip them, and
       // failing unless every collected case passed.
-      name: 'test_windows',
+      name: 'test_windows_shards',
       step: 'Hosted process suite',
       after: /^Run tests and generate reports$/,
       condition:
-        "${{ !cancelled() && steps.install.outcome == 'success' && needs.classify_pr.outputs.skip_ci != 'true' }}",
+        "${{ !cancelled() && steps.install.outcome == 'success' && needs.classify_pr.outputs.skip_ci != 'true' && matrix.group == 'scripts' }}",
       run: windowsRun,
       minutes: 10,
     },
@@ -414,7 +414,7 @@ describe('Hosted real-process gates', () => {
     },
   );
 
-  it.each(['test_windows', 'test_macos_shards'])(
+  it.each(['test_windows_shards', 'test_macos_shards'])(
     'gates the %s suite on a successful install',
     (name) => {
       // An unknown step id reads as '' and silently disables the condition
