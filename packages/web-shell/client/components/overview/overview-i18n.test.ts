@@ -58,6 +58,7 @@ describe('overview-messages catalog & transcript stub parity', () => {
       details: 'Beta: 409',
       sending: 11,
       queued: 12,
+      hidden: 15,
     };
     const varsB = {
       count: 7,
@@ -68,6 +69,7 @@ describe('overview-messages catalog & transcript stub parity', () => {
       details: 'Gamma: 500',
       sending: 13,
       queued: 14,
+      hidden: 16,
     };
     const paramNames = [
       'count',
@@ -78,6 +80,7 @@ describe('overview-messages catalog & transcript stub parity', () => {
       'details',
       'sending',
       'queued',
+      'hidden',
     ] as const;
 
     let interpolatedKeyCount = 0;

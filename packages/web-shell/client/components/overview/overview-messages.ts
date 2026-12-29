@@ -169,6 +169,8 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
     `Clear all selections (${v?.['count']} hidden)`,
   'sessionsOverview.subSessions.selectedCount': (v) =>
     `${v?.['count'] ?? 0} selected`,
+  'sessionsOverview.subSessions.selectedCountHidden': (v) =>
+    `${v?.['count'] ?? 0} selected (${v?.['hidden'] ?? 0} hidden)`,
   'sessionsOverview.subSessions.batchBarLabel': 'Sub-session batch actions',
   'sessionsOverview.subSessions.followUp': 'Follow up',
   'sessionsOverview.subSessions.followUpCount': (v) =>
@@ -209,6 +211,8 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.batchResultsTitle': 'Batch results',
   'sessionsOverview.subSessions.batchResultsSummary': (v) =>
     `${v?.['succeeded'] ?? 0} of ${v?.['total'] ?? 0} succeeded`,
+  'sessionsOverview.subSessions.batchResultsMore': (v) =>
+    `and ${v?.['count'] ?? 0} more`,
   'sessionsOverview.subSessions.batchResultsDismiss': 'Dismiss',
   'sessionsOverview.subSessions.blocked.capabilityMissing':
     'This daemon does not support sub-session follow-ups.',
@@ -627,6 +631,8 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
     `すべての選択を解除（非表示の ${v?.['count']} 件を含む）`,
   'sessionsOverview.subSessions.selectedCount': (v) =>
     `${v?.['count'] ?? 0} 選択中`,
+  'sessionsOverview.subSessions.selectedCountHidden': (v) =>
+    `選択中 ${v?.['count'] ?? 0} 件（非表示 ${v?.['hidden'] ?? 0} 件）`,
   'sessionsOverview.subSessions.batchBarLabel': 'サブセッションの一括操作',
   'sessionsOverview.subSessions.followUp': 'フォローアップ',
   'sessionsOverview.subSessions.followUpCount': (v) =>
@@ -670,6 +676,8 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.batchResultsTitle': '一括処理の結果',
   'sessionsOverview.subSessions.batchResultsSummary': (v) =>
     `${v?.['succeeded'] ?? 0} / ${v?.['total'] ?? 0} 成功`,
+  'sessionsOverview.subSessions.batchResultsMore': (v) =>
+    `ほか ${v?.['count'] ?? 0} 件`,
   'sessionsOverview.subSessions.batchResultsDismiss': '閉じる',
   'sessionsOverview.subSessions.blocked.capabilityMissing':
     'このデーモンはサブセッションでのフォローアップに対応していません。',
@@ -1073,6 +1081,8 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
     `取消全部勾选（含隐藏的 ${v?.['count']} 项）`,
   'sessionsOverview.subSessions.selectedCount': (v) =>
     `已选 ${v?.['count'] ?? 0} 项`,
+  'sessionsOverview.subSessions.selectedCountHidden': (v) =>
+    `已选 ${v?.['count'] ?? 0} 项（另有 ${v?.['hidden'] ?? 0} 项隐藏）`,
   'sessionsOverview.subSessions.batchBarLabel': '子会话批量操作',
   'sessionsOverview.subSessions.followUp': '追派',
   'sessionsOverview.subSessions.followUpCount': (v) =>
@@ -1110,6 +1120,8 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.batchResultsTitle': '批量结果',
   'sessionsOverview.subSessions.batchResultsSummary': (v) =>
     `${v?.['succeeded'] ?? 0}/${v?.['total'] ?? 0} 个成功`,
+  'sessionsOverview.subSessions.batchResultsMore': (v) =>
+    `另有 ${v?.['count'] ?? 0} 项`,
   'sessionsOverview.subSessions.batchResultsDismiss': '关闭',
   'sessionsOverview.subSessions.blocked.capabilityMissing':
     '该 daemon 不支持子会话追派。',
@@ -1499,6 +1511,8 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     `取消全部勾選（含隱藏的 ${v?.['count']} 項）`,
   'sessionsOverview.subSessions.selectedCount': (v) =>
     `已選 ${v?.['count'] ?? 0} 項`,
+  'sessionsOverview.subSessions.selectedCountHidden': (v) =>
+    `已選 ${v?.['count'] ?? 0} 項（另有 ${v?.['hidden'] ?? 0} 項隱藏）`,
   'sessionsOverview.subSessions.batchBarLabel': '子工作階段批次操作',
   'sessionsOverview.subSessions.followUp': '追派',
   'sessionsOverview.subSessions.followUpCount': (v) =>
@@ -1536,6 +1550,8 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.batchResultsTitle': '批次結果',
   'sessionsOverview.subSessions.batchResultsSummary': (v) =>
     `${v?.['succeeded'] ?? 0}/${v?.['total'] ?? 0} 個成功`,
+  'sessionsOverview.subSessions.batchResultsMore': (v) =>
+    `另有 ${v?.['count'] ?? 0} 項`,
   'sessionsOverview.subSessions.batchResultsDismiss': '關閉',
   'sessionsOverview.subSessions.blocked.capabilityMissing':
     '該 daemon 不支援子工作階段追派。',
@@ -1941,6 +1957,8 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
     `Снять всё выделение (скрыто ${v?.['count']})`,
   'sessionsOverview.subSessions.selectedCount': (v) =>
     `Выбрано: ${v?.['count'] ?? 0}`,
+  'sessionsOverview.subSessions.selectedCountHidden': (v) =>
+    `Выбрано: ${v?.['count'] ?? 0} (скрыто: ${v?.['hidden'] ?? 0})`,
   'sessionsOverview.subSessions.batchBarLabel':
     'Пакетные действия с подсессиями',
   'sessionsOverview.subSessions.followUp': 'Дослать',
@@ -1983,6 +2001,8 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.batchResultsTitle': 'Результаты пакета',
   'sessionsOverview.subSessions.batchResultsSummary': (v) =>
     `Успешно: ${v?.['succeeded'] ?? 0} из ${v?.['total'] ?? 0}`,
+  'sessionsOverview.subSessions.batchResultsMore': (v) =>
+    `и ещё ${v?.['count'] ?? 0}`,
   'sessionsOverview.subSessions.batchResultsDismiss': 'Скрыть',
   'sessionsOverview.subSessions.blocked.capabilityMissing':
     'Этот демон не поддерживает сообщения подсессиям.',
@@ -2396,6 +2416,8 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
     `إلغاء تحديد الكل (بما في ذلك ${v?.['count']} مخفية)`,
   'sessionsOverview.subSessions.selectedCount': (v) =>
     `تم تحديد ${v?.['count'] ?? 0}`,
+  'sessionsOverview.subSessions.selectedCountHidden': (v) =>
+    `تم تحديد ${v?.['count'] ?? 0} (مخفي ${v?.['hidden'] ?? 0})`,
   'sessionsOverview.subSessions.batchBarLabel':
     'إجراءات جماعية للجلسات الفرعية',
   'sessionsOverview.subSessions.followUp': 'متابعة',
@@ -2438,6 +2460,8 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.batchResultsTitle': 'نتائج الدفعة',
   'sessionsOverview.subSessions.batchResultsSummary': (v) =>
     `نجح ${v?.['succeeded'] ?? 0} من ${v?.['total'] ?? 0}`,
+  'sessionsOverview.subSessions.batchResultsMore': (v) =>
+    `و${v?.['count'] ?? 0} أخرى`,
   'sessionsOverview.subSessions.batchResultsDismiss': 'إخفاء',
   'sessionsOverview.subSessions.blocked.capabilityMissing':
     'لا يدعم هذا الخادم متابعة الجلسات الفرعية.',

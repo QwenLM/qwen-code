@@ -149,6 +149,27 @@ interface BatchResult {
   items: BatchResultItem[];
 }
 
+function formatBatchAnnouncement(
+  items: readonly BatchResultItem[],
+  itemText: (item: BatchResultItem) => string,
+  moreText: (count: number) => string,
+): string {
+  const notable = items.filter(
+    (item) => item.status === 'failure' || item.status === 'unknown',
+  );
+  const shown = notable.slice(0, 5);
+  const parts = shown.map((item) => {
+    const chars = Array.from(itemText(item));
+    return chars.length > 240
+      ? `${chars.slice(0, 239).join('')}…`
+      : chars.join('');
+  });
+  if (notable.length > shown.length) {
+    parts.push(moreText(notable.length - shown.length));
+  }
+  return parts.join('; ');
+}
+
 const TASK_UNKNOWN_REASON_KEY: Record<SubSessionTaskUnknownReason, string> = {
   unsupported: 'sessionsOverview.subSessions.reason.unsupported',
   loading: 'sessionsOverview.subSessions.reason.loading',
@@ -278,12 +299,21 @@ export function SubSessionsOverview({
   >(null);
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchResult, setBatchResult] = useState<BatchResult | null>(null);
+  const [dismissedAnnouncement, setDismissedAnnouncement] = useState<
+    string | null
+  >(null);
+  const batchBusyRef = useRef(false);
+  batchBusyRef.current = batchBusy;
   const followUpPromptId = useId();
   const activeFollowUp = useRef<{
     controller: AbortController;
     dismissed: boolean;
   } | null>(null);
+  const activeStopRef = useRef<object | null>(null);
+  const lastKnownRowWorkspacesRef = useRef(new Map<string, string>());
+  const deferredSelectionResetRef = useRef(false);
   const hadStopButtonRef = useRef(false);
+  const pendingResultsFocusRef = useRef(false);
   const batchBarRef = useRef<HTMLDivElement>(null);
   const resultsPanelRef = useRef<HTMLDivElement>(null);
 
@@ -308,6 +338,13 @@ export function SubSessionsOverview({
     [discoveryCards, excludedWorkspaceCwds, workspaceCwd],
   );
   const client = workspace.client;
+  const hasFollowUpProvider =
+    (
+      connection.capabilities?.features ??
+      workspace.capabilities?.features ??
+      []
+    ).includes(SESSION_SUB_SESSION_SEND_FEATURE) &&
+    typeof client?.sendToSubSession === 'function';
   const {
     snapshots: discovered,
     unsupported,
@@ -354,6 +391,27 @@ export function SubSessionsOverview({
     unsupported,
     workspaceCwd,
   ]);
+  const knownRowKeys = useMemo(() => {
+    const all = buildSubSessionRows({
+      cards,
+      excludedWorkspaceCwds: new Set<string>(),
+      snapshots,
+      unsupported,
+      plan,
+    });
+    const scoped = parentKey
+      ? all.filter((row) => row.task.task && row.parent.key === parentKey)
+      : all;
+    const known = new Map<string, string>();
+    for (const row of scoped) known.set(row.key, row.workspaceCwd);
+    for (const [key, workspaceCwd] of lastKnownRowWorkspacesRef.current) {
+      if (!known.has(key) && excludedWorkspaceCwds.has(workspaceCwd)) {
+        known.set(key, workspaceCwd);
+      }
+    }
+    lastKnownRowWorkspacesRef.current = known;
+    return new Set(known.keys());
+  }, [cards, excludedWorkspaceCwds, parentKey, plan, snapshots, unsupported]);
   const searchedRows = useMemo(
     () => filterSubSessionRowsBySearch(rows, searchQuery),
     [rows, searchQuery],
@@ -374,7 +432,11 @@ export function SubSessionsOverview({
     .sort()
     .join('\u0000')}`;
   useEffect(() => {
-    if (activeFollowUp.current) return;
+    if (activeFollowUp.current || batchBusyRef.current) {
+      deferredSelectionResetRef.current = true;
+      return;
+    }
+    deferredSelectionResetRef.current = false;
     setSelection((previous) => {
       if (previous.size === 0) return previous;
       const next = new Map(
@@ -386,18 +448,44 @@ export function SubSessionsOverview({
     setPendingStopRows(null);
   }, [searchQuery, filter, workspaceScopeKey]);
   useEffect(() => {
-    if (activeFollowUp.current) return;
+    if (
+      activeFollowUp.current ||
+      batchBusy ||
+      connection.status !== 'connected' ||
+      !hasFollowUpProvider
+    ) {
+      return;
+    }
     setSelection((previous) => {
       if (previous.size === 0) return previous;
       const present = new Set(rows.map((row) => row.key));
       const next = new Map(
-        [...previous].filter(
-          ([key, kind]) => kind === 'retry' || present.has(key),
+        [...previous].filter(([key, kind]) =>
+          kind === 'retry' ? knownRowKeys.has(key) : present.has(key),
         ),
       );
       return next.size === previous.size ? previous : next;
     });
-  }, [rows]);
+  }, [batchBusy, connection.status, hasFollowUpProvider, knownRowKeys, rows]);
+  useLayoutEffect(() => {
+    if (
+      batchBusy ||
+      activeFollowUp.current ||
+      !deferredSelectionResetRef.current
+    ) {
+      return;
+    }
+    deferredSelectionResetRef.current = false;
+    setSelection((previous) => {
+      if (previous.size === 0) return previous;
+      const next = new Map(
+        [...previous].filter(([, kind]) => kind === 'retry'),
+      );
+      return next.size === previous.size ? previous : next;
+    });
+    setFollowUpOpen(false);
+    setPendingStopRows(null);
+  }, [batchBusy]);
 
   const connectionFeatures = connection.capabilities?.features;
   const workspaceFeatures = workspace.capabilities?.features;
@@ -437,23 +525,30 @@ export function SubSessionsOverview({
     batchBarRef.current?.focus({ preventScroll: true });
   };
   useLayoutEffect(() => {
-    setBatchResult((result) => (result?.action === 'followUp' ? null : result));
+    setBatchResult(null);
+    setDismissedAnnouncement(null);
     setSelection(new Map());
     setFollowUpOpen(false);
     setFollowUpPrompt('');
     setPendingStopRows(null);
+    pendingResultsFocusRef.current = false;
+    deferredSelectionResetRef.current = false;
     return () => {
       const batch = activeFollowUp.current;
-      if (!batch) return;
-      activeFollowUp.current = null;
-      batch.controller.abort();
-      setBatchBusy(false);
+      const hadStop = activeStopRef.current !== null;
+      activeStopRef.current = null;
+      if (batch) {
+        activeFollowUp.current = null;
+        batch.controller.abort();
+      }
+      if (batch || hadStop) setBatchBusy(false);
     };
   }, [
     client,
     connection.clientId,
     followUpPolicy.callerSessionId,
     followUpPolicy.callerWorkspaceCwd,
+    parentKey,
     workspaceCwd,
   ]);
   const cancelCurrentAction = actions.cancel;
@@ -594,6 +689,27 @@ export function SubSessionsOverview({
     [visibleRows],
   );
 
+  const batchItemText = useCallback(
+    (action: BatchResult['action'], item: BatchResultItem): string => {
+      if (item.status === 'success') {
+        return t(
+          action === 'stop'
+            ? 'sessionsOverview.subSessions.stopSucceeded'
+            : 'sessionsOverview.subSessions.followUpSucceeded',
+        );
+      }
+      if (item.status === 'failure') {
+        return t('sessionsOverview.subSessions.resultFailed', {
+          details: item.error ?? '',
+        });
+      }
+      return `${t(`sessionsOverview.subSessions.delivery.${item.status}`)}${
+        item.error ? ` ${item.error}` : ''
+      }`;
+    },
+    [t],
+  );
+
   const confirmFollowUp = useCallback(() => {
     const prompt = followUpPrompt.trim();
     const callerSessionId = followUpPolicy.callerSessionId;
@@ -620,6 +736,8 @@ export function SubSessionsOverview({
       if (request) targets.push({ row, request });
     }
     if (targets.length === 0) return;
+    pendingResultsFocusRef.current = true;
+    setDismissedAnnouncement(null);
     setFollowUpOpen(false);
     setFollowUpPrompt('');
     setBatchBusy(true);
@@ -639,6 +757,23 @@ export function SubSessionsOverview({
           },
         );
         if (activeFollowUp.current !== batch) return;
+        if (batch.dismissed) {
+          const summary = t(
+            'sessionsOverview.subSessions.batchResultsSummary',
+            {
+              succeeded: items.filter((item) => item.status === 'success')
+                .length,
+              total: items.length,
+            },
+          );
+          const details = formatBatchAnnouncement(
+            items,
+            (item) => `${item.label}: ${batchItemText('followUp', item)}`,
+            (count) =>
+              t('sessionsOverview.subSessions.batchResultsMore', { count }),
+          );
+          setDismissedAnnouncement(details ? `${summary} ${details}` : summary);
+        }
         setSelection((previous) => {
           const next = new Map(previous);
           for (const item of items) {
@@ -667,6 +802,7 @@ export function SubSessionsOverview({
     })();
   }, [
     batchBusy,
+    batchItemText,
     client,
     connection.clientId,
     followUpPolicy,
@@ -675,19 +811,33 @@ export function SubSessionsOverview({
     onRefreshWorkspace,
     refreshParentTasks,
     selectedRows,
+    t,
   ]);
 
   const confirmStop = useCallback(() => {
     const targetRows = pendingStopRows;
-    if (!targetRows || targetRows.length === 0 || batchBusy) return;
+    if (
+      !targetRows ||
+      targetRows.length === 0 ||
+      batchBusy ||
+      activeStopRef.current
+    ) {
+      return;
+    }
     const stoppableRows = targetRows.filter(
       (row): row is SubSessionRow & { card: SessionCard } =>
         Boolean(row.card && !row.daemonLink),
     );
     setPendingStopRows(null);
     if (stoppableRows.length === 0) return;
+    pendingResultsFocusRef.current = true;
+    setDismissedAnnouncement(null);
     setBatchResult(null);
     setBatchBusy(true);
+    const stopBatch = {};
+    activeStopRef.current = stopBatch;
+    const isActiveStop = () =>
+      mountedRef.current && activeStopRef.current === stopBatch;
     const controlTargets: OverviewControlTarget[] = stoppableRows.map((row) => {
       const card = row.card;
       const isStandalone = Boolean(openSessionContext(card));
@@ -715,15 +865,20 @@ export function SubSessionsOverview({
               typeof client?.cancel === 'function'
                 ? (sessionId, clientId) => client.cancel(sessionId, clientId)
                 : undefined,
-            onRefreshWorkspace: (cwd) => onRefreshWorkspace?.(cwd),
+            onRefreshWorkspace: (cwd) => {
+              if (isActiveStop()) onRefreshWorkspace?.(cwd);
+            },
             onRefreshStandalone: () => {
               void Promise.resolve()
-                .then(() => onRefreshCatalog?.())
+                .then(() => {
+                  if (!isActiveStop()) return;
+                  return onRefreshCatalog?.();
+                })
                 .catch(() => undefined);
             },
           },
         );
-        if (!mountedRef.current) return;
+        if (!isActiveStop()) return;
         const items: BatchResultItem[] = stoppableRows.map((row) => {
           const identity = getSessionIdentity(row.card);
           const failure = result.failures.find(
@@ -754,9 +909,9 @@ export function SubSessionsOverview({
         await Promise.resolve()
           .then(() => onRefreshCatalog?.())
           .catch(() => undefined);
-        refreshParentTasks();
+        if (isActiveStop()) refreshParentTasks();
       } catch (error) {
-        if (!mountedRef.current) return;
+        if (!isActiveStop()) return;
         const message = errorMessage(error);
         setBatchResult({
           action: 'stop',
@@ -768,7 +923,10 @@ export function SubSessionsOverview({
           })),
         });
       } finally {
-        if (mountedRef.current) setBatchBusy(false);
+        if (activeStopRef.current === stopBatch) {
+          activeStopRef.current = null;
+          if (mountedRef.current) setBatchBusy(false);
+        }
       }
     })();
   }, [
@@ -838,9 +996,17 @@ export function SubSessionsOverview({
   const someVisibleSelected =
     selectedRows.length > 0 && selectedRows.length < visibleRows.length;
   const hiddenSelected = selection.size - selectedRows.length;
+  const hiddenOnlySelected = visibleRows.length === 0 && hiddenSelected > 0;
   const clearAllLabel =
-    allVisibleSelected && hiddenSelected > 0
+    (allVisibleSelected || hiddenOnlySelected) && hiddenSelected > 0
       ? t('sessionsOverview.subSessions.clearAll', { count: hiddenSelected })
+      : undefined;
+  const hiddenSelectedCount =
+    hiddenSelected > 0
+      ? t('sessionsOverview.subSessions.selectedCountHidden', {
+          count: selectedRows.length,
+          hidden: hiddenSelected,
+        })
       : undefined;
 
   const emptyMessage: string | undefined = (() => {
@@ -869,26 +1035,14 @@ export function SubSessionsOverview({
           .length,
       }
     : undefined;
-  const batchItemText = (
-    action: BatchResult['action'],
-    item: BatchResultItem,
-  ) => {
-    if (item.status === 'success') {
-      return t(
-        action === 'stop'
-          ? 'sessionsOverview.subSessions.stopSucceeded'
-          : 'sessionsOverview.subSessions.followUpSucceeded',
-      );
-    }
-    if (item.status === 'failure') {
-      return t('sessionsOverview.subSessions.resultFailed', {
-        details: item.error ?? '',
-      });
-    }
-    return `${t(`sessionsOverview.subSessions.delivery.${item.status}`)}${
-      item.error ? ` ${item.error}` : ''
-    }`;
-  };
+  const completionAnnouncement = batchResult
+    ? formatBatchAnnouncement(
+        batchResult.items,
+        (item) => `${item.label}: ${batchItemText(batchResult.action, item)}`,
+        (count) =>
+          t('sessionsOverview.subSessions.batchResultsMore', { count }),
+      )
+    : '';
   const hasStopControl = Boolean(
     batchResult?.action === 'followUp' &&
       resultSummaryCounts &&
@@ -904,9 +1058,21 @@ export function SubSessionsOverview({
     }
     hadStopButtonRef.current = hasStopControl;
   }, [hasStopControl]);
+  useLayoutEffect(() => {
+    if (!pendingResultsFocusRef.current || !batchResult) return;
+    pendingResultsFocusRef.current = false;
+    resultsPanelRef.current?.focus({ preventScroll: true });
+  }, [batchResult]);
 
   return (
     <div className={styles.root} data-web-shell-subsessions>
+      <div
+        className="sr-only"
+        role="status"
+        data-web-shell-subsession-dismissed-announcement
+      >
+        {dismissedAnnouncement ?? ''}
+      </div>
       <div className={styles.controlsBar}>
         <div
           className={styles.filterBar}
@@ -990,17 +1156,22 @@ export function SubSessionsOverview({
         <label className={styles.selectAll}>
           <Checkbox
             checked={
-              allVisibleSelected || (someVisibleSelected && 'indeterminate')
+              allVisibleSelected ||
+              hiddenOnlySelected ||
+              (someVisibleSelected && 'indeterminate')
             }
-            disabled={visibleRows.length === 0}
+            disabled={visibleRows.length === 0 && hiddenSelected === 0}
             onCheckedChange={(checked) => toggleAll(checked === true)}
             aria-label={
-              clearAllLabel ?? t('sessionsOverview.subSessions.selectAll')
+              clearAllLabel ??
+              hiddenSelectedCount ??
+              t('sessionsOverview.subSessions.selectAll')
             }
             data-web-shell-subsession-select-all
           />
           <span>
             {clearAllLabel ??
+              hiddenSelectedCount ??
               t('sessionsOverview.subSessions.selectedCount', {
                 count: selectedRows.length,
               })}
@@ -1073,16 +1244,8 @@ export function SubSessionsOverview({
                   )}
               {resultSummaryCounts.sending === 0 &&
                 resultSummaryCounts.queued === 0 &&
-                resultSummaryCounts.succeeded < resultSummaryCounts.total && (
-                  <span className="sr-only">
-                    {` ${batchResult.items
-                      .filter((item) => item.status !== 'success')
-                      .map(
-                        (item) =>
-                          `${item.label}: ${batchItemText(batchResult.action, item)}`,
-                      )
-                      .join('; ')}`}
-                  </span>
+                completionAnnouncement !== '' && (
+                  <span className="sr-only">{` ${completionAnnouncement}`}</span>
                 )}
             </span>
             {resultSummaryCounts.queued > 0 ? (
