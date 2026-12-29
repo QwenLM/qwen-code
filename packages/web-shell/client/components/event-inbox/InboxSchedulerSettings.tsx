@@ -5,6 +5,8 @@
  */
 
 import { useEffect, useId, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { InboxSettingsNavigation } from './InboxSettingsNavigation';
 import { InboxModelSummary } from './InboxModelSummary';
 import { inboxSettingsErrors } from './inbox-settings-errors';
 import {
@@ -100,6 +102,17 @@ function Editor({
     return settings;
   });
   const form = useRef<HTMLFieldSetElement>(null);
+  const [section, setSection] = useState(draftPolicy ? 'policies' : 'models');
+  const prefill = useRef<HTMLFieldSetElement>(null);
+  useEffect(() => {
+    const target = prefill.current;
+    if (!target) return;
+    // The scheduler resets its scroll container when opening settings.
+    const frame = requestAnimationFrame(() => {
+      target.scrollIntoView?.({ block: 'start' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
   const saved = { ...view.settings, ...view.unavailableModels };
   const changed = (
     Object.keys({ ...saved, ...draft }) as Array<keyof Settings>
@@ -335,8 +348,16 @@ function Editor({
       '[aria-invalid="true"]',
     );
     if (!target) return;
-    const details = target.closest('details');
-    if (details) details.open = true;
+    const owner = target.closest<HTMLElement>('[data-settings-section]')
+      ?.dataset.settingsSection;
+    if (owner && owner !== section) flushSync(() => setSection(owner));
+    for (
+      let details = target.closest('details');
+      details;
+      details = details.parentElement?.closest('details') ?? null
+    ) {
+      details.open = true;
+    }
     target.focus();
     target.scrollIntoView?.({ block: 'center' });
   }
@@ -359,12 +380,8 @@ function Editor({
       }),
     };
   }
-  return (
-    <fieldset
-      ref={form}
-      disabled={busy}
-      className="grid min-w-0 gap-3 text-xs [overflow-wrap:anywhere]"
-    >
+  const modelPanel = (
+    <>
       <section className={panel}>
         <h3 className="text-sm font-medium">
           {schedulerLabel('modelSettings')}
@@ -670,6 +687,10 @@ function Editor({
           {!sessionModels.length && <p>{label('noModels')}</p>}
         </div>
       </details>
+    </>
+  );
+  const projectPanel = (
+    <>
       {multi('workspaceIds', view.workspaceIds, workspaceIds, (workspaceIds) =>
         edit({ workspaceIds }),
       )}
@@ -682,7 +703,11 @@ function Editor({
         (instructions) => edit({ instructions }),
         true,
       )}
-      <details>
+    </>
+  );
+  const sessionPanel = (
+    <>
+      <details open>
         <summary className="cursor-pointer">{label('session')}</summary>
         <div className="mt-2 grid gap-2">
           <div className={row}>
@@ -834,6 +859,10 @@ function Editor({
           </div>
         </details>
       )}
+    </>
+  );
+  const knowledgePanel = (
+    <>
       {knowledge.map((entry, i) => {
         const change = (v: typeof entry) =>
           edit({ knowledge: replace(knowledge, i, v) });
@@ -892,11 +921,37 @@ function Editor({
           </fieldset>
         );
       })}
+      <div className={row}>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={!workspaceIds.length}
+          onClick={() =>
+            edit({
+              knowledge: [
+                ...knowledge,
+                { workspaceId: workspaceIds[0], text: '' },
+              ],
+            })
+          }
+        >
+          {label('addKnowledge')}
+        </Button>
+      </div>
+    </>
+  );
+  const policyPanel = (
+    <>
       {policies.map((p, i) => {
         const change = (patch: Partial<Policy>) =>
           edit({ policies: replace(policies, i, { ...p, ...patch }) });
         return (
-          <fieldset className={panel} key={i}>
+          <fieldset
+            className={panel}
+            key={i}
+            ref={draftPolicy?.policy.id === p.id ? prefill : undefined}
+          >
             <legend>
               {label('policy')} {i + 1}
             </legend>
@@ -976,22 +1031,6 @@ function Editor({
           disabled={!workspaceIds.length}
           onClick={() =>
             edit({
-              knowledge: [
-                ...knowledge,
-                { workspaceId: workspaceIds[0], text: '' },
-              ],
-            })
-          }
-        >
-          {label('addKnowledge')}
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={!workspaceIds.length}
-          onClick={() =>
-            edit({
               policies: [
                 ...policies,
                 {
@@ -1012,6 +1051,25 @@ function Editor({
           {label('addPolicy')}
         </Button>
       </div>
+    </>
+  );
+  return (
+    <fieldset
+      ref={form}
+      disabled={busy}
+      className="grid min-w-0 gap-3 text-xs [overflow-wrap:anywhere]"
+    >
+      <InboxSettingsNavigation
+        section={section}
+        onChange={setSection}
+        panels={{
+          models: modelPanel,
+          projects: projectPanel,
+          sessions: sessionPanel,
+          knowledge: knowledgePanel,
+          policies: policyPanel,
+        }}
+      />
       <p className="text-muted-foreground">
         {schedulerLabel('evidence')}:{' '}
         {previewRefs.length
