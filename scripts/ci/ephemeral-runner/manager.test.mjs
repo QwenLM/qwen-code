@@ -967,7 +967,11 @@ test('HTTP 429 rejection does not leave uncertain state and the next cycle can r
     return f.command(program, args, options);
   };
   const manager = createManager(f.config, { command });
-  await assert.rejects(manager.cycle(1), (error) => error.status === 429);
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.status, 429);
+    assert.match(error.stderr, /API rate limit exceeded/);
+    return true;
+  });
   await assert.rejects(manager.cycle(1), /budget paused/);
   const resumed = Date.now() + 30001;
   t.mock.method(Date, 'now', () => resumed);

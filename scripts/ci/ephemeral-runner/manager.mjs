@@ -85,10 +85,9 @@ export function command(
           binary ? Buffer.concat(output) : Buffer.concat(output).toString(),
         );
       else {
-        const response =
-          program === 'gh'
-            ? githubResponse(Buffer.concat(output).toString())
-            : null;
+        const raw =
+          program === 'gh' ? Buffer.concat(output).toString() : undefined;
+        const response = raw === undefined ? undefined : githubResponse(raw);
         const status =
           response?.status || Number(stderr.match(/HTTP (\d{3})/)?.[1] || 0);
         const error = new Error(
@@ -96,15 +95,17 @@ export function command(
         );
         error.status = status;
         error.exitCode = code;
-        if (response) {
+        if (response?.status !== undefined) {
           error.remaining = response.remaining;
           error.reset = response.reset;
           error.retry = response.retry;
+        }
+        if (program === 'gh')
           error.limitMessage =
             /(?:api|secondary) rate limit exceeded|exceeded a secondary rate limit/i.test(
-              `${response.body}\n${stderr}`,
+              `${response?.body ?? raw}\n${stderr}`,
             );
-        } else error.stderr = stderr.slice(0, 8192);
+        error.stderr = stderr.slice(0, 8192);
         reject(error);
       }
     });
@@ -538,12 +539,13 @@ export function createManager(config, dependencies = {}) {
   }
 
   const jobs = new Map();
-  let jobsExpireAt = 0;
+  let jobsExpireAt = -Infinity;
   let jobScan;
   let jobExpiry;
 
   function attachJobs(runners) {
-    const now = Date.now();
+    const now = performance.now();
+    const wallNow = Date.now();
     if (now < jobsExpireAt) {
       for (const runner of runners) {
         const match = jobs.get(runner.runnerId);
@@ -552,7 +554,8 @@ export function createManager(config, dependencies = {}) {
         runner.job = {
           ...job,
           validMs: jobsExpireAt - now,
-          ...(started >= 0 && started <= now && { elapsedMs: now - started }),
+          ...(started >= 0 &&
+            started <= wallNow && { elapsedMs: wallNow - started }),
         };
       }
       return;
@@ -570,7 +573,7 @@ export function createManager(config, dependencies = {}) {
     void scanJobs(new Set(runners.map((r) => r.runnerId)), signal)
       .catch((error) => {
         if ([401, 403, 404].includes(error.status))
-          quota.nextJobScan = Date.now() + 300_000;
+          quota.nextJobScan = performance.now() + 300_000;
       })
       .finally(() => {
         jobScan = undefined;
@@ -590,7 +593,7 @@ export function createManager(config, dependencies = {}) {
       if (
         stopping ||
         lostOwnership ||
-        Date.now() >= jobsExpireAt ||
+        performance.now() >= jobsExpireAt ||
         quota.left <= reserve + 1
       )
         return;
@@ -672,7 +675,7 @@ export function createManager(config, dependencies = {}) {
       !signal.aborted &&
       !stopping &&
       !lostOwnership &&
-      Date.now() < jobsExpireAt
+      performance.now() < jobsExpireAt
     ) {
       for (const [id, match] of matches) if (match) jobs.set(id, match);
       if (jobs.size) dependencies.onJobsReady?.();

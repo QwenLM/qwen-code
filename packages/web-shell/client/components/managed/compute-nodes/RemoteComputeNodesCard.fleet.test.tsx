@@ -979,6 +979,57 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     );
   });
 
+  it('does not schedule a countdown tick when no countdown or valid job renders', () => {
+    const fleet: NonNullable<WorkerGatewayNode['fleet']> = {
+      enabled: true,
+      remainingMs: 30_000,
+      report: {
+        resources: {
+          cpuCount: 1,
+          memoryBytes: 1024,
+          freeDiskBytes: 0,
+          slots: 2,
+          slotUsage: { busy: 1, idle: 1, failed: 0, unknown: 0, draining: 0 },
+          busyRunners: [
+            {
+              slot: 1,
+              runnerId: 1,
+              validMs: 12_000,
+              job: {
+                id: 1,
+                runId: 1,
+                name: '\u202e',
+                validMs: 5000,
+              },
+            },
+          ],
+          budget: { remaining: 10, windowMs: 28_000, reset: false },
+        },
+        runner: {
+          repo: 'a/b',
+          poolId: 'a',
+          labels: ['t'],
+          state: 'running',
+        },
+      },
+    };
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+    try {
+      render(
+        <I18nProvider language="en">
+          <FleetActivity fleet={fleet} deadline={performance.now() + 30_000} />
+        </I18nProvider>,
+      );
+      const delays = setTimeoutSpy.mock.calls.map((call) => call[1]);
+      expect(delays).toContain(12_000);
+      expect(delays).not.toContain(1000);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('shows activity when a legacy report omits remainingMs', () => {
     const fleet: NonNullable<WorkerGatewayNode['fleet']> = {
       enabled: true,

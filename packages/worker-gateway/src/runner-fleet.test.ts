@@ -122,6 +122,9 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       a.report({ ...body, runner: { ...body.runner, ...runner } });
     for (const invalid of [
       { repo: 'org/repo/sub' },
+      { repo: '../x' },
+      { repo: 'org/.' },
+      { repo: 'org/..' },
       { poolId: 'host/a' },
       { labels: [] },
       { labels: [{}] },

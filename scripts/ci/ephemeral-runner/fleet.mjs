@@ -254,8 +254,12 @@ export async function runFleet(
           // chase a stalled probe faster than the five-second probe cadence.
           const earliest = Math.min(...busyRunners.map((r) => r.validMs));
           reportBy = now + Math.max(5000, earliest - 1000);
-          if (quota.nextJobScan > now && reported === 'running')
-            reportBy = Math.min(reportBy, quota.nextJobScan);
+          const monotonicNow = performance.now();
+          if (quota.nextJobScan > monotonicNow && reported === 'running')
+            reportBy = Math.min(
+              reportBy,
+              Date.now() + (quota.nextJobScan - monotonicNow),
+            );
         }
         const budget = {
           ...(quota.resetAt > now && {

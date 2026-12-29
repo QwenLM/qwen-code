@@ -64,7 +64,7 @@ function parseReport(body: Record<string, unknown>, now: number) {
     !integer(r.slots) ||
     r.slots > 64 ||
     typeof repo !== 'string' ||
-    !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(repo) ||
+    !/^[a-zA-Z0-9-]{1,100}\/(?!\.{1,2}$)[\w.-]{1,100}$/.test(repo) ||
     typeof poolId !== 'string' ||
     !/^[a-zA-Z0-9][\w.-]{0,39}$/.test(poolId) ||
     !Array.isArray(labels) ||

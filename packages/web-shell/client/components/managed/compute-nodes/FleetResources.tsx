@@ -63,15 +63,29 @@ export function FleetActivity({
     left === 0 ? windowMs! : 0,
   );
   const retry = left !== undefined && left <= 2 * slots ? windowMs! : 0;
+  const { repo } = fleet.report!.runner;
+  const positive = (value: unknown) =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+  const validJob = (job: (typeof runners)[number]['job']) =>
+    !!job &&
+    active(job.validMs) &&
+    job.validMs <= 30000 &&
+    positive(job.runId) &&
+    positive(job.id) &&
+    isSafeJobText(job.name) &&
+    /^[a-zA-Z0-9-]+\/(?!\.{1,2}$)[\w.-]+$/.test(repo);
   const next = Math.min(
     ...runners.map(({ validMs, job }) =>
       Math.min(
         validMs - age,
-        active(job?.validMs) ? Math.min(1000, job.validMs - age) : Infinity,
+        validJob(job) ? Math.min(1000, job.validMs - age) : Infinity,
       ),
     ),
-    active(windowMs) ? Math.min(1000, windowMs - age) : Infinity,
-    active(cooldownMs) ? Math.min(1000, cooldownMs - age) : Infinity,
+    left !== undefined && budget?.reset === true
+      ? Math.min(1000, windowMs! - age)
+      : Infinity,
+    blocked > 0 ? Math.min(1000, blocked - age) : Infinity,
+    retry > blocked ? Math.min(1000, retry - age) : Infinity,
   );
   useEffect(() => {
     if (!Number.isFinite(next)) return;
@@ -82,17 +96,7 @@ export function FleetActivity({
   return (
     <div className="space-y-1 tabular-nums">
       {runners.map(({ slot, runnerId, job }) => {
-        const { repo } = fleet.report!.runner;
-        const positive = (value: unknown) =>
-          typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
-        const valid =
-          job &&
-          active(job.validMs) &&
-          job.validMs <= 30000 &&
-          positive(job.runId) &&
-          positive(job.id) &&
-          isSafeJobText(job.name) &&
-          /^[a-zA-Z0-9-]+\/(?!\.{1,2}$)[\w.-]+$/.test(repo);
+        const valid = validJob(job);
         return (
           <div key={slot}>
             <p>{copy.busyRunner(slot, runnerId)}</p>

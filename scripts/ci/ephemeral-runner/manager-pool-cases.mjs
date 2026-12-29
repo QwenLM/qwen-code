@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { managerFixture as fixture } from './manager-test-fixture.mjs';
-import { createManager } from './manager.mjs';
+import { command, createManager } from './manager.mjs';
 
 const name = 'qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
 const runnerName = 'ecs-qwen-trial-01-deadbeef';
@@ -16,6 +16,28 @@ async function stateFixture(t) {
   );
   return f;
 }
+
+test('preserves gh stderr diagnostics when stdout has no HTTP head', async (t) => {
+  const f = await fixture(t);
+  await writeFile(
+    join(f.config.stateDir, 'gh'),
+    '#!/bin/sh\necho "gh: API rate limit exceeded" >&2\nexit 1\n',
+    { mode: 0o755 },
+  );
+  await assert.rejects(
+    command('gh', ['api', '/repos/owner/repo/actions/runners'], {
+      env: {
+        ...process.env,
+        PATH: `${f.config.stateDir}:${process.env.PATH}`,
+      },
+    }),
+    (error) => {
+      assert.match(error.stderr, /API rate limit exceeded/);
+      assert.equal(error.limitMessage, true);
+      return true;
+    },
+  );
+});
 
 test('rejects an empty runner page that still advertises a next page', async (t) => {
   const f = await stateFixture(t);
