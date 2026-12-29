@@ -125,7 +125,7 @@ describe('sub-session sources', () => {
     },
   );
 
-  it.each(['blocked', 'error', 'shutdown', 'incomplete'] as const)(
+  it.each(['blocked', 'error', 'shutdown', 'incomplete', 'cancelled'] as const)(
     'does not register a linked first turn on unconfirmed stop reason %s without dispatched',
     (stopReason) => {
       const fake = makeFakeBridge();
