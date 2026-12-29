@@ -94,62 +94,39 @@ export function ChannelSessionProvider({
 export function ChannelSessionButton({
   workspaceCwd,
   loading,
-  ...props
-}: { workspaceCwd?: string; loading?: boolean } & (
-  | { channel: string; events: readonly DaemonChannelEvent[] }
-  | { event: DaemonChannelEvent; className: string }
-)) {
+  event,
+  recent,
+  className,
+}: {
+  workspaceCwd?: string;
+  loading: boolean;
+  event: DaemonChannelEvent;
+  recent?: boolean;
+  className?: string;
+}) {
   const navigation = useContext(ChannelSessionNavigation);
   const { t } = useI18n();
+  const { channel, sessionId, sessionWorkspaceCwd: owner } = event;
   if (
     useDaemonAvailability() !== 'available' ||
     !navigation ||
     !workspaceCwd ||
-    !navigation.workspaces.includes(workspaceCwd)
-  )
-    return null;
-  let event: DaemonChannelEvent | undefined;
-  if ('event' in props) event = props.event;
-  else {
-    let latest = -Infinity;
-    for (const row of props.events) {
-      if (
-        row.channel !== props.channel ||
-        !row.sessionId ||
-        !row.sessionWorkspaceCwd ||
-        !(
-          (row.type === 'inbound' && row.outcome === 'accepted') ||
-          (row.type === 'outbound' && row.outcome === 'posted')
-        )
-      )
-        continue;
-      const at = Date.parse(row.at);
-      if (at > latest) {
-        latest = at;
-        event = row;
-      }
-    }
-  }
-  if (!event) return null;
-  const { channel, sessionId, sessionWorkspaceCwd: owner } = event;
-  if (
+    !navigation.workspaces.includes(workspaceCwd) ||
     !channel?.trim() ||
-    channel === '__all__' ||
     !sessionId?.trim() ||
     sessionId.trim() !== sessionId ||
     !owner ||
     !navigation.workspaces.includes(owner)
   )
     return null;
-  const label =
-    'event' in props
-      ? t('channelEvents.openSession')
-      : `${t('channels.session.recent')}: ${channel}`;
+  const label = recent
+    ? `${t('channels.session.recent')}: ${channel}`
+    : t('channelEvents.openSession');
   return (
     <Button
       variant="ghost"
-      size={'event' in props ? 'icon' : 'sm'}
-      className={'event' in props ? props.className : undefined}
+      size={recent ? 'sm' : 'icon'}
+      className={className}
       aria-disabled={loading}
       aria-label={label}
       title={label}
@@ -164,7 +141,7 @@ export function ChannelSessionButton({
       }}
     >
       <MessageSquareIcon />
-      {'events' in props && t('channels.session.recent')}
+      {recent && t('channels.session.recent')}
     </Button>
   );
 }

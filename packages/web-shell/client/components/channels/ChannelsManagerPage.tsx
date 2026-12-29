@@ -27,6 +27,7 @@ import {
   Trash2Icon,
 } from 'lucide-react';
 import type {
+  DaemonChannelEvent,
   DaemonChannelInstanceSnapshot,
   DaemonChannelRuntimeState,
   DaemonChannelTypeDescriptor,
@@ -605,21 +606,39 @@ export function ChannelsManagerPage({
   } = useChannelEvents({
     enabled: showActivity,
     workspaceCwd: activeWorkspaceCwd,
-    types: ACTIVITY_TYPES,
+    types: [...ACTIVITY_TYPES, 'task'],
     limit: 200,
   });
-  const activity = useMemo(() => {
-    const byChannel = new Map<string, Map<ActivityType, number>>();
-    for (const { channel, type, at, outcome } of journal?.events ?? []) {
-      if (!isActivityType(type) || !ACTIVITY_OUTCOMES[type].includes(outcome))
-        continue;
+  const { activity, recentSessions } = useMemo(() => {
+    const activity = new Map<string, Map<ActivityType, number>>();
+    const recentSessions = new Map<
+      string,
+      { time: number; event: DaemonChannelEvent }
+    >();
+    for (const event of journal?.events ?? []) {
+      const { channel, type, at, outcome } = event;
       const time = activityTime(at);
       if (time === undefined) continue;
-      const latest = byChannel.get(channel) ?? new Map<ActivityType, number>();
-      latest.set(type, Math.max(time, latest.get(type) ?? time));
-      byChannel.set(channel, latest);
+      if (type === 'task') {
+        // Bound deliveries are journaled as tasks, without a public reply.
+        if (outcome !== 'delivered') continue;
+      } else {
+        if (!isActivityType(type) || !ACTIVITY_OUTCOMES[type].includes(outcome))
+          continue;
+        const latest = activity.get(channel) ?? new Map<ActivityType, number>();
+        latest.set(type, Math.max(time, latest.get(type) ?? time));
+        activity.set(channel, latest);
+        if (type === 'poll') continue;
+      }
+      if (
+        event.sessionId?.trim() &&
+        event.sessionWorkspaceCwd &&
+        time >= (recentSessions.get(channel)?.time ?? -Infinity)
+      ) {
+        recentSessions.set(channel, { time, event });
+      }
     }
-    return byChannel;
+    return { activity, recentSessions };
   }, [journal]);
   const formatter = useMemo(
     () =>
@@ -1044,6 +1063,7 @@ export function ChannelsManagerPage({
                 if (activeFilter && channel.runtime.state !== activeFilter)
                   return null;
                 const recent = activity.get(channel.name);
+                const sessionEvent = recentSessions.get(channel.name)?.event;
                 const descriptor = descriptorFor(channel);
                 const runtimeError =
                   actionErrors[
@@ -1146,10 +1166,10 @@ export function ChannelsManagerPage({
                             {t('channels.action.viewLogs')}
                           </Button>
                         ) : null}
-                        {showActivity && journal && !journalError ? (
+                        {showActivity && sessionEvent && !journalError ? (
                           <ChannelSessionButton
-                            channel={channel.name}
-                            events={journal.events}
+                            recent
+                            event={sessionEvent}
                             loading={journalLoading}
                             workspaceCwd={activeWorkspaceCwd}
                           />

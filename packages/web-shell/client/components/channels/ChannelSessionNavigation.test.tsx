@@ -11,6 +11,7 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import type { DaemonChannelEvent } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import { ChannelsManagerPage } from './ChannelsManagerPage';
 import {
   ChannelSessionButton,
   ChannelSessionNavigation,
@@ -21,8 +22,21 @@ import {
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const registered = [{ cwd: '/primary', trusted: true }];
+const registered = [{ id: 'a', cwd: '/a', trusted: true }];
+const journal = vi.hoisted(() => vi.fn());
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useChannelEvents: journal,
+  useChannels: () => ({
+    channels: {
+      bot: {
+        name: 'bot',
+        runtime: { state: 'connected' },
+        config: { type: 'github' },
+      },
+    },
+    catalog: [],
+  }),
+  useStatusReport: () => ({}),
   useWorkspace: () => ({
     capabilities: { features: ['channel_management'], workspaces: registered },
   }),
@@ -56,8 +70,9 @@ it('requires live registration even when the locked workspace is still cached', 
           >
             <ChannelSessionButton
               workspaceCwd="/b"
-              channel="bot"
-              events={[row]}
+              event={row}
+              loading={false}
+              recent
             />
           </ChannelSessionProvider>
           <ChannelLogsButton
@@ -69,7 +84,7 @@ it('requires live registration even when the locked workspace is still cached', 
         </I18nProvider>,
       ),
     );
-  registered.push({ cwd: '/b', trusted: true });
+  registered.push({ id: 'b', cwd: '/b', trusted: true });
   render();
   expect(host.querySelectorAll('button')).toHaveLength(2);
   host.querySelector('button')!.click();
@@ -130,37 +145,48 @@ it('uses the latest explicit association in the selected journal, not the sessio
   const host = document.createElement('div');
   const root = createRoot(host);
   const open = vi.fn();
-  function render(events: DaemonChannelEvent[], cwd = '/a', loading = false) {
+  function render(
+    events: DaemonChannelEvent[],
+    loading = false,
+    workspaces = ['/a', '/b'],
+  ) {
+    journal.mockReturnValue({ data: { events }, loading });
     act(() =>
       root.render(
         <I18nProvider language="en">
-          <ChannelSessionNavigation.Provider
-            value={{ workspaces: ['/a', '/b'], open }}
-          >
-            <ChannelSessionButton
-              workspaceCwd={cwd}
-              channel="bot"
-              events={events}
-              loading={loading}
-            />
+          <ChannelSessionNavigation.Provider value={{ workspaces, open }}>
+            <ChannelsManagerPage workspaceCwd="/a" />
           </ChannelSessionNavigation.Provider>
         </I18nProvider>,
       ),
     );
-    return host.querySelector('button');
+    return host.querySelector<HTMLButtonElement>(
+      '[aria-label="Recent session: bot"]',
+    );
   }
   const newer = { ...row, sessionId: 'other', at: '2026-12-11T00:00:00Z' };
-  const ignored = [
+  const ignored: DaemonChannelEvent[] = [
     { ...newer, channel: 'other' },
     { ...newer, outcome: 'denied' },
     { ...newer, sessionWorkspaceCwd: undefined },
     { ...newer, sessionId: undefined },
     { ...newer, at: 'invalid' },
+    { ...newer, at: '2027-02-30T00:00:00Z' },
+    { ...newer, type: 'poll', outcome: 'ok' },
+    { ...newer, type: 'task', outcome: 'accepted' },
+    { ...newer, type: 'task', outcome: 'running' },
+    { ...newer, type: 'task', outcome: 'retired' },
+    {
+      ...newer,
+      type: 'task',
+      outcome: 'delivered',
+      sessionWorkspaceCwd: undefined,
+    },
   ];
   document.body.append(host);
   const button = render([row])!;
   button.focus();
-  render([row], '/a', true);
+  render([row], true);
   expect(document.activeElement).toBe(button);
   expect(button.disabled).toBe(false);
   button.click();
@@ -169,7 +195,7 @@ it('uses the latest explicit association in the selected journal, not the sessio
   expect(document.activeElement).toBe(button);
   host.remove();
   expect(render(ignored)).toBeNull();
-  expect(render([row], '/removed')).toBeNull();
+  expect(render([row], false, ['/b'])).toBeNull();
   expect(render([{ ...row, sessionWorkspaceCwd: '/removed' }])).toBeNull();
   expect(render([{ ...row, sessionId: ' ' }])).toBeNull();
   expect(render([{ ...row, channel: 'other' }])).toBeNull();
@@ -184,15 +210,34 @@ it('uses the latest explicit association in the selected journal, not the sessio
     owner: '/b',
     sessionId: 'target',
   });
-  render(
-    [row, { ...newer, type: 'outbound', outcome: 'posted' }],
-    '/b',
-  )!.click();
+  const posted: DaemonChannelEvent = {
+    ...newer,
+    type: 'outbound',
+    outcome: 'posted',
+    sessionWorkspaceCwd: '/a',
+  };
+  render([row, posted])!.click();
   expect(open).toHaveBeenLastCalledWith({
     channel: 'bot',
-    channelCwd: '/b',
-    owner: '/b',
+    channelCwd: '/a',
+    owner: '/a',
     sessionId: 'other',
   });
+  const delivered: DaemonChannelEvent = {
+    ...row,
+    type: 'task',
+    outcome: 'delivered',
+    at: '2026-12-12T00:00:00Z',
+  };
+  for (const events of [[delivered], [delivered, posted]]) {
+    open.mockClear();
+    render(events)!.click();
+    expect(open).toHaveBeenLastCalledWith({
+      channel: 'bot',
+      channelCwd: '/a',
+      owner: '/b',
+      sessionId: 'target',
+    });
+  }
   act(() => root.unmount());
 });

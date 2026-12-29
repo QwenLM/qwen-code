@@ -68,7 +68,7 @@ interface ChannelEventsPageProps {
 
 const EVENT_TYPES = ['inbound', 'outbound', 'task', 'poll'] as const;
 type EventTypeFilter = (typeof EVENT_TYPES)[number] | 'all';
-const ALL_CHANNELS = '__all__';
+const CHANNEL_PREFIX = 'channel:';
 
 /**
  * Outcomes the page knows how to label. Anything else renders as its raw
@@ -280,10 +280,10 @@ export function ChannelEventsPage({
   const workspaceCwd = activeWorkspace?.cwd;
   const [selection, setSelection] = useState({
     workspaceCwd,
-    channel: initialChannel || ALL_CHANNELS,
+    channel: initialChannel,
   });
   const channel =
-    selection.workspaceCwd === workspaceCwd ? selection.channel : ALL_CHANNELS;
+    selection.workspaceCwd === workspaceCwd ? selection.channel : undefined;
   if (selection.workspaceCwd !== workspaceCwd)
     setSelection({ workspaceCwd, channel });
   const [type, setType] = useState<EventTypeFilter>('all');
@@ -341,7 +341,7 @@ export function ChannelEventsPage({
   const { data, loading, error, reload } = useChannelEvents({
     enabled: supportsChannelEvents && Boolean(workspaceCwd),
     workspaceCwd,
-    ...(channel === ALL_CHANNELS ? {} : { channel }),
+    ...(channel ? { channel } : {}),
     ...(type === 'all' ? {} : { types: [type] }),
     limit: CHANNEL_EVENTS_LIMIT,
   });
@@ -369,7 +369,7 @@ export function ChannelEventsPage({
   const channelOptions = useMemo(() => {
     const names = new Set(Object.keys(channels));
     for (const event of events) names.add(event.channel);
-    if (channel !== ALL_CHANNELS) names.add(channel);
+    if (channel) names.add(channel);
     return [...names].sort((left, right) => left.localeCompare(right));
   }, [channel, channels, events]);
   const timeFormatter = useMemo(
@@ -458,9 +458,15 @@ export function ChannelEventsPage({
                   </Select>
                 )}
                 <Select
-                  value={channel}
-                  onValueChange={(channel) =>
-                    setSelection({ workspaceCwd, channel })
+                  value={channel ? CHANNEL_PREFIX + channel : 'all'}
+                  onValueChange={(value) =>
+                    setSelection({
+                      workspaceCwd,
+                      channel:
+                        value === 'all'
+                          ? undefined
+                          : value.slice(CHANNEL_PREFIX.length),
+                    })
                   }
                 >
                   <SelectTrigger
@@ -470,11 +476,11 @@ export function ChannelEventsPage({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value={ALL_CHANNELS}>
+                    <SelectItem value="all">
                       {t('channelEvents.allChannels')}
                     </SelectItem>
                     {channelOptions.map((name) => (
-                      <SelectItem key={name} value={name}>
+                      <SelectItem key={name} value={CHANNEL_PREFIX + name}>
                         {name}
                       </SelectItem>
                     ))}

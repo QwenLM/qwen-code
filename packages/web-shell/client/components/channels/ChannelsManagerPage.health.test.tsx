@@ -404,7 +404,7 @@ it('shares one bounded journal and displays only the newest qualifying times per
   expect(events).toHaveBeenCalledWith({
     enabled: true,
     workspaceCwd: '/a',
-    types: ['inbound', 'outbound', 'poll'],
+    types: ['inbound', 'outbound', 'poll', 'task'],
     limit: 200,
   });
   const card = (state: string) =>

@@ -9,6 +9,7 @@ import {
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
+import { completeReplay } from './visuals/harness';
 
 const CHANNELS_SCENARIO_FEATURES = [
   'session_events',
@@ -189,7 +190,7 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
     expect(
       eventRequests.every(
         ({ type, limit }) =>
-          type === 'inbound,outbound,poll' && limit === '200',
+          type === 'inbound,outbound,poll,task' && limit === '200',
       ),
     ).toBe(true);
     expect(
@@ -228,6 +229,80 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
     ).toHaveCount(2);
     await expect(deepLinkPage.locator('h1')).toHaveCount(1);
     await deepLinkPage.close();
+  });
+
+  test('opens a delivered task and returns to the literal __all__ channel in the other workspace', async ({
+    page,
+    baseURL,
+  }) => {
+    const owner = '/work/owner';
+    const journal = '/work/journal';
+    const channel = '__all__';
+    const scenario = createWebShellDaemonScenario({
+      workspaceCwd: owner,
+      capabilities: {
+        features: CHANNELS_SCENARIO_FEATURES,
+        workspaces: [
+          { id: 'owner', cwd: owner, trusted: true, primary: true },
+          { id: 'journal', cwd: journal, trusted: true, primary: false },
+        ],
+      },
+      channels: {
+        revision: '1',
+        instances: {
+          [channel]: {
+            name: channel,
+            config: { type: 'github' },
+            secrets: {},
+            startsWithServe: false,
+            runtime: { state: 'connected' },
+          },
+        },
+      },
+    });
+    const daemon = await installMockDaemon(page, scenario, { baseURL });
+    const events = ['accepted', 'running', 'delivered'].map((outcome, i) => ({
+      at: new Date(i * 1000).toISOString(),
+      type: 'task',
+      outcome,
+      channel,
+      sessionId: scenario.sessionId,
+      sessionWorkspaceCwd: owner,
+    }));
+    events.push({ ...events[2]!, channel: 'other' });
+    const path = `/workspaces/${encodeURIComponent(journal)}/channels/events`;
+    await page.route(`**${path}*`, (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      const types = query.get('type')?.split(',');
+      const rows = events.filter(
+        (event) =>
+          (!types || types.includes(event.type)) &&
+          (!query.has('channel') || query.get('channel') === event.channel),
+      );
+      return route.fulfill({ json: { events: rows, truncated: false } });
+    });
+    await page.goto('/channels?language=en-US');
+    await page.getByRole('combobox', { name: 'Workspace' }).click();
+    await page.getByRole('option', { name: 'journal', exact: true }).click();
+    await page.getByRole('button', { name: 'Recent session: __all__' }).click();
+    await expect(page).toHaveURL(new RegExp(`/session/${scenario.sessionId}`));
+    await completeReplay(page, daemon, scenario.sessionId);
+    await page
+      .getByRole('button', { name: `Channel logs: ${channel} · ${journal}` })
+      .click();
+    const rows = page.getByTestId('channel-events-list').getByRole('listitem');
+    const picker = page.getByRole('combobox', { name: 'Channel', exact: true });
+    await expect(picker).toHaveText(channel);
+    await expect(
+      rows.getByRole('button', { name: 'Open session' }),
+    ).toHaveCount(3);
+    await picker.click();
+    await page.getByRole('option', { name: 'All channels' }).click();
+    await expect(rows).toHaveCount(4);
+    await picker.click();
+    await page.getByRole('option', { name: channel, exact: true }).click();
+    await expect(rows).toHaveCount(3);
+    await expect(rows.filter({ hasText: 'other' })).toHaveCount(0);
   });
 
   test('keeps keyboard focus on More while startup update is pending', async ({
