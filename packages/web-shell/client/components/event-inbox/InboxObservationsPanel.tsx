@@ -197,8 +197,9 @@ export function InboxObservationsPanel({
       } else if (code === 403) {
         setPage(null);
         setStatus('forbidden');
-      } else if (code === 503) {
-        // Cleanup can fail after a workspace has already lost access.
+      } else if (code === 400 || code === 401 || code === 503) {
+        // 400 invalidates cursor, 401 drops credentials, and 503 can indicate
+        // failed cleanup after revocation: hide cached rows and retry from page 1.
         setPage(null);
         setStatus('error');
       } else {

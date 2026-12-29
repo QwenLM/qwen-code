@@ -13,7 +13,7 @@ import {
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import express from 'express';
 import request from 'supertest';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInboxObservationStore } from '../inbox/observation-store.js';
 import { registerInboxAgentLearningObservationRoutes } from './inbox-agent-learning-observations.js';
 
@@ -22,6 +22,7 @@ const headers = { Authorization: 'Bearer primary-token', 'x-gate': 'yes' };
 const tempDirs: string[] = [];
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
@@ -30,6 +31,7 @@ afterEach(() => {
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), 'observations-http-'));
   tempDirs.push(dir);
+  vi.stubEnv('QWEN_HOME', dir);
   let nowMs = Date.parse('2026-12-28T12:00:00.000Z');
   const learning: InboxAgentLearningSettings = {
     ...DEFAULT_INBOX_AGENT_LEARNING,

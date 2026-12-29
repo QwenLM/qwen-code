@@ -498,39 +498,44 @@ describe('InboxObservationsPanel', () => {
     ).toBeTruthy();
   });
 
-  it('drops cached rows on a 503 during pagination and retries from page one', async () => {
-    const listInboxObservations = vi
-      .fn()
-      .mockResolvedValueOnce(FULL_PAGE)
-      .mockRejectedValueOnce(
-        Object.assign(new Error('Unavailable'), { status: 503 }),
-      )
-      .mockResolvedValueOnce(EMPTY_PAGE);
-    render(
-      <I18nProvider language="en">
-        <InboxObservationsPanel
-          learning={makeLearningMock({ listInboxObservations })}
-          workspaceId="alpha"
-          learningEnabled={true}
-          effectiveMode="observe"
-        />
-      </I18nProvider>,
-    );
+  it.each([400, 401, 503])(
+    'drops cached rows on a %i during pagination and retries from page one',
+    async (status) => {
+      const listInboxObservations = vi
+        .fn()
+        .mockResolvedValueOnce(FULL_PAGE)
+        .mockRejectedValueOnce(
+          Object.assign(new Error(`HTTP ${status}`), { status }),
+        )
+        .mockResolvedValueOnce(EMPTY_PAGE);
+      render(
+        <I18nProvider language="en">
+          <InboxObservationsPanel
+            learning={makeLearningMock({ listInboxObservations })}
+            workspaceId="alpha"
+            learningEnabled={true}
+            effectiveMode="observe"
+          />
+        </I18nProvider>,
+      );
 
-    const removed = `inbox-observation-item-${OBS_1.id}`;
-    expect(await screen.findByTestId(removed)).toBeTruthy();
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Load more observations' }),
-    );
-    expect(await screen.findByRole('alert')).toBeTruthy();
-    expect(screen.queryByTestId(removed)).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByTestId('inbox-observations-empty')).toBeTruthy();
-    expect(listInboxObservations.mock.calls[2]![0]).toEqual({
-      workspaceId: 'alpha',
-      limit: 25,
-    });
-  });
+      const removed = `inbox-observation-item-${OBS_1.id}`;
+      expect(await screen.findByTestId(removed)).toBeTruthy();
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Load more observations' }),
+      );
+      expect(await screen.findByRole('alert')).toBeTruthy();
+      expect(screen.queryByTestId(removed)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(
+        await screen.findByTestId('inbox-observations-empty'),
+      ).toBeTruthy();
+      expect(listInboxObservations.mock.calls[2]![0]).toEqual({
+        workspaceId: 'alpha',
+        limit: 25,
+      });
+    },
+  );
 
   it.each([false, true])(
     'drops cleared rows before the last page (replacement added: %s)',

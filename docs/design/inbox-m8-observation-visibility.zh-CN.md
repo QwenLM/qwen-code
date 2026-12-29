@@ -36,7 +36,7 @@ M8 新增有界持久化观察存储、受限的进程全局只读查询路由�
 
 - **读写安全**：读取使用 `openSyncNoFollow(..., { nonBlocking: true })`，强制验证普通文件、`nlink === 1`、文件字节上限 `<= 8 MiB`、非空内容、严格 Schema 与 ID 唯一性，并在 POSIX 下校验归属当前 UID 与 `0600` 权限（`(mode & 0o077) === 0`）。写入使用 `atomicWriteFileSync(..., { mode: 0o600, forceMode: true, noFollow: true })` 与 `0700` 父目录，并在写入前按 FIFO 执行条数与字节上限驱逐。
 - **离线撤权与作用域复核**：启动加载、写入（`record`）、查询（`query` / `listForWorkspace`）与 `reconcile` 均实时校验当前 effective settings（`mode !== 'off'`，含模型撤权导致的降级）、`learning.enabled`、本地 trusted 且非 internal/SSH/已关闭的已授权工作区、`retentionDays` 与全局 `maxEpisodes`。若有效模式为 `off`、学习关闭、或条目对应工作区已撤权/已过期/超容量，不仅过滤返回，还同步重写或安全删除持久化文件，防止离线撤权数据残留磁盘。删除空文件前同样通过 `openSyncNoFollow` + `fstatSync` 校验非符号链接与归属权限后再 `unlinkSync`，路径不安全或不可删时以 `503` fail-closed。
-- **清理与重启**。所有有效查询在针对工作区返回 `403` 前都会复核完整作用域。撤权记录立即从内存移除。若快照无法重写或删除，存储层仅将受影响的记录 UUID 保存到 `QWEN_HOME/inbox-observation-cleanup/` 下的私有 `0600` 文件中，以快照绝对路径的 SHA-256 摘要作为文件名。即使已恢复授权，启动时也会排除这些 ID，在快照清理成功后移除清单。若两个位置均不可写，存储恢复前只能在内存中重试。
+- **清理与重启**。所有有效查询在针对工作区返回 `403` 前都会复核完整作用域。撤权记录立即从内存移除。若快照无法重写或删除，存储层仅将受影响的去重记录 UUID 保存到非符号链接且权限 `0700` 的 `QWEN_HOME/inbox-observation-cleanup/` 下的私有 `0600` 文件中，以经 `realpath` 规范化父目录后的快照路径 SHA-256 摘要作为文件名。即使已恢复授权，启动时也会排除这些 ID，在快照清理成功后移除清单。若两个位置均不可写，存储恢复前只能在内存中重试。
 - **采集隔离**。新增记录和显式删除先完成磁盘提交再更新内存状态。`recordObservation` 与 `reconcileScope` 隔离持久化异常，不影响 observe hold 与调度循环。HTTP 查询在清理持久化失败或配置不可读时返回 `503`。
 - **与 Episode 删除的一致顺序**：`DELETE /daemon/inbox/agent/learning/episodes`（全量或按 `workspaceId`）继续坚持先删 episodes 成功后再清观察（即使 `deletedCount === 0` 也清理对应观察，且无 episodes 文件时不凭空创建 `episodes.json`）。若清理持久化观察文件失败，内存观察状态保持原样并由接口返回 `503`，绝不静默吞错。`deletedCount` 仍仅统计 episodes。
 
@@ -71,7 +71,7 @@ M8 新增有界持久化观察存储、受限的进程全局只读查询路由�
 新增 `packages/web-shell/client/components/event-inbox/InboxObservationsPanel.tsx` 并挂载到 `InboxLearningPanel.tsx`，同时在 `inbox-learning-messages.ts` 补齐全部六种语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`、`ja`）文案。
 
 - 复用 Learning 面板顶部的工作区筛选器，并在 `clearInboxEpisodes` 清空成功后以及 `refreshToken` 变更时自动刷新观察视图。
-- 翻页时若筛选范围内的快照发生变化，丢弃已显示的旧记录并重新加载第一页。对于没有 `snapshotId` 的响应，总数减少也会触发重新加载。`503` 可能表示撤权后清理失败，此时隐藏缓存记录，重试时从第一页开始。
+- 翻页时若筛选范围内的快照发生变化，丢弃已显示的旧记录并重新加载第一页。对于没有 `snapshotId` 的响应，总数减少也会触发重新加载。翻页遇到 `400`、`401`、`403` 或 `503` 时隐藏缓存记录，避免过期或未鉴权条目滞留，并在重试时从第一页开始。
 - 完整覆盖学习关闭 / 有效模式 `off` 态、旧版 Daemon `404` 独立降级态（不影响 Learning 其他区块）、加载态、带可键盘聚焦重试按钮的错误态、空态与增量游标分页（加载更多）。
 - 清晰展示汇总指标卡片（`tabular-nums` 对齐）、建议动作与 PR 信号分布、按模型调用与 Token 明细（明确提示输入 Token 含缓存读写且不估算费用或推理强度）以及最近观察条目（时间、工作区、动作、Playbook、PR 信号、案例版本、上报模型与 Token）。
 - 仅通过 React 纯文本渲染（无原始 HTML 注入），在桌面端（`1360x900`）与移动端（`390x844`）保持 0 横向溢出，所有关键状态与操作不依赖 hover，键盘与触控均可达。

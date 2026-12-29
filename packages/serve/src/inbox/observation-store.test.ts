@@ -25,7 +25,7 @@ import {
   DEFAULT_INBOX_AGENT_LEARNING,
   type InboxAgentLearningSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createInboxObservationStore,
   InboxObservationError,
@@ -45,6 +45,10 @@ function createTempDir(prefix: string): string {
   tempDirs.push(dir);
   return dir;
 }
+
+beforeEach(() => {
+  vi.stubEnv('QWEN_HOME', createTempDir('inbox-obs-qwen-home-'));
+});
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -546,18 +550,20 @@ describe('observation-store', () => {
       }),
     ).toThrow(expect.objectContaining({ status: 503 }));
 
-    // Symlink
+    // Symlink & hardlink & permissive mode (POSIX)
     const target = join(dir, 'target.observations.json');
     writeFileSync(target, validPayload, { mode: 0o600 });
-    const symlinkFile = join(dir, 'link.observations.json');
-    symlinkSync(target, symlinkFile);
-    expect(() =>
-      createInboxObservationStore({
-        file: symlinkFile,
-        readScope: () => scope,
-        now: () => NOW,
-      }),
-    ).toThrow(expect.objectContaining({ status: 503 }));
+    if (process.platform !== 'win32') {
+      const symlinkFile = join(dir, 'link.observations.json');
+      symlinkSync(target, symlinkFile);
+      expect(() =>
+        createInboxObservationStore({
+          file: symlinkFile,
+          readScope: () => scope,
+          now: () => NOW,
+        }),
+      ).toThrow(expect.objectContaining({ status: 503 }));
+    }
 
     // Hardlink
     const hardlinkFile = join(dir, 'hard.observations.json');
@@ -783,6 +789,100 @@ describe('observation-store', () => {
       expect(open().query({ workspaceId: 'ws-a' }).items).toHaveLength(1);
     },
   );
+
+  it('matches cleanup markers across symlinked parent paths and rejects unsafe cleanup dirs or duplicate marker IDs', () => {
+    if (process.platform !== 'win32') {
+      const dir = createTempDir('inbox-obs-symlink-key-');
+      vi.stubEnv('QWEN_HOME', dir);
+      const realInboxDir = join(dir, 'real-inbox');
+      const linkInboxDir = join(dir, 'link-inbox');
+      mkdirSync(realInboxDir, { mode: 0o700 });
+      symlinkSync(realInboxDir, linkInboxDir);
+
+      const viaLink = join(linkInboxDir, 'observations.json');
+      const viaReal = join(realInboxDir, 'observations.json');
+      let scope = makeScope({ workspaces: ['ws-a'] });
+
+      const store = createInboxObservationStore({
+        file: viaLink,
+        readScope: () => scope,
+        now: () => NOW,
+      });
+      store.record(makeInput({ workspaceId: 'ws-a' }));
+
+      const saved = `${viaReal}.saved`;
+      renameSync(viaReal, saved);
+      mkdirSync(viaReal);
+      scope = makeScope({ active: false, workspaces: ['ws-a'] });
+      expect(() => store.reconcile()).toThrow(
+        expect.objectContaining({ status: 503 }),
+      );
+
+      scope = makeScope({ active: true, workspaces: ['ws-a'] });
+      rmdirSync(viaReal);
+      renameSync(saved, viaReal);
+
+      // Reopen via real path instead of symlinked path: marker key must match.
+      const restarted = createInboxObservationStore({
+        file: viaReal,
+        readScope: () => scope,
+        now: () => NOW,
+      });
+      expect(restarted.query().items).toEqual([]);
+      expect(existsSync(viaReal)).toBe(false);
+
+      // Symlinked cleanup directory must fail closed with 503.
+      const altHome = createTempDir('inbox-obs-bad-cleanup-dir-');
+      vi.stubEnv('QWEN_HOME', altHome);
+      const decoyDir = join(altHome, 'decoy');
+      mkdirSync(decoyDir, { mode: 0o700 });
+      symlinkSync(decoyDir, join(altHome, 'inbox-observation-cleanup'));
+      expect(() =>
+        createInboxObservationStore({
+          file: viaReal,
+          readScope: () => scope,
+          now: () => NOW,
+        }),
+      ).toThrow(expect.objectContaining({ status: 503 }));
+    }
+
+    // Duplicate UUIDs inside a cleanup marker file must fail closed with 503.
+    const dupHome = createTempDir('inbox-obs-dup-marker-');
+    vi.stubEnv('QWEN_HOME', dupHome);
+    const otherFile = join(dupHome, 'other.observations.json');
+    let otherScope = makeScope({ workspaces: ['ws-a'] });
+    const otherStore = createInboxObservationStore({
+      file: otherFile,
+      readScope: () => otherScope,
+      now: () => NOW,
+    });
+    otherStore.record(makeInput({ workspaceId: 'ws-a' }));
+    const otherSaved = `${otherFile}.saved`;
+    renameSync(otherFile, otherSaved);
+    mkdirSync(otherFile);
+    otherScope = makeScope({ active: false, workspaces: ['ws-a'] });
+    expect(() => otherStore.reconcile()).toThrow(
+      expect.objectContaining({ status: 503 }),
+    );
+    rmdirSync(otherFile);
+    renameSync(otherSaved, otherFile);
+
+    const cleanupDir = join(dupHome, 'inbox-observation-cleanup');
+    const [markerName] = readdirSync(cleanupDir);
+    expect(markerName).toBeDefined();
+    writeFileSync(
+      join(cleanupDir, markerName!),
+      JSON.stringify([CASE_A, CASE_A]),
+      { mode: 0o600 },
+    );
+    expect(() =>
+      createInboxObservationStore({
+        file: otherFile,
+        readScope: () => makeScope({ workspaces: ['ws-a'] }),
+        now: () => NOW,
+      }),
+    ).toThrow(expect.objectContaining({ status: 503 }));
+  });
 
   it('rejects non-canonical base64url cursors and timestamps past Date range', () => {
     const dir = createTempDir('inbox-obs-cursor-');

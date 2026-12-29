@@ -8,12 +8,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
   fstatSync,
+  lstatSync,
   mkdirSync,
   readSync,
+  realpathSync,
   unlinkSync,
   type Stats,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/storage';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { isInboxHttpModelId } from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
@@ -172,6 +174,11 @@ const snapshotSchema = z.strictObject({
   observations: z.array(inboxObservationRecordSchema),
 });
 
+const cleanupIdsSchema = z
+  .array(z.uuid())
+  .min(1)
+  .refine((ids) => new Set(ids).size === ids.length);
+
 const cursorPayloadSchema = z.tuple([timestampMs, z.uuid()]);
 
 export class InboxObservationError extends Error {
@@ -252,6 +259,51 @@ function assertSafeRegularFile(stat: Stats): void {
   ) {
     throw new InboxObservationError(503, 'Unsafe inbox observation store');
   }
+}
+
+function assertSafePrivateDirIfExists(dir: string): void {
+  let stat: Stats;
+  try {
+    stat = lstatSync(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return;
+    }
+    throw new InboxObservationError(
+      503,
+      'Unsafe or unreadable observation store',
+    );
+  }
+  if (
+    stat.isSymbolicLink() ||
+    !stat.isDirectory() ||
+    (process.platform !== 'win32' &&
+      (Boolean(stat.mode & 0o077) || stat.uid !== process.getuid?.()))
+  ) {
+    throw new InboxObservationError(503, 'Unsafe inbox observation store');
+  }
+}
+
+function canonicalSnapshotPath(file: string): string {
+  const resolved = resolve(file);
+  const tail: string[] = [basename(resolved)];
+  let current = dirname(resolved);
+  let canonical = resolved;
+  for (;;) {
+    try {
+      canonical = join(realpathSync(current), ...tail);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        break;
+      }
+      const parent = dirname(current);
+      if (parent === current) break;
+      tail.unshift(basename(current));
+      current = parent;
+    }
+  }
+  return process.platform === 'win32' ? canonical.toLowerCase() : canonical;
 }
 
 function readPrivateFile<T>(file: string, schema: z.ZodType<T>): T | undefined {
@@ -509,15 +561,16 @@ export function createInboxObservationStore(deps: InboxObservationStoreDeps) {
     throw new InboxObservationError(503, 'Duplicate observation in store');
   }
   // The inbox directory itself may be read-only while the user changes settings.
-  const key = createHash('sha256').update(resolve(deps.file)).digest('hex');
-  const cleanupFile = join(
+  const key = createHash('sha256')
+    .update(canonicalSnapshotPath(deps.file))
+    .digest('hex');
+  const cleanupDir = join(
     Storage.getGlobalQwenDir(),
     'inbox-observation-cleanup',
-    `${key}.json`,
   );
-  const pending = new Set(
-    readPrivateFile(cleanupFile, z.array(z.uuid()).min(1)),
-  );
+  const cleanupFile = join(cleanupDir, `${key}.json`);
+  assertSafePrivateDirIfExists(cleanupDir);
+  const pending = new Set(readPrivateFile(cleanupFile, cleanupIdsSchema));
   let savedRemovalCount = pending.size;
   let rows: StoredRow[] = observations
     .filter((row) => !pending.has(row.id))
@@ -576,6 +629,7 @@ export function createInboxObservationStore(deps: InboxObservationStoreDeps) {
 
   function finishCleanup(): void {
     if (!pending.size) return;
+    assertSafePrivateDirIfExists(cleanupDir);
     removeSnapshotFile(cleanupFile);
     pending.clear();
     savedRemovalCount = 0;
@@ -596,6 +650,7 @@ export function createInboxObservationStore(deps: InboxObservationStoreDeps) {
         if (!kept.has(row)) pending.add(row.observation.id);
       }
       if (pending.size !== savedRemovalCount) {
+        assertSafePrivateDirIfExists(cleanupDir);
         writePrivateFile(cleanupFile, JSON.stringify([...pending]));
         savedRemovalCount = pending.size;
       }
