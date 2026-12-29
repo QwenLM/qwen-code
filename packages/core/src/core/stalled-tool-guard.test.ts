@@ -576,6 +576,32 @@ it('allows pagination and changes at already covered positions', () => {
   }
 });
 
+it('escalates repeated reads at a nonzero offset with a continuation hint', () => {
+  const send = sequence();
+  const page =
+    'Showing lines 3-4 of 10 total lines. Line 4 is truncated. Continue with offset=3 to reread it.\n\n---\n\n' +
+    'third\nfour... [truncated]';
+  const actions = Array.from({ length: 11 }, () =>
+    send('read_file', { file_path: '/a', offset: 2, limit: 3 }, page, true),
+  );
+  expect(actions.filter(Boolean)).toEqual(['warn', 'compact', 'stop']);
+});
+
+it('tracks the first file line at offset zero after a continuation hint', () => {
+  const send = sequence();
+  const read = (limit: number, page: string) =>
+    send('read_file', { file_path: '/a', offset: 0, limit }, page, true);
+  const hinted =
+    'Showing lines 1-2 of at least 4 total lines. Line 2 is truncated. Continue with offset=1 to reread it.\n\n---\n\n' +
+    'first\nsec... [truncated]';
+  expect(read(3, hinted)).toBeUndefined();
+
+  // The shorter page repeats line 1 even though its header is different.
+  const first = 'Showing lines 1-1 of 5 total lines.\n\n---\n\nfirst';
+  const actions = Array.from({ length: 6 }, () => read(1, first));
+  expect(actions.filter(Boolean)).toEqual(['warn']);
+});
+
 it('keeps earlier windows when a streaming read reports a different lower bound', () => {
   const send = sequence();
   const read = (offset: number, limit: number) => {

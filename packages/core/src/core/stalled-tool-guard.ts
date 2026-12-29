@@ -42,8 +42,10 @@ const WARNING_ROUNDS = 6;
 const RECOVERY_ROUNDS = 2;
 const POLL_INTERVAL_MS = 10_000;
 const SEARCH_HISTORY_LIMIT = 32;
+// Consume read_file's optional continuation hint with the header so the
+// first line after the divider stays at the requested offset.
 const READ_WINDOW =
-  /^Showing lines (\d+)-(\d+) of (at least )?(\d+) total lines\.\n\n---\n\n/;
+  /^Showing lines (\d+)-(\d+) of (at least )?(\d+) total lines\.(?: Line \d+ is truncated\. Continue with offset=\d+ to reread it\.)?\n\n---\n\n/;
 // Both renderers append their notice after their own `---` rule, so only one
 // opening on that rule marks a partial result. A matched line can quote that
 // text, and grep's `...` mid-line cut already carries a truncated flag.
