@@ -439,6 +439,36 @@ describe('RemoteComputeNodesCard fleet activity and refresh edge cases', () => {
     }
   });
 
+  it('keeps advancing after a forward wall jump is corrected', async () => {
+    vi.useFakeTimers();
+    try {
+      const request = vi.fn(async () =>
+        jsonResponse({ nodes: [fleetHost('a', 25_000)] }),
+      );
+      let view!: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(
+          <I18nProvider language="en">
+            <RemoteComputeNodesCard request={request} fleetOnly pollingPaused />
+          </I18nProvider>,
+        );
+      });
+      vi.setSystemTime(Date.now() + 60_000);
+      await act(async () => {
+        button('Refresh nodes')!.click();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(view.container.textContent).toContain('a/b · a · test');
+      vi.setSystemTime(Date.now() - 60_000);
+      await act(() => vi.advanceTimersByTimeAsync(25_000));
+      expect(view.container.textContent).not.toContain('a/b · a · test');
+    } finally {
+      cleanup();
+    }
+  });
+
   it('uses the card monotonic clock for activity age after a forward wall jump', async () => {
     vi.useFakeTimers();
     const baseHost = fleetHost('a', 30_000);

@@ -388,22 +388,20 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   const clockRef = useRef<{
     perf: number;
     wall: number;
-    elapsed: number;
+    now: number;
   } | null>(null);
   const monotonicNow = useCallback(() => {
     const perf = performance.now();
     const wall = Date.now();
     if (!clockRef.current) {
-      clockRef.current = { perf, wall, elapsed: 0 };
+      clockRef.current = { perf, wall, now: perf };
       return perf;
     }
     const clock = clockRef.current;
-    clock.elapsed = Math.max(
-      clock.elapsed,
-      perf - clock.perf,
-      wall - clock.wall,
-    );
-    return clock.perf + clock.elapsed;
+    clock.now += Math.max(0, perf - clock.perf, wall - clock.wall);
+    clock.perf = perf;
+    clock.wall = wall;
+    return clock.now;
   }, []);
   const reportExpiriesRef = useRef(new Map<string, number>());
   const getReportDeadline = useCallback(
