@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { type RefObject, useLayoutEffect, useRef, useState } from 'react';
 import { XIcon } from 'lucide-react';
 import type {
   DaemonChannelEventsSnapshot,
@@ -27,6 +27,7 @@ export interface SavedChannel {
 
 export function ChannelSaveCheck({
   saved,
+  fallbackFocus,
   state,
   journal,
   activityTime,
@@ -35,6 +36,7 @@ export function ChannelSaveCheck({
   onDismiss,
 }: {
   saved: SavedChannel;
+  fallbackFocus: RefObject<HTMLHeadingElement | null>;
   state?: DaemonChannelRuntimeState['state'];
   journal?: DaemonChannelEventsSnapshot;
   activityTime: (at: string) => number | undefined;
@@ -45,8 +47,9 @@ export function ChannelSaveCheck({
   const { language, t } = useI18n();
   const copy = saveCheckMessages[language];
   const close = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const button = close.current;
+    const heading = fallbackFocus.current;
     const frame = window.requestAnimationFrame(() => {
       if (!button) return;
       const active = getShadowAwareActiveElement(button);
@@ -58,8 +61,13 @@ export function ChannelSaveCheck({
       button.focus({ preventScroll: true });
       button.closest('[role="status"]')?.scrollIntoView?.({ block: 'nearest' });
     });
-    return () => window.cancelAnimationFrame(frame);
-  }, [saved]);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      if (button && getShadowAwareActiveElement(button) === button) {
+        heading?.focus({ preventScroll: true });
+      }
+    };
+  }, [saved, fallbackFocus]);
   const sendOnly = saved.outboundOnly || saved.type.endsWith('-webhook');
   // No server save timestamp: use the first fresh read as a conservative
   // watermark. Keep observations even when the shared window rolls over.

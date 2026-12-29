@@ -304,9 +304,13 @@ it('fences an outstanding read and drops cached evidence on disconnect', async (
   render();
   expect(check()).not.toContain('accepted');
   expect(check()).toContain('Successful send');
+  host.querySelector<HTMLButtonElement>('[role="status"] button')!.focus();
   availability.mockReturnValueOnce('unavailable');
   render();
   expect(check()).toBeUndefined();
+  expect(document.activeElement).toBe(
+    host.querySelector('#configured-channels'),
+  );
 });
 
 it('does not promote records first seen during a snapshot error on recovery', async () => {

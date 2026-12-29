@@ -977,6 +977,7 @@ export function ChannelsManagerPage({
           <ChannelSaveCheck
             key={saved.at}
             saved={saved}
+            fallbackFocus={configuredHeading}
             state={error ? undefined : savedInstance?.runtime.state}
             journal={journal}
             activityTime={activityTime}
