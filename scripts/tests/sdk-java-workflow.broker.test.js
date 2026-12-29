@@ -195,6 +195,13 @@ it('requires exact successful cases unless resuming the verified historical chec
       return { attrs, pass, write, fqcn, name };
     });
     expect(run().status).toBe(0);
+    const uppercaseFast = run({ TIER: 'FAST' });
+    expect(uppercaseFast.status).toBe(0);
+    expect(uppercaseFast.stdout).toContain('Verified both Broker tenant cases');
+    const forged = run({ ...historical, GITHUB_WORKFLOW_REF: 'other' });
+    expect(forged.status).toBe(0);
+    expect(forged.stdout).toContain('Verified both Broker tenant cases');
+    expect(forged.stdout).not.toContain('Historical Java SDK release');
     for (const { attrs, pass, write, fqcn, name } of cases) {
       const copy = join(reports, `TEST-${fqcn}-copy.xml`);
       writeFileSync(copy, `<testsuite>${pass}</testsuite>`);
@@ -213,6 +220,15 @@ it('requires exact successful cases unless resuming the verified historical chec
         expect(result.status).toBe(1);
         expect(result.stderr).toContain(`${fqcn}#${name}`);
       }
+      write(
+        pass +
+          `<testcase classname="${fqcn}" name="sibling"><failure/></testcase>`,
+      );
+      const failedSibling = run();
+      expect(failedSibling.status).toBe(1);
+      expect(failedSibling.stderr).toContain(
+        `${fqcn} reported a failed or errored test`,
+      );
       write(pass);
     }
   } finally {

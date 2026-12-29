@@ -295,10 +295,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         'lostMandatoryAckNeverStopsAndRetryCommitsReceiptBeforeRetiredCleanup',
       ],
     ]);
-    const { tenantResults } = readReports(
+    const { tenantResults, failedClasses } = readReports(
       resolveVerificationModule(shardArg),
       cases,
     );
+    for (const fqcn of [...failedClasses].sort()) {
+      console.error(`::error::${fqcn} reported a failed or errored test`);
+      process.exitCode = 1;
+    }
     for (const [fqcn, name] of cases) {
       const key = `${fqcn}#${name}`;
       if (!tenantResults.get(key)) {
