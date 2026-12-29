@@ -79,6 +79,17 @@ describe('exact PR dependencies', () => {
     ]);
     expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
   });
+  it('matches an owner binding stored with an http URL variant', () => {
+    const stacks = deriveSessionStacks([
+      session('child', { prs: [downstream] }),
+      session('parent', {
+        prs: [
+          { ...upstream, url: upstream.url.replace('https://', 'http://') },
+        ],
+      }),
+    ]);
+    expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
+  });
   it('counts duplicate bindings from the same owner once', () => {
     const stacks = deriveSessionStacks([
       session('child', { prs: [downstream] }),

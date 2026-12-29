@@ -664,7 +664,7 @@ function dependencyNumber(url: unknown): number | undefined {
   return parsed.ok ? parsed.number : undefined;
 }
 
-function canonicalDependencyBindingUrl(url: string): string | undefined {
+export function canonicalDependencyBindingUrl(url: string): string | undefined {
   if (!URL.canParse(url)) return undefined;
   const parsed = new URL(url);
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
@@ -675,6 +675,10 @@ function canonicalDependencyBindingUrl(url: string): string | undefined {
     );
   if (!match) return undefined;
   return `https://${parsed.host}/${match[1]}/${match[2]}/pull/${match[3]}`.toLowerCase();
+}
+
+function sessionPrIdentityUrl(url: string): string {
+  return canonicalDependencyBindingUrl(url) ?? canonicalSessionPrUrl(url);
 }
 
 function isDelivery(pr: { source?: unknown; role?: unknown }): boolean {
@@ -1267,12 +1271,8 @@ export function mergeSessionPrLists(
     const sameInstant = entryTime === knownTime;
     const [newer, older] =
       entryTime >= knownTime ? [entry, known] : [known, entry];
-    // A dependency write may have normalized just one half of a split pair.
     const samePr =
-      (canonicalDependencyBindingUrl(newer.url) ??
-        canonicalSessionPrUrl(newer.url)) ===
-      (canonicalDependencyBindingUrl(older.url) ??
-        canonicalSessionPrUrl(older.url));
+      sessionPrIdentityUrl(newer.url) === sessionPrIdentityUrl(older.url);
     const source =
       samePr &&
       sessionPrSourceAuthority(older.source) >
@@ -1584,7 +1584,7 @@ export function upsertSessionPr(
     const known = existing.find(
       (entry) =>
         entry.number === pr.number &&
-        canonicalSessionPrUrl(entry.url) === canonicalSessionPrUrl(pr.url),
+        sessionPrIdentityUrl(entry.url) === sessionPrIdentityUrl(pr.url),
     );
     // An explicit source upgrades the entry (review → create) but never
     // DOWNGRADES it: the worktree convention binding names the PR the
@@ -1702,8 +1702,7 @@ export function upsertSessionPrs(
       }
       if (
         known &&
-        canonicalSessionPrUrl(known.url) ===
-          canonicalSessionPrUrl(candidate.url)
+        sessionPrIdentityUrl(known.url) === sessionPrIdentityUrl(candidate.url)
       ) {
         let upgraded = known;
         if (
@@ -1902,7 +1901,7 @@ export function updateSessionPrStates(
       const fetched = states.get(entry.number);
       if (
         fetched === undefined ||
-        canonicalSessionPrUrl(fetched.url) !== canonicalSessionPrUrl(entry.url)
+        sessionPrIdentityUrl(fetched.url) !== sessionPrIdentityUrl(entry.url)
       ) {
         return entry;
       }
@@ -2044,11 +2043,11 @@ export function removeSessionPr(
       return { status: 'ok', prs: detailed.prs, removed: false };
     }
     const targetCanonical =
-      target.url !== undefined ? canonicalSessionPrUrl(target.url) : undefined;
+      target.url !== undefined ? sessionPrIdentityUrl(target.url) : undefined;
     const matches = (entry: SessionPr): boolean =>
       entry.number === target.number &&
       (targetCanonical === undefined ||
-        canonicalSessionPrUrl(entry.url) === targetCanonical);
+        sessionPrIdentityUrl(entry.url) === targetCanonical);
     const removedPr = detailed.prs.find(matches);
     if (!removedPr) {
       return { status: 'ok', prs: detailed.prs, removed: false };

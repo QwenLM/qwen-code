@@ -168,7 +168,7 @@ describe('AcpSessionBridge.reconcileSessionPrs', () => {
     ]);
 
     bridge.updateSessionMetadata(session.sessionId, {
-      pr: { number: 3001, url: `${url}/?tab=files`, state: 'open' },
+      pr: { number: 3001, url: `${url}/files`, state: 'open' },
     });
     expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([
       expect.objectContaining({

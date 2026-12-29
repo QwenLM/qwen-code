@@ -223,6 +223,38 @@ describe('mergeSessionSummary', () => {
       .prs?.[0];
     expect(merged?.role).toBeUndefined();
     expect(merged?.dependsOnPrs).toEqual([upstream]);
+
+    const clearVariant = makeSummary('s1', {
+      prs: [
+        {
+          ...base,
+          url: `${base.url}/files`,
+          dependsOnPrsUpdatedAt: t3,
+          activity: { observedAt: t3 },
+        },
+      ],
+    });
+    const variantMerged = mergeSessionSummary(edge, clearVariant, 'status')
+      .prs?.[0];
+    expect(variantMerged).not.toHaveProperty('dependsOnPrs');
+    expect(variantMerged?.dependsOnPrsUpdatedAt).toBe(t3);
+
+    const edgeVariant = makeSummary('s1', {
+      prs: [
+        {
+          ...base,
+          url: `${base.url}/files`,
+          dependsOnPrs: [upstream],
+          dependsOnPrsUpdatedAt: t3,
+        },
+      ],
+    });
+    const keptEdge = mergeSessionSummary(edge, edgeVariant, 'status').prs?.[0];
+    expect(keptEdge).toMatchObject({
+      url: base.url,
+      dependsOnPrs: [upstream],
+      dependsOnPrsUpdatedAt: t3,
+    });
   });
 
   it('prevents frozen bind-time /status snapshots from regressing merged/activity/source, handles comment skew, and matches daemon number identity and 10-PR cap', () => {

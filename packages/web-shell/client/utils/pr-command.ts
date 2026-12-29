@@ -156,6 +156,17 @@ export function canonicalSessionPrUrl(url: string): string {
   }
 }
 
+/**
+ * Dependency and session binding identity: validated repository + pull number,
+ * ignoring /files, .diff/.patch suffixes, query/fragment, and http vs https.
+ */
+export function canonicalSessionPrBindingUrl(url: string): string {
+  const parsed = canonicalPrUrl(url);
+  return parsed
+    ? parsed.url.replace(/^http:/i, 'https:').toLowerCase()
+    : canonicalSessionPrUrl(url);
+}
+
 function parseSinglePrRef(
   raw: string,
 ):

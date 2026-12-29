@@ -111,6 +111,7 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
 import {
   SESSION_PR_LIST_LIMIT,
+  canonicalDependencyBindingUrl,
   canonicalSessionPrUrl,
   toSessionPrInfo,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
@@ -14645,7 +14646,10 @@ export function createSessionControlPlane(
           const known = existing.find(
             (p) =>
               p.number === bound.number &&
-              canonicalSessionPrUrl(p.url) === canonicalSessionPrUrl(bound.url),
+              (canonicalDependencyBindingUrl(p.url) ??
+                canonicalSessionPrUrl(p.url)) ===
+                (canonicalDependencyBindingUrl(bound.url) ??
+                  canonicalSessionPrUrl(bound.url)),
           );
           const source = resolveMetadataPrSource(known?.source, bound.source);
           const role = (bound.role ?? known?.role) as SessionPrInfo['role'];
