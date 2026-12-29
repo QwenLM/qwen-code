@@ -8,11 +8,11 @@ Use `qwen backup` to create encrypted snapshots without a running daemon. Choose
 
 An ordinary snapshot needs at least one nonempty eligible file. It is not a copy of your home directory. Back up settings, login credentials, logs, workspace files and Managed data separately.
 
-- **Global instructions:** `QWEN.md` and `AGENTS.md` in the Qwen home by default. A configured `context.fileName` replaces the fallback. Use bare `.md` names (extension case insensitive) starting with an ASCII letter or digit, followed only by ASCII letters, digits, dots, underscores or hyphens. A name such as `notes/team.md` blocks ordinary creation; correct the setting first.
-- **Memory:** recursive `.md` files under `memories/` and `projects/<key>/memory/` in the memory root, and `imported-project-memory/<64 lowercase hex digits>/` in the runtime root. Each memory tree skips its top-level `archive/` directory, not hidden notes. Review linked global instructions and a linked `memories/` root: their targets can be included.
+- **Global instructions:** `QWEN.md` and `AGENTS.md` in the Qwen home by default. A global `context.fileName` (user or system settings; workspace settings are ignored) replaces the fallback. Use bare `.md` names (extension case insensitive) starting with an ASCII letter or digit, followed only by ASCII letters, digits, dots, underscores or hyphens. A name such as `notes/team.md` makes an ordinary `qwen backup create` fail (`Unsupported context.fileName for backup`); if `--backup-config` is used, that same setting also stops the daemon from starting (`Unsupported context.fileName for --backup-config`). Correct global settings first.
+- **Memory:** recursive `.md` files under `memories/` and `projects/<key>/memory/` in the memory root, and `imported-project-memory/<64 lowercase hex digits>/` in the runtime root. Each memory tree skips its top-level `archive/` directory (case-insensitive), not hidden notes. Symlinked files and subdirectories inside memory or session trees are skipped rather than followed; only global context files and a symlinked top-level `memories/` root follow links. A path segment over 255 bytes, or a file or directory name containing `<`, `>`, `:`, `"`, `\`, `|`, `?`, `*`, control characters, a trailing dot or space, or a case-insensitive Windows-reserved name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`) fails the whole snapshot with `Invalid backup path`, which does not name the file. Paths that collide after Unicode NFC normalization and uppercasing (such as `notes.md` beside `Notes.md` on Linux) fail with `Conflicting backup paths`. Rename or move offending items first. Review linked global instructions and a linked `memories/` root: their targets can be included.
 - **Sessions:** off by default. Opting in includes eligible ordinary transcripts under `projects/<key>/chats/<id>.jsonl` and `projects/<key>/chats/archive/<id>.jsonl` across the selected runtime root, not just the current project. Content is **not redacted**. Empty transcripts and those identified as Managed are skipped.
 
-Manual creation uses `QWEN_RUNTIME_DIR`, then global `advanced.runtimeOutputDir`, then `QWEN_HOME` or `~/.qwen`, not workspace settings for the history root. A schedule uses the primary workspace's session root. Neither scans every separate runtime root. Set the same absolute `QWEN_RUNTIME_DIR` to align them. `QWEN_CODE_MEMORY_BASE_DIR` overrides the memory root only; otherwise it follows the runtime root.
+Manual creation uses `QWEN_RUNTIME_DIR`, then an absolute or `~`-anchored global `advanced.runtimeOutputDir`, then `QWEN_HOME` or `~/.qwen`, not workspace settings for the history root. If `QWEN_RUNTIME_DIR` is unset and the global `advanced.runtimeOutputDir` is relative (such as `.qwen-runtime`), manual commands fail with `Runtime output directory is not configured` instead of falling back. A schedule calls `resolveSessionRuntimeBaseDir` with the primary workspace directory and its merged settings, so a relative `advanced.runtimeOutputDir` resolves against that workspace directory instead of failing. Neither scans every separate runtime root. Set the same absolute `QWEN_RUNTIME_DIR` in both environments to align them. `QWEN_CODE_MEMORY_BASE_DIR` overrides the memory root only; otherwise it follows the runtime root.
 
 ## Prepare a repository
 
@@ -36,7 +36,7 @@ If hard-link creation fails, fix the filesystem first. Do not reuse an existing 
 
 ### Alibaba Cloud OSS via CLI
 
-Use a private bucket that has never had versioning enabled. Writes reject enabled or suspended versioning; do not change it during an operation. The account and bucket must allow data access through the default public endpoint (check mainland China restrictions). This does not require public read access. Use `oss://bucket/prefix` with a nonempty prefix of at most 906 bytes, no trailing slash. Use letters, digits, `_` or `-` in each segment; dots are allowed after the first character.
+Alibaba Cloud OSS targets require a POSIX host because the key and STS files must pass UID ownership checks (`process.geteuid`). Use a private bucket that has never had versioning enabled. Writes reject enabled or suspended versioning; do not change it during an operation. The account and bucket must allow data access through the default public endpoint (check mainland China restrictions). This does not require public read access. Use `oss://bucket/prefix` with a nonempty prefix of at most 906 bytes, no trailing slash. Use letters, digits, `_` or `-` in each segment; dots are allowed after the first character.
 
 Grant temporary STS credentials only bucket versioning checks, listing under the repository prefix and object reads and writes there, not deletion. Save this JSON privately as `/srv/private/sts.json` using actual temporary values instead of the placeholders. Renew expired credentials before retrying; STS is not the recovery key.
 
@@ -69,7 +69,7 @@ qwen backup create --to "$target" "${opts[@]}"
 qwen backup create --to "$target" "${opts[@]}" --include-sessions
 ```
 
-Each transcript is read up to its original length. A complete final record counts even without a newline. An interrupted trailing record and later appends are excluded. Invalid complete records or a changed prefix can fail the snapshot. Pause writers and retry. This is not a single instant across files or a guarantee that a turn finished.
+Each transcript is read up to its original length. A complete final record counts even without a newline. An interrupted trailing record and later appends are excluded. Invalid complete records or a changed prefix can fail the snapshot. Each transcript record must be at most 8 MiB, and a snapshot holds at most 10,000 files (total size and manifest size budgets also apply). Exceeding these caps fails creation with `Oversized session record` or `Backup source exceeds snapshot limits` / `Backup exceeds snapshot limits` — retrying cannot help until you move or shrink the offending files. Pause writers and retry after other errors. This is not a single instant across files or a guarantee that a turn finished.
 
 ### Offline Managed H2
 
@@ -91,7 +91,7 @@ qwen backup list --from "$target" "${opts[@]}"
 
 `Skipping unreadable backup manifest: <id>` means results may be partial even on exit 0. If manifests exist but none are readable, listing fails. Preserve the repository and investigate access or damage. Listing authenticates manifests, not every data block.
 
-Choose a known-good `createdAt` and `sources` before the incident. Replace the example **snapshot** IDs below, not the repository ID. Prepare a private parent outside live data and the repository. The destination itself must **not exist**, even as an empty directory. Use exactly one mode:
+Choose a known-good `createdAt` and `sources` before the incident. Replace the example **snapshot** IDs below, not the repository ID. Prepare a private parent directory that already exists and use a canonical absolute parent path (no symlinks or `..`) outside live data and the repository. The destination itself must **not exist**, even as an empty directory. For the Managed restore, the destination must also be outside **every** Git worktree (stricter than daemon startup) and must not be the home or Qwen home itself; its path cannot contain `.git` segments, `;` or the platform path-list delimiter (`:` on POSIX, `;` on Windows), and cannot have leading or trailing whitespace. Successful Managed restore sets the directory mode to `0700`. Use exactly one mode:
 
 ```bash
 qwen backup restore 11111111111111111111111111111111 --from "$target" "${opts[@]}" --to /srv/drill/files
@@ -106,7 +106,7 @@ Both stage decrypted files beside the destination in `.qwen-restore-*`. Check `p
 **After interruption or cleanup warnings**, restrict access to all leftovers as plaintext, including Managed identity and keys. Never use an interrupted destination or staging copy, even without a marker. Retry in a different new directory. Inspect leftovers before manual removal; do not delete repository objects by hand.
 
 1. Compare the returned `snapshotId`, `sources` and `fileCount` with the listing. Inspect representative content. On failure try an earlier snapshot or another independent copy.
-2. For ordinary files, review instructions and conversations before use. Stop writers, preserve the current files and selectively copy the reviewed files back to their respective roots. Sessions need no restore flag. Restore does not merge into live data.
+2. For ordinary files, review instructions and conversations before use. Stop writers, preserve the current files and selectively copy the reviewed files back to their respective roots: global context files belong in the Qwen home; `memories/` and `projects/<key>/memory/` belong in the memory root; `imported-project-memory/` and `projects/<key>/chats/` belong in the runtime root. These share one restored tree even when `QWEN_CODE_MEMORY_BASE_DIR` points elsewhere. Sessions need no restore flag. Restore does not merge into live data.
 3. For H2, keep the original instance offline. Verify the restored state and database together in isolation with a compatible runtime before switching the launcher's `--managed-data-dir`. Never run both copies of the same identity. Repeat the drill periodically.
 
 ## Schedule ordinary directory backups
@@ -130,16 +130,18 @@ Scheduling is off by default. On a trusted single-user POSIX host, save `/srv/pr
 }
 ```
 
-Start a local unsandboxed [daemon](./qwen-serve-manage.md) from a separate workspace. Pass the [configuration flag](./qwen-serve-config.md) again on each manual restart:
+Start a local unsandboxed [daemon](./qwen-serve.md) from a separate workspace, with the default profile and a loopback bind. Pass the [configuration flag](./qwen-serve-config.md) explicitly on launch:
 
 ```bash
 qwen serve --hostname 127.0.0.1 --backup-config /srv/private/schedule.json
 ```
 
+Scheduling requires `--profile default` (default) and is rejected with `--join`, `--local-control`, `--managed-only`, `--managed-web-config`, `--agent-host-server`, `--experimental-managed-runtime-worker`, `--experimental-managed-runtime-url`, or a non-loopback `--hostname`. It has no environment-variable fallback. The flag is **not preserved across any restart**: `qwen daemon restart` resets it to default, and update-triggered self-restarts deliberately strip `--backup-config` from the new process's arguments (`stripBackupConfigArgs`). After every restart or update, relaunch `qwen serve` with `--backup-config` and verify new timestamps with `qwen backup list`; scheduling stops silently when the flag is absent.
+
 Use a unique `id` (1–64 ASCII letters, digits, `_` or `-`), a nonblank `name` (1–80 letters, numbers, spaces, `_` or `-`) and an integer `intervalMinutes` from 1 to 35791. The first run waits a full interval after readiness. The same target skips ticks while busy. Take a manual snapshot now if needed and confirm new timestamps with `list` after the interval.
 
 ### Respond to warnings
 
-- Invalid private configuration can prevent startup. `Invalid or duplicate backup schedules disabled` means check IDs, names and intervals. For `Backup failed`, check mounts, space, permissions, key, ID and source stability. For `Backup cancelled` or `Backup shutdown timeout`, verify the last published snapshot rather than assuming success.
+- Invalid private `--backup-config` files or global `context.fileName` values with unsupported names can prevent daemon startup (`Invalid or inaccessible private --backup-config file` or `Unsupported context.fileName for --backup-config`). `Invalid or duplicate backup schedules disabled` means check IDs, names and intervals. For `Backup failed`, check mounts, space, permissions, key, ID and source stability. For `Backup cancelled` or `Backup shutdown timeout`, verify the last published snapshot rather than assuming success.
 - `Backup target disk: Possible backup source loss` blocks publication. Compared with the latest ordinary snapshot, a non-session source disappeared, previously present sessions vanished while requested, file count fell by **more than 50%** or bytes by **more than 70%**. Totals exclude sessions and are also checked with sessions when both snapshots contain them.
 - Pause scheduling and check mounts, roots, environment and unintended deletions before retrying. Manual `create` does **not** apply this check and can change the baseline. Preserve good snapshots. Failed runs may leave encrypted blocks without a published manifest; monitor capacity and never infer success from object presence.

@@ -8,11 +8,11 @@
 
 普通快照至少需要一个符合条件的非空文件。它不是主目录的完整副本。设置、登录凭据、日志、工作区文件和 Managed 数据需要另行备份。
 
-- **全局指令**：默认备份 Qwen 主目录中的 `QWEN.md` 和 `AGENTS.md`。设置 `context.fileName` 后使用指定名称替代默认值。只能使用不带路径的 `.md` 文件名（扩展名不区分大小写），以 ASCII 字母或数字开头，之后仅含 ASCII 字母、数字、点、下划线或连字符。`notes/team.md` 这样的名称会阻止创建普通快照，请先修正配置。
-- **记忆**：递归收集记忆根目录中 `memories/` 和 `projects/<key>/memory/` 下的 `.md` 文件，以及运行时根目录中 `imported-project-memory/<64 位小写十六进制数>/` 下的 `.md` 文件。每棵记忆目录树都跳过顶层 `archive/` 目录，但不排除隐藏笔记。检查全局指令和 `memories/` 根目录的符号链接，其指向的内容可能被纳入。
+- **全局指令**：默认备份 Qwen 主目录中的 `QWEN.md` 和 `AGENTS.md`。全局设置中的 `context.fileName`（用户或系统设置；忽略工作区设置）会替代默认值。只能使用不带路径的 `.md` 文件名（扩展名不区分大小写），以 ASCII 字母或数字开头，之后仅含 ASCII 字母、数字、点、下划线或连字符。`notes/team.md` 这样的名称会使普通的 `qwen backup create` 失败（`Unsupported context.fileName for backup`）；若使用 `--backup-config`，同一设置还会导致守护进程启动失败（`Unsupported context.fileName for --backup-config`）。请先修正全局设置。
+- **记忆**：递归收集记忆根目录中 `memories/` 和 `projects/<key>/memory/` 下的 `.md` 文件，以及运行时根目录中 `imported-project-memory/<64 lowercase hex digits>/` 下的 `.md` 文件。每棵记忆目录树都跳过顶层 `archive/` 目录（不区分大小写），但不排除隐藏笔记。记忆或会话目录树内的符号链接文件和子目录会被跳过、不会跟随；只有全局指令文件和符号链接形式的顶层 `memories/` 根目录允许跟随链接。若某一路径段超过 255 字节，或文件/目录名包含 `<`、`>`、`:`、`"`、`\`、`|`、`?`、`*`、控制字符、末尾为点或空格，或是 Windows 保留名（不区分大小写，如 `CON`、`PRN`、`AUX`、`NUL`、`COM1`–`COM9`、`LPT1`–`LPT9`），整个快照都会以 `Invalid backup path` 失败，且报错不指出具体文件名。路径经 Unicode NFC 归一化并转大写后发生冲突（如 Linux 上 `notes.md` 与 `Notes.md` 并存）会报 `Conflicting backup paths`。请先改名或移走这些项目。检查全局指令和 `memories/` 根目录的符号链接，其指向的内容可能被纳入。
 - **会话**：默认关闭。启用后，收集所选运行时根目录下各项目中符合条件的普通会话记录，包括 `projects/<key>/chats/<id>.jsonl` 和 `projects/<key>/chats/archive/<id>.jsonl`，不限于当前项目。内容**不脱敏**。跳过空记录文件和识别为 Managed 的记录文件。
 
-手动创建时依次使用 `QWEN_RUNTIME_DIR`、全局 `advanced.runtimeOutputDir`、`QWEN_HOME` 或 `~/.qwen`，不使用工作区设置来确定历史记录根目录。定时任务使用主工作区的会话根目录。两者都不会遍历所有独立的运行时根目录。将 `QWEN_RUNTIME_DIR` 设为相同的绝对路径可统一范围。`QWEN_CODE_MEMORY_BASE_DIR` 只覆盖记忆根目录，未设置时记忆根目录跟随运行时根目录。
+手动创建时依次使用 `QWEN_RUNTIME_DIR`、绝对路径或以 `~` 开头的全局 `advanced.runtimeOutputDir`、`QWEN_HOME` 或 `~/.qwen`，不使用工作区设置来确定历史记录根目录。若未设置 `QWEN_RUNTIME_DIR` 且全局 `advanced.runtimeOutputDir` 是相对路径（如 `.qwen-runtime`），手动命令会直接报 `Runtime output directory is not configured` 失败，而不会继续回退。定时任务传入主工作区目录及其合并后的设置调用 `resolveSessionRuntimeBaseDir`，因此相对路径的 `advanced.runtimeOutputDir` 会相对该工作区目录解析，而不是报错。相对路径值或主工作区自身的设置因此可能使手动备份与定时备份指向不同根目录。两者都不会遍历所有独立的运行时根目录。在两边环境中设置同一个绝对路径的 `QWEN_RUNTIME_DIR` 可统一范围。`QWEN_CODE_MEMORY_BASE_DIR` 只覆盖记忆根目录，未设置时记忆根目录跟随运行时根目录。
 
 ## 准备仓库
 
@@ -36,7 +36,7 @@ qwen backup init --to "$target" --generate-key "${opts[@]}"
 
 ### 通过 CLI 使用阿里云 OSS
 
-选择从未开启过版本控制的私有 Bucket。版本控制已启用或已暂停时均拒绝写入，操作期间不要更改。账户和 Bucket 必须允许通过默认公网端点访问数据（注意中国内地地域的限制），这不要求开放公共读权限。使用 `oss://bucket/prefix`，前缀非空、不超过 906 字节且不以斜杠结尾。每段使用字母、数字、`_` 或 `-`，首字符之后还允许使用点。
+阿里云 OSS 目标需要 POSIX 主机，因为密钥文件和 STS 文件必须通过属主 UID 检查（`process.geteuid`）。选择从未开启过版本控制的私有 Bucket。版本控制已启用或已暂停时均拒绝写入，操作期间不要更改。账户和 Bucket 必须允许通过默认公网端点访问数据（注意中国内地地域的限制），这不要求开放公共读权限。使用 `oss://bucket/prefix`，前缀非空、不超过 906 字节且不以斜杠结尾。每段使用字母、数字、`_` 或 `-`，首字符之后还允许使用点。
 
 临时 STS 凭据只授予检查 Bucket 版本控制、列举仓库前缀以及读写其中对象的权限，不授予删除权限。将以下 JSON 私密保存为 `/srv/private/sts.json`，用实际临时值替换占位符。凭据过期后先更新再重试；STS 不能替代恢复密钥。
 
@@ -69,7 +69,7 @@ qwen backup create --to "$target" "${opts[@]}"
 qwen backup create --to "$target" "${opts[@]}" --include-sessions
 ```
 
-每个会话文件只读取初始长度内的内容。完整的末条记录即使没有换行符也会保留。因写入中断而残缺的末条记录及之后追加的内容不纳入快照。完整记录无效或原有内容被改写可能导致快照失败，请暂停写入后重试。各文件并非在同一时刻截取，也不保证一轮对话已结束。
+每个会话文件只读取初始长度内的内容。完整的末条记录即使没有换行符也会保留。因写入中断而残缺的末条记录及之后追加的内容不纳入快照。完整记录无效或原有内容被改写可能导致快照失败。单条会话记录不能超过 8 MiB，单个快照最多包含 10,000 个文件（还受总大小和清单大小预算限制）。超过上限会以 `Oversized session record` 或 `Backup source exceeds snapshot limits` / `Backup exceeds snapshot limits` 失败，在移走或缩减超限文件之前重试无效。其他报错请暂停写入后重试。各文件并非在同一时刻截取，也不保证一轮对话已结束。
 
 ### 离线备份 Managed H2
 
@@ -91,7 +91,7 @@ qwen backup list --from "$target" "${opts[@]}"
 
 出现 `Skipping unreadable backup manifest: <id>` 时，即使退出码为 0，结果也可能不完整。如果存在清单但全部不可读，列举会失败。保留仓库并排查权限或损坏问题。列举只验证清单，不能证明每个数据块都可读。
 
-根据 `createdAt` 和 `sources` 选择事故前已知可用的快照。替换下方的示例**快照** ID，不要填仓库 ID。在活动数据和仓库之外准备私有父目录。目标目录本身**必须不存在**，空目录也不行。每次恢复只选一种模式：
+根据 `createdAt` 和 `sources` 选择事故前已知可用的快照。替换下方的示例**快照** ID，不要填仓库 ID。先在活动数据和仓库之外准备一个已存在的私有父目录，并使用规范的绝对父路径（不含符号链接或 `..`）。目标目录本身**必须不存在**，空目录也不行。Managed 恢复还要求目标位于**所有** Git 工作区之外（比守护进程启动时更严格），且不能是主目录或 Qwen 主目录本身；路径中不能包含 `.git` 路径段、`;` 或 `GIT_CEILING_DIRECTORIES` 使用的路径列表分隔符（POSIX 下为 `:`，Windows 下为 `;`），首尾也不能有空白。Managed 恢复成功后目标目录权限设为 `0700`。每次恢复只选一种模式：
 
 ```bash
 qwen backup restore 11111111111111111111111111111111 --from "$target" "${opts[@]}" --to /srv/drill/files
@@ -106,7 +106,7 @@ qwen backup restore 22222222222222222222222222222222 --from "$target" "${opts[@]
 **中断或出现清理告警后**，把所有残留当作明文限制访问，尤其是 Managed 身份和密钥。即使没有标记，也不要使用中断的目标或暂存副本。换一个新目录重试。人工删除前先核实残留内容，不要手动删除仓库对象。
 
 1. 对照列表核对返回的 `snapshotId`、`sources` 和 `fileCount`，抽查代表性内容。失败时尝试更早的快照或另一份独立副本。
-2. 对普通文件，先审阅指令和会话。停止写入并保留当前文件，再按需把已审阅的文件复制回各自根目录。恢复会话无需额外参数。恢复不会自动合并到活动数据中。
+2. 对普通文件，先审阅指令和会话。停止写入并保留当前文件，再按需把已审阅的文件复制回各自根目录：全局指令文件放回 Qwen 主目录；`memories/` 和 `projects/<key>/memory/` 放回记忆根目录；`imported-project-memory/` 和 `projects/<key>/chats/` 放回运行时根目录。即使通过 `QWEN_CODE_MEMORY_BASE_DIR` 将记忆根目录设在别处，它们也共存在同一个恢复目录树中。恢复会话无需额外参数。恢复不会自动合并到活动数据中。
 3. 对 H2，保持原实例离线。先用兼容运行时在隔离环境中一起验证恢复的状态和数据库，再切换启动器的 `--managed-data-dir`。不要同时运行同一身份的两个副本。定期重复演练。
 
 ## 定时备份普通数据到目录
@@ -130,16 +130,18 @@ qwen backup restore 22222222222222222222222222222222 --from "$target" "${opts[@]
 }
 ```
 
-从独立工作区启动非沙箱的本地[守护进程](./qwen-serve-manage.zh-CN.md)。每次手动重启都要重新传入[配置参数](./qwen-serve-config.zh-CN.md)：
+从独立工作区以默认 profile 和回环地址绑定启动非沙箱的本地[守护进程](./qwen-serve.zh-CN.md)，在启动时显式传入[配置参数](./qwen-serve-config.zh-CN.md)：
 
 ```bash
 qwen serve --hostname 127.0.0.1 --backup-config /srv/private/schedule.json
 ```
 
+调度要求 `--profile default`（默认值），不能与 `--join`、`--local-control`、`--managed-only`、`--managed-web-config`、`--agent-host-server`、`--experimental-managed-runtime-worker`、`--experimental-managed-runtime-url` 或非回环 `--hostname` 同时使用，也不支持任何环境变量回退。该参数在**任何重启后都不会保留**：`qwen daemon restart` 会将其恢复为默认值，更新触发的自重启也会通过 `stripBackupConfigArgs` 有意从新进程参数中剔除 `--backup-config`。每次重启或升级后都要带 `--backup-config` 重新启动 `qwen serve`，并用 `qwen backup list` 确认出现新时间戳；缺少该参数时调度会静默停止。
+
 使用唯一 `id`（1–64 个 ASCII 字母、数字、`_` 或 `-`）、非空白 `name`（1–80 个字母、数字、空格、`_` 或 `-`），`intervalMinutes` 为 1 到 35791 的整数。就绪后等待一个完整周期才首次运行。同一目标繁忙时跳过当次触发。如需立即备份，请先手动创建快照，周期过后再用 `list` 确认出现新时间戳。
 
 ### 处理告警
 
-- 私有配置无效可能阻止启动。出现 `Invalid or duplicate backup schedules disabled` 时检查 ID、名称和周期。出现 `Backup failed` 时检查挂载、空间、权限、密钥、ID 和源文件稳定性。出现 `Backup cancelled` 或 `Backup shutdown timeout` 时核对最后发布的快照，不要假定成功。
+- 无效的私有 `--backup-config` 文件或含不支持文件名的全局 `context.fileName` 会阻止守护进程启动（`Invalid or inaccessible private --backup-config file` 或 `Unsupported context.fileName for --backup-config`）。出现 `Invalid or duplicate backup schedules disabled` 时检查 ID、名称和周期。出现 `Backup failed` 时检查挂载、空间、权限、密钥、ID 和源文件稳定性。出现 `Backup cancelled` 或 `Backup shutdown timeout` 时核对最后发布的快照，不要假定成功。
 - `Backup target disk: Possible backup source loss` 会阻止发布。相较最近一次普通快照，非会话来源消失、要求包含会话但原有会话全部消失、文件数减少**超过 50%** 或总字节数减少**超过 70%** 都可能触发。统计时排除会话；若两份快照都有会话，还会比较包含会话的总量。
 - 暂停调度，检查挂载、根目录、环境和误删情况后再重试。手动 `create` **不执行**该检查，可能改变比较基准。保留完好的快照。失败的任务可能留下没有已发布清单的加密块，请监测容量，不要仅凭对象存在就判断备份成功。
