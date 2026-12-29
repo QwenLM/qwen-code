@@ -224,6 +224,7 @@ function estimateResponseOutputTokens(
   let sentSignatureTokens = 0;
   const withoutSignatures: Part[] = [];
   for (const part of parts) {
+    const hasSignature = typeof part.thoughtSignature === 'string';
     const signature =
       typeof part.thoughtSignature === 'string' &&
       part.thoughtSignature.length > 0
@@ -235,10 +236,10 @@ function estimateResponseOutputTokens(
         ? resolveResponsesReasoningReplay(part, dialect).mode !== 'none'
         : isThoughtSignatureSentOnWire(part, authType));
     let conservativePart = part;
-    if (signature !== undefined) {
+    if (hasSignature) {
       const { thoughtSignature: _signature, ...rest } = part;
       withoutSignatures.push(rest);
-      if (signatureSent) {
+      if (signature !== undefined && signatureSent) {
         sentSignatureTokens += estimateContextTextTokens(signature);
       } else {
         conservativePart = rest;
@@ -252,7 +253,7 @@ function estimateResponseOutputTokens(
       typeof conservativePart.text === 'string'
     ) {
       tokens += estimateContextTextTokens(conservativePart.text);
-      if (signatureSent) {
+      if (signature !== undefined && signatureSent) {
         tokens += estimateContextTextTokens(signature);
       }
     } else {

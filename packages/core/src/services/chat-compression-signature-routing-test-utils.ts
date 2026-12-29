@@ -92,7 +92,6 @@ export function fakeConfig(
 export interface SentRequest {
   model: string;
   contents: Content[];
-  promptTokens: number;
 }
 
 export function mockSideQuery(
@@ -102,24 +101,9 @@ export function mockSideQuery(
   const sent: SentRequest[] = [];
   const generateText = vi.fn(async (opts: GenerateTextOptions) => {
     const contents = opts.contents as Content[];
-    const systemText =
-      typeof opts.systemInstruction === 'string' ? opts.systemInstruction : '';
-    let signatureChars = 0;
-    for (const entry of contents) {
-      for (const part of entry.parts ?? []) {
-        if (typeof part.thoughtSignature === 'string') {
-          signatureChars += part.thoughtSignature.length;
-        }
-      }
-    }
-    const promptTokens =
-      estimateContentTokens(contents) +
-      Math.ceil(signatureChars / 4) +
-      Math.ceil(systemText.length / 4);
     sent.push({
       model: opts.model,
       contents: structuredClone(contents),
-      promptTokens,
     });
     return {
       text: '<state_snapshot><overall_goal>port parser</overall_goal></state_snapshot>',
