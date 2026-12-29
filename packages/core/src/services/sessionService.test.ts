@@ -114,6 +114,12 @@ vi.mock('./session-archive-write-fence.js', () => ({
 vi.mock('./session-pr-service.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./session-pr-service.js')>()),
   moveSessionPrSidecar: vi.fn().mockResolvedValue(undefined),
+  withSessionPrSidecarLocks: (
+    _a: string,
+    _b: string,
+    run: () => Promise<void>,
+  ) => run(),
+  withSessionPrSidecarLock: (_file: string, run: () => Promise<void>) => run(),
 }));
 // Same rationale: the goal move does real fs/promises I/O this mocked-fs
 // suite cannot host; its semantics are pinned in session-goal-sidecar.test.ts.
@@ -2048,8 +2054,8 @@ describe('SessionService', () => {
       // branch sidecars (11) plus bookmarks (1), prompt-time (1), attribution
       // (1), telemetry (1), cwd (1), followup (1), and the archivedAt ledger
       // hand-off (1), plus video tasks (1), plus one re-check per active /
-      // archived worktree sidecar cleanup step (2) → 21.
-      expect(assertCleanupOwned).toHaveBeenCalledTimes(21);
+      // archived worktree sidecar cleanup step (2) and after PR lock acquisition (1).
+      expect(assertCleanupOwned).toHaveBeenCalledTimes(22);
       expect(rmSyncSpy).toHaveBeenCalledWith(inChats('.followup.json'), {
         force: true,
       });

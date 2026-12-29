@@ -1633,7 +1633,7 @@ export function updateSessionPrStates(
 
 /**
  * Moves a sidecar across archive states under the cross-process lock
- * covering BOTH endpoints, and serialized on both in-process queues. The
+ * covering BOTH endpoints, queued on the first path in lock order. The
  * live shell binder runs in the session child process and may hold a
  * pending mutation on either path; a move whose read/write/unlink
  * interleaved with it would clobber the write and drop the binding.
@@ -1652,43 +1652,40 @@ export function moveSessionPrSidecar(
   // An absent source has nothing to move: skip both locks — archive/restore
   // runs a move for EVERY session, and most never bound a PR.
   if (!existsSync(sourcePath)) return Promise.resolve();
-  // Lock order is path-sorted so an opposite-direction move of the same
-  // pair can never deadlock the file locks. The queue entry serializes with
-  // same-process mutations of the first endpoint and runs under its lock
-  // (enqueuePrMutation wraps the mutation in it); the second endpoint's
-  // lock is acquired inside, which is also where same-process mutations of
-  // THAT path serialize — on the file lock itself. The source is
-  // re-checked under the locks: only a still-present file moves.
-  const [first, second] =
-    sourcePath <= destinationPath
-      ? [sourcePath, destinationPath]
-      : [destinationPath, sourcePath];
-  return enqueuePrMutation(first, () =>
-    withSessionPrSidecarLock(second, async () => {
-      if (!existsSync(sourcePath)) return;
-      await fs.mkdir(path.dirname(destinationPath), { recursive: true });
-      if (!existsSync(destinationPath)) {
-        assertCanMutate?.();
-        await fs.rename(sourcePath, destinationPath);
-        return;
-      }
-      const merged = mergeSessionPrLists(
-        (await readSessionPrs(destinationPath)) ?? [],
-        (await readSessionPrs(sourcePath)) ?? [],
-      );
-      if (merged.length > 0) {
-        if (assertCanMutate) {
-          await writeSessionPrs(destinationPath, merged, {
-            assertCanCommit: assertCanMutate,
-          });
-        } else {
-          await writeSessionPrs(destinationPath, merged);
-        }
-      }
+  return withSessionPrSidecarLocks(sourcePath, destinationPath, async () => {
+    if (!existsSync(sourcePath)) return;
+    await fs.mkdir(path.dirname(destinationPath), { recursive: true });
+    if (!existsSync(destinationPath)) {
       assertCanMutate?.();
-      await fs.unlink(sourcePath);
-    }),
-  );
+      await fs.rename(sourcePath, destinationPath);
+      return;
+    }
+    const merged = mergeSessionPrLists(
+      (await readSessionPrs(destinationPath)) ?? [],
+      (await readSessionPrs(sourcePath)) ?? [],
+    );
+    if (merged.length > 0) {
+      if (assertCanMutate) {
+        await writeSessionPrs(destinationPath, merged, {
+          assertCanCommit: assertCanMutate,
+        });
+      } else {
+        await writeSessionPrs(destinationPath, merged);
+      }
+    }
+    assertCanMutate?.();
+    await fs.unlink(sourcePath);
+  });
+}
+
+export function withSessionPrSidecarLocks(
+  a: string,
+  b: string,
+  run: () => Promise<void>,
+): Promise<void> {
+  // Archive, restore and deletion must acquire the pair in the same order.
+  const [first, second] = a <= b ? [a, b] : [b, a];
+  return enqueuePrMutation(first, () => withSessionPrSidecarLock(second, run));
 }
 
 export interface SessionPrUnbindTarget {

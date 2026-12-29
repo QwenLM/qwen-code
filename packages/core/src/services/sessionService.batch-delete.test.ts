@@ -7,7 +7,15 @@
 import fsSync from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import lockfile from 'proper-lockfile';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  readSessionPrs,
+  updateSessionPrStates,
+  upsertSessionPr,
+  withSessionPrSidecarLock,
+  writeSessionPrs,
+} from './session-pr-service.js';
 import { Storage } from '../config/storage.js';
 import {
   readArchiveMetadataMap,
@@ -85,6 +93,95 @@ describe('SessionService batch delete I/O, bounded concurrency, and lease fences
     }
     fsSync.rmSync(runtimeBaseDir, { recursive: true, force: true });
     fsSync.rmSync(workspaceCwd, { recursive: true, force: true });
+  });
+
+  const binding = { number: 8, url: 'https://github.com/example/a8/pull/8' };
+
+  it.each(['active', 'archived'] as const)(
+    'waits for an in-flight %s PR replacement',
+    async (state) => {
+      const id = makeUuid(801);
+      const file = service.getPrSessionPathForArchiveState(id, state);
+      writeMinimalTranscript(
+        path.join(path.dirname(file), `${id}.jsonl`),
+        id,
+        workspaceCwd,
+      );
+      await upsertSessionPr(file, binding);
+      const canonical = await fs.realpath(file);
+      let removal: Promise<unknown>;
+      await withSessionPrSidecarLock(file, async () => {
+        const entries = await readSessionPrs(file);
+        const attempt = new Promise<void>((resolve) => {
+          const lock = lockfile.lock;
+          vi.spyOn(lockfile, 'lock').mockImplementation((target, options) => {
+            if (target === canonical) resolve();
+            return lock(target, options);
+          });
+        });
+        removal =
+          state === 'active'
+            ? service.removeSession(id)
+            : service.removeSessions([id]);
+        await Promise.race([attempt, removal]);
+        expect(fsSync.existsSync(file)).toBe(true);
+        await writeSessionPrs(
+          file,
+          entries!.map((entry) => ({ ...entry, state: 'merged' })),
+        );
+      });
+      expect(await removal!).toEqual(
+        state === 'active' ? true : { removed: [id], notFound: [], errors: [] },
+      );
+      expect(fsSync.existsSync(file)).toBe(false);
+      expect(
+        await updateSessionPrStates(
+          file,
+          new Map([[8, { ...binding, state: 'closed' }]]),
+        ),
+      ).toBe(0);
+      expect(fsSync.existsSync(file)).toBe(false);
+      expect(await upsertSessionPr(file, binding)).toHaveLength(1);
+    },
+  );
+
+  it('still cleans the active binding when archive is a regular file', async () => {
+    const id = makeUuid(803);
+    const active = service.getPrSessionPathForArchiveState(id, 'active');
+    writeMinimalTranscript(
+      path.join(path.dirname(active), `${id}.jsonl`),
+      id,
+      workspaceCwd,
+    );
+    await upsertSessionPr(active, binding);
+    const archive = service.getChatsDirForArchiveState('archived');
+    await fs.writeFile(archive, 'not a directory');
+    expect(await service.removeSession(id)).toBe(true);
+    expect(fsSync.existsSync(active)).toBe(false);
+    expect(await fs.readFile(archive, 'utf8')).toBe('not a directory');
+  });
+
+  it('leaves both PR files intact when the second lock is busy', async () => {
+    const id = makeUuid(802);
+    const active = service.getPrSessionPathForArchiveState(id, 'active');
+    const archived = service.getPrSessionPathForArchiveState(id, 'archived');
+    writeMinimalTranscript(
+      path.join(path.dirname(active), `${id}.jsonl`),
+      id,
+      workspaceCwd,
+    );
+    await upsertSessionPr(active, binding);
+    await upsertSessionPr(archived, binding);
+    const [first, second] = [active, archived].sort();
+    await withSessionPrSidecarLock(second, async () => {
+      await expect(service.removeSession(id)).rejects.toMatchObject({
+        code: 'ELOCKED',
+      });
+      expect(fsSync.existsSync(`${first}.lock`)).toBe(false);
+      expect(fsSync.existsSync(`${second}.lock`)).toBe(true);
+      expect(await readSessionPrs(first)).toHaveLength(1);
+      expect(await readSessionPrs(second)).toHaveLength(1);
+    });
   });
 
   it('shares one snapshot-index scan per state, batches archiveMeta + organization clears, and cleans all sidecars asynchronously', async () => {

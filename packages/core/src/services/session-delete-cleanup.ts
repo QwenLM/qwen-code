@@ -38,6 +38,10 @@ import {
   removeSessionPromptTimeSidecar,
   sessionPromptTimeSidecarPath,
 } from './session-prompt-time-sidecar.js';
+import {
+  withSessionPrSidecarLock,
+  withSessionPrSidecarLocks,
+} from './session-pr-service.js';
 import { sessionRecencyPath } from './session-recency.js';
 import {
   removeSessionTelemetrySidecar,
@@ -94,6 +98,7 @@ export function cleanupTransferredSessionFiles(
     const file = path.join(chatsDir, sessionId + suffix);
     if (fs.existsSync(file)) unlinkFileIfPresent(file);
   };
+  // Transfer holds the active PR lock from the empty-bindings check through cleanup.
   unlinkSidecar('.pr.json');
   unlinkSidecar('.goal.json');
   for (const group of SESSION_SIDECAR_GROUPS) {
@@ -123,6 +128,30 @@ export function createSessionDeleteBatchContext(
         archivedChatsDir,
       ])),
   };
+}
+
+async function canHostPr(file: string): Promise<boolean> {
+  try {
+    const dir = path.dirname(file);
+    await fs.promises.access(dir, fs.constants.W_OK);
+    return (await fs.promises.stat(dir)).isDirectory();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOTDIR') return false;
+    if (code === 'ENOENT') return true;
+    if (code !== 'EACCES' && code !== 'EROFS') throw error;
+    // An empty, read-only directory cannot accept a writer. Never skip a live lock.
+    for (const target of [file, `${file}.lock`]) {
+      try {
+        await fs.promises.lstat(target);
+        return true;
+      } catch (statError) {
+        const reason = (statError as NodeJS.ErrnoException).code;
+        if (reason !== 'ENOENT' && reason !== 'ENOTDIR') throw statError;
+      }
+    }
+    return false;
+  }
 }
 
 export interface CleanupRemovedSessionFilesParams {
@@ -192,7 +221,23 @@ export async function cleanupRemovedSessionFiles({
       ...(assertOwned ? { assertCleanupOwned: assertOwned } : {}),
     },
   );
-  await unlinkBoth((s) => path.join(chatsDirs[s], `${sessionId}.pr.json`));
+  const prPath = (s: (typeof states)[number]) =>
+    path.join(chatsDirs[s], `${sessionId}.pr.json`);
+  assertOwned?.();
+  const [active, archived] = states.map(prPath);
+  const [useActive, useArchived] = await Promise.all([
+    canHostPr(active),
+    canHostPr(archived),
+  ]);
+  if (useActive && useArchived) {
+    await withSessionPrSidecarLocks(active, archived, () => unlinkBoth(prPath));
+  } else if (useActive || useArchived) {
+    const file = useActive ? active : archived;
+    await withSessionPrSidecarLock(file, async () => {
+      assertOwned?.();
+      await unlinkFile(file);
+    });
+  }
   await unlinkBoth((s) => path.join(chatsDirs[s], `${sessionId}.goal.json`));
   // removeSessionTelemetrySidecar also clears its in-process cache, so it
   // stays on the synchronous helper while batch cleanup uses fs.promises.rm.
