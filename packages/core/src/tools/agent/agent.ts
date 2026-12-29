@@ -54,7 +54,6 @@ import {
   FORK_AGENT,
   FORK_DEFAULT_MAX_TURNS,
   FORK_SUBAGENT_TYPE,
-  FORK_PLACEHOLDER_RESULT,
   buildForkExecutionAllowlist,
   buildForkedMessages,
   buildChildMessage,
@@ -225,64 +224,6 @@ function persistBackgroundCancellation(
   });
 }
 
-function createLocalExternalInputQueue(): {
-  enqueue: (input: AgentExternalInput) => boolean;
-  drain: () => AgentExternalInput[];
-  wait: (signal: AbortSignal) => Promise<AgentExternalInput[]>;
-  wake: () => void;
-} {
-  const inputs: AgentExternalInput[] = [];
-  const waiters = new Set<() => void>();
-
-  const drain = () => inputs.splice(0);
-  const wakeWaiters = () => {
-    const pending = Array.from(waiters);
-    for (const waiter of pending) {
-      waiter();
-    }
-  };
-
-  return {
-    enqueue(input: AgentExternalInput): boolean {
-      inputs.push(input);
-      wakeWaiters();
-      return true;
-    },
-    drain,
-    wake(): void {
-      wakeWaiters();
-    },
-    wait(signal: AbortSignal): Promise<AgentExternalInput[]> {
-      const immediate = drain();
-      if (immediate.length > 0 || signal.aborted) {
-        return Promise.resolve(immediate);
-      }
-
-      return new Promise<AgentExternalInput[]>((resolve) => {
-        const cleanup = () => {
-          waiters.delete(onWake);
-          signal.removeEventListener('abort', onAbort);
-        };
-        const onWake = () => {
-          cleanup();
-          resolve(drain());
-        };
-        const onAbort = () => {
-          cleanup();
-          resolve([]);
-        };
-        waiters.add(onWake);
-        signal.addEventListener('abort', onAbort, { once: true });
-        if (signal.aborted) {
-          cleanup();
-          resolve([]);
-          return;
-        }
-      });
-    },
-  };
-}
-
 export interface AgentParams {
   description: string;
   prompt: string;
@@ -416,7 +357,7 @@ const TEAM_AGENT_READ_ONLY_PROPERTY = {
  * three cases where an explicit value is rejected.
  */
 const RUN_IN_BACKGROUND_DESCRIPTION =
-  'Top-level regular subagents: explicit value > definition background > agents.defaultBackground (true: background, false: foreground; default: true). Set to false for foreground execution with an inline result. Set to true for an interactive fork to receive its completion notification; headless forks always run in the background. Nested agents run in the foreground unless run_in_background is explicitly true, which is rejected because they cannot receive background completion notifications. Unnamed caller-owned working_dir launches run in the foreground; explicit run_in_background: true is rejected, while a configured background default is rejected at the top level and downgraded to the foreground for nested launches because the caller owns the worktree lifecycle. A configured default comes from a subagent definition with background: true.';
+  'Top-level regular subagents: explicit value > definition background > agents.defaultBackground (true: background, false: foreground; default: true). Set to false for foreground execution with an inline result. Forks always run in the background. Nested agents run in the foreground unless run_in_background is explicitly true, which is rejected because they cannot receive background completion notifications. Unnamed caller-owned working_dir launches run in the foreground; explicit run_in_background: true is rejected, while a configured background default is rejected at the top level and downgraded to the foreground for nested launches because the caller owns the worktree lifecycle. A configured default comes from a subagent definition with background: true.';
 
 /**
  * The teammate half, appended only when `isAgentTeamEnabled()`. It is about
@@ -1135,7 +1076,7 @@ ${rosterDiscovery}**Don't peek.** Do not read or tail a background agent's outpu
 
 ## When to fork
 
-A fork (\`subagent_type: "fork"\`) inherits your full context by default. Set \`fork_turns\` to a positive integer string only when a bounded recent window is sufficient. A background fork reports its result through a completion notification; set \`run_in_background: true\` in interactive sessions when you need that result. Headless forks always use this background path. Omitting \`subagent_type\` does NOT fork.
+A fork (\`subagent_type: "fork"\`) inherits your full context by default. Set \`fork_turns\` to a positive integer string only when a bounded recent window is sufficient. A fork always runs in the background and reports its result through a completion notification. Omitting \`subagent_type\` does NOT fork.
 
 Choose a fork when the task needs substantial context from the parent conversation. Use a regular subagent when a fresh prompt provides enough context.
 
@@ -1551,6 +1492,14 @@ The background-agent rules above apply to background forks unchanged.${delegatio
  */
 type SubagentOutcomeSink = (metadata: SubagentSpanMetadata) => void;
 
+type PendingConfirmation = Pick<
+  AgentResultDisplay,
+  | 'pendingConfirmation'
+  | 'pendingConfirmationCallId'
+  | 'pendingConfirmationKey'
+  | 'pendingConfirmationAgent'
+>;
+
 /**
  * Compose `reason` + `header` + `text` + `suffix` inside the tool's own budget.
  * `truncateKeep: 'tail'` deletes the head of an oversized result outright, and
@@ -1807,20 +1756,18 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
   ): void {
     // A batch can park several calls at once; show them one at a time, in
     // arrival order, so none is left without a prompt.
-    const pendingConfirmations = new Map<string, ToolCallConfirmationDetails>();
+    const pendingConfirmations = new Map<string, PendingConfirmation>();
     // An answer can settle queued calls too ("always allow"), so show the next
     // prompt only once the scheduler has taken it. Do not wait for the answered
     // call to finish: a call that it makes can need approval too.
     const untakenAnswers = new Set<string>();
-    const nextPendingConfirmation = () => {
-      const next = untakenAnswers.size
-        ? undefined
-        : pendingConfirmations.entries().next().value;
-      return {
-        pendingConfirmationCallId: next?.[0],
-        pendingConfirmation: next?.[1],
+    const nextPendingConfirmation = (): PendingConfirmation =>
+      (!untakenAnswers.size && pendingConfirmations.values().next().value) || {
+        pendingConfirmation: undefined,
+        pendingConfirmationCallId: undefined,
+        pendingConfirmationKey: undefined,
+        pendingConfirmationAgent: undefined,
       };
-    };
     const preserveProtocolPayloads = !this.config.isInteractive();
 
     eventEmitter.on(AgentEventType.START, () => {
@@ -2014,7 +1961,12 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             }
           },
         } as ToolCallConfirmationDetails;
-        pendingConfirmations.set(event.callId, details);
+        pendingConfirmations.set(event.callId, {
+          pendingConfirmation: details,
+          pendingConfirmationCallId: event.callId,
+          pendingConfirmationKey: randomUUID(),
+          pendingConfirmationAgent: undefined,
+        });
 
         this.updateDisplay(
           {
@@ -2037,6 +1989,34 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         this.updateDisplay(nextPendingConfirmation(), updateOutput);
       },
     );
+
+    // The prompt of an agent that this one started arrives with the output of
+    // the call that started it.
+    eventEmitter.on(AgentEventType.TOOL_OUTPUT_UPDATE, (...args: unknown[]) => {
+      const { callId, outputChunk: nested } =
+        args[0] as AgentToolOutputUpdateEvent;
+      if (
+        typeof nested !== 'object' ||
+        !('type' in nested) ||
+        nested.type !== 'task_execution' ||
+        nested.pendingConfirmation ===
+          pendingConfirmations.get(callId)?.pendingConfirmation
+      ) {
+        return;
+      }
+      if (nested.pendingConfirmation) {
+        pendingConfirmations.set(callId, {
+          pendingConfirmation: nested.pendingConfirmation,
+          pendingConfirmationCallId: nested.pendingConfirmationCallId,
+          pendingConfirmationKey: nested.pendingConfirmationKey ?? randomUUID(),
+          pendingConfirmationAgent:
+            nested.pendingConfirmationAgent ?? nested.subagentName,
+        });
+      } else {
+        pendingConfirmations.delete(callId);
+      }
+      this.updateDisplay(nextPendingConfirmation(), updateOutput);
+    });
   }
 
   getDescription(): string {
@@ -3177,9 +3157,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       // (general-purpose by default). Its execution mode is decided separately
       // below; a fork is opt-in, never the default.
       const requestedType = this.params.subagent_type;
-      const isForkRequested =
-        requestedType?.toLowerCase() === FORK_SUBAGENT_TYPE;
-      if (isForkRequested && !isTopLevelSession()) {
+      const isFork = requestedType?.toLowerCase() === FORK_SUBAGENT_TYPE;
+      if (isFork && !isTopLevelSession()) {
         debugLogger.debug(
           '[AgentTool] Fork request rejected because forks do not nest.',
         );
@@ -3197,7 +3176,6 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           'Background execution is not supported from a nested sub-agent',
         );
       }
-      const isFork = isForkRequested;
       const parentRequest = isFork
         ? this.config.getLlmClient()?.getChat().getDispatchedRequest?.()
         : undefined;
@@ -3266,12 +3244,11 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       if (model !== undefined && model !== subagentConfig.model) {
         subagentConfig = { ...subagentConfig, model };
       }
-      // Headless forks always use the background registry, even when
-      // run_in_background is false. Forks are detached by definition, and a
-      // short-lived non-interactive process must hold open until the inherited
-      // work completes. Otherwise, an explicit tool parameter wins. An
-      // agent-level background flag retains its existing meaning, and safe
-      // ordinary one-shot launches use agents.defaultBackground (default true).
+      // Forks always run in the background, even when run_in_background is
+      // false: there the user can answer and stop them, the result comes back,
+      // and a one-shot run waits for it. Otherwise, an explicit tool parameter
+      // wins. An agent-level background flag retains its existing meaning, and
+      // safe ordinary launches use agents.defaultBackground (default true).
       //
       // Background delegation is top-level-only in v1. A nested launcher would
       // be handed a completion contract it cannot honor — the success guidance
@@ -3297,17 +3274,15 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       // rule, so it may classify a foreground launch as background when the
       // setting is false.
       const backgroundRequested =
-        isFork && !this.config.isInteractive()
-          ? true
-          : (this.params.run_in_background ??
-            subagentConfig.background ??
-            (!isForkRequested &&
-              this.params.working_dir === undefined &&
-              // A `name` passed without an active team falls through to a regular
-              // one-shot agent above; keep it foreground so legacy UI fallbacks
-              // (which exclude `name`) stay consistent with core dispatch.
-              this.params.name === undefined &&
-              this.config.getAgentsSettings().defaultBackground !== false));
+        isFork ||
+        (this.params.run_in_background ??
+          subagentConfig.background ??
+          (this.params.working_dir === undefined &&
+            // A `name` passed without an active team falls through to a regular
+            // one-shot agent above; keep it foreground so legacy UI fallbacks
+            // (which exclude `name`) stay consistent with core dispatch.
+            this.params.name === undefined &&
+            this.config.getAgentsSettings().defaultBackground !== false));
       const shouldRunInBackground = backgroundRequested && isTopLevelSession();
 
       // The fix agent of a watch whose fixes run unattended may: the launch
@@ -3350,6 +3325,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         taskDescription: this.params.description,
         taskPrompt: this.params.prompt,
         executionMode: shouldRunInBackground ? 'background' : 'foreground',
+        executor: subagentConfig.executor?.kind ?? 'in-process',
         subagentSessionReady: false,
         status: 'running' as const,
         subagentColor: subagentConfig.color,
@@ -3419,11 +3395,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           },
           updateOutput,
         );
-      } else if (
-        !isFork &&
-        isTopLevelSession() &&
-        subagentConfig.executor === undefined
-      ) {
+      } else if (isTopLevelSession() && subagentConfig.executor === undefined) {
         // Foreground top-level sub-agents previously bypassed the per-model
         // concurrency cap entirely: the cap lived only in the background
         // reservation path, so a skill (e.g. /batch) or any single message
@@ -3439,9 +3411,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         // `catch` via releaseBackgroundSlotReservation(). Gated on a
         // configured per-model cap so uncapped models keep their current
         // behavior, and on top-level launches so a nested agent never waits
-        // on a slot its own parent holds. Interactive forks are excluded:
-        // their detached body returns a placeholder with no release site on
-        // this path, so capping them would leak the slot.
+        // on a slot its own parent holds.
         subagentModelId =
           this.resolveSubagentModel(subagentConfig.model)?.modelId ??
           this.config.getModel();
@@ -4860,87 +4830,6 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         };
       }
 
-      // Same agent-identity frame as the background path: a foreground
-      // subagent can also launch nested agents, and those nested launches
-      // need to see this subagent's id as their `parentAgentId`.
-
-      if (isFork) {
-        const forkMonitorInputs = createLocalExternalInputQueue();
-        subagent.setExternalMessageProvider?.(() => forkMonitorInputs.drain());
-        subagent.setExternalMessageWaiter?.((waitSignal) =>
-          forkMonitorInputs.wait(waitSignal),
-        );
-        subagent.setExternalMessageWaitPredicate?.(() =>
-          this.config.getMonitorRegistry().hasRunningForOwner(hookOpts.agentId),
-        );
-        const cleanupOwnedMonitorNotifications =
-          this.registerOwnedMonitorNotifications(
-            hookOpts.agentId,
-            forkMonitorInputs.enqueue,
-            forkMonitorInputs.wake,
-          );
-
-        // Background fork execution. Run under an AsyncLocalStorage frame so
-        // nested `agent` tool calls by the fork's model can be detected.
-        // Forks run async (return a placeholder); skip foreground registration.
-        // Wrap the fork body in try/finally so the per-subagent ToolRegistry
-        // is stopped after the fork finishes — the other three spawn paths
-        // (foreground non-fork, background fork, background non-fork) already
-        // do this in their finally blocks. Without it, every AgentTool /
-        // SkillTool the fork's model instantiates from this registry leaks
-        // its change-listener on shared SubagentManager / SkillManager.
-        // Wrap fork body in qwen-code.subagent span (#3731 Phase 3). Forks
-        // are fire-and-forget — span gets a NEW traceId + `Link` back to the
-        // invoking tool span. Spec recommends Link for "long running
-        // asynchronous data processing operations" (OTel trace spec). Span
-        // lifetime is decoupled from this AgentTool.execute return; the 4h
-        // TTL safety net catches genuinely abandoned forks.
-        const runFramedFork = () =>
-          this.runWithSubagentSpan(
-            this.buildSubagentSpanSpec(hookOpts, subagentConfig, 'fork'),
-            // Forks are fire-and-forget. The parent turn's signal is the
-            // wrong abort source for span classification here — if the
-            // parent turn happens to be cancelled at the same instant the
-            // fork throws an unrelated internal error, the catch fallback
-            // would otherwise misclassify it as 'aborted'. Pass undefined
-            // so the fallback classifies as 'failed' (review wenshao @
-            // #4410). The fork's actual abort wiring still flows through
-            // runSubagentWithHooks → recordOutcome, which is the
-            // load-bearing path.
-            undefined,
-            (recordSpanOutcome) =>
-              runInLaunchContext(async () => {
-                try {
-                  await this.runSubagentWithHooks(subagent, contextState, {
-                    ...hookOpts,
-                    recordSpanOutcome,
-                  });
-                } finally {
-                  cleanupOwnedMonitorNotifications();
-                  void agentConfig
-                    .getToolRegistry()
-                    .stop()
-                    .catch(() => {});
-                  // Restore parent PM's dangerous allow rules if this AUTO
-                  // override stripped them. Fork-async path: restore fires
-                  // when the fork body terminates, not when the outer
-                  // execute() returns the FORK_PLACEHOLDER_RESULT.
-                  restoreParentPM();
-                }
-              }),
-          );
-        // Defensive `.catch` — same reason as the bg path above.
-        runInForkContext(runFramedFork).catch((err) =>
-          debugLogger.warn(
-            `[Agent] fork subagent ${hookOpts.agentId} body raised unexpected rejection: ${err instanceof Error ? err.message : String(err)}`,
-          ),
-        );
-        return {
-          llmContent: [{ text: FORK_PLACEHOLDER_RESULT }],
-          returnDisplay: this.currentDisplay!,
-        };
-      }
-
       // ── Foreground (synchronous) execution path ────────────────
       // Compose a child AbortController so the dialog's per-agent cancel
       // can abort just this subagent without aborting the parent turn.
@@ -5164,20 +5053,6 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             : undefined,
           lastUpdatedAt: new Date().toISOString(),
           resolvedApprovalMode,
-          ...(isFork &&
-          (this.params.fork_tools !== undefined ||
-            this.forkProfile !== undefined) &&
-          toolConfig?.executionAllowedTools !== undefined
-            ? {
-                executionAllowedTools: [...toolConfig.executionAllowedTools],
-              }
-            : {}),
-          // Unlike the allowlist above, the blocklist persists whenever the
-          // fork carries one — it also bounds plain forks whose allowlist is
-          // rebuilt from the live parent surface on resume.
-          ...(isFork && toolConfig?.disallowedTools?.length
-            ? { disallowedTools: [...toolConfig.disallowedTools] }
-            : {}),
           executor: subagentConfig.executor?.kind,
           persistedCliFlags:
             subagentConfig.executor !== undefined

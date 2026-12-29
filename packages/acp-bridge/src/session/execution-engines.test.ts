@@ -54,6 +54,7 @@ import {
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
 } from '../status.js';
+import type { PermissionRulesParams } from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import { SessionAttachmentStore } from './sessionAttachments.js';
 
 function deferred<T>() {
@@ -1588,9 +1589,9 @@ describe('ACP Bridge execution engines', () => {
     const lifecycle = () => p.bridge.getWorkspaceRuntimeLifecycleSnapshot!();
     const skillsEpoch = async () =>
       (
-        await p.bridge.queryWorkspaceStatus<{ runtimeEpoch?: number }>(
+        await p.bridge.queryWorkspaceStatus(
           SERVE_STATUS_EXT_METHODS.workspaceSkills,
-          () => ({}),
+          (): { runtimeEpoch?: number } => ({}),
         )
       ).runtimeEpoch;
     await p.bridge.preheat();
@@ -4811,7 +4812,7 @@ describe('workspace change propagation', () => {
             ? { closed: true }
             : {},
     });
-  const denyRule = {
+  const denyRule: PermissionRulesParams = {
     cwd: WS_A,
     scope: 'workspace',
     ruleType: 'deny',

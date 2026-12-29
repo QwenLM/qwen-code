@@ -499,16 +499,36 @@ class WorkspaceRuntimeTransportTest {
     }
 
     @Test
-    void placementContentionRetainsItsCodeBeforeWorkerDispatch() throws Exception {
+    void transientContentionAfterAdmissionRechecksOwnershipWithoutReplayingTheWorker() throws Exception {
+        var fixture = externalFixture(runtime -> CompletableFuture.completedFuture(null),
+                WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session");
+        var contention = new RuntimeBrokerException(503, "tenant_guard_contended", "retry", true);
+        doThrow(contention).doNothing().doThrow(contention).doNothing()
+                .when(fixture.ownership()).assertHeld(any(), any(), any(), any());
+        var result = Map.<String, Object>of("executionStatus", "success");
+        var shell = Map.<String, Object>of("state", "settled", "result", result);
+        when(fixture.http().execute(any(), any(), any())).thenReturn(CompletableFuture.completedFuture(result));
+        when(fixture.http().executeV3(any(), any(), any(), any(), any())).thenReturn(CompletableFuture.completedFuture(shell));
+
+        assertThat(fixture.transport().execute(fixture.lease(), fixture.session(), READ)
+                .toCompletableFuture().join()).isEqualTo(result);
+        assertThat(fixture.transport().executeV3(fixture.lease(), fixture.session(), READ, Map.of(), Map.of())
+                .toCompletableFuture().join()).isEqualTo(shell);
+        verify(fixture.ownership(), org.mockito.Mockito.times(4)).assertHeld(any(), any(), any(), any());
+        verify(fixture.http()).execute(any(), any(), any());
+        verify(fixture.http()).executeV3(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void definiteRefusalDoesNotRetryAndControlPropagatesContention() throws Exception {
         var fixture = externalFixture(runtime -> CompletableFuture.completedFuture(null));
         var contention = new RuntimeBrokerException(503, "tenant_guard_contended", "retry", true);
-        doThrow(contention).when(fixture.ownership()).assertHeld(any(), any(), any(), any());
+        doThrow(WorkspaceExecutionStore.unavailable()).when(fixture.ownership()).assertHeld(any(), any(), any(), any());
         when(fixture.ownership().isHeld(any(), any(), any(), any())).thenThrow(contention);
-
-        var result = fixture.transport().execute(fixture.lease(), fixture.session(), Map.of("toolName", "read_file"))
-                .toCompletableFuture().join();
+        var result = fixture.transport().execute(fixture.lease(), fixture.session(), READ).toCompletableFuture().join();
         assertThat(result).containsEntry("executionStatus", "not_started");
-        assertThat(((Map<?, ?>) result.get("error")).get("type")).isEqualTo("tenant_guard_contended");
+        assertThat(((Map<?, ?>) result.get("error")).get("type")).isEqualTo("workspace_unavailable");
+        verify(fixture.ownership()).assertHeld(any(), any(), any(), any());
         assertThatThrownBy(() -> fixture.transport().control(fixture.lease(), fixture.session(),
                 Map.of("kind", "raw-file-history", "action", "snapshot"))).isSameAs(contention);
         verifyNoInteractions(fixture.http());

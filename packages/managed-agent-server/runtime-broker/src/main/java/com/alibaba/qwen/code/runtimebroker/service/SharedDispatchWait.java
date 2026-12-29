@@ -215,7 +215,8 @@ final class SharedDispatchWait {
                                     reconciledOccupants, this, deadline, queued);
                             return;
                         }
-                        if (blocker != null && isLapsedActiveOccupant(blocker)) {
+                        if (blocker != null && isLapsedActiveOccupant(blocker)
+                                && !executionState.awaitsResume(context, blocker)) {
                             ToolExecutionRecord fenced =
                                     executionState.fenceLapsedClaim(blocker);
                             if (fenced != null && (fenced.isTerminal()

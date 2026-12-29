@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker.persistence;
 
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -23,7 +25,22 @@ public final class TenantGuards {
     private TenantGuards() {
     }
 
-    static boolean isContention(SQLException error) {
+    public static final int PLACEMENT_TIMEOUT_SECONDS = 5;
+
+    static void lockExternalPlacement(Connection connection, String tenant, int placementTimeoutSeconds)
+            throws SQLException {
+        try {
+            lockPlacement(connection, tenant, placementTimeoutSeconds);
+        } catch (SQLException contention) {
+            if (placementTimeoutSeconds == 0 || !isContention(contention)) {
+                throw contention;
+            }
+            throw new RuntimeBrokerException(503, "tenant_guard_contended",
+                    "Tenant placement guard is contended; retry.", true, contention);
+        }
+    }
+
+    private static boolean isContention(SQLException error) {
         // Some drivers report lock wait timeout and deadlock only by MySQL error code.
         return error instanceof SQLTimeoutException || error instanceof SQLTransactionRollbackException
                 || error.getErrorCode() == 1205 || error.getErrorCode() == 1213;

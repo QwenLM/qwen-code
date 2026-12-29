@@ -34,6 +34,7 @@ import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingReposit
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences;
+import com.alibaba.qwen.code.runtimebroker.persistence.TenantGuards;
 import com.alibaba.qwen.code.runtimebroker.provisioning.external.ExternalWorkspaceProvisioner;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -184,7 +185,7 @@ class ExternalWorkspaceOwnershipTest {
             when(connection.prepareStatement(org.mockito.ArgumentMatchers.anyString())).thenThrow(failure);
             assertThatThrownBy(() -> JdbcExternalWorkspaceOwnership.lockOwner(connection, binding)).isSameAs(failure);
             var bounded = assertThatThrownBy(() -> JdbcExternalWorkspaceOwnership.lockOwner(connection, binding,
-                    JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
+                    TenantGuards.PLACEMENT_TIMEOUT_SECONDS));
             if (failure.getErrorCode() == 1142) {
                 bounded.isSameAs(failure);
             } else {
@@ -206,7 +207,7 @@ class ExternalWorkspaceOwnershipTest {
         var ownerBefore = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
         var sessionBefore = jdbc.queryForMap("SELECT * FROM ma_runtime_session");
         var threads = Thread.ofPlatform().name("placement-check-", 0).factory();
-        try (var executor = Executors.newFixedThreadPool(5, threads); var holder = jdbc.getDataSource().getConnection()) {
+        try (var executor = Executors.newFixedThreadPool(6, threads); var holder = jdbc.getDataSource().getConnection()) {
             holder.setAutoCommit(false);
             JdbcRuntimeBindingRepository.lockPlacementDomain(holder, context.getTenantId());
             Future<?> claim;
@@ -215,25 +216,28 @@ class ExternalWorkspaceOwnershipTest {
                 claim = executor.submit(() -> ownership.claim(context, session, binding, bindings));
                 afterClaim = executor.submit(() -> ownership.assertHeld(context, session, binding, bindings, true));
                 MySqlLockProbe.awaitLockWaits(jdbc, schema, 2, "claim and post-claim confirmation");
+                var dispatchWait = executor.submit(() -> measurePlacementTimeout(
+                        () -> bindings.awaitExternalPlacement(context.getTenantId())));
                 var isHeldWait = executor.submit(() -> measurePlacementTimeout(
                         () -> ownership.isHeld(context, session, binding, bindings)));
                 var assertHeldWait = executor.submit(() -> measurePlacementTimeout(
                         () -> ownership.assertHeld(context, session, binding, bindings)));
                 var originalWait = executor.submit(() -> measurePlacementTimeout(
                         () -> ownership.assertOriginalExternal(context, session, binding, bindings)));
-                MySqlLockProbe.awaitLockWaits(jdbc, schema, 5, "external ownership predicates");
+                MySqlLockProbe.awaitLockWaits(jdbc, schema, 6, "external ownership predicates");
                 var waiting = jdbc.queryForList("SELECT t.trx_query FROM information_schema.INNODB_TRX t"
                         + " JOIN information_schema.PROCESSLIST p ON p.ID = t.trx_mysql_thread_id"
                         + " WHERE t.trx_state = 'LOCK WAIT' AND p.DB = ?", String.class, schema);
-                assertThat(waiting).hasSize(5).allSatisfy(sql -> assertThat(sql)
+                assertThat(waiting).hasSize(6).allSatisfy(sql -> assertThat(sql)
                         .contains("SELECT tenant_id FROM ma_tenant_guard", "guard_domain = 'placement' FOR UPDATE"));
-                long bound = TimeUnit.SECONDS.toMillis(JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS);
+                long bound = TimeUnit.SECONDS.toMillis(TenantGuards.PLACEMENT_TIMEOUT_SECONDS);
+                long dispatch = dispatchWait.get(bound + 2_000L, TimeUnit.MILLISECONDS);
                 long held = isHeldWait.get(bound + 2_000L, TimeUnit.MILLISECONDS);
                 long asserted = assertHeldWait.get(bound + 2_000L, TimeUnit.MILLISECONDS);
                 long original = originalWait.get(bound + 2_000L, TimeUnit.MILLISECONDS);
-                System.out.printf("Placement waits (ms): isHeld=%d, assertHeld=%d, assertOriginalExternal=%d%n",
-                        held, asserted, original);
-                for (long elapsed : List.of(held, asserted, original)) {
+                System.out.printf("Placement waits (ms): dispatch=%d, isHeld=%d, assertHeld=%d, assertOriginalExternal=%d%n",
+                        dispatch, held, asserted, original);
+                for (long elapsed : List.of(dispatch, held, asserted, original)) {
                     assertThat(elapsed).isBetween(bound - 500L, bound + 1_500L);
                 }
                 assertThatThrownBy(() -> claim.get(1, TimeUnit.SECONDS)).isInstanceOf(TimeoutException.class);
@@ -250,6 +254,7 @@ class ExternalWorkspaceOwnershipTest {
             JdbcRuntimeBindingRepository.lockPlacementDomain(holder, "other-tenant");
             try {
                 var unaffected = executor.submit(() -> {
+                    bindings.awaitExternalPlacement(context.getTenantId());
                     ownership.assertHeld(context, session, binding, bindings);
                     ownership.assertOriginalExternal(context, session, binding, bindings);
                     return ownership.isHeld(context, session, binding, bindings);
@@ -265,7 +270,7 @@ class ExternalWorkspaceOwnershipTest {
             try {
                 releaseStopped = executor.submit(() -> ownership.releaseStopped(context, session, binding, bindings));
                 MySqlLockProbe.awaitLockWaits(jdbc, schema, 1, "stopped session release");
-                assertThatThrownBy(() -> releaseStopped.get(JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS + 1L,
+                assertThatThrownBy(() -> releaseStopped.get(TenantGuards.PLACEMENT_TIMEOUT_SECONDS + 1L,
                         TimeUnit.SECONDS)).isInstanceOf(TimeoutException.class);
             } finally {
                 holder.rollback();

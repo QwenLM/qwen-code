@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnModelSelection;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.alibaba.qwen.code.runtimebroker.security.ProtectedSecret;
@@ -12,6 +13,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -30,14 +32,29 @@ public class ManagedSessionModelConfigs {
     private final ObjectMapper json;
     private final ObjectProvider<SecretProtector> secrets;
     private final ManagedAgentSettings settings;
+    private final ManagedModelCatalogStore catalogStore;
 
     public ManagedSessionModelConfigs(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
             @Qualifier("managedAgentObjectMapper") ObjectMapper json,
             ObjectProvider<SecretProtector> secrets, ManagedAgentSettings settings) {
+        this(jdbc, json, secrets, settings, new ManagedModelCatalogStore(jdbc, json, settings));
+    }
+
+    @Autowired
+    public ManagedSessionModelConfigs(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            @Qualifier("managedAgentObjectMapper") ObjectMapper json,
+            ObjectProvider<SecretProtector> secrets, ManagedAgentSettings settings,
+            ManagedModelCatalogStore catalogStore) {
         this.jdbc = jdbc;
         this.json = json;
         this.secrets = secrets;
         this.settings = settings;
+        this.catalogStore = catalogStore == null
+                ? new ManagedModelCatalogStore(jdbc, json, settings) : catalogStore;
+    }
+
+    ManagedModelCatalogStore catalogStore() {
+        return catalogStore;
     }
 
     static List<WebShellModelOption> catalog(ManagedAgentSettings settings) {
@@ -45,13 +62,17 @@ public class ManagedSessionModelConfigs {
         return settings.getModelCatalog().stream().map(option -> {
             String id = option.getModelId();
             String label = option.getLabel() == null ? id : option.getLabel();
+            Long contextWindowSize = option.getContextWindowSize();
             // model_id is a VARCHAR(128) column counted in characters; the
             // catalog bound matches it (Java length counts UTF-16 units, the
             // stricter of the two engines' length semantics).
             if (StringUtils.isBlank(id) || id.length() > 128
                     || id.chars().anyMatch(Character::isISOControl) || !modelIds.add(id)
                     || StringUtils.isBlank(label) || label.length() > 512
-                    || label.chars().anyMatch(Character::isISOControl)) {
+                    || label.chars().anyMatch(Character::isISOControl)
+                    || (contextWindowSize != null
+                            && (contextWindowSize < 1L
+                                    || contextWindowSize > ManagedModelCatalogStore.MAX_SAFE_INTEGER))) {
                 throw new IllegalArgumentException("Invalid or duplicate Managed model catalog entry");
             }
             List<String> rawEfforts = option.getReasoningEfforts();
@@ -67,7 +88,7 @@ public class ManagedSessionModelConfigs {
                 }
                 efforts = List.copyOf(validated);
             }
-            return new WebShellModelOption(id, label, efforts);
+            return new WebShellModelOption(id, label, efforts, contextWindowSize);
         }).toList();
     }
 
@@ -136,6 +157,27 @@ public class ManagedSessionModelConfigs {
         payload.put("revision", revision);
         if (reasoningEffort != null) {
             payload.put("reasoningEffort", reasoningEffort);
+        }
+        return Collections.unmodifiableMap(payload);
+    }
+
+    static Map<String, Object> selectionPayload(TurnModelSelection selection) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("modelId", selection.modelId());
+        payload.put("revision", selection.revision());
+        if (selection.reasoningEffort() != null) {
+            payload.put("reasoningEffort", selection.reasoningEffort());
+        }
+        if (selection.contextWindowSize() != null) {
+            payload.put("contextWindowSize", selection.contextWindowSize());
+        }
+        if (selection.requiresHostModelCatalog()
+                && selection.reasoningEfforts() != null
+                && !selection.reasoningEfforts().isEmpty()) {
+            payload.put("reasoningEfforts", selection.reasoningEfforts());
+        }
+        if (selection.hostCatalog()) {
+            payload.put("hostCatalog", true);
         }
         return Collections.unmodifiableMap(payload);
     }

@@ -35,6 +35,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.evidenceUnavailable;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.MAX_CAS_ATTEMPTS;
@@ -147,6 +148,17 @@ final class RuntimeExecutionDispatcher {
         dispatches.values().forEach(future -> future.cancel(false));
     }
 
+    void releaseExternalShells() {
+        externalShellLane.releaseClaims();
+    }
+
+    /** A closing Broker leaves its external Shells to the next one instead of giving them up. */
+    private void markUnknown(SessionContext context, ToolExecutionRecord executing) {
+        if (!closed.get() || !RuntimeExecutionExternalShell.lane(context, executing)) {
+            executionState.markUnknown(executing);
+        }
+    }
+
     void beginDispatch(SessionContext context,
             ToolExecutionRecord prepared) {
         beginDispatch(context, prepared, null);
@@ -215,6 +227,31 @@ final class RuntimeExecutionDispatcher {
                 && !prepared.isCancelRequested()) {
             throw conflict("runtime_execution_conflict", "Deferred execution requires its original payload");
         }
+        // A retryable guard refusal must leave the reservation unclaimed. Once
+        // EXECUTING, an exception means an uncertain outcome, not a safe retry.
+        if (!prepared.isCancelRequested() && prepared.getState() == ToolExecutionRecord.State.PREPARED
+                && WorkspaceExecutionProfile.isExternalWorkspaceRequest(context.binding().getRequest())) {
+            bindingRepository.awaitExternalPlacement(context.binding().getRequest().getScope().getTenantId());
+        }
+        track(prepared, () -> dispatch(context, prepared, payload, grant, verifiedPayload, externalChannelId));
+    }
+
+    /**
+     * Finishes an external Shell whose Broker is gone: takes its lapsed claim
+     * over, waits for the invocation that already runs and moves its output.
+     * It never starts the command again.
+     */
+    void resumeExternalShell(SessionContext context, ToolExecutionRecord lost,
+            RuntimePublicationGrant grant, String externalChannelId) {
+        track(lost, () -> {
+            ToolExecutionRecord adopted = executionRepository.adoptDispatch(
+                    lost.getExecutionCallId(), brokerOwnerId, dispatchLeaseDuration);
+            return adopted == null ? CompletableFuture.completedFuture(null)
+                    : drive(context, adopted, null, grant, externalChannelId, true);
+        });
+    }
+
+    private void track(ToolExecutionRecord prepared, Supplier<CompletionStage<Void>> start) {
         CompletableFuture<Void> created = new CompletableFuture<>();
         CompletableFuture<Void> existing = dispatches.putIfAbsent(
                 prepared.getExecutionCallId(), created);
@@ -224,7 +261,7 @@ final class RuntimeExecutionDispatcher {
         phaseTimings.markWaitStart(prepared.getExecutionCallId());
         CompletionStage<Void> operation;
         try {
-            operation = dispatch(context, prepared, payload, grant, verifiedPayload, externalChannelId);
+            operation = start.get();
         } catch (RuntimeException | Error exception) {
             phaseTimings.clear(prepared.getExecutionCallId());
             dispatches.remove(prepared.getExecutionCallId(), created);
@@ -297,9 +334,15 @@ final class RuntimeExecutionDispatcher {
                 || !ownsDispatch(executing, claimed)) {
             return CompletableFuture.completedFuture(null);
         }
+        return drive(context, executing, payload, grant, externalChannelId, false);
+    }
+
+    private CompletionStage<Void> drive(SessionContext context, ToolExecutionRecord executing,
+            Map<String, Object> payload, RuntimePublicationGrant grant, String externalChannelId,
+            boolean started) {
         if (!provisioner.isUsable(context.lease())) {
             bindingRegistry.invalidateBinding(context.binding());
-            executionState.markUnknown(executing);
+            markUnknown(context, executing);
             return CompletableFuture.completedFuture(null);
         }
         // A dispatch this process did not start (the recovery arm) arrives
@@ -315,10 +358,11 @@ final class RuntimeExecutionDispatcher {
         try {
             renewal.start();
         } catch (RuntimeException | Error exception) {
-            executionState.markUnknown(executing);
+            markUnknown(context, executing);
             throw exception;
         }
         invocations.add(executing.getExecutionCallId());
+        externalShellLane.entered(context, executing);
         AtomicReference<Long> runtimeWaitMs = new AtomicReference<>();
         AtomicReference<Long> brokerDispatchMs = new AtomicReference<>();
         AtomicReference<Long> asyncInitialRpcMs = new AtomicReference<>();
@@ -329,7 +373,8 @@ final class RuntimeExecutionDispatcher {
             runtimeWaitMs.compareAndSet(null,
                     phaseTimings.consumeRuntimeWaitMs(executing.getExecutionCallId()));
             invokeStartNanos.set(System.nanoTime());
-            return invoke(context, executing, payload, grant, asyncInitialRpcMs);
+            return started ? awaitV3Result(context, executing, clock.instant().plus(v3ResultWindow))
+                    : invoke(context, executing, payload, grant, asyncInitialRpcMs);
         });
         return invocation
                 .thenCompose(result -> {
@@ -351,8 +396,12 @@ final class RuntimeExecutionDispatcher {
                     // written, so a cancel that reads that outcome does not
                     // treat this finished invocation as still running.
                     invocations.remove(executing.getExecutionCallId());
+                    externalShellLane.left(executing);
                     if (error != null || result == null) {
-                        executionState.markUnknown(executing);
+                        markUnknown(context, executing);
+                        if (error != null) {
+                            bindingRegistry.workerFailed(executing.getBindingId());
+                        }
                         return null;
                     }
                     try {
@@ -361,7 +410,7 @@ final class RuntimeExecutionDispatcher {
                                 executing.getExecutionCallId(), result);
                         settledSuccessfully.set(true);
                     } catch (RuntimeException exception) {
-                        executionState.markUnknown(executing);
+                        markUnknown(context, executing);
                     }
                     return null;
                 }).thenCompose(ignored -> {
@@ -520,6 +569,9 @@ final class RuntimeExecutionDispatcher {
                     .whenComplete((status, error) -> {
                         if (answer.isDone()) {
                             return;
+                        }
+                        if (error != null) {
+                            bindingRegistry.workerFailed(original.getBindingId());
                         }
                         if (nonRetryableToolV3(error)) {
                             answer.completeExceptionally(unwrap(error));
@@ -681,8 +733,10 @@ final class RuntimeExecutionDispatcher {
                                 original.getExecutionCallId(), brokerOwnerId,
                                 original.getDispatchGeneration(), dispatchLeaseDuration);
                 if (renewed == null) {
-                    executionRepository.claimDispatch(original.getExecutionCallId(),
-                            brokerOwnerId, dispatchLeaseDuration);
+                    if (!closed.get()) {
+                        executionRepository.claimDispatch(original.getExecutionCallId(),
+                                brokerOwnerId, dispatchLeaseDuration);
+                    }
                     close();
                 } else if (!renewed.sameIdentity(original) || !renewed.sameAuthorization(original)
                         || !ownsDispatch(renewed, original)) {

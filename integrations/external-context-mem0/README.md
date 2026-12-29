@@ -12,24 +12,23 @@ timeout, result limit, or dialect in either profile.
 
 ## Installation
 
-Install the published Extension with Qwen Code:
+For the built-in CLI integration, follow the [Mem0 setup guide](../../docs/users/features/mem0.md).
+This administrator-configured Extension is a private workspace. To use it,
+check out the desired Qwen Code release, install the repository dependencies,
+and build it from the repository root.
 
 ```bash
-qwen extensions install @qwen-code/external-context-mem0
+npm run build --workspace=@qwen-code/external-context-mem0
 ```
 
-This command becomes available after the package's first registry release.
-
-Use an explicit package version when the deployment must remain pinned:
+For on-demand search, link the built Extension from the same checkout.
 
 ```bash
-qwen extensions install @qwen-code/external-context-mem0@x.y.z
+qwen extensions link ./integrations/external-context-mem0
 ```
 
-The Extension version follows the Qwen Code release version. Installation does
-not configure a memory service or install provider data. An administrator must
-supply an instance file, a dialect file, and the credential environment
-variable described below.
+Keep the checkout at a stable path. An administrator must supply the instance
+file, dialect file, and credential environment variable described below.
 
 ## Administrator deployment
 
@@ -235,16 +234,9 @@ filesystem root. Auto Recall runs only when the Hook event working directory
 is that canonical directory or one of its descendants. The provider timeout
 must be from 100 through 5000 milliseconds.
 
-Install a pinned package version at a stable administrator-controlled path,
-for example:
-
-```bash
-npm install --prefix /opt/qwen/external-context-mem0-auto-recall \
-  @qwen-code/external-context-mem0@x.y.z
-```
-
-The corresponding bundle is
-`/opt/qwen/external-context-mem0-auto-recall/node_modules/@qwen-code/external-context-mem0/dist/auto-recall.js`.
+For Auto Recall, follow the [build step](#installation) and skip the link step.
+Use the absolute path to `integrations/external-context-mem0/dist/auto-recall.js`
+in the administrator-controlled checkout.
 Copy the applicable unbranded Hook definition from
 [`examples/managed-auto-recall-user-settings-posix.json`](./examples/managed-auto-recall-user-settings-posix.json)
 or

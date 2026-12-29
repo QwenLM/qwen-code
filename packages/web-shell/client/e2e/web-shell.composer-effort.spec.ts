@@ -115,7 +115,11 @@ test('changes desktop effort from the hover card without sending a model change 
   await expect(controls).toHaveCount(0);
   await expect(modelButton).toHaveAccessibleName(/Medium/);
   expect(daemon.configOptionRequests().map((request) => request.body)).toEqual([
-    { configId: 'reasoning_effort', value: 'medium', persistIfUnset: true },
+    {
+      configId: 'reasoning_effort',
+      value: 'medium',
+      persistModelPreference: true,
+    },
   ]);
   expect(daemon.modelRequests()).toHaveLength(0);
   expect(reloads).toBe(1);
@@ -255,7 +259,7 @@ test('configures qwen3.8-max reasoning from the model hover card', async ({
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persistIfUnset: true,
+    persistModelPreference: true,
   });
   await expect(page.locator('[data-web-shell-model-picker]')).toBeHidden();
   await expect(modelButton).toHaveAccessibleName(/Medium/);
@@ -272,7 +276,7 @@ test('configures qwen3.8-max reasoning from the model hover card', async ({
   expect(requestBodyRecord(daemon.configOptionRequests()[1]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'none',
-    persistIfUnset: true,
+    persistModelPreference: true,
   });
   await expect(page.locator('[data-web-shell-model-picker]')).toBeHidden();
   await expect(modelButton).toHaveAccessibleName(/Thinking Off/);
@@ -291,7 +295,7 @@ test('configures qwen3.8-max reasoning from the model hover card', async ({
   expect(requestBodyRecord(daemon.configOptionRequests()[2]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'xhigh',
-    persistIfUnset: true,
+    persistModelPreference: true,
   });
   await expect(modelButton).toHaveAccessibleName(/Extra High/);
   await modelButton.click();

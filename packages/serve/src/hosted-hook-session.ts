@@ -255,6 +255,7 @@ function hookExecutionResult(
 }
 
 const CONFIG_SCOPED_OWNER_PREFIX = 'extensions-components-';
+const ACTIVATION_HOOK_OWNER_PREFIX = 'hooks-activation-';
 const HOOK_COMMIT_OPERATION = 'commitHookRecord';
 const HOOK_DRAIN_POLL_WINDOW_MS = 10_000;
 /**
@@ -284,6 +285,18 @@ export function hostedConfigScopedOwnerId(
  */
 export function isHostedConfigScopedOwner(runtimeSessionId: string): boolean {
   return runtimeSessionId.startsWith(CONFIG_SCOPED_OWNER_PREFIX);
+}
+
+const ACTIVATION_HOOK_OWNER_PATTERN = new RegExp(
+  `^${ACTIVATION_HOOK_OWNER_PREFIX}[a-f0-9]{64}$`,
+  'u',
+);
+
+/**
+ * Recognises an activation-scoped Hook owner id built by `HostedHookSession`.
+ */
+export function isHostedActivationHookOwner(runtimeSessionId: string): boolean {
+  return ACTIVATION_HOOK_OWNER_PATTERN.test(runtimeSessionId);
 }
 
 function exceedsHookResourceLimit(value: unknown): boolean {
@@ -319,6 +332,14 @@ function sequentialInput(
   event: HookEventName,
 ): HookInput {
   if (!result.success || !result.output) return input;
+  // An allow decides nothing about a question or public plan exit, so the next
+  // Hook of the group must judge the payload that the user will see.
+  if (
+    event === HookEventName.PermissionRequest &&
+    (Reflect.get(input, 'tool_name') === 'ask_user_question' ||
+      Reflect.get(input, 'tool_name') === 'exit_plan_mode')
+  )
+    return input;
   const effective = applyHookOutputToInput(input, result.output, event);
   const output = result.output.hookSpecificOutput;
   const decision =
@@ -452,17 +473,25 @@ export function semanticInputDigest(value: object): string {
     .digest('hex');
 }
 
+const RECORDED_TOOL_HOOK_MODES = [
+  'default',
+  'auto-edit',
+  'auto',
+  'yolo',
+  'plan',
+] as const;
+
 export function recordedToolHookFields(
   plan: { input: Record<string, unknown>; refusedInputDigest?: string },
   fields: Record<string, unknown>,
 ): Record<string, unknown> | undefined {
   const modes = plan.refusedInputDigest
-    ? ['default', 'auto-edit', 'yolo']
+    ? RECORDED_TOOL_HOOK_MODES
     : [plan.input['permission_mode']];
   for (const mode of modes) {
     if (
       typeof mode !== 'string' ||
-      !['default', 'auto-edit', 'yolo'].includes(mode)
+      !(RECORDED_TOOL_HOOK_MODES as readonly string[]).includes(mode)
     )
       continue;
     const candidate = { ...fields, permission_mode: mode };
@@ -654,7 +683,7 @@ export class HostedHookSession {
         runtimeSessionId ??
           (previous
             ? parseHookExecution(previous.record).runtimeSessionId
-            : `hooks-activation-${digest([session.activation.activationId, session.activation.epoch])}`),
+            : `${ACTIVATION_HOOK_OWNER_PREFIX}${digest([session.activation.activationId, session.activation.epoch])}`),
       );
   }
 
@@ -806,7 +835,7 @@ export class HostedHookSession {
           'hook_operation'
       )
         continue;
-      const id = `hooks-activation-${digest([activationId, event.payload['epoch']])}`;
+      const id = `${ACTIVATION_HOOK_OWNER_PREFIX}${digest([activationId, event.payload['epoch']])}`;
       if (id !== this.broker.runtimeSessionId && !this.releasedOwners.has(id))
         owners.set(id, true);
     }
@@ -1165,6 +1194,24 @@ export class HostedHookSession {
         occurrences.add(record.occurrenceId);
     }
     return occurrences;
+  }
+
+  getStopContinuationBoundary(
+    occurrences: ReadonlySet<string>,
+    throughSequence: number,
+  ): number {
+    let latest = 0;
+    for (const occurrence of occurrences) {
+      const opening = this.session.authority.committedExtensionOperation(
+        HOOK_COMMIT_OPERATION,
+        occurrence,
+      );
+      if (opening?.kind !== 'record') continue;
+      const { firstSequence } = opening.result.receipt;
+      if (firstSequence <= throughSequence)
+        latest = Math.max(latest, firstSequence);
+    }
+    return latest;
   }
 
   async needsPromptRunner(

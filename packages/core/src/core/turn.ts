@@ -282,6 +282,8 @@ export type ToolExecutionStatus =
   | 'cancelled';
 
 export interface ToolCallResponseInfo {
+  /** Identifies a scheduler-appended rule reminder even when the tool output also contains tags. */
+  ruleReminderDigest?: string;
   projectCodeModeResult?: ProjectCodeModeResult;
   callId: string;
   responseParts: Part[];

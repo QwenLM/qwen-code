@@ -106,6 +106,9 @@ public interface RuntimeBindingRepository {
         throw new RuntimeBrokerException(409, "runtime_admission_closed", "Lifecycle cleanup is unavailable", false);
     }
 
+    /** Wait for external placement before a dispatch claim. In-memory stores have no tenant guard. */
+    public default void awaitExternalPlacement(String tenantId) { }
+
     public default void requireHookAdmission(RuntimeScope scope, String harnessSessionId,
             RuntimeLifecycleAuthority authority) {
         requireHarnessAdmission(scope, harnessSessionId, authority);

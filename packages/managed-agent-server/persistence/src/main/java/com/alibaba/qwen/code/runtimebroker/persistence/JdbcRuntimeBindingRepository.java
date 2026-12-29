@@ -402,6 +402,14 @@ public final class JdbcRuntimeBindingRepository
                 request.getScope().getLifecycleAuthority());
     }
 
+    @Override
+    public void awaitExternalPlacement(String tenantId) {
+        JdbcRepositorySupport.transaction(dataSource, connection -> {
+            TenantGuards.lockExternalPlacement(connection, tenantId, TenantGuards.PLACEMENT_TIMEOUT_SECONDS);
+            return null;
+        });
+    }
+
     // Harness admission, recovery, cleanup and Hook checks below are read-only: they write no
     // row a concurrent lifecycle transition could observe, so they take no tenant placement
     // guard. Authority checks hold the claim mirror through the transaction; ordinary
