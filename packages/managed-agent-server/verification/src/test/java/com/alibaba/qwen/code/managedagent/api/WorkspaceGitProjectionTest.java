@@ -115,6 +115,7 @@ class WorkspaceGitProjectionTest {
         assertThat(WorkspaceGitCapabilities.project(capabilities, "actor", session, stale).gitOperations()).isEmpty();
         assertThat(WorkspaceGitCapabilities.project(capabilities, "actor", session, stale).gitOperations()).isEmpty();
         when(session.workspace()).thenReturn(new ContextBinding("tenant", "ws", 1, "storage", ".", "config", 1));
+        when(session.status()).thenReturn("ACTIVE");
         assertThat(WorkspaceGitCapabilities.project(capabilities, "actor", session, stale)).isEqualTo(tree);
     }
 }
