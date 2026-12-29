@@ -25,10 +25,11 @@ function exactKey(pr: PrRef): string | undefined {
   return ref.url.toLowerCase();
 }
 
-function deliveryKey(pr: Delivery): string | undefined {
-  return pr.source === 'create' || pr.source === 'worktree'
-    ? exactKey(pr)
-    : undefined;
+function bindingKey(pr: PrRef): string | undefined {
+  if (typeof pr?.url !== 'string') return undefined;
+  const ref = canonicalPrUrl(pr.url.toLowerCase());
+  if (!ref || ref.number !== pr.number) return undefined;
+  return ref.url.replace(/^http:/, 'https:').toLowerCase();
 }
 
 function repository(pr: PrRef): string | undefined {
@@ -46,15 +47,25 @@ export function assembleStackDependencyEdges(
   sessions: readonly DaemonSessionSummary[],
   target: DaemonSessionSummary,
 ): StackDependencyEdge[] {
-  const ids = new Set(target.dependsOnSessionIds);
+  const rawIds = Array.isArray(target.dependsOnSessionIds)
+    ? target.dependsOnSessionIds
+    : [];
+  const ids = new Set(
+    rawIds.filter(
+      (id): id is string => typeof id === 'string' && id.length > 0,
+    ),
+  );
   ids.delete(target.sessionId);
-  ids.delete('');
   const targets: Delivery[] = (target.prs ?? []).filter(isStackDelivery);
   const refs = new Map<string, PrRef>();
   for (const pr of targets) {
-    if (!Array.isArray(pr.dependsOnPrs) || pr.dependsOnPrs.length !== 1)
+    if (
+      !Array.isArray(pr.dependsOnPrs) ||
+      pr.dependsOnPrs.length !== 1 ||
+      (pr.source !== 'create' && pr.source !== 'worktree')
+    )
       continue;
-    const own = deliveryKey(pr);
+    const own = exactKey(pr);
     const ref: PrRef = pr.dependsOnPrs[0];
     const key = exactKey(ref);
     if (
@@ -75,7 +86,7 @@ export function assembleStackDependencyEdges(
     if (ids.has(id)) byId.set(id, byId.has(id) ? [] : deliveries);
     if (!refs.size) return;
     for (const pr of deliveries) {
-      const key = deliveryKey(pr);
+      const key = bindingKey(pr);
       if (!key || !refs.has(key)) continue;
       const owners = matches.get(key) ?? [];
       owners.push({ id, pr });

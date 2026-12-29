@@ -214,6 +214,35 @@ describe('assembleStackDependencyEdges', () => {
     }
   });
 
+  it('matches legacy and equivalent stored owners without relaxing declarations', () => {
+    const legacy = { ...first, source: undefined };
+    expect(summary([session('a', legacy)], session('t', child))?.state).toBe(
+      'satisfied',
+    );
+    for (const url of [
+      'http://github.com/acme/widgets/pull/1',
+      'https://github.com/acme/widgets/PULL/1/files',
+      'https://github.com/acme/widgets/pull/1.DIFF',
+    ]) {
+      const owner = { ...first, url };
+      const rows = [session('a', owner)];
+      expect(summary(rows, session('t', child))?.state).toBe('satisfied');
+      const invalid = { ...pr(4), dependsOnPrs: [{ number: 1, url }] };
+      expect(summary(rows, session('t', invalid))).toBeUndefined();
+    }
+  });
+
+  it('ignores malformed session dependency metadata like A1', () => {
+    const withIds = (dependsOnSessionIds: unknown) =>
+      ({ ...session('t'), dependsOnSessionIds }) as DaemonSessionSummary;
+    expect(summary([parent], withIds('a'))).toBeUndefined();
+    expect(summary([parent], withIds(42))).toBeUndefined();
+    expect(summary([session('a', first)], withIds(['a', 123]))).toMatchObject({
+      state: 'satisfied',
+      edges: [{ upstreamSessionId: 'a', reason: 'merged' }],
+    });
+  });
+
   it('requires an identifiable HTTPS delivery to declare an exact edge', () => {
     for (const url of [
       child.url.replace('https:', 'http:'),
@@ -243,11 +272,11 @@ describe('assembleStackDependencyEdges', () => {
     }
   });
 
-  it('requires delivery provenance for exact edges but counts legacy candidates before repository checks', () => {
+  it('accepts legacy stored owners and counts legacy candidates before repository checks', () => {
     const legacy = { ...first, source: undefined };
     const wrong = { ...second, url: second.url.replace('widgets', 'other') };
     expect(summary([session('a', legacy)], session('t', child))?.state).toBe(
-      'unknown',
+      'satisfied',
     );
     const down = { ...session('t', pr(4)), dependsOnSessionIds: ['a'] };
     expect(summary([session('a', legacy)], down)?.state).toBe('satisfied');
