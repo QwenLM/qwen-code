@@ -10,10 +10,15 @@ import {
   useTableComposer,
 } from '../table-selection/TableSelectionAction';
 import { isCommandPrefix } from '../composer/shell-mode-input';
-import { SqlResultPreview } from './SqlResultPreview';
+import { ExecutionMetadata, SqlResultPreview } from './SqlResultPreview';
 import { sqlResultMessages } from './sql-result-messages';
 import { Button } from '../ui/button';
-import { type DataResult, resultTsv, spreadsheetCell } from './data-result';
+import {
+  dataResultSource,
+  type DataResult,
+  resultTsv,
+  spreadsheetCell,
+} from './data-result';
 import { dataResultMessages } from './data-result-messages';
 import { sanitizeControlChars } from './toolFormatting';
 
@@ -255,7 +260,14 @@ export function DataResultCard({
     revision,
     resultId,
     displaySql,
+    execution,
   } = result;
+  const resultSource = dataResultSource(original) ?? 'data-result/v1';
+  const hasLabelRow =
+    source ||
+    resultId ||
+    revision ||
+    (execution && Object.keys(execution).length > 0);
   const labels = {
     rows: m.rows,
     fields: m.fields,
@@ -283,7 +295,7 @@ export function DataResultCard({
           {totalRows === undefined && <span>{m.unknown}</span>}
         </div>
       )}
-      {!sql && (source || resultId || revision) && (
+      {!sql && hasLabelRow && (
         <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground">
           {source && (
             <span>
@@ -300,6 +312,7 @@ export function DataResultCard({
               {m.revision}: <bdi>{sanitizeControlChars(revision)}</bdi>
             </span>
           )}
+          <ExecutionMetadata execution={execution} />
         </div>
       )}
       <div className="flex flex-wrap items-center gap-1">
@@ -322,7 +335,7 @@ export function DataResultCard({
         {view === 'rows' && rows.length > 0 && (
           <TableSelectionAction
             key={original}
-            selection={resultSelection(result)}
+            selection={resultSelection(result, resultSource)}
           />
         )}
         {(view === 'rows' || fields) && (

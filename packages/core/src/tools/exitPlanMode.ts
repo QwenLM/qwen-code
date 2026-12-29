@@ -19,7 +19,7 @@ import {
 } from './tools.js';
 import type { FunctionDeclaration } from '@google/genai';
 import type { Config } from '../config/config.js';
-import { ApprovalMode } from '../config/config.js';
+import { APPROVAL_MODES, ApprovalMode } from '../config/approval-mode.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
@@ -201,9 +201,22 @@ class ExitPlanModeToolInvocation extends BaseToolInvocation<
                 ToolErrorType.EXECUTION_DENIED,
               );
             }
+            let targetMode = executionMode ?? snapshot.prePlanMode;
+            if (payload?.requestedPlanExecutionMode !== undefined) {
+              const requested = APPROVAL_MODES.find(
+                (mode) => mode === payload.requestedPlanExecutionMode,
+              );
+              if (!requested || requested === ApprovalMode.PLAN) {
+                throw new StructuredToolError(
+                  'Execution permission changed or was not confirmed. Request plan approval again with the current permission.',
+                  ToolErrorType.EXECUTION_DENIED,
+                );
+              }
+              targetMode = requested;
+            }
             this.approval = {
               snapshot,
-              targetMode: executionMode ?? snapshot.prePlanMode,
+              targetMode,
               planApprovalId: payload?.planApprovalId,
             };
             break;

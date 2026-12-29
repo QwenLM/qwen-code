@@ -2365,7 +2365,7 @@ export class AcpDispatcher {
               // the standard also expects top-level models/modes objects.
               const models = this.extractModelState(configOptions);
               const modes = this.extractModeState(configOptions);
-              this.replyOwnership(
+              void this.replyOwnership(
                 conn,
                 id,
                 {
@@ -2613,6 +2613,7 @@ export class AcpDispatcher {
                         workspaceCwd: cwd,
                         clientId: conn.clientId,
                         historyReplay: 'response',
+                        deferShellAck: true,
                         ...(approvalMode !== undefined ? { approvalMode } : {}),
                         ...restoreMetadata,
                       })
@@ -2752,7 +2753,7 @@ export class AcpDispatcher {
                 }
                 return;
               }
-              this.replyOwnership(
+              const delivery = this.replyOwnership(
                 conn,
                 id,
                 {
@@ -2801,6 +2802,22 @@ export class AcpDispatcher {
                 },
                 ownership,
               );
+              if (
+                method === 'session/load' &&
+                !initialReplayOnDelivery &&
+                conn.sessions.get(sessionId)?.stream !== undefined
+              ) {
+                void delivery.then(
+                  (outcome) => {
+                    if (outcome === 'delivered') {
+                      void sessionRuntime.bridge.ackRecoveredShells?.(
+                        restored.sessionId,
+                      );
+                    }
+                  },
+                  () => undefined,
+                );
+              }
             } catch (error) {
               ownership.discarded();
               throw error;
@@ -3098,7 +3115,7 @@ export class AcpDispatcher {
               assertGenerationOpen?.();
               const models = this.extractModelState(configOptions);
               const modes = this.extractModeState(configOptions);
-              this.replyOwnership(
+              void this.replyOwnership(
                 conn,
                 id,
                 {
@@ -6254,6 +6271,7 @@ export class AcpDispatcher {
       // behind an unreachable watermark — the cascading-freeze fix.
       let sawEviction = false;
       let subscribeFromEventId = lastEventId;
+      let initialReplayAckPending = false;
       if (conn.hasInitialReplayPending(sessionId)) {
         const snapshot = this.bridge.getSessionReplaySnapshot(sessionId);
         if (snapshot) {
@@ -6287,6 +6305,7 @@ export class AcpDispatcher {
             subscribeFromEventId ?? 0,
             snapshot.lastEventId,
           );
+          initialReplayAckPending = true;
         } else {
           writeStderrLine(
             `qwen serve: /acp initial replay skipped (no snapshot) session=${logSafe(sessionId)}`,
@@ -6324,6 +6343,10 @@ export class AcpDispatcher {
         if (event.type === 'replay_complete') {
           conn.endReplayDeferral(sessionId, lastDeliveredId, sawEviction);
           conn.markInitialReplayComplete(sessionId);
+          if (initialReplayAckPending) {
+            initialReplayAckPending = false;
+            void this.bridge.ackRecoveredShells?.(sessionId);
+          }
           // Operator breadcrumb for "did resume recover the gap?": one line per
           // resumed stream stating the cursor it resumed from, how far delivery
           // reached, the bus-reported replayed count, and whether the ring had
@@ -6813,8 +6836,8 @@ export class AcpDispatcher {
     id: JsonRpcId,
     result: unknown,
     receipt: DeliveryReceipt,
-  ): void {
-    void this.replyConn(conn, id, result, receipt);
+  ): Promise<DeliveryResult> {
+    return this.replyConn(conn, id, result, receipt);
   }
 
   private replySession(

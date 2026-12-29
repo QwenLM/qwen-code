@@ -254,6 +254,7 @@ import {
   readSessionTitleSidecar,
   readSessionTitleSidecarAsync,
   removeSessionTitleSidecar,
+  SESSION_TITLE_MAX_LENGTH,
   sessionTitleSidecarPath,
   truncateTitleForList,
   writeSessionTitleSidecar,
@@ -674,11 +675,7 @@ export interface ResumedSessionData
 const MAX_FILES_TO_PROCESS = 10000;
 const SESSION_LIST_STAT_CONCURRENCY = 16;
 
-/**
- * Maximum character length for a session custom title.
- * Shared across CLI, browser, VS Code, and ACP clients.
- */
-export const SESSION_TITLE_MAX_LENGTH = 200;
+export { SESSION_TITLE_MAX_LENGTH };
 
 /**
  * Pattern for validating session file names.

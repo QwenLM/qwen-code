@@ -6,77 +6,32 @@
 
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
 import { DirectoryBackupStorage } from '@qwen-code/serve/backup/directory.js';
 import { BackupService } from '@qwen-code/serve/backup/engine.js';
+import { openManagedLocalState } from '@qwen-code/serve/managed-local-state.js';
 import { rebuildAutoMemoryIndexAtRoot } from '@qwen-code/qwen-code-core/memory/indexer.js';
 import { isManagedExecutionTranscriptSync } from '@qwen-code/qwen-code-core/utils/sessionStorageUtils.js';
+import {
+  repository,
+  runBackup,
+  setupBackup,
+} from '../test-utils/backup-fixture.js';
 import { backupCommand } from './backup.js';
 
-const repository = '1'.repeat(32);
 let root: string;
 let home: string;
 let runtime: string;
 let target: string;
 let key: string;
-let output: string;
 
 beforeEach(async () => {
-  root = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), 'backup-cli-')),
-  );
-  home = path.join(root, '.qwen');
-  runtime = path.join(root, 'runtime');
-  target = path.join(root, 'backups');
-  key = path.join(root, 'key');
-  vi.stubEnv('HOME', root);
-  vi.stubEnv('USERPROFILE', root);
-  vi.stubEnv('QWEN_HOME', home);
-  vi.stubEnv('QWEN_RUNTIME_DIR', runtime);
-  await fs.mkdir(home);
-  await fs.mkdir(path.join(runtime, 'memories'), { recursive: true });
-  await fs.mkdir(target);
-  await fs.writeFile(key, randomBytes(32), { mode: 0o600 });
-  await fs.writeFile(path.join(home, 'QWEN.md'), 'original');
-  await fs.writeFile(path.join(home, 'oauth_creds.json'), 'excluded');
-  await fs.writeFile(path.join(runtime, 'memories', 'topic.md'), 'memory');
-  output = '';
-  vi.spyOn(process.stdout, 'write').mockImplementation(
-    (chunk, _encoding, callback) => {
-      output += String(chunk);
-      callback?.();
-      return true;
-    },
-  );
+  ({ root, home, runtime, target, key } = await setupBackup());
 });
 
-afterEach(async () => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-  await fs.rm(root, { recursive: true, force: true });
-});
-
-async function run(...args: string[]) {
-  output = '';
-  await yargs([
-    'backup',
-    ...args,
-    '--repository-id',
-    repository,
-    '--key-file',
-    key,
-  ])
-    .command(backupCommand)
-    .exitProcess(false)
-    .fail((message, error) => {
-      throw error ?? new Error(message);
-    })
-    .parseAsync();
-  return JSON.parse(output);
-}
+const run = (...args: string[]) => runBackup(key, ...args);
 
 it('restores the selected version without local state or credentials', async () => {
   await run('init', '--to', target);
@@ -103,6 +58,303 @@ it('restores the selected version without local state or credentials', async () 
   );
   expect(await fs.readdir(to)).toEqual(['QWEN.md', 'memories']);
   await expect(fs.stat(home)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('round trips only offline Managed H2 and separates restore modes', async () => {
+  await run('init', '--to', target);
+  const source = path.join(home, 'managed-local');
+  const state = await openManagedLocalState(source, {
+    cliVersion: '1.0.0',
+    runtimeFingerprint: 'fixture',
+  });
+  const db = 'database/managed.mv.db';
+  const create = ['create', '--to', target, '--managed-data-dir', source];
+  try {
+    await fs.writeFile(path.join(source, db), 'database');
+    await state.markStartupReady();
+    await expect(run(...create)).rejects.toThrow('export offline Managed H2');
+    expect(await run('list', '--from', target)).toEqual([]);
+  } finally {
+    await state.release();
+  }
+  await expect(run(...create, '--include-sessions')).rejects.toThrow();
+  const stateFile = path.join(source, 'state.json');
+  const original = await fs.readFile(stateFile, 'utf8');
+  await fs.writeFile(
+    stateFile,
+    JSON.stringify({ ...JSON.parse(original), runtimeCredentialKey: 'bad' }),
+  );
+  await expect(run(...create)).rejects.toThrow('Invalid local state');
+  await fs.writeFile(stateFile, original);
+  await fs.writeFile(
+    path.join(home, 'settings.json'),
+    JSON.stringify({ context: { fileName: 'nested/context.md' } }),
+  );
+  await run(...create);
+  await fs.writeFile(path.join(home, 'settings.json'), '{"context":');
+  await expect(run('create', '--to', target)).rejects.toThrow('settings.json');
+  vi.stubEnv('QWEN_RUNTIME_DIR', '');
+  await expect(run(...create)).rejects.toThrow('settings.json');
+  vi.stubEnv('QWEN_RUNTIME_DIR', runtime);
+  await expect(run(...create)).resolves.toMatchObject({
+    fileCount: 4,
+    excluded: ['context', 'memories', 'sessions'],
+  });
+  vi.stubEnv('QWEN_RUNTIME_DIR', '');
+  await fs.writeFile(
+    path.join(home, 'settings.json'),
+    JSON.stringify({
+      advanced: { runtimeOutputDir: runtime },
+      context: { fileName: 'nested/context.md' },
+    }),
+  );
+  await expect(run('create', '--to', target)).rejects.toThrow(
+    'Unsupported context.fileName',
+  );
+  await expect(run(...create)).resolves.toMatchObject({
+    fileCount: 4,
+    excluded: ['context', 'memories', 'sessions'],
+  });
+  vi.stubEnv('QWEN_RUNTIME_DIR', runtime);
+  const snapshot = await run(...create);
+  expect(snapshot).toMatchObject({
+    sources: ['managed'],
+    fileCount: 4,
+    excluded: ['context', 'memories', 'sessions'],
+  });
+  await fs.unlink(path.join(home, 'settings.json'));
+  const restore = ['restore', snapshot.snapshotId, '--from', target];
+  const dest = path.join(root, 'restored data');
+  const into = ['--managed-data-dir', dest];
+  const before = (await fs.readdir(root)).sort();
+  for (const invalid of [`${dest} `, `${dest} ${path.sep}`, `${dest}:extra `]) {
+    await expect(
+      run(...restore, '--managed-data-dir', invalid),
+    ).rejects.toThrow('trailing whitespace');
+  }
+  expect((await fs.readdir(root)).sort()).toEqual(before);
+  await expect(
+    run(...restore, '--managed-data-dir', ` ${dest}`),
+  ).rejects.toThrow('leading or trailing whitespace');
+  await expect(
+    run('create', '--to', target, '--managed-data-dir', ` ${source}`),
+  ).rejects.toThrow('leading or trailing whitespace');
+  expect((await fs.readdir(root)).sort()).toEqual(before);
+  await expect(
+    run('create', '--to', target, '--managed-data-dir', `${source}\t`),
+  ).rejects.toThrow('trailing whitespace');
+  const beforeDuplicates = (await run('list', '--from', target)).length;
+  await expect(
+    run(
+      'create',
+      '--to',
+      target,
+      '--managed-data-dir',
+      source,
+      '--managed-data-dir',
+      `${source}-other`,
+    ),
+  ).rejects.toThrow('pass --managed-data-dir once.');
+  await expect(
+    run(
+      ...restore,
+      '--managed-data-dir',
+      dest,
+      '--managed-data-dir',
+      `${dest}-other`,
+    ),
+  ).rejects.toThrow('pass --managed-data-dir once.');
+  expect((await run('list', '--from', target)).length).toBe(beforeDuplicates);
+  expect((await fs.readdir(root)).sort()).toEqual(before);
+  await expect(run(...restore)).rejects.toThrow('Specify --to');
+  await expect(run(...restore, '--to', dest, ...into)).rejects.toThrow();
+  await expect(run(...restore, '--to', dest)).rejects.toThrow(
+    'verify snapshot',
+  );
+  await expect(
+    run(...restore, '--managed-data-dir', `${dest};bad`),
+  ).rejects.toThrow('cannot contain');
+  const ordinary = await run('create', '--to', target);
+  await expect(
+    run('restore', ordinary.snapshotId, '--from', target, ...into),
+  ).rejects.toThrow('managed backup source');
+  await expect(fs.stat(dest)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await run(...restore, ...into)).toEqual({
+    snapshotId: snapshot.snapshotId,
+    publication: expect.stringMatching(
+      /^(atomic-no-replace|exclusive-non-atomic)$/,
+    ),
+    fileCount: 4,
+    sources: ['managed'],
+  });
+  await expect(run(...restore, ...into)).rejects.toThrow();
+  if (process.platform !== 'win32') {
+    expect((await fs.stat(dest)).mode & 0o777).toBe(0o700);
+    const restoredState = await fs.stat(path.join(dest, 'state.json'));
+    expect(restoredState.mode & 0o777).toBe(0o600);
+  }
+  for (const name of [db, 'state.json', 'storage-meta.json']) {
+    expect(await fs.readFile(path.join(dest, name))).toEqual(
+      await fs.readFile(path.join(source, name)),
+    );
+  }
+});
+
+it('pins Managed overlap guards', async () => {
+  await run('init', '--to', target);
+  const source = path.join(home, 'managed-local');
+  const state = await openManagedLocalState(source, {
+    cliVersion: '1.0.0',
+    runtimeFingerprint: 'fixture',
+  });
+  const db = 'database/managed.mv.db';
+  try {
+    await fs.writeFile(path.join(source, db), 'database');
+    await state.markStartupReady();
+  } finally {
+    await state.release();
+  }
+  const snapshot = await run(
+    'create',
+    '--to',
+    target,
+    '--managed-data-dir',
+    source,
+  );
+
+  const inQwenHome = path.join(home, 'managed-restored');
+  await expect(
+    run(
+      'restore',
+      snapshot.snapshotId,
+      '--from',
+      target,
+      '--managed-data-dir',
+      inQwenHome,
+    ),
+  ).rejects.toThrow('overlaps protected root');
+  await expect(fs.stat(inQwenHome)).rejects.toMatchObject({ code: 'ENOENT' });
+
+  const outerSource = path.join(root, 'outer-managed');
+  const outerState = await openManagedLocalState(outerSource, {
+    cliVersion: '1.0.0',
+    runtimeFingerprint: 'fixture',
+  });
+  try {
+    await fs.writeFile(path.join(outerSource, db), 'database');
+    await outerState.markStartupReady();
+  } finally {
+    await outerState.release();
+  }
+  const repoInside = path.join(outerSource, 'repo-inside');
+  await fs.mkdir(repoInside);
+  await run('init', '--to', repoInside);
+  await expect(
+    run('create', '--to', repoInside, '--managed-data-dir', outerSource),
+  ).rejects.toThrow('overlaps protected root');
+  await expect(run('list', '--from', repoInside)).resolves.toEqual([]);
+
+  const keyInside = path.join(outerSource, 'key-inside.bin');
+  await fs.writeFile(keyInside, await fs.readFile(key), { mode: 0o600 });
+  await expect(
+    yargs([
+      'backup',
+      'create',
+      '--to',
+      target,
+      '--managed-data-dir',
+      outerSource,
+      '--repository-id',
+      repository,
+      '--key-file',
+      keyInside,
+    ])
+      .command(backupCommand)
+      .exitProcess(false)
+      .fail((message, error) => {
+        throw error ?? new Error(message);
+      })
+      .parseAsync(),
+  ).rejects.toThrow('overlaps protected root');
+});
+
+it.runIf(process.platform !== 'win32')(
+  'pins Managed canonical source guards',
+  async () => {
+    await run('init', '--to', target);
+    const source = path.join(home, 'managed-local');
+    const state = await openManagedLocalState(source, {
+      cliVersion: '1.0.0',
+      runtimeFingerprint: 'fixture',
+    });
+    try {
+      await fs.writeFile(path.join(source, 'database/managed.mv.db'), 'db');
+      await state.markStartupReady();
+    } finally {
+      await state.release();
+    }
+
+    const linkSource = path.join(root, 'link-source');
+    await fs.symlink(source, linkSource, 'dir');
+    await expect(
+      run('create', '--to', target, '--managed-data-dir', linkSource),
+    ).rejects.toThrow('canonical path without symlinks');
+
+    const parentLink = path.join(root, 'link-parent');
+    await fs.symlink(home, parentLink, 'dir');
+    await expect(
+      run(
+        'create',
+        '--to',
+        target,
+        '--managed-data-dir',
+        path.join(parentLink, 'managed-local'),
+      ),
+    ).rejects.toThrow(
+      'resolves through a symlink rather than a canonical path',
+    );
+  },
+);
+
+it('rejects Managed sources with invalid H2 path shapes before publication', async () => {
+  await run('init', '--to', target);
+  const base = path.join(root, 'shape-source');
+  const state = await openManagedLocalState(base, {
+    cliVersion: '1.0.0',
+    runtimeFingerprint: 'fixture',
+  });
+  try {
+    await fs.writeFile(path.join(base, 'database/managed.mv.db'), 'db');
+    await state.markStartupReady();
+  } finally {
+    await state.release();
+  }
+  const semicolon = path.join(root, 'source;bad');
+  await fs.rename(base, semicolon);
+  await expect(
+    run('create', '--to', target, '--managed-data-dir', semicolon),
+  ).rejects.toThrow('cannot contain ";"');
+  expect(await run('list', '--from', target)).toEqual([]);
+
+  let current = semicolon;
+  if (process.platform !== 'win32') {
+    const colon = path.join(root, 'source:bad');
+    await fs.rename(current, colon);
+    await expect(
+      run('create', '--to', target, '--managed-data-dir', colon),
+    ).rejects.toThrow('cannot contain ":"');
+    expect(await run('list', '--from', target)).toEqual([]);
+    current = colon;
+  }
+
+  const gitParent = path.join(root, 'gitseg');
+  await fs.mkdir(gitParent);
+  const gitPath = path.join(gitParent, '.git');
+  await fs.rename(current, gitPath);
+  await expect(
+    run('create', '--to', target, '--managed-data-dir', gitPath),
+  ).rejects.toThrow('.git metadata directory');
+  expect(await run('list', '--from', target)).toEqual([]);
 });
 
 it('does not publish a snapshot when a source changes after the first block', async () => {
