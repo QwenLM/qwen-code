@@ -7,6 +7,46 @@ import { createManager } from './manager.mjs';
 
 const interval = 10_000;
 const timeout = 5_000;
+const maxErrorBodyBytes = 4096;
+
+async function readErrorCode(response, deviceToken) {
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const decoder = new TextDecoder();
+  let text = '';
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxErrorBodyBytes) {
+        await reader.cancel().catch(() => {});
+        return '';
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+  } catch {
+    return '';
+  } finally {
+    reader.releaseLock();
+  }
+  try {
+    const error = JSON.parse(text)?.error;
+    const code =
+      typeof error === 'string'
+        ? error
+        : typeof error?.code === 'string'
+          ? error.code
+          : '';
+    return code !== deviceToken && /^[a-z][a-z0-9_]{0,63}$/.test(code)
+      ? code
+      : '';
+  } catch {
+    return '';
+  }
+}
 
 function encodeReport(report) {
   const { resources } = report;
@@ -230,14 +270,8 @@ export async function runFleet(
         });
         if (!response.ok) {
           status = response.status;
-          const text = await response.text().catch(() => '');
-          try {
-            const code = JSON.parse(text)?.error;
-            if (typeof code === 'string' && /^[\w.-]{1,64}$/.test(code))
-              failureDetail = ` ${code}`;
-          } catch {
-            // Keep the HTTP status when the error body is not JSON.
-          }
+          const code = await readErrorCode(response, worker.deviceToken);
+          if (code) failureDetail = ` ${code}`;
           throw new Error();
         }
         const reply = await response.json();

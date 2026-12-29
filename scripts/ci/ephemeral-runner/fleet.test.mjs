@@ -430,7 +430,11 @@ test('structured rejection codes appear in the report failure log', async (t) =>
   await f.run(
     [
       true,
-      () => Response.json({ error: 'invalid_runner_report' }, { status: 400 }),
+      () =>
+        Response.json(
+          { error: { code: 'invalid_runner_report', message: 'Invalid.' } },
+          { status: 400 },
+        ),
       true,
     ],
     async () => {
@@ -441,6 +445,28 @@ test('structured rejection codes appear in the report failure log', async (t) =>
     errors.some((line) => line.includes('HTTP 400 invalid_runner_report')),
   );
 });
+
+for (const [label, reply] of [
+  [
+    'worker token',
+    () => Response.json({ error: 'device_secret' }, { status: 400 }),
+  ],
+  ['oversized body', () => new Response('x'.repeat(8192), { status: 400 })],
+]) {
+  test(`rejection detail drops ${label}`, async (t) => {
+    const errors = [];
+    t.mock.method(console, 'error', (message) => errors.push(message));
+    const f = fixture();
+    await f.run([true, reply, true], async () => {
+      if (f.requests.length === 3) f.managers[0]();
+    });
+    assert.ok(
+      errors.some(
+        (line) => line === 'fleet: report failed (HTTP 400); disabling runners',
+      ),
+    );
+  });
+}
 
 test('a stalled report cannot extend the running manager lease', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
