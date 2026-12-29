@@ -309,19 +309,30 @@ function key(node: AuthenticatedWorkerNode) {
 
 export class RunnerFleet {
   readonly #reports = new Map<string, Snapshot>();
+  #lastNow: number | undefined;
   constructor(
     private readonly store: SqliteGatewayStore,
     private readonly now: () => number,
   ) {}
 
-  sweep() {
+  #clock() {
     const now = this.now();
+    if (this.#lastNow !== undefined && now < this.#lastNow) {
+      const rollback = this.#lastNow - now;
+      for (const report of this.#reports.values()) report.expiresAt -= rollback;
+    }
+    this.#lastNow = now;
+    return now;
+  }
+
+  sweep() {
+    const now = this.#clock();
     for (const [id, report] of this.#reports) {
       if (report.expiresAt <= now) this.#reports.delete(id);
     }
   }
 
-  #current(node: AuthenticatedWorkerNode, now = this.now()) {
+  #current(node: AuthenticatedWorkerNode, now = this.#clock()) {
     const current = this.#reports.get(key(node));
     return current && current.expiresAt > now ? current : undefined;
   }
@@ -331,12 +342,13 @@ export class RunnerFleet {
     const { repo, poolId, labels } = report.runner;
     const policy = JSON.stringify([
       node.actorId,
-      repo,
-      poolId,
-      labels,
+      repo.toLowerCase(),
+      poolId.toLowerCase(),
+      [...labels].sort(),
       report.resources.slots,
     ]);
-    const previous = this.#current(node);
+    const now = this.#clock();
+    const previous = this.#current(node, now);
     const revision =
       previous?.policy === policy ? previous.revision : randomUUID();
     const grant = this.store.runnerGrant(node.tenantId, node.nodeId);
@@ -357,13 +369,13 @@ export class RunnerFleet {
       report,
       revision,
       policy,
-      expiresAt: this.now() + 30_000,
+      expiresAt: now + 30_000,
     });
     return { enabled: grant === policy };
   }
 
   describe(node: AuthenticatedWorkerNode) {
-    const now = this.now();
+    const now = this.#clock();
     const current = this.#current(node, now);
     const enabled = !!this.store.runnerGrant(node.tenantId, node.nodeId);
     if (!current) return enabled ? { enabled } : undefined;
@@ -407,7 +419,7 @@ export class RunnerFleet {
         throw new GatewayError(
           409,
           'runner_pool_unavailable',
-          'Runner pool unavailable.',
+          'Runner pool unavailable. Disable the original node and wait for it to report stopped with the original repository and pool ID before switching pools or replacing the node.',
         );
       }
     } else {

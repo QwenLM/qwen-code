@@ -975,5 +975,5 @@ test('fleet drains on Docker inode pressure, refuses grants until recovery and r
   );
   assert.equal(reports[1].runner.state, 'draining');
   assert.equal(starts, 2);
-  assert.equal(stops, 2);
+  assert.equal(stops, 3);
 });

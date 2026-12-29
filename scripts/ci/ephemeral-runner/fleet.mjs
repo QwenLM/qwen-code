@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { mkdir, readFile, statfs } from 'node:fs/promises';
-import { availableParallelism, cpus, totalmem } from 'node:os';
+import os from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { createManager } from './manager.mjs';
@@ -104,7 +104,13 @@ export async function runFleet(
   config,
   worker,
   signal,
-  { request = fetch, makeManager = createManager, wait = sleep } = {},
+  {
+    request = fetch,
+    makeManager = createManager,
+    wait = sleep,
+    statfs: diskStats = statfs,
+    reportTimeout = timeout,
+  } = {},
 ) {
   const url = reportUrl(worker);
   const { repo, poolId, labels, slots, stateDir } = config;
@@ -115,6 +121,7 @@ export async function runFleet(
   let wake = new AbortController();
   const newManager = () =>
     makeManager(config, {
+      fleetNodeId: worker.nodeId,
       quota,
       storage,
       observeSlots: true,
@@ -137,6 +144,14 @@ export async function runFleet(
   // A stopped manager can resolve even when its final slot cleanup failed.
   // Verify under the pool lock before advertising stopped or accepting grants.
   async function reconcile() {
+    let stopped = false;
+    const stopCleanup = () => {
+      if (stopped || state === 'stopped') return;
+      stopped = true;
+      manager.stop();
+    };
+    signal.addEventListener('abort', stopCleanup, { once: true });
+    if (signal.aborted) stopCleanup();
     try {
       await manager.start({ cleanupOnly: true });
       state = 'stopped';
@@ -155,8 +170,10 @@ export async function runFleet(
         );
       }
       manager = newManager();
+    } finally {
+      signal.removeEventListener('abort', stopCleanup);
+      completion = undefined;
     }
-    completion = undefined;
   }
   function drain() {
     clearTimeout(lease);
@@ -187,22 +204,21 @@ export async function runFleet(
       const controller = new AbortController();
       pendingReport = controller;
       const deadline = controller.signal;
-      const timer = setTimeout(() => controller.abort(), timeout);
+      const timer = setTimeout(() => controller.abort(), reportTimeout);
       const reported = state;
       let reportBy = Infinity;
       let enabled = false;
-      let status;
-      let failureDetail = '';
+      let failure;
       try {
         const [{ bavail, bsize, blocks }, memory] = await Promise.all([
-          statfs(stateDir),
+          diskStats(stateDir),
           readFile('/proc/meminfo', 'utf8').catch(() => ''),
         ]);
-        const memoryBytes = totalmem();
+        const memoryBytes = os.totalmem();
         const available =
           Number(memory.match(/^MemAvailable:\s+(\d+) kB/m)?.[1]) * 1024;
         const diskBytes = blocks * bsize;
-        const processors = cpus();
+        const processors = os.cpus();
         const cpu = { count: processors.length, total: 0, idle: 0 };
         for (const { times } of processors) {
           cpu.total +=
@@ -248,6 +264,7 @@ export async function runFleet(
           ...(quota.until > now && { cooldownMs: quota.until - now }),
           ...(cleanupFailed && { cleanupFailed }),
         };
+        failure = 'transport or invalid response';
         deadline.throwIfAborted();
         const response = await request(url, {
           method: 'POST',
@@ -260,7 +277,7 @@ export async function runFleet(
           body: encodeReport({
             sampledAt: now,
             resources: {
-              cpuCount: availableParallelism(),
+              cpuCount: cpu.count || os.availableParallelism(),
               cpuUsagePercent,
               memoryBytes,
               ...(available <= memoryBytes && {
@@ -281,22 +298,19 @@ export async function runFleet(
           }),
         });
         if (!response.ok) {
-          status = response.status;
           const code = await readErrorCode(response, worker.deviceToken);
-          if (code) failureDetail = ` ${code}`;
+          failure = `HTTP ${response.status}${code ? ` ${code}` : ''}`;
           throw new Error();
         }
         const reply = await response.json();
         if (typeof reply?.enabled !== 'boolean') throw new Error();
         enabled = reply.enabled;
-      } catch {
+      } catch (error) {
         if (!signal.aborted) {
-          const reason = status
-            ? `HTTP ${status}${failureDetail}`
-            : deadline.aborted
-              ? 'timeout'
-              : 'transport or invalid response';
-          console.error(`fleet: report failed (${reason}); disabling runners`);
+          if (!failure)
+            failure = `disk check failed (${error?.code ?? 'unknown'})`;
+          else if (deadline.aborted) failure = 'timeout';
+          console.error(`fleet: report failed (${failure}); disabling runners`);
         }
       } finally {
         clearTimeout(timer);
@@ -325,7 +339,7 @@ export async function runFleet(
       // started during drain cannot grant a new manager permission to run.
       if (state === 'running') {
         clearTimeout(lease);
-        lease = setTimeout(drain, interval + timeout);
+        lease = setTimeout(drain, interval + reportTimeout);
       }
       if (signal.aborted) break;
       // A scan can finish during the POST. Only interrupt the sleep so
@@ -349,7 +363,19 @@ export async function runFleet(
     drain();
     await completion;
     // The reporting loop can no longer retry a failed reconciliation.
-    if (state === 'draining') await manager.start({ cleanupOnly: true });
+    if (state === 'draining') {
+      if (signal.aborted) manager.stop();
+      await manager.start({ cleanupOnly: true });
+    }
+  }
+}
+
+async function readConfig(path) {
+  const contents = await readFile(path, 'utf8');
+  try {
+    return JSON.parse(contents);
+  } catch {
+    throw new Error(`Invalid JSON in ${path}`);
   }
 }
 
@@ -369,16 +395,17 @@ if (
       process.exitCode = 1;
     } else {
       await runFleet(
-        JSON.parse(await readFile(process.argv[2], 'utf8')),
-        JSON.parse(await readFile(process.argv[3], 'utf8')),
+        await readConfig(process.argv[2]),
+        await readConfig(process.argv[3]),
         shutdown.signal,
       );
     }
-  } catch {
+  } catch (error) {
     console.error(
       shutdown.signal.aborted
-        ? 'fleet: shutdown cleanup failed; check remaining runner resources'
-        : 'fleet: startup failed; check manager and paired worker configuration',
+        ? 'fleet: shutdown cleanup failed:'
+        : 'fleet: startup failed:',
+      error.message,
     );
     process.exitCode = 1;
   }

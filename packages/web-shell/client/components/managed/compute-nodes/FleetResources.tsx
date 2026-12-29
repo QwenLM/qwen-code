@@ -181,7 +181,7 @@ export function FleetResources({
           {copy.fleetSummary(rows.length, hosts.length)}
         </p>
       )}
-      {rows.length > 0 && (
+      {rows.length > 0 && (!summary || rows.length > 1) && (
         <>
           <p>
             {copy.runnerCapacity(
@@ -236,9 +236,9 @@ export function FleetResources({
               </p>
             </>
           )}
-          {summary && <p>{copy.idleHint}</p>}
         </>
       )}
+      {summary && rows.length > 0 && <p>{copy.idleHint}</p>}
     </div>
   );
 }

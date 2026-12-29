@@ -21,6 +21,7 @@ import {
 import './manager-quota-cases.mjs';
 import './manager-job-cases.mjs';
 import './manager-drain-cases.mjs';
+import './manager.quota.test.mjs';
 
 test('creates a new runner and container per job and keeps GitHub token out of Docker', async (t) => {
   const previousToken = process.env.GH_TOKEN;
@@ -386,7 +387,10 @@ test('rejects same-name runner with a different ID without deleting it', async (
   const command = (program, args, options) => {
     if (program === 'gh' && args.some((arg) => arg.includes('?per_page=')))
       return Promise.resolve(
-        JSON.stringify({ runners: [{ name: state.runnerName, id: 43 }] }),
+        JSON.stringify({
+          runners: [{ name: state.runnerName, id: 43 }],
+          total_count: 1,
+        }),
       );
     return f.command(program, args, options);
   };
@@ -425,7 +429,7 @@ test('reconciles a legacy identity on a later page before registering its replac
       assert.ok(args.includes('--include'));
       if (args.at(-1).endsWith('&page=1'))
         return Promise.resolve(
-          'HTTP/2 200 OK\nLink: <https://example.invalid>; rel="next"\n\n{"runners":[{"id":1,"name":"foreign"}]}',
+          'HTTP/2 200 OK\nLink: <https://example.invalid>; rel="next"\n\n{"runners":[{"id":1,"name":"foreign"}],"total_count":2}',
         );
       assert.ok(args.at(-1).endsWith('&page=2'));
       return Promise.resolve(
@@ -624,6 +628,45 @@ test('the identity-less sweep keeps the HTTP status of a rejected deletion', asy
     createManager(f.config, { command: f.command }).cycle(1),
     (error) =>
       error.status === 429 && /deletion was rejected/.test(error.message),
+  );
+});
+
+test('a rejected deletion keeps rate-limit metadata through the rewrap', async (t) => {
+  const f = await fixture(t);
+  const pool = { 'qwen.pool': 'trial', 'qwen.slot': '1' };
+  f.addOrphanContainer({
+    ...pool,
+    'qwen.instance': 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+  });
+  f.addOrphanContainer({
+    ...pool,
+    'qwen.instance': 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
+  });
+  f.setRunner({ id: 77, name: 'ecs-qwen-trial-01-deadbeef' });
+  const retryAt = Date.now() + 60_000;
+  const command = (program, args, options) => {
+    if (program === 'gh' && args.includes('DELETE')) {
+      return Promise.reject(
+        Object.assign(new Error('gh failed (exit 1, HTTP 403)'), {
+          status: 403,
+          limitMessage: true,
+          remaining: 0,
+          retryAt,
+        }),
+      );
+    }
+    return f.command(program, args, options);
+  };
+  await assert.rejects(
+    createManager(f.config, { command }).cycle(1),
+    (error) => {
+      assert.equal(error.status, 403);
+      assert.equal(error.limitMessage, true);
+      assert.equal(error.remaining, 0);
+      assert.ok(error.retryAt > Date.now());
+      assert.match(error.message, /deletion was rejected/);
+      return true;
+    },
   );
 });
 
@@ -904,6 +947,10 @@ test('accepts immutable local image IDs and rejects mutable tags and invalid con
   );
   assert.throws(
     () => createManager({ ...f.config, cpus: Infinity }),
+    /Invalid manager configuration/,
+  );
+  assert.throws(
+    () => createManager({ ...f.config, repo: `${'a'.repeat(101)}/repo` }),
     /Invalid manager configuration/,
   );
   assert.doesNotThrow(() => createManager({ ...f.config, slots: 30 }));
@@ -2374,38 +2421,44 @@ test('drain retires the registration before removing the container', async (t) =
   );
 });
 
-test('a rate-limited retirement backs off instead of polling every five seconds', async (t) => {
-  const { f, clock } = await drainHarness(t);
-  f.config.drainTimeoutSeconds = 600;
-  f.setRejectFirstDelete(429);
-  const deleteTimes = [];
-  let manager;
-  const command = (program, args, options) => {
-    if (program === 'docker' && args[0] === 'start') manager.stop();
-    if (program === 'docker' && args[0] === 'wait')
-      return new Promise(() => {});
-    if (program === 'docker' && args[0] === 'top') return '';
-    if (program === 'gh' && args.includes('DELETE'))
-      deleteTimes.push(clock.now);
-    return f.command(program, args, options);
-  };
-  manager = createManager(f.config, {
-    command,
-    sleep: async (ms) => {
-      clock.now += ms;
-    },
+for (const [status, retry, expectedGap] of [
+  [403, undefined, 20_000],
+  [429, 60, 65_000],
+  [429, undefined, 20_000],
+])
+  test(`retirement retry after HTTP ${status}, Retry-After ${retry}`, async (t) => {
+    const { f, clock } = await drainHarness(t);
+    f.config.drainTimeoutSeconds = 600;
+    t.mock.method(Math, 'random', () => 0);
+    const deleteTimes = [];
+    let manager;
+    const command = (program, args, options) => {
+      if (program === 'docker' && args[0] === 'start') manager.stop();
+      if (program === 'docker' && args[0] === 'wait')
+        return new Promise(() => {});
+      if (program === 'docker' && args[0] === 'top') return '';
+      if (program === 'gh' && args.includes('DELETE')) {
+        deleteTimes.push(clock.now);
+        if (deleteTimes.length === 1)
+          throw Object.assign(new Error('refused'), { status, retry });
+      }
+      return f.command(program, args, options);
+    };
+    manager = createManager(f.config, {
+      command,
+      sleep: async (ms) => {
+        clock.now += ms;
+      },
+    });
+    await manager.start();
+    assert.equal(
+      deleteTimes.length,
+      2,
+      'the gate is retried after the refusal',
+    );
+    // Add a second idle observation five seconds after the next allowed poll.
+    assert.equal(deleteTimes[1] - deleteTimes[0], expectedGap);
   });
-  await manager.start();
-  assert.equal(deleteTimes.length, 2, 'the gate is retried after the refusal');
-  // The 429 pushes the next drain decision onto the rate-limit ladder
-  // (15-30 s), plus the fresh two-poll idle window, so it cannot come back at
-  // the five-second poll cadence.
-  const gap = deleteTimes[1] - deleteTimes[0];
-  assert.ok(
-    gap >= 20_000,
-    `a rate-limited retirement must back off, but retried after ${gap}ms`,
-  );
-});
 
 test('drain lets an assigned job exit before stopping the runner', async (t) => {
   const { f, clock } = await drainHarness(t);
@@ -2545,11 +2598,18 @@ test('a permission-only JIT 403 neither probes the list nor freezes other slots'
   f.setJitStatus(403);
   f.setListStatus(500);
   const manager = createManager({ ...f.config, slots: 2 }, f);
-  for (const slot of [1, 2])
+  for (const slot of [1, 2]) {
     await assert.rejects(
       manager.cycle(slot),
       (error) => error.status === 403 && !error.retryAt,
     );
+    await assert.rejects(
+      readFile(join(f.config.stateDir, `slot-${slot}.json`)),
+      {
+        code: 'ENOENT',
+      },
+    );
+  }
   assert.equal(f.calls.filter((c) => c.program === 'gh').length, 2);
 });
 
@@ -3176,6 +3236,25 @@ test('a live foreign PID-lock owner is refused and its token survives', async (t
   );
 });
 
+async function displaceManager(running, stateDir, token) {
+  // The manager can observe the new token before writeFile resolves.
+  await Promise.all([
+    assert.rejects(
+      Promise.race([
+        running,
+        new Promise((_, reject) =>
+          setTimeout(
+            () => reject(new Error('manager kept running after displacement')),
+            2000,
+          ),
+        ),
+      ]),
+      /Manager lock ownership lost/,
+    ),
+    writeFile(join(stateDir, 'manager.lock'), token),
+  ]);
+}
+
 test('PID lockfile release does not delete a lock it no longer owns', async (t) => {
   const f = await fixture(t);
   const previousPath = process.env.PATH;
@@ -3204,20 +3283,7 @@ test('PID lockfile release does not delete a lock it no longer owns', async (t) 
 
   // Simulate an external replacement of the token, not a normal lock claim.
   const foreign = '12345:foreign-token\n';
-  await writeFile(join(f.config.stateDir, 'manager.lock'), foreign);
-
-  await assert.rejects(
-    Promise.race([
-      running,
-      new Promise((_, reject) =>
-        setTimeout(
-          () => reject(new Error('manager kept running after displacement')),
-          2000,
-        ),
-      ),
-    ]),
-    /Manager lock ownership lost/,
-  );
+  await displaceManager(running, f.config.stateDir, foreign);
 
   assert.equal(
     await readFile(join(f.config.stateDir, 'manager.lock'), 'utf8'),
@@ -3257,24 +3323,8 @@ test("a displaced manager stops mid-cycle without cleaning up the new owner's sl
   await waitStarted;
 
   // Fault injection: normal reclaim cannot replace a live manager's token.
-  await writeFile(
-    join(f.config.stateDir, 'manager.lock'),
-    '99999999:foreign\n',
-  );
   const callsBeforeDisplacement = f.calls.length;
-
-  await assert.rejects(
-    Promise.race([
-      running,
-      new Promise((_, reject) =>
-        setTimeout(
-          () => reject(new Error('manager kept running after displacement')),
-          2000,
-        ),
-      ),
-    ]),
-    /Manager lock ownership lost/,
-  );
+  await displaceManager(running, f.config.stateDir, '99999999:foreign\n');
 
   // The displaced manager must stop before touching shared slot state: no
   // container, network or registration removal after its token was displaced.
