@@ -353,7 +353,8 @@ export function InboxScheduler({
   const [busy, setBusy] = useState(false);
   const controller = useRef<AbortController | null>(null);
   const settingsPanel = useRef<HTMLDivElement>(null);
-  const mouseDownTarget = useRef<EventTarget | null>(null);
+  const headerRef = useRef<HTMLDivElement>(null);
+  const pointerFocus = useRef(false);
   const selectionRef = useRef(0);
   const activeSelectionRef = useRef<number | null>(null);
   const detailRef = useRef(detail);
@@ -513,13 +514,12 @@ export function InboxScheduler({
   );
 
   useLayoutEffect(() => {
+    if (!open) return;
     const panel = settingsPanel.current;
-    if (!panel || !open || entry !== 'settings' || notice !== 'saved') return;
-    const doc = panel.ownerDocument;
-    if (!doc.activeElement || doc.activeElement === doc.body) {
-      panel.focus({ preventScroll: true });
-    }
-  }, [entry, open, notice, view?.revision]);
+    const doc = panel?.ownerDocument ?? document;
+    if (doc.activeElement && doc.activeElement !== doc.body) return;
+    (panel ?? headerRef.current)?.focus({ preventScroll: true });
+  }, [entry, open, tab, notice, busy, view?.revision]);
 
   useEffect(() => {
     onSelectedCaseChange?.(open && tab === 'cases' ? detail?.case : undefined);
@@ -743,6 +743,13 @@ export function InboxScheduler({
     }
   }
 
+  function markPointerFocus() {
+    pointerFocus.current = true;
+    setTimeout(() => {
+      pointerFocus.current = false;
+    }, 0);
+  }
+
   function save(settings: DaemonInboxAgentSettings) {
     if (!view) return;
     void run(
@@ -757,8 +764,8 @@ export function InboxScheduler({
         setNotice('saved');
         try {
           await load(signal, filter, item, false, saved);
-        } catch (error) {
-          if (entry !== 'settings' || tab !== 'settings') throw error;
+        } catch {
+          if (!signal.aborted) setNotice('saved');
         }
       },
       { refreshDecisions: true },
@@ -1159,7 +1166,12 @@ export function InboxScheduler({
 
   return (
     <>
-      <div className={`${row} shrink-0`}>
+      <div
+        ref={headerRef}
+        tabIndex={-1}
+        className={`${row} shrink-0 focus:outline-none`}
+        data-testid="inbox-scheduler-header"
+      >
         <InboxViews
           active={open && tab === 'cases' ? bucket : undefined}
           busy={busy}
@@ -1312,21 +1324,13 @@ export function InboxScheduler({
                 tabIndex={-1}
                 className="min-h-0 flex-1 space-y-2 overflow-y-auto focus:outline-none"
                 data-testid="inbox-scheduler-settings-panel"
-                onMouseDownCapture={(event) => {
-                  // Mouse focus runs before mouseup. Moving its target can cancel the click.
-                  mouseDownTarget.current = event.target;
-                  setTimeout(() => {
-                    mouseDownTarget.current = null;
-                  }, 0);
+                onMouseDownCapture={markPointerFocus}
+                onClickCapture={(event) => {
+                  if (event.nativeEvent.detail > 0) markPointerFocus();
                 }}
                 onFocus={(event) => {
                   const viewport = event.currentTarget;
-                  const pressed = mouseDownTarget.current;
-                  if (
-                    event.target === viewport ||
-                    (pressed instanceof Node && event.target.contains(pressed))
-                  )
-                    return;
+                  if (event.target === viewport || pointerFocus.current) return;
                   const actions = viewport.querySelector(
                     '[data-inbox-settings-actions]',
                   );

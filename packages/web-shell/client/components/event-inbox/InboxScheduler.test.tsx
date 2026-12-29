@@ -229,6 +229,7 @@ describe('InboxScheduler', () => {
       name: 'Save settings',
       exact: true,
     });
+    save.focus();
     fireEvent.click(save);
     await waitFor(() =>
       expect(updateInboxAgentSettings).toHaveBeenCalledTimes(1),
@@ -257,12 +258,12 @@ describe('InboxScheduler', () => {
         />
       </I18nProvider>,
     );
-    fireEvent.click(
-      await screen.findByRole('button', {
-        name: 'Save settings',
-        exact: true,
-      }),
-    );
+    const save = await screen.findByRole('button', {
+      name: 'Save settings',
+      exact: true,
+    });
+    save.focus();
+    fireEvent.click(save);
     await screen.findByText('Settings saved');
     const panel = screen.getByTestId('inbox-scheduler-settings-panel');
     await waitFor(() => expect(document.activeElement).toBe(panel));
@@ -272,6 +273,34 @@ describe('InboxScheduler', () => {
     });
     expect(screen.queryByText('Settings saved')).toBeNull();
     expect(panel.scrollTop).toBe(120);
+  });
+
+  it('keeps the saved notice and restores focus after a normal settings save refresh fails', async () => {
+    const { client, listInboxCases, updateInboxAgentSettings } = makeClient([
+      makeCase(),
+    ]);
+    const refresh = deferred<never>();
+    updateInboxAgentSettings.mockResolvedValueOnce({ ...view, revision: 2 });
+    renderScheduler(client);
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    const callsBeforeSave = listInboxCases.mock.calls.length;
+    listInboxCases.mockReturnValueOnce(refresh.promise);
+    const save = button('Save settings');
+    save.focus();
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(listInboxCases.mock.calls.length).toBeGreaterThan(callsBeforeSave),
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByTestId('inbox-scheduler-header'),
+      ),
+    );
+    await act(async () => refresh.reject(new Error('offline')));
+    await waitFor(() => expect(button('Refresh').disabled).toBe(false));
+    expect(screen.getByText('Settings saved')).toBeTruthy();
+    expect(screen.queryByText(/Request failed/)).toBeNull();
   });
 
   it('does not show another bucket page after the decision snapshot becomes unavailable', async () => {

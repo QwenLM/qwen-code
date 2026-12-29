@@ -51,7 +51,13 @@ async function setupInbox(
     width,
     height,
     failCasesAfterSave = false,
-  }: { width: number; height: number; failCasesAfterSave?: boolean },
+    delaySaveMs = 0,
+  }: {
+    width: number;
+    height: number;
+    failCasesAfterSave?: boolean;
+    delaySaveMs?: number;
+  },
 ) {
   await page.setViewportSize({ width, height });
   await installMockDaemon(
@@ -97,7 +103,7 @@ async function setupInbox(
       },
     }),
   );
-  await page.route('**/daemon/inbox/agent/**', (route) => {
+  await page.route('**/daemon/inbox/agent/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const sub = url.pathname.replace(/^.*\/daemon\/inbox\/agent/, '');
@@ -106,6 +112,9 @@ async function setupInbox(
       return route.fulfill({ json: view() });
     }
     if (sub === '/settings' && method === 'PATCH') {
+      if (delaySaveMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delaySaveMs));
+      }
       const payload = request.postDataJSON() as {
         settings: typeof baseSettings;
       };
@@ -308,6 +317,71 @@ for (const viewport of [
     await expect(page.getByTestId('event-inbox-workbench')).toBeVisible();
   });
 }
+
+test('Model settings does not move a label control when clicking its text @smoke', async ({
+  page,
+}, testInfo) => {
+  await setupInbox(page, testInfo, { width: 320, height: 700 });
+  await openModelSettings(page);
+  const panel = page.getByTestId('inbox-scheduler-settings-panel');
+  const bar = panel.locator('[data-inbox-settings-actions]');
+  await panel.getByRole('button', { name: 'Add policy' }).click();
+  const policy = panel
+    .locator('fieldset')
+    .filter({ has: page.locator('legend', { hasText: 'Policy 1' }) })
+    .first();
+  const label = policy.locator('label').filter({ hasText: 'Enabled' }).first();
+  const checkbox = label.getByRole('checkbox');
+  await expect(checkbox).toHaveAttribute('aria-checked', 'false');
+  const span = label.locator('span').first();
+  const barTop = await bar.evaluate((el) => el.getBoundingClientRect().top);
+  const box = await span.boundingBox();
+  expect(box).not.toBeNull();
+  if (!box) return;
+  await panel.evaluate(
+    (el, offset) => {
+      el.scrollTop += offset;
+    },
+    box.y + box.height - (barTop - 1),
+  );
+  const scrollTop = await panel.evaluate((el) => el.scrollTop);
+  const point = await span.boundingBox();
+  expect(point).not.toBeNull();
+  if (!point) return;
+  await page.mouse.click(point.x + point.width / 2, point.y + point.height / 2);
+  await expect(checkbox).toHaveAttribute('aria-checked', 'true');
+  expect(await panel.evaluate((el) => el.scrollTop)).toBe(scrollTop);
+});
+
+test('Model settings keeps focus and Escape inside the agent while a save is pending @smoke', async ({
+  page,
+}, testInfo) => {
+  await setupInbox(page, testInfo, {
+    width: 390,
+    height: 844,
+    delaySaveMs: 900,
+  });
+  await openModelSettings(page);
+  const save = page.getByRole('button', {
+    name: 'Save settings',
+    exact: true,
+  });
+  await save.focus();
+  await page.keyboard.press('Enter');
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          document
+            .querySelector('[data-testid="event-inbox-agent"]')
+            ?.contains(document.activeElement) ?? false,
+      ),
+    )
+    .toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('event-inbox-agent')).toHaveCount(0);
+  await expect(page).toHaveURL(/\/event-inbox$/);
+});
 
 test('Model settings keeps its save confirmation when refresh fails and clears it on edit @smoke', async ({
   page,
