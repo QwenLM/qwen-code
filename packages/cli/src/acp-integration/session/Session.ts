@@ -430,6 +430,7 @@ import {
   CHILD_NOTIFICATIONS,
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
+import { observeFirstLlmRequestDispatch } from './llm-dispatch-notifier.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type { BridgeMcpAppToolCall } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type { SessionContinueResult } from '@qwen-code/acp-protocol/child/families/turn-control.js';
@@ -5525,16 +5526,22 @@ export class Session implements SessionContext {
     );
     if (admissionCancellation?.aborted) recordAdmissionCancellation();
     try {
-      let result = await this.#promptWithTurnRecording(
-        params,
-        invocationContext,
-        admissionCancellation,
-        modelPrompt,
-        scheduledGoalTurn,
-        turnRecording,
-        channelTask,
-        restricted,
-        promptAbort,
+      let result = await observeFirstLlmRequestDispatch(
+        this.client,
+        this.sessionId,
+        invocationContext?.promptId,
+        () =>
+          this.#promptWithTurnRecording(
+            params,
+            invocationContext,
+            admissionCancellation,
+            modelPrompt,
+            scheduledGoalTurn,
+            turnRecording,
+            channelTask,
+            restricted,
+            promptAbort,
+          ),
       );
       if (
         restricted &&
@@ -9164,7 +9171,10 @@ export class Session implements SessionContext {
         payload,
         recording.finalAnswer.historyPromptId,
       );
-      if (state === 'cancelled') {
+      if (
+        state === 'cancelled' ||
+        recording.recordingService?.hasDeferredInitialWrite?.()
+      ) {
         await recording.recordingService?.flush();
       }
     } catch (recordError) {
