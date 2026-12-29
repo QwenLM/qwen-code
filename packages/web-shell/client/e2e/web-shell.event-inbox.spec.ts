@@ -278,8 +278,11 @@ for (const width of [390, 1360]) {
       label:
         'Test (HTTP · south · gateway-team-south.service.example:8080 · QoxfMwxo)',
     };
+    const ungranted = { id: 'inbox-http:c', label: 'Not authorized' };
     await page.route('**/daemon/inbox/agent', (route) =>
-      route.fulfill({ json: { models: [north, south], messages: [] } }),
+      route.fulfill({
+        json: { models: [north, south, ungranted], messages: [] },
+      }),
     );
     const settings = {
       mode: 'assist',
@@ -561,8 +564,15 @@ for (const width of [390, 1360]) {
     await agent.getByRole('button', { name: 'Settings', exact: true }).click();
     await expect(agent).toContainText('Event versions: e @ v1');
     await expect(agent).not.toContainText('schedulerSettings.evidence');
-    const decision = agent.getByLabel('Decision model', { exact: true });
-    await expect(decision.locator('option:checked')).toHaveText(south.label);
+    const tabs = agent.getByRole('tablist', { name: 'Settings', exact: true });
+    await expect(tabs.getByRole('tab')).toHaveCount(5);
+    const models = tabs.getByRole('tab', { name: 'Models' });
+    const projects = tabs.getByRole('tab', {
+      name: 'Project access and instructions',
+    });
+    const decision = button('Decision model');
+    const selected = `${south.label} · ${south.id}`;
+    await expect(decision).toHaveText(selected);
     await expect(
       agent.locator('dl').filter({ hasText: 'Saved mode' }),
     ).toContainText(south.label);
@@ -570,17 +580,37 @@ for (const width of [390, 1360]) {
       agent.getByText('Configuration only · No routing'),
     ).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath('model-settings.png') });
-    await expect(decision.locator('option')).toHaveText([
+    await decision.click();
+    const search = page.getByRole('combobox', {
+      name: 'Search by name, ID or provider',
+    });
+    const options = page.getByRole('listbox').getByRole('option');
+    const northOption = `${north.label} · ${north.id}`;
+    await expect(options).toHaveText([
       'Not selected',
-      south.label,
+      selected,
+      northOption,
       'model',
-      north.label,
     ]);
+    await search.fill('north');
+    await expect(options).toHaveText(['Not selected', northOption]);
+    await page.screenshot({
+      path: testInfo.outputPath('model-search.png'),
+      animations: 'disabled',
+    });
+    await search.press('Escape');
+    await expect(decision).toBeFocused();
+    await expect(decision).toHaveText(selected);
+    await button('New session model').click();
+    await expect(options).toHaveText(['Use default session model', 'model']);
+    await search.press('Escape');
+    await expect(models).toHaveAttribute('aria-selected', 'true');
     expect(
       await agent
         .getByTestId('inbox-scheduler-settings-panel')
         .evaluate((panel) => panel.scrollWidth - panel.clientWidth),
     ).toBeLessThanOrEqual(1);
+    await projects.click();
     await agent.getByLabel('extra').click();
     await expect(
       agent.getByRole('button', { name: 'Preview matches', exact: true }),
@@ -592,20 +622,26 @@ for (const width of [390, 1360]) {
     await expect(
       agent.getByRole('button', { name: 'Preview matches', exact: true }),
     ).toBeEnabled();
-    await agent.getByLabel('Instructions').fill('draft');
+    await agent
+      .getByRole('textbox', { name: 'Instructions', exact: true })
+      .fill('draft');
     await button('Preview matches').click();
     await expect(agent).toContainText('match-ci');
     expect(previews).toEqual([
       { settings: { ...settings, instructions: 'draft' }, eventRefs },
     ]);
-    await agent.getByLabel('Instructions').fill('stale preview');
+    await agent
+      .getByRole('textbox', { name: 'Instructions', exact: true })
+      .fill('stale preview');
     await button('Preview matches').click();
     await expect(agent).toContainText('Event versions changed');
-    await expect(agent.getByLabel('Instructions')).toHaveValue('stale preview');
+    await expect(
+      agent.getByRole('textbox', { name: 'Instructions', exact: true }),
+    ).toHaveValue('stale preview');
     await button('Discard changes').click();
-    await expect(agent.getByLabel('Instructions')).toHaveValue(
-      settings.instructions,
-    );
+    await expect(
+      agent.getByRole('textbox', { name: 'Instructions', exact: true }),
+    ).toHaveValue(settings.instructions);
     await expect(button('Save settings')).toBeDisabled();
     expect(previews).toHaveLength(2);
     expect(patches).toEqual([]);
@@ -628,44 +664,67 @@ for (const width of [390, 1360]) {
       { revision: 1, settings: { ...settings, mode: 'off' } },
     ]);
     await agent.getByRole('button', { name: 'Settings', exact: true }).click();
-    await agent.getByLabel('Instructions').fill('stale draft');
+    await projects.click();
+    await agent
+      .getByRole('textbox', { name: 'Instructions', exact: true })
+      .fill('stale draft');
     await button('Save settings').click();
     await expect(agent).toContainText('Changed elsewhere');
-    await expect(agent.getByLabel('Instructions')).toHaveValue('Other tab');
+    await projects.click();
+    await expect(
+      agent.getByRole('textbox', { name: 'Instructions', exact: true }),
+    ).toHaveValue('Other tab');
     expect(patches).toHaveLength(2);
     expect(patches[1]).toEqual({
       revision: 2,
       settings: { ...settings, mode: 'off', instructions: 'stale draft' },
     });
-    await agent.getByLabel('Instructions').fill('invalid draft');
+    await agent
+      .getByRole('textbox', { name: 'Instructions', exact: true })
+      .fill('invalid draft');
     await button('Save settings').click();
     await expect(agent).toContainText('Request failed');
-    await expect(agent.getByLabel('Instructions')).toHaveValue('invalid draft');
+    await expect(
+      agent.getByRole('textbox', { name: 'Instructions', exact: true }),
+    ).toHaveValue('invalid draft');
     expect(patches[2]).toEqual({
       revision: 3,
       settings: { ...settings, mode: 'off', instructions: 'invalid draft' },
     });
-    const pools = agent.locator('summary').filter({ hasText: 'Model pools' });
-    await pools.press('Enter');
+    await models.click();
     await expect(agent).toContainText('Configuration only');
     await button('Add pool').click();
     await expect(button('Save settings')).toBeDisabled();
-    await pools.press('Enter');
+    const poolId = agent.getByLabel('Pool ID');
+    await expect(poolId).toBeFocused();
+    await expect(poolId).toHaveValue('pool-1');
+    await poolId.fill('tools');
+    await agent.locator('summary').filter({ hasText: 'tools' }).press('Enter');
+    await projects.click();
+    await expect(
+      agent.getByRole('textbox', { name: 'Instructions', exact: true }),
+    ).toHaveValue('invalid draft');
     await agent.getByRole('button', { name: /Go to first error/ }).click();
-    await expect(agent.getByLabel('Pool ID')).toBeFocused();
-    await agent.getByLabel('Pool ID').fill('tools');
+    await expect(models).toHaveAttribute('aria-selected', 'true');
+    await expect(agent.getByLabel('Pool name')).toBeFocused();
     await agent.getByLabel('Pool name').fill('Tools');
-    await agent.getByLabel('Member model').selectOption('model');
+    async function chooseMember(index: number) {
+      const member = agent.getByRole('group', { name: `Member ${index}` });
+      await member.getByRole('button', { name: 'Member model' }).click();
+      await expect(options).toHaveText(['Not selected', 'model']);
+      await search.fill('model');
+      await search.press('Enter');
+      return member;
+    }
+    await chooseMember(1);
     await button('Add member').click();
-    const second = agent.getByRole('group', { name: 'Member 2' });
-    await second.getByLabel('Member model').selectOption('model');
+    const second = await chooseMember(2);
     await expect(button('Save settings')).toBeDisabled();
     await second.getByLabel('Requested effort').selectOption('low');
     await second.getByText('Move up').click();
     await expect(second.getByLabel('Requested effort')).toHaveValue('');
     await button('Add member').click();
-    const third = agent.getByRole('group', { name: 'Member 3' });
-    await third.getByLabel('Member model').selectOption('model');
+    const third = await chooseMember(3);
     await third.getByLabel('Requested effort').selectOption('medium');
     const moved = agent
       .getByRole('group', { name: 'Member 1' })
@@ -684,6 +743,7 @@ for (const width of [390, 1360]) {
       .getByLabel('Pool name')
       .evaluate((el) => el.scrollIntoView({ block: 'center' }));
     await page.screenshot({ path: testInfo.outputPath('pool.png') });
+    await projects.click();
     await agent.getByRole('checkbox', { name: 'extra', exact: true }).click();
     await agent.getByRole('checkbox', { name: 'project', exact: true }).click();
     await button('Save settings').click();

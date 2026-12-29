@@ -6,7 +6,11 @@
 
 import { useEffect, useId, useRef } from 'react';
 import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/utils/reasoning-effort-tiers.js';
-import type { DaemonInboxAgentSettings } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonInboxAgentSettings,
+  DaemonInboxAgentState,
+} from '@qwen-code/sdk/daemon';
+import { InboxModelPicker } from './InboxModelPicker';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
@@ -17,6 +21,8 @@ type Pool = Pools[number];
 type Props = {
   pools: Pools;
   sessionModels: string[];
+  models?: DaemonInboxAgentState['models'];
+  busy?: boolean;
   errors: Map<string, string>;
   onChange: (pools: Pools) => void;
 };
@@ -42,6 +48,8 @@ const action = {
 export function InboxModelPools({
   pools,
   sessionModels,
+  models,
+  busy,
   errors,
   onChange,
 }: Props) {
@@ -252,15 +260,22 @@ export function InboxModelPools({
                       {label('member')} {j + 1}
                     </legend>
                     <div className={grid}>
-                      {select(
-                        'memberModel',
-                        member.modelServiceId,
-                        ['', ...sessionModels],
-                        (modelServiceId) =>
-                          update({ ...member, modelServiceId }),
-                        (v) => v || label('choose'),
-                        path,
-                      )}
+                      <div className="min-w-0">
+                        <InboxModelPicker
+                          label={label('memberModel')}
+                          value={member.modelServiceId}
+                          ids={sessionModels}
+                          models={models}
+                          emptyLabel={label('choose')}
+                          disabled={busy}
+                          data-focus={path}
+                          {...invalid(path)}
+                          onChange={(modelServiceId) =>
+                            update({ ...member, modelServiceId })
+                          }
+                        />
+                        {error(path)}
+                      </div>
                       {select(
                         'effort',
                         member.reasoningEffort ?? '',

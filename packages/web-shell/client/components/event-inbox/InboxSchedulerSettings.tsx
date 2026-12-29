@@ -9,10 +9,8 @@ import { flushSync } from 'react-dom';
 import { InboxSettingsNavigation } from './InboxSettingsNavigation';
 import { InboxModelSummary } from './InboxModelSummary';
 import { inboxSettingsErrors } from './inbox-settings-errors';
-import {
-  REASONING_EFFORT_TIERS,
-  type ReasoningEffort,
-} from '@qwen-code/qwen-code-core/utils/reasoning-effort-tiers.js';
+import { InboxModelPicker } from './InboxModelPicker';
+import { InboxModelPools } from './InboxModelPools';
 import { isInboxHttpModelId } from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
 import type {
   DaemonInboxAgentSettings as Settings,
@@ -134,38 +132,6 @@ function Editor({
       onDirtyChange?.(false);
     };
   }, [dirty, onDirtyChange]);
-  const nextRowKey = useRef(0);
-  const rowKeysRef = useRef<{ pools: string[]; members: string[][] } | null>(
-    null,
-  );
-  if (!rowKeysRef.current) {
-    const makeKey = () => `row-${++nextRowKey.current}`;
-    const initialPools = draft.modelPools ?? [];
-    rowKeysRef.current = {
-      pools: initialPools.map(() => makeKey()),
-      members: initialPools.map((pool) => pool.members.map(() => makeKey())),
-    };
-  }
-  const keys = rowKeysRef.current;
-  const newRowKey = () => `row-${++nextRowKey.current}`;
-  const pendingFocus = useRef<string[] | null>(null);
-  const focusTargets = useRef(new Map<string, HTMLElement>());
-  const registerFocus = (key: string) => (element: HTMLElement | null) => {
-    if (element) focusTargets.current.set(key, element);
-    else focusTargets.current.delete(key);
-  };
-  useEffect(() => {
-    const pending = pendingFocus.current;
-    if (!pending) return;
-    pendingFocus.current = null;
-    for (const key of pending) {
-      const target = focusTargets.current.get(key);
-      if (!target) continue;
-      if (target instanceof HTMLButtonElement && target.disabled) continue;
-      target.focus();
-      break;
-    }
-  }, [draft.modelPools]);
   const { workspaceIds, session, limits, knowledge, policies, learning } =
     draft;
   const previewRefs = refs.filter(
@@ -269,7 +235,6 @@ function Editor({
     set: (s: string) => void,
     multiline = false,
     field = key,
-    inputRef?: (element: HTMLInputElement | null) => void,
   ) {
     return (
       <label className="grid min-w-0 gap-1">
@@ -286,7 +251,6 @@ function Editor({
           <Input
             aria-label={label(key)}
             {...invalid(field)}
-            ref={inputRef}
             className="h-8"
             value={value}
             onChange={(e) => set(e.target.value)}
@@ -296,32 +260,28 @@ function Editor({
       </label>
     );
   }
-  const httpLabels = new Map(
-    models
-      ?.filter(({ id }) => isInboxHttpModelId(id))
-      .map(({ id, label }) => [id, label]),
-  );
   const sessionModels = view.modelServiceIds.filter(
     (id) => !isInboxHttpModelId(id),
   );
   function model(key: 'modelServiceId' | 'executionModelServiceId') {
     const ids = key === 'modelServiceId' ? view.modelServiceIds : sessionModels;
-    return select(
-      key,
-      draft[key] ?? '',
-      ['', ...ids],
-      (id) => edit({ [key]: id || undefined }),
-      (id) =>
-        httpLabels.get(id) ||
-        id ||
-        label(key === 'modelServiceId' ? 'choose' : 'inherit'),
+    return (
+      <>
+        <InboxModelPicker
+          label={label(key)}
+          value={draft[key] ?? ''}
+          ids={ids}
+          models={models}
+          emptyLabel={label(key === 'modelServiceId' ? 'choose' : 'inherit')}
+          disabled={busy}
+          {...invalid(key)}
+          onChange={(id) => edit({ [key]: id || undefined })}
+        />
+        {error(key)}
+      </>
     );
   }
   const pools = draft.modelPools ?? [];
-  const effortChoices: readonly ('' | ReasoningEffort)[] = [
-    '',
-    ...REASONING_EFFORT_TIERS,
-  ];
   const errors = inboxSettingsErrors(draft, view, sessionModels);
   const valid = errors.size === 0;
   const errorPrefix = useId();
@@ -428,265 +388,14 @@ function Editor({
           </details>
         </details>
       </section>
-      <details open={!!view.settings.modelPools}>
-        <summary className="cursor-pointer" ref={registerFocus('poolsSummary')}>
-          {label('pools')} ({pools.length}){' '}
-          <span className="ms-1 rounded bg-muted px-1.5 py-0.5 text-muted-foreground">
-            {label('poolStatus')}
-          </span>
-        </summary>
-        <div className="mt-2 grid min-w-0 gap-2">
-          <p className="text-muted-foreground">{label('poolHint')}</p>
-          {pools.map((pool, i) => {
-            const { members } = pool;
-            const memberKeys = keys.members[i] ?? [];
-            const poolKey = keys.pools[i] ?? String(i);
-            const change = (patch: Partial<typeof pool>) =>
-              edit({ modelPools: replace(pools, i, { ...pool, ...patch }) });
-            return (
-              <fieldset className={panel} key={poolKey}>
-                <legend>
-                  {label('pool')} {i + 1}
-                </legend>
-                <div className={grid}>
-                  {text(
-                    'poolId',
-                    pool.id,
-                    (id) => change({ id }),
-                    false,
-                    `pool:${i}:poolId`,
-                    registerFocus(`pool:${poolKey}`),
-                  )}
-                  {text(
-                    'poolName',
-                    pool.name,
-                    (name) => change({ name }),
-                    false,
-                    `pool:${i}:poolName`,
-                  )}
-                  {select(
-                    'purpose',
-                    pool.purpose,
-                    Array.from(
-                      new Set(['maintenance', 'development', pool.purpose]),
-                    ),
-                    (purpose) => change({ purpose }),
-                    (v) =>
-                      v === 'maintenance' || v === 'development' ? label(v) : v,
-                    `pool:${i}:purpose`,
-                  )}
-                  {select(
-                    'costTier',
-                    pool.costTier,
-                    ['flash', 'high'] as const,
-                    (costTier) => change({ costTier }),
-                    (v) => v,
-                    `pool:${i}:costTier`,
-                  )}
-                </div>
-                {errors.has(`pool:${i}:enabled`) && (
-                  <div tabIndex={-1} {...invalid(`pool:${i}:enabled`)}>
-                    {error(`pool:${i}:enabled`)}
-                  </div>
-                )}
-                {members.map((member, j) => {
-                  const memberKey = memberKeys[j] ?? String(j);
-                  const update = (value: typeof member) =>
-                    change({ members: replace(members, j, value) });
-                  function move(to: number) {
-                    const next = [...members];
-                    next.splice(j, 1);
-                    next.splice(to, 0, member);
-                    const nextKeys = [...memberKeys];
-                    const [movedKey] = nextKeys.splice(j, 1);
-                    if (movedKey) nextKeys.splice(to, 0, movedKey);
-                    keys.members[i] = nextKeys;
-                    const direction =
-                      to === 0
-                        ? 'down'
-                        : to === members.length - 1
-                          ? 'up'
-                          : j < to
-                            ? 'down'
-                            : 'up';
-                    pendingFocus.current = [`${memberKey}:${direction}`];
-                    change({ members: next });
-                  }
-                  return (
-                    <fieldset key={memberKey} className={panel}>
-                      <legend>
-                        {label('member')} {j + 1}
-                      </legend>
-                      <div className={grid}>
-                        {select(
-                          'memberModel',
-                          member.modelServiceId,
-                          ['', ...sessionModels],
-                          (modelServiceId) =>
-                            update({ ...member, modelServiceId }),
-                          (v) => v || label('choose'),
-                          `pool:${i}:member:${j}`,
-                        )}
-                        {select(
-                          'effort',
-                          member.reasoningEffort ?? '',
-                          effortChoices,
-                          (reasoningEffort) =>
-                            update(
-                              reasoningEffort
-                                ? { ...member, reasoningEffort }
-                                : {
-                                    modelServiceId: member.modelServiceId,
-                                    enabled: member.enabled,
-                                  },
-                            ),
-                          (v) => v || label('defaultEffort'),
-                        )}
-                      </div>
-                      <div className={row}>
-                        {check(label('enabled'), member.enabled, (enabled) =>
-                          update({ ...member, enabled }),
-                        )}
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          ref={registerFocus(`${memberKey}:up`)}
-                          disabled={j === 0}
-                          onClick={() => move(j - 1)}
-                        >
-                          {label('up')}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          ref={registerFocus(`${memberKey}:down`)}
-                          disabled={j === members.length - 1}
-                          onClick={() => move(j + 1)}
-                        >
-                          {label('down')}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          onClick={() => {
-                            const nextMembers = members.filter(
-                              (_, k) => k !== j,
-                            );
-                            const nextKeys = [...memberKeys];
-                            nextKeys.splice(j, 1);
-                            keys.members[i] = nextKeys;
-                            const fallback = [
-                              `addMember:${poolKey}`,
-                              `pool:${poolKey}`,
-                            ];
-                            if (nextMembers.length) {
-                              const neighborIndex = Math.min(
-                                j,
-                                nextMembers.length - 1,
-                              );
-                              const neighborKey = nextKeys[neighborIndex];
-                              const direction =
-                                neighborIndex > 0
-                                  ? 'up'
-                                  : nextMembers.length > 1
-                                    ? 'down'
-                                    : undefined;
-                              pendingFocus.current = [
-                                ...(neighborKey && direction
-                                  ? [`${neighborKey}:${direction}`]
-                                  : []),
-                                ...fallback,
-                                ...(neighborKey
-                                  ? [`${neighborKey}:up`, `${neighborKey}:down`]
-                                  : []),
-                              ];
-                            } else {
-                              pendingFocus.current = fallback;
-                            }
-                            change({ members: nextMembers });
-                          }}
-                        >
-                          {label('remove')}
-                        </Button>
-                      </div>
-                    </fieldset>
-                  );
-                })}
-                <div className={row}>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    ref={registerFocus(`addMember:${poolKey}`)}
-                    disabled={!sessionModels.length}
-                    onClick={() => {
-                      keys.members[i] = [...memberKeys, newRowKey()];
-                      change({
-                        members: [
-                          ...members,
-                          { modelServiceId: '', enabled: true },
-                        ],
-                      });
-                    }}
-                  >
-                    {label('addMember')}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      keys.pools.splice(i, 1);
-                      keys.members.splice(i, 1);
-                      const nextPools = pools.filter((_, k) => k !== i);
-                      pendingFocus.current = nextPools.length
-                        ? [
-                            `pool:${
-                              keys.pools[Math.min(i, nextPools.length - 1)]
-                            }`,
-                            'addPool',
-                          ]
-                        : ['addPool', 'poolsSummary'];
-                      edit({ modelPools: nextPools });
-                    }}
-                  >
-                    {label('removePool')}
-                  </Button>
-                </div>
-              </fieldset>
-            );
-          })}
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            ref={registerFocus('addPool')}
-            disabled={!sessionModels.length}
-            onClick={() => {
-              keys.pools.push(newRowKey());
-              keys.members.push([newRowKey()]);
-              edit({
-                modelPools: [
-                  ...pools,
-                  {
-                    id: '',
-                    name: '',
-                    purpose: 'maintenance',
-                    costTier: 'flash',
-                    members: [{ modelServiceId: '', enabled: true }],
-                  },
-                ],
-              });
-            }}
-          >
-            {label('addPool')}
-          </Button>
-          {!sessionModels.length && <p>{label('noModels')}</p>}
-        </div>
-      </details>
+      <InboxModelPools
+        pools={pools}
+        sessionModels={sessionModels}
+        models={models}
+        busy={busy}
+        errors={errors}
+        onChange={(modelPools) => edit({ modelPools })}
+      />
     </>
   );
   const projectPanel = (
@@ -1112,7 +821,6 @@ function Editor({
               size="sm"
               variant="ghost"
               onClick={() => {
-                rowKeysRef.current = null;
                 setDraft(saved);
                 onEdit();
               }}

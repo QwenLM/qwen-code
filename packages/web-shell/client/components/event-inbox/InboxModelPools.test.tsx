@@ -158,7 +158,8 @@ describe('InboxModelPools', () => {
     const added = screen.getByRole('group', { name: 'Member 3' });
     const model = within(added).getByLabelText('Member model');
     expect(document.activeElement).toBe(model);
-    change(model, 'c');
+    fireEvent.click(model);
+    fireEvent.click(screen.getByRole('option', { name: 'c' }));
     const up = within(added).getByText('Move up');
     fireEvent.click(up);
     expect(document.activeElement).toBe(up);
@@ -208,9 +209,15 @@ describe('InboxModelPools', () => {
     open(cards()[0]);
     for (const name of ['Add pool', 'Add member', 'Duplicate pool'])
       expect(screen.getByText(name).hasAttribute('disabled')).toBe(true);
-    expect(screen.getByText('a — Unavailable').hasAttribute('disabled')).toBe(
-      true,
-    );
+    const picker = screen.getAllByLabelText('Member model')[0];
+    expect(picker.textContent).toBe('a — Unavailable');
+    fireEvent.click(picker);
+    expect(
+      within(screen.getByRole('listbox'))
+        .getAllByRole('option')
+        .map((item) => item.textContent),
+    ).toEqual(['Not selected']);
+    fireEvent.click(picker);
     click('Remove pool');
     expect(document.activeElement).toBe(screen.getByRole('heading'));
   });
