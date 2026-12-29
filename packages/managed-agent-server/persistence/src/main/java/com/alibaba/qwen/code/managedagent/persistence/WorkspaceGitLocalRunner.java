@@ -29,7 +29,7 @@ public final class WorkspaceGitLocalRunner implements WorkspaceGitMutations.Runn
     private static final String INDEX = "gitIndex";
     private static final String PLAN = "gitPlan";
     private static final String REFS = "gitRefs";
-    public static final List<String> REF_WRITES = List.of("createBranch", "addRemote", "setRemote", "removeRemote");
+    static final List<String> REF_WRITES = List.of("createBranch", "addRemote", "setRemote", "removeRemote");
     private final WorkspaceGitWitness supervisor;
     private final StorageIdentityReader identities;
     private final ThreadLocal<Claim> active = new ThreadLocal<>();
@@ -99,7 +99,7 @@ public final class WorkspaceGitLocalRunner implements WorkspaceGitMutations.Runn
         return Map.of("operation", operation, "data", success(answer, operation));
     }
 
-    public static void requireCapabilities(byte[] bytes, boolean refs) {
+    static void requireCapabilities(byte[] bytes, boolean refs) {
         var help = parse(bytes, 65536);
         var capabilities = object(help.get("capabilities"));
         require(Integer.valueOf(1).equals(help.get("protocolVersion"))
