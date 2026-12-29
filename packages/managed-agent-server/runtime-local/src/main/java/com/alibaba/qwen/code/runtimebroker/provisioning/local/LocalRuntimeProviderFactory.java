@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.local;
 
+import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitSupervisor;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
@@ -22,8 +23,35 @@ import java.util.List;
 import java.util.stream.Stream;
 import java.util.Set;
 
-public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory {
+public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory, LocalGitSupervisor.Factory {
     private static final String CGROUP_ROOT = "cgroup-root";
+
+    @Override
+    public LocalGitSupervisor createGitSupervisor(ManagedAgentSettings settings) throws IOException {
+        requireGitIsolation(settings);
+        var broker = settings.getRuntimeBroker();
+        return new LinuxGitSupervisor(Path.of(broker.getProviderOptions().get(CGROUP_ROOT)), Path.of(broker.privateRootfs()));
+    }
+
+    void requireGitIsolation(ManagedAgentSettings settings) throws IOException {
+        validate(settings);
+        var broker = settings.getRuntimeBroker();
+        if (!broker.isEnabled() || !kinds().contains(broker.getProvisioner()) || broker.privateRootfs() == null
+                || !settings.getHarness().isWorkspaceFilesEnabled()
+                || StringUtils.isBlank(broker.getWorkspaceCreationRoot())
+                || broker.isPhysicalWorkerPoolEnabled() || broker.isExternalWorkspaceCompanionEnabled()
+                || broker.isLocalDirectoryImportEnabled()
+                || !broker.getWorkspaceMounts().isEmpty() || broker.getSsh().isEnabled()) {
+            throw new IOException("Git requires an exclusive private local Runtime.");
+        }
+        Path image = Path.of(broker.privateRootfs());
+        Path root = Path.of(broker.getWorkspaceCreationRoot());
+        RuntimeStateFiles.validateDirectory(root);
+        if (root.startsWith(image) || image.startsWith(root)) {
+            throw new IOException("Git image and Workspace creation root must be separate.");
+        }
+    }
+
     @Override
     public Set<String> kinds() {
         return Set.of(LocalProcessRuntimeProvisioner.KIND);
