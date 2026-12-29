@@ -120,12 +120,12 @@ jobs:
         if: "${{ runner.environment == 'self-hosted' }}"
         run: |-
           set -uo pipefail
-          for stale_qwen in "$GITHUB_WORKSPACE/.qwen" "$GITHUB_WORKSPACE/.qwen.root-orig" "$GITHUB_WORKSPACE/trusted-ci-classifier"; do
+          for stale_qwen in "$GITHUB_WORKSPACE/.qwen" "$GITHUB_WORKSPACE/.qwen.root-orig" "$GITHUB_WORKSPACE/trusted-ci-classifier" "$GITHUB_WORKSPACE/packages/managed-agent-server/verification/target"; do
             if [ ! -e "$stale_qwen" ] && [ ! -L "$stale_qwen" ]; then
               continue
             fi
             if [ -d "$stale_qwen" ] && [ ! -L "$stale_qwen" ]; then
-              chmod -R u+w "$stale_qwen" 2>/dev/null || true
+              chmod -R u+rwX "$stale_qwen" 2>/dev/null || true
             fi
             # A foreign-owned directory cannot always be renamed to a
             # different parent: updating its .. entry can fail even when the
@@ -700,12 +700,12 @@ jobs:
         if: "${{ runner.environment == 'self-hosted' }}"
         run: |-
           set -uo pipefail
-          for stale_qwen in "$GITHUB_WORKSPACE/.qwen" "$GITHUB_WORKSPACE/.qwen.root-orig" "$GITHUB_WORKSPACE/trusted-ci-classifier"; do
+          for stale_qwen in "$GITHUB_WORKSPACE/.qwen" "$GITHUB_WORKSPACE/.qwen.root-orig" "$GITHUB_WORKSPACE/trusted-ci-classifier" "$GITHUB_WORKSPACE/packages/managed-agent-server/verification/target"; do
             if [ ! -e "$stale_qwen" ] && [ ! -L "$stale_qwen" ]; then
               continue
             fi
             if [ -d "$stale_qwen" ] && [ ! -L "$stale_qwen" ]; then
-              chmod -R u+w "$stale_qwen" 2>/dev/null || true
+              chmod -R u+rwX "$stale_qwen" 2>/dev/null || true
             fi
             # A foreign-owned directory cannot always be renamed to a
             # different parent: updating its .. entry can fail even when the
@@ -837,12 +837,12 @@ jobs:
         if: "${{ runner.environment == 'self-hosted' }}"
         run: |-
           set -uo pipefail
-          for stale_qwen in "$GITHUB_WORKSPACE/.qwen" "$GITHUB_WORKSPACE/.qwen.root-orig" "$GITHUB_WORKSPACE/trusted-ci-classifier"; do
+          for stale_qwen in "$GITHUB_WORKSPACE/.qwen" "$GITHUB_WORKSPACE/.qwen.root-orig" "$GITHUB_WORKSPACE/trusted-ci-classifier" "$GITHUB_WORKSPACE/packages/managed-agent-server/verification/target"; do
             if [ ! -e "$stale_qwen" ] && [ ! -L "$stale_qwen" ]; then
               continue
             fi
             if [ -d "$stale_qwen" ] && [ ! -L "$stale_qwen" ]; then
-              chmod -R u+w "$stale_qwen" 2>/dev/null || true
+              chmod -R u+rwX "$stale_qwen" 2>/dev/null || true
             fi
             # A foreign-owned directory cannot always be renamed to a
             # different parent: updating its .. entry can fail even when the
@@ -2593,12 +2593,12 @@ jobs:
         if: "${{ runner.environment == 'self-hosted' }}"
         run: |-
           set -uo pipefail
-          for stale_qwen in "$GITHUB_WORKSPACE/.qwen" "$GITHUB_WORKSPACE/.qwen.root-orig" "$GITHUB_WORKSPACE/trusted-ci-classifier"; do
+          for stale_qwen in "$GITHUB_WORKSPACE/.qwen" "$GITHUB_WORKSPACE/.qwen.root-orig" "$GITHUB_WORKSPACE/trusted-ci-classifier" "$GITHUB_WORKSPACE/packages/managed-agent-server/verification/target"; do
             if [ ! -e "$stale_qwen" ] && [ ! -L "$stale_qwen" ]; then
               continue
             fi
             if [ -d "$stale_qwen" ] && [ ! -L "$stale_qwen" ]; then
-              chmod -R u+w "$stale_qwen" 2>/dev/null || true
+              chmod -R u+rwX "$stale_qwen" 2>/dev/null || true
             fi
             # A foreign-owned directory cannot always be renamed to a
             # different parent: updating its .. entry can fail even when the
@@ -2847,12 +2847,12 @@ jobs:
         if: "${{ runner.environment == 'self-hosted' }}"
         run: |-
           set -uo pipefail
-          for stale_qwen in "$GITHUB_WORKSPACE/.qwen" "$GITHUB_WORKSPACE/.qwen.root-orig" "$GITHUB_WORKSPACE/trusted-ci-classifier"; do
+          for stale_qwen in "$GITHUB_WORKSPACE/.qwen" "$GITHUB_WORKSPACE/.qwen.root-orig" "$GITHUB_WORKSPACE/trusted-ci-classifier" "$GITHUB_WORKSPACE/packages/managed-agent-server/verification/target"; do
             if [ ! -e "$stale_qwen" ] && [ ! -L "$stale_qwen" ]; then
               continue
             fi
             if [ -d "$stale_qwen" ] && [ ! -L "$stale_qwen" ]; then
-              chmod -R u+w "$stale_qwen" 2>/dev/null || true
+              chmod -R u+rwX "$stale_qwen" 2>/dev/null || true
             fi
             # A foreign-owned directory cannot always be renamed to a
             # different parent: updating its .. entry can fail even when the

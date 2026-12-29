@@ -220,7 +220,13 @@ function builtPaths(dirs = []) {
     { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
   )
     .split('\0')
-    .filter((path) => path && !/(^|\/)node_modules\/$/.test(path));
+    .filter(
+      (path) =>
+        path &&
+        !/(^|\/)node_modules\/$/.test(path) &&
+        // Java test targets can carry undeletable fixtures; shards rebuild them.
+        !/(^|\/)target\/$/.test(path),
+    );
 }
 
 const run = (command, env = process.env) => {

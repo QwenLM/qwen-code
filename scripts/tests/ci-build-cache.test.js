@@ -768,9 +768,20 @@ describe('ci-build-cache CLI', () => {
     }
   });
 
-  it('packs the built tree without node_modules', () => {
+  it('packs the built tree without node_modules or target', () => {
     const fixture = makeFixture();
     try {
+      writeFileSync(
+        join(fixture.repo, '.gitignore'),
+        'dist/\nnode_modules/\ntarget/\n',
+      );
+      mkdirSync(join(fixture.repo, 'packages/a/target/debug'), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(fixture.repo, 'packages/a/target/debug/leftover'),
+        'fixture',
+      );
       const cache = join(fixture.repo, '.cache');
       fixture.run('pack', cache);
       expect(existsSync(join(cache, 'hashes.json'))).toBe(true);
@@ -784,6 +795,9 @@ describe('ci-build-cache CLI', () => {
       // workspace: if it stops matching, the cache entry carries every
       // node_modules tree and the incremental build deletes one it still needs.
       expect(listed.some((path) => path.startsWith('node_modules'))).toBe(
+        false,
+      );
+      expect(listed.some((path) => path.startsWith('packages/a/target'))).toBe(
         false,
       );
     } finally {
