@@ -113,7 +113,11 @@ export async function runFleet(
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
       const disk = await manager.storageReport?.();
       if (disk && cleanupFailed) disk.risk = 'cleanup';
-      const blocked = disk && !['none', 'unknown'].includes(disk.risk);
+      const quotaUnavailable = disk?.risk === 'quota';
+      const blocked =
+        disk &&
+        !['none', 'unknown'].includes(disk.risk) &&
+        !(quotaUnavailable && storage.blocked !== 'quota');
       if (blocked) drain();
       const reported = state;
       let enabled = false;
@@ -216,7 +220,11 @@ export async function runFleet(
         }
       }
       if (!enabled || deadline.aborted || blocked || storage.blocked) drain();
-      else if (reported === 'stopped' && state === 'stopped') {
+      else if (
+        reported === 'stopped' &&
+        state === 'stopped' &&
+        !quotaUnavailable
+      ) {
         state = 'running';
         completion = manager
           .start()

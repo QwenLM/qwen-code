@@ -419,8 +419,9 @@ Optional local policy example: `"storage": {"mode":"soft","bytes":32212254720,"i
 Omit `storage` for observation only. Limits are positive integers per writable
 layer. `soft` is sampled, not isolation. `hard` requires overlay2/XFS and passes
 `--storage-opt size=<bytes>` at create, checking Docker's recorded value before
-start. Capability probe failures reject that provisioning attempt without
-latching quota; create or readback failures latch quota and never fall back.
+start. Capability probe failures reject new starts and replenishment without draining
+already-running quota-verified slots or latching quota; create or readback
+failures latch quota and stop the pool, never falling back.
 Configuration readback is not a write-to-exhaustion test. Inodes are always a
 soft budget. Neither policy covers logs or volumes.
 Both new options require `fleet.mjs`; standalone and SSH managers reject them.

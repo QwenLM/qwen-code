@@ -266,6 +266,112 @@ test('a transient hard capability probe failure rejects without latching quota',
   );
 });
 
+test('fleet keeps running slots through a transient hard capability probe failure', async (t) => {
+  const f = await managerFixture(t);
+  const worker = {
+    version: 1,
+    nodeId: 'node',
+    serverUrl: 'https://fixture.invalid',
+    deviceToken: 'fake',
+  };
+  const shutdown = new AbortController();
+  const reports = [];
+  const done = Promise.withResolvers();
+  let risk = 'none';
+  let starts = 0;
+  let stops = 0;
+  let stopsAtSecond = -1;
+  await runFleet(
+    { ...f.config, slots: 1, storage: { mode: 'hard', bytes: 1048576 } },
+    worker,
+    shutdown.signal,
+    {
+      makeManager() {
+        return {
+          storageReport: () => ({
+            mode: 'hard',
+            quota: risk === 'none' ? 'configured' : 'unknown',
+            risk,
+            driver: 'overlay2',
+            filesystem: 'xfs',
+            freeBytes: 4096,
+          }),
+          async start(options) {
+            if (options?.cleanupOnly) return;
+            starts += 1;
+            await done.promise;
+          },
+          stop() {
+            stops += 1;
+            done.resolve();
+          },
+        };
+      },
+      async request(_url, options) {
+        const report = JSON.parse(options.body);
+        reports.push(report);
+        if (reports.length === 1) risk = 'quota';
+        if (reports.length === 2) stopsAtSecond = stops;
+        if (reports.length === 4) shutdown.abort();
+        return Response.json({ enabled: true });
+      },
+      async wait() {
+        await new Promise((resolve) => setImmediate(resolve));
+      },
+    },
+  );
+  assert.equal(reports[1].runner.state, 'running');
+  assert.equal(reports[1].resources.storage.risk, 'quota');
+  assert.equal(stopsAtSecond, 0);
+  assert.equal(starts, 1);
+});
+
+test('fleet does not start from stopped when hard capability is unavailable', async (t) => {
+  const f = await managerFixture(t);
+  const worker = {
+    version: 1,
+    nodeId: 'node',
+    serverUrl: 'https://fixture.invalid',
+    deviceToken: 'fake',
+  };
+  const shutdown = new AbortController();
+  const reports = [];
+  let starts = 0;
+  await runFleet(
+    { ...f.config, slots: 1, storage: { mode: 'hard', bytes: 1048576 } },
+    worker,
+    shutdown.signal,
+    {
+      makeManager() {
+        return {
+          storageReport: () => ({
+            mode: 'hard',
+            quota: 'unknown',
+            risk: 'quota',
+            driver: 'overlay2',
+            filesystem: 'xfs',
+            freeBytes: 4096,
+          }),
+          async start(options) {
+            if (!options?.cleanupOnly) starts += 1;
+          },
+          stop() {},
+        };
+      },
+      async request(_url, options) {
+        reports.push(JSON.parse(options.body));
+        if (reports.length === 3) shutdown.abort();
+        return Response.json({ enabled: true });
+      },
+      async wait() {
+        await new Promise((resolve) => setImmediate(resolve));
+      },
+    },
+  );
+  assert.equal(starts, 0);
+  assert.ok(reports.every((report) => report.runner.state === 'stopped'));
+});
+
 test('a valid prior sample survives a slow replacement scan and expires only past its new deadline', async (t) => {
   const f = await fixture(t, 'soft');
   let storageTime = 1000;
