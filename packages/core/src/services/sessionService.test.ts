@@ -342,6 +342,7 @@ describe('SessionService', () => {
   let readdirPromiseSpy: MockInstance<typeof fs.promises.readdir>;
   let statSyncSpy: MockInstance<typeof fs.statSync>;
   let statPromiseSpy: MockInstance<typeof fs.promises.stat>;
+  let accessSpy: MockInstance<typeof fs.promises.access>;
   let unlinkSyncSpy: MockInstance<typeof fs.unlinkSync>;
   let existsSyncSpy: MockInstance<typeof fs.existsSync>;
   let lstatSyncSpy: MockInstance<typeof fs.lstatSync>;
@@ -382,14 +383,26 @@ describe('SessionService', () => {
           isFile: () => true,
         }) as fs.Stats,
     );
+    const chatsDirs = new Set([
+      sessionService.getChatsDirForArchiveState('active'),
+      sessionService.getChatsDirForArchiveState('archived'),
+    ]);
+    const access = fs.promises.access;
+    accessSpy = vi
+      .spyOn(fs.promises, 'access')
+      .mockImplementation(async (target, mode) => {
+        if (!chatsDirs.has(String(target))) return access(target, mode);
+      });
     statPromiseSpy = vi
       .spyOn(fs.promises, 'stat')
-      .mockImplementation(async () =>
-        Promise.resolve({
+      .mockImplementation(async (target) => {
+        const directory = chatsDirs.has(String(target));
+        return {
           mtimeMs: Date.now(),
-          isFile: () => true,
-        } as fs.Stats),
-      );
+          isFile: () => !directory,
+          isDirectory: () => directory,
+        } as fs.Stats;
+      });
     unlinkSyncSpy = vi
       .spyOn(fs, 'unlinkSync')
       .mockImplementation(() => undefined);
@@ -710,6 +723,7 @@ describe('SessionService', () => {
         readdirPromiseSpy,
         statSyncSpy,
         statPromiseSpy,
+        accessSpy,
         unlinkSyncSpy,
         rmSyncSpy,
         ...(mode ? [renameSyncSpy] : []),
