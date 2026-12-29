@@ -48,7 +48,7 @@ import static org.mockito.Mockito.when;
 class DeploymentDispatchEvidenceTest {
     @ParameterizedTest
     @CsvSource({"2,valid", "3,valid", "4,valid", "2,lost", "2,withdraw", "3,withdraw", "4,withdraw",
-            "2,validity", "3,revocation", "4,scope"})
+            "2,validity", "3,revocation", "4,scope", "2,expiredLease"})
     void handoffAfterAuthorization(int protocol, String scenario) {
         var source = LocalProcessV2AcknowledgementTest.newH2("handoff");
         ManagedSchema.initialize(source);
@@ -101,6 +101,15 @@ class DeploymentDispatchEvidenceTest {
                 case "scope" -> evidence.replace(2, new Snapshot(
                         new Scope("provider", "other", "build", "policy", "trust"), end, end));
                 case "withdraw" -> evidence.replace(2, null);
+                case "expiredLease" -> {
+                    // No other Broker has claimed the row. The local clock still sees a live lease.
+                    try (var connection = source.getConnection();
+                            var expire = connection.prepareStatement(
+                                    "UPDATE ma_tool_execution SET dispatch_lease_until = 1 WHERE execution_state = 'EXECUTING'")) {
+                        assertEquals(1, expire.executeUpdate());
+                    }
+                    when(clock.instant()).thenReturn(Instant.EPOCH);
+                }
                 default -> { }
             }
             return true;
@@ -135,6 +144,9 @@ class DeploymentDispatchEvidenceTest {
                     case 4 -> verify(transport).executeV4(any(), any(), any(), any(), any());
                     default -> throw new AssertionError();
                 }
+            } else if (scenario.equals("expiredLease")) {
+                verifyNoInteractions(transport);
+                assertEquals(ToolExecutionRecord.State.UNKNOWN, executions.findByExecutionCallId("exec").getState());
             } else {
                 verifyNoInteractions(transport);
                 var settled = executions.findByExecutionCallId("exec");
