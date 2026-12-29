@@ -275,10 +275,6 @@ export function deriveSessionStacks(
     }
     for (const pr of session.prs ?? []) {
       if (pr.source === 'review') continue;
-      if (isDelivery(pr)) {
-        const key = dependencyKey(session, pr);
-        if (key) index(prOwners, key, session.sessionId);
-      }
       if (!isBranchName(pr.headRefName)) continue;
       const repo = prRepoKey(pr.url);
       if (repo === undefined) continue;
@@ -287,6 +283,13 @@ export function deriveSessionStacks(
         `${repo}\u0000${shortBranchName(pr.headRefName)}`,
         session.sessionId,
       );
+    }
+  }
+  for (const session of sessions) {
+    for (const pr of session.prs ?? []) {
+      if (!isDelivery(pr)) continue;
+      const key = dependencyKey(session, pr);
+      if (key) index(prOwners, key, session.sessionId);
     }
   }
 
