@@ -4018,7 +4018,7 @@ export interface components {
         /** @description state_changed, output or artifact. The set is open: a later minor version may add types and optional fields. Clients ignore unknown optional fields and unknown types, while still checkpointing event cursors; strict validation against an older minor response schema is not supported. Existing fields forbidden for a known type cannot be repurposed on that type. */
         TaskEventType: string;
         /** @enum {string} */
-        TaskKind: "child_agent" | "workflow" | "background_shell" | "monitor" | "automation_run" | "channel_delivery";
+        TaskKind: "child_agent" | "workflow" | "background_shell" | "monitor" | "automation_run" | "channel_delivery" | "session_delegation";
         /**
          * @description Redacted state of the Runtime that hosts the task, without binding identity or generation.
          * @enum {string}
@@ -5586,7 +5586,16 @@ export interface components {
              * @enum {string}
              */
             approvalMode?: "default" | "auto-edit" | "yolo";
-        } & (unknown & unknown & unknown & unknown & unknown);
+            /** @description The Workspace that a session_delegation task sends its work to: present for every such task, and absent for every other kind. */
+            targetWorkspaceId?: string;
+            /**
+             * Format: uuid
+             * @description The Session in the target Workspace that runs a session_delegation task: present once the run's committed record names it, together with the target Turn. It is an ordinary Session there and not a child of this one, so reading it needs access to that Workspace.
+             */
+            targetSessionId?: string;
+            /** @description The Turn in the target Session whose result this task returns: present exactly when the target Session is. */
+            targetTurnId?: string;
+        } & (unknown & unknown & unknown & unknown & unknown & unknown);
         WebShellTaskCancelRequest: {
             /** @description Trace correlation only; excluded from the request digest, so a retry with another requestId still replays. A header-safe value (1 to 128 visible ASCII characters) is echoed as X-Request-Id; any other value is replaced by a server-chosen id. */
             requestId?: string | null;

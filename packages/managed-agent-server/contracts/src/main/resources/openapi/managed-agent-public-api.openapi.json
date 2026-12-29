@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.185.1",
+    "version": "1.186.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [{ "url": "/" }],
@@ -16555,6 +16555,23 @@
             "type": "string",
             "enum": ["default", "auto-edit", "yolo"],
             "description": "The actual immutable approval mode of this public child Session."
+          },
+          "target_workspace_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "The Workspace that a session_delegation task sends its work to: present for every such task, and absent for every other kind."
+          },
+          "target_session_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The Session in the target Workspace that runs a session_delegation task: present once the run's committed record names it, together with the target Turn. It is an ordinary Session there and not a child of this one, so reading it needs access to that Workspace."
+          },
+          "target_turn_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "The Turn in the target Session whose result this task returns: present exactly when the target Session is."
           }
         },
         "x-qwen-implementation-status": "partial",
@@ -16641,6 +16658,30 @@
             "else": {
               "not": {
                 "required": ["child_session_id"]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": { "const": "session_delegation" }
+              },
+              "required": ["kind"]
+            },
+            "then": {
+              "required": ["target_workspace_id"],
+              "dependentRequired": {
+                "target_session_id": ["target_turn_id"],
+                "target_turn_id": ["target_session_id"]
+              }
+            },
+            "else": {
+              "not": {
+                "anyOf": [
+                  { "required": ["target_workspace_id"] },
+                  { "required": ["target_session_id"] },
+                  { "required": ["target_turn_id"] }
+                ]
               }
             }
           }
@@ -17718,7 +17759,8 @@
           "background_shell",
           "monitor",
           "automation_run",
-          "channel_delivery"
+          "channel_delivery",
+          "session_delegation"
         ],
         "x-qwen-implementation-status": "partial"
       },
@@ -21824,6 +21866,23 @@
             "type": "string",
             "enum": ["default", "auto-edit", "yolo"],
             "description": "The actual immutable approval mode of this public child Session."
+          },
+          "targetWorkspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "The Workspace that a session_delegation task sends its work to: present for every such task, and absent for every other kind."
+          },
+          "targetSessionId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The Session in the target Workspace that runs a session_delegation task: present once the run's committed record names it, together with the target Turn. It is an ordinary Session there and not a child of this one, so reading it needs access to that Workspace."
+          },
+          "targetTurnId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "The Turn in the target Session whose result this task returns: present exactly when the target Session is."
           }
         },
         "x-qwen-implementation-status": "partial",
@@ -21910,6 +21969,30 @@
             "else": {
               "not": {
                 "required": ["childSessionId"]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": { "const": "session_delegation" }
+              },
+              "required": ["kind"]
+            },
+            "then": {
+              "required": ["targetWorkspaceId"],
+              "dependentRequired": {
+                "targetSessionId": ["targetTurnId"],
+                "targetTurnId": ["targetSessionId"]
+              }
+            },
+            "else": {
+              "not": {
+                "anyOf": [
+                  { "required": ["targetWorkspaceId"] },
+                  { "required": ["targetSessionId"] },
+                  { "required": ["targetTurnId"] }
+                ]
               }
             }
           }
