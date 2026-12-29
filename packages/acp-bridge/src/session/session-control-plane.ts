@@ -467,6 +467,10 @@ import {
 } from '../bridgeClient.js';
 import { GenerationStreamQueue } from './generation-stream.js';
 import {
+  PromptDispatchWaiter,
+  canSkipSuppressedSpawnRpc as skipRpc,
+} from './prompt-dispatch-waiter.js';
+import {
   CANCEL_VOTE_SENTINEL,
   createNoOpPermissionAuditPublisher,
   MultiClientPermissionMediator,
@@ -4899,6 +4903,7 @@ export function createSessionControlPlane(
   // simultaneous calls don't collide while still being awaitable from
   // `shutdown()`.
   const inFlightSpawns = new Map<string, Promise<BridgeSession>>();
+  const promptDispatchWaiter = new PromptDispatchWaiter();
   const registeredInFlightSpawns = new Set<string>();
   let unboundSessionSpawns = 0;
   const abandonedNewSessionSettlements = new Set<Promise<void>>();
@@ -5361,6 +5366,7 @@ export function createSessionControlPlane(
         });
       },
       opts.resolveSessionAccess,
+      promptDispatchWaiter.bindChannel((s) => byId.get(s)?.channel === channel),
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -5917,6 +5923,7 @@ export function createSessionControlPlane(
       automaticMemory,
       persistReasoningPreference,
     } = worktreeInit ?? {};
+    const suppressStartup = worktreeInit?.suppressStartupEvents === true;
     // Get-or-create the daemon's single channel, then call
     // `connection.newSession()` on it. Sessions share the child's
     // process / OAuth / file-cache / hierarchy-memory parse.
@@ -5975,6 +5982,7 @@ export function createSessionControlPlane(
       ci.client.markSessionRegistrationInFlight(requestedSessionId);
     }
     let sessionRegistered = false;
+    let keepSuppressed = false;
     let sessionRemovedDuringInitialization = false;
     let emptyFailureTeardownStarted = false;
     let initializedSessionId: string | undefined;
@@ -6226,6 +6234,7 @@ export function createSessionControlPlane(
         undefined,
         {
           freshZeroTurn: true,
+          suppressEvents: suppressStartup,
           effectiveCwd: harness.extractAppliedInitialCwd(
             newSessionResp,
             initialCwd,
@@ -6359,15 +6368,23 @@ export function createSessionControlPlane(
       // silent fallback to the agent default model.
       let modelApplied: boolean | undefined;
       if (modelServiceId) {
-        modelApplied = await applyModelServiceId(
+        modelApplied = skipRpc.model(
+          suppressStartup,
           entry,
+          newSessionResp,
           modelServiceId,
-          initTimeoutMs,
-          clientId,
-        ).then(
-          () => true,
-          () => false,
-        );
+        )
+          ? true
+          : await applyModelServiceId(
+              entry,
+              modelServiceId,
+              initTimeoutMs,
+              clientId,
+              suppressStartup,
+            ).then(
+              () => true,
+              () => false,
+            );
       }
 
       const closeAfterInitFailure = async (reason: string) => {
@@ -6410,7 +6427,10 @@ export function createSessionControlPlane(
         }
       }
 
-      if (approvalMode) {
+      if (
+        approvalMode &&
+        !skipRpc.approval(suppressStartup, planMode, entry, approvalMode)
+      ) {
         try {
           const applied = await applyApprovalMode(
             entry,
@@ -6418,6 +6438,7 @@ export function createSessionControlPlane(
             false,
             clientId,
             planMode,
+            suppressStartup,
           );
           assertStartupPlanModeApplied(planMode, approvalMode, applied, entry);
         } catch (err) {
@@ -6445,6 +6466,7 @@ export function createSessionControlPlane(
       // fatal initialization has succeeded, otherwise a concurrent attach
       // can join a session that the failing initializer is about to close.
       if (effectiveScope === 'single' && !defaultEntry) defaultEntry = entry;
+      keepSuppressed = suppressStartup;
 
       return {
         sessionId: entry.sessionId,
@@ -6475,6 +6497,8 @@ export function createSessionControlPlane(
         ...(entry.baseCommit ? { baseCommit: entry.baseCommit } : {}),
       };
     } finally {
+      if (suppressStartup && !keepSuppressed && initializedSessionId)
+        byId.get(initializedSessionId)?.events.setPublishSuppressed(false);
       if (requestedSessionId !== undefined) {
         ci.client.clearSessionRegistrationInFlight(requestedSessionId);
         if (
@@ -6538,6 +6562,7 @@ export function createSessionControlPlane(
     modelId: string,
     timeoutMs: number,
     originatorClientId?: string,
+    suppressEvents = false,
   ): Promise<void> {
     const conn = entry.connection as unknown as {
       unstable_setSessionModel(p: {
@@ -6585,6 +6610,7 @@ export function createSessionControlPlane(
         );
         publishModelSwitched(entry, modelId, originatorClientId);
         if (
+          !suppressEvents &&
           persistDefault &&
           !isReservedStandaloneSessionSourceType(entry.sourceType)
         ) {
@@ -6616,9 +6642,9 @@ export function createSessionControlPlane(
       } finally {
         statusCache.invalidate(entry.events, 'context');
         entry.modelRoundtripInFlight = false;
-        if (succeeded) {
+        if (succeeded && !suppressEvents) {
           void reconcileAfterRoundtrip(entry, 'model');
-        } else {
+        } else if (!succeeded) {
           writeStderrLine(
             `[reconcile] session=${entry.sessionId} target=model action=skipped reason=roundtrip_failed`,
           );
@@ -6640,6 +6666,7 @@ export function createSessionControlPlane(
     persist: boolean,
     originatorClientId?: string,
     planMode?: boolean,
+    suppressEvents = false,
   ): Promise<{
     sessionId: string;
     mode: ApprovalMode;
@@ -6763,9 +6790,11 @@ export function createSessionControlPlane(
       } finally {
         statusCache.invalidate(entry.events, 'context');
         entry.approvalModeRoundtripInFlight = false;
-        if (succeeded) void reconcileAfterRoundtrip(entry, 'approvalMode');
-        else
+        if (succeeded && !suppressEvents) {
+          void reconcileAfterRoundtrip(entry, 'approvalMode');
+        } else if (!succeeded) {
           approvalModeGuards.recordFailure(entry.sessionId, cause, modeRequest);
+        }
       }
     });
     entry.approvalModeQueue = approvalWork.then(
@@ -7761,8 +7790,10 @@ export function createSessionControlPlane(
       branch?: BridgeSpawnRequest['branch'];
       baseCommit?: string;
       freshZeroTurn?: boolean;
+      suppressEvents?: boolean;
     } = {},
   ): SessionEntry => {
+    if (options.suppressEvents) events.setPublishSuppressed(true);
     const childSnapshot = ci.harness.activeWork?.snapshot;
     const reportedChildHolds = childSnapshot?.sessions.get(sessionId);
     const createdAt = new Date().toISOString();
@@ -10342,6 +10373,7 @@ export function createSessionControlPlane(
         approvalModeGuards.recordTermination(sessionId);
       throw new SessionNotFoundError(sessionId);
     }
+    entry.events.setPublishSuppressed(false);
     if (entry.closing && !(forDeletion && entry.deleteCloseUnconfirmed)) {
       throw new SessionNotFoundError(
         sessionId,
@@ -12206,6 +12238,7 @@ export function createSessionControlPlane(
       }
       entry.pendingPromptCount += 1;
       entry.hasAdmittedPrompt = true;
+      entry.events.setPublishSuppressed(false);
       let promptSlotReleased = false;
       const releasePromptSlot = () => {
         if (promptSlotReleased) return;
@@ -12986,6 +13019,7 @@ export function createSessionControlPlane(
       );
       result
         .finally(() => {
+          promptDispatchWaiter.recordSettled(sessionId, pendingEntry.promptId);
           signal?.removeEventListener('abort', onCallerAbort);
           dispatchSignal?.removeEventListener('abort', onQueuedDispatchAbort);
           if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
@@ -13289,6 +13323,9 @@ export function createSessionControlPlane(
         !!e && !e.hasAdmittedPrompt && !e.goalTurnActive && !e.backgroundTurn
       );
     },
+
+    waitForPromptLlmDispatch: (s, p, t, sig) =>
+      promptDispatchWaiter.waitForDispatch(s, p, t, sig),
 
     getSessionCurrentCwd(sessionId) {
       const entry = byId.get(sessionId);
@@ -18860,6 +18897,7 @@ export function createSessionControlPlane(
       // attach target, missing any dying channel whose
       // `channel.exited` hasn't fired yet.
       shuttingDown = true;
+      promptDispatchWaiter.dispose();
       void isolated.close();
       harness.cancelIdleTimer();
       sessionReaper.stop();
@@ -18881,6 +18919,7 @@ export function createSessionControlPlane(
 
     shutdown(options) {
       if (shutdownPromise) return shutdownPromise;
+      promptDispatchWaiter.dispose();
       const shutdownReason = options?.reason ?? 'daemon_shutdown';
       const daemonShutdown = shutdownReason === 'daemon_shutdown';
       const promptMessage = {

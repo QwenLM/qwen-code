@@ -13,6 +13,7 @@ import {
   type ChatRecordingIdleHibernationInfo,
 } from './chat-recording-idle-trim.js';
 import { recordSessionRecency, sessionRecencyPath } from './session-recency.js';
+import * as asyncInit from './chat-recording-async-init.js';
 
 import { userPromptTimestamp } from './last-user-prompt-time.js';
 import { shellResultText } from '../utils/shell-result.js';
@@ -34,7 +35,7 @@ import {
   type RootAgentToolOwnerResolver,
 } from '../agents/agent-transcript.js';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
-import { ApprovalMode } from '../config/approval-mode.js';
+import type { ApprovalMode } from '../config/approval-mode.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import {
@@ -72,11 +73,46 @@ import {
 } from '../tools/tool-result-boundary-diagnostics.js';
 import { compactToolResultDisplayForRecording } from '../utils/toolResultDisplayCompaction.js';
 import { slimToolResultDisplay } from '../utils/tool-result-display-envelope.js';
-import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
 import {
-  REASONING_EFFORT_TIERS,
-  type ReasoningEffort,
-} from '../core/reasoning-effort.js';
+  TURN_RESULT_CODE_TEXT_TRUNCATED,
+  TURN_RESULT_ERROR_CODE_MAX_CHARS,
+  TURN_RESULT_ERROR_MESSAGE_MAX_CHARS,
+  TURN_RESULT_IDENTIFIER_MAX_CHARS,
+  TURN_RESULT_TEXT_MAX_CHARS,
+  isTurnResultRecordPayload,
+  isValidSessionApprovalModePayload,
+  isValidSessionModelPayload,
+  isValidSessionWorkflowModePayload,
+  normalizeSessionApprovalModePayload,
+  normalizeSessionModelPayload,
+  sessionApprovalModePayloadsEqual,
+  type SessionApprovalModeRecordPayload,
+  type SessionModelRecordPayload,
+  type SessionWorkflowModeRecordPayload,
+  type TurnResultCode,
+  type TurnResultErrorPayload,
+  type TurnResultRecordPayload,
+} from './chat-record-validators.js';
+export {
+  TURN_RESULT_CODE_TEXT_TRUNCATED,
+  TURN_RESULT_ERROR_CODE_MAX_CHARS,
+  TURN_RESULT_ERROR_MESSAGE_MAX_CHARS,
+  TURN_RESULT_IDENTIFIER_MAX_CHARS,
+  TURN_RESULT_TEXT_MAX_CHARS,
+  isTurnResultRecordPayload,
+  isValidSessionApprovalModePayload,
+  isValidSessionModelPayload,
+  isValidSessionWorkflowModePayload,
+  normalizeSessionApprovalModePayload,
+  normalizeSessionModelPayload,
+  sessionApprovalModePayloadsEqual,
+  type SessionApprovalModeRecordPayload,
+  type SessionModelRecordPayload,
+  type SessionWorkflowModeRecordPayload,
+  type TurnResultCode,
+  type TurnResultErrorPayload,
+  type TurnResultRecordPayload,
+};
 import type { AttributionSnapshot } from './commitAttribution.js';
 import { modPromptTitleKey, tryGenerateSessionTitle } from './sessionTitle.js';
 import {
@@ -893,134 +929,6 @@ export interface SessionSourceRecordPayload {
   sourceId?: string;
 }
 
-/** Last-wins binding of the model a daemon session should restore. */
-export interface SessionModelRecordPayload {
-  modelId: string;
-  authType: string;
-  baseUrl?: string;
-  isRuntime?: boolean;
-  reasoningEffort?: ReasoningEffort | 'none';
-}
-
-export interface SessionWorkflowModeRecordPayload {
-  enabled: boolean;
-}
-
-export function isValidSessionWorkflowModePayload(
-  payload: unknown,
-): payload is SessionWorkflowModeRecordPayload {
-  return (
-    typeof payload === 'object' &&
-    payload !== null &&
-    !Array.isArray(payload) &&
-    typeof (payload as SessionWorkflowModeRecordPayload).enabled === 'boolean'
-  );
-}
-
-/** Last-wins approval state a daemon session should restore. */
-export interface SessionApprovalModeRecordPayload {
-  mode: ApprovalMode;
-  prePlanMode?: ApprovalMode;
-  planExecutionMode?: ApprovalMode;
-}
-
-interface SessionApprovalModeRecordCandidate {
-  mode: ApprovalMode;
-  prePlanMode?: unknown;
-  planExecutionMode?: unknown;
-}
-
-const APPROVAL_MODE_VALUES = new Set<string>(Object.values(ApprovalMode));
-
-function isApprovalMode(value: unknown): value is ApprovalMode {
-  return typeof value === 'string' && APPROVAL_MODE_VALUES.has(value);
-}
-
-export function isValidSessionApprovalModePayload(
-  payload: unknown,
-): payload is SessionApprovalModeRecordCandidate {
-  const candidate = payload as
-    | SessionApprovalModeRecordCandidate
-    | null
-    | undefined;
-  if (!isApprovalMode(candidate?.mode)) return false;
-  if (candidate.mode !== ApprovalMode.PLAN) return true;
-  return (
-    (candidate.prePlanMode === undefined ||
-      (isApprovalMode(candidate.prePlanMode) &&
-        candidate.prePlanMode !== ApprovalMode.PLAN)) &&
-    (candidate.planExecutionMode === undefined ||
-      (isApprovalMode(candidate.planExecutionMode) &&
-        candidate.planExecutionMode !== ApprovalMode.PLAN))
-  );
-}
-
-export function normalizeSessionApprovalModePayload(
-  payload: SessionApprovalModeRecordCandidate,
-): SessionApprovalModeRecordPayload {
-  if (payload.mode !== ApprovalMode.PLAN) {
-    return { mode: payload.mode };
-  }
-  return {
-    mode: ApprovalMode.PLAN,
-    prePlanMode:
-      isApprovalMode(payload.prePlanMode) &&
-      payload.prePlanMode !== ApprovalMode.PLAN
-        ? payload.prePlanMode
-        : ApprovalMode.DEFAULT,
-    ...(isApprovalMode(payload.planExecutionMode) &&
-    payload.planExecutionMode !== ApprovalMode.PLAN
-      ? { planExecutionMode: payload.planExecutionMode }
-      : {}),
-  };
-}
-
-export function sessionApprovalModePayloadsEqual(
-  a: SessionApprovalModeRecordPayload,
-  b: SessionApprovalModeRecordPayload,
-): boolean {
-  return (
-    a.mode === b.mode &&
-    a.prePlanMode === b.prePlanMode &&
-    a.planExecutionMode === b.planExecutionMode
-  );
-}
-
-export function isValidSessionModelPayload(
-  payload: unknown,
-): payload is SessionModelRecordPayload {
-  const candidate = payload as SessionModelRecordPayload | null | undefined;
-  return (
-    typeof candidate?.modelId === 'string' &&
-    Boolean(candidate.modelId.trim()) &&
-    typeof candidate.authType === 'string' &&
-    Boolean(candidate.authType.trim())
-  );
-}
-
-export function normalizeSessionModelPayload(
-  payload: SessionModelRecordPayload,
-): SessionModelRecordPayload {
-  const normalized: SessionModelRecordPayload = {
-    modelId: stripRuntimeSnapshotPrefix(payload.modelId.trim()),
-    authType: payload.authType.trim(),
-  };
-  if (payload.baseUrl !== undefined) {
-    normalized.baseUrl = payload.baseUrl;
-  }
-  if (payload.isRuntime) {
-    normalized.isRuntime = true;
-  }
-  const effort = payload.reasoningEffort;
-  if (
-    effort === 'none' ||
-    (effort && REASONING_EFFORT_TIERS.includes(effort))
-  ) {
-    normalized.reasoningEffort = effort;
-  }
-  return normalized;
-}
-
 export function sessionModelPayloadsEqual(
   a: SessionModelRecordPayload,
   b: SessionModelRecordPayload,
@@ -1075,25 +983,6 @@ export interface FileHistorySnapshotRecordPayload {
 export interface UserTextElementsRecordPayload {
   content: string;
   textElements: unknown[];
-}
-
-/**
- * Cap (in UTF-16 code units) on the prompt / result text stored in a
- * `turn_result` record. Writers truncate and set the paired flag.
- */
-export const TURN_RESULT_TEXT_MAX_CHARS = 32_768;
-export const TURN_RESULT_ERROR_MESSAGE_MAX_CHARS = 4_096;
-export const TURN_RESULT_ERROR_CODE_MAX_CHARS = 256;
-export const TURN_RESULT_IDENTIFIER_MAX_CHARS = 256;
-
-export const TURN_RESULT_CODE_TEXT_TRUNCATED = 'RESULT_TEXT_TRUNCATED' as const;
-export type TurnResultCode = typeof TURN_RESULT_CODE_TEXT_TRUNCATED;
-
-export interface TurnResultErrorPayload {
-  message: string;
-  code?: string;
-  messageTruncated?: boolean;
-  codeTruncated?: boolean;
 }
 
 function readTurnResultErrorField(
@@ -1163,105 +1052,6 @@ export function normalizeTurnResultError(
     ...(boundedCode ? { code: boundedCode.value } : {}),
     ...(boundedCode?.truncated ? { codeTruncated: true } : {}),
   };
-}
-
-/**
- * Settled outcome of one admitted prompt, appended at turn settle so
- * pollable turn-status queries survive daemon restarts. `state`
- * distinguishes normal completion (`completed`, with `stopReason`),
- * user/abort cancellation (`cancelled`), and failure (`error`).
- */
-export interface TurnResultRecordPayload {
-  promptId: string;
-  state: 'completed' | 'cancelled' | 'error';
-  stopReason?: string;
-  error?: TurnResultErrorPayload;
-  /** Epoch ms the turn started executing (agent clock). */
-  startedAt?: number;
-  /** Epoch ms the cancellation signal was received (agent clock). */
-  cancelledAt?: number;
-  /** Explicit user intent; legacy timestamps alone do not establish it. */
-  cancelReason?: 'user';
-  /** Epoch ms the turn settled (agent clock). */
-  endedAt: number;
-  promptText?: string;
-  promptTextTruncated?: boolean;
-  resultText?: string;
-  resultTruncated?: boolean;
-  resultCode?: TurnResultCode;
-  originatorClientId?: string;
-}
-
-export function isTurnResultRecordPayload(
-  value: unknown,
-): value is TurnResultRecordPayload {
-  if (typeof value !== 'object' || value === null) return false;
-  const payload = value as Record<string, unknown>;
-  if (
-    typeof payload['promptId'] !== 'string' ||
-    payload['promptId'].length === 0 ||
-    payload['promptId'].length > TURN_RESULT_IDENTIFIER_MAX_CHARS ||
-    !['completed', 'cancelled', 'error'].includes(payload['state'] as string) ||
-    typeof payload['endedAt'] !== 'number' ||
-    !Number.isFinite(payload['endedAt'])
-  ) {
-    return false;
-  }
-  const optionalString = (field: string, maxChars?: number) => {
-    const fieldValue = payload[field];
-    return (
-      fieldValue === undefined ||
-      (typeof fieldValue === 'string' &&
-        (maxChars === undefined || fieldValue.length <= maxChars))
-    );
-  };
-  const optionalBoolean = (field: string) =>
-    payload[field] === undefined || typeof payload[field] === 'boolean';
-  const optionalTimestamp = (field: string) =>
-    payload[field] === undefined ||
-    (typeof payload[field] === 'number' && Number.isFinite(payload[field]));
-  if (
-    !optionalString('stopReason', TURN_RESULT_IDENTIFIER_MAX_CHARS) ||
-    !optionalTimestamp('startedAt') ||
-    !optionalTimestamp('cancelledAt') ||
-    (payload['cancelReason'] !== undefined &&
-      (payload['cancelReason'] !== 'user' ||
-        payload['state'] !== 'cancelled' ||
-        payload['cancelledAt'] === undefined)) ||
-    !optionalString('promptText', TURN_RESULT_TEXT_MAX_CHARS) ||
-    !optionalBoolean('promptTextTruncated') ||
-    !optionalString('resultText', TURN_RESULT_TEXT_MAX_CHARS) ||
-    !optionalBoolean('resultTruncated') ||
-    !optionalString('originatorClientId', TURN_RESULT_IDENTIFIER_MAX_CHARS) ||
-    (payload['resultCode'] !== undefined &&
-      (payload['resultCode'] !== TURN_RESULT_CODE_TEXT_TRUNCATED ||
-        payload['resultTruncated'] !== true))
-  ) {
-    return false;
-  }
-  const error = payload['error'];
-  if (error === undefined) return payload['state'] !== 'error';
-  if (
-    payload['state'] !== 'error' ||
-    typeof error !== 'object' ||
-    error === null
-  ) {
-    return false;
-  }
-  const fields = error as Record<string, unknown>;
-  return (
-    typeof fields['message'] === 'string' &&
-    fields['message'].length > 0 &&
-    fields['message'].length <= TURN_RESULT_ERROR_MESSAGE_MAX_CHARS &&
-    (fields['code'] === undefined ||
-      (typeof fields['code'] === 'string' &&
-        fields['code'].length > 0 &&
-        fields['code'].length <= TURN_RESULT_ERROR_CODE_MAX_CHARS)) &&
-    (fields['messageTruncated'] === undefined ||
-      typeof fields['messageTruncated'] === 'boolean') &&
-    (fields['codeTruncated'] === undefined ||
-      typeof fields['codeTruncated'] === 'boolean')
-  );
 }
 
 export interface ChatRecordingFailureEvent {
@@ -1375,6 +1165,8 @@ export class ChatRecordingService {
   private chatsDirEnsured = false;
   private cwdSidecarKey: string | undefined;
   private cachedConversationFile: string | undefined;
+  private deferredInitialWrite = false;
+  hasDeferredInitialWrite = (): boolean => this.deferredInitialWrite;
   private prefixUuidBloom: PromptUuidBloomState | undefined;
   private prefixUuidBloomPath: string | undefined;
   private prefixHash: Hash | undefined;
@@ -1632,6 +1424,7 @@ export class ChatRecordingService {
   /** Resolve the existing local transcript without initializing a writer. */
   async getExistingTranscriptPath(): Promise<string | undefined> {
     try {
+      if (this.deferredInitialWrite) await this.flush();
       const sessionId = this.getSessionId();
       const lease = this.binding?.lease;
       if (
@@ -2476,6 +2269,19 @@ export class ChatRecordingService {
         'prompt',
       );
     };
+    const deferProjection = () => {
+      this.pendingPromptTitleProjections++;
+      return (filePath?: string) => {
+        try {
+          project(filePath);
+        } catch {
+          // Best effort: the transcript is still authoritative.
+        } finally {
+          this.pendingPromptTitleProjections--;
+        }
+      };
+    };
+    if (this.deferredInitialWrite) return deferProjection();
     try {
       // An already published title requires no lock or write.
       if (
@@ -2509,16 +2315,7 @@ export class ChatRecordingService {
     }
     // The queued append retries under the same lock. A later prompt cannot
     // bypass a deferred one and take the label first.
-    this.pendingPromptTitleProjections++;
-    return (filePath) => {
-      try {
-        project(filePath);
-      } catch {
-        // Best effort: the transcript is still authoritative.
-      } finally {
-        this.pendingPromptTitleProjections--;
-      }
-    };
+    return deferProjection();
   }
 
   /**
@@ -2948,7 +2745,7 @@ export class ChatRecordingService {
     updateActiveTail = true,
     afterWrite?: StrictRecordAppendOptions['afterWrite'],
   ): Promise<void> {
-    const generation = this.legacyArchiveGeneration;
+    let generation = this.legacyArchiveGeneration;
     const promptTime = userPromptTimestamp(record);
     const changesPromptTime =
       promptTime !== undefined || record.subtype === 'rewind';
@@ -2969,6 +2766,13 @@ export class ChatRecordingService {
           await lease.appendJsonLine(record);
           this.recordUuidForPrefixBloom(record);
         } else if (!this.writerLeaseRequired && legacyConversationFile) {
+          if (this.deferredInitialWrite) {
+            await asyncInit.prepDir(
+              legacyConversationFile,
+              this.cachedConversationFile,
+            );
+          }
+          generation ??= this.captureLegacyArchiveGeneration();
           const lock = await acquireSessionArchiveWriteLock(
             legacyConversationFile,
             { retryContention: true },
@@ -2989,7 +2793,11 @@ export class ChatRecordingService {
             );
             if (prep) await prep;
             if (this.cachedConversationFile !== legacyConversationFile) {
-              this.createConversationFile(legacyConversationFile);
+              if (this.deferredInitialWrite) {
+                await asyncInit.createFile(legacyConversationFile);
+              } else {
+                this.createConversationFile(legacyConversationFile);
+              }
               this.cacheConversationFile(legacyConversationFile);
             }
             await jsonl.writeLine(legacyConversationFile, record);
@@ -3070,9 +2878,14 @@ export class ChatRecordingService {
       this.enqueueUiTelemetrySidecar(record);
       return;
     }
+    const d =
+      !this.cachedConversationFile && !this.lastPersistedRecordUuid
+        ? asyncInit.plan(this.config, this.getSessionId())
+        : undefined;
+    if (d) this.deferredInitialWrite = true;
     const legacyConversationFile = this.writerLeaseRequired
       ? undefined
-      : this.ensureConversationFile();
+      : (d ?? this.ensureConversationFile());
     const updateActiveTail = options?.updateActiveTail !== false;
     if (updateActiveTail) {
       this.lastRecordUuid = record.uuid;
@@ -3395,7 +3208,8 @@ export class ChatRecordingService {
    * teardown to ensure no records are dropped.
    */
   async flush(): Promise<void> {
-    await this.operationTail;
+    await asyncInit.drain(() => this.operationTail);
+    this.deferredInitialWrite = false;
     if (this.writeFailure) throw this.writeFailure;
   }
 

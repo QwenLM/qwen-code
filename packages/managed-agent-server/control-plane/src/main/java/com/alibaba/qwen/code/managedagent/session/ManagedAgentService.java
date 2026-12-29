@@ -2999,6 +2999,14 @@ public class ManagedAgentService implements UserMessagePolicy {
         return inputPolicy.supportsUserMessageQueue();
     }
 
+    public boolean supportsUserMessageSendNow() {
+        return inputPolicy.supportsUserMessageSendNow();
+    }
+
+    public boolean requestUserMessageSendNow(String tenantId, String sessionId) {
+        return inputPolicy.requestUserMessageSendNow(tenantId, sessionId);
+    }
+
     public SessionRecord authorizeUserMessageActor(String tenantId, String actorId, String sessionId) {
         return inputPolicy.authorizeUserMessageActor(tenantId, actorId, sessionId);
     }
