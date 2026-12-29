@@ -163,6 +163,7 @@ let root: Root | null = null;
 function renderOverview(
   language: WebShellLanguage = 'en',
   parentScope?: React.ComponentProps<typeof SubSessionsOverview>['parentScope'],
+  catalog?: { loading?: boolean; error?: string },
 ): void {
   if (!root) {
     container = document.createElement('div');
@@ -182,6 +183,8 @@ function renderOverview(
           ]}
           searchQuery={searchQueryState}
           workspaceCwd={workspaceCwdState}
+          catalogLoading={catalog?.loading}
+          catalogError={catalog?.error}
           canCancelCard={canCancelCard}
           isCurrentCard={isCurrentCard}
           onOpenLocalSession={onOpenLocalSession}
@@ -300,6 +303,23 @@ afterEach(() => {
 });
 
 describe('SubSessionsOverview', () => {
+  it('renders parent-scoped rows while the catalog is still loading', () => {
+    cardsState = [];
+    renderOverview(
+      'en',
+      {
+        workspaceCwd: '/ws/a',
+        sessionId: 'parent-a',
+        tasks: [makeTask({ sessionId: 'child-a1', workspaceCwd: '/ws/a' })],
+        refresh: vi.fn(),
+      },
+      { loading: true },
+    );
+    expect(rows()).toHaveLength(1);
+    expect(
+      container!.querySelector('[data-web-shell-subsession-empty]'),
+    ).toBeNull();
+  });
   it('uses only the exact connected parent snapshot even with duplicate IDs', () => {
     cardsState.unshift(
       makeCard({
@@ -1125,9 +1145,9 @@ describe('SubSessionsOverview', () => {
     ).toBeNull();
 
     const interruptedTask = rowBySessionId('interrupted-child').querySelector(
-      '[data-web-shell-subsession-task-status="failed"]',
+      '[data-web-shell-subsession-task-status="interrupted"]',
     )!;
-    expect(interruptedTask.textContent).toContain('Task: Failed');
+    expect(interruptedTask.textContent).toContain('Task: Interrupted');
     expect(interruptedTask.getAttribute('data-tracking-status')).toBeNull();
 
     const lostTask = rowBySessionId('lost-child').querySelector(

@@ -1,9 +1,16 @@
-import { Suspense, useEffect, useState, type ComponentProps } from 'react';
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useEffect, useState, type ComponentProps } from 'react';
 import {
   useConnection,
   useDaemonSessionOwnerGuard,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { SessionOverviewPanel } from './components/LazyPages';
+import { PageBoundary } from './components/PageBoundary';
 import { Button } from './components/ui/button';
 import { Dialog, DialogContent, DialogTitle } from './components/ui/dialog';
 import { useI18n } from './i18n';
@@ -27,10 +34,11 @@ export function useParentSubSessionOverview(
     status === 'connected' &&
     (!lockedWorkspaceCwd || lockedWorkspaceCwd === workspaceCwd);
   const current =
-    enabled &&
+    !managedMode &&
     parent?.owner.isCurrent() &&
     parent.sessionId === sessionId &&
-    parent.workspaceCwd === workspaceCwd;
+    parent.workspaceCwd === workspaceCwd &&
+    (!lockedWorkspaceCwd || lockedWorkspaceCwd === parent.workspaceCwd);
   useEffect(() => {
     if (parent && !current) setParent(undefined);
   }, [parent, current]);
@@ -78,7 +86,10 @@ export function ParentSubSessionOverview({
         className="flex flex-col overflow-hidden sm:max-w-5xl"
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          if (!parent.owner.isCurrent()) return;
+          if (!parent.owner.isCurrent()) {
+            onReturnFocus?.();
+            return;
+          }
           if (parent.trigger.isConnected) {
             parent.trigger.focus({ preventScroll: true });
             return;
@@ -92,7 +103,7 @@ export function ParentSubSessionOverview({
           </Button>
           <DialogTitle>{t('environment.subSessions')}</DialogTitle>
         </div>
-        <Suspense fallback={null}>
+        <PageBoundary onBack={close}>
           <SessionOverviewPanel
             parentScope={{
               sessionId: parent.sessionId,
@@ -115,7 +126,7 @@ export function ParentSubSessionOverview({
               })
             }
           />
-        </Suspense>
+        </PageBoundary>
       </DialogContent>
     </Dialog>
   );

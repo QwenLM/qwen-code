@@ -6,7 +6,6 @@
 
 import type { Content, GenerateContentConfig, Part } from '@google/genai';
 import { createDebugLogger } from '../utils/debugLogger.js';
-import { getFunctionResponseParts } from '../utils/transcript-records.js';
 
 const debugLogger = createDebugLogger('FORKED_AGENT');
 
@@ -47,7 +46,8 @@ let currentCacheSafeParams: CacheSafeParams | null = null;
 let currentVersion = 0;
 
 function clonePart(part: Part): Part {
-  const nested = getFunctionResponseParts(part);
+  const fr = part.functionResponse as { parts?: unknown } | undefined;
+  const nested = Array.isArray(fr?.parts) ? (fr.parts as Part[]) : undefined;
   if (!nested) return { ...part };
   return {
     ...part,

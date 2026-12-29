@@ -13620,6 +13620,8 @@ export function App({
         if (
           owner.isCurrent() &&
           connectionRef.current.sessionId === activeConnection.sessionId &&
+          connectionRef.current.sessionContext?.kind === 'standalone' &&
+          !connectionRef.current.displayName &&
           !('state' in summary) &&
           summary.displayName?.trim()
         ) {
@@ -13673,19 +13675,32 @@ export function App({
     refreshActiveSessionDisplayName,
   );
   refreshActiveSessionDisplayNameRef.current = refreshActiveSessionDisplayName;
+  type PendingDisplayNameRefreshTarget =
+    | { kind: 'workspace'; sessionId: string; workspaceCwd: string }
+    | { kind: 'standalone'; sessionId: string };
   const delayedDisplayNameRefreshTimerRef = useRef<ReturnType<
     typeof setTimeout
   > | null>(null);
   const pendingDisplayNameRefreshRef = useRef<
-    { sessionId: string; workspaceCwd: string } | undefined
+    PendingDisplayNameRefreshTarget | undefined
   >(undefined);
+  const sessionDisplayNameRef = useRef<string | undefined>(undefined);
   const refreshDisplayNameIfCurrent = useCallback(
-    (sessionId: string, workspaceCwd: string) => {
+    (target: PendingDisplayNameRefreshTarget) => {
       const activeConnection = connectionRef.current;
       if (
-        activeConnection.sessionId !== sessionId ||
-        activeConnection.workspaceCwd !== workspaceCwd ||
-        activeConnection.displayName
+        activeConnection.sessionId !== target.sessionId ||
+        activeConnection.displayName ||
+        sessionDisplayNameRef.current
+      ) {
+        return;
+      }
+      if (target.kind === 'standalone') {
+        if (activeConnection.sessionContext?.kind !== 'standalone') return;
+      } else if (
+        activeConnection.workspaceCwd !== target.workspaceCwd ||
+        (activeConnection.sessionContext &&
+          activeConnection.sessionContext.kind !== 'workspace')
       ) {
         return;
       }
@@ -13694,7 +13709,7 @@ export function App({
     [],
   );
   const scheduleDelayedActiveSessionDisplayNameRefresh = useCallback(
-    (sessionId: string, workspaceCwd: string) => {
+    (target: PendingDisplayNameRefreshTarget) => {
       pendingDisplayNameRefreshRef.current = undefined;
       if (delayedDisplayNameRefreshTimerRef.current !== null) {
         clearTimeout(delayedDisplayNameRefreshTimerRef.current);
@@ -13702,10 +13717,10 @@ export function App({
       delayedDisplayNameRefreshTimerRef.current = setTimeout(() => {
         delayedDisplayNameRefreshTimerRef.current = null;
         if (typeof document !== 'undefined' && document.hidden) {
-          pendingDisplayNameRefreshRef.current = { sessionId, workspaceCwd };
+          pendingDisplayNameRefreshRef.current = target;
           return;
         }
-        refreshDisplayNameIfCurrent(sessionId, workspaceCwd);
+        refreshDisplayNameIfCurrent(target);
       }, SESSION_CATALOG_TRAILING_REFRESH_MS);
     },
     [refreshDisplayNameIfCurrent],
@@ -13716,7 +13731,7 @@ export function App({
       const pending = pendingDisplayNameRefreshRef.current;
       if (!pending) return;
       pendingDisplayNameRefreshRef.current = undefined;
-      refreshDisplayNameIfCurrent(pending.sessionId, pending.workspaceCwd);
+      refreshDisplayNameIfCurrent(pending);
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
@@ -13744,6 +13759,7 @@ export function App({
       untitledSessionLabel: t('sidebar.untitledSession'),
       loadingLabel: t('session.resolving'),
     });
+  sessionDisplayNameRef.current = sessionDisplayName;
   useEffect(() => {
     onSessionInfoChange?.({
       sessionId: connection.sessionId,
@@ -18205,28 +18221,34 @@ export function App({
           ? new Error(`Turn error (block ${lastTurnErrorIdRef.current})`)
           : undefined;
       const productContext = connectionRef.current.sessionContext;
+      const triggerMissingDisplayNameRefresh = (
+        target: PendingDisplayNameRefreshTarget,
+      ) => {
+        scheduleDelayedActiveSessionDisplayNameRefresh(target);
+        if (typeof document !== 'undefined' && document.hidden) {
+          pendingDisplayNameRefreshRef.current = target;
+        } else {
+          void refreshActiveSessionDisplayNameRef.current();
+        }
+      };
       if (
         workspaceCwd &&
         (!productContext || productContext.kind === 'workspace')
       ) {
         sessionCatalogController.turnCompleted(workspaceCwd, sessionId);
         if (!sessionDisplayName) {
-          scheduleDelayedActiveSessionDisplayNameRefresh(
+          triggerMissingDisplayNameRefresh({
+            kind: 'workspace',
             sessionId,
             workspaceCwd,
-          );
-          if (typeof document !== 'undefined' && document.hidden) {
-            pendingDisplayNameRefreshRef.current = {
-              sessionId,
-              workspaceCwd,
-            };
-          } else {
-            void refreshActiveSessionDisplayNameRef.current();
-          }
+          });
         }
       }
       if (productContext?.kind === 'standalone' && !sessionDisplayName) {
-        void refreshActiveSessionDisplayNameRef.current();
+        triggerMissingDisplayNameRefresh({
+          kind: 'standalone',
+          sessionId,
+        });
       }
       dispatchSessionChangeRef.current?.({
         type: 'turn_complete',
@@ -27091,16 +27113,28 @@ export function App({
     managedMode,
     lockedWorkspaceCwd,
   );
-  const composerSubSessionFleet = {
-    ...subSessions.fleet,
-    onOpenPanel:
-      environmentPanelReachable && environmentPanelItems.includes('subSessions')
-        ? subSessions.fleet.onOpenPanel
+  const composerSubSessionFleet = useMemo(
+    () => ({
+      ...subSessions.fleet,
+      // Keep acknowledgement available without the history panel so
+      // reminders can still be dismissed.
+      onOpenPanel:
+        environmentPanelReachable &&
+        environmentPanelItems.includes('subSessions')
+          ? subSessions.fleet.onOpenPanel
+          : undefined,
+      onOpenOverview: subSessions.hasTaskSnapshot
+        ? parentOverview.open
         : undefined,
-    onOpenOverview: subSessions.hasTaskSnapshot
-      ? parentOverview.open
-      : undefined,
-  };
+    }),
+    [
+      environmentPanelItems,
+      environmentPanelReachable,
+      parentOverview.open,
+      subSessions.fleet,
+      subSessions.hasTaskSnapshot,
+    ],
+  );
   useEffect(() => {
     if (
       runFocusRequest &&
@@ -27415,6 +27449,7 @@ export function App({
       worktreePath: sessionWorktree?.path,
       git: selectedWorkspaceGitStatus,
       tasks: subSessions.currentTasks,
+      acknowledgedTasks: subSessions.acknowledgedTasks,
       showTasks: environmentPanelItems.includes('subSessions'),
       onTasks: subSessions.fleet.onOpenPanel,
       onGit: handleOpenGitDiff,

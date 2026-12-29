@@ -214,6 +214,8 @@ function taskToneClass(task: SubSessionTaskState): string {
       return styles.badgeSuccess;
     case 'failed':
       return styles.badgeError;
+    case 'interrupted':
+      return styles.badgeWarning;
     case 'cancelled':
       return styles.badgeMuted;
     case 'unknown':
@@ -444,6 +446,8 @@ export function SubSessionsOverview({
           return t('tasks.completed');
         case 'failed':
           return t('tasks.failed');
+        case 'interrupted':
+          return t('restartRecovery.interrupted');
         case 'cancelled':
           return t('tasks.cancelled');
         case 'unknown':
@@ -762,11 +766,11 @@ export function SubSessionsOverview({
     selectedRows.length > 0 && selectedRows.length < visibleRows.length;
 
   const emptyMessage: string | undefined = (() => {
-    if (catalogLoading && cards.length === 0) {
+    if (!parentScope && catalogLoading && cards.length === 0) {
       return t('sessionsOverview.subSessions.loading');
     }
     if (rows.length === 0 && searchedRows.length === 0) {
-      return catalogError && cards.length === 0
+      return !parentScope && catalogError && cards.length === 0
         ? `${t('sessionsOverview.loadFailed')}: ${catalogError}`
         : t('sessionsOverview.subSessions.empty');
     }
