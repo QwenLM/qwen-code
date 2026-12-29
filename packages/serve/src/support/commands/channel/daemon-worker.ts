@@ -23,6 +23,7 @@ import {
   BoundSessionGoneError,
   BoundSessionQueueFullError,
   BoundSessionUnavailableError,
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_PROMPT_AUTHORIZATION_META_KEY,
   CHANNEL_PROMPT_META_KEY,
   ChannelLoopScheduler,
@@ -35,6 +36,7 @@ import {
 } from '@qwen-code/channel-base';
 import type {
   ChannelAgentBridge,
+  ChannelAttendance,
   ChannelBase,
   ChannelBoundSessions,
   ChannelLoopRunner,
@@ -256,6 +258,11 @@ export interface RunChannelDaemonWorkerOptions {
   reportStartup?: (message: ChannelStartupReportMessage) => Promise<void>;
   startupSignal?: AbortSignal;
   channelLoopMcpHost?: DaemonChannelLoopMcpHost;
+  reportUserMessageAccepted?: (
+    sessionId: string,
+    clientId: string,
+    attendanceKeys: readonly string[],
+  ) => Promise<boolean>;
   promptAuthorization?: string;
 }
 
@@ -386,6 +393,7 @@ export function createBoundSessionsAccessor(
     sessionId: string,
     prompt: string,
     idempotencyKey?: string,
+    attendance?: ChannelAttendance,
   ): Promise<Response> =>
     client.requestRest(`/session/${encodeURIComponent(sessionId)}/prompt`, {
       method: 'POST',
@@ -409,6 +417,7 @@ export function createBoundSessionsAccessor(
         _meta: {
           [CHANNEL_PROMPT_META_KEY]: true,
           [CHANNEL_BOUND_RELAY_META_KEY]: true,
+          ...(attendance ? { [CHANNEL_ATTENDANCE_META_KEY]: attendance } : {}),
           ...(promptAuthorization
             ? { [CHANNEL_PROMPT_AUTHORIZATION_META_KEY]: promptAuthorization }
             : {}),
@@ -557,8 +566,10 @@ export function createBoundSessionsAccessor(
   };
   return {
     listPrBindings,
-    deliverPrompt: async (sessionId, prompt, idempotencyKey) => {
-      let res = await postPrompt(sessionId, prompt, idempotencyKey);
+    deliverPrompt: async (sessionId, prompt, idempotencyKey, attendance) => {
+      const send = () =>
+        postPrompt(sessionId, prompt, idempotencyKey, attendance);
+      let res = await send();
       let releaseWake: (() => Promise<void>) | undefined;
       let wokeSession = false;
       try {
@@ -601,7 +612,7 @@ export function createBoundSessionsAccessor(
             await discardBody(res);
             // Same idempotency key: the first POST was a 404 (never
             // admitted), and a response-loss retry must dedupe too.
-            res = await postPrompt(sessionId, prompt, idempotencyKey);
+            res = await send();
           }
         }
         if (res.status === 404) {
@@ -782,6 +793,10 @@ export function createDaemonChannelBridgeFacade(
 
   if (opts.exposeBtw && bridge.btw) {
     facade.btw = bridge.btw.bind(bridge);
+  }
+  if (bridge.reportUserMessageAccepted) {
+    facade.reportUserMessageAccepted =
+      bridge.reportUserMessageAccepted.bind(bridge);
   }
 
   if (bridge.respondToPermission) {
@@ -1116,6 +1131,7 @@ export async function runChannelDaemonWorker(
     ...(opts.channelLoopMcpHost
       ? { channelLoopMcpHost: opts.channelLoopMcpHost }
       : {}),
+    reportUserMessageAccepted: opts.reportUserMessageAccepted,
   });
 
   const channels = new Map<string, ChannelBase>();
@@ -1727,6 +1743,8 @@ export const daemonWorkerCommand: CommandModule<unknown, DaemonWorkerArgs> = {
             subscribeMessage,
           ),
         channelLoopMcpHost,
+        reportUserMessageAccepted:
+          channelLoopMcpHost.reportUserMessageAccepted.bind(channelLoopMcpHost),
         sendReady: (ready) => {
           process.send?.({ type: 'ready', ...ready });
         },

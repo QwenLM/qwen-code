@@ -6,13 +6,21 @@
 
 import type * as contextStatus from '@qwen-code/acp-protocol/child/families/context-status.js';
 import type * as generation from '@qwen-code/acp-protocol/child/families/generation.js';
+import type * as goal from '@qwen-code/acp-protocol/child/families/goal.js';
 import type * as history from '@qwen-code/acp-protocol/child/families/history.js';
 import type * as mcp from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type * as modeModel from '@qwen-code/acp-protocol/child/families/mode-model.js';
+import type * as tasks from '@qwen-code/acp-protocol/child/families/tasks.js';
 import type * as turnControl from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import type { ApprovalMode } from '@qwen-code/qwen-code-core/config/config.js';
 import type { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import type {
+  GOAL_PAUSE_REASON_MAX_CHARACTERS,
+  GoalControlRequest,
+  GoalSnapshotV2,
+  GoalStateResponse,
+} from '@qwen-code/qwen-code-core/goals/goal-protocol.js';
 import type {
   TitleSource,
   TurnResultCode,
@@ -20,7 +28,10 @@ import type {
   TurnResultRecordPayload,
 } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import type { SessionTranscriptTurnIndexPage } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
-import type { VideoArtifact } from '@qwen-code/qwen-code-core/services/video-task-manager.js';
+import type {
+  VideoArtifact,
+  VideoTaskSnapshot,
+} from '@qwen-code/qwen-code-core/services/video-task-manager.js';
 import type { ModelFailureReason } from '@qwen-code/qwen-code-core/telemetry/constants.js';
 import type { ModelRouteHealthEvent } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
 import type { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
@@ -79,9 +90,19 @@ it('describes what core puts on the wire as the protocol does', () => {
   expectTypeOf<ReasoningEffort | 'none'>().toEqualTypeOf<
     NonNullable<generation.BridgeWorkspaceGenerationOptions['reasoningEffort']>
   >();
+  expectTypeOf<VideoTaskSnapshot>().toEqualTypeOf<tasks.VideoTaskSnapshot>();
+  expectTypeOf<GoalSnapshotV2>().toEqualTypeOf<goal.GoalSnapshotV2>();
+  expectTypeOf<GoalControlRequest>().toEqualTypeOf<goal.GoalControlRequest>();
+  expectTypeOf<GoalStateResponse>().toEqualTypeOf<goal.GoalStateResponse>();
+  expectTypeOf<typeof GOAL_PAUSE_REASON_MAX_CHARACTERS>().toEqualTypeOf<
+    typeof goal.GOAL_PAUSE_REASON_MAX_CHARACTERS
+  >();
 
   // The comparison notices a field that one of the two lacks.
   expectTypeOf<
     Omit<TurnResultRecordPayload, 'cancelReason'>
   >().not.toEqualTypeOf<turnControl.TurnResultRecordPayload>();
+  expectTypeOf<
+    Omit<GoalSnapshotV2, 'clearedGoal'>
+  >().not.toEqualTypeOf<goal.GoalSnapshotV2>();
 });
