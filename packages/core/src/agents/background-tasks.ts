@@ -425,7 +425,8 @@ export interface AgentTask extends TaskBase {
   /**
    * True when a cancelled task's `result` is the text of an error it threw,
    * not text it produced. No transcript holds a thrown error, so the task
-   * notification keeps the start of it instead of pointing at a transcript.
+   * notification keeps its start and its end instead of pointing at a
+   * transcript.
    */
   resultIsError?: boolean;
   /**
