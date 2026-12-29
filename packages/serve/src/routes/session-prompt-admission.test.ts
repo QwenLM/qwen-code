@@ -11,6 +11,7 @@ vi.mock('./session-pr-backfill.js', () => ({
 }));
 
 import {
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_PROMPT_META_KEY,
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
@@ -126,6 +127,7 @@ describe('classifyPromptRequest', () => {
         idempotencyKey: 'k',
         _meta: {
           [CHANNEL_PROMPT_META_KEY]: true,
+          [CHANNEL_ATTENDANCE_META_KEY]: 'human',
           [CHANNEL_WORKFLOW_ORIGIN_META_KEY]: workflowOrigin,
           [CHANNEL_BOUND_RELAY_META_KEY]: true,
           [CHANNEL_WORKER_PROMPT_AUTHORIZATION_META_KEY]: 'forged',
@@ -146,6 +148,7 @@ describe('classifyPromptRequest', () => {
       {
         _meta: {
           [CHANNEL_PROMPT_META_KEY]: true,
+          [CHANNEL_ATTENDANCE_META_KEY]: 'human',
           [CHANNEL_WORKFLOW_ORIGIN_META_KEY]: workflowOrigin,
           [CHANNEL_WORKER_PROMPT_AUTHORIZATION_META_KEY]: 'forged',
         },
@@ -165,6 +168,7 @@ describe('classifyPromptRequest', () => {
     const meta = {
       [CHANNEL_PROMPT_META_KEY]: true,
       [CHANNEL_BOUND_RELAY_META_KEY]: true,
+      [CHANNEL_ATTENDANCE_META_KEY]: 'human',
       [CHANNEL_WORKER_PROMPT_AUTHORIZATION_META_KEY]: 'worker-token',
       [DAEMON_PROMPT_DISPLAY_TEXT_META_KEY]: 'shown',
     };
@@ -186,6 +190,7 @@ describe('classifyPromptRequest', () => {
         ).classification,
       ).toEqual({
         channelPrompt: true,
+        channelAttendance: 'human',
         promptDisplayText: 'shown',
         requestedChannelPrompt: true,
       });
@@ -245,21 +250,50 @@ describe('classifyPromptRequest', () => {
     },
   );
 
-  it('classifies a channel prompt carrying a registered worker token', () => {
-    registerChannelWorkerPromptAuthorization('worker-token', '/ws');
-    const { classification } = classifyPromptRequest(
+  it.each([
+    { attendance: 'human', accepted: true },
+    { attendance: ['a'.repeat(64)], accepted: true },
+    { attendance: [], accepted: false },
+    { attendance: ['invalid'], accepted: false },
+    { attendance: 'reported', accepted: false },
+    { attendance: 'automated', accepted: false },
+    { attendance: undefined, accepted: false },
+    { attendance: true, accepted: false },
+  ])(
+    'classifies channel attendance from a worker ($attendance)',
+    ({ attendance, accepted }) => {
+      registerChannelWorkerPromptAuthorization('worker-token', '/ws');
+      const { classification } = classifyPromptRequest(
+        {
+          _meta: {
+            [CHANNEL_PROMPT_META_KEY]: true,
+            [CHANNEL_ATTENDANCE_META_KEY]: attendance,
+            [CHANNEL_WORKER_PROMPT_AUTHORIZATION_META_KEY]: 'worker-token',
+          },
+        },
+        runtime,
+      );
+      expect(classification).toEqual({
+        channelPrompt: true,
+        requestedChannelPrompt: true,
+        ...(accepted ? { channelAttendance: attendance } : {}),
+      });
+    },
+  );
+
+  it('discards untrusted channel attendance keys', () => {
+    const { classification, forwardedBody } = classifyPromptRequest(
       {
         _meta: {
           [CHANNEL_PROMPT_META_KEY]: true,
-          [CHANNEL_WORKER_PROMPT_AUTHORIZATION_META_KEY]: 'worker-token',
+          [CHANNEL_ATTENDANCE_META_KEY]: ['a'.repeat(64)],
         },
       },
       runtime,
     );
-    expect(classification).toEqual({
-      channelPrompt: true,
-      requestedChannelPrompt: true,
-    });
+    expect(classification.channelPrompt).toBe(false);
+    expect(classification.channelAttendance).toBeUndefined();
+    expect(forwardedBody['_meta']).toBeUndefined();
   });
 
   it.each([
@@ -440,7 +474,7 @@ describe('admitSessionPrompt', () => {
     expect(calls[0]!.context['promptId']).toBe(first.promptId);
   });
 
-  it('passes a trusted channel classification to the bridge and skips the backfill', () => {
+  it('passes bound human attendance without a workflow origin and skips the backfill', () => {
     // The in-process caller: no request marker, only the classification.
     const { runtime, calls } = fakeRuntime();
     admitSessionPrompt(deps, {
@@ -448,9 +482,14 @@ describe('admitSessionPrompt', () => {
       sessionId: freshSessionId(),
       prompt: reviewPrompt,
       request: {},
-      classification: { channelPrompt: true, requestedChannelPrompt: false },
+      classification: {
+        channelPrompt: true,
+        channelAttendance: 'human',
+        requestedChannelPrompt: false,
+      },
     });
     expect(calls[0]!.context['channelPrompt']).toBe(true);
+    expect(calls[0]!.context['channelAttendance']).toBe('human');
     expect(calls[0]!.context).not.toHaveProperty('channelWorkflowOrigin');
     expect(mockBind).not.toHaveBeenCalled();
   });

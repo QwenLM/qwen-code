@@ -135,28 +135,19 @@ describe('scripts/check-core-scc.mjs', () => {
     expect(err.stderr).toContain('packages/core/src/a.ts');
   });
 
-  it('applies the larger limit only to the Config cycle', () => {
+  it('enforces the unified ceiling on cycles containing config/config.ts', () => {
+    const size = MAX_ALLOWED_CORE_SCC_SIZE + 1;
     const files = {};
-    for (const [name, size] of [
-      ['config', 37],
-      ['other', MAX_ALLOWED_CORE_SCC_SIZE + 1],
-    ]) {
-      const paths = [name, ...Array.from({ length: size - 1 }, (_, i) => i)];
-      for (const [i, path] of paths.entries()) {
-        const next = paths[(i + 1) % size];
-        files[`${name}/${path}.ts`] = `import './${next}.js';\n`;
-      }
+    const names = ['config', ...Array.from({ length: size - 1 }, (_, i) => i)];
+    for (const [i, name] of names.entries()) {
+      const next = names[(i + 1) % size];
+      files[`config/${name}.ts`] = `import './${next}.js';\n`;
     }
     const root = createCoreRepo(files);
-    const { offending } = checkCoreSccs(root);
-    expect(offending).toHaveLength(1);
-    expect(offending[0]).toContain('packages/core/src/other/other.ts');
-    expect(checkCoreSccs(root, { maxSize: 11 }).offending).toHaveLength(2);
-
-    const configDir = join(root, 'packages/core/src/config');
-    writeFileSync(join(configDir, 'config.ts'), "import './extra.js';");
-    writeFileSync(join(configDir, 'extra.ts'), "import './0.js';");
-    expect(checkCoreSccs(root).offending).toHaveLength(2);
+    const result = checkCoreSccs(root);
+    expect(result.ok).toBe(false);
+    expect(result.offending).toHaveLength(1);
+    expect(result.offending[0]).toContain('packages/core/src/config/config.ts');
   });
 
   it('passes against the live repository packages/core graph', () => {
