@@ -17,6 +17,7 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { SESSION_SUB_SESSION_SEND_FEATURE } from '../constants/sessions';
 import { useI18n } from '../i18n';
+import { useSubSessionAttention } from './use-sub-session-attention';
 import { useWebShellPortalRoot } from '../portalRoot';
 import { requestToast } from '../components/ToastHost';
 import { getSessionCatalogStore } from '../session-catalog/session-catalog-store';
@@ -215,6 +216,11 @@ export function useEnvironmentSubSessions(deps: {
     lockedWorkspaceCwd,
     connection.freshEmptySession === true,
   );
+  const { acknowledged, acknowledge } = useSubSessionAttention(
+    tasks,
+    workspace?.baseUrl,
+    logicalSessionKey,
+  );
   const tasksRef = useRef(tasks);
   tasksRef.current = tasks;
   const onOpenSubSession = useCallback(
@@ -359,8 +365,10 @@ export function useEnvironmentSubSessions(deps: {
     () => ({
       tasks,
       currentTasks,
+      acknowledgedTasks: acknowledged,
       props: {
         subSessions: tasks,
+        acknowledgedSubSessions: acknowledged,
         subSessionWorkspaceCwd: workspaceCwd,
         subSessionCatalogSummaries: catalogSummaries,
         onOpenSubSession,
@@ -368,7 +376,8 @@ export function useEnvironmentSubSessions(deps: {
         cancellingSubSessionIds: cancellingIds,
       },
       fleet: {
-        subSessions: tasks,
+        subSessions: tasks.filter((task) => !acknowledged.has(task)),
+        onAcknowledge: acknowledge,
         baseWorkspaceCwd: workspaceCwd,
         catalogSummaries,
         onOpenSubSession,
@@ -378,6 +387,8 @@ export function useEnvironmentSubSessions(deps: {
       },
     }),
     [
+      acknowledged,
+      acknowledge,
       cancellingIds,
       catalogSummaries,
       currentTasks,

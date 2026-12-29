@@ -613,6 +613,15 @@ export default {
   'Stopped because': 'Arrêté parce que',
   'Version:': 'Version :',
   'Status:': 'Statut :',
+  'Mod:': 'Mod :',
+  'not running: {{reason}}': "ne s'exécute pas : {{reason}}",
+  'Skipped:': 'Ignorés :',
+  'hooks for {{events}}': 'hooks de {{events}}',
+  'Failures:': 'Échecs :',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} dans cette session, dernier : {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'un autre Mod a été désactivé ou supprimé ; redémarrez pour exécuter les autres',
   'Are you sure you want to uninstall extension "{{name}}"?':
     'Êtes-vous sûr de vouloir désinstaller l\'extension "{{name}}" ?',
   'This action cannot be undone.': 'Cette action est irréversible.',

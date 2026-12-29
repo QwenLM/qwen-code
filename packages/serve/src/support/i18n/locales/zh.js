@@ -242,6 +242,15 @@ export default {
   'Claude plugin marketplace': 'Claude 插件市场',
   Commands: '命令',
   'Components:': '组件：',
+  'Mod:': 'Mod：',
+  'not running: {{reason}}': '未运行：{{reason}}',
+  'Skipped:': '已跳过：',
+  'hooks for {{events}}': '{{events}} 的 hook',
+  'Failures:': '失败：',
+  '{{count}} in this session, last: {{failure}}':
+    '本会话 {{count}} 次，最近一次：{{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    '另一个 Mod 已被禁用或移除，重启后其余的才会运行',
   'Could not load this marketplace.': '无法加载该市场源。',
   'Current: {{scope}}': '当前：{{scope}}',
   Disabled: '已禁用',
