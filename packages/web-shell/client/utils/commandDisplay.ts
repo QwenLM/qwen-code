@@ -1,4 +1,5 @@
 import type { CommandInfo } from '../adapters/types';
+import type { WebShellCustomization } from '../customization';
 
 export type CommandDisplayCategory = 'custom' | 'skill' | 'system';
 export type CommandDisplayCategoryOrder = readonly CommandDisplayCategory[];
@@ -13,11 +14,20 @@ export function normalizeHiddenCommand(command: string): string {
   return command.trim().replace(/^\/+/, '').toLowerCase();
 }
 
+export type SlashCommandVisibility = Pick<
+  WebShellCustomization,
+  'hiddenCommands' | 'hiddenSlashCommandScope'
+>;
+
 export function isHiddenCommand(
-  name: string,
-  hiddenCommands?: ReadonlySet<string>,
+  command: Pick<CommandInfo, 'name' | 'source'>,
+  { hiddenCommands, hiddenSlashCommandScope }: SlashCommandVisibility,
 ): boolean {
-  return hiddenCommands?.has(normalizeHiddenCommand(name)) ?? false;
+  return (
+    (hiddenSlashCommandScope !== 'builtins' ||
+      command.source === 'builtin-command') &&
+    (hiddenCommands?.has(normalizeHiddenCommand(command.name)) ?? false)
+  );
 }
 
 export function getCommandDisplayCategory(

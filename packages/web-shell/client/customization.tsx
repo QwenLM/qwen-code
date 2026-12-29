@@ -953,6 +953,7 @@ export interface WebShellCustomization {
   allowedApprovalModes?: readonly WebShellApprovalMode[];
   /** Normalized slash command names hidden from completion and local help. */
   hiddenCommands?: ReadonlySet<string>;
+  hiddenSlashCommandScope?: 'all' | 'builtins';
   filterArtifact?: ArtifactFilter;
   artifact?: WebShellArtifactCustomization;
   /** Optional backend capability gates and compression override for custom session adapters. */

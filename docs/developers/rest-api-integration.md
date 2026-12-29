@@ -121,10 +121,12 @@ and side sessions, pass `hiddenSlashCommands={['approval-mode']}`. This also
 hides the entry in local `/help`. Use `allowedApprovalModes={[]}` separately
 to disable the picker. Neither option restricts access to the daemon API.
 
-`hiddenSlashCommands` matches both commands and skills by name. Hiding `diff`
+By default, `hiddenSlashCommands` matches commands and skills by name. Hiding `diff`
 also removes a user or workspace skill named `diff` from skill suggestions
-and the `skills` list passed to `renderFooter`. Managed sessions use a separate
-command list.
+and the `skills` list passed to `renderFooter`. To hide only built-ins and keep
+same-named skills and custom commands, set `hiddenSlashCommandScope="builtins"`
+as the VS Code companion does. This changes only suggestions and local help.
+Managed sessions use a separate command list.
 
 Manual submission still depends on the composer. For example, suppose the
 host hides `plan`, the session is idle, Plan mode is available, and the host

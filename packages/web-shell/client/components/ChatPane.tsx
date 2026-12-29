@@ -189,10 +189,7 @@ import {
   availableSessionSkillInfos,
   visibleComposerSkills,
 } from '../utils/appSkills';
-import {
-  getCommandDisplayCategory,
-  isHiddenCommand,
-} from '../utils/commandDisplay';
+import { getCommandDisplayCategory } from '../utils/commandDisplay';
 import {
   useSessionCatalogController,
   useDaemonActivePromptBridge,
@@ -496,6 +493,7 @@ export function ChatPane({
     onRefreshModels,
     allowedApprovalModes,
     hiddenCommands,
+    hiddenSlashCommandScope,
     backendCapabilities,
     artifactsProvider,
   } = useWebShellCustomization();
@@ -2330,6 +2328,7 @@ export function ChatPane({
   const commands = useMemo(() => {
     return localizeBuiltinDescriptions(
       mergeCommands(
+        { hiddenCommands, hiddenSlashCommandScope },
         connection.commands ?? [],
         getLocalCommands(t, { subscriptionAvailable }),
       ),
@@ -2337,9 +2336,7 @@ export function ChatPane({
       { allowCompressInstructions: !backendCompressContext },
     )
       .filter(
-        (command) =>
-          !isHiddenCommand(command.name, hiddenCommands) &&
-          !isBackendSlashCommandBlocked(command.name, backendCaps),
+        (command) => !isBackendSlashCommandBlocked(command.name, backendCaps),
       )
       .filter(
         (command) =>
@@ -2364,6 +2361,7 @@ export function ChatPane({
   }, [
     connection.commands,
     hiddenCommands,
+    hiddenSlashCommandScope,
     backendCaps,
     backendCompressContext,
     modelManagementPolicy.allowAdd,
@@ -2374,9 +2372,9 @@ export function ChatPane({
     () =>
       visibleComposerSkills(
         availableSessionSkillInfos(connection.skills ?? [], commands),
-        hiddenCommands,
+        { hiddenCommands, hiddenSlashCommandScope },
       ),
-    [commands, connection.skills, hiddenCommands],
+    [commands, connection.skills, hiddenCommands, hiddenSlashCommandScope],
   );
   const contextUsageAvailable =
     supportsContextUsage &&

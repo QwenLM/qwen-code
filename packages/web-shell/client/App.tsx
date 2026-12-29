@@ -1100,7 +1100,6 @@ import {
 import { useAssistantTurnSettlementProjection } from './assistant-turn-settlement';
 import {
   getCommandDisplayCategory,
-  isHiddenCommand,
   normalizeHiddenCommand,
   type CommandDisplayCategoryOrder,
 } from './utils/commandDisplay';
@@ -1724,6 +1723,11 @@ export interface WebShellProps extends ThemePresetOptions {
    * Managed sessions use a separate command list.
    */
   hiddenSlashCommands?: string[];
+  /**
+   * Set to 'builtins' to keep same-named skills and custom commands in
+   * suggestions and local help. Defaults to 'all'. Does not change submission.
+   */
+  hiddenSlashCommandScope?: WebShellCustomization['hiddenSlashCommandScope'];
   /** Slash command category order. Defaults to custom, skill, system. */
   slashCommandCategoryOrder?: CommandDisplayCategoryOrder;
   /**
@@ -3749,6 +3753,7 @@ export function App({
   onError,
   onBugReport,
   hiddenSlashCommands: hiddenSlashCommandsProp,
+  hiddenSlashCommandScope,
   slashCommandCategoryOrder,
   onSlashCommand,
   builtinAtProviders,
@@ -4211,6 +4216,7 @@ export function App({
       modelPicker,
       allowedApprovalModes,
       hiddenCommands,
+      hiddenSlashCommandScope,
       artifact,
       backendCapabilities,
       artifactsProvider,
@@ -4260,6 +4266,7 @@ export function App({
       modelPicker,
       allowedApprovalModes,
       hiddenCommands,
+      hiddenSlashCommandScope,
       artifact,
       backendCapabilities,
       artifactsProvider,
@@ -23144,8 +23151,12 @@ export function App({
     useWorkspaceSkillSnapshot,
   });
   const visibleSkills = useMemo(
-    () => visibleComposerSkills(composerSkills, hiddenCommands),
-    [composerSkills, hiddenCommands],
+    () =>
+      visibleComposerSkills(composerSkills, {
+        hiddenCommands,
+        hiddenSlashCommandScope,
+      }),
+    [composerSkills, hiddenCommands, hiddenSlashCommandScope],
   );
   const artifactsCommandShadowed =
     additionalSlashCommands.some((command) => command.name === 'artifacts') ||
@@ -26748,6 +26759,7 @@ export function App({
       : [];
     return localizeBuiltinDescriptions(
       mergeCommands(
+        { hiddenCommands, hiddenSlashCommandScope },
         retainedCommands,
         refreshedSkillCommands,
         getLocalCommands(t, {
@@ -26779,14 +26791,9 @@ export function App({
       )
       .filter(
         (command) =>
-          !isHiddenCommand(command.name, hiddenCommands) &&
-          (modelManagementPolicy.allowAdd ||
-            !(
-              command.name === 'auth' && command.source === 'builtin-command'
-            ) ||
-            additionalSlashCommands.some(
-              (entry) => entry.name === command.name,
-            )),
+          modelManagementPolicy.allowAdd ||
+          !(command.name === 'auth' && command.source === 'builtin-command') ||
+          additionalSlashCommands.some((entry) => entry.name === command.name),
       )
       .map((command) => {
         if (getCommandDisplayCategory(command) !== 'skill') return command;
@@ -26805,6 +26812,7 @@ export function App({
     resolvedBackendCaps,
     modelManagementPolicy.allowAdd,
     hiddenCommands,
+    hiddenSlashCommandScope,
     loadedSkills,
     retainedCommands,
     sendCommandAvailable,
