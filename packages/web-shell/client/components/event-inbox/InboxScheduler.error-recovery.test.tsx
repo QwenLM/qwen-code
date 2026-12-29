@@ -183,11 +183,15 @@ describe('InboxScheduler error recovery', () => {
     await act(async () => {
       window.dispatchEvent(new Event('focus'));
     });
-    await waitFor(() =>
-      expect(document.activeElement).toBe(
-        screen.getByTestId('inbox-scheduler-settings-panel'),
-      ),
-    );
+    const panel = screen.getByTestId('inbox-scheduler-settings-panel');
+    await waitFor(() => expect(document.activeElement).toBe(panel));
+    (document.activeElement as HTMLElement).blur();
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(document.activeElement).toBe(document.body);
   });
 
   it('clears a detail error when re-check succeeds', async () => {

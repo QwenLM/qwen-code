@@ -543,8 +543,26 @@ export function InboxScheduler({
     const target = settingsPanel.current ?? headerRef.current;
     if (!target) return;
     const doc = target.ownerDocument;
+    const win = doc.defaultView;
+    let listening = false;
+    const stopListening = () => {
+      if (!listening) return;
+      listening = false;
+      win?.removeEventListener('focus', settle);
+      doc.removeEventListener('visibilitychange', settle);
+    };
+    const startListening = () => {
+      if (listening) return;
+      listening = true;
+      win?.addEventListener('focus', settle);
+      doc.addEventListener('visibilitychange', settle);
+    };
     const settle = () => {
-      if (!doc.hasFocus()) return;
+      if (!doc.hasFocus()) {
+        startListening();
+        return;
+      }
+      stopListening();
       const active = doc.activeElement;
       const disabledInside =
         busy &&
@@ -559,15 +577,11 @@ export function InboxScheduler({
         return;
       target.focus({ preventScroll: true });
     };
-    const win = doc.defaultView;
-    win?.addEventListener('focus', settle);
-    doc.addEventListener('visibilitychange', settle);
     settle();
     const timer = setTimeout(settle, 50);
     return () => {
       clearTimeout(timer);
-      win?.removeEventListener('focus', settle);
-      doc.removeEventListener('visibilitychange', settle);
+      stopListening();
     };
   }, [entry, open, tab, notice, busy, view?.revision]);
 
