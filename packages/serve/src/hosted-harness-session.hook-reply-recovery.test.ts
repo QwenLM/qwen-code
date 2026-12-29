@@ -31,10 +31,7 @@ import path from 'node:path';
 import supertest from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
-import {
-  LocalJsonlManagedSessionJournalHandle,
-  LocalJsonlManagedSessionJournalStore,
-} from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
+import { LocalJsonlManagedSessionJournalStore } from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
 import { ManagedSessionRecordSink } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-record-sink.js';
 import { assertManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
@@ -722,10 +719,6 @@ describe('a reply that was cut off in a Session with Hooks or MCP servers', () =
 
   it('saves the model request inside the existing model.attempt transaction with no extra journal append', async () => {
     const runAndCountAppends = async (saveRequest: boolean) => {
-      const appendSpy = vi.spyOn(
-        LocalJsonlManagedSessionJournalHandle.prototype,
-        'appendTransaction',
-      );
       state.model.mockImplementationOnce(async (input) => {
         const modelInput = input as unknown as ModelInput;
         const attempt = saveRequest
@@ -744,6 +737,7 @@ describe('a reply that was cut off in a Session with Hooks or MCP servers', () =
       const sessionId = saveRequest
         ? SESSION_ID
         : '99999999-9999-4999-8999-999999999999';
+      const journalIndex = state.openedJournals.length;
       const created = await headers(supertest(server).post('/session'))
         .send({
           sessionId,
@@ -753,7 +747,18 @@ describe('a reply that was cut off in a Session with Hooks or MCP servers', () =
           ...HOOKS,
         })
         .expect(200);
-      appendSpy.mockClear();
+      // Scope the spy to this Session's handle and pause its activation
+      // renewal timer so leaked or slow-host renewal ticks cannot perturb the
+      // per-turn append count.
+      (
+        server as {
+          harnessRegistration?: { stopWriterRenewal: (id: string) => void };
+        }
+      ).harnessRegistration!.stopWriterRenewal(sessionId);
+      const appendSpy = vi.spyOn(
+        state.openedJournals[journalIndex]!,
+        'appendTransaction',
+      );
       const prompt = [{ type: 'text', text: 'hello' }];
       await headers(supertest(server).post(`/session/${sessionId}/prompt`))
         .set('X-Qwen-Client-Id', created.body.clientId)
