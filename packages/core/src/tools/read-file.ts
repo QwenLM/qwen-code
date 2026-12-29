@@ -416,12 +416,18 @@ class ReadFileToolInvocation extends BaseToolInvocation<
         result.originalLineCountExact === false
           ? `at least ${totalLines}`
           : totalLines;
-      // Only a clipped line has a zero-based offset pointing back to the last displayed line.
-      const hint =
-        !pageFields?.codeModeData && result.nextLineOffset === end - 1
-          ? ` Line ${end} is truncated. Continue with offset=${result.nextLineOffset} to reread it.`
-          : '';
-      llmContent = `Showing lines ${start}-${end} of ${totalLabel} total lines.${hint}\n\n---\n\n${result.llmContent}`;
+      const pageEnd = pageFields?.codeModeData ? undefined : result.textPageEnd;
+      let hint = '';
+      if (pageEnd?.kind === 'reread') {
+        hint = ` Line ${end} is truncated. Continue with offset=${pageEnd.offset} to read more of it.`;
+        if (pageEnd.partialSource)
+          hint += ' The full line may exceed the read limit.';
+      }
+      const body =
+        pageEnd?.kind === 'complete' && typeof result.llmContent === 'string'
+          ? result.llmContent.slice(0, pageEnd.contentLength)
+          : result.llmContent;
+      llmContent = `Showing lines ${start}-${end} of ${totalLabel} total lines.${hint}\n\n---\n\n${body}`;
     } else if (result.emptyTextRange) {
       llmContent = result.returnDisplay;
     } else {
