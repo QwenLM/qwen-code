@@ -111,6 +111,40 @@ function chatAnsweringInParts(firstMs: number, gapMs: number) {
   } as unknown as LlmChat;
 }
 
+/**
+ * A run of two rounds: the first asks for a tool call `firstMs` after its
+ * request, the second answers with the usage `secondMs` after its own.
+ */
+function chatCallingThenAnswering(firstMs: number, secondMs: number) {
+  let round = 0;
+  return {
+    sendMessageStream: async () =>
+      (async function* () {
+        round += 1;
+        if (round === 1) {
+          await new Promise((resolve) => setTimeout(resolve, firstMs));
+          const call = { id: 'call-1', name: 'note', args: {} };
+          // The usage rides with the call, so the round's text event fires.
+          yield {
+            type: 'chunk',
+            value: {
+              ...modelChunk([{ functionCall: call }], 'STOP', USAGE),
+              functionCalls: [call],
+            },
+          };
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, secondMs));
+        yield {
+          type: 'chunk',
+          value: modelChunk([{ text: 'Done.' }], 'STOP', USAGE),
+        };
+      })(),
+    getHistoryToolCallFingerprints: () => [],
+    addHistory: vi.fn(),
+  } as unknown as LlmChat;
+}
+
 /** Synchronous listeners on the round's events, and the tools it may call. */
 interface RoundHooks {
   onUsage?: (event: AgentUsageEvent) => void;
@@ -118,6 +152,7 @@ interface RoundHooks {
   onStreamText?: (event: AgentStreamTextEvent) => void;
   onRoundStart?: () => void;
   onRetryWait?: () => void;
+  onRoundEnd?: () => void;
   tools?: MockTool[];
 }
 
@@ -130,6 +165,7 @@ async function runWithTimeLimit(
     onStreamText,
     onRoundStart,
     onRetryWait,
+    onRoundEnd,
     tools = [],
   }: RoundHooks = {},
 ) {
@@ -163,6 +199,9 @@ async function runWithTimeLimit(
   });
   emitter.on(AgentEventType.RETRY_WAIT, () => {
     onRetryWait?.();
+  });
+  emitter.on(AgentEventType.ROUND_END, () => {
+    onRoundEnd?.();
   });
 
   const run = core.runReasoningLoop(
@@ -517,4 +556,73 @@ describe('AgentCore time limit of a tool-calling round', () => {
       vi.useRealTimers();
     }
   });
+
+  it("keeps the listener time an earlier round spent off a later round's arrival", async () => {
+    vi.useFakeTimers();
+    try {
+      // The first round's call lands 30 s in and is accepted; its round-text
+      // listener then takes 2 ms of the clock. The second round's answer
+      // lands 1 ms before the limit in the provider's time and is read 1 ms
+      // past it: the clock an earlier round's listener used is gone for good
+      // too, and the count belongs to the run, not to the round.
+      const { result } = await runWithTimeLimit(
+        chatCallingThenAnswering(30_000, 29_999),
+        1,
+        {
+          onRoundText: () => vi.setSystemTime(Date.now() + 2),
+          tools: [
+            new MockTool({
+              name: 'note',
+              kind: Kind.Read,
+              execute: async () => ({
+                llmContent: 'noted',
+                returnDisplay: 'noted',
+              }),
+            }),
+          ],
+        },
+      );
+
+      expect(result.terminateMode).toBeNull();
+      expect(result.text).toBe('Done.');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // The same two rounds with the listener on another event the first
+  // round fires after its arrival: each is timed into the run's clock.
+  it.each([
+    ['a usage listener', 'onUsage'],
+    ['a round-end listener', 'onRoundEnd'],
+  ] as const)(
+    "keeps the listener time an earlier round spent off a later round's arrival with %s",
+    async (_name, hook) => {
+      vi.useFakeTimers();
+      try {
+        const { result } = await runWithTimeLimit(
+          chatCallingThenAnswering(30_000, 29_999),
+          1,
+          {
+            [hook]: () => vi.setSystemTime(Date.now() + 2),
+            tools: [
+              new MockTool({
+                name: 'note',
+                kind: Kind.Read,
+                execute: async () => ({
+                  llmContent: 'noted',
+                  returnDisplay: 'noted',
+                }),
+              }),
+            ],
+          },
+        );
+
+        expect(result.terminateMode).toBeNull();
+        expect(result.text).toBe('Done.');
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });

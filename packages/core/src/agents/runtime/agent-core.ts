@@ -497,6 +497,18 @@ interface RetryWaitScope {
 }
 
 /**
+ * Emits synchronously and adds the time the emit's listeners took off the
+ * clock to `clock`. A run keeps one clock across its rounds and reads each
+ * chunk's arrival less it, so what a listener did to the clock cannot end the
+ * run (#22503).
+ */
+function emitCounted(clock: { ms: number }, emit: () => void): void {
+  const startedAt = Date.now();
+  emit();
+  clock.ms += Date.now() - startedAt;
+}
+
+/**
  * Options for chat creation.
  */
 export interface CreateChatOptions {
@@ -1209,6 +1221,13 @@ export class AgentCore {
     );
     const checkSubagentLoop = (event: ServerLlmStreamEvent): boolean =>
       toolCallCap.check(event);
+    // Wall-clock time the run's synchronous listeners have taken, kept across
+    // its rounds. It comes off each chunk's arrival: a listener that holds the
+    // clock for 2 ms has the next chunk read 2 ms late, and the limit asks
+    // when the round landed, not when the listeners gave it back. The count
+    // belongs to the run, because the clock a listener used in an earlier
+    // round is gone for good as well (#22503).
+    const listenerClock = { ms: 0 };
 
     // Each model round is the shared agent loop's round on a `Turn` over this
     // agent's chat.
@@ -1300,21 +1319,28 @@ export class AgentCore {
           const reachedTimeLimit =
             !!options?.maxTimeMinutes && minutes >= options.maxTimeMinutes;
           if (text || thoughtText || usage) {
-            this.eventEmitter?.emit(AgentEventType.ROUND_TEXT, {
-              subagentId: this.subagentId,
-              runId,
-              round: turnCounter,
-              text,
-              thoughtText,
-              usageMetadata: usage,
-              timestamp: Date.now(),
-            } as AgentRoundTextEvent);
+            emitCounted(listenerClock, () =>
+              this.eventEmitter?.emit(AgentEventType.ROUND_TEXT, {
+                subagentId: this.subagentId,
+                runId,
+                round: turnCounter,
+                text,
+                thoughtText,
+                usageMetadata: usage,
+                timestamp: Date.now(),
+              } as AgentRoundTextEvent),
+            );
           }
           const cumulativeRounds = (options?.roundOffset ?? 0) + turnCounter;
           this.executionStats.rounds = cumulativeRounds;
           this.stats.setRounds(cumulativeRounds);
           if (usage) {
-            this.recordTokenUsage(usage, cumulativeRounds, roundStreamStart);
+            this.recordTokenUsage(
+              usage,
+              cumulativeRounds,
+              roundStreamStart,
+              listenerClock,
+            );
           }
           return reachedTimeLimit;
         };
@@ -1325,6 +1351,7 @@ export class AgentCore {
           round: turnCounter,
           runId,
           retryWaitScope,
+          listenerClock,
           abortController: roundAbortController,
           toolsList,
           duplicates: {
@@ -1453,12 +1480,14 @@ export class AgentCore {
             );
             this.emitExternalInputEvents(immediateExternalInputs);
           } else if (options?.shouldWaitForExternalMessages?.()) {
-            this.eventEmitter?.emit(AgentEventType.ROUND_END, {
-              subagentId: this.subagentId,
-              round: turnCounter,
-              promptId,
-              timestamp: Date.now(),
-            } as AgentRoundEvent);
+            emitCounted(listenerClock, () =>
+              this.eventEmitter?.emit(AgentEventType.ROUND_END, {
+                subagentId: this.subagentId,
+                round: turnCounter,
+                promptId,
+                timestamp: Date.now(),
+              } as AgentRoundEvent),
+            );
 
             const waitResult = await this.waitForExternalInputs(
               options,
@@ -1522,12 +1551,14 @@ export class AgentCore {
           }
         }
 
-        this.eventEmitter?.emit(AgentEventType.ROUND_END, {
-          subagentId: this.subagentId,
-          round: turnCounter,
-          promptId,
-          timestamp: Date.now(),
-        } as AgentRoundEvent);
+        emitCounted(listenerClock, () =>
+          this.eventEmitter?.emit(AgentEventType.ROUND_END, {
+            subagentId: this.subagentId,
+            round: turnCounter,
+            promptId,
+            timestamp: Date.now(),
+          } as AgentRoundEvent),
+        );
       } catch (error) {
         // The time limit aborted a retry wait: the request or its stream
         // rejects with the abort, which is this agent's TIMEOUT, not an error.
@@ -1680,6 +1711,8 @@ export class AgentCore {
     round: number;
     runId: string;
     retryWaitScope: RetryWaitScope | undefined;
+    /** The run's listener time; this round's listeners add to it. */
+    listenerClock: { ms: number };
     abortController: AbortController;
     toolsList: FunctionDeclaration[];
     duplicates: AgentLoopDuplicateState;
@@ -1694,8 +1727,14 @@ export class AgentCore {
       arrivedAt: number,
     ) => boolean;
   }): Promise<SharedRoundResult> {
-    const { promptId, round, runId, retryWaitScope, checkSubagentLoop } =
-      params;
+    const {
+      promptId,
+      round,
+      runId,
+      retryWaitScope,
+      listenerClock,
+      checkSubagentLoop,
+    } = params;
     const { signal } = params.abortController;
     const { tools, maxOutputTokens } = params.messageParams.config;
     const debugLogger = this.runtimeContext.getDebugLogger();
@@ -1717,22 +1756,14 @@ export class AgentCore {
       stopped: false,
       timedOut: false,
     };
-    // Wall-clock time the round's synchronous listeners have taken. It comes
-    // off each chunk's arrival: a listener that holds the clock for 2 ms has
-    // the next chunk read 2 ms late, and the limit asks when the round
-    // landed, not when the listeners gave it back. A retried attempt keeps
-    // the count: the clock a given-up attempt's listeners used is gone for
-    // good (#22503). The listeners of the retry wait between the attempts
-    // are timed by the wait's scope and come off the same way; the backoff
-    // sleep itself still counts against the limit.
-    let listenerMs = 0;
-    const emitCounted = (emit: () => void) => {
-      const startedAt = Date.now();
-      emit();
-      listenerMs += Date.now() - startedAt;
-    };
+    // The run's listeners are timed into its clock, this round's like the
+    // earlier rounds'. A retried attempt keeps the count: the clock a given-up
+    // attempt's listeners used is gone for good (#22503). The listeners of the
+    // retry wait between the attempts are timed by the wait's scope and come
+    // off the same way; the backoff sleep itself still counts against the
+    // limit.
     const emitText = (text: string, thought: boolean) =>
-      emitCounted(() =>
+      emitCounted(listenerClock, () =>
         this.eventEmitter?.emit(AgentEventType.STREAM_TEXT, {
           subagentId: this.subagentId,
           runId,
@@ -1755,7 +1786,7 @@ export class AgentCore {
         // A failed request ends the run.
         throwErrors: true,
         onStreamReady: () =>
-          emitCounted(() =>
+          emitCounted(listenerClock, () =>
             this.eventEmitter?.emit(AgentEventType.ROUND_START, {
               subagentId: this.subagentId,
               round,
@@ -1765,7 +1796,7 @@ export class AgentCore {
           ),
         onChunk: ({ text, thoughtText, responseId, usageMetadata }) => {
           model.arrivedAt =
-            Date.now() - listenerMs - (retryWaitScope?.listenerMs() ?? 0);
+            Date.now() - listenerClock.ms - (retryWaitScope?.listenerMs() ?? 0);
           if (responseId) model.responseId = responseId;
           if (usageMetadata) model.usageMetadata = usageMetadata;
           // A loop stop on Thought can close the stream before Content.
@@ -3535,6 +3566,7 @@ export class AgentCore {
     usage: GenerateContentResponseUsageMetadata,
     turnCounter: number,
     roundStreamStart: number,
+    listenerClock: { ms: number },
   ): void {
     const inTok = Number(usage.promptTokenCount || 0);
     const outTok = Number(usage.candidatesTokenCount || 0);
@@ -3572,12 +3604,14 @@ export class AgentCore {
         (this.executionStats.totalTokens || 0) +
         (isFinite(totalTok) ? totalTok : 0);
     }
-    this.eventEmitter?.emit(AgentEventType.USAGE_METADATA, {
-      subagentId: this.subagentId,
-      round: turnCounter,
-      usage,
-      durationMs: Date.now() - roundStreamStart,
-      timestamp: Date.now(),
-    } as AgentUsageEvent);
+    emitCounted(listenerClock, () =>
+      this.eventEmitter?.emit(AgentEventType.USAGE_METADATA, {
+        subagentId: this.subagentId,
+        round: turnCounter,
+        usage,
+        durationMs: Date.now() - roundStreamStart,
+        timestamp: Date.now(),
+      } as AgentUsageEvent),
+    );
   }
 }
