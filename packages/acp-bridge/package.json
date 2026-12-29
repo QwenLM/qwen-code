@@ -144,6 +144,10 @@
       "types": "./dist/channel/channel-control-timeouts.d.ts",
       "import": "./dist/channel/channel-control-timeouts.js"
     },
+    "./channelWorkerClientId": {
+      "types": "./dist/channel/channel-worker-client-id.d.ts",
+      "import": "./dist/channel/channel-worker-client-id.js"
+    },
     "./internal/testUtils": {
       "types": "./dist/internal/testUtils.d.ts",
       "import": "./dist/internal/testUtils.js"

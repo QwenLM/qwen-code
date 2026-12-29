@@ -98,6 +98,22 @@ describe('managed child operations (H4b)', () => {
       ).toEqual(envelope);
     });
 
+    it('round-trips the Shell environment of the launching Turn', () => {
+      const envelope = {
+        description: 'audit',
+        prompt: 'review',
+        definition: DEFINITION,
+        shellEnvironment: { PROJECT_ID: 'alpha', REGION: null },
+      };
+      const bytes = encodeChildLaunchEnvelope(envelope);
+      expect(decodeChildLaunchEnvelope(bytes)).toEqual(envelope);
+      expect(() =>
+        decodeChildLaunchEnvelope(
+          Buffer.from(bytes.toString().replace('PROJECT_ID', 'PATH')),
+        ),
+      ).toThrow('refused name');
+    });
+
     it('round-trips a closed public snapshot without changing legacy envelopes', () => {
       const publicLaunch = {
         version: 1 as const,
@@ -701,6 +717,17 @@ describe('managed workflow child operations (#13803)', () => {
           }),
         ),
       ).toEqual({ ...envelope, args: null });
+      const environment = {
+        ...envelope,
+        shellEnvironment: { PROJECT_ID: 'alpha', REGION: null },
+      };
+      const bytes = encodeWorkflowLaunchEnvelope(environment);
+      expect(decodeWorkflowLaunchEnvelope(bytes)).toEqual(environment);
+      expect(() =>
+        decodeWorkflowLaunchEnvelope(
+          Buffer.from(bytes.toString().replace('PROJECT_ID', 'PATH')),
+        ),
+      ).toThrow('refused name');
     });
 
     it('refuses an oversized envelope and non-serializable args', () => {
