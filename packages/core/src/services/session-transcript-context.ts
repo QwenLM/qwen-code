@@ -13,8 +13,8 @@ import { parseGoalStateRecordPayloadV2 } from '../goals/goal-reducer.js';
 import {
   isValidSessionApprovalModePayload,
   isValidSessionModelPayload,
-  type ChatRecord,
-} from './chatRecordingService.js';
+} from './chat-record-validators.js';
+import type { ChatRecord } from './chatRecordingService.js';
 import type { PersistedTranscriptIndex } from './session-transcript-index-cache.js';
 
 export interface PersistedSessionContext {

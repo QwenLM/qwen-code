@@ -26,10 +26,10 @@ import {
   stripGeneratedAttachmentTokens,
   validateTranscriptRecord,
 } from '../utils/transcript-records.js';
-import {
-  isTurnResultRecordPayload,
-  type ChatRecord,
-  type UiTelemetryRecordPayload,
+import { isTurnResultRecordPayload } from './chat-record-validators.js';
+import type {
+  ChatRecord,
+  UiTelemetryRecordPayload,
 } from './chatRecordingService.js';
 import {
   getRustTranscriptIndexMinBytes,
