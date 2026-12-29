@@ -5028,6 +5028,7 @@ beforeEach(() => {
   testState.messageListIsMessageSettled = undefined;
   testState.latestBtwMessageProps = null;
   testState.latestAddWorkspaceDialogProps = null;
+  testState.onSidebarSnapshotChange = undefined;
   testState.latestSessionOverviewProps = null;
   testState.latestPluginManagerProps = null;
   testState.latestChannelsManagerProps = null;
