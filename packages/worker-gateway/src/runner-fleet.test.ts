@@ -9,7 +9,53 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createWorkerGateway } from './gateway-server.js';
+import { RunnerFleet } from './runner-fleet.js';
+import { SqliteGatewayStore } from './store.js';
 import { actorHeaders, postJson } from './test-helpers.js';
+
+it('projects bounded cleanup diagnostics even after shrinking the pool', ({
+  onTestFinished,
+}) => {
+  const store = new SqliteGatewayStore(':memory:');
+  onTestFinished(() => store.close());
+  const fleet = new RunnerFleet(store, () => 100);
+  const node = { tenantId: 't', actorId: 'a', nodeId: 'n', tokenGeneration: 1 };
+  const project = (
+    state: string,
+    pendingCleanup: unknown,
+    cleanupIssue: unknown,
+  ) => {
+    fleet.report(node, {
+      sampledAt: 100,
+      runner: { repo: 'team/code', poolId: 'ci', labels: ['x'], state },
+      resources: {
+        cpuCount: 1,
+        memoryBytes: 1,
+        freeDiskBytes: 0,
+        slots: 1,
+        budget: { pendingCleanup, cleanupIssue, stderr: 'secret' },
+      },
+    });
+    return fleet.describe(node)?.report?.resources.budget;
+  };
+  for (const cleanupIssue of [
+    'identity',
+    'access',
+    'timeout',
+    'local',
+    'remote',
+  ]) {
+    expect(project('running', 64, cleanupIssue)).toEqual({
+      pendingCleanup: 64,
+      cleanupIssue,
+    });
+  }
+  expect(project('draining', 1, 'secret')).toEqual({ pendingCleanup: 1 });
+  expect(project('running', 65, 'access')).toEqual({ cleanupIssue: 'access' });
+  for (const invalid of [0, -1, 1.5, '1', null])
+    expect(project('running', invalid, ['remote'])).toEqual({});
+  expect(project('stopped', 1, 'timeout')).toEqual({});
+});
 
 it('binds runner grants to a fresh, owned configuration without claiming workspace presence', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'runner-fleet-'));

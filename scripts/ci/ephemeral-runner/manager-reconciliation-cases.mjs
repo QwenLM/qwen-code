@@ -1,0 +1,213 @@
+import assert from 'node:assert/strict';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { managerFixture } from './manager-test-fixture.mjs';
+import { createManager, command } from './manager.mjs';
+import { runFleet } from './fleet.mjs';
+
+async function setup(t) {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000000 });
+  const f = await managerFixture(t);
+  const path = join(f.config.stateDir, 'slot-1.json');
+  const read = async () => JSON.parse(await readFile(path, 'utf8'));
+  const requests = () => f.calls.filter((c) => c.program === 'gh');
+  const manager = createManager(f.config, {
+    async command(program, args, options) {
+      if (args[0] === 'wait') f.setRunner({ ...f.runnerList()[0], busy: true });
+      return f.command(program, args, options);
+    },
+  });
+  f.setRejectFirstDelete();
+  await assert.rejects(manager.cycle(1), { pending: true, retryAt: 1010000 });
+  assert.deepEqual(manager.cleanupStatus(), { pendingCleanup: 1 });
+  assert.deepEqual(f.networkIds(), []);
+  assert.ok(f.calls.some((c) => c.args[0] === 'rm'));
+  const record = await read();
+  assert.deepEqual(Object.keys(record).sort(), [
+    'deferred',
+    'name',
+    'poolId',
+    'repo',
+    'runnerId',
+    'runnerName',
+    'slot',
+    'uncertain',
+  ]);
+  const restart = (quota) =>
+    createManager(f.config, { command: f.command, quota }).start({
+      cleanupOnly: true,
+    });
+  return { f, path, read, record, requests, restart };
+}
+
+test('busy 422 releases local resources, persists bounded waits and rechecks before DELETE', async (t) => {
+  const { f, read, requests, restart } = await setup(t);
+  for (const delay of [10, 20, 40, 60, 60, 60, 60]) {
+    const before = requests().length;
+    assert.equal((await read()).deferred.retryAt - Date.now(), delay * 1000);
+    t.mock.timers.tick(delay * 1000 - 1);
+    await assert.rejects(restart(), { pending: true });
+    assert.equal(requests().length, before);
+    t.mock.timers.tick(1);
+    if (Date.now() < 1300000) {
+      await assert.rejects(restart(), { pending: true });
+      assert.equal(requests().length, before + 1);
+    }
+  }
+  f.setRunner({ ...f.runnerList()[0], busy: false });
+  const quota = {
+    left: 2,
+    resetAt: Date.now() + 100000,
+    until: Date.now() + 30000,
+  };
+  await assert.rejects(restart(quota), /budget paused/);
+  assert.equal(quota.left, 2);
+  t.mock.timers.tick(30000);
+  await restart(quota);
+  assert.equal(quota.left, 0);
+  assert.deepEqual(f.runnerList(), []);
+  await assert.rejects(read(), { code: 'ENOENT' });
+  assert.equal(requests().filter((c) => c.args.includes('DELETE')).length, 2);
+  assert.equal(requests().filter((c) => c.args.includes('POST')).length, 1);
+});
+
+test('scope, exact pair and ambiguous names fail closed on restart', async (t) => {
+  const { f, path, record, requests, restart } = await setup(t);
+  t.mock.timers.tick(10000);
+  for (const change of [
+    { repo: 'other/repo' },
+    { slot: 2 },
+    { poolId: 'else' },
+    { deferred: {} },
+    { runnerName: 'ecs-qwen-trial-02-deadbeef' },
+  ]) {
+    await writeFile(path, JSON.stringify({ ...record, ...change }));
+    await assert.rejects(restart(), /Invalid slot state/);
+  }
+  assert.equal(requests().length, 3);
+  await writeFile(path, JSON.stringify(record));
+  for (const change of [{ id: 2 }, { name: 'ecs-qwen-trial-01' }]) {
+    f.setRunner({ id: 1, name: record.runnerName, ...change });
+    await assert.rejects(restart(), /identity mismatch/);
+  }
+  f.setExtraRunners([{ id: 2, name: record.runnerName }]);
+  await assert.rejects(restart(), /identity mismatch/);
+  assert.equal(requests().filter((c) => c.args.includes('DELETE')).length, 1);
+});
+
+test('deferred cleanup never removes another local instance in the same slot', async (t) => {
+  const { f, requests, restart } = await setup(t);
+  const foreign = f.addForeignNetwork({
+    'qwen.pool': 'trial',
+    'qwen.slot': '1',
+    'qwen.instance': 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+  });
+  t.mock.timers.tick(10000);
+  await assert.rejects(restart(), /Local runner identity mismatch/);
+  assert.deepEqual(f.networkIds(), [foreign]);
+  assert.equal(requests().length, 3);
+});
+
+test('overdue settlement remains recoverable and cannot retire online runner', async (t) => {
+  const { f, read, restart } = await setup(t);
+  t.mock.timers.tick(600000);
+  await assert.rejects(restart(), { issue: 'timeout', retryAt: 1660000 });
+  assert.equal((await read()).runnerId, 1);
+  await assert.rejects(restart(), { issue: 'timeout', retryAt: 1660000 });
+  t.mock.timers.tick(60000);
+  f.setRunner({ ...f.runnerList()[0], status: 'online', busy: false });
+  await assert.rejects(restart(), /unconfirmed/);
+  f.setRunner({ name: 'other', id: 2 });
+  await restart();
+  assert.equal(f.runnerList()[0].id, 2);
+});
+
+for (const status of [401, 403, 404, 422, 429])
+  test(`HTTP ${status} alone never proves busy or absent`, async (t) => {
+    const f = await managerFixture(t);
+    f.setFailDelete(true, status);
+    const manager = createManager(f.config, f);
+    await assert.rejects(manager.cycle(1), { status });
+    const record = JSON.parse(
+      await readFile(join(f.config.stateDir, 'slot-1.json'), 'utf8'),
+    );
+    assert.equal(record.deferred, undefined);
+    assert.deepEqual(manager.cleanupStatus(), {
+      pendingCleanup: 1,
+      cleanupIssue: status < 410 ? 'access' : 'remote',
+    });
+    if (status === 404) {
+      f.setListStatus(404);
+      await assert.rejects(manager.start({ cleanupOnly: true }), {
+        status: 404,
+      });
+    }
+  });
+
+test('classifies the GitHub busy message without exposing the response', async (t) => {
+  const f = await managerFixture(t);
+  await writeFile(
+    join(f.config.stateDir, 'gh'),
+    `#!/bin/sh
+printf 'HTTP/2 422 Error\\n\\n{"message":"runner private-name is currently running a job"}'
+exit 1\n`,
+    { mode: 0o755 },
+  );
+  await assert.rejects(
+    command('gh', [], { env: { PATH: f.config.stateDir } }),
+    (error) =>
+      error.runnerBusy && !JSON.stringify(error).includes('private-name'),
+  );
+});
+
+test('fleet stays draining through settlement and failed local removal', async (t) => {
+  const { f, record } = await setup(t);
+  const shutdown = new AbortController();
+  const reports = [];
+  f.addForeignNetwork({
+    'qwen.pool': 'trial',
+    'qwen.slot': '1',
+    'qwen.instance': record.name,
+  });
+  f.setFailNetworkRemove(true);
+  await runFleet(
+    f.config,
+    {
+      version: 1,
+      nodeId: 'local',
+      serverUrl: 'https://example.invalid',
+      deviceToken: 'fake',
+    },
+    shutdown.signal,
+    {
+      makeManager: (config, deps) =>
+        createManager(config, { ...deps, command: f.command }),
+      async request(_, options) {
+        reports.push(JSON.parse(options.body));
+        return Response.json({ enabled: reports.length < 3 });
+      },
+      async wait() {
+        if (reports.length === 1) f.setFailNetworkRemove(false);
+        if (reports.length === 2) {
+          t.mock.timers.tick(10000);
+          f.setRunner({ ...f.runnerList()[0], busy: false });
+        }
+        if (reports.length === 3) shutdown.abort();
+      },
+    },
+  );
+  assert.deepEqual(
+    reports.map((r) => r.runner.state),
+    ['draining', 'draining', 'stopped'],
+  );
+  assert.deepEqual(
+    reports.map((r) => r.resources.budget),
+    [
+      { pendingCleanup: 1, cleanupIssue: 'local', cleanupFailed: true },
+      { pendingCleanup: 1 },
+      undefined,
+    ],
+  );
+  assert.ok(!JSON.stringify(reports).includes(record.runnerName));
+});

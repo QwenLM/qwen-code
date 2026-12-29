@@ -75,6 +75,7 @@ export async function runFleet(
   if (signal.aborted) return;
   let state = 'draining';
   let cleanupFailed = false;
+  let unresolved = {};
   let completion;
   let lease;
   // A stopped manager can resolve even when its final slot cleanup failed.
@@ -84,9 +85,15 @@ export async function runFleet(
       await manager.start({ cleanupOnly: true });
       state = 'stopped';
       cleanupFailed = false;
+      unresolved = {};
     } catch (error) {
-      cleanupFailed = true;
-      console.error('fleet: cleanup failed; remaining in drain', error.message);
+      unresolved = manager.cleanupStatus?.() ?? {};
+      cleanupFailed = !error.pending || Boolean(unresolved.cleanupIssue);
+      if (cleanupFailed)
+        console.error(
+          'fleet: cleanup failed; remaining in drain',
+          unresolved.cleanupIssue ?? 'unknown',
+        );
       manager = newManager();
     }
     completion = undefined;
@@ -152,6 +159,8 @@ export async function runFleet(
             reset: quota.headerResetAt === quota.resetAt,
           }),
           ...(quota.until > now && { cooldownMs: quota.until - now }),
+          ...unresolved,
+          ...manager.cleanupStatus?.(),
           ...(cleanupFailed && { cleanupFailed }),
         };
         deadline.throwIfAborted();

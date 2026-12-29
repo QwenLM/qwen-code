@@ -7,6 +7,7 @@
 import { useEffect, useState } from 'react';
 import { useComputeNodesMessages } from './compute-nodes-messages';
 import {
+  cleanupStatus,
   formatCountdownMmSs,
   formatCapacityBytes,
   isSafeJobText,
@@ -79,6 +80,7 @@ export function FleetActivity({
     return () => window.clearTimeout(timer);
   });
   if (age >= 30000) return null;
+  const { pendingCleanup, cleanupIssue } = cleanupStatus(fleet.report!);
   return (
     <div className="space-y-1 tabular-nums">
       {runners.map(({ slot, runnerId, job }) => {
@@ -141,7 +143,14 @@ export function FleetActivity({
       {retry > blocked && (
         <p>{copy.reserve(formatCountdownMmSs(retry, age))}</p>
       )}
-      {budget?.cleanupFailed === true && <p>{copy.cleanupFailed}</p>}
+      {(pendingCleanup || cleanupIssue) && (
+        <p>
+          {copy.pendingCleanup}: {pendingCleanup ?? '—'}
+          {cleanupIssue && ` · ${copy.cleanupIssue[cleanupIssue]}`}
+        </p>
+      )}
+      {fleet.report!.runner.state !== 'stopped' &&
+        budget?.cleanupFailed === true && <p>{copy.cleanupFailed}</p>}
       {!!slotUsage?.failed && !blocked && !retry && <p>{copy.slotRetry}</p>}
     </div>
   );

@@ -38,6 +38,8 @@ interface WorkerResources {
     reset?: boolean;
     cooldownMs?: number;
     cleanupFailed?: boolean;
+    pendingCleanup?: number;
+    cleanupIssue?: 'identity' | 'access' | 'timeout' | 'local' | 'remote';
   };
   slotUsage?: {
     busy: number;
@@ -202,6 +204,18 @@ function parseReport(body: Record<string, unknown>, now: number) {
         cooldownMs > delay && { cooldownMs: cooldownMs - delay }),
       ...(state === 'draining' && cleanupFailed === true && { cleanupFailed }),
     };
+    if (state !== 'stopped') {
+      const { pendingCleanup, cleanupIssue } = budget;
+      if (integer(pendingCleanup) && pendingCleanup <= 64)
+        resources.budget.pendingCleanup = pendingCleanup;
+      if (
+        cleanupIssue &&
+        ['identity', 'access', 'timeout', 'local', 'remote'].includes(
+          cleanupIssue,
+        )
+      )
+        resources.budget.cleanupIssue = cleanupIssue;
+    }
   }
   return {
     resources,

@@ -20,6 +20,7 @@ import {
 
 import './manager-quota-cases.mjs';
 import './manager-job-cases.mjs';
+import './manager-reconciliation-cases.mjs';
 
 test('creates a new runner and container per job and keeps GitHub token out of Docker', async (t) => {
   const previousToken = process.env.GH_TOKEN;
@@ -1904,7 +1905,7 @@ test('a rejected runner deletion keeps slot state so the next cycle retries it',
   );
 });
 
-test('a rejected JIT request reconciles a leftover registration instead of orphaning it', async (t) => {
+test('a rejected JIT request does not own a colliding registration', async (t) => {
   const f = await fixture(t);
   let rejectedName;
   let rejected = false;
@@ -1925,15 +1926,8 @@ test('a rejected JIT request reconciles a leftover registration instead of orpha
   };
   const manager = createManager(f.config, { command });
   await assert.rejects(manager.cycle(1), (error) => error.status === 422);
-  assert.ok(
-    f.calls.some(
-      (c) =>
-        c.program === 'gh' &&
-        c.args.includes('DELETE') &&
-        c.args.includes('/repos/owner/repo/actions/runners/77'),
-    ),
-    'deletes the registration that would reject every later request',
-  );
+  assert.equal(f.runnerList()[0].id, 77);
+  assert.ok(!f.calls.some((c) => c.args.includes('DELETE')));
   await manager.cycle(1);
 });
 

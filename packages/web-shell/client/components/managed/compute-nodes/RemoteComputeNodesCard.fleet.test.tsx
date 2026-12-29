@@ -775,6 +775,72 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     );
   });
 
+  it('shows only bounded, localized cleanup diagnostics for active runners', async () => {
+    const host = (
+      state: string,
+      pendingCleanup: unknown,
+      cleanupIssue: unknown,
+    ) => ({
+      nodeId: `${state}-${pendingCleanup}`,
+      fleet: {
+        enabled: true,
+        revision: 'r1',
+        remainingMs: 30_000,
+        report: {
+          runner: { repo: 'team/code', poolId: 'ci', labels: ['x'], state },
+          resources: {
+            cpuCount: 1,
+            memoryBytes: 1,
+            freeDiskBytes: 0,
+            slots: 1,
+            budget: { pendingCleanup, cleanupIssue },
+          },
+        },
+      },
+    });
+    const client = createWorkerGatewayClient({
+      request: async () =>
+        jsonResponse({
+          nodes: [
+            host('running', 64, 'identity'),
+            host('draining', 1, 'timeout'),
+            host('stopped', 1, 'access'),
+            host('running', 65, 'secret'),
+            host('running', 0, '__proto__'),
+            host('running', 1.5, ['remote']),
+            host('running', '2', 'local'),
+          ],
+        }),
+    });
+    const { nodes } = await client.listNodes();
+    expect(nodes.map((n) => n.fleet?.report?.resources.budget)).toEqual([
+      { pendingCleanup: 64, cleanupIssue: 'identity' },
+      { pendingCleanup: 1, cleanupIssue: 'timeout' },
+      {},
+      {},
+      {},
+      {},
+      { cleanupIssue: 'local' },
+    ]);
+    const { container } = render(
+      <>
+        {nodes.map(({ nodeId, fleet }, i) => (
+          <I18nProvider key={nodeId} language={i === 1 ? 'zh-CN' : 'en'}>
+            <FleetActivity fleet={fleet!} deadline={Date.now() + 30_000} />
+          </I18nProvider>
+        ))}
+      </>,
+    );
+    expect(container.textContent).toContain(
+      'Pending cleanup: 64 · Unverified owner',
+    );
+    expect(container.textContent).toContain('待清理: 1 · 超时');
+    expect(container.textContent).toContain('Pending cleanup: — · Local error');
+    expect(container.textContent).not.toMatch(
+      /secret|Access denied|Remote error/,
+    );
+  });
+
   it('rejects oversized fleet slots and busy-runner lists at the client boundary', async () => {
     const runner = {
       repo: 'org/repo',

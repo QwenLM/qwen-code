@@ -97,6 +97,11 @@ export function command(
         error.status = status;
         error.exitCode = code;
         if (response) {
+          error.runnerBusy =
+            status === 422 &&
+            /\bis currently running a job\b/i.test(
+              `${response.body}\n${stderr}`,
+            );
           error.remaining = response.remaining;
           error.reset = response.reset;
           error.retry = response.retry;
@@ -150,7 +155,9 @@ function parseSshDockerHost(value) {
 
 function validate(c) {
   if (
-    !/^[\w.-]+\/[\w.-]+$/.test(c.repo || '') ||
+    typeof c.repo !== 'string' ||
+    !/^(?!\.{1,2}\/)[\w.-]+\/(?!\.{1,2}$)[\w.-]+$/.test(c.repo) ||
+    typeof c.poolId !== 'string' ||
     !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$/.test(c.poolId || '') ||
     !/^(?:[a-zA-Z0-9][a-zA-Z0-9._:/-]*@)?sha256:[a-f0-9]{64}$/.test(
       c.image || '',
@@ -363,8 +370,8 @@ export function createManager(config, dependencies = {}) {
   // sleep short once stop() sets the stopping flag. The flag alone bounds
   // the overshoot to one 1 s slice; a stopAt term here would also make the
   // loop skip every slice when shutdownGraceSeconds is 0.
-  const interruptibleWait = async (slot, ms) => {
-    observations.set(slot, { kind: 'failed', until: Infinity });
+  const interruptibleWait = async (slot, ms, pending = false) => {
+    if (!pending) observations.set(slot, { kind: 'failed', until: Infinity });
     let remaining = ms;
     while (!stopping && remaining > 0) {
       const chunk = Math.min(1000, remaining);
@@ -679,6 +686,17 @@ export function createManager(config, dependencies = {}) {
     await rename(temp, path);
   }
 
+  const outstanding = new Map();
+  function cleanupStatus() {
+    if (!outstanding.size) return {};
+    const cleanupIssue = [...outstanding.values()].find(Boolean);
+    return {
+      pendingCleanup: outstanding.size,
+      ...(cleanupIssue && { cleanupIssue }),
+    };
+  }
+
+  const scope = (slot) => ({ repo: config.repo, poolId: config.poolId, slot });
   async function load(slot) {
     try {
       const raw = await readFile(slotPath(slot), 'utf8');
@@ -706,11 +724,35 @@ export function createManager(config, dependencies = {}) {
         value === runnerName(slot) ||
         (value.startsWith(`${runnerName(slot)}-`) &&
           /^[0-9a-f]{8}$/.test(value.slice(runnerName(slot).length + 1)));
+      const busy = state?.deferred;
+      const scoped =
+        state?.repo !== undefined ||
+        state?.poolId !== undefined ||
+        state?.slot !== undefined ||
+        busy !== undefined;
       if (
+        (scoped &&
+          (state.repo !== config.repo ||
+            state.poolId !== config.poolId ||
+            state.slot !== slot ||
+            typeof state.runnerName !== 'string')) ||
+        (busy !== undefined &&
+          (!busy ||
+            state.uncertain ||
+            !Number.isSafeInteger(busy.since) ||
+            busy.since < 0 ||
+            !Number.isSafeInteger(busy.attempts) ||
+            busy.attempts < 1 ||
+            busy.attempts > 4 ||
+            busy.since > Date.now() ||
+            !Number.isSafeInteger(busy.retryAt) ||
+            busy.retryAt <= busy.since ||
+            busy.retryAt > Date.now() + 60000)) ||
         !name.startsWith(prefix) ||
         !/^[0-9a-f-]{36}$/.test(name.slice(prefix.length)) ||
         (state.runnerName !== undefined &&
-          !validRunnerName(state.runnerName)) ||
+          (typeof state.runnerName !== 'string' ||
+            !validRunnerName(state.runnerName))) ||
         typeof state.uncertain !== 'boolean' ||
         (!state.uncertain &&
           (!Number.isSafeInteger(state.runnerId) || state.runnerId < 1)) ||
@@ -721,6 +763,7 @@ export function createManager(config, dependencies = {}) {
       return state;
     } catch (error) {
       if (error.code === 'ENOENT') return null;
+      outstanding.set(slot, 'identity');
       throw error;
     }
   }
@@ -820,7 +863,7 @@ export function createManager(config, dependencies = {}) {
         /^[0-9a-f-]{36}$/.test(bare.slice(prefix.length))
       );
     });
-    if (identified.length !== 1)
+    if (identified.length !== 1 || names.some((name) => name !== identified[0]))
       throw new Error(
         identified.length === 0
           ? 'Container has no recorded runner identity; manual reconciliation required'
@@ -841,6 +884,7 @@ export function createManager(config, dependencies = {}) {
     const all = [];
     const ids = new Set();
     for (let page = 1; ; page++) {
+      await assertStillOwner();
       const { body, next } = await api([
         `/repos/${config.repo}/actions/runners?per_page=100&page=${page}`,
       ]);
@@ -899,8 +943,37 @@ export function createManager(config, dependencies = {}) {
   }
 
   async function cleanup(slot, state) {
+    const progress = { phase: 'local' };
+    try {
+      await cleanResources(slot, state, progress);
+      outstanding.delete(slot);
+    } catch (error) {
+      if (error.pending) outstanding.set(slot, undefined);
+      else if (
+        [401, 403, 404].includes(error.status) &&
+        !error.retryAt &&
+        !error.cause?.retryAt
+      )
+        outstanding.set(slot, 'access');
+      else
+        outstanding.set(
+          slot,
+          error.issue === 'timeout' ? 'timeout' : progress.phase,
+        );
+      throw error;
+    }
+  }
+
+  async function cleanResources(slot, state, progress) {
     const containers = await listContainers(slot);
     const networks = await listNetworks(slot);
+    if (state?.repo && (containers.length || networks.length)) {
+      const labels = await collectIdentities(containers, networks);
+      if (labels.some((name) => name !== state.name)) {
+        progress.phase = 'identity';
+        throw new Error('Local runner identity mismatch');
+      }
+    }
     let orphanLabels = null;
     if ((containers.length || networks.length) && !state?.name) {
       orphanLabels = await collectIdentities(containers, networks);
@@ -930,9 +1003,13 @@ export function createManager(config, dependencies = {}) {
       // neither state nor leftovers, so a post-removal sweep would never
       // retry a rejected deletion and would leak the registration.
       const prefix = `qwen-${config.poolId}-${slot}-`;
-      const identifiable = (name) =>
-        typeof name === 'string' &&
-        name.replace(/^ecs-/, '').startsWith(prefix);
+      const identifiable = (name) => {
+        const bare = name.replace(/^ecs-/, '');
+        return (
+          bare.startsWith(prefix) &&
+          /^[0-9a-f-]{36}$/.test(bare.slice(prefix.length))
+        );
+      };
       // Only sweep when every leftover carried this slot's identity
       // prefix (the scheme assumes poolId is unique per host). A foreign
       // or missing instance label means the pile may belong to another
@@ -956,6 +1033,12 @@ export function createManager(config, dependencies = {}) {
                   runner.name.slice(runnerName(slot).length + 1),
                 ))),
         );
+        if (owned.length > 1) {
+          progress.phase = 'identity';
+          throw new Error(
+            'Ambiguous runner identity; manual reconciliation required',
+          );
+        }
         for (const runner of owned) {
           if (!Number.isSafeInteger(runner.id) || runner.id < 1)
             throw new Error(
@@ -969,7 +1052,7 @@ export function createManager(config, dependencies = {}) {
               `/repos/${config.repo}/actions/runners/${runner.id}`,
             ]);
           } catch (error) {
-            if (error.status === 404) continue;
+            progress.phase = 'remote';
             // Carry the status through the rewrap so a rate-limited sweep
             // picks the same backoff ladder as any other 403/429.
             const rejected = new Error(
@@ -988,7 +1071,20 @@ export function createManager(config, dependencies = {}) {
     // it; each site's comment explains its placement and what a thrown
     // refusal leaves behind to retry — see `resourceAnchoredIdentity`.
     const reconcileRegistration = async () => {
+      progress.phase = 'remote';
+      const deferred = state.deferred;
+      const settlement = ({ since, retryAt }) => {
+        const overdue = Date.now() - since >= 600000;
+        return Object.assign(
+          new Error(
+            overdue ? 'Runner settlement overdue' : 'Runner settlement pending',
+          ),
+          { retryAt, ...(overdue ? { issue: 'timeout' } : { pending: true }) },
+        );
+      };
+      if (deferred?.retryAt > Date.now()) throw settlement(deferred);
       const all = await listRunners();
+      progress.phase = 'identity';
       // A recorded runnerName is exact. A label-recovered identity carries
       // only the instance name: main registered under the bare display name,
       // this version under a suffixed one, so match either form and let the
@@ -1042,6 +1138,30 @@ export function createManager(config, dependencies = {}) {
           throw new Error(
             `Runner ${runner.id} is not reported offline; keeping the recovered resources to retry`,
           );
+        progress.phase = 'remote';
+        const defer = async () => {
+          const now = Date.now();
+          const since = deferred?.since ?? now;
+          const attempts =
+            now - since >= 600000
+              ? 4
+              : Math.min(4, (deferred?.attempts ?? 0) + 1);
+          const retryAt = now + Math.min(60000, 10000 * 2 ** (attempts - 1));
+          progress.phase = 'local';
+          await assertStillOwner();
+          await save(slot, {
+            ...scope(slot),
+            name: state.name,
+            runnerName: runner.name,
+            runnerId: runner.id,
+            uncertain: false,
+            deferred: { since, attempts, retryAt },
+          });
+          throw settlement({ since, retryAt });
+        };
+        if (deferred && runner.busy === true) await defer();
+        if (deferred && (runner.busy !== false || runner.status !== 'offline'))
+          throw new Error('Runner release unconfirmed');
         await assertStillOwner();
         try {
           await gh([
@@ -1050,15 +1170,13 @@ export function createManager(config, dependencies = {}) {
             `/repos/${config.repo}/actions/runners/${runner.id}`,
           ]);
         } catch (error) {
-          if (error.status === 404) continue;
-          // GitHub rejects deletion while it still considers the runner busy.
-          // Fail the cycle instead of dropping the identity: the retained slot
-          // state — or, for a label-recovered identity, the retained resources
-          // — comes back to this same check on the next cycle, instead of
-          // orphaning a registration that blocks its own replacement. Carry
-          // the status through the rewrap: the retry loop picks the
-          // rate-limit ladder from it, and a 403/429 DELETE is exactly the
-          // shape a rate-limit storm produces here.
+          if (
+            error.status === 422 &&
+            state.runnerId &&
+            state.runnerName &&
+            (runner.busy === true || error.runnerBusy === true)
+          )
+            await defer();
           const rejected = new Error(
             `Runner ${runner.id} deletion was rejected${
               error.status ? ` (HTTP ${error.status})` : ''
@@ -1228,6 +1346,7 @@ export function createManager(config, dependencies = {}) {
       );
     await assertStillOwner();
     state = {
+      ...scope(slot),
       name: `ecs-qwen-${config.poolId}-${slot}-${randomUUID()}`,
       runnerName: uniqueRunnerName(slot),
       createdAt: new Date().toISOString(),
@@ -1259,20 +1378,12 @@ export function createManager(config, dependencies = {}) {
       );
     } catch (error) {
       await assertStillOwner();
-      // No registration was created. A list request during cooldown would
-      // strand the preflight intent as an ambiguous lost JIT response.
       if (
-        error.status === 403 ||
-        error.status === 429 ||
-        (!error.status && error.retryAt)
+        (!error.status && error.retryAt) ||
+        (error.status >= 400 && error.status < 500 && error.status !== 408)
       ) {
+        // A rejected request never owned the registration that collided with it.
         await rm(slotPath(slot), { force: true });
-      } else if (
-        error.status >= 400 &&
-        error.status < 500 &&
-        error.status !== 408
-      ) {
-        await cleanup(slot, { ...state, uncertain: false });
       } else {
         await cleanup(slot, state);
       }
@@ -1370,9 +1481,7 @@ export function createManager(config, dependencies = {}) {
         // access looks exactly like a registration that is gone, and the
         // registration may still be online taking jobs. Unconfirmed answers
         // keep the container draining and retry, and the deadline still
-        // forces the shutdown. Cleanup keeps tolerating 404 after the
-        // container is stopped — that is a retry of a resource already given
-        // up, not this gate. Returns the refusal error, or undefined when
+        // forces the shutdown. Returns the refusal error, or undefined when
         // GitHub accepted the deletion.
         const retireRegistration = async () => {
           await assertStillOwner();
@@ -1807,6 +1916,10 @@ export function createManager(config, dependencies = {}) {
               // Ownership loss is fatal, not a retryable slot failure: let it
               // escape so start() rejects and the supervisor sees it.
               if (error.ownershipLost) throw error;
+              if (error.pending) {
+                await interruptibleWait(slot, error.retryAt - Date.now(), true);
+                continue;
+              }
               failures = error.message === lastMessage ? failures + 1 : 1;
               if (failures === 1) {
                 stalledSince = Date.now();
@@ -1861,7 +1974,7 @@ export function createManager(config, dependencies = {}) {
       Date.now() + drainMs + config.shutdownGraceSeconds * 1000,
     );
   }
-  return { start, stop, cycle, cleanup, slotUsage };
+  return { start, stop, cycle, cleanup, slotUsage, cleanupStatus };
 }
 
 if (
