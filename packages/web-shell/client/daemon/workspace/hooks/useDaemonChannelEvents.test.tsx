@@ -132,7 +132,7 @@ describe('useDaemonChannelEvents', () => {
     });
     expect(read).toHaveBeenCalledTimes(4);
     expect(result?.data).toEqual(fresh);
-    expect(result?.activity).toBeUndefined();
+    expect(result?.activity).toBeNull();
     expect(result?.error).toBeFalsy();
   });
 

@@ -630,13 +630,12 @@ export function ChannelsManagerPage({
     }
     return names;
   }, [channels]);
-  const activityJournal = useMemo(
-    () =>
-      journal && restoredActivity
-        ? { ...journal, events: restoredActivity }
-        : journal,
-    [journal, restoredActivity],
-  );
+  const activityJournal = useMemo(() => {
+    if (restoredActivity === null) return undefined;
+    return journal && restoredActivity
+      ? { ...journal, events: restoredActivity }
+      : journal;
+  }, [journal, restoredActivity]);
   const { activity, recentSessions } = useMemo(() => {
     const activity = new Map<string, Map<ActivityType, number>>();
     const recentSessions = new Map<

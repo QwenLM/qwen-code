@@ -30,7 +30,8 @@ interface DaemonChannelEventsOptions extends DaemonResourceOptions {
 interface ChannelEventsSnapshot {
   queryKey: string;
   list: DaemonChannelEventList;
-  activity?: DaemonChannelEventList['events'];
+  // null means backfill failed; undefined means the shared list was sufficient.
+  activity?: DaemonChannelEventList['events'] | null;
 }
 
 /**
@@ -111,7 +112,7 @@ export function useDaemonChannelEvents(
         types: types.filter((type) => type !== 'task'),
         limit: activityLimit,
       }).catch(() => undefined);
-      return { queryKey, list, activity: activity?.events };
+      return { queryKey, list, activity: activity?.events ?? null };
     }
     return { queryKey, list };
   }, [
