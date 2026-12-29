@@ -23,6 +23,7 @@ import {
   ComposerTaskChips,
   type ComposerSubSessionFleetProps,
 } from './ComposerTaskChips';
+import { subSessionSummaryKey } from './panels/sub-session-fleet-model';
 
 function makeSubSession(
   overrides: Partial<DaemonSessionSubSessionTaskStatus> = {},
@@ -243,7 +244,7 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
 
     const summaries = new Map<string, DaemonSessionSummary>([
       [
-        'sess-local',
+        subSessionSummaryKey('sess-local', '/work/other-repo'),
         {
           sessionId: 'sess-local',
           workspaceCwd: '/work/other-repo',

@@ -8,7 +8,7 @@ The environment panel labels every input wait as an answer and exposes tracking 
 
 ## Decisions
 
-In `sub-session-fleet-model.ts`, use only a local catalog match on session and workspace. For running tasks show `recencyAt` (latest turn start) if within the launch so far, otherwise label `startTime` as start. For settled tasks use `endTime` when valid. Never turn runtime, maintenance writes or silence into progress. Catalog data can lag; it cannot override task state.
+In `sub-session-fleet-model.ts`, use only a local catalog match on session and workspace. Follow live summary updates for local workspaces without letting an older live watermark move a newer catalog time backwards. For running tasks show `recencyAt` (latest turn start) if within the launch so far, otherwise label `startTime` as start. For settled tasks use `endTime` when valid. Never turn runtime, maintenance writes or silence into progress. Catalog data can lag; it cannot override task state.
 
 Share `SubSessionProgress.tsx` between `SubSessionFleetPanel.tsx` and the existing `ComposerTaskChips.tsx` popover. Keep the waiting status compact. Only refine `waitingForInput` for running tasks with explicit permission or question flags; show both if present. Show `trackingStatus: no-progress` only while running. Leave reconnecting (`lost-contact`) to #22958 so it is not repeated. Wrap details below controls. No transcript, interaction payload, goal or error text.
 

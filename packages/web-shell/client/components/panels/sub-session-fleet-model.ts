@@ -63,6 +63,13 @@ const BUCKET_RANK: Record<SubSessionFleetBucket, number> = {
   cancelled: 4,
 };
 
+export function subSessionSummaryKey(
+  sessionId: string,
+  workspaceCwd: string | undefined,
+): string {
+  return `${workspaceCwd ?? ''}\0${sessionId}`;
+}
+
 export function classifySubSessionBucket(
   task: Pick<DaemonSessionSubSessionTaskStatus, 'status' | 'waitingForInput'>,
 ): SubSessionFleetBucket {
@@ -94,16 +101,20 @@ export function buildSubSessionFleetEntries(
 ): SubSessionFleetEntry[] {
   const entries = tasks.map<SubSessionFleetEntry>((task) => {
     const bucket = classifySubSessionBucket(task);
-    const summary = !task.daemonLink
-      ? options.catalogSummaries?.get(task.sessionId)
-      : undefined;
-    const live =
-      task.status === 'running' &&
-      task.workspaceCwd &&
-      summary?.sessionId === task.sessionId &&
-      summary.workspaceCwd === task.workspaceCwd
-        ? summary
+    const taskWorkspaceCwd = task.workspaceCwd || options.baseWorkspaceCwd;
+    const rawSummary =
+      !task.daemonLink && taskWorkspaceCwd
+        ? options.catalogSummaries?.get(
+            subSessionSummaryKey(task.sessionId, taskWorkspaceCwd),
+          )
         : undefined;
+    const summary =
+      rawSummary?.sessionId === task.sessionId &&
+      rawSummary.workspaceCwd === taskWorkspaceCwd
+        ? rawSummary
+        : undefined;
+    const live =
+      task.status === 'running' && taskWorkspaceCwd ? summary : undefined;
     const turn = Date.parse(live?.recencyAt ?? '');
     const gitBranch =
       summary?.worktree?.branch ||

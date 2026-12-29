@@ -12,8 +12,9 @@ import type {
   DaemonSessionSubSessionTaskStatus,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import { I18nProvider } from '../../i18n';
+import { getTranslator, I18nProvider, WEB_SHELL_LANGUAGES } from '../../i18n';
 import { SubSessionFleetPanel } from './SubSessionFleetPanel';
+import { subSessionSummaryKey } from './sub-session-fleet-model';
 
 function makeTask(
   id: string,
@@ -60,7 +61,7 @@ describe('SubSessionFleetPanel', () => {
     ];
     const catalogSummaries = new Map<string, DaemonSessionSummary>([
       [
-        'sess-run-1',
+        subSessionSummaryKey('sess-run-1', '/work/qwen-code'),
         {
           sessionId: 'sess-run-1',
           workspaceCwd: '/work/qwen-code',
@@ -161,7 +162,14 @@ describe('SubSessionFleetPanel', () => {
           <I18nProvider language="en">
             <SubSessionFleetPanel
               subSessions={[{ ...task, ...overrides }]}
-              catalogSummaries={new Map([[task.sessionId, summary]])}
+              catalogSummaries={
+                new Map([
+                  [
+                    subSessionSummaryKey(task.sessionId, task.workspaceCwd),
+                    summary,
+                  ],
+                ])
+              }
             />
           </I18nProvider>,
         ),
@@ -198,6 +206,31 @@ describe('SubSessionFleetPanel', () => {
     );
     render({ startTime: NaN });
     expect(container.querySelector('time')).toBeNull();
+  });
+
+  it('localizes activity time labels in every shipped catalog', () => {
+    for (const language of WEB_SHELL_LANGUAGES) {
+      act(() => {
+        root.render(
+          <I18nProvider language={language}>
+            <SubSessionFleetPanel
+              subSessions={[
+                makeTask('done', { status: 'completed', endTime: 2000 }),
+                makeTask('run', { status: 'running' }),
+              ]}
+              baseWorkspaceCwd="/work/qwen-code"
+            />
+          </I18nProvider>,
+        );
+      });
+      const t = getTranslator(language);
+      expect(container.textContent).toContain(t('tasks.detail.endedAt'));
+      expect(container.textContent).toContain(t('tasks.detail.startedAt'));
+      if (language !== 'en') {
+        expect(container.textContent).not.toContain('Ended');
+        expect(container.textContent).not.toContain('Started');
+      }
+    }
   });
 
   it('omits fleet overview for a single sub-session and localizes in zh-CN', () => {

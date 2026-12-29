@@ -39,10 +39,10 @@ export function SubSessionProgress({ entry }: { entry: SubSessionFleetEntry }) {
         <>
           {t(
             ended
-              ? 'hooks.ended'
+              ? 'tasks.detail.endedAt'
               : lastTurnAt
                 ? 'recap.lastTurn'
-                : 'hooks.started',
+                : 'tasks.detail.startedAt',
           )}{' '}
           <time dateTime={iso}>{formatDateTime(iso)}</time>
         </>
