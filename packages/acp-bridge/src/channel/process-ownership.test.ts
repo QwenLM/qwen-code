@@ -25,6 +25,29 @@ it('projects only bounded identifiers and known measurements', () => {
   expect(parseShellRoots([{ ...root, pid: -9 }])).toBeUndefined();
   expect(parseShellRoots(Array(33).fill(root))).toBeUndefined();
   expect(parseShellRoots([{ ...root, agentId: undefined }])).toBeUndefined();
+  expect(parseShellRoots([{ ...root, agentId: '代码审查' }])).toEqual([
+    { ...root, agentId: '代码审查' },
+  ]);
+  expect(parseShellRoots([{ ...root, agentId: 'café' }])).toEqual([
+    { ...root, agentId: 'café' },
+  ]);
+  expect(parseShellRoots([{ ...root, agentId: 'bad agent' }])).toBeUndefined();
+  expect(parseShellRoots([{ ...root, agentId: 'evil\u202E' }])).toBeUndefined();
+  expect(parseShellRoots([{ ...root, agentId: 'arena/a+b' }])).toEqual([
+    { ...root, agentId: 'arena/a+b' },
+  ]);
+  expect(parseShellRoots([{ ...root, sessionId: '会话 1/α' }])).toEqual([
+    { ...root, sessionId: '会话 1/α' },
+  ]);
+  const longSession = 's'.repeat(512);
+  expect(parseShellRoots([{ ...root, sessionId: longSession }])).toEqual([
+    { ...root, sessionId: longSession },
+  ]);
+  expect(
+    parseShellRoots([{ ...root, sessionId: 's'.repeat(513) }]),
+  ).toBeUndefined();
+  expect(parseShellRoots([{ ...root, sessionId: 's\nx' }])).toBeUndefined();
+  expect(parseShellRoots([{ ...root, sessionId: ' leading' }])).toBeUndefined();
 });
 
 it('keeps shared worker RSS separate, fences replacement, managed channels and expiry', async () => {

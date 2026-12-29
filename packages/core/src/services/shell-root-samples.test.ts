@@ -16,18 +16,19 @@ import {
 import { ShellExecutionService } from './shellExecutionService.js';
 
 it.runIf(process.platform === 'linux')(
-  'observes a real shell in its agent context and releases it on exit',
+  'observes a real shell in its agent context',
   async () => {
     const config = {};
     bindShellSession(config, 'live');
-    const handle = await runWithAgentContext('sub', async () =>
+    const derived = Object.create(Object.create(config)) as object;
+    const handle = await runWithAgentContext('代码审查', async () =>
       ShellExecutionService.execute(
         'sleep 1 # private-command',
         process.cwd(),
         () => {},
         AbortSignal.timeout(3000),
         false,
-        shellObserver(config, 'call-1'),
+        shellObserver(derived, 'call-1'),
       ),
     );
     try {
@@ -38,7 +39,7 @@ it.runIf(process.platform === 'linux')(
         {
           sessionId: 'live',
           pid: handle.pid,
-          agentId: 'sub',
+          agentId: '代码审查',
           callId: 'call-1',
           rssBytes: expect.any(Number),
         },
@@ -49,6 +50,62 @@ it.runIf(process.platform === 'linux')(
     }
     expect(sampleShellRoots(() => config)).toEqual([]);
   },
+);
+
+it.runIf(process.platform === 'linux')(
+  'releases exited shell slots for new observations',
+  async () => {
+    const config = {};
+    bindShellSession(config, 'live');
+    const observer = shellObserver(config);
+    const controllers = Array.from({ length: 32 }, () => new AbortController());
+    const handles: Array<
+      Awaited<ReturnType<typeof ShellExecutionService.execute>>
+    > = [];
+    let overflowRelease: (() => void) | undefined;
+    try {
+      for (const controller of controllers) {
+        handles.push(
+          await ShellExecutionService.execute(
+            'sleep 60',
+            process.cwd(),
+            () => {},
+            controller.signal,
+            false,
+            observer,
+          ),
+        );
+      }
+      expect(sampleShellRoots(() => config)).toHaveLength(32);
+      overflowRelease = observer.observeShell?.(process.pid);
+      expect(overflowRelease).toBeUndefined();
+    } finally {
+      overflowRelease?.();
+      controllers.forEach((controller) => controller.abort());
+      await Promise.all(handles.map((handle) => handle.result));
+    }
+    const next = await ShellExecutionService.execute(
+      'sleep 1',
+      process.cwd(),
+      () => {},
+      AbortSignal.timeout(3000),
+      false,
+      observer,
+    );
+    try {
+      expect(sampleShellRoots(() => config)).toEqual([
+        {
+          sessionId: 'live',
+          pid: next.pid,
+          agentId: null,
+          rssBytes: expect.any(Number),
+        },
+      ]);
+    } finally {
+      await next.result;
+    }
+  },
+  15_000,
 );
 
 it.runIf(process.platform === 'linux')(

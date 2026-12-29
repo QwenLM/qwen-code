@@ -337,16 +337,17 @@ export function DaemonStatusDiagnosticsDetail({
               </strong>
               <div>
                 {t('daemon.full.sessions.title')}:{' '}
-                {worker.sessionIds.join(', ') || '—'}
+                <bdi>{worker.sessionIds.join(', ') || '—'}</bdi>
               </div>
               <div>
                 {t('daemon.process.shell')}: {worker.shellRoots?.length ?? '—'}
               </div>
               {worker.shellRoots?.map((root) => (
                 <div key={root.pid} className="ps-3 py-1">
-                  {root.sessionId} → Agent{' '}
-                  {root.agentId ?? t('daemon.process.main')} → run_shell_command{' '}
-                  {root.callId} · PID {root.pid} · RSS{' '}
+                  <bdi>{root.sessionId}</bdi> → Agent{' '}
+                  <bdi>{root.agentId ?? t('daemon.process.main')}</bdi> →
+                  run_shell_command <bdi>{root.callId ?? '—'}</bdi> · PID{' '}
+                  {root.pid} · RSS{' '}
                   {root.rssBytes === undefined
                     ? '—'
                     : formatBytes(root.rssBytes)}

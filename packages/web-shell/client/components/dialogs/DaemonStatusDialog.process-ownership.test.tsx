@@ -30,6 +30,7 @@ it('shows a shared worker once with its shell call and missing RSS', () => {
           rssBytes: 1024,
           shellRoots: [
             { sessionId: 'def', agentId: 'sub-1', callId: 'c1', pid: 6789 },
+            { sessionId: 'abc', agentId: null, pid: 6790 },
           ],
         },
       ],
@@ -45,5 +46,8 @@ it('shows a shared worker once with its shell call and missing RSS', () => {
   expect(root.textContent).toContain('abc, def');
   expect(root.textContent).toContain(
     'def → Agent sub-1 → run_shell_command c1 · PID 6789 · RSS —',
+  );
+  expect(root.textContent).toContain(
+    'abc → Agent Main → run_shell_command — · PID 6790 · RSS —',
   );
 });

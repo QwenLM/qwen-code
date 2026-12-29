@@ -21,9 +21,25 @@ export function bindShellSession(config: object, sessionId: string) {
   owners.set(config, sessionId);
 }
 
+function boundConfig(
+  config: object,
+): { owner: object; sessionId: string } | undefined {
+  for (
+    let current: object | null = config;
+    current;
+    current = Object.getPrototypeOf(current)
+  ) {
+    const sessionId = owners.get(current);
+    if (sessionId) return { owner: current, sessionId };
+  }
+  return undefined;
+}
+
 export function shellObserver(config: object, callId?: string) {
-  const sessionId = owners.get(config);
-  if (!sessionId || process.platform !== 'linux') return {};
+  if (process.platform !== 'linux') return {};
+  const bound = boundConfig(config);
+  if (!bound) return {};
+  const { owner, sessionId } = bound;
   const agentId = getCurrentAgentId();
   return {
     observeShell(pid: number) {
@@ -36,7 +52,7 @@ export function shellObserver(config: object, callId?: string) {
         return;
       }
       roots.set(fd, {
-        owner: config,
+        owner,
         root: { pid, sessionId, agentId, callId },
       });
       return () => {

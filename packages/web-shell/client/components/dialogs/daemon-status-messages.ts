@@ -229,6 +229,12 @@ export const DAEMON_STATUS_MESSAGES_EN: Record<string, MessageEntry> = {
   'daemon.perf.maxPayload': (v) => `max ${v?.['value'] ?? ''}`,
 };
 export const DAEMON_STATUS_MESSAGES_JA: Record<string, MessageEntry> = {
+  'daemon.process.title': 'プロセスの帰属',
+  'daemon.process.scope':
+    '全ワークスペースのスナップショットです。ACP ワーカーは共有される場合があります。観測されたルートプロセスのみを表示し、子孫は含みません。— は利用不可を意味します。',
+  'daemon.process.empty': '最近のワーカーサンプルはありません。',
+  'daemon.process.shell': '観測されたシェルプロセス数',
+  'daemon.process.main': 'メイン',
   'daemon.connection.change': '接続を変更',
   'daemon.connection.hide': '非表示',
   'daemon.audit.title': 'アクセスログ',
@@ -657,6 +663,12 @@ export const DAEMON_STATUS_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const DAEMON_STATUS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  'daemon.process.title': '程序歸屬',
+  'daemon.process.scope':
+    '所有工作區的採樣快照。ACP Workers 可由多個會話共用。僅顯示觀測到的根程序，不含子程序。— 表示不可用。',
+  'daemon.process.empty': '暫無近期 Worker 樣本。',
+  'daemon.process.shell': '觀測到的 Shell 程序數',
+  'daemon.process.main': '主會話',
   'daemon.connection.change': '切換連線',
   'daemon.connection.hide': '收合',
   'daemon.audit.title': '存取記錄',
@@ -862,6 +874,12 @@ export const DAEMON_STATUS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 };
 
 export const DAEMON_STATUS_MESSAGES_RU: Record<string, MessageEntry> = {
+  'daemon.process.title': 'Владение процессами',
+  'daemon.process.scope':
+    'Снимок по всем рабочим пространствам. Рабочие процессы ACP могут быть общими. Показаны только наблюдаемые корневые процессы, без потомков. — означает недоступно.',
+  'daemon.process.empty': 'Нет недавних выборок рабочих процессов.',
+  'daemon.process.shell': 'Наблюдаемые процессы оболочки',
+  'daemon.process.main': 'Основной',
   'daemon.connection.change': 'Сменить подключение',
   'daemon.connection.hide': 'Скрыть',
   'daemon.audit.title': 'Журнал доступа',
@@ -1081,6 +1099,12 @@ export const DAEMON_STATUS_MESSAGES_RU: Record<string, MessageEntry> = {
 };
 
 export const DAEMON_STATUS_MESSAGES_AR: Record<string, MessageEntry> = {
+  'daemon.process.title': 'ملكية العمليات',
+  'daemon.process.scope':
+    'لقطة عبر مساحات العمل. قد تكون عمّال ACP مشتركة. تُعرض العمليات الجذرية المرصودة فقط، وليس العمليات التابعة. — تعني غير متاح.',
+  'daemon.process.empty': 'لا توجد عينات حديثة للعمّال.',
+  'daemon.process.shell': 'عمليات الصدفة المرصودة',
+  'daemon.process.main': 'الرئيسية',
   'daemon.connection.change': 'تغيير الاتصال',
   'daemon.connection.hide': 'إخفاء',
   'daemon.audit.title': 'سجل الوصول',
