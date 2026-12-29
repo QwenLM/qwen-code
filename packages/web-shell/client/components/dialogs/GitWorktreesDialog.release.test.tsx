@@ -191,7 +191,7 @@ describe('GitWorktreesDialog release build outputs', () => {
     const onPreviewRelease = vi.fn().mockResolvedValue(preview());
     const onExecuteRelease = vi.fn().mockRejectedValue(
       Object.assign(new Error('plan changed'), {
-        body: { code: 'release_plan_stale' },
+        body: { blockReason: 'release_plan_stale' },
       }),
     );
     await render({ onPreviewRelease, onExecuteRelease });
