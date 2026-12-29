@@ -3093,8 +3093,8 @@ describe('buildPermissionRules', () => {
       },
     );
 
-    it('falls back to bare display name when no filePath', async () => {
-      expect(build({ toolName: 'read_file' })).toEqual(['Read']);
+    it('persists nothing when no filePath', async () => {
+      expect(build({ toolName: 'read_file' })).toEqual([]);
     });
 
     // A Windows dirPath carries no leading separator, so without the full `//`

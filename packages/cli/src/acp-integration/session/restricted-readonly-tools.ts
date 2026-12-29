@@ -1842,7 +1842,9 @@ export async function runReadOnlyWorkspacePrompt(
       signal,
       model,
       promptId,
+      !!restricted.modelOverride,
     );
+    restricted.turnId = promptId;
     if (signal.aborted) return { stopReason: 'cancelled' };
     mergedTokens = mergeUsageMetadata(mergedTokens, response.usageMetadata);
     assertCompletionFinishReason(response);

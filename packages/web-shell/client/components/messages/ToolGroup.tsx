@@ -151,6 +151,10 @@ import {
   TeamOpenActionRow,
   TeamOpenInlineButton,
 } from '../team/TeamOpenActions';
+import {
+  SwarmOpenActionRow,
+  SwarmOpenInlineButton,
+} from '../swarm/SwarmOpenActions';
 
 interface ToolGroupProps {
   tools: ACPToolCall[];
@@ -2134,6 +2138,13 @@ export const ToolLine = memo(function ToolLine({
             workspaceCwd={workspaceCwd}
             onTurnOutputOpen={onTurnOutputOpen}
           />
+          {import.meta.env.MODE !== 'transcript' && (
+            <SwarmOpenInlineButton
+              tool={tool}
+              workspaceCwd={workspaceCwd}
+              onTurnOutputOpen={onTurnOutputOpen}
+            />
+          )}
           {interactive && (
             <span
               className={
@@ -2801,6 +2812,13 @@ export const ToolGroup = memo(function ToolGroup({
           workspaceCwd={workspaceCwd}
           onTurnOutputOpen={onTurnOutputOpen}
         />
+        {import.meta.env.MODE !== 'transcript' && (
+          <SwarmOpenActionRow
+            tools={tools}
+            workspaceCwd={workspaceCwd}
+            onTurnOutputOpen={onTurnOutputOpen}
+          />
+        )}
         {import.meta.env.MODE !== 'transcript' && history && (
           <ShellHistory
             history={history}

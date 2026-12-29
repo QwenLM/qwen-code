@@ -173,7 +173,10 @@ import {
 } from './routes/daemon-model-health.js';
 import type { DaemonInbox } from './inbox/collector.js';
 import type { InboxAgentAdapters } from './inbox/daemon-agent.js';
-import { mountDaemonInboxAgent } from './server/daemon-inbox-agent.js';
+import {
+  createInboxExecutorModelPoolBindings,
+  mountDaemonInboxAgent,
+} from './server/daemon-inbox-agent.js';
 import {
   createInboxRuntimeExecutorDeps,
   resolveInboxAuditFilePath,
@@ -247,6 +250,7 @@ import { PromptLinkStore } from './prompt-link-store.js';
 import { registerPromptLinksRoutes } from './routes/prompt-links.js';
 import { registerWorkspaceAgentRoutes } from './routes/workspace-agents.js';
 import { registerSessionAgentSquadRoutes } from './routes/session-agent-squads.js';
+import { registerSessionSwarmRoutes } from './routes/session-swarm.js';
 import {
   canRunLocalCodex,
   registerSessionAgentRoutes,
@@ -3325,8 +3329,10 @@ export function createServeApp(
       deps.managedChildProcesses?.policy.snapshot().mode === 'admit' ||
       deps.managedChildProcesses?.policy.snapshot().mode === 'enforce',
   });
+  const modelRouteHealthTracker =
+    deps.modelRouteHealthTracker ?? new ModelRouteHealthTracker();
   registerDaemonModelHealthRoutes(app, {
-    tracker: deps.modelRouteHealthTracker ?? new ModelRouteHealthTracker(),
+    tracker: modelRouteHealthTracker,
     mutate,
     trustedLoopbackMode,
     resolveConfiguredProviderHealthTargets:
@@ -3367,6 +3373,11 @@ export function createServeApp(
         };
       },
     };
+    const inboxModelPoolBindings = createInboxExecutorModelPoolBindings({
+      modelRouteHealthTracker,
+      getRoutesConfig: shared.config,
+      loadDaemonSettings,
+    });
     const inboxAgentHandle = registerInboxAgentRoutes(app, {
       ...shared,
       events: inbox.current,
@@ -3379,6 +3390,7 @@ export function createServeApp(
         daemonLog,
         promptDeadlineMs: opts.promptDeadlineMs,
         auditFilePath,
+        ...inboxModelPoolBindings.executorDeps,
         ...(deps.repairModelRouter
           ? { repairModelRouter: deps.repairModelRouter }
           : {}),
@@ -3413,6 +3425,7 @@ export function createServeApp(
         auditFilePath,
         executor: inboxAgentHandle.executor,
         adapters: deps.inboxAgentAdapters,
+        ...inboxModelPoolBindings.mountDeps,
         isClosing: () => runtimeStopsClosing,
         requestedSessionIdAdmission,
         userSettings: readRestrictedModelSettings,
@@ -4956,6 +4969,13 @@ export function createServeApp(
       sseAdmissionCaps,
       daemonLog,
     });
+
+  registerSessionSwarmRoutes(app, {
+    workspaceRegistry,
+    sseAdmissionCaps,
+    mutate,
+    daemonLog,
+  });
 
   // The same CRUD surface, workspace-qualified, so a multi-workspace Web Shell
   // manages every registered project's schedule against that project's own cron
