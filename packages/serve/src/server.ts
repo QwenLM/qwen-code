@@ -3465,7 +3465,12 @@ export function createServeApp(
   const standby = createServerStandbyWiring({
     enabled: opts.standbyOnly === true,
     deps,
+    opts,
     workspaceRegistry,
+    archiveCoordinator,
+    requestedSessionIdAdmission,
+    sendBridgeError,
+    onFirstTurnSettled: deferredSkillsWatchers.armOnce,
     isClosing: () => runtimeStopsClosing,
     daemonLog,
   });
@@ -4501,6 +4506,7 @@ export function createServeApp(
       ).prWatchDrainNow?.(workspaceCwd, sessionId);
     },
     onFirstTurnSettled: deferredSkillsWatchers.armOnce,
+    ...standby.sessionRouteOptions,
     mutate,
     sendBridgeError,
     getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,

@@ -166,9 +166,10 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:USER_MESSAGE_QUERY',
   },
-  session_mid_turn_send_now: NO_MANAGED_EQUIVALENT(
-    'Managed consumes queued guidance automatically at safe model boundaries',
-  ),
+  session_mid_turn_send_now: {
+    standing: 'managed',
+    evidence: 'surface:USER_MESSAGE_COMMAND',
+  },
   session_mid_turn_reorder: NO_MANAGED_EQUIVALENT(
     'Managed does not support reordering queued guidance',
   ),
