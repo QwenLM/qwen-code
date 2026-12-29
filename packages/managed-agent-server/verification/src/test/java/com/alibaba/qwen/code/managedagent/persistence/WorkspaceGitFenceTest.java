@@ -15,6 +15,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
+import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
@@ -357,6 +358,74 @@ class WorkspaceGitFenceTest {
         }
     }
 
+    @Test
+    void sshControlTimeoutsDoNotWriteGitControlRegistrations() throws Exception {
+        assertThat(jdbc.update("UPDATE ma_storage SET storage_kind = 'SSH_LOCAL'")).isOne();
+        assertThat(jdbc.update("UPDATE ma_storage_owner SET storage_kind = 'SSH_LOCAL'")).isOne();
+        var scope = new RuntimeScope("tenant", binding.getWorkspaceId(), "1", root.toString(),
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session");
+        RuntimeProvisioner provisioner = request -> CompletableFuture.completedFuture(
+                new RuntimeLease("worker", URI.create("http://127.0.0.1:9"), "test", "lease", 1));
+        var transport = org.mockito.Mockito.mock(RuntimeTransport.class);
+        org.mockito.Mockito.when(transport.mcpDefinitions(org.mockito.Mockito.any()))
+                .thenAnswer(inv -> CompletableFuture.<List<Map<String, Object>>>failedFuture(
+                        new TimeoutException("ssh-timeout")));
+        var bindings = new JdbcRuntimeBindingRepository(fixture.source, new AesGcmSecretProtector("test", new byte[32]));
+        try (var broker = new RuntimeBrokerService(id -> CompletableFuture.completedFuture(scope), provisioner,
+                transport, bindings, new JdbcRuntimeSessionRepository(fixture.source),
+                new JdbcToolExecutionRepository(fixture.source), "broker", Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+            assertThatThrownBy(() -> broker.mcpDefinitions(session, null).toCompletableFuture().join())
+                    .hasRootCauseInstanceOf(TimeoutException.class);
+            assertThat(jdbc.queryForObject("SELECT storage_id FROM ma_runtime_binding", String.class)).isNull();
+            assertThatThrownBy(() -> broker.mcpDefinitions(session, null).toCompletableFuture().join())
+                    .hasRootCauseInstanceOf(TimeoutException.class);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_operation_work WHERE state = 'CONTROL_DISPATCH'",
+                    Integer.class)).isZero();
+            org.mockito.Mockito.verify(transport, org.mockito.Mockito.times(2))
+                    .mcpDefinitions(org.mockito.Mockito.any());
+        }
+    }
+
+    @Test
+    void explicitSshStorageSkipsRegistrationEvenBeforeControlCompletes() {
+        assertThat(jdbc.update("UPDATE ma_storage SET storage_kind = 'SSH_LOCAL'")).isOne();
+        assertThat(jdbc.update("UPDATE ma_storage_owner SET storage_kind = 'SSH_LOCAL'")).isOne();
+        var scope = new RuntimeScope("tenant", binding.getWorkspaceId(), "1", root.toString(),
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session");
+        var bindings = new JdbcRuntimeBindingRepository(fixture.source, new AesGcmSecretProtector("test", new byte[32]));
+        var request = new RuntimeProvisionRequest(scope, session, "ssh-process", binding.getStorageId());
+        var initial = bindings.findOrCreate(request);
+        var claimed = bindings.claimOperation(initial.getBindingId(), "setup", Duration.ofMinutes(1));
+        var seed = claimed.getProvisionSeed();
+        var lease = new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create("http://127.0.0.1:9"),
+                seed.getToken(), seed.getLeaseId(), seed.getEpoch());
+        var handle = new RuntimeResourceHandle(request.getProvisionerKind(), 1, Map.of("resource", "ssh"));
+        var ready = bindings.compareAndSet(claimed, claimed.withAttestation(lease, handle, Instant.now(), Instant.now()));
+        assertThat(ready.getRequest().getStorageId()).isEqualTo(binding.getStorageId());
+        Runnable release = bindings.beginControlDispatch(ready);
+        assertThat(controlCount()).isZero();
+        release.run();
+    }
+
+    @Test
+    void nullControlStageReleasesItsRegistration() throws Exception {
+        var scope = new RuntimeScope("tenant", binding.getWorkspaceId(), "1", root.toString(),
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session");
+        RuntimeProvisioner provisioner = request -> CompletableFuture.completedFuture(
+                new RuntimeLease("worker", URI.create("http://127.0.0.1:9"), "test", "lease", 1));
+        var transport = org.mockito.Mockito.mock(RuntimeTransport.class);
+        org.mockito.Mockito.when(transport.mcpDefinitions(org.mockito.Mockito.any())).thenAnswer(inv -> null);
+        var bindings = new JdbcRuntimeBindingRepository(fixture.source, new AesGcmSecretProtector("test", new byte[32]));
+        try (var broker = new RuntimeBrokerService(id -> CompletableFuture.completedFuture(scope), provisioner,
+                transport, bindings, new JdbcRuntimeSessionRepository(fixture.source),
+                new JdbcToolExecutionRepository(fixture.source), "broker", Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+            assertThatThrownBy(() -> broker.mcpDefinitions(session, null).toCompletableFuture().join())
+                    .hasRootCauseMessage("operation returned no CompletionStage");
+            assertThat(controlCount()).isZero();
+            release(acquire());
+        }
+    }
+
     private int controlCount() {
         return jdbc.queryForObject("SELECT COUNT(*) FROM ma_operation_work WHERE physical_id = ?"
                 + " AND work_kind = 'RUNTIME_BINDING' AND state = 'CONTROL_DISPATCH'", Integer.class, physical);
@@ -376,6 +445,12 @@ class WorkspaceGitFenceTest {
         var tool = ToolExecutionRecord.prepared("execution", "key", runtime.getBindingId(), runtime.getGeneration(),
                 session, "runtime", "prompt", "call", "digest", Map.of("sessionId", "runtime", "promptId", "prompt",
                         "callId", "call", "argsDigest", "digest"));
+        var freshTool = ToolExecutionRecord.prepared("fresh-exec", "fresh-key", runtime.getBindingId(), runtime.getGeneration(),
+                session, "runtime", "prompt", "fresh-call", "digest", Map.of("sessionId", "runtime", "promptId", "prompt",
+                        "callId", "fresh-call", "argsDigest", "digest"));
+        jdbc.update("UPDATE ma_storage_owner SET holder_id = ?", StorageOwnerMembership.gitHolder("c".repeat(64)));
+        busy(() -> bindings.admitExecution(sessions, tools, freshTool));
+        jdbc.update("UPDATE ma_storage_owner SET holder_id = NULL");
         String execution = acquire();
         busy(() -> bindings.findOrCreate(request));
         busy(() -> bindings.admitSession(sessions, candidate));

@@ -842,18 +842,20 @@ public final class JdbcRuntimeBindingRepository
         return JdbcRepositorySupport.transaction(
                 dataSource,
                 connection -> {
-                    // Dispatch orders root -> binding -> Runtime Session -> execution
-                    // (design 2026-11-06-managed-binding-control-tenant-guards): lock
-                    // the root, or placement without one, before the binding row.
+                    boolean nonSession = !"session".equals(hint.getRequest().getScope().getIsolationClass());
+                    if (nonSession) {
+                        RuntimeAdmissionFences.lockStoragePair(connection, hint);
+                    }
                     lockBindingControl(connection, expected.getBindingId(), true);
+                    if (!nonSession) {
+                        RuntimeAdmissionFences.lockStoragePair(connection, hint);
+                    }
                     RuntimeBindingRecord binding = selectById(connection, expected.getBindingId(), LockMode.SHARE, 10);
                     RuntimeAdmission.requireReady(binding, expected.getRuntimeGeneration());
-                    RuntimeAdmission.requireSession(
-                            jdbcSessions.findByIdForUpdate(
-                                    connection,
-                                    binding.getRequest().getScope(),
-                                    expected.getRuntimeSessionId()),
-                            expected);
+                    if (!hint.sameIdentity(binding)) {
+                        throw admissionClosed();
+                    }
+                    RuntimeAdmission.requireSession(jdbcSessions.findByIdForUpdate(connection, binding.getRequest().getScope(), expected.getRuntimeSessionId()), expected);
                     return JdbcToolExecutionRepository.authorizeDispatch(
                             connection, expected, owner, dispatchGeneration, binding.getVersion());
                 });
@@ -1065,14 +1067,8 @@ public final class JdbcRuntimeBindingRepository
 
     @Override
     public Runnable beginControlDispatch(RuntimeBindingRecord binding) {
-        return JdbcRepositorySupport.transaction(dataSource, connection -> {
-            RuntimeBindingRecord current = selectById(connection, binding.getBindingId(), LockMode.SHARE, 10);
-            if (!binding.sameIdentity(current) || !current.hasSameLease(binding.getLease())
-                    || current.getState() != RuntimeBindingRecord.State.READY && current.getState() != RuntimeBindingRecord.State.DRAINING) {
-                throw admissionClosed();
-            }
-            return RuntimeAdmissionFences.reserveControl(connection, dataSource, current);
-        });
+        return JdbcRepositorySupport.transaction(dataSource,
+                connection -> RuntimeAdmissionFences.reserveControl(connection, dataSource, this, binding));
     }
 
     @Override
@@ -1096,17 +1092,27 @@ public final class JdbcRuntimeBindingRepository
     @Override
     public RuntimeBindingRecord compareAndSet(RuntimeBindingRecord expected,
             RuntimeBindingRecord replacement) {
-        return compareAndSet(expected, replacement, false);
+        return compareAndSet(expected, replacement, false, false);
+    }
+
+    @Override
+    public boolean isIdleBinding(RuntimeBindingRecord expected) {
+        return JdbcRepositorySupport.read(dataSource, connection -> IdleBindingCheck.allowed(connection, expected));
+    }
+
+    @Override
+    public RuntimeBindingRecord beginIdleDrain(RuntimeBindingRecord expected, RuntimeBindingRecord draining) {
+        return compareAndSet(expected, draining, true, true);
     }
 
     @Override
     public RuntimeBindingRecord completeFirstLeaseRetry(RuntimeBindingRecord expected,
             RuntimeBindingRecord ready) {
-        return compareAndSet(expected, ready, true);
+        return compareAndSet(expected, ready, true, false);
     }
 
     private RuntimeBindingRecord compareAndSet(RuntimeBindingRecord expected,
-            RuntimeBindingRecord replacement, boolean requireStorageAdmission) {
+            RuntimeBindingRecord replacement, boolean requireStorageAdmission, boolean idleDrain) {
         requireReplacement(expected, replacement);
         return JdbcRepositorySupport.transaction(
                 dataSource,
@@ -1122,15 +1128,13 @@ public final class JdbcRuntimeBindingRepository
                         return null;
                     }
                     requireSlotIdentity(slot, expected.getRequest());
-                    RuntimeBindingRecord current =
-                            selectById(connection, expected.getBindingId(), true);
+                    RuntimeBindingRecord current = selectById(connection, expected.getBindingId(), true);
                     requireControlBinding(control, current);
                     Instant now = controlTime(connection, control);
-                    if (current == null
-                            || !current.sameIdentity(expected)
+                    if (current == null || !current.sameIdentity(expected)
                             || current.getVersion() != expected.getVersion()
-                            || !current.sameOperation(expected)
-                            || !current.hasLiveOperationAt(now)) {
+                            || !current.sameOperation(expected) || !current.hasLiveOperationAt(now)
+                            || idleDrain && !IdleBindingCheck.allowed(connection, current)) {
                         return null;
                     }
                     if (!current.isActive() && replacement.isActive()) {

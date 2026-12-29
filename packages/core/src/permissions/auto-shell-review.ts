@@ -19,8 +19,8 @@ import {
 import { ToolNames } from '../tools/tool-names.js';
 import {
   evaluateStatementSafety,
+  getShellTreeMismatch,
   hasShellExpansion,
-  misreadsCommand,
   parseShellCommand,
 } from '../utils/shellAstParser.js';
 import { normalizeMonitorCommand } from '../utils/shell-utils.js';
@@ -29,6 +29,7 @@ import {
   isDestructiveCommand,
   type DestructiveCommandResult,
 } from './destructive-commands.js';
+import { partitionBashDataSinkHeredocs } from './heredoc-partition.js';
 import { splitCompoundCommand } from './rule-parser.js';
 import {
   extractShellArgumentOperations,
@@ -70,6 +71,7 @@ export interface CollectedShellHeads {
   nestedScripts: string[];
   scriptPayloads: string[];
   legacyGuardInputs: string[];
+  uncertainGuardInputs: string[];
   fileRedirects: ShellFileRedirect[];
   hasUnresolvedRead: boolean;
   hasRemotePipeToInterpreter: boolean;
@@ -584,6 +586,7 @@ export async function collectShellCommandHeads(
       nestedScripts: [],
       scriptPayloads: [],
       legacyGuardInputs: [],
+      uncertainGuardInputs: [],
       fileRedirects: [],
       hasUnresolvedRead: false,
       hasRemotePipeToInterpreter: false,
@@ -596,6 +599,7 @@ export async function collectShellCommandHeads(
       nestedScripts: [],
       scriptPayloads: [],
       legacyGuardInputs: [command],
+      uncertainGuardInputs: [],
       fileRedirects: [],
       hasUnresolvedRead: false,
       hasRemotePipeToInterpreter: false,
@@ -607,6 +611,7 @@ export async function collectShellCommandHeads(
   const nestedScripts: string[] = [];
   const scriptPayloads: string[] = [];
   const legacyGuardInputs: string[] = [];
+  const uncertainGuardInputs: string[] = [];
   const fileRedirects: ShellFileRedirect[] = [];
   const state = {
     legacyGuardInputs,
@@ -618,11 +623,15 @@ export async function collectShellCommandHeads(
   let tree: Parser.Tree | undefined;
   try {
     tree = await parseShellCommand(command);
-    state.parseFailed =
-      tree.rootNode.hasError || misreadsCommand(tree.rootNode, command);
-    if (state.parseFailed) state.legacyGuardInputs.push(command);
+    const root = tree.rootNode;
+    const mismatch = root.hasError
+      ? 'command'
+      : getShellTreeMismatch(root, command);
+    state.parseFailed = mismatch !== undefined;
+    if (mismatch === 'command') legacyGuardInputs.push(command);
+    if (mismatch === 'word') uncertainGuardInputs.push(command);
     walkAstForCommands(
-      tree.rootNode,
+      root,
       heads,
       nestedScripts,
       scriptPayloads,
@@ -649,6 +658,7 @@ export async function collectShellCommandHeads(
     allNestedScripts.push(...nested.nestedScripts);
     scriptPayloads.push(...nested.scriptPayloads);
     state.legacyGuardInputs.push(...nested.legacyGuardInputs);
+    uncertainGuardInputs.push(...nested.uncertainGuardInputs);
     fileRedirects.push(...nested.fileRedirects);
     state.hasUnresolvedRead ||= nested.hasUnresolvedRead;
     state.hasRemotePipeToInterpreter ||= nested.hasRemotePipeToInterpreter;
@@ -659,6 +669,7 @@ export async function collectShellCommandHeads(
     heads,
     nestedScripts: allNestedScripts,
     scriptPayloads,
+    uncertainGuardInputs,
     fileRedirects,
     ...state,
   };
@@ -1356,8 +1367,13 @@ function isLiteralDataCommand(
   );
 }
 
+type ShellGuardInputs = Pick<
+  CollectedShellHeads,
+  'heads' | 'scriptPayloads' | 'legacyGuardInputs'
+>;
+
 export function checkExecutableDestructiveCommand(
-  collected: CollectedShellHeads,
+  collected: ShellGuardInputs,
   userPrompt: string,
 ): DestructiveCommandResult | null {
   for (const rawHead of collected.heads) {
@@ -1387,7 +1403,7 @@ export function checkExecutableDestructiveCommand(
   return null;
 }
 
-export function hasExecutableGitAmend(collected: CollectedShellHeads): boolean {
+export function hasExecutableGitAmend(collected: ShellGuardInputs): boolean {
   for (const rawHead of collected.heads) {
     const head = normalizeHead(rawHead);
     if (head.name !== 'git' || head.args[0] !== 'commit') continue;
@@ -1401,6 +1417,33 @@ export function hasExecutableGitAmend(collected: CollectedShellHeads): boolean {
   return (
     collected.scriptPayloads.some(amendNeedsApproval) ||
     collected.legacyGuardInputs.some(amendNeedsApproval)
+  );
+}
+
+export function hasUncertainShellGuardMatch(
+  sources: readonly string[],
+  command: string,
+  cwd: string,
+  userPrompt: string,
+): boolean {
+  const partition = sources.includes(command)
+    ? partitionBashDataSinkHeredocs(command, cwd)
+    : null;
+  // A later command can consume the data written by a heredoc sink.
+  const outer =
+    partition?.outerCommands.length === 1
+      ? partition.outerWithoutBodies
+      : command;
+  const inputs = {
+    heads: [],
+    scriptPayloads: [],
+    legacyGuardInputs: sources.map((source) =>
+      source === command ? outer : source,
+    ),
+  };
+  return (
+    checkExecutableDestructiveCommand(inputs, userPrompt)?.blocked === true ||
+    hasExecutableGitAmend(inputs)
   );
 }
 
