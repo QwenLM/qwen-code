@@ -432,6 +432,42 @@ it('shows URL format help when typed URL is outside GitHub HTTPS grammar', async
   expect(container.textContent).toContain('Use a GitHub HTTPS URL');
 });
 
+it('preserves in-flight refs write and original requestId retry when refs grant narrows', async () => {
+  await render(locator, ['refs', 'createBranch']);
+  await fill('New branch', 'next');
+  await click('Create branch');
+  let rejectWrite!: (error: Error) => void;
+  let writeSignal: AbortSignal | undefined;
+  call.mockImplementationOnce(async (_request, signal) => {
+    writeSignal = signal;
+    return new Promise((_resolve, reject) => {
+      rejectWrite = reject;
+    });
+  });
+  await click('Confirm');
+  const firstRequest = call.mock.calls.find(
+    ([r]) => r.operation === 'createBranch',
+  )![0];
+  await render(locator, ['createBranch']);
+  expect(container.querySelector('section')).toBeNull();
+  expect(writeSignal?.aborted).toBe(false);
+  await act(async () => rejectWrite(new TypeError('network lost')));
+  await render(locator, ['refs', 'createBranch']);
+  await vi.waitFor(() => expect(button('Retry request')).toBeDefined());
+  call.mockResolvedValueOnce({
+    operation: 'createBranch',
+    data: { head, v: 1 },
+  });
+  await click('Retry request');
+  await vi.waitFor(() => {
+    const createCalls = call.mock.calls.filter(
+      ([r]) => r.operation === 'createBranch',
+    );
+    expect(createCalls).toHaveLength(2);
+    expect(createCalls[1]![0]).toEqual(firstRequest);
+  });
+});
+
 function buttonIfPresent(text: string) {
   return Array.from(document.querySelectorAll('button')).find(
     (b) => b.textContent === text,

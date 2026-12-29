@@ -68,7 +68,6 @@ type Props = {
 };
 
 export function BranchesRemotes(props: Props) {
-  if (!props.gitOperations.includes('refs')) return null;
   return <Panel key={JSON.stringify(props.locator)} {...props} />;
 }
 
@@ -135,7 +134,7 @@ function Panel({
   };
 
   async function load(change?: Change) {
-    if (pending.current) return;
+    if (pending.current || (!change && !gitOperations.includes('refs'))) return;
     const controller = new AbortController();
     pending.current = controller;
     const { signal } = controller;
@@ -171,6 +170,7 @@ function Panel({
           setUrl('');
         }
       }
+      if (!gitOperations.includes('refs')) return;
       const reply = await call({ ...locator, operation: 'refs' }, signal);
       if (
         reply.operation !== 'refs' ||
@@ -236,9 +236,10 @@ function Panel({
   }
 
   const initialLoad = useRef(load);
+  const refsGranted = gitOperations.includes('refs');
   useEffect(() => {
-    if (unavailable) setOpenKey(undefined);
-  }, [unavailable]);
+    if (unavailable || !refsGranted) setOpenKey(undefined);
+  }, [unavailable, refsGranted]);
   useEffect(() => {
     void initialLoad.current();
     return () => {
@@ -248,6 +249,12 @@ function Panel({
   }, []);
   const retryRef = useRef(retry);
   retryRef.current = retry;
+  const wasGranted = useRef(refsGranted);
+  useEffect(() => {
+    if (refsGranted && !wasGranted.current && !retryRef.current)
+      void initialLoad.current();
+    wasGranted.current = refsGranted;
+  }, [refsGranted]);
   const wasActive = useRef(active);
   useEffect(() => {
     if (!active) {
@@ -345,6 +352,7 @@ function Panel({
       </AlertDialog>
     );
   }
+  if (!refsGranted) return null;
   return (
     <section
       aria-label={t('managed.gitRefs')}

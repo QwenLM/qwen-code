@@ -851,7 +851,7 @@ describe('Managed workspace Git', () => {
 
   it('keeps scope hidden during Re-check and when probe still returns 403 without touching focus or status', async () => {
     const focusListener = vi.fn();
-    window.addEventListener('focus', focusListener);
+    window.addEventListener('focus', focusListener, true);
     const held: Array<(r: Response) => void> = [];
     let hold = false;
     let initialPreview = true;
@@ -913,6 +913,7 @@ describe('Managed workspace Git', () => {
       hold = true;
       await act(async () => {
         recheckButton.focus();
+        focusListener.mockClear();
         recheckButton.click();
       });
       expect(button('Stage and commit')).toBeUndefined();
@@ -942,7 +943,7 @@ describe('Managed workspace Git', () => {
       await click('Re-check permission');
       await vi.waitFor(() => expect(button('Stage and commit')).toBeDefined());
     } finally {
-      window.removeEventListener('focus', focusListener);
+      window.removeEventListener('focus', focusListener, true);
     }
   });
 

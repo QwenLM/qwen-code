@@ -67,6 +67,41 @@ const button = (text: string) =>
   )!;
 const click = async (element: HTMLElement) => act(async () => element.click());
 
+it('preserves in-flight write and original requestId retry when preview grant narrows', async () => {
+  await render(undefined, ['preview', 'stage']);
+  let rejectWrite!: (error: Error) => void;
+  let writeSignal: AbortSignal | undefined;
+  call.mockImplementationOnce(async (_request, signal) => {
+    writeSignal = signal;
+    return new Promise((_resolve, reject) => {
+      rejectWrite = reject;
+    });
+  });
+  const stageButton = Array.from(container.querySelectorAll('button')).find(
+    (b) =>
+      b.getAttribute('aria-label') === 'Stage a' || b.textContent === 'Stage',
+  )!;
+  await click(stageButton);
+  const firstCall = call.mock.calls[call.mock.calls.length - 1]!;
+  expect(firstCall[0].operation).toBe('stage');
+  await render(session, ['stage']);
+  expect(container.querySelector('section')).toBeNull();
+  expect(writeSignal?.aborted).toBe(false);
+  await act(async () => rejectWrite(new TypeError('network lost')));
+  await render(session, ['preview', 'stage']);
+  await vi.waitFor(() => expect(button('Retry request')).toBeDefined());
+  const retryButton = button('Retry request');
+  call.mockResolvedValueOnce({
+    operation: 'stage',
+    data: { v: 1, head: data.head },
+  });
+  await click(retryButton);
+  await vi.waitFor(() => {
+    const retryCall = call.mock.calls[call.mock.calls.length - 2]![0];
+    expect(retryCall).toEqual(firstCall[0]);
+  });
+});
+
 it.each(['Stage', 'Unstage'])(
   'sends %s with versions then refreshes and keeps keyboard focus',
   async (label) => {

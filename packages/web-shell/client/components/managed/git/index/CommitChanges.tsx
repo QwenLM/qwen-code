@@ -89,7 +89,6 @@ function validCommitMessage(message: string) {
 }
 
 export function CommitChanges(props: Props) {
-  if (!props.gitOperations.includes('preview')) return null;
   return <Checkout key={JSON.stringify(props.locator)} {...props} />;
 }
 
@@ -114,7 +113,8 @@ function Checkout({
   const refresh = useRef<HTMLButtonElement>(null);
   const pending = useRef<AbortController | null>(null);
   async function load(change?: Change) {
-    if (pending.current) return;
+    if (pending.current || (!change && !gitOperations.includes('preview')))
+      return;
     const controller = new AbortController();
     pending.current = controller;
     const { signal } = controller;
@@ -150,6 +150,7 @@ function Checkout({
           setDraft(undefined);
         }
       }
+      if (!gitOperations.includes('preview')) return;
       const reply = await call({ ...locator, operation: 'preview' }, signal);
       if (signal.aborted) return;
       if (
@@ -221,9 +222,20 @@ function Checkout({
       if (!retryRef.current) void initialLoad.current();
     }
   }, [active]);
+  const previewGranted = gitOperations.includes('preview');
+  const wasGranted = useRef(previewGranted);
+  useEffect(() => {
+    if (!previewGranted) {
+      setConfirmed(false);
+    } else if (!wasGranted.current && !retryRef.current) {
+      void initialLoad.current();
+    }
+    wasGranted.current = previewGranted;
+  }, [previewGranted]);
   const busy = !preview && !failed;
   const canCommit =
     preview?.files.some((file) => file.staged) && !!preview.stagedPatch.trim();
+  if (!previewGranted) return null;
   return (
     <section
       aria-label={t('managed.gitIndex.commitAria')}

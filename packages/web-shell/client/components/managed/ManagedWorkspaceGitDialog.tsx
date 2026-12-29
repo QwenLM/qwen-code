@@ -179,7 +179,8 @@ function Repository({
     if (!scope) return;
     focusAfterRecheck.current = null;
     const tab = scope === 'index' ? indexTabRef.current : refsTabRef.current;
-    if (tab && isFocusUnclaimed(tab.getRootNode())) tab.focus();
+    const targetEl = tab ?? diffTabRef.current ?? statusResultRef.current;
+    if (targetEl && isFocusUnclaimed(targetEl.getRootNode())) targetEl.focus();
   }, [revokedScopes]);
   useEffect(() => {
     if (rechecking !== null) return;
