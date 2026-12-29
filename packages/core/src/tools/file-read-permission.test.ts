@@ -213,6 +213,25 @@ describe('blockReadsOutsideWorkingDirectories', () => {
     ).toBe('allow');
   });
 
+  it('resolves LSP file paths like the tool, including literal tilde directories', async () => {
+    const tildeDir = path.join(layout.workspace, '~');
+    fs.mkdirSync(tildeDir, { recursive: true });
+    fs.writeFileSync(path.join(tildeDir, 'report.ts'), 'x', 'utf8');
+
+    for (const filePath of ['~/report.ts', './~/report.ts']) {
+      expect((await check(ToolNames.LSP, { filePath })).finalPermission).toBe(
+        'allow',
+      );
+    }
+    expect(
+      (
+        await check(ToolNames.LSP, {
+          callHierarchyItem: { uri: pathToFileURL(layout.secretFile).href },
+        })
+      ).finalPermission,
+    ).toBe('deny');
+  });
+
   it.skipIf(skipOnWindows)(
     'detects local symlinks pointing to network shares without probing the target',
     () => {

@@ -356,7 +356,8 @@ export const WORKSPACE_RESTRICTED_ROOT_SETTINGS = [
  * person's session, say, or a repository that wants only its named
  * workflows run — so a workspace value that is stricter than the value in
  * force without it is honored. System scope stays the admin override: when
- * it sets the key the workspace value is dropped regardless.
+ * it sets the key the workspace value is dropped regardless, except for the
+ * read block where system only wins when at least as strict.
  *
  * `strictness` ranks the behavior a value produces; higher is stricter.
  * An unrecognized value gets the rank of the fail-closed behavior its
@@ -375,6 +376,7 @@ export const WORKSPACE_TIGHTEN_ONLY_SETTINGS = [
     // Only `true` turns the read boundary on; anything else leaves external
     // reads governed by the approval mode.
     strictness: (value: unknown): number => (value === true ? 1 : 0),
+    systemOnlyWinsWhenAtLeastAsStrict: true,
   },
   {
     section: 'tools',
@@ -411,6 +413,7 @@ export const WORKSPACE_TIGHTEN_ONLY_SETTINGS = [
   readonly section: keyof Settings;
   readonly key: string;
   readonly strictness: (value: unknown) => number;
+  readonly systemOnlyWinsWhenAtLeastAsStrict?: boolean;
 }>;
 
 /** The restricted settings as flattened dotted keys, e.g. `tools.workflowsEnabled`. */

@@ -637,10 +637,11 @@ type TightenOnlyVerdict =
  * Decide one tighten-only key for a workspace, or `undefined` when the
  * workspace does not set it.
  *
- * System wins outright, as it does for every setting. Otherwise the
- * workspace value is compared against the value that would be in force
- * without it — User's when User sets the key, since User overrides
- * SystemDefaults in the merge, else SystemDefaults', else the feature's
+ * System wins outright, as it does for every setting, unless the entry opts
+ * out so a weaker system value does not cancel a stricter trusted workspace
+ * value. Otherwise the workspace value is compared against the value that
+ * would be in force without it — User's when User sets the key, since User
+ * overrides SystemDefaults in the merge, else SystemDefaults', else the feature's
  * default. Strictly stricter is kept; equal is dropped silently; looser is
  * dropped with a warning. Comparing against the stricter of User and
  * SystemDefaults instead would call a workspace value "equal" to a
@@ -658,7 +659,12 @@ function tightenOnlyVerdict(
     ];
   const candidate = read(workspace);
   if (candidate === undefined) return undefined;
-  if (read(scopes.system) !== undefined) {
+  const systemValue = read(scopes.system);
+  if (
+    systemValue !== undefined &&
+    (!('systemOnlyWinsWhenAtLeastAsStrict' in entry) ||
+      entry.strictness(systemValue) >= entry.strictness(candidate))
+  ) {
     return { kept: false, reason: 'system-sets' };
   }
   const userValue = read(scopes.user);

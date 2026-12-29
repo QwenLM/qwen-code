@@ -19,7 +19,6 @@
  * `invocation.getConfirmationDetails()`.
  */
 
-import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import type { AnyToolInvocation } from '../tools/tools.js';
 import type { Config } from '../config/config.js';
@@ -29,7 +28,7 @@ import {
   getFileReadDefaultPermission,
   isNetworkReadPath,
 } from '../tools/file-read-permission.js';
-import { resolvePath } from '../utils/paths.js';
+import { resolveLspFilePath } from '../tools/lsp-path.js';
 import {
   canUsePlanFullAccess,
   getPlanExecutionPolicy,
@@ -183,23 +182,6 @@ export interface PermissionFlowResult {
  *   returns something other than the standard values (e.g. an edge case
  *   in the tool's getDefaultPermission implementation).
  */
-function resolveLspReadPath(
-  raw: string,
-  targetDir: string,
-): string | undefined {
-  if (raw.startsWith('file://')) {
-    try {
-      return fileURLToPath(raw);
-    } catch {
-      return undefined;
-    }
-  }
-  if (/^\\\\/.test(raw) || /^\\\?\?\\UNC\\/i.test(raw)) {
-    return raw;
-  }
-  return raw.includes('://') ? undefined : resolvePath(targetDir, raw);
-}
-
 function resolveLspReadPaths(
   toolParams: Record<string, unknown>,
   targetDir: string,
@@ -210,7 +192,7 @@ function resolveLspReadPaths(
   const paths: string[] = [];
   for (const raw of [toolParams['filePath'], callHierarchyItem?.uri]) {
     if (typeof raw !== 'string' || !raw) continue;
-    const resolved = resolveLspReadPath(raw, targetDir);
+    const resolved = resolveLspFilePath(raw, targetDir);
     if (resolved) paths.push(resolved);
   }
   return paths;

@@ -468,7 +468,7 @@ describe('GrepTool', () => {
             () => run({ pattern: 'needle', glob: '*.js' }),
           );
           expect(unreadable).toHaveBeenCalledWith(
-            path.join(tempRootDir, 'fileB.js'),
+            await fs.realpath(path.join(tempRootDir, 'fileB.js')),
             'utf8',
           );
           expect(result.codeModeData).toEqual({ matches: [], truncated });

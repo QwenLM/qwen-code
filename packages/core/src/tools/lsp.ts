@@ -6,11 +6,12 @@
 
 import path from 'node:path';
 import { codeModeFields } from '../code-mode/tool-call-runtime.js';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import type { ToolInvocation, ToolResult } from './tools.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
 import { ToolErrorType } from './tool-error.js';
+import { resolveLspUri } from './lsp-path.js';
 import { unescapePath } from '../utils/paths.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
 import type { Config } from '../config/config.js';
@@ -993,16 +994,7 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
   }
 
   private resolveUri(filePath: string, workspaceRoot: string): string | null {
-    if (!filePath) {
-      return null;
-    }
-    if (filePath.startsWith('file://') || filePath.includes('://')) {
-      return filePath;
-    }
-    const absolutePath = path.isAbsolute(filePath)
-      ? filePath
-      : path.resolve(workspaceRoot, filePath);
-    return pathToFileURL(absolutePath).toString();
+    return resolveLspUri(filePath, workspaceRoot);
   }
 
   private formatLocationWithServer(
