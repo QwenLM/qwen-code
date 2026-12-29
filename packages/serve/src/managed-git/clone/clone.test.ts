@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:https';
 import {
@@ -88,6 +94,7 @@ function git(...args: string[]) {
 beforeEach(async () => {
   vi.clearAllMocks();
   requests.mockReset();
+  fetchPid = 0;
   dir = await realpath(await mkdtemp(join(tmpdir(), 'g7-')));
   root = join(dir, 'new');
   controller = new AbortController();
@@ -120,7 +127,7 @@ beforeEach(async () => {
       env: { PATH: process.env['PATH'], HOME: dir },
     },
   );
-  git('init', '--template=', '-q', '-b', 'main', 'source');
+  git('init', '--template=', '-q', '-b', 'develop', 'source');
   await writeFile(join(dir, 'source/file'), 'synthetic');
   git('-C', 'source', 'add', 'file');
   commit();
@@ -229,7 +236,20 @@ itPosix(
       git('-C', root, 'remote', 'get-url', 'origin').toString().trim(),
     ).toBe(url);
     expect(git('-C', root, 'symbolic-ref', 'HEAD').toString().trim()).toBe(
-      'refs/heads/main',
+      'refs/heads/develop',
+    );
+    expect(
+      git('-C', root, 'symbolic-ref', 'refs/remotes/origin/HEAD')
+        .toString()
+        .trim(),
+    ).toBe('refs/remotes/origin/develop');
+    expect(
+      git('-C', root, 'config', '--get', 'remote.origin.fetch')
+        .toString()
+        .trim(),
+    ).toBe('+refs/heads/develop:refs/remotes/origin/develop');
+    expect(requests.mock.calls.every((call) => call[2] === undefined)).toBe(
+      true,
     );
     expect(requests).toHaveBeenCalledTimes(3);
     expect(progress.mock.calls.flat()).toEqual([0, 10, 75, 90, 100]);
@@ -336,7 +356,7 @@ itPosix.each(['private', 'redirect', 'tls'] as const)(
   },
 );
 
-itPosix('rejects escaping symlinks before checkout', async () => {
+itPosix('rejects symlinks before checkout', async () => {
   await symlink('../outside', join(dir, 'source/link'));
   git('-C', 'source', 'add', 'link');
   commit();

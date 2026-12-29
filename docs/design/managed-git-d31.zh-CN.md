@@ -12,7 +12,7 @@
 
 ## 执行
 
-`LinuxGitCloneSupervisor` 在有容量硬上限的专用文件系统上绑定既有空目录和父目录身份。要求固定只读镜像、隔离网络、运维证明的 GitHub 专属出口及一次性 cgroup。`esbuild.config.js` 将 `packages/serve/src/managed-git/clone/worker.ts` 独立打包为 `dist/clone.mjs`。仅接受匿名 GitHub HTTPS。worker 用 `ls-remote --symref` 解析默认分支，只抓该分支，并在检出前锁定抓取到的提交；仓库沙箱镜像的 Debian bookworm git 2.39 没有 `followRemoteHEAD`。该提交通过版本化回复的 `data.head` 返回。`WorkspaceGitCloneChannel` 在派发前绑定隔离域，仅在核实退出后向 Runner 返回预期 HEAD。进度不代表发布。停止未知则阻止复用。
+`LinuxGitCloneSupervisor` 在有容量硬上限的专用文件系统上绑定既有空目录和父目录身份。要求固定只读镜像、隔离网络、运维证明的 GitHub 专属出口及一次性 cgroup。`esbuild.config.js` 将 `packages/serve/src/managed-git/clone/worker.ts` 独立打包为 `dist/clone.mjs`。仅接受匿名 GitHub HTTPS。worker 用 `ls-remote --symref` 解析默认分支，只抓该分支，写入 `refs/remotes/origin/HEAD` 与单分支 `remote.origin.fetch`，并在检出前锁定抓取到的提交；仓库沙箱镜像的 Debian bookworm git 2.39 没有 `followRemoteHEAD`。该提交通过版本化回复的 `data.head` 返回。`WorkspaceGitCloneChannel` 在派发前绑定隔离域，仅在核实退出后向 Runner 返回预期 HEAD。进度不代表发布。停止未知则阻止复用。
 
 ## 验收与待落实依赖
 

@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { spawn } from 'node:child_process';
 import { lstat, readdir, realpath } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -163,6 +169,7 @@ export async function run(ctx: Context, input: Input): Promise<Output> {
       if (!symref) throw new Error();
       branch = symref;
       await command('check-ref-format', '--branch', branch);
+      await command('remote', 'set-branches', 'origin', branch);
       await command(
         '-c',
         `http.proxy=${tunnel.proxy}`,
@@ -177,6 +184,7 @@ export async function run(ctx: Context, input: Input): Promise<Output> {
     }
     progress(75);
     const ref = `refs/remotes/origin/${branch}`;
+    await command('symbolic-ref', 'refs/remotes/origin/HEAD', ref);
     const head = await command('rev-parse', '--verify', `${ref}^{commit}`);
     if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) throw new Error();
     const tree = await command('ls-tree', '-rz', head);
