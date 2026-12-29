@@ -119,6 +119,16 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsUserMessageSendNow() {
+        return call(delegate::supportsUserMessageSendNow);
+    }
+
+    @Override
+    public boolean sendUserMessagesNow(String tenantId, String sessionId) {
+        return call(() -> delegate.sendUserMessagesNow(tenantId, sessionId));
+    }
+
+    @Override
     public boolean supportsContextCompression() {
         return call(delegate::supportsContextCompression);
     }

@@ -107,6 +107,19 @@ class HarnessSdkValuesTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
+    void boundaryForwardsUserMessageSendNowCapabilityAndWake(boolean supported) {
+        var delegate = mock(HarnessConnector.class);
+        when(delegate.supportsUserMessageSendNow()).thenReturn(supported);
+        when(delegate.sendUserMessagesNow("tenant", "session")).thenReturn(supported);
+        var boundary = new SdkHarnessBoundary(delegate);
+        assertThat(boundary.supportsUserMessageSendNow()).isEqualTo(supported);
+        assertThat(boundary.sendUserMessagesNow("tenant", "session")).isEqualTo(supported);
+        verify(delegate).supportsUserMessageSendNow();
+        verify(delegate).sendUserMessagesNow("tenant", "session");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     void boundaryForwardsSavedLifecycleCapability(boolean supported) {
         var delegate = mock(HarnessConnector.class);
         when(delegate.supportsSavedLifecycle("hosted-workspace-external-files/1")).thenReturn(supported);
