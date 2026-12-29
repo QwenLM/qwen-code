@@ -166,8 +166,8 @@ public final class LinuxGitSupervisor implements LocalGitSupervisor {
                     process.destroyForcibly();
                     try {
                         group.killAndWait(Duration.ofSeconds(2));
-                    } catch (IOException error) {
-                        throw unavailable();
+                    } catch (IOException ignored) {
+                        // Unsealed domains never satisfy the stop witness; do not mask the dispatch failure.
                     }
                 }
             }

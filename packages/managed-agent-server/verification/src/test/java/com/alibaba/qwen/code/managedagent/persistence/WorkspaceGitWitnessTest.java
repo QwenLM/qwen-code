@@ -81,4 +81,80 @@ class WorkspaceGitWitnessTest {
         assertThat(attempt.sealed("unit")).isFalse();
         assertThat(witness.verify(entry(true), proof)).isFalse();
     }
+
+    @Test
+    void beginRejectsForeignHostInvalidGenerationAndNullIdentity() {
+        assertThatThrownBy(() -> witness.begin("op", 1, "exec", "other-host", "boot"))
+                .isInstanceOf(ManagedAgentException.class);
+        for (long generation : new long[] {0, -1, (long) Integer.MAX_VALUE + 1}) {
+            assertThatThrownBy(() -> witness.begin("op", generation, "exec", "host", "boot"))
+                    .isInstanceOf(ManagedAgentException.class);
+        }
+        assertThatThrownBy(() -> witness.begin(null, 1, "exec", "host", "boot"))
+                .isInstanceOf(ManagedAgentException.class);
+        assertThatThrownBy(() -> witness.begin("op", 1, null, "host", "boot"))
+                .isInstanceOf(ManagedAgentException.class);
+        var attempt = witness.begin("op", 1, "exec", "host", "boot");
+        attempt.end();
+    }
+
+    @Test
+    void reservationAndCancellationAreSingleUseAndThreadBound() throws Exception {
+        var cancelled = witness.begin("op", 1, "exec", "host", "boot");
+        cancelled.cancel();
+        assertThatThrownBy(() -> cancelled.reserve(ROOT)).isInstanceOf(ManagedAgentException.class);
+        var notDispatched = Map.<String, Object>of("operationId", "op", "generation", 1, "executionId", "exec",
+                "hostId", "host", "bootId", "boot", "kind", "notDispatched");
+        assertThat(witness.verify(entry(false), notDispatched)).isTrue();
+        cancelled.end();
+
+        var attempt = witness.begin("op", 1, "exec", "host", "boot");
+        var crossThreadCancel = new FutureTask<>(() -> {
+            attempt.cancel();
+            return true;
+        });
+        Thread.ofVirtual().name("git-witness-cancel").start(crossThreadCancel);
+        assertThatThrownBy(crossThreadCancel::get).hasCauseInstanceOf(ManagedAgentException.class);
+        assertThat(attempt.reserve(ROOT)).isEqualTo("unit");
+        assertThatThrownBy(() -> attempt.reserve(ROOT)).isInstanceOf(ManagedAgentException.class);
+
+        var extraKey = new HashMap<>(notDispatched);
+        extraKey.put("extra", "x");
+        assertThat(witness.verify(entry(false), extraKey)).isFalse();
+        var wrongKind = new HashMap<>(notDispatched);
+        wrongKind.put("kind", "exited");
+        assertThat(witness.verify(entry(false), wrongKind)).isFalse();
+        assertThat(witness.verify(entry(true), notDispatched)).isFalse();
+        attempt.end();
+    }
+
+    @Test
+    void exitProofRequiresRunningStateEvidenceAndExactShape() {
+        var attempt = witness.begin("op", 1, "exec", "host", "boot");
+        attempt.reserve(ROOT);
+        attempt.dispatch("unit", new byte[0]);
+        when(domain.sealed()).thenReturn(true);
+        var proof = Map.<String, Object>of("operationId", "op", "generation", 1, "executionId", "exec",
+                "hostId", "host", "bootId", "boot", "kind", "exited", "isolationId", "unit");
+        assertThat(witness.verify(entry(true), proof)).isTrue();
+        for (String state : new String[] {"pending", "cancelling", "succeeded", "blocked", "failed"}) {
+            var otherState = new Entry("tenant", "actor", "op", 1, state, entry(true).data(), "stage");
+            assertThat(witness.verify(otherState, proof)).isFalse();
+        }
+        assertThat(witness.verify(new Entry("tenant", "actor", "op", 1, "running", Map.of(), "stage"), proof)).isFalse();
+        assertThat(witness.verify(new Entry("tenant", "actor", "other-op", 1, "running", entry(true).data(), "stage"), proof))
+                .isFalse();
+        assertThat(witness.verify(new Entry("tenant", "actor", "op", 2, "running", entry(true).data(), "stage"), proof))
+                .isFalse();
+        var extraKey = new HashMap<>(proof);
+        extraKey.put("extra", "x");
+        assertThat(witness.verify(entry(true), extraKey)).isFalse();
+        var wrongKind = new HashMap<>(proof);
+        wrongKind.put("kind", "notDispatched");
+        assertThat(witness.verify(entry(true), wrongKind)).isFalse();
+        var missingIsolation = new HashMap<>(proof);
+        missingIsolation.remove("isolationId");
+        assertThat(witness.verify(entry(true), missingIsolation)).isFalse();
+        attempt.end();
+    }
 }

@@ -32,7 +32,8 @@ public final class WorkspaceGitWitness {
     }
 
     Attempt begin(String operationId, long generation, String executionId, String host, String boot) {
-        if (active.get() != null || !hostId().equals(host) || !bootId().equals(boot)) {
+        if (active.get() != null || !hostId().equals(host) || !bootId().equals(boot)
+                || operationId == null || executionId == null || generation <= 0 || generation > Integer.MAX_VALUE) {
             throw unavailable();
         }
         var attempt = new Attempt(operationId, generation, executionId, host, boot);
