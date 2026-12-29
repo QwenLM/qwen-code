@@ -42,6 +42,7 @@ import type {
 import {
   MOD_END_TIMEOUT_MS,
   MOD_MAX_BYTES,
+  MOD_MAX_SOURCE_BYTES,
   type ModCommand,
   type ModCommandPresentation,
   type ModHostReads,
@@ -60,6 +61,9 @@ import {
   type ModOptions,
   type ModPlugin,
 } from './types.js';
+
+const MAX_MOD_PLUGINS = 32;
+const MAX_LOAD_BYTES = MAX_MOD_PLUGINS * MOD_MAX_SOURCE_BYTES + 8192;
 
 type ModToolResolver = (
   name: string,
@@ -339,7 +343,7 @@ export class ModRuntime {
     isDebugLogEnabled?: () => boolean,
   ): Promise<ModRuntime> {
     if (
-      plugins.length > 32 ||
+      plugins.length > MAX_MOD_PLUGINS ||
       new Set(plugins.map((p) => p.id)).size !== plugins.length
     )
       throw new Error('Invalid Mod plugin group.');
@@ -1061,11 +1065,30 @@ export class ModRuntime {
       facts: this.facts(),
       debugLogEnabled: this.isDebugLogEnabled(),
     };
-    const json = JSON.stringify(message);
+    // The worker gets the source strings through postMessage. Count their UTF-8
+    // bytes separately so JSON escaping does not consume their budget.
     if (
-      Buffer.byteLength(json) >
-      (request.type === 'load' ? 32 : 1) * MOD_MAX_BYTES + 8192
+      request.type === 'load' &&
+      request.plugins.reduce(
+        (bytes, plugin) => bytes + Buffer.byteLength(plugin.source.source),
+        0,
+      ) > MAX_LOAD_BYTES
     )
+      throw new Error('Mod request is too large.');
+    const json = JSON.stringify(
+      request.type === 'load'
+        ? {
+            ...message,
+            plugins: request.plugins.map((plugin) => ({
+              ...plugin,
+              source: { ...plugin.source, source: '' },
+            })),
+          }
+        : message,
+    );
+    const maxBytes =
+      request.type === 'load' ? MAX_LOAD_BYTES : MOD_MAX_BYTES + 8192;
+    if (Buffer.byteLength(json) > maxBytes)
       throw new Error('Mod request is too large.');
     assertModDepth(json, 'Mod request');
     let timer: ReturnType<typeof setTimeout> | undefined;
