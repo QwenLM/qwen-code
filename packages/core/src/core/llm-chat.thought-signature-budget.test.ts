@@ -343,6 +343,85 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
     expect(capturedMaxOutputs[2]!).toBeLessThan(15_000);
   });
 
+  it.each([
+    {
+      name: 'prompt+total without candidates',
+      usageMetadata: { promptTokenCount: 25_000, totalTokenCount: 35_000 },
+      min: 8_000,
+      max: 15_000,
+    },
+    {
+      name: 'prompt only',
+      usageMetadata: { promptTokenCount: 25_000 },
+      min: 3_000,
+      max: 8_000,
+    },
+  ])(
+    'pins prompt-fresh/output-omitted recovery budget for $name',
+    async ({ usageMetadata, min, max }) => {
+      const capturedMaxOutputs: Array<number | undefined> = [];
+      let callCount = 0;
+      const generateContentStream = vi.fn(
+        async (req: GenerateContentParameters) => {
+          capturedMaxOutputs.push(req.config?.maxOutputTokens);
+          callCount++;
+          if (callCount === 1) {
+            return streamOf(
+              modelChunk([{ text: 'a'.repeat(40_000) }], 'MAX_TOKENS', {
+                promptTokenCount: 5_000,
+                candidatesTokenCount: 10_000,
+                totalTokenCount: 15_000,
+              }),
+            );
+          }
+          if (callCount === 2) {
+            return streamOf(
+              modelChunk(
+                [{ text: 'b'.repeat(80_000) }],
+                'MAX_TOKENS',
+                usageMetadata,
+              ),
+            );
+          }
+          return streamOf(
+            modelChunk([{ text: 'done' }], 'STOP', {
+              promptTokenCount: 36_000,
+              candidatesTokenCount: 10,
+              totalTokenCount: 36_010,
+            }),
+          );
+        },
+      );
+      const { config } = makeChatConfig({
+        model: 'gpt-6.3-astra',
+        authType: AuthType.USE_OPENAI,
+        generateContentStream,
+      });
+      const chat = new LlmChat(config, {}, []);
+      chat.setHistory(makeSignedAnthropicHistory(10, 40_000));
+      chat.setLastPromptTokenCount(5_000);
+
+      const retryEvents: Array<{ isContinuation?: boolean }> = [];
+      for await (const event of await chat.sendMessageStream(
+        'gpt-6.3-astra',
+        { message: 'go', config: { maxOutputTokens: 64_000 } },
+        'prompt-fresh-output-omitted',
+      )) {
+        if (event.type === StreamEventType.RETRY) {
+          retryEvents.push({ isContinuation: event.isContinuation });
+        }
+      }
+
+      expect(retryEvents).toEqual([
+        { isContinuation: true },
+        { isContinuation: true },
+      ]);
+      expect(capturedMaxOutputs).toHaveLength(3);
+      expect(capturedMaxOutputs[2]!).toBeGreaterThan(min);
+      expect(capturedMaxOutputs[2]!).toBeLessThan(max);
+    },
+  );
+
   it('keeps a reported output count larger than the local last-turn estimate', () => {
     const recoveryUserContent = userText('continue');
     const contents = [userText('earlier turn'), modelText('short reply')];

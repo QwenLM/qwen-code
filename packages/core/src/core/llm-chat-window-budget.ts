@@ -9,13 +9,21 @@ import { getStartupContextLength } from './environmentContext.js';
 import { clampOutputTokensToWindow } from './tokenLimits.js';
 import { CompressionStatus, type ChatCompressionInfo } from './turn.js';
 import {
+  CHARS_PER_TOKEN,
   CONSERVATIVE_NEW_CONTENT_SAFETY_FACTOR,
   estimateContentTokens,
   estimateContextTextTokens,
   estimatePromptTokens,
 } from '../services/tokenEstimation.js';
-import { isThoughtSignatureSentOnWire } from '../services/compactionInputSlimming.js';
-import type { AuthType } from '../utils/auth-type.js';
+import {
+  estimatePartChars,
+  isThoughtSignatureSentOnWire,
+} from '../services/compactionInputSlimming.js';
+import {
+  resolveResponsesReasoningReplay,
+  resolveResponsesWireDialect,
+} from './openaiResponsesContentGenerator/responses-dialect.js';
+import { AuthType } from '../utils/auth-type.js';
 import type { ContextLengthExceededInfo } from '../utils/contextLengthError.js';
 import {
   authorizedMemoryCatalog,
@@ -208,50 +216,54 @@ function estimateResponseOutputTokens(
   authType?: AuthType,
   baseUrl?: string,
 ): LastAssistantOutputEstimate {
-  const conservativeParts: Part[] = parts.map((part) => {
-    if (
-      typeof part.thoughtSignature !== 'string' ||
-      isThoughtSignatureSentOnWire(part, authType, baseUrl)
-    ) {
-      return part;
-    }
-    const { thoughtSignature: _signature, ...rest } = part;
-    return rest;
-  });
+  const dialect =
+    authType === AuthType.USE_OPENAI_RESPONSES
+      ? resolveResponsesWireDialect(baseUrl)
+      : undefined;
   let tokens = 0;
   let sentSignatureTokens = 0;
+  const withoutSignatures: Part[] = [];
   for (const part of parts) {
-    if (
+    const signature =
       typeof part.thoughtSignature === 'string' &&
-      part.thoughtSignature.length > 0 &&
-      isThoughtSignatureSentOnWire(part, authType, baseUrl)
-    ) {
-      sentSignatureTokens += estimateContextTextTokens(part.thoughtSignature);
-    }
-  }
-  for (const part of conservativeParts) {
-    if (!part.inlineData && !part.fileData && typeof part.text === 'string') {
-      tokens += estimateContextTextTokens(part.text);
-      if (
-        typeof part.thoughtSignature === 'string' &&
-        part.thoughtSignature.length > 0
-      ) {
-        tokens += estimateContextTextTokens(part.thoughtSignature);
+      part.thoughtSignature.length > 0
+        ? part.thoughtSignature
+        : undefined;
+    const signatureSent =
+      signature !== undefined &&
+      (dialect
+        ? resolveResponsesReasoningReplay(part, dialect).mode !== 'none'
+        : isThoughtSignatureSentOnWire(part, authType));
+    let conservativePart = part;
+    if (signature !== undefined) {
+      const { thoughtSignature: _signature, ...rest } = part;
+      withoutSignatures.push(rest);
+      if (signatureSent) {
+        sentSignatureTokens += estimateContextTextTokens(signature);
+      } else {
+        conservativePart = rest;
       }
     } else {
-      tokens += estimateContentTokens(
-        [{ role: 'model', parts: [part] }],
-        imageTokenEstimate,
+      withoutSignatures.push(part);
+    }
+    if (
+      !conservativePart.inlineData &&
+      !conservativePart.fileData &&
+      typeof conservativePart.text === 'string'
+    ) {
+      tokens += estimateContextTextTokens(conservativePart.text);
+      if (signatureSent) {
+        tokens += estimateContextTextTokens(signature);
+      }
+    } else {
+      tokens += Math.ceil(
+        estimatePartChars(conservativePart, imageTokenEstimate) /
+          CHARS_PER_TOKEN,
       );
     }
   }
   // Signatures are prompt bytes, not generated output tokens, so even
   // wire-forwarded signatures are stripped from the lower bound.
-  const withoutSignatures: Part[] = parts.map((part) => {
-    if (typeof part.thoughtSignature !== 'string') return part;
-    const { thoughtSignature: _signature, ...rest } = part;
-    return rest;
-  });
   const lowerBound = estimateContentTokens(
     [{ role: 'model', parts: withoutSignatures }],
     imageTokenEstimate,
