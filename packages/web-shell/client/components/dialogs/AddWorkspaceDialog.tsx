@@ -134,6 +134,7 @@ interface AddWorkspaceDialogProps {
 const HINT_ID = 'add-workspace-hint';
 const DISPLAY_NAME_HINT_ID = 'add-workspace-display-name-hint';
 const ERROR_ID = 'add-workspace-error';
+const FOLDER_LIST_HEIGHT = 224; // max-h-56
 const LISTBOX_ID = 'add-workspace-suggestions';
 const GIT_LISTBOX_ID = 'add-workspace-git-suggestions';
 const SUGGEST_DEBOUNCE_MS = 150;
@@ -264,6 +265,7 @@ export function AddWorkspaceDialog({
   const [folderFields, setFolderFields] = useState<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const browseButtonRef = useRef<HTMLButtonElement>(null);
+  const [restoreBrowseFocus, setRestoreBrowseFocus] = useState(false);
   const suggestionListRef = useRef<HTMLUListElement | null>(null);
   const pickerListSnapshotRef = useRef<
     | {
@@ -496,6 +498,15 @@ export function AddWorkspaceDialog({
       window.removeEventListener('keydown', handler, { capture: true });
   }, [browseDirectories, closeList]);
 
+  const showFolderPath = useCallback(() => {
+    const input = inputRef.current;
+    if (!folderFields || !input) return;
+    const offset =
+      input.getBoundingClientRect().top -
+      folderFields.getBoundingClientRect().top;
+    folderFields.scrollTop += offset - 4; // Keep the focus ring inside p-1.
+  }, [folderFields]);
+
   const acceptSuggestion = useCallback(
     (suggestion: WorkspacePathSuggestion) => {
       // Append the host separator so the next keystroke (or the immediate
@@ -505,8 +516,16 @@ export function AddWorkspaceDialog({
       setError(null);
       closeList();
       inputRef.current?.focus();
+      // Arrow navigation can scroll the fields as well as the list. Start
+      // the new directory at its first row, with the path back in view.
+      if (browseDirectories) {
+        const list = suggestionListRef.current;
+        if (list) list.scrollTop = 0;
+        if (folderFields && folderFields.clientHeight < FOLDER_LIST_HEIGHT)
+          showFolderPath();
+      }
     },
-    [hostSep, closeList],
+    [hostSep, closeList, browseDirectories, folderFields, showFolderPath],
   );
 
   const pickDirectory = useCallback(async () => {
@@ -526,6 +545,8 @@ export function AddWorkspaceDialog({
     setGitSuggestOpen(false);
     ++gitSuggestSeqRef.current;
     suppressNextFetchOpenRef.current = source === 'directory';
+    // During Strict Mode mount replay, Browse is not a return target yet.
+    setRestoreBrowseFocus(true);
     setBrowsing(true);
     setError(null);
     let pickedPath: string | undefined;
@@ -1029,19 +1050,16 @@ export function AddWorkspaceDialog({
     const observer = new ResizeObserver(() => {
       const wasCompact = compact;
       // Below the normal list height (max-h-56), the selectors can hide every row.
-      compact = folderFields.clientHeight < 224;
+      compact = folderFields.clientHeight < FOLDER_LIST_HEIGHT;
       const input = inputRef.current;
       if (!compact || wasCompact || !input) return;
       const active = getShadowAwareActiveElement(input);
       if (active instanceof HTMLInputElement && active !== input) return;
-      const offset =
-        input.getBoundingClientRect().top -
-        folderFields.getBoundingClientRect().top;
-      folderFields.scrollTop += offset - 4; // Keep the focus ring inside p-1.
+      showFolderPath();
     });
     observer.observe(folderFields);
     return () => observer.disconnect();
-  }, [folderFields]);
+  }, [folderFields, showFolderPath]);
 
   const listHeight = coarsePointer ? 'min-h-28' : 'max-sm:min-h-28';
   const actionClass = cn(
@@ -1071,7 +1089,7 @@ export function AddWorkspaceDialog({
       }
       dismissible={!submitting}
       modal={!(pickerUsesHostUi && browsing)}
-      modalRestoreFocusRef={browseButtonRef}
+      modalRestoreFocusRef={restoreBrowseFocus ? browseButtonRef : undefined}
       aria-busy={browsing || undefined}
       onClose={handleClose}
     >
