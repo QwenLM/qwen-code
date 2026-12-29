@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import * as childProcess from 'node:child_process';
 import type { Config } from '../config/config.js';
 import { isTopLevelSession } from '../agents/runtime/agent-context.js';
+import { shellObserver } from '../services/shell-root-samples.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import {
   shellOwnerIdentity,
@@ -4004,6 +4005,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         rawCapture ? false : this.config.getShouldUseNodePtyShell(),
         {
           ...shellExecutionConfig,
+          ...shellObserver(this.config, this.callId),
           ...(rawCapture ? { maxBufferedOutputBytes: 64 * 1024 } : {}),
         },
         { postPromote, ...(rawCapture ? { rawCapture } : {}) },
@@ -5423,7 +5425,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         // attach a PTY to, no human to type at it. Force the child_process
         // path so we don't pull in node-pty for fire-and-forget commands.
         false,
-        shellExecutionConfig ?? {},
+        { ...shellExecutionConfig, ...shellObserver(this.config, this.callId) },
         // Stream stdout/stderr through to the output file as chunks arrive.
         // Default child_process mode buffers until exit, which would leave
         // dev-server / watcher output files empty until the process dies.

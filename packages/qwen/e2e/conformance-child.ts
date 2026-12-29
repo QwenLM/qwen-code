@@ -20,8 +20,10 @@ import {
   RETRY_STATUS_NOTIFICATION_METHOD,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
+  SESSION_SOURCES_METHODS,
   SKIP_RETRY_DELAY_EXT_METHOD,
   TURN_SKILL_LEASE_METHOD,
+  WORKFLOW_ANCESTOR_TRUST_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import type { ChildUnderTest } from '@qwen-code/acp-protocol/conformance/child-under-test.js';
 import { fakeProviderSettings, qwen } from './helpers/run-qwen.js';
@@ -45,7 +47,7 @@ const child: ChildUnderTest = {
     );
     return {
       ...qwen('--acp'),
-      env: { ...env, QWEN_TELEMETRY_DISABLED: '1' },
+      env: { ...env, QWEN_TELEMETRY_DISABLED: '1', QWEN_AGENT_TEAMS: '1' },
     };
   },
   toolCalls: {
@@ -58,6 +60,18 @@ const child: ChildUnderTest = {
       name: 'Bash',
       input: { command: input.command, run_in_background: true },
     }),
+    promptLater: (input) => ({ name: 'CronCreate', input: { ...input } }),
+    startTeammate: ({ name, prompt }) => ({
+      name: 'Agent',
+      input: { name, prompt, description: `Starts ${name}` },
+    }),
+    createSubSession: (input) => ({ name: 'create_sub_session', input }),
+    listSubSessions: () => ({ name: 'list_sub_sessions', input: {} }),
+    waitForSubSessions: (input) => ({ name: 'wait_sub_sessions', input }),
+    readSession: ({ sessionId, cursor }) => ({
+      name: 'read_session',
+      input: { session_id: sessionId, cursor },
+    }),
   },
   unsupported: {
     capabilities: {
@@ -66,6 +80,10 @@ const child: ChildUnderTest = {
     },
     daemonToChildRequests: {
       [SERVE_CONTROL_EXT_METHODS.sessionCd]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionManagedConversationBindingCommit]:
+        NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionManagedConversationBindingRelease]:
+        NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionParent]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionSource]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.workspaceChange]: NOT_YET,
@@ -89,10 +107,26 @@ const child: ChildUnderTest = {
       [SERVE_CONTROL_EXT_METHODS.workspaceGenerationStart]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.workspaceGenerationCancel]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionSideTask]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.retryVideoDownload]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionWorkflowTaskAction]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow]: NOT_YET,
+      [SERVE_STATUS_EXT_METHODS.sessionAgents]: NOT_YET,
+      [SERVE_STATUS_EXT_METHODS.sessionAgentTrace]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.workspaceAgentGenerate]: NOT_YET,
+      [SESSION_SOURCES_METHODS.list]: NOT_YET,
+      [SESSION_SOURCES_METHODS.upsert]: NOT_YET,
+      [SESSION_SOURCES_METHODS.remove]: NOT_YET,
+      [SESSION_SOURCES_METHODS.copy]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionArtifactsPersist]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionExternalRecord]: NOT_YET,
+      [SERVE_STATUS_EXT_METHODS.sessionResources]: NOT_YET,
     },
     childToDaemonRequests: {
       [MID_TURN_GOAL_HANDOFF_METHOD]: NOT_YET,
       [PUBLISH_VIDEO_ARTIFACT_METHOD]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.createCurrentSessionScheduledTask]: NOT_YET,
+      [WORKFLOW_ANCESTOR_TRUST_METHOD]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.updateAutofixWatch]: NOT_YET,
     },
     childToDaemonNotifications: {
       [CHILD_NOTIFICATIONS.promptSuggestion]: NOT_YET,
@@ -104,6 +138,8 @@ const child: ChildUnderTest = {
       [RETRY_STATUS_NOTIFICATION_METHOD]:
         'upstream harness does not emit RetryAttempt/api_retry on initial HTTP 429 retries yet',
       [MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD]: NOT_YET,
+      [CHILD_NOTIFICATIONS.sourcesChanged]: NOT_YET,
+      [CHILD_NOTIFICATIONS.artifactEvent]: NOT_YET,
     },
   },
 };
