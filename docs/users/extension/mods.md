@@ -597,6 +597,22 @@ to use only the classic hook loader. Claude hooks paths that conversion already
 ignores because they are absolute or outside the extension are also skipped by
 Mod discovery. Mod manifests must be relative paths inside the extension.
 
+### Check a Mod before using it
+
+`qwen extensions validate <path>` loads the Mod in a local extension directory
+and lists what it registers and which `$` methods it calls, with a column for the
+terminal, for headless runs and for the Web Shell. It does not install the
+extension, and no hook runs. `yes` means Qwen Code runs that part there. `no` means it
+skips the hook, or that the call fails; `unknown name` marks an event Qwen Code does
+not know, which is often a typo. Other ACP clients are like the Web Shell without the
+reply and thinking rows.
+
+The command uses the options in your settings, and ends with exit code 1 when the
+extension has no Mod or its Mod does not load. It does not check the plugins the Mod
+depends on. Calls are read from the source, so it misses those in minified code
+or through another name than `$`. The report says nothing about whether a Mod is
+safe to install.
+
 ### Mods that do not load
 
 A Mod does not load when its source cannot be read or compiled, its module or

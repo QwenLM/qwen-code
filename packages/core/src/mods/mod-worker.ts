@@ -16,7 +16,7 @@ import {
 } from './claude-events.js';
 import { orderResolvedModPlugins } from './dependencies.js';
 import { MOD_GUEST_FACTORY } from './guest.js';
-import { compileModModules } from './module-loader.js';
+import { compileModModules, modCalls } from './module-loader.js';
 import { modToolInputView } from './tool-dialect.js';
 import type { ModToolCallInput, ModToolCheckResult } from './tool-events.js';
 import {
@@ -42,10 +42,8 @@ import {
 } from './render-tree.js';
 import {
   MOD_EVENTS,
-  MOD_HOST_EVENTS,
   MOD_HOST_READ_EVENTS,
   MOD_STORE_EVENTS,
-  MOD_TOOL_EVENTS,
   MOD_METHODS,
   MOD_READS,
   ModBudget,
@@ -55,9 +53,11 @@ import {
   engineOrigin,
   isModMethod,
   modelCompleteCall,
+  patternMatches,
   promptSubmitCall,
   record,
   settingsReadSource,
+  supportedModEvents,
   validateInput,
   validateResult,
   validModelResult,
@@ -521,15 +521,6 @@ const skippedPatterns = (realm: Realm): string[] =>
         ? pattern
         : pattern + ' (unknown name)',
     );
-
-function patternMatches(pattern: string, event: string): boolean {
-  if (pattern.startsWith('!')) return !patternMatches(pattern.slice(1), event);
-  return (
-    pattern === '*' ||
-    pattern === event ||
-    (pattern.endsWith('.*') && event.startsWith(pattern.slice(0, -1)))
-  );
-}
 
 async function bounded(
   call: ModInvocation,
@@ -1449,19 +1440,13 @@ port.on('message', async (request: ModWorkerRequest) => {
       runsModels = request.models === true;
       keepsStore = request.stores === true;
       readsHost = request.reads === true;
-      supported = MOD_EVENTS.filter(
-        (event) =>
-          !MOD_HOST_EVENTS.includes(event) ||
-          (event === 'prompt.submit'
-            ? request.prompts === true
-            : MOD_TOOL_EVENTS.includes(event)
-              ? request.tools === true
-              : MOD_STORE_EVENTS.includes(event)
-                ? keepsStore
-                : MOD_HOST_READ_EVENTS.includes(event)
-                  ? readsHost
-                  : sites.length > 0),
-      );
+      supported = supportedModEvents({
+        sites,
+        prompts: request.prompts === true,
+        tools: request.tools === true,
+        stores: keepsStore,
+        reads: readsHost,
+      });
       const failed = new Map<string, string>();
       for (const plugin of orderResolvedModPlugins(request.plugins)) {
         assertLive();
@@ -1555,6 +1540,19 @@ port.on('message', async (request: ModWorkerRequest) => {
               : [],
           ]),
         ),
+      };
+    } else if (request.type === 'inspect') {
+      const [plugin] = request.plugins;
+      const { modules } = await compileModModules(plugin.source);
+      const realm = new Realm(plugin);
+      realms.push(realm);
+      await realm.load();
+      result = {
+        hooks: realm.patterns.map((pattern, index) => ({
+          pattern,
+          sites: realm.renderSites[index],
+        })),
+        calls: modCalls([...modules.values()]),
       };
     } else if (request.type === 'command') {
       if (!commands.has(request.command))

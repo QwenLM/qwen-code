@@ -1220,6 +1220,9 @@ export default {
     'No hay extensiones activas en este espacio de trabajo. Usa --all para ver todas las versiones instaladas.',
   'Removes unreferenced versioned extensions.':
     'Elimina extensiones versionadas sin referencias.',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    'Comprueba el Mod de una extensión local y muestra qué funciona en Qwen Code.',
+  'The directory of the extension.': 'El directorio de la extensión.',
   'Show what would be pruned without modifying disk or store state.':
     'Mostrar lo que se eliminaría sin modificar el disco ni el estado del almacén.',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':

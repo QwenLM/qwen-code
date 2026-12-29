@@ -1254,6 +1254,9 @@ export default {
     'No extensions active in this workspace. Use --all to see all installed versions.',
   'Removes unreferenced versioned extensions.':
     'Removes unreferenced versioned extensions.',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    'Checks the Mod in a local extension and lists what runs in Qwen Code.',
+  'The directory of the extension.': 'The directory of the extension.',
   'Show what would be pruned without modifying disk or store state.':
     'Show what would be pruned without modifying disk or store state.',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':

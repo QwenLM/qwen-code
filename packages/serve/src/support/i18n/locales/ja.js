@@ -1985,6 +1985,9 @@ export default {
     'このワークスペースで有効な拡張機能はありません。すべてのインストール済みバージョンを見るには --all を使用してください。',
   'Removes unreferenced versioned extensions.':
     '参照されていないバージョン付き拡張機能を削除します。',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    'ローカル拡張機能の Mod を確認し、Qwen Code で動作する部分を一覧表示します。',
+  'The directory of the extension.': '拡張機能のディレクトリ。',
   'Show what would be pruned without modifying disk or store state.':
     'ディスクやストアの状態を変更せずに削除対象を表示します。',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
