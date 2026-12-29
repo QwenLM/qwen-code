@@ -10,6 +10,10 @@ on:
         description: 'Immutable source commit selected by the caller.'
         required: true
         type: 'string'
+      historical_broker_sha:
+        description: 'Pre-gate annotated tag commit verified by the Java release preflight.'
+        type: 'string'
+        default: ''
       tier:
         description: 'fast for the Linux Java checks; full for the background suite.'
         required: false
@@ -41,6 +45,7 @@ permissions:
 env:
   MAVEN_VERSION: '3.9.11'
   MAVEN_SHA512: 'bcfe4fe305c962ace56ac7b5fc7a08b87d5abd8b7e89027ab251069faebee516b0ded8961445d6d91ec1985dfe30f8153268843c89aa392733d1a3ec956c9978'
+  QWEN_USAGE_STATISTICS_ENABLED: 'false'
 
 concurrency:
   # Event and commit keys prevent a new pending fast/full run from replacing
@@ -572,6 +577,27 @@ jobs:
             mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -pl verification -am -Dtest=ClassSizeRatchetTest,ManagedSurfaceCaptureTest -Dsurefire.failIfNoSpecifiedTests=false clean test
           else
             mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -DforkCount=2 '-Dtest=com/alibaba/qwen/code/runtimebroker/**/Test*.java,com/alibaba/qwen/code/runtimebroker/**/*Test.java,com/alibaba/qwen/code/runtimebroker/**/*Tests.java,com/alibaba/qwen/code/runtimebroker/**/*TestCase.java' clean test
+          fi
+
+      - name: 'Verify Runtime Broker tenant cases'
+        if: "${{ matrix.java == '21' }}"
+        shell: 'bash'
+        env:
+          TIER: '${{ inputs.tier }}'
+          HISTORICAL_SHA: '${{ inputs.historical_broker_sha }}'
+          SOURCE_SHA: '${{ inputs.ref }}'
+        run: |-
+          # Match the producers exactly; Actions string comparisons ignore case.
+          if [[ "$TIER" == fast ]]; then exit 0; fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch &&
+                "$GITHUB_WORKFLOW_REF" == 'QwenLM/qwen-code/.github/workflows/release-sdk-java.yml@refs/heads/main' &&
+                "$HISTORICAL_SHA" =~ ^[0-9a-f]{40}$ && "$HISTORICAL_SHA" == "$SOURCE_SHA" &&
+                "$SOURCE_SHA" != "$GITHUB_SHA" && "$SOURCE_SHA" == "$(git rev-parse HEAD)" ]]; then
+            echo '::warning::Historical Java SDK release: Broker tenant cases unverified; original checks only.'
+          else
+            result=$(node .github/scripts/managed-agent-gate-unit-shards.mjs verify-broker packages/managed-agent-server)
+            echo "$result"
+            [[ "$result" == 'Verified both Broker tenant cases' ]]
           fi
 
       - name: 'Require Java SDK tests to have run'
