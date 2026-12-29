@@ -21,6 +21,7 @@ import {
 import './manager-quota-cases.mjs';
 import './manager-job-cases.mjs';
 import './manager-drain-cases.mjs';
+import './manager-pool-cases.mjs';
 
 test('creates a new runner and container per job and keeps GitHub token out of Docker', async (t) => {
   const previousToken = process.env.GH_TOKEN;
@@ -2551,6 +2552,11 @@ test('a permission-only JIT 403 neither probes the list nor freezes other slots'
       (error) => error.status === 403 && !error.retryAt,
     );
   assert.equal(f.calls.filter((c) => c.program === 'gh').length, 2);
+  for (const slot of [1, 2])
+    await assert.rejects(
+      readFile(join(f.config.stateDir, `slot-${slot}.json`)),
+      { code: 'ENOENT' },
+    );
 });
 
 test('the shipped example config pins the documented stall threshold', async () => {

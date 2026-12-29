@@ -362,7 +362,10 @@ test('locked cleanup only touches local leftovers and retries failed shutdown cl
   await assert.rejects(recover(), /deletion was rejected/);
   f.setFailDelete(false);
   await recover();
-  assert.deepEqual(f.runnerList(), []);
+  assert.deepEqual(
+    f.runnerList().map((runner) => runner.id),
+    [99],
+  );
   const interrupted = createManager(f.config, {
     ...f,
     statfs: async () => {
@@ -380,9 +383,7 @@ test('recovery cleans every old slot after shrinking without replenishing', asyn
   const manager = createManager({ ...f.config, slots: 2 }, f);
   f.setFailRemove(true);
   await assert.rejects(manager.cycle(1), /docker unavailable/);
-  const [first] = f.runnerList();
   await assert.rejects(manager.cycle(2), /docker unavailable/);
-  f.setExtraRunners([first]);
   assert.equal(f.networkIds().length, 2);
   f.setFailRemove(false);
   f.calls.length = 0;

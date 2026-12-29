@@ -366,3 +366,50 @@ test('out-of-order current-window responses cannot raise the remaining budget', 
     `out-of-order response raised remaining to ${quota.left}`,
   );
 });
+
+test('an optional call pauses at the cleanup reserve', async (t) => {
+  const f = await managerFixture(t);
+  clock(t);
+  const quota = { left: 2, resetAt: Date.now() + 60_000 };
+  const manager = createManager(f.config, { quota, command: f.command });
+  await assert.rejects(
+    manager.cycle(1),
+    (error) =>
+      /budget paused/.test(error.message) && error.retryAt === quota.resetAt,
+  );
+  assert.equal(f.calls.filter((c) => c.program === 'gh').length, 0);
+});
+
+test('a successful response resets the rate-limit failure ladder', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  const quota = {};
+  let jit = 0;
+  const manager = createManager(f.config, {
+    quota,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('generate-jitconfig'))
+      ) {
+        jit++;
+        if (jit === 1 || jit === 3)
+          throw Object.assign(new Error('limited'), { status: 429 });
+        return `HTTP/2 200 OK\n\n${await f.command(program, args, options)}`;
+      }
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1));
+  assert.equal(quota.failures, 1);
+  advance(quota.until - Date.now());
+  await manager.cycle(1);
+  assert.equal(quota.failures, 0);
+  await assert.rejects(manager.cycle(1));
+  assert.equal(quota.failures, 1);
+  const delay = quota.until - Date.now();
+  assert.ok(
+    delay >= 15_000 && delay <= 30_000,
+    `expected the first rate-limit step, got ${delay}ms`,
+  );
+});

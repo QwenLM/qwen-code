@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { managerFixture as fixture } from './manager-test-fixture.mjs';
+import { createManager } from './manager.mjs';
+
+const name = 'qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
+const runnerName = 'ecs-qwen-trial-01-deadbeef';
+
+async function stateFixture(t) {
+  const f = await fixture(t);
+  await writeFile(
+    join(f.config.stateDir, 'slot-1.json'),
+    JSON.stringify({ name, runnerName, runnerId: 42, uncertain: false }),
+  );
+  return f;
+}
+
+test('rejects an empty runner page that still advertises a next page', async (t) => {
+  const f = await stateFixture(t);
+  let pages = 0;
+  const command = (program, args, options) => {
+    if (
+      program === 'gh' &&
+      args.some((arg) => arg.includes('/actions/runners?'))
+    ) {
+      pages += 1;
+      if (pages === 1)
+        return 'HTTP/2 200 OK\nLink: <https://example.invalid>; rel="next"\n\n{"runners":[],"total_count":1}';
+      return `HTTP/2 200 OK\n\n{"runners":[{"id":42,"name":"${runnerName}"}],"total_count":1}`;
+    }
+    return f.command(program, args, options);
+  };
+  await assert.rejects(
+    createManager(f.config, { command }).cycle(1),
+    /Invalid GitHub runner list/,
+  );
+  assert.equal(pages, 1);
+});
+
+test('rejects a runner list that omits rows from total_count', async (t) => {
+  const f = await stateFixture(t);
+  const command = (program, args, options) => {
+    if (
+      program === 'gh' &&
+      args.some((arg) => arg.includes('/actions/runners?'))
+    )
+      return `HTTP/2 200 OK\n\n{"runners":[{"id":42,"name":"${runnerName}"}],"total_count":2}`;
+    return f.command(program, args, options);
+  };
+  await assert.rejects(
+    createManager(f.config, { command }).cycle(1),
+    /Incomplete GitHub runner list/,
+  );
+});
+
+test('starts two slots concurrently with distinct registrations', async (t) => {
+  const f = await fixture(t);
+  const exit = Promise.withResolvers();
+  let started = 0;
+  let manager;
+  const command = (program, args, options) => {
+    if (program === 'docker' && args[0] === 'wait') return exit.promise;
+    if (program === 'docker' && args[0] === 'start') {
+      started += 1;
+      if (started === 2) {
+        manager.stop();
+        exit.resolve('0');
+      }
+    }
+    return f.command(program, args, options);
+  };
+  manager = createManager({ ...f.config, slots: 2 }, { command });
+  await manager.start();
+  const registrations = f.calls.filter(
+    (call) =>
+      call.program === 'gh' &&
+      call.args.some((arg) => arg.includes('/generate-jitconfig')),
+  );
+  assert.equal(registrations.length, 2);
+  const names = registrations.map(
+    (call) => JSON.parse(call.options.input).name,
+  );
+  assert.equal(new Set(names).size, 2);
+  const deleted = f.calls
+    .filter((call) => call.program === 'gh' && call.args.includes('DELETE'))
+    .map((call) => call.args.find((arg) => arg.startsWith('/')))
+    .sort();
+  assert.deepEqual(deleted, [
+    '/repos/owner/repo/actions/runners/1',
+    '/repos/owner/repo/actions/runners/2',
+  ]);
+  assert.deepEqual(f.runnerList(), []);
+});

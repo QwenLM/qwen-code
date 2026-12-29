@@ -26,8 +26,10 @@ export async function managerFixture(t) {
   const calls = [];
   const containers = new Map();
   const networks = new Map();
-  let runner;
-  let counter = 0;
+  let runners = [];
+  let runnerCounter = 0;
+  let networkCounter = 0;
+  let containerCounter = 0;
   let foreignCounter = 0;
   let failRemove = false;
   let failNetworkRemove = false;
@@ -86,7 +88,8 @@ export async function managerFixture(t) {
       const path = args.find((v) => v.startsWith('/'));
       if (path.includes('generate-jitconfig')) {
         const body = JSON.parse(options.input);
-        runner = { id: ++counter, name: body.name };
+        const runner = { id: ++runnerCounter, name: body.name };
+        runners.push(runner);
         if (jitFailure) throw jitFailure();
         if (loseJit) throw new Error('network failure');
         return JSON.stringify({ runner, encoded_jit_config: 'jit-secret' });
@@ -104,14 +107,12 @@ export async function managerFixture(t) {
           throw error;
         }
         const id = Number(path.split('/').pop());
-        if (runner?.id === id) runner = undefined;
+        runners = runners.filter((entry) => entry.id !== id);
         extraRunners = extraRunners.filter((entry) => entry.id !== id);
         return '';
       }
       if (listFailure) throw listFailure();
-      return JSON.stringify({
-        runners: runner ? [runner, ...extraRunners] : extraRunners,
-      });
+      return JSON.stringify({ runners: [...runners, ...extraRunners] });
     }
     if (args[0] === 'inspect') {
       if (args.includes('{{json .State}}'))
@@ -136,7 +137,7 @@ export async function managerFixture(t) {
     }
     if (args[0] === 'network' && args[1] === 'create') {
       if (failNetworkCreate) throw new Error('network creation failed');
-      const id = `network-${counter}`;
+      const id = `network-${++networkCounter}`;
       networks.set(id, { labels: labelsFromArgs(args) });
       return id;
     }
@@ -153,9 +154,10 @@ export async function managerFixture(t) {
     }
     if (args[0] === 'info') return `${dir}\n`;
     if (args[0] === 'create') {
+      const containerId = ++containerCounter;
       const id = options.env?.DOCKER_HOST?.startsWith('ssh://')
-        ? counter.toString(16).padStart(64, '0')
-        : `container-${counter}`;
+        ? containerId.toString(16).padStart(64, '0')
+        : `container-${containerId}`;
       containers.set(id, { labels: labelsFromArgs(args) });
       return id;
     }
@@ -228,10 +230,11 @@ export async function managerFixture(t) {
         });
     },
     setRunner: (value) => {
-      runner =
+      runners = [
         'status' in value
           ? { busy: false, ...value }
-          : { status: 'offline', busy: false, ...value };
+          : { status: 'offline', busy: false, ...value },
+      ];
     },
     setExtraRunners: (values) => {
       extraRunners = values.map((value) => ({
@@ -240,7 +243,7 @@ export async function managerFixture(t) {
         ...value,
       }));
     },
-    runnerList: () => [...(runner ? [runner] : []), ...extraRunners],
+    runnerList: () => [...runners, ...extraRunners],
     setRejectFirstDelete: (status = 422) => {
       rejectFirstDelete = true;
       deleteStatus = status;
