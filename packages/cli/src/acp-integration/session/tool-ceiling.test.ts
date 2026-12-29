@@ -266,6 +266,7 @@ describe('native ACP per-prompt tool ceiling', () => {
       expect.any(AbortSignal),
       expect.any(String),
       expect.any(String),
+      false,
     );
     expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
     expect(mockChat.addHistory).toHaveBeenCalledTimes(2);
@@ -710,6 +711,38 @@ describe('native ACP per-prompt tool ceiling', () => {
     expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
   });
 
+  it('does not record a private cancellation before the first response', async () => {
+    const controller = new AbortController();
+    generateContent.mockImplementationOnce(async () => {
+      controller.abort(USER_CANCEL_ABORT_REASON);
+      throw new Error('Request was aborted.');
+    });
+    const capture = { promptId: randomUUID() };
+    await expect(
+      session.prompt(
+        restricted,
+        undefined,
+        controller.signal,
+        undefined,
+        undefined,
+        capture,
+      ),
+    ).resolves.toMatchObject({ stopReason: 'cancelled' });
+    expect(capture).not.toHaveProperty('turnId');
+    expect(mockChatRecordingService.recordTurnResult).not.toHaveBeenCalled();
+    await session.prompt(
+      restricted,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { promptId: randomUUID() },
+    );
+    expect(generateContent.mock.calls[1]![4]).toBe(
+      generateContent.mock.calls[0]![4],
+    );
+  });
+
   it('discards a late result after cancellation', async () => {
     const controller = new AbortController();
     generateContent.mockImplementationOnce(async () => {
@@ -856,6 +889,7 @@ describe('native ACP per-prompt tool ceiling', () => {
       expect.any(AbortSignal),
       expect.any(String),
       expect.any(String),
+      false,
     );
 
     // Explicit deny-all-tools ceiling also keeps tools empty.
@@ -880,6 +914,36 @@ describe('native ACP per-prompt tool ceiling', () => {
       expect.any(AbortSignal),
       expect.any(String),
       expect.any(String),
+      false,
+    );
+
+    // A per-turn model override forces singleAttempt=true for the tool-free request.
+    const overridden = await runRestrictedTurn(
+      {
+        ...baseParams,
+        promptId: randomUUID(),
+        modelOverride: { modelServiceId: 'qwen-flash(openai)' },
+      },
+      mockConfig,
+      () => true,
+      (req, capture) =>
+        session.prompt(
+          req,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          capture,
+        ),
+    );
+    expect(overridden.terminal).toBe('completed');
+    expect(generateContent).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      { tools: [] },
+      expect.any(AbortSignal),
+      expect.any(String),
+      expect.any(String),
+      true,
     );
 
     // Explicit read-only-workspace ceiling executes in-process read_file and commits plain text.
@@ -917,7 +981,12 @@ describe('native ACP per-prompt tool ceiling', () => {
 
     const roPromptId = randomUUID();
     const roResult = await runRestrictedTurn(
-      { ...baseParams, promptId: roPromptId, ceiling: 'read-only-workspace' },
+      {
+        ...baseParams,
+        promptId: roPromptId,
+        ceiling: 'read-only-workspace',
+        modelOverride: { modelServiceId: 'qwen-flash(openai)' },
+      },
       mockConfig,
       () => true,
       (req, capture) =>
@@ -933,6 +1002,9 @@ describe('native ACP per-prompt tool ceiling', () => {
     expect(roResult.terminal).toBe('completed');
     expect(roResult.turnId).toEqual(expect.any(String));
     expect(roResult.turnId).not.toBe(roPromptId);
+    expect(generateContent.mock.calls.slice(-2).map((call) => call[5])).toEqual(
+      [true, true],
+    );
     expect(recordAssistantTurn).toHaveBeenLastCalledWith(
       expect.objectContaining({
         message: [{ text: 'note.txt says secret-free-fact=42' }],
@@ -983,6 +1055,8 @@ describe('native ACP per-prompt tool ceiling', () => {
         ),
     );
     expect(cancelledResult.terminal).toBe('cancelled');
+    expect(cancelledResult.turnId).toBeTruthy();
+    expect(cancelledResult.sideEffectFree).toBeUndefined();
     expect(vi.mocked(mockChat.addHistory).mock.calls.length).toBe(
       historyCallsBeforeCancel,
     );
@@ -1301,7 +1375,7 @@ describe('private restricted-turn handler', () => {
     ).resolves.toMatchObject({ terminal: 'error' });
   });
 
-  it('returns cancelled without flushing when the native prompt is cancelled', async () => {
+  it('marks a cancellation before the first response as undelivered', async () => {
     const flush = vi.fn();
     const prompt = vi.fn(async () => ({ stopReason: 'cancelled' as const }));
     await expect(
@@ -1311,7 +1385,7 @@ describe('private restricted-turn handler', () => {
         () => true,
         prompt,
       ),
-    ).resolves.toMatchObject({ terminal: 'cancelled' });
+    ).resolves.toMatchObject({ terminal: 'cancelled', sideEffectFree: true });
     expect(flush).not.toHaveBeenCalled();
   });
 });

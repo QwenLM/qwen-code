@@ -59,8 +59,9 @@ explicit `DELETE` for cleanup is untenable.
 ### Non-goals
 
 - Cross-workspace session management (that would be a gateway concern).
-- LRU eviction at `maxSessions` boundary (valuable but separate work — tracked
-  as a follow-up).
+- LRU eviction at `maxSessions` boundary — delivered separately in
+  [channel session idle reclaim](../channel-session-idle-reclaim.md) and
+  [daemon housekeeping and idle eviction](../2026-12-10-daemon-housekeeping-and-idle-eviction.md).
 - EventBus ring compaction for idle sessions (low priority given the 20-session
   cap; tracked as a follow-up).
 - RSS-based adaptive pressure (requires `process.memoryUsage()` polling and
@@ -424,12 +425,12 @@ generic terminal-frame handler (`isTerminalLifecycleEvent`) already handles
 
 ## 8. Follow-up Work (Out of Scope)
 
-| Item                            | Description                                                                     | Priority |
-| ------------------------------- | ------------------------------------------------------------------------------- | -------- |
-| LRU eviction at `maxSessions`   | Instead of rejecting new sessions, evict the least-recently-active idle session | P1       |
-| EventBus ring compaction        | Shrink the ring for sessions with 0 subscribers to save memory                  | P2       |
-| RSS-based adaptive pressure     | Monitor `process.memoryUsage().rss` and lower the idle TTL when memory is tight | P2       |
-| Heartbeat-based client liveness | Auto-unregister clients that miss N consecutive heartbeat windows               | P2       |
+| Item                            | Description                                                                                                                                                                            | Priority |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| LRU eviction at `maxSessions`   | Delivered — see [channel session idle reclaim](../channel-session-idle-reclaim.md) and [daemon housekeeping and idle eviction](../2026-12-10-daemon-housekeeping-and-idle-eviction.md) | Done     |
+| EventBus ring compaction        | Shrink the ring for sessions with 0 subscribers to save memory                                                                                                                         | P2       |
+| RSS-based adaptive pressure     | Monitor `process.memoryUsage().rss` and lower the idle TTL when memory is tight                                                                                                        | P2       |
+| Heartbeat-based client liveness | Auto-unregister clients that miss N consecutive heartbeat windows                                                                                                                      | P2       |
 
 ---
 
