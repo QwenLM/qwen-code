@@ -151,10 +151,11 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
     // listed at its canonical target, not only through the link. The
     // candidate is canonicalized so a nested symlink escaping the skill
     // stays gated. Consulted last, as validation re-parses manifests.
+    const canonicalDirPath = realpathNearestExisting(dirPath);
     if (
       isSubpaths(
-        getValidatedUserSkillRoots(this.config),
-        realpathNearestExisting(dirPath),
+        getValidatedUserSkillRoots(this.config, canonicalDirPath),
+        canonicalDirPath,
       )
     ) {
       return 'allow';

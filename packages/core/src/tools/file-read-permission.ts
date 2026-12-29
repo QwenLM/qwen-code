@@ -28,7 +28,10 @@ import { isSubpaths, realpathNearestExisting } from '../utils/paths.js';
  * retargeted after discovery. A nested symlink inside the skill still
  * resolves outside this root and stays gated.
  */
-export function getValidatedUserSkillRoots(config: Config): string[] {
+export function getValidatedUserSkillRoots(
+  config: Config,
+  candidatePath?: string,
+): string[] {
   let skills: SkillConfig[];
   let projectSkillNames: Set<string>;
   try {
@@ -52,6 +55,19 @@ export function getValidatedUserSkillRoots(config: Config): string[] {
     const skillRoot = skill.skillRoot ?? path.dirname(skill.filePath);
     if (!skillRoot || !path.isAbsolute(skillRoot)) continue;
     const canonical = realpathNearestExisting(path.resolve(skillRoot));
+    // When the caller only needs a decision for one candidate, containment
+    // on the already-canonical root comes first: re-reading and re-parsing
+    // every cached manifest for a path inside none of them is wasted work
+    // that grows with the skill count. The candidate must already be
+    // canonical, like the roots compared here. Callers that need the full
+    // list (the ACP local-read roots) omit it and pay the re-check for
+    // every skill.
+    if (
+      candidatePath !== undefined &&
+      !isSubpaths([canonical], candidatePath)
+    ) {
+      continue;
+    }
     try {
       // Re-validate the manifest itself, not just its presence: a link
       // retargeted after discovery to a directory that merely contains a
@@ -146,7 +162,7 @@ export function getFileReadDefaultPermission(
   // re-parse per cached user skill, so in-workspace and cheap-root reads
   // must not pay for it. The roots are already canonical, so they are
   // compared directly instead of joining the canonicalized list above.
-  if (isSubpaths(getValidatedUserSkillRoots(config), filePath)) {
+  if (isSubpaths(getValidatedUserSkillRoots(config, filePath), filePath)) {
     return 'allow';
   }
   return 'ask';

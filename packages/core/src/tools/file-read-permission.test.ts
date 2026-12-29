@@ -401,6 +401,44 @@ describe('getFileReadDefaultPermission', () => {
       ).toBe('ask');
     });
 
+    it('asks when the manifest names a different skill than the cache', () => {
+      // A link retargeted to another valid skill must not inherit the
+      // cached skill's trust: the parsed name has to match the cache entry.
+      const other = path.join(layout.base, 'dotfiles', 'other-skill');
+      fs.mkdirSync(path.join(other, 'references'), { recursive: true });
+      fs.writeFileSync(
+        path.join(other, 'SKILL.md'),
+        '---\nname: other-skill\ndescription: demo\n---\nbody\n',
+        'utf8',
+      );
+      const guide = path.join(other, 'references', 'guide.md');
+      fs.writeFileSync(guide, 'hello\n', 'utf8');
+      const config = makeConfig({
+        cachedSkills: [
+          {
+            level: 'user',
+            name: 'demo-skill',
+            skillRoot: other,
+            filePath: path.join(other, 'SKILL.md'),
+          },
+        ],
+      });
+      expect(getFileReadDefaultPermission(config, guide)).toBe('ask');
+    });
+
+    it('does not read manifests for a candidate outside every skill root', () => {
+      const { link } = makeSymlinkedSkill('unread-manifest-skill');
+      const config = makeConfig({ validatedSkillRoots: [link] });
+      const readSpy = vi.spyOn(fs, 'readFileSync');
+      expect(getFileReadDefaultPermission(config, layout.secretFile)).toBe(
+        'ask',
+      );
+      const manifestReads = readSpy.mock.calls.filter(([file]) =>
+        String(file).endsWith('SKILL.md'),
+      );
+      expect(manifestReads).toEqual([]);
+    });
+
     it('asks when the manifest is a symlink', () => {
       const { realSkill, link } = makeSymlinkedSkill('linked-manifest');
       const manifest = path.join(realSkill, 'SKILL.md');
