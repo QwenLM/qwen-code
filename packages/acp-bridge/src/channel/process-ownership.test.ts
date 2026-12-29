@@ -56,7 +56,46 @@ it('projects only bounded identifiers and known measurements', () => {
   ).toBeUndefined();
 });
 
-it('keeps shared worker RSS separate, fences replacement, managed channels and expiry', async () => {
+it('accepts bounded teammate IDs with one name and one team', () => {
+  const teammate = { ...root, agentId: `qa-1@${'a'.repeat(155)}` };
+  expect(parseShellRoots([teammate])).toEqual([teammate]);
+  for (const agentId of [
+    `${teammate.agentId}a`,
+    '@demo',
+    'alice@',
+    'alice@@demo',
+    'alice@demo.example',
+    'alice@de\u202Emo',
+  ]) {
+    expect(parseShellRoots([{ ...root, agentId }])).toBeUndefined();
+  }
+});
+
+it('omits unrecognized owners without hiding unrelated shell roots', () => {
+  const main = { ...root, agentId: null };
+  expect(parseShellRoots([])).toEqual([]);
+  for (const agentId of [
+    'general-purpose-call d3 weird!',
+    `alice@${'a'.repeat(155)}`,
+  ]) {
+    const unknown = { ...root, pid: 333, agentId };
+    expect(parseShellRoots([unknown])).toBeUndefined();
+    expect(parseShellRoots([main, unknown])).toEqual([main]);
+    expect(parseShellRoots([unknown, main])).toEqual([main]);
+    expect(
+      parseShellRoots([main, { ...unknown, pid: main.pid }]),
+    ).toBeUndefined();
+  }
+});
+
+it('keeps shell roots only for current sessions on a fresh shared legacy worker', async () => {
+  const main = { ...root, agentId: null, callId: 'c1' };
+  const teammate = {
+    sessionId: 'other',
+    agentId: 'alice@demo',
+    pid: 555,
+    callId: 'c2',
+  };
   const sessions = new Map([
     ['s', {}],
     ['other', {}],
@@ -67,7 +106,11 @@ it('keeps shared worker RSS separate, fences replacement, managed channels and e
     connection: {
       extMethod: async () => ({
         rssBytes: 101,
-        shellRoots: [root, { ...root, pid: 333, sessionId: 'private' }],
+        shellRoots: [
+          main,
+          teammate,
+          { ...root, pid: 333, sessionId: 'private' },
+        ],
       }),
     },
   };
@@ -95,13 +138,13 @@ it('keeps shared worker RSS separate, fences replacement, managed channels and e
       sampledAt: expect.any(Number),
       rssBytes: 101,
       sessionIds: ['s', 'other'],
-      shellRoots: [root],
+      shellRoots: [main, teammate],
     },
   ]);
   sessions.set('s', {});
   expect(tracker.legacyWorkers()[0]).toMatchObject({
     sessionIds: ['other'],
-    shellRoots: [],
+    shellRoots: [teammate],
   });
   const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31000);
   try {
