@@ -9,7 +9,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { loadModSource, loadModDependencies } from './discovery.js';
-import { MOD_MAX_BYTES } from './types.js';
+import { MOD_MAX_SOURCE_BYTES } from './types.js';
 
 describe('Mod discovery', () => {
   let root: string;
@@ -156,8 +156,8 @@ describe('Mod discovery', () => {
 
   it('rejects oversized files', async () => {
     await write('hooks/hooks.json', { modules: ['./entry.js'] });
-    await write('hooks/entry.js', ' '.repeat(MOD_MAX_BYTES + 1));
-    await expect(loadModSource(root)).rejects.toThrow(/256 KiB/);
+    await write('hooks/entry.js', ' '.repeat(MOD_MAX_SOURCE_BYTES + 1));
+    await expect(loadModSource(root)).rejects.toThrow(/1 MiB/);
   });
 
   it('reads ordinary provider dependencies without probing an external hooks path', async () => {

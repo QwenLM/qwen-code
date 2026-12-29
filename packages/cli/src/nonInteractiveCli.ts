@@ -98,7 +98,11 @@ import {
 } from '@qwen-code/qwen-code-core';
 import type { Content, Part, PartListUnion } from '@google/genai';
 import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
-import type { CLIUserMessage, PermissionMode } from './nonInteractive/types.js';
+import type {
+  CLISystemMessage,
+  CLIUserMessage,
+  PermissionMode,
+} from './nonInteractive/types.js';
 import {
   extractTextFromBlocks,
   type JsonOutputAdapterInterface,
@@ -567,6 +571,11 @@ export interface RunNonInteractiveOptions {
    */
   fromTool?: boolean;
   modSession?: ModSession;
+  /** Diagnostics shared by the startup-message turn and the user's turn. */
+  modDiagnostics?: {
+    reported: Map<string, Set<string>>;
+    earlierLogs?: readonly CLISystemMessage[];
+  };
   abortController?: AbortController;
   adapter?: JsonOutputAdapterInterface;
   userMessage?: CLIUserMessage;
@@ -663,8 +672,18 @@ export async function runNonInteractive(
     }
     const ownsAdapter = options.adapter === undefined;
     const modSession =
-      options.modSession ?? ModSession.create(config, settings, adapter);
+      options.modSession ??
+      ModSession.create(
+        config,
+        settings,
+        adapter,
+        options.modDiagnostics?.reported,
+      );
     const ownsModSession = options.modSession === undefined;
+    const earlierModLogs = [...(options.modDiagnostics?.earlierLogs ?? [])];
+    const emitEarlierModLogs = () => {
+      for (const log of earlierModLogs.splice(0)) adapter.emitMessage(log);
+    };
     // The prompt's turn, from its admission to its answer or its exit.
     let modTurn: ModTurn | undefined;
     const unsubscribeRecordingFailure = ownsAdapter
@@ -673,6 +692,7 @@ export async function runNonInteractive(
     let chatRecordingSettlement: Promise<void> | undefined;
     const settleBeforeTerminalOutput = (): Promise<void> => {
       chatRecordingSettlement ??= (async () => {
+        emitEarlierModLogs();
         // An exit that did not reach the answer ended the turn on its way. A
         // tripped run budget aborts the same controller, but is an error.
         await modTurn?.complete(
@@ -1380,6 +1400,7 @@ export async function runNonInteractive(
         adapter.emitMessage(
           await buildSystemMessage(config, sessionId, permissionMode, settings),
         );
+        emitEarlierModLogs();
         modSession?.flushLogs();
         throw error;
       }
@@ -1424,6 +1445,7 @@ export async function runNonInteractive(
         modSession,
       );
       adapter.emitMessage(systemMessage);
+      emitEarlierModLogs();
       modSession?.flushLogs();
 
       const resumedSessionData = config.getResumedSessionData();
