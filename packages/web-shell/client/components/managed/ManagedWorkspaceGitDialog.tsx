@@ -38,7 +38,7 @@ import type {
   Result,
   WorkspaceGitReadClient,
 } from './managed-workspace-git';
-import { escapeLiteralPath } from './managed-workspace-git';
+import { escapeLiteralPath, normalizeGitCwd } from './managed-workspace-git';
 
 interface Props {
   client: Pick<
@@ -87,6 +87,18 @@ export function ManagedWorkspaceGitDialog({
     'sessionId' in locator
       ? { sessionId: locator.sessionId }
       : { workspaceId: locator.workspaceId, cwdRelative: locator.cwdRelative };
+  const treeKey =
+    worktree &&
+    JSON.stringify([
+      worktree.id,
+      worktree.revision,
+      worktree.workspaceId,
+      normalizeGitCwd(worktree.cwdRelative),
+      worktree.baseCommit,
+    ]);
+  // A grant refresh can temporarily omit the worktree. Remember only its identity.
+  const [lastTreeKey, setLastTreeKey] = useState(treeKey);
+  if (treeKey && treeKey !== lastTreeKey) setLastTreeKey(treeKey);
   return (
     <Dialog
       open={open}
@@ -129,7 +141,7 @@ export function ManagedWorkspaceGitDialog({
         <DialogTitle className="pe-8">{t('branchPicker.label')}</DialogTitle>
         {open && (
           <Repository
-            key={JSON.stringify(target)}
+            key={JSON.stringify([target, lastTreeKey])}
             worktree={worktree}
             gitOperations={gitOperations}
             inspectTree={inspectTree}

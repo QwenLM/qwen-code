@@ -148,6 +148,81 @@ describe('ManagedWorkspaceGitDialog session target remount boundaries', () => {
   const byText = (text: string) =>
     buttons().find((b) => b.textContent === text && !b.closest('[hidden]'))!;
 
+  it.each([
+    { id: 'replacement' },
+    { revision: 2 },
+    { workspaceId: 'another' },
+    { cwdRelative: 'another' },
+    { baseCommit: 'b'.repeat(40) },
+  ])(
+    'cancels an old write when the same session changes binding %j',
+    async (patch) => {
+      const { client, mutateWorkspaceGit } = baseClient();
+      const write = Promise.withResolvers<never>();
+      mutateWorkspaceGit.mockReturnValueOnce(write.promise);
+      const ops = ['preview', 'stage'];
+      await render(client, worktree, ops);
+      await act(async () => tab()!.click());
+      await act(async () => byText('Stage').click());
+      const signal: AbortSignal = mutateWorkspaceGit.mock.calls[0][1];
+
+      await render(client, { ...worktree, cwdRelative: './' }, ops);
+      expect(signal.aborted).toBe(false);
+      await render(client, { ...worktree, ...patch }, ops);
+      expect(signal.aborted).toBe(true);
+      await act(async () => write.reject(new Error('late failure')));
+      await act(async () => tab()!.click());
+      expect(byText('Retry request')).toBeUndefined();
+      expect(byText('Stage')).toBeDefined();
+    },
+  );
+
+  it('discards a retry when a different worktree returns after a metadata gap', async () => {
+    const { client, mutateWorkspaceGit, previewWorkspaceGit } = baseClient();
+    mutateWorkspaceGit.mockRejectedValueOnce(new Error('lost response'));
+    const ops = ['preview', 'stage'];
+    await render(client, worktree, ops);
+    await act(async () => tab()!.click());
+    await act(async () => byText('Stage').click());
+    expect(byText('Retry request')).toBeDefined();
+
+    await render(client);
+    vi.mocked(client.readWorkspaceGit).mockClear();
+    await render(client, { ...worktree, id: 'replacement' }, ops);
+    expect(client.readWorkspaceGit).toHaveBeenCalledWith(
+      { sessionId: 's1', operation: 'status' },
+      expect.any(AbortSignal),
+    );
+    await act(async () => tab()!.click());
+    expect(previewWorkspaceGit).toHaveBeenCalledTimes(2);
+    expect(byText('Retry request')).toBeUndefined();
+    expect(mutateWorkspaceGit).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes an old branch confirmation when the worktree is replaced', async () => {
+    const { client, mutateWorkspaceGit } = baseClient();
+    const ops = ['refs', 'createBranch'];
+    await render(client, worktree, ops);
+    await act(async () => byText('Branches and remotes').click());
+    const field = () =>
+      portal.querySelector<HTMLInputElement>('[aria-label="New branch"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(field(), 'topic');
+      field().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => byText('Create branch').click());
+    expect(byText('Confirm').disabled).toBe(false);
+
+    await render(client, { ...worktree, revision: 2 }, ops);
+    expect(portal.querySelector('[role="alertdialog"]')).toBeNull();
+    await act(async () => byText('Branches and remotes').click());
+    expect(field().value).toBe('');
+    expect(mutateWorkspaceGit).not.toHaveBeenCalled();
+  });
+
   it('does not abort an in-flight session write when worktree metadata transiently drops', async () => {
     const { client, mutateWorkspaceGit } = baseClient();
     let resolveWrite!: (value: unknown) => void;
