@@ -4,9 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 
-import { expectWithinLatencyBudget } from './latency-budget.js';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+
+import {
+  expectWithinLatencyBudget,
+  runWithinLatencyBudget,
+} from './latency-budget.js';
 
 describe('expectWithinLatencyBudget', () => {
   afterEach(() => {
@@ -71,5 +79,150 @@ describe('expectWithinLatencyBudget', () => {
     expect(() =>
       expectWithinLatencyBudget(1500, 100, { poolMultiplier: 20 }),
     ).toThrow();
+  });
+});
+
+describe('runWithinLatencyBudget', () => {
+  let fixtureDir = '';
+  let fixturePath = '';
+
+  beforeAll(() => {
+    fixtureDir = mkdtempSync(join(tmpdir(), 'qwen-latency-budget-'));
+    fixturePath = join(fixtureDir, 'fixture.mjs');
+    writeFileSync(
+      fixturePath,
+      [
+        'export function add(a, b) { return a + b; }',
+        'export async function slowReturn(ms) {',
+        '  await new Promise((resolve) => setTimeout(resolve, ms));',
+        '  return "done";',
+        '}',
+        'export function spinForever() {',
+        '  while (true) {}',
+        '}',
+        'export function catastrophicRegex() {',
+        '  return /^(a+)+$/.test("a".repeat(40) + "!");',
+        '}',
+        'export function throwBoom() {',
+        '  const err = new RangeError("boom");',
+        '  throw err;',
+        '}',
+        'export const notAFunction = 42;',
+      ].join('\n'),
+      'utf8',
+    );
+  });
+
+  afterAll(() => {
+    if (fixtureDir) {
+      rmSync(fixtureDir, { recursive: true, force: true });
+    }
+  });
+
+  afterEach(() => {
+    delete process.env['QWEN_SKIP_LATENCY_BUDGETS'];
+  });
+
+  it('returns the result and excludes worker startup from the call budget', async () => {
+    // 50ms is tighter than cold worker startup, so passing proves only the
+    // invocation itself is timed against the budget.
+    const result = await runWithinLatencyBudget<number, [number, number]>(
+      { moduleUrl: fixturePath, exportName: 'add', args: [20, 22] },
+      50,
+    );
+    expect(result).toBe(42);
+  });
+
+  it('fails when the call returns past the active budget', async () => {
+    await expect(
+      runWithinLatencyBudget<string, [number]>(
+        { moduleUrl: fixturePath, exportName: 'slowReturn', args: [120] },
+        50,
+        { timeoutMs: 1_000 },
+      ),
+    ).rejects.toThrow();
+  });
+
+  it('applies poolMultiplier when QWEN_SKIP_LATENCY_BUDGETS is enabled', async () => {
+    process.env['QWEN_SKIP_LATENCY_BUDGETS'] = '1';
+    const result = await runWithinLatencyBudget<string, [number]>(
+      { moduleUrl: fixturePath, exportName: 'slowReturn', args: [120] },
+      50,
+      { poolMultiplier: 10 },
+    );
+    expect(result).toBe('done');
+  });
+
+  it('skips worker isolation on the pool when neither poolMultiplier nor timeoutMs is set', async () => {
+    process.env['QWEN_SKIP_LATENCY_BUDGETS'] = '1';
+    const result = await runWithinLatencyBudget<number, [number, number]>(
+      { moduleUrl: fixturePath, exportName: 'add', args: [3, 4] },
+      1,
+    );
+    expect(result).toBe(7);
+  });
+
+  it('terminates a synchronous infinite loop in bounded time', async () => {
+    const startedAt = performance.now();
+    await expect(
+      runWithinLatencyBudget(
+        { moduleUrl: fixturePath, exportName: 'spinForever' },
+        150,
+      ),
+    ).rejects.toThrow(/did not finish within 150ms \(worker terminated\)/);
+    expect(performance.now() - startedAt).toBeLessThan(2_000);
+  });
+
+  it('terminates catastrophic regex backtracking in bounded time', async () => {
+    const startedAt = performance.now();
+    await expect(
+      runWithinLatencyBudget(
+        { moduleUrl: fixturePath, exportName: 'catastrophicRegex' },
+        150,
+      ),
+    ).rejects.toThrow(/did not finish within 150ms \(worker terminated\)/);
+    expect(performance.now() - startedAt).toBeLessThan(2_000);
+  });
+
+  it('honors explicit timeoutMs even when QWEN_SKIP_LATENCY_BUDGETS skips the assertion', async () => {
+    process.env['QWEN_SKIP_LATENCY_BUDGETS'] = '1';
+    const startedAt = performance.now();
+    await expect(
+      runWithinLatencyBudget(
+        { moduleUrl: fixturePath, exportName: 'spinForever' },
+        1_000,
+        { timeoutMs: 150 },
+      ),
+    ).rejects.toThrow(/did not finish within 150ms \(worker terminated\)/);
+    expect(performance.now() - startedAt).toBeLessThan(2_000);
+  });
+
+  it('propagates errors thrown inside the worker with name and message intact', async () => {
+    await expect(
+      runWithinLatencyBudget(
+        { moduleUrl: fixturePath, exportName: 'throwBoom' },
+        1_000,
+      ),
+    ).rejects.toMatchObject({ name: 'RangeError', message: 'boom' });
+  });
+
+  it('rejects cleanly when the requested export is not a function', async () => {
+    await expect(
+      runWithinLatencyBudget(
+        { moduleUrl: fixturePath, exportName: 'notAFunction' },
+        1_000,
+      ),
+    ).rejects.toThrow(/is not a function/);
+  });
+
+  it('rejects non-positive or non-finite deadlines', async () => {
+    for (const badDeadline of [0, -10, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(
+        runWithinLatencyBudget(
+          { moduleUrl: fixturePath, exportName: 'add', args: [1, 2] },
+          badDeadline,
+        ),
+      ).rejects.toThrow(RangeError);
+    }
   });
 });
