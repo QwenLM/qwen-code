@@ -117,9 +117,24 @@ export function ChannelsHubPage({
       selectedWorkspaceCwd &&
       navigation &&
       !navigation.workspaces.includes(selectedWorkspaceCwd) ? (
-        <p role="alert" className="p-4">
-          {t('capacityChoice.blocked.runtime_unavailable')}
-        </p>
+        <div className="flex flex-col items-start gap-2 overflow-auto p-4">
+          <p role="alert">{t('capacityChoice.blocked.runtime_unavailable')}</p>
+          {navigation.workspaces.map((cwd) => (
+            <Button
+              key={cwd}
+              variant="outline"
+              className="max-w-full"
+              onClick={() => {
+                setLogChannelFilter(undefined);
+                setSelectedWorkspaceCwd(cwd);
+              }}
+            >
+              <span className="truncate" dir="auto">
+                {cwd}
+              </span>
+            </Button>
+          ))}
+        </div>
       ) : (
         <>
           <TabsContent value="settings" className={styles.tabContent}>

@@ -412,7 +412,7 @@ import {
 import { ReportedArtifactRegistration } from './components/ReportedArtifactRegistration';
 import { TodoPanel } from './components/panels/TodoPanel';
 import {
-  ChannelSessionNavigation,
+  ChannelSessionProvider,
   ChannelLogsButton,
   type ChannelSessionLink,
 } from './components/channels/ChannelSessionNavigation';
@@ -28899,17 +28899,10 @@ export function App({
       case 'channels':
       case 'channel-events':
         return (
-          <ChannelSessionNavigation.Provider
-            value={{
-              workspaces: daemonAvailable ? recoveryWorkspaceCwds : [],
-              open: (link) => {
-                handleOpenSessionFromOverview(link.sessionId, link.owner, {
-                  kind: 'workspace',
-                  cwd: link.owner,
-                });
-                setChannelLink(link);
-              },
-            }}
+          <ChannelSessionProvider
+            workspaces={recoveryWorkspaceCwds}
+            openSession={handleOpenSessionFromOverview}
+            remember={setChannelLink}
           >
             <ChannelsHubPage
               channelSetupTypes={channelSetupTypes}
@@ -28930,7 +28923,7 @@ export function App({
               initialChannel={channelLogs?.channel}
               navigationRequest={channelsNavigationRequest}
             />
-          </ChannelSessionNavigation.Provider>
+          </ChannelSessionProvider>
         );
       case 'live':
         return (
@@ -31286,18 +31279,11 @@ export function App({
                     : undefined
                 }
               >
-                {daemonAvailable && channelEventsRouteAllowed && channelLink &&
-                  workspace.capabilities?.features.includes('channel_management') &&
-                  connection.status === 'connected' && !connection.missingSession &&
-                  !connection.loadingTranscript && !sidebarSwitchingSessionId &&
-                  connection.sessionContext?.kind === 'workspace' &&
-                  connection.sessionContext.cwd === channelLink.owner &&
-                  connection.workspaceCwd === channelLink.owner &&
-                  connection.sessionId === channelLink.sessionId &&
-                  recoveryWorkspaceCwds.includes(channelLink.owner) &&
-                  recoveryWorkspaceCwds.includes(channelLink.channelCwd) && (
+                {daemonAvailable && channelEventsRouteAllowed &&
+                  channelLink && !sidebarSwitchingSessionId && (
                     <ChannelLogsButton
                       link={channelLink}
+                      workspaces={recoveryWorkspaceCwds}
                       inset={showFloatingCompactSidebarToggle && compactShell}
                       onOpen={() => {
                         setChannelLogs(channelLink);

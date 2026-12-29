@@ -137,6 +137,13 @@ describe('ChannelsHubPage', () => {
       );
       expect(eventsPropsHistory).toHaveLength(0);
       expect(managerPropsHistory).toHaveLength(0);
+      const choose = Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent === '/primary',
+      );
+      act(() => choose!.click());
+      const history = tab === 'logs' ? eventsPropsHistory : managerPropsHistory;
+      expect(history.at(-1)?.['workspaceCwd']).toBe('/primary');
+      expect(history.at(-1)?.['initialChannel']).toBeUndefined();
     },
   );
 

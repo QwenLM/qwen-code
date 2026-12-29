@@ -4,9 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createContext, useContext } from 'react';
+import { createContext, useContext, type ReactNode } from 'react';
+import {
+  useConnection,
+  useWorkspace,
+} from '@qwen-code/web-shell/daemon-react-sdk';
 import { ArrowLeftIcon, MessageSquareIcon } from 'lucide-react';
 import type { DaemonChannelEvent } from '@qwen-code/sdk/daemon';
+import { useDaemonAvailability } from '../../daemon/availability-context';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 
@@ -22,6 +27,39 @@ export const ChannelSessionNavigation = createContext<{
   open: (link: ChannelSessionLink) => void;
 } | null>(null);
 
+export function ChannelSessionProvider({
+  workspaces,
+  openSession,
+  remember,
+  children,
+}: {
+  workspaces: readonly string[];
+  openSession: (
+    id: string,
+    cwd: string,
+    context: { kind: 'workspace'; cwd: string },
+  ) => void;
+  remember: (link: ChannelSessionLink) => void;
+  children: ReactNode;
+}) {
+  return (
+    <ChannelSessionNavigation.Provider
+      value={{
+        workspaces,
+        open: (link) => {
+          openSession(link.sessionId, link.owner, {
+            kind: 'workspace',
+            cwd: link.owner,
+          });
+          remember(link);
+        },
+      }}
+    >
+      {children}
+    </ChannelSessionNavigation.Provider>
+  );
+}
+
 export function ChannelSessionButton({
   workspaceCwd,
   loading,
@@ -33,6 +71,7 @@ export function ChannelSessionButton({
   const navigation = useContext(ChannelSessionNavigation);
   const { t } = useI18n();
   if (
+    useDaemonAvailability() !== 'available' ||
     !navigation ||
     !workspaceCwd ||
     !navigation.workspaces.includes(workspaceCwd)
@@ -80,12 +119,18 @@ export function ChannelSessionButton({
       variant="ghost"
       size={'event' in props ? 'icon' : 'sm'}
       className={'event' in props ? props.className : undefined}
-      disabled={loading}
+      aria-disabled={loading}
       aria-label={label}
       title={label}
-      onClick={() =>
-        navigation.open({ channel, channelCwd: workspaceCwd, sessionId, owner })
-      }
+      onClick={() => {
+        if (!loading)
+          navigation.open({
+            channel,
+            channelCwd: workspaceCwd,
+            sessionId,
+            owner,
+          });
+      }}
     >
       <MessageSquareIcon />
       {'events' in props && t('channels.session.recent')}
@@ -95,14 +140,31 @@ export function ChannelSessionButton({
 
 export function ChannelLogsButton({
   link,
+  workspaces,
   inset,
   onOpen,
 }: {
   link: ChannelSessionLink;
+  workspaces: readonly string[];
   inset: boolean;
   onOpen: () => void;
 }) {
   const { t } = useI18n();
+  const connection = useConnection();
+  const workspace = useWorkspace();
+  if (
+    !workspace.capabilities?.features.includes('channel_management') ||
+    connection.status !== 'connected' ||
+    connection.missingSession ||
+    connection.loadingTranscript ||
+    connection.sessionContext?.kind !== 'workspace' ||
+    connection.sessionContext.cwd !== link.owner ||
+    connection.workspaceCwd !== link.owner ||
+    connection.sessionId !== link.sessionId ||
+    !workspaces.includes(link.owner) ||
+    !workspaces.includes(link.channelCwd)
+  )
+    return null;
   const label = `${t('channels.session.logs')}: ${link.channel} · ${link.channelCwd}`;
   return (
     <Button

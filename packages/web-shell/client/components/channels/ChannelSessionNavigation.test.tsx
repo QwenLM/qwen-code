@@ -58,7 +58,17 @@ it('uses the latest explicit association in the selected journal, not the sessio
     { ...newer, sessionId: undefined },
     { ...newer, at: 'invalid' },
   ];
-  expect(render([row], '/a', true)?.disabled).toBe(true);
+  document.body.append(host);
+  const button = render([row])!;
+  button.focus();
+  render([row], '/a', true);
+  expect(document.activeElement).toBe(button);
+  expect(button.disabled).toBe(false);
+  button.click();
+  expect(open).not.toHaveBeenCalled();
+  render([row]);
+  expect(document.activeElement).toBe(button);
+  host.remove();
   expect(render(ignored)).toBeNull();
   expect(render([row], '/removed')).toBeNull();
   expect(render([{ ...row, sessionWorkspaceCwd: '/removed' }])).toBeNull();
