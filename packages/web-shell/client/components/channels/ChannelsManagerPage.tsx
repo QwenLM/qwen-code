@@ -700,6 +700,9 @@ export function ChannelsManagerPage({
           trigger: editorReturnTrigger.current,
           at: Date.now(),
         });
+        // The check owns focus restoration after a successful save, even if
+        // switching workspaces replaces the original platform button.
+        editorReturnTrigger.current = null;
       }
       return result;
     },

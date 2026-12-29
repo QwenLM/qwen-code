@@ -78,7 +78,7 @@ afterEach(() => {
 
 function render(
   state = 'connected',
-  cwd = '/a',
+  cwd: string | null = '/a',
   type = 'github',
   outboundOnly?: boolean,
   error?: Error,
@@ -101,7 +101,7 @@ function render(
   act(() =>
     root.render(
       <I18nProvider language="en">
-        <ChannelsManagerPage workspaceCwd={cwd} />
+        <ChannelsManagerPage workspaceCwd={cwd ?? undefined} />
       </I18nProvider>,
     ),
   );
@@ -143,6 +143,25 @@ it('focuses the visible check on save and returns to the platform after dismissa
   expect(document.activeElement).toBe(close);
   act(() => close.click());
   expect(document.activeElement).toBe(trigger);
+});
+
+it('focuses the check after saving to a different workspace replaces the platform trigger', async () => {
+  render('connected', null);
+  open();
+  act(() => editor.onWorkspaceChange('/b'));
+  await act(async () => {
+    await save();
+    editor.onOpenChange(false);
+  });
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  const close = host.querySelector<HTMLButtonElement>(
+    '[role="status"] button',
+  )!;
+  expect(document.activeElement).toBe(close);
+  act(() => close.click());
+  expect(document.activeElement).toBe(
+    host.querySelector('#configured-channels'),
+  );
 });
 
 it('separates runtime, accepted messages and independently posted sends; resets on save and dismissal', async () => {
@@ -300,7 +319,9 @@ it('does not promote records first seen during a snapshot error on recovery', as
   render('connected', '/a', 'github', false, new Error('snapshot failed'));
   expect(check()).toContain('unavailable');
   vi.mocked(Date.now).mockReturnValue(now + 10);
-  events.mockReturnValue({ data: { events: [inbound, outbound] } });
+  events.mockReturnValue({
+    data: { events: [inbound, { ...outbound, at: inbound.at }] },
+  });
   render();
   expect(check()).not.toContain('accepted');
   expect(check()).toContain('Successful send');

@@ -67,7 +67,7 @@ export function ChannelSaveCheck({
     last: journal,
     pending: journalLoading,
     ready: false,
-    excluded: new Set<number>(),
+    excluded: new Set<string>(),
     received: false,
     sent: false,
   });
@@ -80,13 +80,14 @@ export function ChannelSaveCheck({
         if (event.channel !== saved.name) continue;
         const at = activityTime(event.at);
         if (at === undefined || at <= saved.at) continue;
+        const key = `${at}:${event.type}:${event.outcome}`;
         if (
           unavailable ||
           !progress.ready ||
           at > now ||
-          progress.excluded.has(at)
+          progress.excluded.has(key)
         ) {
-          next.excluded.add(at);
+          next.excluded.add(key);
           continue;
         }
         if (event.type === 'inbound' && event.outcome === 'accepted')
