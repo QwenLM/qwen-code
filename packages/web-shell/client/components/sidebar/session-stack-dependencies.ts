@@ -7,7 +7,7 @@
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 
 export interface StackDependencyEdge {
-  /** Empty only when an exact PR reference has no unique session owner. */
+  /** Empty when there is no unique external session to navigate to. */
   upstreamSessionId: string;
   upstreamPrRef?: Pick<DaemonSessionPrInfo, 'number' | 'url'>;
   /** Only candidates scoped to this edge; keep unresolved edges with []. */

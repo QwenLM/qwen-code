@@ -70,23 +70,27 @@ export function assembleStackDependencyEdges(
 
   const byId = new Map<string, DaemonSessionPrInfo[]>();
   const matches = new Map<string, { id: string; pr: DaemonSessionPrInfo }[]>();
-  for (const row of sessions) {
-    const id = row.sessionId;
-    if (
-      !target.workspaceCwd ||
-      target.workspaceCwd !== row.workspaceCwd ||
-      id === target.sessionId
-    )
-      continue;
-    const deliveries = (row.prs ?? []).filter(isStackDelivery);
+  function indexDeliveries(id: string, deliveries: Delivery[]) {
     if (ids.has(id)) byId.set(id, byId.has(id) ? [] : deliveries);
-    if (!refs.size) continue;
+    if (!refs.size) return;
     for (const pr of deliveries) {
       const key = deliveryKey(pr);
       if (!key || !refs.has(key)) continue;
       const owners = matches.get(key) ?? [];
       owners.push({ id, pr });
       matches.set(key, owners);
+    }
+  }
+
+  if (target.workspaceCwd) {
+    indexDeliveries(target.sessionId, targets);
+    for (const row of sessions) {
+      if (
+        row.workspaceCwd !== target.workspaceCwd ||
+        row.sessionId === target.sessionId
+      )
+        continue;
+      indexDeliveries(row.sessionId, (row.prs ?? []).filter(isStackDelivery));
     }
   }
 
@@ -104,7 +108,12 @@ export function assembleStackDependencyEdges(
     ) {
       candidates.length = 1;
     }
-    edges.push({ upstreamSessionId, upstreamPrRef, candidates });
+    edges.push({
+      upstreamSessionId:
+        upstreamSessionId === target.sessionId ? '' : upstreamSessionId,
+      upstreamPrRef,
+      candidates,
+    });
   }
   for (const upstreamSessionId of ids) {
     let candidates = byId.get(upstreamSessionId) ?? [];

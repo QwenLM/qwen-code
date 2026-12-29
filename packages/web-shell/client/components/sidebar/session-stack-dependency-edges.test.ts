@@ -116,6 +116,31 @@ describe('assembleStackDependencyEdges', () => {
     ).toBe('unknown');
   });
 
+  it('uses a local prerequisite without a session loop or borrowing another owner’s snapshot', () => {
+    const local = session('t', child, pr(1, 'open'));
+    expect(summary([local], local)).toMatchObject({
+      state: 'blocked',
+      edges: [
+        {
+          upstreamSessionId: '',
+          upstreamPrRef: child.dependsOnPrs[0],
+          reason: 'open',
+        },
+      ],
+    });
+    expect(summary([parent], local)).toMatchObject({
+      state: 'unknown',
+      edges: [
+        {
+          upstreamSessionId: '',
+          upstreamPrRef: child.dependsOnPrs[0],
+          reason: 'ambiguous-pr',
+        },
+      ],
+    });
+    expect(summary([], session('t', child, first))?.state).toBe('satisfied');
+  });
+
   it('does not assume an owner for duplicate PR claims or duplicate local rows', () => {
     expect(
       summary([parent, session('other', first)], session('t', child))?.edges,
