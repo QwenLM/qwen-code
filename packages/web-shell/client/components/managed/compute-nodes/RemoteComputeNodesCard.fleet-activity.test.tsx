@@ -72,7 +72,7 @@ const fleetHost = (nodeId: string, remainingMs: number, enabled = false) => ({
 describe('RemoteComputeNodesCard fleet activity and refresh edge cases', () => {
   it('times out a hung background refresh and resumes polling', async () => {
     vi.useFakeTimers();
-    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
     let calls = 0;
     let hang = false;
     const request: WorkerGatewayRequester = async (path, init) => {
@@ -110,7 +110,7 @@ describe('RemoteComputeNodesCard fleet activity and refresh edge cases', () => {
 
   it('treats a timed-out response that later resolves as a refresh failure', async () => {
     vi.useFakeTimers();
-    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
     let calls = 0;
     const request: WorkerGatewayRequester = async (path, init) => {
       if (path !== '/v1/personal-workers/nodes')
@@ -146,7 +146,7 @@ describe('RemoteComputeNodesCard fleet activity and refresh edge cases', () => {
 
   it('ignores a superseded request that times out after a newer refresh succeeds', async () => {
     vi.useFakeTimers();
-    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
     let calls = 0;
     let releaseStale: (() => void) | undefined;
     const request: WorkerGatewayRequester = async (path, init) => {
@@ -195,7 +195,7 @@ describe('RemoteComputeNodesCard fleet activity and refresh edge cases', () => {
 
   it('ignores a paused background request that resolves after its timeout window', async () => {
     vi.useFakeTimers();
-    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
     let calls = 0;
     let release: (() => void) | undefined;
     const request: WorkerGatewayRequester = async (path) => {
