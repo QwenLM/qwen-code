@@ -25,7 +25,7 @@ const expectStandbyBody = (body: Record<string, unknown>, primary: object) => {
   expect(f).toMatchObject(PR1_STANDBY_CAPABILITY_FLAGS);
   expect(f['standbyBind']).toBe(true);
   expect(f['compiledExtensionIndexV1']).toBe(true);
-  expect(f['bootstrapAndPromptV1']).toBe(false);
+  expect(f['bootstrapAndPromptV1']).toBe(true);
   expect(body['qwenCodeVersion']).toBe('0.31.1');
   expect(body['workspaces']).toEqual([expect.objectContaining(primary)]);
   for (const k of ['error', 'errorCode', 'code', 'success'])
