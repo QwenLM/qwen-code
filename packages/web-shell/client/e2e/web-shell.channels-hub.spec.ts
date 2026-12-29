@@ -190,7 +190,7 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
     expect(
       eventRequests.every(
         ({ type, limit }) =>
-          type === 'inbound,outbound,poll,task' && limit === '200',
+          type === 'inbound,outbound,poll,task' && limit === '500',
       ),
     ).toBe(true);
     expect(
@@ -269,7 +269,13 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
       sessionId: scenario.sessionId,
       sessionWorkspaceCwd: owner,
     }));
-    events.push({ ...events[2]!, channel: 'other' });
+    for (let i = 0; i < 210; i++) {
+      events.push({
+        ...events[i % 3]!,
+        channel: 'other',
+        at: new Date((i + 3) * 1000).toISOString(),
+      });
+    }
     const path = `/workspaces/${encodeURIComponent(journal)}/channels/events`;
     await page.route(`**${path}*`, (route) => {
       const query = new URL(route.request().url()).searchParams;
@@ -279,7 +285,10 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
           (!types || types.includes(event.type)) &&
           (!query.has('channel') || query.get('channel') === event.channel),
       );
-      return route.fulfill({ json: { events: rows, truncated: false } });
+      const limit = Number(query.get('limit'));
+      return route.fulfill({
+        json: { events: rows.slice(-limit), truncated: rows.length > limit },
+      });
     });
     await page.goto('/channels?language=en-US');
     await page.getByRole('combobox', { name: 'Workspace' }).click();
@@ -298,7 +307,7 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
     ).toHaveCount(3);
     await picker.click();
     await page.getByRole('option', { name: 'All channels' }).click();
-    await expect(rows).toHaveCount(4);
+    await expect(rows).toHaveCount(200);
     await picker.click();
     await page.getByRole('option', { name: channel, exact: true }).click();
     await expect(rows).toHaveCount(3);

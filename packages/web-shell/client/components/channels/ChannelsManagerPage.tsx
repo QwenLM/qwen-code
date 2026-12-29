@@ -607,7 +607,8 @@ export function ChannelsManagerPage({
     enabled: showActivity,
     workspaceCwd: activeWorkspaceCwd,
     types: [...ACTIVITY_TYPES, 'task'],
-    limit: 200,
+    // A bound delivery can occupy three rows. Use the daemon's full shared window.
+    limit: 500,
   });
   const { activity, recentSessions } = useMemo(() => {
     const activity = new Map<string, Map<ActivityType, number>>();
@@ -1059,6 +1060,11 @@ export function ChannelsManagerPage({
                   ) : null,
                 )}
               </div>
+              {showActivity && journal?.truncated && !journalError ? (
+                <p className="text-sm text-muted-foreground">
+                  {t('channelEvents.truncated')}
+                </p>
+              ) : null}
               {instances.map((channel, index) => {
                 if (activeFilter && channel.runtime.state !== activeFilter)
                   return null;
