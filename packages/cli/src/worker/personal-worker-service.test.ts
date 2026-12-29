@@ -23,6 +23,7 @@ import {
   escapeSystemdEnvValue,
   getPersonalWorkerServiceStatus,
   getPersonalWorkerServiceTarget,
+  getServiceConfigForDisconnect,
   installPersonalWorkerService,
   getInstalledWorkerConfigPath,
   readPersonalWorkerServiceLogs,
@@ -373,6 +374,45 @@ describe.each(['darwin', 'linux'] as const)(
       expect(await read(servicePath, 'utf8')).toBe('previous');
     });
 
+    it('reports an unreadable definition as unidentifiable, never absent', async () => {
+      const home = await makeTempDir('pw-service-unreadable-attr-');
+      await writeValidConfig(home);
+      const env: PersonalWorkerServiceEnv = {
+        platform,
+        homedir: home,
+        uid: 501,
+        env: {},
+      };
+      const { servicePath } = getPersonalWorkerServiceTarget(env);
+      await fs.mkdir(path.dirname(servicePath), { recursive: true });
+      await fs.writeFile(servicePath, 'previous');
+      const read = fs.readFile;
+      const spy = vi
+        .spyOn(fs, 'readFile')
+        .mockImplementation(async (file, options) => {
+          if (file === servicePath)
+            throw Object.assign(new Error('cannot read definition'), {
+              code: 'EACCES',
+            });
+          return read(file, options);
+        });
+      try {
+        expect(await getInstalledWorkerConfigPath(env)).toBeNull();
+        expect(await getServiceConfigForDisconnect(env)).toBeNull();
+      } finally {
+        spy.mockRestore();
+      }
+      // A directory at the service path fails with a real EISDIR even when
+      // the test process runs as root; the service lock must not fail open.
+      await fs.rm(servicePath);
+      await fs.mkdir(servicePath);
+      expect(await getInstalledWorkerConfigPath(env)).toBeNull();
+      expect(await getServiceConfigForDisconnect(env)).toBeNull();
+      // ENOENT alone still means absent.
+      await fs.rm(servicePath, { recursive: true });
+      expect(await getInstalledWorkerConfigPath(env)).toBeUndefined();
+    });
+
     it('identifies the installed config and separates read and manager errors', async () => {
       const home = await makeTempDir('pw-service-status-');
       await writeValidConfig(home, { nodeId: 'other' });
@@ -389,6 +429,7 @@ describe.each(['darwin', 'linux'] as const)(
         uid: 501,
         env: {},
         cliEntry: '/opt/qwen/cli.js',
+        sleep: async () => {},
         runCommand: (_cmd, args) =>
           args[0] === 'print'
             ? { status: 113, stdout: '', stderr: 'Could not find service' }
@@ -438,9 +479,17 @@ describe('personal-worker-service macOS launchd lifecycle', () => {
       }
       if (args[0] === 'print') {
         printChecks += 1;
-        return printChecks === 1
-          ? { status: 0, stdout: 'state = running\n', stderr: '' }
-          : { status: 113, stdout: '', stderr: 'Could not find service' };
+        if (printChecks === 1) {
+          return { status: 0, stdout: 'state = running\n', stderr: '' };
+        }
+        if (printChecks === 2) {
+          return { status: 113, stdout: '', stderr: 'Could not find service' };
+        }
+        return {
+          status: 0,
+          stdout: 'state = running\npid = 4321\n',
+          stderr: '',
+        };
       }
       if (args[0] === 'bootstrap') {
         bootstrapAttempts += 1;
@@ -470,7 +519,8 @@ describe('personal-worker-service macOS launchd lifecycle', () => {
     const result = await installPersonalWorkerService({ env });
     expect(result.serviceName).toBe(LAUNCHD_LABEL);
     expect(await getInstalledWorkerConfigPath(env)).not.toBeUndefined();
-    expect(printChecks).toBe(2);
+    expect(printChecks).toBe(3);
+    expect(result.running).toBe(true);
     expect(bootstrapAttempts).toBe(2);
     expect(sleep).toHaveBeenCalledTimes(2);
 

@@ -54,6 +54,7 @@ vi.mock('../worker/personal-worker-service.js', async (importOriginal) => {
     restartPersonalWorkerService: serviceMocks.restartPersonalWorkerService,
     readPersonalWorkerServiceLogs: serviceMocks.readPersonalWorkerServiceLogs,
     getInstalledWorkerConfigPath: serviceMocks.getInstalledWorkerConfigPath,
+    getServiceConfigForDisconnect: serviceMocks.getInstalledWorkerConfigPath,
   };
 });
 
@@ -113,6 +114,12 @@ async function runWorkerCli(args: string[]): Promise<string> {
   } finally {
     stdout.mockRestore();
   }
+}
+
+function importActualService() {
+  return vi.importActual<typeof import('../worker/personal-worker-service.js')>(
+    '../worker/personal-worker-service.js',
+  );
 }
 
 async function seedConfig(dir: string, roots: string[]): Promise<string> {
@@ -283,6 +290,49 @@ describe('worker roots subcommands', () => {
       expect(
         await loadPersonalWorkerConfig(path.join(base, 'worker.json')),
       ).toBeNull();
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps explicit, env-default, and whitespace-trimmed config paths physical across commands',
+    async () => {
+      const base = await makeTempDir('qwen-worker-shared-cfg-');
+      const physical = path.join(base, 'real');
+      const realDir = path.join(physical, 'sub');
+      const repo = path.join(base, 'repo');
+      await fs.mkdir(repo);
+      await fs.mkdir(realDir, { recursive: true });
+      await fs.symlink(realDir, path.join(base, 'alias'));
+      await seedConfig(realDir, [repo]);
+      const target = path.join(realDir, 'personal-worker.json');
+      const linkDotDot = `${base}/alias/../sub/personal-worker.json`;
+      const paddedArgs = ['--config', `  ${linkDotDot}  `];
+      try {
+        expect(
+          JSON.parse(await runWorkerCli(['status', ...paddedArgs])),
+        ).toMatchObject({
+          configPath: target,
+          nodeId: 'pw_node_ergo',
+        });
+        expect(
+          JSON.parse(
+            await runWorkerCli(['roots', 'list', '--json', ...paddedArgs]),
+          ).configPath,
+        ).toBe(target);
+
+        vi.stubEnv('QWEN_PERSONAL_WORKER_CONFIG', linkDotDot);
+        expect(JSON.parse(await runWorkerCli(['status']))).toMatchObject({
+          configPath: target,
+        });
+        expect(
+          JSON.parse(await runWorkerCli(['roots', 'list', '--json']))
+            .configPath,
+        ).toBe(target);
+        await runWorkerCli(['disconnect']);
+        expect(await loadPersonalWorkerConfig(target)).toBeNull();
+      } finally {
+        vi.unstubAllEnvs();
+      }
     },
   );
 
@@ -532,5 +582,202 @@ describe('worker service subcommands and connect --install-service', () => {
       '',
     );
     expect(process.exitCode).toBe(130);
+  });
+
+  it('refuses disconnect while the installed service uses the config', async () => {
+    const base = await makeTempDir('qwen-worker-disconnect-svc-');
+    const root = path.join(base, 'repo');
+    await fs.mkdir(root);
+    const configPath = await seedConfig(base, [root]);
+
+    serviceMocks.getInstalledWorkerConfigPath.mockResolvedValue(null);
+    await expect(
+      runWorkerCli(['disconnect', '--config', configPath]),
+    ).rejects.toThrow(/Cannot identify.*qwen worker service uninstall/);
+    expect(await loadPersonalWorkerConfig(configPath)).not.toBeNull();
+
+    serviceMocks.getInstalledWorkerConfigPath.mockResolvedValue(undefined);
+    const lock = lockfile.lock;
+    vi.spyOn(lockfile, 'lock').mockImplementationOnce(async (...args) => {
+      const release = await lock(...args);
+      serviceMocks.getInstalledWorkerConfigPath.mockResolvedValue(configPath);
+      return release;
+    });
+    await expect(
+      runWorkerCli(['disconnect', '--config', configPath]),
+    ).rejects.toThrow(/qwen worker service uninstall/);
+    expect(await loadPersonalWorkerConfig(configPath)).not.toBeNull();
+
+    serviceMocks.getInstalledWorkerConfigPath.mockResolvedValue(
+      path.join(base, 'other.json'),
+    );
+    await runWorkerCli(['disconnect', '--config', configPath]);
+    expect(await loadPersonalWorkerConfig(configPath)).toBeNull();
+  });
+
+  it('refuses disconnect when the installed service definition is unreadable', async () => {
+    const base = await makeTempDir('qwen-worker-disconnect-unreadable-');
+    const root = path.join(base, 'repo');
+    await fs.mkdir(root);
+    const configPath = await seedConfig(base, [root]);
+    const actual = await importActualService();
+    const env = {
+      platform: 'linux' as const,
+      homedir: path.join(base, 'home'),
+      env: {},
+    };
+    const { servicePath } = actual.getPersonalWorkerServiceTarget(env);
+    // A directory at the definition path fails with a real EISDIR even when
+    // the test process runs as root (chmod 000 would still be readable).
+    await fs.mkdir(servicePath, { recursive: true });
+    serviceMocks.getInstalledWorkerConfigPath.mockImplementation(() =>
+      actual.getServiceConfigForDisconnect(env),
+    );
+    await expect(
+      runWorkerCli(['disconnect', '--config', configPath]),
+    ).rejects.toThrow(/Cannot identify.*qwen worker service uninstall/);
+    expect(await loadPersonalWorkerConfig(configPath)).not.toBeNull();
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses disconnect when the service names the same config through a different alias spelling',
+    async () => {
+      const base = await makeTempDir('qwen-worker-disconnect-alias-');
+      const realDir = path.join(base, 'real', 'sub');
+      const alias = path.join(base, 'alias with spaces');
+      const repo = path.join(base, 'repo');
+      await fs.mkdir(repo);
+      await fs.mkdir(realDir, { recursive: true });
+      await fs.symlink(realDir, alias);
+      const configPath = await seedConfig(realDir, [repo]);
+      const actual = await importActualService();
+      const env = {
+        platform: 'linux' as const,
+        homedir: path.join(base, 'home'),
+        env: {},
+      };
+      const { servicePath } = actual.getPersonalWorkerServiceTarget(env);
+      await fs.mkdir(path.dirname(servicePath), { recursive: true });
+      // The definition names the config through the plain symlink spelling…
+      const configArg = actual.escapeSystemdArg(
+        path.join(alias, 'personal-worker.json'),
+      );
+      await fs.writeFile(
+        servicePath,
+        `[Service]\nExecStart=/usr/bin/node /opt/qwen/cli.js worker start --config ${configArg}\n`,
+      );
+      serviceMocks.getInstalledWorkerConfigPath.mockImplementation(() =>
+        actual.getServiceConfigForDisconnect(env),
+      );
+      // …while disconnect targets it through a link/.. spelling. Both sides
+      // must normalize physically before the equality check.
+      await expect(
+        runWorkerCli([
+          'disconnect',
+          '--config',
+          `${alias}/../sub/personal-worker.json`,
+        ]),
+      ).rejects.toThrow(/would keep restarting without it/);
+      expect(await loadPersonalWorkerConfig(configPath)).not.toBeNull();
+    },
+  );
+
+  it('suppresses install summary on SIGINT during --install-service and preserves failure diagnostics on abort', async () => {
+    const base = await makeTempDir('qwen-worker-install-sigint-');
+    const root = path.join(base, 'repo');
+    await fs.mkdir(root);
+    const configPath = path.join(base, 'worker.json');
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({
+        nodeId: 'pw_sigint',
+        displayName: 'SigintBox',
+        deviceToken: 'device_secret_sigint',
+      }),
+    );
+
+    serviceMocks.installPersonalWorkerService.mockImplementationOnce(
+      async () => {
+        process.emit('SIGINT', 'SIGINT');
+        return {
+          platform: 'linux',
+          manager: 'systemd',
+          serviceName: 'qwen-personal-worker.service',
+          servicePath:
+            '/home/me/.config/systemd/user/qwen-personal-worker.service',
+          configPath,
+        };
+      },
+    );
+
+    const stderrChunks: string[] = [];
+    const errSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((chunk) => {
+        stderrChunks.push(String(chunk));
+        return true;
+      });
+    try {
+      const out = await runWorkerCli([
+        'connect',
+        '--server=http://127.0.0.1:8780',
+        `--root=${root}`,
+        '--token=tok_sigint_ok',
+        '--install-service',
+        `--config=${configPath}`,
+      ]);
+      expect(process.exitCode).toBe(130);
+      expect(out).not.toContain('Installed personal worker service');
+
+      process.exitCode = undefined;
+      stderrChunks.length = 0;
+      serviceMocks.installPersonalWorkerService.mockImplementationOnce(
+        async () => {
+          process.emit('SIGINT', 'SIGINT');
+          throw new Error('systemctl --user restart failed: unit died');
+        },
+      );
+      await runWorkerCli([
+        'connect',
+        '--server=http://127.0.0.1:8780',
+        `--root=${root}`,
+        '--token=tok_sigint_fail',
+        '--install-service',
+        `--config=${configPath}`,
+      ]);
+      expect(process.exitCode).toBe(130);
+      expect(stderrChunks.join('')).toContain(
+        'Pairing succeeded and credentials were saved',
+      );
+      expect(stderrChunks.join('')).toContain('unit died');
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('warns when service install succeeds at manager level but worker is not running', async () => {
+    serviceMocks.installPersonalWorkerService.mockResolvedValue({
+      platform: 'linux',
+      manager: 'systemd',
+      serviceName: 'qwen-personal-worker.service',
+      servicePath: '/home/me/.config/systemd/user/qwen-personal-worker.service',
+      configPath: '/home/me/.qwen/personal-worker.json',
+      running: false,
+    });
+    const stderrChunks: string[] = [];
+    const errSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((chunk) => {
+        stderrChunks.push(String(chunk));
+        return true;
+      });
+    try {
+      await runWorkerCli(['service', 'install']);
+    } finally {
+      errSpy.mockRestore();
+    }
+    expect(stderrChunks.join('')).toMatch(
+      /worker is not running.*qwen worker service status.*qwen worker service logs/,
+    );
   });
 });

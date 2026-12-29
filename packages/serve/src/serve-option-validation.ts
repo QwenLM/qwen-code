@@ -21,6 +21,13 @@ import {
 import { resolveSessionRestoreTimeoutMs } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
 import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
+import type { StandbyReplenishMode } from './types.js';
+
+const STANDBY_REPLENISH_MODES: ReadonlySet<string> = new Set([
+  'idle',
+  'always',
+  'never',
+]);
 
 const MAX_EVENT_RING_SIZE = 1_000_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
@@ -64,6 +71,8 @@ export interface ServeTuningOptions {
   maxDetachedRetainedSessions?: number;
   maxSessionsPerChild?: number;
   permissionResponseTimeoutMs?: number;
+  standbyPoolSize?: number;
+  standbyReplenish?: StandbyReplenishMode;
 }
 
 function parsePositiveIntegerEnvValue(raw: string): number {
@@ -156,6 +165,33 @@ export function assertServeRateLimitValues(
       values.rateLimitWindowMs < 1000)
   ) {
     throw new Error('--rate-limit-window-ms must be an integer >= 1000.');
+  }
+}
+
+export function validateServeStandbyOptions(
+  standbyPoolSize: number | undefined,
+  standbyReplenish: unknown,
+): void {
+  if (standbyPoolSize !== undefined) {
+    if (
+      !Number.isFinite(standbyPoolSize) ||
+      !Number.isInteger(standbyPoolSize) ||
+      standbyPoolSize <= 0
+    ) {
+      throw new Error('--standby-pool-size must be a positive integer.');
+    }
+    if (standbyPoolSize !== 1) {
+      throw new Error('--standby-pool-size currently supports only 1.');
+    }
+  }
+  if (
+    standbyReplenish !== undefined &&
+    (typeof standbyReplenish !== 'string' ||
+      !STANDBY_REPLENISH_MODES.has(standbyReplenish))
+  ) {
+    throw new Error(
+      '--standby-replenish must be one of "idle", "always", or "never".',
+    );
   }
 }
 
@@ -378,6 +414,10 @@ export function validateServeTuningBounds(options: ServeTuningOptions): void {
       );
     }
   }
+  validateServeStandbyOptions(
+    options.standbyPoolSize,
+    options.standbyReplenish,
+  );
 }
 
 export type WorkspaceConflict =

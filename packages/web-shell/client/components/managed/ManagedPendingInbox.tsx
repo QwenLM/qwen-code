@@ -21,6 +21,7 @@ import type { ManagedAgentProvider } from './managed-agent-provider';
 import {
   fetchManagedFleetSnapshot,
   MAX_MANAGED_FLEET_SESSIONS,
+  type ManagedFleetPendingItem,
   type ManagedFleetSnapshot,
 } from './managed-fleet-adapter';
 import { ManagedFleetPendingQueue } from './ManagedFleetSection';
@@ -32,16 +33,25 @@ export function ManagedPendingInbox({
 }: {
   provider: ManagedAgentProvider;
   clientId: string;
-  onOpenSession: (sessionId: string) => void;
+  onOpenSession: (item: ManagedFleetPendingItem) => void;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [snapshot, setSnapshot] = useState<ManagedFleetSnapshot | 'failed'>();
+  const [result, setResult] = useState<{
+    provider: ManagedAgentProvider;
+    clientId: string;
+    snapshot: ManagedFleetSnapshot | 'failed';
+  }>();
+  const snapshot =
+    result?.provider === provider && result.clientId === clientId
+      ? result.snapshot
+      : undefined;
   const [revision, setRevision] = useState(0);
 
   useEffect(() => {
     if (!open) return;
+    setResult(undefined);
     const controller = new AbortController();
     const { signal } = controller;
     void fetchManagedFleetSnapshot(provider, {
@@ -50,10 +60,12 @@ export function ManagedPendingInbox({
       signal,
     }).then(
       (result) => {
-        if (!signal.aborted) setSnapshot(result);
+        if (!signal.aborted)
+          setResult({ provider, clientId, snapshot: result });
       },
       () => {
-        if (!signal.aborted) setSnapshot('failed');
+        if (!signal.aborted)
+          setResult({ provider, clientId, snapshot: 'failed' });
       },
     );
     return () => controller.abort();
@@ -61,7 +73,7 @@ export function ManagedPendingInbox({
 
   function changeOpen(next: boolean) {
     setOpen(next);
-    setSnapshot(undefined);
+    setResult(undefined);
     setQuery('');
   }
 
@@ -100,7 +112,7 @@ export function ManagedPendingInbox({
             aria-label={t('common.refresh')}
             disabled={!snapshot}
             onClick={() => {
-              setSnapshot(undefined);
+              setResult(undefined);
               setRevision((value) => value + 1);
             }}
           >
@@ -128,9 +140,9 @@ export function ManagedPendingInbox({
               searchQuery={query}
               statusFilter="all"
               noMatches={<p role="status">{t('common.noResults')}</p>}
-              onOpenSession={(ownerSessionId) => {
+              onOpenAction={(item) => {
                 changeOpen(false);
-                onOpenSession(ownerSessionId);
+                onOpenSession(item);
               }}
             />
           </>

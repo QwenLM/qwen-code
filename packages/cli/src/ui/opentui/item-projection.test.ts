@@ -1200,6 +1200,23 @@ describe('projectItemToStreamEvent (U-28 project-on-write)', () => {
     });
   });
 
+  it('folds remote session Markdown links inside notice text for OpenTUI info rows', () => {
+    const url =
+      'qwen-remote-session://devbox/abcd1234-0000?workspace=ws-b&generation=gen-1';
+    expect(
+      projectItemToStreamEvent(
+        {
+          type: 'notification',
+          text: `Sub-session [Remote worker (abcd1234)](${url}) on daemon "devbox": completed.`,
+        },
+        ctx,
+      ),
+    ).toEqual({
+      type: 'info',
+      text: `Sub-session Remote worker (abcd1234) (${url}) on daemon "devbox": completed.`,
+    });
+  });
+
   it('leaves non-session Markdown links inside notice text untouched', () => {
     const BT = '\u0060';
     const notice = `Mod cron: Run ${BT}[a](https://x.com)${BT} now`;

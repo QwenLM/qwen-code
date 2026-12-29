@@ -83,6 +83,7 @@ export function ManagedStandaloneSidebar({
   searchTruncated = false,
   contentSearch = false,
   workspaceLabelMap,
+  workspaceSearchLabels,
   archiveState,
   onArchiveStateChange,
   searchError,
@@ -112,6 +113,7 @@ export function ManagedStandaloneSidebar({
   searchTruncated?: boolean;
   contentSearch?: boolean;
   workspaceLabelMap?: ReadonlyMap<string, string>;
+  workspaceSearchLabels?: ReadonlyMap<string, string>;
   archiveState?: 'unarchived' | 'archived';
   onArchiveStateChange?: (state: 'unarchived' | 'archived') => void;
   searchError?: ManagedStandaloneSearchError;
@@ -171,6 +173,7 @@ export function ManagedStandaloneSidebar({
             unfilteredSessions: unfilteredSessions ?? [],
             settledQuery: settledSearchQuery,
             workspaceLabelMap,
+            workspaceSearchLabels,
             archiveState,
             searchMatches,
           })
@@ -182,6 +185,7 @@ export function ManagedStandaloneSidebar({
       unfilteredSessions,
       settledSearchQuery,
       workspaceLabelMap,
+      workspaceSearchLabels,
       archiveState,
       searchMatches,
     ],

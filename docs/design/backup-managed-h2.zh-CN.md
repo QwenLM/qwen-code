@@ -4,7 +4,7 @@
 
 ## 边界
 
-备份引擎能流式处理字节，但无法判断 H2 是否停机、需要配套哪些密钥。`packages/serve/src/backup/managed.ts` 将存储诊断模块接到引擎。不含 CLI、调度、OSS、在线数据库、MySQL 或工作区备份。
+备份引擎能流式处理字节，但无法判断 H2 是否停机、需要配套哪些密钥。`packages/serve/src/backup/managed.ts` 将存储诊断模块接到引擎。CLI 入口由[备份 CLI 的停机 Managed H2 模式](backup-cli-managed.zh-CN.md)提供，仍不包含调度、OSS、在线数据库、MySQL 或工作区备份。
 
 ## 契约
 
@@ -14,4 +14,4 @@
 
 ## 验收与后续
 
-`managed.test.ts` 须验证合成字节和密钥经引擎往返、超过内存上限的流式传输、拒绝占用中的存储（含导出前或导出途中在 `internalPort` 启动的监听）、不安全的恢复目标、含 BOM 或损坏的控制文件及延迟失败、中断释放锁和元数据提交失败后回滚活动文件。同时运行诊断模块、状态与引擎测试。本地 Linux 容器验证还在 H2 存储上启动了真实 `managed-local` Spring Boot 服务，经加密引擎离线备份导出并恢复后，在其上启动第二个服务达到 `db=UP`。CLI 接入前的后续检查仍包括通过已鉴权服务接口读取业务加密记录，以及在 macOS/Windows 上运行。
+`managed.test.ts` 须验证合成字节和密钥经引擎往返、超过内存上限的流式传输、拒绝占用中的存储（含导出前或导出途中在 `internalPort` 启动的监听）、不安全的恢复目标、含 BOM 或损坏的控制文件及延迟失败、中断释放锁和元数据提交失败后回滚活动文件。同时运行诊断模块、状态与引擎测试。本地 Linux 容器验证还在 H2 存储上启动了真实 `managed-local` Spring Boot 服务，通过 `qwen backup create --managed-data-dir` 停机备份导出、用 `qwen backup restore --managed-data-dir` 恢复后，在其上启动第二个服务达到 `db=UP`。通过已鉴权服务接口读取业务加密记录，以及在 macOS/Windows 上运行，仍为后续检查项。

@@ -111,6 +111,7 @@ const DIST_REQUIRED_PATHS = [
   'codeModeHost.js',
   'mod-worker.js',
   'execution-worker.js',
+  'managed-workspace-github-identity.mjs',
   'sandboxBwrapRelay.js',
   'sandboxLandlockRelay.js',
   'sandboxFileWorker.js',
@@ -124,6 +125,7 @@ const DIST_ALLOWED_ENTRIES = new Set([
   'generated-ui',
   'cli.js',
   'execution-worker.js',
+  'managed-workspace-github-identity.mjs',
   // bin wrapper emitted by prepare-package.js. Standalone shims use it for
   // `qwen serve` so daemon startup gets the same fast path as npm installs.
   'cli-entry.js',

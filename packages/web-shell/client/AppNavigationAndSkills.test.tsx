@@ -310,6 +310,35 @@ describe('App session callbacks', () => {
     ).toEqual(['fresh-skill']);
   });
 
+  it('preserves live skills and retries when sessionSupportedCommands is unavailable', async () => {
+    const names = () =>
+      testState.latestChatEditorProps?.skills?.map((s) => s.name);
+    const toggle = (open: boolean) =>
+      act(() => testState.latestChatEditorProps?.onSkillsOpenChange?.(open));
+    mockConnection.sessionId = 's1';
+    mockConnection.skills = ['live-review'];
+    mockConnection.commands = [{ name: 'live-review', description: '' }];
+    const base = { v: 1, sessionId: 's1', availableCommands: [] };
+    mockWorkspace.client.sessionSupportedCommands
+      .mockResolvedValueOnce({
+        ...base,
+        availableSkills: [],
+        unavailable: true,
+      })
+      .mockResolvedValueOnce({
+        ...base,
+        availableSkills: ['live-review', 'next'],
+      });
+    renderApp({ skillsRequireSession: true });
+    await flush();
+    toggle(true);
+    await flush();
+    expect(names()).toEqual(['live-review']);
+    toggle(false);
+    toggle(true);
+    await vi.waitFor(() => expect(names()).toEqual(['live-review', 'next']));
+  });
+
   it('keeps the workspace catalog across a session switch when session Skills are not required', async () => {
     mockConnection.skills = undefined;
     const skills = [{ name: 'review', description: 'Review', status: 'ok' }];

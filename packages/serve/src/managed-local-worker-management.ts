@@ -54,6 +54,7 @@ interface WorkerWorkspace {
   storageRef?: string;
   displayName: string;
   isolationClass: 'session' | 'workspace';
+  foregroundShellSupported?: boolean;
   markerId?: string | null;
   createdAt?: number;
   updatedAt?: number;
@@ -170,6 +171,12 @@ function parseWorkerWorkspace(
     displayName: text('displayName', 512),
     isolationClass,
   };
+  const supported = record['foregroundShellSupported'];
+  if (supported !== undefined) {
+    if (typeof supported !== 'boolean')
+      throw new Error('Invalid workspace response');
+    result.foregroundShellSupported = supported;
+  }
   for (const key of ['tenantId', 'actorId'] as const) {
     if (record[key] !== undefined) {
       if (record[key] !== (key === 'tenantId' ? tenantId : actorId)) {
@@ -366,12 +373,13 @@ async function javaOperatorPost(
   tenantId: string,
   path: string,
   payload: Record<string, unknown>,
+  signal = AbortSignal.timeout(15_000),
 ): Promise<number> {
   const body = JSON.stringify(payload);
   const response = await fetch(`${java.internalUrl}${path}`, {
     method: 'POST',
     redirect: 'error',
-    signal: AbortSignal.timeout(15_000),
+    signal,
     headers: {
       Authorization: `Bearer ${java.operatorToken}`,
       'X-Qwen-Tenant-Id': tenantId,
@@ -514,6 +522,7 @@ export function mountManagedLocalWorkerManagement(
     tenantId: string;
     actorId: string;
     authorized: (req: express.Request) => boolean;
+    capabilitySyncSignal?: AbortSignal;
     java: WorkerJavaOptions;
   },
 ) {
@@ -533,6 +542,103 @@ export function mountManagedLocalWorkerManagement(
       'Invalid worker gateway Java URL',
     ),
   };
+
+  const gatewayHeaders = {
+    'X-Qwen-Tenant-Id': tenantId,
+    'X-Qwen-Actor-Id': actorId,
+    ...(managementToken ? { 'X-Qwen-Management-Token': managementToken } : {}),
+  };
+
+  // Standalone gateways without a Java client return the current capability
+  // on bind and list. Only Serve has the loopback operator credential.
+  const synced = new Map<string, boolean>();
+  let writes = Promise.resolve();
+  function syncCapability(workspace: WorkerWorkspace, signal?: AbortSignal) {
+    const { providerId, workspaceId, foregroundShellSupported } = workspace;
+    if (foregroundShellSupported === undefined) return;
+    const update = writes.then(async () => {
+      synced.delete(workspaceId);
+      const status = await javaOperatorPost(
+        java,
+        tenantId,
+        '/internal/managed-workspaces/v1/storage:update-capabilities',
+        {
+          providerId,
+          tenantWorkspaceId: workspaceId,
+          foregroundShellSupported,
+          requestId: randomUUID(),
+        },
+        signal,
+      );
+      if (status !== 200) throw new Error('Java capability update failed');
+      synced.set(workspaceId, foregroundShellSupported);
+    });
+    writes = update.catch(() => {});
+    return update;
+  }
+
+  const shutdown = options.capabilitySyncSignal;
+  if (shutdown && !shutdown.aborted) {
+    const refresh = async () => {
+      const signal = AbortSignal.any([shutdown, AbortSignal.timeout(15_000)]);
+      const before = writes;
+      const response = await fetch(`${gateway.origin}${base}/workspaces`, {
+        method: 'GET',
+        redirect: 'error',
+        headers: gatewayHeaders,
+        signal,
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        return;
+      }
+      const result = await gatewayJson(
+        response,
+        '/workspaces',
+        managementToken,
+      );
+      if (!Array.isArray(result['workspaces'])) return;
+      const snapshot = (result['workspaces'] as unknown[]).map((item) =>
+        parseWorkerWorkspace(item, tenantId, actorId),
+      );
+      const changed = snapshot.filter(
+        (ws) =>
+          ws.foregroundShellSupported !== undefined &&
+          synced.get(ws.workspaceId) !== ws.foregroundShellSupported,
+      );
+      const visible = await listBoundWorkspaces(
+        java,
+        tenantId,
+        actorId,
+        changed,
+        signal,
+      );
+      // A bind that completed during discovery has a fresher snapshot.
+      if (signal.aborted || before !== writes) return;
+      // Prune cache entries for workspaces no longer in the snapshot so the map
+      // does not grow across bind/unbind churn over the daemon's lifetime.
+      const snapshotIds = new Set(snapshot.map((ws) => ws.workspaceId));
+      for (const id of synced.keys()) {
+        if (!snapshotIds.has(id)) synced.delete(id);
+      }
+      for (const workspace of visible) {
+        void syncCapability(workspace as WorkerWorkspace, signal);
+      }
+      await writes;
+    };
+    let timer: NodeJS.Timeout;
+    const poll = () => {
+      void refresh()
+        .catch(() => {})
+        .finally(() => {
+          if (!shutdown.aborted) timer = setTimeout(poll, 10_000).unref();
+        });
+    };
+    shutdown.addEventListener('abort', () => clearTimeout(timer), {
+      once: true,
+    });
+    poll();
+  }
 
   const parse = express.json({ limit: '64kb', inflate: false });
   app.use(
@@ -626,11 +732,7 @@ export function mountManagedLocalWorkerManagement(
             redirect: 'error',
             signal,
             headers: {
-              'X-Qwen-Tenant-Id': tenantId,
-              'X-Qwen-Actor-Id': actorId,
-              ...(managementToken
-                ? { 'X-Qwen-Management-Token': managementToken }
-                : {}),
+              ...gatewayHeaders,
               ...(body ? { 'Content-Type': 'application/json' } : {}),
             },
             body,
@@ -669,6 +771,7 @@ export function mountManagedLocalWorkerManagement(
             throw new Error('Workspace does not match the request');
           }
           await confirmJavaWorkspace(java, workspace, tenantId, actorId);
+          await syncCapability(workspace);
           res.json(workspace);
           return;
         }

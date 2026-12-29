@@ -71,6 +71,7 @@ import java.util.Optional;
 @EnableTransactionManagement(proxyTargetClass = true)
 @ImportAutoConfiguration({
     ExtensionArchiveStorageAutoConfiguration.class,
+    PlatformPackageAutoConfiguration.class,
     AliyunToolPublicationStorageAutoConfiguration.class
 })
 @Import({

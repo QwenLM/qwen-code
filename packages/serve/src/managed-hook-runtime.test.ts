@@ -523,6 +523,37 @@ describe('ManagedHookRuntime', () => {
     },
   );
 
+  it.each([
+    { host: '10.0.0.1', value: 'true', sent: true },
+    { host: '100.64.0.1', value: 'true', sent: true },
+    { host: '169.254.0.1', value: 'true', sent: true },
+    { host: '169.254.170.2', value: 'true', sent: true },
+    { host: '[fd00:ec2::254]', value: 'true', sent: true },
+    { host: '10.0.0.1', value: '1', sent: false },
+    { host: '169.254.169.254', value: 'true', sent: false },
+    { host: '100.100.100.200', value: 'true', sent: false },
+  ])(
+    'applies the deployment private network switch ($host, $value)',
+    async ({ host, value, sent }) => {
+      vi.stubEnv('QWEN_MANAGED_HOOK_ALLOW_PRIVATE_NETWORK', value);
+      const fetch = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () => Response.json({ continue: true }));
+      const instance = runtime([
+        {
+          ...definition(),
+          config: { type: HookType.Http, url: `http://${host}/hook` },
+        },
+      ]);
+      await instance.control('runtime-session', request());
+      expect(await settled(instance)).toMatchObject({
+        state: 'settled',
+        result: { success: sent },
+      });
+      expect(fetch).toHaveBeenCalledTimes(sent ? 1 : 0);
+    },
+  );
+
   it.each([HookEventName.PreToolUse, HookEventName.PermissionRequest])(
     'retains quota refusals without dispatch or eviction and bounds grant storage (%s)',
     async (eventName) => {

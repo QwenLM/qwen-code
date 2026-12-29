@@ -224,7 +224,7 @@ test('simple mobile composer grows and submits Chinese multiline input @smoke', 
   const send = composer.locator('[data-web-shell-composer-submit]');
   await expect(textarea).toBeVisible();
   await expect(composer.locator('.cm-editor')).toHaveCount(0);
-  await expect(send).toBeVisible();
+  await expect(send).toBeHidden();
   await expect(send).toBeDisabled();
   await expect(
     composer.getByRole('button', {
@@ -236,11 +236,12 @@ test('simple mobile composer grows and submits Chinese multiline input @smoke', 
   expect(restingHeight).toBeLessThanOrEqual(72);
   await textarea.tap();
   await expect(textarea).toBeFocused();
+  await textarea.fill('第一行');
+  await expect(send).toBeVisible();
   const editorBox = (await textarea.boundingBox())!;
   const sendBox = (await send.boundingBox())!;
   expect(editorBox.y + editorBox.height).toBeLessThanOrEqual(sendBox.y);
   expect(editorBox.x + editorBox.width).toBeGreaterThan(sendBox.x);
-  await textarea.fill('第一行');
   await textarea.press('Enter');
   await page.keyboard.insertText('第二行');
   await expect(textarea).toHaveValue('第一行\n第二行');
@@ -646,8 +647,10 @@ test('simple mobile composer switches directly to advanced mode without losing i
     'default',
   );
   await expect(microphone).toBeVisible();
+  await expect(send).toBeHidden();
+  await textarea.fill('Draft');
   await expect(send).toBeVisible();
-  await expect(send).toBeDisabled();
+  await expect(send).toBeEnabled();
   const advancedModeBox = (await modeButton.boundingBox())!;
   const advancedMicBox = (await microphone.boundingBox())!;
   const advancedSendBox = (await send.boundingBox())!;
@@ -1216,7 +1219,7 @@ test('keeps voice controls reachable on an extra-narrow touch viewport', async (
   await expect(model).toBeVisible();
   await expect(add).toBeVisible();
   await expect(voice).toBeVisible();
-  await expect(send).toBeVisible();
+  await expect(send).toBeHidden();
 
   await voice.tap();
 
@@ -1997,6 +2000,7 @@ test('mobile context icon is centered in a compact toolbar target', async ({
   });
   const context = page.locator('[data-web-shell-context-usage]');
   await expect(context).toBeVisible();
+  await page.locator(COMPOSER_TEXTAREA).fill('Draft');
   const button = (await context.boundingBox())!;
   const icon = (await context.locator('svg').boundingBox())!;
   expect(button.width).toBe(44);
@@ -3538,6 +3542,7 @@ test('shows the approval icon and model label on a dedicated row in narrow new-s
   await page.keyboard.press('Escape');
   await expect(modeSheet).toHaveCount(0);
 
+  await page.locator(COMPOSER_TEXTAREA).fill('草稿');
   const measureGeometry = async () => {
     const [rowBox, modeBox, modelBox, addBox, sendBox] = await Promise.all([
       controlsRow.boundingBox(),

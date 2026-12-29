@@ -83,7 +83,7 @@ Worker 会对每个子目录执行 `realpath`，并用同一组允许根目录�
 
 ### 主工作区对话框
 
-`WorkspaceBindingCreator` 从 Managed provider 获取可选的 Personal Worker 客户端。可用时，创建对话框显示位置选择器，选项包括 `Managed host` 和在线/已知的 Personal Worker 节点。选中节点后：
+`WorkspaceBindingCreator` 从 Managed provider 获取可选的 Personal Worker 客户端。可用时，创建对话框渲染唯一统一的执行位置选择器（`WorkspaceExecutionTargetSection`，包含「本机（Local）」与「远程 Worker 节点」及节点列表，与 #22633 集成；合并后原先的独立 `managed-workspace-location-select` 选择器已移除，绝不同时渲染两个位置选择器）。下方目录浏览器挂载在该目标分区的远程分支内部。选中节点后：
 
 1. 从节点第一个 `allowedRoot` 开始；
 2. 对该根目录调用 `LIST_DIR`；

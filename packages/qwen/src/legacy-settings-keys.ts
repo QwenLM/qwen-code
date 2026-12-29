@@ -671,6 +671,10 @@ const trimmedString = (value: unknown): string | undefined =>
   isNonEmptyString(value) ? value.trim() : undefined;
 const booleanOnly = (value: unknown): boolean | undefined =>
   typeof value === 'boolean' ? value : undefined;
+const stringArrayOnly = (value: unknown): string[] | undefined =>
+  Array.isArray(value) && value.every((entry) => typeof entry === 'string')
+    ? [...value]
+    : undefined;
 
 const CROSS_SESSION_INBOUND_VALUES: readonly unknown[] = [
   'accept',
@@ -767,6 +771,9 @@ export const MOVED_SETTINGS: readonly MovedSetting[] = [
       }
       return model.includes('/') ? undefined : model;
     },
+  }),
+  moved('context.includeDirectories', 'permissions.additionalDirectories', {
+    decode: stringArrayOnly,
   }),
   moved(
     'context.loadFromIncludeDirectories',

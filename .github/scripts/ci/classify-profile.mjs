@@ -51,6 +51,40 @@ export const SATELLITE_ONLY_ROOTS = [
   'deploy/',
 ];
 
+// Product inputs read directly by CI tests need both scope checks to agree.
+export const CI_META_READ_PREFIXES = [
+  'packages/core/src/skills/bundled/autofix-pr/',
+  'packages/core/src/skills/bundled/review/',
+  'packages/serve/src/support/commands/autofix-pr/',
+  'packages/browser-use/scripts/',
+  'packages/chrome-extension/config/',
+  'packages/chrome-extension/scripts/',
+  'integrations/generated-ui/scripts/',
+  'integrations/test-failure-explorer/scripts/',
+  'packages/managed-agent-server/',
+  'packages/sdk-java/',
+  'integration-tests/',
+  'packages/web-shell/client/e2e/visuals/',
+  ...SATELLITE_ONLY_ROOTS,
+];
+
+export const CI_META_READ_EXACT = new Set([
+  'packages/web-shell/client/styles/globals.css',
+  'packages/web-shell/client/pwa-registration.ts',
+  'packages/web-shell/client/sw.js',
+  'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+  'packages/web-shell/playwright.config.ts',
+  'packages/web-shell/playwright.visuals.config.ts',
+  'packages/cli/src/commands/review/lib/prebuild.ts',
+  'packages/cli/src/commands/review/lib/sandbox-trust.ts',
+  'packages/cli/src/commands/review/lib/sandboxed-exec.ts',
+  'packages/cli/src/commands/review/run.ts',
+  'packages/cli/src/ui/utils/textUtils.ts',
+  'packages/core/src/utils/errorParsing.ts',
+  'packages/audio-capture/install.js',
+  'packages/browser-use/build.mjs',
+]);
+
 // Satellite paths directly verified by full-only lint checks in ci.yml
 // (`scripts/check-desktop-isolation.js` verifies Gradle wrapper SHA-256).
 const SATELLITE_FILES_CHECKED_BY_FULL_LINT = [
@@ -128,6 +162,9 @@ const CORE_CI_SCRIPTS = new Set([
   '.github/scripts/ci/classify-profile.test.mjs',
   '.github/scripts/ci/classify-web-shell-smoke.mjs',
   '.github/scripts/ci/classify-web-shell-smoke.test.mjs',
+  '.github/scripts/ci/classify-comment-only.mjs',
+  '.github/scripts/ci/comment-only-diff.mjs',
+  '.github/scripts/ci/comment-only-diff.test.mjs',
   '.github/scripts/ci/isolated-workspace.mjs',
   '.github/scripts/ci/lint-needs-install.mjs',
   '.github/scripts/ci/lint-needs-install.test.mjs',

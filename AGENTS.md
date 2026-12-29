@@ -312,6 +312,12 @@ things a reviewer of _this_ codebase must check — not general advice.
   [provider listing policy](CONTRIBUTING.md#adding-a-provider-preset-or-documentation).
   A maintainer must confirm eligibility and vetting before approval, including
   for docs-only PRs. Generic protocol documentation can follow normal review.
+- **Check parallel implementation families outside the diff.** When changing a
+  guard, error mapping, protocol field, or lifecycle path in one member of a
+  family, check its twins even when untouched in the diff: ink ↔ OpenTUI;
+  REST ↔ ACP HTTP ↔ ACP WebSocket ↔ SDK; TypeScript ↔ Java record readers and
+  writers; local ↔ hosted session store; launch ↔ resume ↔ takeover; and each
+  Hook event and Hook type.
 
 ## GitHub Operations
 

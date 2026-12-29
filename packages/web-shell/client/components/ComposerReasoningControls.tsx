@@ -51,7 +51,7 @@ export function getReasoningStops(
   return stops;
 }
 
-function getReasoningStatusLabel(
+export function getReasoningStatusLabel(
   reasoning: DaemonReasoningControls,
   t: Translate,
 ): string {

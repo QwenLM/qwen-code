@@ -484,6 +484,7 @@ interface SharedToolBatch {
   handled: Map<string, string>;
   responded: Set<string>;
   releaseReplayReservations: () => void;
+  clearToolCallCap: () => void;
   /** The round's loop call, whose batch waits for this one. */
   loop: SharedLoopRound;
 }
@@ -3868,6 +3869,7 @@ export const useLlmStream = (
               : [],
           );
           for (const id of replayIds) pendingReplayIds.add(id);
+          const batchSessionId = config.getSessionId();
           const turn: SharedToolBatchTurn = { left: false };
           const done = runSharedToolBatchRef.current(
             {
@@ -3880,6 +3882,14 @@ export const useLlmStream = (
               responded,
               releaseReplayReservations: () => {
                 for (const id of replayIds) pendingReplayIds.delete(id);
+              },
+              clearToolCallCap: () => {
+                if (
+                  config.getSessionId() === batchSessionId &&
+                  llmClientRef.current === source.client
+                ) {
+                  source.client.clearToolCallCap?.(source.round.promptId);
+                }
               },
               loop: (source as SharedModelRound).loop!,
             },
@@ -6332,6 +6342,17 @@ export const useLlmStream = (
       }
       let promptId =
         ownerToolCall?.request.prompt_id ?? continuationOwner?.promptId;
+      const clearCompletedToolCallCaps = (continuingPromptId?: string) => {
+        if (!isCurrentSession()) return;
+        const promptIds = new Set([
+          promptId,
+          ...llmTools.map(({ request }) => request.prompt_id),
+        ]);
+        for (const id of promptIds) {
+          if (id && id !== continuingPromptId)
+            llmClient?.clearToolCallCap?.(id);
+        }
+      };
       const pairGoalToolResponsesIntoHistory = async () => {
         if (!llmClient || llmTools.length === 0) return;
         const responses = await finalizeToolResponses(
@@ -6362,6 +6383,7 @@ export const useLlmStream = (
         errorType?: string,
         endsModTurn = true,
       ) => {
+        clearCompletedToolCallCaps();
         if (endsModTurn && status !== 'ok')
           recordModTurnEnding(
             modTurnRef.current,
@@ -7091,6 +7113,7 @@ export const useLlmStream = (
         releaseScheduler: shared.releaseScheduler,
       };
       // The turn that awaits the batch sends the next round.
+      clearCompletedToolCallCaps(promptId);
       return () => sendToolResultRoundRef.current(round);
     },
     [
@@ -7693,6 +7716,7 @@ export const useLlmStream = (
             }
             toolBatchIdByCallIdRef.current.delete(callId);
           }
+          if (abandonedCallIds.length > 0) batch.clearToolCallCap();
           releaseToolOwners(abandonedCallIds);
           if (goalBinding) {
             await failClosedGoalTurn(

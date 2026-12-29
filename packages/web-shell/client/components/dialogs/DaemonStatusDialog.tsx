@@ -63,6 +63,7 @@ import {
   getAllowedDaemonOrigin,
   getDaemonToken,
   isDaemonMixedContent,
+  isPageOriginDaemon,
   navigateToDaemon,
 } from '../../config/daemon';
 import {
@@ -83,7 +84,9 @@ import { DaemonConnectionHelp } from '../DaemonConnectionHelp';
 import { OAuthSessionCard } from '../OAuthSessionCard';
 import { RemoteAccessSettingsCard } from '../RemoteAccessSettingsCard';
 import { RemoteComputeNodesCard } from '../managed/compute-nodes/RemoteComputeNodesCard';
+import { usePersonalWorkerCatalog } from '../managed/compute-nodes/PersonalWorkerCatalogProvider';
 import { ManagedLocalOpsCard } from '../managed/ManagedLocalOpsCard';
+import { DaemonAuditPanel } from './DaemonAuditPanel';
 import {
   combineDaemonStatusWithManagedOps,
   deriveManagedLocalOpsIssues,
@@ -1218,6 +1221,7 @@ function DaemonStatusDialogInner({
     [workspace.baseUrl, workspace.token, managedOpsClient],
   );
   const managedOpsActive = !connectionsOnly && Boolean(managedLocalOpsEnabled);
+  const personalWorkerCatalog = usePersonalWorkerCatalog();
   const managedOps = useManagedLocalOps({
     enabled: managedOpsActive,
     requester: managedOpsRequester,
@@ -2944,10 +2948,17 @@ function DaemonStatusDialogInner({
                   request={managedOpsRequester}
                   gatewayOrigin={workspace.baseUrl}
                   refreshKey={managedOpsRefreshKey}
+                  onWorkspaceCreated={
+                    isPageOriginDaemon(workspace.baseUrl)
+                      ? personalWorkerCatalog.notifyWorkspaceBound
+                      : undefined
+                  }
                 />
               </ErrorBoundary>
             </>
           )}
+
+          <DaemonAuditPanel key={`${workspace.baseUrl}:${daemon.pid}`} />
 
           <StaticConfigCollapsibleSection
             security={security}

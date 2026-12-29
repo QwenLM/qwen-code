@@ -916,7 +916,7 @@ cp '${fixtureDir}'/"$file" "$out"
           'utf8',
         );
         expect(downloadedUrls).toContain(
-          '/releases/download/bun-aot-preview-v0.30.8-preview.0/qwen-code-linux-arm64-bun-aot-preview.tar.gz',
+          '/releases/qwen-code/bun-aot-preview-v0.30.8-preview.0/qwen-code-linux-arm64-bun-aot-preview.tar.gz',
         );
 
         const v2Sha = hash(readFileSync(archiveV2));
@@ -1123,6 +1123,104 @@ cp '${fixtureDir}'/"$file" "$out"
         curlCalls().length,
         'malformed tags must be rejected before any download is attempted',
       ).toBe(callsBefore);
+    });
+
+    it('prefers the isolated Aliyun OSS mirror first and falls back cleanly to GitHub when OSS fails', () => {
+      const root = makeRoot();
+      const home = path.join(root, 'home');
+      const installDir = path.join(root, 'aot-oss-fallback-dir');
+      const fixtureDir = path.join(root, 'release-fixtures');
+      mkdirSync(fixtureDir, { recursive: true });
+
+      const archive = buildArchive(root, 'oss-fallback', {
+        version: '0.32.0',
+      });
+      const archiveName = `qwen-code-${hostTarget}-bun-aot-preview.tar.gz`;
+      const archiveSha = hash(readFileSync(archive));
+      writeFileSync(path.join(fixtureDir, archiveName), readFileSync(archive));
+      put(
+        path.join(fixtureDir, 'SHA256SUMS'),
+        `${archiveSha}  ${archiveName}\n`,
+      );
+
+      const fakeBin = path.join(root, 'fake-curl-bin');
+      const curlCallLog = path.join(fixtureDir, 'curl-calls.log');
+      put(
+        path.join(fakeBin, 'curl'),
+        `#!/usr/bin/env sh
+set -eu
+out=""
+url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    --connect-timeout|--max-time) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+printf '%s\\n' "$url" >> '${curlCallLog}'
+case "\${FAKE_CURL_MODE:-oss-ok}:$url" in
+  oss-404:https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/*)
+    exit 22
+    ;;
+  oss-partial-archive:https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/*/${archiveName})
+    printf 'corrupt-partial' > "$out"
+    exit 18
+    ;;
+esac
+file=$(basename "$url")
+cp '${fixtureDir}'/"$file" "$out"
+`,
+        true,
+      );
+
+      const tag = 'bun-aot-preview-v0.32.0';
+      const ossPrefix = `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/releases/qwen-code/${tag}`;
+      const ghPrefix = `https://github.com/QwenLM/qwen-code/releases/download/${tag}`;
+      const readCalls = () =>
+        readFileSync(curlCallLog, 'utf8').split('\n').filter(Boolean);
+
+      // 1) OSS succeeds: GitHub is never contacted
+      const resOss = runInstaller(['--tag', tag, '--dir', installDir], {
+        HOME: home,
+        PATH: `${fakeBin}:${process.env.PATH}`,
+        FAKE_CURL_MODE: 'oss-ok',
+      });
+      expect(resOss.status, resOss.stderr).toBe(0);
+      expect(readCalls()).toEqual([
+        `${ossPrefix}/SHA256SUMS`,
+        `${ossPrefix}/${archiveName}`,
+      ]);
+
+      // 2) OSS returns 404 on SHA256SUMS: skips OSS archive and falls back to GitHub
+      writeFileSync(curlCallLog, '');
+      const res404 = runInstaller(['--tag', tag, '--dir', installDir], {
+        HOME: home,
+        PATH: `${fakeBin}:${process.env.PATH}`,
+        FAKE_CURL_MODE: 'oss-404',
+      });
+      expect(res404.status, res404.stderr).toBe(0);
+      expect(readCalls()).toEqual([
+        `${ossPrefix}/SHA256SUMS`,
+        `${ghPrefix}/SHA256SUMS`,
+        `${ghPrefix}/${archiveName}`,
+      ]);
+
+      // 3) OSS archive fails mid-transfer: wipes partial file and falls back to GitHub cleanly
+      writeFileSync(curlCallLog, '');
+      const resPartial = runInstaller(['--tag', tag, '--dir', installDir], {
+        HOME: home,
+        PATH: `${fakeBin}:${process.env.PATH}`,
+        FAKE_CURL_MODE: 'oss-partial-archive',
+      });
+      expect(resPartial.status, resPartial.stderr).toBe(0);
+      expect(readCalls()).toEqual([
+        `${ossPrefix}/SHA256SUMS`,
+        `${ossPrefix}/${archiveName}`,
+        `${ghPrefix}/SHA256SUMS`,
+        `${ghPrefix}/${archiveName}`,
+      ]);
     });
   },
 );
