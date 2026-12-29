@@ -140,7 +140,7 @@ interface RememberedGroup {
   selected?: HTMLElement;
 }
 
-function isAvailableTab(button: HTMLButtonElement, laidOut: boolean) {
+export function isAvailableTab(button: HTMLButtonElement, laidOut: boolean) {
   return (
     !button.matches(':disabled') &&
     (!laidOut ||
@@ -200,17 +200,66 @@ function restoreTabs(list: Element) {
   }
 }
 
-export function expandUnavailableTabs(body: HTMLElement, stopped: boolean) {
-  let expanded = false;
-  for (const button of body.querySelectorAll<HTMLButtonElement>(
-    '.gu-tabs > [role=tablist] > button[aria-selected=true]',
-  )) {
-    if (!originals.has(button) || (!stopped && isAvailableTab(button, true)))
-      continue;
-    restoreTabs(button.parentElement!);
-    expanded = true;
+interface TabFocus {
+  group: Element;
+  button?: HTMLButtonElement;
+}
+
+function focusAvailableTab({ group, button }: TabFocus, laidOut: boolean) {
+  const list = group.firstElementChild;
+  const selected = list?.querySelector<HTMLButtonElement>(
+    ':scope > button[role=tab][aria-selected=true]',
+  );
+  if (!selected || !originals.has(selected)) return false;
+
+  const target =
+    button && button.parentElement === list && isAvailableTab(button, laidOut)
+      ? button
+      : selected;
+  if (
+    target === target.ownerDocument.activeElement ||
+    !isAvailableTab(target, laidOut)
+  ) {
+    return false;
   }
-  return expanded;
+  target.focus();
+  return true;
+}
+
+export function settleTabs(
+  body: HTMLElement,
+  refit: (visibilityChanged: boolean) => void,
+  {
+    laidOut = true,
+    stopped = false,
+    focus,
+  }: { laidOut?: boolean; stopped?: boolean; focus?: TabFocus } = {},
+): void {
+  // Only expand groups here. Refitting or restoring authored styles can
+  // change which bars are visible without restarting tab layout.
+  for (;;) {
+    let expanded = false;
+    if (laidOut || stopped) {
+      for (const button of body.querySelectorAll<HTMLButtonElement>(
+        '.gu-tabs > [role=tablist] > button[aria-selected=true]',
+      )) {
+        if (
+          !originals.has(button) ||
+          (!stopped && isAvailableTab(button, true))
+        )
+          continue;
+        restoreTabs(button.parentElement!);
+        expanded = true;
+      }
+    }
+    if (expanded) {
+      refit(true);
+      continue;
+    }
+    if (!focus || !focusAvailableTab(focus, laidOut)) return;
+    focus = undefined;
+    refit(false);
+  }
 }
 
 function showTabs(
@@ -342,12 +391,12 @@ export class DiagramTabs {
       (group): group is TabGroup => group !== undefined,
     );
     const focused = body.ownerDocument.activeElement;
-    const focus = selection ?? focusedTab ?? findTab(focused);
+    const focus = selection ?? focusedTab ?? findTabButton(focused);
     const focusKey = focus && groupKey(focus.group);
     const previousKeys = matchPreviousGroups(groups, this.groups);
     const next = new Map<TabGroupKey, RememberedGroup>();
     const open = new Map<HTMLButtonElement, TabGroup>();
-    let focusButton: HTMLButtonElement | undefined;
+    let nextFocus: TabFocus | undefined;
     let visibilityChanged = false;
 
     for (const group of groups) {
@@ -376,11 +425,11 @@ export class DiagramTabs {
       );
       if (button) {
         open.set(button, group);
-        if (
-          focusKey !== undefined &&
-          (focusKey === key || focusKey === previousKey)
-        ) {
-          focusButton = button;
+        if (focus && (focusKey === key || focusKey === previousKey)) {
+          nextFocus = {
+            group: element,
+            button: selection ? undefined : focus.button,
+          };
         }
       } else {
         restoreTabs(list);
@@ -390,17 +439,8 @@ export class DiagramTabs {
       );
     }
 
-    if (
-      focusButton &&
-      focusButton !== focused &&
-      isAvailableTab(focusButton, laidOut)
-    ) {
-      focusButton.focus();
-    }
     fitContents(visibilityChanged);
-    // Each pass only expands groups, so changing the height cannot make it
-    // repeatedly collapse and re-expand the same sections.
-    while (laidOut && expandUnavailableTabs(body, false)) fitContents(true);
+    settleTabs(body, fitContents, { laidOut, focus: nextFocus });
 
     for (const [button, group] of open) {
       if (originals.has(button)) {
@@ -417,11 +457,13 @@ export interface TabSelection {
   button: HTMLButtonElement;
 }
 
-export function findTab(target: EventTarget | null): TabSelection | undefined {
+export function findTabButton(
+  target: EventTarget | null,
+): TabSelection | undefined {
   const button = (target as Element | null)?.closest?.<HTMLButtonElement>(
-    '.gu-tabs > [role=tablist] > button[role=tab]',
+    '.gu-tabs > div > button',
   );
-  if (!button || !originals.has(button)) return;
+  if (!button) return;
   const list = button.parentElement!;
   const group = list.parentElement!;
   return group.firstElementChild === list ? { group, button } : undefined;
@@ -431,8 +473,14 @@ export function selectTab(
   event: Event,
   laidOut: boolean,
 ): TabSelection | undefined {
-  const tab = findTab(event.target);
-  if (!tab) return;
+  const tab = findTabButton(event.target);
+  if (
+    !tab ||
+    !originals.has(tab.button) ||
+    !tab.button.matches('[role=tablist] > button[role=tab]')
+  ) {
+    return;
+  }
   const { group, button } = tab;
   const tabs = tabButtons(button.parentElement!).filter((tab) =>
     isAvailableTab(tab, laidOut),

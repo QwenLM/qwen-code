@@ -9,9 +9,10 @@ import {
   DiagramTabs,
   clearIcons,
   drawIcons,
-  expandUnavailableTabs,
-  findTab,
+  findTabButton,
+  isAvailableTab,
   selectTab,
+  settleTabs,
   type TabSelection,
 } from './diagrams.js';
 import type { InputValues, UiEvent, UiPatch } from './runtime-contract.js';
@@ -189,8 +190,47 @@ export class ViewSurface {
       if (this.layoutWidth() !== this.fittedWidth) this.fit();
     };
     const refit = () => this.fit();
+    const motionEvents = [
+      'transitionend',
+      'transitioncancel',
+      'animationend',
+      'animationcancel',
+    ];
+    const settle = (focusedTab?: TabSelection) => {
+      const width = this.layoutWidth();
+      if (width !== this.fittedWidth) {
+        this.fit({ focusedTab });
+      } else if (width) {
+        settleTabs(doc.body, (changed) => this.layout(doc.body, changed), {
+          focus: focusedTab ?? findTabButton(doc.activeElement),
+        });
+      }
+    };
+    const checkTabVisibility = () => settle();
+    const recoverTabFocus = (event: FocusEvent) => {
+      if (event.relatedTarget) return;
+      const tab = findTabButton(event.target);
+      if (!tab) return;
+      // Hiding a focused tab can blur it before the resize handler reads it.
+      queueMicrotask(() => {
+        if (
+          !this.stopped &&
+          this.content === doc &&
+          doc.hasFocus() &&
+          doc.activeElement === doc.body &&
+          tab.button.isConnected &&
+          !isAvailableTab(tab.button, true)
+        ) {
+          settle(tab);
+        }
+      });
+    };
     doc.defaultView?.addEventListener('resize', resize);
     doc.body.addEventListener('toggle', refit, true);
+    doc.body.addEventListener('focusout', recoverTabFocus);
+    for (const type of motionEvents) {
+      doc.addEventListener(type, checkTabVisibility);
+    }
     const navigate = (event: Event) => {
       const selection = selectTab(event, this.layoutWidth() > 0);
       if (!selection) return false;
@@ -233,6 +273,10 @@ export class ViewSurface {
       doc.defaultView?.removeEventListener('resize', resize);
       doc.body.removeEventListener('toggle', refit, true);
       doc.body.removeEventListener('keydown', navigate);
+      doc.body.removeEventListener('focusout', recoverTabFocus);
+      for (const type of motionEvents) {
+        doc.removeEventListener(type, checkTabVisibility);
+      }
     };
   }
 
@@ -373,7 +417,7 @@ export class ViewSurface {
       if (superseded) return { kind: 'superseded', inputs: current };
     }
     const redrawIcons = patches.some((patch) => patch.kind !== 'value');
-    const focusedTab = findTab(body.ownerDocument.activeElement);
+    const focusedTab = findTabButton(body.ownerDocument.activeElement);
     this.applyTo(body, patches);
     this.fit({ redrawIcons, focusedTab });
     return { kind: 'applied', inputs: this.inputs() };
@@ -482,7 +526,9 @@ export class ViewSurface {
     const body = this.content?.body;
     if (body) {
       body.inert = true;
-      if (expandUnavailableTabs(body, true)) this.layout(body, true);
+      settleTabs(body, (changed) => this.layout(body, changed), {
+        stopped: true,
+      });
     }
   }
 }

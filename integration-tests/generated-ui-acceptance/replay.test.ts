@@ -170,7 +170,11 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
       </div>`,
       css: `#tab-bar { width: 160px; overflow-x: auto; flex-wrap: nowrap }
         #tab-bar > button { flex: none; width: 100px }
-        @media (max-width: 600px) { #tab-bar > [role=tab]:first-child { display: none } }
+        @media (520px < width <= 600px) { #tab-bar > [role=tab]:first-child { display: none } }
+        @media (420px < width <= 520px) {
+          #tab-bar > button:first-child { transition: visibility 0s linear 200ms }
+          #tab-bar > [role=tab]:first-child { visibility: hidden }
+        }
         @media (max-width: 420px) { #tab-bar[role=tablist] { display: none } }`,
       javascript: `ui.on('query', 'input', function () {
         var count = ui.input('query').value.length;
@@ -235,6 +239,8 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     await expect.poll(visible).toEqual(['paths']);
     await resizeCard(560);
     await expect.poll(visible).toEqual(['details']);
+    await env.page.keyboard.press('End');
+    await expect.poll(visible).toEqual(['timeouts']);
 
     await resizeCard(380);
     await expect.poll(visible).toEqual(['paths', 'details', 'timeouts']);
@@ -249,6 +255,107 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     expect(await pathFilter.evaluate((input) => input.matches(':focus'))).toBe(
       true,
     );
+
+    await timeouts.click();
+    await resizeCard(380);
+    await expect.poll(visible).toEqual(['paths', 'details', 'timeouts']);
+    await pathFilter.focus();
+    for (let index = 0; index < 3; index++) {
+      await env.page.keyboard.press('Shift+Tab');
+    }
+    const pathsButton = view.getByRole('button', {
+      name: 'Paths',
+      exact: true,
+    });
+    expect(
+      await pathsButton.evaluate((button) => button.matches(':focus')),
+    ).toBe(true);
+    await resizeCard(560);
+    await expect.poll(visible).toEqual(['timeouts']);
+    await expect
+      .poll(() => timeouts.evaluate((button) => button.matches(':focus')))
+      .toBe(true);
+    await env.page.keyboard.press('Home');
+    await expect.poll(visible).toEqual(['details']);
+
+    await resizeCard(380);
+    await expect.poll(visible).toEqual(['paths', 'details', 'timeouts']);
+    await pathsButton.focus();
+    await resizeCard(760);
+    await expect.poll(visible).toEqual(['details']);
+    expect(
+      await view
+        .getByRole('tab', { name: 'Paths' })
+        .evaluate((button) => button.matches(':focus')),
+    ).toBe(true);
+
+    await timeouts.click();
+    await resizeCard(380);
+    await expect.poll(visible).toEqual(['paths', 'details', 'timeouts']);
+    await pathsButton.focus();
+    await resizeCard(480);
+    await view
+      .locator('#tab-bar > button')
+      .first()
+      .waitFor({ state: 'hidden' });
+    await expect.poll(visible).toEqual(['timeouts']);
+    await expect
+      .poll(() => timeouts.evaluate((button) => button.matches(':focus')))
+      .toBe(true);
+    await env.page.keyboard.press('Home');
+    await expect.poll(visible).toEqual(['details']);
+  }, 600_000);
+
+  it('expands panels when responsive transitions hide their tabs', async () => {
+    const duration = 200;
+    const script = singleCard({
+      title: 'Request paths and limits',
+      summary: 'Compare paths, timeouts, limits, and retries.',
+      html: `<div class="gu-tabs">
+        <div id="path-tabs"><button>Paths</button><button>Timeouts</button></div>
+        <section id="paths">Paths</section><section id="timeouts">Timeouts</section>
+      </div><div class="gu-tabs">
+        <div id="limit-tabs"><button>Limits</button><button>Retries</button></div>
+        <section id="limits">Limits</section><section id="retries">Retries</section>
+      </div>`,
+      css: `@media (max-width:420px) {
+        #path-tabs > button, #limit-tabs {
+          transition: opacity ${duration}ms, visibility 0s linear ${duration}ms;
+        }
+        #path-tabs > button, #limit-tabs[role=tablist] {
+          opacity:0;
+          visibility:hidden;
+        }
+      }`,
+      javascript: '',
+    });
+    env = await startAcceptanceEnv({ mode: { kind: 'replay', script } });
+    await env.startSession('Compare request paths and limits.');
+    const { app, view } = await env.waitForCard(0);
+    await env.waitForIdle();
+    await view.getByRole('tab', { name: 'Timeouts' }).click();
+    await view.getByRole('tab', { name: 'Retries' }).click();
+    const visible = () =>
+      view
+        .locator('section:visible')
+        .evaluateAll((panels) => panels.map((panel) => panel.id));
+    expect(await visible()).toEqual(['timeouts', 'retries']);
+    const frame = app.locator('#view');
+    await frame.evaluate((element) => {
+      (element as HTMLIFrameElement).style.width = '380px';
+    });
+    await expect
+      .poll(visible)
+      .toEqual(['paths', 'timeouts', 'limits', 'retries']);
+    // This bar fades in again when the renderer restores its authored markup.
+    await view.getByRole('button', { name: 'Retries' }).waitFor();
+    await env.page.waitForTimeout(2 * duration);
+    expect(await view.getByRole('tab').count()).toBe(0);
+    expect(await visible()).toEqual(['paths', 'timeouts', 'limits', 'retries']);
+    await frame.evaluate((element) => {
+      (element as HTMLIFrameElement).style.width = '760px';
+    });
+    await expect.poll(visible).toEqual(['timeouts', 'retries']);
   }, 600_000);
 
   it('keeps topics readable after fitting, redrawing and a runtime error', async () => {
