@@ -126,6 +126,8 @@ describe('autonomy-optimizer review regressions', () => {
         verifiedSuccessCount: 4,
         blankIdSampleCount: 1,
         verifiedSuccessRate: 1,
+        recentSampleCount: 4,
+        recentVerifiedSuccessRate: 1,
       },
     });
     expect(blankFillsQuota.reasonCodes).toEqual(
@@ -430,5 +432,17 @@ describe('autonomy-optimizer review regressions', () => {
     expect(result.reasonCodes).toEqual(
       expect.arrayContaining(['conflicting_feedback', 'recent_degradation']),
     );
+  });
+
+  it('falls back to default 4 when minVerifiedSuccesses is non-positive', () => {
+    const result = optimizeInboxAutonomy(
+      baseInput({
+        thresholds: { minSamples: 1, minVerifiedSuccesses: 0 },
+        samples: [verifiedSample(1)],
+      }),
+    );
+    expect(result.change).toBe('hold');
+    expect(result.reasonCodes).toContain('insufficient_samples');
+    expect(result.nextLevel).toBe('recommend');
   });
 });
