@@ -19,20 +19,20 @@ Times in ms, nearest-rank P50/P95. For each batch, subtract the latest wait star
 
 **CPU and PSS include the in-process fixtures but exclude the separate synthetic model process.**
 
-| Width | CPU % of one core | CPU ms/success | In-flight PSS MiB P50/P95 | Samples | Model body B |
-| ----- | ----------------- | -------------- | ------------------------- | ------- | ------------ |
-| 1     | 26.37             | 343.16         | 225.49/228.95             | 240     | 10589–12375  |
-| 2     | 30.89             | 221.22         | 211.59/222.79             | 116     | 10589–11435  |
-| 4     | 42.31             | 160.42         | 211.63/225.03             | 59      | 10589–10965  |
-| 8     | 60.91             | 118.95         | 239.45/249.18             | 35      | 10589–10777  |
+| Width | CPU % of one core | CPU ms/success | In-flight PSS MiB P50/P95 | Samples | Timed model POST body B (min–max) |
+| ----- | ----------------- | -------------- | ------------------------- | ------- | --------------------------------- |
+| 1     | 26.37             | 343.16         | 225.49/228.95             | 240     | 10589–12375                       |
+| 2     | 30.89             | 221.22         | 211.59/222.79             | 116     | 10589–11435                       |
+| 4     | 42.31             | 160.42         | 211.63/225.03             | 59      | 10589–10965                       |
+| 8     | 60.91             | 118.95         | 239.45/249.18             | 35      | 10589–10777                       |
 
 ## Scope and limits
 
-Each width used one fresh Harness and one synthetic tenant/workspace. Sessions opened sequentially. After one excluded warm-up batch per width (15 turns total), each synchronized batch sent one `ping` per resident session, with one chat POST and SSE `OK` per turn and no tools. End to end includes `/prompt`, `/status` polling every ~30 ms and `/transcript` through one additional `turn_complete` without error events. Batch time spans dispatch to the last verified completion. Throughput divides successes by summed timed batch wall time; boot, open, warm-up and cleanup are excluded. History grows at different rates; batch P95 at widths 2/4/8 is the maximum. Short runs cannot establish steady-state tails or memory per session.
+Each width used one fresh Harness and one synthetic tenant/workspace. Sessions opened sequentially. After one excluded warm-up batch per width (15 turns total), each synchronized batch sent one `ping` per resident session, with one chat POST and SSE `OK` per turn and no tool calls. End to end includes `/prompt`, `/status` polling every ~30 ms and `/transcript` through one additional `turn_complete` without error events. Batch time spans dispatch to the last verified completion. Throughput divides successes by summed timed batch wall time; boot, open, warm-up and cleanup are excluded. History grows at different rates; at widths 2/4/8 the batch-latency P95 equals the maximum batch latency. Short runs cannot establish steady-state tails or memory per session.
 
 CPU is summed `process.cpuUsage()` user + system time over those batches divided by wall time. PSS pools Linux `smaps_rollup` readings every ~100 ms while all model waits were active according to IPC, not a peak. The measured process ran real Hosted Harness routes and runtime alongside the HTTP driver, polling, sampling and local JSONL/resource store fixtures. Managed store, lease and publication responses were simulated; no live control plane or real provider was involved.
 
-Unchanged S5.5d route options: initial `freeClaimSlots()` = 8 (cold opens), `freeTurnSlots()` undefined (no `maxTurns` set). Direct HTTP does not measure pull scheduling. The test did not change limits, retry rejected requests or exceed eight sessions. See [slot accounting](https://github.com/QwenLM/qwen-code/blob/607147cd423e32f588bad388e8bdaeb0f8d552b7/packages/serve/src/hosted-harness-session.ts#L577-L600) and [cold admission](https://github.com/QwenLM/qwen-code/blob/607147cd423e32f588bad388e8bdaeb0f8d552b7/packages/serve/src/hosted-harness-session/session-open.ts#L2049).
+The direct-HTTP probe used default route options: initial `freeClaimSlots()` = 8 (cold opens), `freeTurnSlots()` undefined (no `maxTurns` set). Direct HTTP does not measure pull scheduling. The test did not change limits, retry rejected requests or exceed eight sessions. See [slot accounting](https://github.com/QwenLM/qwen-code/blob/607147cd423e32f588bad388e8bdaeb0f8d552b7/packages/serve/src/hosted-harness-session.ts#L577-L600) and [cold admission](https://github.com/QwenLM/qwen-code/blob/607147cd423e32f588bad388e8bdaeb0f8d552b7/packages/serve/src/hosted-harness-session/session-open.ts#L2049).
 
 ## Local verification
 

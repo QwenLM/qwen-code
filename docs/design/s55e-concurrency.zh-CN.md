@@ -19,20 +19,20 @@
 
 **CPU 和 PSS 包含同进程夹具，不含独立的合成模型进程。**
 
-| 并发 | CPU 单核 % | CPU ms/成功回合 | 在途 PSS MiB P50/P95 | 采样数 | 模型请求体 B |
-| ---- | ---------- | --------------- | -------------------- | ------ | ------------ |
-| 1    | 26.37      | 343.16          | 225.49/228.95        | 240    | 10589–12375  |
-| 2    | 30.89      | 221.22          | 211.59/222.79        | 116    | 10589–11435  |
-| 4    | 42.31      | 160.42          | 211.63/225.03        | 59     | 10589–10965  |
-| 8    | 60.91      | 118.95          | 239.45/249.18        | 35     | 10589–10777  |
+| 并发 | CPU 单核 % | CPU ms/成功回合 | 在途 PSS MiB P50/P95 | 采样数 | 计时模型 POST 请求体 B（最小–最大） |
+| ---- | ---------- | --------------- | -------------------- | ------ | ----------------------------------- |
+| 1    | 26.37      | 343.16          | 225.49/228.95        | 240    | 10589–12375                         |
+| 2    | 30.89      | 221.22          | 211.59/222.79        | 116    | 10589–11435                         |
+| 4    | 42.31      | 160.42          | 211.63/225.03        | 59     | 10589–10965                         |
+| 8    | 60.91      | 118.95          | 239.45/249.18        | 35     | 10589–10777                         |
 
 ## 口径与限制
 
-每档新起一个 Harness，同一合成租户和工作区，顺序开会话。每档剔除一批预热（共 15 回合），随后同步发批，每个常驻会话每批一次 `ping`，每回合一次 chat POST，SSE 回复 `OK`，无工具。端到端从 `/prompt` 发起，含约每 30 ms 一次的 `/status` 轮询，至 `/transcript` 确认新增一次 `turn_complete` 且无错误事件。批次从派发到最后一个回合验证完成。成功数除以各计时批次墙钟耗时之和得到吞吐，不计启动、开会话、预热或清理。各档历史增长速度不同；2/4/8 档批次 P95 即最大值。短测不能推断稳态尾延迟或单会话内存。
+每档新起一个 Harness，同一合成租户和工作区，顺序开会话。每档剔除一批预热（共 15 回合），随后同步发批，每个常驻会话每批一次 `ping`，每回合一次 chat POST，SSE 回复 `OK`，未调用工具。端到端从 `/prompt` 发起，含约每 30 ms 一次的 `/status` 轮询，至 `/transcript` 确认新增一次 `turn_complete` 且无错误事件。批次从派发到最后一个回合验证完成。成功数除以各计时批次墙钟耗时之和得到吞吐，不计启动、开会话、预热或清理。各档历史增长速度不同；2/4/8 档的批次延迟 P95 等于最大批次延迟。短测不能推断稳态尾延迟或单会话内存。
 
 CPU 为各批次 `process.cpuUsage()` 用户态和内核态之和除以墙钟时间。在途 PSS 汇总 IPC 显示所有模型等待均活跃时、约每 100 ms 读取的 Linux `smaps_rollup` 数据，不是峰值。被测进程运行真实 Hosted Harness 路由和运行时，也运行 HTTP 驱动、轮询、采样与本地 JSONL/资源存储夹具。Managed 存储、租约及发布应答由夹具模拟，不接真实控制面或模型供应商。
 
-沿用 S5.5d 路由选项：初始 `freeClaimSlots()` 为 8（冷开），`freeTurnSlots()` 为 undefined（未设 `maxTurns`）。直接 HTTP 未测拉取调度。未调整限制、未在拒绝后重试、未测超过 8 路。参见[槽位计算](https://github.com/QwenLM/qwen-code/blob/607147cd423e32f588bad388e8bdaeb0f8d552b7/packages/serve/src/hosted-harness-session.ts#L577-L600)与[冷开准入](https://github.com/QwenLM/qwen-code/blob/607147cd423e32f588bad388e8bdaeb0f8d552b7/packages/serve/src/hosted-harness-session/session-open.ts#L2049)。
+此次直接 HTTP 探针采用默认路由选项：初始 `freeClaimSlots()` 为 8（冷开），`freeTurnSlots()` 为 undefined（未设 `maxTurns`）。直接 HTTP 未测拉取调度。未调整限制、未在拒绝后重试、未测超过 8 路。参见[槽位计算](https://github.com/QwenLM/qwen-code/blob/607147cd423e32f588bad388e8bdaeb0f8d552b7/packages/serve/src/hosted-harness-session.ts#L577-L600)与[冷开准入](https://github.com/QwenLM/qwen-code/blob/607147cd423e32f588bad388e8bdaeb0f8d552b7/packages/serve/src/hosted-harness-session/session-open.ts#L2049)。
 
 ## 本地复核
 
