@@ -40,7 +40,7 @@ on:
   # (see test_macos). A regression therefore surfaces here, one day later, on
   # `main`, and nowhere else: treat a red nightly as a blocker, not as noise.
   # Every other job here excludes `schedule` explicitly, so a nightly run is
-  # exactly two jobs.
+  # exactly those two lanes.
   schedule:
     - cron: '17 19 * * *'
   workflow_dispatch:
@@ -1716,8 +1716,8 @@ jobs:
           # Symlink aliases break tests that intentionally compare real paths.
           # The sample-file setup sits BEFORE the TMPDIR routing block (#10035)
           # because no-ak-integration-ci pins that block byte-identical across
-          # the test/test_macos_shards/test_windows legs; each DFSAMPLE line already
-          # carries the routed tmpdir, so the header only needs job/runner ids.
+          # the test/test_macos_shards/test_windows_shards legs; each DFSAMPLE line
+          # already carries the routed tmpdir, so the header only needs job/runner ids.
           DISK_SAMPLES="${RUNNER_TEMP}/disk-pressure-samples.log"
           if [ ! -s "$DISK_SAMPLES" ]; then
             echo "DISKCONTEXT $(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) runner[${RUNNER_NAME:-unknown}] run[${GITHUB_RUN_ID:-local}/${GITHUB_RUN_ATTEMPT:-1}] job[${GITHUB_JOB:-test}] cpus[$(nproc 2>/dev/null || echo unknown)]" > "$DISK_SAMPLES" 2>/dev/null || true
@@ -2769,6 +2769,18 @@ jobs:
               echo "::warning::helper tests failed once and the retry absorbed it; attempt-1 failures: $(grep -E '^not ok' "${RUNNER_TEMP}/helper-attempt1.log" | head -5 | paste -sd ';' -) — count this toward the #12772 helper-battery recurrence threshold"
           }
 
+      # The scoped-Markdown drift guards live in `pr-test-scope.test.mjs`, part
+      # of the battery above — which skips whenever `run_ci_meta_tests` is
+      # false, and a product PR adding or editing a test that reads AGENTS.md or
+      # settings.md is exactly the PR the classifier marks false. Run the suite
+      # on every full profile so an unmapped read reddens that PR instead of the
+      # merge push to main. The suite is dependency-free (node builtins plus
+      # repo modules) and costs about a second.
+      - name: 'Run test-scope drift guard'
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
+        timeout-minutes: 5
+        run: 'node --test --test-concurrency=1 .github/scripts/ci/pr-test-scope.test.mjs'
+
       # Only on a ci_meta_only change, whose build and unit-test shards skip:
       # run the scripts/tests suites that were edited or reference the changed
       # files (failing closed to all non-dist CI-meta suites if the base diff
@@ -3312,9 +3324,9 @@ jobs:
   # is most of the traffic here and most of what the macOS queue was spent
   # on.
   #
-  # Preserve the original macOS check name while running its complete suites
-  # in bounded groups. The aggregate rejects failed, skipped or cancelled
-  # groups, including when one group fails before the others finish.
+  # Preserve the original macOS and Windows check names while running their
+  # complete suites in bounded groups. The aggregates reject failed, skipped or
+  # cancelled groups, including when one group fails before the others finish.
 
   web_shell_e2e_smoke_result:
     name: 'web-shell E2E Smoke (ubuntu-latest, Node 22.x)'
@@ -3381,14 +3393,22 @@ jobs:
       matrix:
         include:
           - group: 'cli'
+            shard: '1/2'
+          - group: 'cli'
+            shard: '2/2'
+          - group: 'serve'
             shard: '1/3'
-          - group: 'cli'
+          - group: 'serve'
             shard: '2/3'
-          - group: 'cli'
+          - group: 'serve'
             shard: '3/3'
           - group: 'core'
             shard: '1/2'
           - group: 'core'
+            shard: '2/2'
+          - group: 'web-shell'
+            shard: '1/2'
+          - group: 'web-shell'
             shard: '2/2'
           - group: 'rest'
             shard: ''
@@ -3486,7 +3506,7 @@ jobs:
           ( while true; do hosttests=$(pgrep -fc '[v]itest' 2>/dev/null || true); echo "DFSAMPLE $(date -u +%H:%M:%S 2>/dev/null) tmpdir[${TMPDIR}] load[$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null)] hosttests[${hosttests:-unknown}] space[$(df -h "${TMPDIR}" 2>/dev/null | tail -1)] inodes[$(df -i "${TMPDIR}" 2>/dev/null | tail -1)] memavail[$(awk '/MemAvailable/ {print $2, $3}' /proc/meminfo 2>/dev/null)]" 2>/dev/null; sleep 10; done ) &
           SAMPLER_PID=$!
           set +e
-          node scripts/run-macos-ci-group.js "$MACOS_TEST_GROUP" "$MACOS_TEST_SHARD"
+          node scripts/run-platform-ci-group.js "$MACOS_TEST_GROUP" "$MACOS_TEST_SHARD"
           RC=$?
           set -e
           pkill -TERM -P "$SAMPLER_PID" 2>/dev/null || true
@@ -3494,13 +3514,33 @@ jobs:
           if [ "$RC" -ne 0 ]; then df -hT 2>/dev/null || df -h 2>/dev/null || true; df -i 2>/dev/null || true; grep -E 'MemTotal|MemAvailable|SwapTotal|SwapFree' /proc/meminfo 2>/dev/null || true; fi
           exit "$RC"
 
-  # Windows counterpart of test_macos_shards. Runs on hosted
-  # windows-2022 while no self-hosted ecs-win runner is provisioned; the check
-  # name stays unchanged so it matches the required-status-check context.
-  # ECS-only tuning remains gated on runner.environment so re-enabling a
-  # self-hosted Windows runner later stays a one-line runs-on change.
   test_windows:
     name: 'Test (windows-latest, Node 22.x)'
+    needs: 'test_windows_shards'
+    if: |-
+      ${{
+        always() && (
+          github.event_name == 'merge_group' ||
+          github.event_name == 'schedule' ||
+          github.event_name == 'workflow_dispatch'
+        )
+      }}
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 5
+    permissions:
+      contents: 'read'
+    steps:
+      - name: 'Require every Windows test group to pass'
+        env:
+          WINDOWS_RESULT: '${{ needs.test_windows_shards.result }}'
+        run: 'test "$WINDOWS_RESULT" = success'
+
+  # Windows counterpart of test_macos_shards, with the same groups. Runs on
+  # hosted windows-2022 while no self-hosted ecs-win runner is provisioned.
+  # ECS-only tuning remains gated on runner.environment so re-enabling a
+  # self-hosted Windows runner later stays a one-line runs-on change.
+  test_windows_shards:
+    name: 'Windows unit tests (${{ matrix.group }} ${{ matrix.shard }})'
     needs: 'classify_pr'
     if: |-
       ${{
@@ -3510,10 +3550,34 @@ jobs:
           github.event_name == 'workflow_dispatch'
         )
       }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: 'cli'
+            shard: '1/2'
+          - group: 'cli'
+            shard: '2/2'
+          - group: 'serve'
+            shard: '1/3'
+          - group: 'serve'
+            shard: '2/3'
+          - group: 'serve'
+            shard: '3/3'
+          - group: 'core'
+            shard: '1/2'
+          - group: 'core'
+            shard: '2/2'
+          - group: 'web-shell'
+            shard: '1/2'
+          - group: 'web-shell'
+            shard: '2/2'
+          - group: 'rest'
+            shard: ''
+          - group: 'scripts'
+            shard: ''
     runs-on: 'windows-2022'
-    # The unsharded workspace run was still executing Web Shell at 60 minutes
-    # in #20832, before the scripts, installer checks and Hosted process suite.
-    timeout-minutes: 120
+    timeout-minutes: 60
     permissions:
       contents: 'read'
     steps:
@@ -3625,6 +3689,8 @@ jobs:
       - name: 'Run tests and generate reports'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' }}"
         env:
+          WINDOWS_TEST_GROUP: '${{ matrix.group }}'
+          WINDOWS_TEST_SHARD: '${{ matrix.shard }}'
           NO_COLOR: true
           HOME: '${{ runner.temp }}/qwen-ci-home'
           USERPROFILE: '${{ runner.temp }}/qwen-ci-home'
@@ -3660,23 +3726,22 @@ jobs:
           ( while true; do hosttests=$(pgrep -fc '[v]itest' 2>/dev/null || true); echo "DFSAMPLE $(date -u +%H:%M:%S 2>/dev/null) tmpdir[${TMPDIR}] load[$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null)] hosttests[${hosttests:-unknown}] space[$(df -h "${TMPDIR}" 2>/dev/null | tail -1)] inodes[$(df -i "${TMPDIR}" 2>/dev/null | tail -1)] memavail[$(awk '/MemAvailable/ {print $2, $3}' /proc/meminfo 2>/dev/null)]" 2>/dev/null; sleep 10; done ) &
           SAMPLER_PID=$!
           set +e
-          npm run test:ci:workspaces
-          WORKSPACE_RC=$?
-          if [ "$WORKSPACE_RC" -ne 0 ]; then
-            echo '::warning::The Windows workspace suite has known baseline failures; its full result remains visible above.'
+          node scripts/run-platform-ci-group.js "$WINDOWS_TEST_GROUP" "$WINDOWS_TEST_SHARD"
+          RC=$?
+          if [ "$RC" -ne 0 ]; then
+            echo "::warning::The Windows ${WINDOWS_TEST_GROUP} suite has known baseline failures; its full result remains visible above."
+            RC=0
           fi
-          npm run test:scripts
-          SCRIPTS_RC=$?
-          if [ "$SCRIPTS_RC" -ne 0 ]; then
-            echo '::warning::The complete Windows script suite has known baseline failures; its full result remains visible above.'
+          # The installer tests have no baseline failures, so they do gate.
+          if [ "$WINDOWS_TEST_GROUP" = 'scripts' ]; then
+            npx vitest run scripts/tests/install-script.test.js scripts/tests/opentui-preview-install.test.js --config scripts/tests/vitest.config.ts --retry=0 --bail=1 --maxWorkers=1 --minWorkers=1 --dangerouslyIgnoreUnhandledErrors=false
+            RC=$?
           fi
-          npx vitest run scripts/tests/install-script.test.js scripts/tests/opentui-preview-install.test.js --config scripts/tests/vitest.config.ts --retry=0 --bail=1 --maxWorkers=1 --minWorkers=1 --dangerouslyIgnoreUnhandledErrors=false
-          INSTALLER_RC=$?
           set -e
           pkill -TERM -P "$SAMPLER_PID" 2>/dev/null || true
           kill "$SAMPLER_PID" 2>/dev/null || true
-          if [ "$INSTALLER_RC" -ne 0 ]; then df -hT 2>/dev/null || df -h 2>/dev/null || true; df -i 2>/dev/null || true; grep -E 'MemTotal|MemAvailable|SwapTotal|SwapFree' /proc/meminfo 2>/dev/null || true; fi
-          exit "$INSTALLER_RC"
+          if [ "$RC" -ne 0 ]; then df -hT 2>/dev/null || df -h 2>/dev/null || true; df -i 2>/dev/null || true; grep -E 'MemTotal|MemAvailable|SwapTotal|SwapFree' /proc/meminfo 2>/dev/null || true; fi
+          exit "$RC"
 
       # Unlike macOS, whose E2E legs run this file in full, no other Windows
       # lane runs the Hosted cases, so this one runs all of them and fails if
@@ -3685,7 +3750,7 @@ jobs:
       # node_modules and dist the suite cannot even collect and the red is then
       # attributed to a test file that never ran.
       - name: 'Hosted process suite'
-        if: "${{ !cancelled() && steps.install.outcome == 'success' && needs.classify_pr.outputs.skip_ci != 'true' }}"
+        if: "${{ !cancelled() && steps.install.outcome == 'success' && needs.classify_pr.outputs.skip_ci != 'true' && matrix.group == 'scripts' }}"
         timeout-minutes: 10
         run: |-
           npm run test:integration:hosted:sandbox:none -- --reporter=default --reporter=json --outputFile.json=hosted-process-suite.json

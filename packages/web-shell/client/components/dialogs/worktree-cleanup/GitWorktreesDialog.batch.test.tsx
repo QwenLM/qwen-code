@@ -68,6 +68,17 @@ async function flush() {
   });
 }
 
+function search(query: string) {
+  const input = container.querySelector('input[type="search"]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(input, query);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
 function status(path: string, overrides: Record<string, unknown> = {}) {
   return {
     v: 1 as const,
@@ -187,6 +198,131 @@ afterEach(() => {
 });
 
 describe('GitWorktreesDialog batch governance & safe cleanup', () => {
+  it('searches linked evidence, recounts and previews without deleting ahead rows', async () => {
+    setupMixedFixture();
+    listWorkspaceSessions.mockResolvedValue([
+      {
+        sessionId: 'task-17',
+        workspaceCwd: '/repo',
+        worktree: SAFE_MERGED,
+        displayName: 'Release review',
+        updatedAt: new Date().toISOString(),
+        prs: [
+          {
+            number: 234,
+            source: 'review',
+            url: 'https://github.com/org/repo/pull/234',
+            state: 'open',
+          },
+          {
+            number: 235,
+            source: 'worktree',
+            url: 'https://github.com/org/repo/pull/235',
+            state: 'merged',
+          },
+        ],
+      },
+      { sessionId: 'task-18', workspaceCwd: '/repo', worktree: SAFE_MERGED },
+    ]);
+    workspaceGitWorktreeStatus.mockImplementation(async (path: string) =>
+      status(path, { ahead: path === SAFE_ORPHAN.path ? 2 : 0 }),
+    );
+    mount();
+    await flush();
+    await flush();
+    expect(container.textContent).toContain('Batch blocked: ahead of upstream');
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        '[aria-label="Select worktree orphan-wt"]',
+      )?.disabled,
+    ).toBe(true);
+    expect(container.querySelector('input')?.placeholder).not.toContain(
+      'Agent',
+    );
+    expect(container.textContent).toContain('Sessions: Unknown');
+    for (const query of ['TASK-17', 'Release review', '#234', '/pull/234']) {
+      search(query);
+      expect(
+        container.querySelector('[data-testid="worktree-filter-all"]')
+          ?.textContent,
+      ).toBe('All1');
+      expect(
+        container.querySelector('[data-testid="git-worktree-row"]')
+          ?.textContent,
+      ).toContain('merged-wt');
+    }
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="worktree-safe-cleanup-trigger"]',
+        )!
+        .click(),
+    );
+    const panel = container.querySelector(
+      '[data-testid="worktree-batch-panel"]',
+    )!;
+    expect(panel.textContent).not.toContain('Agent:');
+    expect(panel.textContent).toContain('Sessions: 2+');
+    expect(panel.textContent).toContain('#234 (Review · Open)');
+    expect(panel.textContent).toContain('#235 (Owned · Merged)');
+    expect(panel.textContent).toContain('Session activity: just now');
+    expect(panel.textContent).toContain('Push status unknown');
+    expect(panel.textContent).not.toContain('orphan-wt');
+    expect(panel.textContent).not.toContain('protected worktree');
+    expect(workspaceGitRemoveWorktree).not.toHaveBeenCalled();
+  });
+
+  it('summarizes only visible safe worktrees when nothing is selected', async () => {
+    setupMixedFixture();
+    mount();
+    await flush();
+    await flush();
+
+    search('dirty-wt');
+    expect(container.textContent).toContain('0 selected · 0 safe');
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="worktree-safe-cleanup-trigger"]',
+    )!;
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.textContent).toContain('Safe remove (0)');
+  });
+
+  it('keeps the selection and its preview counts independent of subsequent searches', async () => {
+    setupMixedFixture();
+    mount();
+    await flush();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="Select worktree merged-wt"]',
+        )!
+        .click(),
+    );
+    search('running-wt');
+    expect(
+      container.querySelector('[data-testid="worktree-filter-safe"]')
+        ?.textContent,
+    ).toBe('Safe to remove0');
+    expect(container.textContent).toContain('1 selected · 2 safe');
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="worktree-safe-cleanup-trigger"]',
+        )!
+        .click(),
+    );
+    const preview = () =>
+      container.querySelector('[data-testid="worktree-batch-panel"]');
+    expect(preview()?.textContent).toContain('merged-wt');
+    expect(preview()?.textContent).not.toContain('orphan-wt');
+    expect(preview()?.textContent).toContain('3 protected worktrees excluded');
+    search('orphan-wt');
+    expect(preview()).not.toBeNull();
+    expect(preview()?.textContent).toContain('merged-wt');
+    expect(preview()?.textContent).toContain('3 protected worktrees excluded');
+    expect(workspaceGitRemoveWorktree).not.toHaveBeenCalled();
+  });
+
   it('displays accurate governance chip counts, filters rows, and disables checkboxes on protected worktrees', async () => {
     setupMixedFixture();
     mount('en');
@@ -200,7 +336,9 @@ describe('GitWorktreesDialog batch governance & safe cleanup', () => {
     expect(chip('all').textContent).toContain('5');
     expect(chip('safe').textContent).toContain('2');
     expect(chip('terminalPr').textContent).toContain('1');
-    expect(chip('noSession').textContent).toContain('2');
+    expect(chip('noSession').textContent).toContain('0');
+    expect(chip('blocked').textContent).toContain('3');
+    expect(chip('occupied').textContent).toContain('1');
     expect(chip('clean').textContent).toContain('4');
     expect(chip('dirty').textContent).toContain('1');
     expect(chip('stale7d').textContent).toContain('1');
@@ -321,6 +459,9 @@ describe('GitWorktreesDialog batch governance & safe cleanup', () => {
     expect(container.textContent).toContain('已合并/关闭 PR');
     expect(container.textContent).toContain('有未提交改动');
     expect(container.textContent).toContain('一键安全清理 (2)');
+    expect(container.textContent).toContain('会话: 1+');
+    expect(container.textContent).toContain('拉取请求: 未知');
+    expect(container.textContent).not.toContain(' UTC');
 
     const trigger = container.querySelector<HTMLButtonElement>(
       '[data-testid="worktree-safe-cleanup-trigger"]',
