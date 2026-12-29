@@ -859,8 +859,13 @@ export function AddWorkspaceDialog({
       const highlightOption = (index: number) => {
         setHighlight(index);
         if (browseDirectories) {
+          // A short dialog clips the list a second time. Leave room at
+          // both scroll boundaries when wrapping to the first or last row.
           suggestionListRef.current?.children[index]?.scrollIntoView?.({
-            block: 'nearest',
+            block:
+              folderFields && folderFields.clientHeight < FOLDER_LIST_HEIGHT
+                ? 'center'
+                : 'nearest',
           });
         }
       };
@@ -924,6 +929,7 @@ export function AddWorkspaceDialog({
       listOpen,
       suggestions,
       highlight,
+      folderFields,
       acceptSuggestion,
       browseDirectories,
       path,
@@ -1052,7 +1058,15 @@ export function AddWorkspaceDialog({
       // Below the normal list height (max-h-56), the selectors can hide every row.
       compact = folderFields.clientHeight < FOLDER_LIST_HEIGHT;
       const input = inputRef.current;
-      if (!compact || wasCompact || !input) return;
+      if (!compact || !input) return;
+      const selected = suggestionListRef.current?.querySelector(
+        '[aria-selected="true"]',
+      );
+      if (selected) {
+        selected.scrollIntoView?.({ block: 'center' });
+        return;
+      }
+      if (wasCompact) return;
       const active = getShadowAwareActiveElement(input);
       if (active instanceof HTMLInputElement && active !== input) return;
       showFolderPath();
@@ -1455,7 +1469,15 @@ export function AddWorkspaceDialog({
                                   event.preventDefault();
                                   acceptSuggestion(suggestion);
                                 }}
-                                onMouseMove={() => setHighlight(index)}
+                                onMouseMove={(event) => {
+                                  // Scrolling can move an option under a stationary pointer.
+                                  if (
+                                    !coarsePointer ||
+                                    event.movementX ||
+                                    event.movementY
+                                  )
+                                    setHighlight(index);
+                                }}
                               >
                                 {browseDirectories && (
                                   <FolderOpenIcon
