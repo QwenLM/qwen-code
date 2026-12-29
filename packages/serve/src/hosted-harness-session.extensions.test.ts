@@ -512,9 +512,8 @@ describe('Hosted Harness tool approvals', () => {
     await headers(supertest(original).post(`/session/${SESSION_ID}/load`))
       .send(definition)
       .expect(503);
-    // One status probe, not two: continue() reuses the broker apply() bound.
+    // No redundant extension-status probe after warm(): goes straight to prepare.
     expect(control.mock.calls.map(([operation]) => operation.kind)).toEqual([
-      'extension-status',
       'extension-prepare',
     ]);
     const replacement = await app(true);
@@ -523,7 +522,7 @@ describe('Hosted Harness tool approvals', () => {
     )
       .send({ ...definition, passiveManagedRuntimeRecovery: true })
       .expect(200);
-    expect(control).toHaveBeenCalledTimes(2);
+    expect(control).toHaveBeenCalledTimes(1);
     expect(HostedWorkspaceBroker.prototype.warm).toHaveBeenCalledOnce();
     expect(state.model).not.toHaveBeenCalled();
     const authorize = (request: supertest.Test) =>
