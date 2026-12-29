@@ -37,6 +37,10 @@ let sessionsState: {
   sessions: DaemonSessionSummary[];
   loading: boolean;
   error?: Error;
+  stale?: boolean;
+  nextCursor?: string;
+  truncated?: boolean;
+  liveMergeFailed?: boolean;
 };
 let otherWorkspaceSessions: Record<string, DaemonSessionSummary[]>;
 let tasksByParent: Map<string, DaemonSessionSubSessionTaskStatus[]>;
@@ -340,6 +344,25 @@ describe('SessionOverviewPanel SubSessions view integration', () => {
     tasks: [makeTask({ sessionId: 'child', workspaceCwd: '/ws-primary' })],
     refresh: vi.fn(),
   };
+
+  it.each([
+    ['stale', { stale: true }],
+    ['truncated', { truncated: true }],
+    ['nextCursor', { nextCursor: 'next-page' }],
+    ['liveMergeFailed', { liveMergeFailed: true }],
+  ] as const)(
+    'keeps task-only child rows guarded when the scoped catalog is incomplete (%s)',
+    async (_name, marker) => {
+      sessionsState = { sessions: [], loading: false, ...marker };
+      renderPanel('en', parent);
+      await flushAsync();
+      const title = container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-subsession-open-title="child"]',
+      )!;
+      expect(title).not.toBeNull();
+      expect(title.disabled).toBe(true);
+    },
+  );
 
   it.each(['parent', 'global'])(
     'scopes model queries in the %s overview',

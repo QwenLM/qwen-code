@@ -503,18 +503,24 @@ function SessionOverviewPanelInner({
     },
     [portalRoot],
   );
-  const { sessions, loading, error, reload, stale } = useScopedSessions(
-    workspaceCwd,
-    {
-      autoLoad: true,
-      pollIntervalMs: scopedCoveredByLiveState ? undefined : LIST_POLL_MS,
-      pageSize: SESSION_LIST_PAGE_SIZE,
-      archiveState: 'active',
-      ...(organizationEnabled
-        ? { view: 'organized' as const, group: 'all' }
-        : {}),
-    },
-  );
+  const {
+    sessions,
+    loading,
+    error,
+    reload,
+    stale,
+    nextCursor,
+    truncated,
+    liveMergeFailed,
+  } = useScopedSessions(workspaceCwd, {
+    autoLoad: true,
+    pollIntervalMs: scopedCoveredByLiveState ? undefined : LIST_POLL_MS,
+    pageSize: SESSION_LIST_PAGE_SIZE,
+    archiveState: 'active',
+    ...(organizationEnabled
+      ? { view: 'organized' as const, group: 'all' }
+      : {}),
+  });
   const shouldPollOtherWorkspace = useCallback(
     (cwd: string) => !isWorkspaceCoveredByLiveState(cwd),
     [isWorkspaceCoveredByLiveState],
@@ -3149,11 +3155,16 @@ function SessionOverviewPanelInner({
     error?.message ??
     (otherErroredCwds.length > 0 ? otherErroredCwds.join(', ') : undefined);
   const parentCatalogHasError = Boolean(error || otherErroredCwds.length > 0);
+  const scopedCatalogIncomplete =
+    loading ||
+    Boolean(error) ||
+    stale ||
+    Boolean(nextCursor) ||
+    truncated ||
+    liveMergeFailed;
   const parentCatalogUnsettledWorkspaces = [
-    ...(loading || error
-      ? scopedWorkspaceCwd
-        ? [scopedWorkspaceCwd]
-        : []
+    ...(scopedCatalogIncomplete && scopedWorkspaceCwd
+      ? [scopedWorkspaceCwd]
       : []),
     ...otherNotReadyCwds,
     ...otherErroredCwds,

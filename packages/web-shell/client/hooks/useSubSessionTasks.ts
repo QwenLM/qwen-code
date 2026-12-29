@@ -136,9 +136,10 @@ function useSubSessionTasks(
     successfulRequest !== undefined &&
     successfulRequest.owner === owner &&
     successfulRequest.sessionId === sessionId;
+  const snapshotTasks = hasTaskSnapshot ? visible : [];
   return {
-    tasks: visible,
-    currentTasks: successfulRequest === request ? visible : undefined,
+    tasks: snapshotTasks,
+    currentTasks: successfulRequest === request ? snapshotTasks : undefined,
     hasTaskSnapshot,
   };
 }

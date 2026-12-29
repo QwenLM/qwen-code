@@ -1267,7 +1267,7 @@ export function SubSessionsOverview({
                                   size="sm"
                                   variant="outline"
                                   className="h-auto max-w-full self-start py-1 whitespace-normal pointer-coarse:min-h-[44px]"
-                                  disabled={restoring}
+                                  disabled={restoring || batchBusy}
                                   aria-busy={restoring}
                                   onClick={() => onRestoreWorktree(removedCard)}
                                 >

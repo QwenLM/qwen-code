@@ -125,9 +125,11 @@ function makeProbe(
   return function Probe({
     refreshKey = 0,
     sessionId = 'parent-1',
+    onRender,
   }: {
     refreshKey?: number;
     sessionId?: string;
+    onRender?: (tasks: readonly DaemonSessionSubSessionTaskStatus[]) => void;
   }) {
     ref.current = useEnvironmentSubSessions({
       connection: {
@@ -149,6 +151,7 @@ function makeProbe(
       setEnvironmentPanelOpen: setOpen,
       persistEnvironmentPanelOpen: persistOpen,
     });
+    onRender?.(ref.current.tasks);
     return null;
   };
 }
@@ -234,10 +237,21 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
 
       current = change !== 'owner';
       const sessionId = change === 'owner' ? 'parent-1' : 'parent-2';
-      await act(async () => root!.render(<Probe sessionId={sessionId} />));
+      const renderedTasks: Array<readonly DaemonSessionSubSessionTaskStatus[]> =
+        [];
+      await act(async () =>
+        root!.render(
+          <Probe
+            sessionId={sessionId}
+            onRender={(t) => renderedTasks.push(t)}
+          />,
+        ),
+      );
       expect(harness.getTasksMock).toHaveBeenCalledTimes(2);
       expect(ref.current?.hasTaskSnapshot).toBe(false);
       expect(ref.current?.tasks).toEqual([]);
+      expect(renderedTasks.length).toBeGreaterThan(0);
+      expect(renderedTasks.every((t) => t.length === 0)).toBe(true);
     },
   );
 
