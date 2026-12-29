@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.contracts.persistence;
 
+import com.alibaba.qwen.code.runtimebroker.ManagedShellEnvironment;
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -186,8 +187,10 @@ public final class ToolPublicationContract {
         require(input.has("command") && input.get("command").isTextual()
                 && !input.get("command").textValue().isEmpty(), "Shell command is invalid");
         input.fieldNames().forEachRemaining(name -> require(
-                Set.of("command", "timeout", "description", "is_background", "directory", "managedExtension")
+                Set.of("command", "timeout", "description", "is_background", "directory", "managedExtension",
+                        ManagedShellEnvironment.FIELD)
                         .contains(name), "Shell input field is invalid"));
+        requireShellEnvironment(input);
         if (input.has("managedExtension")) {
             JsonNode context = input.get("managedExtension");
             closed(context, Set.of("harnessSessionId", "configRevision", "pin"));
@@ -216,13 +219,20 @@ public final class ToolPublicationContract {
                 && !input.get("directory").textValue().isEmpty(), "Shell directory is invalid");
     }
 
+    private static void requireShellEnvironment(JsonNode input) {
+        if (input.has(ManagedShellEnvironment.FIELD)) {
+            ManagedShellEnvironment.parse(input.get(ManagedShellEnvironment.FIELD));
+        }
+    }
+
     private static void requireMonitorInput(JsonNode input) {
         require(input.has("command") && input.get("command").isTextual()
                 && !input.get("command").textValue().isEmpty(), "Monitor command is invalid");
         input.fieldNames().forEachRemaining(name -> require(
                 Set.of("command", "description", "max_events", "idle_timeout_ms", "directory",
-                        "is_monitor")
+                        "is_monitor", ManagedShellEnvironment.FIELD)
                         .contains(name), "Monitor input field is invalid"));
+        requireShellEnvironment(input);
         require(!input.has("description") || input.get("description").isTextual(),
                 "Monitor description is invalid");
         require(!input.has("is_monitor") || input.get("is_monitor").isBoolean(),
