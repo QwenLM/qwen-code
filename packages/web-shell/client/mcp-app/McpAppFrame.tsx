@@ -11,6 +11,7 @@ import {
 } from '@modelcontextprotocol/ext-apps/app-bridge';
 import { useI18n } from '../i18n';
 import { useTheme, usePresetId, useThemePresets } from '../themeContext';
+import { isDesktopShell } from '../utils/externalOpen';
 import styles from './McpAppFrame.module.css';
 
 export interface FrameResource {
@@ -63,11 +64,21 @@ export function resolveMcpAppSandboxUrl(
       sandbox.password
     )
       return undefined;
+    // Desktop already permits the daemon origin and about:srcdoc. Never
+    // follow a sandbox redirect to an unregistered loopback listener.
+    const desktop = isDesktopShell();
+    if (
+      desktop &&
+      (sandbox.origin !== host.origin ||
+        host.hostname !== '127.0.0.1' ||
+        host.protocol !== 'http:')
+    )
+      return undefined;
     dataMode ||=
       host.protocol === 'https:' ||
       !isLoopbackHostname(host.hostname) ||
       !isLoopbackHostname(sandbox.hostname);
-    if (!dataMode) {
+    if (!desktop && !dataMode) {
       // The dedicated HTTP listener uses localhost, including for IPv6 binds.
       if (sandbox.hostname === '[::1]') sandbox.hostname = 'localhost';
       if (sandbox.origin === host.origin) {
@@ -79,7 +90,8 @@ export function resolveMcpAppSandboxUrl(
     sandbox.search = '';
     sandbox.hash = '';
     sandbox.searchParams.set('hostOrigin', host.origin);
-    if (dataMode) sandbox.searchParams.set('mode', 'data');
+    if (desktop) sandbox.searchParams.set('mode', 'desktop');
+    else if (dataMode) sandbox.searchParams.set('mode', 'data');
     return sandbox.toString();
   } catch {
     return undefined;
@@ -262,7 +274,7 @@ export function McpAppFrame({
     };
     let readyTimeout = setTimeout(() => {
       if (!accepting || signal.aborted) return;
-      if (new URL(sandboxUrl).searchParams.get('mode') !== 'data') {
+      if (!new URL(sandboxUrl).searchParams.has('mode')) {
         accepting = false;
         setDataSandbox(true);
       } else failInitialization();
@@ -276,7 +288,7 @@ export function McpAppFrame({
           mountGenerationRef.current !== generation
         )
           return;
-        if (new URL(sandboxUrl).searchParams.get('mode') !== 'data') {
+        if (!new URL(sandboxUrl).searchParams.has('mode')) {
           accepting = false;
           clearTimeout(readyTimeout);
           setDataSandbox(true);

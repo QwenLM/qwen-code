@@ -1012,7 +1012,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // bytes (+5,702) and 2,074,127 component CSS bytes (+0), third-party top
 // inputs unchanged and the forbidden-input guard passing. Re-track with the
 // same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_194_330;
+// Merging main 215e8d1e33d onto the desktop MCP App sandbox PR (daemon-origin
+// guests on about:srcdoc with the mode=desktop proxy, re-homed onto main's
+// mcp-app/McpAppFrame split) measures 2,194,534 injected JS bytes on Node
+// 26.13.0 (component CSS 2,075,293), +204 over the 2,194,330 merged-main row
+// above. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_194_534;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
