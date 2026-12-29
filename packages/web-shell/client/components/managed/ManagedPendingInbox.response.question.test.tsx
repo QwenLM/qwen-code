@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import {
   action,
   button,
@@ -159,4 +159,65 @@ it('preserves a typed free-text draft across a failed read and reopening', async
   expect(document.body.textContent).toContain('my long typed answer');
   await press('my long typed answer');
   expect(draftField()?.value).toBe('my long typed answer');
+});
+
+it('stops the draft expiry timer after a question expires', async () => {
+  const { open, listPending } = setup();
+  listPending.mockResolvedValue([
+    {
+      kind: 'question' as const,
+      sessionId: 'owner',
+      actionId: 'a',
+      functionCallId: 'ask',
+      inputRevision: 1,
+      policyRevision: 'hosted-user-question/1',
+      toolName: 'ask_user_question',
+      inboxResponseEligible: true,
+      expiresAt: action.expiresAt,
+      questions: [
+        {
+          id: 'q1',
+          prompt: 'Which color?',
+          multiple: false,
+          required: true,
+          allowText: true,
+          options: [
+            { id: 'q1o1', label: 'Red', description: 'Warm' },
+            { id: 'q1o2', label: 'Blue', description: 'Cool' },
+          ],
+        },
+      ],
+    },
+  ]);
+  vi.useFakeTimers({ now: Date.now() });
+  await open();
+  await press('Other answer');
+  const input = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+    'textarea, input[aria-label="Other answer"]',
+  )!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      input instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype,
+      'value',
+    )?.set?.call(input, 'draft text');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const set = vi.spyOn(globalThis, 'setTimeout');
+  try {
+    await act(async () => {
+      vi.advanceTimersByTime(action.expiresAt - Date.now() + 10);
+    });
+    expect(document.body.textContent).toContain(
+      'The request you opened is unavailable.',
+    );
+    const afterExpiry = set.mock.calls.length;
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(set.mock.calls.length).toBe(afterExpiry);
+  } finally {
+    set.mockRestore();
+  }
 });
