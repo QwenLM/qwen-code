@@ -697,13 +697,20 @@ export function InboxScheduler({
         setPage(cases);
       if (selected && selection !== null) {
         if (snapshot.settings.workspaceIds.includes(selected.workspaceId)) {
-          let next: DaemonInboxCaseDetail;
+          let next: DaemonInboxCaseDetail | undefined;
           try {
             next = await client.getInboxCase(selected.id, signal);
           } catch (error) {
-            throw tagLoadError(error, 'detail');
+            if (signal.aborted) throw error;
+            if (activeSelectionRef.current === selection) {
+              throw tagLoadError(error, 'detail');
+            }
           }
-          if (!signal.aborted && activeSelectionRef.current === selection) {
+          if (
+            next &&
+            !signal.aborted &&
+            activeSelectionRef.current === selection
+          ) {
             syncInboxDecisionCase(client, next.case);
             setStaleDetail(false);
             setDetail(next);

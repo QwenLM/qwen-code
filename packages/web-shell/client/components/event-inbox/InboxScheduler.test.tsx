@@ -839,6 +839,75 @@ describe('InboxScheduler', () => {
     expect(screen.queryByTestId('event-inbox-scheduler-list-retry')).toBeNull();
   });
 
+  it('clears a detail error when the case is reloaded successfully', async () => {
+    const item = makeCase();
+    const detail: Sdk.DaemonInboxCaseDetail = { case: item, history: [] };
+    const { client, getInboxCase, updateInboxAgentSettings } = makeClient(
+      [item],
+      { [item.id]: detail },
+    );
+    updateInboxAgentSettings.mockResolvedValueOnce({
+      ...view,
+      revision: 2,
+      settings: { ...settings, mode: 'assist' },
+    });
+    renderScheduler(client);
+    await openCase('PR maintenance');
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    getInboxCase.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(button('Save settings'));
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByTestId('event-inbox-scheduler-list-retry')).toBeTruthy();
+    await openCase('PR maintenance');
+    await waitFor(() =>
+      expect(
+        screen.queryByText(
+          'Request failed. Refresh to check the current state.',
+        ),
+      ).toBeNull(),
+    );
+    expect(screen.queryByTestId('event-inbox-scheduler-list-retry')).toBeNull();
+  });
+
+  it('ignores a late detail failure after closing the case with Back', async () => {
+    const item = makeCase();
+    const detail: Sdk.DaemonInboxCaseDetail = { case: item, history: [] };
+    const { client, getInboxCase, updateInboxAgentSettings } = makeClient(
+      [item],
+      { [item.id]: detail },
+    );
+    updateInboxAgentSettings.mockResolvedValueOnce({
+      ...view,
+      revision: 2,
+      settings: { ...settings, mode: 'assist' },
+    });
+    renderScheduler(client);
+    await openCase('PR maintenance');
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    const pending = deferred<Sdk.DaemonInboxCaseDetail>();
+    getInboxCase.mockReturnValueOnce(pending.promise);
+    fireEvent.click(button('Save settings'));
+    await waitFor(() => expect(getInboxCase).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /^back$/i })).toBeNull(),
+    );
+    await act(async () => {
+      pending.reject(new Error('offline'));
+    });
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    expect(
+      screen.queryByText('Request failed. Refresh to check the current state.'),
+    ).toBeNull();
+    expect(screen.queryByTestId('event-inbox-scheduler-list-retry')).toBeNull();
+  });
+
   it('keeps an independent status error when closing the detail', async () => {
     const item = makeCase();
     const detail: Sdk.DaemonInboxCaseDetail = { case: item, history: [] };
