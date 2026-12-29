@@ -6,6 +6,7 @@
  */
 
 import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { createRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../../i18n';
 import { RemoteComputeNodesCard } from './RemoteComputeNodesCard';
@@ -303,6 +304,109 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     },
   });
 
+  const storageHost = (nodeId: string, storage: unknown) => {
+    const node = fleetHost(nodeId, 30_000);
+    Object.assign(node.fleet.report.resources, { storage });
+    return node;
+  };
+
+  it('separates Docker host capacity from writable layer peaks without aggregating storage', async () => {
+    const node = storageHost('a', {
+      mode: 'hard',
+      quota: 'configured',
+      risk: 'reserve',
+      driver: 'overlay2',
+      filesystem: 'xfs',
+      freeBytes: 2 ** 33,
+      freeInodes: 0,
+      peakBytes: 0,
+      bytes: 2 ** 30,
+      inodes: 200,
+    });
+    const container = await renderCard(
+      async () => jsonResponse({ nodes: [node] }),
+      true,
+    );
+    expect(
+      screen.getByText('Docker · overlay2 / xfs · Low host reserve'),
+    ).toBeTruthy();
+    expect(
+      screen.getByText('Docker host free: 8.0 GiB · 0 inodes'),
+    ).toBeTruthy();
+    expect(
+      screen.getByText('Writable layer peak: 0 KiB · — inodes'),
+    ).toBeTruthy();
+    expect(container.textContent).toContain(
+      'Hard quota requested 1.0 GiB · Soft budget: 200 inodes · Docker quota configured (enforcement untested)',
+    );
+  });
+
+  it('localizes storage mode, evidence and risk for observed and soft budgets', async () => {
+    const nodes = [
+      storageHost('a', { mode: 'observe', quota: 'unknown', risk: 'unknown' }),
+      storageHost('c', {
+        mode: 'soft',
+        bytes: 1024,
+        quota: 'unknown',
+        risk: 'sampling',
+      }),
+      storageHost('b', {
+        mode: 'soft',
+        bytes: 300,
+        quota: 'unsupported',
+        risk: 'budget',
+        peakInodes: 31,
+      }),
+    ];
+    render(
+      <I18nProvider language="zh-CN">
+        <RemoteComputeNodesCard
+          fleetOnly
+          request={async () => jsonResponse({ nodes })}
+        />
+      </I18nProvider>,
+    );
+    await screen.findByText('仅观测 · 配额未知');
+    expect(screen.getByText('软预算 300 B · 不支持配额')).toBeTruthy();
+    expect(screen.getByText(/超出预算/)).toBeTruthy();
+    expect(screen.getByText(/存储采样失败，已停止补位/)).toBeTruthy();
+    expect(screen.getByText('可写层峰值：— · 31 个 inode')).toBeTruthy();
+  });
+
+  it('discards malformed storage independently of runner reports', async () => {
+    const bad = [
+      { mode: 'other' },
+      { quota: 'configured' },
+      { risk: {} },
+      { driver: 'a'.repeat(33) },
+      { filesystem: '/path' },
+      { freeBytes: -1 },
+      { peakInodes: 1.5 },
+      { peakBytes: 2 ** 53 },
+      { bytes: 1 },
+      { mode: 'hard' },
+      { mode: 'soft', bytes: 0 },
+      { mode: 'hard', bytes: 1, inodes: 0 },
+    ];
+    const nodes = bad.map((fields, index) =>
+      storageHost(String(index), {
+        mode: 'observe',
+        quota: 'unknown',
+        risk: 'none',
+        ...fields,
+      }),
+    );
+    nodes.push(storageHost('null', null));
+    const container = await renderCard(
+      async () => jsonResponse({ nodes }),
+      true,
+    );
+    expect(container.textContent).toContain(
+      `Current reports: ${nodes.length}/${nodes.length}`,
+    );
+    expect(container.textContent).not.toContain('Docker');
+  });
+
   it('stops background polling when paused by its parent and resumes on request', async () => {
     const request = vi.fn(async () =>
       jsonResponse({ nodes: [fleetHost('a', 30_000)] }),
@@ -363,11 +467,11 @@ describe('RemoteComputeNodesCard runner hosts', () => {
           </I18nProvider>,
         );
       });
-      expect(screen.getByText(/Current reports: 1\/1/)).toBeTruthy();
+      expect(screen.getByText(/CPU usage: 50%/)).toBeTruthy();
       mode = 'unsupported';
       await act(() => vi.advanceTimersByTimeAsync(10_000));
       expect(request).toHaveBeenCalledTimes(2);
-      expect(screen.getByText(/Current reports: 1\/1/)).toBeTruthy();
+      expect(screen.getByText(/CPU usage: 50%/)).toBeTruthy();
       expect(screen.getByRole('alert').textContent).toContain(
         'Failed to load remote compute nodes',
       );
@@ -375,17 +479,36 @@ describe('RemoteComputeNodesCard runner hosts', () => {
       mode = 'malformed';
       await act(() => vi.advanceTimersByTimeAsync(10_000));
       expect(request).toHaveBeenCalledTimes(3);
-      expect(screen.getByText(/Current reports: 1\/1/)).toBeTruthy();
+      expect(screen.getByText(/CPU usage: 50%/)).toBeTruthy();
       mode = 'ok';
       await act(() => vi.advanceTimersByTimeAsync(10_000));
       expect(request).toHaveBeenCalledTimes(4);
       expect(screen.queryByRole('alert')).toBeNull();
-      expect(screen.getByText(/Current reports: 1\/1/)).toBeTruthy();
+      expect(screen.getByText(/CPU usage: 50%/)).toBeTruthy();
     } finally {
       cleanup();
       hidden.mockRestore();
       vi.useRealTimers();
     }
+  });
+
+  it('renders one-host metrics once and forwards ref to a real element', async () => {
+    const ref = createRef<HTMLDivElement>();
+    render(
+      <I18nProvider language="en">
+        <RemoteComputeNodesCard
+          ref={ref}
+          request={async () =>
+            jsonResponse({ nodes: [fleetHost('a', 30_000)] })
+          }
+          fleetOnly
+        />
+      </I18nProvider>,
+    );
+    await screen.findByRole('button', { name: 'Refresh nodes' });
+    expect(screen.getAllByText(/CPU usage:/)).toHaveLength(1);
+    expect(ref.current).toBeInstanceOf(HTMLDivElement);
+    expect(ref.current?.getAttribute('data-remote-compute-nodes')).toBe('true');
   });
 
   it('anchors a node action report to its own response time without extending siblings', async () => {

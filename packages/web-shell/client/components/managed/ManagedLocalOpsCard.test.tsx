@@ -666,6 +666,26 @@ describe('ManagedLocalOpsCard', () => {
     expect(new Headers(init?.headers).get('Authorization')).toBe(
       'Bearer test-token',
     );
+    fetchSpy.mockResolvedValueOnce(Response.json({ items: [] }));
+    const resources = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Runtime resources',
+    );
+    await act(async () => resources!.click());
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    const [resourcesUrl, resourcesInit] = fetchSpy.mock.calls[1];
+    expect(String(resourcesUrl)).toMatch(/\/managed\/local\/resources$/);
+    expect(new Headers(resourcesInit?.headers).get('Authorization')).toBe(
+      'Bearer test-token',
+    );
+    expect(container.textContent).toContain('No runtime resources yet');
+    const panel = container.querySelector('[data-managed-local-ops]');
+    expect(panel?.getAttribute('data-view')).toBe('resources');
+    expect(resources!.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('[data-resources-open] input')).toBeNull();
+    await act(async () => resources!.click());
+    expect(panel?.hasAttribute('data-view')).toBe(false);
+    expect(resources!.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-resources-open]')).toBeNull();
     expect(container.textContent).toContain('Pair this machine');
     expect(container.textContent).toContain('987654');
     expect(container.textContent).toContain(
@@ -914,5 +934,54 @@ describe('ManagedLocalOpsCard', () => {
       ),
     ).toBeNull();
     expect(container.textContent).toContain('Steady');
+  });
+
+  it('keeps standalone fleet polling after the ops status becomes unavailable', async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    let statusCalls = 0;
+    let nodeCalls = 0;
+    const request = vi.fn(async (path: string) =>
+      path === '/managed/local/ops/status'
+        ? ++statusCalls > 1
+          ? new Response(null, { status: 404 })
+          : new Response(JSON.stringify(makeStatus()), { status: 200 })
+        : path === '/v1/personal-workers/nodes'
+          ? (nodeCalls++,
+            new Response(
+              JSON.stringify({
+                nodes: [{ nodeId: 'a', fleet: { enabled: true } }],
+              }),
+              { status: 200 },
+            ))
+          : new Response(null, { status: 404 }),
+    );
+    const click = (selector: string) =>
+      container.querySelector<HTMLButtonElement>(selector)!.click();
+    try {
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <ManagedLocalOpsCard request={request} standalone />
+          </I18nProvider>,
+        );
+      });
+      await act(async () => click('[data-managed-local-pause-toggle="true"]'));
+      await act(async () => click('[data-managed-local-ops-refresh="true"]'));
+      expect(
+        container.querySelector('[data-managed-local-ops="true"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-remote-compute-nodes="true"]'),
+      ).not.toBeNull();
+      const callsAfterUnavailable = nodeCalls;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(nodeCalls).toBeGreaterThan(callsAfterUnavailable);
+    } finally {
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

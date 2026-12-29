@@ -2,6 +2,10 @@ import type { RequestPermissionResponse } from '@agentclientprotocol/sdk';
 import type { ChannelAgentBridge } from './ChannelAgentBridge.js';
 import type { ChannelBase, ChannelBaseOptions } from './ChannelBase.js';
 import type { ChannelWebhookConfig } from './ChannelWebhookTask.js';
+import type {
+  ChannelAttendance,
+  ChannelInputSource,
+} from './channel-message-attendance.js';
 import type { ManagedChannelControlPlane } from './managed-channel.js';
 
 /** @deprecated Use PrivatePolicy. */
@@ -119,6 +123,7 @@ export interface Envelope {
   channelName: string;
   senderId: string;
   senderName: string;
+  inputSource?: ChannelInputSource;
   /**
    * Adapter-supplied marker identifying an automated sender (e.g. a peer bot
    * in a bot-to-bot conversation), rendered as `[tag] ` in front of the
@@ -156,6 +161,8 @@ export interface Envelope {
   threadId?: string;
   /** Platform-specific message ID for response correlation. */
   messageId?: string;
+  /** Stable source event ID when the platform message ID identifies a delivery. */
+  attendanceEventId?: string;
   isGroup: boolean;
   isMentioned: boolean;
   /**
@@ -314,6 +321,7 @@ export interface ChannelBoundSessions {
     sessionId: string,
     prompt: string,
     idempotencyKey?: string,
+    attendance?: ChannelAttendance,
   ): Promise<void>;
   /**
    * The set of GitHub comment identifiers the session has itself posted,
@@ -436,6 +444,10 @@ export interface ChannelOutputSegmentContext {
   messageId?: string;
   partial?: boolean;
 }
+
+export type ChannelResponseOutcome =
+  | { type: 'completed' }
+  | { type: 'failed'; error: Error };
 
 export type ChannelOutputSegmentEndReason =
   | 'response_boundary'

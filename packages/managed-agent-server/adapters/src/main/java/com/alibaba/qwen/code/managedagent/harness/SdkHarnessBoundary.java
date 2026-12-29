@@ -99,6 +99,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsHostModelCatalog() {
+        return call(delegate::supportsHostModelCatalog);
+    }
+
+    @Override
     public boolean supportsModelConfiguration() {
         return call(delegate::supportsModelConfiguration);
     }
@@ -111,6 +116,16 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public boolean supportsUserMessageQueue() {
         return call(delegate::supportsUserMessageQueue);
+    }
+
+    @Override
+    public boolean supportsUserMessageSendNow() {
+        return call(delegate::supportsUserMessageSendNow);
+    }
+
+    @Override
+    public boolean sendUserMessagesNow(String tenantId, String sessionId) {
+        return call(() -> delegate.sendUserMessagesNow(tenantId, sessionId));
     }
 
     @Override

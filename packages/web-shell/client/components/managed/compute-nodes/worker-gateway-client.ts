@@ -41,6 +41,27 @@ const cleanupIssues = [
 ] as const;
 export type CleanupIssue = (typeof cleanupIssues)[number];
 
+export interface FleetStorage {
+  mode: 'observe' | 'soft' | 'hard';
+  quota: 'unknown' | 'unsupported' | 'configured';
+  risk:
+    | 'none'
+    | 'reserve'
+    | 'budget'
+    | 'quota'
+    | 'cleanup'
+    | 'sampling'
+    | 'unknown';
+  driver?: string;
+  filesystem?: string;
+  freeBytes?: number;
+  freeInodes?: number;
+  peakBytes?: number;
+  peakInodes?: number;
+  bytes?: number;
+  inodes?: number;
+}
+
 export interface WorkerGatewayNode {
   readonly fleet?: {
     enabled: boolean;
@@ -48,6 +69,7 @@ export interface WorkerGatewayNode {
     remainingMs?: number;
     report?: {
       resources: {
+        storage?: FleetStorage;
         cpuUsagePercent?: number;
         availableMemoryBytes?: number;
         usedMemoryBytes?: number;
@@ -462,6 +484,48 @@ function optionalNumber(value: unknown): number | null | undefined {
   return undefined;
 }
 
+function validStorage(storage: FleetStorage): boolean {
+  const {
+    mode,
+    quota,
+    risk,
+    driver,
+    filesystem,
+    freeBytes,
+    freeInodes,
+    peakBytes,
+    peakInodes,
+    bytes,
+    inodes,
+  } = storage;
+  const positive = (n?: number) =>
+    n !== undefined && Number.isSafeInteger(n) && n > 0;
+  return (
+    ['observe', 'soft', 'hard'].includes(mode) &&
+    ['unknown', 'unsupported', 'configured'].includes(quota) &&
+    (quota !== 'configured' || mode === 'hard') &&
+    [
+      'none',
+      'reserve',
+      'budget',
+      'quota',
+      'cleanup',
+      'sampling',
+      'unknown',
+    ].includes(risk) &&
+    [driver, filesystem].every(
+      (s) =>
+        s === undefined || (typeof s === 'string' && /^[\w.-]{1,32}$/.test(s)),
+    ) &&
+    [freeBytes, freeInodes, peakBytes, peakInodes].every(
+      (n) => n === undefined || (Number.isSafeInteger(n) && n >= 0),
+    ) &&
+    (mode === 'observe'
+      ? bytes === undefined && inodes === undefined
+      : positive(bytes) && (inodes === undefined || positive(inodes)))
+  );
+}
+
 export function isSafeJobText(value: unknown): value is string {
   return (
     typeof value === 'string' &&
@@ -501,6 +565,11 @@ function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
     (!Number.isFinite(remainingMs) || remainingMs <= 0 || remainingMs > 30_000)
   )
     return { enabled: fleet.enabled };
+  if (
+    resources.storage !== undefined &&
+    (!resources.storage || !validStorage(resources.storage))
+  )
+    delete resources.storage;
   const {
     slotUsage: usage,
     slots,

@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -135,7 +141,9 @@ for (const status of [401, 403, 404, 422, 429])
     assert.equal(record.deferred, undefined);
     assert.deepEqual(manager.cleanupStatus(), {
       pendingCleanup: 1,
-      cleanupIssue: status < 410 ? 'access' : 'remote',
+      ...(status !== 429 && {
+        cleanupIssue: status < 410 ? 'access' : 'remote',
+      }),
     });
     if (status === 404) {
       f.setListStatus(404);
@@ -160,6 +168,151 @@ exit 1\n`,
       error.runnerBusy && !JSON.stringify(error).includes('private-name'),
   );
 });
+
+for (const risk of ['budget', 'sampling'])
+  test(
+    `storage ${risk} drains before 422 and survives restart, quota cooldown and uncertain release`,
+    { timeout: 5000 },
+    async (t) => {
+      t.mock.timers.enable({ apis: ['Date'], now: 1000000 });
+      const f = await managerFixture(t);
+      f.config.storage = { mode: 'soft', bytes: 1024 };
+      f.config.observeJobs = true;
+      const path = join(f.config.stateDir, 'slot-1.json');
+      const storage = {};
+      let limited = false;
+      const deps = {
+        storage,
+        observeSlots: true,
+        statfs: async () => ({ bavail: 100, bsize: 4096 }),
+        sleep: () => new Promise((resolve) => setImmediate(resolve)),
+        async command(program, args, options) {
+          if (args[0] === 'info') return '"/fixture"\n"overlay2"\n[]';
+          if (args[0] === 'wait')
+            return new Promise((resolve) =>
+              options.signal.addEventListener('abort', () => resolve('0')),
+            );
+          if (args.includes('--size')) {
+            f.setRunner({
+              ...f.runnerList()[0],
+              status: 'offline',
+              busy: true,
+            });
+            if (risk === 'sampling') throw new Error('probe failed');
+            return '1025\nnull';
+          }
+          if (limited && program === 'gh') {
+            limited = false;
+            throw Object.assign(new Error('limited'), {
+              status: 429,
+              retry: 30,
+            });
+          }
+          return f.command(program, args, options);
+        },
+      };
+      f.setRejectFirstDelete(422);
+      const manager = createManager(f.config, deps);
+      await manager.start();
+      assert.equal(storage.blocked, risk);
+      assert.equal(manager.slotUsage().draining, 1);
+      assert.deepEqual(manager.cleanupStatus(), { pendingCleanup: 1 });
+      const record = JSON.parse(await readFile(path, 'utf8'));
+      assert.equal(record.deferred.retryAt, 1010000);
+      assert.deepEqual(f.networkIds(), []);
+      const rm = f.calls.findIndex((c) => c.args[0] === 'rm');
+      const net = f.calls.findIndex(
+        (c) => c.args[0] === 'network' && c.args[1] === 'rm',
+      );
+      const del = f.calls.findIndex((c) => c.args.includes('DELETE'));
+      assert.ok(rm >= 0 && rm < net && net < del);
+      const runner = f.runnerList()[0];
+      const shutdown = new AbortController();
+      const reports = [];
+      limited = true;
+      await runFleet(
+        f.config,
+        {
+          version: 1,
+          nodeId: 'local',
+          serverUrl: 'https://example.invalid',
+          deviceToken: 'fake',
+        },
+        shutdown.signal,
+        {
+          makeManager: (config, shared) =>
+            createManager(config, { ...deps, ...shared, storage }),
+          async request(_, options) {
+            reports.push(JSON.parse(options.body));
+            return Response.json({ enabled: true });
+          },
+          async wait() {
+            switch (reports.length) {
+              case 1:
+                t.mock.timers.tick(10000);
+                break;
+              case 2:
+                t.mock.timers.tick(29999);
+                break;
+              case 3:
+                t.mock.timers.tick(1);
+                f.setRunner({ ...runner, id: 2, busy: false });
+                break;
+              case 4:
+                f.setRunner({ ...runner, status: undefined, busy: false });
+                break;
+              case 5:
+                f.setRunner({ ...runner, busy: undefined });
+                break;
+              case 6:
+                f.setRunner({ ...runner, busy: false });
+                break;
+              default:
+                shutdown.abort();
+            }
+          },
+        },
+      );
+      assert.deepEqual(
+        reports.map((r) => r.runner.state),
+        [...Array(6).fill('draining'), 'stopped'],
+      );
+      assert.deepEqual(
+        reports.map((r) => r.resources.budget?.cleanupIssue),
+        [
+          undefined,
+          undefined,
+          undefined,
+          'identity',
+          'remote',
+          'remote',
+          undefined,
+        ],
+      );
+      assert.deepEqual(
+        reports.slice(0, 3).map((r) => r.resources.budget.cooldownMs),
+        [undefined, 30000, 1],
+      );
+      for (const report of reports.slice(0, 3)) {
+        assert.equal(report.resources.storage.risk, risk);
+        assert.equal(report.resources.budget.pendingCleanup, 1);
+        assert.equal(report.resources.budget.cleanupFailed, undefined);
+      }
+      assert.equal(reports.at(-1).resources.storage.risk, risk);
+      assert.deepEqual(
+        f.calls
+          .filter((c) => c.program === 'gh' && c.args.includes('-X'))
+          .map((c) => c.args.find((arg) => arg.startsWith('/repos/'))),
+        [
+          '/repos/owner/repo/actions/runners/generate-jitconfig',
+          '/repos/owner/repo/actions/runners/1',
+          '/repos/owner/repo/actions/runners/1',
+        ],
+      );
+      assert.deepEqual(f.runnerList(), []);
+      await assert.rejects(readFile(path), { code: 'ENOENT' });
+    },
+  );
 
 test('fleet stays draining through settlement and failed local removal', async (t) => {
   const { f, record } = await setup(t);

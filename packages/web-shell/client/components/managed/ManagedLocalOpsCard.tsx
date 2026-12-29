@@ -38,6 +38,7 @@ import {
 } from './managed-local-ops-diagnostics';
 import { ManagedLocalWorkerCard } from './ManagedLocalWorkerCard';
 import { RemoteComputeNodesCard } from './compute-nodes/RemoteComputeNodesCard';
+import { LocalRuntimeResources } from './LocalRuntimeResources';
 import styles from './ManagedLocalOpsCard.module.css';
 
 export type {
@@ -130,7 +131,7 @@ function ManagedLocalOpsDaemonCard({
     () =>
       createDaemonRestRequest(
         workspace.baseUrl,
-        workspace.token || getDaemonToken(),
+        workspace.token || getDaemonToken(workspace.baseUrl),
         daemonClient,
       ),
     [workspace.baseUrl, workspace.token, daemonClient],
@@ -181,6 +182,7 @@ function ManagedLocalOpsCardBody({
   } = activeController;
 
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [resourcesOpen, setResourcesOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [logSource, setLogSource] = useState<ManagedLocalLogSource>('server');
   const [logPayload, setLogPayload] =
@@ -316,14 +318,15 @@ function ManagedLocalOpsCardBody({
     return () => window.clearInterval(timer);
   }, [liveTakeoverActive]);
 
-  const fleet = standalone ? (
-    <RemoteComputeNodesCard
-      request={requester}
-      fleetOnly
-      refreshKey={fleetRefreshKey}
-      pollingPaused={paused}
-    />
-  ) : null;
+  const fleet =
+    standalone && (status !== null || unavailable || error !== null) ? (
+      <RemoteComputeNodesCard
+        request={requester}
+        fleetOnly
+        refreshKey={fleetRefreshKey}
+        pollingPaused={!unavailable && paused}
+      />
+    ) : null;
   if (unavailable) return fleet;
 
   const formatProcess = (
@@ -402,6 +405,7 @@ function ManagedLocalOpsCardBody({
     <section
       className={styles.panel}
       data-managed-local-ops="true"
+      data-view={status && resourcesOpen ? 'resources' : undefined}
       data-daemon-section="managed-local"
       aria-label={t('managedLocalOps.title')}
     >
@@ -529,6 +533,11 @@ function ManagedLocalOpsCardBody({
 
       {status && (
         <>
+          <LocalRuntimeResources
+            request={requester}
+            open={resourcesOpen}
+            onOpenChange={setResourcesOpen}
+          />
           <ManagedLocalWorkerCard request={requester} />
           {liveTakeoverActive && (
             <div

@@ -24,6 +24,11 @@ import {
 } from './managed-agent-provider';
 import { getManagedClientId } from './managed-session-storage';
 import {
+  currentResponseSequence,
+  filterPendingResponses,
+  recordExpiredDecisions,
+} from './managed-response-guard';
+import {
   isTerminalTaskStatus,
   normalizeTaskStatus,
 } from '../../tasks-core/task-status';
@@ -1155,6 +1160,7 @@ export async function fetchManagedFleetSnapshot(
 
   // Pending approvals/questions are cheap and safety-critical, so they are
   // fetched for every active session. Tasks and activity stay capped per refresh.
+  const responseAtStart = currentResponseSequence();
   const actionsBySessionId = new Map<string, ManagedAgentPendingAction[]>();
   const tasksBySessionId = new Map<string, ManagedTaskPage>();
   const activityBySessionId = new Map<
@@ -1180,6 +1186,27 @@ export async function fetchManagedFleetSnapshot(
       session.capabilities.actions === true,
   );
   const actionsApi = provider.actions;
+  function acceptTarget(
+    sessionId: string,
+    includeChildren: boolean | undefined,
+    actions: ManagedAgentPendingAction[] | undefined,
+  ) {
+    throwIfAborted(signal);
+    try {
+      if (!Array.isArray(actions)) {
+        actionsWarned = true;
+        return;
+      }
+      recordExpiredDecisions(
+        provider,
+        actions,
+        includeChildren ? undefined : sessionId,
+      );
+      actionsBySessionId.set(sessionId, actions);
+    } catch {
+      actionsWarned = true;
+    }
+  }
   if (actionsApi && actionSessions.length > 0) {
     const groups: ManagedAgentSessionSummary[][] = [];
     let batch: ManagedAgentSessionSummary[] = [];
@@ -1212,15 +1239,14 @@ export async function fetchManagedFleetSnapshot(
             clientId,
             signal,
           });
-          for (const { sessionId } of targets) {
-            const actions = results.get(sessionId);
-            if (actions) actionsBySessionId.set(sessionId, actions);
-            else actionsWarned = true;
+          for (const { sessionId, includeChildren } of targets) {
+            acceptTarget(sessionId, includeChildren, results.get(sessionId));
           }
         } else {
           const { sessionId, ...scope } = targets[0]!;
-          actionsBySessionId.set(
+          acceptTarget(
             sessionId,
+            scope.includeChildren,
             await actionsApi.listPending(sessionId, {
               clientId,
               ...scope,
@@ -1298,7 +1324,11 @@ export async function fetchManagedFleetSnapshot(
       normalized = normalizeManagedPendingActions(
         session,
         workspaceLabelFor(session),
-        actionsBySessionId.get(session.sessionId) ?? [],
+        filterPendingResponses(
+          provider,
+          actionsBySessionId.get(session.sessionId) ?? [],
+          responseAtStart,
+        ),
         nowMs,
       );
     } catch {

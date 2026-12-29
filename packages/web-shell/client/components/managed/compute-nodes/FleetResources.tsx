@@ -14,6 +14,12 @@ import {
   type WorkerGatewayNode,
 } from './worker-gateway-client';
 
+function storageBytes(value?: number) {
+  return value && value < 1024
+    ? `${value} B`
+    : (formatCapacityBytes(value) ?? '—');
+}
+
 export function FleetActivity({
   fleet,
   deadline,
@@ -25,7 +31,7 @@ export function FleetActivity({
   const [, tick] = useState(0);
   const { budget, busyRunners, slotUsage, slots } = fleet.report!.resources;
   const age = Math.max(
-    30_000 - (fleet.remainingMs ?? 0),
+    30_000 - (fleet.remainingMs ?? 30_000),
     30_000 + Date.now() - deadline,
   );
   const active = (ms?: number): ms is number =>
@@ -171,6 +177,7 @@ export function FleetResources({
     rows.reduce((total, row) => total + get(row), 0);
   const bytes = (get: (row: (typeof rows)[number]) => number | undefined) =>
     formatCapacityBytes(sum((row) => get(row) ?? NaN)) ?? '—';
+  const storage = !summary && rows.length === 1 ? rows[0]?.storage : undefined;
   const cores = sum((row) => row.cpuCount);
   const cpu = sum((row) => row.cpuCount * (row.cpuUsagePercent ?? NaN)) / cores;
   const complete = rows.every((row) => row.slotUsage);
@@ -210,6 +217,34 @@ export function FleetResources({
               count('draining'),
             )}
           </p>
+          {storage && (
+            <>
+              <p className="font-medium text-foreground">
+                Docker · {storage.driver ?? '—'} / {storage.filesystem ?? '—'} ·{' '}
+                {copy.storageRisk[storage.risk]}
+              </p>
+              <p>
+                {copy.dockerFree(
+                  storageBytes(storage.freeBytes),
+                  storage.freeInodes ?? '—',
+                )}
+              </p>
+              <p>
+                {copy.layerPeak(
+                  storageBytes(storage.peakBytes),
+                  storage.peakInodes ?? '—',
+                )}
+              </p>
+              <p>
+                {copy.storageMode[storage.mode]}
+                {storage.bytes !== undefined &&
+                  ` ${storageBytes(storage.bytes)}`}
+                {storage.inodes !== undefined &&
+                  ` · ${copy.softInodes(storage.inodes)}`}{' '}
+                · {copy.storageQuota[storage.quota]}
+              </p>
+            </>
+          )}
           {summary && <p>{copy.idleHint}</p>}
         </>
       )}

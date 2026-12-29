@@ -71,9 +71,10 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
   let gateway = await open();
   try {
     const owner = actorHeaders('tenant', 'alice', 'management');
+    const ownerB = actorHeaders('tenant-b', 'bob', 'management');
     const base = () => gateway.publicUrl + '/v1/personal-workers';
-    const enroll = async () => {
-      const issued = await postJson(base() + '/enrollment-tokens', {}, owner);
+    const enroll = async (headers = owner) => {
+      const issued = await postJson(base() + '/enrollment-tokens', {}, headers);
       const { json, status } = await postJson(
         gateway.publicUrl + '/v1/worker/v1/enroll',
         { enrollmentToken: issued.json['enrollmentToken'] },
@@ -82,12 +83,13 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       const url = () => `${base()}/nodes/${json['nodeId']}`;
       return {
         url,
+        token: json['deviceToken'] as string,
         report: (body: unknown) =>
           postJson(gateway.publicUrl + '/v1/worker/v1/runner-report', body, {
             Authorization: `Bearer ${json['deviceToken']}`,
           }),
         read: async () =>
-          (await fetch(url(), { headers: owner })).json() as Promise<{
+          (await fetch(url(), { headers })).json() as Promise<{
             fleet?: { revision: string; remainingMs?: number };
           }>,
       };
@@ -113,6 +115,35 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       (await postJson(gateway.publicUrl + '/v1/worker/v1/runner-report', body))
         .status,
     ).toBe(401);
+    for (const raw of ['{', 'x'.repeat(8193)]) {
+      const response = await fetch(
+        gateway.publicUrl + '/v1/worker/v1/runner-report',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: raw,
+        },
+      );
+      expect(response.status).toBe(401);
+      expect(
+        ((await response.json()) as { error: { code: string } }).error.code,
+      ).toBe('worker_token_invalid');
+    }
+    const tooLarge = await fetch(
+      gateway.publicUrl + '/v1/worker/v1/runner-report',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${a.token}`,
+        },
+        body: 'x'.repeat(8193),
+      },
+    );
+    expect(tooLarge.status).toBe(413);
+    expect(
+      ((await tooLarge.json()) as { error: { code: string } }).error.code,
+    ).toBe('payload_too_large');
     expect(
       (await a.report({ ...body, resources: { ...body.resources, slots: 65 } }))
         .status,
@@ -277,6 +308,18 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect((await a.read()).fleet?.revision).toBe(enable.revision);
     const update = (data: unknown, headers = owner) =>
       postJson(a.url() + '/runner', data, headers);
+    const invalidState = await update({ enabled: 'false' });
+    expect(invalidState.status).toBe(400);
+    expect((invalidState.json as { error: { code: string } }).error.code).toBe(
+      'invalid_runner_state',
+    );
+    expect(
+      await (
+        await fetch(gateway.publicUrl + '/v1/personal-workers/workspaces', {
+          headers: owner,
+        })
+      ).json(),
+    ).toEqual({ workspaces: [] });
     expect(
       (await update(enable, actorHeaders('tenant', 'bob', 'management')))
         .status,
@@ -286,6 +329,62 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
         .status,
     ).toBe(404);
     expect((await update(enable)).json).toEqual({ enabled: true });
+    const reportStorage = (storage: unknown) =>
+      a.report({ ...body, resources: { ...body.resources, storage } });
+    const observe = { mode: 'observe', quota: 'unknown', risk: 'unknown' };
+    const soft = {
+      mode: 'soft',
+      quota: 'unsupported',
+      risk: 'budget',
+      bytes: 10,
+    };
+    const hard = {
+      mode: 'hard',
+      quota: 'configured',
+      risk: 'none',
+      driver: 'overlay2',
+      filesystem: 'xfs',
+      freeBytes: 0,
+      freeInodes: 1,
+      peakBytes: 10,
+      peakInodes: 0,
+      bytes: 20,
+      inodes: 2,
+    };
+    for (const invalid of [
+      null,
+      {},
+      { ...observe, mode: 'auto' },
+      { ...observe, quota: 'verified' },
+      { ...observe, risk: 'other' },
+      { ...observe, bytes: 1 },
+      { ...observe, inodes: 1 },
+      { ...soft, quota: 'configured' },
+      { ...soft, bytes: 0 },
+      { ...hard, bytes: undefined },
+      { ...hard, inodes: -1 },
+      { ...hard, driver: 'a'.repeat(33) },
+      { ...hard, filesystem: '/data' },
+      { ...hard, freeBytes: -1 },
+      { ...hard, freeInodes: 0.5 },
+      { ...hard, peakBytes: Number.MAX_SAFE_INTEGER + 1 },
+      { ...hard, peakInodes: null },
+    ]) {
+      expect((await reportStorage(invalid)).status).toBe(400);
+    }
+    for (const storage of [
+      observe,
+      soft,
+      hard,
+      { ...soft, risk: 'sampling' },
+    ]) {
+      expect(
+        (await reportStorage({ ...storage, upperDir: '/data' })).json,
+      ).toEqual({ enabled: true });
+      const current = await a.read();
+      expect(current.fleet?.revision).toBe(enable.revision);
+      expect(current).toHaveProperty('fleet.report.resources.storage', storage);
+    }
     expect((await a.report(body)).json).toEqual({ enabled: true });
     expect(
       (
@@ -297,15 +396,24 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     ).toEqual({ enabled: false });
     expect(await c.read()).not.toHaveProperty('fleet');
     await b.report(body);
-    expect(
-      (
-        await postJson(
-          b.url() + '/runner',
-          { enabled: true, revision: (await b.read()).fleet?.revision },
-          owner,
-        )
-      ).status,
-    ).toBe(409);
+    const poolConflict = await postJson(
+      b.url() + '/runner',
+      { enabled: true, revision: (await b.read()).fleet?.revision },
+      owner,
+    );
+    expect(poolConflict.status).toBe(409);
+    expect((poolConflict.json as { error: { code: string } }).error.code).toBe(
+      'runner_pool_unavailable',
+    );
+    const outsider = await enroll(ownerB);
+    await outsider.report(body);
+    const outsiderEnable = await postJson(
+      outsider.url() + '/runner',
+      { enabled: true, revision: (await outsider.read()).fleet?.revision },
+      ownerB,
+    );
+    expect(outsiderEnable.status).toBe(200);
+    expect(outsiderEnable.json).toEqual({ enabled: true });
     expect((await a.report(body)).json).toEqual({ enabled: true });
     const other = { ...body, runner: { ...body.runner, poolId: 'host-c' } };
     await c.report(other);
@@ -332,7 +440,11 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       (await a.report({ ...body, resources: { ...body.resources, slots: 3 } }))
         .json,
     ).toEqual({ enabled: false });
-    expect((await update({ enabled: true, revision })).status).toBe(409);
+    const stale = await update({ enabled: true, revision });
+    expect(stale.status).toBe(409);
+    expect((stale.json as { error: { code: string } }).error.code).toBe(
+      'runner_changed',
+    );
     const fresh = { enabled: true, revision: (await a.read()).fleet?.revision };
     expect((await update(fresh)).status).toBe(200);
     now += 30_001;
@@ -354,16 +466,32 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
           ),
         );
     expect((await takeover()).status).toBe(409);
+    const enableCurrent = async () =>
+      update({ enabled: true, revision: (await a.read()).fleet?.revision });
+    // Neither an unfinished drain nor a clean report for a different pool
+    // establishes that the original pool is safe to reassign.
+    expect((await reportRunner({ state: 'draining' })).status).toBe(200);
+    expect((await takeover()).status).toBe(409);
+    const replacement = { repo: 'org/other', poolId: 'host-new' };
+    expect((await reportRunner(replacement)).status).toBe(200);
+    expect((await enableCurrent()).status).toBe(409);
+    expect((await takeover()).status).toBe(409);
+    expect((await reportStorage({ ...observe, risk: 'cleanup' })).status).toBe(
+      200,
+    );
+    expect((await takeover()).status).toBe(409);
     expect((await a.report(body)).json).toEqual({ enabled: false });
+    expect((await reportRunner(replacement)).json).toEqual({ enabled: false });
+    expect((await enableCurrent()).json).toEqual({ enabled: true });
+    expect((await takeover()).json).toEqual({ enabled: true });
+    expect((await b.report(body)).json).toEqual({ enabled: true });
+    expect((await reportRunner(replacement)).json).toEqual({ enabled: true });
     expect(
-      (
-        await update({
-          enabled: true,
-          revision: (await a.read()).fleet?.revision,
-        })
-      ).status,
+      (await postJson(b.url() + '/runner', { enabled: false }, owner)).status,
     ).toBe(200);
+    expect((await b.report(body)).json).toEqual({ enabled: false });
     expect((await postJson(a.url() + '/revoke', {}, owner)).status).toBe(200);
+    await b.report({ ...body, runner: { ...body.runner, ...replacement } });
     expect((await takeover()).status).toBe(409);
     expect((await a.report(body)).status).toBe(401);
   } finally {

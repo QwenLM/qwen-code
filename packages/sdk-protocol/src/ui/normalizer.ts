@@ -118,15 +118,28 @@ export function normalizeDaemonEvent(
     case 'permission_already_resolved':
       return normalizePermissionResolved(event, base);
     case 'model_switched':
-      if (isRecord(event.data) && event.data['subscriptionSignedOut'] === true)
+      if (
+        isRecord(event.data) &&
+        (event.data['subscriptionSignedOut'] === true ||
+          event.data['reconciled'] === true)
+      )
         return [];
-      return [
-        {
-          ...base,
-          type: 'model.changed',
-          modelId: getString(event.data, 'modelId') ?? 'unknown',
-        },
-      ];
+      {
+        const modelId = getString(event.data, 'modelId') ?? 'unknown';
+        const previousModelId = getString(event.data, 'previousModelId');
+        const modelLabel = getString(event.data, 'modelLabel');
+        const previousModelLabel = getString(event.data, 'previousModelLabel');
+        return [
+          {
+            ...base,
+            type: 'model.changed',
+            modelId,
+            ...(previousModelId ? { previousModelId } : {}),
+            ...(modelLabel ? { modelLabel } : {}),
+            ...(previousModelLabel ? { previousModelLabel } : {}),
+          },
+        ];
+      }
     case 'model_switch_failed':
       return [
         {
@@ -1281,7 +1294,29 @@ function normalizeSessionUpdate(
     }
     case 'plan':
       return [normalizePlanUpdate(update, base)];
-    case 'config_option_update':
+    case 'config_option_update': {
+      const meta = isRecord(update['_meta']) ? update['_meta'] : undefined;
+      const change = isRecord(meta?.['qwenReasoningEffortChange'])
+        ? meta['qwenReasoningEffortChange']
+        : undefined;
+      const next = getString(change, 'next');
+      const previous = getString(change, 'previous');
+      if (!next || previous === next) return [];
+      return [
+        {
+          ...base,
+          type: 'status',
+          source: 'reasoning_effort_change',
+          data: {
+            ...(previous ? { previous } : {}),
+            next,
+          },
+          text: previous
+            ? `Thinking Effort: ${previous} → ${next}`
+            : `Thinking Effort: ${next}`,
+        },
+      ];
+    }
     case 'current_mode_update':
     case 'session_info_update':
     case 'usage_update':

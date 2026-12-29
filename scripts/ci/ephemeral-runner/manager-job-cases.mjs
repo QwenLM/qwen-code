@@ -49,10 +49,12 @@ async function busy(
   const ready = Promise.withResolvers();
   const exit = Promise.withResolvers();
   const calls = [];
+  const onJobsReady = t.mock.fn();
   const manager = createManager(
     { ...f.config, ...(enabled && { observeJobs: true }) },
     {
       observeSlots: true,
+      onJobsReady,
       quota,
       async command(program, args, options) {
         if (args[0] === 'wait') return exit.promise;
@@ -92,7 +94,7 @@ async function busy(
     now: Date.parse('2026-01-01T00:01:00Z'),
   });
   const read = () => manager.slotUsage().busyRunners[0]?.job;
-  return { calls, read, manager };
+  return { calls, read, manager, onJobsReady };
 }
 
 test('no metadata calls by default', async (t) => {
@@ -103,7 +105,7 @@ test('no metadata calls by default', async (t) => {
 });
 
 test('shares a bounded scan and projects only current runner metadata', async (t) => {
-  const { read, calls } = await busy(t, {
+  const { read, calls, onJobsReady } = await busy(t, {
     jobs: [{ ...job, runner_id: 99, id: 99 }, job],
   });
   assert.equal(read(), undefined);
@@ -131,10 +133,12 @@ test('shares a bounded scan and projects only current runner metadata', async (t
   t.mock.timers.tick(12000);
   assert.equal(read().elapsedMs, 72000);
   assert.equal(calls.length, 2);
+  assert.equal(onJobsReady.mock.callCount(), 1);
   t.mock.timers.tick(18000);
   assert.equal(read(), undefined);
   await flush();
   assert.equal(calls.length, 4);
+  assert.equal(onJobsReady.mock.callCount(), 2);
 });
 
 for (const [label, options, count] of [
@@ -146,7 +150,14 @@ for (const [label, options, count] of [
   ['wrong runner', { jobs: [{ ...job, runner_id: 2 }] }, 2],
   ['wrong attempt', { jobs: [{ ...job, run_attempt: 1 }] }, 2],
   ['ambiguous', { jobs: [job, { ...job, id: 79 }] }, 2],
+  ['invalid job id', { jobs: [{ ...job, id: 0 }] }, 2],
+  ['invalid job name', { jobs: [{ ...job, name: '\u202e' }] }, 2],
   ['completed', { jobs: [{ ...job, status: 'completed' }] }, 2],
+  [
+    'completed_at set',
+    { jobs: [{ ...job, completed_at: '2026-01-01T00:00:00Z' }] },
+    2,
+  ],
   ['partial', { partial: true }, 2],
   ['too many runs', { runs: Array(6).fill(run) }, 1],
   [
@@ -159,11 +170,12 @@ for (const [label, options, count] of [
   ],
 ])
   test(`unknown on ${label}`, async (t) => {
-    const { read, calls } = await busy(t, options);
+    const { read, calls, onJobsReady } = await busy(t, options);
     read();
     await flush();
     assert.equal(read(), undefined);
     assert.equal(calls.length, count);
+    assert.equal(onJobsReady.mock.callCount(), 0);
   });
 
 for (const status of [401, 403, 404, 429])
@@ -207,6 +219,16 @@ test('does not query github.com from an enterprise host', async (t) => {
   read();
   await flush();
   assert.deepEqual(calls, []);
+});
+
+test('does not scan jobs when remaining calls are within the cleanup reserve', async (t) => {
+  const quota = {};
+  const { read, calls } = await busy(t, { quota });
+  Object.assign(quota, { left: 3, resetAt: Date.now() + 60_000 });
+  read();
+  await flush();
+  assert.deepEqual(calls, []);
+  assert.equal(quota.left, 3);
 });
 
 test('leaves cleanup reserve untouched', async (t) => {
