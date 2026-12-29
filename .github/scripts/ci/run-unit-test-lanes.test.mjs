@@ -161,9 +161,10 @@ test('generated UI server changes select the test that launches the built server
   }
 });
 
-test('Core selection follows launchers, relays, and filesystem scans', () => {
+test('Core selection follows launchers, relays, drift reads, and filesystem scans', () => {
   const core = 'packages/core';
   const serve = 'packages/serve';
+  const webShell = 'packages/web-shell';
   const graph = buildImportGraph(repoRoot, { workspaces: [core, serve] });
 
   // The worker is launched by path with no static importer, so its launcher
@@ -181,45 +182,111 @@ test('Core selection follows launchers, relays, and filesystem scans', () => {
     assert.ok(worker.files.includes(`${core}/src/${expected}`), expected);
   }
 
-  // These reach the Config cycle, which the selector runs as a full-suite
-  // fallback; the relay launcher edges are what force that instead of a scoped
-  // selection missing the shared relay test.
-  for (const [source, expected] of [
-    ['code-mode/host.ts', 'code-mode/code-mode.test.ts'],
-    ['code-mode/binding-names.ts', 'code-mode/code-mode.test.ts'],
-    ['sandbox/bwrap-status.ts', 'sandbox/bwrap-relay.test.ts'],
-    ['sandbox/landlock-status.ts', 'sandbox/bwrap-relay.test.ts'],
-  ]) {
-    const selection = selectAffectedTests([`${core}/src/${source}`], repoRoot, {
+  // These path-launched entries reach Core tests via their launcher edges
+  // instead of failing closed with `no Core test reaches ...`.
+  for (const source of ['code-mode/host.ts', 'sandbox/file-worker.ts']) {
+    const res = selectAffectedTests([`${core}/src/${source}`], repoRoot, {
       graph,
-    }).workspaces[core];
-    assert.ok(
-      selection.mode === 'full-workspace' ||
-        selection.files.includes(`${core}/src/${expected}`),
-      `${source}: ${selection.mode}`,
+    });
+    assert.doesNotMatch(
+      res.reason,
+      /no Core test reaches/,
+      `${source}: ${res.reason}`,
     );
   }
 
-  // Both scanners walk production sources through the filesystem, so no reverse
-  // edge reaches them: a scoped Core edit has to force-run them in their own
-  // workspace, including the serve one that audits Core session stems.
-  const scoped = selectAffectedTests(
+  // Raise the SCC threshold above the 37-module Config cycle so each launcher,
+  // relay, and cross-package drift-test edge is exercised directly instead of
+  // hidden behind the full-workspace fallback.
+  const noSccGraph = buildImportGraph(repoRoot, {
+    workspaces: [core, webShell],
+    coreSccMinSize: 1000,
+  });
+  for (const [source, ws, expected] of [
+    ['code-mode/host.ts', core, `${core}/src/code-mode/code-mode.test.ts`],
+    [
+      'code-mode/binding-names.ts',
+      core,
+      `${core}/src/code-mode/code-mode.test.ts`,
+    ],
+    [
+      'sandbox/file-worker.ts',
+      core,
+      `${core}/src/sandbox/file-worker-client.test.ts`,
+    ],
+    [
+      'sandbox/bwrap-status.ts',
+      core,
+      `${core}/src/sandbox/bwrap-relay.test.ts`,
+    ],
+    [
+      'sandbox/landlock-status.ts',
+      core,
+      `${core}/src/sandbox/bwrap-relay.test.ts`,
+    ],
+    [
+      'agents/workspace-agents/types.ts',
+      webShell,
+      `${webShell}/client/components/workspace-agents/add-runtime-dialog.drift.test.ts`,
+    ],
+    [
+      'services/session-pr-service.ts',
+      webShell,
+      `${webShell}/client/hooks/use-session-pr-header-sync.cap.test.tsx`,
+    ],
+  ]) {
+    const selection = selectAffectedTests([`${core}/src/${source}`], repoRoot, {
+      graph: noSccGraph,
+    }).workspaces[ws];
+    assert.equal(selection.mode, 'selected', `${source} (${ws})`);
+    assert.ok(selection.files.includes(expected), `${source} -> ${expected}`);
+  }
+
+  // Scanners walk production sources through the filesystem, so no reverse
+  // edge reaches them: scoped edits in any scanned workspace force-run them
+  // in their own workspace.
+  const coreScoped = selectAffectedTests(
     [`${core}/src/utils/input-history.ts`],
     repoRoot,
     { graph },
   );
-  assert.equal(scoped.mode, 'scoped');
+  assert.equal(coreScoped.mode, 'scoped');
   assert.ok(
-    scoped.workspaces[core].files.includes(
+    coreScoped.workspaces[core].files.includes(
       `${core}/src/managed-runtime/managed-event-envelope.test.ts`,
     ),
-    'envelope scan',
+    'core edit -> envelope scan',
   );
   assert.ok(
-    scoped.workspaces[serve].files.includes(
+    coreScoped.workspaces[serve].files.includes(
       `${serve}/src/daemon-housekeeping.degradation.test.ts`,
     ),
-    'session stem scan',
+    'core edit -> session stem scan',
+  );
+  assert.ok(
+    !coreScoped.workspaces[serve].files.includes(
+      `${serve}/src/process-env-guard.test.ts`,
+    ),
+    'core edit does not force serve-only process.env guard',
+  );
+
+  const serveScoped = selectAffectedTests(
+    [`${serve}/src/server/request-helpers.ts`],
+    repoRoot,
+    { graph },
+  );
+  assert.equal(serveScoped.mode, 'scoped');
+  assert.ok(
+    serveScoped.workspaces[serve].files.includes(
+      `${serve}/src/process-env-guard.test.ts`,
+    ),
+    'serve edit -> process.env guard',
+  );
+  assert.ok(
+    serveScoped.workspaces[serve].files.includes(
+      `${serve}/src/daemon-housekeeping.degradation.test.ts`,
+    ),
+    'serve edit -> session stem scan',
   );
 });
 
