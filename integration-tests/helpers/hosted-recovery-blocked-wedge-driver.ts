@@ -164,6 +164,7 @@ class WedgeDaemon {
           USERPROFILE: this.root,
           QWEN_HOME: configDir,
           QWEN_CODE_MODELS_DEV_REFRESH: 'off',
+          QWEN_USAGE_STATISTICS_ENABLED: 'false',
           QWEN_CODE_SYSTEM_SETTINGS_PATH: path.join(
             this.root,
             'system-settings.json',

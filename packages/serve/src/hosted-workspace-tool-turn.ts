@@ -2454,7 +2454,6 @@ export class HostedWorkspaceToolTurn {
         ? this.publicChildren &&
           this.profile === HOSTED_WORKSPACE_SHELL_PROFILE &&
           !this.publicPlanMode &&
-          (!this.hooks || this.hooks.hasOnlyPromptHooks) &&
           this.broker.externalPackageProcessRuntime &&
           this.extensionAgents.length > 0
         : this.broker.provisionerKind !== 'external-workspace') &&
