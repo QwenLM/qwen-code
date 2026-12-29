@@ -48,6 +48,7 @@ import {
   createInboxEpisodeStore,
   inboxEpisodeUndoCorrelationKey,
   resolveInboxEpisodesFilePath,
+  type InboxEpisode,
   type InboxEpisodeSessionOwnership,
   type InboxEpisodeTargetKind,
 } from './episode-store.js';
@@ -116,6 +117,7 @@ export type InboxObservationInput = Omit<
 };
 
 export interface DaemonInboxLearningHandle {
+  listVisibleEpisodes(workspaceId: string): InboxEpisode[];
   recordObservation(event: InboxObservationInput): void;
   listObservations(workspaceId: string): InboxObservation[];
   readPreferences?: ReturnType<
@@ -518,6 +520,9 @@ export function createDaemonInboxLearning(
     mountUnavailableLearningRoutes(app, deps.gate);
     const noop = () => undefined;
     return {
+      listVisibleEpisodes: () => {
+        throw new Error('Inbox learning unavailable');
+      },
       readActiveExperience: () => [],
       recordDecision: noop,
       recordUndo: noop,
@@ -567,6 +572,10 @@ export function createDaemonInboxLearning(
     );
 
   return {
+    listVisibleEpisodes: (workspaceId) =>
+      isAuthorized(workspaceId)
+        ? episodeStore.list({ workspaceId, limit: 'all' }).items
+        : [],
     readPreferences: knowledgeStore.listForWorkspace,
     readActiveExperience: (workspaceId) =>
       safe(
