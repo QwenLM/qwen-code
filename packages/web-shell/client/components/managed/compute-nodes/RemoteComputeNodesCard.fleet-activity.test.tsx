@@ -240,6 +240,57 @@ describe('RemoteComputeNodesCard fleet activity and refresh edge cases', () => {
     }
   });
 
+  it('does not start a background poll during a foreground refresh', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    try {
+      let calls = 0;
+      let release: (() => void) | undefined;
+      const request: WorkerGatewayRequester = async (path) => {
+        if (path !== '/v1/personal-workers/nodes')
+          return jsonResponse({ workspaces: [] });
+        calls += 1;
+        if (calls === 1)
+          return jsonResponse({ nodes: [fleetHost('a', 30_000)] });
+        if (calls === 2) {
+          document.dispatchEvent(new Event('visibilitychange'));
+          return new Promise<Response>((resolve) => {
+            release = () =>
+              resolve(jsonResponse({ nodes: [fleetHost('a', 30_000)] }));
+          });
+        }
+        return jsonResponse({ nodes: [fleetHost('b', 30_000)] });
+      };
+      let view!: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(
+          <I18nProvider language="en">
+            <RemoteComputeNodesCard request={request} />
+          </I18nProvider>,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(calls).toBe(1);
+      await act(async () => {
+        button('Refresh nodes')!.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(calls).toBe(2);
+      await act(async () => {
+        release!();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(button('Refresh nodes')!.disabled).toBe(false);
+      expect(view.container.textContent).toContain('a/b · a · test');
+    } finally {
+      cleanup();
+    }
+  });
+
   it('renders a lone-surrogate node id without crashing', async () => {
     const request: WorkerGatewayRequester = async () =>
       jsonResponse({
@@ -297,6 +348,11 @@ describe('RemoteComputeNodesCard fleet activity and refresh edge cases', () => {
     );
     expect(container.textContent).toContain('Slot 1 · Runner #987 busy');
     expect(container.textContent).toContain('GitHub logs');
+    expect(
+      screen.getByRole('link', {
+        name: 'Slot 1 · Runner #987 busy: Linux · GitHub logs',
+      }),
+    ).toBeTruthy();
     expect(
       Array.from(container.querySelectorAll('bdi'), (node) => node.textContent),
     ).toContain('—');
@@ -469,6 +525,40 @@ describe('RemoteComputeNodesCard fleet activity and refresh edge cases', () => {
     }
   });
 
+  it('does not jump forward when a backward wall adjustment is corrected', async () => {
+    vi.useFakeTimers();
+    try {
+      const request = vi.fn(async () =>
+        jsonResponse({ nodes: [fleetHost('a', 25_000)] }),
+      );
+      let view!: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(
+          <I18nProvider language="en">
+            <RemoteComputeNodesCard request={request} fleetOnly pollingPaused />
+          </I18nProvider>,
+        );
+      });
+      expect(view.container.textContent).toContain('a/b · a · test');
+      vi.setSystemTime(Date.now() - 60_000);
+      await act(async () => {
+        button('Refresh nodes')!.click();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(view.container.textContent).toContain('a/b · a · test');
+      vi.setSystemTime(Date.now() + 60_000);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(view.container.textContent).toContain('a/b · a · test');
+    } finally {
+      cleanup();
+    }
+  });
+
   it('uses the card monotonic clock for activity age after a forward wall jump', async () => {
     vi.useFakeTimers();
     const baseHost = fleetHost('a', 30_000);
@@ -531,6 +621,128 @@ describe('RemoteComputeNodesCard fleet activity and refresh edge cases', () => {
     } finally {
       cleanup();
       vi.useRealTimers();
+    }
+  });
+
+  it('does not add list request latency to job elapsed time', async () => {
+    vi.useFakeTimers();
+    const base = fleetHost('a', 30_000);
+    const jobHost = {
+      ...base,
+      fleet: {
+        ...base.fleet,
+        report: {
+          ...base.fleet.report,
+          resources: {
+            ...base.fleet.report.resources,
+            busyRunners: [
+              {
+                slot: 1,
+                runnerId: 987,
+                validMs: 12000,
+                job: {
+                  id: 78,
+                  runId: 42,
+                  name: 'Linux',
+                  branch: 'fix/one',
+                  elapsedMs: 60000,
+                  validMs: 25000,
+                },
+              },
+            ],
+          },
+        },
+      },
+    };
+    try {
+      const request = vi.fn(async (path: string) => {
+        if (path === '/v1/personal-workers/nodes') {
+          vi.setSystemTime(Date.now() + 2000);
+          return jsonResponse({ nodes: [jobHost] });
+        }
+        return jsonResponse({ workspaces: [] });
+      });
+      let view!: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(
+          <I18nProvider language="en">
+            <RemoteComputeNodesCard request={request} fleetOnly pollingPaused />
+          </I18nProvider>,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(view.container.textContent).toContain('Elapsed: 01:00');
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('does not double-count elapsed time across polling with an unchanged deadline', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    const jobNode = (remainingMs: number) => {
+      const base = fleetHost('a', remainingMs);
+      return {
+        ...base,
+        fleet: {
+          ...base.fleet,
+          report: {
+            ...base.fleet.report,
+            resources: {
+              ...base.fleet.report.resources,
+              busyRunners: [
+                {
+                  slot: 1,
+                  runnerId: 987,
+                  validMs: 12000,
+                  job: {
+                    id: 78,
+                    runId: 42,
+                    name: 'Linux',
+                    branch: 'fix/one',
+                    elapsedMs: 60000,
+                    validMs: 25000,
+                  },
+                },
+              ],
+            },
+          },
+        },
+      };
+    };
+    let calls = 0;
+    const request: WorkerGatewayRequester = async (path) => {
+      if (path !== '/v1/personal-workers/nodes')
+        return jsonResponse({ workspaces: [] });
+      calls += 1;
+      return jsonResponse({
+        nodes: [jobNode(30_000 - (calls - 1) * 10_000)],
+      });
+    };
+    try {
+      let view!: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(
+          <I18nProvider language="en">
+            <RemoteComputeNodesCard request={request} />
+          </I18nProvider>,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(view.container.textContent).toContain('Elapsed: 01:00');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(calls).toBe(2);
+      expect(view.container.textContent).toContain('Elapsed: 01:10');
+    } finally {
+      cleanup();
     }
   });
 

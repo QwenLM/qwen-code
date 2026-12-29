@@ -25,6 +25,7 @@ const sleep = (ms) =>
 // GitHub's primary window resets hourly; ignore implausible future deadlines.
 const MAX_RATE_LIMIT_WAIT_MS = 2 * 60 * 60 * 1000;
 const MAX_RUNNER_PAGES = 1000;
+const REPO_PATTERN = /^(?!\.{1,2}\/)[\w.-]{1,100}\/(?!\.{1,2}$)[\w.-]{1,100}$/;
 
 function githubResponse(output) {
   const head = /^HTTP\/[\d.]+ (\d{3})[^\n]*\n((?:[^\r\n]+\r?\n)*)\r?\n/.exec(
@@ -161,7 +162,7 @@ function parseSshDockerHost(value) {
 
 function validate(c) {
   if (
-    !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(c.repo || '') ||
+    !REPO_PATTERN.test(c.repo || '') ||
     !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$/.test(c.poolId || '') ||
     !/^(?:[a-zA-Z0-9][a-zA-Z0-9._:/-]*@)?sha256:[a-f0-9]{64}$/.test(
       c.image || '',
@@ -426,7 +427,7 @@ export function createManager(config, dependencies = {}) {
       counts.busy &&
       !stopping &&
       (!process.env.GH_HOST || process.env.GH_HOST === 'github.com') &&
-      /^[a-zA-Z0-9-]+\/(?!\.{1,2}$)[\w.-]+$/.test(config.repo)
+      REPO_PATTERN.test(config.repo)
     ) {
       attachJobs(counts.busyRunners);
     }

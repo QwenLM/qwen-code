@@ -175,6 +175,9 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     ]) {
       expect((await reportRunner(invalid)).status).toBe(400);
     }
+    expect((await reportRunner({ repo: 'acme_ci/repo.name' })).status).toBe(
+      200,
+    );
     expect((await reportRunner({ labels })).status).toBe(200);
     expect((await a.report(body)).json).toEqual({ enabled: false });
     const node = await a.read();
@@ -385,12 +388,14 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
 it('validates and projects runner job and budget metadata with rotation and rollback guards', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'runner-fleet-jobs-'));
   let now = Date.now();
+  let mono = now;
   const open = () =>
     createWorkerGateway({
       dbPath: join(dir, 'jobs.db'),
       managementToken: 'management',
       providerToken: 'provider',
       now: () => now,
+      monotonic: () => mono,
     });
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const gateway = await open();
@@ -631,6 +636,47 @@ it('validates and projects runner job and budget metadata with rotation and roll
         )
       ).status,
     ).toBe(409);
+    const g = await enroll();
+    const rollbackNow = now + 100_000;
+    now = rollbackNow;
+    mono = rollbackNow;
+    const rollbackBody = {
+      sampledAt: rollbackNow,
+      resources: {
+        cpuCount: 1,
+        memoryBytes: 1024,
+        freeDiskBytes: 0,
+        slots: 2,
+        slotUsage: { busy: 1, idle: 1, failed: 0, unknown: 0, draining: 0 },
+        busyRunners: [{ slot: 2, runnerId: 71, validMs: 9000, job }],
+        budget: {
+          remaining: 3,
+          windowMs: 60_000,
+          reset: true,
+          cooldownMs: 90_000,
+        },
+      },
+      runner: { ...body.runner, poolId: 'host-g', state: 'running' },
+    };
+    expect((await g.report(rollbackBody)).status).toBe(200);
+    expect((await g.read()).fleet).toMatchObject({
+      remainingMs: 30_000,
+      report: {
+        resources: {
+          busyRunners: [{ job: { id: 78 } }],
+          budget: { remaining: 3 },
+        },
+      },
+    });
+    mono = rollbackNow + 7000;
+    const rolledBack = await g.read();
+    expect(rolledBack.fleet?.remainingMs).toBe(23_000);
+    expect(
+      rolledBack.fleet?.report?.resources.busyRunners?.[0]?.['job'],
+    ).toBeUndefined();
+    expect(
+      rolledBack.fleet?.report?.resources.busyRunners?.[0]?.['runnerId'],
+    ).toBe(71);
   } finally {
     await gateway.close();
     vi.useRealTimers();

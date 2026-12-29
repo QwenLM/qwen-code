@@ -469,7 +469,9 @@ function normalizeFleet(value: unknown): WorkerGatewayNode['fleet'] {
     !fleet.revision ||
     !runner ||
     typeof runner.repo !== 'string' ||
-    !/^[a-zA-Z0-9-]{1,100}\/(?!\.{1,2}$)[\w.-]{1,100}$/.test(runner.repo) ||
+    !/^(?!\.{1,2}\/)[\w.-]{1,100}\/(?!\.{1,2}$)[\w.-]{1,100}$/.test(
+      runner.repo,
+    ) ||
     typeof runner.poolId !== 'string' ||
     !/^[a-zA-Z0-9][\w.-]{0,39}$/.test(runner.poolId) ||
     !Array.isArray(runner.labels) ||

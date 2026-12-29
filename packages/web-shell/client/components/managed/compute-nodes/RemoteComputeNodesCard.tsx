@@ -380,6 +380,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     useState<PlacementPreviewResponse | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const foregroundRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   const supportedRef = useRef(supported);
   supportedRef.current = supported;
@@ -389,16 +390,27 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     perf: number;
     wall: number;
     now: number;
+    debt: number;
   } | null>(null);
   const monotonicNow = useCallback(() => {
     const perf = performance.now();
     const wall = Date.now();
     if (!clockRef.current) {
-      clockRef.current = { perf, wall, now: perf };
+      clockRef.current = { perf, wall, now: perf, debt: 0 };
       return perf;
     }
     const clock = clockRef.current;
-    clock.now += Math.max(0, perf - clock.perf, wall - clock.wall);
+    if (typeof document !== 'undefined' && document.hidden) clock.debt = 0;
+    const wallDelta = wall - clock.wall;
+    let wallAdvance = 0;
+    if (wallDelta > 0) {
+      const absorbed = Math.min(clock.debt, wallDelta);
+      clock.debt -= absorbed;
+      wallAdvance = wallDelta - absorbed;
+    } else if (wallDelta < 0) {
+      clock.debt -= wallDelta;
+    }
+    clock.now += Math.max(0, perf - clock.perf, wallAdvance);
     clock.perf = perf;
     clock.wall = wall;
     return clock.now;
@@ -459,10 +471,14 @@ const RemoteComputeNodesCardBody = React.forwardRef<
 
   const loadData = useCallback(
     async (background?: AbortController) => {
+      if (background && foregroundRef.current) return;
       const started = monotonicNow();
       const mutationVersion = mutationVersionRef.current;
       const controller = background ?? new AbortController();
-      if (!background) abortRef.current?.abort();
+      if (!background) {
+        abortRef.current?.abort();
+        foregroundRef.current = controller;
+      }
       abortRef.current = controller;
       if (!background) {
         setLoading(true);
@@ -576,12 +592,12 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           setSupported(false);
         }
       } finally {
-        if (
-          !background &&
-          abortRef.current === controller &&
-          !controller.signal.aborted
-        )
-          setLoading(false);
+        if (!background) {
+          if (foregroundRef.current === controller)
+            foregroundRef.current = null;
+          if (abortRef.current === controller && !controller.signal.aborted)
+            setLoading(false);
+        }
       }
     },
     [

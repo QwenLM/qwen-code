@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useComputeNodesMessages } from './compute-nodes-messages';
 import {
   formatCountdownMmSs,
@@ -24,12 +24,19 @@ export function FleetActivity({
 }) {
   const copy = useComputeNodesMessages();
   const [, tick] = useState(0);
-  const { budget, busyRunners, slotUsage, slots } = fleet.report!.resources;
+  const report = fleet.report!;
+  const { budget, busyRunners, slotUsage, slots } = report.resources;
   const now = clock ? clock() : performance.now();
+  const received = useRef({ report, at: now });
+  if (received.current.report !== report)
+    received.current = { report, at: now };
   const age = Math.max(
     30_000 - (fleet.remainingMs ?? 30_000),
     30_000 + now - deadline,
   );
+  const elapsedAge =
+    Math.max(0, 30_000 - (fleet.remainingMs ?? 30_000)) +
+    Math.max(0, now - received.current.at);
   const active = (ms?: number): ms is number =>
     typeof ms === 'number' && Number.isSafeInteger(ms) && ms > age;
   const validRunners =
@@ -76,7 +83,7 @@ export function FleetActivity({
     positive(job.runId) &&
     positive(job.id) &&
     isSafeJobText(job.name) &&
-    /^[a-zA-Z0-9-]+\/(?!\.{1,2}$)[\w.-]+$/.test(repo);
+    /^(?!\.{1,2}\/)[\w.-]{1,100}\/(?!\.{1,2}$)[\w.-]{1,100}$/.test(repo);
   const next = Math.min(
     ...runners.map(({ validMs, job }) =>
       Math.min(
@@ -112,7 +119,7 @@ export function FleetActivity({
                     Number.isSafeInteger(job.elapsedMs) &&
                     job.elapsedMs >= 0
                     ? formatCountdownMmSs(
-                        Math.floor((job.elapsedMs + age) / 1000) * 1000,
+                        Math.floor((job.elapsedMs + elapsedAge) / 1000) * 1000,
                         0,
                       )
                     : '—',
@@ -122,6 +129,7 @@ export function FleetActivity({
                   className="text-primary underline"
                   target="_blank"
                   rel="noopener noreferrer"
+                  aria-label={`${copy.busyRunner(slot, runnerId)}: ${job.name} · ${copy.jobLogs}`}
                   href={`https://github.com/${repo}/actions/runs/${job.runId}/job/${job.id}`}
                 >
                   {copy.jobLogs}
