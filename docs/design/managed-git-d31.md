@@ -8,7 +8,7 @@
 
 ## Limits
 
-A replica crash leaves its `running`/`cancelling` job without a witness for operator reconciliation. A `blocked` job keeps its checkout on disk, so capacity needs monitoring.
+A replica crash leaves its `running`/`cancelling` job without a witness for operator reconciliation. `failed` and `blocked` jobs keep their checkout on disk, so capacity needs monitoring. One scheduled thread runs one clone at a time per replica, so a queued clone waits behind a slow one; run one instance per authorized tenant and actor.
 
 ## Execution
 
@@ -16,4 +16,4 @@ A replica crash leaves its `running`/`cancelling` job without a witness for oper
 
 ## Acceptance and open dependencies
 
-Local synthetic TLS fixtures must demonstrate HEAD equality, cancellation, target checks and rejection of redirects, authentication and unsafe trees. Git output is capped at 8 MiB, so trees too large to list fail closed. Java tests cover binding, framing, scheduling and publication. Before enabling, D30 must verify deployment isolation, relay destination and hard capacity, wire Clone-only proof verification and validate on Linux; socket identity alone cannot attest routing.
+Local synthetic TLS fixtures must demonstrate HEAD equality, cancellation, target checks and rejection of redirects, authentication and unsafe trees. Git output is capped at 8 MiB, so trees too large to list fail closed. Java tests cover target binding, framing, scheduling and publication; deployment attestation and the real launch belong to D30 and D34. Before enabling, D30 must verify deployment isolation, relay destination and hard capacity, wire Clone-only proof verification and validate on Linux; socket identity alone cannot attest routing.
