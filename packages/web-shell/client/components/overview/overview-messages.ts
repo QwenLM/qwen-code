@@ -158,6 +158,8 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
     'No sub-sessions match the current filter.',
   'sessionsOverview.subSessions.resetFilter': 'Reset filter',
   'sessionsOverview.subSessions.openInPanel': 'Open in side panel',
+  'sessionsOverview.subSessions.restoreAndSwitch':
+    'Restore snapshot and switch to this session',
   'sessionsOverview.subSessions.openUnavailable':
     'This session cannot be opened from here.',
   'sessionsOverview.subSessions.selectRow': (v) =>
@@ -601,6 +603,8 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
     '現在のフィルターに一致するサブセッションはありません。',
   'sessionsOverview.subSessions.resetFilter': 'フィルターをリセット',
   'sessionsOverview.subSessions.openInPanel': 'サイドパネルで開く',
+  'sessionsOverview.subSessions.restoreAndSwitch':
+    'スナップショットを復元してこのセッションに切り替える',
   'sessionsOverview.subSessions.openUnavailable':
     'このセッションはここから開くことができません。',
   'sessionsOverview.subSessions.selectRow': (v) => `選択 ${v?.['name'] ?? ''}`,
@@ -1035,6 +1039,7 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.subSessions.noMatches': '没有符合当前筛选条件的子会话。',
   'sessionsOverview.subSessions.resetFilter': '重置筛选',
   'sessionsOverview.subSessions.openInPanel': '在右侧打开',
+  'sessionsOverview.subSessions.restoreAndSwitch': '恢复快照并切换到此会话',
   'sessionsOverview.subSessions.openUnavailable': '无法从这里打开该会话。',
   'sessionsOverview.subSessions.selectRow': (v) => `选择 ${v?.['name'] ?? ''}`,
   'sessionsOverview.subSessions.selectAll': '全选当前可见子会话',
@@ -1447,6 +1452,7 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     '沒有符合目前篩選條件的子工作階段。',
   'sessionsOverview.subSessions.resetFilter': '重設篩選',
   'sessionsOverview.subSessions.openInPanel': '在右側開啟',
+  'sessionsOverview.subSessions.restoreAndSwitch': '還原快照並切換至此工作階段',
   'sessionsOverview.subSessions.openUnavailable': '無法從這裡開啟該工作階段。',
   'sessionsOverview.subSessions.selectRow': (v) => `選擇 ${v?.['name'] ?? ''}`,
   'sessionsOverview.subSessions.selectAll': '全選目前可見子工作階段',
@@ -1872,6 +1878,8 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
     'Нет подсессий, подходящих под текущий фильтр.',
   'sessionsOverview.subSessions.resetFilter': 'Сбросить фильтр',
   'sessionsOverview.subSessions.openInPanel': 'Открыть на боковой панели',
+  'sessionsOverview.subSessions.restoreAndSwitch':
+    'Восстановить снимок и перейти в этот сеанс',
   'sessionsOverview.subSessions.openUnavailable':
     'Этот сеанс нельзя открыть отсюда.',
   'sessionsOverview.subSessions.selectRow': (v) =>
@@ -2313,6 +2321,8 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
     'لا توجد جلسات فرعية تطابق التصفية الحالية.',
   'sessionsOverview.subSessions.resetFilter': 'إعادة تعيين التصفية',
   'sessionsOverview.subSessions.openInPanel': 'فتح في اللوحة الجانبية',
+  'sessionsOverview.subSessions.restoreAndSwitch':
+    'استعادة اللقطة والانتقال إلى هذه الجلسة',
   'sessionsOverview.subSessions.openUnavailable':
     'لا يمكن فتح هذه الجلسة من هنا.',
   'sessionsOverview.subSessions.selectRow': (v) => `تحديد ${v?.['name'] ?? ''}`,

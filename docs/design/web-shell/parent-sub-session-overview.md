@@ -12,6 +12,8 @@ The composer fleet popover lists launches but cannot search 68 children. The glo
 
 Use the connected workspace and parent ID together. Consume the fleet's owner-checked launch snapshot rather than rediscovering parents by bare ID. Restrict rows before search, counts and selection; catalog metadata enriches tasks but cannot add unrelated launches. Keep foreign and remote targets subject to the workspace lock. Refresh through the existing fleet hook. This view intentionally cannot recover launches absent from the fleet.
 
+Open ordinary children in the side panel. For a removed worktree, disable the title and replace the panel shortcut with an explicit action that restores the snapshot and switches the main conversation. Show an inline notice when restoration is unavailable. The dialog has no model controls, so skip the global overview's per-session model queries.
+
 ## Acceptance and open questions
 
 Verify 68 launches, search, status filters, actions, same-ID isolation, mobile layout, return, global overview and daemon-free managed-host imports. No open questions.

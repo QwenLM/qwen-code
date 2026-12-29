@@ -124,6 +124,8 @@ export interface SubSessionsOverviewProps {
   isCurrentCard: (card: SessionCard) => boolean;
   onOpenLocalSession: (card: SessionCard) => void;
   onOpenInPanel?: (target: SubSessionOpenTarget) => void;
+  onRestoreWorktree?: (card: SessionCard) => void;
+  restoringIds?: ReadonlySet<string>;
   onRefreshCatalog?: () => Promise<unknown> | unknown;
   onRefreshWorkspace?: (workspaceCwd: string) => void;
   refreshVersion?: number;
@@ -243,6 +245,8 @@ export function SubSessionsOverview({
   isCurrentCard,
   onOpenLocalSession,
   onOpenInPanel,
+  onRestoreWorktree,
+  restoringIds,
   onRefreshCatalog,
   onRefreshWorkspace,
   refreshVersion = 0,
@@ -500,7 +504,7 @@ export function SubSessionsOverview({
   const openRow = useCallback(
     (row: SubSessionRow) => {
       if (row.daemonLink && workspaceCwd) return;
-      if (row.card && !row.daemonLink) {
+      if (row.card && !row.daemonLink && (!parentScope || !onOpenInPanel)) {
         onOpenLocalSession(row.card);
         return;
       }
@@ -517,7 +521,7 @@ export function SubSessionsOverview({
         });
       }
     },
-    [onOpenInPanel, onOpenLocalSession, workspaceCwd],
+    [onOpenInPanel, onOpenLocalSession, parentScope, workspaceCwd],
   );
 
   const toggleRowSelection = useCallback((rowKey: string, checked: boolean) => {
@@ -1122,7 +1126,15 @@ export function SubSessionsOverview({
                       const relativeTime = row.updatedAt
                         ? formatRelativeTime(row.updatedAt, t)
                         : '';
-                      const rowCanOpen = canOpenRow(row);
+                      const removedCard =
+                        parentScope &&
+                        row.card?.worktree?.worktreeRemoved !== undefined
+                          ? row.card
+                          : undefined;
+                      const restoring =
+                        removedCard &&
+                        restoringIds?.has(getSessionIdentity(removedCard));
+                      const rowCanOpen = !removedCard && canOpenRow(row);
                       const rowCanStop = canStopRow(row);
                       const selected = selectedKeys.has(row.key);
                       const taskLabel = taskLabelFor(row.task);
@@ -1247,22 +1259,49 @@ export function SubSessionsOverview({
                                 </span>
                               )}
                             </div>
+                            {removedCard &&
+                              (onRestoreWorktree &&
+                              removedCard.worktree?.canRestore ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-auto max-w-full self-start py-1 whitespace-normal pointer-coarse:min-h-[44px]"
+                                  disabled={restoring}
+                                  aria-busy={restoring}
+                                  onClick={() => onRestoreWorktree(removedCard)}
+                                >
+                                  {restoring
+                                    ? t('sessionsOverview.restoringWorktree')
+                                    : t(
+                                        'sessionsOverview.subSessions.restoreAndSwitch',
+                                      )}
+                                </Button>
+                              ) : (
+                                <span className="text-xs text-muted-foreground">
+                                  {t(
+                                    'sessionsOverview.restoreWorktreeUnavailable',
+                                  )}
+                                </span>
+                              ))}
                           </div>
                           <div className={styles.rowActions}>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              disabled={!rowCanOpen}
-                              aria-label={openTitle}
-                              title={openTitle}
-                              data-web-shell-subsession-open-panel={
-                                row.sessionId
-                              }
-                              onClick={() => openRow(row)}
-                            >
-                              <PanelRightIcon aria-hidden="true" />
-                            </Button>
+                            {!removedCard && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                disabled={!rowCanOpen}
+                                aria-label={openTitle}
+                                title={openTitle}
+                                data-web-shell-subsession-open-panel={
+                                  row.sessionId
+                                }
+                                onClick={() => openRow(row)}
+                              >
+                                <PanelRightIcon aria-hidden="true" />
+                              </Button>
+                            )}
                             {rowCanStop && (
                               <Button
                                 type="button"

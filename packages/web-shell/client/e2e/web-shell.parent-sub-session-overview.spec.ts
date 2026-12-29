@@ -249,9 +249,19 @@ for (const mobile of [false, true]) {
           features: [
             ...DEFAULT_DAEMON_CAPABILITIES_FEATURES,
             'session_sub_session_send',
+            'session_worktree_restore_v1',
+            'session_context',
           ],
         },
         sessions: [
+          {
+            sessionId: 'unrelated',
+            workspaceCwd,
+            displayName: 'Unrelated live session',
+            clientCount: 1,
+            hasActivePrompt: false,
+            updatedAt: '2026-07-01T12:00:00.000Z',
+          },
           {
             sessionId: 'web-shell-e2e-session',
             workspaceCwd,
@@ -332,6 +342,23 @@ for (const mobile of [false, true]) {
         replayCompleteEvent({ sessionId, replayedCount: events.length }),
       );
       const url = page.url();
+      const restores: string[] = [];
+      const unrelatedRequests: string[] = [];
+      page.on('request', (request) => {
+        if (request.url().endsWith('/session/unrelated/context')) {
+          unrelatedRequests.push(request.url());
+        }
+      });
+      await page.route(
+        '**/session/launch-removed/worktree-restore',
+        (route) => {
+          restores.push(route.request().method());
+          return route.fulfill({
+            status: 409,
+            json: { error: 'Snapshot expired' },
+          });
+        },
+      );
       await page
         .getByTestId('composer-task-chips')
         .locator('button[data-kind="session"][data-fleet="true"]')
@@ -345,12 +372,25 @@ for (const mobile of [false, true]) {
       const removed = dialog.locator(
         '[data-web-shell-subsession-open-title="launch-removed"]',
       );
-      await expect(removed).toBeVisible();
-      if (mobile) await removed.tap();
-      else await removed.click();
-      await expect(dialog).toContainText(
-        'Snapshot is unavailable for this workspace',
+      await expect(removed).toBeDisabled();
+      await expect(
+        dialog.locator(
+          '[data-web-shell-subsession-open-panel="launch-removed"]',
+        ),
+      ).toHaveCount(0);
+      const restore = dialog.getByRole('button', {
+        name: 'Restore snapshot and switch to this session',
+      });
+      await expect(restore).toBeInViewport({ ratio: 0.99 });
+      await page.screenshot({ path: testInfo.outputPath('restore.png') });
+      expect(restores).toEqual([]);
+      if (mobile) await restore.tap();
+      else await restore.click();
+      await expect(dialog.getByRole('alert')).toContainText(
+        'Snapshot restore failed',
       );
+      expect(restores).toEqual(['POST']);
+      expect(unrelatedRequests).toEqual([]);
       await expect(page).toHaveURL(url);
       await expect(dialog).toBeVisible();
 

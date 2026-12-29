@@ -34,7 +34,7 @@ const harness = vi.hoisted(() => {
   const workspaceValue = { client };
   const actionsValue = { getTasks: getTasksMock };
   const ownerGuardValue = {
-    capture: () => ({ isCurrent: () => true }),
+    capture: vi.fn(() => ({ isCurrent: () => true })),
   };
   return {
     cancelMock,
@@ -122,20 +122,26 @@ function makeProbe(
   setOpen = vi.fn(),
   persistOpen = vi.fn(),
 ) {
-  return function Probe({ refreshKey = 0 }: { refreshKey?: number }) {
+  return function Probe({
+    refreshKey = 0,
+    sessionId = 'parent-1',
+  }: {
+    refreshKey?: number;
+    sessionId?: string;
+  }) {
     ref.current = useEnvironmentSubSessions({
       connection: {
-        sessionId: 'parent-1',
+        sessionId,
         status: 'connected',
         workspaceCwd: '/work/qwen-code',
         capabilities: { features: ['session_sub_session_send'] },
       },
       refreshKey,
       workspaceCwd: '/work/qwen-code',
-      logicalSessionKey: 'parent-1',
+      logicalSessionKey: sessionId,
       artifactPanelOpenRef: { current: false },
       environmentOpenRef: {
-        current: { sessionKey: 'parent-1', open: false },
+        current: { sessionKey: sessionId, open: false },
       },
       preserveEnvironmentPanelRef: { current: false },
       openLocal: vi.fn(),
@@ -206,6 +212,35 @@ describe('useEnvironmentSubSessions fleet wiring', () => {
     expect(ref.current?.fleet.hasOverviewHistory).toBe(true);
     expect(ref.current?.tasks).toEqual([localTask]);
   });
+
+  it.each(['owner', 'session ID'])(
+    'drops the last successful snapshot when the %s changes',
+    async (change) => {
+      let current = true;
+      harness.ownerGuardValue.capture.mockReturnValueOnce({
+        isCurrent: () => current,
+      });
+      harness.getTasksMock
+        .mockResolvedValueOnce({
+          sessionId: 'parent-1',
+          subSessions: [localTask],
+        })
+        .mockRejectedValueOnce(new Error('offline'));
+      const ref: { current?: ReturnType<typeof useEnvironmentSubSessions> } =
+        {};
+      const Probe = makeProbe(ref);
+      await act(async () => root!.render(<Probe />));
+      expect(ref.current?.hasTaskSnapshot).toBe(true);
+
+      current = change !== 'owner';
+      const sessionId = change === 'owner' ? 'parent-1' : 'parent-2';
+      await act(async () => root!.render(<Probe sessionId={sessionId} />));
+      expect(harness.getTasksMock).toHaveBeenCalledTimes(2);
+      expect(ref.current?.hasTaskSnapshot).toBe(false);
+      expect(ref.current?.tasks).toEqual([]);
+    },
+  );
+
   it('withdraws recommendations but keeps panel rows after a failed refresh', async () => {
     const ref: { current?: ReturnType<typeof useEnvironmentSubSessions> } = {};
     const Probe = makeProbe(ref);

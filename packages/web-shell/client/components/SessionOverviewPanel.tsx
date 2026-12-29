@@ -789,6 +789,7 @@ function SessionOverviewPanelInner({
   const features =
     connection.capabilities?.features ?? workspace.capabilities?.features;
   const modelEnabled =
+    !parentScope &&
     features?.includes('session_context') === true &&
     typeof workspace.client.sessionContext === 'function';
   const {
@@ -1521,35 +1522,6 @@ function SessionOverviewPanelInner({
       );
     },
     [closeSideSession, onOpenSession],
-  );
-
-  const openParentSubSession = useCallback(
-    (card: SessionCard) => {
-      if (card.worktree?.worktreeRemoved === undefined) {
-        if (onOpenSessionInPanel) {
-          onOpenSessionInPanel({
-            sessionId: card.sessionId,
-            workspaceCwd: card.workspaceCwd,
-            label: card.label,
-          });
-          return;
-        }
-        openSessionFullScreen(card);
-        return;
-      }
-      if (!restoreWorktreeEnabled || card.worktree.canRestore !== true) {
-        setActionError(t('sessionsOverview.restoreWorktreeUnavailable'));
-        return;
-      }
-      restoreWorktree(card);
-    },
-    [
-      onOpenSessionInPanel,
-      openSessionFullScreen,
-      restoreWorktree,
-      restoreWorktreeEnabled,
-      t,
-    ],
   );
 
   const openSession = useCallback(
@@ -3201,8 +3173,10 @@ function SessionOverviewPanelInner({
       }
       canCancelCard={canCancelCard}
       isCurrentCard={isCurrentCard}
-      onOpenLocalSession={parentScope ? openParentSubSession : openSession}
+      onOpenLocalSession={openSession}
       onOpenInPanel={onOpenSessionInPanel}
+      onRestoreWorktree={restoreWorktreeEnabled ? restoreWorktree : undefined}
+      restoringIds={restoringIds}
       onRefreshCatalog={() => reloadData()}
       onRefreshWorkspace={(cwd) =>
         sessionCatalogController.refreshWorkspace(cwd)
