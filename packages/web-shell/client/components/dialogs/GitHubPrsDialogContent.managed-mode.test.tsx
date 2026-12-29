@@ -327,6 +327,56 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
     }
   });
 
+  it('keeps first-page session links and conflict activity while omitting incomplete stack sessions', async () => {
+    const prUrl = 'https://github.com/org/repo/pull/77';
+    daemonMocks.useWorkspace.mockReturnValue({
+      client: {
+        workspaceByCwd: () => ({
+          listWorkspaceSessionsPage: vi.fn().mockResolvedValue({
+            sessions: [
+              {
+                sessionId: 'sess-1',
+                workspaceCwd: '/repo',
+                displayName: 'Primary task',
+                prs: [
+                  {
+                    number: 77,
+                    url: prUrl,
+                    state: 'open',
+                    activity: {
+                      observedAt: '2026-12-29T00:00:00.000Z',
+                      mergeable: 'conflicting',
+                    },
+                  },
+                ],
+              },
+            ],
+            nextCursor: 'next-page',
+          }),
+        }),
+      },
+      actions: {
+        listPrLinks: vi.fn().mockResolvedValue({
+          links: [{ url: prUrl, sessionId: 'sess-1' }],
+        }),
+      },
+    });
+
+    const { result } = renderHook(() => useWorkspacePrSessionLinks('/repo'));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
+      { sessionId: 'sess-1', label: 'Primary task' },
+    ]);
+    expect(result.current.activityByPrUrl.get(prUrl)).toMatchObject({
+      mergeable: 'conflicting',
+    });
+    expect(result.current.stackSessions).toBeUndefined();
+  });
+
   it('useWorkspacePrSessionLinks optimistically records and deduplicates bound sessions', async () => {
     daemonMocks.useWorkspace.mockReturnValue({
       client: {

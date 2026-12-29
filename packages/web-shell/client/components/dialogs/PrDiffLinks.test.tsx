@@ -267,16 +267,24 @@ describe('PR layer diff', () => {
     expect(detail([up, legacyTarget])?.querySelectorAll('a')).toHaveLength(3);
   });
 
-  it('ignores terminal same-head siblings when resolving a unique open upstream', () => {
+  it('ignores terminal same-head siblings and judges staleness from the selected open upstream', () => {
     const oldParent = {
       ...lower,
-      number: 10,
-      url: `${repo}/pull/10`,
+      number: 40,
+      url: `${repo}/pull/40`,
       state: 'merged' as const,
+      activity: { ...lower.activity, headSha: 'c'.repeat(40) },
     };
-    const openParent = { ...oldParent, state: 'open' as const };
+    const openParent = {
+      ...oldParent,
+      number: 41,
+      url: `${repo}/pull/41`,
+      state: 'open' as const,
+      activity: { ...oldParent.activity, headSha: base },
+    };
     const target = {
       ...down,
+      baseCommit: 'c'.repeat(40),
       prs: [
         {
           ...down.prs![0]!,
@@ -297,7 +305,9 @@ describe('PR layer diff', () => {
       [openParent, oldParent],
     ]) {
       const view = detail([{ ...up, prs: upstreams }, target], selected);
-      expect(view?.textContent).toContain('#10 → #12');
+      expect(view?.textContent).toContain('#41 → #12');
+      expect(view?.textContent).toContain('may be stale');
+      expect(view?.querySelector(`a[href$="${base}...${head}"]`)).toBeTruthy();
       expect(view?.querySelectorAll('a')).toHaveLength(3);
     }
   });

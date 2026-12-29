@@ -45,6 +45,7 @@ export function useWorkspacePrSessionLinks(
     client: typeof client;
     workspaceCwd: string;
     sessions?: readonly DaemonSessionSummary[];
+    complete?: boolean;
   }>();
   const sessionTitlesRef = useRef<Map<string, string>>(new Map());
   const optimisticBoundSessionsRef = useRef<{
@@ -63,28 +64,37 @@ export function useWorkspacePrSessionLinks(
       typeof listPrLinks === 'function'
         ? Promise.resolve(listPrLinks(workspaceCwd)).catch(() => null)
         : Promise.resolve(null);
-    const sessionsPromise: Promise<readonly DaemonSessionSummary[] | null> =
+    const sessionsPromise: Promise<{
+      sessions: readonly DaemonSessionSummary[];
+      complete: boolean;
+    } | null> =
       typeof ws.listWorkspaceSessionsPage === 'function'
         ? Promise.resolve(ws.listWorkspaceSessionsPage({ pageSize: 100 }))
             .then((page) =>
-              page &&
-              Array.isArray(page.sessions) &&
-              !page.nextCursor &&
-              page.truncated !== true &&
-              page.liveMergeFailed !== true
-                ? page.sessions
+              page && Array.isArray(page.sessions)
+                ? {
+                    sessions: page.sessions,
+                    complete:
+                      !page.nextCursor &&
+                      page.truncated !== true &&
+                      page.liveMergeFailed !== true,
+                  }
                 : null,
             )
             .catch(() => null)
         : typeof ws.listWorkspaceSessions === 'function'
           ? Promise.resolve(ws.listWorkspaceSessions({ pageSize: 100 }))
-              .then((sessions) => (Array.isArray(sessions) ? sessions : null))
+              .then((sessions) =>
+                Array.isArray(sessions) ? { sessions, complete: true } : null,
+              )
               .catch(() => null)
           : Promise.resolve(null);
 
     void Promise.all([prLinksPromise, sessionsPromise]).then(
-      ([prLinksRes, sessions]) => {
+      ([prLinksRes, sessionResult]) => {
         if (cancelled) return;
+        const sessions = sessionResult?.sessions ?? null;
+        const complete = sessionResult?.complete === true;
         const titles = new Map<string, string>();
         if (Array.isArray(sessions)) {
           for (const session of sessions) {
@@ -97,6 +107,7 @@ export function useWorkspacePrSessionLinks(
           client,
           workspaceCwd,
           ...(Array.isArray(sessions) ? { sessions } : {}),
+          complete,
         });
         sessionTitlesRef.current = titles;
         const fromLinks = prLinksRes
@@ -161,7 +172,9 @@ export function useWorkspacePrSessionLinks(
   }, []);
 
   const stackSessions =
-    snapshot?.client === client && snapshot.workspaceCwd === workspaceCwd
+    snapshot?.client === client &&
+    snapshot.workspaceCwd === workspaceCwd &&
+    snapshot.complete === true
       ? snapshot.sessions
       : undefined;
   return { linksByPrUrl, activityByPrUrl, recordBoundSession, stackSessions };

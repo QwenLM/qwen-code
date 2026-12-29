@@ -35,6 +35,31 @@ function fullSha(value?: string) {
     : undefined;
 }
 
+function staleSha(value?: string) {
+  return value && /^[a-f0-9]{7,64}$/i.test(value) && !/^0+$/.test(value)
+    ? value.toLowerCase()
+    : undefined;
+}
+
+function staleAgainstCreationBase(
+  up: { activity?: { headSha?: string } },
+  target: DaemonSessionSummary,
+) {
+  const head = staleSha(up.activity?.headSha);
+  const base = staleSha(
+    target.worktree?.baseCommit ??
+      target.branch?.baseCommit ??
+      target.baseCommit,
+  );
+  return Boolean(
+    head &&
+      base &&
+      head !== base &&
+      !head.startsWith(base) &&
+      !base.startsWith(head),
+  );
+}
+
 function bindingIdentity(pr: { number: number; url: string }) {
   const raw = pr.url;
   // eslint-disable-next-line no-control-regex -- reject control characters in stored URLs
@@ -141,18 +166,10 @@ function resolveLayer(
       return false;
     };
     if (hasCycle(key)) return null;
-    const exactBase = fullSha(up.activity?.headSha);
-    const exactCreatedBase = fullSha(
-      target.worktree?.baseCommit ??
-        target.branch?.baseCommit ??
-        target.baseCommit,
-    );
     stale = Boolean(
       owners[0]!.session.sessionId !== target.sessionId &&
         target.prs?.length === 1 &&
-        exactBase &&
-        exactCreatedBase &&
-        exactBase !== exactCreatedBase,
+        staleAgainstCreationBase(up, target),
     );
   } else {
     const upstreams = deriveSessionStacks(deliveries).get(
@@ -178,7 +195,7 @@ function resolveLayer(
           bound.state !== 'closed',
       );
       up = openSiblings.length === 1 ? openSiblings[0]!.bound : edgeUpstream;
-      stale = edge.state === 'upstream-updated-stale';
+      stale = staleAgainstCreationBase(up, target);
     } else {
       const targetPrs = target.prs ?? [];
       const targetPr =
@@ -203,13 +220,7 @@ function resolveLayer(
       );
       if (candidates.length !== 1) return null;
       up = candidates[0]!.bound;
-      const baseSha = fullSha(up.activity?.headSha);
-      const createdBase = fullSha(
-        target.worktree?.baseCommit ??
-          target.branch?.baseCommit ??
-          target.baseCommit,
-      );
-      stale = Boolean(baseSha && createdBase && baseSha !== createdBase);
+      stale = staleAgainstCreationBase(up, target);
     }
     if (
       !up?.headRefName ||
