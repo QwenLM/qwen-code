@@ -196,7 +196,9 @@ function isPreviewRecord(
   // A complete example can quote the metadata without containing a sample.
   if (fragment) return true;
   const candidates =
-    'source' in record && 'scope' in record && 'rowBasis' in record
+    'source' in record &&
+    'scope' in record &&
+    ('rowBasis' in record || 'rowCount' in record)
       ? Object.values(record)
       : [record['rows']];
   return candidates.some(
@@ -229,7 +231,11 @@ function parsePreviewJson(json: string, fragment = false): PreviewParseResult {
 }
 
 function parsePreviewFragment(fragment: string): PreviewParseResult {
-  const body = fragment.trimStart().replace(/^,\s*/, '');
+  let body = fragment.trimStart().replace(/^,\s*/, '');
+  body = body.replace(
+    /^"?([A-Za-z_$][\w$]*)"?(\s*:)/,
+    (_match, key: string, colon: string) => `"${key}"${colon}`,
+  );
   if (!body.startsWith('"')) return { valid: false, preview: false };
   return parsePreviewJson(`{${body}`, true);
 }
@@ -358,7 +364,9 @@ function unclosedPreviewBlockEnd(
     if (
       nextLine === '' ||
       nextLine.startsWith(TABLE_PREVIEW_PREFIX) ||
-      (!inString && !/^(?:["{}[\],:\d-]|\w+"\s*:)/.test(nextLine))
+      (inString
+        ? !/["{}[\],:]/.test(nextLine)
+        : !/^(?:["{}[\],:\d-]|[A-Za-z_$][\w$]*["']?\s*:)/.test(nextLine))
     ) {
       break;
     }
@@ -551,14 +559,36 @@ function findNextPreviewSpan(
       }
     }
     if (!canFailClosed || i < objectEnd) continue;
-    const blockEnd = end >= 0 ? end : unclosedPreviewBlockEnd(text, i, limit);
-    const span = text.slice(i, blockEnd);
+    const continuesAfterEnd = end >= 0 && /^[,:"[\]{}]/.test(text[end] ?? '');
+    const blockEnd =
+      end >= 0 && !continuesAfterEnd
+        ? end
+        : unclosedPreviewBlockEnd(text, i, limit);
+    let span = text.slice(i, blockEnd);
+    let verifiedEnd = verifiedPreviewEnd(text, i, blockEnd);
+    if (verifiedEnd === undefined && end >= 0) {
+      const unclosedEnd = unclosedPreviewBlockEnd(text, i, limit);
+      if (unclosedEnd > blockEnd) {
+        const extendedEnd = verifiedPreviewEnd(text, i, unclosedEnd);
+        if (extendedEnd !== undefined) {
+          span = text.slice(i, unclosedEnd);
+          verifiedEnd = extendedEnd;
+        }
+      }
+    }
+    const tailEnd = verifiedEnd === undefined ? -1 : verifiedEnd - i;
     // A literal brace in a clipped cell must not consume the trailing metadata.
-    if (braces && !/^\{\s*"\s*\w/.test(span)) continue;
-    if (hasPreviewBannerBetween(text, i, blockEnd, edited)) continue;
+    if (braces && !/^\{\s*(?:"\s*\w|[A-Za-z_$][\w$]*["']?\s*:)/.test(span))
+      continue;
+    if (hasPreviewBannerBetween(text, i, i + span.length, edited)) continue;
 
     // A cut just after the rows array still has a parseable preview body.
-    if (arrayEnd >= 0 && arrayEnd <= blockEnd) {
+    if (
+      tailEnd < 0 &&
+      arrayEnd >= 0 &&
+      arrayEnd <= blockEnd &&
+      !/^[,:"[\]{}]/.test(text[arrayEnd] ?? '')
+    ) {
       const closed = (braces ? '' : '{') + text.slice(i, arrayEnd) + '}';
       if (parsePreviewJson(closed).preview) {
         return { start: previewLineStart(text, i), end: arrayEnd };
@@ -590,7 +620,7 @@ function findNextPreviewSpan(
         start: braces
           ? previewLineStart(text, i)
           : fragmentStart(text, from, i, known),
-        end: verifiedPreviewEnd(text, i, blockEnd) ?? blockEnd,
+        end: tailEnd >= 0 ? i + tailEnd : blockEnd,
       };
     }
   }

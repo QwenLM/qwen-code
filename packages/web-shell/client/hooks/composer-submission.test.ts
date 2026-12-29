@@ -476,6 +476,19 @@ it('keeps the question after multiple edits to a closed preview', () => {
   }
 });
 
+it('keeps the question when a preview key lost its quotes', () => {
+  const preview = previewTag('CONFIDENTIAL-alpha').serialized!;
+  for (const edited of [
+    preview.replace('"omitted"', 'omitted"'),
+    preview.replace('"omitted"', '"omitted'),
+    preview.replace('"omitted"', 'omitted'),
+  ]) {
+    const result = withoutRestoredSnapshots(`${edited}\n\nask`, []);
+    expect(result).toBe('ask');
+    expect(result).not.toContain('CONFIDENTIAL-alpha');
+  }
+});
+
 it('conservatively drops malformed previews without a structural close', () => {
   const preview = previewTag().serialized!;
   const cell = preview.slice(0, preview.indexOf('sample'));
