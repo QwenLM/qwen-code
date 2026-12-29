@@ -561,6 +561,7 @@ export class EventBus {
   private readonly maxQueuedBytes: number;
   private readonly replayBudgetBytes: number;
   private closed = false;
+  private adoptedForRestore = false;
 
   constructor(
     private readonly ringSize: number = DEFAULT_RING_SIZE,
@@ -653,6 +654,29 @@ export class EventBus {
   /** Most recent id ever assigned by `publish`. 0 if no events published. */
   get lastEventId(): number {
     return this.nextId - 1;
+  }
+
+  /** Whether a subscriber resuming from `lastEventId` can replay every miss. */
+  canReplayFrom(lastEventId: number): boolean {
+    if (this.closed || lastEventId >= this.nextId) return false;
+    const earliestInRing = this.ring[0]?.event.id;
+    if (earliestInRing === undefined) {
+      if (lastEventId < this.nextId - 1) return false;
+    } else if (earliestInRing > lastEventId + 1) {
+      return false;
+    }
+    let replayBytes = 0;
+    let replayedCount = 0;
+    for (const entry of this.ring) {
+      const event = this.restoreLatestCommandSnapshot(entry.event);
+      if (event.id === undefined || event.id <= lastEventId) continue;
+      replayBytes += serializedBridgeEventByteLength(event) ?? 0;
+      if (replayBytes > this.replayBudgetBytes && replayedCount > 0) {
+        return false;
+      }
+      replayedCount += 1;
+    }
+    return true;
   }
 
   /** Same-epoch source boundary, including filtering that did not assign an ID. */
@@ -825,6 +849,32 @@ export class EventBus {
     this.clearRetention();
   }
 
+  /**
+   * Retained live events currently in the ring, stripped of their bus ids so
+   * a restore can re-publish them after seeding the replayed history.
+   */
+  retainedEventsForReseed(): Array<Omit<BridgeEvent, 'id' | 'v'>> {
+    return this.ring.map(({ event }) => {
+      const {
+        id: _id,
+        v: _v,
+        ...rest
+      } = this.restoreLatestCommandSnapshot(event);
+      return rest;
+    });
+  }
+
+  get isAdoptedForRestore(): boolean {
+    return this.adoptedForRestore;
+  }
+
+  adoptRetainedEventsInto(target: EventBus): void {
+    for (const event of this.retainedEventsForReseed()) {
+      target.publish(event);
+    }
+    this.adoptedForRestore = true;
+  }
+
   seedReplayEvents(
     inputs: Array<Omit<BridgeEvent, 'id' | 'v'>>,
   ): BridgeEvent[] {
@@ -869,9 +919,14 @@ export class EventBus {
   }
 
   private eventDetailMode: LiveReplayMode = 'full';
+  private publishSuppressed = false;
 
   setEventDetailMode(mode: LiveReplayMode): void {
     this.eventDetailMode = mode;
+  }
+
+  setPublishSuppressed(suppressed: boolean): void {
+    this.publishSuppressed = suppressed;
   }
 
   /**
@@ -890,6 +945,17 @@ export class EventBus {
    * behavior. Don't add new try/catch wrappers around `publish()`.
    */
   publish(input: Omit<BridgeEvent, 'id' | 'v'>): BridgeEvent | undefined {
+    return this.retainEvent(input, true);
+  }
+
+  retain(input: Omit<BridgeEvent, 'id' | 'v'>): BridgeEvent | undefined {
+    return this.retainEvent(input, false);
+  }
+
+  private retainEvent(
+    input: Omit<BridgeEvent, 'id' | 'v'>,
+    fanout: boolean,
+  ): BridgeEvent | undefined {
     // Publishing against a closed bus is a no-op rather than a throw.
     // The shutdown path closes per-session buses *before* awaiting
     // `channel.kill()`, which leaves a small window where the agent can
@@ -901,7 +967,7 @@ export class EventBus {
     // `httpAcpBridge.ts`). Returning undefined keeps callers
     // straightforward; nobody can observe a frame nobody can subscribe
     // to anyway.
-    if (this.closed) return undefined;
+    if (this.closed || this.publishSuppressed) return undefined;
     if (this.onPublish) {
       try {
         this.onPublish(input);
@@ -1032,6 +1098,7 @@ export class EventBus {
     ) {
       this.rescheduleOversizedExpiryTimer(publishedAt);
     }
+    if (!fanout) return event;
     const getEventBytes = () => eventBytes;
     // Snapshot the subscribers so an in-loop `this.subs.delete(sub)`
     // (the new immediate-eviction cleanup below) doesn't mutate the

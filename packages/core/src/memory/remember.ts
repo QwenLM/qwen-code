@@ -5,7 +5,8 @@
  */
 
 import path from 'node:path';
-import { deriveConfig, type Config } from '../config/config.js';
+import { deriveConfig } from '../config/config-derive.js';
+import type { Config } from '../config/config.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { stripAnsiAndControl } from '../utils/textUtils.js';

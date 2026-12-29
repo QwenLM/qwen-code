@@ -639,9 +639,12 @@ function wrapSpawnedChildAsChannel(
           },
         }
       : {}),
-    kill: () => {
+    setShutdownPreparation: (prepare) => {
+      trackedChild.prepareShutdown = prepare;
+    },
+    kill: (daemonShutdown = false) => {
       teardownStarted = true;
-      return trackedChild.terminate();
+      return trackedChild.terminate(daemonShutdown);
     },
     killSync: () => {
       teardownStarted = true;
