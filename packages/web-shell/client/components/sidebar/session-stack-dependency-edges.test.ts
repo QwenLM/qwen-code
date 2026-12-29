@@ -183,6 +183,48 @@ describe('assembleStackDependencyEdges', () => {
     ]);
   });
 
+  it('does not give another delivery the session verdict', () => {
+    const five = pr(5, 'open');
+    const down = {
+      ...session('t', child, five),
+      dependsOnSessionIds: ['a'],
+    };
+    expect(summary([parent], down)).toMatchObject({
+      state: 'satisfied',
+      edges: [{ upstreamSessionId: 'a', candidates: [first] }],
+    });
+    expect(summary([parent], { ...down, prs: [five] })).toMatchObject({
+      state: 'unknown',
+      edges: [{ reason: 'ambiguous-pr', candidates: [first, second] }],
+    });
+    expect(summary([parent], session('t', five))).toBeUndefined();
+  });
+
+  it('distinguishes stored aliases from declarations and session-only evidence', () => {
+    for (const suffix of ['/files', '/commits', '.diff', '.patch']) {
+      const alias = { ...first, url: first.url + suffix };
+      const rows = [session('a', alias)];
+      expect(summary(rows, session('t', child))?.state).toBe('satisfied');
+      const invalid = { ...pr(4), dependsOnPrs: [alias] };
+      expect(summary(rows, session('t', invalid))).toBeUndefined();
+      const coarse = { ...session('t', pr(4)), dependsOnSessionIds: ['a'] };
+      expect(summary(rows, coarse)?.state).toBe(
+        suffix.startsWith('/') ? 'satisfied' : 'unknown',
+      );
+    }
+  });
+
+  it('requires an identifiable HTTPS delivery to declare an exact edge', () => {
+    for (const url of [
+      child.url.replace('https:', 'http:'),
+      child.url.replace('/pull/', '/pulls/'),
+    ]) {
+      expect(
+        summary([parent], session('t', { ...child, url })),
+      ).toBeUndefined();
+    }
+  });
+
   it('ignores malformed exact declarations without losing session edges', () => {
     for (const dependsOnPrs of [
       [first, second],
