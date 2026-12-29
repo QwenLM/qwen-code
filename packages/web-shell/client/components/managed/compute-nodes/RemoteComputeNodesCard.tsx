@@ -315,6 +315,8 @@ const RemoteComputeNodesCardBody = React.forwardRef<
 ) {
   const copy = useComputeNodesMessages();
   const hostLabelPrefix = useId();
+  const hostLabelId = (nodeId: string) =>
+    `${hostLabelPrefix}-${encodeURIComponent(nodeId)}`;
   const [supported, setSupported] = useState<boolean | null>(
     alwaysVisible ? true : null,
   );
@@ -738,12 +740,9 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     const { pending, error: runnerError } =
       runnerActions.get(node.nodeId) ?? {};
     const { resources, runner } = fleet.report ?? {};
-    const hostLabelId = `${hostLabelPrefix}-${encodeURIComponent(node.nodeId)}`;
+    const describedBy = hostLabelId(node.nodeId);
     return (
       <div className="space-y-1 border-t border-border pt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
-        <span id={hostLabelId} className="sr-only">
-          {node.displayName} · {node.nodeId}
-        </span>
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium text-foreground">
             {copy.runnerDesired(fleet.enabled)}
@@ -753,7 +752,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
             type="button"
             size="sm"
             variant="outline"
-            aria-describedby={hostLabelId}
+            aria-describedby={describedBy}
             disabled={
               !!pending ||
               busyAction?.nodeId === node.nodeId ||
@@ -822,7 +821,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           {summary}
           {hosts.map((node) => (
             <div key={node.nodeId}>
-              <p className="text-sm break-all">
+              <p id={hostLabelId(node.nodeId)} className="text-sm break-all">
                 {node.displayName} · {node.nodeId}
               </p>
               {renderFleet(node)}
@@ -935,7 +934,10 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                   >
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="max-w-full truncate text-xs font-medium text-foreground">
+                        <span
+                          id={hostLabelId(node.nodeId)}
+                          className="max-w-full truncate text-xs font-medium text-foreground"
+                        >
                           {node.displayName}
                         </span>
                         <code className="max-w-full truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
