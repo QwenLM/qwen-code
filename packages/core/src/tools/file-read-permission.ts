@@ -153,21 +153,16 @@ export function filterSafeLocalReadRoots(
   return safe;
 }
 
-function getManagedReadRoots(
-  config: Config,
-  options: { includeCrossProjectReadRoots?: boolean } = {},
-): string[] {
+function getManagedReadRoots(config: Config): string[] {
   const outputDirectory = config.getExecutionEnvironment?.()?.outputDirectory;
   const userOwned = filterSafeLocalReadRoots(
     config,
     [
       outputDirectory,
+      Storage.getGlobalTempDir(),
       ...(config.storage?.getUserSkillsDirs?.() ?? []),
       Storage.getUserExtensionsDir(),
       Storage.getUserWorkflowsDir(),
-      ...(options.includeCrossProjectReadRoots
-        ? [Storage.getGlobalTempDir()]
-        : []),
     ],
     { userOwned: true },
   );
@@ -176,8 +171,8 @@ function getManagedReadRoots(
     config.storage?.getProjectDir
       ? path.join(config.storage.getProjectDir(), 'subagents')
       : undefined,
+    config.getPlansDir?.(),
     config.storage?.getWorkflowRunsDir?.(),
-    ...(options.includeCrossProjectReadRoots ? [config.getPlansDir?.()] : []),
   ]);
   return [...userOwned, ...projectScoped];
 }
@@ -185,7 +180,6 @@ function getManagedReadRoots(
 function isAllowedManagedReadPath(
   config: Config,
   requestedPath: string,
-  options: { includeCrossProjectReadRoots?: boolean } = {},
 ): boolean {
   const ws = checkWorkspaceContainment(config, requestedPath);
   if (ws.allowed || ws.localCanonical === undefined) {
@@ -193,7 +187,7 @@ function isAllowedManagedReadPath(
   }
   const targetDir = config.getTargetDir?.() ?? config.getCwd?.() ?? '';
   return (
-    isSubpaths(getManagedReadRoots(config, options), ws.localCanonical) ||
+    isSubpaths(getManagedReadRoots(config), ws.localCanonical) ||
     (Boolean(targetDir) &&
       isAnyAutoMemPath(
         ws.localCanonical,
@@ -214,11 +208,34 @@ export function getFileReadDefaultPermission(
   config: Config,
   requestedPath: string,
 ): PermissionDecision {
-  return isAllowedManagedReadPath(config, requestedPath, {
-    includeCrossProjectReadRoots: true,
-  })
-    ? 'allow'
-    : 'ask';
+  return isAllowedManagedReadPath(config, requestedPath) ? 'allow' : 'ask';
+}
+
+/**
+ * True when an explicit `path` glob climbs or jumps outside its allowed root:
+ * outside the enclosing workspace directory when `explicitPath` is inside the
+ * workspace, or outside `explicitPath` itself when `explicitPath` is external.
+ */
+export function globPatternEscapesExplicitPath(
+  config: Config,
+  pattern: string,
+  explicitPath: string,
+): boolean {
+  const baseDir = config.getTargetDir?.() ?? config.getCwd?.() ?? '';
+  const searchDir = path.resolve(resolvePath(baseDir, explicitPath));
+  const canonicalSearch = realpathNearestExisting(searchDir);
+  const rawWsDirs =
+    config.getWorkspaceContext?.()?.getDirectories?.() ??
+    (baseDir ? [baseDir] : []);
+  const wsDirs = rawWsDirs.map((dir) =>
+    realpathNearestExisting(path.resolve(dir)),
+  );
+  const scopeRoot =
+    wsDirs.find((dir) => isPathWithinRoot(canonicalSearch, dir)) ??
+    canonicalSearch;
+  return getGlobPatternConcreteTargets(pattern, searchDir).some(
+    (target) => !isPathWithinRoot(realpathNearestExisting(target), scopeRoot),
+  );
 }
 
 export function getGlobExternalTargets(

@@ -32,7 +32,10 @@ import {
   isNetworkReadOutsideWorkspace,
   isPathWithinPosixWorkspace,
 } from '../tools/file-read-permission.js';
-import { getGlobPatternConcreteTargets } from '../tools/glob-native.js';
+import {
+  getGlobPatternConcreteTargets,
+  globPatternHasDynamicParentTraversal,
+} from '../tools/glob-native.js';
 import {
   canUsePlanFullAccess,
   getPlanExecutionPolicy,
@@ -255,27 +258,52 @@ export async function evaluatePermissionFlow(
     typeof matchParams['path'] === 'string' && matchParams['path'].trim() !== ''
       ? (readPaths[0] ?? matchParams['path'])
       : undefined;
+  const globSearchRoots =
+    explicitGlobPath !== undefined || remoteWorkspaceRoot !== undefined
+      ? [readPaths[0] ?? targetDir]
+      : [
+          ...new Set(
+            [
+              targetDir,
+              ...(config.getWorkspaceContext?.()?.getDirectories?.() ?? []),
+            ].filter(Boolean),
+          ),
+        ];
   const globTargets =
     globPattern !== undefined
-      ? getGlobPatternConcreteTargets(
-          globPattern,
-          readPaths[0] ?? targetDir,
-          remoteWorkspaceRoot !== undefined,
-        )
+      ? [
+          ...new Set(
+            globSearchRoots.flatMap((root) =>
+              getGlobPatternConcreteTargets(
+                globPattern,
+                root,
+                remoteWorkspaceRoot !== undefined,
+              ),
+            ),
+          ),
+        ]
       : [];
   const blockCandidates =
-    globPattern !== undefined ? [...readPaths, ...globTargets] : readPaths;
+    globPattern !== undefined
+      ? explicitGlobPath !== undefined
+        ? [...readPaths, ...globTargets]
+        : globTargets.length > 0
+          ? globTargets
+          : readPaths
+      : readPaths;
   // Check the canonical target even when the host supplies file IO or a tool
   // would allow the lexical path. No rule or approval mode can lift this block.
   if (
     config.blockReadsOutsideWorkingDirectories &&
     ((globPattern !== undefined &&
-      globPatternLeavesSearchRoots(
-        config,
-        globPattern,
-        explicitGlobPath,
-        remoteWorkspaceRoot,
-      )) ||
+      (remoteWorkspaceRoot !== undefined
+        ? globPatternLeavesSearchRoots(
+            config,
+            globPattern,
+            explicitGlobPath,
+            remoteWorkspaceRoot,
+          )
+        : globPatternHasDynamicParentTraversal(globPattern))) ||
       blockCandidates.some((readPath) =>
         remoteWorkspaceRoot !== undefined
           ? !isPathWithinPosixWorkspace(readPath, remoteWorkspaceRoot)
@@ -295,28 +323,53 @@ export async function evaluatePermissionFlow(
     };
   }
   const baseDefault = allowPlanRead ? 'allow' : defaultPermission;
-  let {
-    finalPermission: ruled,
-    pmForcedAsk,
-    pmExplicitAllow,
-  } = await evaluatePermissionRules(pm, baseDefault, pmCtx);
-  if (pm && !explicitGlobPath && ruled !== 'deny') {
-    for (const target of globTargets) {
-      if (target === pmCtx.filePath) continue;
-      const targetEval = await evaluatePermissionRules(pm, baseDefault, {
-        ...pmCtx,
-        filePath: target,
-      });
+  let ruled: string = baseDefault;
+  let pmForcedAsk = false;
+  let pmExplicitAllow: boolean | undefined;
+  let deniedCtx = pmCtx;
+  if (pm && globPattern !== undefined && globTargets.length > 0) {
+    const evalTargets =
+      explicitGlobPath !== undefined
+        ? [...new Set([explicitGlobPath, ...globTargets])]
+        : globTargets;
+    let sawAsk = false;
+    let sawDefault = false;
+    let sawExplicitAllow = false;
+    for (const target of evalTargets) {
+      const targetCtx =
+        target === pmCtx.filePath ? pmCtx : { ...pmCtx, filePath: target };
+      const targetEval = await evaluatePermissionRules(
+        pm,
+        baseDefault,
+        targetCtx,
+      );
       if (targetEval.finalPermission === 'deny') {
         ruled = 'deny';
+        deniedCtx = targetCtx;
+        pmForcedAsk = false;
+        pmExplicitAllow = undefined;
         break;
       }
       if (targetEval.finalPermission === 'ask') {
-        ruled = 'ask';
+        sawAsk = true;
         pmForcedAsk ||= targetEval.pmForcedAsk;
-        pmExplicitAllow = false;
+      } else if (targetEval.finalPermission === 'default') {
+        sawDefault = true;
+      } else if (targetEval.pmExplicitAllow) {
+        sawExplicitAllow = true;
       }
     }
+    if (ruled !== 'deny') {
+      ruled = sawAsk ? 'ask' : sawDefault ? 'default' : 'allow';
+      pmExplicitAllow =
+        ruled === 'allow' && sawExplicitAllow ? true : undefined;
+    }
+  } else {
+    ({
+      finalPermission: ruled,
+      pmForcedAsk,
+      pmExplicitAllow,
+    } = await evaluatePermissionRules(pm, baseDefault, pmCtx));
   }
   // The manager answers `deny` for a write inside a command, for callers that
   // cannot ask a hook. Here a hook still can approve it.
@@ -328,12 +381,10 @@ export async function evaluatePermissionFlow(
     )?.refusesOnlyForWrite?.(pmCtx)) === true &&
     hookMayApproveWrite(config);
   const finalPermission = isUnattendedCommandWrite ? 'ask' : ruled;
-  const networkCandidates =
-    globPattern !== undefined ? [...readPaths, ...globTargets] : readPaths;
   const requiresUserInteraction =
     invocation.requiresUserInteraction?.() === true ||
     (config.getApprovalMode?.() !== ApprovalMode.YOLO &&
-      networkCandidates.some((readPath) =>
+      blockCandidates.some((readPath) =>
         isNetworkReadOutsideWorkspace(config, readPath, remoteWorkspaceRoot),
       ));
   const effectivePermission =
@@ -373,7 +424,7 @@ export async function evaluatePermissionFlow(
     if (defaultPermission === 'deny') {
       result.denyMessage = `Tool "${toolName}" is denied: the tool's default permission is 'deny'.`;
     } else {
-      const matchingRule = pm?.findMatchingDenyRule(pmCtx);
+      const matchingRule = pm?.findMatchingDenyRule(deniedCtx);
       const ruleInfo = matchingRule
         ? ` Matching deny rule: "${matchingRule}".`
         : '';

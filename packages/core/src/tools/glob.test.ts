@@ -1108,13 +1108,17 @@ describe('GlobTool', () => {
     });
 
     it.skipIf(process.platform === 'win32')(
-      'preserves intra-workspace symlinks under block and AUTO while pruning wildcard escapes to protected roots',
+      'preserves intra-workspace symlinks and parent-relative globs, and returns matches for approved external globs in AUTO',
       async () => {
         const realRoot = await fs.realpath(tempRootDir);
         const appDir = path.join(realRoot, 'packages', 'app');
         const libSrc = path.join(realRoot, 'packages', 'lib', 'src');
         await fs.mkdir(appDir, { recursive: true });
         await fs.mkdir(libSrc, { recursive: true });
+        await fs.writeFile(
+          path.join(realRoot, 'packages', 'pkg.ts'),
+          'export {};',
+        );
         await fs.writeFile(path.join(libSrc, 'util.ts'), 'export {};');
         await fs.symlink(
           path.join(realRoot, 'packages', 'lib'),
@@ -1122,17 +1126,9 @@ describe('GlobTool', () => {
         );
 
         const sibling = await fs.mkdtemp(path.join(os.tmpdir(), 'glob-sib-'));
-        const fakeHome = await fs.mkdtemp(path.join(os.tmpdir(), 'glob-home-'));
-        const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(fakeHome);
         try {
           await fs.writeFile(path.join(sibling, 'guide.md'), '# Guide');
-          await fs.mkdir(path.join(fakeHome, '.ssh'), { recursive: true });
-          await fs.writeFile(path.join(fakeHome, '.ssh', 'id_rsa'), 'KEY');
           await fs.symlink(sibling, path.join(realRoot, 'sib'));
-          await fs.symlink(
-            path.join(fakeHome, '.ssh'),
-            path.join(realRoot, 'peek-ssh'),
-          );
 
           const makeScopedTool = (overrides: Record<string, unknown>) =>
             new GlobTool({
@@ -1155,6 +1151,16 @@ describe('GlobTool', () => {
             getApprovalMode: () => 'auto',
             requireExternalReadApprovalInAuto: false,
           });
+          const inWorkspaceParent = autoTool.build({
+            path: 'packages/app',
+            pattern: '../*.ts',
+          });
+          expect(inWorkspaceParent.requiresAutoReviewOnAllow?.()).toBe(false);
+          expect(await inWorkspaceParent.getDefaultPermission()).toBe('allow');
+          const inWorkspaceParentResult =
+            await inWorkspaceParent.execute(abortSignal);
+          expect(inWorkspaceParentResult.llmContent).toContain('pkg.ts');
+
           const intraAuto = await autoTool
             .build({ path: 'packages/app', pattern: 'lib/src/*.ts' })
             .execute(abortSignal);
@@ -1165,14 +1171,18 @@ describe('GlobTool', () => {
             .execute(abortSignal);
           expect(ordinaryAuto.llmContent).toContain('guide.md');
 
-          const wildcardProtected = await autoTool
-            .build({ pattern: 'p*/*' })
+          // Once execute() runs (e.g. after allow_once approval), AUTO must not
+          // drop matches from an external search root.
+          const approvedExternalTool = makeScopedTool({
+            getApprovalMode: () => 'auto',
+            requireExternalReadApprovalInAuto: true,
+          });
+          const approvedExternal = await approvedExternalTool
+            .build({ path: sibling, pattern: '*.md' })
             .execute(abortSignal);
-          expect(wildcardProtected.llmContent).not.toContain('id_rsa');
+          expect(approvedExternal.llmContent).toContain('guide.md');
         } finally {
-          homedirSpy.mockRestore();
           await fs.rm(sibling, { recursive: true, force: true });
-          await fs.rm(fakeHome, { recursive: true, force: true });
         }
       },
     );

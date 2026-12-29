@@ -6,7 +6,6 @@
  * Risk checks that can route otherwise allowed Shell calls to AUTO review.
  */
 
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type Parser from 'web-tree-sitter';
@@ -17,6 +16,7 @@ import {
   Storage,
 } from '../config/storage.js';
 import { ToolNames } from '../tools/tool-names.js';
+import { realpathNearestExisting } from '../utils/paths.js';
 import {
   evaluateStatementSafety,
   getShellTreeMismatch,
@@ -1658,6 +1658,40 @@ const ALL_PROTECTED_HOME_ENTRIES = [
   ...PROTECTED_EXTERNAL_READ_HOME_FILES,
 ];
 
+const PROTECTED_QWEN_ROOT_FILES: ReadonlySet<string> = new Set([
+  '.env',
+  '.mcp.json',
+]);
+
+function isProtectedQwenRootTarget(
+  target: string,
+  root: string,
+  recursive: boolean,
+): boolean {
+  const lowerTarget = target.toLowerCase();
+  const lowerRoot = root.toLowerCase();
+  if (lowerTarget === lowerRoot) {
+    return true;
+  }
+  if (recursive && isSameOrAncestor(lowerTarget, lowerRoot)) {
+    return true;
+  }
+  const prefix = `${lowerRoot}/`;
+  if (!lowerTarget.startsWith(prefix)) {
+    return false;
+  }
+  const rel = lowerTarget.slice(prefix.length);
+  return (
+    rel === 'projects' ||
+    rel.startsWith('projects/') ||
+    rel === 'hooks' ||
+    rel.startsWith('hooks/') ||
+    /^settings(?:\.[^/]*)?\.json$/.test(rel) ||
+    rel.startsWith('.env.') ||
+    PROTECTED_QWEN_ROOT_FILES.has(rel)
+  );
+}
+
 /** A search of a credential's parent can return the same bytes as a direct read. */
 export function isProtectedExternalRead(
   filePath: string,
@@ -1669,9 +1703,6 @@ export function isProtectedExternalRead(
     ...new Set([
       ...getCanonicalPathAliases(Storage.getGlobalQwenDir()),
       ...getCanonicalPathAliases(Storage.getRuntimeBaseDir()),
-      ...(recursive || toolName === ToolNames.LS
-        ? getCanonicalPathAliases(Storage.getGlobalTempDir())
-        : []),
     ]),
   ];
   return getCanonicalPathAliases(path.resolve(expandHomePrefix(filePath))).some(
@@ -1685,10 +1716,8 @@ export function isProtectedExternalRead(
         /^\/(?:proc|sys|dev|run\/secrets)(?:\/|$)/.test(lower) ||
         (recursive && (lower === '/etc' || lower === '/run')) ||
         homes.some((home) => isSameOrAncestor(target, home)) ||
-        qwenRoots.some(
-          (root) =>
-            isSameOrAncestor(root, target) ||
-            (recursive && isSameOrAncestor(target, root)),
+        qwenRoots.some((root) =>
+          isProtectedQwenRootTarget(target, root, recursive),
         )
       ) {
         return true;
@@ -1991,11 +2020,9 @@ function getCanonicalHomes(): string[] {
 
 function getCanonicalPathAliases(dir: string): string[] {
   const aliases = [canonicalPath(dir)];
-  try {
-    const real = canonicalPath(fs.realpathSync.native(dir));
+  if (path.isAbsolute(dir)) {
+    const real = canonicalPath(realpathNearestExisting(dir));
     if (!aliases.includes(real)) aliases.push(real);
-  } catch {
-    // The lexical path is still useful when the directory does not exist.
   }
   return aliases;
 }

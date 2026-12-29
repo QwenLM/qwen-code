@@ -165,8 +165,10 @@ export function prepareNativeGlobPattern(
   };
 }
 
+const CONCRETE_GLOB_MAGIC_RE = /[*?[{]|[@+*?!]\(/;
+
 function extractConcreteGlobPrefix(branch: string): string {
-  const firstMagic = branch.search(/[*?[{]/);
+  const firstMagic = branch.search(CONCRETE_GLOB_MAGIC_RE);
   if (firstMagic === -1) return branch;
   const slash = Math.max(
     branch.lastIndexOf('/', firstMagic),
@@ -183,6 +185,47 @@ const UNOPTIMIZED_MINIMATCH_OPTIONS: MinimatchOptions = {
   ...NATIVE_MINIMATCH_OPTIONS,
   optimizationLevel: 0,
 };
+
+/**
+ * True when a glob pattern uses parent traversal whose destination cannot be
+ * statically resolved before walking (a non-literal `..` segment such as
+ * `[.][.]`, `@(..|a)`, or `\.\.`, a `..` segment after a wildcard like `*\/../*`,
+ * a parse failure, or a Windows drive-relative path).
+ */
+export function globPatternHasDynamicParentTraversal(pattern: string): boolean {
+  let matcher: Minimatch;
+  try {
+    matcher = new Minimatch(pattern, UNOPTIMIZED_MINIMATCH_OPTIONS);
+  } catch {
+    return true;
+  }
+  for (let i = 0; i < matcher.globSet.length; i++) {
+    const branch = matcher.globSet[i]!;
+    if (
+      !path.isAbsolute(branch) &&
+      process.platform === 'win32' &&
+      WINDOWS_DRIVE_PREFIX_RE.test(branch)
+    ) {
+      return true;
+    }
+    const row = matcher.set[i];
+    if (!row) return true;
+    const rawSegments = branch.split(/[\\/]/);
+    const aligned = rawSegments.length === row.length;
+    let seenMagic = false;
+    for (let j = 0; j < row.length; j++) {
+      const raw = aligned ? rawSegments[j]! : undefined;
+      const matchesParent = segmentCanMatch(row[j]!, '..');
+      if (matchesParent && (seenMagic || raw !== '..')) {
+        return true;
+      }
+      if (raw === undefined || CONCRETE_GLOB_MAGIC_RE.test(raw)) {
+        seenMagic = true;
+      }
+    }
+  }
+  return false;
+}
 
 function stepPathInKernelOrder(baseDir: string, rawPath: string): string {
   const realpath = fs.realpathSync.native ?? fs.realpathSync;

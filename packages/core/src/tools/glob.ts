@@ -25,8 +25,7 @@ import { isPathWithinRoot } from '../utils/workspaceContext.js';
 import {
   getGlobExternalTargets,
   getSearchDefaultPermission,
-  globPatternLeavesSearchRoots,
-  isNetworkReadOutsideWorkspace,
+  globPatternEscapesExplicitPath,
 } from './file-read-permission.js';
 import type { Config } from '../config/config.js';
 import type { PermissionDecision } from '../permissions/types.js';
@@ -48,7 +47,7 @@ import {
 import { searchGlobDirectoryContainedNative } from './glob-contained-native.js';
 import {
   getGlobPatternConcreteTargets,
-  globPatternLeavesRoots,
+  globPatternHasDynamicParentTraversal,
   searchGlobDirectoryNative,
 } from './glob-native.js';
 export type { GlobPath } from './glob-search.js';
@@ -164,15 +163,20 @@ class GlobToolInvocation extends BaseToolInvocation<
   }
 
   override requiresAutoReviewOnAllow(): boolean {
+    if (globPatternHasDynamicParentTraversal(this.params.pattern)) {
+      return true;
+    }
     const trimmedPath = this.params.path?.trim();
-    const escapes = trimmedPath
-      ? globPatternLeavesSearchRoots(
-          this.config,
-          this.params.pattern,
-          trimmedPath,
-        )
-      : globPatternLeavesRoots(this.params.pattern, ['/'], () => true);
-    if (escapes) return true;
+    if (
+      trimmedPath &&
+      globPatternEscapesExplicitPath(
+        this.config,
+        this.params.pattern,
+        trimmedPath,
+      )
+    ) {
+      return true;
+    }
     return getGlobExternalTargets(
       this.config,
       this.params.pattern,
@@ -185,14 +189,7 @@ class GlobToolInvocation extends BaseToolInvocation<
    * so that external glob searches require confirmation outside AUTO.
    */
   override async getDefaultPermission(): Promise<PermissionDecision> {
-    if (
-      this.requiresAutoReviewOnAllow() ||
-      globPatternLeavesSearchRoots(
-        this.config,
-        this.params.pattern,
-        this.params.path,
-      )
-    ) {
+    if (this.requiresAutoReviewOnAllow()) {
       return 'ask';
     }
     if (
@@ -424,23 +421,7 @@ class GlobToolInvocation extends BaseToolInvocation<
         }
       }
 
-      const filterAutoWildcardEscape =
-        this.containmentRoot === undefined &&
-        !this.config.blockReadsOutsideWorkingDirectories &&
-        this.config.getApprovalMode?.() === ApprovalMode.AUTO;
-      const filteredEntries = filterAutoWildcardEscape
-        ? allFilteredEntries.filter((entry) => {
-            const full = entry.fullpath();
-            if (getSearchDefaultPermission(this.config, full) === 'allow') {
-              return true;
-            }
-            return (
-              !this.config.requireExternalReadApprovalInAuto &&
-              !isProtectedExternalRead(full, ToolNames.GLOB) &&
-              !isNetworkReadOutsideWorkspace(this.config, full)
-            );
-          })
-        : allFilteredEntries;
+      const filteredEntries = allFilteredEntries;
       const codeMode = getCurrentToolCallSource()?.kind === 'code_mode';
 
       if (!filteredEntries || filteredEntries.length === 0) {

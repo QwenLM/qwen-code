@@ -251,6 +251,18 @@ describe('blockReadsOutsideWorkingDirectories & AUTO containment', () => {
         path.join(extRuntime, 'projects', 'other-project'),
       ),
     ).toBe('ask');
+    expect(getSearchDefaultPermission(makeConfig(), layout.globalTempDir)).toBe(
+      'allow',
+    );
+    expect(
+      getSearchDefaultPermission(
+        makeConfig(),
+        path.join(layout.globalTempDir, 'other-project'),
+      ),
+    ).toBe('allow');
+    expect(getSearchDefaultPermission(makeConfig(), layout.plansDir)).toBe(
+      'allow',
+    );
     expect(
       isProtectedExternalRead(
         path.join(os.homedir(), '.envrc'),
@@ -264,17 +276,22 @@ describe('blockReadsOutsideWorkingDirectories & AUTO containment', () => {
     async () => {
       const fakeHome = path.join(layout.base, 'fake-home');
       const sshNested = path.join(fakeHome, '.ssh', 'nested');
+      const awsDir = path.join(fakeHome, '.aws');
       const sibling = path.join(layout.base, 'ordinary-sibling');
       fs.mkdirSync(sshNested, { recursive: true });
+      fs.mkdirSync(awsDir, { recursive: true });
       fs.mkdirSync(sibling, { recursive: true });
       fs.writeFileSync(path.join(fakeHome, '.ssh', 'id_rsa'), 'KEY');
+      fs.writeFileSync(path.join(awsDir, 'credentials'), 'AWS');
       fs.writeFileSync(path.join(sibling, 'guide.md'), '# Guide');
       fs.writeFileSync(path.join(layout.userSkillsDir, 'SKILL.md'), '# Skill');
       const peekSsh = path.join(layout.workspace, 'peek-ssh');
       const hopSsh = path.join(layout.workspace, 'hop-ssh');
+      const homeLink = path.join(layout.workspace, 'homelink');
       const sibLink = path.join(layout.workspace, 'sib-link');
       fs.symlinkSync(path.join(fakeHome, '.ssh'), peekSsh);
       fs.symlinkSync(sshNested, hopSsh);
+      fs.symlinkSync(fakeHome, homeLink);
       fs.symlinkSync(sibling, sibLink);
       vi.spyOn(os, 'homedir').mockReturnValue(fakeHome);
 
@@ -284,11 +301,13 @@ describe('blockReadsOutsideWorkingDirectories & AUTO containment', () => {
       });
       const globTool = new GlobTool(autoConfig);
 
-      // Protected literal prefix (`peek-ssh/*` and `{src,peek-ssh}/*`) and `hop-ssh/../*` prompt in AUTO.
+      // Protected literal prefixes (including nested or missing subpaths under a home symlink) and `hop-ssh/../*` prompt in AUTO.
       for (const pattern of [
         'peek-ssh/*',
         '{src,peek-ssh}/*',
         'hop-ssh/../*',
+        'homelink/.aws/*',
+        'homelink/.config/gh/*',
         path.join(fakeHome, '.ssh', '*'),
       ]) {
         const inv = globTool.build({ pattern });

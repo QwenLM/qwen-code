@@ -1059,4 +1059,71 @@ describe('unattended shell file permissions', () => {
     );
     expect(globDeny.finalPermission).toBe('deny');
   });
+
+  it('scopes primary-workspace Read rules to globs that actually target the primary workspace', async () => {
+    for (const [mode, expected] of [
+      ['ask', 'ask'],
+      ['deny', 'deny'],
+    ] as const) {
+      const pm = new PermissionManager({
+        getPermissionsAllow: () => [],
+        getPermissionsAsk: () =>
+          mode === 'ask' ? ['Read(//work/agent/**)'] : [],
+        getPermissionsDeny: () =>
+          mode === 'deny' ? ['Read(//work/agent/**)'] : [],
+        getProjectRoot: () => '/work/agent',
+        getCwd: () => '/work/agent',
+      });
+      pm.initialize();
+      const config = mockConfig({
+        getProjectRoot: () => '/work/agent',
+        getTargetDir: () => '/work/agent',
+        getCwd: () => '/work/agent',
+        getWorkspaceContext: vi.fn().mockReturnValue({
+          getDirectories: () => ['/work/agent', '/work/added'],
+          isPathWithinWorkspace: (p: string) =>
+            p === '/work/agent' ||
+            p.startsWith('/work/agent/') ||
+            p === '/work/added' ||
+            p.startsWith('/work/added/'),
+        }),
+        getPermissionManager: vi.fn().mockReturnValue(pm),
+      });
+
+      // Path-less absolute patterns targeting only another workspace or managed
+      // root must not inherit a rule scoped to the primary workspace.
+      for (const pattern of [
+        '/work/added/**/*.md',
+        '/user-skills/**/*.md',
+        '/user-extensions/**/*.md',
+      ]) {
+        const flow = await evaluatePermissionFlow(
+          config,
+          mockInvocation({
+            getDefaultPermission: vi.fn().mockResolvedValue('allow'),
+          }),
+          ToolNames.GLOB,
+          { pattern },
+        );
+        expect(flow.finalPermission).toBe('allow');
+        expect(flow.pmForcedAsk).toBe(false);
+      }
+
+      // Patterns that actually search the primary workspace still enforce it.
+      for (const pattern of ['src/**/*.ts', '{src,/work/added}/*.ts']) {
+        const flow = await evaluatePermissionFlow(
+          config,
+          mockInvocation({
+            getDefaultPermission: vi.fn().mockResolvedValue('allow'),
+          }),
+          ToolNames.GLOB,
+          { pattern },
+        );
+        expect(flow.finalPermission).toBe(expected);
+        if (mode === 'deny') {
+          expect(flow.denyMessage).toContain('Read(//work/agent/**)');
+        }
+      }
+    }
+  });
 });

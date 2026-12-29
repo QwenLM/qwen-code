@@ -34,10 +34,11 @@ import {
   getFileReadDefaultPermission,
   getGlobExternalTargets,
   getSearchDefaultPermission,
+  globPatternEscapesExplicitPath,
   globPatternLeavesSearchRoots,
   isPathWithinPosixWorkspace,
 } from '../tools/file-read-permission.js';
-import { globPatternLeavesRoots } from '../tools/glob-native.js';
+import { globPatternHasDynamicParentTraversal } from '../tools/glob-native.js';
 import type {
   AnyToolInvocation,
   AutoModeFallbackConfirmation,
@@ -956,14 +957,20 @@ export async function evaluateAutoMode(
         input.toolParams,
       );
       const escapes =
-        remoteRoot !== undefined || explicitGlobPath !== undefined
+        remoteRoot !== undefined
           ? globPatternLeavesSearchRoots(
               input.config,
               globPattern,
               explicitGlobPath,
               remoteRoot,
             )
-          : globPatternLeavesRoots(globPattern, ['/'], () => true);
+          : globPatternHasDynamicParentTraversal(globPattern) ||
+            (explicitGlobPath !== undefined &&
+              globPatternEscapesExplicitPath(
+                input.config,
+                globPattern,
+                explicitGlobPath,
+              ));
       if (escapes) {
         return { via: 'fallback', reason: 'external_read' };
       }

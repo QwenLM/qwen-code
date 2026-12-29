@@ -33,6 +33,7 @@ import {
   getAllMemoryFilenames,
   setMemoryFilename,
 } from '../utils/memory-constants.js';
+import { Storage } from '../config/storage.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { getShellConfiguration } from '../utils/shell-utils.js';
 import type { Config } from '../config/config.js';
@@ -595,10 +596,28 @@ describe('evaluateAutoMode', () => {
         { via: 'fallback', reason: 'external_read' },
       );
     }
+    // Ordinary parent-relative globs without an explicit path and parent globs
+    // that stay within the enclosing workspace remain on the fast path, while a
+    // parent-relative glob reaching a protected home directory still prompts.
     expect(
       await evaluate(
         { toolName: ToolNames.GLOB },
-        { toolParams: { pattern: '../.ssh/*' } },
+        { toolParams: { pattern: '../sibling/*.md' } },
+      ),
+    ).toEqual({ via: 'fast-path:non-shell' });
+    expect(
+      await evaluate(onFile(ToolNames.GLOB, `${PROJECT}/src`), {
+        toolParams: { path: `${PROJECT}/src`, pattern: '../*.txt' },
+      }),
+    ).toEqual({ via: 'fast-path:non-shell' });
+    const homeProject = path.join(os.homedir(), 'project');
+    expect(
+      await evaluate(
+        { toolName: ToolNames.GLOB },
+        {
+          config: makeConfig([homeProject]),
+          toolParams: { pattern: '../.ssh/*' },
+        },
       ),
     ).toEqual({ via: 'fallback', reason: 'external_read' });
     // The same root keeps an ordinary search on the fast path, and so does an
@@ -740,6 +759,64 @@ describe('evaluateAutoMode', () => {
       reason: 'external_directory',
     });
     expect(classifyAction).not.toHaveBeenCalled();
+  });
+
+  it('allows ordinary subdirectories under ~/.qwen and QWEN_RUNTIME_DIR while keeping sensitive targets protected', async () => {
+    const runtimeRoot = '/tmp/qwen-runtime-p';
+    const agentWorkspace = `${runtimeRoot}/w/agent`;
+    const runtimeSpy = vi
+      .spyOn(Storage, 'getRuntimeBaseDir')
+      .mockReturnValue(runtimeRoot);
+    const globalTmpSpy = vi
+      .spyOn(Storage, 'getGlobalTempDir')
+      .mockReturnValue(`${runtimeRoot}/tmp`);
+    try {
+      const runtimeConfig = makeConfig([agentWorkspace]);
+      const qwenDir = Storage.getGlobalQwenDir();
+      for (const ctx of [
+        onFile(ToolNames.GLOB, `${runtimeRoot}/w/sibling`),
+        onFile(ToolNames.GREP, `${runtimeRoot}/w/sibling`),
+        onFile(ToolNames.LS, `${runtimeRoot}/w/sibling`),
+        onFile(ToolNames.GLOB, `${runtimeRoot}/tmp`),
+        onFile(ToolNames.GLOB, `${runtimeRoot}/tmp/other-project`),
+        onFile(ToolNames.LS, `${runtimeRoot}/tmp/other-project`),
+        onFile(ToolNames.GLOB, path.join(qwenDir, 'plans')),
+        onFile(ToolNames.LS, path.join(qwenDir, 'plans')),
+        onFile(ToolNames.GLOB, path.join(qwenDir, 'commands')),
+        onFile(ToolNames.LS, path.join(qwenDir, 'commands')),
+        onFile(ToolNames.GLOB, path.join(qwenDir, 'agents')),
+        onFile(ToolNames.LS, path.join(qwenDir, 'agents')),
+        onFile(ToolNames.GLOB, path.join(qwenDir, 'output-styles')),
+        onFile(ToolNames.LS, path.join(qwenDir, 'output-styles')),
+      ]) {
+        expect(await evaluate(ctx, { config: runtimeConfig })).toEqual({
+          via: 'fast-path:non-shell',
+        });
+      }
+      for (const ctx of [
+        onFile(ToolNames.LS, runtimeRoot),
+        onFile(ToolNames.GLOB, `${runtimeRoot}/projects/other-project`),
+        onFile(ToolNames.READ_FILE, `${runtimeRoot}/oauth_creds.json`),
+        onFile(ToolNames.READ_FILE, `${runtimeRoot}/settings.json`),
+        onFile(ToolNames.LS, qwenDir),
+        onFile(ToolNames.READ_FILE, path.join(qwenDir, 'settings.json')),
+        onFile(ToolNames.READ_FILE, path.join(qwenDir, '.env')),
+        onFile(ToolNames.GREP, path.join(qwenDir, 'hooks')),
+        onFile(
+          ToolNames.READ_FILE,
+          path.join(qwenDir, 'projects', 'other', 'session.jsonl'),
+        ),
+      ]) {
+        expect(await evaluate(ctx, { config: runtimeConfig })).toEqual({
+          via: 'fallback',
+          reason: 'external_read',
+        });
+      }
+      expect(classifyAction).not.toHaveBeenCalled();
+    } finally {
+      runtimeSpy.mockRestore();
+      globalTmpSpy.mockRestore();
+    }
   });
 
   it('keeps every external boundary in implicit headless AUTO and when session access resolves false', async () => {
