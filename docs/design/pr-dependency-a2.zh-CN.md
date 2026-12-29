@@ -1,0 +1,19 @@
+# 交付 PR 的显式依赖
+
+[English](pr-dependency-a2.md) | [简体中文](pr-dependency-a2.zh-CN.md)
+
+## 问题与范围
+
+同会话有多条 PR 时，`dependsOnSessionIds` 无法指明两端 PR。保留原会话边与分支推断，二者独立。不做正文发现、生命周期决策、状态聚合、Compare UI 或新增 Daemon 端点。
+
+## 契约与流程
+
+`SessionPr`、`SessionPrInfo` 和 `DaemonSessionPrInfo` 在下游绑定上携带 `dependsOnPrs?: readonly { number: number; url: string }[]`。采用规范 HTTPS pull URL（主机、所有者、仓库及正整数编号），身份不区分大小写，禁止凭据与查询参数。A2 为每条交付写一个上游，不设置会话默认值。
+
+`/pr depends <delivery-url> <upstream-url|clear>` 在 core sidecar 锁内仅更新已有 create/worktree 绑定。拒绝 review/verify、自依赖、归属歧义、交付缺失及存储不可读。绝不创建或替换绑定。`/pr` 列出依赖。忽略畸形依赖元数据，不丢失其他绑定。同 PR 重绑保留，切换仓库不继承。ACP 对账以磁盘依赖为准，包括清除，不取决于 GitHub 快照新旧。
+
+Web Shell 主聊天和分栏将 `depends` 交给内置 CLI，不尝试元数据重绑。Web Shell `session-stack.ts` 在同工作区索引符合条件的 PR 归属。唯一匹配才产生 Stack 边，绝不按裸编号回退。沿用现有防环机制。目录不完整可能缺边。
+
+## 验收与开放问题
+
+验证隔离 CLI 设置、列出及清除，sidecar 往返、桥接合并、多 PR、排除评审、跨仓同号、重复归属及旧依赖边。本片无待决问题。

@@ -4,7 +4,34 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionPrInfo,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
+import { canonicalPrUrl } from '../../utils/pr-command';
+
+function isDelivery(pr: DaemonSessionPrInfo): boolean {
+  return (
+    (pr.source === 'create' || pr.source === 'worktree') &&
+    pr.role !== 'review' &&
+    pr.role !== 'verify'
+  );
+}
+
+function dependencyKey(
+  session: DaemonSessionSummary,
+  pr: Pick<DaemonSessionPrInfo, 'url' | 'number'>,
+): string | undefined {
+  if (
+    !session.workspaceCwd ||
+    typeof pr?.url !== 'string' ||
+    !pr.url.startsWith('https://')
+  )
+    return undefined;
+  const ref = canonicalPrUrl(pr.url);
+  if (!ref || ref.url !== pr.url || ref.number !== pr.number) return undefined;
+  return `${session.workspaceCwd}\u0000${pr.url.toLowerCase()}`;
+}
 
 /**
  * Evidence for a stack edge, strongest first. `pr-branch` and `worktree-branch`
@@ -216,6 +243,7 @@ export function deriveSessionStacks(
   for (const session of sessions) byId.set(session.sessionId, session);
 
   // head ref (repo-qualified) and branch name → the sessions owning them.
+  const prOwners = new Map<string, string[]>();
   const headRefOwners = new Map<string, string[]>();
   const branchOwners = new Map<string, string[]>();
   const index = (
@@ -247,6 +275,10 @@ export function deriveSessionStacks(
     }
     for (const pr of session.prs ?? []) {
       if (pr.source === 'review') continue;
+      if (isDelivery(pr)) {
+        const key = dependencyKey(session, pr);
+        if (key) index(prOwners, key, session.sessionId);
+      }
       if (!isBranchName(pr.headRefName)) continue;
       const repo = prRepoKey(pr.url);
       if (repo === undefined) continue;
@@ -292,6 +324,19 @@ export function deriveSessionStacks(
       ) ?? []) {
         offer({ upstream, downstream, source: 'worktree-branch' });
       }
+    }
+    for (const pr of session.prs ?? []) {
+      if (
+        !isDelivery(pr) ||
+        !Array.isArray(pr.dependsOnPrs) ||
+        pr.dependsOnPrs.length !== 1 ||
+        !dependencyKey(session, pr)
+      )
+        continue;
+      const key = dependencyKey(session, pr.dependsOnPrs[0]!);
+      const owners = key && prOwners.get(key);
+      if (owners && owners.length === 1)
+        offer({ upstream: owners[0]!, downstream, source: 'explicit' });
     }
     for (const upstream of explicitUpstreamIds(session)) {
       // A declared dependency is only a stack edge inside one workspace, the

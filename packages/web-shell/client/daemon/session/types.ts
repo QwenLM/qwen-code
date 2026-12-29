@@ -867,7 +867,7 @@ export interface DaemonSessionActions {
   renameSession(displayName: string): Promise<SessionMetadataResult>;
   /** Manually bind a GitHub PR to the current session (supplementary registration). */
   bindSessionPr(
-    pr: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>,
+    pr: Omit<DaemonSessionPrInfo, 'issues' | 'activity' | 'dependsOnPrs'>,
   ): Promise<SessionMetadataResult>;
   /** Explicitly remove a bound GitHub PR from the current session. */
   unbindSessionPr(target: {

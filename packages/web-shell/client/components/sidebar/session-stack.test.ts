@@ -42,6 +42,52 @@ function session(
 const chainOf = (stacks: Map<string, SessionStackInfo>, id: string) =>
   stacks.get(id)?.stackChain;
 
+describe('exact PR dependencies', () => {
+  const upstream = { ...pr(3), source: 'worktree' as const };
+  const downstream = {
+    ...pr(2),
+    source: 'create' as const,
+    dependsOnPrs: [pr(3, { repo: 'https://github.com/O/R' })],
+  };
+  const child = session('child', {
+    prs: [downstream, { ...pr(9), source: 'create' }],
+    dependsOnSessionIds: ['legacy'],
+  });
+  it('matches the exact owner independently of binding order and legacy edges', () => {
+    const stacks = deriveSessionStacks([
+      child,
+      session('legacy'),
+      session('parent', { prs: [upstream, pr(7)] }),
+      session('other', {
+        prs: [{ ...upstream, url: 'https://github.com/o/s/pull/3' }],
+      }),
+      session('review', { prs: [{ ...upstream, source: 'review' }] }),
+      session('verify', { prs: [{ ...upstream, role: 'verify' }] }),
+      session('remote', { workspaceCwd: '/other', prs: [upstream] }),
+    ]);
+    expect(stacks.get('child')?.upstreamSessionIds).toEqual([
+      'legacy',
+      'parent',
+    ]);
+  });
+  it('ignores ambiguous owners and non-delivery children', () => {
+    const parent = session('parent', { prs: [upstream] });
+    expect(
+      deriveSessionStacks([
+        child,
+        parent,
+        session('duplicate', { prs: [upstream] }),
+      ]).size,
+    ).toBe(0);
+    expect(
+      deriveSessionStacks([
+        parent,
+        session('review', { prs: [{ ...downstream, role: 'review' }] }),
+      ]).size,
+    ).toBe(0);
+  });
+});
+
 describe('deriveSessionStacks — PR branch evidence', () => {
   it('stacks a PR whose base is another session PR head', () => {
     const stacks = deriveSessionStacks([

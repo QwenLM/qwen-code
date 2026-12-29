@@ -1516,6 +1516,7 @@ export function ChatPane({
         prCommandMatch &&
         Boolean(connectionRef.current.sessionId) &&
         canRunDirectPrCommand({
+          rawArgs: prCommandMatch[1],
           sessionContextKind: connectionRef.current.sessionContext?.kind,
           workspaceCwd: connectionRef.current.workspaceCwd,
           commands: connectionRef.current.commands,

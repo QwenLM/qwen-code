@@ -75,6 +75,13 @@ describe('isBuiltinPrCommand & canRunDirectPrCommand', () => {
     const builtinPr = [{ name: 'pr', source: 'builtin-command' as const }];
     expect(
       canRunDirectPrCommand({
+        workspaceCwd: '/work/repo',
+        commands: builtinPr,
+        rawArgs: ' depends https://github.com/o/r/pull/2 clear',
+      }),
+    ).toBe(false);
+    expect(
+      canRunDirectPrCommand({
         sessionContextKind: 'workspace',
         workspaceCwd: '/work/repo',
         commands: builtinPr,
@@ -308,6 +315,9 @@ describe('executeDirectPrCommand', () => {
         {
           number: 30,
           url: 'https://github.com/o/r/pull/30',
+          dependsOnPrs: [
+            { number: 10, url: 'https://github.com/other/r/pull/10' },
+          ],
         },
       ],
     });
@@ -321,7 +331,7 @@ describe('executeDirectPrCommand', () => {
       t,
     });
     expect(res.message).toBe(
-      'Bound PRs: #10 (open), #20 (merged), #30\nUsage: /pr [number | url | ~number | unbind <number | url>]',
+      'Bound PRs: #10 (open), #20 (merged), #30 https://github.com/o/r/pull/30 → https://github.com/other/r/pull/10\nUsage: /pr [number | url | ~number | unbind <number | url>]',
     );
     expect(h.sessionStatus).toHaveBeenCalledWith('sess-1', 'cli-1');
     expect(h.workspaceByCwd).not.toHaveBeenCalled();

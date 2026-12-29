@@ -11,6 +11,7 @@ import { createMockCommandContext } from '../../test-utils/mockCommandContext.js
 const mocks = vi.hoisted(() => ({
   readSessionPrsDetailed: vi.fn(),
   removeSessionPr: vi.fn(),
+  setSessionPrDependency: vi.fn(),
   upsertSessionPrs: vi.fn(),
   isValidSessionPrUrl: vi.fn(),
   fetchPullRequestByReference: vi.fn(),
@@ -19,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@qwen-code/qwen-code-core/services/session-pr-service.js', () => ({
   readSessionPrsDetailed: mocks.readSessionPrsDetailed,
   removeSessionPr: mocks.removeSessionPr,
+  setSessionPrDependency: mocks.setSessionPrDependency,
   upsertSessionPrs: mocks.upsertSessionPrs,
   isValidSessionPrUrl: mocks.isValidSessionPrUrl,
 }));
@@ -119,7 +121,7 @@ describe('prCommand', () => {
     // terminal command metadata; square brackets mark the argument optional
     // (bare /pr lists). Reverting to the required <number | url> reds this.
     expect(prCommand.argumentHint).toBe(
-      '[number | url | ~number | unbind <number | url>]',
+      '[number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
     );
   });
 
@@ -167,6 +169,26 @@ describe('prCommand', () => {
     expect(content).toContain('#16865 (open)');
     expect(content).toContain('#42 (merged)');
     expect(mocks.readSessionPrsDetailed).toHaveBeenCalledWith(PR_PATH);
+  });
+
+  it('edits an archived dependency without resolving or rebinding a PR', async () => {
+    const { context, sessionService } = createContext();
+    sessionService.getSessionLocation.mockResolvedValue('archived');
+    mocks.setSessionPrDependency.mockResolvedValue(RESOLVED);
+    expect(
+      await prCommand.action?.(context, `depends ${RESOLVED.url} clear`),
+    ).toMatchObject({ messageType: 'info' });
+    expect(mocks.setSessionPrDependency).toHaveBeenCalledWith(
+      ARCHIVED_PR_PATH,
+      RESOLVED.url,
+      null,
+    );
+    expect(sessionService.emitSessionPrBound).toHaveBeenCalledWith(SESSION_ID, {
+      number: RESOLVED.number,
+      url: RESOLVED.url,
+    });
+    expect(mocks.fetchPullRequestByReference).not.toHaveBeenCalled();
+    expect(mocks.upsertSessionPrs).not.toHaveBeenCalled();
   });
 
   it('rejects an invalid reference', async () => {

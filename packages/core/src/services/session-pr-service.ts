@@ -166,6 +166,7 @@ export interface SessionPr {
    * untyped.
    */
   role?: SessionPrRole;
+  dependsOnPrs?: ReadonlyArray<{ number: number; url: string }>;
   /**
    * Issues the PR closes (GitHub's closing references), snapshotted by the
    * daemon timer — never bound by clients. Absent until the first refresh
@@ -616,9 +617,86 @@ function isValidSessionPrCore(
   );
 }
 
+function dependencyNumber(url: unknown): number | undefined {
+  if (typeof url !== 'string' || url.length > SESSION_PR_URL_MAX_LENGTH)
+    return undefined;
+  const match =
+    /^https:\/\/[\w.-]+(?::\d+)?\/[\w.-]+\/[\w.-]+\/pull\/([1-9]\d*)$/.exec(
+      url,
+    );
+  if (!match || !URL.canParse(url) || new URL(url).href !== url) {
+    return undefined;
+  }
+  const number = Number(match[1]);
+  return Number.isSafeInteger(number) ? number : undefined;
+}
+
+function isDelivery(pr: { source?: unknown; role?: unknown }): boolean {
+  return (
+    (pr.source === 'create' || pr.source === 'worktree') &&
+    pr.role !== 'review' &&
+    pr.role !== 'verify'
+  );
+}
+
+function validDependencies(pr: Record<string, unknown>): boolean {
+  const refs = pr['dependsOnPrs'];
+  if (refs === undefined) return true;
+  const url = pr['url'];
+  if (
+    !Array.isArray(refs) ||
+    refs.length !== 1 ||
+    typeof url !== 'string' ||
+    dependencyNumber(url) !== pr['number'] ||
+    !isDelivery(pr)
+  )
+    return false;
+  const ref: unknown = refs[0];
+  return (
+    typeof ref === 'object' &&
+    ref !== null &&
+    Object.keys(ref).length === 2 &&
+    'number' in ref &&
+    'url' in ref &&
+    typeof ref.number === 'number' &&
+    typeof ref.url === 'string' &&
+    dependencyNumber(ref.url) === ref.number &&
+    ref.url.toLowerCase() !== url.toLowerCase()
+  );
+}
+
+export function setSessionPrDependency(
+  filePath: string,
+  deliveryUrl: string,
+  upstreamUrl: string | null,
+): Promise<SessionPr | undefined> {
+  return enqueuePrMutation(filePath, async () => {
+    const number = dependencyNumber(deliveryUrl);
+    const upstream =
+      upstreamUrl === null ? undefined : dependencyNumber(upstreamUrl);
+    if (!number || (upstreamUrl !== null && !upstream)) return undefined;
+    const prs = await readSessionPrs(filePath);
+    if (!prs) return undefined;
+    const matches = prs.filter(
+      (pr) =>
+        pr.number === number &&
+        pr.url.toLowerCase() === deliveryUrl.toLowerCase(),
+    );
+    const delivery = matches[0];
+    if (matches.length !== 1 || !delivery || !isDelivery(delivery))
+      return undefined;
+    if (upstream && upstreamUrl)
+      delivery.dependsOnPrs = [{ number: upstream, url: upstreamUrl }];
+    else delete delivery.dependsOnPrs;
+    if (!isValidSessionPr(delivery)) return undefined;
+    await writeSessionPrs(filePath, prs);
+    return delivery;
+  });
+}
+
 /** Runtime shape check for one entry (strict — used on write boundaries). */
 function isValidSessionPr(value: unknown): value is SessionPr {
-  if (!isValidSessionPrCore(value)) return false;
+  if (!isValidSessionPrCore(value) || !validDependencies(value)) return false;
   return (
     (value['activity'] === undefined || isValidActivity(value['activity'])) &&
     (value['issues'] === undefined ||
@@ -690,6 +768,13 @@ function parseSessionPrListOnRead(
       continue;
     }
     if (!isValidSessionPrIdentity(item)) return null;
+    if (!validDependencies(item)) {
+      delete item['dependsOnPrs'];
+      if (isValidSessionPr(item)) {
+        result.push(item);
+        continue;
+      }
+    }
     const badState =
       item['state'] !== undefined && !isValidSessionPrState(item['state']);
     const badSource =
@@ -1027,6 +1112,7 @@ export function toSessionPrInfo({
   source,
   activity,
   role,
+  dependsOnPrs,
   issues,
   headRefName,
   baseRefName,
@@ -1038,6 +1124,7 @@ export function toSessionPrInfo({
     ...(source ? { source } : {}),
     ...(activity ? { activity } : {}),
     ...(role ? { role } : {}),
+    ...(dependsOnPrs && isDelivery({ source, role }) ? { dependsOnPrs } : {}),
     ...(issues ? { issues } : {}),
     ...(headRefName ? { headRefName } : {}),
     ...(baseRefName ? { baseRefName } : {}),
@@ -1298,13 +1385,17 @@ export function upsertSessionPr(
           : known.source;
     const state = pr.state ?? known?.state;
     const role = pr.role === undefined ? known?.role : (pr.role ?? undefined);
+    const dependsOnPrs = isDelivery({ source, role })
+      ? known?.dependsOnPrs
+      : undefined;
     const entry: SessionPr = {
       number: pr.number,
-      url: pr.url,
+      url: dependsOnPrs && known ? known.url : pr.url,
       createdAt: new Date().toISOString(),
       ...(state ? { state } : {}),
       ...(source ? { source } : {}),
       ...(role ? { role } : {}),
+      ...(dependsOnPrs ? { dependsOnPrs } : {}),
       ...(known?.activity ? { activity: known.activity } : {}),
       ...(known?.issues ? { issues: known.issues } : {}),
       // A re-bind carries no fetched branch refs either; dropping them would
@@ -1416,6 +1507,7 @@ export function upsertSessionPrs(
         // backfill of the same PR.
         if (candidate.role !== undefined && upgraded.role === undefined) {
           upgraded = { ...upgraded, role: candidate.role };
+          if (!isDelivery(upgraded)) delete upgraded.dependsOnPrs;
         }
         if (upgraded !== known && isValidSessionPr(upgraded)) {
           next[knownIndex] = upgraded;

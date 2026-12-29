@@ -1,0 +1,19 @@
+# Explicit dependencies on delivery PRs
+
+[English](pr-dependency-a2.md) | [简体中文](pr-dependency-a2.zh-CN.md)
+
+## Problem and scope
+
+`dependsOnSessionIds` cannot identify either PR when a session has several. Keep those edges and branch inference independent. No body discovery, lifecycle decisions, status aggregation, Compare UI or new daemon endpoint.
+
+## Contract and flow
+
+`SessionPr`, `SessionPrInfo` and `DaemonSessionPrInfo` carry `dependsOnPrs?: readonly { number: number; url: string }[]` on the downstream binding. Use canonical HTTPS pull URLs (host, owner, repository and positive number), case-insensitive identity, no credentials or query. A2 writes one upstream per delivery, not a session-wide default.
+
+`/pr depends <delivery-url> <upstream-url|clear>` updates only an existing create/worktree binding under the core sidecar lock. Reject review/verify, self, ambiguous or missing delivery and unreadable storage. Never create or replace a binding. `/pr` lists edges. Ignore malformed dependency metadata without losing unrelated bindings. Rebinding the same PR preserves it; switching repositories does not. ACP reconciliation takes dependencies from disk, including clears, not from GitHub snapshot recency.
+
+Web Shell main and split chats forward `depends` to the built-in CLI instead of attempting a metadata rebind. Web Shell `session-stack.ts` indexes eligible PR owners in the same workspace. Only one matching owner contributes a stack edge; no number-only fallback. The existing cycle guard still applies. Partial catalogs may omit edges.
+
+## Acceptance and open questions
+
+Verify isolated CLI set/list/clear, sidecar round trips and bridge merges, multiple PRs, review exclusions, same numbers in different repositories, duplicate owners and legacy edges. No open decisions for this slice.

@@ -21,6 +21,17 @@ function pr(overrides: Partial<SessionPrInfo> = {}): SessionPrInfo {
 }
 
 describe('mergeSessionPrsFromSidecar', () => {
+  it('takes explicit dependencies and clears from disk', () => {
+    const bound = pr({
+      dependsOnPrs: [{ number: 1, url: 'https://github.com/o/r/pull/1' }],
+    });
+    expect(mergeSessionPrsFromSidecar([pr()], [bound])).toEqual([bound]);
+    expect(
+      mergeSessionPrsFromSidecar([pr({ url: `${PR_URL}/` })], [bound]),
+    ).toEqual([bound]);
+    expect(mergeSessionPrsFromSidecar([bound], [pr()])).toEqual([pr()]);
+  });
+
   it('hydrates from sidecar when live bindings are empty', () => {
     const sidecar = [
       pr({

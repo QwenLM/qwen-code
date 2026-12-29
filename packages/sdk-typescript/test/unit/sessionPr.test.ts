@@ -26,6 +26,23 @@ describe('isDaemonSessionPrInfo', () => {
     }
   });
 
+  it('checks both identities on a dependency without rejecting foreign same-number PRs', () => {
+    const delivery = { ...valid, source: 'create' };
+    const ref = { ...valid, url: 'https://github.com/a/b/pull/9517' };
+    expect(isDaemonSessionPrInfo({ ...delivery, dependsOnPrs: [ref] })).toBe(
+      true,
+    );
+    for (const dependsOnPrs of [
+      [valid],
+      [{ ...ref, number: 2 }],
+      [{ ...ref, url: ref.url + '?x' }],
+      [null],
+      'bad',
+    ]) {
+      expect(isDaemonSessionPrInfo({ ...delivery, dependsOnPrs })).toBe(false);
+    }
+  });
+
   it('rejects a state outside the enum', () => {
     // A dropped or inverted state clause would change what
     // DaemonClient's `body.prs.filter(isDaemonSessionPrInfo)` and the

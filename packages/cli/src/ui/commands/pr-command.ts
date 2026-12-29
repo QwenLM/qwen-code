@@ -8,6 +8,7 @@ import {
   isValidSessionPrUrl,
   readSessionPrsDetailed,
   removeSessionPr,
+  setSessionPrDependency,
   upsertSessionPrs,
   type SessionPrState,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
@@ -98,7 +99,8 @@ export const prCommand: SlashCommand = {
   kind: CommandKind.BUILT_IN,
   supportedModes: ['interactive', 'non_interactive', 'acp'] as const,
   // Optional: bare /pr lists the session's bindings.
-  argumentHint: '[number | url | ~number | unbind <number | url>]',
+  argumentHint:
+    '[number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
   action: async (context, args) => {
     const config = context.services.config;
     if (!config) {
@@ -146,15 +148,59 @@ export const prCommand: SlashCommand = {
           result.status === 'ok' && result.prs.length > 0
             ? `${t('Bound PRs: {{list}}', {
                 list: result.prs
-                  .map(
-                    (pr) => `#${pr.number}${pr.state ? ` (${pr.state})` : ''}`,
-                  )
+                  .map((pr) => {
+                    const label = `#${pr.number}${pr.state ? ` (${pr.state})` : ''}`;
+                    const upstream = pr.dependsOnPrs?.[0];
+                    return upstream
+                      ? `${label} ${pr.url} → ${upstream.url}`
+                      : label;
+                  })
                   .join(', '),
               })}\n${usage}`
             : `${t('No PRs bound to this session.')}\n${usage}`;
         return { type: 'message', messageType: 'info', content };
       } catch {
         return unreadable;
+      }
+    }
+
+    if (/^depends(?:\s|$)/.test(input)) {
+      const [, delivery, upstream, extra] = input.split(/\s+/);
+      const hint = '/pr depends <delivery-url> <upstream-url|clear>';
+      if (!delivery || !upstream || extra)
+        return { ...invalidReference, content: hint };
+      const state = await resolveArchiveState(sessionService, sessionId);
+      const failed = {
+        ...invalidReference,
+        content: `${t('Could not read the PR bindings for this session.')}\n${hint}`,
+      };
+      if (state === 'unresolved') return failed;
+      try {
+        const pr = await setSessionPrDependency(
+          sessionService.getPrSessionPathForArchiveState(sessionId, state),
+          delivery,
+          upstream === 'clear' ? null : upstream,
+        );
+        if (!pr)
+          return {
+            ...invalidReference,
+            content: `${invalidReference.content}\n${hint}`,
+          };
+        try {
+          sessionService.emitSessionPrBound(sessionId, {
+            number: pr.number,
+            url: pr.url,
+          });
+        } catch {
+          // Persistence already succeeded; the next catalog read reconciles it.
+        }
+        return {
+          type: 'message',
+          messageType: 'info',
+          content: `${pr.url} → ${pr.dependsOnPrs?.[0]?.url ?? '∅'}`,
+        };
+      } catch {
+        return failed;
       }
     }
 
