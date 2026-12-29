@@ -75,9 +75,9 @@ import {
   SESSION_PR_LIST_LIMIT,
   canonicalSessionPrUrl,
   readSessionPrsDetailed,
-  sessionPrSourceAuthority,
   toSessionPrInfo,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { mergeSummaryPrOverLive } from './session-list-pr-merge.js';
 import { readWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import {
   readCatalogSnapshot,
@@ -1453,51 +1453,7 @@ function mergeSummaryPrs(
     if (!samePr && matchedTwinExists) continue;
     if (consumedLive.has(p.number)) continue;
     consumedLive.add(p.number);
-    if (samePr) {
-      const liveBase = { ...liveEntry };
-      delete liveBase.dependsOnPrs;
-      delete liveBase.dependsOnPrsUpdatedAt;
-      const effectiveSource =
-        p.source !== undefined &&
-        sessionPrSourceAuthority(p.source) >
-          sessionPrSourceAuthority(liveEntry.source)
-          ? p.source
-          : liveEntry.source;
-      const deliveryEligible =
-        (effectiveSource === 'create' || effectiveSource === 'worktree') &&
-        liveEntry.role !== 'review' &&
-        liveEntry.role !== 'verify';
-      const includeDependencies =
-        p.dependsOnPrs !== undefined && deliveryEligible;
-      ordered.push({
-        ...liveBase,
-        ...(includeDependencies
-          ? {
-              dependsOnPrs: p.dependsOnPrs,
-              // The wire guard requires the canonical pull URL beside an
-              // edge; a non-canonical live spelling would drop the binding.
-              url: p.url,
-              source: effectiveSource,
-            }
-          : {}),
-        ...(deliveryEligible && p.dependsOnPrsUpdatedAt
-          ? {
-              dependsOnPrsUpdatedAt: p.dependsOnPrsUpdatedAt,
-              source: effectiveSource,
-            }
-          : {}),
-        ...(p.state ? { state: p.state } : {}),
-        ...(p.activity ? { activity: p.activity } : {}),
-        ...(p.issues ? { issues: p.issues } : {}),
-        // Daemon-derived like activity and issues: the sweep writes them
-        // to the sidecar only, so a live binding that never carried them
-        // must still publish what the sweep learned.
-        ...(p.headRefName ? { headRefName: p.headRefName } : {}),
-        ...(p.baseRefName ? { baseRefName: p.baseRefName } : {}),
-      });
-    } else {
-      ordered.push(p);
-    }
+    ordered.push(samePr ? mergeSummaryPrOverLive(liveEntry, p) : p);
   }
   for (const liveEntry of live) {
     // Gate on the PERSISTED size: eviction only happens at the cap, so
