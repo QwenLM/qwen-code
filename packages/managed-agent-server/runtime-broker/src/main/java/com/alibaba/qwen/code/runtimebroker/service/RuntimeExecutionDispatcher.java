@@ -339,7 +339,9 @@ final class RuntimeExecutionDispatcher {
             markUnknown(context, executing);
             return CompletableFuture.completedFuture(null);
         }
-        DeploymentEvidence evidence = started ? null : bindingRegistry.deploymentEvidence();
+        // The Broker's publication-install handoff already linearized a channel it opened.
+        DeploymentEvidence evidence = started || externalChannelId != null
+                ? null : bindingRegistry.deploymentEvidence();
         AtomicReference<Long> runtimeWaitMs = new AtomicReference<>();
         AtomicReference<Long> brokerDispatchMs = new AtomicReference<>();
         AtomicReference<Long> asyncInitialRpcMs = new AtomicReference<>();

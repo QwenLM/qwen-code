@@ -524,6 +524,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             }
             bindingRegistry.requireExtensionAccess(recovery, original.getRequest(), scope, harnessId);
             return observeExtensionOwner(original).thenCompose(ignored -> {
+                if (!recovery) {
+                    bindingRegistry.checkDeployment();
+                }
                 requireExtensionOwner(original, recovery);
                 return bindingRegistry.handoffDeployment(!recovery, () -> transport.extensionControl(original, harnessId, immutable));
             }).thenApply(result -> {
@@ -663,10 +666,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     public CompletionStage<RuntimeSessionRecord> acquire(String harnessSessionId, String runtimeSessionId,
             String turnKind, RuntimeLifecycleAuthority authority, String mountClaimId) {
         RuntimeBrokerSupport.requireAcquireIds(closed, harnessSessionId, runtimeSessionId);
-        String harnessId = harnessSessionId;
-        String runtimeId = runtimeSessionId;
-        return termination.orLost(acquireAdmitted(harnessId, runtimeId, turnKind, authority, mountClaimId),
-                () -> termination.bindingOf(harnessId, runtimeId));
+        return termination.orLost(
+                acquireAdmitted(harnessSessionId, runtimeSessionId, turnKind, authority, mountClaimId),
+                () -> termination.bindingOf(harnessSessionId, runtimeSessionId));
     }
 
     private CompletionStage<RuntimeSessionRecord> acquireAdmitted(String harnessId, String runtimeId,
@@ -1626,7 +1628,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                 + "Session");
             }
             ToolExecutionRecord candidate = ToolExecutionRecord.prepared(
-                    nextExecutionId(), idempotencyKey,
+                    TerminalHolds.checkedExecutionCallId(executionIdSupplier.get()), idempotencyKey,
                     context.binding().getBindingId(),
                     context.binding().getGeneration(),
                     context.session().getHarnessSessionId(),
@@ -1784,11 +1786,6 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     private RuntimeProvisionRequest provisionRequest(
             RuntimeScope scope, String harnessSessionId) {
         return RuntimeBrokerSupport.provisionRequest(provisioner, scope, harnessSessionId);
-    }
-
-    private String nextExecutionId() {
-        return TerminalHolds.checkedExecutionCallId(
-                executionIdSupplier.get());
     }
 
     /** Whether the caller has to repeat its start request, because this Broker cannot finish the call without it. */
