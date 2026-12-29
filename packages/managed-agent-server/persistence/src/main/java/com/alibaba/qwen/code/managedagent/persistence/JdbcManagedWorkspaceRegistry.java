@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfi
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.settings.SshSettings;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcExternalWorkspaceOwnership;
@@ -212,6 +213,10 @@ public class JdbcManagedWorkspaceRegistry
     }
 
     public boolean isSessionOwner(String tenantId, String actorId, String sessionId) {
+        return isSessionOwner(tenantId, actorId, sessionId, false);
+    }
+
+    boolean isSessionOwner(String tenantId, String actorId, String sessionId, boolean lock) {
         if (actorId == null || actorId.isEmpty()) {
             return false;
         }
@@ -222,7 +227,7 @@ public class JdbcManagedWorkspaceRegistry
         }
         List<String> owners = jdbc.queryForList(
                 "SELECT COALESCE(owner_actor_key, creator_actor_key) FROM ma_session"
-                        + " WHERE tenant_id = ? AND session_id = ?",
+                        + " WHERE tenant_id = ? AND session_id = ?" + (lock ? JdbcLockClauses.share(jdbc) : ""),
                 String.class, tenantId, sessionId);
         return owners.size() == 1 && actorId.equals(owners.getFirst());
     }
