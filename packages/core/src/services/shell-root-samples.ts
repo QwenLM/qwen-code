@@ -70,7 +70,10 @@ export function sampleShellRoots(
   if (!roots.size) return samples;
   const buffer = Buffer.alloc(4096);
   for (const [fd, { owner, root }] of roots) {
-    if (current(root.sessionId) !== owner) continue;
+    if (current(root.sessionId) !== owner) {
+      if (roots.delete(fd)) closeSync(fd);
+      continue;
+    }
     try {
       const status = buffer.toString(
         'utf8',

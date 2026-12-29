@@ -5,6 +5,7 @@
  */
 
 import { expect, it, vi } from 'vitest';
+import { formatAgentId } from '@qwen-code/qwen-code-core/agents/team/teamHelpers.js';
 import type { HarnessChannel } from './channel-lifecycle.js';
 import { createChannelResourceTracker } from './channel-resource-snapshot.js';
 import { parseShellRoots } from './process-ownership.js';
@@ -68,6 +69,21 @@ it('accepts bounded teammate IDs with one name and one team', () => {
     'alice@de\u202Emo',
   ]) {
     expect(parseShellRoots([{ ...root, agentId }])).toBeUndefined();
+  }
+});
+
+it('accepts teammate IDs minted by core formatAgentId', () => {
+  for (const [name, team] of [
+    ['Alice', 'Demo'],
+    ['QA_1', 'D3 Team'],
+    ['d3-review', 'reviewers'],
+    ['a'.repeat(79), 'b'.repeat(79)],
+  ] as const) {
+    const agentId = formatAgentId(name, team);
+    expect(agentId.length).toBeLessThanOrEqual(160);
+    expect(parseShellRoots([{ ...root, agentId }])).toEqual([
+      { ...root, agentId },
+    ]);
   }
 });
 

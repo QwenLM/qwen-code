@@ -344,7 +344,7 @@ export function DaemonStatusDiagnosticsDetail({
               </div>
               {worker.shellRoots?.map((root) => (
                 <div key={root.pid} className="ps-3 py-1">
-                  <bdi>{root.sessionId}</bdi> → Agent{' '}
+                  <bdi>{root.sessionId}</bdi> → {t('daemon.process.agent')}{' '}
                   <bdi>{root.agentId ?? t('daemon.process.main')}</bdi> →
                   run_shell_command <bdi>{root.callId ?? '—'}</bdi> · PID{' '}
                   {root.pid} · RSS{' '}

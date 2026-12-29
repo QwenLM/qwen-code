@@ -170,3 +170,28 @@ it.runIf(process.platform === 'linux')(
   },
   10_000,
 );
+
+it.runIf(process.platform === 'linux')(
+  'evicts roots whose session no longer resolves and reuses the slot',
+  () => {
+    const config = {};
+    bindShellSession(config, 'live');
+    const observer = shellObserver(config);
+    const releases: Array<(() => void) | undefined> = [];
+    try {
+      for (let i = 0; i < 32; i++) {
+        releases.push(observer.observeShell?.(process.ppid));
+      }
+      expect(releases.every((release) => typeof release === 'function')).toBe(
+        true,
+      );
+      expect(observer.observeShell?.(process.ppid)).toBeUndefined();
+      expect(sampleShellRoots(() => undefined)).toEqual([]);
+      const reused = observer.observeShell?.(process.ppid);
+      expect(reused).toBeTypeOf('function');
+      reused?.();
+    } finally {
+      releases.forEach((release) => release?.());
+    }
+  },
+);
