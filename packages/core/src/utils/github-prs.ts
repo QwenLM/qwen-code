@@ -20,7 +20,10 @@ import {
   type GitHubPrAttentionReview,
   hasControlChar,
   HEAD_SHA_PATTERN,
+  newestReviewRequestEvent,
   parseAttentionReview,
+  PR_ATTENTION_COMMENT_QUERY_FIELDS,
+  PR_WATCH_ATTENTION_FINGERPRINT_FIELDS,
 } from './github-prs-attention.js';
 import {
   extractCommentExcerpt,
@@ -3470,34 +3473,6 @@ function connectionTotalCount(connection: unknown): number {
   return typeof total === 'number' && Number.isFinite(total) ? total : 0;
 }
 
-function newestReviewRequestEvent(connection: unknown): string {
-  if (!connection || typeof connection !== 'object') return '';
-  const nodes = (connection as { nodes?: unknown }).nodes;
-  if (!Array.isArray(nodes)) return '';
-  let bestAt = Number.NEGATIVE_INFINITY;
-  let best = '';
-  for (const node of nodes) {
-    if (!node || typeof node !== 'object') continue;
-    const event = node as {
-      createdAt?: unknown;
-      requestedReviewer?: { login?: unknown } | null;
-    };
-    if (typeof event.createdAt !== 'string') continue;
-    const at = Date.parse(event.createdAt);
-    if (!Number.isFinite(at)) continue;
-    const login =
-      typeof event.requestedReviewer?.login === 'string'
-        ? event.requestedReviewer.login
-        : '';
-    const value = `${event.createdAt}|${login}`;
-    if (at > bestAt || (at === bestAt && value > best)) {
-      bestAt = at;
-      best = value;
-    }
-  }
-  return best;
-}
-
 /**
  * Builds a compact status+remarks watch fingerprint from one GraphQL
  * `PullRequestWatchFingerprint` node. Pure and exported for tests.
@@ -3614,20 +3589,7 @@ function fingerprintBatchQuery(
   reviewThreads {
     totalCount
   }
-  reviewRequests {
-    totalCount
-  }
-  timelineItems(last: 1, itemTypes: [REVIEW_REQUESTED_EVENT]) {
-    totalCount
-    nodes {
-      createdAt
-      requestedReviewer {
-        ... on User {
-          login
-        }
-      }
-    }
-  }${mergeQueueField}
+${PR_WATCH_ATTENTION_FINGERPRINT_FIELDS}${mergeQueueField}
   commits(last: 1) {
     nodes {
       commit {
@@ -4102,17 +4064,7 @@ export async function fetchGitHubPullRequestFiles(
 // `excerpt` for the winning latest comment and a closed-enum `verification` summary.
 const GH_PR_COMMENT_ACTIVITY_FIELDS = `      reviewDecision
       headRefOid
-      timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) {
-        pageInfo { hasPreviousPage }
-        nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } }
-      }
-      reviewRequests(first: 20) {
-        pageInfo { hasNextPage }
-        nodes { requestedReviewer { ... on User { login } } }
-      }
-      commits(last: 1) {
-        nodes { commit { pushedDate } }
-      }
+${PR_ATTENTION_COMMENT_QUERY_FIELDS}
       comments(last: 15) {
         nodes { id createdAt updatedAt body author { login } }
       }

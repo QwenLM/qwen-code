@@ -19,6 +19,61 @@ export interface GitHubPrAttentionReview {
 
 export const HEAD_SHA_PATTERN = /^[a-f0-9]{40}$/i;
 
+export const PR_ATTENTION_COMMENT_QUERY_FIELDS = `      timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) {
+        pageInfo { hasPreviousPage }
+        nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } }
+      }
+      reviewRequests(first: 20) {
+        pageInfo { hasNextPage }
+        nodes { requestedReviewer { ... on User { login } } }
+      }
+      commits(last: 1) {
+        nodes { commit { pushedDate } }
+      }`;
+
+export const PR_WATCH_ATTENTION_FINGERPRINT_FIELDS = `  reviewRequests {
+    totalCount
+  }
+  timelineItems(last: 1, itemTypes: [REVIEW_REQUESTED_EVENT]) {
+    totalCount
+    nodes {
+      createdAt
+      requestedReviewer {
+        ... on User {
+          login
+        }
+      }
+    }
+  }`;
+
+export function newestReviewRequestEvent(connection: unknown): string {
+  if (!connection || typeof connection !== 'object') return '';
+  const nodes = (connection as { nodes?: unknown }).nodes;
+  if (!Array.isArray(nodes)) return '';
+  let bestAt = Number.NEGATIVE_INFINITY;
+  let best = '';
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object') continue;
+    const event = node as {
+      createdAt?: unknown;
+      requestedReviewer?: { login?: unknown } | null;
+    };
+    if (typeof event.createdAt !== 'string') continue;
+    const at = Date.parse(event.createdAt);
+    if (!Number.isFinite(at)) continue;
+    const login =
+      typeof event.requestedReviewer?.login === 'string'
+        ? event.requestedReviewer.login
+        : '';
+    const value = `${event.createdAt}|${login}`;
+    if (at > bestAt || (at === bestAt && value > best)) {
+      bestAt = at;
+      best = value;
+    }
+  }
+  return best;
+}
+
 export function hasControlChar(value: string): boolean {
   return Array.from(value).some((character) => {
     const code = character.charCodeAt(0);
