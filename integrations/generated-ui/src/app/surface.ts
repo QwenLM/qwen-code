@@ -202,9 +202,8 @@ export class ViewSurface {
       if (width !== this.fittedWidth) {
         this.fit({ focusedTab });
       } else if (width) {
-        const tab = focusedTab ?? findTabButton(focusedViewElement(doc));
         settleTabs(doc.body, (changed) => this.layout(doc.body, changed), {
-          focus: tab && { kind: 'restore', ...tab },
+          focus: focusedTab && { kind: 'restore', ...focusedTab },
         });
       }
     };

@@ -428,6 +428,122 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     await expect.poll(() => view.getByRole('tab').count()).toBe(0);
   }, 600_000);
 
+  it.each([
+    {
+      style: 'a bar only reachable by keyboard',
+      narrowCss: `#topics { overflow: hidden; flex-wrap: nowrap }
+        #topics > button { transform: translateY(110%) }`,
+    },
+    {
+      style: 'centered tabs beyond the scroll range',
+      narrowCss: `#topics { justify-content: center; flex-wrap: nowrap; overflow-x: auto }
+        #topics > button { min-width: 125px; white-space: nowrap }`,
+    },
+    {
+      style: 'a tab clipped after a transition',
+      narrowCss: `#topics { overflow-x: auto; flex-wrap: nowrap }
+        #topics > button:first-child { transform: translateX(-500px); transition: transform 180ms }`,
+    },
+  ])(
+    'keeps topics readable with $style',
+    async ({ narrowCss }) => {
+      const topics = [
+        'Routing',
+        'Connection retries',
+        'Worker pool limits',
+        'Timeout and cancellation',
+        'Delivery acknowledgements',
+      ];
+      const script = singleCard({
+        title: 'Delivery details',
+        summary: 'Compare the settings for delivery.',
+        html: `<div class="gu-tabs">
+          <div id="topics">${topics.map((topic) => `<button>${topic}</button>`).join('')}</div>
+          ${topics.map((topic) => `<section>${topic}</section>`).join('')}
+        </div>`,
+        css: `@media (max-width: 420px) { ${narrowCss} }`,
+        javascript: '',
+      });
+      env = await startAcceptanceEnv({ mode: { kind: 'replay', script } });
+      await env.startSession('Compare delivery settings.');
+      const { app, view } = await env.waitForCard(0);
+      await env.waitForIdle();
+      const resize = (width: number) =>
+        app.locator('#view').evaluate((frame, width) => {
+          (frame as HTMLIFrameElement).style.width = `${width}px`;
+        }, width);
+      const visibleTopics = () =>
+        view.locator('section:visible').allTextContents();
+      await resize(760);
+      await view.getByRole('tab', { name: topics[2] }).click();
+      await expect.poll(visibleTopics).toEqual([topics[2]]);
+
+      await resize(308);
+      await expect.poll(visibleTopics).toEqual(topics);
+      expect(await view.getByRole('tab').count()).toBe(0);
+
+      await resize(760);
+      await expect.poll(visibleTopics).toEqual([topics[2]]);
+    },
+    600_000,
+  );
+
+  it.each(['resize', 'an unrelated update'])(
+    'keeps focus on a plain diagram button after %s',
+    async (change) => {
+      const script = singleCard({
+        title: 'Request paths',
+        summary: 'Compare paths, details and timeouts.',
+        html: `<label for="filter">Filter</label><input id="filter">
+        <div class="gu-tabs">
+          <div id="tab-bar"><button id="paths-tab">Paths</button><button id="details-tab">Details</button><button>Timeouts</button></div>
+          <section id="paths">Paths</section><section id="details">Details</section><section id="timeouts">Timeouts</section>
+        </div><p id="note">Original note</p><button id="update">Update note</button>`,
+        css: '@media (max-width: 420px) { #tab-bar[role=tablist] { display: none } }',
+        javascript: `ui.on('update', 'click', function () { ui.text('note', 'Updated note'); });`,
+      });
+      env = await startAcceptanceEnv({ mode: { kind: 'replay', script } });
+      await env.startSession('Compare request paths and timeouts.');
+      const { app, view } = await env.waitForCard(0);
+      await env.waitForIdle();
+      const resize = (width: number) =>
+        app.locator('#view').evaluate((frame, width) => {
+          (frame as HTMLIFrameElement).style.width = `${width}px`;
+        }, width);
+      const visible = () =>
+        view
+          .locator('section:visible')
+          .evaluateAll((panels) => panels.map((panel) => panel.id));
+      if (change === 'resize') {
+        await resize(760);
+        await view.getByRole('tab', { name: 'Details' }).click();
+        await resize(380);
+        await expect.poll(visible).toEqual(['paths', 'details', 'timeouts']);
+        expect(await view.locator('#details-tab:focus').count()).toBe(1);
+        await resize(760);
+        await view
+          .getByRole('tab', { name: 'Details', selected: true })
+          .waitFor();
+        await env.page.keyboard.press('End');
+        await expect.poll(visible).toEqual(['timeouts']);
+      } else {
+        await resize(380);
+        await expect.poll(visible).toEqual(['paths', 'details', 'timeouts']);
+        await view.getByRole('textbox', { name: 'Filter' }).focus();
+        await env.page.keyboard.press('Tab');
+        expect(await view.locator('#paths-tab:focus').count()).toBe(1);
+        await view
+          .getByRole('button', { name: 'Update note' })
+          .evaluate((button) => {
+            (button as HTMLButtonElement).click();
+          });
+        await view.getByText('Updated note').waitFor();
+        expect(await view.locator('#paths-tab:focus').count()).toBe(1);
+      }
+    },
+    600_000,
+  );
+
   it('releases touch focus when the tab bar is skipped at a narrow width', async () => {
     const { outputFiles } = await build({
       stdin: {

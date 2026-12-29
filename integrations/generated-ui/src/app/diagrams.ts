@@ -140,6 +140,10 @@ interface RememberedGroup {
   selected?: HTMLElement;
 }
 
+type TabInterval = [start: number, end: number];
+type TabBox = [horizontal: TabInterval, vertical: TabInterval];
+type TabAccess = 'hidden' | 'skipped' | 'unreachable' | 'keyboard' | 'pointer';
+
 function scrollsFromEnd(style: CSSStyleDeclaration, axis: 'x' | 'y') {
   const inline = axis === (style.writingMode === 'horizontal-tb' ? 'x' : 'y');
   const reversedFlow = inline
@@ -155,12 +159,13 @@ function scrollsFromEnd(style: CSSStyleDeclaration, axis: 'x' | 'y') {
 }
 
 function clipTabAxis(
-  [start, end]: [number, number],
+  [start, end]: TabInterval,
   element: HTMLElement,
   style: CSSStyleDeclaration,
   box: DOMRect,
   axis: 'x' | 'y',
-): [number, number] {
+  programmaticScroll: boolean,
+): TabInterval {
   const vertical = axis === 'y';
   const overflow = vertical ? style.overflowY : style.overflowX;
   if (overflow === 'visible') return [start, end];
@@ -169,7 +174,7 @@ function clipTabAxis(
     : box.left + element.clientLeft;
   const viewportSize = vertical ? element.clientHeight : element.clientWidth;
   const viewportEnd = viewportStart + viewportSize;
-  if (overflow === 'clip') {
+  if (overflow === 'clip' || (overflow === 'hidden' && !programmaticScroll)) {
     return [Math.max(start, viewportStart), Math.min(end, viewportEnd)];
   }
 
@@ -186,23 +191,25 @@ function clipTabAxis(
   ];
 }
 
-export function isAvailableTab(button: HTMLButtonElement, laidOut: boolean) {
-  if (button.matches(':disabled') || button.closest('[inert]')) return false;
-  if (!laidOut) return true;
+function hasArea([[left, right], [top, bottom]]: TabBox) {
+  return left < right && top < bottom;
+}
 
+function tabAccess(button: HTMLButtonElement, laidOut: boolean): TabAccess {
+  const disabled = button.matches(':disabled') || !!button.closest('[inert]');
+  if (!laidOut) return disabled ? 'hidden' : 'pointer';
   const view = button.ownerDocument.defaultView;
-  if (!view) return false;
+  if (!view) return 'hidden';
+
   const buttonStyle = view.getComputedStyle(button);
-  if (
+  let hidden =
+    disabled ||
     buttonStyle.visibility !== 'visible' ||
     buttonStyle.pointerEvents === 'none' ||
-    buttonStyle.getPropertyValue('interactivity') === 'inert'
-  ) {
-    return false;
-  }
-
-  let { left, top, right, bottom } = button.getBoundingClientRect();
-  if (left >= right || top >= bottom) return false;
+    buttonStyle.getPropertyValue('interactivity') === 'inert';
+  // Flush layout before inspecting a focused tab's potentially skipped subtree.
+  const { left, top, right, bottom } = button.getBoundingClientRect();
+  const clips: Array<{ element: HTMLElement; style: CSSStyleDeclaration }> = [];
   for (
     let element: HTMLElement | null = button;
     element;
@@ -211,20 +218,57 @@ export function isAvailableTab(button: HTMLButtonElement, laidOut: boolean) {
     const style =
       element === button ? buttonStyle : view.getComputedStyle(element);
     if (style.display === 'contents') continue;
-    if (style.contentVisibility === 'hidden' || style.opacity === '0')
-      return false;
+    if (style.contentVisibility === 'hidden') return 'skipped';
+    hidden ||= style.display === 'none' || style.opacity === '0';
     if (
-      element === button ||
-      (style.overflowX === 'visible' && style.overflowY === 'visible')
+      element !== button &&
+      (style.overflowX !== 'visible' || style.overflowY !== 'visible')
     ) {
-      continue;
+      clips.push({ element, style });
     }
-    const clip = element.getBoundingClientRect();
-    [left, right] = clipTabAxis([left, right], element, style, clip, 'x');
-    [top, bottom] = clipTabAxis([top, bottom], element, style, clip, 'y');
-    if (left >= right || top >= bottom) return false;
   }
-  return true;
+  if (hidden) return 'hidden';
+
+  let keyboard: TabBox = [
+    [left, right],
+    [top, bottom],
+  ];
+  if (!hasArea(keyboard)) return 'unreachable';
+  let pointer: TabBox | undefined = keyboard;
+  for (const { element, style } of clips) {
+    const clip = element.getBoundingClientRect();
+    keyboard = [
+      clipTabAxis(keyboard[0], element, style, clip, 'x', true),
+      clipTabAxis(keyboard[1], element, style, clip, 'y', true),
+    ];
+    if (!hasArea(keyboard)) return 'unreachable';
+    if (pointer) {
+      pointer = [
+        clipTabAxis(pointer[0], element, style, clip, 'x', false),
+        clipTabAxis(pointer[1], element, style, clip, 'y', false),
+      ];
+      if (!hasArea(pointer)) pointer = undefined;
+    }
+  }
+  return pointer ? 'pointer' : 'keyboard';
+}
+
+export function isAvailableTab(button: HTMLButtonElement, laidOut: boolean) {
+  const access = tabAccess(button, laidOut);
+  return access === 'pointer' || access === 'keyboard';
+}
+
+function reachableTabs(buttons: HTMLButtonElement[], laidOut: boolean) {
+  const reachable: HTMLButtonElement[] = [];
+  let pointerEntry = false;
+  for (const button of buttons) {
+    const access = tabAccess(button, laidOut);
+    // A clipped tab outside the native scroll range leaves its panel stranded.
+    if (access === 'unreachable') return [];
+    if (access === 'keyboard' || access === 'pointer') reachable.push(button);
+    pointerEntry ||= access === 'pointer';
+  }
+  return pointerEntry ? reachable : [];
 }
 
 const originals = new WeakMap<Element, Map<string, string | null>>();
@@ -267,14 +311,14 @@ function restoreAttribute(element: Element, name: string) {
 }
 
 function restoreTabs(list: Element, laidOut: boolean) {
-  const focused = focusedViewElement(list.ownerDocument);
-  const tab = findTabButton(focused);
+  const button = findTabButton(focusedViewElement(list.ownerDocument))?.button;
   if (
-    tab?.button.parentElement === list &&
-    !isAvailableTab(tab.button, laidOut)
+    button?.parentElement === list &&
+    tabAccess(button, laidOut) === 'skipped'
   ) {
-    // Release focus before changing a tab bar that the browser no longer renders.
-    (focused as HTMLElement | SVGElement).blur();
+    // Chromium can crash after touch if the focused tab's subtree is skipped
+    // while its attributes are restored. Release focus before those writes.
+    button.blur();
   }
   const group = list.parentElement!;
   const panels = group.querySelectorAll(':scope > section');
@@ -298,7 +342,7 @@ type TabFocus =
   | { kind: 'selection'; group: Element }
   | ({ kind: 'restore' } & TabSelection);
 
-function focusAvailableTab(focus: TabFocus, laidOut: boolean) {
+function settleTabFocus(focus: TabFocus, laidOut: boolean) {
   const { group } = focus;
   const doc = group.ownerDocument;
   const active = focusedViewElement(doc);
@@ -309,16 +353,16 @@ function focusAvailableTab(focus: TabFocus, laidOut: boolean) {
   const selected = list?.querySelector<HTMLButtonElement>(
     ':scope > button[role=tab][aria-selected=true]',
   );
-  if (!selected || !originals.has(selected)) return false;
-
   const target =
     button && button.parentElement === list && isAvailableTab(button, laidOut)
       ? button
-      : selected;
-  if (target === active || !isAvailableTab(target, laidOut)) {
-    return false;
-  }
-  target.focus();
+      : selected && originals.has(selected) && isAvailableTab(selected, laidOut)
+        ? selected
+        : undefined;
+  if (target === active) return false;
+  if (target) target.focus();
+  else if (button && button === active) button.blur();
+  else return false;
   return true;
 }
 
@@ -331,6 +375,10 @@ export function settleTabs(
     focus,
   }: { laidOut?: boolean; stopped?: boolean; focus?: TabFocus } = {},
 ): void {
+  if (!focus) {
+    const tab = findTabButton(focusedViewElement(body.ownerDocument));
+    if (tab) focus = { kind: 'restore', ...tab };
+  }
   // Only expand groups here. Refitting or restoring authored styles can
   // change which bars are visible without restarting tab layout.
   for (;;) {
@@ -339,12 +387,13 @@ export function settleTabs(
       for (const button of body.querySelectorAll<HTMLButtonElement>(
         '.gu-tabs > [role=tablist] > button[aria-selected=true]',
       )) {
+        const list = button.parentElement!;
         if (
           !originals.has(button) ||
-          (!stopped && isAvailableTab(button, true))
+          (!stopped && reachableTabs(tabButtons(list), true).includes(button))
         )
           continue;
-        restoreTabs(button.parentElement!, laidOut);
+        restoreTabs(list, laidOut);
         expanded = true;
       }
     }
@@ -352,7 +401,7 @@ export function settleTabs(
       refit(true);
       continue;
     }
-    if (!focus || !focusAvailableTab(focus, laidOut)) return;
+    if (!focus || !settleTabFocus(focus, laidOut)) return;
     focus = undefined;
     refit(false);
   }
@@ -373,10 +422,11 @@ function showTabs(
     button.setAttribute('role', 'tab');
   }
   const preferredButton = preferred && buttons[panels.indexOf(preferred)];
+  const reachable = reachableTabs(buttons, laidOut);
   const current =
-    preferredButton && isAvailableTab(preferredButton, laidOut)
+    preferredButton && reachable.includes(preferredButton)
       ? preferredButton
-      : buttons.find((button) => isAvailableTab(button, laidOut));
+      : reachable[0];
   if (!current || (keepFocus && current !== preferredButton)) return;
 
   buttons.forEach((button, i) => {
@@ -397,8 +447,7 @@ function showTabs(
     if (active) restoreAttribute(panel, 'style');
     else panel.style.setProperty('display', 'none', 'important');
   });
-  // Authored styles can also react to the selection attributes we just set.
-  return isAvailableTab(current, laidOut) ? current : undefined;
+  return current;
 }
 
 function samePanel(panel: HTMLElement, previous: HTMLElement | undefined) {
@@ -520,15 +569,12 @@ export class DiagramTabs {
         chosen ?? editing ?? previous,
         !chosen && !!editing,
       );
-      if (button) {
-        open.set(button, group);
-        if (focus && (focusKey === key || focusKey === previousKey)) {
-          nextFocus = selection
-            ? { kind: 'selection', group: element }
-            : { kind: 'restore', group: element, button: focus.button };
-        }
-      } else {
-        restoreTabs(list, laidOut);
+      if (button) open.set(button, group);
+      else restoreTabs(list, laidOut);
+      if (focus && (focusKey === key || focusKey === previousKey)) {
+        nextFocus = selection
+          ? { kind: 'selection', group: element }
+          : { kind: 'restore', group: element, button: focus.button };
       }
       visibilityChanged ||= panels.some(
         (panel, i) => panel.hidden !== hidden[i],
@@ -578,9 +624,7 @@ export function selectTab(
     return;
   }
   const { group, button } = tab;
-  const tabs = tabButtons(button.parentElement!).filter((tab) =>
-    isAvailableTab(tab, laidOut),
-  );
+  const tabs = reachableTabs(tabButtons(button.parentElement!), laidOut);
   const index = tabs.indexOf(button);
   if (index === -1) return;
   let selected = button;
