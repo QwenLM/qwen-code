@@ -355,12 +355,13 @@ describe('classifyProbeRun', () => {
   );
 
   it('leaves an unsupported runner alone and treats missing metadata as inconclusive', () => {
+    const reporterUrl = PROBE_REPORTER.slice('--reporter='.length);
     const run = spawnSync(
       process.execPath,
       [
         '--input-type=module',
         '-e',
-        `import Reporter from '${PROBE_REPORTER.replaceAll("'", '%27')}';
+        `import Reporter from ${JSON.stringify(reporterUrl)};
       const config = {};
       new Reporter().onInit({version: '4.1.12', projects: [{config}]});
       console.log(JSON.stringify(config));`,

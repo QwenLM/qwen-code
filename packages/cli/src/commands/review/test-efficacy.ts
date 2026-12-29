@@ -2850,11 +2850,11 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
   let hunksSkippedForBudget = 0;
   let hunksSkippedForCap = 0;
   let hunksSkippedForBaseline = 0;
-  /** Null until the positive control ran; false = dead runner, survivors lie. */
+  /** Only a conclusive control can validate or refute the harness. */
   let harnessValidated: boolean | null = null;
   let controlIssue: ProbeReason | undefined;
-  // Its OWN counter, not the budget's or the baseline's: a control that came
-  // back red stops the run with candidates still unprobed, and folding them
+  // A green or inconclusive control stops the run with candidates still
+  // unprobed. Keep a separate counter for these, since folding them
   // into `skippedForBudget` would say the window ran out when it did not. The
   // note explains why; these numbers are what a reader can count.
   let mutantsSkippedForControl = 0;
@@ -3703,9 +3703,8 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
     /**
      * `true` — an injected always-failing test turned the runner red, so this
      * harness can kill. `false` — it stayed green: nothing here can kill, and
-     * every survivor was re-classed. `null` — the control never ran (no green
-     * baseline, no candidates, no budget, or the probe file was unreadable):
-     * the run is neither validated nor refuted, and it is NOT a survivor claim.
+     * every survivor was re-classed. `null` means the control was skipped or
+     * inconclusive. In the latter case the note explains why probing stopped.
      */
     harnessValidated,
     hunks: {
