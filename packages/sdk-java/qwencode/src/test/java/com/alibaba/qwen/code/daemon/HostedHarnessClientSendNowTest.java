@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -82,9 +83,19 @@ class HostedHarnessClientSendNowTest {
     @Test
     void sendUserMessagesNowRefusesWhenFeatureNotAdvertised() {
         capabilitiesBody.set(capabilitiesJson(false));
+        AtomicBoolean dispatched = new AtomicBoolean();
+        server.createContext("/session/" + SESSION_ID + "/user-messages:send-now",
+                exchange -> {
+                    dispatched.set(true);
+                    sendJson(exchange, 200, "{\"sessionId\":\"" + SESSION_ID
+                            + "\",\"requested\":true}");
+                });
         try (HostedHarnessClient client = newClient()) {
-            assertThrows(DaemonException.class,
+            DaemonException failure = assertThrows(DaemonException.class,
                     () -> client.sendUserMessagesNow(SESSION_ID));
+            assertEquals("Hosted mid-turn send-now is unavailable",
+                    failure.getMessage());
+            assertFalse(dispatched.get());
         }
     }
 
