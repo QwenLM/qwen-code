@@ -1582,6 +1582,7 @@ export function buildImportGraph(root = process.cwd(), options = {}) {
     ['sandbox/bwrap-execution.ts', 'bwrap-relay.ts'],
     ['sandbox/private-root-bwrap.ts', 'bwrap-relay.ts'],
     ['sandbox/landlock-execution.ts', 'landlock-relay.ts'],
+    ['sandbox/file-worker-client.ts', 'file-worker.ts'],
     ['sandbox/bwrap-relay.test.ts', 'bwrap-relay.ts'],
     ['sandbox/bwrap-relay.test.ts', 'landlock-relay.ts'],
   ]) {

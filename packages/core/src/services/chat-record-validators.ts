@@ -8,7 +8,7 @@ import { ApprovalMode } from '../config/approval-mode.js';
 import {
   REASONING_EFFORT_TIERS,
   type ReasoningEffort,
-} from '../core/reasoning-effort.js';
+} from '../utils/reasoning-effort-tiers.js';
 import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
 
 /** Last-wins binding of the model a daemon session should restore. */

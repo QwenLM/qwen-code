@@ -181,22 +181,22 @@ test('Core selection follows launchers, relays, and filesystem scans', () => {
     assert.ok(worker.files.includes(`${core}/src/${expected}`), expected);
   }
 
-  // These reach the Config cycle, which the selector runs as a full-suite
-  // fallback; the relay launcher edges are what force that instead of a scoped
-  // selection missing the shared relay test.
+  // Every path-launched Core entry now resolves to scoped file selection
+  // (no large Config SCC fallback) and reaches its direct launcher/relay test.
   for (const [source, expected] of [
     ['code-mode/host.ts', 'code-mode/code-mode.test.ts'],
     ['code-mode/binding-names.ts', 'code-mode/code-mode.test.ts'],
     ['sandbox/bwrap-status.ts', 'sandbox/bwrap-relay.test.ts'],
     ['sandbox/landlock-status.ts', 'sandbox/bwrap-relay.test.ts'],
+    ['sandbox/file-worker.ts', 'sandbox/file-worker-client.test.ts'],
   ]) {
     const selection = selectAffectedTests([`${core}/src/${source}`], repoRoot, {
       graph,
     }).workspaces[core];
+    assert.equal(selection.mode, 'selected', `${source}: ${selection.reason}`);
     assert.ok(
-      selection.mode === 'full-workspace' ||
-        selection.files.includes(`${core}/src/${expected}`),
-      `${source}: ${selection.mode}`,
+      selection.files.includes(`${core}/src/${expected}`),
+      `${source}: missing ${expected}`,
     );
   }
 
