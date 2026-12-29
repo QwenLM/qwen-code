@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnModelSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -63,7 +64,7 @@ class QwenHostedHarnessReasoningEffortTest {
 
         // Unselected workspace Session skips activeTurn/turnSnapshot reads when attachments are supported (R1-33).
         var attachmentsConnector = connector(sessions, List.of(
-                "model-selection/1", "session-model-config/1", "input-attachments/1"));
+                "model-selection/1", "session-model-config/1", "input-attachments/1", "shell-environment/1"));
         when(sessions.findSessionModelSnapshot(TENANT, SESSION_ID)).thenReturn(null);
         clearInvocations(sessions);
         assertThat(attachmentsConnector.serves(TENANT, SESSION_ID, null)).isTrue();
@@ -104,8 +105,11 @@ class QwenHostedHarnessReasoningEffortTest {
         var sessions = mock(AgentStateStore.class);
         when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(sessionRecord(null, false));
         when(sessions.findSession(TENANT, SESSION_ID)).thenReturn(Optional.of(sessionRecord(null, false)));
+        var turnModel = new TurnModelSelection("gpt-5.4", 2, "xhigh", null, List.of("low", "xhigh"), false);
         when(sessions.findTurnModelSnapshot(TENANT, SESSION_ID, PROMPT_ID))
-                .thenReturn(new TurnModelSelection("gpt-5.4", 2, "xhigh", null, List.of("low", "xhigh"), false));
+                .thenReturn(turnModel);
+        when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID))
+                .thenReturn(new TurnSelection(turnModel, null));
         when(sessions.findTurnModelSelection(TENANT, SESSION_ID, PROMPT_ID))
                 .thenReturn(new WebShellModelSelection("gpt-5.4", 2, "xhigh"));
         when(sessions.findTurnApprovalSelection(TENANT, SESSION_ID, PROMPT_ID)).thenReturn(null);
@@ -163,8 +167,12 @@ class QwenHostedHarnessReasoningEffortTest {
         when(sessions.findSession(TENANT, SESSION_ID)).thenReturn(Optional.of(plain));
         when(sessions.findSessionModelSnapshot(TENANT, SESSION_ID))
                 .thenReturn(new TurnModelSelection("qwen-dynamic-32k", 1, null, 32_768L, List.of("low", "high"), true));
+        var dynamicTurnModel = new TurnModelSelection(
+                "qwen-dynamic-32k", 1, "high", 32_768L, List.of("low", "high"), true);
         when(sessions.findTurnModelSnapshot(TENANT, SESSION_ID, PROMPT_ID))
-                .thenReturn(new TurnModelSelection("qwen-dynamic-32k", 1, "high", 32_768L, List.of("low", "high"), true));
+                .thenReturn(dynamicTurnModel);
+        when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID))
+                .thenReturn(new TurnSelection(dynamicTurnModel, null));
         when(sessions.findTurnApprovalSelection(TENANT, SESSION_ID, PROMPT_ID)).thenReturn(null);
 
         var oldConnector = connector(sessions, List.of("model-selection/1", "reasoning-effort/1", "context-compression/1"));

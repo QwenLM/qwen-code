@@ -41,6 +41,8 @@ export interface SidebarUnifiedFooterProps {
   theme: WebShellTheme;
   railFooterSlot?: ReactNode;
   statusLevel?: 'normal' | 'elevated' | 'warning' | 'critical';
+  showStatusRing?: boolean;
+  settings?: ReactNode;
   moreVisible: boolean;
   moreActive?: boolean;
   moreOpen: boolean;
@@ -55,6 +57,8 @@ export function SidebarUnifiedFooter({
   theme,
   railFooterSlot,
   statusLevel = 'normal',
+  showStatusRing = true,
+  settings,
   moreVisible,
   moreActive,
   moreOpen,
@@ -66,7 +70,9 @@ export function SidebarUnifiedFooter({
   const brandName = useBrandName();
   const overflowOpener = useRef<HTMLButtonElement | null>(null);
   const { waterline, primary, actions, versionLabel } = expanded ?? {};
-  const hasRow = Boolean(moreVisible || primary || actions);
+  const hasRow = Boolean(
+    moreVisible || primary || actions || (expanded && settings),
+  );
   if (!waterline && !above && !hasRow) return null;
 
   const label = expanded ? (
@@ -93,11 +99,14 @@ export function SidebarUnifiedFooter({
       {railFooterSlot ?? (
         <SidebarBrandMark theme={theme} className={styles.railBrandMark} />
       )}
-      <span
-        className={styles.railStatusRing}
-        data-level={statusLevel}
-        aria-hidden="true"
-      />
+      {showStatusRing && (
+        <span
+          className={styles.railStatusRing}
+          data-web-shell-status-ring
+          data-level={statusLevel}
+          aria-hidden="true"
+        />
+      )}
     </>
   );
 
@@ -174,6 +183,7 @@ export function SidebarUnifiedFooter({
           ) : (
             primary
           )}
+          {expanded && settings}
           {actions && (
             <div className={styles.unifiedFooterActions}>{actions}</div>
           )}
