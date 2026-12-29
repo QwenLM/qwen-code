@@ -13,7 +13,7 @@ import type {
 } from '../tools/tools.js';
 import { ToolConfirmationOutcome } from '../tools/tools.js';
 import type { PermissionDecision } from '../permissions/types.js';
-import { ApprovalMode } from '../config/config.js';
+import { ApprovalMode } from '../config/approval-mode.js';
 import { StructuredToolError } from '../tools/priorReadEnforcement.js';
 import { ToolErrorType } from '../tools/tool-error.js';
 import { promptIdContext } from '../utils/promptIdContext.js';
