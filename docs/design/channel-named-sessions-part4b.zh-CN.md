@@ -345,8 +345,8 @@ worktree owner（`S_old`）。
 owner 式 `clientId`，在替代会话上注册该签发 ID，并在响应体中返回它；幂等续接的
 响应体则省略它。`qwen-channel-worker:<pid>` 提示会把该签发注册标记为
 channel-worker 角色，同时请求体还必须携带 `sourceType: "channel"`（不会从
-`S_old` 继承任何来源元数据）才能使替代会话获得 worker-only 容量淘汰资格——
-Channel worker 两者都会发送。`S_new` 以未 attach 的状态启动（替代会话的
+`S_old` 继承任何来源元数据）才能被当作渠道会话，并获得 worker-only 容量淘汰与
+空闲 TTL 回收资格——Channel worker 两者都会发送。`S_new` 以未 attach 的状态启动（替代会话的
 `attachCount` 保持为 0），但非空的客户端注册会阻止立即空闲清理，因此不继续使用
 所签发 ID 的调用方必须 detach 响应体中返回的该 ID（detach 提示本身是空操作）；
 空闲 TTL 回收器仍可在 TTL 到期时回收挂着事件泵的渠道替代会话。调用方把该响应视为

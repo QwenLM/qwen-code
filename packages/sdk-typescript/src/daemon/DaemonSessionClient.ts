@@ -411,7 +411,7 @@ export class DaemonSessionClient {
       opts.maxPendingPromptsPerSession === undefined
         ? opts.client.maxPendingPromptsPerSession
         : normalizePendingPromptLimit(opts.maxPendingPromptsPerSession);
-    this.registrationHint = opts.registrationHint;
+    this.registrationHint = workerRegistrationHint(opts.registrationHint);
   }
 
   /** Replays the latest confirmed denial so late subscribers cannot miss it. */
@@ -545,7 +545,8 @@ export class DaemonSessionClient {
    * and returns that minted id in the body; the hint is not registered itself
    * (an idempotent resume of a committed transfer returns none). Callers must
    * also pass `sourceType: 'channel'` in `req` — the route does not inherit
-   * source metadata — for the replacement to qualify for capacity eviction.
+   * source metadata — for the replacement to be treated as a channel session
+   * and qualify for capacity eviction and idle-TTL reaping.
    * That client carries whatever minted `clientId` the response had. The
    * registration is not an attachment (the replacement's attach count is
    * unaffected), but a non-empty client registration holds immediate idle

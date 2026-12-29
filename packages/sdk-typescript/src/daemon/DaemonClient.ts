@@ -4619,8 +4619,9 @@ export class DaemonClient {
    * committed transfer returns none). Pass a `qwen-channel-worker:<pid>` hint
    * to mark the minted registration with the channel-worker role, and set
    * `sourceType: "channel"` in `req` as well — source metadata is not
-   * inherited from the superseded session — for the replacement to qualify
-   * for worker-only capacity eviction. The minted registration is not an
+   * inherited from the superseded session — for the replacement to be treated
+   * as a channel session and qualify for worker-only capacity eviction and
+   * idle-TTL reaping. The minted registration is not an
    * attachment (the replacement's attach count is unaffected), but it holds
    * immediate idle cleanup off: detach the response's minted `clientId` if
    * you do not keep using it (detaching the hint is a no-op). A channel

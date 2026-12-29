@@ -182,4 +182,47 @@ describe('DaemonSessionClient worker role hint', () => {
     );
     expect(calls[0]?.headers['x-qwen-client-id']).toBeUndefined();
   });
+
+  it('ignores a non-hint registrationHint passed directly to the constructor', async () => {
+    let promptCalls = 0;
+    const { fetch, calls } = recordingFetch((req) => {
+      if (req.url.endsWith('/session/s-1/resume')) {
+        return jsonResponse(200, {
+          sessionId: 's-1',
+          workspaceCwd: '/work/a',
+          attached: true,
+          clientId: 'client-2',
+          state: {},
+        });
+      }
+      if (req.url.endsWith('/session/s-1/prompt')) {
+        promptCalls++;
+        return promptCalls === 1
+          ? jsonResponse(400, {
+              code: 'invalid_client_id',
+              error: 'unknown client',
+              sessionId: 's-1',
+              clientId: 'client-1',
+            })
+          : jsonResponse(200, { stopReason: 'end_turn' });
+      }
+      return jsonResponse(500, { error: `unexpected ${req.url}` });
+    });
+    const session = new DaemonSessionClient({
+      client: new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+      session: {
+        sessionId: 's-1',
+        workspaceCwd: '/work/a',
+        attached: true,
+        clientId: 'client-1',
+      },
+      registrationHint: 'client_deadbeef',
+    });
+
+    await expect(
+      session.prompt({ prompt: [{ type: 'text', text: 'hi' }] }),
+    ).resolves.toEqual({ stopReason: 'end_turn' });
+    const resumeReq = calls.find((c) => c.url.endsWith('/session/s-1/resume'));
+    expect(resumeReq?.headers['x-qwen-client-id']).toBeUndefined();
+  });
 });

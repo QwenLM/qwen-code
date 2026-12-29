@@ -412,8 +412,9 @@ value is not registered itself. A fresh transfer always mints an owner-style
 returns it in the body; the idempotent-resume body omits it. A
 `qwen-channel-worker:<pid>` hint marks the minted registration with the
 channel-worker role, and the replacement must also carry `sourceType:
-"channel"` in the request body (nothing is inherited from `S_old`) to qualify
-for worker-only capacity eviction — the Channel worker sends both. `S_new`
+"channel"` in the request body (nothing is inherited from `S_old`) to be
+treated as a channel session and qualify for worker-only capacity eviction and
+idle-TTL reaping — the Channel worker sends both. `S_new`
 spawns unattached (the replacement's `attachCount` stays 0), but a non-empty
 client registration holds immediate idle cleanup off, so a caller that does
 not keep using the minted id has to detach the id returned in the response
