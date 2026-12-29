@@ -1403,6 +1403,15 @@ export default {
   Reconnect: 'Neu verbinden',
   'View tools': 'Werkzeuge anzeigen',
   'Status:': 'Status:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': 'läuft nicht: {{reason}}',
+  'Skipped:': 'Inaktiv:',
+  'hooks for {{events}}': 'Hooks für {{events}}',
+  'Failures:': 'Fehler:',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} in dieser Sitzung, zuletzt: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'ein anderer Mod wurde deaktiviert oder entfernt; Neustart, um die übrigen auszuführen',
   'Command:': 'Befehl:',
   'Working Directory:': 'Arbeitsverzeichnis:',
   'No server selected': 'Kein Server ausgewählt',

@@ -1601,6 +1601,20 @@ export interface DaemonStatusReport {
   /** Present only when requested with `detail=full`. */
   full?: {
     sessions: DaemonStatusReportSession[];
+    processOwnership?: Array<{
+      workspaceCwd: string;
+      pid: number;
+      sampledAt: number;
+      rssBytes?: number;
+      sessionIds: string[];
+      shellRoots?: Array<{
+        sessionId: string;
+        agentId: string | null;
+        callId?: string;
+        pid: number;
+        rssBytes?: number;
+      }>;
+    }>;
     /**
      * Which workspace `full.workspace` diagnostics describe. Present only when
      * requested with `?workspace=`; absent for the default primary read.

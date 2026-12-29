@@ -89,6 +89,64 @@ it('returns listed when both sides agree, target when listed is absent, and noth
   expect(resolveManagedGitSession(undefined, listed)).toBeUndefined();
 });
 
+it('intersects worktree grants independently of inspection and drops omitted grants', () => {
+  const { target, listed } = summaries();
+  target.worktree!.gitInspect = false;
+  target.worktree!.gitOperations = ['preview', 'stage', 'commit'];
+  listed.worktree!.gitOperations = ['preview', 'stage', 'unstage'];
+  expect(
+    resolveManagedGitSession(target, listed, true)?.worktree,
+  ).toMatchObject({ gitInspect: false, gitOperations: ['preview', 'stage'] });
+  delete listed.worktree!.gitOperations;
+  expect(
+    resolveManagedGitSession(target, listed)?.worktree?.gitOperations,
+  ).toEqual([]);
+});
+
+it.each([false, true])(
+  'intersects all three grants when confirming a branch (discovery %s)',
+  (discovery) => {
+    const { target, listed } = summaries();
+    target.worktree!.branch = 'B';
+    target.worktree!.gitOperations = ['preview', 'stage', 'commit'];
+    listed.worktree!.branch = 'A';
+    listed.worktree!.gitOperations = ['preview', 'stage', 'unstage'];
+    const confirmed = {
+      ...target,
+      worktree: {
+        ...target.worktree!,
+        gitInspect: false,
+        gitOperations: ['preview', 'commit', 'unstage'],
+      },
+    };
+    expect(
+      resolveManagedGitSession(target, listed, discovery, confirmed)?.worktree,
+    ).toMatchObject({
+      branch: 'B',
+      gitInspect: false,
+      gitOperations: ['preview'],
+    });
+    expect(listed.worktree!.branch).toBe('A');
+  },
+);
+
+it('rejects unrelated or stale branch confirmations', () => {
+  const { target, listed } = summaries();
+  target.worktree!.branch = 'B';
+  listed.worktree!.branch = 'A';
+  for (const confirmed of [
+    { ...target, updatedAt: 19 },
+    { ...target, sessionId: 'other' },
+    { ...target, worktree: { ...target.worktree!, revision: 2 } },
+    { ...target, worktree: { ...target.worktree!, branch: 'C' } },
+    { ...target, workspace: { ...target.workspace!, cwdRelative: 'other' } },
+  ]) {
+    expect(
+      resolveManagedGitSession(target, listed, true, confirmed),
+    ).toBeUndefined();
+  }
+});
+
 const fieldMismatches: Array<[string, Record<string, unknown>]> = [
   ['id', { id: 'wt-other' }],
   ['sessionId', { sessionId: 's2' }],
@@ -96,6 +154,7 @@ const fieldMismatches: Array<[string, Record<string, unknown>]> = [
   ['cwdRelative', { cwdRelative: 'sub' }],
   ['baseCommit', { baseCommit: 'b'.repeat(40) }],
   ['revision', { revision: 2 }],
+  ['branch', { branch: 'other-branch' }],
   ['gitInspect false', { gitInspect: false }],
   ['gitInspect omitted', { gitInspect: undefined }],
   ['state blocked', { state: 'blocked' }],
