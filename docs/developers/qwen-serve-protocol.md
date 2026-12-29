@@ -1084,7 +1084,54 @@ Process-global, primary listener only, regular daemon (not hosted harness). Uses
 
 `200 { events: InboxEvent[] }` returns at most 1000 current events, newest observation first, with `Cache-Control: no-store`. Each event has opaque string `id` and `version`, string `kind` and bounded redacted `summary`, Unix millisecond `occurredAt`, and, for session events, `workspaceId` and `sessionId`. Kinds: `permission_requested`, `question_asked`, `turn_errored`, `sub_session_failed`, `turn_completed`, `sub_session_completed`, `pr_attention`, `pr_ready_to_merge`, `pr_merged_cleanup`, `daemon_issue`.
 
+The list and Inbox Agent analysis may also return `eventNumber`, a positive safe integer for one `(id, version)` pair. The daemon publishes it after saving the snapshot. A retry can add the number to an unchanged event without resetting the conversation. Replacements receive new numbers. Use the number for display and lookup only.
+
 Only active trusted public workspaces are visible. This sampled snapshot can miss short turns and retain last-known signals for unloaded sessions or unavailable sources. PR observations follow existing refreshes. At capacity a new identity is omitted until a slot opens or the oldest event reaches 24 hours. Storage is best effort; absence is not proof of resolution. Revalidate before acting.
+
+### `GET /daemon/logs`
+
+Process-global read-only tail of the active daemon log file, independent of the
+selected workspace. Restricted to the primary listener and its daemon runtime
+token (or the explicitly trusted loopback deployment without a token). When a
+runtime token is configured, a request with a missing or wrong bearer
+credential is rejected earlier by the global auth middleware with `401`; other
+listeners, or requests that reach the route without the primary runtime
+credential, return `403 logs_connection_unsupported`. Responses set
+`Cache-Control: no-store`.
+
+Query parameters: `tailLines` (integer 1–500, default 200), `level`
+(`INFO`/`WARN`/`ERROR`, case-insensitive), and `search` (literal,
+case-insensitive substring up to 200 characters without control characters).
+Invalid values return `400` with `invalid_tail_lines`, `invalid_log_level`, or
+`invalid_log_search`.
+
+The server reads at most the trailing `512 KiB` of the file. When the file is
+larger, the window fails closed: the partial leading line is discarded and
+parsing starts only at the first complete timestamped record header, so a window
+cut inside a multi-line record (for example a PEM private-key block) never
+serves partial body lines; a single overlong line with no newline yields no
+entries.
+
+Credential redaction runs before search filtering (Bearer/Basic/Token/Digest
+and unknown-scheme Authorization values, generic URI userinfo, sensitive
+key/value pairs, standalone token prefixes, PEM private-key blocks, and
+Cookie/Set-Cookie headers), so callers cannot probe secret values through
+`search`.
+
+`200` responses return `{ available, mode, health, logPath?, truncated,
+totalMatched, returnedCount, fileSizeBytes, generatedAt, entries }` where each
+entry is `{ timestamp, level, message, raw }`. Continuation lines are appended to
+the preceding record's `message` and `raw`; `level` is `UNKNOWN` only for
+leading lines that precede the first timestamped record. Unavailable states return `200` with `available: false` and
+`reason: 'stderr_only' | 'log_unavailable'`. An unsafe log path (symlink,
+directory, or non-regular target) returns `403 log_path_rejected` without
+reading target bytes. The TypeScript SDK exposes `DaemonClient.getDaemonLogs`.
+
+### `GET /daemon/inbox/events/:eventNumber`
+
+Use `GET /daemon/inbox/events/123` or `DaemonClient.getInboxEvent(123)` to look up E123. The response is `200 { event: InboxEvent }` with the requested number and `Cache-Control: no-store`. This read-only route uses the list's primary credential and current workspace visibility rules. The daemon shares one sequence across workspaces and retains the last 1000 events removed from the active list. Numbers survive restarts with the same runtime directory, primary working directory, port and intact snapshot.
+
+Supply decimal digits without leading zeros. Invalid numbers return `400 invalid_event_number`. Hidden, evicted and unknown events all return `404 inbox_event_not_found`.
 
 ### `GET /daemon/cleanup` and `POST /daemon/cleanup`
 
@@ -3514,6 +3561,8 @@ reconstructed `ServeSessionShellTaskStatus`):
   }
 }
 ```
+
+For a failed shell, both the live task and the reconstructed terminal task can include the observed `exitCode` and `signal` (a signal name or number). A signal alone does not mean a user requested cancellation. Either field can be absent, for example when the process failed to start.
 
 When the shell is found in the in-memory registry, `runtime` is populated and
 `task` is omitted (the live snapshot already carries it). When the shell was

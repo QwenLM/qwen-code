@@ -80,7 +80,10 @@ import {
   makeManagedSessionSummary as makeSummary,
   makeManagedSessionTranscript as makeTranscript,
 } from './managed-sessions-page.test-helpers';
-import { stubMatchMedia } from './managed-right-panel.test-helpers';
+import {
+  openRightPanelAddMenu,
+  stubMatchMedia,
+} from './managed-right-panel.test-helpers';
 
 function makeProvider(): ManagedAgentProvider {
   const session = makeSummary('s1');
@@ -1024,5 +1027,89 @@ describe('ManagedSessionsPage right-panel wiring', () => {
       expect(seenMap).toBe(initialMap);
       expect(seenMap?.get(initialTurnKey)).toBe(initialItems);
     }
+  });
+
+  it('focuses the catalog detail and returns to the original opener on close', async () => {
+    const base = makeProvider();
+    const provider: ManagedAgentProvider = {
+      ...base,
+      getTranscript: vi.fn().mockResolvedValue({
+        lastEventId: 1,
+        events: [
+          {
+            id: 1,
+            at: 1700000000000,
+            type: 'tool_completed',
+            sessionId: 's1',
+            turnId: 'turn-1',
+            data: {
+              itemId: 'item-1',
+              toolName: 'run_shell_command',
+              title: 'Run command',
+              result: { ...result, session_id: 's1' },
+            },
+          },
+        ],
+      }),
+    };
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+            managedAgentProvider={provider}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const outputsButton = buttonByText('Outputs');
+    expect(outputsButton).toBeTruthy();
+    outputsButton!.focus();
+    await act(async () => {
+      outputsButton!.click();
+      await flush();
+    });
+    const labels = await openRightPanelAddMenu(document.body);
+    expect(labels).toContain('Session results');
+    const catalogItem = [
+      ...document.body.querySelectorAll('[role="menuitem"]'),
+    ].find((node) => node.textContent?.trim() === 'Session results');
+    expect(catalogItem).toBeTruthy();
+    await act(async () => {
+      (catalogItem as HTMLElement).click();
+      await flush();
+    });
+
+    const entry = document.body.querySelector<HTMLButtonElement>(
+      '[data-managed-result-catalog-item="item-1"]',
+    );
+    expect(entry).toBeTruthy();
+    entry!.focus();
+    await act(async () => {
+      entry!.click();
+      await flush();
+    });
+    const activeTab = [
+      ...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ].find((tab) => tab.getAttribute('aria-selected') === 'true');
+    expect(activeTab?.textContent?.trim()).toBe('Outputs · item-1');
+    expect(document.activeElement).toBe(activeTab);
+    expect(provider.toolResults!.getResult).toHaveBeenCalledWith(
+      's1',
+      'item-1',
+      expect.objectContaining({ clientId: expect.any(String) }),
+    );
+
+    const close = document.body.querySelector<HTMLButtonElement>(
+      'aside[aria-label="Right panel"] button[aria-label="Toggle right panel"]',
+    );
+    await act(async () => {
+      close!.click();
+      await flush();
+    });
+    expect(document.activeElement).toBe(outputsButton);
   });
 });
