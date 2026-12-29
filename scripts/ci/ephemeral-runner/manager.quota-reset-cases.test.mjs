@@ -18,6 +18,8 @@ function response(remaining, reset, body) {
   return `HTTP/2 200 OK\nX-RateLimit-Remaining: ${remaining}\nX-RateLimit-Reset: ${reset}\n\n${body}`;
 }
 
+const yieldingSleep = () => new Promise((resolve) => setImmediate(resolve));
+
 test('fresh 429 replaces a synthetic fallback window and honors Retry-After', async (t) => {
   const f = await managerFixture(t);
   const advance = clock(t);
@@ -29,7 +31,9 @@ test('fresh 429 replaces a synthetic fallback window and honors Retry-After', as
   const manager = createManager(
     { ...f.config, slots: 2 },
     {
+      ...f,
       quota,
+      sleep: yieldingSleep,
       async command(program, args, options) {
         if (
           program === 'gh' &&
@@ -95,7 +99,9 @@ test('stale-reset 429 honors Retry-After without extending the new window', asyn
   const manager = createManager(
     { ...f.config, slots: 2 },
     {
+      ...f,
       quota,
+      sleep: yieldingSleep,
       async command(program, args, options) {
         if (
           program === 'gh' &&
@@ -144,7 +150,9 @@ async function concurrentQuotaErrors(t, errors) {
   const manager = createManager(
     { ...f.config, slots: errors.length },
     {
+      ...f,
       quota,
+      sleep: yieldingSleep,
       async command(program, args, options) {
         if (
           program === 'gh' &&
@@ -381,6 +389,34 @@ test('fresh exhaustion with a stale reset pauses until the known window reset', 
   });
 });
 
+test('adopted authoritative reset raises the explicit floor for later Retry-After', async (t) => {
+  const { quota, gates, runs, manager } = await concurrentQuotaErrors(t, [
+    { status: 403, remaining: 0 },
+    { status: 429, remaining: 50, retry: 10 },
+    { status: 429, remaining: 50 },
+    { status: 201, remaining: 50, reset: 1012 },
+    { status: 429, remaining: 50, retry: 1 },
+  ]);
+  gates[0].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  gates[1].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  gates[2].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  gates[3].resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(quota.until, 1_012_000);
+  assert.equal(quota.untilExplicit, 1_012_000);
+  assert.equal(quota.untilSynthetic, false);
+  gates[4].resolve();
+  await runs;
+  assert.equal(quota.until, 1_012_000);
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.retryAt, 1_012_000);
+    return true;
+  });
+});
+
 test('limited reset-only response never zeroes quota.until', async (t) => {
   const { quota, gates, runs } = await concurrentQuotaErrors(t, [
     { status: 403, remaining: 0 },
@@ -399,15 +435,20 @@ test('2xx authoritative reset shortens a synthetic window deadline', async (t) =
   const { quota, gates, runs } = await concurrentQuotaErrors(t, [
     { status: 403, remaining: 0 },
     { status: 201, remaining: 50, reset: 1005 },
+    { status: 429, remaining: 50, retry: 1 },
   ]);
   gates[0].resolve();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(quota.until, 1_015_000);
   gates[1].resolve();
-  await runs;
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(quota.until, 1_005_000);
   assert.equal(quota.resetAt, 1_005_000);
   assert.equal(quota.resetSynthetic, false);
+  assert.equal(quota.untilSynthetic, false);
+  gates[2].resolve();
+  await runs;
+  assert.equal(quota.until, 1_005_000);
 });
 
 test('authoritative reset shortening a synthetic window preserves the explicit floor', async (t) => {
@@ -444,13 +485,18 @@ test('2xx authoritative reset later than a synthetic window does not extend it',
   const { quota, gates, runs } = await concurrentQuotaErrors(t, [
     { status: 403, remaining: 0 },
     { status: 201, remaining: 50, reset: 1030 },
+    { status: 200, remaining: 50, reset: 1010 },
   ]);
   gates[0].resolve();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(quota.until, 1_015_000);
   gates[1].resolve();
-  await runs;
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(quota.until, 1_015_000);
   assert.equal(quota.resetAt, 1_030_000);
   assert.equal(quota.resetSynthetic, false);
+  gates[2].resolve();
+  await runs;
+  assert.equal(quota.until, 1_015_000);
+  assert.equal(quota.untilSynthetic, true);
 });

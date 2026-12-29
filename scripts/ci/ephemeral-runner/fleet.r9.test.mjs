@@ -95,6 +95,7 @@ test('counts only observed runner processes and forgets exited containers', asyn
     const ready = Promise.withResolvers();
     const manager = createManager(f.config, {
       observeSlots: output !== undefined,
+      sleep: () => new Promise((resolve) => setImmediate(resolve)),
       async command(program, args, options) {
         if (args[0] === 'wait') {
           if (output === undefined) ready.resolve();

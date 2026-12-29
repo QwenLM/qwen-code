@@ -395,7 +395,7 @@ test('stale-window Retry-After uses rate-limit backoff in start loop', async (t)
   });
   await manager.start();
   assert.equal(times.length, 2);
-  assert.ok(times[1] - times[0] >= 15000);
+  assert.equal(times[1] - times[0], 20000);
 });
 
 for (const quotaSlot of [1, 2])
@@ -433,6 +433,7 @@ for (const quotaSlot of [1, 2])
     await assert.rejects(manager.start({ cleanupOnly: true }), (error) => {
       assert.equal(error.message, 'real cleanup failure');
       assert.equal(error.retryAt, 1_060_000);
+      assert.equal(error.quotaPaused, true);
       return true;
     });
   });
@@ -656,6 +657,7 @@ test('multiple quota pauses and wrapped quota failure do not hide real errors', 
     await assert.rejects(manager.start({ cleanupOnly: true }), (error) => {
       assert.equal(error.message, 'real cleanup failure');
       assert.equal(error.retryAt, 1_060_000);
+      assert.equal(error.quotaPaused, true);
       return true;
     });
   }
@@ -783,6 +785,14 @@ for (const [label, buildError, expected] of [
         ownershipLost: true,
       }),
     /Manager lock ownership lost/,
+  ],
+  [
+    'quota failure',
+    () =>
+      Object.assign(new Error('GitHub budget paused'), {
+        retryAt: 1_060_000,
+      }),
+    /GitHub budget paused/,
   ],
 ])
   test(`cleanup-only prefers ${label} over a shutdown deadline`, async (t) => {

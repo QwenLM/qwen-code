@@ -14,6 +14,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import './fleet.lifecycle.test.mjs';
 import './fleet.r9.test.mjs';
+import './fleet.review2.test.mjs';
 import { runFleet } from './fleet.mjs';
 import { createManager } from './manager.mjs';
 import { managerFixture } from './manager-test-fixture.mjs';
@@ -627,6 +628,7 @@ test(
     t.mock.method(Date, 'now', () => now);
     const times = [];
     const states = [];
+    const samples = [];
     const paused = Promise.withResolvers();
     const stopped = Promise.withResolvers();
     const resumed = Promise.withResolvers();
@@ -634,6 +636,7 @@ test(
     let generation = 0;
     await runFleet(f.config, worker, shutdown.signal, {
       makeManager(config, dependencies) {
+        assert.equal(dependencies.observeSlots, true);
         const index = ++generation;
         const manager = createManager(config, {
           ...dependencies,
@@ -666,6 +669,7 @@ test(
         });
         return {
           start: manager.start,
+          slotUsage: manager.slotUsage,
           stop() {
             manager.stop();
             stopped.resolve();
@@ -673,7 +677,9 @@ test(
         };
       },
       async request(url, options) {
-        states.push(JSON.parse(options.body).runner.state);
+        const { runner, resources } = JSON.parse(options.body);
+        states.push(runner.state);
+        samples.push(resources.slotUsage);
         if (states.length === 2) throw new Error('offline');
         return Response.json({ enabled: true });
       },
@@ -687,6 +693,8 @@ test(
       },
     });
     assert.deepEqual(times, [1000000, 1515000]);
+    assert.equal(samples[1].failed, 1);
+    assert.equal(samples[2].draining, 1);
     assert.deepEqual(states.slice(0, 3), ['stopped', 'running', 'draining']);
     assert.equal(states.at(-1), 'stopped');
     assert.deepEqual(f.runnerList(), []);

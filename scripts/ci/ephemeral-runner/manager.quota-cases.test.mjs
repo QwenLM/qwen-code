@@ -166,6 +166,7 @@ for (const rollover of [false, true])
 for (const [remaining, reset] of [
   [1, 1005],
   [0, 1005],
+  [1, 1050],
   [10, 1100],
 ])
   test(`delayed JIT cannot revive an expired window or refund calls (remaining=${remaining}, reset=${reset})`, async (t) => {

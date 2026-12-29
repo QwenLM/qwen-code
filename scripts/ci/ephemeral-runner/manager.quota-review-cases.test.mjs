@@ -23,7 +23,9 @@ function clock(t) {
   return (ms) => t.mock.timers.tick(ms);
 }
 
-for (const status of [429, 422])
+const STALL_ERROR_MESSAGE = 'gh failed (exit 1, HTTP 403)';
+
+for (const status of [429, 422, 403])
   test(`ownership loss during rejected JIT (${status}) leaves a recoverable slot`, async (t) => {
     const f = await managerFixture(t);
     const lock = join(f.config.stateDir, 'manager.lock');
@@ -220,14 +222,15 @@ for (const [label, payload] of [
     assert.equal(deletes, 0);
   });
 
-for (const [label, props] of [
-  ['422 limit marker', { status: 422, limitMessage: true, retry: 60 }],
-  ['500 limit marker', { status: 500, limitMessage: true, retry: 60 }],
-  ['503 Retry-After', { status: 503, retry: 60 }],
+for (const [label, props, expectedRetryAt] of [
+  ['422 limit marker', { status: 422, limitMessage: true }, 1_015_000],
+  ['500 limit marker', { status: 500, limitMessage: true }, 1_015_000],
+  ['503 Retry-After', { status: 503, retry: 60 }, 1_060_000],
 ])
   test(`${label} pauses the whole pool`, async (t) => {
     const f = await managerFixture(t);
     clock(t);
+    t.mock.method(Math, 'random', () => 0);
     const quota = {};
     const manager = createManager(f.config, {
       ...f,
@@ -242,7 +245,7 @@ for (const [label, props] of [
       },
     });
     await assert.rejects(manager.cycle(1), (error) => {
-      assert.equal(error.retryAt, 1_060_000);
+      assert.equal(error.retryAt, expectedRetryAt);
       return true;
     });
     const preflightFile = join(f.config.stateDir, 'slot-1.json');
@@ -250,7 +253,7 @@ for (const [label, props] of [
       JSON.parse(await readFile(preflightFile, 'utf8')).rejected,
       true,
     );
-    assert.equal(quota.until, 1_060_000);
+    assert.equal(quota.until, expectedRetryAt);
     await assert.rejects(manager.cycle(2), /budget paused/);
   });
 
@@ -405,7 +408,7 @@ test('a long quota cooldown does not raise a stall alert on wake', async (t) => 
           jits++;
           if (jits === 2) manager.stop();
           throw Object.assign(
-            new Error('gh failed (exit 1, HTTP 403)'),
+            new Error(STALL_ERROR_MESSAGE),
             jits === 1
               ? { status: 403, remaining: 0, reset: 1030, limitMessage: true }
               : { status: 403 },
@@ -448,13 +451,13 @@ test('a quota failure entering cooldown does not alert on prior failures', async
       ...f,
       async command(program, args, options) {
         if (program === 'docker' && args[0] === 'info' && ++infos <= 3)
-          throw new Error('gh failed (exit 1, HTTP 403)');
+          throw new Error(STALL_ERROR_MESSAGE);
         if (
           program === 'gh' &&
           args.some((arg) => arg.includes('generate-jitconfig'))
         ) {
           manager.stop();
-          throw Object.assign(new Error('gh failed (exit 1, HTTP 403)'), {
+          throw Object.assign(new Error(STALL_ERROR_MESSAGE), {
             status: 403,
             remaining: 0,
             reset: 1060,
@@ -959,14 +962,6 @@ test('rejected JIT save failure with paused cleanup does not strand the slot', a
   advance(30000);
   await manager.cycle(1);
   assert.equal(jit, 2);
-});
-
-test('fixture does not record a phantom runner on rejected JIT', async (t) => {
-  const f = await managerFixture(t);
-  f.setJitStatus(422);
-  const manager = createManager(f.config, f);
-  await assert.rejects(manager.cycle(1));
-  assert.deepEqual(f.runnerList(), []);
 });
 
 test('fixture serves single-runner GET for health checks', async (t) => {

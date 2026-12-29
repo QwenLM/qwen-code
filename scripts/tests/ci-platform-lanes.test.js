@@ -32,6 +32,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -2297,20 +2298,23 @@ describe('GitHub helper tests', () => {
     }
   });
 
-  it('keeps the quota suites imported by the ephemeral runner test entry', () => {
-    for (const suite of [
-      'manager.quota-cases.test.mjs',
-      'manager.quota-review-cases.test.mjs',
-      'manager.quota-shutdown-cases.test.mjs',
-      'manager.quota-reset-cases.test.mjs',
-    ])
-      expect(
-        readFileSync('scripts/ci/ephemeral-runner/manager.test.mjs', 'utf8'),
-      ).toContain(`import './${suite}';`);
-    for (const suite of ['fleet.lifecycle.test.mjs', 'fleet.r9.test.mjs'])
-      expect(
-        readFileSync('scripts/ci/ephemeral-runner/fleet.test.mjs', 'utf8'),
-      ).toContain(`import './${suite}';`);
+  it('keeps every split ephemeral-runner suite imported by its test entry', () => {
+    const dir = 'scripts/ci/ephemeral-runner';
+    for (const [entryName, prefix] of [
+      ['manager.test.mjs', 'manager.'],
+      ['fleet.test.mjs', 'fleet.'],
+    ]) {
+      const entry = readFileSync(`${dir}/${entryName}`, 'utf8');
+      const suites = readdirSync(dir).filter(
+        (name) =>
+          name !== entryName &&
+          name.startsWith(prefix) &&
+          name.endsWith('.test.mjs'),
+      );
+      expect(suites.length).toBeGreaterThan(0);
+      for (const suite of suites)
+        expect(entry).toContain(`import './${suite}';`);
+    }
   });
 
   it('includes the disk-pressure contract suite', () => {

@@ -269,6 +269,7 @@ export function createManager(config, dependencies = {}) {
   const uniqueRunnerName = (slot) =>
     `${runnerName(slot)}-${randomUUID().slice(0, 8)}`;
   const execute = dependencies.command || command;
+  const removeEntry = dependencies.rm ?? rm;
   const remoteSsh = config.dockerHost
     ? parseSshDockerHost(config.dockerHost)
     : null;
@@ -566,6 +567,7 @@ export function createManager(config, dependencies = {}) {
       resetAt < (quota.until ?? Infinity)
     ) {
       quota.until = Math.max(resetAt, priorExplicitUntil);
+      quota.untilExplicit = quota.until;
       quota.untilSynthetic = false;
     }
     if (replacesReset) {
@@ -761,7 +763,7 @@ export function createManager(config, dependencies = {}) {
     }
     if (owned !== state.name) return;
     try {
-      await rm(slotPath(slot), { force: true });
+      await removeEntry(slotPath(slot), { force: true });
     } catch (error) {
       log(
         `slot ${slot}: could not discard preflight record (${error.code ?? 'error'}); marking rejected`,
@@ -1452,7 +1454,16 @@ export function createManager(config, dependencies = {}) {
               );
             }
           }
-          throw cleanupError;
+          if (cleanupError?.shutdownInterrupted) throw cleanupError;
+          const failure = new Error(cleanupError.message, { cause: error });
+          failure.status = cleanupError.status;
+          if (cleanupError.limitMessage) failure.limitMessage = true;
+          if (cleanupError.remaining !== undefined)
+            failure.remaining = cleanupError.remaining;
+          if (cleanupError.retryAt !== undefined)
+            failure.retryAt = cleanupError.retryAt;
+          if (cleanupError.quotaPaused) failure.quotaPaused = true;
+          throw failure;
         }
       } else {
         await cleanup(slot, state);
@@ -1976,10 +1987,13 @@ export function createManager(config, dependencies = {}) {
         .trim()
         .split('\n')
         .filter(Boolean);
-      const states = (await readdir(stateDir))
+      const entries = await readdir(stateDir);
+      const states = entries
+        .map((name) => name.match(/^slot-(\d+)\.json$/)?.[1])
+        .filter(Boolean);
+      const markerSlots = entries
         .map(
           (name) =>
-            name.match(/^slot-(\d+)\.json$/)?.[1] ??
             name.match(/^slot-(\d+)\.[0-9a-f]{16}\.rejected\.json$/)?.[1],
         )
         .filter(Boolean);
@@ -1997,7 +2011,15 @@ export function createManager(config, dependencies = {}) {
         ),
       );
       // Recovery must retire old slots even if the operator lowered capacity.
-      const localSlots = [...new Set([...slots, ...states, ...networkSlots])];
+      // Marker-only slots hold no resources and cannot block normal capacity.
+      const localSlots = [
+        ...new Set([
+          ...slots,
+          ...states,
+          ...networkSlots,
+          ...(cleanupOnly ? markerSlots : []),
+        ]),
+      ];
       const limit = cleanupOnly ? MAX_SLOTS : config.slots;
       if (
         localSlots.some(
@@ -2099,16 +2121,18 @@ export function createManager(config, dependencies = {}) {
       const failures = results
         .filter((result) => result.status === 'rejected')
         .map((result) => result.reason);
-      const isQuotaFailure = (error) =>
-        !error?.ownershipLost &&
-        !error?.shutdownInterrupted &&
-        error?.quotaPaused !== true &&
+      const hasRetry = (error) =>
         Boolean(error?.retryAt ?? error?.cause?.retryAt);
+      const isQuotaFailure = (error) =>
+        !error?.ownershipLost && !error?.shutdownInterrupted && hasRetry(error);
       const quotaFailure = failures.find(isQuotaFailure);
       const failure =
         failures.find((error) => error?.ownershipLost) ??
         failures.find(
-          (error) => !error?.shutdownInterrupted && !isQuotaFailure(error),
+          (error) => !error?.shutdownInterrupted && !hasRetry(error),
+        ) ??
+        failures.find(
+          (error) => !error?.shutdownInterrupted && error?.quotaPaused === true,
         ) ??
         failures.find(
           (error) => !error?.shutdownInterrupted && isQuotaFailure(error),
@@ -2118,7 +2142,7 @@ export function createManager(config, dependencies = {}) {
         failure &&
         quotaFailure &&
         !failure.ownershipLost &&
-        !isQuotaFailure(failure)
+        !hasRetry(failure)
       ) {
         failure.retryAt ??= quotaFailure.retryAt ?? quotaFailure.cause?.retryAt;
         failure.quotaPaused = true;
