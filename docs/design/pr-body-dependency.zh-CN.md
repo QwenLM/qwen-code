@@ -8,7 +8,7 @@
 
 ## 决策
 
-复用 remark 解析，只检查顶层段落和一级列表项中的纯文本行，排除引用、代码、HTML 块和嵌套示例。仅匹配 `Depends on` 或 `Stacked on`（忽略大小写，冒号可选）后接单个字面引用 `#N`、`owner/repo#N` 或 `https://github.com/owner/repo/pull/N`。宁可漏掉带格式的声明，也不解释链接或指令。
+复用 remark 解析，只检查顶层段落和一级列表项中的纯文本行，排除引用、代码、HTML 块和嵌套示例。仅匹配 `Depends on` 或 `Stacked on`（忽略大小写，冒号可选）后接单个字面引用 `#N`、`owner/repo#N` 或 `https://github.com/owner/repo/pull/N`。允许行首粗体声明、可选的 `Draft,` 和英文句号后的说明。不解释指令，不从普通提及推断。明确标注 `Merge order:` 或 `Stacked — merge order:` 的箭头链（`→` 或 `->`）必须由不重复的同仓引用组成，且以当前编号、`this PR` 或带 `(this PR)` 的标签结尾。只取直接前驱，声明冲突时不给候选。
 
 以传入的 GitHub 目标仓库为准，不能用 Fork 来源仓库。仅返回安全正整数 PR 编号或无候选。重复引用去重；冲突、格式错误、跨仓或自引用声明均不按顺序猜选。每个子 PR 独立解析，两个子 PR 可以同指一个上游，不串成链。
 
