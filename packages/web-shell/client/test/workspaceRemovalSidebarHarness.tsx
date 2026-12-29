@@ -369,6 +369,7 @@ export interface RenderSidebarOverrides {
       };
   onNewWorktreeSession?: (cwd?: string) => void;
   onOpenAddWorkspace?: () => void;
+  newWorkspaceLabeled?: boolean;
   onOpenWorkspacesOverview?: () => void;
   footer?: Parameters<typeof WebShellSidebarComponent>[0]['footer'];
   onNewSession?: (workspaceCwd?: string) => boolean;
@@ -474,6 +475,7 @@ export function setupWorkspaceRemovalSidebarSuite(
             draftWorkspaceCwd={overrides.draftWorkspaceCwd}
             onSelectWorkspace={overrides.onSelectWorkspace}
             onOpenAddWorkspace={overrides.onOpenAddWorkspace}
+            newWorkspaceLabeled={overrides.newWorkspaceLabeled}
             onOpenWorkspacesOverview={overrides.onOpenWorkspacesOverview}
             footer={overrides.footer}
             onOpenWorkspaceManagement={overrides.onOpenWorkspaceManagement}

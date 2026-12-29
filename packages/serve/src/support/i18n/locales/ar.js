@@ -294,6 +294,15 @@ export default {
   'Claude plugin marketplace': 'متجر إضافات Claude',
   Commands: 'الأوامر',
   'Components:': 'المكوّنات:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': 'لا يعمل: {{reason}}',
+  'Skipped:': 'تم تخطيها:',
+  'hooks for {{events}}': 'خطافات {{events}}',
+  'Failures:': 'الإخفاقات:',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} في هذه الجلسة، الأخير: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'تم تعطيل Mod آخر أو إزالته؛ أعد التشغيل لتشغيل البقية',
   'Could not load this marketplace.': 'تعذّر تحميل هذا المتجر.',
   'Current: {{scope}}': 'الحالي: {{scope}}',
   Disabled: 'معطّل',

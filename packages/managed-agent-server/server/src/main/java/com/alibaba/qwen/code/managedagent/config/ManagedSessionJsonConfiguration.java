@@ -81,9 +81,12 @@ public class ManagedSessionJsonConfiguration implements WebMvcConfigurer {
 
         private boolean internalRequest() {
             var attributes = RequestContextHolder.getRequestAttributes();
-            return attributes instanceof ServletRequestAttributes servlet
-                    && PublicSurface.pathWithinApplication(servlet.getRequest())
-                    .startsWith("/internal/managed-session-store/v1/");
+            if (!(attributes instanceof ServletRequestAttributes servlet)) {
+                return false;
+            }
+            String path = PublicSurface.pathWithinApplication(servlet.getRequest());
+            return path.startsWith("/internal/managed-session-store/v1/")
+                    || path.startsWith("/internal/managed-harness-work/v1/");
         }
 
         @Override
