@@ -104,6 +104,10 @@ export function isPageOriginDaemon(baseUrl: string | undefined): boolean {
   }
 }
 
+export function isAuditUnavailableStatus(status: number): boolean {
+  return status === 403 || status === 404 || status === 503;
+}
+
 const cachedDaemonTokens = new Map<string, string>();
 const DAEMON_AUTH_MESSAGE_TYPE = 'qwen-daemon-auth';
 const DEFAULT_TOKEN_MESSAGE_TIMEOUT_MS = 2500;
