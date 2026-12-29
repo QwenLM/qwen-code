@@ -450,6 +450,7 @@ describe('no-AK integration CI wiring', () => {
       'helpers/hosted-relay-headers.test.ts': 'Runtime budget',
       'helpers/hosted-worker-status-proxy.test.ts': 'Runtime budget',
       'helpers/wire-rows.test.ts': 'Runtime budget',
+      'interactive/agent-approvals.test.ts': 'Runtime budget',
       'interactive/command-output-visibility.test.ts': 'Runtime budget',
       'interactive/context-compress-interactive.test.ts': 'Runtime budget',
       'interactive/cron-interactive.test.ts': 'Real model required',

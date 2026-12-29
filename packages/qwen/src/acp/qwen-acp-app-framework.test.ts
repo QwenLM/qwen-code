@@ -7,6 +7,7 @@
 import type { AppPlugin, CliFrameworkFactory } from '@qwen-code/cli';
 import type { AcpServerParams } from '@qwen-code/cli/acp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DaemonSubSessionsPlugin } from './daemon-sub-sessions.js';
 import { DaemonToolGuardPlugin } from './daemon-tool-guard.js';
 import { QwenAcpAppFramework } from './qwen-acp-app-framework.js';
 
@@ -42,10 +43,14 @@ function create() {
     },
     managerReady: Promise.resolve(),
   } as unknown as AcpServerParams);
-  const guarded = framework
-    .plugins()
-    .some((plugin) => plugin instanceof DaemonToolGuardPlugin);
-  return { server, guarded, rawConnection };
+  const plugins = framework.plugins();
+  const guarded = plugins.some(
+    (plugin) => plugin instanceof DaemonToolGuardPlugin,
+  );
+  const subSessions = plugins.some(
+    (plugin) => plugin instanceof DaemonSubSessionsPlugin,
+  );
+  return { server, guarded, subSessions, rawConnection };
 }
 
 afterEach(() => vi.unstubAllEnvs());
@@ -55,13 +60,19 @@ describe('QwenAcpAppFramework', () => {
     vi.stubEnv(CAPABILITY, 'secret');
     vi.stubEnv(GUARD, 'required-v1');
     vi.stubEnv(PROVIDER, 'attached-v1');
-    const { server } = create();
+    const { server, subSessions } = create();
+    expect(subSessions).toBe(true);
     for (const name of [CAPABILITY, GUARD, PROVIDER]) {
       expect(process.env).not.toHaveProperty(name);
     }
     await expect(
       server.initialize({ protocolVersion: 1 }),
     ).rejects.toMatchObject({ code: -32602 });
+  });
+
+  it('omits DaemonSubSessionsPlugin when not launched under a private daemon parent', () => {
+    const { subSessions } = create();
+    expect(subSessions).toBe(false);
   });
 
   it.each([

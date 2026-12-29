@@ -61,6 +61,7 @@ import {
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import type * as mcp from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type {
   BackgroundTurnStartResult,
   MidTurnInputWaitResult,
@@ -184,6 +185,7 @@ import {
   type SessionAttachmentReference,
   type SessionAttachmentStore,
 } from './session/sessionAttachments.js';
+import { handleLlmRequestDispatchedNotification } from './session/prompt-dispatch-waiter.js';
 
 const MAX_SCHEDULED_TASK_CRON_CHARS = 200;
 const MAX_SCHEDULED_TASK_PROMPT_CHARS = 100_000;
@@ -1155,6 +1157,11 @@ export class BridgeClient implements Client {
     private readonly previewDesktopProject?: BridgeOptions['previewDesktopProject'],
     private readonly onReasoningSelectionPersisted?: ReasoningSelectionPersistedHandler,
     private readonly resolveSessionAccess?: BridgeOptions['resolveSessionAccess'],
+    private readonly onLlmRequestDispatched?: (
+      sessionId: string,
+      promptId: string,
+      dispatchedAtMs: number,
+    ) => void,
   ) {}
 
   private readonly subSessionQueries = new Map<string, AbortController>();
@@ -2638,7 +2645,7 @@ export class BridgeClient implements Client {
    */
   private async handleClientMcpMessage(
     params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<mcp.ClientMcpMessageResult> {
     if (!this.clientMcpSender) {
       throw RequestError.methodNotFound(
         SERVE_CONTROL_EXT_METHODS.clientMcpMessage,
@@ -2693,11 +2700,8 @@ export class BridgeClient implements Client {
         `[demux] session=${sessionId} type=client_mcp_message action=forwarded_without_session reason=session_registration_pending`,
       );
     }
-    const response = await send(
-      payload,
-      typeof sessionId === 'string' && ownsSession ? { sessionId } : undefined,
-    );
-    return { payload: response as Record<string, unknown> };
+    const reply = await send(payload, ownsSession ? { sessionId } : undefined);
+    return { payload: reply as object };
   }
 
   /**
@@ -3947,6 +3951,13 @@ export class BridgeClient implements Client {
       this.publishExtNotification(sessionId, 'terminal_sequence', rest, true);
       return;
     }
+    if (method === CHILD_NOTIFICATIONS.llmRequestDispatched) {
+      handleLlmRequestDispatchedNotification(
+        params,
+        this.onLlmRequestDispatched,
+      );
+      return;
+    }
     if (method === CHILD_NOTIFICATIONS.artifactEvent) {
       await this.handleArtifactEvent(params);
       return;
@@ -3954,7 +3965,7 @@ export class BridgeClient implements Client {
     if (method !== CHILD_NOTIFICATIONS.mcpBudgetEvent) return;
     const sessionId = params['sessionId'];
     if (typeof sessionId !== 'string') return;
-    const kind = params['kind'];
+    const kind = params['kind'] as mcp.McpBudgetEvent['kind'];
     let type: string;
     if (kind === 'budget_warning') {
       type = 'mcp_budget_warning';

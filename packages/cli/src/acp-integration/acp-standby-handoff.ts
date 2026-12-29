@@ -20,6 +20,8 @@ import {
   ACP_STANDBY_READY_MARKER,
   isProtectedStandbyEnvKey,
   PRIVATE_ACP_STANDBY_TOKEN_ENV,
+  PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV,
+  type StandbyExtensionPin,
 } from '@qwen-code/acp-bridge/standbyChannelPool';
 import { applyInheritedEnvProvenanceFromEnv } from '@qwen-code/settings/config/environment.js';
 import {
@@ -31,8 +33,13 @@ import { resetAcpStartupProfilerForStandbyClaim } from '../utils/acp-startup-pro
 
 const STANDBY_PRECONNECT_STALE_MS = 55_000;
 
-export interface AcpStandbyBindResult {
+export interface AcpDirectBindBootstrap {
   readonly standbyOnlyLightweightBootstrap?: true;
+  readonly compiledIndexPath?: string;
+  readonly extensionPins?: readonly StandbyExtensionPin[];
+}
+
+export interface AcpStandbyBindResult extends AcpDirectBindBootstrap {
   readonly privateParentCapability?: string;
   readonly conversationsRuntime: boolean;
   readonly externalToolGuard?: typeof EXTERNAL_TOOL_GUARD_REQUIRED_VALUE;
@@ -74,6 +81,7 @@ async function defaultPreloadModules(): Promise<void> {
   await Promise.all([
     import('../core/initializer.js'),
     import('./acpAgent.js'),
+    import('@qwen-code/qwen-code-core/extension/compiled-extension-catalog.js'),
     import('@qwen-code/qwen-code-core/utils/runtimeFetchOptions.js').then(
       (mod) => mod.preloadRuntimeFetchModule(),
     ),
@@ -416,6 +424,106 @@ function readStandbyBindLine(
   });
 }
 
+function parseStandbyCompiledIndexPath(raw: unknown): string | undefined {
+  if (
+    typeof raw !== 'string' ||
+    raw.trim().length === 0 ||
+    raw.includes('\0') ||
+    !path.isAbsolute(raw)
+  ) {
+    return undefined;
+  }
+  return raw;
+}
+
+const EXTENSION_PIN_NAME_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const EXTENSION_PIN_VERSION_RE = /^[A-Za-z0-9_.:/-]{1,128}$/;
+const EXTENSION_PIN_SHA256_RE = /^[a-f0-9]{64}$/;
+const PROTO_PIN_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+
+function parseStandbyExtensionPins(
+  raw: unknown,
+): readonly StandbyExtensionPin[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 64) {
+    return undefined;
+  }
+  const pins: StandbyExtensionPin[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      return undefined;
+    }
+    const rec = item as Record<string, unknown>;
+    const { name, version, sha256 } = rec;
+    if (
+      typeof name !== 'string' ||
+      !EXTENSION_PIN_NAME_RE.test(name) ||
+      PROTO_PIN_NAMES.has(name.toLowerCase()) ||
+      typeof version !== 'string' ||
+      !EXTENSION_PIN_VERSION_RE.test(version) ||
+      typeof sha256 !== 'string' ||
+      !EXTENSION_PIN_SHA256_RE.test(sha256)
+    ) {
+      return undefined;
+    }
+    pins.push({ name, version, sha256 });
+  }
+  return Object.freeze(pins);
+}
+
+/**
+ * Reads and immediately scrubs the private direct-bind bootstrap env var used
+ * when a standby claim misses and `spawnChannel` falls back to a cold ACP
+ * spawn. Returns `undefined` when absent, malformed, or outside non-bare ACP.
+ */
+export function consumeColdDirectBindBootstrapEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  argv: readonly string[] = process.argv,
+): AcpDirectBindBootstrap | undefined {
+  const raw = env[PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV];
+  delete env[PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV];
+  const isAcpArg =
+    argv.includes('--acp') || argv.includes('--experimental-acp');
+  if (
+    typeof raw !== 'string' ||
+    raw.length === 0 ||
+    !isAcpArg ||
+    argv.includes('--bare') ||
+    Buffer.byteLength(raw, 'utf8') > ACP_STANDBY_MAX_CONTROL_LINE_BYTES
+  ) {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return undefined;
+  }
+  const record = parsed as Record<string, unknown>;
+  const standbyOnlyLightweightBootstrap =
+    record['standbyOnlyLightweightBootstrap'] === true;
+  const compiledIndexPath = parseStandbyCompiledIndexPath(
+    record['compiledIndexPath'],
+  );
+  const extensionPins = parseStandbyExtensionPins(record['extensionPins']);
+  if (
+    !standbyOnlyLightweightBootstrap &&
+    compiledIndexPath === undefined &&
+    extensionPins === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(standbyOnlyLightweightBootstrap
+      ? { standbyOnlyLightweightBootstrap: true as const }
+      : {}),
+    ...(compiledIndexPath !== undefined ? { compiledIndexPath } : {}),
+    ...(extensionPins !== undefined ? { extensionPins } : {}),
+  };
+}
+
 function writeLine(stream: Writable, payload: Record<string, unknown>): void {
   stream.write(`${JSON.stringify(payload)}\n`);
 }
@@ -625,6 +733,10 @@ export async function maybeAwaitAcpStandbyBind(
       : undefined;
   const standbyOnlyLightweightBootstrap =
     record['standbyOnlyLightweightBootstrap'] === true;
+  const compiledIndexPath = parseStandbyCompiledIndexPath(
+    record['compiledIndexPath'],
+  );
+  const extensionPins = parseStandbyExtensionPins(record['extensionPins']);
 
   return {
     ...(standbyOnlyLightweightBootstrap
@@ -636,5 +748,7 @@ export async function maybeAwaitAcpStandbyBind(
     conversationsRuntime,
     ...(externalToolGuard ? { externalToolGuard } : {}),
     ...(externalToolGuardProvider ? { externalToolGuardProvider } : {}),
+    ...(compiledIndexPath !== undefined ? { compiledIndexPath } : {}),
+    ...(extensionPins !== undefined ? { extensionPins } : {}),
   };
 }

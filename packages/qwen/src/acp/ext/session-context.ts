@@ -24,6 +24,7 @@ import { deriveProviders } from '../../legacy-providers.js';
 import { normalizeProtocol } from '../../legacy-settings-keys.js';
 import { normalizeSessionId } from '../session-id.js';
 import { buildSessionModesData } from './session-approval-mode.js';
+import type { SessionRecoveryStatus } from './session-continue.js';
 import { STATUS_SCHEMA_VERSION } from './workspace-mcp-status.js';
 import {
   stripProviderPrefix,
@@ -63,6 +64,8 @@ export interface SessionContextHost {
   isLive(sessionId: string): boolean;
   getConfig(sessionId: string): SessionContextConfig;
   getWorkspaceCwd(sessionId: string): string;
+  canAcceptBackgroundNotifications?(sessionId: string): boolean;
+  getRecoveryStatus?(sessionId: string): SessionRecoveryStatus;
 }
 
 function positiveFinite(value: unknown): number | undefined {
@@ -124,7 +127,7 @@ function findUnescapedUserInfoFallbackAt(
 
 // Mirrors sanitizeProviderBaseUrl from @qwen-code/serve/support/utils/acpModelUtils.ts
 // without pulling legacy @qwen-code/qwen-code-core into the ACP child bundle.
-function sanitizeProviderBaseUrl(baseUrl: string): string {
+export function sanitizeProviderBaseUrl(baseUrl: string): string {
   const scheme = baseUrl.match(/^[A-Za-z][A-Za-z\d+.-]*:\/\//);
   if (!scheme) return baseUrl;
 
@@ -239,7 +242,7 @@ function sameOrCompatibleAuthType(
   );
 }
 
-function resolveEffectiveChannelBaseUrl(
+export function resolveEffectiveChannelBaseUrl(
   authType: string,
   registryBaseUrl: string | undefined,
   catalogBaseUrl: string,
@@ -276,13 +279,13 @@ function resolveEffectiveChannelBaseUrl(
   return catalogBaseUrl;
 }
 
-interface LegacyChannelIdentity {
+export interface LegacyChannelIdentity {
   protocol: string;
   envKey?: string;
   declaredBaseUrl?: string;
 }
 
-function readSettingsRoot(
+export function readSettingsRoot(
   config: SessionContextConfig,
 ): Record<string, unknown> | undefined {
   const loaded = config.getLoadedSettings?.();
@@ -303,7 +306,7 @@ function readSettingsRoot(
   );
 }
 
-function buildLegacyChannelIdentityLookup(
+export function buildLegacyChannelIdentityLookup(
   settingsRoot: Record<string, unknown> | undefined,
 ): Map<string, LegacyChannelIdentity> {
   const result = new Map<string, LegacyChannelIdentity>();
@@ -341,7 +344,7 @@ function buildLegacyChannelIdentityLookup(
   return result;
 }
 
-function resolveModelAuthType(
+export function resolveModelAuthType(
   source: string | undefined,
   custom: CustomProviderInfoLike | undefined,
   legacyChannel: LegacyChannelIdentity | undefined,
@@ -422,7 +425,7 @@ function buildReasoningOptionForModel(
   };
 }
 
-function findMatchingModel(
+export function findMatchingModel(
   models: readonly Model[],
   targetModelId: string,
 ): Model | undefined {
@@ -716,10 +719,12 @@ export async function handleSessionContext(
     v: STATUS_SCHEMA_VERSION,
     sessionId,
     workspaceCwd: host.getWorkspaceCwd(sessionId),
-    // QwenAcpServer does not yet implement qwen/control/session/background_notification;
-    // fail closed so cross-workspace launches do not target an unregistered RPC.
-    canAcceptBackgroundNotifications: false,
-    recovery: { kind: 'clean', canContinue: false },
+    canAcceptBackgroundNotifications:
+      host.canAcceptBackgroundNotifications?.(sessionId) ?? false,
+    recovery: host.getRecoveryStatus?.(sessionId) ?? {
+      kind: 'clean',
+      canContinue: false,
+    },
     state: {
       _meta: {
         ...(typeof authType === 'string' && authType ? { authType } : {}),

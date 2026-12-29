@@ -54,6 +54,7 @@ import {
 } from './worktree-snapshot-prune.js';
 
 export const PROMPT_LEDGER_SUFFIX = '.ledger.jsonl';
+const ARCHIVE_GENERATION_SUFFIX = '.jsonl.archive-generation';
 
 type SidecarOp = [
   (dir: string, sessionId: string) => string,
@@ -149,23 +150,31 @@ export async function cleanupRemovedSessionFiles({
     ? (assertOwned?.(), await batch.getSnapshotIndex())
     : undefined;
   const states = ['active', 'archived'] as const;
+  const unlinkFile = async (p: string) => {
+    if (batch) {
+      try {
+        await fs.promises.unlink(p);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (
+          code !== 'ENOENT' &&
+          code !== 'ENOTDIR' &&
+          code !== 'ENAMETOOLONG'
+        ) {
+          throw error;
+        }
+      }
+      assertOwned?.();
+    } else if (fs.existsSync(p)) {
+      unlinkFileIfPresent(p);
+    }
+  };
   const unlinkBoth = async (
     pathFor: (s: (typeof states)[number]) => string,
   ) => {
     assertOwned?.();
     for (const s of states) {
-      const p = pathFor(s);
-      if (batch) {
-        try {
-          await fs.promises.unlink(p);
-        } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code;
-          if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
-        }
-        assertOwned?.();
-      } else if (fs.existsSync(p)) {
-        unlinkFileIfPresent(p);
-      }
+      await unlinkFile(pathFor(s));
     }
   };
   const rmDir = (p: string) =>
@@ -242,6 +251,14 @@ export async function cleanupRemovedSessionFiles({
   assertOwned?.();
   await rmDir(managedSessionResourceRoot(runtimeBaseDir, sessionId));
   if (harnessDir && SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
+    const harnessArchiveGenPath = path.join(
+      harnessDir,
+      `${sessionId}${ARCHIVE_GENERATION_SUFFIX}`,
+    );
+    if (batch || fs.existsSync(harnessArchiveGenPath)) {
+      assertOwned?.();
+      await unlinkFile(harnessArchiveGenPath);
+    }
     const harnessSessionDir = path.join(harnessDir, sessionId);
     let hasHarnessSessionDir: boolean;
     if (batch) {

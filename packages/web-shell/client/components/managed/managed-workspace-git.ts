@@ -4,6 +4,22 @@ import type {
   DaemonWorkspaceGitDiffHunks,
   DaemonWorkspaceGitStatus,
 } from '@qwen-code/sdk/daemon';
+import type {
+  Request as InspectRequest,
+  Result as InspectResult,
+} from './git/changes/SessionChanges';
+import { sanitizeControlChars } from '../messages/toolFormatting';
+
+export function escapeLiteralPath(path: string) {
+  return sanitizeControlChars(path.replaceAll('\\', '\\\\'))
+    .replace(
+      /(?! )[\p{Zs}\p{Zl}\p{Zp}\u061c\u200b-\u200f\u2060-\u2064\ufeff]/gu,
+      (ch) => `\\u${ch.codePointAt(0)!.toString(16).padStart(4, '0')}`,
+    )
+    .replaceAll('\t', '\\t')
+    .replaceAll('\n', '\\n')
+    .replace(/ {2,}|^ | $/g, (spaces) => '\\x20'.repeat(spaces.length));
+}
 
 export type Locator =
   | { sessionId: string }
@@ -45,6 +61,10 @@ export interface WorkspaceGitHubCredentialStatus {
 }
 
 export interface WorkspaceGitReadClient {
+  inspectWorkspaceGit?(
+    request: InspectRequest,
+    signal?: AbortSignal,
+  ): Promise<InspectResult>;
   readWorkspaceGit(
     request: Locator & Query,
     signal?: AbortSignal,

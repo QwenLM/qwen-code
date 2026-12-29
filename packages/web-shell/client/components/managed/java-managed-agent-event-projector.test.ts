@@ -71,6 +71,7 @@ describe('java managed agent event projector', () => {
     'session.context.changed',
     'session.approval.changed',
     'session.updated',
+    'turn.recovery_blocked',
   ])('projects %s without creating or settling a chat message', (type) => {
     const context = projectJavaAgentEvent({
       sequence: 2,

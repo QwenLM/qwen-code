@@ -13,6 +13,7 @@ import { randomBytes } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as os from 'node:os';
 import {
+  createAgentRulesGetter,
   deriveApprovalModeConfig,
   deriveConfig,
   deriveWorktreeConfig,
@@ -977,7 +978,11 @@ async function runSingleDispatch(
       // deliver its answer via user message instead of the script's read.
       refuseSubagentTools === true
         ? { tools: [], disallowedTools: [] }
-        : { tools: ['*'], disallowedTools: WORKFLOW_SUBAGENT_DISALLOWED_TOOLS },
+        : {
+            tools: ['*'],
+            disallowedTools: WORKFLOW_SUBAGENT_DISALLOWED_TOOLS,
+            getConditionalRulesRegistry: createAgentRulesGetter(config),
+          },
       // P-stall: the stall-watchdog emitter observes reasoning-loop events
       // (round/tool/usage) to detect a hang and abort `attemptSignal`.
       emitter,

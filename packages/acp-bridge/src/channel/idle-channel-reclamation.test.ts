@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeBridge, makeChannel, WS_A } from '../internal/testUtils.js';
 import type { AcpSessionBridge } from '../bridgeTypes.js';
 import {
+  createIdleWorkspaceMcpStatus,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
 } from '../status.js';
@@ -97,9 +98,8 @@ describe('idle channel reclamation', () => {
     bridges.push(bridge);
     await bridge.initializeWorkspaceMcp();
     const poll = () =>
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({}),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       );
     await poll();
     expect(bridge.getIdleChannelCandidate!()).toBeUndefined();

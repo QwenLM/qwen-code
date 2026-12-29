@@ -65,7 +65,7 @@ import {
   type AgentLoopStopReason,
   type ModelRoundSource,
 } from '../../core/agent-loop.js';
-import { SendMessageType } from '../../core/client.js';
+import { SendMessageType } from '../../core/send-message-type.js';
 import { TurnToolCallCap } from '../../services/turn-tool-call-cap.js';
 import { logLoopDetected } from '../../telemetry/loggers.js';
 import { LoopDetectedEvent, LoopType } from '../../telemetry/types.js';
@@ -2727,6 +2727,7 @@ export class AgentCore {
     };
     const scheduler = new CoreToolScheduler({
       config: this.runtimeContext,
+      getConditionalRulesRegistry: this.toolConfig?.getConditionalRulesRegistry,
       validationRetryCounts: this.validationRetryCounts,
       isFinished,
       ...(pendingToolWork && {

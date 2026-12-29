@@ -140,6 +140,11 @@ describe('initialize', () => {
     );
     expect(response._meta).toEqual({
       [LIVENESS]: { v: 1 },
+      'qwen.daemon.activeWorkHeartbeat': {
+        v: 1,
+        intervalMs: 5000,
+        categories: ['agent', 'notification'],
+      },
       [GUARD_READY]: 'required-v1',
     });
   });
@@ -312,12 +317,9 @@ describe('session close', () => {
     expect(manager.close).not.toHaveBeenCalled();
   });
 
-  it('refuses conditional closes it cannot answer', async () => {
+  it('closes an idle live session on onlyIfUnheld and refuses strict retirement', async () => {
     const { server, live, manager } = setup();
     live.add(ID);
-    expect(
-      await server.extMethod(CLOSE, { sessionId: ID, onlyIfUnheld: true }),
-    ).toEqual({ sessionId: ID, closed: false, holds: [] });
     expect(await server.extMethod(CLOSE, retirement)).toEqual({
       sessionId: ID,
       closed: false,
@@ -326,6 +328,10 @@ describe('session close', () => {
       retirementOperationId: operationId,
     });
     expect(manager.close).not.toHaveBeenCalled();
+    expect(
+      await server.extMethod(CLOSE, { sessionId: ID, onlyIfUnheld: true }),
+    ).toEqual({ sessionId: ID, closed: true });
+    expect(manager.close).toHaveBeenCalledExactlyOnceWith(ID);
     live.clear();
     await expect(server.extMethod(CLOSE, retirement)).rejects.toThrow(
       'Retirement requires a live native session',
