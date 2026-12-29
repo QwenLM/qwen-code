@@ -62,6 +62,28 @@ describe('session stack sync catalog parity', () => {
       }
     }
   });
+  it('keeps neutral stale and dependency-only summary copy', () => {
+    expect(
+      getTranslator('en')('sidebar.stackSync.summaryStale', { sha: 'abc' }),
+    ).toBe(
+      'Upstream head abc differs from the recorded creation base; verify ancestry before rebasing.',
+    );
+    expect(
+      getTranslator('en')('sidebar.stackSync.summaryStale', { sha: 'abc' }),
+    ).not.toContain('ahead of');
+    expect(
+      getTranslator('en')('sidebar.stackSync.summaryDependencyBlocked'),
+    ).toBe('The upstream session is blocked. Resolve it before continuing.');
+    expect(
+      getTranslator('zh-CN')('sidebar.stackSync.summaryDependencyBlocked'),
+    ).toContain('上游会话处于阻塞状态');
+    expect(
+      getTranslator('zh-CN')('sidebar.stackSync.summaryDependencyBlocked'),
+    ).not.toContain('同步下游');
+    expect(
+      getTranslator('ja')('sidebar.stackSync.summaryStale', { sha: 'abc' }),
+    ).not.toContain('進んでいます');
+  });
 });
 
 describe('stacked session catalog parity', () => {

@@ -580,7 +580,11 @@ const SAFE_REF = /^[A-Za-z0-9._/+-]+$/;
 
 function refToken(value: string | undefined): string {
   const token = cleanToken(value);
-  return token.length <= MAX_PROMPT_TOKEN && SAFE_REF.test(token) ? token : '';
+  return token.length <= MAX_PROMPT_TOKEN &&
+    !token.startsWith('-') &&
+    SAFE_REF.test(token)
+    ? token
+    : '';
 }
 
 /**

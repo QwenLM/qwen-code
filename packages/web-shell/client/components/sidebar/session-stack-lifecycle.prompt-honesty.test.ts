@@ -209,6 +209,42 @@ describe('sync prompt ref honesty', () => {
     expect(prompt).not.toContain('origin/origin');
   });
 
+  it('drops a leading-dash branch ref instead of passing it as a fetch option', () => {
+    const upstream = session('up', {
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+      prs: [
+        pr(11, {
+          headRefName: '--prune',
+          baseRefName: 'main',
+          activity: {
+            observedAt: '2026-12-14T00:00:00Z',
+            headSha: UPSTREAM_SHA,
+          },
+        }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'main',
+        baseCommit: OTHER_SHA,
+      },
+      prs: [pr(12, { headRefName: 'feat/down', baseRefName: '--prune' })],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.state).toBe('upstream-updated-stale');
+    const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target)!;
+    expect(prompt).toContain(
+      '2. Run git fetch origin. If it fails, stop and report.',
+    );
+    expect(prompt).not.toContain('--prune');
+    expect(step(prompt)).toBe(
+      `3. Run git rev-parse --is-shallow-repository. Unless it returns false, stop and report. Run git merge-base --is-ancestor ${UPSTREAM_SHA} HEAD. On exit 0 (already included) or error, stop and report. Only on exit 1, rebase this branch to include ${UPSTREAM_SHA}.`,
+    );
+  });
+
   it('does not double the origin prefix when a merged binding has no base ref', () => {
     const upstream = session('up', {
       worktree: {
