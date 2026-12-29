@@ -31,13 +31,14 @@ Managed Web Shell 没有解释许多 daemon 专属界面。它们的控件被隐
 
 - Memory 使用 #13396。
 - Agents、扩展管理、Hooks、Channels 与定时任务使用 #16546。
-- 其余 29 组使用 #15084，包括轮内「立即发送」。后者会说明排队引导会在安全模型边界自动消费，同时继续跟踪是否需要独立操作入口。
+- 其余 29 组使用 #15084。轮内「立即发送」曾作为待议问题记录在其中，现已交付：Managed 提供「立即发送 / 全部发送」，可中断正在进行的模型流并立即投递排队引导，而不必等待下一个安全模型边界。
 
 所有行都标为 **tracked**，不是永久排除声明。维护者以后可通过单独评审把一行改为已交付或有意缺失。清单是客户端静态数据：它不会发送 daemon 请求、创建会话，也不会从技术 parity 标签推导产品决定。
 
 ### 能力对照修正
 
 - 将 `session_btw`、`session_btw_stream` 与 `session_recap` 改为 `managed`，引用 `surface:SIDE_QUERY_CREATE` 或 `surface:SIDE_QUERY_STREAM`。从 `MANAGED_ONLY_REPORTED` 删除这两个新引用的标签。
+- 将 `session_mid_turn_send_now` 改为 `managed`，引用 `surface:USER_MESSAGE_COMMAND`：Managed 已交付「立即发送 / 全部发送」，排队引导不再等待下一个安全模型边界。
 - `managed` 表示已挂载路由的归属，不表示完整集成验收已通过。BTW 与 recap 的完整集成验收仍待完成；保留[既有 BTW 与 recap 设计](2026-11-09-managed-btw-recap.zh-CN.md)及其交付与验证边界，不把矩阵中的这些行当作已完成验收的证据。
 - `session_worktree_persistence_v1` 保持 absent：持久化 Managed Session worktree 不等于 daemon 的逐响应 `persisted-v1` 见证合同。文案解释这一区别。
 - `session_worktree_reset_v1` 保持 absent，并解释 cleanup 不是 daemon 的 reset／所有权转移操作。

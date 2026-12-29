@@ -217,6 +217,10 @@ describe('capability parity matrix', () => {
       { standing: 'managed', evidence: 'surface:ITEM_LIST' },
     ],
     [
+      'session_mid_turn_send_now',
+      { standing: 'managed', evidence: 'surface:USER_MESSAGE_COMMAND' },
+    ],
+    [
       'session_worktree_persistence_v1',
       {
         standing: 'absent',
