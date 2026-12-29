@@ -19,6 +19,7 @@ import { containsEnvReference } from '../config/workspace-env-references.js';
 import type { HookDefinition, HookEventName } from '../hooks/types.js';
 import { attachLazySkillBody } from '../skills/bundled-skills-manifest.js';
 import { parseSkillContent } from '../skills/skill-load.js';
+import type { SkillConfig } from '../skills/types.js';
 import { parseExtensionSubagentFile } from '../subagents/subagent-manager.js';
 import type { SubagentConfig, SubagentError } from '../subagents/types.js';
 import { openSyncNoFollow } from '../utils/no-follow-open.js';
@@ -48,6 +49,7 @@ const REV_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const NAME_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const VER_RE = /^[A-Za-z0-9_.:/-]{1,128}$/;
 const SHA_RE = /^[a-f0-9]{64}$/;
+const INSTALL_ARTIFACT_RE = /\.(?:backup|installing)-\d+-\d+$/;
 const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const V = 'extensionPath|CLAUDE_PLUGIN_ROOT|QODER_PLUGIN_ROOT|/|pathSeparator';
 const CAS_VARS = new Set(V.split('|'));
@@ -292,6 +294,129 @@ function loadCasWorkflowFile(
   const def = parseExtensionWorkflowSource(source, realFile, owner);
   if (def && !found.has(def.name)) found.set(def.name, def);
 }
+function resolveCasEntry(
+  cas: string,
+  raw: string,
+  label: string,
+): { path: string; stat: fs.Stats } | undefined {
+  if (raw.includes('\0')) fail(E.casEsc, label);
+  const casNorm = cas.replaceAll('\\', '/').replace(/\/+$/, '');
+  const casPfx = `${casNorm}/`;
+  const norm = raw.replaceAll('\\', '/');
+  const rel =
+    norm.replace(/\/+$/, '') === casNorm
+      ? '.'
+      : norm.startsWith(casPfx)
+        ? norm.slice(casPfx.length)
+        : norm;
+  if (/^\/|^[A-Za-z]:/.test(rel) || path.isAbsolute(rel)) {
+    fail(E.casEsc, label);
+  }
+  const segs = rel.split('/').filter((s) => s !== '' && s !== '.');
+  if (segs.some((s) => s === '..')) fail(E.casEsc, label);
+  let cur = cas;
+  let leafStat: fs.Stats | undefined;
+  for (let i = 0; i < segs.length; i++) {
+    cur = path.join(cur, segs[i]!);
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(cur);
+    } catch (e) {
+      if (isMiss(e)) return undefined;
+      fail(E.casRd, label, e);
+    }
+    if (st.isSymbolicLink()) fail(E.casEsc, label);
+    if (i < segs.length - 1 && !st.isDirectory()) return undefined;
+    leafStat = st;
+  }
+  if (segs.length === 0) {
+    leafStat = tryOr(E.casRd, label, () => fs.lstatSync(cas));
+  }
+  if (!leafStat) return undefined;
+  const realCur = tryOr(E.casRd, label, () => rp(cur));
+  if (realCur !== cas && !within(realCur, cas)) fail(E.casEsc, label);
+  return { path: realCur, stat: leafStat };
+}
+function loadCasSkills(
+  cas: string,
+  extName: string,
+): { skills: SkillConfig[]; skillsDiscoveryHasErrors: boolean } {
+  const skills: SkillConfig[] = [];
+  let skillsDiscoveryHasErrors = false;
+  const resolved = resolveCasEntry(cas, 'skills', 'skills');
+  if (!resolved || !resolved.stat.isDirectory()) {
+    return { skills, skillsDiscoveryHasErrors };
+  }
+  const entries = tryOr(E.casRd, 'skills', () =>
+    fs.readdirSync(resolved.path),
+  ).sort();
+  for (const entry of entries) {
+    if (INSTALL_ARTIFACT_RE.test(entry)) continue;
+    const childPath = path.join(resolved.path, entry);
+    const childStat = tryOr(E.casRd, 'skills', () => fs.lstatSync(childPath));
+    if (childStat.isSymbolicLink()) fail(E.casEsc, 'skills');
+    if (!childStat.isDirectory()) continue;
+    const filePath = path.join(childPath, 'SKILL.md');
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(filePath);
+    } catch (e) {
+      if (isMiss(e)) continue;
+      fail(E.casRd, 'skills', e);
+    }
+    if (st.isSymbolicLink()) fail(E.casEsc, 'skills');
+    if (!st.isFile()) continue;
+    const realFile = tryOr(E.casRd, 'skills', () => rp(filePath));
+    if (!within(realFile, cas)) fail(E.casEsc, 'skills');
+    if (skills.length >= 256) fail(E.schema, 'skills');
+    const { text } = readFd(realFile, MIB, true);
+    try {
+      const sk = parseSkillContent(text, realFile);
+      Object.assign(sk, {
+        level: 'extension' as const,
+        extensionName: extName,
+      });
+      attachLazySkillBody(sk, realFile);
+      skills.push(sk);
+    } catch {
+      skillsDiscoveryHasErrors = true;
+    }
+  }
+  return { skills, skillsDiscoveryHasErrors };
+}
+function deriveHookSummaries(
+  hooks: HooksMap | undefined,
+): CompiledExtensionHookSummary[] {
+  if (!hooks) return [];
+  const out: CompiledExtensionHookSummary[] = [];
+  for (const [event, defs] of Object.entries(hooks)) {
+    if (!Array.isArray(defs)) continue;
+    for (const def of defs) {
+      for (const h of def.hooks ?? []) {
+        if (out.length >= 256) fail(E.schema, 'hooks');
+        out.push({
+          event,
+          async:
+            h.type === 'command' && (h as { async?: unknown }).async === true,
+        });
+      }
+    }
+  }
+  return out;
+}
+function deriveMcpSchemas(
+  mcpServers: Record<string, unknown> | undefined,
+): Map<string, readonly Rec[]> {
+  const schemas = new Map<string, readonly Rec[]>();
+  if (!mcpServers) return schemas;
+  const entries = Object.keys(mcpServers);
+  if (entries.length > 64) fail(E.schema, 'mcp');
+  for (const mn of entries) {
+    if (!isStr(mn) || isProto(mn) || schemas.has(mn)) fail(E.schema, 'mcp');
+    schemas.set(mn, []);
+  }
+  return schemas;
+}
 function loadCasWorkflows(
   cas: string,
   owner: { name: string; displayName?: string },
@@ -310,58 +435,20 @@ function loadCasWorkflows(
               (x): x is string => typeof x === 'string' && x.trim().length > 0,
             )
           : [];
-  const casNorm = cas.replaceAll('\\', '/').replace(/\/+$/, '');
-  const casPfx = `${casNorm}/`;
   const found = new Map<string, ExtensionWorkflowDefinition>();
   for (const raw of rawEntries) {
-    if (raw.includes('\0')) fail(E.casEsc, 'workflows');
-    const norm = raw.replaceAll('\\', '/');
-    const rel =
-      norm.replace(/\/+$/, '') === casNorm
-        ? '.'
-        : norm.startsWith(casPfx)
-          ? norm.slice(casPfx.length)
-          : norm;
-    if (/^\/|^[A-Za-z]:/.test(rel) || path.isAbsolute(rel)) {
-      fail(E.casEsc, 'workflows');
-    }
-    const segs = rel.split('/').filter((s) => s !== '' && s !== '.');
-    if (segs.some((s) => s === '..')) fail(E.casEsc, 'workflows');
-    let cur = cas;
-    let leafStat: fs.Stats | undefined;
-    for (let i = 0; i < segs.length; i++) {
-      cur = path.join(cur, segs[i]!);
-      let st: fs.Stats;
-      try {
-        st = fs.lstatSync(cur);
-      } catch (e) {
-        if (isMiss(e)) {
-          leafStat = undefined;
-          break;
-        }
-        fail(E.casRd, 'workflows', e);
-      }
-      if (st.isSymbolicLink()) fail(E.casEsc, 'workflows');
-      if (i < segs.length - 1 && !st.isDirectory()) {
-        leafStat = undefined;
-        break;
-      }
-      leafStat = st;
-    }
-    if (segs.length === 0) {
-      leafStat = tryOr(E.casRd, 'workflows', () => fs.lstatSync(cas));
-    }
-    if (!leafStat) continue;
-    const realCur = tryOr(E.casRd, 'workflows', () => rp(cur));
-    if (realCur !== cas && !within(realCur, cas)) fail(E.casEsc, 'workflows');
-    if (leafStat.isDirectory()) {
-      const files = tryOr(E.casRd, 'workflows', () => fs.readdirSync(realCur));
+    const resolved = resolveCasEntry(cas, raw, 'workflows');
+    if (!resolved) continue;
+    if (resolved.stat.isDirectory()) {
+      const files = tryOr(E.casRd, 'workflows', () =>
+        fs.readdirSync(resolved.path),
+      );
       if (files.length > 64) fail(E.schema, 'workflows');
       for (const file of files.filter((f) => f.endsWith('.js')).sort()) {
-        loadCasWorkflowFile(cas, path.join(realCur, file), owner, found);
+        loadCasWorkflowFile(cas, path.join(resolved.path, file), owner, found);
       }
-    } else if (leafStat.isFile()) {
-      loadCasWorkflowFile(cas, realCur, owner, found);
+    } else if (resolved.stat.isFile()) {
+      loadCasWorkflowFile(cas, resolved.path, owner, found);
     }
   }
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
@@ -437,30 +524,6 @@ function hydrateExt(raw: unknown, casRoots: readonly string[], locale: string) {
   });
   if (!casRoots.some((r) => within(cas, r)) || path.basename(cas) !== sha256)
     fail(E.casEsc, name);
-  const skills = reqArr(raw['skills'] ?? [], 256).map((s) => {
-    if (!isRec(s) || !isStr(s['name']) || !isStr(s['relPath']))
-      fail(E.schema, 's');
-    if (typeof s['description'] !== 'string') fail(E.schema, 's');
-    const { text, filePath: fp } = readCas(cas, s['relPath'], MIB, true)!;
-    const sk = tryOr(E.schema, s['name'], () => parseSkillContent(text, fp));
-    Object.assign(sk, { level: 'extension' as const, extensionName: name });
-    attachLazySkillBody(sk, fp);
-    return sk;
-  });
-  const schemas = new Map<string, readonly Rec[]>();
-  for (const m of reqArr(raw['mcpServers'] ?? [], 64)) {
-    const mn = isRec(m) ? m['name'] : null;
-    if (!isStr(mn) || isProto(mn) || schemas.has(mn)) fail(E.schema, 'mcp');
-    const rs = (m as Rec)['staticToolSchemas'];
-    if (rs != null && !isRecArr(rs)) fail(E.schema, 'schemas');
-    schemas.set(mn, rs ? rs.map((x) => structuredClone(x)) : []);
-  }
-  const hookSummaries = reqArr(raw['hooks'] ?? [], 256).map((h) => {
-    const ev = isRec(h) ? h['event'] : null;
-    if (!isStr(ev) || isProto(ev) || typeof (h as Rec)['async'] !== 'boolean')
-      fail(E.schema, 'hook');
-    return { event: ev, async: (h as Rec)['async'] as boolean };
-  });
   let config: ExtensionConfig = { name, version };
   let hooksRel: string | undefined;
   let hasDynamic = false;
@@ -498,6 +561,52 @@ function hydrateExt(raw: unknown, casRoots: readonly string[], locale: string) {
       hooks = normHooks(expandVars(hObj, cas), cas);
     }
   }
+  let skills: SkillConfig[];
+  let skillsDiscoveryHasErrors = false;
+  if (raw['skills'] != null) {
+    skills = reqArr(raw['skills'], 256).map((s) => {
+      if (!isRec(s) || !isStr(s['name']) || !isStr(s['relPath']))
+        fail(E.schema, 's');
+      if (typeof s['description'] !== 'string') fail(E.schema, 's');
+      const { text, filePath: fp } = readCas(cas, s['relPath'], MIB, true)!;
+      const sk = tryOr(E.schema, s['name'], () => parseSkillContent(text, fp));
+      Object.assign(sk, { level: 'extension' as const, extensionName: name });
+      attachLazySkillBody(sk, fp);
+      return sk;
+    });
+  } else {
+    const loaded = loadCasSkills(cas, name);
+    skills = loaded.skills;
+    skillsDiscoveryHasErrors = loaded.skillsDiscoveryHasErrors;
+  }
+  let schemas: Map<string, readonly Rec[]>;
+  if (raw['mcpServers'] != null) {
+    schemas = new Map<string, readonly Rec[]>();
+    for (const m of reqArr(raw['mcpServers'], 64)) {
+      const mn = isRec(m) ? m['name'] : null;
+      if (!isStr(mn) || isProto(mn) || schemas.has(mn)) fail(E.schema, 'mcp');
+      const rs = (m as Rec)['staticToolSchemas'];
+      if (rs != null && !isRecArr(rs)) fail(E.schema, 'schemas');
+      schemas.set(mn, rs ? rs.map((x) => structuredClone(x)) : []);
+    }
+  } else {
+    schemas = deriveMcpSchemas(
+      config.mcpServers as Record<string, unknown> | undefined,
+    );
+  }
+  const hookSummaries =
+    raw['hooks'] != null
+      ? reqArr(raw['hooks'], 256).map((h) => {
+          const ev = isRec(h) ? h['event'] : null;
+          if (
+            !isStr(ev) ||
+            isProto(ev) ||
+            typeof (h as Rec)['async'] !== 'boolean'
+          )
+            fail(E.schema, 'hook');
+          return { event: ev, async: (h as Rec)['async'] as boolean };
+        })
+      : deriveHookSummaries(hooks);
   const contextFiles = ctxFiles({ config, format: 'qwen' })
     .map((c) => resolveCas(cas, c, false))
     .filter((p): p is string => p !== undefined);
@@ -530,6 +639,7 @@ function hydrateExt(raw: unknown, casRoots: readonly string[], locale: string) {
       hooks,
       channels: config.channels,
       skills,
+      ...(skillsDiscoveryHasErrors ? { skillsDiscoveryHasErrors: true } : {}),
       contextFiles,
       commands: [],
       agents,

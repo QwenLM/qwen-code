@@ -12,6 +12,10 @@
   min-width: 0;
 }
 
+.panel[data-view='resources'] > :not([data-resources-open]) {
+  display: none;
+}
+
 .header {
   display: flex;
   align-items: flex-start;
