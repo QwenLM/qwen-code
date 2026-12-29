@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -771,6 +777,33 @@ exit 1
     return true;
   });
 });
+
+for (const [status, expectedUntil, expectedError] of [
+  [201, undefined, null],
+  [302, 1_030_000, /budget paused/],
+])
+  test(`Retry-After handling for HTTP ${status}`, async (t) => {
+    const f = await managerFixture(t);
+    clock(t);
+    const quota = {};
+    const manager = createManager(f.config, {
+      ...f,
+      quota,
+      async command(program, args, options) {
+        if (
+          program === 'gh' &&
+          args.some((arg) => arg.includes('generate-jitconfig'))
+        ) {
+          const result = await f.command(program, args, options);
+          return `HTTP/2 ${status} Response\nRetry-After: 30\nX-RateLimit-Remaining: 50\n\n${result}`;
+        }
+        return f.command(program, args, options);
+      },
+    });
+    if (expectedError) await assert.rejects(manager.cycle(1), expectedError);
+    else await manager.cycle(1);
+    assert.equal(quota.until, expectedUntil);
+  });
 
 test('HTTP-date Retry-After becomes a bounded wait', async (t) => {
   const f = await managerFixture(t);

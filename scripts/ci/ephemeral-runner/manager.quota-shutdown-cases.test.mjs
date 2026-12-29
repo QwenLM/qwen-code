@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import assert from 'node:assert/strict';
 import { chmod, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -86,6 +92,8 @@ test('cleanup-only stop during rejected resource delete preserves error and leav
 });
 
 test('unreadable state directory still remembers a rejected preflight', async (t) => {
+  if (process.getuid?.() === 0)
+    return t.skip('requires non-root chmod enforcement');
   const f = await managerFixture(t);
   const dir = f.config.stateDir;
   t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
@@ -124,6 +132,97 @@ test('unreadable state directory still remembers a rejected preflight', async (t
     assert.equal(error.status, 429);
     return true;
   });
+});
+
+test('reconciled runner deletion survives slot removal failure in memory', async (t) => {
+  if (process.getuid?.() === 0)
+    return t.skip('requires non-root chmod enforcement');
+  const f = await managerFixture(t);
+  const dir = f.config.stateDir;
+  const slot = join(dir, 'slot-1.json');
+  const knownRejected = new Map();
+  await writeFile(
+    slot,
+    JSON.stringify({
+      name: 'ecs-qwen-trial-1-ffffffff-ffff-4fff-ffff-ffffffffffff',
+      runnerName: 'ecs-qwen-trial-01-ffffffff',
+      uncertain: true,
+    }),
+  );
+  f.setRunner({
+    id: 1,
+    name: 'ecs-qwen-trial-01-ffffffff',
+    status: 'offline',
+  });
+  let failRemove = true;
+  const manager = createManager(f.config, {
+    ...f,
+    knownRejected,
+    async command(program, args, options) {
+      const result = await f.command(program, args, options);
+      if (
+        failRemove &&
+        program === 'gh' &&
+        args.includes('DELETE') &&
+        args.some((arg) => arg.includes('/actions/runners/1'))
+      ) {
+        failRemove = false;
+        await chmod(dir, 0o500);
+      }
+      return result;
+    },
+  });
+  try {
+    await assert.rejects(manager.start({ cleanupOnly: true }), (error) => {
+      assert.equal(error.code, 'EACCES');
+      return true;
+    });
+  } finally {
+    await chmod(dir, 0o700);
+  }
+  assert.deepEqual(f.runnerList(), []);
+  const saved = JSON.parse(await readFile(slot, 'utf8'));
+  assert.equal(saved.uncertain, true);
+  assert.equal(knownRejected.get(1), saved.name);
+  const replacement = createManager(f.config, { ...f, knownRejected });
+  await replacement.start({ cleanupOnly: true });
+  await assert.rejects(readFile(slot), { code: 'ENOENT' });
+  assert.equal(knownRejected.size, 0);
+});
+
+test('resource-anchored reconcile success survives later cleanup failure', async (t) => {
+  const f = await managerFixture(t);
+  const name = 'ecs-qwen-trial-1-11111111-1111-4111-8111-111111111111';
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  await writeFile(slot, JSON.stringify({ name, uncertain: true }));
+  f.setRunner({ id: 1, name, status: 'offline' });
+  f.addOrphanContainer({
+    'qwen.pool': 'trial',
+    'qwen.slot': '1',
+    'qwen.instance': name,
+  });
+  f.addForeignNetwork({
+    'qwen.pool': 'trial',
+    'qwen.slot': '1',
+    'qwen.instance': name,
+  });
+  f.setFailNetworkRemove(true);
+  const knownRejected = new Map();
+  const manager = createManager(f.config, { ...f, knownRejected });
+  await assert.rejects(
+    manager.start({ cleanupOnly: true }),
+    /network removal failed/,
+  );
+  assert.deepEqual(f.runnerList(), []);
+  assert.match(await readFile(slot, 'utf8'), /"uncertain":true/);
+  assert.equal(knownRejected.size, 1);
+  f.setFailNetworkRemove(false);
+  await createManager(f.config, { ...f, knownRejected }).start({
+    cleanupOnly: true,
+  });
+  await assert.rejects(readFile(slot), { code: 'ENOENT' });
+  assert.deepEqual(f.networkIds(), []);
+  assert.equal(knownRejected.size, 0);
 });
 
 test('cleanup-only stop during anchor creation preserves error and container', async (t) => {

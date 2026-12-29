@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 
 const DOCKER_CONTAINER_ID = /^[0-9a-f]{64}$/;
 const MAX_SLOTS = 64;
+const releasedLockTokens = new Set();
 
 const sleep = (ms) =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
@@ -444,10 +445,11 @@ export function createManager(config, dependencies = {}) {
     const now = Date.now();
     expireWindow(now);
     if (requestGeneration !== (quota.generation ?? 0)) return;
+    const retryHonored = status >= 300 && retry !== undefined;
     const limited =
       status === 429 ||
       limitMessage ||
-      retry !== undefined ||
+      retryHonored ||
       (status === 403 && remaining === 0);
     const exhausted = remaining === 0;
     const rawResetAt = reset * 1000;
@@ -466,9 +468,7 @@ export function createManager(config, dependencies = {}) {
     )
       return;
     const retryDelayMs =
-      retry !== undefined && retry * 1000 <= MAX_RATE_LIMIT_WAIT_MS
-        ? retry * 1000
-        : 0;
+      retryHonored && retry * 1000 <= MAX_RATE_LIMIT_WAIT_MS ? retry * 1000 : 0;
     if (limited || exhausted) {
       const deadline = Math.max(
         exhausted ? resetAt || quota.resetAt || 0 : 0,
@@ -1089,6 +1089,7 @@ export function createManager(config, dependencies = {}) {
       try {
         await reconcileRegistration();
         registrationReconciled = true;
+        if (state?.name) knownRejected.set(slot, state.name);
       } catch (error) {
         if (error.ownershipLost) throw error;
         if (interruptible && stopping) throw error;
@@ -1144,6 +1145,7 @@ export function createManager(config, dependencies = {}) {
       assertNotInterrupted();
       await reconcileRegistration();
       registrationReconciled = true;
+      knownRejected.set(slot, state.name);
     }
     await assertStillOwner();
     await rm(slotPath(slot), { force: true });
@@ -1614,10 +1616,16 @@ export function createManager(config, dependencies = {}) {
         if (error.code === 'ENOENT') return;
         throw error;
       }
-      if (isLiveToken(owner.trim())) {
+      const ownerToken = owner;
+      const ownerTrimmed = ownerToken.trim();
+      const ownStaleToken =
+        Number(ownerTrimmed.split(':')[0]) === process.pid &&
+        releasedLockTokens.has(ownerToken);
+      if (isLiveToken(ownerTrimmed) && !ownStaleToken) {
         throw new Error('Could not acquire manager lock');
       }
       await rm(lockPath);
+      releasedLockTokens.delete(ownerToken);
     } finally {
       await rmdir(reclaimPath);
     }
@@ -1653,9 +1661,16 @@ export function createManager(config, dependencies = {}) {
   async function releaseToken(token) {
     try {
       const current = await readFile(lockPath, 'utf8');
-      if (current === token) await rm(lockPath, { force: true });
-    } catch {
-      // Lock file already gone.
+      if (current === token) {
+        try {
+          await rm(lockPath, { force: true });
+          releasedLockTokens.delete(token);
+        } catch {
+          releasedLockTokens.add(token);
+        }
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') releasedLockTokens.add(token);
     }
   }
 

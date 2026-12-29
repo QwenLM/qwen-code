@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import assert from 'node:assert/strict';
 import {
   chmod,
@@ -237,6 +243,8 @@ for (const [label, props] of [
   });
 
 test('failed slot-record removal preserves the rate-limit error and recovers next cycle', async (t) => {
+  if (process.getuid?.() === 0)
+    return t.skip('requires non-root chmod enforcement');
   const f = await managerFixture(t);
   const dir = f.config.stateDir;
   const advance = clock(t);
@@ -780,6 +788,28 @@ test('shared rejected-preflight memory lets a replacement manager recover', asyn
   const replacement = createManager(f.config, { ...f, knownRejected, command });
   await replacement.cycle(1);
   assert.equal(jit, 2);
+});
+
+test('2xx exhausted response ignores Retry-After and waits for reset', async (t) => {
+  const f = await managerFixture(t);
+  clock(t);
+  const quota = {};
+  const manager = createManager(f.config, {
+    ...f,
+    quota,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('generate-jitconfig'))
+      ) {
+        const result = await f.command(program, args, options);
+        return `HTTP/2 201 Created\nX-RateLimit-Remaining: 0\nX-RateLimit-Reset: 1005\nRetry-After: 30\n\n${result}`;
+      }
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1), /budget paused/);
+  assert.equal(quota.until, 1_005_000);
 });
 
 test('concurrent rate-limit responses keep the later deadline', async (t) => {
