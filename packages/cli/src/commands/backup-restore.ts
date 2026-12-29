@@ -21,10 +21,17 @@ import type {
   BackupFile,
   BackupStreamFile,
 } from '@qwen-code/serve/backup/engine.js';
+import { importManagedBackupStream } from '@qwen-code/serve/backup/managed.js';
+import { validateManagedLocalH2RestorePath } from '@qwen-code/serve/managed-local-state.js';
 import { openNoFollowRegularFileForRead } from '@qwen-code/serve/no-follow-open.js';
 
-export const restoreAdvice =
-  'If interrupted, do not use the destination or .qwen-restore-* staging directories. Retry into a new directory and inspect leftovers before manual removal';
+export const restoreStagingPrefix = '.qwen-restore-';
+
+/** Written inside a staging directory until the restore publishes and cleans
+ *  up. The doctor counts it, so the name is shared rather than restated. */
+export const restoreMarker = 'INCOMPLETE';
+
+export const restoreAdvice = `If interrupted, do not use the destination or ${restoreStagingPrefix}* staging directories. Retry into a new directory and inspect leftovers before manual removal`;
 
 // Node rename can replace an empty directory. Only a known unsupported
 // operation or a spawn error before the child ran permits fallback; an
@@ -132,11 +139,16 @@ async function restoreFiles(
 
 export async function restoreBackup(
   destination: string,
-  files: AsyncIterable<BackupStreamFile> | BackupFile[],
+  files:
+    | AsyncIterable<BackupStreamFile>
+    | BackupFile[]
+    | { managed: () => AsyncIterable<BackupStreamFile> },
 ) {
   const target = path.resolve(destination);
+  // The importer checks the staging path, not the final H2 JDBC path.
+  if ('managed' in files) await validateManagedLocalH2RestorePath(target);
   const staging = await mkdtemp(
-    path.join(path.dirname(target), '.qwen-restore-'),
+    path.join(path.dirname(target), restoreStagingPrefix),
   );
   const staged = path.join(staging, 'data');
   let checkStaging: Awaited<ReturnType<typeof directoryGuard>>;
@@ -148,7 +160,7 @@ export async function restoreBackup(
     await rmdir(staging).catch(() => {});
     throw error;
   }
-  const marker = path.join(staging, 'INCOMPLETE');
+  const marker = path.join(staging, restoreMarker);
   let markerCreated = false;
   let incomplete = false;
   let published = false;
@@ -156,7 +168,14 @@ export async function restoreBackup(
   try {
     await mkdir(staged, { mode: 0o700 });
     checkData = await directoryGuard(staged);
-    const verified = await restoreFiles(staged, files, staged);
+    let fallback: () => Promise<unknown>;
+    if ('managed' in files) {
+      await importManagedBackupStream(staged, files.managed());
+      fallback = () => importManagedBackupStream(target, files.managed());
+    } else {
+      const verified = await restoreFiles(staged, files, staged);
+      fallback = () => restoreFiles(target, verified, staged);
+    }
     await checkStaging();
     await checkData();
     if (publish(staged, target)) {
@@ -174,7 +193,7 @@ export async function restoreBackup(
     incomplete = true;
     const checkTarget = await directoryGuard(target);
     process.stderr.write(`Non-atomic restore in progress. ${restoreAdvice}.\n`);
-    await restoreFiles(target, verified, staged);
+    await fallback();
     await checkTarget();
     incomplete = false;
     published = true;
@@ -192,7 +211,7 @@ export async function restoreBackup(
       }
     } catch {
       process.stderr.write(
-        `Restore ${published ? 'completed' : 'failed'}; staging cleanup failed. Inspect .qwen-restore-* directories.\n`,
+        `Restore ${published ? 'completed' : 'failed'}; staging cleanup failed. Inspect ${restoreStagingPrefix}* directories.\n`,
       );
     }
   }

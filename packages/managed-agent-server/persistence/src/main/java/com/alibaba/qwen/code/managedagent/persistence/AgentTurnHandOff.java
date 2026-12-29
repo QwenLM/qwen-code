@@ -2,7 +2,9 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -11,8 +13,9 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
-/** Hands an admitted Turn's dispatch lease to the Hosted Harness that pushes its events. */
+/** Hands an admitted Turn's dispatch lease to the Hosted Harness that pushes its events, or gives it up on a block. */
 final class AgentTurnHandOff {
+    private static final String RECOVERY_BLOCKED_EVENT = "turn.recovery_blocked";
     private static final String HARNESS_HELD = "dispatch_owner LIKE '"
             + AgentStateStore.HARNESS_DISPATCH_OWNER_PREFIX + "%'";
     // A pull holder is reached only through its poll and pushes its Turns' events directly.
@@ -52,6 +55,65 @@ final class AgentTurnHandOff {
                         + " budget_exempt_failures = 0, gmt_modified = ?, version = version + 1 WHERE tenant_id = ?"
                         + " AND session_id = ? AND turn_id = ? AND error_code = ?",
                 now, turn.tenantId(), turn.sessionId(), turn.turnId(), AgentStateStore.HARNESS_RECOVERY_BLOCKED);
+    }
+
+    boolean markTurnRecoveryBlocked(String tenantId, String sessionId,
+            String turnId, String owner, String errorCode, String errorMessage) {
+        String retryAfter = AgentStateStore.HARNESS_RECOVERY_BLOCKED.equals(errorCode)
+                ? ManagedSchemaTime.SQL_NOW + " + 15000" : "NULL";
+        // A sampled Harness block can lift. Retain the unsettled outcome
+        // and back off its read-only recheck without consuming retry budget.
+        boolean blocked = jdbc.update("UPDATE ma_turn SET error_code = ?,"
+                        + " error_message = ?, retry_after = " + retryAfter + ", dispatch_owner = NULL,"
+                        + " dispatch_lease_until = NULL, gmt_modified = ?,"
+                        + " version = version + 1 WHERE tenant_id = ? AND"
+                        + " session_id = ? AND turn_id = ? AND"
+                        + " dispatch_owner = ? AND dispatch_lease_until >= " + ManagedSchemaTime.SQL_NOW
+                        + " AND status IN ('ACCEPTED', 'RUNNING',"
+                        + " 'CANCELLING') AND (? <> ? OR status <> 'CANCELLING')",
+                errorCode, errorMessage, clock.millis(), tenantId, sessionId, turnId,
+                owner, errorCode, AgentStateStore.HARNESS_RECOVERY_BLOCKED) == 1;
+        if (blocked) {
+            announceBlock(tenantId, sessionId, turnId, errorCode);
+        }
+        return blocked;
+    }
+
+    boolean parkTurnForRuntimeRecovery(String tenantId,
+            String sessionId, String turnId, String owner, String message,
+            long recheckDelayMillis) {
+        // D7-2: the park keeps the Turn active so its input stays unsettled.
+        // Only a proven cancel may settle it; the recheck drives that cancel.
+        boolean parked = jdbc.update("UPDATE ma_turn SET error_code = ?,"
+                        + " error_message = ?, retry_after = " + ManagedSchemaTime.SQL_NOW + " + ?,"
+                        + " dispatch_owner = NULL, dispatch_lease_until = NULL,"
+                        + " gmt_modified = ?, version = version + 1 WHERE"
+                        + " tenant_id = ? AND session_id = ? AND turn_id = ? AND"
+                        + " dispatch_owner = ? AND dispatch_lease_until >= " + ManagedSchemaTime.SQL_NOW
+                        + " AND status IN ('ACCEPTED', 'RUNNING')",
+                AgentStateStore.RUNTIME_RECOVERY_BLOCKED, message, recheckDelayMillis,
+                clock.millis(), tenantId, sessionId, turnId, owner) == 1;
+        if (parked) {
+            announceBlock(tenantId, sessionId, turnId, AgentStateStore.RUNTIME_RECOVERY_BLOCKED);
+        }
+        return parked;
+    }
+
+    // Runs after the update that locks the Turn row, so no other event of the Turn can come in between.
+    private void announceBlock(String tenantId, String sessionId, String turnId, String code) {
+        // A recheck may clear the block and find it again. It is news only if the Turn went on in between, and
+        // stream.reconciled does not show that: a takeover writes it before it knows whether the Turn can go on.
+        List<EventRecord> last = jdbc.query("SELECT " + ManagedSchemaProjection.PUBLIC_EVENT.columns()
+                        + " FROM ma_public_event WHERE tenant_id = ? AND session_id = ? AND turn_id = ?"
+                        + " AND stream_kind = 'SESSION' AND stream_id = '' AND event_type <> 'stream.reconciled'"
+                        + " ORDER BY sequence_id DESC LIMIT 1",
+                eventJournal.eventMapper, tenantId, sessionId, turnId);
+        if (!last.isEmpty() && RECOVERY_BLOCKED_EVENT.equals(last.getFirst().type())
+                && code.equals(last.getFirst().data().get("code"))) {
+            return;
+        }
+        eventJournal.appendEvent(tenantId, sessionId, turnId, RECOVERY_BLOCKED_EVENT,
+                Map.of("turnId", turnId, "code", code), false, null, clock.millis());
     }
 
     void handOverTurn(String tenantId, String sessionId, String turnId, String owner, String harnessBootId) {

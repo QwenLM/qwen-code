@@ -1026,6 +1026,7 @@ describe('createAcpSessionBridge', () => {
         'qwen.structuredQuestions': true,
         'qwen.mcpAppHost': true,
         'qwen.videoArtifacts': true,
+        'qwen.recoveredShellReportsAck': true,
         'qwen.modRows': ['AssistantMessage', 'Thinking'],
       });
 
@@ -32331,8 +32332,18 @@ describe('createAcpSessionBridge', () => {
       await expect(
         bridge.closeSession(session.sessionId, undefined, {
           requireIdle: true,
+          requireAgentClose: true,
+          skipTitleReanchor: true,
         }),
       ).resolves.toBeUndefined();
+      expect(handle.agent.extMethodCalls.at(-1)).toMatchObject({
+        method: 'qwen/control/session/close',
+        params: {
+          requireFlush: true,
+          onlyIfUnheld: true,
+          skipTitleReanchor: true,
+        },
+      });
       expect(bridge.sessionCount).toBe(0);
       await bridge.shutdown();
     });

@@ -7,6 +7,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { OutgoingSubSessionTaskState } from '@qwen-code/acp-protocol/child/families/sub-sessions.js';
 import type { BridgeBackgroundNotification } from '@qwen-code/acp-bridge/bridgeTypes';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { openSyncNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
@@ -33,43 +34,17 @@ export const MAX_PERSISTED_SUB_SESSION_NOTIFICATIONS = 20;
 export const MAX_PERSISTED_SUB_SESSION_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_PERSISTED_SUB_SESSION_NOTIFICATION_BYTES = 512 * 1024;
 
-export type OutgoingSubSessionStatus =
-  | 'running'
-  | 'completed'
-  | 'failed'
-  | 'cancelled'
-  | 'interrupted';
-
-export type OutgoingSubSessionTrackingStatus = 'no-progress' | 'lost-contact';
+export type {
+  OutgoingSubSessionStatus,
+  OutgoingSubSessionTrackingStatus,
+} from '@qwen-code/acp-protocol/child/families/sub-sessions.js';
 
 /** A launch its caller's page lists until the target's turn settles. */
-export interface OutgoingSubSessionTask {
+export interface OutgoingSubSessionTask extends OutgoingSubSessionTaskState {
   /** The completion's task id: the session id, or `<session>:<prompt>`. */
   id: string;
-  sessionId: string;
-  workspaceCwd: string;
-  label: string;
-  status: OutgoingSubSessionStatus;
-  startTime: number;
-  endTime?: number;
   /** A person sent it from the caller's page, not the caller's model. */
   byPerson: boolean;
-  /** The target is waiting on a permission or a question. */
-  waitingForInput: boolean;
-  /**
-   * Observation health while `status` is running: `'no-progress'` means the
-   * drain saw no turn activity for its budget but is still following the
-   * active execution; `'lost-contact'` means the event stream dropped and
-   * the drain is retrying within its bound. Absent while tracking is healthy
-   * and from daemons that predate it.
-   */
-  trackingStatus?: OutgoingSubSessionTrackingStatus;
-  /** The linked daemon it runs on; `sessionId` and `workspaceCwd` are there. */
-  daemonLink?: string;
-  workspaceId?: string;
-  workspaceGeneration?: string;
-  /** Contact with the target was lost, so the final status is unknown. */
-  lostContact?: boolean;
 }
 
 export interface PersistedSubSessionTask extends OutgoingSubSessionTask {
