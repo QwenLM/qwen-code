@@ -919,6 +919,8 @@ describe('Managed workspace Git', () => {
       });
       expect(button('Stage and commit')).toBeUndefined();
       expect(recheckButton.disabled).toBe(true);
+      (portal.querySelector('[role="dialog"]') as HTMLElement).focus();
+      focusListener.mockClear();
       await act(async () =>
         held.shift()!(
           Response.json({ error: { code: 'forbidden' } }, { status: 403 }),
@@ -935,7 +937,9 @@ describe('Managed workspace Git', () => {
           .querySelector('section[aria-label="Commit changes"]')
           ?.closest('[hidden]'),
       ).not.toBeNull();
-      expect(focusListener).not.toHaveBeenCalled();
+      expect(
+        focusListener.mock.calls.map((args) => (args[0] as FocusEvent).target),
+      ).toEqual([recheckButton]);
       const statusReadsAfter = fetch.mock.calls.filter(
         ([, init]) => JSON.parse(String(init?.body)).operation === 'status',
       ).length;

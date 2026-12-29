@@ -998,8 +998,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // dividers in SystemMessage, transcriptToMessages, timeline-dividers, and the
 // transcript-inlined EN/ZH-CN/AR catalogs) measure 2,187,504 injected JS bytes
 // on Node 24 (component CSS 2,072,239), with the forbidden-input guard passing
-// and third-party inputs unchanged. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_187_504;
+// and third-party inputs unchanged. Adding D25's 49 managed.git* keys to the
+// inlined EN/ZH-CN catalogs (zh-TW is stubbed) on top of that merge measures
+// 2,194,270 JS bytes (component CSS 2,073,163) on Node 24.18.1 with the
+// forbidden-input guard passing and third-party inputs unchanged.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_194_270;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
