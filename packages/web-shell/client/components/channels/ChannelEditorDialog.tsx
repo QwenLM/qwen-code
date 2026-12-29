@@ -532,27 +532,17 @@ export function ChannelEditorDialog({
     if (!scrollToErrorKey) return;
     const id = `${formId}-${scrollToErrorKey}`;
     const field = Array.from(
-      formRef.current?.querySelectorAll<HTMLElement>('[id]') ?? [],
-    ).find((element) => element.id === id || element.id === `${id}-replace`);
-    const errorField = descriptor.fields.find(
-      (item) => item.key === scrollToErrorKey,
-    );
-    const firstRecordTextarea =
-      errorField?.kind === 'record'
-        ? Array.from(
-            formRef.current?.querySelectorAll<HTMLTextAreaElement>(
-              'textarea:enabled:not([readonly])',
-            ) ?? [],
-          ).find((textarea) => textarea.id.startsWith(`${id}-`))
-        : undefined;
+      formRef.current?.querySelectorAll<HTMLElement>(
+        '[id], [data-error-for]',
+      ) ?? [],
+    ).find((element) => element.id === id || element.dataset.errorFor === id);
     const target =
-      firstRecordTextarea ??
       field?.querySelector<HTMLElement>('input:enabled, [role="radio"]') ??
       field;
     target?.focus({ preventScroll: true });
     target?.scrollIntoView?.({ block: 'center' });
     setScrollToErrorKey(undefined);
-  }, [scrollToErrorKey, formId, descriptor]);
+  }, [scrollToErrorKey, formId]);
 
   const isFieldVisible = (field: DaemonChannelConfigFieldDescriptor) => {
     // A stored default route must stay repairable even with no routes left.
@@ -630,10 +620,12 @@ export function ChannelEditorDialog({
       );
     if (code === 'invalidOption')
       return t('channels.editor.validation.invalidOption');
-    if (code === 'requiresBoundDeliveryForWatchGate')
-      return t('channels.editor.validation.requiresBoundDeliveryForWatchGate');
+    if (code === 'requiresUserScope')
+      return t('channels.editor.validation.requiresUserScope');
     if (code === 'requiresBoundDeliveryForActions')
       return t('channels.editor.validation.requiresBoundDeliveryForActions');
+    if (code === 'requiresBoundDeliveryForWatchGate')
+      return t('channels.editor.validation.requiresBoundDeliveryForWatchGate');
     if (code === 'number') return t('channels.editor.validation.number');
     if (code === 'outOfRange') {
       const numberField = field && field.kind === 'number' ? field : undefined;
@@ -757,7 +749,10 @@ export function ChannelEditorDialog({
       );
       if (!dismissedRef.current) onOpenChange(false);
     } catch (error) {
-      setSubmitError(extractErrorDetail(error));
+      if (!dismissedRef.current) {
+        setSubmitError(extractErrorDetail(error));
+        setScrollToErrorKey('submitError');
+      }
     } finally {
       setSaving(false);
     }
@@ -821,9 +816,9 @@ export function ChannelEditorDialog({
               {operations.map((operation) => (
                 <Button
                   key={operation}
-                  id={
+                  data-error-for={
                     error && !showInput && operation === 'replace'
-                      ? `${id}-replace`
+                      ? id
                       : undefined
                   }
                   type="button"
@@ -991,6 +986,7 @@ export function ChannelEditorDialog({
           <Switch
             id={id}
             checked={value === true}
+            aria-invalid={Boolean(error)}
             aria-required={field.required}
             disabled={gatedBoundWatch && value !== true}
             aria-describedby={gateField ? `${id}-disabled-hint` : undefined}
@@ -1216,6 +1212,7 @@ export function ChannelEditorDialog({
         );
       };
       const recordKeys = Object.keys(record);
+      const errorId = error ? `${formId}-error-${field.key}` : undefined;
       return (
         <FieldShell
           key={field.key}
@@ -1231,9 +1228,13 @@ export function ChannelEditorDialog({
               : undefined
           }
           hintId={gated ? `${id}-disabled-hint` : undefined}
-          error={error}
         >
           <div className={styles.recordFields}>
+            {error ? (
+              <p id={errorId} role="alert" className="text-xs text-destructive">
+                {error}
+              </p>
+            ) : null}
             {recordKeys.length === 0 ? (
               <p className={styles.recordEmpty}>
                 {translateWithFallback(
@@ -1269,6 +1270,8 @@ export function ChannelEditorDialog({
                   ) : null}
                   <Textarea
                     id={`${id}-${key}`}
+                    data-error-for={error ? id : undefined}
+                    aria-describedby={errorId}
                     value={record[key] ?? ''}
                     onChange={(event) => setEntry(key, event.target.value)}
                   />
@@ -1284,7 +1287,7 @@ export function ChannelEditorDialog({
                 <SelectTrigger
                   id={id}
                   className="w-full"
-                  aria-describedby={gated ? `${id}-disabled-hint` : undefined}
+                  aria-describedby={gated ? `${id}-disabled-hint` : errorId}
                 >
                   <SelectValue
                     placeholder={translateWithFallback(
@@ -1671,12 +1674,18 @@ export function ChannelEditorDialog({
             }
           >
             {submitError ? (
-              <Alert variant="destructive">
+              <Alert
+                id={`${formId}-submitError`}
+                tabIndex={-1}
+                variant="destructive"
+              >
                 <KeyRoundIcon />
                 <AlertTitle>{t('channels.editor.saveError')}</AlertTitle>
-                <AlertDescription>{submitError}</AlertDescription>
+                <AlertDescription className="wrap-anywhere">
+                  {submitError}
+                </AlertDescription>
                 <Button
-                  className="mt-2 w-fit"
+                  className="col-start-2 mt-2 w-fit"
                   type="button"
                   size="sm"
                   variant="outline"

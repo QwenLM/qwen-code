@@ -6415,10 +6415,12 @@ ${v?.facts ?? ''}`,
     `このチャンネルには、オブジェクトではないグループエントリが保存されています: ${v?.repositories ?? ''}. そのエントリがある間、デーモンはすべての保存を拒否し、フォームには対応する行がありません。settings.json のそのエントリを修正または削除してから、チャンネルを再読み込みしてください。`,
   'channels.editor.validation.invalidOption':
     '許可リストにない値を削除します。',
+  'channels.editor.validation.requiresUserScope':
+    '会話の分離で「ユーザー別」を選ぶか、「名前付きタスク」を無効にしてください。',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    '「PR に紐づくセッションへ配信」を有効にするか、アクションテンプレートを削除してください。',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     'アクティブなウォッチを必須にするには、"PR に紐づくセッションに配信" を有効にしてください。',
-  'channels.editor.validation.requiresBoundDeliveryForActions':
-    'アクション テンプレートを使用するには、"PR に紐づくセッションに配信" を有効にしてください。',
   'channels.editor.validation.repoFilterRequired':
     'リポジトリを 1 つ以上指定するか、リポジトリフィルターをオフに設定してください。',
   'channels.editor.validation.number': '有効な数値を入力してください。',

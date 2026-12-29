@@ -6506,10 +6506,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `This channel stores a group entry that is not an object: ${v?.repositories ?? ''}. The daemon refuses every save while it is there, and the form has no row for it. Fix or remove that entry in settings.json, then reload the channel.`,
   'channels.editor.validation.invalidOption':
     "Remove values that aren't in the allowed list.",
+  'channels.editor.validation.requiresUserScope':
+    'Choose "By user" for conversation isolation or turn off "Named tasks".',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    'Enable "Deliver To PR-Bound Sessions" or remove the action templates.',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     'Enable "Deliver To PR-Bound Sessions" to require an active watch.',
-  'channels.editor.validation.requiresBoundDeliveryForActions':
-    'Enable "Deliver To PR-Bound Sessions" to use action templates.',
   'channels.editor.validation.repoFilterRequired':
     'List at least one repository, or set Repository Filter to Off.',
   'channels.editor.validation.number': 'Enter a valid number.',

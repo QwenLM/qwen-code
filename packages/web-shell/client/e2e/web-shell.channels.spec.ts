@@ -811,9 +811,8 @@ test('edits GitHub bound-session action templates on demand and toggles fullscre
   // descriptor option.
   const addPicker = editor.getByLabel('Bound Session Actions');
   await expect(addPicker).toBeHidden();
-  await editor
-    .getByRole('button', { name: 'PR-bound sessions' })
-    .press('Space');
+  const bound = editor.getByRole('button', { name: 'PR-bound sessions' });
+  await bound.press('Space');
   await expect(addPicker).toBeVisible();
   await expect(editor.locator('textarea')).toHaveCount(0);
 
@@ -842,9 +841,10 @@ test('edits GitHub bound-session action templates on demand and toggles fullscre
   await editor
     .getByRole('switch', { name: 'Use Local GitHub CLI Authentication' })
     .click();
-  await editor
-    .getByRole('switch', { name: 'Deliver To PR-Bound Sessions' })
-    .click();
+  const delivery = editor.getByRole('switch', {
+    name: 'Deliver To PR-Bound Sessions',
+  });
+  await delivery.click();
 
   // Add two keys; leave one empty — the save must filter it out.
   await addPicker.click();
@@ -855,16 +855,42 @@ test('edits GitHub bound-session action templates on demand and toggles fullscre
     .fill(template);
   await addPicker.click();
   await page.getByRole('option', { name: /fix:comment/ }).click();
-  await editor.getByRole('button', { name: 'Save' }).click();
-  await expect(
-    editor.getByRole('heading', { name: 'Configure GitHub' }),
-  ).toHaveCount(0);
-
   const upserts = () =>
     daemon.requests.filter(
       (request) =>
         request.method === 'PUT' && request.path.endsWith('/channels/gh-bot'),
     );
+  await delivery.click();
+  await bound.press('Enter');
+  await expect(delivery).toBeHidden();
+  const save = editor.getByRole('button', { name: 'Save' });
+  await save.press('Enter');
+  await expect(delivery).toBeFocused();
+  await expect(delivery).toBeInViewport();
+  await expect(editor.getByRole('alert')).toContainText('templates');
+  expect(upserts()).toHaveLength(0);
+  await delivery.press('Space');
+  await expect(editor.getByRole('alert')).toHaveCount(0);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const error =
+    'Invalid template for boundSessionActions["review:watch:ci_failure"]';
+  await page.route(
+    '**/channels/gh-bot',
+    (route) => route.fulfill({ status: 400, json: { error } }),
+    { times: 1 },
+  );
+  await save.click();
+  const alert = editor.getByRole('alert');
+  await expect(alert).toContainText(error);
+  await expect(alert).toBeFocused();
+  await expect(alert).toBeInViewport({ ratio: 1 });
+  expect(await alert.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  await page.setViewportSize(viewport);
+  await save.click();
+  await expect(
+    editor.getByRole('heading', { name: 'Configure GitHub' }),
+  ).toHaveCount(0);
   await expect.poll(() => upserts().length).toBe(1);
   expect(upserts()[0]?.body).toEqual(
     expect.objectContaining({

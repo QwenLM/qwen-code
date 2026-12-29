@@ -6131,10 +6131,12 @@ export const ZH: Messages = {
   'channels.editor.validation.invalidGroupEntry': (v) =>
     `该渠道把以下群组条目存成了非对象：${v?.repositories ?? ''}。只要它还在，daemon 就会拒绝每次保存，而表单里没有对应的行。请在 settings.json 里修正或删除该条目，然后重新加载渠道。`,
   'channels.editor.validation.invalidOption': '请移除不在允许列表中的值。',
+  'channels.editor.validation.requiresUserScope':
+    '请选择「按用户隔离」或关闭「命名任务」。',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    '请开启「投递到 PR 绑定会话」或移除操作模板。',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     '需开启「投递到 PR 绑定会话」才能要求活跃监视。',
-  'channels.editor.validation.requiresBoundDeliveryForActions':
-    '需开启「投递到 PR 绑定会话」才能使用绑定会话动作模板。',
   'channels.editor.validation.repoFilterRequired':
     '请至少列出一个仓库，或把「按仓库过滤」设为关闭。',
   'channels.editor.validation.number': '请输入有效数字。',

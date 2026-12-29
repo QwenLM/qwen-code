@@ -66,7 +66,8 @@ export type ChannelEditorValidationCode =
   | 'outOfRange'
   | 'policy'
   | 'requiresBoundDeliveryForWatchGate'
-  | 'requiresBoundDeliveryForActions';
+  | 'requiresBoundDeliveryForActions'
+  | 'requiresUserScope';
 
 export type ChannelEditorValidationErrors = Record<
   string,
@@ -606,13 +607,20 @@ export function validateChannelEditorDraft(
       }
     }
   }
+  if (
+    draft.values['multiSession'] === true &&
+    draft.values['sessionScope'] &&
+    draft.values['sessionScope'] !== 'user'
+  ) {
+    errors['sessionScope'] = 'requiresUserScope';
+  }
   if (descriptor.type === 'github') {
     const tokenField = descriptor.fields.find((f) => f.key === 'token');
     const hasToken = tokenField ? !isMissingField(tokenField, draft) : false;
     if (!hasToken && draft.values['useLocalGh'] !== true) {
       errors['token'] = 'credential';
     }
-    // Mirror validateBoundSessionConfig's remaining dependency. prWatchEvents
+    // Mirror validateBoundSessionConfig's dependencies. prWatchEvents
     // is deprecated and accepted without bound delivery, so it has no check.
     if (
       draft.values['requireBoundWatch'] === true &&
@@ -622,10 +630,11 @@ export function validateChannelEditorDraft(
       // shared message would point at a control this operator never touched.
       errors['requireBoundWatch'] = 'requiresBoundDeliveryForWatchGate';
     }
+    const actions = draft.values['boundSessionActions'];
     if (
       draft.values['deliverToBoundSessions'] !== true &&
-      parseRouteRecord(String(draft.values['boundSessionActions'] ?? '')) !==
-        undefined
+      typeof actions === 'string' &&
+      recordHasRoute(actions)
     ) {
       errors['deliverToBoundSessions'] = 'requiresBoundDeliveryForActions';
     }
