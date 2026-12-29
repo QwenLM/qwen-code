@@ -138,6 +138,60 @@ describe('transcriptBlocksToDaemonMessages — timeline dividers', () => {
     expect(messages.map((m) => m.id)).toEqual(['u1']);
   });
 
+  it('ignores structured model switches whose previous model is unknown', () => {
+    const messages = transcriptBlocksToDaemonMessages([
+      userBlock('u1', 'hi', 1),
+      statusBlock('m1', 'Model switched: model-a', 2, {
+        data: { modelId: 'model-a' },
+      }),
+    ]);
+    expect(messages.map((m) => m.id)).toEqual(['u1']);
+  });
+
+  it('keeps model dividers in historical slices that start with a replayed notice', () => {
+    const replayedModel = assistantBlock('rm1', 'Model switched: model-b', 3, {
+      qwenDiscreteMessage: true,
+      source: 'model_change',
+      modelChange: { previousModelId: 'model-a', modelId: 'model-b' },
+    });
+    const messages = transcriptBlocksToDaemonMessages(
+      [replayedModel, userBlock('u1', 'next', 4)],
+      { assumePriorConversation: true },
+    );
+    expect(messages.map((m) => m.id)).toEqual(['rm1', 'u1']);
+  });
+
+  it('emits model dividers after thought and plan content', () => {
+    const thought = {
+      id: 't1',
+      kind: 'thought',
+      text: 'thinking',
+      streaming: false,
+      clientReceivedAt: 1,
+      createdAt: 1,
+      updatedAt: 1,
+    } as DaemonTranscriptBlock;
+    const plan = {
+      sessionUpdate: 'plan',
+      entries: [{ content: 'step', priority: 'high', status: 'pending' }],
+    };
+    const switchBlock = statusBlock('m1', 'Model switched: model-b', 3, {
+      data: { previousModelId: 'model-a', modelId: 'model-b' },
+    });
+    const afterThought = transcriptBlocksToDaemonMessages([
+      thought,
+      statusBlock('m2', 'Model switched: model-b', 2, {
+        data: { previousModelId: 'model-a', modelId: 'model-b' },
+      }),
+    ]);
+    expect(afterThought.map((m) => m.id)).toEqual(['t1', 'm2']);
+    const afterPlan = transcriptBlocksToDaemonMessages([
+      statusBlock('p1', `plan: ${JSON.stringify(plan)}`, 1),
+      switchBlock,
+    ]);
+    expect(afterPlan.map((m) => m.id)).toEqual(['p1', 'm1']);
+  });
+
   it('projects replayed discrete model, effort, and automatic compaction blocks as system notices', () => {
     const replayedModel = assistantBlock('rm1', 'Model switched: model-b', 3, {
       qwenDiscreteMessage: true,

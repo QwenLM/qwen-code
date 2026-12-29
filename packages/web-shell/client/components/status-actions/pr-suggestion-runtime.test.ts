@@ -422,5 +422,13 @@ describe('pr-suggestion-runtime', () => {
         { kind: 'assistant' },
       ]),
     ).toBe(false);
+    expect(
+      hasModelSwitchSinceLastTurn([
+        { kind: 'user' },
+        { kind: 'assistant' },
+        { kind: 'assistant', meta: { source: 'model_change' } },
+        { kind: 'assistant', meta: { source: 'reasoning_effort_change' } },
+      ]),
+    ).toBe(true);
   });
 });

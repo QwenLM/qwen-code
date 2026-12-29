@@ -88,6 +88,7 @@ interface TranscriptMessageOptions {
   labels?: TranscriptMessageLabels;
   includeSourceIdentity?: boolean;
   safeToolProjection?: boolean;
+  assumePriorConversation?: boolean;
 }
 
 interface BackgroundAgentTaskUpdate {
@@ -616,7 +617,7 @@ export function transcriptBlocksToDaemonMessages(
   // message instead of being appended to text that appeared before the tool.
   let needsNewContentMessage = false;
   let previousPromptId: string | undefined;
-  let hasConversationContent = false;
+  let hasConversationContent = options.assumePriorConversation === true;
   let lastKnownModelId: string | undefined;
   let lastKnownModelLabel: string | undefined;
   const pushModelChangeDivider = (
@@ -624,6 +625,7 @@ export function transcriptBlocksToDaemonMessages(
     text: string,
     change: ModelChangeDividerData,
     timestamp: number,
+    legacyTextDerived = false,
   ) => {
     const previousModelId = change.previousModelId ?? lastKnownModelId;
     const previousModelLabel =
@@ -631,7 +633,10 @@ export function transcriptBlocksToDaemonMessages(
       (previousModelId && previousModelId === lastKnownModelId
         ? lastKnownModelLabel
         : undefined);
-    const changed = !previousModelId || previousModelId !== change.modelId;
+    const changed =
+      previousModelId !== undefined
+        ? previousModelId !== change.modelId
+        : legacyTextDerived;
     lastKnownModelId = change.modelId;
     lastKnownModelLabel = change.modelLabel;
     if (!hasConversationContent || !changed) return;
@@ -1238,6 +1243,7 @@ export function transcriptBlocksToDaemonMessages(
       }
 
       case 'thought': {
+        hasConversationContent = true;
         const textBlock = block as DaemonTextTranscriptBlock;
         const { parentToolCallId } = textBlock;
         const parentSubAgent = parentToolCallId
@@ -1573,8 +1579,11 @@ export function transcriptBlocksToDaemonMessages(
               (statusBlock.source === undefined &&
                 isIgnoredWebShellStatus(text)))
           ) {
+            const structuredModelChange = parseModelChangeDividerData(
+              statusBlock.data,
+            );
             const parsedModelChange =
-              parseModelChangeDividerData(statusBlock.data) ??
+              structuredModelChange ??
               (text.startsWith('Model switched: ')
                 ? parseModelChangeDividerData({
                     modelId: text.slice('Model switched: '.length),
@@ -1586,6 +1595,7 @@ export function transcriptBlocksToDaemonMessages(
                 text,
                 parsedModelChange,
                 blockTime,
+                structuredModelChange === undefined,
               );
             }
             break;
@@ -1610,6 +1620,7 @@ export function transcriptBlocksToDaemonMessages(
           if (isIgnoredWebShellStatus(text)) break;
           const todos = parsePlanTodos(text);
           if (todos) {
+            hasConversationContent = true;
             messages.push({
               id: block.id,
               role: 'plan',

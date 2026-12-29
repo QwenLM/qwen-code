@@ -4863,6 +4863,14 @@ export class ChatRecordingService {
           ...this.createBaseRecord('system'),
           type: 'system',
           subtype: record.subtype,
+          ...(record.subtype === 'session_model' &&
+          isValidSessionModelPayload(record.systemPayload)
+            ? {
+                systemPayload: stripSessionModelTransition(
+                  record.systemPayload,
+                ),
+              }
+            : {}),
         });
       }
       if (snapshots.length) {
@@ -5690,7 +5698,12 @@ export class ChatRecordingService {
     }
     const normalized = normalizeSessionModelPayload(payload);
     const binding = stripSessionModelTransition(normalized);
+    const hasTransitionProvenance =
+      normalized.previousModelId !== undefined ||
+      normalized.previousReasoningEffort !== undefined ||
+      normalized.nextReasoningEffort !== undefined;
     if (
+      !hasTransitionProvenance &&
       this.currentSessionModel &&
       sessionModelPayloadsEqual(this.currentSessionModel, binding)
     ) {

@@ -834,6 +834,12 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
             content.text
           ) {
             this.emit('textChunk', sessionId, content.text);
+          } else if (
+            meta['source'] === 'chat_compression' &&
+            content?.type === 'text' &&
+            content.text
+          ) {
+            this.emit('textChunk', sessionId, content.text);
           }
           break;
         }

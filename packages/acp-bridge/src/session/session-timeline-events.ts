@@ -14,7 +14,8 @@ export function resolveModelLabelFromModelsState(
       availableModels?: ReadonlyArray<{ modelId?: unknown; name?: unknown }>;
     }
   ).availableModels;
-  const match = available?.find((candidate) => candidate?.modelId === modelId);
+  if (!Array.isArray(available)) return undefined;
+  const match = available.find((candidate) => candidate?.modelId === modelId);
   return typeof match?.name === 'string' && match.name.trim()
     ? match.name.trim()
     : undefined;

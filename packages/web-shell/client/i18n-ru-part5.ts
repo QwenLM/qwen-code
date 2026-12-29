@@ -550,7 +550,7 @@ export const RU_PART5: Record<
   'contextUsage.compressUnavailable':
     'Нужна простаивающая подключённая сессия с правом сжимать контекст.',
   'contextCompression.result': (v) =>
-    `Контекст сжат · ${v?.from ?? ''} → ${v?.to ?? ''} токенов`,
+    `Контекст сжат · ${v?.from ?? ''} → ${v?.to ?? ''} ${ruPlural(String(v?.to ?? '').replace(/^~/, ''), 'токен', 'токена', 'токенов')}`,
   'contextCompression.instructionsTruncated': (v) =>
     `Инструкции сжатия усечены до ${v?.max ?? ''} ${ruPlural(v?.max, 'символа', 'символов', 'символов')}.`,
   'contextCompression.noop': 'Сжатие не требуется.',

@@ -12666,6 +12666,7 @@ export class Session implements SessionContext {
     const previousModelKey = this.config.getModelPreferenceKey?.({
       includeInactive: true,
     });
+    const previousReasoningEffort = this.effortPersistence.effectiveEffort;
     const selectedAuthType = parsed.authType ?? previousAuthType;
 
     if (!selectedAuthType) {
@@ -12818,6 +12819,11 @@ export class Session implements SessionContext {
         previousBaseUrl !== this.config.getCurrentModelRegistryBaseUrl?.(),
     );
     const reasoningEffort = this.effortPersistence.recorded;
+    const nextReasoningEffort = this.effortPersistence.effectiveEffort;
+    const effortChanged =
+      previousReasoningEffort !== undefined &&
+      nextReasoningEffort !== undefined &&
+      previousReasoningEffort !== nextReasoningEffort;
     const nextRecordedModelId = isRuntime
       ? (resolvedRoute?.modelId ?? parsed.modelId)
       : effectiveModelId;
@@ -12837,6 +12843,9 @@ export class Session implements SessionContext {
       ...(isRuntime ? { isRuntime: true } : {}),
       ...(cleanPrevModelId && cleanPrevModelId !== cleanNextModelId
         ? { previousModelId: cleanPrevModelId }
+        : {}),
+      ...(effortChanged
+        ? { previousReasoningEffort, nextReasoningEffort }
         : {}),
     });
     const activeRuntimeSnapshot = this.config.getActiveRuntimeModelSnapshot?.();

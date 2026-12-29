@@ -583,57 +583,79 @@ function appendPendingTimelineDivider(
     return messages;
   }
   if (!hasConversationMessage(messages)) return messages;
+  const startedAt = pending.startedAt;
+  const firstNewerIndex =
+    startedAt === undefined
+      ? -1
+      : messages.findIndex(
+          (message) =>
+            message.timestamp !== undefined && message.timestamp > startedAt,
+        );
+  const insertAt = firstNewerIndex === -1 ? messages.length : firstNewerIndex;
+  const insertPending = (pendingMessage: Message): Message[] => [
+    ...messages.slice(0, insertAt),
+    pendingMessage,
+    ...messages.slice(insertAt),
+  ];
   const tail = messages[messages.length - 1];
   if (pending.kind === 'model') {
-    if (tail?.role === 'system' && tail.source === 'model_change') {
-      const committed = parseModelChangeDividerData(tail.data);
-      if (committed?.modelId === pending.modelId) return messages;
+    const isMatchingCommitted = (message: Message) =>
+      message.role === 'system' &&
+      message.source === 'model_change' &&
+      parseModelChangeDividerData(message.data)?.modelId === pending.modelId;
+    if (tail && isMatchingCommitted(tail)) return messages;
+    if (
+      insertAt < messages.length &&
+      messages.slice(insertAt).some(isMatchingCommitted)
+    ) {
+      return messages;
     }
-    return [
-      ...messages,
-      {
-        id: `pending-timeline-model:${pending.token}`,
-        role: 'system',
-        variant: 'info',
-        source: 'model_change',
-        content: `Model switched: ${pending.modelId}`,
-        data: {
-          modelId: pending.modelId,
-          ...(pending.previousModelId
-            ? { previousModelId: pending.previousModelId }
-            : {}),
-          ...(pending.modelLabel ? { modelLabel: pending.modelLabel } : {}),
-          ...(pending.previousModelLabel
-            ? { previousModelLabel: pending.previousModelLabel }
-            : {}),
-          pending: true,
-        },
-        timestamp: Date.now(),
-      },
-    ];
-  }
-  if (tail?.role === 'system' && tail.source === 'reasoning_effort_change') {
-    const committed = parseReasoningEffortChangeDividerData(tail.data);
-    if (committed?.next === pending.next) return messages;
-  }
-  return [
-    ...messages,
-    {
-      id: `pending-timeline-effort:${pending.token}`,
+    return insertPending({
+      id: `pending-timeline-model:${pending.token}`,
       role: 'system',
       variant: 'info',
-      source: 'reasoning_effort_change',
-      content: pending.previous
-        ? `Thinking Effort: ${pending.previous} → ${pending.next}`
-        : `Thinking Effort: ${pending.next}`,
+      source: 'model_change',
+      content: `Model switched: ${pending.modelId}`,
       data: {
-        ...(pending.previous ? { previous: pending.previous } : {}),
-        next: pending.next,
+        modelId: pending.modelId,
+        ...(pending.previousModelId
+          ? { previousModelId: pending.previousModelId }
+          : {}),
+        ...(pending.modelLabel ? { modelLabel: pending.modelLabel } : {}),
+        ...(pending.previousModelLabel
+          ? { previousModelLabel: pending.previousModelLabel }
+          : {}),
         pending: true,
       },
-      timestamp: Date.now(),
+      timestamp: startedAt ?? Date.now(),
+    });
+  }
+  const isMatchingCommittedEffort = (message: Message) =>
+    message.role === 'system' &&
+    message.source === 'reasoning_effort_change' &&
+    parseReasoningEffortChangeDividerData(message.data)?.next === pending.next;
+  if (tail && isMatchingCommittedEffort(tail)) return messages;
+  if (
+    insertAt < messages.length &&
+    messages.slice(insertAt).some(isMatchingCommittedEffort)
+  ) {
+    return messages;
+  }
+  return insertPending({
+    id: `pending-timeline-effort:${pending.token}`,
+    role: 'system',
+    variant: 'info',
+    source: 'reasoning_effort_change',
+    content: pending.previous
+      ? `Thinking Effort: ${pending.previous} → ${pending.next}`
+      : `Thinking Effort: ${pending.next}`,
+    data: {
+      ...(pending.previous ? { previous: pending.previous } : {}),
+      next: pending.next,
+      pending: true,
     },
-  ];
+    timestamp: startedAt ?? Date.now(),
+  });
 }
 
 export function useMessagesFromBlocks(

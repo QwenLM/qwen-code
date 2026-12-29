@@ -4948,7 +4948,7 @@ ${v.url}`
   'contextUsage.compressUnavailable':
     'コンテキスト圧縮の権限を持つ、接続済みでアイドル状態のセッションが必要です。',
   'contextCompression.result': (v) =>
-    `コンテキストを圧縮しました · ${v?.from ?? ''} → ${v?.to ?? ''} tokens`,
+    `コンテキストを圧縮しました · ${v?.from ?? ''} → ${v?.to ?? ''} トークン`,
   'contextCompression.instructionsTruncated': (v) =>
     `圧縮の指示が次の長さに切り詰められました ${v?.max ?? ''} 文字。`,
   'contextCompression.noop': '圧縮は不要です。',

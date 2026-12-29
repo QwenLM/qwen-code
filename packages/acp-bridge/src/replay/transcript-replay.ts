@@ -115,6 +115,11 @@ export interface TranscriptReplayStateV1 {
   readonly cumulativeUsage: TranscriptReplayUsageState;
   readonly goalState?: GoalSnapshotV2;
   readonly goalCause?: GoalStateCause;
+  readonly hasConversationContent?: boolean;
+  readonly lastModelId?: string;
+  readonly lastReasoningEffort?: string;
+  readonly hasRecordedSessionModel?: boolean;
+  readonly rewindRebindActive?: boolean;
 }
 
 export interface TranscriptReplayToolMetadata {
@@ -1342,7 +1347,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
   private lastModelId: string | undefined;
   private lastReasoningEffort: string | undefined;
   private hasRecordedSessionModel = false;
-  private previousRecordSubtype: string | undefined;
+  private rewindRebindActive = false;
 
   constructor(private readonly options: TranscriptReplayMachineOptions) {
     const initialState = parseInitialState(
@@ -1352,6 +1357,12 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     this.usage = { ...initialState.cumulativeUsage };
     this.goalState = initialState.goalState;
     this.goalCause = initialState.goalCause;
+    this.hasConversationContent = initialState.hasConversationContent === true;
+    this.lastModelId = initialState.lastModelId;
+    this.lastReasoningEffort = initialState.lastReasoningEffort;
+    this.hasRecordedSessionModel =
+      initialState.hasRecordedSessionModel === true;
+    this.rewindRebindActive = initialState.rewindRebindActive === true;
     for (const pending of initialState.pendingToolCalls) {
       this.pendingToolCalls.set(pending.callId, pending);
       this.usedToolCallIds.add(pending.callId);
@@ -1431,12 +1442,17 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       );
     }
 
-    // `rewindRecording` re-appends the live session-model binding directly
-    // after the rewind record so a cold restore still sees it. That re-append
-    // carries no transition metadata, so without this the legacy inference in
+    // `rewindRecording` and `restoreToolBranch` re-append the live
+    // session-model binding (directly or after the restored tool result and
+    // other metadata) so a cold restore still sees it. Those re-appends carry
+    // no transition metadata, so without this the inference in
     // `projectSystemRecord` would rebuild the divider the rewind removed.
-    const isRewindRebind = this.previousRecordSubtype === 'rewind';
-    this.previousRecordSubtype = record.subtype;
+    if (record.type === 'system' && record.subtype === 'rewind') {
+      this.rewindRebindActive = true;
+    } else if (record.type === 'user' || record.type === 'assistant') {
+      this.rewindRebindActive = false;
+    }
+    const isRewindRebind = this.rewindRebindActive;
 
     switch (record.type) {
       case 'user':
@@ -1446,7 +1462,11 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       case 'assistant': {
         this.hasConversationContent = true;
         const assistantModel = (record as { model?: unknown }).model;
-        if (typeof assistantModel === 'string' && assistantModel.trim()) {
+        if (
+          !this.hasRecordedSessionModel &&
+          typeof assistantModel === 'string' &&
+          assistantModel.trim()
+        ) {
           this.lastModelId = assistantModel.trim();
         }
         yield* this.projectAssistantRecord(record, emit, meta);
@@ -1514,6 +1534,15 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       cumulativeUsage: { ...this.usage },
       ...(this.goalState ? { goalState: this.goalState } : {}),
       ...(this.goalCause ? { goalCause: this.goalCause } : {}),
+      ...(this.hasConversationContent ? { hasConversationContent: true } : {}),
+      ...(this.lastModelId ? { lastModelId: this.lastModelId } : {}),
+      ...(this.lastReasoningEffort
+        ? { lastReasoningEffort: this.lastReasoningEffort }
+        : {}),
+      ...(this.hasRecordedSessionModel
+        ? { hasRecordedSessionModel: true }
+        : {}),
+      ...(this.rewindRebindActive ? { rewindRebindActive: true } : {}),
     };
   }
 
@@ -2250,7 +2279,12 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
         (this.hasConversationContent && !isRewindRebind
           ? this.lastModelId
           : undefined);
-      if (effectivePrevModel && effectivePrevModel !== modelId) {
+      if (
+        this.hasConversationContent &&
+        !isRewindRebind &&
+        effectivePrevModel &&
+        effectivePrevModel !== modelId
+      ) {
         yield emit(
           createTranscriptMessageUpdate({
             role: 'assistant',
@@ -2267,7 +2301,12 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           }),
         );
       }
-      if (explicitNextEffort && explicitNextEffort !== explicitPrevEffort) {
+      if (
+        this.hasConversationContent &&
+        !isRewindRebind &&
+        explicitNextEffort &&
+        explicitNextEffort !== explicitPrevEffort
+      ) {
         yield emit(
           createTranscriptMessageUpdate({
             role: 'assistant',
@@ -2839,6 +2878,22 @@ function parseInitialState(
       : emptyUsage(),
     ...(goalState ? { goalState } : {}),
     ...(goalCause ? { goalCause } : {}),
+    ...(value['hasConversationContent'] === true
+      ? { hasConversationContent: true }
+      : {}),
+    ...(typeof value['lastModelId'] === 'string' && value['lastModelId'].trim()
+      ? { lastModelId: value['lastModelId'] }
+      : {}),
+    ...(typeof value['lastReasoningEffort'] === 'string' &&
+    value['lastReasoningEffort'].trim()
+      ? { lastReasoningEffort: value['lastReasoningEffort'] }
+      : {}),
+    ...(value['hasRecordedSessionModel'] === true
+      ? { hasRecordedSessionModel: true }
+      : {}),
+    ...(value['rewindRebindActive'] === true
+      ? { rewindRebindActive: true }
+      : {}),
   };
 }
 

@@ -30,15 +30,26 @@ export function hasModelSwitchSinceLastTurn(
     const block = blocks[index];
     if (!block) continue;
     if (
-      (block.kind === 'status' &&
-        (block.source === 'model_switch_summary' ||
-          block.source === 'model_change' ||
-          block.text?.startsWith('Model switched: ') === true)) ||
-      (block.kind === 'assistant' && block.meta?.['source'] === 'model_change')
+      block.kind === 'status' &&
+      (block.source === 'model_switch_summary' ||
+        block.source === 'model_change' ||
+        block.text?.startsWith('Model switched: ') === true)
     ) {
       return true;
     }
-    if (block.kind === 'user' || block.kind === 'assistant') {
+    if (block.kind === 'assistant') {
+      const meta = block.meta;
+      if (meta?.['source'] === 'model_change') return true;
+      if (
+        meta?.['qwenDiscreteMessage'] === true ||
+        meta?.['source'] === 'reasoning_effort_change' ||
+        meta?.['source'] === 'chat_compression'
+      ) {
+        continue;
+      }
+      return false;
+    }
+    if (block.kind === 'user') {
       return false;
     }
   }

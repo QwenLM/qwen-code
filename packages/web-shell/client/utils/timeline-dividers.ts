@@ -105,7 +105,7 @@ export function formatCompactCompressionTokens(
   isEstimated: boolean,
 ): string {
   const prefix = isEstimated ? '~' : '';
-  if (count >= 1_000_000) {
+  if (count >= 999_500) {
     return `${prefix}${Number((count / 1_000_000).toFixed(1))}M`;
   }
   if (count >= 10_000) {

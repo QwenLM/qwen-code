@@ -131,6 +131,11 @@ function parseTranscriptReplayState(
   cumulativeUsage: CumulativeUsage;
   goalState?: GoalSnapshotV2;
   goalCause?: GoalStateCause;
+  hasConversationContent?: boolean;
+  lastModelId?: string;
+  lastReasoningEffort?: string;
+  hasRecordedSessionModel?: boolean;
+  rewindRebindActive?: boolean;
 } {
   if (!isObjectRecord(replay)) {
     return {
@@ -197,6 +202,23 @@ function parseTranscriptReplayState(
     cumulativeUsage,
     ...(goalState ? { goalState } : {}),
     ...(goalCause ? { goalCause } : {}),
+    ...(replay['hasConversationContent'] === true
+      ? { hasConversationContent: true }
+      : {}),
+    ...(typeof replay['lastModelId'] === 'string' &&
+    replay['lastModelId'].trim()
+      ? { lastModelId: replay['lastModelId'] }
+      : {}),
+    ...(typeof replay['lastReasoningEffort'] === 'string' &&
+    replay['lastReasoningEffort'].trim()
+      ? { lastReasoningEffort: replay['lastReasoningEffort'] }
+      : {}),
+    ...(replay['hasRecordedSessionModel'] === true
+      ? { hasRecordedSessionModel: true }
+      : {}),
+    ...(replay['rewindRebindActive'] === true
+      ? { rewindRebindActive: true }
+      : {}),
   };
 }
 
@@ -585,6 +607,15 @@ export async function replayTranscriptRecordPage({
       includeTiming: true,
       ...(state.goalState ? { goalState: state.goalState } : {}),
       ...(state.goalCause ? { goalCause: state.goalCause } : {}),
+      ...(state.hasConversationContent ? { hasConversationContent: true } : {}),
+      ...(state.lastModelId ? { lastModelId: state.lastModelId } : {}),
+      ...(state.lastReasoningEffort
+        ? { lastReasoningEffort: state.lastReasoningEffort }
+        : {}),
+      ...(state.hasRecordedSessionModel
+        ? { hasRecordedSessionModel: true }
+        : {}),
+      ...(state.rewindRebindActive ? { rewindRebindActive: true } : {}),
     });
     replayState = replayPageState.replay;
   } catch (error) {

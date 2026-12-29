@@ -162,6 +162,74 @@ describe('TranscriptReplayMachine — timeline dividers', () => {
     });
   });
 
+  it('replays a model switch effort transition and ignores the later no-op effort record', () => {
+    const machine = createTranscriptReplayMachine();
+    const turn = {
+      uuid: 'u1',
+      type: 'user',
+      timestamp: '2026-12-28T00:00:01Z',
+      message: { role: 'user', parts: [{ text: 'turn 1' }] },
+    };
+    const reply = {
+      uuid: 'a1',
+      type: 'assistant',
+      timestamp: '2026-12-28T00:00:02Z',
+      model: 'model-a',
+      message: { role: 'model', parts: [{ text: 'reply 1' }] },
+    };
+    const emissions = [
+      ...machine.project({ ...BASE, ...turn } as never),
+      ...machine.project({ ...BASE, ...reply } as never),
+      ...machine.project({
+        ...BASE,
+        uuid: 'sm-switch',
+        type: 'system',
+        subtype: 'session_model',
+        timestamp: '2026-12-28T00:00:03Z',
+        systemPayload: {
+          modelId: 'model-b',
+          authType: 'openai',
+          previousModelId: 'model-a',
+          previousReasoningEffort: 'max',
+          nextReasoningEffort: 'low',
+        },
+      }),
+      ...machine.project({
+        ...BASE,
+        uuid: 'sm-noop',
+        type: 'system',
+        subtype: 'session_model',
+        timestamp: '2026-12-28T00:00:04Z',
+        systemPayload: {
+          modelId: 'model-b',
+          authType: 'openai',
+          reasoningEffort: 'low',
+        },
+      }),
+    ];
+    const dividers = emissions
+      .map((emission) => ({
+        id: emission.sourceRecordId,
+        meta: (emission.update as { _meta?: Record<string, unknown> })._meta,
+      }))
+      .filter(
+        (entry) =>
+          entry.meta?.['source'] === 'model_change' ||
+          entry.meta?.['source'] === 'reasoning_effort_change',
+      );
+
+    expect(dividers).toHaveLength(2);
+    expect(dividers[0]!.id).toBe('sm-switch');
+    expect(dividers[0]!.meta?.['source']).toBe('model_change');
+    expect(dividers[1]!.id).toBe('sm-switch');
+    expect(dividers[1]!.meta?.['source']).toBe('reasoning_effort_change');
+    expect(dividers[1]!.meta?.['reasoningEffortChange']).toEqual({
+      previous: 'max',
+      next: 'low',
+    });
+    expect(dividers.some((entry) => entry.id === 'sm-noop')).toBe(false);
+  });
+
   it('does not resurrect a divider when a rewind re-appends a changed binding', () => {
     const dividerIds = (records: Array<Record<string, unknown>>) => {
       const machine = createTranscriptReplayMachine();

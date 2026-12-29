@@ -343,6 +343,12 @@ describe('daemon session effort', () => {
     expect(session.getSessionReasoningSelection()).toBeUndefined();
     expect(live.reasoning).toEqual({ effort: 'low' });
     expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith(
+      expect.objectContaining({
+        previousReasoningEffort: 'max',
+        nextReasoningEffort: 'low',
+      }),
+    );
+    expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith(
       expect.not.objectContaining({ reasoningEffort: 'max' }),
     );
   });

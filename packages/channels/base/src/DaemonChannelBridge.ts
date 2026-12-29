@@ -1263,6 +1263,8 @@ export class DaemonChannelBridge
             }
           } else if (meta['source'] === 'vision_bridge_notice' && text) {
             this.emit('textChunk', sessionId, text);
+          } else if (meta['source'] === 'chat_compression' && text) {
+            this.emit('textChunk', sessionId, text);
           }
           break;
         }

@@ -157,4 +157,36 @@ describe('useMessagesFromBlocks — timeline dividers', () => {
       data: { previous: 'medium', next: 'high' },
     });
   });
+
+  it('inserts a pending divider ahead of messages sent during the switch', () => {
+    hoisted.connection = {
+      status: 'connected',
+      sessionId: 'sess-1',
+      pendingTimelineChange: {
+        kind: 'model',
+        sessionId: 'sess-1',
+        token: 2,
+        startedAt: 2,
+        previousModelId: 'qwen-route:openai:a',
+        modelId: 'qwen-route:openai:b',
+      },
+    };
+    const secondUser: DaemonTranscriptBlock = {
+      id: 'u2',
+      kind: 'user',
+      text: 'sent during switch',
+      streaming: false,
+      clientReceivedAt: 3,
+      createdAt: 3,
+      updatedAt: 3,
+    };
+
+    const messages = runHook([userTurn, secondUser]);
+    expect(messages.map((m) => m.id)).toEqual([
+      'u1',
+      'pending-timeline-model:2',
+      'u2',
+    ]);
+    expect(messages[messages.length - 1]?.role).toBe('user');
+  });
 });

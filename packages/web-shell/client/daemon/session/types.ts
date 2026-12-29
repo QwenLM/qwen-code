@@ -129,6 +129,7 @@ export type DaemonPendingTimelineChange =
       readonly kind: 'model';
       readonly sessionId: string;
       readonly token: number;
+      readonly startedAt?: number;
       readonly previousModelId?: string;
       readonly previousModelLabel?: string;
       readonly modelId: string;
@@ -138,6 +139,7 @@ export type DaemonPendingTimelineChange =
       readonly kind: 'reasoning_effort';
       readonly sessionId: string;
       readonly token: number;
+      readonly startedAt?: number;
       readonly previous?: string;
       readonly next: string;
     };

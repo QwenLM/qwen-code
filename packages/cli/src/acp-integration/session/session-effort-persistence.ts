@@ -102,6 +102,13 @@ export class SessionEffortPersistence {
       : undefined;
   }
 
+  get effectiveEffort(): SessionModelRecordPayload['previousReasoningEffort'] {
+    if (this.recorded !== undefined) return this.recorded;
+    const reasoning = this.config.getContentGeneratorConfig?.()?.reasoning;
+    if (reasoning === false) return REASONING_EFFORT_NONE;
+    return reasoning?.effort;
+  }
+
   resolvePolicy(options: {
     generation: ContentGeneratorConfig | undefined;
     modelReasoning: ModelReasoningConfiguration | undefined;
@@ -256,9 +263,13 @@ export class SessionEffortPersistence {
     if (!this.records) return {};
     const previousRoute = getSessionModelRouteIdentity(this.config);
     const previousModelId = this.config.getModel()?.trim() || undefined;
+    const previousReasoningEffort = this.effectiveEffort;
     return {
       recordModelChange: () =>
-        this.recordModelChange(previousRoute, { previousModelId }),
+        this.recordModelChange(previousRoute, {
+          previousModelId,
+          previousReasoningEffort,
+        }),
     };
   }
 
@@ -309,8 +320,11 @@ export class SessionEffortPersistence {
       forceReconcile?: boolean;
       recordOnlyOnRouteChange?: boolean;
       previousModelId?: string;
+      previousReasoningEffort?: SessionModelRecordPayload['previousReasoningEffort'];
     } = {},
   ): Promise<void> {
+    const previousReasoningEffort =
+      options.previousReasoningEffort ?? this.effectiveEffort;
     const routeChanged =
       previousRoute !== undefined &&
       previousRoute !== getSessionModelRouteIdentity(this.config);
@@ -328,11 +342,19 @@ export class SessionEffortPersistence {
       routeChanged ||
       this.recorded !== recordedBefore
     ) {
-      await this.recordCurrentModel(
-        options.previousModelId
+      const nextReasoningEffort = this.effectiveEffort;
+      const effortChanged =
+        previousReasoningEffort !== undefined &&
+        nextReasoningEffort !== undefined &&
+        previousReasoningEffort !== nextReasoningEffort;
+      await this.recordCurrentModel({
+        ...(options.previousModelId
           ? { previousModelId: options.previousModelId }
-          : undefined,
-      );
+          : {}),
+        ...(effortChanged
+          ? { previousReasoningEffort, nextReasoningEffort }
+          : {}),
+      });
     }
   }
 }

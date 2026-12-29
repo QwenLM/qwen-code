@@ -7509,6 +7509,7 @@ export function createSessionControlPlane(
     opts?: { reconciled?: boolean },
   ): void => {
     const previousModelId = entry.currentModelId;
+    if (previousModelId === modelId && !subscriptionSignedOut) return;
     entry.currentModelId = modelId;
     entry.modelPublishGeneration++;
     // `EventBus.publish` never throws (a closed bus is a return-undefined

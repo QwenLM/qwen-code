@@ -87,6 +87,7 @@ export function buildPendingModelTimelineChange(
     kind: 'model',
     sessionId,
     token,
+    startedAt: Date.now(),
     previousModelId: initialModel,
     ...(previousModelLabel ? { previousModelLabel } : {}),
     modelId,
@@ -115,6 +116,7 @@ export function buildPendingEffortTimelineChange(
     kind: 'reasoning_effort',
     sessionId,
     token,
+    startedAt: Date.now(),
     ...(prevEffort ? { previous: prevEffort } : {}),
     next: nextEffort,
   };

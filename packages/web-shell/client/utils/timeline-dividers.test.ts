@@ -22,6 +22,9 @@ describe('formatCompactCompressionTokens', () => {
     expect(formatCompactCompressionTokens(32_000, false)).toBe('32k');
     expect(formatCompactCompressionTokens(99_799, true)).toBe('~100k');
     expect(formatCompactCompressionTokens(1_500_000, false)).toBe('1.5M');
+    expect(formatCompactCompressionTokens(999_950, false)).toBe('1M');
+    expect(formatCompactCompressionTokens(999_950, true)).toBe('~1M');
+    expect(formatCompactCompressionTokens(999_499, false)).toBe('999k');
   });
 });
 
