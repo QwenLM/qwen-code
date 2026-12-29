@@ -7,7 +7,7 @@
 import { useEffect, useState } from 'react';
 import { Box, Text } from 'ink';
 import { execFile } from 'node:child_process';
-import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core';
+import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import { Colors } from '../colors.js';
 import {
   RadioButtonSelect,

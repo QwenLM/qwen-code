@@ -40,8 +40,12 @@ import {
 import { ToolErrorType } from '../tools/tool-error.js';
 import type { Config } from '../config/config.js';
 import type { AgentLoopContext } from '../config/agent-loop-context.js';
-import type { Message } from '../protocol/transcript/message.js';
-import { findSkillBodyInHistory } from './skillBodyInHistory.js';
+import type { Message, UserMessage } from '../protocol/transcript/message.js';
+import type { DirectSkillActivation } from './skillActivationTelemetry.js';
+import {
+  findSkillBodyInHistory,
+  formatSkillReinvocationReference,
+} from './skillBodyInHistory.js';
 import type { SkillDefinition } from '@qwen-code/resource';
 import { isWorkflowSkill } from '../workflows/workflow-skills.js';
 import { POWERSHELL_TOOL_NAME, SHELL_TOOL_NAME } from '../tools/tool-names.js';
@@ -56,6 +60,7 @@ import {
   type SkillActivationContext,
 } from './skillActivationState.js';
 import { HookEventName } from '../hooks/types.js';
+import { buildScopedSkillReminder } from './scopedSkillReminder.js';
 
 // ============================================================================
 // Public types
@@ -72,6 +77,8 @@ export interface InlineSkillActivationResult {
   userMessageContent: string;
   /** Instructions or a re-invocation reminder, without invocation metadata. */
   skillBodyContent: string;
+  /** Separate model-visible guidance about directory-qualified variants. */
+  scopedVariantReminder?: string;
   /** Short success text the LLM sees as the tool result. */
   llmContent: string;
   /** Detailed display text shown in the UI. */
@@ -80,6 +87,8 @@ export interface InlineSkillActivationResult {
   skillOverrides?: { model?: string; effort?: string };
   /** Mark the injected user message as meta (model-visible, UI-hidden). */
   isMeta?: boolean;
+  /** Skill identity for the injected body message; omitted when elided to a short reference. */
+  invokedSkill?: UserMessage['invokedSkill'];
 }
 
 export interface InlineSkillActivationError {
@@ -100,7 +109,11 @@ export interface InlineSkillActivationOptions {
   beforeShellCommand?: () => void;
   onPrepare?: () => void;
   /** History owned by the caller; defaults to the main session. */
-  context?: Pick<AgentLoopContext, 'agentId' | 'getConversationMessages'>;
+  context?: Pick<
+    AgentLoopContext,
+    'agentId' | 'getConversationMessages' | 'spawnedBySkill'
+  >;
+  signal?: AbortSignal;
   toolNames?: readonly string[];
   /** Current caller depth; exact forks may retain Agent schemas at the cap. */
   agentDepth?: number;
@@ -238,6 +251,7 @@ export async function prepareSkillBody(
     const context = {
       skillDir,
       sessionId: config.getSessionId?.() ?? '',
+      getProjectTempDir: () => config.storage.getProjectTempDir(),
       toolNames: canSpawnSubagentAtDepth(options?.agentDepth ?? 0)
         ? toolNames
         : toolNames.filter((name) => name !== AGENT_TOOL_NAME),
@@ -298,15 +312,9 @@ function elideUnchangedSkillBody(
   }
 
   const copy = findSkillBodyInHistory(messages, content);
-  if (copy === 'body') {
-    return `Skill /${skillName} is already loaded above; instructions unchanged. Follow those instructions for this invocation.${args ? ` Arguments: ${args}` : ''}`;
-  }
-  if (copy === 'attachment') {
-    // Compact reminders describe historical invocations and explicitly forbid
-    // repeating setup. Make the new invocation unambiguous when reusing one.
-    return `Skill /${skillName} was loaded earlier (see the invoked-skills reminder above); this is a new invocation. Follow those instructions now, including any setup steps.${args ? ` Arguments: ${args}` : ''}`;
-  }
-  return content;
+  return copy
+    ? formatSkillReinvocationReference(skillName, copy, args)
+    : content;
 }
 
 /**
@@ -532,6 +540,25 @@ export async function activateInlineSkill(
     previousContent,
   );
   const dedupHit = injectedContent !== skillBodyContent;
+  // Body deduplication must not elide this note: another invocation may have
+  // discovered new variants. Slash invocations and Skill calls share it.
+  const scopedVariantReminder = await buildScopedSkillReminder(config, skill, {
+    toolNames:
+      options?.toolNames ??
+      (
+        (await config.getToolRegistry?.()?.getSchema?.(config.getModel?.())) ?? []
+      ).map((tool) => tool.name),
+    isMainSession:
+      options?.activationContext?.isMainSession ?? !options?.context?.agentId,
+    spawnedBySkill: options?.context?.spawnedBySkill,
+    signal: options?.signal,
+  });
+  const invokedSkill: UserMessage['invokedSkill'] = dedupHit
+    ? undefined
+    : {
+        name: skill.name,
+        ...(skill.location ? { path: skill.location } : {}),
+      };
   const userMessageContent = `${metadataContent}\n\n${injectedContent}`;
   const savedChars = dedupHit
     ? Array.from(skillBodyContent).length - Array.from(injectedContent).length
@@ -548,10 +575,35 @@ export async function activateInlineSkill(
       metadataContent,
       userMessageContent,
       skillBodyContent: injectedContent,
+      scopedVariantReminder,
       llmContent: `Launching skill: ${skillName}`,
       returnDisplay: returnDisplayParts.join(''),
       skillOverrides,
       isMeta: true,
+      ...(invokedSkill ? { invokedSkill } : {}),
     },
+  };
+}
+
+/**
+ * Derives `UserMessage.invokedSkill` for a direct slash-command Skill body,
+ * omitting it when body deduplication elided the prompt to a short reference.
+ */
+export function resolveInvokedSkillFromActivation(
+  config: Pick<Config, 'getSkillManager'>,
+  activation: DirectSkillActivation | undefined,
+): UserMessage['invokedSkill'] {
+  if (
+    !activation ||
+    activation.bodyDedupHit === true
+  ) {
+    return undefined;
+  }
+  const path = config
+    .getSkillManager?.()
+    ?.getSkill?.(activation.skillName)?.location;
+  return {
+    name: activation.skillName,
+    ...(path ? { path } : {}),
   };
 }

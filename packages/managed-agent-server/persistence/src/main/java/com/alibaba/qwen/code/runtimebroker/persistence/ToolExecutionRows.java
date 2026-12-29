@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.runtimebroker.persistence;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONReader;
 import com.alibaba.fastjson2.JSONWriter;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 
@@ -89,11 +90,18 @@ final class ToolExecutionRows {
 
     static void insertExecution(Connection connection,
             ToolExecutionRecord record) throws SQLException {
+        insertExecution(connection, record, null);
+    }
+
+    static void insertExecution(Connection connection,
+            ToolExecutionRecord record, TraceContext trace) throws SQLException {
         String sql = "INSERT INTO ma_tool_execution (" + EXECUTION_COLUMNS
-                + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                + "?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                + ", traceparent, tracestate) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                + "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             setExecution(statement, record);
+            statement.setString(25, trace == null ? null : trace.traceparent());
+            statement.setString(26, trace == null ? null : trace.tracestate());
             statement.executeUpdate();
         }
     }

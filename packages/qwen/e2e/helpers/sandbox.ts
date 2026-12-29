@@ -58,6 +58,8 @@ export async function createSandbox(): Promise<Sandbox> {
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig'),
     NO_COLOR: '1',
+    // Telemetry ignores the black-hole proxy, so no test may report by default.
+    QWEN_TELEMETRY_DISABLED: '1',
   };
   for (const name of INHERITED_ENV) {
     const value = process.env[name];

@@ -26,6 +26,7 @@ export function captureManagedContext(input: {
   turnId: string;
   contextWindowSize?: number;
   autoCompactThreshold?: number;
+  autoCompactTokenLimit?: number;
   mcpToolNames: ReadonlySet<string>;
   origins: ReadonlyArray<{
     category: 'instructionFiles' | 'memoryFiles' | 'skills' | 'startupContext';
@@ -165,6 +166,7 @@ export function captureManagedContext(input: {
     const { warn, auto, hard } = computeThresholds(
       contextWindowSize,
       input.autoCompactThreshold,
+      input.autoCompactTokenLimit,
     );
     result.thresholds = {
       warn: warn / contextWindowSize,

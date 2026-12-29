@@ -4,9 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export {
-  FatalError,
-  Storage,
-  atomicWriteFile,
-  getGitRepoName,
-} from '@qwen-code/qwen-code-core';
+export { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+export { FatalError } from '@qwen-code/qwen-code-core/utils/errors.js';
+export { getGitRepoName } from '@qwen-code/qwen-code-core/utils/gitUtils.js';

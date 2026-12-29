@@ -4,9 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useId, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { FolderOpenIcon } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { isMobilePlatform } from '../utils/platform';
 import { useManagedLocalFilesBridge } from '../local-files/useManagedLocalFilesBridge';
 import type { ManagedFetch } from '../local-files/managed-client-files-bridge';
 import type { ManagedAgentProvider } from './managed/managed-agent-provider';
@@ -46,6 +47,7 @@ export function ManagedLocalFilesControl({
   // Own the toast dispatch scope so the notice lands in this shell even when
   // focus sits elsewhere (or nowhere) in the host document.
   const toastScope = useWebShellPortalRoot();
+  const mobile = useMemo(() => isMobilePlatform(), []);
 
   const transport = provider.clientFiles?.transport();
   const unavailableFetch = (async () =>
@@ -59,7 +61,7 @@ export function ManagedLocalFilesControl({
   if (!transport) return null;
 
   const dotClass = getLocalFilesDotClass(status);
-  const stateDescription = getLocalFilesTooltip(status, t);
+  const stateDescription = getLocalFilesTooltip(status, t, mobile);
 
   const control = (
     <Popover open={open} onOpenChange={setOpen}>
@@ -93,6 +95,7 @@ export function ManagedLocalFilesControl({
       >
         <LocalFilesPanel
           status={status}
+          mobile={mobile}
           onConnect={() => void connect()}
           onDisconnect={disconnect}
           onOpenInNewTab={() => {

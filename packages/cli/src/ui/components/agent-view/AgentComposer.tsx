@@ -116,7 +116,7 @@ export function getAgentContextWindowSize(
   // A declared window of 0 would divide the usage by zero.
   return declared !== undefined && declared > 0
     ? declared
-    : tokenLimit(agentModel, 'input');
+    : tokenLimit(agentModel, 'input', { baseUrl: route?.baseUrl });
 }
 
 // ─── Component ──────────────────────────────────────────────
@@ -320,7 +320,7 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
       const trimmed = text.trim();
       if (!trimmed || !interactiveAgent) return;
       if (streamingState === StreamingState.Idle) {
-        interactiveAgent.enqueueMessage(trimmed);
+        interactiveAgent.enqueueMessage(trimmed, 'user');
       } else {
         appendToAgentMessageQueue(agentId, trimmed);
       }

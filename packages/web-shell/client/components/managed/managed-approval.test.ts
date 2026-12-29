@@ -383,4 +383,27 @@ describe('Managed approval presentation', () => {
       content: 'turn-2',
     });
   });
+
+  it('matches a trimmed item-keyed tool id against a padded action call id', () => {
+    const messages = [
+      {
+        id: 'managed:s1:turn-2:1',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'turn-2:item_tool_1',
+            toolCallId: 'call-1',
+            toolName: 'write_file',
+            status: 'pending',
+          },
+        ],
+      },
+    ] as Message[];
+    expect(
+      findManagedApprovalTool(messages, {
+        ...action,
+        functionCallId: '  call-1  ',
+      })?.callId,
+    ).toBe('turn-2:item_tool_1');
+  });
 });

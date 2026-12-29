@@ -1,0 +1,367 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { renderHook } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type {
+  DaemonGitHubPullRequest,
+  DaemonGitHubPullRequestsResult,
+} from '@qwen-code/sdk/daemon';
+import { I18nProvider } from '../../i18n';
+import { cleanupReact } from '../../test/reactHarness';
+import {
+  BindSessionPrDialog,
+  useSessionPrBindController,
+} from './BindSessionPrDialogContent';
+import { GitHubPrsContent } from './GitHubPrsDialogContent';
+import { useWorkspacePrSessionLinks } from './github-prs-session-links-daemon';
+
+const daemonMocks = vi.hoisted(() => ({
+  useWorkspace: vi.fn(),
+}));
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useWorkspace: daemonMocks.useWorkspace,
+}));
+
+if (!globalThis.PointerEvent) {
+  globalThis.PointerEvent = MouseEvent as typeof PointerEvent;
+}
+if (!Element.prototype.hasPointerCapture) {
+  Element.prototype.hasPointerCapture = () => false;
+}
+if (!Element.prototype.setPointerCapture) {
+  Element.prototype.setPointerCapture = () => {};
+}
+if (!Element.prototype.releasePointerCapture) {
+  Element.prototype.releasePointerCapture = () => {};
+}
+if (!Element.prototype.scrollIntoView) {
+  Element.prototype.scrollIntoView = () => {};
+}
+
+const samplePr: DaemonGitHubPullRequest = {
+  number: 77,
+  url: 'https://github.com/org/repo/pull/77',
+  title: 'Shared GitHub PR support',
+  state: 'open',
+  isDraft: false,
+  headRefName: 'feat/shared-pr',
+  baseRefName: 'main',
+  createdAt: Date.parse('2026-12-20T00:00:00Z'),
+  updatedAt: Date.parse('2026-12-20T01:00:00Z'),
+  author: 'alice',
+};
+
+describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
+  let root: Root | undefined;
+
+  afterEach(() => {
+    act(() => root?.unmount());
+    root = undefined;
+    cleanupReact();
+  });
+
+  it('hides daemon row actions and panel button in read-only mode and opens multi-session picker', async () => {
+    const onOpenSession = vi.fn();
+    const listPullRequests = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: 'ws-1',
+      available: true,
+      pullRequests: [samplePr],
+      truncated: false,
+      fetchedAt: Date.now(),
+      limit: 30,
+    } satisfies DaemonGitHubPullRequestsResult);
+    const listPullRequestFiles = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: 'ws-1',
+      number: 77,
+      files: [{ path: 'README.md', additions: 1, deletions: 0 }],
+      totalFiles: 1,
+      truncated: false,
+      fetchedAt: Date.now(),
+    });
+    const linked = new Map([
+      [
+        'https://github.com/org/repo/pull/77',
+        [
+          { sessionId: 'sess-alpha', label: 'Alpha task' },
+          { sessionId: 'sess-beta', label: 'Beta task' },
+        ],
+      ],
+    ]);
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <GitHubPrsContent
+            workspaceCwd="ws-1"
+            onOpenSession={onOpenSession}
+            adapter={{
+              listPullRequests,
+              listPullRequestFiles,
+              readOnly: true,
+              linkedSessionsByPrUrl: linked,
+            }}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Multi-session badge opens picker and jumps to Beta task.
+    const pickerTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="github-pr-linked-session-77"]',
+    );
+    expect(pickerTrigger).not.toBeNull();
+    await act(async () => {
+      pickerTrigger!.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+    });
+    const betaBtn = Array.from(
+      document.querySelectorAll('[role="menuitem"]'),
+    ).find((el) => el.textContent?.includes('Beta task'));
+    expect(betaBtn).not.toBeUndefined();
+    await act(async () => {
+      (betaBtn as HTMLElement).click();
+    });
+    expect(onOpenSession).toHaveBeenCalledWith('sess-beta');
+
+    // Opening PR detail suppresses panel-open and daemon decision console in read-only mode.
+    const prRow = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Shared GitHub PR support'),
+    );
+    expect(prRow).not.toBeUndefined();
+    await act(async () => {
+      prRow!.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector('[data-testid="pr-detail-open-in-panel"]'),
+    ).toBeNull();
+    expect(listPullRequestFiles).toHaveBeenCalledWith(77, undefined);
+  });
+
+  it('resolves bare #42 via adapter.resolvePullRequest without calling listPullRequests', async () => {
+    const onSubmit = vi.fn();
+    const resolvePullRequest = vi.fn().mockResolvedValue({
+      status: 'pr',
+      number: 42,
+      url: 'https://github.com/org/repo/pull/42',
+      state: 'open',
+    });
+    const listPullRequests = vi.fn();
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <BindSessionPrDialog
+            workspaceCwd="ws-1"
+            busy={false}
+            onSubmit={onSubmit}
+            onClose={vi.fn()}
+            adapter={{ resolvePullRequest, listPullRequests }}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const input = document.body.querySelector<HTMLInputElement>('input');
+    expect(input).not.toBeNull();
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set;
+    await act(async () => {
+      setter?.call(input, '#42');
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const form = document.body.querySelector('form')!;
+    await act(async () => {
+      form.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+    });
+
+    expect(resolvePullRequest).toHaveBeenCalledWith('42');
+    expect(listPullRequests).not.toHaveBeenCalled();
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        number: 42,
+        url: 'https://github.com/org/repo/pull/42',
+        state: 'open',
+      }),
+    );
+  });
+
+  it('does not misreport a successful bind as failed when onSuccessRefresh rejects', async () => {
+    const onSuccessRefresh = vi
+      .fn()
+      .mockRejectedValue(new Error('transient refresh outage'));
+    const onErrorRefresh = vi.fn();
+    const updateSessionMetadata = vi.fn().mockResolvedValue({
+      prs: [
+        {
+          number: 77,
+          url: 'https://github.com/org/repo/pull/77',
+          state: 'open',
+        },
+      ],
+    });
+    const { result } = renderHook(() =>
+      useSessionPrBindController({
+        client: {
+          workspaceByCwd: () => ({ updateSessionMetadata }),
+        } as unknown as Parameters<
+          typeof useSessionPrBindController
+        >[0]['client'],
+        actions: undefined,
+        getWorkspaceCwd: (target) => target.workspaceCwd,
+        isCurrentSession: () => false,
+        onSuccessRefresh,
+        onErrorRefresh,
+        t: (key) => key,
+      }),
+    );
+
+    act(() => {
+      result.current.open({
+        sessionId: 'sess-1',
+        workspaceCwd: '/repo',
+        prs: [],
+      });
+    });
+    await act(async () => {
+      await result.current.submitBind({
+        number: 77,
+        url: 'https://github.com/org/repo/pull/77',
+        state: 'open',
+      });
+    });
+
+    expect(updateSessionMetadata).toHaveBeenCalledOnce();
+    expect(onSuccessRefresh).toHaveBeenCalledWith('/repo');
+    expect(onErrorRefresh).not.toHaveBeenCalled();
+    expect(result.current.error).toBeUndefined();
+    expect(result.current.candidate).toBeNull();
+  });
+
+  it('contains a synchronous throw from onSuccessRefresh after a successful bind', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const onSuccessRefresh = vi.fn(() => {
+        throw new Error('sync refresh outage');
+      });
+      const onErrorRefresh = vi.fn();
+      const updateSessionMetadata = vi.fn().mockResolvedValue({
+        prs: [
+          {
+            number: 77,
+            url: 'https://github.com/org/repo/pull/77',
+            state: 'open',
+          },
+        ],
+      });
+      const { result } = renderHook(() =>
+        useSessionPrBindController({
+          client: {
+            workspaceByCwd: () => ({ updateSessionMetadata }),
+          } as unknown as Parameters<
+            typeof useSessionPrBindController
+          >[0]['client'],
+          actions: undefined,
+          getWorkspaceCwd: (target) => target.workspaceCwd,
+          isCurrentSession: () => false,
+          onSuccessRefresh,
+          onErrorRefresh,
+          t: (key) => key,
+        }),
+      );
+
+      act(() => {
+        result.current.open({
+          sessionId: 'sess-1',
+          workspaceCwd: '/repo',
+          prs: [],
+        });
+      });
+      await act(async () => {
+        result.current.submitBind({
+          number: 77,
+          url: 'https://github.com/org/repo/pull/77',
+          state: 'open',
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(updateSessionMetadata).toHaveBeenCalledOnce();
+      expect(onSuccessRefresh).toHaveBeenCalledWith('/repo');
+      expect(onErrorRefresh).not.toHaveBeenCalled();
+      expect(unhandled).toEqual([]);
+      expect(result.current.error).toBeUndefined();
+      expect(result.current.candidate).toBeNull();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('useWorkspacePrSessionLinks optimistically records and deduplicates bound sessions', async () => {
+    daemonMocks.useWorkspace.mockReturnValue({
+      client: {
+        workspaceByCwd: () => ({
+          listWorkspaceSessions: vi
+            .fn()
+            .mockResolvedValue([
+              { sessionId: 'sess-1', displayName: 'Primary task', prs: [] },
+            ]),
+        }),
+      },
+      actions: {
+        listPrLinks: vi.fn().mockResolvedValue({ links: [] }),
+      },
+    });
+
+    const { result } = renderHook(() => useWorkspacePrSessionLinks('/repo'));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    act(() => {
+      result.current.recordBoundSession(
+        'https://github.com/org/repo/pull/77',
+        'sess-1',
+      );
+      result.current.recordBoundSession(
+        'https://GitHub.com/org/repo/pull/77/',
+        'sess-1',
+      );
+    });
+
+    expect(result.current.linksByPrUrl.size).toBe(1);
+    expect(
+      result.current.linksByPrUrl.get('https://github.com/org/repo/pull/77'),
+    ).toEqual([{ sessionId: 'sess-1', label: 'Primary task' }]);
+  });
+});

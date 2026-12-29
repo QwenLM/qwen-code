@@ -2,8 +2,9 @@
   --background: #0d0d0d;
   --foreground: #fafafa;
   --muted: #161616;
-  --muted-foreground: #808598;
+  --muted-foreground: #99a0b4;
   --secondary: #1e1e1e;
+  --secondary-foreground: #bcc0ca;
   --border: #2a2a2a;
   --agent-blue-500: #6785ff;
   /* Chart series colors — mirror App.module.css .themeDark. DialogShell portals
@@ -20,21 +21,30 @@
     -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
   --radius: 6px;
   --dialog-overlay: rgba(0, 0, 0, 0.62);
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
 }
 
 .themeLight {
-  --background: #ffffff;
-  --foreground: #0a0a0b;
-  --muted: #f3f3f5;
-  --muted-foreground: #a3a3a5;
-  --secondary: #f3f3f5;
-  --border: #e3e4e6;
+  --background: #f8f9fb;
+  --foreground: #24272e;
+  /* Mirror App.module.css .themeLight so dialog-embedded tool cards step
+     against their nested code block the same way transcript cards do. */
+  --tool-card-bg: var(--card);
+  --muted: #eef1f5;
+  --muted-foreground: #595e69;
+  --secondary: #eef1f5;
+  --secondary-foreground: #505765;
+  --border: #e0e4ea;
   --agent-blue-500: #0033ff;
   /* Chart series colors — mirror App.module.css .themeLight (see .themeDark). */
   --agent-blue-400: #335cff;
   --primary: #151517;
   --success-color: #1f7a3a;
-  --warning-color: #9a6a00;
+  --warning-color: #8a5a00;
   --error-color: #c0362c;
   --font-mono:
     'SF Mono', 'Fira Code', 'JetBrains Mono', 'Cascadia Code', monospace;
@@ -42,6 +52,43 @@
     -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
   --radius: 6px;
   --dialog-overlay: rgba(10, 10, 11, 0.32);
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
+}
+
+/* Keep legacy unscoped and default dialog colors. A customized shell
+   already copies the owning instance's palette to its portal root. */
+:global([data-web-shell-custom-colors]) :is(.themeLight, .themeDark) {
+  --background: inherit;
+  --foreground: inherit;
+  --muted: inherit;
+  --muted-foreground: inherit;
+  --secondary: inherit;
+  --secondary-foreground: inherit;
+  --border: inherit;
+  --tool-card-bg: inherit;
+  --agent-blue-500: inherit;
+}
+
+.themeDark :global([data-slot='dialog-title']),
+.themeLight :global([data-slot='dialog-title']) {
+  font-size: var(
+    --web-shell-text-lg,
+    calc(16px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+}
+
+.themeDark :global([data-slot='dialog-description']),
+.themeLight :global([data-slot='dialog-description']) {
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
 }
 
 /* The inset reserves the software keyboard, which on iOS overlays the

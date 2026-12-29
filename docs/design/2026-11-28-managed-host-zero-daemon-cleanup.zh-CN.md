@@ -104,8 +104,11 @@ daemon 值导入边：
     `McpStatusMessage` 与 `TasksStatusMessage`。
   - `SystemMessage.tsx`：改读 `useDaemonStatusCards()`，不再导入
     `McpStatusMessage` 或 `TasksStatusMessage`。
-  - 由 `App.tsx`、`ChatPane.tsx` 与 `WebShellTranscript.tsx` 共同提供（保持无
-    头 `DaemonWorkspaceProvider` 零 UI 导入，同时保持离线导出转录兼容）。
+  - 由 `App.tsx` 与 `ChatPane.tsx`（`DAEMON_STATUS_CARD_RENDERERS`）以及
+    `WebShellTranscript.tsx`（`TRANSCRIPT_STATUS_CARD_RENDERERS`，即
+    [transcript-status-snapshots](transcript-status-snapshots.zh-CN.md) 新增
+    的无 provider 快照渲染器）提供——保持无头 `DaemonWorkspaceProvider` 零
+    UI 导入，同时保持离线导出转录兼容。
 - **共享工作区运行时上下文（−2 边）：**
   - `utils/workspace-context.ts`：中立 `WorkspaceRuntimeContext` 与
     `useOptionalWorkspaceRuntime()`，在 `DaemonWorkspaceProvider.tsx` 内直接

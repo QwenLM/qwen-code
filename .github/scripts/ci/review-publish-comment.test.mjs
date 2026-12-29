@@ -191,6 +191,7 @@ test('validates artifact identity before invoking the trusted CLI', () => {
           lintDiffPath: 'agent-diff.txt',
           ledgerPrNumber: 999,
           prevLedger: { round: 99 },
+          isolatedForkPublication: true,
         },
       }),
     );

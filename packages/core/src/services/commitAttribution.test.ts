@@ -79,8 +79,7 @@ describe('computeCharContribution', () => {
 describe('CommitAttributionService', () => {
   let service: CommitAttributionService;
   beforeEach(() => {
-    CommitAttributionService.resetInstance();
-    service = CommitAttributionService.getInstance();
+    service = new CommitAttributionService();
   });
   const attr = (p: string) => service.getFileAttribution(p);
   const restore = (over: Partial<AttributionSnapshot>) =>
@@ -98,10 +97,13 @@ describe('CommitAttributionService', () => {
     contentHash: string,
   ): FileAttribution => ({ aiContribution, aiCreated, contentHash });
 
-  it('should return the same singleton instance', () => {
-    const a = CommitAttributionService.getInstance();
-    const b = CommitAttributionService.getInstance();
-    expect(a).toBe(b);
+  it('should isolate state across separate instances', () => {
+    const a = new CommitAttributionService();
+    const b = new CommitAttributionService();
+    a.recordEdit('/project/a.ts', null, 'hello');
+    a.incrementPromptCount();
+    expect(b.getFileAttribution('/project/a.ts')).toBeUndefined();
+    expect(b.getPromptCount()).toBe(0);
   });
 
   it('should track new file creation', () => {
@@ -328,8 +330,7 @@ describe('CommitAttributionService', () => {
       expect(Object.keys(snapshot.fileStates)).toHaveLength(1);
 
       // Restore into a fresh instance
-      CommitAttributionService.resetInstance();
-      const restored = CommitAttributionService.getInstance();
+      const restored = new CommitAttributionService();
       restored.restoreFromSnapshot(snapshot);
 
       expect(restored.getPromptCount()).toBe(2);

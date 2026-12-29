@@ -48,6 +48,8 @@ import {
 import {
   drainBackgroundWorkBeforeClose,
   getTaskNotificationId,
+  hasMainShellWithinDeadline,
+  isPrintBackgroundTask,
   waitForPrintBackgroundTasks,
   hasPendingTerminalTaskNotifications,
   isNotificationBackedBackgroundTask,
@@ -484,7 +486,7 @@ describe('backgroundWindDown: 退出条件与让路规则', () => {
   });
 
   it.each(['completed', 'timed out'] as const)(
-    'gives a SendMessage wake a fresh deadline after the previous execution %s',
+    'does not kill while a parent turn runs and gives a SendMessage wake a fresh idle deadline after %s',
     async (previous) => {
       vi.useFakeTimers();
       const first = agentTask();
@@ -495,30 +497,98 @@ describe('backgroundWindDown: 退出条件与让路规则', () => {
         first.status = 'completed';
         first.notified = true;
       }
+      // Active main-session turn holds off the print wait ceiling even past 500 ms.
       await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.killExecution).not.toHaveBeenCalled();
+
+      // Main session goes idle; for 'timed out', first now reaches its 500 ms idle ceiling.
+      parentRunning = false;
+      await vi.advanceTimersByTimeAsync(600);
       const previousKills = previous === 'completed' ? [] : [[first.executionId]];
+      if (previous === 'completed') {
+        await waiting;
+        expect(h.killExecution.mock.calls).toEqual([]);
+        expect(h.notifications()).toEqual([]);
+        return;
+      }
       expect(h.killExecution.mock.calls).toEqual(previousKills);
 
+      // A follow-up turn resumes the agent via SendMessage, resetting the idle clock.
+      parentRunning = true;
       const resumed = agentTask({ id: first.id, executionId: 9010, taskId: 'resumed' });
       h.tasks[0] = resumed;
+      await vi.advanceTimersByTimeAsync(800);
+      expect(h.killExecution.mock.calls).toEqual(previousKills);
+
       parentRunning = false;
-      // First observed at 1100 ms; the new execution gets the full 500 ms.
+      // Idle starts on the next 100 ms poll; the resumed execution gets the full 500 ms idle window.
       await vi.advanceTimersByTimeAsync(599);
       expect(h.killExecution.mock.calls).toEqual(previousKills);
-      if (previous === 'completed') {
-        resumed.status = 'completed';
-        resumed.notified = true;
-      }
       await vi.advanceTimersByTimeAsync(101);
       await waiting;
-      expect(h.killExecution.mock.calls).toEqual(
-        previous === 'completed' ? [] : [[first.executionId], [resumed.executionId]],
-      );
-      expect(h.notifications().map(n => n.taskId)).toEqual(
-        previous === 'completed' ? [] : [first.taskId, resumed.taskId],
-      );
+      expect(h.killExecution.mock.calls).toEqual([[first.executionId], [resumed.executionId]]);
+      expect(h.notifications().map((n) => n.taskId)).toEqual([first.taskId, resumed.taskId]);
     },
   );
+
+  it('keeps standalone Monitor and background Agent alive across periodic wake turns until idle for waitCeilingMs', async () => {
+    vi.useFakeTimers();
+    const monitor = bashTask({
+      id: 'b-standalone-mon',
+      publicId: 'standalone-mon',
+      executionId: 9151,
+      kind: 'monitor',
+      description: 'watch dev server events',
+    });
+    const worker = agentTask({
+      id: 'a-long-worker',
+      publicId: 'long-worker',
+      taskId: 'long-worker',
+      executionId: 9152,
+      description: 'long foreground-tool subagent',
+    });
+    const h = setup({ tasks: [monitor, worker] });
+    let turnSeq = 0;
+    let parentRunning = false;
+    let closed = false;
+    const waiting = waitForPrintBackgroundTasks(
+      { ...h.params, getTurnActivitySeq: () => turnSeq },
+      1_000,
+      () => parentRunning,
+    ).then((result) => {
+      closed = true;
+      return result;
+    });
+
+    // Simulate 4 monitor event wakes every 600ms (2400ms total > 1000ms ceiling),
+    // including sub-100ms turns that start and finish between two polls.
+    for (let round = 0; round < 4; round++) {
+      await vi.advanceTimersByTimeAsync(600);
+      expect(h.killExecution).not.toHaveBeenCalled();
+      expect(closed).toBe(false);
+      // Sub-poll turn completes without overlapping a 100ms poll boundary.
+      turnSeq += 2;
+    }
+
+    // Also simulate a long 1500ms active main-session turn: must never kill mid-turn.
+    parentRunning = true;
+    turnSeq += 1;
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(h.killExecution).not.toHaveBeenCalled();
+    expect(closed).toBe(false);
+    parentRunning = false;
+    turnSeq += 1;
+
+    // Idle starts on the next 100ms poll (+100ms); still alive at +1099ms, swept at +1100ms and settled by +1200ms.
+    await vi.advanceTimersByTimeAsync(1_099);
+    expect(h.killExecution).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(201);
+    await waiting;
+    expect(h.killExecution.mock.calls).toEqual([
+      [monitor.executionId],
+      [worker.executionId],
+    ]);
+  });
 
   it('lets Bash deliver its stop and waits for its parent continuation and other execution deadlines', async () => {
     vi.useFakeTimers();
@@ -667,6 +737,173 @@ describe('backgroundWindDown: 退出条件与让路规则', () => {
     expect(h.killExecution).not.toHaveBeenCalled();
   });
 
+  it('does not sweep sibling tasks while a completed Bash is still flushing output for its notification', async () => {
+    vi.useFakeTimers();
+    const shell = bashTask({ id: 'b-flushing', executionId: 9161 });
+    const monitor = bashTask({
+      id: 'b-sibling-mon',
+      executionId: 9162,
+      kind: 'monitor',
+      description: 'watch events',
+    });
+    const h = setup({ tasks: [shell, monitor] });
+    const finishingSpy = vi
+      .spyOn(ShellExecutionService, 'isFinishingOutput')
+      .mockImplementation((id) => id === shell.executionId);
+    let parentRunning = false;
+    const waiting = waitForPrintBackgroundTasks(
+      h.params,
+      200,
+      () => parentRunning,
+    );
+
+    // Past 200ms idle ceiling, shell is flushing output -> sibling monitor is held.
+    await vi.advanceTimersByTimeAsync(500);
+    expect(h.killExecution).not.toHaveBeenCalled();
+
+    // Flush completes and wakes a main-session turn, which finishes the monitor cleanly.
+    finishingSpy.mockReturnValue(false);
+    shell.status = 'completed';
+    shell.notified = true;
+    parentRunning = true;
+    await vi.advanceTimersByTimeAsync(200);
+    monitor.status = 'completed';
+    monitor.notified = true;
+    parentRunning = false;
+    await vi.advanceTimersByTimeAsync(100);
+    expect([...(await waiting).values()]).toEqual([null, null]);
+    expect(h.killExecution).not.toHaveBeenCalled();
+  });
+
+  it('honors main-session Bash deadlineAt past waitCeilingMs and holds sibling Monitor alive', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const shell = bashTask({
+      id: 'b-long',
+      publicId: 'long-e2e',
+      executionId: 9101,
+      deadlineAt: start + 7_200_000,
+    });
+    const monitor = bashTask({
+      id: 'b-mon',
+      publicId: 'mon-e2e',
+      executionId: 9102,
+      kind: 'monitor',
+      description: 'watch e2e log',
+    });
+    expect(isPrintBackgroundTask(monitor)).toBe(true);
+    expect(hasMainShellWithinDeadline([shell, monitor], start + 600_000)).toBe(
+      true,
+    );
+
+    const h = setup({ tasks: [shell, monitor] });
+    let closed = false;
+    const waiting = waitForPrintBackgroundTasks(h.params, 600_000, () => false)
+      .then((result) => {
+        closed = true;
+        return result;
+      });
+
+    // Advance past 10-minute default print wait ceiling (e.g. 15 minutes): neither Bash nor Monitor is killed.
+    await vi.advanceTimersByTimeAsync(900_000);
+    expect(closed).toBe(false);
+    expect(h.killExecution).not.toHaveBeenCalled();
+
+    // Natural completion of both tasks closes waitForPrintBackgroundTasks cleanly.
+    shell.status = 'completed';
+    shell.notified = true;
+    monitor.status = 'completed';
+    monitor.notified = true;
+    await vi.advanceTimersByTimeAsync(100);
+    expect([...(await waiting).values()]).toEqual([null, null]);
+    expect(h.killExecution).not.toHaveBeenCalled();
+    expect(h.notifyStopped).not.toHaveBeenCalled();
+  });
+
+  it('bypasses 2h deadlineAt and immediately stops background tasks when 403 suppresses wakeups', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const shell = bashTask({
+      id: 'b-403-shell',
+      publicId: 'shell-403',
+      executionId: 9191,
+      deadlineAt: start + 7_200_000,
+      completionBehavior: 'silent',
+    });
+    const monitor = bashTask({
+      id: 'b-403-mon',
+      publicId: 'mon-403',
+      executionId: 9192,
+      kind: 'monitor',
+      description: 'watch 403',
+    });
+    const h = setup({ tasks: [shell, monitor] });
+    const waiting = waitForPrintBackgroundTasks(
+      { ...h.params, isWakeupSuppressed: () => true },
+      600_000,
+      () => false,
+    );
+
+    await vi.advanceTimersByTimeAsync(200);
+    await waiting;
+    expect(h.killExecution.mock.calls).toEqual([
+      [shell.executionId],
+      [monitor.executionId],
+    ]);
+
+    const shellRetire = bashTask({
+      id: 'b-403-retire',
+      publicId: 'retire-403',
+      executionId: 9193,
+      deadlineAt: start + 7_200_000,
+    });
+    const h2 = setup({
+      tasks: [shellRetire],
+      policy: { waitCeilingMs: 600_000 },
+    });
+    const draining = drainBackgroundWorkBeforeClose({
+      ...h2.params,
+      isWakeupSuppressed: () => true,
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    await expect(draining).resolves.toBeUndefined();
+    expect(h2.killExecution).toHaveBeenCalledWith(shellRetire.executionId);
+  });
+
+  it('includes background time limit summary and <note> when print wait ceiling stops a Bash task', async () => {
+    vi.useFakeTimers();
+    const shell = bashTask({ executionId: 2_101_234_599, publicId: 'print-cap' });
+    const h = setup({ tasks: [shell] });
+    h.killExecution.mockRestore();
+    ExecutionLifecycleService.attachExecution(shell.executionId, {
+      executionMethod: 'child_process',
+      taskId: shell.publicId,
+      taskKind: 'bash',
+      label: 'run long playwright suite',
+      sessionId: h.params.sessionId,
+      completionBehavior: 'notify',
+      kill: async () => {},
+    });
+    ExecutionLifecycleService.background(shell.executionId, 'model');
+    const received: string[] = [];
+    const waiting = waitForPrintBackgroundTasks(h.params, 200, () => {
+      const items = dequeueAllMatching((c) => c.sessionId === h.params.sessionId);
+      received.push(...items.map((c) => String(c.prompt)));
+      return false;
+    });
+
+    await vi.advanceTimersByTimeAsync(300);
+    await waiting;
+    expect(received).toHaveLength(1);
+    expect(received[0]).toContain('<status>killed</status>');
+    expect(received[0]).toContain(
+      'Background command "run long playwright suite" was stopped after reaching its background time limit',
+    );
+    expect(received[0]).toContain(
+      '<note>If the work in progress still needs it, start it again with `run_in_background` and a longer `timeout`. If it already had the longest `timeout` allowed, do not restart it. Either way, report that it was stopped.</note>',
+    );
+  });
+
   it.each(['with task IDs', 'with legacy PID IDs'] as const)(
     'waits for a new Bash when the OS reuses a PID (%s)', async (ids) => {
       vi.useFakeTimers();
@@ -685,13 +922,14 @@ describe('backgroundWindDown: 退出条件与让路规则', () => {
       };
       let finishOldStop!: () => void;
       const oldStop = new Promise<void>((resolve) => { finishOldStop = resolve; });
-      let parentRunning = true;
+      let parentRunning = false;
       try {
         start('old', () => oldStop);
         const [old] = registry.all();
         const waiting = waitForPrintBackgroundTasks(params, 300, () => parentRunning);
         await vi.advanceTimersByTimeAsync(300);
-        // The leader exited while its OS stop callback was still in flight.
+        // The leader exited while its OS stop callback was still in flight, waking a turn that starts 'new'.
+        parentRunning = true;
         ExecutionLifecycleService.completeExecution(pid, { exitCode: 0 });
         const stopNew = vi.fn(async () => {});
         start('new', stopNew);
@@ -699,6 +937,7 @@ describe('backgroundWindDown: 退出条件与让路规则', () => {
         expect(current.id).not.toBe(old.id);
         expect(registry.getByPublicId(current.publicId!)).toBe(current);
         expect(current.status).toBe('running');
+        await vi.advanceTimersByTimeAsync(100);
         parentRunning = false;
         await vi.advanceTimersByTimeAsync(399);
         expect(stopNew).not.toHaveBeenCalled();
@@ -719,7 +958,7 @@ describe('backgroundWindDown: 退出条件与让路规则', () => {
     },
   );
 
-  it.each([0, 137])('reports a process tree stop failure even after the leader exits with %i', async (exitCode) => {
+  it.each([0, 137])('settles a stopped process as killed even when descendant cleanup is unconfirmed after leader exit %i', async (exitCode) => {
     vi.useFakeTimers();
     const h = setup();
     h.killExecution.mockRestore();
@@ -747,10 +986,11 @@ describe('backgroundWindDown: 退出条件与让路规则', () => {
       await vi.advanceTimersByTimeAsync(200);
       const result = await waiting;
       expect([...result.values()]).toEqual([expect.stringContaining(terminationError)]);
-      expect(registry.get('b-tree')).toMatchObject({ status: 'failed', terminationError });
+      expect(registry.get('b-tree')).toMatchObject({ status: 'killed' });
+      expect((registry.get('b-tree') as { terminationError?: string } | undefined)?.terminationError).toBeUndefined();
       const frames = dequeueAllMatching((c) => c.sessionId === params.sessionId);
-      expect(frames.map((c) => c.prompt)).toEqual([expect.stringContaining('<status>failed</status>')]);
-      expect(frames[0].prompt).toContain(terminationError);
+      expect(frames.map((c) => c.prompt)).toEqual([expect.stringContaining('<status>killed</status>')]);
+      expect(frames[0].prompt).not.toContain('<status>failed</status>');
       expect(h.notifyStopped).not.toHaveBeenCalled();
     } finally {
       disconnect();
@@ -1100,6 +1340,37 @@ describe('backgroundWindDown: 收尾动作', () => {
 
     expect(harness.order.slice(-2)).toEqual(['notify', 'drain']);
   });
+
+  it('收尾路径在异步 OS 进程树清理完成后才上报 stopped 并退出', async () => {
+    vi.useFakeTimers();
+    const harness = setup({
+      tasks: [bashTask({ id: 'b-async', executionId: 9099 })],
+      policy: { waitCeilingMs: 1 },
+    });
+    let confirmOsKill!: () => void;
+    harness.killExecution.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          confirmOsKill = resolve;
+        }),
+    );
+
+    let finished = false;
+    const draining = drainBackgroundWorkBeforeClose(harness.params).then(() => {
+      finished = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(200);
+    expect(harness.killExecution).toHaveBeenCalledExactlyOnceWith(9099);
+    expect(finished).toBe(false);
+    expect(harness.notifications()).toHaveLength(0);
+
+    confirmOsKill();
+    await Promise.resolve();
+    await expect(draining).resolves.toBeUndefined();
+    expect(finished).toBe(true);
+    expect(harness.order.slice(-2)).toEqual(['notify', 'drain']);
+  });
 });
 
 describe('backgroundWindDown: 排干续跑失败', () => {
@@ -1142,5 +1413,190 @@ describe('backgroundWindDown: 排干续跑失败', () => {
     await expect(draining).resolves.toBeUndefined();
 
     expect(harness.drainContinuations).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('backgroundWindDown: 后台子 Agent 持有后台 Bash 收尾对齐', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('在子 Agent 挂起等待自有后台 Bash 期间保持 -p 会话存活，直到子 Agent 被唤醒并完成终态轮', async () => {
+    vi.useFakeTimers();
+    const registry = new TaskRegistry();
+    const sessionId = 's-subagent-bash';
+    const subagent = agentTask({
+      id: 'a-worker',
+      publicId: 'worker-task-1',
+      taskId: 'worker-task-1',
+      agentId: 'worker',
+      sessionId,
+      status: 'completed',
+      notified: true,
+      waitingForBackgroundShell: true,
+      executionId: 9201,
+    });
+    const childShell = bashTask({
+      id: 'b-child',
+      publicId: 'child-1',
+      sessionId,
+      ownerAgentId: 'worker',
+      status: 'running',
+      executionId: 9202,
+    });
+    registry.register(subagent);
+    registry.register(childShell);
+
+    const h = setup();
+    const params = { ...h.params, sessionId, taskRegistry: registry };
+    let settled = false;
+    const waiting = waitForPrintBackgroundTasks(params, 5_000, () => false).then(
+      (res) => {
+        settled = true;
+        return res;
+      },
+    );
+
+    // Subagent Turn 1 is already completed & notified, main queue is empty, but child Bash is running: must NOT exit!
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(settled).toBe(false);
+    expect(h.killExecution).not.toHaveBeenCalled();
+
+    // Child Bash finishes and wakes subagent with a fresh executionId (9203).
+    registry.update(childShell.id, { status: 'completed', notified: true });
+    registry.register({
+      ...subagent,
+      status: 'running',
+      notified: false,
+      waitingForBackgroundShell: false,
+      executionId: 9203,
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(settled).toBe(false);
+
+    // Resumed subagent turn completes and notifies main session.
+    registry.update(subagent.id, { status: 'completed', notified: true }, 9203);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(settled).toBe(true);
+    expect([...(await waiting).values()]).toEqual([null]);
+    expect(h.killExecution).not.toHaveBeenCalled();
+    expect(h.notifyStopped).not.toHaveBeenCalled();
+  });
+
+  it('子 Agent 持有的后台 Bash 带长 deadlineAt 时，超过默认 10 分钟等待上限也不提前强杀', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const registry = new TaskRegistry();
+    const sessionId = 's-subagent-deadline';
+    const subagent = agentTask({
+      id: 'a-worker',
+      publicId: 'worker-task-2',
+      taskId: 'worker-task-2',
+      agentId: 'worker',
+      sessionId,
+      status: 'completed',
+      notified: true,
+      waitingForBackgroundShell: true,
+      executionId: 9301,
+    });
+    const childShell = bashTask({
+      id: 'b-child-long',
+      publicId: 'child-long',
+      sessionId,
+      ownerAgentId: 'worker',
+      status: 'running',
+      executionId: 9302,
+      timeoutMs: 7_200_000,
+      deadlineAt: start + 7_200_000,
+    });
+    registry.register(subagent);
+    registry.register(childShell);
+
+    expect(
+      hasMainShellWithinDeadline(registry.all(), start + 900_000),
+    ).toBe(true);
+
+    const h = setup();
+    const params = { ...h.params, sessionId, taskRegistry: registry };
+    let settled = false;
+    const waiting = waitForPrintBackgroundTasks(
+      params,
+      600_000,
+      () => false,
+    ).then((res) => {
+      settled = true;
+      return res;
+    });
+
+    // 15 minutes > 10m default ceiling, still within 2h deadlineAt -> keep waiting!
+    await vi.advanceTimersByTimeAsync(900_000);
+    expect(settled).toBe(false);
+    expect(h.killExecution).not.toHaveBeenCalled();
+
+    registry.update(childShell.id, { status: 'completed', notified: true });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(settled).toBe(true);
+    expect([...(await waiting).values()]).toEqual([null]);
+  });
+
+  it('挂起的子 Agent 到达 print 等待上限且无延长 deadlineAt 时，联动停止其后台子 Bash 并上报 notifyStopped', async () => {
+    vi.useFakeTimers();
+    const registry = new TaskRegistry();
+    const sessionId = 's-subagent-cap';
+    const childPid = 2_103_000_001;
+    const killChild = vi.fn(async () => {});
+    const subagent = agentTask({
+      id: 'a-worker',
+      publicId: 'worker-task-3',
+      taskId: 'worker-task-3',
+      agentId: 'worker',
+      description: 'stuck subagent worker',
+      sessionId,
+      status: 'completed',
+      notified: true,
+      waitingForBackgroundShell: true,
+      executionId: 9401,
+    });
+    const childShell = bashTask({
+      id: 'b-child-stuck',
+      publicId: 'child-stuck',
+      sessionId,
+      ownerAgentId: 'worker',
+      status: 'running',
+      executionId: childPid,
+    });
+    registry.register(subagent);
+    registry.register(childShell);
+
+    ExecutionLifecycleService.attachExecution(childPid, {
+      executionMethod: 'child_process',
+      taskId: childShell.publicId,
+      taskKind: 'bash',
+      label: 'stuck child',
+      sessionId,
+      ownerAgentId: 'worker',
+      completionBehavior: 'notify',
+      kill: killChild,
+    });
+    ExecutionLifecycleService.background(childPid, 'model');
+
+    const h = setup();
+    h.killExecution.mockRestore();
+    const params = { ...h.params, sessionId, taskRegistry: registry };
+    const waiting = waitForPrintBackgroundTasks(params, 200, () => false);
+
+    await vi.advanceTimersByTimeAsync(350);
+    await waiting;
+
+    expect(killChild).toHaveBeenCalledOnce();
+    expect(registry.get(subagent.id)).toMatchObject({
+      status: 'killed',
+      notified: true,
+      waitingForBackgroundShell: false,
+    });
+    expect(h.notifications()).toEqual([
+      { taskId: 'worker-task-3', summary: 'stuck subagent worker' },
+    ]);
   });
 });

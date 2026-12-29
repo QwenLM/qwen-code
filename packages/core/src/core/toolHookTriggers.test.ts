@@ -22,6 +22,7 @@ import {
   fireNotificationHook,
   appendAdditionalContext,
   firePermissionRequestHook,
+  WITHHELD_TOOL_OUTPUT,
 } from './toolHookTriggers.js';
 import { MessageBus } from '../confirmation-bus/message-bus.js';
 import { blockOnFailure } from '../hooks/hook-on-failure.js';
@@ -108,6 +109,7 @@ async function createHookSystem(
     getSessionSourceId: () => undefined,
     getTranscriptPath: () => '/fixture/transcript',
     getWorkingDir: () => '/fixture',
+    getProjectRoot: () => '/fixture',
     getApprovalMode: () => PermissionMode.Default,
     getUsageStatisticsEnabled: () => false,
     getMessageBus: () => bus,
@@ -279,10 +281,14 @@ describe('toolHookTriggers', () => {
         onFailure,
         completedOutput,
         sequentialOnceConsumed,
+        queuedCondition,
+        pendingCondition,
       }: {
         onFailure?: HookOnFailure;
         completedOutput?: HookOutput;
         sequentialOnceConsumed?: boolean;
+        queuedCondition?: string;
+        pendingCondition?: string;
       } = {},
     ) {
       const bus = new MessageBus();
@@ -290,6 +296,7 @@ describe('toolHookTriggers', () => {
         type: HookType.Command,
         command: 'pending-fixture-hook',
         onFailure,
+        if: pendingCondition,
       };
       const hooks: HookConfig[] = completedOutput
         ? [
@@ -310,6 +317,7 @@ describe('toolHookTriggers', () => {
           name: 'Next fixture policy',
           onFailure: 'block',
           once: true,
+          if: queuedCondition,
         });
         vi.spyOn(HookRunner.prototype, 'hasExecutedOnce').mockImplementation(
           (hook) =>
@@ -507,6 +515,51 @@ describe('toolHookTriggers', () => {
         expect(result).toMatchObject(expected);
       },
     );
+
+    it.each([
+      { condition: 'Read(fixture.txt)', shouldProceed: false },
+      { condition: 'Read(other.txt)', shouldProceed: true },
+    ])(
+      'checks a queued sequential condition against the original input on timeout ($condition)',
+      async ({ condition, shouldProceed }) => {
+        const { bus, executeHook } = await deadlineBus(
+          HookEventName.PreToolUse,
+          {
+            sequentialOnceConsumed: false,
+            queuedCondition: condition,
+          },
+        );
+        const result = await decisionAtDeadline(
+          firePreToolUseHook(bus, toolName, toolInput, 'fixture-id', 'default'),
+        );
+
+        expect(executeHook).toHaveBeenCalledOnce();
+        expect(result).toMatchObject({ shouldProceed });
+      },
+    );
+
+    it('honors the timeout policy of a hook started after an input rewrite', async () => {
+      const { bus, executeHook } = await deadlineBus(HookEventName.PreToolUse, {
+        onFailure: 'block',
+        pendingCondition: 'Read(updated.txt)',
+        sequentialOnceConsumed: true,
+        completedOutput: {
+          hookSpecificOutput: {
+            hookEventName: HookEventName.PreToolUse,
+            updatedInput: { file_path: 'updated.txt' },
+          },
+        },
+      });
+      const result = await decisionAtDeadline(
+        firePreToolUseHook(bus, toolName, toolInput, 'fixture-id', 'default'),
+      );
+
+      expect(executeHook).toHaveBeenCalledTimes(2);
+      expect(result).toMatchObject({
+        shouldProceed: false,
+        blockType: 'denied',
+      });
+    });
 
     it('does not synthesize a policy denial after cancellation', async () => {
       const { bus, executeHook } = await deadlineBus(HookEventName.PreToolUse, {
@@ -1017,6 +1070,24 @@ describe('toolHookTriggers', () => {
       expect(result).toEqual({ shouldStop: false, artifacts: [report] });
     });
 
+    it.each([
+      [{ llmContent: [{ text: 'redacted' }] }, [{ text: 'redacted' }]],
+      [{ llmContent: '' }, ''],
+      [{ output: 'redacted' }, WITHHELD_TOOL_OUTPUT],
+    ])('returns the replacement output %#', async (updatedToolOutput, seen) => {
+      const output = {
+        hookSpecificOutput: { additionalContext: 'note', updatedToolOutput },
+      };
+      expect(await post(busWithOutput(output))).toEqual({
+        shouldStop: false,
+        additionalContext: 'note',
+        updatedToolOutput: seen,
+      });
+      expect(
+        await post(busWithOutput({ ...output, continue: false })),
+      ).toMatchObject({ endsTurn: true, updatedToolOutput: seen });
+    });
+
     it('should handle hook execution errors gracefully', async () => {
       const result = await post(busRejecting('Network error'));
 
@@ -1408,13 +1479,6 @@ describe('toolHookTriggers', () => {
       const result = await notify(bus, NotificationType.AuthSuccess);
 
       expect(result).toEqual({ additionalContext });
-    });
-
-    it('should return terminal sequence when available', async () => {
-      const bus = busWithOutput({ terminalSequence: '\x07' });
-      const result = await notify(bus, NotificationType.PermissionPrompt);
-
-      expect(result).toEqual({ terminalSequence: '\x07' });
     });
 
     it.each([

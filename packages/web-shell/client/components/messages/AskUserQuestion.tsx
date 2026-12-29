@@ -11,6 +11,7 @@ import type { PermissionRequest } from '../../adapters/types';
 import type { QuestionAnswer } from '../../chat-core/contract';
 import { useI18n } from '../../i18n';
 import { isEditableTarget } from '../../utils/dom';
+import { stripTrailingRecommendedMarkers } from '../../utils/recommendedLabel';
 import { Spinner } from '../ui/spinner';
 import { localizeToolDisplayName } from './toolFormatting';
 import styles from './AskUserQuestion.module.css';
@@ -20,12 +21,22 @@ interface Question {
   id?: string;
   question: string;
   header: string;
-  options: { id?: string; label: string; description: string }[];
+  options: {
+    id?: string;
+    label: string;
+    description: string;
+    recommended?: boolean;
+  }[];
   multiSelect?: boolean;
   required?: boolean;
   allowText?: boolean;
   maxTextLength?: number;
   multilineText?: boolean;
+}
+
+function displayOptionLabel(label: string, recommended?: boolean): string {
+  if (recommended !== true) return label;
+  return stripTrailingRecommendedMarkers(label);
 }
 
 function optionValue(index: number): string {
@@ -1071,7 +1082,7 @@ export function AskUserQuestion({
   if (questions.length === 0) return null;
 
   const displayIdx = Math.min(currentIdx, questions.length - 1);
-  const isLastQuestion = currentIdx === questions.length - 1;
+  const isLastQuestion = currentIdx >= questions.length - 1;
   const isSingleQuestion = questions.length === 1;
   const hasCurrentCustomAnswer =
     currentAllowText && hasCustomAnswer(customInputs[currentIdx]);
@@ -1203,7 +1214,7 @@ export function AskUserQuestion({
         <>
           {current ? (
             /* Question content */
-            <>
+            <div className={styles.content}>
               {/* Question text */}
               <p className={styles.text} id={questionTextId}>
                 {current.question}
@@ -1260,7 +1271,27 @@ export function AskUserQuestion({
                         {i + 1}
                       </span>
                       <span className={styles.optionContent}>
-                        <span className={styles.optionLabel}>{opt.label}</span>
+                        <span className={styles.optionLabelRow}>
+                          {(() => {
+                            const visibleLabel = displayOptionLabel(
+                              opt.label,
+                              opt.recommended,
+                            );
+                            return visibleLabel ? (
+                              <span className={styles.optionLabel}>
+                                {visibleLabel}
+                              </span>
+                            ) : null;
+                          })()}
+                          {opt.recommended === true && (
+                            <span
+                              className={styles.recommendedBadge}
+                              data-web-shell-recommended-badge
+                            >
+                              {t('askUser.recommended')}
+                            </span>
+                          )}
+                        </span>
                         {opt.description && (
                           <span className={styles.optionDesc}>
                             {opt.description}
@@ -1425,7 +1456,7 @@ export function AskUserQuestion({
                     );
                   })()}
               </div>
-            </>
+            </div>
           ) : null}
           <div className={styles.actions}>
             <p className={styles.shortcuts} title={shortcutHint}>
@@ -1458,20 +1489,26 @@ export function AskUserQuestion({
               <>
                 <button
                   type="button"
-                  className={styles.button}
+                  className={`${styles.button} ${styles.secondaryButton}`}
                   disabled={submitting || currentIdx <= 0}
                   onClick={handlePrevious}
                 >
                   {t('common.previous')}
                 </button>
-                <button
-                  type="button"
-                  className={styles.button}
-                  disabled={submitting || currentIdx >= questions.length - 1}
-                  onClick={handleNext}
-                >
-                  {t('common.next')}
-                </button>
+                {!isLastQuestion && (
+                  <button
+                    type="button"
+                    className={
+                      !submitBlocked && allQuestionsAnswered
+                        ? `${styles.button} ${styles.secondaryButton}`
+                        : styles.button
+                    }
+                    disabled={submitting}
+                    onClick={handleNext}
+                  >
+                    {t('common.next')}
+                  </button>
+                )}
               </>
             )}
             <button

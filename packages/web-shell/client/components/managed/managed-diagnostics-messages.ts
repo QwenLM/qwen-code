@@ -11,6 +11,12 @@ const messages = {
     'Более ранний вызов недоступен.',
   ],
   context: ['Context', '上下文', '上下文', 'Контекст'],
+  contextTabHint: [
+    'Current context occupancy, category breakdown, and per-item details.',
+    '当前上下文占用、分类占比与逐项明细。',
+    '當前上下文佔用、分類佔比與逐項明細。',
+    'Текущее заполнение контекста, разбивка по категориям и детали по элементам.',
+  ],
   statistics: ['Statistics', '统计', '統計', 'Статистика'],
   modelStatistics: [
     'Model statistics',
@@ -319,7 +325,7 @@ const messages = {
   ],
   http: ['HTTP errors', 'HTTP 错误', 'HTTP 錯誤', 'Ошибки HTTP'],
   transport: ['Transport errors', '传输错误', '傳輸錯誤', 'Ошибки транспорта'],
-  timeout: ['Timeouts', '超时', '超時', 'Таймауты'],
+  timeout: ['Timeouts', '超时', '超時', 'Тайм-ауты'],
   other: ['Other errors', '其他错误', '其他錯誤', 'Прочие ошибки'],
   ownOnly: [
     'Counts belong to this Session. Open a child Session to inspect its statistics.',
@@ -590,6 +596,8 @@ const messages = {
 } as const satisfies Record<string, readonly [string, string, string, string]>;
 
 const arMessages: Record<keyof typeof messages, string> = {
+  contextTabHint:
+    'الإشغال الحالي للسياق، والتفصيل حسب الفئة، والتفاصيل لكل عنصر.',
   title: 'تشخيصات الجلسة',
   partialState: 'جزئي',
   invocations: 'استدعاءات الوكيل',
@@ -763,18 +771,201 @@ const arMessages: Record<keyof typeof messages, string> = {
   directOnly: 'الاستدعاءات المباشرة من هذه الجلسة.',
 };
 
+const jaMessages: Record<keyof typeof messages, string> = {
+  title: 'セッション診断',
+  partialState: '一部',
+  invocations: 'エージェントの呼び出し',
+  predecessorUnavailable: '以前の呼び出しは利用できません。',
+  context: 'コンテキスト',
+  contextTabHint:
+    '現在のコンテキスト使用量、カテゴリ別の内訳、項目ごとの詳細。',
+  statistics: '統計',
+  modelStatistics: 'モデル統計',
+  tools: 'ツール',
+  files: '明示的なファイル操作',
+  skillLoads: 'スキルの読み込み',
+  collectionStart: '観測開始',
+  requested: 'リクエスト',
+  available: '利用可能',
+  measurementMeaning:
+    'エグゼキューターの所要時間には、承認、キュー、配信は含まれません。行数はネイティブの書き込み/編集操作の累積であり、現在の Git diff ではありません。古いパスや未対応のパスには計測サンプルがありません。',
+  measurementCoverage: '計測カバレッジ',
+  executionDuration: 'エグゼキューターの所要時間',
+  meanDuration: '計測時間の平均',
+  samples: 'サンプル',
+  modelLines: 'モデルが提案した行数 (write/edit)',
+  appliedLines: '適用行数 (write/edit)',
+  unmeasured: '未計測',
+  measured: '計測済み',
+  unchanged: '変更なし',
+  fileChanges: '適用された変更',
+  measurementStart: '最初の計測シーケンス',
+  allowed: '許可',
+  denied: '拒否済み',
+  invalid: '引数が無効です',
+  not_started: '未開始',
+  running: '実行中',
+  complete: '完了',
+  unavailable: '利用不可',
+  pending: '保留中',
+  execution: '実行',
+  admission: 'アドミッション',
+  delivery: '配信',
+  capture: '出力キャプチャ',
+  pathMissing: 'パスが記録されていません',
+  read: '読み取り',
+  write: '書き込み',
+  edit: '編集',
+  otherTools: 'その他のツール',
+  otherSkills: 'その他のスキル',
+  noImplicitFiles:
+    '明示的なファイルツールのみが対象です。シェル、MCP、検索の操作はこのビューの対象外です。',
+  skillMeaning:
+    'コミット済みの指示とその配信カバレッジの記録を読み込んでいます。',
+  sourceMessage: 'ソースメッセージ',
+  invocation: '呼び出し',
+  task: 'タスク',
+  taskState: 'タスクの状態',
+  rebuilding: '保存された証跡から診断情報を再構築しています。',
+  detailPartial: '読み取りまたは収集の上限により、一部の詳細は省略されました。',
+  outcomeUnknown: '記録された証跡だけでは、一部の結果を確定できません。',
+  model: 'モデル',
+  user: 'ユーザー',
+  skill: 'スキル',
+  extension_command: '拡張機能コマンド',
+  expand: '呼び出しを展開',
+  collapse: '呼び出しを折りたたむ',
+  treeLimit:
+    '表示の上限に達しました。子セッションを開いてさらに確認してください。',
+  childUnavailable: '子セッションは利用できません。',
+  continuation: '以前の呼び出しを継続',
+  ownUsage: '自分の使用状況を表示',
+  sourceMissing: '以前の観測データは不完全です。',
+  resources: 'リソース',
+  agents: '子エージェント',
+  description: 'このセッションで保存された観測結果。',
+  refresh: '更新',
+  loading: '読み込み中…',
+  failed: '診断情報を読み取れませんでした。再読み込みして再試行してください。',
+  not_recorded: '観測データはまだ保存されていません。',
+  unsupported: 'このセッションには対応している診断記録がありません。',
+  partial: '一部の観測データは取得できないか、不完全です。',
+  stale:
+    'このリクエストはコンテキスト変更前のものです。次に確定したメインモデルのリクエストで更新されます。',
+  estimated:
+    'カテゴリはローカルでの概算です。キャッシュ済みトークンは入力合計と重複しています。',
+  observedAt: '観測済み',
+  input: '入力トークン',
+  output: '出力トークン',
+  cached: 'キャッシュ済みトークン',
+  thoughts: '推論トークン',
+  totalTokens: '合計トークン数',
+  knownUsage: '記録された呼び出し',
+  window: 'コンテキストウィンドウ',
+  unknown: '不明',
+  systemPrompt: 'システムプロンプト',
+  builtinTools: '組み込みツール',
+  mcpTools: 'MCP ツール',
+  instructionFiles: '指示ファイル',
+  memoryFiles: '自動メモリ',
+  skills: 'スキル',
+  startupContext: '起動時のコンテキスト',
+  messages: '会話',
+  details: '詳細',
+  requests: 'リクエスト',
+  success: '成功',
+  error: '失敗',
+  cancelled: 'キャンセル済み',
+  interrupted: '中断',
+  latency: 'リクエスト合計時間',
+  ttft: '最初のトークンまでの平均時間',
+  speed: '出力トークン/秒',
+  retries: 'バックオフ再試行の呼び出し',
+  http: 'HTTP エラー',
+  transport: 'トランスポートエラー',
+  timeout: 'タイムアウト',
+  other: 'その他のエラー',
+  ownOnly:
+    '件数はこのセッションのものです。子セッションの統計を確認するには、その子セッションを開いてください。',
+  main: 'メインモデル',
+  hook: 'フック',
+  compression: '圧縮',
+  otherModels: 'その他のモデル',
+  recent: '最近観測された呼び出し',
+  truncated:
+    '保持されるのは上限付きの詳細と最近のサンプルのみ; 累計値は維持されます。',
+  modelInvocable: 'モデル呼び出し',
+  userInvocable: 'ユーザー呼び出し',
+  yes: 'はい',
+  no: 'いいえ',
+  base: '基本設定',
+  extension: '拡張機能',
+  independent: '独立サーバー',
+  command: 'コマンド',
+  enabled: '選択済み',
+  disabled: '無効',
+  removed: '削除済み',
+  historical: '履歴の検出',
+  activeConfig: '最後に有効化した構成',
+  pendingConfig: '最新の設定変更はまだ有効化されていません。',
+  selectedRevision: '選択されたサーバーリビジョン',
+  catalogServerRevision: '検出されたサーバーリビジョン',
+  lastAttempt: '最後に保存された試行',
+  attemptServerRevision: 'サーバーでの修正を試行',
+  lastExecution: '最後に保存された実行証跡',
+  release: 'リリース状態',
+  offlineRead:
+    '設定や保存された検出結果は、サーバーが現在接続中であることの証明にはなりません。',
+  prompts: 'プロンプト',
+  discoveryFailed: '検出に失敗しました',
+  discoveryStale: '古い',
+  discoveryPartial: '一部',
+  resourceTruncated:
+    'このスナップショットに収めるため、一部のリソース項目は省略されました。',
+  legacyHistory: '古い履歴にはモデルの観測データがありません。',
+  unclosedTurn: '前回のターンが完了していません。',
+  unclosedModel: '前回のモデル呼び出しが完了していません。',
+  unclosedMaintenance: '前回の圧縮処理が完了していません。',
+  observationError: 'モデルの観測結果を記録できませんでした。',
+  missingUsage: '一部のトークン使用量の項目は報告されませんでした。',
+  interruptedObservation: 'モデルの観測が中断されました。',
+  counterOverflow: '累積カウンターが上限に達しました。',
+  attributionIncomplete: '一部のコンテキストは出所を特定できませんでした。',
+  detailsTruncated: '一部のコンテキストの詳細は省略されました。',
+  resourceReadLimit: 'リソースの読み取り上限に達しました。',
+  configurationHistoryLimit: '設定履歴が制限されていました。',
+  mcpHistoryLimit: 'MCP 検出履歴は制限されていました。',
+  extensionAttributionUnavailable: '拡張機能の帰属情報は利用できません。',
+  invalidResource: '保存されたリソースを検証できませんでした。',
+  resourceUnavailable: '保存されたリソースを利用できません。',
+  publicOutputLimit: '応答サイズの上限に達しました。',
+  childrenUnavailable: '一部の子セッションは、この閲覧者には表示できません。',
+  descriptionUnavailable: '一部の呼び出しの説明は取得できません。',
+  invocationUnavailable: '一部の呼び出しの詳細は取得できません。',
+  unknownCoverage: '追加の観測結果が不完全です。',
+  empty: 'このスナップショットにはエントリがありません。',
+  openChild: '子セッションを開く',
+  state: '状態',
+  createdAt: '作成済み',
+  previous: '前のページ',
+  next: '次のページ',
+  directOnly: 'このセッションからの直接呼び出し。',
+};
+
 export function useManagedDiagnosticsText() {
   const { language } = useI18n();
   return (key: keyof typeof messages) =>
     language === 'ar'
       ? arMessages[key]
-      : messages[key][
-          language === 'zh-TW'
-            ? 2
-            : language === 'zh-CN'
-              ? 1
-              : language === 'ru'
-                ? 3
-                : 0
-        ];
+      : language === 'ja'
+        ? jaMessages[key]
+        : messages[key][
+            language === 'zh-TW'
+              ? 2
+              : language === 'zh-CN'
+                ? 1
+                : language === 'ru'
+                  ? 3
+                  : 0
+          ];
 }

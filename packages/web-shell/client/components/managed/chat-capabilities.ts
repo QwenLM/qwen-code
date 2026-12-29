@@ -22,11 +22,14 @@ export const MANAGED_CHAT_CAPABILITY_MAP: Record<
   sessionUnarchive: ['sessionOps'],
   sessionDelete: ['sessionOps'],
   actions: [],
+  actionQueryBatch: [],
   childAgents: ['tasks'],
   tasks: ['tasks'],
   diagnostics: ['diagnostics'],
+  componentTimings: [],
   artifacts: ['artifacts'],
   workspaceTurns: [],
+  foregroundShell: [],
   modelChange: ['modelSelection'],
   contextCompression: ['contextUsage'],
   approvalModeChange: ['approvalSelection'],
@@ -34,6 +37,7 @@ export const MANAGED_CHAT_CAPABILITY_MAP: Record<
   btw: [],
   recap: [],
   terminal: ['terminal'],
+  userShell: [],
   clientFiles: [],
 };
 

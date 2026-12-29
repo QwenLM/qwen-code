@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { isFirstTurnYieldActive } from '@qwen-code/qwen-code-core/utils/first-turn-yield-gate.js';
 import {
   ACTIVE_WORK_HEARTBEAT_VERSION,
   ACTIVE_WORK_NOTIFICATION_METHOD,
@@ -12,6 +13,7 @@ import {
   type ActiveWorkHoldV1,
   type ActiveWorkSnapshotV1,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import { notifyDaemon } from './child-protocol.js';
 
 const debugLogger = createDebugLogger('ACTIVE_WORK');
 
@@ -64,7 +66,7 @@ export class ActiveWorkReporter {
   ) {
     this.#enabledCategories = new Set(enabledCategories);
     this.#timer = setInterval(() => {
-      this.#publish();
+      if (!isFirstTurnYieldActive()) this.#publish();
     }, intervalMs);
     this.#timer.unref?.();
     // Publish immediately so the daemon leaves the "negotiated but never
@@ -159,9 +161,10 @@ export class ActiveWorkReporter {
       .then(() =>
         this.#disposed
           ? undefined
-          : this.send(
+          : notifyDaemon(
+              { extNotification: this.send },
               ACTIVE_WORK_NOTIFICATION_METHOD,
-              snapshot as unknown as Record<string, unknown>,
+              snapshot,
             ),
       )
       // A failed send needs no recovery path: the next snapshot carries the

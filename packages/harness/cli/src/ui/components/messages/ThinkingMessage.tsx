@@ -22,6 +22,10 @@ interface ThinkingMessageProps {
   thought: ThoughtSummary;
   terminalWidth: number;
   isFirstThinking?: boolean;
+  /** Force folding even when the surrounding FoldState is FullyExpanded (e.g. older thinking blocks in default Ctrl+O transcript view). */
+  forceFold?: boolean;
+  /** Shortcut label shown in the folded indicator (defaults to Ctrl+O). */
+  expandHintKey?: string;
 }
 
 /** Aligns the thinking rail with tool/subagent container borders. */
@@ -50,14 +54,84 @@ interface VisualWrapResult {
 
 /**
  * Pre-wrap text with wrapAnsi to get visual rows, then compute head/tail
- * slices for folding. The allRows field is used for both folded and unfolded
- * rendering to ensure consistent wrapping.
+ * slices for folding. For large folded thoughts, slice head and tail within
+ * a character budget before wrapping so unseen middle rows are never wrapped.
  */
+const THINKING_EXACT_WRAP_MAX_CHARS = 4096;
+
+function sliceHeadSafe(line: string, maxChars: number): string {
+  if (line.length <= maxChars) return line;
+  let cut = maxChars;
+  if (cut > 0) {
+    const prev = line.charCodeAt(cut - 1);
+    if (prev >= 0xd800 && prev <= 0xdbff) cut--;
+  }
+  return line.slice(0, cut);
+}
+
+function sliceTailSafe(line: string, maxChars: number): string {
+  if (line.length <= maxChars) return line;
+  let start = line.length - maxChars;
+  const code = line.charCodeAt(start);
+  if (code >= 0xdc00 && code <= 0xdfff) start++;
+  return line.slice(start);
+}
+
 function computeVisualWrap(
   lines: string[],
   contentWidth: number,
   shouldFold: boolean,
 ): VisualWrapResult {
+  if (shouldFold && lines.length > 0) {
+    let totalChars = 0;
+    for (let i = 0; i < lines.length; i++) {
+      totalChars += lines[i].length + 1;
+    }
+    if (
+      lines.length > FOLD_THRESHOLD + 2 ||
+      totalChars > THINKING_EXACT_WRAP_MAX_CHARS
+    ) {
+      const charBudget = Math.max(1024, (FOLD_THRESHOLD + 2) * contentWidth * 4);
+      const headCount = Math.min(lines.length, THINKING_HEAD_ROWS + 1);
+      const tailStart = Math.max(0, lines.length - (THINKING_TAIL_ROWS + 1));
+
+      const headSlice = lines
+        .slice(0, headCount)
+        .map((l) => sliceHeadSafe(l, charBudget));
+      const tailSlice = lines
+        .slice(tailStart)
+        .map((l) => sliceTailSafe(l, charBudget));
+
+      const headWrapped = wrapAnsi(headSlice.join('\n'), contentWidth, {
+        hard: true,
+        trim: true,
+      }).split('\n');
+      const tailWrapped = wrapAnsi(tailSlice.join('\n'), contentWidth, {
+        hard: true,
+        trim: true,
+      }).split('\n');
+
+      let estimatedTotal = 0;
+      for (let i = 0; i < lines.length; i++) {
+        const len = lines[i].length;
+        estimatedTotal +=
+          len === 0 ? 1 : Math.max(1, Math.ceil(len / contentWidth));
+      }
+      const total = Math.max(
+        estimatedTotal,
+        headWrapped.length + (tailStart >= headCount ? tailWrapped.length : 0),
+      );
+      if (total > FOLD_THRESHOLD) {
+        return {
+          allRows: [],
+          headRows: headWrapped.slice(0, THINKING_HEAD_ROWS),
+          tailRows: tailWrapped.slice(-THINKING_TAIL_ROWS),
+          foldedRows: Math.max(1, total - FOLD_THRESHOLD),
+        };
+      }
+    }
+  }
+
   const joined = lines.join('\n');
   const wrapped = wrapAnsi(joined, contentWidth, {
     hard: true,
@@ -115,14 +189,17 @@ export const ThinkingMessage: React.FC<ThinkingMessageProps> = ({
   thought,
   terminalWidth,
   isFirstThinking,
+  forceFold = false,
+  expandHintKey = EXPAND_KEY,
 }) => {
   const fullLines = useMemo(() => normalizeThoughtLines(thought), [thought]);
   const { constrainHeight } = useFoldState();
+  const shouldFold = constrainHeight || forceFold;
 
   const contentWidth = Math.max(1, terminalWidth - THINKING_CHROME_WIDTH);
   const wrap = useMemo(
-    () => computeVisualWrap(fullLines, contentWidth, constrainHeight),
-    [fullLines, contentWidth, constrainHeight],
+    () => computeVisualWrap(fullLines, contentWidth, shouldFold),
+    [fullLines, contentWidth, shouldFold],
   );
   const isFolded = wrap.headRows !== null;
 
@@ -158,7 +235,7 @@ export const ThinkingMessage: React.FC<ThinkingMessageProps> = ({
                 {FEED_MARKER.thinkingRail}
               </Text>
               <Text color={theme.border.default}>
-                {`… +${wrap.foldedRows} rows (${EXPAND_KEY})`}
+                {`… +${wrap.foldedRows} rows (${expandHintKey})`}
               </Text>
             </Box>
             {wrap.tailRows!.map((row, index) => (

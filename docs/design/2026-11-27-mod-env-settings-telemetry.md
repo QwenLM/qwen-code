@@ -80,7 +80,7 @@ The worker asks the host for each read and never sees the environment or the set
 - `ModRuntime.createGroup` takes a `reads` host:
   - `env(name)` returns a string or `undefined`;
   - `settings()` returns `{ layers, merged }`, with each layer `{ source, settings }`.
-- Without a `reads` host, `env.get` and `settings.read` reject with `This host gives Mods no environment or settings.`, are missing from `$.session.version()`, and their hooks are skipped.
+- Without a `reads` host, `env.get` and `settings.read` reject with `This host gives Mods no environment, settings or transcript.`, are missing from `$.session.version()`, and their hooks are skipped.
 - The worker posts `{ type: 'read', id, read }` and the runtime answers `{ type: 'read-result', id, value?, error? }`. A value too large for a host message fails the call, not the session.
 - A settings read can include a validated source. The runtime sends only that layer for a scoped read, including an empty layer list for a source with no settings. The worker charges the dispatch operation budget before requesting the layers and permits up to 32 pending host reads.
 - The CLI's host applies the credential rules to `process.env` and to the session's loaded settings. A future Harness host provides the same two functions from its own environment and settings.

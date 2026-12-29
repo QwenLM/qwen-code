@@ -101,6 +101,25 @@ export function disableAskUserQuestionWithoutElicitation(
   );
 }
 
+// One marker per match keeps the scan linear; a nested quantifier over the
+// leading whitespace backtracks quadratically on long non-matching labels.
+const TRAILING_RECOMMENDED_MARKER_RE =
+  /[（(]\s*(?:recommended|推荐|推薦|推奨|おすすめ|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)][\s.。!！?？,，、;；:：]*$/iu;
+
+function formatAskUserOptionTitle(
+  label: string,
+  recommended?: boolean,
+): string {
+  if (recommended !== true) return label;
+  let stripped = label.trim();
+  for (let i = 0; i < 8; i++) {
+    const next = stripped.replace(TRAILING_RECOMMENDED_MARKER_RE, '');
+    if (next === stripped) break;
+    stripped = next.trim();
+  }
+  return stripped ? `${stripped} (Recommended)` : '(Recommended)';
+}
+
 export function buildAskUserElicitationRequest(
   sessionId: string,
   toolCallId: string,
@@ -115,7 +134,8 @@ export function buildAskUserElicitationRequest(
     const description = [
       question.question,
       ...question.options.map(
-        (option) => `${option.label}: ${option.description}`,
+        (option) =>
+          `${formatAskUserOptionTitle(option.label, option.recommended)}: ${option.description}`,
       ),
     ].join('\n');
 
@@ -129,7 +149,7 @@ export function buildAskUserElicitationRequest(
           items: {
             anyOf: question.options.map((option) => ({
               const: option.label,
-              title: option.label,
+              title: formatAskUserOptionTitle(option.label, option.recommended),
             })),
           },
         }
@@ -139,7 +159,7 @@ export function buildAskUserElicitationRequest(
           description,
           oneOf: question.options.map((option) => ({
             const: option.label,
-            title: option.label,
+            title: formatAskUserOptionTitle(option.label, option.recommended),
           })),
         };
   });
@@ -456,7 +476,7 @@ export function buildAcpPermissionContent(
       const questionsText = confirmationDetails.questions
         .map(
           (q, i) =>
-            `${i + 1}. ${q.question}\n   Options: ${q.options.map((o) => o.label).join(', ')}`,
+            `${i + 1}. ${q.question}\n   Options: ${q.options.map((o) => formatAskUserOptionTitle(o.label, o.recommended)).join(', ')}`,
         )
         .join('\n');
       content.push({

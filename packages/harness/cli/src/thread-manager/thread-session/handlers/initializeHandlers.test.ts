@@ -6,7 +6,15 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AskUserTool, Config, ResourceService, ToolRegistry, installConfigService, stopConfigService } from '@qwen-code/core';
+import {
+  AskUserTool,
+  Config,
+  ResourceService,
+  ToolRegistry,
+  installConfigService,
+  runLogger,
+  stopConfigService,
+} from '@qwen-code/core';
 import { EnvConfigService } from '../../../../../core/src/config-service/env-config-service.js';
 import { AskUserAsyncTool } from '../../../../../core/src/tools/ask-user-async.js';
 import { SleepTool } from '../../../../../core/src/tools/sleep.js';
@@ -114,6 +122,46 @@ function fixture(
     order,
   };
 }
+
+describe('initialize prompt suggestions', () => {
+  const maxLengthAppend = 'a'.repeat(2_000);
+
+  it.each([
+    {
+      kind: 'at the limit',
+      input: ` ${maxLengthAppend}\n`,
+      append: maxLengthAppend,
+    },
+    { kind: 'whitespace only', input: ' \n\t', append: '' },
+  ])('passes the trimmed append when $kind', async ({ input, append }) => {
+    const { session, ctx } = fixture();
+    await initialize(session, ctx, {
+      promptSuggestions: true,
+      promptSuggestionAppend: input,
+    });
+    expect(session.setPromptSuggestionsEnabled).toHaveBeenCalledWith(
+      true,
+      append,
+    );
+  });
+
+  it('warns and discards an oversized recommendation prompt append', async () => {
+    const { session, ctx } = fixture();
+    const warn = vi.spyOn(runLogger, 'warn').mockImplementation(() => {});
+    await initialize(session, ctx, {
+      promptSuggestions: true,
+      promptSuggestionAppend: ` ${'a'.repeat(2_001)} `,
+    });
+    expect(session.setPromptSuggestionsEnabled).toHaveBeenCalledWith(
+      true,
+      undefined,
+    );
+    expect(warn).toHaveBeenCalledWith(
+      '[thread-session] promptSuggestionAppend exceeds the length limit',
+      { sessionId: session.sessionId, length: 2_001, maxLength: 2_000 },
+    );
+  });
+});
 
 function asyncFixture() {
   const f = fixture();

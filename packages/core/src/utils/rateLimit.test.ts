@@ -7,8 +7,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import Anthropic from '@anthropic-ai/sdk';
 import {
+  formatRetryErrorSummary,
   getRateLimitErrorDetails,
   getRateLimitRetryDelayMs,
+  getStreamRateLimitRetryPolicy,
+  isAuthUnavailable503Error,
   isRateLimitError,
 } from './rateLimit.js';
 import type { StructuredError } from '../core/turn.js';
@@ -424,6 +427,50 @@ describe('rate-limit retry diagnostics', () => {
     ).toBe(300_000);
   });
 
+  it('supports jitter and separate Retry-After ceiling when configured', () => {
+    expect(
+      getRateLimitRetryDelayMs(1, {
+        initialDelayMs: 15_000,
+        maxDelayMs: 60_000,
+        jitterRatio: 0.25,
+        random: () => 0,
+      }),
+    ).toBe(11_250);
+    expect(
+      getRateLimitRetryDelayMs(1, {
+        initialDelayMs: 15_000,
+        maxDelayMs: 60_000,
+        jitterRatio: 0.25,
+        random: () => 1,
+      }),
+    ).toBe(18_750);
+    // Upper jitter stays clamped at maxDelayMs.
+    expect(
+      getRateLimitRetryDelayMs(3, {
+        initialDelayMs: 15_000,
+        maxDelayMs: 60_000,
+        jitterRatio: 0.25,
+        random: () => 1,
+      }),
+    ).toBe(60_000);
+
+    // Explicit Retry-After honors retryAfterMaxDelayMs above exponential maxDelayMs without jitter.
+    const retryAfterError = Object.assign(new Error('Too many requests'), {
+      status: 429,
+      headers: { 'retry-after': '180' },
+    });
+    expect(
+      getRateLimitRetryDelayMs(1, {
+        initialDelayMs: 15_000,
+        maxDelayMs: 60_000,
+        retryAfterMaxDelayMs: 300_000,
+        jitterRatio: 0.25,
+        random: () => 0,
+        error: retryAfterError,
+      }),
+    ).toBe(180_000);
+  });
+
   it('should read Retry-After from response headers', () => {
     const error = Object.assign(new Error('Too many requests'), {
       status: 429,
@@ -594,5 +641,95 @@ describe('rate-limit retry diagnostics', () => {
         error,
       }),
     ).toBe(60_000);
+  });
+});
+
+describe('auth-unavailable 503 narrowing', () => {
+  const authUnavailable503 = () =>
+    Object.assign(
+      new Error(
+        '503 auth_unavailable: no auth available (providers=antigravity; last upstream error: 404 NOT_FOUND)',
+      ),
+      { status: 503 },
+    );
+
+  it('detects auth_unavailable 503 and nested permanent 4xx', () => {
+    expect(isAuthUnavailable503Error(authUnavailable503())).toBe(true);
+    expect(
+      isAuthUnavailable503Error(
+        Object.assign(new Error('503: upstream rejected'), {
+          status: 503,
+          message: 'upstream 503; last upstream error: 401 UNAUTHORIZED',
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isAuthUnavailable503Error(
+        Object.assign(new Error('no auth available for provider pool'), {
+          status: 503,
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it('does not match ordinary transient 503 or 429', () => {
+    expect(
+      isAuthUnavailable503Error(
+        Object.assign(new Error('503 UNAVAILABLE: service overloaded'), {
+          status: 503,
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isAuthUnavailable503Error(
+        Object.assign(new Error('429 Too Many Requests'), { status: 429 }),
+      ),
+    ).toBe(false);
+    expect(
+      isAuthUnavailable503Error(
+        Object.assign(new Error('auth_unavailable'), { status: 500 }),
+      ),
+    ).toBe(false);
+  });
+
+  it('narrows only auth-unavailable 503 retry budgets and delays', () => {
+    const options = {
+      maxRetries: 10,
+      initialDelayMs: 60_000,
+      maxDelayMs: 300_000,
+    };
+    expect(
+      getStreamRateLimitRetryPolicy(authUnavailable503(), options),
+    ).toEqual({
+      maxRetries: 2,
+      initialDelayMs: 15_000,
+      maxDelayMs: 30_000,
+    });
+    expect(
+      getStreamRateLimitRetryPolicy(
+        Object.assign(new Error('503 UNAVAILABLE'), { status: 503 }),
+        options,
+      ),
+    ).toEqual(options);
+    // Never loosens shorter caller-configured bounds.
+    expect(
+      getStreamRateLimitRetryPolicy(authUnavailable503(), {
+        maxRetries: 1,
+        initialDelayMs: 3_000,
+        maxDelayMs: 5_000,
+      }),
+    ).toEqual({ maxRetries: 1, initialDelayMs: 3_000, maxDelayMs: 5_000 });
+  });
+
+  it('formats a concise summary retaining status and reason', () => {
+    const summary = formatRetryErrorSummary(authUnavailable503());
+    expect(summary).toContain('503');
+    expect(summary).toContain('auth_unavailable');
+    expect(summary).not.toContain('\n');
+    expect(
+      formatRetryErrorSummary(
+        Object.assign(new Error('line one\nline two'), { status: 503 }),
+      ),
+    ).toBe('HTTP 503: line one line two');
   });
 });

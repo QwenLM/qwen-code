@@ -86,7 +86,7 @@ export interface Model {
       /** Includes `none` when explicit thinking disablement is supported. */
       readonly supportedEfforts: readonly ReasoningEffortLevel[];
     };
-    /** 可选上下文窗口档位，升序；单档时是事实不是选择。 */
+    /** 可选上下文窗口档位，升序；单档时是事实不是选择，为空时 limits.maxContextTokens 以内均可选。 */
     readonly contextWindows: ReadonlyArray<{
       /** 档位 token 容量，也是运行时生效值。 */
       tokens: number;

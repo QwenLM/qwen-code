@@ -27,7 +27,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '../../packages/serve/src/support/test-utils/permission-bits.js';
 import { createModelProxy } from '../../scripts/verify-pr-model-proxy.mjs';
 import {
   DEFAULT_MAX_BUNDLE_BYTES,
@@ -2769,7 +2769,6 @@ atexit.register(write_final_counts)
         for (const client of clients) client.destroy();
       }
     },
-    30_000,
   );
 
   it.skipIf(process.platform === 'win32')(
@@ -3582,6 +3581,5 @@ try {
       expect(ccShallow).toContain(b1);
       expect(g(ccHeadOut, ['rev-list', `${ma}..${mb}`])).toBe(hostCcRange);
     },
-    30_000,
   );
 });

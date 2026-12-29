@@ -1,0 +1,38 @@
+name: 'Nightly Platform Health'
+
+on:
+  schedule:
+    - cron: '13 22 * * *' # 06:13 Asia/Shanghai, after the native lanes are due
+  workflow_dispatch:
+
+permissions:
+  actions: 'read'
+
+jobs:
+  check:
+    if: "${{ github.repository == 'QwenLM/qwen-code' && github.ref == 'refs/heads/main' }}"
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 5
+    steps:
+      - name: 'Check for missing overnight runs'
+        env:
+          GH_TOKEN: '${{ github.token }}'
+        run: |
+          set -euo pipefail
+          since=$(date -u -d '12 hours ago' +'%Y-%m-%dT%H:%M:%SZ')
+          missing=0
+          for workflow in ci.yml tui-parity.yml desktop-packaging-check.yml sdk-java.yml pnpm-worktree-smoke.yml live-host.yml e2e.yml; do
+            if ! run=$(gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs" \
+              -f branch=main -f event=schedule -f "created=>=${since}" -F per_page=1 \
+              --jq '.workflow_runs[0] // empty | [.head_sha, .status, (.conclusion // "pending"), .html_url] | @tsv'); then
+              echo "::error::Could not read the scheduled run for ${workflow}."
+              missing=1
+            elif [[ -z "$run" ]]; then
+              echo "::error::No scheduled main run for ${workflow} since ${since}."
+              missing=1
+            else
+              IFS=$'\t' read -r sha status conclusion url <<< "$run"
+              printf '%s: %s (%s/%s) %s\n' "$workflow" "$sha" "$status" "$conclusion" "$url" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          exit "$missing"

@@ -9,18 +9,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mockListSessions = vi.fn();
 const mockSessionServiceCtor = vi.fn();
 
-vi.mock('@qwen-code/qwen-code-core', async (orig) => {
-  const actual = (await orig()) as Record<string, unknown>;
-  return {
-    ...actual,
-    SessionService: class {
-      constructor(...args: unknown[]) {
-        mockSessionServiceCtor(...args);
-      }
-      listSessions = mockListSessions;
-    },
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/services/sessionService.js', () => ({
+  SessionService: class {
+    constructor(...args: unknown[]) {
+      mockSessionServiceCtor(...args);
+    }
+    listSessions = mockListSessions;
+  },
+}));
 
 import {
   getSessionSuggestions,

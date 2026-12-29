@@ -37,6 +37,17 @@ function fallback(): Element | null {
   return document.querySelector('[data-boot-fallback]');
 }
 
+function slowNotice(): Element | null {
+  return document.querySelector('[data-boot-slow]');
+}
+
+function setOnline(online: boolean): void {
+  Object.defineProperty(window.navigator, 'onLine', {
+    configurable: true,
+    get: () => online,
+  });
+}
+
 function resourceErrorEvent(url: string, message?: string): void {
   const script = document.createElement('script');
   script.src = url;
@@ -89,13 +100,15 @@ describe('boot watchdog', () => {
     vi.useFakeTimers();
     document.body.innerHTML = '';
     document.documentElement.className = 'theme-dark';
+    setOnline(true);
   });
 
   afterEach(() => {
     // Drive any watchdog left mid-flight to its terminal state, so a stale
     // capture-phase listener cannot render fallbacks in a later test.
     document.body.innerHTML = '<div id="root"><div data-app></div></div>';
-    vi.advanceTimersByTime(60_000);
+    vi.advanceTimersByTime(70_000);
+    setOnline(true);
     vi.useRealTimers();
     document.body.innerHTML = '';
   });
@@ -158,9 +171,15 @@ describe('boot watchdog', () => {
       // The error must stay out of the panel's list too: a bare Event on the
       // icon carries no message, so recording it would add a content-free
       // 'unknown error' entry that consumes one of the five MAX_ERRORS slots
-      // and points the operator at nothing. The timer has to run past
-      // GRACE_MS for the panel — and therefore the list — to exist at all.
+      // and points the operator at nothing. Because no error was recorded, 15s
+      // shows only the non-terminal slow-load notice and 60s escalates to the
+      // terminal fallback with no <pre> list.
       vi.advanceTimersByTime(15_001);
+
+      expect(fallback()).toBeNull();
+      expect(slowNotice()).not.toBeNull();
+
+      vi.advanceTimersByTime(45_000);
 
       expect(fallback()).not.toBeNull();
       expect(fallback()?.querySelector('pre')).toBeNull();
@@ -231,17 +250,195 @@ describe('boot watchdog', () => {
     });
   });
 
-  describe('grace timer', () => {
-    it('shows the fallback when the app never mounts in time', () => {
+  describe('grace timer and slow-network recovery', () => {
+    it('shows a non-terminal slow-load notice at 15s when no error occurred and clears it once the app mounts at 20s', async () => {
       installBootWatchdog();
-      parseRoot();
+      const root = parseRoot();
 
       vi.advanceTimersByTime(14_999);
+      expect(slowNotice()).toBeNull();
       expect(fallback()).toBeNull();
 
       vi.advanceTimersByTime(2);
+      // Inserting the slow-load notice fires the MutationObserver; it must not
+      // fool appMounted() into uninstalling the watchdog.
+      await flushObservers();
 
+      const notice = slowNotice();
+      expect(notice).not.toBeNull();
+      expect(notice?.getAttribute('data-boot-slow')).toBe('slow');
+      expect(notice?.textContent).toContain('网络较慢');
+      expect(notice?.textContent).toContain('slow network');
+      expect(notice?.querySelector('button')?.textContent).toContain('Reload');
+      expect(fallback()).toBeNull();
+
+      // A spurious online event while already online must not mislabel the
+      // slow-network notice as offline recovery.
+      window.dispatchEvent(new Event('online'));
+      expect(slowNotice()?.getAttribute('data-boot-slow')).toBe('slow');
+
+      // App finishes downloading and mounts at 20s.
+      vi.advanceTimersByTime(5_000);
+      const app = mountApp();
+      await flushObservers();
+
+      expect(slowNotice()).toBeNull();
+      expect(fallback()).toBeNull();
+      expect(root.firstElementChild).toBe(app);
+
+      // Watchdog is uninstalled: advancing past the 60s hard timeout or
+      // firing late resource errors does nothing.
+      vi.advanceTimersByTime(60_000);
+      resourceErrorEvent('http://localhost:5173/late-chunk.js');
+      expect(slowNotice()).toBeNull();
+      expect(fallback()).toBeNull();
+    });
+
+    it('escalates from the 15s slow-load notice to the terminal fallback at 60s if the app never mounts', async () => {
+      installBootWatchdog();
+      parseRoot();
+
+      vi.advanceTimersByTime(15_001);
+      await flushObservers();
+      expect(slowNotice()).not.toBeNull();
+      expect(fallback()).toBeNull();
+
+      vi.advanceTimersByTime(44_998);
+      expect(fallback()).toBeNull();
+
+      vi.advanceTimersByTime(2);
+      expect(slowNotice()).toBeNull();
+      expect(fallback()?.textContent).toContain('did not start within 60s');
+    });
+
+    it('immediately escalates to the terminal fallback if a resource fails during the slow-load notice', async () => {
+      installBootWatchdog();
+      parseRoot();
+
+      vi.advanceTimersByTime(15_001);
+      await flushObservers();
+      expect(slowNotice()).not.toBeNull();
+
+      resourceErrorEvent(
+        'http://localhost:5173/assets/index.js',
+        'net::ERR_TIMED_OUT',
+      );
+
+      expect(slowNotice()).toBeNull();
+      expect(fallback()?.textContent).toContain('net::ERR_TIMED_OUT');
+      expect(fallback()?.textContent).toContain(
+        'http://localhost:5173/assets/index.js',
+      );
+    });
+
+    it('immediately surfaces a runtime error arriving after the 15s slow-load notice instead of waiting for 60s', async () => {
+      installBootWatchdog();
+      parseRoot();
+
+      vi.advanceTimersByTime(15_001);
+      await flushObservers();
+      expect(slowNotice()).not.toBeNull();
+      expect(fallback()).toBeNull();
+
+      vi.advanceTimersByTime(5_000);
+      inlineScriptErrorEvent('boot-crash');
+
+      expect(slowNotice()).toBeNull();
+      expect(fallback()?.textContent).toContain('boot-crash');
+      expect(fallback()?.querySelector('pre')?.textContent).toContain(
+        'boot-crash',
+      );
+    });
+
+    it('immediately surfaces an unhandled rejection arriving after the 15s slow-load notice', async () => {
+      installBootWatchdog();
+      parseRoot();
+
+      vi.advanceTimersByTime(15_001);
+      await flushObservers();
+      expect(slowNotice()).not.toBeNull();
+
+      vi.advanceTimersByTime(5_000);
+      rejectionEvent(new Error('late-module-crash'));
+
+      expect(slowNotice()).toBeNull();
+      expect(fallback()?.textContent).toContain('late-module-crash');
+      expect(fallback()?.querySelector('pre')?.textContent).toContain(
+        'late-module-crash',
+      );
+    });
+
+    it('shows the terminal fallback at 15s when an unhandled rejection was already captured', () => {
+      installBootWatchdog();
+      parseRoot();
+
+      rejectionEvent(new Error('module init failed'));
+      vi.advanceTimersByTime(15_001);
+
+      expect(slowNotice()).toBeNull();
       expect(fallback()?.textContent).toContain('did not start within 15s');
+      expect(fallback()?.querySelector('pre')?.textContent).toContain(
+        'module init failed',
+      );
+    });
+
+    it('shows a bilingual offline notice at 15s, updates on online/offline transitions, and escalates at 60s if still unmounted', async () => {
+      setOnline(false);
+      installBootWatchdog();
+      parseRoot();
+
+      vi.advanceTimersByTime(15_001);
+      await flushObservers();
+
+      expect(fallback()).toBeNull();
+      expect(slowNotice()?.getAttribute('data-boot-slow')).toBe('offline');
+      expect(slowNotice()?.textContent).toContain('当前网络已离线');
+      expect(slowNotice()?.textContent).toContain('offline');
+      expect(slowNotice()?.querySelector('button')?.textContent).toContain(
+        'Reload',
+      );
+
+      setOnline(true);
+      window.dispatchEvent(new Event('online'));
+      expect(slowNotice()?.getAttribute('data-boot-slow')).toBe(
+        'online-recovered',
+      );
+      expect(slowNotice()?.textContent).toContain('网络已恢复');
+      expect(slowNotice()?.textContent).toContain('Back online');
+
+      setOnline(false);
+      window.dispatchEvent(new Event('offline'));
+      expect(slowNotice()?.getAttribute('data-boot-slow')).toBe('offline');
+
+      vi.advanceTimersByTime(45_000);
+      expect(slowNotice()).toBeNull();
+      expect(fallback()?.textContent).toContain('within 60s while offline');
+      expect(fallback()?.textContent).toContain('离线状态下');
+    });
+
+    it('removes online/offline listeners when the app mounts after an offline slow notice', async () => {
+      const removeListener = vi.spyOn(window, 'removeEventListener');
+      setOnline(false);
+      installBootWatchdog();
+      parseRoot();
+
+      vi.advanceTimersByTime(15_001);
+      await flushObservers();
+      expect(slowNotice()?.getAttribute('data-boot-slow')).toBe('offline');
+
+      mountApp();
+      await flushObservers();
+
+      expect(slowNotice()).toBeNull();
+      expect(removeListener).toHaveBeenCalledWith(
+        'online',
+        expect.any(Function),
+      );
+      expect(removeListener).toHaveBeenCalledWith(
+        'offline',
+        expect.any(Function),
+      );
+      removeListener.mockRestore();
     });
 
     it('keeps the specific early reason when the timer later fires', () => {
@@ -252,7 +449,7 @@ describe('boot watchdog', () => {
         'http://localhost:5173/main.tsx',
         'Failed to load resource: 504 (Outdated Optimize Dep)',
       );
-      vi.advanceTimersByTime(15_001);
+      vi.advanceTimersByTime(65_000);
 
       // The generic timeout copy must not overwrite the actionable one.
       expect(fallback()?.textContent).toContain('504 (Outdated Optimize Dep)');
@@ -265,8 +462,9 @@ describe('boot watchdog', () => {
       mountApp();
       await flushObservers();
 
-      vi.advanceTimersByTime(60_000);
+      vi.advanceTimersByTime(70_000);
 
+      expect(slowNotice()).toBeNull();
       expect(fallback()).toBeNull();
     });
 

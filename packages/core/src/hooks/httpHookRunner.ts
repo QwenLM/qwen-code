@@ -12,7 +12,7 @@ import { isBlockedAddress, isMetadataAddress } from './ssrfGuard.js';
 import { lookup as dnsLookup } from 'dns';
 import { HookAbortError, HookTimeoutError } from './hook-errors.js';
 import { DEFAULT_HTTP_HOOK_TIMEOUT_SECONDS } from './hook-timeout.js';
-import { isBlockingHookOutput, withOnFailure } from './types.js';
+import { isBlockingHookOutput, withIf, withOnFailure } from './types.js';
 import type {
   HttpHookConfig,
   HookInput,
@@ -41,8 +41,8 @@ async function validateResolvedHost(
   allowPrivateNetworkHosts: boolean = false,
 ): Promise<{ ok: boolean; error?: string }> {
   return new Promise((resolve) => {
-    // Cloud metadata endpoints stay blocked in every configuration, even
-    // when private-network hooks are explicitly allowed (trusted scopes).
+    // The metadata IPs that isMetadataAddress knows stay blocked in every
+    // configuration, even when private-network hooks are explicitly allowed.
     if (isMetadataAddress(hostname)) {
       resolve({
         ok: false,
@@ -485,6 +485,9 @@ export class HttpHookRunner {
       // Apply output length limit per Qwen Code spec
       output.systemMessage = this.truncateOutput(json['systemMessage']);
     }
+    if (typeof json['terminalSequence'] === 'string') {
+      output.terminalSequence = json['terminalSequence'];
+    }
     if ('decision' in json && typeof json['decision'] === 'string') {
       output.decision = json['decision'] as HookOutput['decision'];
     }
@@ -526,7 +529,10 @@ export class HttpHookRunner {
   }
 
   private onceKey(config: HttpHookConfig, eventName: HookEventName): string {
-    return withOnFailure(config, `${config.url}:${eventName}`, eventName);
+    return withIf(
+      config,
+      withOnFailure(config, `${config.url}:${eventName}`, eventName),
+    );
   }
 
   /**

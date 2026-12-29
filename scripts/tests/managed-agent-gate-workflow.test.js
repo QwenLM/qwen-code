@@ -1,6 +1,5 @@
 import { spawnSync } from 'node:child_process';
 import {
-  chmodSync,
   copyFileSync,
   mkdirSync,
   mkdtempSync,
@@ -12,7 +11,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import { afterAll, describe, expect, it } from 'vitest';
-import { managedAgentCoverage } from '../../.github/scripts/managed-agent-gate-scope.mjs';
+import {
+  ALL_HOSTED_SHARDS,
+  managedAgentCoverage,
+  managedAgentFullScope,
+} from '../../.github/scripts/managed-agent-gate-scope.mjs';
 
 const gate = parse(
   readFileSync('.github/workflows/managed-agent-gate.yml', 'utf8'),
@@ -72,9 +75,12 @@ describe('Managed Agent gate scope', () => {
   });
 
   it.each([
-    'packages/acp-bridge/src/session-control-plane.ts',
-    'packages/cli/src/serve/server.ts',
-    'packages/cli/src/commands/serve.ts',
+    'packages/acp-bridge/src/session/session-control-plane.ts',
+    'packages/acp-protocol/src/child/methods.ts',
+    'packages/serve/src/support/runtime/workspace-remember-errors.ts',
+    'packages/serve/src/server.ts',
+    'packages/serve/src/support/commands/channel/managed-channel-client.ts',
+    'packages/serve/src/support/commands/serve.ts',
     'packages/core/src/managed-runtime/runtime.ts',
     'scripts/run-java-daemon-sdk-e2e.ts',
   ])('selects daemon checks for %s', (path) => {
@@ -87,6 +93,7 @@ describe('Managed Agent gate scope', () => {
     '.github/workflows/managed-agent-gate.yml',
     '.github/scripts/managed-agent-gate-scope.mjs',
     '.github/scripts/managed-agent-gate-tier.sh',
+    '.github/scripts/managed-agent-gate-unit-shards.mjs',
   ])('selects both checks for %s', (path) => {
     expect(managedAgentCoverage([path])).toBe('both');
   });
@@ -94,11 +101,11 @@ describe('Managed Agent gate scope', () => {
   it.each([
     'integration-tests/helpers/hosted-harness-process.ts',
     'integration-tests/vitest.hosted.config.ts',
+    'scripts/hosted-failsafe-shards.json',
     'scripts/run-managed-agent-server-e2e.ts',
     'scripts/run-managed-pr-watch-e2e.mjs',
+    'scripts/run-managed-local-smoke.mjs',
     'packages/channels/github/src/managed-github-adapter.ts',
-    'packages/cli/src/commands/channel.ts',
-    'packages/cli/src/commands/channel/managed-channel-client.ts',
   ])('selects background coverage for %s', (path) => {
     expect(managedAgentCoverage([path])).toBe('background');
   });
@@ -125,7 +132,7 @@ describe('Managed Agent gate scope', () => {
         encoding: 'utf8',
       }).stdout;
     expect(run('docs/a.md\0packages/sdk-java/x\0')).toBe('java\n');
-    expect(run('packages/sdk-java/x\0packages/cli/src/serve/server.ts\0')).toBe(
+    expect(run('packages/sdk-java/x\0packages/serve/src/server.ts\0')).toBe(
       'both\n',
     );
     expect(run('docs/a.md\0')).toBe('none\n');
@@ -250,12 +257,98 @@ describe('Managed Agent gate path matching', () => {
       const base = commit(origin, 'base');
       return { base, head: base };
     });
+    const out = runPaths(ws, {
+      EVENT_NAME: 'push',
+      PUSH_BEFORE: '0000000000000000000000000000000000000000',
+    });
+    expect(out.coverage).toBe('both');
+    expect(out.event_transport).toBe('full');
+    expect(JSON.parse(out.hosted_shards)).toEqual(ALL_HOSTED_SHARDS);
+    expect(out.hosted_failover).toBe('full');
+  });
+
+  it('narrows full-tier sub-module scope only on pull_request_review and fails closed on push/merge_group', () => {
+    const { ws, base, head } = workspace('cli-sdk-scope', (origin) => {
+      write(origin, 'README.md', 'a');
+      const base = commit(origin, 'base');
+      write(
+        origin,
+        'packages/sdk-java/qwencode/src/main/java/com/alibaba/qwen/code/cli/Cli.java',
+        'class Cli {}',
+      );
+      return { base, head: commit(origin, 'cli') };
+    });
+    const pushOut = runPaths(ws, { EVENT_NAME: 'push', PUSH_BEFORE: base });
+    expect(pushOut.coverage).toBe('java');
+    expect(pushOut.event_transport).toBe('full');
+    expect(JSON.parse(pushOut.hosted_shards)).toEqual(ALL_HOSTED_SHARDS);
+    expect(pushOut.hosted_failover).toBe('full');
+
+    const mergeOut = runPaths(ws, {
+      EVENT_NAME: 'merge_group',
+      MERGE_GROUP_BASE: base,
+    });
+    expect(mergeOut.event_transport).toBe('full');
+    expect(JSON.parse(mergeOut.hosted_shards)).toEqual(ALL_HOSTED_SHARDS);
+    expect(mergeOut.hosted_failover).toBe('full');
+
+    // Review runs check out depth=2 so HEAD^1 is the base commit.
+    git(ws, 'fetch', '-q', '--no-tags', '--depth=2', 'origin', head);
+    git(ws, 'checkout', '-q', 'FETCH_HEAD');
+    const reviewOut = runPaths(ws, { EVENT_NAME: 'pull_request_review' });
+    expect(reviewOut.coverage).toBe('java');
+    expect(reviewOut.event_transport).toBe('skip');
+    expect(JSON.parse(reviewOut.hosted_shards)).toEqual([]);
+    expect(reviewOut.hosted_failover).toBe('skip');
+  });
+});
+
+describe('Managed Agent gate fail-closed full-tier scoping', () => {
+  it('skips EventTransport, Hosted shards, and failover for strictly CLI-only SDK changes', () => {
     expect(
-      runPaths(ws, {
-        EVENT_NAME: 'push',
-        PUSH_BEFORE: '0000000000000000000000000000000000000000',
-      }).coverage,
-    ).toBe('both');
+      managedAgentFullScope([
+        'packages/sdk-java/qwencode/src/main/java/com/alibaba/qwen/code/cli/QwenCodeCli.java',
+        'README.md',
+      ]),
+    ).toEqual({
+      eventTransport: 'skip',
+      hostedShards: [],
+      hostedFailover: 'skip',
+    });
+  });
+
+  it('scopes isolated Managed Agent sub-modules and Hosted IT edits while failing closed on shared core', () => {
+    expect(
+      managedAgentFullScope([
+        'packages/managed-agent-server/runtime-broker/src/main/java/Broker.java',
+      ]),
+    ).toEqual({
+      eventTransport: 'skip',
+      hostedShards: ALL_HOSTED_SHARDS,
+      hostedFailover: 'full',
+    });
+    expect(
+      managedAgentFullScope([
+        'packages/managed-agent-server/verification/src/test/java/com/alibaba/qwen/code/managedagent/HostedHookFaultGatesIT.java',
+      ]),
+    ).toEqual({
+      eventTransport: 'skip',
+      hostedShards: ['workflow-extensions'],
+      hostedFailover: 'skip',
+    });
+    for (const coreFile of [
+      'packages/managed-agent-server/pom.xml',
+      'packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V99__next.sql',
+      'packages/managed-agent-server/contracts/src/main/java/com/alibaba/qwen/code/managedagent/contracts/event/EventTransport.java',
+      'packages/managed-agent-server/control-plane/src/main/java/com/alibaba/qwen/code/managedagent/session/SessionService.java',
+      '.github/workflows/sdk-java.yml',
+    ]) {
+      expect(managedAgentFullScope([coreFile]), coreFile).toEqual({
+        eventTransport: 'full',
+        hostedShards: ALL_HOSTED_SHARDS,
+        hostedFailover: 'full',
+      });
+    }
   });
 });
 
@@ -277,6 +370,10 @@ describe('Managed Agent gate triggers', () => {
       with: {
         ref: '${{ needs.scope.outputs.sha }}',
         tier: '${{ needs.scope.outputs.tier }}',
+        linux_only: true,
+        event_transport: '${{ needs.scope.outputs.event_transport }}',
+        hosted_shards: '${{ needs.scope.outputs.hosted_shards }}',
+        hosted_failover: '${{ needs.scope.outputs.hosted_failover }}',
       },
     });
   });
@@ -477,6 +574,7 @@ describe('Managed Agent gate required check', () => {
       const result = spawnSync('bash', ['-c', report], {
         env: {
           PATH: process.env.PATH,
+          GITHUB_STEP_SUMMARY: '/dev/null',
           SCOPE_RESULT: scope,
           TIER: tier,
           COVERAGE: coverage,
@@ -506,6 +604,7 @@ describe('Managed Agent gate required check', () => {
     const result = spawnSync('bash', ['-c', report], {
       env: {
         PATH: process.env.PATH,
+        GITHUB_STEP_SUMMARY: '/dev/null',
         SCOPE_RESULT: 'success',
         TIER: tier,
         COVERAGE: 'both',
@@ -530,28 +629,25 @@ describe('Managed Agent gate tier selection', () => {
   // a direct PR lookup supplies the fork fallback's head sha (HEAD_SHA unless
   // FAKE_PR_HEAD_SHA) and head ref; a jobs lookup reports FAKE_FULL
   // membership.
-  writeFileSync(
-    join(dir, 'gh'),
-    [
-      '#!/usr/bin/env bash',
-      'if [[ -n "${FAKE_FAIL:-}" && "$2" == *"${FAKE_FAIL}"* ]]; then exit 22; fi',
-      'case "$2" in',
-      '  */check-runs*check_name=Managed%20Agent%20full%20suite*) printf "%s" "${FAKE_URLS}" ;;',
-      '  */check-runs*) exit 5 ;;',
-      '  */pulls/*) printf \'%s\\t%s\\n\' "${FAKE_PR_HEAD_SHA:-${HEAD_SHA}}" "${FAKE_HEAD_REF:-feature}" ;;',
-      '  */actions/runs/*/jobs*) id="${2%/jobs*}"; id="${id##*/}"; [[ " ${FAKE_FULL:-} " == *" ${id} "* ]] && echo true || echo false ;;',
-      '  */actions/runs/*) id="${2##*/}"; for p in ${FAKE_EVENTS}; do if [[ "${p%%=*}" == "${id}" ]]; then rec="${p#*=}"; event="${rec%%:*}"; rest="${rec#*:}"; if [[ "${rest}" == *:* ]]; then prs="${rest%%:*}"; branch="${rest#*:}"; else prs="${rest}"; branch=""; fi; [[ -n "${prs}" ]] || prs=-; printf \'%s\\t%s\\t%s\\n\' "${event}" "${prs}" "${branch}"; fi; done ;;',
-      'esac',
-    ].join('\n'),
-  );
-  chmodSync(join(dir, 'gh'), 0o755);
+  const fakeGh = [
+    'gh() {',
+    'if [[ -n "${FAKE_FAIL:-}" && "$2" == *"${FAKE_FAIL}"* ]]; then return 22; fi',
+    'case "$2" in',
+    '  */check-runs*check_name=Managed%20Agent%20full%20suite*) printf "%s" "${FAKE_URLS}" ;;',
+    '  */check-runs*) return 5 ;;',
+    '  */pulls/*) printf \'%s\\t%s\\n\' "${FAKE_PR_HEAD_SHA:-${HEAD_SHA}}" "${FAKE_HEAD_REF:-feature}" ;;',
+    '  */actions/runs/*/jobs*) id="${2%/jobs*}"; id="${id##*/}"; [[ " ${FAKE_FULL:-} " == *" ${id} "* ]] && echo true || echo false ;;',
+    '  */actions/runs/*) id="${2##*/}"; for p in ${FAKE_EVENTS}; do if [[ "${p%%=*}" == "${id}" ]]; then rec="${p#*=}"; event="${rec%%:*}"; rest="${rec#*:}"; if [[ "${rest}" == *:* ]]; then prs="${rest%%:*}"; branch="${rest#*:}"; else prs="${rest}"; branch=""; fi; [[ -n "${prs}" ]] || prs=-; printf \'%s\\t%s\\t%s\\n\' "${event}" "${prs}" "${branch}"; fi; done ;;',
+    'esac',
+    '}',
+  ].join('\n');
 
   const runTier = (env) => {
     const output = join(dir, 'output');
     writeFileSync(output, '');
-    const result = spawnSync('bash', ['-c', tierScript], {
+    const result = spawnSync('bash', ['-c', `${fakeGh}\n${tierScript}`], {
       env: {
-        PATH: `${dir}:${process.env.PATH}`,
+        PATH: process.env.PATH,
         GITHUB_OUTPUT: output,
         REPO: 'QwenLM/qwen-code',
         RUN_ID: '100',
@@ -732,8 +828,20 @@ describe('Managed Agent gate tier selection', () => {
 });
 
 describe('SDK Java fast tier', () => {
-  const legs = (tier) =>
-    evaluate(sdkJava.jobs.test.strategy.matrix.include, { inputs: { tier } });
+  const legs = (tier, linux_only) =>
+    evaluate(sdkJava.jobs.test.strategy.matrix.include, {
+      inputs: { tier, linux_only },
+    });
+
+  it('uses the full Linux suite on approval and retains the release default', () => {
+    expect(legs('full', gate.jobs.suite.with.linux_only)).toEqual([
+      { os: 'ubuntu-latest', java: '21' },
+    ]);
+    expect(sdkJava.on.workflow_call.inputs.linux_only).toMatchObject({
+      type: 'boolean',
+      default: false,
+    });
+  });
 
   it('keeps only the Linux Java 21 leg on the fast tier', () => {
     expect(legs('fast')).toEqual([{ os: 'ubuntu-latest', java: '21' }]);
@@ -767,6 +875,39 @@ describe('SDK Java fast tier', () => {
         id,
       ).toBe(true);
     }
+    expect(
+      evaluate(sdkJava.jobs['hosted-harness-mysql'].strategy.matrix.shard, {
+        inputs: { tier },
+      }),
+    ).toEqual(ALL_HOSTED_SHARDS);
+  });
+
+  it('skips only the explicitly narrowed lanes on a scoped full run', () => {
+    const selected = Object.entries(sdkJava.jobs)
+      .filter(
+        ([, job]) =>
+          !job.if ||
+          evaluate(job.if, {
+            inputs: {
+              tier: 'full',
+              event_transport: 'skip',
+              hosted_shards: '[]',
+              hosted_failover: 'skip',
+            },
+          }),
+      )
+      .map(([id]) => id);
+    expect(selected).toEqual([
+      'test',
+      'flyway-migrations',
+      'build-cli-bundle',
+      'mysql-integration',
+    ]);
+    expect(
+      evaluate(sdkJava.jobs['hosted-harness-mysql'].strategy.matrix.shard, {
+        inputs: { hosted_shards: '["workflow-extensions"]' },
+      }),
+    ).toEqual(['workflow-extensions']);
   });
 
   it('keys the callee concurrency by event and commit', () => {

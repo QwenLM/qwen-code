@@ -4,15 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { isSignalTermination } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
+import { flatMapTextParts } from '@qwen-code/qwen-code-core/utils/partUtils.js';
 import {
-  ApprovalMode,
   checkCommandPermissions,
   escapeShellArg,
   getShellConfiguration,
-  isSignalTermination,
-  flatMapTextParts,
   checkArgumentSafety,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 
 import { executeRuntimeShell } from '@qwen-code/qwen-code-core/sandbox/runtime-shell.js';
 

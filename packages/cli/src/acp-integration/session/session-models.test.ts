@@ -31,7 +31,8 @@ import type {
   ContentGeneratorConfig,
   ProviderModelConfig,
 } from '@qwen-code/qwen-code-core';
-import { AuthType, ModelsConfig } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 
 import { SettingScope } from '../../config/settings.js';
 
@@ -87,8 +88,8 @@ describe('Session', () => {
       );
     });
 
-    it.each(['default', 'session-only', 'managed'] as const)(
-      'persists selected subscription configuration for %s without changing unrelated defaults',
+    it.each(['default', 'session-only', 'managed', 'sandboxed'] as const)(
+      'respects subscription model persistence rules for %s switches',
       async (mode) => {
         const model = {
           id: 'qwen-selected',
@@ -104,6 +105,15 @@ describe('Session', () => {
           authType: AuthType.QWEN_SUBSCRIPTION,
           model: model.id,
         } as ReturnType<Config['getContentGeneratorConfig']>);
+        if (mode === 'sandboxed') {
+          vi.mocked(mockConfig.getShellExecutionSandbox).mockReturnValue({
+            workspace: '/project',
+            installation: '/usr/lib/qwen',
+            state: '/tmp/qwen-state',
+            filesystem: 'workspace-write',
+            network: 'closed',
+          });
+        }
         if (mode === 'managed') {
           session.dispose();
           vi.mocked(mockConfig.getSessionSourceType).mockReturnValue(
@@ -123,8 +133,13 @@ describe('Session', () => {
             sessionId: 'test-session-id',
             modelId: `${model.id}(${AuthType.QWEN_SUBSCRIPTION})`,
           },
-          { persistDefault: mode === 'default' },
+          { persistDefault: mode === 'default' || mode === 'sandboxed' },
         );
+        if (mode === 'sandboxed') {
+          expect(mockConfig.switchModel).toHaveBeenCalled();
+          expect(mockSettings.setValue).not.toHaveBeenCalled();
+          return;
+        }
         expect(mockSettings.setValue).toHaveBeenCalledWith(
           SettingScope.User,
           'modelProviders.qwen-subscription',
@@ -217,14 +232,20 @@ describe('Session', () => {
       } = {},
     ) {
       type ReasoningSettingsLayer = {
+        path: string;
         settings: { model: { reasoningEffort?: typeof selection } };
         originalSettings: { model: { reasoningEffort?: typeof selection } };
       };
       const user: ReasoningSettingsLayer = {
+        path: (mockSettings.user as unknown as ReasoningSettingsLayer).path,
         settings: { model: { reasoningEffort: selection } },
         originalSettings: { model: { reasoningEffort: selection } },
       };
-      const workspace = structuredClone(user);
+      const workspace = {
+        ...structuredClone(user),
+        path: (mockSettings.workspace as unknown as ReasoningSettingsLayer)
+          .path,
+      };
       const live: Partial<ContentGeneratorConfig> & { model: string } = {
         model: currentModel,
         ...(options.thinkingMandatory ? { thinkingMandatory: true } : {}),
@@ -253,12 +274,14 @@ describe('Session', () => {
         (scope, key, value) => {
           if (key !== 'model.reasoningEffort') return;
           const target = scope === SettingScope.Workspace ? workspace : user;
-          target.settings.model.reasoningEffort = value as
-            | typeof selection
-            | undefined;
-          target.originalSettings.model.reasoningEffort = value as
-            | typeof selection
-            | undefined;
+          if (value === undefined) {
+            delete target.settings.model.reasoningEffort;
+            delete target.originalSettings.model.reasoningEffort;
+          } else {
+            target.settings.model.reasoningEffort = value as typeof selection;
+            target.originalSettings.model.reasoningEffort =
+              value as typeof selection;
+          }
           mockSettings.recomputeMerged();
         },
       );
@@ -325,6 +348,7 @@ describe('Session', () => {
       expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith({
         modelId: 'qwen3-coder-plus',
         authType: AuthType.USE_OPENAI,
+        previousModelId: 'qwen3-code-plus',
       });
     });
 
@@ -526,6 +550,7 @@ describe('Session', () => {
         modelId: snapshotId,
         authType: AuthType.USE_OPENAI,
         isRuntime: true,
+        previousModelId: 'qwen3-code-plus',
       });
     });
 
@@ -621,6 +646,7 @@ describe('Session', () => {
         modelId: 'shared-model',
         authType: AuthType.USE_OPENAI,
         baseUrl: 'https://two.example/v1',
+        previousModelId: 'qwen3-code-plus',
       });
     });
 
@@ -808,6 +834,7 @@ describe('Session', () => {
       expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith({
         modelId: 'qwen3-coder-flash',
         authType: AuthType.USE_OPENAI,
+        previousModelId: 'qwen3-code-plus',
       });
     });
 
@@ -906,8 +933,7 @@ describe('Session', () => {
       },
     );
 
-    it('reconciles a GPT preference against explicit configured capabilities', async () => {
-      const state = installReasoningPreference('max', { trusted: true });
+    function installTieredCapabilities() {
       Object.assign(mockConfig, {
         getResolvedModelConfig: vi.fn(() => ({
           generationConfig: {},
@@ -921,6 +947,11 @@ describe('Session', () => {
           },
         })),
       });
+    }
+
+    it('reconciles a GPT preference against explicit configured capabilities', async () => {
+      const state = installReasoningPreference('max', { trusted: true });
+      installTieredCapabilities();
       await session.setModel({
         sessionId: 'test-session-id',
         modelId: `gpt-5.6-sol(${AuthType.USE_OPENAI})`,
@@ -1006,7 +1037,10 @@ describe('Session', () => {
     ] as const)(
       'reconciles reasoning %s for %s with %j',
       async (selection, modelId, options, expected, stored) => {
-        const state = installReasoningPreference(selection, options);
+        const state = installReasoningPreference(selection, {
+          ...options,
+          trusted: true,
+        });
         await session.setModel({
           sessionId: 'test-session-id',
           modelId: `${modelId}(${AuthType.USE_OPENAI})`,
@@ -1034,6 +1068,73 @@ describe('Session', () => {
       },
     );
 
+    it('reconciles an explicit session default by enabling toggle-only thinking', async () => {
+      const state = installReasoningPreference('none', {
+        trusted: true,
+        defaultReasoning: false,
+      });
+      session.setSessionReasoningSelection('default');
+      await session.setModel({
+        sessionId: 'test-session-id',
+        modelId: `qwen3.7-plus(${AuthType.USE_OPENAI})`,
+      });
+
+      expect(state.live.reasoning).toEqual({});
+      expect(state.rebuildable.reasoning).toEqual({});
+    });
+
+    it('keeps explicit enabled policy defaults when reconciling', () => {
+      setTestModel('qwen3.8-max');
+      const state = installReasoningPreference('max', {
+        trusted: true,
+        defaultReasoning: false,
+      });
+      const route = 'openai/qwen3.8-max#policy-on';
+      Object.assign(mockConfig, {
+        getModelPreferenceKey: vi.fn(() => route),
+      });
+      Object.assign(mockSettings, {
+        system: {
+          path: '/tmp/system-policy-settings.json',
+          settings: {
+            model: {
+              preferences: { [route]: { reasoning: { enabled: true } } },
+            },
+          },
+          originalSettings: {
+            model: {
+              preferences: { [route]: { reasoning: { enabled: true } } },
+            },
+          },
+        },
+      });
+      session.setSessionReasoningSelection('default');
+
+      session.reloadReasoningSelection();
+
+      expect(state.live.reasoning).toEqual({});
+      expect(state.rebuildable.reasoning).toEqual({});
+    });
+
+    it('does not clear shared legacy preferences for untrusted sessions', async () => {
+      const state = installReasoningPreference('max', { trusted: false });
+      await session.setModel({
+        sessionId: 'test-session-id',
+        modelId: `qwen3.8-max(${AuthType.USE_OPENAI})`,
+      });
+      session.reloadReasoningSelection();
+
+      expect(state.user.settings.model.reasoningEffort).toBe('max');
+      expect(state.workspace.settings.model.reasoningEffort).toBe('max');
+      expect(mockSettings.setValue).not.toHaveBeenCalledWith(
+        expect.anything(),
+        'model.reasoningEffort',
+        undefined,
+        expect.anything(),
+        expect.anything(),
+      );
+    });
+
     it.each(['low', 'none'] as const)(
       'reconciles persisted %s across official and MaaS routes of the same DeepSeek model',
       async (selection) => {
@@ -1047,7 +1148,9 @@ describe('Session', () => {
           registryBaseUrl: baseUrl,
         }));
         vi.mocked(mockConfig.getAllConfiguredModels).mockReturnValue(models);
-        const state = installReasoningPreference(selection);
+        const state = installReasoningPreference(selection, {
+          trusted: true,
+        });
         Object.assign(state.live, {
           authType: AuthType.USE_OPENAI,
           baseUrl: official,
@@ -1090,7 +1193,9 @@ describe('Session', () => {
     it.each(['low', 'max'] as const)(
       'reconciles persisted %s against the final DeepSeek model on reload',
       (selection) => {
-        const state = installReasoningPreference(selection);
+        const state = installReasoningPreference(selection, {
+          trusted: true,
+        });
         setTestModel('deepseek-v4.1-flash-1017');
         Object.assign(state.live, {
           model: currentModel,
@@ -1111,9 +1216,32 @@ describe('Session', () => {
       },
     );
 
+    it.each([{ effort: 'low' }, { enabled: false }])(
+      'keeps a session tier out of a fixed route %j and restores it on return',
+      async (reasoning) => {
+        const state = installReasoningPreference('low');
+        await session.setSessionReasoningSelection('high');
+        Object.assign(state.live, {
+          authType: AuthType.USE_OPENAI,
+          baseUrl: 'https://gateway.example/v1',
+          extra_body: { reasoning },
+        });
+        installTieredCapabilities();
+        const sessionId = 'test-session-id';
+        await session.setModel({ sessionId, modelId: 'qwen3-27b(openai)' });
+        expect(state.live.reasoning).toBeUndefined();
+        expect(state.rebuildable.reasoning).toBeUndefined();
+        expect(state.live.extra_body).toEqual({ reasoning });
+        delete state.live.extra_body;
+        await session.setModel({ sessionId, modelId: 'qwen3-32b(openai)' });
+        expect(state.live.reasoning).toEqual({ effort: 'high' });
+        expect(state.user.settings.model.reasoningEffort).toBe('low');
+      },
+    );
+
     it('falls back to a compatible persisted tier after dropping a session-only tier', async () => {
       const state = installReasoningPreference('low');
-      session.setSessionReasoningSelection('max');
+      await session.setSessionReasoningSelection('max');
 
       await session.setModel({
         sessionId: 'test-session-id',
@@ -1154,7 +1282,7 @@ describe('Session', () => {
             getGenerationConfig: () => rebuildable,
           })),
         });
-        session.setSessionReasoningSelection(selection);
+        await session.setSessionReasoningSelection(selection);
         switchModelSpy.mockImplementation(async (authType, nextModelId) => {
           setTestAuthType(authType);
           setTestModel(nextModelId);
@@ -1320,7 +1448,7 @@ describe('Session', () => {
     );
 
     it('keeps a model switch live when incompatible preference cleanup fails', async () => {
-      const state = installReasoningPreference('max');
+      const state = installReasoningPreference('max', { trusted: true });
       const setValue = vi.mocked(mockSettings.setValue);
       const write = setValue.getMockImplementation();
       setValue.mockImplementation((scope, key, value, ...rest) => {
@@ -1338,9 +1466,17 @@ describe('Session', () => {
       ).resolves.toBeDefined();
 
       expect(state.live.reasoning).toBeUndefined();
+      expect(setValue).toHaveBeenCalledWith(
+        expect.anything(),
+        'model.reasoningEffort',
+        undefined,
+        undefined,
+        { throwOnWriteFailure: true },
+      );
       expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith({
         modelId: 'qwen3.7-plus',
         authType: AuthType.USE_OPENAI,
+        previousModelId: 'qwen3-code-plus',
       });
       expect(mockSettings.setValue).toHaveBeenCalledWith(
         expect.anything(),
@@ -1457,6 +1593,7 @@ describe('Session', () => {
         ).toHaveBeenCalledWith({
           modelId,
           authType,
+          previousModelId: 'qwen3-code-plus',
         });
       },
     );
@@ -1622,13 +1759,13 @@ describe('Session', () => {
         ).toEqual({ sessionUpdate: 'available_commands_update', ...snapshot });
       });
 
-      it('sends skill body changes and retains only a fixed-size wire hash', async () => {
+      it('sends skill metadata changes and retains only a fixed-size wire hash', async () => {
         const skill = {
           name: 'review',
           description: 'Review code changes',
-          body: 'x'.repeat(2_550_000),
           filePath: '/skills/review/SKILL.md',
           level: 'user',
+          modelInvocable: true,
         };
         const snapshot = {
           ...initialSnapshot,
@@ -1639,7 +1776,9 @@ describe('Session', () => {
         await session.sendAvailableCommandsUpdate();
         buildSnapshot.mockResolvedValue({
           ...snapshot,
-          availableSkillDetails: [{ ...skill, body: `${skill.body}y` }],
+          availableSkillDetails: [
+            { ...skill, description: 'Review code changes thoroughly' },
+          ],
         });
         await session.sendAvailableCommandsUpdate();
         await session.sendAvailableCommandsUpdate();
@@ -1660,7 +1799,9 @@ describe('Session', () => {
           ...updates[0],
           _meta: {
             availableSkills: snapshot.availableSkills,
-            availableSkillDetails: [{ ...skill, body: `${skill.body}y` }],
+            availableSkillDetails: [
+              { ...skill, description: 'Review code changes thoroughly' },
+            ],
           },
         });
         const hash = createHash('sha256')
@@ -1898,6 +2039,7 @@ describe('Session', () => {
               _meta: {
                 argumentHint: '[path]',
                 source: 'builtin-command',
+                isSkill: false,
                 sourceLabel: 'Built-in',
                 supportedModes: ['interactive', 'non_interactive', 'acp'],
                 subcommands: ['visible'],
@@ -1994,6 +2136,7 @@ describe('Session', () => {
               _meta: {
                 argumentHint: undefined,
                 source: 'skill-dir-command',
+                isSkill: true,
                 sourceLabel: '用户',
                 supportedModes: ['acp'],
                 subcommands: [],
@@ -2079,6 +2222,7 @@ describe('Session', () => {
               _meta: {
                 argumentHint: undefined,
                 source: undefined,
+                isSkill: false,
                 sourceLabel: undefined,
                 supportedModes: ['interactive'],
                 subcommands: ['md'],
@@ -2197,6 +2341,7 @@ describe('Session', () => {
               _meta: {
                 argumentHint: undefined,
                 source: undefined,
+                isSkill: false,
                 sourceLabel: undefined,
                 supportedModes: ['interactive'],
                 subcommands: [],
@@ -2210,7 +2355,6 @@ describe('Session', () => {
               {
                 name: 'code-review-expert',
                 description: 'Review code changes',
-                body: 'Review instructions',
                 filePath: '/skills/code-review-expert/SKILL.md',
                 level: 'user',
                 modelInvocable: true,
@@ -2218,7 +2362,6 @@ describe('Session', () => {
               {
                 name: 'verification-pack',
                 description: 'Verify changes',
-                body: 'Verification instructions',
                 filePath: '/skills/verification-pack/SKILL.md',
                 level: 'project',
                 modelInvocable: true,
@@ -2229,7 +2372,7 @@ describe('Session', () => {
       });
     });
 
-    it('derives skill details from skill slash commands', async () => {
+    it('derives compact skill details from skill slash commands', async () => {
       getAvailableCommandsSpy.mockResolvedValueOnce([
         {
           name: 'batch',
@@ -2239,7 +2382,6 @@ describe('Session', () => {
           skillDetail: {
             name: 'batch',
             description: 'Run a batch operation',
-            body: 'Batch instructions',
             level: 'bundled',
           },
         },
@@ -2260,6 +2402,7 @@ describe('Session', () => {
               _meta: {
                 argumentHint: '<operation> <file-pattern>',
                 source: undefined,
+                isSkill: true,
                 sourceLabel: undefined,
                 supportedModes: ['interactive', 'non_interactive', 'acp'],
                 subcommands: [],
@@ -2273,7 +2416,6 @@ describe('Session', () => {
               {
                 name: 'batch',
                 description: 'Run a batch operation',
-                body: 'Batch instructions',
                 level: 'bundled',
                 modelInvocable: false,
               },
@@ -2281,6 +2423,72 @@ describe('Session', () => {
           },
         },
       });
+    });
+
+    it('omits large skill bodies from skillManager and suppresses body-only changes', async () => {
+      let currentBody = 'x'.repeat(250_000);
+      getAvailableCommandsSpy.mockImplementation(async () => [
+        {
+          name: 'review',
+          description: 'Review code changes',
+          kind: 'skill',
+          modelInvocable: true,
+          skillDetail: {
+            name: 'review',
+            description: 'Review code changes',
+            filePath: '/skills/review/SKILL.md',
+            level: 'project',
+          },
+        },
+      ]);
+      mockConfig.getSkillManager = vi.fn().mockReturnValue({
+        listSkills: vi.fn().mockImplementation(async () => [
+          {
+            name: 'model-only-skill',
+            description: 'Skill present only in skillManager',
+            body: currentBody,
+            filePath: '/skills/model-only-skill/SKILL.md',
+            level: 'user',
+          },
+          {
+            name: 'review',
+            description: 'Review code changes',
+            body: currentBody,
+            filePath: '/skills/review/SKILL.md',
+            level: 'project',
+          },
+        ]),
+      });
+
+      await session.sendAvailableCommandsUpdate();
+      currentBody = 'y'.repeat(250_000);
+      await session.sendAvailableCommandsUpdate();
+
+      expect(mockClient.sessionUpdate).toHaveBeenCalledTimes(1);
+      const sentUpdate = vi.mocked(mockClient.sessionUpdate).mock.calls[0]![0]
+        .update as {
+        _meta?: { availableSkillDetails?: Array<Record<string, unknown>> };
+      };
+      expect(sentUpdate._meta?.availableSkillDetails).toEqual([
+        {
+          name: 'model-only-skill',
+          description: 'Skill present only in skillManager',
+          filePath: '/skills/model-only-skill/SKILL.md',
+          level: 'user',
+          modelInvocable: true,
+        },
+        {
+          name: 'review',
+          description: 'Review code changes',
+          filePath: '/skills/review/SKILL.md',
+          level: 'project',
+          modelInvocable: true,
+        },
+      ]);
+      for (const detail of sentUpdate._meta?.availableSkillDetails ?? []) {
+        expect(detail).not.toHaveProperty('body');
+      }
+      expect(JSON.stringify(sentUpdate)).not.toContain('xxxx');
     });
 
     it('derives availableSkills from skillManager and skill slash commands combined', async () => {
@@ -2295,7 +2503,6 @@ describe('Session', () => {
           skillDetail: {
             name: 'batch',
             description: 'Run a batch operation',
-            body: 'Batch instructions',
             level: 'bundled',
           },
         },
@@ -2343,7 +2550,6 @@ describe('Session', () => {
           skillDetail: {
             name: 'disabled-command',
             description: 'Disabled slash skill',
-            body: 'Hidden instructions',
             level: 'project',
           },
         },
@@ -2479,7 +2685,6 @@ describe('Session', () => {
           skillDetail: {
             name: 'disabled-extension-skill',
             description: 'Disabled extension skill',
-            body: 'Hidden instructions',
             level: 'extension',
             extensionName: 'disabled-ext',
           },
@@ -2551,7 +2756,6 @@ describe('Session', () => {
             name: 'disabled-ext:pdf',
             authoredName: 'pdf',
             description: 'Inactive skill',
-            body: 'Hidden instructions',
             level: 'extension',
             extensionName: 'disabled-ext',
           },
@@ -2595,7 +2799,6 @@ describe('Session', () => {
           skillDetail: {
             name: 'review',
             description: 'Active review skill',
-            body: 'Visible instructions',
             level: 'extension',
             extensionName: 'active-ext',
           },

@@ -611,4 +611,50 @@ describe('WorkspaceSection storageKey', () => {
     expect(localStorage.getItem(stored[0] ?? '')).toBe('false');
     expect(toggles[1]?.getAttribute('aria-expanded')).toBe('true');
   });
+
+  it('R5-4: uses the touch bottom sheet for a fanout workspace menu under a coarse pointer', async () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query === '(pointer: coarse)',
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    try {
+      rememberWorkspaceHost('https://host-touch.example', []);
+      registerHost('https://host-touch.example', {
+        workspaces: [
+          {
+            id: 'wt',
+            cwd: '/srv/repo-touch',
+            primary: false,
+            trusted: true,
+            removable: true,
+          },
+        ],
+        sessions: { '/srv/repo-touch': [] },
+      });
+      const container = renderWithHosts(<OtherHostProjects />);
+      await settle();
+      const trigger = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('button'),
+      ).find(
+        (button) => button.getAttribute('aria-label') === 'Workspace actions',
+      );
+      expect(trigger).toBeDefined();
+      await act(async () => {
+        trigger!.click();
+      });
+      await settle();
+      expect(
+        document.querySelector('[data-web-shell-workspace-menu-sheet]'),
+      ).not.toBeNull();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
 });

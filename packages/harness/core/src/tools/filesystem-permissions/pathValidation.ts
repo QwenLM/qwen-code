@@ -9,7 +9,6 @@ import { homedir } from 'node:os';
 import { dirname } from 'node:path';
 
 import { getPlatform } from '../../utils/platform.js';
-import { isNetworkShapedPath } from '../../utils/pathShape.js';
 import { expandTilde } from '../../utils/expandTilde.js';
 export { expandTilde };
 import type { PermissionAttribution } from '../tool-checkers/checker-reasons.js';
@@ -35,24 +34,11 @@ const WINDOWS_DRIVE_CHILD_REGEX = /^[A-Za-z]:\/[^/]+$/;
 // ============================================================================
 
 /**
- * The type of file operation being validated.
- * Determines which permission rules apply (read is more permissive than write/create).
- */
-export type FileOperationType = 'read' | 'write' | 'create';
-
-/**
  * Result of a path permission check.
  */
 export type PathCheckResult = {
   allowed: boolean;
   decisionReason?: PermissionAttribution;
-};
-
-/**
- * Path check result with the resolved (canonicalized) path included.
- */
-export type ResolvedPathCheckResult = PathCheckResult & {
-  resolvedPath: string;
 };
 
 // ============================================================================
@@ -113,84 +99,6 @@ export function getGlobBaseDirectory(path: string): string {
   if (lastSepIndex === -1) return '.';
 
   return beforeGlob.substring(0, lastSepIndex) || '/';
-}
-
-/**
- * Test whether a path string contains glob special characters.
- */
-export function isGlobPattern(path: string): boolean {
-  return GLOB_PATTERN_REGEX.test(path);
-}
-
-// ============================================================================
-// Tilde Expansion
-// ============================================================================
-
-
-// ============================================================================
-// UNC Path Detection
-// ============================================================================
-
-/**
- * Detects paths that could reach a remote host, which on Windows discloses the
- * user's NTLM hash during the SMB/WebDAV handshake.
- *
- * @deprecated Use `isNetworkShapedPath` from utils/pathShape.js. This wrapper
- * exists because the symbol is part of the package's public surface.
- *
- * Coverage is wider than the original implementation, which required a
- * non-separator character after the sigil and so missed `\\\\share`, `///x`,
- * mixed sigils, extended UNC (`\\?\UNC\...`) and `/net` automount paths.
- */
-export function containsVulnerableUncPath(path: string): boolean {
-  return isNetworkShapedPath(path);
-}
-
-// ============================================================================
-// Path Traversal Detection
-// ============================================================================
-
-/**
- * Checks whether a path contains directory traversal sequences (../).
- * Used to detect attempts to escape allowed directories.
- */
-export function containsPathTraversal(path: string): boolean {
-  // Normalize separators for cross-platform check
-  const normalized = path.replace(/\\/g, '/');
-  return (
-    normalized.includes('../') ||
-    normalized.includes('/..') ||
-    normalized === '..'
-  );
-}
-
-// ============================================================================
-// Shell Expansion Syntax Detection
-// ============================================================================
-
-/**
- * Checks whether a path contains shell expansion syntax that creates TOCTOU
- * vulnerabilities. These are preserved as literal strings during validation
- * but expanded by the shell during execution.
- *
- * Detects:
- * - $VAR, ${VAR}, $(cmd) — Unix environment/command substitution
- * - %VAR% — Windows environment variables
- * - =cmd — Zsh equals expansion (=rg → /usr/bin/rg)
- */
-export function containsShellExpansionSyntax(path: string): boolean {
-  return path.includes('$') || path.includes('%') || path.startsWith('=');
-}
-
-/**
- * Checks whether a path starts with an unsupported tilde variant.
- * expandTilde handles ~ and ~/, but ~user, ~+, ~- etc. create TOCTOU gaps.
- *
- * Should be called AFTER expandTilde — if the path still starts with ~,
- * it's an unexpanded variant that we cannot safely resolve.
- */
-export function isUnsupportedTildeVariant(path: string): boolean {
-  return path.startsWith('~');
 }
 
 // ============================================================================

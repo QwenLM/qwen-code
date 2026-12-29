@@ -37,6 +37,7 @@ test('reports failed jobs, steps and tests directly on a PR', () => {
   const comment = renderFailureComment({
     analysis: {
       workflow: 'Managed Agent gate',
+      logCount: 1,
       tests: [{ id: 'com.example.HostedExtensionsIT.closes' }],
     },
     occurrence: {
@@ -91,11 +92,53 @@ test('names a timed-out (cancelled) job even when no job concluded failure', () 
   assert.doesNotMatch(comment, /nightly/);
 });
 
+test('admits cancelled jobs but excludes timed_out from the named list and coverage', () => {
+  // Pin the #16280 job filter: only `failure` and `cancelled` conclusions name
+  // a leg. The coverage denominator uses that same list, so a run that names
+  // one timed-out lane never claims its failed-job entries were unavailable.
+  const comment = renderFailureComment({
+    analysis: { workflow: 'E2E Tests', logCount: 1, tests: [] },
+    occurrence: {
+      sha: 'a1b2c3d4e5f6a7b8',
+      runId: '41743539612',
+      runUrl: 'https://github.com/QwenLM/qwen-code/actions/runs/41743539612',
+    },
+    jobs: [
+      {
+        name: 'E2E Test (Linux) - timed out',
+        conclusion: 'cancelled',
+        html_url:
+          'https://github.com/QwenLM/qwen-code/actions/runs/41743539612/job/9101',
+        steps: [{ name: 'Run E2E tests', conclusion: 'cancelled' }],
+      },
+      {
+        name: 'E2E Test (Linux) - unsupported conclusion',
+        conclusion: 'timed_out',
+        html_url:
+          'https://github.com/QwenLM/qwen-code/actions/runs/41743539612/job/9102',
+        steps: [{ name: 'Run E2E tests', conclusion: 'timed_out' }],
+      },
+      {
+        name: 'Build for E2E',
+        conclusion: 'failure',
+        html_url:
+          'https://github.com/QwenLM/qwen-code/actions/runs/41743539612/job/9103',
+        steps: [],
+      },
+    ],
+  });
+  assert.match(comment, /1 of 2 failed-job logs \(incomplete coverage\)\./);
+  assert.match(comment, /timed out.*\/job\/9101/);
+  assert.match(comment, /Build for E2E.*\/job\/9103/);
+  assert.doesNotMatch(comment, /unsupported conclusion|\/job\/9102|timed_out/);
+});
+
 test('keeps contributor text on one line and reports cancelled steps and test overflow', () => {
   const hostile = 'name`\r\n[link](https://example.com)';
   const comment = renderFailureComment({
     analysis: {
       workflow: 'Managed Agent gate',
+      logCount: 1,
       tests: Array.from({ length: MAX_BODY_TESTS + 1 }, () => ({
         id: hostile,
       })),
@@ -141,7 +184,7 @@ test('runCli comment tolerates a missing or empty jobs listing', () => {
   const dir = mkdtempSync(join(tmpdir(), 'sig-comment-'));
   try {
     const analysisPath = join(dir, 'analysis.json');
-    writeFileSync(analysisPath, JSON.stringify({ tests: [] }));
+    writeFileSync(analysisPath, JSON.stringify({ logCount: 0, tests: [] }));
     const occurrence = [
       '--sha',
       'abc123456789',
@@ -334,7 +377,7 @@ test('a Flyway guard red files one issue, not one per stacked merge', () => {
   // Two SQL files claiming one version in one module: the #12940 shape.
   const dir = mkdtempSync(join(tmpdir(), 'sig-flyway-'));
   const moduleDir = slashPath(join(dir, 'managed-agent-server'));
-  const migrationDir = join(moduleDir, 'src/main/resources/db/migration');
+  const migrationDir = join(moduleDir, 'src/main/resources/db/managed-schema');
   mkdirSync(migrationDir, { recursive: true });
   writeFileSync(join(migrationDir, 'V16__a.sql'), '');
   writeFileSync(join(migrationDir, 'V16__b.sql'), '');
@@ -361,15 +404,15 @@ test('a Flyway guard blind-spot red also files one issue, not one per stacked me
   // fresh issue.
   const dir = mkdtempSync(join(tmpdir(), 'sig-flyway-moved-'));
   const moduleDir = slashPath(join(dir, 'managed-agent-server'));
-  // A db/migration* sibling marks the module as owning migrations while the
-  // configured SQL location stays empty — the guard's "location moved" mode.
-  mkdirSync(join(moduleDir, 'src/main/resources/db/migrations'), {
+  // A db/managed-schema* sibling marks the module as owning migrations while
+  // the configured SQL location stays empty — the guard's "location moved" mode.
+  mkdirSync(join(moduleDir, 'src/main/resources/db/managed-schemas'), {
     recursive: true,
   });
 
   const moved = captureGuardLog(moduleDir);
   assert.deepEqual(extractFailingTests(moved.tagged), [
-    `flyway found no migration under src/main/resources/db/migration in ${moduleDir}`,
+    `flyway found no migration under src/main/resources/db/managed-schema in ${moduleDir}`,
   ]);
   assert.deepEqual(
     planSearchMarkers(moved.tagged, '1111111111111'),
@@ -393,7 +436,7 @@ test('a stray migration file outside a populated location gets a stable identity
   // one issue rather than one per commit.
   const dir = mkdtempSync(join(tmpdir(), 'sig-flyway-stray-'));
   const moduleDir = slashPath(join(dir, 'managed-agent-server'));
-  const migrationDir = join(moduleDir, 'src/main/resources/db/migration');
+  const migrationDir = join(moduleDir, 'src/main/resources/db/managed-schema');
   mkdirSync(migrationDir, { recursive: true });
   writeFileSync(join(migrationDir, 'V1__a.sql'), '');
   const scratch = join(moduleDir, 'src/main/resources/scratch');
@@ -401,7 +444,7 @@ test('a stray migration file outside a populated location gets a stable identity
   writeFileSync(join(scratch, 'V2__b.sql'), '');
 
   const log = captureGuardLog(moduleDir);
-  const id = `flyway found migration files outside src/main/resources/db/migration in ${moduleDir}`;
+  const id = `flyway found migration files outside src/main/resources/db/managed-schema in ${moduleDir}`;
   assert.deepEqual(extractFailingTests(log.tagged), [id]);
   assert.deepEqual(extractFailingTests(log.raw), [id]);
   assert.deepEqual(
@@ -434,7 +477,10 @@ test(
     // finds no control byte to restore, and no continuation line can form.
     const dir = mkdtempSync(join(tmpdir(), 'sig-flyway-forge-'));
     const moduleDir = slashPath(join(dir, 'managed-agent-server'));
-    const migrationDir = join(moduleDir, 'src/main/resources/db/migration');
+    const migrationDir = join(
+      moduleDir,
+      'src/main/resources/db/managed-schema',
+    );
     mkdirSync(migrationDir, { recursive: true });
     writeFileSync(join(migrationDir, 'V16__a.sql'), '');
     writeFileSync(
@@ -475,7 +521,10 @@ test(
     // view carries neither the shape nor a continuation.
     const dir = mkdtempSync(join(tmpdir(), 'sig-flyway-drive-'));
     const moduleDir = slashPath(join(dir, 'managed-agent-server'));
-    const migrationDir = join(moduleDir, 'src/main/resources/db/migration');
+    const migrationDir = join(
+      moduleDir,
+      'src/main/resources/db/managed-schema',
+    );
     mkdirSync(migrationDir, { recursive: true });
     writeFileSync(join(migrationDir, 'V16__a.sql'), '');
     writeFileSync(
@@ -541,7 +590,10 @@ test(
     // every pattern byte after it, so the decoded view forms no line.
     const dir = mkdtempSync(join(tmpdir(), 'sig-flyway-dirforge-'));
     const moduleDir = slashPath(join(dir, 'managed-agent-server'));
-    const migrationDir = join(moduleDir, 'src/main/resources/db/migration');
+    const migrationDir = join(
+      moduleDir,
+      'src/main/resources/db/managed-schema',
+    );
     const payloadDir = join(
       migrationDir,
       'sub\n::error::packages/evil: 2 migrations claim version 99: y.sql',
@@ -574,7 +626,10 @@ test(
     // suppressed same-line capture; both arms must close.
     const dir = mkdtempSync(join(tmpdir(), 'sig-flyway-strayforge-'));
     const moduleDir = slashPath(join(dir, 'managed-agent-server'));
-    const migrationDir = join(moduleDir, 'src/main/resources/db/migration');
+    const migrationDir = join(
+      moduleDir,
+      'src/main/resources/db/managed-schema',
+    );
     mkdirSync(migrationDir, { recursive: true });
     writeFileSync(join(migrationDir, 'V1__a.sql'), '');
     const payloadDir = join(
@@ -588,7 +643,7 @@ test(
       '',
     );
     const log = captureGuardLog(moduleDir);
-    const id = `flyway found migration files outside src/main/resources/db/migration in ${moduleDir}`;
+    const id = `flyway found migration files outside src/main/resources/db/managed-schema in ${moduleDir}`;
     const decoded = log.raw
       .replace('::error::', '')
       .replace(/%0D/g, '\r')
@@ -622,7 +677,7 @@ test('a guard diagnosis titles the issue and is searched even when its log sorts
   // past the search cap; the run-level diagnosis must come first instead.
   const dir = mkdtempSync(join(tmpdir(), 'sig-flyway-prio-'));
   const moduleDir = slashPath(join(dir, 'managed-agent-server'));
-  const migrationDir = join(moduleDir, 'src/main/resources/db/migration');
+  const migrationDir = join(moduleDir, 'src/main/resources/db/managed-schema');
   mkdirSync(migrationDir, { recursive: true });
   writeFileSync(join(migrationDir, 'V16__a.sql'), '');
   writeFileSync(join(migrationDir, 'V16__b.sql'), '');
@@ -1213,6 +1268,125 @@ const WINDOWS_JOB = {
   name: 'Test (windows-latest, Node 22.x)',
   steps: ['Run tests and generate reports'],
 };
+
+for (const { name, logs, jobs, coverage } of [
+  {
+    name: 'unavailable logs',
+    logs: [],
+    jobs: [WINDOWS_JOB],
+    coverage: '0 of 1 failed-job logs (incomplete coverage).',
+  },
+  {
+    name: 'available logs without recognized failures',
+    logs: ['Tests run: 12, all passed\nProcess exited with code 1'],
+    jobs: [WINDOWS_JOB],
+    coverage: '1 of 1 failed-job logs.',
+  },
+  {
+    name: 'empty failed-job entries and no logs',
+    logs: [],
+    jobs: [],
+    coverage: '0; failed-job entries empty or unavailable.',
+  },
+  {
+    name: 'empty downloaded log',
+    logs: [''],
+    jobs: [WINDOWS_JOB],
+    coverage: '1 of 1 failed-job logs.',
+  },
+  {
+    name: 'partial logs with identified failures',
+    logs: [VITEST_LOG],
+    jobs: [WINDOWS_JOB, { name: 'Test (ubuntu-latest)', steps: ['Run tests'] }],
+    coverage: '1 of 2 failed-job logs (incomplete coverage).',
+  },
+  {
+    name: 'more logs than recorded failed jobs',
+    logs: [VITEST_LOG, VITEST_LOG, VITEST_LOG],
+    jobs: [WINDOWS_JOB],
+    coverage: '3 of 1 failed-job logs (incomplete coverage).',
+  },
+]) {
+  test(`analyze and comment report log coverage for ${name}`, (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'sig-log-coverage-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const jobsPath = join(dir, 'jobs.tsv');
+    const jobsJsonPath = join(dir, 'jobs.json');
+    const analysisPath = join(dir, 'analysis.json');
+    writeFileSync(
+      jobsPath,
+      jobs.map((job) => [job.name, ...job.steps].join('\t')).join('\n'),
+    );
+    writeFileSync(
+      jobsJsonPath,
+      JSON.stringify({
+        jobs: [
+          ...jobs.map((job) => ({
+            name: job.name,
+            conclusion: 'failure',
+            html_url: `${OCCURRENCE.runUrl}/job/1`,
+            steps: job.steps.map((name) => ({ name, conclusion: 'failure' })),
+          })),
+          { name: 'Successful job', conclusion: 'success', steps: [] },
+        ],
+      }),
+    );
+    const logPaths = logs.map((log, index) => {
+      const path = join(dir, `${index}.log`);
+      writeFileSync(path, log);
+      return path;
+    });
+    const helper = fileURLToPath(
+      new URL('./main-failure-signature.mjs', import.meta.url),
+    );
+    const analyzed = spawnSync(
+      process.execPath,
+      [
+        helper,
+        'analyze',
+        '--workflow',
+        'Qwen Code CI',
+        '--jobs',
+        jobsPath,
+        ...logPaths,
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(analyzed.status, 0, analyzed.stderr);
+    assert.equal(JSON.parse(analyzed.stdout).logCount, logs.length);
+    writeFileSync(analysisPath, analyzed.stdout);
+    const commented = spawnSync(
+      process.execPath,
+      [
+        helper,
+        'comment',
+        '--analysis',
+        analysisPath,
+        '--jobs-json',
+        jobsJsonPath,
+        '--sha',
+        OCCURRENCE.sha,
+        '--run-url',
+        OCCURRENCE.runUrl,
+        '--run-id',
+        OCCURRENCE.runId,
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(commented.status, 0, commented.stderr);
+    const body = commented.stdout;
+    assert.ok(body.includes(`- Job logs analyzed: ${coverage}`));
+    assert.ok(body.includes(OCCURRENCE.runUrl));
+    assert.ok(!body.includes('Successful job'));
+    assert.ok(!body.includes('before any test result was'));
+    if (jobs.length) assert.ok(body.includes(WINDOWS_JOB.name));
+    if (logs.includes(VITEST_LOG)) {
+      assert.ok(body.includes(VITEST_TEST_ID));
+    } else {
+      assert.ok(body.includes('No test identifier was available'));
+    }
+  });
+}
 
 function captureStdout(argv) {
   let output = '';

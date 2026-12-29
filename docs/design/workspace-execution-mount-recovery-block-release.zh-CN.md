@@ -53,6 +53,6 @@
 - Daemon 单元测试：归还携带欠它的那次 acquire 的 claim，包括 acquire 回复丢失之后；从未 acquire 的轮次不发送任何东西；busy 拒绝让归还按节奏保持欠账并只记一次日志；丢失的回复会重发；每种终态拒绝在一次尝试后停止；block 判定不等待挂起的归还；daemon 关闭会停止这条链；Hook 与 MCP lane 通过其 owner 归还。Hook lane 在工作被证实后归还，在结果未知时保留挂载；MCP lane 对未知操作和共享的 Hook 运行同样处理，两者都在下一次 acquire 时重新占用挂载。
 - 路由测试：经四类 recovery-required 错误族进入 recovery-blocked 的 prompt 驱动轮次恰好归还一次挂载，且从不触发完整释放；欠账 cleanup 释放失败的已结算轮次、欠着该 cleanup 但终态记录无法写入的轮次，以及 continue 后再次进入 recovery-blocked 的轮次，同样如此。
 - 真实栈 IT（`HostedWorkspaceConcurrencyIT#mountReleaseFreesHeldStorageAndKeepsTheSessionReady`）：持有期间对手 acquire 回答 `workspace_busy`；有未结算执行时归还拒绝为 `runtime_session_busy`，外来 claim 拒绝为 `runtime_session_conflict`，结算后归还成功；持有者列被清空；Runtime Session 保持 `READY`；对手完成 acquire；对手持有期间持有者的重驱动回答 `workspace_busy`，挂载空出后重新占用；持有者随后的完整释放结算为 `RELEASED`。
-- 故障门 IT（`HostedWorkspaceToolTurnIT`）：工作已结算的各故障族在 Runtime Session 保持 `READY` 的同时归还挂载——包括经欠账 cleanup 停驻会话的丢失 release——执行永不结算的 `prepare-twice` 保留挂载；前一个用例欠下的归还可能在下一个用例运行时仍在重试，driver 会在该用例的账本之外转发它。
+- 故障门 IT（`HostedWorkspaceToolTurnIT`）：工作已结算的各故障族在 Runtime Session 保持 `READY` 的同时归还挂载——包括经欠账 cleanup 停驻会话的丢失 release——执行永不结算的 `prepare-refused` 保留挂载；前一个用例欠下的归还可能在下一个用例运行时仍在重试，driver 会在该用例的账本之外转发它。
 
 还原该机制——去掉 block 转变处的归还——路由见证就看不到归还，IT 会看到持有者被钉住，对手会楔死。

@@ -132,6 +132,7 @@ export interface ExecutionEnvironment {
     id: string,
     signal: AbortSignal,
     updateOutput?: (output: ToolResultDisplay) => void,
+    originalShellCommand?: string | null,
   ): Promise<ToolResult>;
   modificationContent(
     toolName: string,
@@ -151,8 +152,13 @@ export type ExecutionEnvironmentFactory = (
 export type ExecutionWorkerRequest =
   | { method: 'prepare'; request: ExecutionPreparation }
   | {
-      method: 'permission' | 'confirmation' | 'execute' | 'release';
+      method: 'permission' | 'confirmation' | 'release';
       invocationId: string;
+    }
+  | {
+      method: 'execute';
+      invocationId: string;
+      originalShellCommand?: string | null;
     }
   | {
       method: 'confirm';

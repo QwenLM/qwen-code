@@ -2,11 +2,12 @@
 
 [English](2026-12-02-cross-instance-sub-sessions.md) | [简体中文](2026-12-02-cross-instance-sub-sessions.zh-CN.md)
 
-Status: proposal, not implemented (2026-12-02). It extends
+Status: steps 0 to 2 implemented (PRs #18974, #19017 and #19361); step 3
+in progress (2026-12-07). It extends
 [sub-sessions in another workspace](2026-11-16-cross-workspace-sub-sessions.md)
-from one daemon to two. Step 0 is PR #18974, merged. Statements about current
-code were read from `main` at `c2a77137e0` and have not been run unless marked
-otherwise.
+from one daemon to two. Statements about current code were read from `main`
+at `c2a77137e0`, and for step 3 at `e24e547658`, and have not been run unless
+marked otherwise.
 
 ## Problem
 
@@ -277,7 +278,8 @@ person may still be answering B's approval.
 #### Links
 
 `qwen daemon link add <name> <url> [--allow-http]` reads the secret from
-standard input and writes `~/.qwen/daemon-links.json` (mode 0600), and
+standard input, never from a terminal, so it is neither typed nor echoed. It
+writes `~/.qwen/daemon-links.json` (mode 0600), and
 `qwen daemon link remove <name>` deletes the entry. The model can name only
 these links. A requires HTTPS off loopback by default. A loopback HTTP
 endpoint can be used for a local tunnel. For a trusted network, the operator
@@ -327,11 +329,17 @@ it sends the launch, then maps B's stream:
   turn past the tool's wait since PR #18974.
 - **No resend.** A never resends a launch. A request that fails after it was
   sent is reported as possibly started on B, as a dispatch that times out
-  mid-write is reported today. So v1 needs no idempotency key.
+  mid-write is reported today. A request that never connected (refused,
+  name not found, connect timeout) is reported as not started. So v1 needs
+  no idempotency key.
 - **Liveness.** B writes a keepalive every 15 seconds. A treats 60 seconds
   without a byte, a closed connection or a failed request as lost contact.
   The tool still waits at most five minutes for a first-turn result, as it
-  does for a local launch.
+  does for a local launch. A keeps its own timer for this, started when B
+  accepts the launch plus a few seconds for B's answer to arrive, so a
+  target that only sends keepalives cannot hold the caller's turn.
+  When the timer fires, the tool returns the same timeout result as a
+  local launch.
 - **Lost contact.**
   - A `first-turn` call that is still waiting returns an error saying the
     child may still be running on B, with its session id if known. If the
@@ -348,7 +356,12 @@ it sends the launch, then maps B's stream:
   launch.
 - **A's caps.** A bounds its open remote launches as if they ran locally:
   `serve.maxConcurrentSubSessionsPerCaller` per caller and
-  `serve.maxConcurrentSubSessionsTotal` in all.
+  `serve.maxConcurrentSubSessionsTotal` in all. As locally, a `first-turn`
+  launch stops counting once the tool call has its answer, while its record
+  keeps following B under the record cap.
+- **Delivery checks the caller.** A checks that the caller's workspace is
+  still trusted and active just before it delivers a remote completion, as
+  it does for a completion from another local workspace.
 
 ### Web Shell
 
@@ -359,52 +372,102 @@ id and generation, and the child session id. Two daemons can read the same
 workspace transcript. The session UUID identifies that transcript, while the
 generation identifies the registered runtime that accepted the launch.
 
-PR② returns remote rows only to clients that request support for them.
-Its chip shows the link name and status. Tool results and completion text
-display the link name and session id as plain text. PR③ can emit
+PR② returns remote rows only to clients that request support for them,
+with `includeRemoteSubSessions=true` on the session's task list. A row whose
+final status is unknown after lost contact carries `lostContact`. Its chip
+shows the link name and status. Until PR④, tool results and completion
+text display the link name and session id as plain text. PR④ links them with
 `qwen-remote-session://` links carrying the same binding. Older clients
 recognize only `qwen-session://` and cannot open a remote link locally.
 
 #### Opening a session on B
 
-- PR③ adds `workspaceGeneration` to eligible entries in the `workspaces`
-  list returned by the authenticated `GET /capabilities` route. Web Shell
-  includes it when comparing cached workspace lists and matches the id and
-  generation against its own saved connections. This also works when A and
-  the browser reach B at different URLs, for example through a tunnel.
-- A matching connection supplies the panel's `baseUrl` and browser token.
-  The attach request includes the expected generation. B verifies it on the
-  selected runtime before opening the child. Approvals, answers and Stop
-  (once #18832 lands) use that same attachment. A reconnect rechecks the
-  binding. The generation is a routing identifier and grants no access.
-- With `local-only` approvals, a non-loopback connection can open the child
-  and see the pending request. If B rejects a vote with `remote_not_allowed`,
-  the panel keeps the request pending and directs the person to open the
-  session through B's loopback interface to approve it.
-- If the binding is missing, stale or cannot be matched, the chip and the
-  remote link show where the session ran. They open no panel. A catalog
-  match on the session UUID alone is insufficient, even if only one
-  connected daemon returns it.
-- **The main risk in PR③.** The panel's file previews and artifact links must
-  use the panel's daemon, not the page's. The fan-out module notes that full
-  multi-provider support is not finished.
+- PR③ adds `workspaceGeneration` to each active entry in the `workspaces`
+  list returned by the authenticated `GET /capabilities` route. It is the id
+  of the runtime's generation guard, which is new whenever the workspace is
+  registered again. The sub-session index uses the same id, so a remote
+  record and B's listing agree.
+- Selecting a remote chip sends a `capabilities()` request to the page's
+  daemon and each saved connection the page may reach, using each connection's
+  own token. A connection matches when it lists a workspace with the
+  record's id and generation.
+  Since PR④ the first match opens the panel, and only a miss waits for every
+  connection, up to its 5-second timeout. The panel's workspace path is the
+  one the match lists, so a link need not carry B's path.
+  Each lookup fetches the workspace list again, so re-registering a workspace
+  invalidates the old binding. This also works when A and the browser reach B
+  at different URLs, for example through a tunnel.
+- The match opens the session panel inside its own workspace connection to
+  that origin, with the browser's token for it. Every load and reconnect of
+  the child sends the expected `workspaceGeneration`. B checks it on the
+  runtime it resolved and answers 409 `workspace_changed` on a mismatch or a
+  closed runtime, so the panel shows the refusal instead of the session. This
+  covers a re-registration between the lookup and the load. Approvals and answers use the
+  same connection. The generation is a routing identifier and grants no
+  access.
+- The panel is a view of B. Its file previews and turn outputs stay inside
+  it and are not handed to the page's right panel, which belongs to A. The
+  tab is keyed by the resolved connection, workspace path, generation and
+  session id. Clicking a chip resolves its target before reusing a tab.
+- With no match, a notice names the linked daemon and
+  asks the person to connect this browser to it. A catalog match on the
+  session UUID alone is insufficient, even if only one connected daemon
+  returns it.
+- The chip lists running rows only, so a remote child opens while it runs
+  or waits for an answer. PR④ adds a remote session link that opens it
+  afterwards.
+- Under B's `local-only` policy, B refuses an approval from this browser
+  with `remote_not_allowed` unless the browser reaches B over loopback.
+  The approval card says why. Before a choice, it shows a quiet line when
+  the policy is `local-only` and the page reaches the daemon by a
+  non-loopback address (a hint only: a proxy on B's machine still counts as
+  local). After a refusal, which still raises the usual error notice, it
+  asks the person to approve on B's machine. The
+  allow options are then disabled and Reject sends a cancel, which
+  `local-only` accepts from any client. This applies to any Web Shell
+  connection to a `local-only` daemon, not only to remote panels.
+
+#### Remote session links
+
+- PR④ links a remote child the way a local one is linked: in the tool
+  result, which Web Shell shows as the model reads it, and in the
+  completion's display text. The link is
+  `qwen-remote-session://<link>/<session>?workspace=<id>&generation=<generation>`.
+  The completion's model text keeps the plain link name and session id.
+- Clicking it runs the same lookup as the chip, by workspace id and
+  generation. With no match, the notice uses the link name.
+- A remote panel's own content names sessions on B. Its `qwen-session://`
+  links open in another remote panel on the same connection, never on A.
+  A link into the panel's workspace keeps the panel's generation; a link to
+  another workspace on B opens without one, since its generation is
+  unknown. A `qwen-remote-session://` link inside the panel names a daemon
+  that B links to, and goes through the lookup like any other.
+- A remote panel's turns still raise browser notifications, but a click
+  only focuses the page, where the panel already is. The page's own
+  navigation would open the session id on A.
 
 ## Steps
 
 0. **First-turn launches in the chip, same daemon:** #18943, PR #18974 (merged).
    It is useful on its own, and steps 1 and 2 rely on it for `first-turn`
    records.
-1. **PR① B.** Grants and their commands, the two routes, caps by grant, the
-   parent marker and the source label. It can be checked with `curl` against
-   one daemon, including through the Remote Access listener.
+1. **PR① B:** PR #19017 (merged). Grants and their commands, the two
+   routes, caps by grant, the parent marker and the source label. It can be
+   checked with `curl` against one daemon, including through the Remote
+   Access listener.
 2. **PR② A.**
    - Links and their commands, the `daemon` parameter with its rules and
      approval text, and asynchronous resolution.
    - The proxy launcher, liveness and lost contact.
    - The approved binding on remote chip records and the legacy-client guard.
    - An end-to-end test with two daemons.
-3. **PR③ Web Shell.** Expose and verify the workspace generation on B's
-   browser API, then open the child from its chip or remote session link.
+3. **PR③ Web Shell:** PR #19407 (merged). Expose and verify the workspace
+   generation on B's browser API, then open the child from its chip.
+4. **PR④ remote session links.** Link a remote child in its tool result and
+   completion, keep links and notifications inside a remote panel on B, and
+   open on the first matching connection.
+5. **`local-only` approval guidance.** The approval card explains a
+   `remote_not_allowed` refusal and lets the person reject from there.
 
 Later, each when needed:
 
@@ -447,7 +510,9 @@ Later, each when needed:
 - **Lost contact leaves work running unseen from A.** It stays visible in B's
   own Web Shell, and A's notices say so and name the session.
 - **The check window above.**
-- **The panel's page-level context in PR③.**
+- **The panel's page-level context in PR③.** The panel keeps previews and
+  turn outputs inside itself; anything that reaches the page's right panel
+  would read A's files.
 
 ## Verification
 
@@ -501,13 +566,10 @@ Later, each when needed:
     in B's own Web Shell.
   - Revoking the grant mid-launch is reported on A, and B's turn finishes.
 - **PR③, end to end:** B and another daemon both list the same child UUID,
-  and only B owns the live turn. With both connected, the chip and remote
-  link open B and an approval reaches B.
-  With only the other daemon connected, both show the notice. Re-registering
-  the workspace between lookup and attach also keeps the panel closed.
-  On a `local-only` target, open the pending request over a non-loopback
-  connection, verify the refusal and guidance, then approve the same request
-  through B's loopback interface.
+  and only B owns the live turn. With both connected, the chip opens B and
+  an approval reaches B. With only the other daemon connected, the chip
+  shows the notice. Re-registering the workspace between lookup and attach
+  makes B refuse the load.
 
 ## Acceptance criteria
 

@@ -291,7 +291,7 @@ values, so the secret does not reach the browser on read either.
 The storage permissions were measured rather than assumed. `saveSettings`
 reaches `writeWithBackupSync`, which preserves an existing file's mode and
 refuses to publish broader permissions, but passes `mode: undefined` when
-creating a file (`packages/cli/src/utils/write-with-backup.ts:81-105`). A probe
+creating a file (`packages/settings/src/utils/write-with-backup.ts:80-105`). A probe
 driving that function directly under umask 022 produced: new file `0644`,
 existing `0600` preserved, existing `0644` preserved, staging directory `0700`
 and removed on success. The scope is `<repo>/.qwen/settings.json` when workspace

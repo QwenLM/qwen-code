@@ -5,6 +5,10 @@
   color: var(--success-color, #22c55e);
 }
 
+.sessionPrStateDraft.sessionPrStateDraft {
+  color: var(--muted-foreground, #6b7280);
+}
+
 .sessionPrStateMerged.sessionPrStateMerged {
   color: var(--color-accent-fg, #8b5cf6);
 }

@@ -21,14 +21,22 @@ import type {
   ToolInfoConfirmationDetails,
   AnyDeclarativeTool,
 } from '@qwen-code/qwen-code-core';
+import { BackgroundTaskRegistry } from '@qwen-code/qwen-code-core/agents/background-tasks.js';
+import { AgentEventType } from '@qwen-code/qwen-code-core/agents/runtime/agent-events.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import {
-  AgentEventType,
   Kind,
   ToolConfirmationOutcome,
-  ToolNames,
-} from '@qwen-code/qwen-code-core';
-import type { AgentSideConnection } from '@agentclientprotocol/sdk';
+} from '@qwen-code/qwen-code-core/tools/tools.js';
+import type {
+  AgentSideConnection,
+  RequestPermissionRequest,
+  RequestPermissionResponse,
+} from '@agentclientprotocol/sdk';
 import { EventEmitter } from 'node:events';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import { CHILD_NOTIFICATIONS } from '@qwen-code/acp-protocol/child/methods.js';
+import { SessionPermissionQueue } from './session-permission-queue.js';
 
 // Helper to create a mock AgentToolCallEvent with required fields
 function createToolCallEvent(
@@ -127,8 +135,10 @@ describe('SubAgentTracker', () => {
   let tracker: SubAgentTracker;
   let eventEmitter: AgentEventEmitter;
   let abortController: AbortController;
+  let registry: BackgroundTaskRegistry;
 
   beforeEach(() => {
+    registry = new BackgroundTaskRegistry();
     sendUpdateSpy = vi.fn().mockResolvedValue(undefined);
     requestPermissionSpy = vi.fn().mockResolvedValue({
       outcome: { optionId: ToolConfirmationOutcome.ProceedOnce },
@@ -142,6 +152,7 @@ describe('SubAgentTracker', () => {
       sessionId: 'test-session-id',
       config: {
         getToolRegistry: () => mockToolRegistry,
+        getBackgroundTaskRegistry: () => registry,
       } as unknown as Config,
       sendUpdate: sendUpdateSpy,
     };
@@ -739,6 +750,162 @@ describe('SubAgentTracker', () => {
       );
     });
 
+    const waitIn = (agentId: string, parentAgentId: string | null) => {
+      registry.register({
+        agentId,
+        parentAgentId,
+        description: agentId,
+        isBackgrounded: false,
+        status: 'running',
+        startTime: 1,
+        abortController: new AbortController(),
+        outputFile: `/tmp/${agentId}.jsonl`,
+      });
+      const emitter = new EventEmitter() as unknown as AgentEventEmitter;
+      registry.trackInlineApprovals(agentId, emitter);
+      return (callId: string, approvalSignal?: AbortSignal) => {
+        const respond = vi.fn().mockResolvedValue(undefined);
+        emitter.emit(
+          AgentEventType.TOOL_WAITING_APPROVAL,
+          createApprovalEvent({
+            subagentId: agentId,
+            name: 'run_shell_command',
+            callId,
+            args: { command: `touch ${callId}` },
+            confirmationDetails: createInfoConfirmation(),
+            approvalSignal,
+            respond,
+          }),
+        );
+        return respond;
+      };
+    };
+
+    it('asks for the calls of agents that its agent starts, at any depth', async () => {
+      const [cleanup] = tracker.setup(eventEmitter, abortController.signal);
+      eventEmitter.emit(AgentEventType.START, {
+        subagentId: 'root',
+        name: 'root',
+        timestamp: 1,
+      } as AgentStartEvent);
+      const [root, child, grandchild] = [
+        waitIn('root', null),
+        waitIn('child', 'root'),
+        waitIn('grandchild', 'child'),
+      ];
+      waitIn('other-root', null);
+      const otherChild = waitIn('other-child', 'other-root');
+
+      // The tracker already hears its own agent on the agent's emitter.
+      const unasked = [root('root-call'), otherChild('other-call')];
+      const asked = [child('child-call'), grandchild('grandchild-call')];
+      for (const respond of asked) {
+        await vi.waitFor(() =>
+          expect(respond).toHaveBeenCalledExactlyOnceWith(
+            ToolConfirmationOutcome.ProceedOnce,
+            { answers: undefined },
+          ),
+        );
+      }
+      cleanup();
+      unasked.push(child('late-call'));
+
+      expect(
+        requestPermissionSpy.mock.calls.map(
+          ([{ toolCall }]) => [toolCall.toolCallId, toolCall.rawInput] as const,
+        ),
+      ).toEqual([
+        ['child-call', { command: 'touch child-call' }],
+        ['grandchild-call', { command: 'touch grandchild-call' }],
+      ]);
+      for (const respond of unasked) expect(respond).not.toHaveBeenCalled();
+    });
+
+    it.each(['the agent stops', 'its tool leaves approval'] as const)(
+      'withdraws a nested permission when %s',
+      async (reason) => {
+        let replyToObsoleteRequest!: (
+          response: RequestPermissionResponse,
+        ) => void;
+        requestPermissionSpy.mockReturnValueOnce(
+          new Promise<RequestPermissionResponse>((resolve) => {
+            replyToObsoleteRequest = resolve;
+          }),
+        );
+
+        const queue = new SessionPermissionQueue();
+        const extNotification = vi.fn().mockResolvedValue(undefined);
+        const onPermissionCancel = vi.fn();
+        tracker = new SubAgentTracker(
+          mockContext,
+          mockClient,
+          'parent-call-123',
+          'root',
+          onPermissionCancel,
+          (params, signal) =>
+            queue.run(
+              { requestPermission: requestPermissionSpy, extNotification },
+              params,
+              signal,
+              () => {},
+            ),
+        );
+        const [cleanup] = tracker.setup(eventEmitter, abortController.signal);
+        eventEmitter.emit(AgentEventType.START, {
+          subagentId: 'root',
+          name: 'root',
+          tools: [],
+          timestamp: 1,
+        });
+
+        try {
+          const firstAgent = waitIn('first', 'root');
+          const approval = new AbortController();
+          const obsoleteRespond = firstAgent('first-call', approval.signal);
+          await vi.waitFor(() =>
+            expect(requestPermissionSpy).toHaveBeenCalledOnce(),
+          );
+          const firstRequest = requestPermissionSpy.mock
+            .calls[0][0] as RequestPermissionRequest;
+          const childRequestId =
+            firstRequest._meta?.[META_KEYS.childPermissionRequestId];
+          expect(childRequestId).toEqual(expect.any(String));
+
+          if (reason === 'the agent stops') {
+            registry.cancel('first', { notify: false });
+          } else {
+            approval.abort();
+          }
+          const nextApproval = new AbortController();
+          const nextAgent =
+            reason === 'the agent stops'
+              ? waitIn('second', 'root')
+              : firstAgent;
+          const nextRespond = nextAgent('second-call', nextApproval.signal);
+          await vi.waitFor(() =>
+            expect(nextRespond).toHaveBeenCalledExactlyOnceWith(
+              ToolConfirmationOutcome.ProceedOnce,
+              { answers: undefined },
+            ),
+          );
+          nextApproval.abort();
+
+          replyToObsoleteRequest({ outcome: { outcome: 'cancelled' } });
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(extNotification).toHaveBeenCalledExactlyOnceWith(
+            CHILD_NOTIFICATIONS.permissionCancelled,
+            { sessionId: mockContext.sessionId, childRequestId },
+          );
+          expect(obsoleteRespond).not.toHaveBeenCalled();
+          expect(onPermissionCancel).not.toHaveBeenCalled();
+        } finally {
+          abortController.abort();
+          replyToObsoleteRequest({ outcome: { outcome: 'cancelled' } });
+          cleanup();
+        }
+      },
+    );
+
     it('stamps machine-title provenance on the subagent permission frame', async () => {
       const tool = {
         displayName: 'WriteFile',
@@ -1041,7 +1208,16 @@ describe('SubAgentTracker', () => {
         confirmationDetails: {
           type: 'ask_user_question',
           title: 'Question',
-          questions: [{ question: 'Continue?', header: 'Question' }],
+          questions: [
+            {
+              header: 'Continue?',
+              question: 'Continue?',
+              options: [
+                { label: 'Yes', description: 'Continue' },
+                { label: 'No', description: 'Stop' },
+              ],
+            },
+          ],
         } as AgentApprovalRequestEvent['confirmationDetails'],
         respond: respondSpy,
       });
@@ -1076,11 +1252,15 @@ describe('SubAgentTracker', () => {
       );
       tracker.setup(eventEmitter, abortController.signal);
 
-      const respondSpy = vi.fn().mockResolvedValue(undefined);
+      const approval = new AbortController();
+      const respondSpy = vi.fn(async () => {
+        approval.abort();
+      });
       const event = createApprovalEvent({
         name: 'shell',
         callId: 'call-shell',
         confirmationDetails: createInfoConfirmation(),
+        approvalSignal: approval.signal,
         respond: respondSpy,
       });
 
@@ -1194,6 +1374,9 @@ describe('SubAgentTracker', () => {
     });
 
     it('should forward answers payload from ACP permission responses', async () => {
+      Object.assign(mockContext, {
+        clientCapabilities: { _meta: { 'qwen.structuredQuestions': true } },
+      });
       requestPermissionSpy.mockResolvedValue({
         outcome: {
           outcome: 'selected',
@@ -1217,14 +1400,16 @@ describe('SubAgentTracker', () => {
             multiSelect: false,
           },
         ],
-      } as unknown as AgentApprovalRequestEvent['confirmationDetails'];
+      } satisfies AgentApprovalRequestEvent['confirmationDetails'];
       const event = createApprovalEvent({
         name: 'ask_user_question',
         callId: 'call-ask',
+        args: { questions: confirmationDetails.questions },
         confirmationDetails,
         respond: respondSpy,
       });
 
+      eventEmitter.emit(AgentEventType.TOOL_CALL, createToolCallEvent(event));
       eventEmitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, event);
 
       await vi.waitFor(() => {
@@ -1237,6 +1422,135 @@ describe('SubAgentTracker', () => {
           },
         );
       });
+      expect(requestPermissionSpy.mock.calls[0][0].toolCall).toMatchObject({
+        rawInput: event.args,
+        _meta: { qwenQuestions: confirmationDetails.questions },
+      });
+    });
+
+    it('uses form elicitation for nested ask_user_question when clientCapabilities.elicitation.form is set', async () => {
+      Object.assign(mockContext, {
+        clientCapabilities: { elicitation: { form: {} } },
+      });
+      const elicitationSpy = vi.fn().mockResolvedValue({
+        action: 'accept',
+        content: { q0: ['Red', 'Blue'] },
+      });
+      tracker = new SubAgentTracker(
+        mockContext,
+        mockClient,
+        'parent-tool-1',
+        'test-subagent',
+        undefined,
+        requestPermissionSpy,
+        undefined,
+        undefined,
+        elicitationSpy,
+      );
+      tracker.setup(eventEmitter, abortController.signal);
+
+      const respondSpy = vi.fn().mockResolvedValue(undefined);
+      const event = createApprovalEvent({
+        name: ToolNames.ASK_USER_QUESTION,
+        callId: 'call-nested-elicit',
+        confirmationDetails: {
+          type: 'ask_user_question',
+          title: 'Choose colors',
+          questions: [
+            {
+              question: 'Which colors?',
+              header: 'Colors',
+              options: [
+                { label: 'Red', description: 'Warm' },
+                { label: 'Blue', description: 'Cool' },
+              ],
+              multiSelect: true,
+            },
+          ],
+        } as unknown as AgentApprovalRequestEvent['confirmationDetails'],
+        respond: respondSpy,
+      });
+
+      eventEmitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, event);
+
+      await vi.waitFor(() => {
+        expect(respondSpy).toHaveBeenCalledWith(
+          ToolConfirmationOutcome.ProceedOnce,
+          { answers: { '0': 'Red, Blue' } },
+        );
+      });
+      expect(elicitationSpy).toHaveBeenCalledOnce();
+      expect(requestPermissionSpy).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])('hides raw questions (form: %s)', async (form) => {
+      if (form) {
+        Object.assign(mockContext, {
+          clientCapabilities: { elicitation: { form: {} } },
+        });
+      }
+      const elicitationSpy = vi
+        .fn()
+        .mockRejectedValue(new Error('elicitation unsupported'));
+      Object.assign(mockClient, {
+        unstable_createElicitation: elicitationSpy,
+      });
+      requestPermissionSpy.mockImplementation(
+        async ({ options }: RequestPermissionRequest) => ({
+          outcome: {
+            outcome: 'selected',
+            optionId: options.find((option) => option.name === 'Blue')!
+              .optionId,
+          },
+        }),
+      );
+      tracker.setup(eventEmitter, abortController.signal);
+
+      const respondSpy = vi.fn().mockResolvedValue(undefined);
+      const questions = [
+        {
+          question: 'Which color?',
+          header: 'Color',
+          options: [
+            { label: 'Red', description: 'Warm' },
+            { label: 'Blue', description: 'Cool' },
+          ],
+          multiSelect: false,
+        },
+      ];
+      const event = createApprovalEvent({
+        name: ToolNames.ASK_USER_QUESTION,
+        callId: 'call-nested-fallback',
+        args: { questions },
+        confirmationDetails: {
+          type: 'ask_user_question',
+          title: 'Choose color',
+          questions,
+        },
+        respond: respondSpy,
+      });
+
+      eventEmitter.emit(AgentEventType.TOOL_CALL, createToolCallEvent(event));
+      eventEmitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, event);
+
+      await vi.waitFor(() => {
+        expect(respondSpy).toHaveBeenCalledWith(
+          ToolConfirmationOutcome.ProceedOnce,
+          { answers: { '0': 'Blue' } },
+        );
+      });
+      expect(elicitationSpy).toHaveBeenCalledTimes(form ? 1 : 0);
+      expect(requestPermissionSpy).toHaveBeenCalledOnce();
+      const { toolCall, options }: RequestPermissionRequest =
+        requestPermissionSpy.mock.calls[0][0];
+      expect(toolCall.rawInput).toBeUndefined();
+      expect(toolCall._meta?.['qwenQuestions']).toBeUndefined();
+      expect(toolCall._meta?.['qwenInteractionKind']).toBe('user_question');
+      expect(options).toMatchObject([
+        { name: 'Red', kind: 'allow_once' },
+        { name: 'Blue', kind: 'allow_once' },
+        { name: 'Cancel (reply in chat)', kind: 'reject_once' },
+      ]);
     });
 
     it('should use filePath over fileName for diff content path', async () => {

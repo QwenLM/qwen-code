@@ -12,12 +12,12 @@
 
 import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  MAX_RETAINED_TOOL_RESULT_DISPLAY_CHARS,
-  type Config,
-  type ShellExecutionResult,
-  type ShellOutputEvent,
+import type {
+  Config,
+  ShellExecutionResult,
+  ShellOutputEvent,
 } from '@qwen-code/qwen-code-core';
+import { MAX_RETAINED_TOOL_RESULT_DISPLAY_CHARS } from '@qwen-code/qwen-code-core/utils/toolResultDisplayCompaction.js';
 import { executeUserShell } from './shell-mode.js';
 import type { OpenTuiStreamEvent } from './event-adapter.js';
 
@@ -38,17 +38,22 @@ vi.mock('@qwen-code/qwen-code-core/sandbox/runtime-shell.js', () => ({
   executeRuntimeShell: runtimeShellMock,
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    ShellExecutionService: {
-      ...actual.ShellExecutionService,
-      execute: executeMock,
-    },
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/services/shellExecutionService.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/services/shellExecutionService.js')
+      >();
+    return {
+      ...actual,
+      ShellExecutionService: {
+        ...actual.ShellExecutionService,
+        execute: executeMock,
+      },
+    };
+  },
+);
 
 vi.mock('../hooks/shellCommandProcessor.js', async (importOriginal) => {
   const actual =

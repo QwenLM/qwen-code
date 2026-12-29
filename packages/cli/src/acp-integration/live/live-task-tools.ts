@@ -9,14 +9,16 @@ import {
   LIVE_TASK_TOOL_NAMES,
   type LiveTaskToolName,
 } from '@qwen-code/acp-bridge/bridgeOptions';
+import type {
+  PermissionDecision,
+  ToolInvocation,
+  ToolResult,
+} from '@qwen-code/qwen-code-core';
 import {
   BaseDeclarativeTool,
   BaseToolInvocation,
   Kind,
-  type PermissionDecision,
-  type ToolInvocation,
-  type ToolResult,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/tools.js';
 
 export { LIVE_TASK_TOOL_NAMES, type LiveTaskToolName };
 export type LiveTaskToolParams = Record<string, unknown>;

@@ -36,3 +36,7 @@ export class StructuredToolError extends Error {
     super(message);
   }
 }
+
+export function thrownToolErrorType(error: unknown): ToolErrorType | undefined {
+  return (error as { errorType?: ToolErrorType } | undefined)?.errorType;
+}

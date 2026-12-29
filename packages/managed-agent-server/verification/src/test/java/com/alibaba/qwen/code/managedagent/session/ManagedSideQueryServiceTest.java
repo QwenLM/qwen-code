@@ -1,8 +1,10 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels.*;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSideQueries;
 import org.junit.jupiter.api.BeforeEach;
@@ -69,6 +71,24 @@ class ManagedSideQueryServiceTest {
                 "http://127.0.0.1:8080/internal/managed-session-store/v1/sessions/session/side-queries/query");
         verify(harness, never()).createOrLoad(any(), any(), anyBoolean());
         verify(target, never()).close();
+    }
+
+    @Test
+    void executionLinksToItsAdmissionAndRecordsOnlyTheFailureType() {
+        SpanRecorder recorder = new SpanRecorder();
+        service.configureTracer(recorder.tracer);
+        TraceContext admission = TraceContext.parse(
+                "00-11111111111111111111111111111111-2222222222222222-01", null);
+        when(queries.admit("tenant", "actor", "session", request, true))
+                .thenReturn(new Admission(query("preparing"), false, true, admission));
+        when(target.submit(any())).thenThrow(new IllegalStateException("private question"));
+        service.create("tenant", "actor", "session", request);
+        assertThat(recorder.spans("managed_agent.side_query.execute")).singleElement().satisfies(span -> {
+            assertThat(SpanRecorder.links(span)).containsExactly(admission.spanId());
+            assertThat(span.getTraceId()).isNotEqualTo(admission.traceId());
+            assertThat(SpanRecorder.attribute(span, "error.type")).isEqualTo("IllegalStateException");
+            assertThat(span.toString()).doesNotContain("question");
+        });
     }
 
     @Test

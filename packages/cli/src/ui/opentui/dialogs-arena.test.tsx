@@ -82,7 +82,8 @@ vi.mock('./theme.js', () => ({
   C: new Proxy({}, { get: () => '#ffffff' }),
 }));
 
-import { AgentStatus, type Config } from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { AgentStatus } from '@qwen-code/qwen-code-core/agents/runtime/agent-types.js';
 import { clipToRows } from './dialogs-core.js';
 import { OpenTuiArenaDialog } from './dialogs-arena.js';
 import {
