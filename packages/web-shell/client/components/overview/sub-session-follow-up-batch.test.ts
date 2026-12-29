@@ -9,6 +9,7 @@ import {
   DaemonHttpError,
 } from '@qwen-code/sdk/daemon';
 import { expect, it, vi } from 'vitest';
+import { DaemonUnavailableError } from '../../daemon/availability.js';
 import { sendFollowUpBatch } from './sub-session-follow-up-batch';
 
 it('refills one slot at a time, preserves order and stops only queued sends', async () => {
@@ -141,6 +142,15 @@ it('keeps preflight and explicit HTTP rejections retryable', async () => {
     () => {},
   );
   expect(capability?.status).toBe('failure');
+  const [unavailable] = await sendFollowUpBatch(
+    [target],
+    async () => {
+      throw new DaemonUnavailableError();
+    },
+    signal,
+    () => {},
+  );
+  expect(unavailable?.status).toBe('failure');
   const cases: [number, 'failure' | 'unknown'][] = [
     [401, 'failure'],
     [404, 'failure'],

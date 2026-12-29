@@ -9,6 +9,7 @@ import {
   DaemonHttpError,
   type SendToSubSessionRequest,
 } from '@qwen-code/sdk/daemon';
+import { isDaemonUnavailableError } from '../../daemon/availability.js';
 import type { BatchResultItem } from './SubSessionsOverview';
 
 const CALLER_UUID =
@@ -65,6 +66,7 @@ export async function sendFollowUpBatch(
         // 409 sub_session_send_refused also covers timeouts after dispatch.
         const refused =
           error instanceof DaemonCapabilityMissingError ||
+          isDaemonUnavailableError(error) ||
           (error instanceof DaemonHttpError &&
             [400, 401, 403, 404, 413, 422, 429, 501].includes(error.status));
         items[index] = {

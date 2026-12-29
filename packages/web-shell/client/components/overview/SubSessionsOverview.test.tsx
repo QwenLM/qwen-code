@@ -15,6 +15,7 @@ import {
   type DaemonSessionSubSessionTaskStatus,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
+import { DaemonUnavailableError } from '../../daemon/availability.js';
 import type { SessionCard } from './overview-model';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -938,7 +939,153 @@ describe('SubSessionsOverview', () => {
     expect(container!.textContent).toContain('6 of 6 succeeded');
   });
 
-  it('keeps explicit failures selected when views change during the batch', async () => {
+  it('restores focus when the queue and in-flight sends settle together', async () => {
+    cardsState = Array.from({ length: 5 }, (_, i) =>
+      makeCard({
+        sessionId: `child-${i}`,
+        parentSessionId: 'parent-1',
+        workspaceCwd: '/ws/a',
+      }),
+    );
+    const gates = Array.from({ length: 4 }, () =>
+      Promise.withResolvers<void>(),
+    );
+    let call = 0;
+    const send = workspaceClient.sendToSubSession!;
+    send.mockImplementation(async (_caller, request) => {
+      const index = call++;
+      if (index < 4) await gates[index]!.promise;
+      return { sessionId: request.targetSessionId };
+    });
+    renderOverview();
+    await flushAsync();
+    act(() =>
+      click(
+        container!.querySelector('[data-web-shell-subsession-select-all]')!,
+      ),
+    );
+    submitFollowUp('Focus final');
+    const results = container!.querySelector(
+      '[data-web-shell-subsession-batch-results="followUp"]',
+    )!;
+    const stop = results.querySelector('button') as HTMLButtonElement;
+    stop.focus();
+    act(() => {
+      for (const gate of gates) gate.resolve();
+    });
+    await flushAsync();
+    await flushAsync();
+    expect(container!.textContent).toContain('5 of 5 succeeded');
+    const panel = container!.querySelector(
+      '[data-web-shell-subsession-batch-results="followUp"]',
+    )!;
+    expect(panel.contains(document.activeElement)).toBe(true);
+  });
+
+  it('clears hidden retained failures when select-all is unchecked', async () => {
+    cardsState = [
+      makeCard({ sessionId: 'parent-1', workspaceCwd: '/ws/a' }),
+      makeCard({
+        sessionId: 'child-1',
+        parentSessionId: 'parent-1',
+        workspaceCwd: '/ws/a',
+      }),
+      makeCard({
+        sessionId: 'child-2',
+        parentSessionId: 'parent-1',
+        workspaceCwd: '/ws/a',
+      }),
+    ];
+    tasksByParent.set('parent-1', [
+      makeTask({ sessionId: 'child-1', workspaceCwd: '/ws/a' }),
+      makeTask({ sessionId: 'child-2', workspaceCwd: '/ws/a' }),
+    ]);
+    workspaceClient.sendToSubSession!.mockRejectedValue(
+      new DaemonHttpError(
+        400,
+        { code: 'invalid_sub_session_target' },
+        'Invalid target',
+      ),
+    );
+    renderOverview();
+    await flushAsync();
+    act(() =>
+      click(
+        container!.querySelector('[data-web-shell-subsession-select-all]')!,
+      ),
+    );
+    submitFollowUp('Fail both');
+    await flushAsync();
+    expect(selectCheckbox('child-1').getAttribute('data-state')).toBe(
+      'checked',
+    );
+    expect(selectCheckbox('child-2').getAttribute('data-state')).toBe(
+      'checked',
+    );
+    searchQueryState = 'child-1';
+    renderOverview();
+    act(() =>
+      click(
+        container!.querySelector('[data-web-shell-subsession-select-all]')!,
+      ),
+    );
+    searchQueryState = '';
+    renderOverview();
+    expect(selectCheckbox('child-1').getAttribute('data-state')).toBe(
+      'unchecked',
+    );
+    expect(selectCheckbox('child-2').getAttribute('data-state')).toBe(
+      'unchecked',
+    );
+  });
+
+  it('keeps targets blocked by local offline guard selected and does not retry', async () => {
+    cardsState = Array.from({ length: 6 }, (_, i) =>
+      makeCard({
+        sessionId: `child-${i}`,
+        parentSessionId: 'parent-1',
+        workspaceCwd: '/ws/a',
+      }),
+    );
+    const gates = Array.from({ length: 4 }, () =>
+      Promise.withResolvers<void>(),
+    );
+    let call = 0;
+    const send = workspaceClient.sendToSubSession!;
+    send.mockImplementation(async (_caller, request) => {
+      const index = call++;
+      if (index < 4) {
+        await gates[index]!.promise;
+        return { sessionId: request.targetSessionId };
+      }
+      throw new DaemonUnavailableError();
+    });
+    renderOverview();
+    await flushAsync();
+    act(() =>
+      click(
+        container!.querySelector('[data-web-shell-subsession-select-all]')!,
+      ),
+    );
+    submitFollowUp('Offline check');
+    expect(send).toHaveBeenCalledTimes(4);
+    for (const gate of gates) gate.resolve();
+    await flushAsync();
+    await flushAsync();
+    expect(send).toHaveBeenCalledTimes(6);
+    expect(container!.textContent).toContain('4 of 6 succeeded');
+    expect(selectCheckbox('child-0').getAttribute('data-state')).toBe(
+      'unchecked',
+    );
+    expect(selectCheckbox('child-4').getAttribute('data-state')).toBe(
+      'checked',
+    );
+    expect(selectCheckbox('child-5').getAttribute('data-state')).toBe(
+      'checked',
+    );
+  });
+
+  it('retains other explicit failures when retrying one filtered target', async () => {
     cardsState = [
       makeCard({ sessionId: 'parent-1', workspaceCwd: '/ws/a' }),
       makeCard({
@@ -951,23 +1098,34 @@ describe('SubSessionsOverview', () => {
         parentSessionId: 'parent-1',
         workspaceCwd: '/ws/b',
       }),
+      makeCard({
+        sessionId: 'child-3',
+        parentSessionId: 'parent-1',
+        workspaceCwd: '/ws/a',
+      }),
     ];
     tasksByParent.set('parent-1', [
       makeTask({ sessionId: 'child-1', workspaceCwd: '/ws/a' }),
       makeTask({ sessionId: 'child-2', workspaceCwd: '/ws/b' }),
+      makeTask({ sessionId: 'child-3', workspaceCwd: '/ws/a' }),
     ]);
     const { promise, resolve } = Promise.withResolvers<void>();
+    const attempts = new Map<string, number>();
     const send = workspaceClient.sendToSubSession!;
     send.mockImplementation(async (_caller, request) => {
-      if (request.targetSessionId === 'child-2') {
-        await promise;
-        throw new DaemonHttpError(
-          400,
-          { code: 'invalid_sub_session_target' },
-          'Invalid target',
-        );
+      const target = request.targetSessionId!;
+      const attempt = (attempts.get(target) ?? 0) + 1;
+      attempts.set(target, attempt);
+      if (target === 'child-1') return { sessionId: target };
+      if (target === 'child-3' && attempt > 1) {
+        return { sessionId: target };
       }
-      return { sessionId: request.targetSessionId };
+      await promise;
+      throw new DaemonHttpError(
+        400,
+        { code: 'invalid_sub_session_target' },
+        'Invalid target',
+      );
     });
     renderOverview();
     await flushAsync();
@@ -978,7 +1136,7 @@ describe('SubSessionsOverview', () => {
     );
     submitFollowUp('Filter check');
     await flushAsync();
-    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(3);
     searchQueryState = 'child-1';
     renderOverview();
     excludedState = new Set(['/ws/b']);
@@ -988,11 +1146,14 @@ describe('SubSessionsOverview', () => {
     searchQueryState = '';
     excludedState = new Set();
     renderOverview();
-    expect(container!.textContent).toContain('1 of 2 succeeded');
+    expect(container!.textContent).toContain('1 of 3 succeeded');
     expect(selectCheckbox('child-1').getAttribute('data-state')).toBe(
       'unchecked',
     );
     expect(selectCheckbox('child-2').getAttribute('data-state')).toBe(
+      'checked',
+    );
+    expect(selectCheckbox('child-3').getAttribute('data-state')).toBe(
       'checked',
     );
     act(() =>
@@ -1015,27 +1176,29 @@ describe('SubSessionsOverview', () => {
     expect(selectCheckbox('child-2').getAttribute('data-state')).toBe(
       'checked',
     );
-    send.mockImplementationOnce(async (_caller, _request) => {
-      throw new DaemonHttpError(
-        400,
-        { code: 'invalid_sub_session_target' },
-        'Invalid target',
-      );
-    });
-    submitFollowUp('Retry');
+    expect(selectCheckbox('child-3').getAttribute('data-state')).toBe(
+      'checked',
+    );
+    searchQueryState = 'child-3';
+    renderOverview();
+    submitFollowUp('Retry one');
     await flushAsync();
-    expect(send).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenCalledTimes(4);
     expect(send).toHaveBeenLastCalledWith(
       'current-session',
-      {
-        prompt: 'Retry',
-        targetSessionId: 'child-2',
-        workspace: '/ws/b',
-      },
+      expect.objectContaining({
+        prompt: 'Retry one',
+        targetSessionId: 'child-3',
+      }),
       'client-1',
     );
+    searchQueryState = '';
+    renderOverview();
     expect(selectCheckbox('child-2').getAttribute('data-state')).toBe(
       'checked',
+    );
+    expect(selectCheckbox('child-3').getAttribute('data-state')).toBe(
+      'unchecked',
     );
     connectionState = { ...connectionState, sessionId: 'other' };
     renderOverview();

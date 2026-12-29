@@ -390,6 +390,9 @@ export function SubSessionsOverview({
   useLayoutEffect(() => {
     setBatchResult((result) => (result?.action === 'followUp' ? null : result));
     setSelectedKeys(new Set());
+    setFollowUpOpen(false);
+    setFollowUpPrompt('');
+    setPendingStopRows(null);
     retainedFailureKeysRef.current = new Set();
     return () => {
       const batch = activeFollowUp.current;
@@ -516,8 +519,9 @@ export function SubSessionsOverview({
 
   const toggleAllVisible = useCallback(
     (checked: boolean) => {
+      if (!checked) retainedFailureKeysRef.current = new Set();
       setSelectedKeys((previous) => {
-        const next = new Set(previous);
+        const next = checked ? new Set(previous) : new Set<string>();
         for (const row of visibleRows) {
           if (checked) next.add(row.key);
           else next.delete(row.key);
@@ -573,11 +577,16 @@ export function SubSessionsOverview({
           },
         );
         if (activeFollowUp.current !== batch) return;
-        retainedFailureKeysRef.current = new Set(
-          items
-            .filter((item) => item.status === 'failure')
-            .map((item) => item.key),
+        const affectedKeys = new Set(items.map((item) => item.key));
+        const retainedFailureKeys = new Set(
+          [...retainedFailureKeysRef.current].filter(
+            (key) => !affectedKeys.has(key),
+          ),
         );
+        for (const item of items) {
+          if (item.status === 'failure') retainedFailureKeys.add(item.key);
+        }
+        retainedFailureKeysRef.current = retainedFailureKeys;
         setSelectedKeys((previous) => {
           const next = new Set(previous);
           for (const item of items) {
@@ -830,13 +839,12 @@ export function SubSessionsOverview({
     if (
       hadStopButtonRef.current &&
       !hasStopControl &&
-      resultSummaryCounts?.sending &&
       (!document.activeElement || document.activeElement === document.body)
     ) {
       resultsPanelRef.current?.focus({ preventScroll: true });
     }
     hadStopButtonRef.current = hasStopControl;
-  }, [hasStopControl, resultSummaryCounts?.sending]);
+  }, [hasStopControl]);
 
   return (
     <div className={styles.root} data-web-shell-subsessions>
