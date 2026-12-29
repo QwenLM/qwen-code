@@ -2197,9 +2197,6 @@ export async function runNonInteractive(
       // actually said instead of a static, context-free message.
       let plainTextPreview = '';
       let foregroundRoundText = '';
-      // A tool call splits the adapter's message, so the round text above misses
-      // what the model wrote before the call.
-      let roundContent = '';
       let drainRoundText = '';
       // `--json-schema` keeps stdout for its one value. A turn that brings its
       // own adapter only comes before the prompt's, for a `SessionStart` hook.
@@ -2609,7 +2606,6 @@ export async function runNonInteractive(
               roundStartedAt = Date.now();
               attemptPreviewLength = plainTextPreview.length;
               scope.onRoundStart(round);
-              roundContent = '';
               adapter.startAssistantMessage();
             },
             onModelEvent: async (event, discardedCalls) => {
@@ -2628,7 +2624,6 @@ export async function runNonInteractive(
                         0,
                         attemptPreviewLength,
                       );
-                      roundContent = '';
                     }
                   : undefined,
               );
@@ -2637,9 +2632,8 @@ export async function runNonInteractive(
               if (event.type === LlmEventType.Finished) {
                 modelReplies.finished = true;
               }
-              if (event.type === LlmEventType.Content) {
-                roundContent += event.value;
-                if (event.value.trim()) modelReplies.hasText = true;
+              if (event.type === LlmEventType.Content && event.value.trim()) {
+                modelReplies.hasText = true;
               }
               if (event.type === LlmEventType.UserPromptSubmitBlocked) {
                 process.stderr.write(
@@ -3010,13 +3004,12 @@ export async function runNonInteractive(
               ledgerTurnKey: `${prompt_id}/goal/${goalTurn.turnKey}`,
             }),
         };
-        let shouldFinalizeTurn: boolean;
+        let foregroundResult: AgentLoopResult | undefined;
         if (replyOnly) {
           isFirstTurn = false;
-          shouldFinalizeTurn = true;
         } else {
           const finish = createFinishReasonTracker();
-          const result = await runOnSharedLoop(
+          foregroundResult = await runOnSharedLoop(
             {
               parts: currentMessages[0]?.parts || [],
               promptId: currentPromptId,
@@ -3054,14 +3047,17 @@ export async function runNonInteractive(
           // A Goal continuation or teammate-triggered leader reply can
           // replace the final answer. Tool rounds and the notification drain
           // do not decide the exit status.
-          if (tracksForegroundTruncation && result.reason !== 'next_round') {
+          if (
+            tracksForegroundTruncation &&
+            foregroundResult.reason !== 'next_round'
+          ) {
             truncationError =
-              result.turn?.finishReason === 'MAX_TOKENS'
+              foregroundResult.turn?.finishReason === 'MAX_TOKENS'
                 ? truncationMessage
                 : undefined;
           }
-          terminalReason = finish.reasonFor(result.reason);
-          switch (result.reason) {
+          terminalReason = finish.reasonFor(foregroundResult.reason);
+          switch (foregroundResult.reason) {
             case 'surface_ended':
               // Awaited, so the run's finally closes the Mods after it.
               return await emitStructuredResult(truncationError);
@@ -3084,47 +3080,27 @@ export async function runNonInteractive(
               currentMessages = [
                 {
                   role: 'user',
-                  parts: [...(result.parts ?? []), ...takeShellNotices()],
+                  parts: [
+                    ...(foregroundResult.parts ?? []),
+                    ...takeShellNotices(),
+                  ],
                 },
               ];
               hasUnsentToolResponse = true;
-              shouldFinalizeTurn = false;
               break;
-            case 'tool_ended_turn': {
-              shouldFinalizeTurn = true;
-              printReply(roundContent);
-              if (!activeGoalTurn) break;
-              await references.close();
-              await modTurn?.complete();
-              llmClient.addHistory({ role: 'user', parts: result.parts ?? [] });
-              await config.getChatRecordingService?.()?.flush();
-              await finishGoalTurn(activeGoalTurn);
-              activeGoalTurn = undefined;
-              selectActiveInteraction(currentPromptId);
-              endActiveInteraction('ok');
-              const nextGoalTurn = queuedGoalTurns.shift();
-              if (nextGoalTurn) {
-                teammateTurnActive = false;
-                activeGoalTurn = nextGoalTurn;
-                markGoalTurnDelivered(nextGoalTurn);
-                isFirstGoalSegment = true;
-                currentMessages = [
-                  {
-                    role: 'user',
-                    parts: await buildGoalTurnParts(nextGoalTurn),
-                  },
-                ];
-                hasUnsentToolResponse = false;
-                continue;
-              }
-              break;
-            }
             default:
-              shouldFinalizeTurn = true;
-              if (!truncationError) printReply(foregroundRoundText);
+              break;
           }
         }
-        if (shouldFinalizeTurn) {
+        if (foregroundResult?.reason !== 'next_round') {
+          // A tool call splits the assistant message before ending a Goal turn.
+          const reply =
+            printsReplies &&
+            foregroundResult?.reason === 'tool_ended_turn' &&
+            adapter instanceof JsonOutputAdapter
+              ? adapter.getRoundAssistantText()
+              : foregroundRoundText;
+          if (!truncationError) printReply(reply);
           await references.close();
           // The turn ended; a subsequent foreground turn must not inherit a
           // teammate turn's registered prompt id (R8-F2).
@@ -3132,6 +3108,12 @@ export async function runNonInteractive(
           await modTurn?.complete();
           if (activeGoalTurn) {
             const completedGoalTurn = activeGoalTurn;
+            if (foregroundResult?.reason === 'tool_ended_turn') {
+              llmClient.addHistory({
+                role: 'user',
+                parts: foregroundResult.parts ?? [],
+              });
+            }
             await config.getChatRecordingService?.()?.flush();
             await finishGoalTurn(completedGoalTurn);
             if (activeGoalTurn === completedGoalTurn) {
@@ -3233,7 +3215,7 @@ export async function runNonInteractive(
 
           // Only now is it clear that no later turn replaces the cut-off reply.
           if (truncationError) {
-            printReply(sanitizeTerminalText(foregroundRoundText));
+            printReply(sanitizeTerminalText(reply));
           }
 
           let lastDrainReplyTruncated = false;

@@ -8,6 +8,7 @@ import type { Config, ToolCallRequestInfo } from '@qwen-code/qwen-code-core';
 import type { CLIAssistantMessage, CLIMessage } from '../types.js';
 import {
   BaseJsonOutputAdapter,
+  extractTextFromBlocks,
   type JsonOutputAdapterInterface,
   type ResultOptions,
 } from './BaseJsonOutputAdapter.js';
@@ -111,6 +112,17 @@ export class JsonOutputAdapter
       this.mainAgentMessageState,
       null,
     );
+  }
+
+  getRoundAssistantText(): string {
+    return this.messages
+      .slice(this.attemptMessageCheckpoint)
+      .filter(
+        (message): message is CLIAssistantMessage =>
+          message.type === 'assistant' && message.parent_tool_use_id === null,
+      )
+      .map((message) => extractTextFromBlocks(message.message.content))
+      .join('');
   }
 
   emitResult(options: ResultOptions): void {

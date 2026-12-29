@@ -8,7 +8,9 @@
 import {
   createNonInteractiveCliTestFixture,
   createStreamFromEvents,
+  mockGetCommands,
   setupMetricsMock,
+  useSharedLoopWithModToolHooks,
 } from './non-interactive-cli.test-support.js';
 
 import {
@@ -16,9 +18,14 @@ import {
   LoopType,
   type ServerLlmStreamEvent,
 } from '@qwen-code/qwen-code-core';
+import { FinishReason } from '@google/genai';
+import type { SendMessageOptions } from '@qwen-code/qwen-code-core/core/client.js';
+import type { LlmChat } from '@qwen-code/qwen-code-core/core/llm-chat.js';
+import { Turn } from '@qwen-code/qwen-code-core/core/turn.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { JsonOutputAdapter } from './nonInteractive/io/JsonOutputAdapter.js';
 import { runNonInteractive } from './nonInteractiveCli.js';
+import { goalCommand } from './ui/commands/goalCommand.js';
 
 describe('replies in text output', () => {
   let fixture: Awaited<ReturnType<typeof createNonInteractiveCliTestFixture>>;
@@ -77,6 +84,122 @@ describe('replies in text output', () => {
 
     expect(fixture.processStdoutSpy.mock.calls).toEqual([['The answer.\n']]);
   });
+
+  it.each([
+    {
+      name: 'complete',
+      finishReason: FinishReason.STOP,
+      scheduleFollowUp: false,
+      exitCode: 0,
+      reply: 'First forecast.\nCitations:\nhttps://example.com/first\n',
+    },
+    {
+      name: 'truncated at the end of the run',
+      finishReason: FinishReason.MAX_TOKENS,
+      scheduleFollowUp: false,
+      exitCode: 1,
+      reply:
+        '\\u001b[31mFirst forecast.\\u001b[0m\nCitations:\nhttps://example.com/first\n',
+    },
+    {
+      name: 'truncated and followed by a complete turn',
+      finishReason: FinishReason.MAX_TOKENS,
+      scheduleFollowUp: true,
+      exitCode: 0,
+      reply: 'Final forecast.\nCitations:\nhttps://example.com/final\n',
+    },
+  ])(
+    'prints the correct text when a Goal tool ends a turn ($name)',
+    async ({ finishReason, scheduleFollowUp, exitCode, reply }) => {
+      const {
+        goalRuntime,
+        mockConfig,
+        mockSettings,
+        mockLlmClient,
+        mockCoreExecuteToolCall,
+        processStdoutSpy,
+        processStderrSpy,
+      } = fixture;
+      mockGetCommands.mockReturnValue([goalCommand]);
+      useSharedLoopWithModToolHooks();
+      mockCoreExecuteToolCall.mockResolvedValue({
+        responseParts: [{ text: 'proposal recorded' }],
+        terminateTurn: true,
+      });
+      const finishTurn = goalRuntime.finishTurn.bind(goalRuntime);
+      const finishTurnSpy = vi.spyOn(goalRuntime, 'finishTurn');
+      if (scheduleFollowUp) finishTurnSpy.mockImplementationOnce(finishTurn);
+      finishTurnSpy.mockResolvedValue(undefined);
+
+      const goalReply =
+        (reason: FinishReason, text: string, citation: string) =>
+        (
+          _parts: unknown,
+          _signal: AbortSignal,
+          promptId: string,
+          { goalPermit }: SendMessageOptions,
+        ) => {
+          const turn = new Turn({} as LlmChat, promptId);
+          turn.finishReason = reason;
+          return createStreamFromEvents(
+            [
+              { type: LlmEventType.Content, value: text },
+              {
+                type: LlmEventType.ToolCallRequest,
+                value: {
+                  callId: 'update-goal-' + reason,
+                  name: 'update_goal',
+                  args: {},
+                  isClientInitiated: false,
+                  prompt_id: promptId,
+                  goalContext: goalPermit,
+                },
+              },
+              { type: LlmEventType.Citation, value: 'Citations:\n' + citation },
+              {
+                type: LlmEventType.Finished,
+                value: { reason, usageMetadata: undefined },
+              },
+            ],
+            turn,
+          );
+        };
+      const firstText =
+        finishReason === FinishReason.MAX_TOKENS
+          ? '\x1b[31mFirst forecast.\x1b[0m'
+          : 'First forecast.';
+      mockLlmClient.sendMessageStream
+        .mockImplementationOnce(
+          goalReply(finishReason, firstText, 'https://example.com/first'),
+        )
+        .mockImplementationOnce(
+          goalReply(
+            FinishReason.STOP,
+            'Final forecast.',
+            'https://example.com/final',
+          ),
+        );
+
+      await expect(
+        runNonInteractive(
+          mockConfig,
+          mockSettings,
+          '/goal Report the weather.',
+          'goal-with-citations',
+        ),
+      ).resolves.toBe(exitCode);
+      expect(finishTurnSpy).toHaveBeenCalledTimes(scheduleFollowUp ? 2 : 1);
+      expect(processStdoutSpy.mock.calls).toEqual([
+        ['Goal active: Report the weather.\n'],
+        [reply],
+      ]);
+      expect(
+        processStderrSpy.mock.calls.some(
+          ([text]) => text === 'Response truncated due to token limits.\n',
+        ),
+      ).toBe(exitCode === 1);
+    },
+  );
 
   it('leaves the reply of a turn before the prompt to its adapter', async () => {
     const { mockConfig, mockSettings, mockLlmClient } = fixture;
