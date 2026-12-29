@@ -36,9 +36,26 @@ export const DEFAULT_CORE_SCC_MIN_SIZE = 20;
 
 // Contract tests that walk production sources through the filesystem instead of
 // importing them, so no reverse edge in the import graph can ever select them.
+// Each entry lists the workspaces whose production edits trigger it, or null
+// when the scanner walks every workspace.
 const SOURCE_SCAN_CONTRACT_TESTS = [
-  'packages/core/src/managed-runtime/managed-event-envelope.test.ts',
-  'packages/serve/src/daemon-housekeeping.degradation.test.ts',
+  {
+    test: 'packages/core/src/managed-runtime/managed-event-envelope.test.ts',
+    workspaces: null,
+  },
+  {
+    test: 'packages/serve/src/daemon-housekeeping.degradation.test.ts',
+    workspaces: [
+      'packages/cli',
+      'packages/core',
+      'packages/serve',
+      'packages/acp-bridge',
+    ],
+  },
+  {
+    test: 'packages/serve/src/process-env-guard.test.ts',
+    workspaces: ['packages/serve', 'packages/acp-bridge'],
+  },
 ];
 
 const CODE_EXT_RE = /\.[cm]?[jt]sx?$/;
@@ -1582,6 +1599,7 @@ export function buildImportGraph(root = process.cwd(), options = {}) {
     ['sandbox/bwrap-execution.ts', 'bwrap-relay.ts'],
     ['sandbox/private-root-bwrap.ts', 'bwrap-relay.ts'],
     ['sandbox/landlock-execution.ts', 'landlock-relay.ts'],
+    ['sandbox/file-worker-client.ts', 'file-worker.ts'],
     ['sandbox/bwrap-relay.test.ts', 'bwrap-relay.ts'],
     ['sandbox/bwrap-relay.test.ts', 'landlock-relay.ts'],
   ]) {
@@ -2077,16 +2095,24 @@ export function selectAffectedTests(
           const coreCovered = reverseTraverse([filePath], filePath);
           // Check each source independently: a covered edit in the same PR
           // must not hide a missing runtime edge for another Core file.
-          if (ownerWs === 'packages/core' && scopedSet.has(ownerWs)) {
-            if (!coreCovered) {
-              return makeGlobalFullResult(
-                graph,
-                `no Core test reaches ${filePath}`,
-              );
-            }
-            // Nothing imports these scanners, so force-run them in whichever
-            // scoped workspace owns them.
-            for (const scanTest of SOURCE_SCAN_CONTRACT_TESTS) {
+          if (
+            ownerWs === 'packages/core' &&
+            scopedSet.has(ownerWs) &&
+            !coreCovered
+          ) {
+            return makeGlobalFullResult(
+              graph,
+              `no Core test reaches ${filePath}`,
+            );
+          }
+          // Nothing imports these scanners, so force-run them in whichever
+          // scoped workspace owns them whenever a scanned workspace changes.
+          if (!TEST_FILE_RE.test(filePath)) {
+            for (const {
+              test: scanTest,
+              workspaces,
+            } of SOURCE_SCAN_CONTRACT_TESTS) {
+              if (workspaces && !workspaces.includes(ownerWs)) continue;
               const scanWs = graph.fileOwner.get(scanTest);
               if (
                 graph.testFileSet.has(scanTest) &&
