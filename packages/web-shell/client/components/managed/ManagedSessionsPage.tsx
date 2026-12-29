@@ -107,7 +107,6 @@ import {
   buildManagedSessionHeaderLocation,
   ExternalWorkspaceExecutionBadge,
 } from './ExternalWorkspaceExecutionBadge';
-import { ManagedPendingInbox } from './ManagedPendingInbox';
 import { getComputeNodesMessages } from './compute-nodes/compute-nodes-messages';
 import type { ManagedCreationSkillsSource } from './managed-creation-skills';
 import {
@@ -3052,7 +3051,6 @@ function ManagedSessionsContent({
     if (gateway) {
       setSidebarOpen(false);
       setTitleQuery(undefined);
-      setNavSearchScope('all');
       setArchiveState('unarchived');
     }
   }
@@ -5137,11 +5135,13 @@ function ManagedSessionsContent({
           workspace={summary?.workspace}
           workspaceLabels={workspaceLabelMap}
           openPullRequests={githubPrs.openWorkspace}
+          artifactLibrary={
+            interactive &&
+            Boolean(provider.workspaceArtifacts && provider.toolResults)
+          }
           onHome={goHome}
           onSessions={() => {
-            setSidebarOpen(false);
             setTitleQuery(undefined);
-            setNavSearchScope('all');
             setArchiveState('unarchived');
           }}
           onCloseSidebar={() => setSidebarOpen(false)}

@@ -132,5 +132,8 @@ describe('ManagedStandalonePrimaryNav', () => {
     expect(
       host.querySelector('[data-managed-primary-nav-item="pull-requests"]'),
     ).toBeNull();
+    expect(
+      host.querySelector('[data-managed-primary-nav-item="local-ops"]'),
+    ).toBeNull();
   });
 });

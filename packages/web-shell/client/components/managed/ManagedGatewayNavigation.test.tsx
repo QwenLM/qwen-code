@@ -55,7 +55,16 @@ function renderNav(
     onFocusInboxItem: vi.fn(),
     onOpenArtifactLibrary: vi.fn(),
     ...props,
-    provider: props.provider ?? ({} as ManagedAgentProvider),
+    provider: {
+      workspaceBinding: {
+        list: vi.fn().mockResolvedValue({
+          data: [],
+          supported: true,
+          artifactLibrary: true,
+        }),
+      },
+      ...props.provider,
+    } as unknown as ManagedAgentProvider,
   };
   return act(async () =>
     root.render(
@@ -101,6 +110,7 @@ describe('ManagedGatewayNavigation', () => {
     await act(async () => pendingProps.current!.onOpenSession(current));
     expect(onCloseSidebar).toHaveBeenCalledOnce();
     expect(onFocusInboxItem).toHaveBeenCalledWith(current);
+    expect(onOpenSession).toHaveBeenCalledTimes(1);
   });
 
   it('opens workspace-scoped PR and Artifact Library using label map and cwdRelative', async () => {
@@ -118,9 +128,11 @@ describe('ManagedGatewayNavigation', () => {
       workspace: { workspaceId: 'ws-1', cwdRelative: 'packages/web' },
       workspaceLabels: new Map([['ws-1', 'Web workspace']]),
       openPullRequests,
+      artifactLibrary: true,
       onOpenArtifactLibrary,
       onCloseSidebar,
     });
+    await act(async () => {});
 
     await act(async () =>
       host
@@ -167,11 +179,49 @@ describe('ManagedGatewayNavigation', () => {
     expect(openLocalOps).toHaveBeenCalledOnce();
   });
 
-  it('hides PR, Artifact Library and Local Ops when capabilities are missing', async () => {
+  it('hides artifact library when server artifactLibrary capability is false', async () => {
     await renderNav({
-      provider: { githubPrs: {} } as unknown as ManagedAgentProvider,
-      workspace: undefined,
-      openPullRequests: vi.fn(),
+      provider: {
+        workspaceArtifacts: {},
+        toolResults: {},
+        workspaceBinding: {
+          list: vi.fn().mockResolvedValue({
+            data: [],
+            supported: true,
+            artifactLibrary: false,
+          }),
+        },
+      } as unknown as ManagedAgentProvider,
+      workspace: { workspaceId: 'ws-1' },
+      artifactLibrary: true,
+    });
+    await act(async () => {});
+    expect(
+      host.querySelector('[data-managed-primary-nav-item="artifacts"]'),
+    ).toBeNull();
+  });
+
+  it('hides artifact library when outer client capability is false even if server supports it', async () => {
+    await renderNav({
+      provider: {
+        workspaceArtifacts: {},
+        toolResults: {},
+      } as unknown as ManagedAgentProvider,
+      workspace: { workspaceId: 'ws-1' },
+      artifactLibrary: false,
+    });
+    await act(async () => {});
+    expect(
+      host.querySelector('[data-managed-primary-nav-item="artifacts"]'),
+    ).toBeNull();
+  });
+
+  it('hides workspace entries when client capabilities or open handler are missing', async () => {
+    await renderNav({
+      provider: {} as ManagedAgentProvider,
+      workspace: { workspaceId: 'ws-1' },
+      artifactLibrary: true,
+      openPullRequests: undefined,
     });
 
     expect(
@@ -183,5 +233,6 @@ describe('ManagedGatewayNavigation', () => {
     expect(
       host.querySelector('[data-managed-primary-nav-item="local-ops"]'),
     ).toBeNull();
+    expect(host.querySelector('[data-testid="pending-inbox"]')).toBeNull();
   });
 });
