@@ -163,7 +163,11 @@ let root: Root | null = null;
 function renderOverview(
   language: WebShellLanguage = 'en',
   parentScope?: React.ComponentProps<typeof SubSessionsOverview>['parentScope'],
-  catalog?: { loading?: boolean; error?: string },
+  catalog?: {
+    loading?: boolean;
+    error?: string;
+    unsettled?: readonly string[];
+  },
 ): void {
   if (!root) {
     container = document.createElement('div');
@@ -185,6 +189,7 @@ function renderOverview(
           workspaceCwd={workspaceCwdState}
           catalogLoading={catalog?.loading}
           catalogError={catalog?.error}
+          catalogUnsettledWorkspaces={catalog?.unsettled}
           canCancelCard={canCancelCard}
           isCurrentCard={isCurrentCard}
           onOpenLocalSession={onOpenLocalSession}
@@ -342,6 +347,32 @@ describe('SubSessionsOverview', () => {
     expect(onOpenInPanel).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: 'child-a1' }),
     );
+  });
+  it('disables only rows whose own workspace catalog is unsettled', () => {
+    cardsState = [];
+    renderOverview(
+      'en',
+      {
+        workspaceCwd: '/ws/a',
+        sessionId: 'parent-a',
+        tasks: [
+          makeTask({ sessionId: 'child-a1', workspaceCwd: '/ws/a' }),
+          makeTask({ sessionId: 'child-b1', workspaceCwd: '/ws/b' }),
+        ],
+        refresh: vi.fn(),
+      },
+      { unsettled: ['/ws/b'] },
+    );
+    expect(
+      container!
+        .querySelector('[data-web-shell-subsession-open-title="child-a1"]')
+        ?.hasAttribute('disabled'),
+    ).toBe(false);
+    expect(
+      container!
+        .querySelector('[data-web-shell-subsession-open-title="child-b1"]')
+        ?.hasAttribute('disabled'),
+    ).toBe(true);
   });
   it('blocks remote rows while the workspace is locked', () => {
     cardsState = [];

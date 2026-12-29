@@ -3177,6 +3177,15 @@ function SessionOverviewPanelInner({
     error?.message ??
     (otherErroredCwds.length > 0 ? otherErroredCwds.join(', ') : undefined);
   const parentCatalogHasError = Boolean(error || otherErroredCwds.length > 0);
+  const parentCatalogUnsettledWorkspaces = [
+    ...(loading || error
+      ? scopedWorkspaceCwd
+        ? [scopedWorkspaceCwd]
+        : []
+      : []),
+    ...otherNotReadyCwds,
+    ...otherErroredCwds,
+  ];
   const subSessionsOverview = (
     <SubSessionsOverview
       parentScope={parentScope}
@@ -3187,6 +3196,9 @@ function SessionOverviewPanelInner({
       workspaceCwd={workspaceCwd}
       catalogLoading={parentScope ? parentCatalogLoading : loading}
       catalogError={parentScope ? parentCatalogError : error?.message}
+      catalogUnsettledWorkspaces={
+        parentScope ? parentCatalogUnsettledWorkspaces : undefined
+      }
       canCancelCard={canCancelCard}
       isCurrentCard={isCurrentCard}
       onOpenLocalSession={parentScope ? openParentSubSession : openSession}

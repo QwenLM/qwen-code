@@ -119,6 +119,7 @@ export interface SubSessionsOverviewProps {
   workspaceCwd?: string;
   catalogLoading?: boolean;
   catalogError?: string;
+  catalogUnsettledWorkspaces?: readonly string[];
   canCancelCard: (card: SessionCard) => boolean;
   isCurrentCard: (card: SessionCard) => boolean;
   onOpenLocalSession: (card: SessionCard) => void;
@@ -237,6 +238,7 @@ export function SubSessionsOverview({
   workspaceCwd,
   catalogLoading = false,
   catalogError,
+  catalogUnsettledWorkspaces,
   canCancelCard,
   isCurrentCard,
   onOpenLocalSession,
@@ -478,11 +480,21 @@ export function SubSessionsOverview({
     (row: SubSessionRow) => {
       if (row.daemonLink && workspaceCwd) return false;
       if (parentScope && !row.daemonLink && !row.card) {
-        return Boolean(onOpenInPanel) && !catalogLoading && !catalogError;
+        const workspaceUnsettled = catalogUnsettledWorkspaces
+          ? catalogUnsettledWorkspaces.includes(row.workspaceCwd)
+          : catalogLoading || Boolean(catalogError);
+        return Boolean(onOpenInPanel) && !workspaceUnsettled;
       }
       return Boolean(row.card && !row.daemonLink) || Boolean(onOpenInPanel);
     },
-    [catalogError, catalogLoading, onOpenInPanel, parentScope, workspaceCwd],
+    [
+      catalogError,
+      catalogLoading,
+      catalogUnsettledWorkspaces,
+      onOpenInPanel,
+      parentScope,
+      workspaceCwd,
+    ],
   );
 
   const openRow = useCallback(

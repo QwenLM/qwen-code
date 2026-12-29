@@ -273,7 +273,7 @@ import {
   getRemoteRunChipTasks,
   isComposerTask,
   lockedWorkspaceTabs,
-  sessionTabId,
+  sessionTabIdForTask,
   type ComposerChipTask,
 } from './utils/composerTasks';
 import {
@@ -7207,7 +7207,7 @@ export function App({
         return false;
       }
       const tab: ArtifactPanelTab = {
-        id: sessionTabId(task),
+        id: sessionTabIdForTask(artifactPanelTabsRef.current, task),
         kind: 'session',
         title: task.label || task.sessionId.slice(0, 8),
         sessionId: task.sessionId,
