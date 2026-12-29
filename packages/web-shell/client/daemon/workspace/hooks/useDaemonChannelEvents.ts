@@ -110,8 +110,8 @@ export function useDaemonChannelEvents(
         ...query,
         types: types.filter((type) => type !== 'task'),
         limit: activityLimit,
-      });
-      return { queryKey, list, activity: activity.events };
+      }).catch(() => undefined);
+      return { queryKey, list, activity: activity?.events };
     }
     return { queryKey, list };
   }, [

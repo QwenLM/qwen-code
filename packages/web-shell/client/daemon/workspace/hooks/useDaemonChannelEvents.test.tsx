@@ -122,6 +122,18 @@ describe('useDaemonChannelEvents', () => {
     expect(actions.listChannelEvents).not.toHaveBeenCalled();
     expect(result?.data?.events).toHaveLength(500);
     expect(result?.activity?.[0]?.channel).toBe('quiet');
+
+    const fresh = { events: [{ ...task, sessionId: 'new' }], truncated: true };
+    read
+      .mockResolvedValueOnce(fresh)
+      .mockRejectedValueOnce(new Error('activity unavailable'));
+    await act(async () => {
+      await result!.reload();
+    });
+    expect(read).toHaveBeenCalledTimes(4);
+    expect(result?.data).toEqual(fresh);
+    expect(result?.activity).toBeUndefined();
+    expect(result?.error).toBeFalsy();
   });
 
   it('forwards bounded activity filters and does not refetch equal query values', async () => {
