@@ -159,6 +159,8 @@
     "check:core-subpath-exports": "node scripts/check-core-subpath-exports.mjs",
     "check:core-scc": "node scripts/check-core-scc.mjs",
     "check:folder-shape": "node scripts/check-folder-shape.mjs",
+    "check:license-headers": "node scripts/check-license-headers.mjs",
+    "fix:license-headers": "node scripts/check-license-headers.mjs --fix",
     "check:serve-fast-path-bundle": "node scripts/clean-package-build-artifacts.js && npm run build -- --cli-only && cross-env DEV=true npm run bundle && node scripts/check-serve-fast-path-bundle.js",
     "clean": "node scripts/clean.js",
     "pre-commit": "node scripts/pre-commit.js"

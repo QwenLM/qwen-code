@@ -6,6 +6,7 @@
 
 import { execSync } from 'node:child_process';
 import lintStaged from 'lint-staged';
+import { runLicenseHeaderCheck } from './check-license-headers.mjs';
 
 try {
   // Get repository root
@@ -13,9 +14,14 @@ try {
 
   // Run lint-staged with API directly
   const passed = await lintStaged({ cwd: root });
+  if (!passed) {
+    process.exit(1);
+  }
 
-  // Exit with appropriate code
-  process.exit(passed ? 0 : 1);
+  // Enforce license headers on newly staged source/test files
+  runLicenseHeaderCheck({ cwd: root, staged: true });
+
+  process.exit(0);
 } catch {
   // Exit with error code
   process.exit(1);

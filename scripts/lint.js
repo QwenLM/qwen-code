@@ -20,6 +20,7 @@ import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getLintScope } from './lint-scope.js';
+import { runLicenseHeaderCheck } from './check-license-headers.mjs';
 
 const ACTIONLINT_VERSION = '1.7.12';
 const SHELLCHECK_VERSION = '0.11.0';
@@ -581,6 +582,11 @@ function announceHistoryFallback(scope) {
 
 async function main() {
   const args = process.argv.slice(2);
+
+  if (args.includes('--license-headers')) {
+    runLicenseHeaderCheck({ ci: true });
+    if (args.length === 1) return;
+  }
 
   const scope = await getLintScope();
   if (

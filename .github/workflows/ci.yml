@@ -2646,6 +2646,10 @@ jobs:
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') }}"
         run: 'node scripts/lint.js --eslint'
 
+      - name: 'Check added-file license headers'
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') }}"
+        run: 'node scripts/lint.js --license-headers'
+
       - name: 'Run actionlint'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') }}"
         timeout-minutes: 5

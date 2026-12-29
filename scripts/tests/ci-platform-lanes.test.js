@@ -1806,6 +1806,7 @@ ${run}`;
       'Check package boundaries',
       'Install linters',
       'Run ESLint',
+      'Check added-file license headers',
       'Run actionlint',
       'Run shellcheck and yamllint',
       'Run Prettier',
@@ -1969,6 +1970,8 @@ ${run}`;
       'Check package boundaries': 'npm run check:serve-boundary &',
       'Install linters': 'node scripts/lint.js --setup',
       'Run ESLint': 'node scripts/lint.js --eslint',
+      'Check added-file license headers':
+        'node scripts/lint.js --license-headers',
       'Run actionlint': 'node scripts/lint.js --actionlint',
       'Run shellcheck and yamllint': 'node scripts/lint.js --shellcheck &',
       'Run Prettier': 'node scripts/lint.js --prettier',
@@ -2015,6 +2018,8 @@ ${run}`;
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') }}";
     const ESLINT_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') }}";
+    const PR_ESLINT_GATE =
+      "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') }}";
     const PR_FULL_NON_JAVA_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}";
     const HELPER_TESTS_GATE =
@@ -2027,6 +2032,7 @@ ${run}`;
       'Check package boundaries': NON_JAVA_FULL_GATE,
       'Install linters': CI_META_LINT_GATE,
       'Run ESLint': ESLINT_GATE,
+      'Check added-file license headers': PR_ESLINT_GATE,
       'Run actionlint': CI_META_LINT_GATE,
       'Run shellcheck and yamllint': CI_META_LINT_GATE,
       'Run Prettier': PRETTIER_GATE,

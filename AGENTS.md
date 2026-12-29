@@ -167,9 +167,11 @@ ANSI output streams asynchronously.
 ### Linting & Formatting
 
 ```bash
-npm run lint       # Oxlint + ESLint checks
-npm run lint:fix   # Auto-fix lint issues
-npm run format     # Prettier formatting
+npm run lint                # Oxlint + ESLint checks
+npm run lint:fix            # Auto-fix lint issues
+npm run check:license-headers # Verify license headers on newly added files
+npm run fix:license-headers   # Insert standard Qwen Team headers on new files
+npm run format              # Prettier formatting
 npm run typecheck  # TypeScript type checking
 npm run preflight  # Full check: clean → install → format → lint → build
                    # → typecheck → test
@@ -182,6 +184,7 @@ npm run preflight  # Full check: clean → install → format → lint → build
   `noUnusedLocals`, `verbatimModuleSyntax`
 - **Formatting**: Prettier — single quotes, semicolons, trailing commas,
   2-space indent, 80-char width
+- **License headers**: Newly added original source and test files (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.py`, `.go`, `.rs`) must carry the standard Qwen Apache-2.0 header (`Copyright 2026 Qwen Team` + `SPDX-License-Identifier: Apache-2.0`). Preserve original attribution for legitimate third-party ports (`Portions Copyright` / `Adapted from` / `Derived from` / `Based on` / `SPDX-FileCopyrightText`) and do not copy `Google LLC` headers onto new original files. Exempt: `.d.ts`, `*.generated.*`, `__snapshots__/`, `fixtures/`, `testdata/`, `third_party/`, `vendor/`, `external/`, `packages/sdk-java/`, `packages/managed-agent-server/`. Enforced on newly added files by `pre-commit` and CI (`Lint & Static`); run `npm run fix:license-headers` to insert missing headers.
 - **Linting**: No `any` types, consistent type imports, no relative imports
   between packages
 - **Core imports in cli**: production code in `packages/cli/src` imports core values from the module that defines them (`@qwen-code/qwen-code-core/utils/debugLogger.js`), not the package root, which evaluates all of core in every test that reaches the file. Type-only imports are exempt. Files that predate the rule are allowlisted in `eslint.legacy-core-barrel-imports.mjs`; drop an entry when you move its file off the root, never add one.
