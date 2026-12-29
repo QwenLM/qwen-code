@@ -364,6 +364,11 @@ export interface DaemonStatusWorkspaceTarget {
 }
 
 interface FullDaemonStatus {
+  processOwnership?: Array<
+    NonNullable<BridgeDaemonStatusSnapshot['legacyWorkers']>[number] & {
+      workspaceCwd: string;
+    }
+  >;
   sessions: BridgeDaemonStatusSnapshot['sessions'];
   acpMounts: AcpHttpSnapshot['mounts'];
   acpConnections: AcpHttpSnapshot['connections'];
@@ -1469,6 +1474,31 @@ export async function buildDaemonStatusResponse(
         .filter((item) => item.internal !== true)
         .flatMap((item) => item.snapshot.sessions),
     );
+    const workers = workspaceSnapshots.flatMap(
+      ({ internal, workspaceCwd, snapshot }) =>
+        internal
+          ? []
+          : (snapshot.legacyWorkers ?? []).map((worker) => ({
+              ...worker,
+              workspaceCwd,
+            })),
+    );
+    const seen = new Set<number>([process.pid]);
+    const conflicts = new Set<number>();
+    for (const worker of workers) {
+      for (const { pid } of [worker, ...(worker.shellRoots ?? [])]) {
+        if (seen.has(pid)) conflicts.add(pid);
+        seen.add(pid);
+      }
+    }
+    full.processOwnership = workers
+      .filter((worker) => !conflicts.has(worker.pid))
+      .map((worker) => ({
+        ...worker,
+        shellRoots: worker.shellRoots?.filter(
+          (root) => !conflicts.has(root.pid),
+        ),
+      }));
     pushFullIssues(issues, full);
   }
 

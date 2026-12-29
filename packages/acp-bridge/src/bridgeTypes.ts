@@ -97,6 +97,7 @@ import type {
 import type {
   BridgeConversationDirectoryExpectation,
   ChildHeapReport,
+  ShellRootSample,
 } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import type {
   BackgroundNotificationTurn,
@@ -2031,7 +2032,16 @@ export interface BridgeChannelQuarantineSnapshot {
   executionEngine?: BridgeExecutionEngine;
 }
 
+export interface LegacyWorkerSample {
+  pid: number;
+  sampledAt: number;
+  rssBytes?: number;
+  sessionIds: string[];
+  shellRoots?: ShellRootSample[];
+}
+
 export interface BridgeDaemonStatusSnapshot {
+  legacyWorkers?: LegacyWorkerSample[];
   limits: BridgeDaemonStatusLimits;
   sessionCount: number;
   /** Live private threads included in `sessionCount`; they own no ACP channel. */

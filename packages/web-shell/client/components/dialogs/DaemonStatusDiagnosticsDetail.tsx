@@ -314,6 +314,48 @@ export function DaemonStatusDiagnosticsDetail({
         />
       </Card>
 
+      {full.processOwnership && (
+        <Card title={t('daemon.process.title')}>
+          <p className={styles.mutedMeta}>{t('daemon.process.scope')}</p>
+          {!full.processOwnership.length && (
+            <p className={styles.empty}>{t('daemon.process.empty')}</p>
+          )}
+          {full.processOwnership.map((worker) => (
+            <div
+              key={worker.pid}
+              className="min-w-0 [overflow-wrap:anywhere] tabular-nums py-2"
+            >
+              <div>
+                <bdi>{worker.workspaceCwd}</bdi> ·{' '}
+                {new Date(worker.sampledAt).toLocaleString()}
+              </div>
+              <strong>
+                ACP · PID {worker.pid} · RSS{' '}
+                {worker.rssBytes === undefined
+                  ? '—'
+                  : formatBytes(worker.rssBytes)}
+              </strong>
+              <div>
+                {t('daemon.full.sessions.title')}:{' '}
+                {worker.sessionIds.join(', ') || '—'}
+              </div>
+              <div>
+                {t('daemon.process.shell')}: {worker.shellRoots?.length ?? '—'}
+              </div>
+              {worker.shellRoots?.map((root) => (
+                <div key={root.pid} className="ps-3 py-1">
+                  {root.sessionId} → Agent{' '}
+                  {root.agentId ?? t('daemon.process.main')} → run_shell_command{' '}
+                  {root.callId} · PID {root.pid} · RSS{' '}
+                  {root.rssBytes === undefined
+                    ? '—'
+                    : formatBytes(root.rssBytes)}
+                </div>
+              ))}
+            </div>
+          ))}
+        </Card>
+      )}
       <Card title={t('daemon.full.workspace.title')} dataSection="workspace">
         {workspaceSwitch}
         {workspaceEntries.length === 0 ? (

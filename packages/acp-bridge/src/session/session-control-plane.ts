@@ -7250,8 +7250,17 @@ export function createSessionControlPlane(
     );
   };
 
-  const { refreshChildResource, getChildResourceSnapshot } =
+  const { refreshChildResource, getChildResourceSnapshot, legacyWorkers } =
     createChannelResourceTracker({
+      sessions: (info) =>
+        new Map(
+          [...info.sessionIds].flatMap((id) => {
+            const entry = byId.get(id);
+            return entry?.channel === info.channel
+              ? [[id, entry] as const]
+              : [];
+          }),
+        ),
       boundWorkspace,
       initTimeoutMs,
       liveChannelInfos,
@@ -11278,6 +11287,7 @@ export function createSessionControlPlane(
         pendingPermissionCount: permissionMediator.pendingCount,
         channelLive: liveChannelInfos().length > 0,
         liveChannelCount: liveChannelInfos().length,
+        legacyWorkers: legacyWorkers(),
         ...(quarantinedChannels.length > 0 ? { quarantinedChannels } : {}),
         permissionPolicy: permissionMediator.policy,
         sessions: [...byId.values()].map((entry) => {

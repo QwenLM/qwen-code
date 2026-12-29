@@ -11,6 +11,12 @@ type MessageEntry =
   | ((vars?: Record<string, string | number>) => string);
 
 export const DAEMON_STATUS_MESSAGES_EN: Record<string, MessageEntry> = {
+  'daemon.process.title': 'Process ownership',
+  'daemon.process.scope':
+    'Snapshot across workspaces. ACP workers can be shared. Only observed roots are shown, not descendants. — means unavailable.',
+  'daemon.process.empty': 'No recent worker samples.',
+  'daemon.process.shell': 'Observed shell processes',
+  'daemon.process.main': 'Main',
   'daemon.connection.change': 'Change connection',
   'daemon.connection.hide': 'Hide',
   'daemon.audit.title': 'Access log',
@@ -440,6 +446,12 @@ export const DAEMON_STATUS_MESSAGES_JA: Record<string, MessageEntry> = {
 };
 
 export const DAEMON_STATUS_MESSAGES_ZH: Record<string, MessageEntry> = {
+  'daemon.process.title': '进程归属',
+  'daemon.process.scope':
+    '所有工作区的采样快照。ACP 工作进程可由多个会话共享。仅显示观测到的根进程，不含后代。— 表示不可用。',
+  'daemon.process.empty': '暂无近期工作进程样本。',
+  'daemon.process.shell': '观测到的 Shell 进程数',
+  'daemon.process.main': '主会话',
   'daemon.connection.change': '切换连接',
   'daemon.connection.hide': '收起',
   'daemon.audit.title': '访问记录',

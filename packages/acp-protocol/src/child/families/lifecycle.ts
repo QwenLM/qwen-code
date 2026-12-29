@@ -67,7 +67,16 @@ export type ChannelPing = {
   nonce: number;
 };
 
+export interface ShellRootSample {
+  pid: number;
+  sessionId: string;
+  agentId: string | null;
+  callId?: string;
+  rssBytes?: number;
+}
+
 export interface WorkspaceResourceResult {
+  shellRoots?: ShellRootSample[];
   /** Resident set of the child process; 0 when it cannot be read. */
   rssBytes: number;
   /** CPU use since the previous request, 0–100 over all cores. */
