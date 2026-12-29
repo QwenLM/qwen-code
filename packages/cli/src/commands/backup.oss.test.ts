@@ -176,36 +176,39 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     }
   });
 
-  it('scans an explicit restore parent next to an OSS repository', async () => {
-    mockOss();
-    await run('init', '--to', uri, ...flags());
-    await run('create', '--to', uri, ...flags());
-    const parent = path.join(root, 'staging-parent');
-    await fs.mkdir(parent);
-    const staging = await fs.mkdtemp(path.join(parent, restoreStagingPrefix));
-    const previous = process.exitCode;
-    try {
-      expect(
-        await run(
-          'doctor',
-          '--from',
-          uri,
-          '--restore-parent',
-          parent,
-          ...flags(),
-        ),
-      ).toMatchObject({
-        ok: false,
-        verified: 1,
-        publicationResidue: 'unsupported-oss',
-        restoreResidue: { candidates: 1, incompleteMarkers: 0 },
-      });
-      expect(process.exitCode).toBe(1);
-      expect(await fs.readdir(staging)).toEqual([]);
-    } finally {
-      process.exitCode = previous;
-    }
-  });
+  it.skipIf(process.platform !== 'linux')(
+    'scans an explicit restore parent next to an OSS repository',
+    async () => {
+      mockOss();
+      await run('init', '--to', uri, ...flags());
+      await run('create', '--to', uri, ...flags());
+      const parent = path.join(root, 'staging-parent');
+      await fs.mkdir(parent);
+      const staging = await fs.mkdtemp(path.join(parent, restoreStagingPrefix));
+      const previous = process.exitCode;
+      try {
+        expect(
+          await run(
+            'doctor',
+            '--from',
+            uri,
+            '--restore-parent',
+            parent,
+            ...flags(),
+          ),
+        ).toMatchObject({
+          ok: false,
+          verified: 1,
+          publicationResidue: 'unsupported-oss',
+          restoreResidue: { candidates: 1, incompleteMarkers: 0 },
+        });
+        expect(process.exitCode).toBe(1);
+        expect(await fs.readdir(staging)).toEqual([]);
+      } finally {
+        process.exitCode = previous;
+      }
+    },
+  );
 
   it('discloses a refused restore parent beside an OSS repository', async () => {
     // The staging arm is local and provider-independent, so the design
@@ -244,6 +247,42 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
       );
     } finally {
       stderr.mockRestore();
+      process.exitCode = previous;
+    }
+  });
+
+  it('names a bad restore parent even on OSS', async () => {
+    // Transport diagnostics are hidden on OSS, but argument validation is
+    // composed from the operator's own flags and carries no provider text, so
+    // hiding it would leave the documented OSS command line with no reason at
+    // all.
+    mockOss();
+    await run('init', '--to', uri, ...flags());
+    const previous = process.exitCode;
+    try {
+      await expect(
+        run(
+          'doctor',
+          '--from',
+          uri,
+          '--restore-parent',
+          'relative',
+          ...flags(),
+        ),
+      ).rejects.toThrow(
+        /Path must be absolute and contain no "\.\." segments: relative/,
+      );
+      await expect(
+        run(
+          'doctor',
+          '--from',
+          uri,
+          '--restore-parent',
+          path.join(root, 'not-created'),
+          ...flags(),
+        ),
+      ).rejects.toThrow(/Restore parent must be an existing directory: /);
+    } finally {
       process.exitCode = previous;
     }
   });

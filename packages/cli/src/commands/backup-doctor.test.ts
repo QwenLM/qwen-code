@@ -124,20 +124,28 @@ it.skipIf(process.platform !== 'linux')(
   async () => {
     const { repo, create, doctor } = await fixture();
     const { snapshotId } = await create();
-    const key = `snapshots/${snapshotId}.enc`;
+    const broken = 'e'.repeat(32);
+    // A snapshot that fails to authenticate, examined before the page that
+    // stops the listing: the user documents promise `failedSnapshotIds` holds
+    // exactly those, and nothing about the ones never reached.
+    await fs.writeFile(path.join(repo, 'snapshots', `${broken}.enc`), 'broken');
     await fs.cp(
       path.join(repo, 'objects', snapshotId),
       path.join(repo, 'objects', 'a'.repeat(32)),
       { recursive: true },
     );
     vi.spyOn(DirectoryBackupStorage.prototype, 'list')
-      .mockResolvedValueOnce({ keys: [key], nextCursor: key })
+      .mockResolvedValueOnce({
+        keys: [`snapshots/${snapshotId}.enc`, `snapshots/${broken}.enc`],
+        nextCursor: `snapshots/${broken}.enc`,
+      })
       .mockRejectedValueOnce(new Error('incomplete'));
     const { value, errors } = await withStderr(() => doctor());
     expect(value).toMatchObject({
       ok: false,
       verified: 1,
       integrity: 'incomplete',
+      failedSnapshotIds: [broken],
       publicationResidue: { orphanCandidates: 'unknown' },
     });
     expect(errors).toBe('Backup snapshot listing stopped early.\n');
@@ -396,20 +404,24 @@ it.skipIf(process.platform !== 'linux')(
 );
 
 it.skipIf(process.platform !== 'linux')(
-  'refuses a root that is not an absolute canonical path',
+  'refuses a root that is relative, parent-traversing or absent',
   async () => {
     const { root, repo } = await fixture();
     // Built by concatenation: path.join() would normalize ".." away and the
     // scanner would never see a parent-directory segment.
-    for (const bad of ['parent', `${root}/a/../parent`])
+    for (const bad of ['parent', `${root}/a/../parent`, `${root}/not-there`])
       expect(await diagnoseBackup(verifier(), repo, bad)).toMatchObject({
         ok: false,
         restoreResidue: 'unsafe',
       });
+    // A repository elsewhere still scans.
+    expect((await diagnoseBackup(verifier(), repo)).ok).toBe(true);
   },
 );
 
-/** Stable fingerprint of a whole tree: names, kinds, sizes and link counts. */
+/** Stable fingerprint of a whole tree: names, kinds, sizes, link counts, modes
+ *  and mtime. Reading a file updates atime but not mtime, so mtime is safe to
+ *  include and catches a same-size overwrite that size alone would miss. */
 async function fingerprint(dir: string) {
   const entries: string[] = [];
   async function walk(current: string): Promise<void> {
@@ -419,7 +431,7 @@ async function fingerprint(dir: string) {
       entries.push(
         `${p.slice(dir.length)} ${
           stat.isDirectory() ? 'd' : stat.isFile() ? 'f' : 'l'
-        } ${stat.size} ${stat.nlink} ${stat.mode}`,
+        } ${stat.size} ${stat.nlink} ${stat.mode} ${stat.mtimeMs}`,
       );
       if (stat.isDirectory()) await walk(p);
     }
@@ -441,17 +453,26 @@ it.skipIf(process.platform !== 'linux')(
     expect(refused.errors).toBe(
       'Backup publication residue scan refused its root.\n',
     );
-    // The user documents name `scope` as the authority on what a run covered,
-    // so it has to keep naming the fields and values the report can produce.
+    // The user documents name `scope` as the authority on what the residue arms
+    // cover, so it has to keep naming every arm value and count a consumer can
+    // meet. This pins the vocabulary, not the prose's accuracy — a sentence
+    // reversed in meaning would still contain these tokens.
     for (const field of [
       'publicationResidue',
       'restoreResidue',
+      'candidates',
       'orphanCandidates',
+      'incompleteMarkers',
       'unsupported-oss',
       'unsupported-platform',
       'not-requested',
       'unsafe',
       'incomplete',
+      '"unknown"',
+      '--restore-parent',
+      'Linux',
+      'OSS',
+      'safe deletion',
     ])
       expect(refused.value.scope).toContain(field);
   },
@@ -526,6 +547,31 @@ it('names a restore parent that has not been created yet', async () => {
   await expect(doctor('--restore-parent', dangling)).rejects.toThrow(
     /Restore parent must be an existing directory: /,
   );
+  // A path the system cannot even name is not a shape the operator can fix by
+  // creating a directory: lstat fails with ENAMETOOLONG, which must fall
+  // through to the errno rather than be reported as "does not exist".
+  const tooLong = path.join(root, 'a'.repeat(5000));
+  await expect(doctor('--restore-parent', tooLong)).rejects.toThrow(
+    /name too long|ENAMETOOLONG/,
+  );
+  await expect(doctor('--restore-parent', tooLong)).rejects.not.toThrow(
+    /Restore parent must be an existing directory/,
+  );
+});
+
+it('names which segment resolved when a restore parent ancestor is a symlink', async () => {
+  // outsideRoots runs before the canonical-self check, so an ancestor link
+  // still gets the message that identifies the segment, rather than a message
+  // about the argument itself.
+  const { root, doctor } = await fixture();
+  const inner = path.join(root, 'parent', 'inner');
+  await fs.mkdir(inner, { recursive: true });
+  await fs.symlink(root, path.join(root, 'aliasdir'));
+  await expect(
+    doctor('--restore-parent', path.join(root, 'aliasdir', 'parent', 'inner')),
+  ).rejects.toThrow(
+    /Parent directory resolves through a symlink rather than a canonical path: /,
+  );
 });
 
 it.skipIf(process.platform !== 'linux')(
@@ -563,22 +609,6 @@ it.skipIf(process.platform !== 'linux')(
     ).toMatchObject({
       candidates: 0,
     });
-  },
-);
-
-it.skipIf(process.platform !== 'linux')(
-  'refuses a restore parent that does not exist',
-  async () => {
-    const { root, repo } = await fixture();
-    const missing = path.join(root, 'no-such-home');
-    vi.stubEnv('HOME', missing);
-    expect(await diagnoseBackup(verifier(), repo, missing)).toMatchObject({
-      ok: false,
-      integrity: 'verified',
-      restoreResidue: 'unsafe',
-    });
-    // A repository elsewhere still scans.
-    expect((await diagnoseBackup(verifier(), repo)).ok).toBe(true);
   },
 );
 

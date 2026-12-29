@@ -307,27 +307,56 @@ async function run(options: Options) {
       // valid: outsideRoots names a relative or ".." argument precisely, while
       // its own realpath would surface a bare ENOENT for a host directory that
       // has not been created yet — the common case on a fresh restore host.
-      if (path.isAbsolute(parent) && !parent.split(path.sep).includes('..')) {
-        const stat = await lstat(parent).catch(() => undefined);
-        const resolved = stat
-          ? await realpath(parent).catch(() => undefined)
-          : undefined;
-        if (
-          !stat ||
-          (!stat.isDirectory() && !stat.isSymbolicLink()) ||
-          !resolved
-        )
+      const shaped =
+        path.isAbsolute(parent) && !parent.split(path.sep).includes('..');
+      if (shaped) {
+        // ENOENT and ENOTDIR are shapes the operator can fix. Any other errno
+        // — an unreadable ancestor, a stale NFS handle, I/O, a name past the
+        // system limit — means the directory may well exist, so the errno is
+        // kept rather than replaced by a claim that it is missing.
+        const stat = await lstat(parent).catch(
+          (error: NodeJS.ErrnoException) => {
+            if (
+              error.code === 'ENOENT' ||
+              error.code === 'ENOTDIR' ||
+              error.code === 'ELOOP'
+            )
+              return undefined;
+            throw error;
+          },
+        );
+        if (!stat || (!stat.isDirectory() && !stat.isSymbolicLink()))
           throw new Error(
             `Restore parent must be an existing directory: ${parent}`,
           );
-        // A symlinked start is refused rather than followed, so the scan cannot
-        // come back as a bare "incomplete" for something the operator can fix.
+      }
+      await outsideRoots(parent, []);
+      // The directory being scanned has to be canonical too, or the scan would
+      // refuse a symlinked root and come back as a bare "incomplete". This runs
+      // after outsideRoots so a symlink in an ancestor still gets the message
+      // that names which segment resolved. lstat did not follow a symlink leaf,
+      // so realpath still has to report its non-shape errnos itself.
+      if (shaped) {
+        const resolved = await realpath(parent).catch(
+          (error: NodeJS.ErrnoException) => {
+            if (
+              error.code === 'ENOENT' ||
+              error.code === 'ENOTDIR' ||
+              error.code === 'ELOOP'
+            )
+              return undefined;
+            throw error;
+          },
+        );
+        if (!resolved)
+          throw new Error(
+            `Restore parent must be an existing directory: ${parent}`,
+          );
         if (path.relative(resolved, parent))
           throw new Error(
             `Restore parent must be a canonical path without symlinks: ${parent}`,
           );
       }
-      await outsideRoots(parent, []);
     }
     step = 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)';
     const { roots: sources, settings } = await sourceRoots(
@@ -557,7 +586,12 @@ async function run(options: Options) {
       ),
     );
   } catch (cause) {
-    if (oss) throw new Error(`Backup failed to ${step}.`);
+    // OSS hides transport diagnostics, which is the only thing that can carry
+    // a credential or provider text. Argument validation is composed here from
+    // the operator's own flags, so hiding it leaves them with no reason at all
+    // — and the documented OSS command line is exactly that case.
+    if (oss && step !== 'validate --restore-parent')
+      throw new Error(`Backup failed to ${step}.`);
     const detail =
       cause instanceof Error && cause.message ? ` (${cause.message})` : '';
     throw new Error(`Backup failed to ${step}.${detail}`, { cause });
@@ -623,7 +657,7 @@ export const backupCommand: CommandModule = {
       )
       .command(
         'doctor',
-        'Verify visible snapshots and report interrupted residue, read-only',
+        'Verify snapshots and report interrupted residue, read-only (residue: Linux only)',
         (y) =>
           common(y).option('from', location).option('restore-parent', {
             type: 'string',
