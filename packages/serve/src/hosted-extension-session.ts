@@ -29,7 +29,10 @@ import {
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-package.js';
 import { managedSessionInlineResourceBytes } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { ManagedPackageContributions } from '@qwen-code/qwen-code-core/extension/managed-package.js';
-import type { ManagedHookCatalogPin } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
+import type {
+  ManagedHookCatalog,
+  ManagedHookCatalogPin,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import {
   HostedWorkspaceBroker,
@@ -61,6 +64,7 @@ export interface HostedExtensionCallbacks {
     bundle: ManagedExtensionEffectiveBundle,
     packages: readonly HostedExtensionPackage[],
     operationId: string,
+    hookCatalogSnapshot?: ManagedHookCatalog,
   ): Promise<void>;
 }
 
@@ -334,12 +338,14 @@ export class HostedExtensionSession {
     let preparedInPass = false;
     let preparedBundle: ManagedExtensionEffectiveBundle | undefined;
     let preparedPackages: readonly HostedExtensionPackage[] | undefined;
+    let preparedHookCatalog: ManagedHookCatalog | undefined;
     if (latest.phase === 'preparing') {
       try {
         const prepared = await this.prepare(latest, broker);
         latest = prepared.record;
         preparedBundle = prepared.bundle;
         preparedPackages = prepared.packages;
+        preparedHookCatalog = prepared.hookCatalogSnapshot;
         preparedInPass = true;
       } catch (cause) {
         if (latest.mode === 'apply')
@@ -379,7 +385,11 @@ export class HostedExtensionSession {
           }
           // Recovery continuations may meet a Worker whose on-disk receipt
           // survived without in-memory settings/staged state or valid assets.
-          await this.prepareRuntime(current, broker);
+          const reprepared = await this.prepareRuntime(current, broker);
+          preparedHookCatalog =
+            reprepared.prepared.hookCatalog !== null
+              ? reprepared.prepared.hookCatalogSnapshot
+              : undefined;
           await this.drainAndActivate(current, broker, preparedBundle);
         } else if (
           status['state'] !== 'active' ||
@@ -390,11 +400,19 @@ export class HostedExtensionSession {
         }
       }
       const bundle = preparedBundle ?? (await this.bundle(current.bundleRef!));
-      await this.callbacks.enable(
-        bundle,
-        preparedPackages ?? (await this.packages(bundle)),
-        current.phaseOperationId,
-      );
+      const packages = preparedPackages ?? (await this.packages(bundle));
+      const inlineHookCatalog =
+        bundle.hookCatalog !== null ? preparedHookCatalog : undefined;
+      if (inlineHookCatalog !== undefined) {
+        await this.callbacks.enable(
+          bundle,
+          packages,
+          current.phaseOperationId,
+          inlineHookCatalog,
+        );
+      } else {
+        await this.callbacks.enable(bundle, packages, current.phaseOperationId);
+      }
       const [runtimeAck, harnessAck] = await Promise.all([
         this.publish('managed-extension-enable-ack', {
           operationId,
@@ -819,7 +837,15 @@ export class HostedExtensionSession {
       bundleRef,
       stageAckRefs: [runtimeAck, harnessAck],
     });
-    return { record: committed, bundle, packages: validatedPackages };
+    return {
+      record: committed,
+      bundle,
+      packages: validatedPackages,
+      hookCatalogSnapshot:
+        prepared.hookCatalog !== null
+          ? prepared.hookCatalogSnapshot
+          : undefined,
+    };
   }
 
   private async drainAndActivate(

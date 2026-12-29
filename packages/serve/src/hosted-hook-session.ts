@@ -1254,6 +1254,7 @@ export class HostedHookSession {
     pin: ManagedHookCatalogPin,
     expectedRevision: number,
     signal?: AbortSignal,
+    preloadedCatalog?: ManagedHookCatalog,
   ): Promise<void> {
     signal?.throwIfAborted();
     const records =
@@ -1290,31 +1291,58 @@ export class HostedHookSession {
       })
     )
       throw new Error('Hook catalog revision must advance within its catalog.');
-    await waitForTurn(this.acquire(), signal);
-    const response = await waitForTurn(
-      this.broker.hookControl({
-        kind: 'hook-catalog',
-        sessionKey: this.key,
-        operationId,
-        pin,
-      }),
-      signal,
-    );
-    const catalog = response.catalog;
+    let catalog: ManagedHookCatalog | undefined;
+    if (preloadedCatalog !== undefined) {
+      if (
+        !preloadedCatalog ||
+        typeof preloadedCatalog !== 'object' ||
+        Array.isArray(preloadedCatalog) ||
+        !Array.isArray(preloadedCatalog.hooks) ||
+        preloadedCatalog.hooks.some(
+          (hook) =>
+            !hook ||
+            typeof hook !== 'object' ||
+            Array.isArray(hook) ||
+            typeof hook.hookId !== 'string' ||
+            typeof hook.eventName !== 'string' ||
+            !hook.config ||
+            typeof hook.config !== 'object' ||
+            Array.isArray(hook.config),
+        )
+      )
+        throw new Error('Hook catalog unavailable.');
+      catalog = preloadedCatalog;
+    } else {
+      await waitForTurn(this.acquire(), signal);
+      const response = await waitForTurn(
+        this.broker.hookControl({
+          kind: 'hook-catalog',
+          sessionKey: this.key,
+          operationId,
+          pin,
+        }),
+        signal,
+      );
+      if (response.state !== 'settled')
+        throw new Error('Hook catalog unavailable.');
+      catalog = response.catalog;
+    }
+    let catalogPin: ManagedHookCatalogPin;
+    try {
+      catalogPin = parseHostedHookPin({
+        catalogId: catalog?.catalogId,
+        catalogRevision: catalog?.catalogRevision,
+        definitionDigest: catalog?.definitionDigest,
+      });
+    } catch {
+      throw new Error('Hook catalog unavailable.');
+    }
     if (
-      response.state !== 'settled' ||
       !catalog ||
       catalog.hooks.some(
         (hook) => hook.async && hook.config.type === HookType.Prompt,
       ) ||
-      !isDeepStrictEqual(
-        parseHostedHookPin({
-          catalogId: catalog.catalogId,
-          catalogRevision: catalog.catalogRevision,
-          definitionDigest: catalog.definitionDigest,
-        }),
-        pin,
-      )
+      !isDeepStrictEqual(catalogPin, pin)
     )
       throw new Error('Hook catalog unavailable.');
     this.admitCatalog(catalog);

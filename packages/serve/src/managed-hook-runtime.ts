@@ -719,13 +719,9 @@ export class ManagedHookRuntime {
     if (!directory)
       throw new ManagedHookError('managed_hook_session_unavailable');
     if (control.kind === 'hook-catalog') {
-      const exposed: ManagedHookCatalog = {
-        ...expected,
-        hooks: await this.descriptors(catalog.hooks),
-      };
+      const exposed = await this.describeCatalogEntry(expected, catalog);
       this.requireAdmission();
-      if (Buffer.byteLength(JSON.stringify(exposed)) > MAX_BYTES)
-        throw new ManagedHookError('managed_hook_catalog_limit');
+      if (!exposed) throw new ManagedHookError('managed_hook_catalog_limit');
       return {
         operationId: control.operationId,
         state: 'settled',
@@ -866,6 +862,36 @@ export class ManagedHookRuntime {
       });
     }
     return structuredClone(entry.view);
+  }
+
+  async describeManifestCatalog(
+    manifest: ManagedHookManifest,
+    expected: ManagedHookCatalogPin,
+  ): Promise<ManagedHookCatalog | undefined> {
+    const catalog = manifest.catalogs.find(
+      (entry) =>
+        entry.tenantId === this.workspace.tenantId &&
+        entry.workspaceId === this.workspace.workspaceId &&
+        entry.catalogId === expected.catalogId &&
+        entry.catalogRevision === expected.catalogRevision &&
+        entry.definitionDigest === expected.definitionDigest,
+    );
+    if (!catalog) return undefined;
+    return this.describeCatalogEntry(expected, catalog);
+  }
+
+  private async describeCatalogEntry(
+    expected: ManagedHookCatalogPin,
+    catalog: ManagedHookManifest['catalogs'][number],
+  ): Promise<ManagedHookCatalog | undefined> {
+    const exposed: ManagedHookCatalog = {
+      ...expected,
+      hooks: await this.descriptors(catalog.hooks),
+    };
+    if (Buffer.byteLength(JSON.stringify(exposed)) > MAX_BYTES) {
+      return undefined;
+    }
+    return exposed;
   }
 
   private async descriptors(
