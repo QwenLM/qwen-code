@@ -79,6 +79,19 @@ test('refuses invalid local policies and unknown or unsupported hard capability 
   assert.ok(!f.calls.some((c) => c.program === 'gh'));
 });
 
+test('known Docker reserve shortfall outranks an unavailable hard capability', async (t) => {
+  const f = await fixture(t, 'hard');
+  f.config.minDiskBytes = 1_000_000;
+  f.probe.fs = 'extfs';
+  const manager = createManager(f.config, f.deps);
+  const report = await manager.storageReport();
+  assert.equal(report.quota, 'unsupported');
+  assert.equal(report.freeBytes, 100 * 4096);
+  assert.equal(report.risk, 'reserve');
+  assert.equal(f.deps.storage.blocked, undefined);
+  await assert.rejects(manager.cycle(1), /Storage admission refused: reserve/);
+});
+
 test('a mixed distribution must not silently ignore a hard policy', async (t) => {
   const f = await fixture(t);
   assert.throws(() => createManager(f.config, f), /updated fleet/);
@@ -434,6 +447,80 @@ test('a valid prior sample survives a slow replacement scan and expires only pas
   await secondScanned.promise;
   await new Promise((resolve) => setImmediate(resolve));
   f.probe.exit.resolve('0');
+  await cycle;
+});
+
+test('a hung replacement scan cannot roll the prior sample past its deadline', async (t) => {
+  const f = await fixture(t, 'soft');
+  let storageTime = 1000;
+  let wall = 1_000_000;
+  t.mock.method(Date, 'now', () => wall);
+  const sleeps = [];
+  const sleep = () => {
+    const waiter = Promise.withResolvers();
+    sleeps.push(waiter);
+    return waiter.promise;
+  };
+  const nextSleep = async () => {
+    while (!sleeps.length)
+      await new Promise((resolve) => setImmediate(resolve));
+    return sleeps.shift();
+  };
+  const firstScanned = Promise.withResolvers();
+  const secondStarted = Promise.withResolvers();
+  let scan = 0;
+  f.probe.exit = Promise.withResolvers();
+  const manager = createManager(f.config, {
+    ...f.deps,
+    now: () => storageTime,
+    sleep,
+    async command(program, args, options) {
+      if (args.includes('--size')) {
+        scan++;
+        if (scan === 1) return '200\n"/fixture/upper"';
+        if (scan === 2) {
+          secondStarted.resolve();
+          return new Promise((_, reject) => {
+            options.signal?.addEventListener(
+              'abort',
+              () => reject(new Error('aborted')),
+              { once: true },
+            );
+          });
+        }
+      }
+      if (program === 'du') {
+        if (scan === 1) firstScanned.resolve();
+        return `42\t/fixture/upper`;
+      }
+      return f.deps.command(program, args, options);
+    },
+  });
+  const cycle = manager.cycle(1);
+  let pendingSleep = await nextSleep();
+  await firstScanned.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  let report = await manager.storageReport();
+  assert.equal(report.peakBytes, 200);
+  assert.equal(report.risk, 'none');
+  wall += 10001;
+  storageTime += 10001;
+  pendingSleep.resolve();
+  await secondStarted.promise;
+  pendingSleep = await nextSleep();
+  for (let i = 0; i < 3; i++) {
+    wall += 10001;
+    storageTime += 10001;
+    pendingSleep.resolve();
+    pendingSleep = await nextSleep();
+  }
+  report = await manager.storageReport();
+  assert.equal(scan, 2);
+  assert.equal(report.peakBytes, undefined);
+  assert.equal(report.risk, 'sampling');
+  assert.equal(f.deps.storage.blocked, 'sampling');
+  f.probe.exit.resolve('0');
+  pendingSleep.resolve();
   await cycle;
 });
 

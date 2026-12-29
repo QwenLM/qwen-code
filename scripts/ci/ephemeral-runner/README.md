@@ -415,7 +415,8 @@ is advisory: CPU, memory and free space on the local `stateDir` filesystem,
 not remote Docker capacity. Docker root free bytes and free inodes are separate.
 Fleet checks `minDiskBytes` and optional positive `minFreeInodes` there before
 provisioning and on reports. Missing required readings or insufficient space
-block starts and drain the pool until recovery. Cleanup continues while blocked.
+block starts; once Docker root is readable, low or missing host reserve drains
+the pool until recovery. Cleanup continues while blocked.
 
 Optional local policy example: `"storage": {"mode":"soft","bytes":32212254720,"inodes":500000}`.
 Omit `storage` for observation only. Limits are positive integers per writable
@@ -423,7 +424,9 @@ layer. `soft` is sampled, not isolation. `hard` requires overlay2/XFS and passes
 `--storage-opt size=<bytes>` at create, checking Docker's recorded value before
 start. Capability probe failures reject new starts and replenishment without draining
 already-running quota-verified slots or latching quota; create or readback
-failures latch quota and stop the pool, never falling back.
+failures latch quota and stop the pool, never falling back. Once Docker root is
+readable, a low or missing host reserve still drains when the capability probe
+is unavailable.
 Configuration readback is not a write-to-exhaustion test. Inodes are always a
 soft budget. Neither policy covers logs or volumes.
 Both new options require `fleet.mjs`; standalone and SSH managers reject them.
@@ -432,10 +435,12 @@ Layer peaks are maxima across live runners, not host totals. SizeRw and GNU
 `du --inodes` on UpperDir are sampled about every 10 seconds. Missing GraphDriver
 reads null without discarding SizeRw; only an inode budget requires UpperDir.
 Inaccessible layers or slow scans can leave optional measurements unknown. With
-an inode budget, a failed scan gets one retry. A replacement scan started while
-the prior sample is still valid extends that sample through the scan. Required
-measurements (soft bytes or configured inodes) that are missing or expire after
-the latest scan start stop replenishment and drain, just like reaching a budget.
+an inode budget, a failed scan gets one retry. Only one layer scan runs per slot
+at a time, so a hung scan cannot be renewed by later ticks. A replacement scan
+started while the prior sample is still valid extends that sample once through
+the scan. Required measurements (soft bytes or configured inodes) that are
+missing or expire after the latest scan start stop replenishment and drain, just
+like reaching a budget.
 Advisory metrics alone never trip this latch. Runtime single-slot cleanup failures retain their state
 and retry on that slot; startup and post-shutdown cleanup failures still keep
 the pool draining until clean. After a sampling or budget trip or hard quota

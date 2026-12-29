@@ -399,6 +399,7 @@ export function createManager(config, dependencies = {}) {
   const storage = dependencies.storage ?? {};
   const hard = config.storage?.mode === 'hard';
   const layers = new Map();
+  const layerScans = new Map();
   const storageNow = dependencies.now ?? (() => performance.now());
   const metric = (n) => (Number.isSafeInteger(n) && n >= 0 ? n : undefined);
   function trip(reason) {
@@ -410,7 +411,11 @@ export function createManager(config, dependencies = {}) {
   }
 
   async function storageReport() {
-    let driver, filesystem, freeBytes, freeInodes;
+    let driver,
+      filesystem,
+      freeBytes,
+      freeInodes,
+      infoOk = false;
     const name = (value) =>
       typeof value === 'string' && /^[\w.-]{1,32}$/.test(value)
         ? value
@@ -430,6 +435,7 @@ export function createManager(config, dependencies = {}) {
         .trim()
         .split('\n')
         .map((line) => JSON.parse(line));
+      infoOk = true;
       driver = name(engine);
       filesystem = name(
         status?.find((pair) => pair[0] === 'Backing Filesystem')?.[1],
@@ -468,10 +474,17 @@ export function createManager(config, dependencies = {}) {
       freeBytes < config.minDiskBytes ||
       (config.minFreeInodes !== undefined &&
         (freeInodes === undefined || freeInodes < config.minFreeInodes));
+    const knownShortfall =
+      (freeBytes !== undefined && freeBytes < config.minDiskBytes) ||
+      (config.minFreeInodes !== undefined &&
+        freeInodes !== undefined &&
+        freeInodes < config.minFreeInodes);
     let risk = 'none';
     if (storage.blocked) risk = storage.blocked;
-    else if (hard && !candidate) risk = 'quota';
+    else if (knownShortfall) risk = 'reserve';
+    else if (hard && !candidate && !infoOk) risk = 'quota';
     else if (reserve) risk = 'reserve';
+    else if (hard && !candidate) risk = 'quota';
     else if (
       samples.length &&
       (peakBytes === undefined || peakInodes === undefined)
@@ -1669,10 +1682,15 @@ export function createManager(config, dependencies = {}) {
             if (
               (dependencies.observeSlots || config.storage) &&
               !remoteSsh &&
-              Date.now() >= nextLayer
+              Date.now() >= nextLayer &&
+              !layerScans.has(slot)
             ) {
               nextLayer = Date.now() + 10000;
-              void observeLayer(slot, id, controller.signal);
+              const scan = {};
+              layerScans.set(slot, scan);
+              void observeLayer(slot, id, controller.signal).finally(() => {
+                if (layerScans.get(slot) === scan) layerScans.delete(slot);
+              });
             }
             if (remoteSsh) {
               if (Date.now() >= nextStateCheck) {
@@ -1785,6 +1803,7 @@ export function createManager(config, dependencies = {}) {
         } finally {
           observations.delete(slot);
           layers.delete(slot);
+          layerScans.delete(slot);
           controller.abort();
         }
         if (

@@ -126,8 +126,8 @@ export async function runFleet(
       if (state === 'draining' && !completion) await reconcile();
       if (signal.aborted) break;
       const started = performance.now();
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
       const disk = await manager.storageReport?.();
+      if (signal.aborted) break;
       if (disk && cleanupFailed) disk.risk = 'cleanup';
       const quotaUnavailable = disk?.risk === 'quota';
       const blocked =
@@ -135,6 +135,7 @@ export async function runFleet(
         !['none', 'unknown'].includes(disk.risk) &&
         !(quotaUnavailable && storage.blocked !== 'quota');
       if (blocked) drain();
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
       const reported = state;
       let reportBy = Infinity;
       let enabled = false;
