@@ -544,6 +544,7 @@ export function InboxScheduler({
     if (!target) return;
     const settle = () => {
       const doc = target.ownerDocument;
+      if (!doc.hasFocus()) return;
       const active = doc.activeElement;
       const disabledInside =
         busy &&
