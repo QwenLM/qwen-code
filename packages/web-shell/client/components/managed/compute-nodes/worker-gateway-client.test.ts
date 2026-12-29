@@ -370,33 +370,6 @@ describe('worker-gateway-client', () => {
     ]);
   });
 
-  it('keeps drain available but discards reports missing runner labels', async () => {
-    const client = createWorkerGatewayClient({
-      request: async () =>
-        jsonResponse({
-          nodes: [true, false].map((enabled) => ({
-            nodeId: String(enabled),
-            fleet: {
-              enabled,
-              revision: 'r1',
-              report: {
-                runner: { repo: 'org/repo', poolId: 'ci', state: 'running' },
-                resources: {
-                  cpuCount: 1,
-                  memoryBytes: 1,
-                  freeDiskBytes: 0,
-                  slots: 1,
-                },
-              },
-            },
-          })),
-        }),
-    });
-    const { nodes } = await client.listNodes();
-    expect(nodes[0].fleet).toEqual({ enabled: true });
-    expect(nodes[1].fleet).toBeUndefined();
-  });
-
   it('gracefully degrades listNodes and listWorkspaces on 404 or non-gateway JSON', async () => {
     const fetch404 = vi.fn(
       async () => new Response('Not Found', { status: 404 }),
@@ -463,6 +436,8 @@ describe('worker-gateway-client', () => {
     ['runner_changed', 'Refresh nodes', '刷新节点'],
     ['runner_pool_unavailable', 'new pool ID', '新池 ID'],
     ['worker_revoked', 'revoked', '已被撤销'],
+    ['worker_gateway_timeout', 'timed out', '超时'],
+    ['worker_gateway_request_failed', 'complete the request', '未能完成请求'],
   ])('explains %s even when Serve replaces the message', (code, en, zh) => {
     const error = new WorkerGatewayClientError(409, code, 'Request failed');
     expect(

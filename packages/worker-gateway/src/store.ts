@@ -212,7 +212,7 @@ CREATE TABLE IF NOT EXISTS runner_grants (
   node_id TEXT NOT NULL,
   policy TEXT,
   pool_key TEXT NOT NULL,
-  UNIQUE (tenant_id, pool_key),
+  PRIMARY KEY (tenant_id, pool_key),
   UNIQUE (tenant_id, node_id),
   FOREIGN KEY (tenant_id, node_id) REFERENCES worker_nodes ON DELETE CASCADE
 );
@@ -433,7 +433,9 @@ export class SqliteGatewayStore implements GatewayStore {
       .get()?.['sql'];
     if (
       typeof grantsSql === 'string' &&
-      !/UNIQUE\s*\(\s*tenant_id\s*,\s*pool_key\s*\)/i.test(grantsSql)
+      !/(?:UNIQUE|PRIMARY\s+KEY)\s*\(\s*tenant_id\s*,\s*pool_key\s*\)/i.test(
+        grantsSql,
+      )
     ) {
       this.#db.exec('BEGIN');
       try {
@@ -445,7 +447,7 @@ export class SqliteGatewayStore implements GatewayStore {
             node_id TEXT NOT NULL,
             policy TEXT,
             pool_key TEXT NOT NULL,
-            UNIQUE (tenant_id, pool_key),
+            PRIMARY KEY (tenant_id, pool_key),
             UNIQUE (tenant_id, node_id),
             FOREIGN KEY (tenant_id, node_id) REFERENCES worker_nodes ON DELETE CASCADE
           );
@@ -506,7 +508,7 @@ export class SqliteGatewayStore implements GatewayStore {
         .prepare(
           `INSERT INTO runner_grants (tenant_id,node_id,policy,pool_key)
         VALUES (?,?,?,?) ON CONFLICT(tenant_id,pool_key) DO UPDATE SET policy=excluded.policy
-        WHERE tenant_id=excluded.tenant_id AND node_id=excluded.node_id
+        WHERE node_id=excluded.node_id
         ON CONFLICT(tenant_id,node_id) DO NOTHING`,
         )
         .run(tenant, node, grant.policy, grant.poolKey).changes === 1

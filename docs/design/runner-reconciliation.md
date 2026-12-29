@@ -9,7 +9,8 @@ GitHub can report an offline runner as busy for minutes after exit. `scripts/ci/
 ## Decisions
 
 - Bind new atomic slot records to repo, pool and slot before JIT. Validate the exact name and ID against a complete repository list. Legacy records rely on the original dedicated state directory; never infer a new deferred deletion from a prefix alone. Keep uncertain requests blocking when absent.
-- Verify local removal before remote cleanup. Persist a retry deadline and attempt count for confirmed busy refusals only. Back off from 10 to 60 seconds, escalate after 10 minutes without forgetting ownership. Recheck after restart. A hidden 404 is not absence; require a successful fresh list or accepted deletion. Ordinary failures remain errors. Share R7.3 cooldown and cleanup reserve.
+- With R10.0, the pool is the paired node’s derived identity, not its display label. Keep the predecessor marker until its deferred slots settle in their original repository. A rejected JIT attempt does not own a colliding registration. Existing label-only recovery still needs its network anchor and cannot create a deferred record.
+- For recorded slots, verify local removal before remote cleanup. Persist a retry deadline and attempt count for confirmed busy refusals only. Back off from 10 to 60 seconds, escalate after 10 minutes without forgetting ownership. Recheck after restart. A hidden 404 is not absence; require a successful fresh list or accepted deletion. Ordinary failures remain errors. Share R7.3 cooldown and cleanup reserve.
 - `fleet.mjs` stays draining until reconciliation succeeds. Forward only a bounded count and allowlisted diagnosis through the fleet report to Web Shell, never response bodies or identities. No new operator controls.
 
 ## Validation and limits

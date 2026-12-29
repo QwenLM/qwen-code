@@ -2297,6 +2297,12 @@ describe('GitHub helper tests', () => {
     }
   });
 
+  it('keeps the quota suite imported by the ephemeral runner test entry', () => {
+    expect(
+      readFileSync('scripts/ci/ephemeral-runner/manager.test.mjs', 'utf8'),
+    ).toContain("import './manager.quota.test.mjs';");
+  });
+
   it('includes the disk-pressure contract suite', () => {
     expect(ci.env.HELPER_TESTS).toContain(
       '.github/scripts/ci-disk-pressure.test.mjs',

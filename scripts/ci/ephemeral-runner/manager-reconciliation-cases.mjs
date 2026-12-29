@@ -12,13 +12,14 @@ import { managerFixture } from './manager-test-fixture.mjs';
 import { createManager, command } from './manager.mjs';
 import { runFleet } from './fleet.mjs';
 
-async function setup(t) {
+async function setup(t, fleetNodeId) {
   t.mock.timers.enable({ apis: ['Date'], now: 1000000 });
   const f = await managerFixture(t);
   const path = join(f.config.stateDir, 'slot-1.json');
   const read = async () => JSON.parse(await readFile(path, 'utf8'));
   const requests = () => f.calls.filter((c) => c.program === 'gh');
   const manager = createManager(f.config, {
+    fleetNodeId,
     async command(program, args, options) {
       if (args[0] === 'wait') f.setRunner({ ...f.runnerList()[0], busy: true });
       return f.command(program, args, options);
@@ -102,6 +103,39 @@ test('scope, exact pair and ambiguous names fail closed on restart', async (t) =
   assert.equal(requests().filter((c) => c.args.includes('DELETE')).length, 1);
 });
 
+test('fleet rotation retires a deferred slot only in its recorded predecessor repository', async (t) => {
+  const { f, record, requests, read } = await setup(t, 'old-node');
+  const marker = join(f.config.stateDir, 'fleet-pool.json');
+  const previous = { repo: record.repo, poolId: record.poolId };
+  await writeFile(marker, JSON.stringify(previous));
+  const next = { ...f.config, repo: 'other/project' };
+  const recover = () =>
+    createManager(next, { command: f.command, fleetNodeId: 'new-node' }).start({
+      cleanupOnly: true,
+    });
+  await assert.rejects(recover(), { pending: true });
+  assert.deepEqual(JSON.parse(await readFile(marker, 'utf8')), previous);
+  assert.deepEqual(await read(), record);
+  assert.equal(requests().length, 3);
+  t.mock.timers.tick(10000);
+  f.setRunner({ ...f.runnerList()[0], busy: false });
+  await recover();
+  assert.equal(JSON.parse(await readFile(marker, 'utf8')).repo, next.repo);
+  assert.deepEqual(f.runnerList(), []);
+  assert.equal(requests().length, 5);
+  assert.ok(
+    requests().every(
+      ({ args }) =>
+        args.some((arg) =>
+          arg.startsWith('/repos/owner/repo/actions/runners/'),
+        ) ||
+        args.some((arg) =>
+          arg.startsWith('/repos/owner/repo/actions/runners?'),
+        ),
+    ),
+  );
+});
+
 test('deferred cleanup never removes another local instance in the same slot', async (t) => {
   const { f, requests, restart } = await setup(t);
   const foreign = f.addForeignNetwork({
@@ -182,6 +216,7 @@ for (const risk of ['budget', 'sampling'])
       const storage = {};
       let limited = false;
       const deps = {
+        fleetNodeId: 'local',
         storage,
         observeSlots: true,
         statfs: async () => ({ bavail: 100, bsize: 4096 }),
@@ -315,11 +350,11 @@ for (const risk of ['budget', 'sampling'])
   );
 
 test('fleet stays draining through settlement and failed local removal', async (t) => {
-  const { f, record } = await setup(t);
+  const { f, record } = await setup(t, 'local');
   const shutdown = new AbortController();
   const reports = [];
   f.addForeignNetwork({
-    'qwen.pool': 'trial',
+    'qwen.pool': record.poolId,
     'qwen.slot': '1',
     'qwen.instance': record.name,
   });

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -58,6 +58,19 @@ it('projects bounded cleanup diagnostics even after shrinking the pool', ({
 });
 
 it('binds runner grants to a fresh, owned configuration without claiming workspace presence', async () => {
+  const measurements: {
+    valid: { slotUsage: object };
+    invalidCapacity: object[];
+    invalidMeasurements: object[];
+  } = JSON.parse(
+    await readFile(
+      new URL(
+        '../../../scripts/tests/fixtures/runner-resources.json',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+  );
   const dir = await mkdtemp(join(tmpdir(), 'runner-fleet-'));
   let now = Date.now();
   const open = () =>
@@ -81,13 +94,19 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       );
       expect(status).toBe(200);
       const url = () => `${base()}/nodes/${json['nodeId']}`;
+      const deviceHeaders = {
+        Authorization: `Bearer ${json['deviceToken']}`,
+      };
       return {
         url,
         token: json['deviceToken'] as string,
+        headers: deviceHeaders,
         report: (body: unknown) =>
-          postJson(gateway.publicUrl + '/v1/worker/v1/runner-report', body, {
-            Authorization: `Bearer ${json['deviceToken']}`,
-          }),
+          postJson(
+            gateway.publicUrl + '/v1/worker/v1/runner-report',
+            body,
+            deviceHeaders,
+          ),
         read: async () =>
           (await fetch(url(), { headers })).json() as Promise<{
             fleet?: { revision: string; remainingMs?: number };
@@ -107,7 +126,7 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       runner: {
         repo: 'org/repo',
         poolId: 'host-a',
-        labels: ['qwen-managed'],
+        labels: ['self-hosted', 'Linux', 'qwen-managed'],
         state: 'stopped',
       },
     };
@@ -129,14 +148,20 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
         ((await response.json()) as { error: { code: string } }).error.code,
       ).toBe('worker_token_invalid');
     }
+    const malformedAuthenticated = await fetch(
+      gateway.publicUrl + '/v1/worker/v1/runner-report',
+      {
+        method: 'POST',
+        headers: { ...a.headers, 'content-type': 'application/json' },
+        body: '{',
+      },
+    );
+    expect(malformedAuthenticated.status).toBe(400);
     const tooLarge = await fetch(
       gateway.publicUrl + '/v1/worker/v1/runner-report',
       {
         method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          Authorization: `Bearer ${a.token}`,
-        },
+        headers: { ...a.headers, 'content-type': 'application/json' },
         body: 'x'.repeat(8193),
       },
     );
@@ -144,10 +169,16 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect(
       ((await tooLarge.json()) as { error: { code: string } }).error.code,
     ).toBe('payload_too_large');
-    expect(
-      (await a.report({ ...body, resources: { ...body.resources, slots: 65 } }))
-        .status,
-    ).toBe(400);
+    for (const invalid of measurements.invalidCapacity) {
+      expect(
+        (
+          await a.report({
+            ...body,
+            resources: { ...body.resources, ...invalid },
+          })
+        ).status,
+      ).toBe(400);
+    }
     const labels = Array.from({ length: 100 }, (_, i) => `label-${i}`);
     const reportRunner = (runner: Record<string, unknown>) =>
       a.report({ ...body, runner: { ...body.runner, ...runner } });
@@ -166,11 +197,7 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect((await a.report(body)).json).toEqual({ enabled: false });
     const node = await a.read();
     const resources = {
-      ...body.resources,
-      cpuUsagePercent: 42.5,
-      usedMemoryBytes: 8192,
-      availableMemoryBytes: 0,
-      diskBytes: 2048,
+      ...measurements.valid,
       busyRunners: [
         {
           slot: 2,
@@ -194,22 +221,27 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
         cooldownMs: 75000,
         cleanupFailed: true,
       },
-      slotUsage: { busy: 1, idle: 0, failed: 0, unknown: 1, draining: 2 },
     };
     const sample = {
       sampledAt: now,
       resources,
       runner: { ...body.runner, state: 'draining' },
     };
-    for (const invalid of [
-      { cpuUsagePercent: 101 },
-      { diskBytes: 100 },
-      { availableMemoryBytes: 2 },
-      { usedMemoryBytes: -1 },
-      { slotUsage: null },
-      { slotUsage: { ...resources.slotUsage, idle: 1 } },
-      { slotUsage: { ...resources.slotUsage, draining: 0 } },
-    ]) {
+    for (const state of ['running', 'stopped']) {
+      const draining = state === 'running' ? 2 : 0;
+      expect(
+        (
+          await a.report({
+            runner: { ...body.runner, state },
+            resources: {
+              ...resources,
+              slotUsage: { ...resources.slotUsage, draining },
+            },
+          })
+        ).status,
+      ).toBe(400);
+    }
+    for (const invalid of measurements.invalidMeasurements) {
       expect(
         (await a.report({ ...sample, resources: { ...resources, ...invalid } }))
           .status,
@@ -220,7 +252,7 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     now = sampleAt + 29_999;
     expect((await a.read()).fleet?.remainingMs).toBe(1);
     now = sampleAt - 1_000;
-    expect((await a.read()).fleet?.remainingMs).toBe(30_000);
+    expect((await a.read()).fleet?.remainingMs).toBe(1);
     now = sampleAt + 30_000;
     expect(await a.read()).not.toHaveProperty('fleet');
     now = sampleAt;
@@ -269,7 +301,6 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     now = sampleAt + 2500;
     expect(await a.read()).toMatchObject({
       fleet: {
-        revision: node.fleet?.revision,
         remainingMs: 27500,
         report: { resources, runner: sample.runner },
       },
@@ -303,8 +334,12 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
         },
       },
     });
-    const enable = { enabled: true, revision: node.fleet?.revision };
+    const refreshed = await a.read();
+    const enable = { enabled: true, revision: refreshed.fleet?.revision };
+    now += 10_000;
     vi.advanceTimersByTime(10_000);
+    expect((await a.read()).fleet?.revision).toBe(enable.revision);
+    expect((await a.report(body)).json).toEqual({ enabled: false });
     expect((await a.read()).fleet?.revision).toBe(enable.revision);
     const update = (data: unknown, headers = owner) =>
       postJson(a.url() + '/runner', data, headers);
@@ -387,6 +422,44 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     }
     expect((await a.report(body)).json).toEqual({ enabled: true });
     expect(
+      (await reportRunner({ labels: [...body.runner.labels].reverse() })).json,
+    ).toEqual({ enabled: true });
+    expect(
+      (await reportRunner({ repo: 'Org/Repo', poolId: 'Host-A' })).json,
+    ).toEqual({ enabled: true });
+    expect((await a.read()).fleet?.revision).toBe(enable.revision);
+    expect((await update(enable)).status).toBe(200);
+    expect((await reportRunner({ labels: ['other'] })).json).toEqual({
+      enabled: false,
+    });
+    expect((await update(enable)).status).toBe(409);
+    await a.report(body);
+    expect(
+      (
+        await update({
+          enabled: true,
+          revision: (await a.read()).fleet?.revision,
+        })
+      ).status,
+    ).toBe(200);
+    const secondOwner = actorHeaders('other', 'alice', 'management');
+    const second = await enroll(secondOwner);
+    expect((await second.report(body)).json).toEqual({ enabled: false });
+    const list = await fetch(base() + '/nodes', { headers: secondOwner });
+    expect(await list.json()).toMatchObject({
+      nodes: [{ fleet: { enabled: false, report: body } }],
+    });
+    const grant = {
+      enabled: true,
+      revision: (await second.read()).fleet?.revision,
+    };
+    expect(
+      await postJson(second.url() + '/runner', grant, secondOwner),
+    ).toMatchObject({
+      status: 200,
+      json: { enabled: true },
+    });
+    expect(
       (
         await b.report({
           ...body,
@@ -402,9 +475,14 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       owner,
     );
     expect(poolConflict.status).toBe(409);
-    expect((poolConflict.json as { error: { code: string } }).error.code).toBe(
-      'runner_pool_unavailable',
-    );
+    expect(poolConflict.json).toMatchObject({
+      error: {
+        code: 'runner_pool_unavailable',
+        message: expect.stringMatching(
+          /Disable the original node.*original repository and pool ID/s,
+        ),
+      },
+    });
     const outsider = await enroll(ownerB);
     await outsider.report(body);
     const outsiderEnable = await postJson(
@@ -492,6 +570,21 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect((await b.report(body)).json).toEqual({ enabled: false });
     expect((await postJson(a.url() + '/revoke', {}, owner)).status).toBe(200);
     await b.report({ ...body, runner: { ...body.runner, ...replacement } });
+    expect(await update(enable)).toMatchObject({
+      status: 409,
+      json: { error: { code: 'worker_revoked' } },
+    });
+    expect((await second.report(body)).json).toEqual({ enabled: true });
+    await second.report(other);
+    expect(
+      (
+        await postJson(
+          second.url() + '/runner',
+          { enabled: true, revision: (await second.read()).fleet?.revision },
+          secondOwner,
+        )
+      ).status,
+    ).toBe(409);
     expect((await takeover()).status).toBe(409);
     expect((await a.report(body)).status).toBe(401);
   } finally {

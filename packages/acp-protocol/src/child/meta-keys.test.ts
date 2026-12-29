@@ -51,6 +51,7 @@ const KEYS_ON_THE_WIRE = {
   TURN_SKILL_LEASE_META_KEY: 'qwen.daemon.turnSkillLease',
   TURN_TIMING_REQUEST_META_KEY: 'qwen.includeTurnTiming',
   DAEMON_MODEL_PROMPT_META_KEY: 'qwen.daemon.modelPrompt',
+  DAEMON_TURN_MODEL_OVERRIDE_META_KEY: 'qwen.daemon.turnModelOverride',
   DAEMON_EXPECTED_APPROVAL_MODE_META_KEY: 'qwen.daemon.expectedApprovalMode',
   DAEMON_APPROVAL_MODE_BEFORE_START_META_KEY:
     'qwen.daemon.approvalModeBeforeStart',
