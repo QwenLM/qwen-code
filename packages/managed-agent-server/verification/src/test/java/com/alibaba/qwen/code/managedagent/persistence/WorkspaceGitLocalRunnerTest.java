@@ -15,9 +15,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -258,6 +260,80 @@ class WorkspaceGitLocalRunnerTest {
         assertThat(prepare.at("/gitPlan/phase").asText()).isEqualTo("prepare");
         assertThat(prepare.at("/gitPlan/protocolVersion").asInt()).isOne();
         assertThat(actual.path("protocolVersion").asInt()).isOne();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void identityRecheckBindsRootAndGitSeparatelyWithNumericWorkerDevice(boolean legacyTarget) throws Exception {
+        var rootCurrent = new StorageIdentityReader.Identity(ROOT.toString(), "host", "a".repeat(32), "2",
+                "2026-10-15T00:00:00.123456789Z");
+        var rootLegacy = new StorageIdentityReader.Identity(ROOT.toString(), "host", "16777220", "2",
+                "2026-10-15T00:00:00.123456789Z");
+        var gitCurrent = new StorageIdentityReader.Identity(ROOT.resolve(".git").toString(), "host", "a".repeat(32), "99",
+                "2026-10-15T00:00:00.123456789Z");
+        var gitLegacy = new StorageIdentityReader.Identity(ROOT.resolve(".git").toString(), "host", "16777220", "99",
+                "2026-10-15T00:00:00.123456789Z");
+        StorageIdentityReader reader = new StorageIdentityReader() {
+            @Override
+            public StorageIdentityReader.Identity read(Path path) {
+                return path.equals(ROOT.resolve(".git")) ? gitCurrent : rootCurrent;
+            }
+
+            @Override
+            public StorageIdentityReader.Identity readLegacy(Path path) {
+                return path.equals(ROOT.resolve(".git")) ? gitLegacy : rootLegacy;
+            }
+        };
+        var local = new WorkspaceGitLocalRunner(witness, reader);
+        when(supervisor.capabilities()).thenReturn(JSON.writeValueAsBytes(Map.of("protocolVersion", 1,
+                "capabilities", Map.of("workspaceGitIndex", 1, "workspaceGitPlan", 1))));
+        var requests = new ArrayList<byte[]>();
+        when(supervisor.read(eq(ROOT), any())).thenAnswer(call -> {
+            requests.add(call.getArgument(1));
+            return reply("gitIndex", "preview", Map.of("v", 1, "head", HEAD));
+        });
+        String rootKey = LocalStorageOwners.physicalKey(legacyTarget ? rootLegacy : rootCurrent);
+        String gitKey = LocalStorageOwners.physicalKey(legacyTarget ? gitLegacy : gitCurrent);
+        var good = new Target(null, ROOT, rootKey, gitKey, rootKey, HASH);
+        local.inspect(good, Map.of("operation", "preview"));
+        var sent = JSON.readTree(requests.getFirst());
+        assertThat(sent.at("/localRootIdentity/device").asText()).isEqualTo("16777220");
+        assertThat(sent.at("/localRootIdentity/inode").asText()).isEqualTo("2");
+        assertThat(sent.at("/localRootIdentity/inode").asText()).isNotEqualTo("99");
+        var swapped = new Target(null, ROOT, rootKey, rootKey, gitKey, HASH);
+        assertThatThrownBy(() -> local.inspect(swapped, Map.of("operation", "preview")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        var foreign = new Target(null, ROOT, PHYSICAL, gitKey, PHYSICAL, HASH);
+        assertThatThrownBy(() -> local.inspect(foreign, Map.of("operation", "preview")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        assertThat(requests).hasSize(1);
+    }
+
+    @Test
+    void identityDriftAndMismatchedIsolationIdBarDispatch() throws Exception {
+        when(supervisor.capabilities()).thenReturn(JSON.writeValueAsBytes(Map.of("protocolVersion", 1,
+                "capabilities", Map.of("workspaceGitIndex", 1, "workspaceGitPlan", 1))));
+        var before = Map.<String, Object>of("head", HEAD, "refs", HASH, "index", HASH, "files", HASH, "symbolicRef", HASH,
+                "config", HASH);
+        when(supervisor.read(eq(ROOT), any())).thenReturn(reply("gitPlan", "prepare",
+                Map.of("v", 1, "before", before, "intended", before)));
+        when(domain.dispatch(any())).thenReturn(reply("gitIndex", "stage", Map.of("v", 1, "head", HEAD)));
+        var moved = new StorageIdentityReader.Identity(ROOT.toString(), "host", "9", "999",
+                "2026-10-15T00:00:00.123456789Z");
+        var ref = new AtomicReference<>(IDENTITY);
+        var local = new WorkspaceGitLocalRunner(witness, path -> ref.get());
+        var input = Map.<String, Object>of("operation", "stage", "files", List.of());
+        var startLocal = local.begin("operation", 1, local.host(), TARGET);
+        local.prepare(startLocal, ROOT, input);
+        var wrongIsolation = new Execution("operation", 1, startLocal.executionId(), local.host(), "other");
+        assertThatThrownBy(() -> local.run(wrongIsolation, ROOT, input))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        var writeLocal = new Execution("operation", 1, startLocal.executionId(), local.host(), "unit");
+        ref.set(moved);
+        assertThatThrownBy(() -> local.run(writeLocal, ROOT, input))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        verify(domain, never()).dispatch(any());
+        local.end(startLocal);
     }
 
     private byte[] reply(String key, String operation, Map<String, Object> data) throws Exception {

@@ -8,7 +8,7 @@
 
 ## 协议与生命周期
 
-检查前和预留隔离域前均要求 `workspaceGitIndex` 与 `workspaceGitPlan` 为版本 1。引用操作还要求 `workspaceGitRefs` 与 `workspaceGitRefsPlan` 为版本 1。每次请求复核检出目录和 `.git` 身份。请求上限 64 KiB，响应上限 2 MiB。
+检查前和预留隔离域前均要求 `workspaceGitIndex` 与 `workspaceGitPlan` 为版本 1。引用操作还要求 `workspaceGitRefs` 与 `workspaceGitRefsPlan` 为版本 1。每次请求复核检出目录和 `.git` 身份。`Target` 键可以是 `LocalStorageOwners.identity` 接受的当前身份或 legacy 存储身份；两者必须对应同一 inode、主机与出生时间。发给 Worker 的 `localRootIdentity` 始终使用 `readLegacy` 的数字 device 和 inode，因为 Worker 会将其与 `stat` 比较。请求上限 64 KiB，响应上限 2 MiB。
 
 准备和实际观测都使用 `gitPlan`。仅在隔离域 ID 记入日志后，通过 `gitIndex` 或 `gitRefs` 派发一次。复用同一提交时间戳，使预测与执行一致。只有在派发前取消且日志无隔离域 ID 时，才能证明 `notDispatched`。响应不能证明退出：必须核验隔离域已封闭，再观测实际状态并与预期快照比较。
 

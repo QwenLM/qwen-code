@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader.Identity;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitAccess.Target;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitMutations.Completion;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitMutations.Execution;
@@ -205,9 +206,8 @@ public final class WorkspaceGitLocalRunner implements WorkspaceGitMutations.Runn
     private byte[] request(Target target, String key, Map<String, Object> input) {
         try {
             Path root = target.root();
-            var identity = identities.read(root);
-            require(target.worktreeId().equals(LocalStorageOwners.physicalKey(identity))
-                    && target.commonId().equals(LocalStorageOwners.physicalKey(identities.read(root.resolve(".git")))));
+            var identity = verifiedIdentity(root, target.worktreeId());
+            verifiedIdentity(root.resolve(".git"), target.commonId());
             var payload = new HashMap<>(input);
             payload.put("protocolVersion", 1);
             byte[] bytes = JSON.writeValueAsBytes(Map.of("protocolVersion", 1, "operation", "probe", "nodeId", "local-files",
@@ -218,6 +218,18 @@ public final class WorkspaceGitLocalRunner implements WorkspaceGitMutations.Runn
         } catch (IOException error) {
             throw unavailable();
         }
+    }
+
+    private Identity verifiedIdentity(Path path, String expected) throws IOException {
+        var current = identities.read(path);
+        var legacy = identities.readLegacy(path);
+        require(legacy.device().matches("[0-9]+") && legacy.inode().matches("[0-9]+")
+                && current.inode().equals(legacy.inode())
+                && current.hostId().equals(legacy.hostId())
+                && current.birthTime().equals(legacy.birthTime())
+                && (expected.equals(LocalStorageOwners.physicalKey(current))
+                        || expected.equals(LocalStorageOwners.physicalKey(legacy))));
+        return legacy;
     }
 
     private static Map<String, Object> reply(byte[] bytes, String key) {
