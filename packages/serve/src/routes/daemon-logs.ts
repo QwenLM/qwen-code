@@ -2815,7 +2815,7 @@ function redactRedactedMarkerTails(line: string): string {
       continue;
     }
     const cookieProseAllowed =
-      /cookie/i.test(prefix) && !/=\s*\[REDACTED\]$/.test(prefix);
+      /cookie/i.test(prefix) && /:\s*\[REDACTED\]$/.test(prefix);
     if (
       (line[after] === ' ' &&
         (/authorization/i.test(prefix) || cookieProseAllowed)) ||

@@ -814,6 +814,10 @@ describe('daemon log redaction separator rounds', () => {
         `cookie=[REDACTED] " cookieEqSpaceSecret`,
         `set-cookie=[REDACTED] " setCookieEqSpaceSecret`,
         `cookie=[REDACTED] cookieEqPlainSecret`,
+        String.raw`cookie\u003d[REDACTED] " cookieEscapedEqSecret`,
+        String.raw`cookie\x3d[REDACTED] " cookieHexEqSecret`,
+        String.raw`cookie&#61;[REDACTED] " cookieEntityEqSecret`,
+        `cookie%3d[REDACTED] " cookiePercentEqSecret`,
         String.raw`note="Cookie: [REDACTED] it's" status=200`,
       ].join('\n'),
     );
@@ -821,6 +825,10 @@ describe('daemon log redaction separator rounds', () => {
       'cookieEqSpaceSecret',
       'setCookieEqSpaceSecret',
       'cookieEqPlainSecret',
+      'cookieEscapedEqSecret',
+      'cookieHexEqSecret',
+      'cookieEntityEqSecret',
+      'cookiePercentEqSecret',
     ]) {
       expect(cookieEq).not.toContain(secret);
     }

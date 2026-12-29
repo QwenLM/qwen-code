@@ -873,6 +873,7 @@ describe('daemon log route redaction matrix', () => {
       `password: [REDACTED] :routeNoQuoteColonSecret`,
       `cookie=[REDACTED] " routeCookieEqSpaceSecret`,
       `set-cookie=[REDACTED] " routeSetCookieEqSpaceSecret`,
+      String.raw`cookie\u003d[REDACTED] " routeCookieEscapedEqSecret`,
     ];
     await fs.writeFile(
       logPath,
@@ -1063,6 +1064,7 @@ describe('daemon log route redaction matrix', () => {
       'routeNoQuoteColonSecret',
       'routeCookieEqSpaceSecret',
       'routeSetCookieEqSpaceSecret',
+      'routeCookieEscapedEqSecret',
       'dop_v1_' + '0123456789abcdef'.repeat(4),
     ]) {
       expect(combined).not.toContain(secret);
