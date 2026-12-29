@@ -41,6 +41,7 @@ export interface SidebarUnifiedFooterProps {
   theme: WebShellTheme;
   railFooterSlot?: ReactNode;
   statusLevel?: 'normal' | 'elevated' | 'warning' | 'critical';
+  settings?: ReactNode;
   moreVisible: boolean;
   moreActive?: boolean;
   moreOpen: boolean;
@@ -55,6 +56,7 @@ export function SidebarUnifiedFooter({
   theme,
   railFooterSlot,
   statusLevel = 'normal',
+  settings,
   moreVisible,
   moreActive,
   moreOpen,
@@ -174,6 +176,7 @@ export function SidebarUnifiedFooter({
           ) : (
             primary
           )}
+          {expanded && settings}
           {actions && (
             <div className={styles.unifiedFooterActions}>{actions}</div>
           )}

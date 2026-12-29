@@ -146,7 +146,7 @@ test('collapsed resource warnings stay above the footer with the pinned strip of
         alert.evaluate((button) => {
           const footer = button
             .closest('aside')!
-            .querySelector('[data-web-shell-rail-footer]')!;
+            .querySelector('[data-web-shell-settings-shortcut]')!;
           const gap =
             footer.getBoundingClientRect().top -
             button.getBoundingClientRect().bottom;
@@ -189,7 +189,8 @@ test('short collapsed rail keeps warnings visible before the pinned readings', a
   await page.goto('/?language=en');
   const rail = page.locator('[data-web-shell-navigation-rail]');
   const alert = rail.locator('[data-web-shell-resource-headroom-strip]');
-  const reading = rail.locator('[data-daemon-resource-pill="load"]');
+  const reading = rail.locator('[data-web-shell-resource-trigger]');
+  await expect(reading.locator('[data-level="elevated"]')).toBeVisible();
   await expect(reading).toBeAttached();
   await expect(alert).toBeInViewport({ ratio: 1 });
   await expect(
@@ -200,6 +201,11 @@ test('short collapsed rail keeps warnings visible before the pinned readings', a
   await expect(reading).toBeFocused();
   await expect(reading).toBeInViewport({ ratio: 1 });
   await reading.press('Enter');
+  const load = page.locator(
+    '[role="dialog"] [data-daemon-resource-pill="load"]',
+  );
+  await expect(load).toBeFocused();
+  await load.press('Enter');
   await expect(
     page.getByRole('region', { name: 'Daemon Status' }),
   ).toBeVisible();
@@ -227,12 +233,26 @@ test('pinned readings fit the collapsed rail at extra-large text sizes', async (
     localStorage.setItem('qwen-code-web-shell-font-scale', 'xxlarge'),
   );
   await page.goto('/?language=en');
-  await page.locator('[data-web-shell-sidebar-collapse]').click();
-  const pill = page.locator(
-    '[data-web-shell-rail-headroom] [data-daemon-resource-pill="load"]',
+  const dock = page.locator('[data-web-shell-unified-footer]');
+  await expect(dock.locator('[data-daemon-resource-pill="load"]')).toHaveCSS(
+    'border-top-color',
+    'rgba(0, 0, 0, 0)',
   );
-  await expect(pill).toHaveText('L123ms');
-  await expect(pill).toHaveCSS('font-size', '15px');
+  await expect(
+    dock.locator('[data-web-shell-settings-shortcut]'),
+  ).toBeVisible();
+  await page.locator('[data-web-shell-sidebar-collapse]').click();
+  const trigger = page.locator('[data-web-shell-resource-trigger]');
+  await trigger.hover();
+  await expect(page.getByRole('tooltip')).toContainText('123ms');
+  await trigger.click();
+  const pill = page.locator(
+    '[role="dialog"] [data-daemon-resource-pill="load"]',
+  );
+  await expect(pill).toHaveText('Load123ms');
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  await trigger.click();
   expect(
     await pill.evaluate(
       (button) =>

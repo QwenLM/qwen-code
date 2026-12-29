@@ -839,12 +839,20 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
         onInspect={onInspect}
       />,
     );
-    const pills = el.querySelectorAll<HTMLButtonElement>(
-      '[data-daemon-resource-pills="rail"] button',
+    const trigger = el.querySelector<HTMLButtonElement>(
+      '[data-web-shell-resource-trigger]',
+    )!;
+    expect(trigger.textContent).toBe('');
+    expect(trigger.querySelector('[data-level]')).toBeNull();
+    expect(trigger.getAttribute('aria-label')).toContain('50%');
+    act(() => trigger.click());
+    const pills = document.querySelectorAll<HTMLButtonElement>(
+      '[role="dialog"] [data-daemon-resource-pill]',
     );
+    const copy = getDaemonResourceCopy('ar');
     expect(
       Array.from(pills, (pill) => pill.firstElementChild?.textContent),
-    ).toEqual(['ح', 'ذ', 'ق']);
+    ).toEqual([copy.loadShort, copy.memoryShort, copy.diskShort]);
     expect(
       Array.from(
         pills,
@@ -853,7 +861,17 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
             .width,
       ),
     ).toEqual(['30%', '50%', '75%']);
-    act(() => pills.forEach((pill) => pill.click()));
+    for (const metric of ['load', 'memory', 'disk']) {
+      if (metric !== 'load') act(() => trigger.click());
+      act(() =>
+        document
+          .querySelector<HTMLButtonElement>(
+            `[role="dialog"] [data-daemon-resource-pill="${metric}"]`,
+          )!
+          .click(),
+      );
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    }
     expect(onInspect.mock.calls).toEqual([
       ['metrics'],
       ['overview'],

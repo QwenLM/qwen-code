@@ -350,6 +350,7 @@ export function SidebarRail({
   moreOpen,
   onMoreOpenChange,
   settingsVisible,
+  onSettingsClick,
   moreContent,
   moreExtras,
   collapseControl,
@@ -358,7 +359,21 @@ export function SidebarRail({
   const railStripCount =
     healthStripCount ?? (overloadInRail ? 1 : 0) + (diskInRail ? 1 : 0);
   const primaryRef = useRef<HTMLDivElement>(null);
-  const hasPinnedReadings = !expandedFooter && Boolean(collapsedHeadroom);
+  const hasRailControls =
+    !expandedFooter && (Boolean(collapsedHeadroom) || settingsVisible);
+  const settings = settingsVisible && (
+    <button
+      type="button"
+      className={styles.collapseButton}
+      data-web-shell-settings-shortcut
+      title={expandedFooter ? t('sidebar.settings') : undefined}
+      aria-label={t('sidebar.settings')}
+      aria-current={settingsActive ? 'page' : undefined}
+      onClick={onSettingsClick}
+    >
+      <SettingsIcon size={17} strokeWidth={1.8} aria-hidden="true" />
+    </button>
+  );
   const hasHealthStrips = railStripCount > 0 && Boolean(healthStrips);
   const [railNavVisibleCount, setRailNavVisibleCount] = useState(
     entries.length,
@@ -368,7 +383,7 @@ export function SidebarRail({
     const primary = primaryRef.current;
     if (!primary) return;
     const rail = primary.parentElement!;
-    const readings = hasPinnedReadings ? primary.nextElementSibling : null;
+    const readings = hasRailControls ? primary.nextElementSibling : null;
     const homeButton = primary.querySelector<HTMLElement>(
       '[data-web-shell-home-trigger]',
     )!;
@@ -409,7 +424,7 @@ export function SidebarRail({
     entries.length,
     hasOverflow,
     hasHealthStrips,
-    hasPinnedReadings,
+    hasRailControls,
     railStripCount,
   ]);
   const [navigationHint, setNavigationHint] =
@@ -577,12 +592,13 @@ export function SidebarRail({
           )}
           {railStripCount > 0 && healthStrips}
         </div>
-        {hasPinnedReadings && (
+        {hasRailControls && (
           <div
             className={styles.railCollapsedHeadroom}
-            data-web-shell-rail-headroom
+            data-web-shell-rail-headroom={collapsedHeadroom ? '' : undefined}
           >
             {collapsedHeadroom}
+            {settings}
           </div>
         )}
       </nav>
@@ -593,7 +609,8 @@ export function SidebarRail({
         railFooterSlot={railFooterSlot}
         statusLevel={statusLevel}
         moreVisible={finalMoreVisible}
-        moreActive={hasActiveOverflowNav || moreActive || settingsActive}
+        moreActive={hasActiveOverflowNav || moreActive}
+        settings={settings}
         moreOpen={moreOpen}
         onMoreOpenChange={onMoreOpenChange}
         moreContent={showMenu && moreContent}

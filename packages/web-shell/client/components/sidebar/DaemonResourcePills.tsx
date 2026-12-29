@@ -4,8 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { WebShellLanguage } from '../../i18n.js';
-import { getDaemonResourceCopy } from '../dialogs/daemon-resource-copy.js';
+import { useState } from 'react';
+import { ActivityIcon } from 'lucide-react';
+import { useI18n, type WebShellLanguage } from '../../i18n.js';
+import {
+  formatResourceSummaryLine,
+  getDaemonResourceCopy,
+} from '../dialogs/daemon-resource-copy.js';
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
+import sidebar from './WebShellSidebar.module.css';
 import type {
   DaemonResourceHeadroom,
   ResourceHeadroomLevel,
@@ -40,9 +47,53 @@ function clampPercent(value: number): number {
   return Math.max(0, Math.min(100, Math.round(value)));
 }
 
-function shortRailLabel(label: string): string {
-  // Skip the shared Arabic definite article so the initials stay distinct.
-  return Array.from(label.trim().replace(/^ال/, ''))[0] ?? label;
+function RailResources({
+  headroom,
+  language,
+  onInspect,
+}: DaemonResourcePillsProps) {
+  const { isRtl } = useI18n();
+  const [open, setOpen] = useState(false);
+  const label = getDaemonResourceCopy(language).groupLabel;
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className={sidebar.pluginButton}
+          data-web-shell-resource-trigger
+          aria-label={`${label}: ${formatResourceSummaryLine(headroom, language)}`}
+        >
+          <span className={sidebar.navIcon}>
+            <ActivityIcon size={16} aria-hidden="true" />
+            {headroom.hasAttention && (
+              <span
+                aria-hidden="true"
+                className={sidebar.railStatusRing}
+                data-level={headroom.highestLevel}
+              />
+            )}
+          </span>
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        side={isRtl ? 'left' : 'right'}
+        align="end"
+        aria-label={label}
+      >
+        <DaemonResourcePills
+          variant="sidebar"
+          className={styles.railDetails}
+          headroom={headroom}
+          language={language}
+          onInspect={(target) => {
+            setOpen(false);
+            onInspect(target);
+          }}
+        />
+      </PopoverContent>
+    </Popover>
+  );
 }
 
 export function DaemonResourcePills({
@@ -54,14 +105,18 @@ export function DaemonResourcePills({
 }: DaemonResourcePillsProps) {
   if (!headroom.hasAny) return null;
   const copy = getDaemonResourceCopy(language);
-  const isRail = variant === 'rail';
-  const showWaterline = variant === 'sidebar' || isRail;
+  if (variant === 'rail')
+    return (
+      <RailResources
+        variant={variant}
+        headroom={headroom}
+        language={language}
+        onInspect={onInspect}
+      />
+    );
+  const showWaterline = variant === 'sidebar';
   const groupClass = [
-    variant === 'sidebar'
-      ? styles.groupSidebar
-      : isRail
-        ? styles.groupRail
-        : styles.group,
+    showWaterline ? styles.groupSidebar : styles.group,
     className,
   ]
     .filter(Boolean)
@@ -107,9 +162,7 @@ export function DaemonResourcePills({
           aria-label={copy.loadTooltip(headroom.load)}
           onClick={() => onInspect('metrics')}
         >
-          <span className={styles.pillLabel}>
-            {isRail ? shortRailLabel(copy.loadShort) : copy.loadShort}
-          </span>
+          <span className={styles.pillLabel}>{copy.loadShort}</span>
           <span className={styles.pillValue}>{headroom.load.displayValue}</span>
           {showWaterline && (
             <span className={styles.pillBar} aria-hidden="true">
@@ -134,9 +187,7 @@ export function DaemonResourcePills({
           aria-label={copy.memoryTooltip(headroom.memory)}
           onClick={() => onInspect('overview')}
         >
-          <span className={styles.pillLabel}>
-            {isRail ? shortRailLabel(copy.memoryShort) : copy.memoryShort}
-          </span>
+          <span className={styles.pillLabel}>{copy.memoryShort}</span>
           <span className={styles.pillValue}>
             {headroom.memory.displayValue}
           </span>
@@ -162,9 +213,7 @@ export function DaemonResourcePills({
           aria-label={copy.diskTooltip(headroom.disk)}
           onClick={() => onInspect('overview')}
         >
-          <span className={styles.pillLabel}>
-            {isRail ? shortRailLabel(copy.diskShort) : copy.diskShort}
-          </span>
+          <span className={styles.pillLabel}>{copy.diskShort}</span>
           <span className={styles.pillValue}>{headroom.disk.displayValue}</span>
           {showWaterline && (
             <span className={styles.pillBar} aria-hidden="true">

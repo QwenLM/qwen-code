@@ -112,21 +112,31 @@ describe('SidebarRail', () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps a single bottom-left trigger with brand mark and marks it active when Settings is active', () => {
-    mount({
-      settingsVisible: true,
-      settingsActive: true,
-      onSettingsClick: vi.fn(),
-    });
-    const footer = host!.querySelector('[data-web-shell-rail-footer]')!;
-    expect(footer.querySelectorAll('button').length).toBe(1);
-    expect(host!.querySelector('[data-web-shell-rail-settings]')).toBeNull();
-    const trigger = footer.querySelector('[data-web-shell-rail-more-trigger]')!;
-    expect(trigger.getAttribute('aria-current')).toBe('page');
-    expect(
-      trigger.querySelector('[data-testid="qwen-brand-mark"]'),
-    ).not.toBeNull();
-  });
+  it.each([true, false])(
+    'opens Settings directly without activating More (expanded: %s)',
+    (expanded) => {
+      const onSettingsClick = vi.fn();
+      mount({
+        expandedFooter: expanded ? {} : undefined,
+        settingsVisible: true,
+        settingsActive: true,
+        onSettingsClick,
+      });
+      const footer = host!.querySelector('[data-web-shell-rail-footer]')!;
+      const gear = host!.querySelector('[data-web-shell-settings-shortcut]')!;
+      expect(gear.getAttribute('aria-current')).toBe('page');
+      click(gear);
+      expect(onSettingsClick).toHaveBeenCalledTimes(1);
+      const trigger = footer.querySelector(
+        '[data-web-shell-rail-more-trigger]',
+      )!;
+      expect(trigger.hasAttribute('aria-current')).toBe(false);
+      if (expanded) return;
+      expect(
+        trigger.querySelector('[data-testid="qwen-brand-mark"]'),
+      ).not.toBeNull();
+    },
+  );
 
   it('moves overflowing entries into the More popover', () => {
     stubRailHeight(130);
