@@ -108,6 +108,24 @@ test('an unreadable docker info probe drains observe mode but not hard slots', a
   assert.equal(hard.deps.storage.blocked, undefined);
 });
 
+test('malformed Docker DriverStatus is treated as an unreadable probe', async (t) => {
+  const f = await fixture(t, 'hard');
+  f.config.minDiskBytes = 1_000_000;
+  const manager = createManager(f.config, {
+    ...f.deps,
+    async command(program, args, options) {
+      if (args[0] === 'info' && args[2]?.includes('DriverStatus'))
+        return ['/fixture', 'overlay2', {}].map(JSON.stringify).join('\n');
+      return f.deps.command(program, args, options);
+    },
+  });
+  const report = await manager.storageReport();
+  assert.equal(report.freeBytes, undefined);
+  assert.equal(report.quota, 'unknown');
+  assert.equal(report.risk, 'quota');
+  assert.equal(f.deps.storage.blocked, undefined);
+});
+
 test('known Docker reserve shortfall outranks an unavailable hard capability', async (t) => {
   const f = await fixture(t, 'hard');
   f.config.minDiskBytes = 1_000_000;
