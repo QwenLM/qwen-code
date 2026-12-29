@@ -33,13 +33,11 @@ import {
   type MessageProjectionDelta,
 } from '../utils/modelSwitchMessages';
 import {
+  enrichModelChangeLabels,
   parseModelChangeDividerData,
   parseReasoningEffortChangeDividerData,
 } from '../utils/timeline-dividers';
-import type {
-  DaemonModelInfo,
-  DaemonPendingTimelineChange,
-} from '../daemon/session/types';
+import type { DaemonPendingTimelineChange } from '../daemon/session/types';
 
 // Re-exported for existing callers. The projection itself lives in a leaf module
 // so the read-only transcript entry does not pull this file's daemon imports —
@@ -513,65 +511,6 @@ function hasConversationMessage(messages: readonly Message[]): boolean {
       message.role === 'user_shell' ||
       message.role === 'plan',
   );
-}
-
-function resolveModelLabelFromCatalog(
-  models: readonly DaemonModelInfo[],
-  modelId: string | undefined,
-): string | undefined {
-  if (!modelId) return undefined;
-  const exact = models.find((candidate) => candidate.id === modelId);
-  if (exact?.label) return exact.label;
-  const byBase = models.filter(
-    (candidate) => candidate.baseModelId === modelId && candidate.label,
-  );
-  if (byBase.length === 1) return byBase[0]!.label;
-  if (byBase.length > 1) {
-    const firstLabel = byBase[0]!.label;
-    if (byBase.every((candidate) => candidate.label === firstLabel)) {
-      return firstLabel;
-    }
-  }
-  return undefined;
-}
-
-function enrichModelChangeLabels(
-  messages: Message[],
-  models: readonly DaemonModelInfo[] | undefined,
-): Message[] {
-  if (!models || models.length === 0 || messages.length === 0) return messages;
-  let updated: Message[] | undefined;
-  for (let i = 0; i < messages.length; i += 1) {
-    const message = messages[i]!;
-    if (message.role !== 'system' || message.source !== 'model_change') {
-      continue;
-    }
-    const parsed = parseModelChangeDividerData(message.data);
-    if (!parsed) continue;
-    const resolvedLabel =
-      parsed.modelLabel ?? resolveModelLabelFromCatalog(models, parsed.modelId);
-    const resolvedPreviousLabel =
-      parsed.previousModelLabel ??
-      resolveModelLabelFromCatalog(models, parsed.previousModelId);
-    if (
-      resolvedLabel === parsed.modelLabel &&
-      resolvedPreviousLabel === parsed.previousModelLabel
-    ) {
-      continue;
-    }
-    updated ??= messages.slice();
-    updated[i] = {
-      ...message,
-      data: {
-        ...parsed,
-        ...(resolvedLabel ? { modelLabel: resolvedLabel } : {}),
-        ...(resolvedPreviousLabel
-          ? { previousModelLabel: resolvedPreviousLabel }
-          : {}),
-      },
-    };
-  }
-  return updated ?? messages;
 }
 
 function appendPendingTimelineDivider(

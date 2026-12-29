@@ -398,6 +398,7 @@ describe('mockDaemon route scoping and reinstall cleanup', () => {
     '/session/s-1/prompt',
     '/session/s-1/permission/perm-1',
     '/session/s-1/context',
+    '/session/s-1/context-usage',
     '/session/s-1/supported-commands',
     '/session/s-1/events',
     '/session/s-1/model',
@@ -501,6 +502,88 @@ describe('mockDaemon route scoping and reinstall cleanup', () => {
     expect(routes).toHaveLength(2);
     expect(unroute).toHaveBeenCalledTimes(1);
     expect(addInitScript).toHaveBeenCalledTimes(2);
+  });
+
+  it('answers GET /session/:id/context-usage with a valid JSON payload by default', async () => {
+    let handler:
+      | ((route: {
+          request: () => {
+            url: () => string;
+            method: () => string;
+            headers: () => Record<string, string>;
+            postData: () => string | null;
+          };
+          fulfill: (response: {
+            status?: number;
+            contentType?: string;
+            body?: string;
+          }) => Promise<void>;
+          fallback: () => Promise<void>;
+        }) => Promise<void>)
+      | undefined;
+    const page = {
+      on: vi.fn(),
+      addInitScript: vi.fn(async () => {}),
+      route: vi.fn(async (_url: unknown, fn: typeof handler) => {
+        handler = fn;
+      }),
+      unroute: vi.fn(async () => {}),
+      mainFrame: vi.fn(),
+    } as unknown as Page;
+
+    const scenario = createWebShellDaemonScenario();
+    await installMockDaemon(page, scenario, { baseURL: origin });
+    expect(handler).toBeTypeOf('function');
+
+    const fulfilled: Array<{
+      status?: number;
+      contentType?: string;
+      body?: string;
+    }> = [];
+    const fallback = vi.fn(async () => {});
+    await handler!({
+      request: () => ({
+        url: () =>
+          `${origin}/session/${scenario.sessionId}/context-usage?detail=true`,
+        method: () => 'GET',
+        headers: () => ({}),
+        postData: () => null,
+      }),
+      fulfill: async (response) => {
+        fulfilled.push(response);
+      },
+      fallback,
+    });
+
+    expect(fallback).not.toHaveBeenCalled();
+    expect(fulfilled).toHaveLength(1);
+    expect(fulfilled[0]?.status).toBe(200);
+    expect(JSON.parse(fulfilled[0]!.body!)).toEqual({
+      v: 1,
+      sessionId: scenario.sessionId,
+      workspaceCwd: scenario.workspaceCwd,
+      formattedText: '',
+      usage: {
+        modelName: 'Qwen Test',
+        totalTokens: 0,
+        contextWindowSize: 32_768,
+        breakdown: {
+          systemPrompt: 0,
+          builtinTools: 0,
+          mcpTools: 0,
+          memoryFiles: 0,
+          skills: 0,
+          messages: 0,
+          freeSpace: 32_768,
+          autocompactBuffer: 0,
+        },
+        builtinTools: [],
+        mcpTools: [],
+        memoryFiles: [],
+        skills: [],
+        showDetails: true,
+      },
+    });
   });
 });
 
