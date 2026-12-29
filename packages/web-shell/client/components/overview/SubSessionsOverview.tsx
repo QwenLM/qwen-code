@@ -88,10 +88,7 @@ import {
   type SubSessionTaskUnknownReason,
 } from './sub-sessions-overview-model';
 import { useSubSessionParentTasks } from './use-sub-session-parent-tasks';
-import {
-  sendFollowUpBatch,
-  type BatchResultItem,
-} from './sub-session-follow-up-batch';
+import { sendFollowUpBatch } from './sub-session-follow-up-batch';
 import styles from './SubSessionsOverview.module.css';
 
 export interface SubSessionOpenTarget {
@@ -119,6 +116,15 @@ export interface SubSessionsOverviewProps {
   onRefreshWorkspace?: (workspaceCwd: string) => void;
   refreshVersion?: number;
 }
+
+interface BatchResultItem {
+  key: string;
+  label: string;
+  status: 'queued' | 'sending' | 'success' | 'failure' | 'unknown' | 'unsent';
+  error?: string;
+}
+
+export type { BatchResultItem };
 
 interface BatchResult {
   action: 'followUp' | 'stop';

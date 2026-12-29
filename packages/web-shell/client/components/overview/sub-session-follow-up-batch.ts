@@ -8,13 +8,7 @@ import {
   DaemonHttpError,
   type SendToSubSessionRequest,
 } from '@qwen-code/sdk/daemon';
-
-export interface BatchResultItem {
-  key: string;
-  label: string;
-  status: 'queued' | 'sending' | 'success' | 'failure' | 'unknown' | 'unsent';
-  error?: string;
-}
+import type { BatchResultItem } from './SubSessionsOverview';
 
 export async function sendFollowUpBatch(
   targets: readonly {
