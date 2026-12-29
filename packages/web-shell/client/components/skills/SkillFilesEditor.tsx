@@ -34,6 +34,7 @@ import type {
   DaemonWorkspaceSkillStatus,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { usePreserveImeEscape } from '../../hooks/usePreserveImeEscape';
 import { extractErrorDetail } from '../../utils/errorDetail';
 import { Alert, AlertDescription } from '../ui/alert';
 import {
@@ -238,6 +239,8 @@ export function SkillFilesEditor({
   useLayoutEffect(() => {
     onBusyChange?.(isBusy);
   }, [isBusy, onBusyChange]);
+
+  usePreserveImeEscape(creatingFile);
 
   useEffect(() => {
     return () => {
@@ -787,6 +790,12 @@ export function SkillFilesEditor({
                         setNewFileError(null);
                       }}
                       onKeyDown={(event) => {
+                        if (
+                          event.nativeEvent.isComposing ||
+                          event.keyCode === 229
+                        ) {
+                          return;
+                        }
                         if (addingFile) return;
                         if (event.key === 'Enter') {
                           event.preventDefault();

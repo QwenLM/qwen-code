@@ -451,6 +451,7 @@ export function SkillsManagerPage({
     setListNotice(null);
     setInstallWarning(null);
     const result = await create(request);
+    if (!archiveScope.active) return result;
     const createdLevel = result.scope === 'workspace' ? 'project' : 'user';
     pendingCreatedSkillRef.current = {
       name: result.skillName,
@@ -458,6 +459,7 @@ export function SkillsManagerPage({
     };
     setListNotice(t('skills.create.succeeded', { name: result.skillName }));
     const refreshed = await reloadConfig().catch(() => undefined);
+    if (!archiveScope.active) return result;
     if (refreshed) {
       if (
         refreshed.skills.some(
@@ -487,6 +489,7 @@ export function SkillsManagerPage({
       selectedSkill.name,
       skillSourceInfo.scope,
     );
+    if (!archiveScope.active) return result;
     setSkillSourceInfo((prev) =>
       prev ? { ...prev, source: result.source } : prev,
     );

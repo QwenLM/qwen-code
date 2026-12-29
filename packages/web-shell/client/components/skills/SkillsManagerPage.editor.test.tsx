@@ -8,7 +8,11 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonWorkspaceSkillStatus } from '@qwen-code/web-shell/daemon-react-sdk';
-import type { DaemonCapabilities } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonCapabilities,
+  DaemonSkillMutationResult,
+  DaemonSkillSourceRefreshResult,
+} from '@qwen-code/sdk/daemon';
 import {
   runNavigationWithGuard,
   runNavigationWithGuardAsync,
@@ -94,6 +98,27 @@ function findButton(label: string, scope: ParentNode = document.body) {
     (button) => button.textContent?.trim() === label,
   );
 }
+async function submitCreateDialog(
+  name: string,
+  description: string,
+): Promise<void> {
+  await act(async () => findButton('New skill', container)!.click());
+  await act(async () => {
+    setInputValue(
+      document.body.querySelector<HTMLInputElement>(
+        'input[placeholder="e.g. code-review"]',
+      )!,
+      name,
+    );
+    setInputValue(
+      document.body.querySelector<HTMLInputElement>(
+        'input[placeholder="What this skill helps the agent do"]',
+      )!,
+      description,
+    );
+  });
+  await act(async () => findButton('Create skill')!.click());
+}
 async function flush(): Promise<void> {
   await act(async () => {
     await Promise.resolve();
@@ -153,6 +178,35 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
 });
+const editorTextarea = () =>
+  container.querySelector<HTMLTextAreaElement>(
+    '[data-testid="skill-file-editor-textarea"]',
+  );
+const mockSkillFiles = (source?: Record<string, unknown>) => {
+  skillsState.current.listFiles.mockResolvedValue({
+    skillName: 'gh-skill',
+    level: 'project',
+    scope: 'workspace',
+    writable: true,
+    files: [{ path: 'SKILL.md', size: 30 }],
+    ...(source ? { source } : {}),
+  });
+  skillsState.current.readFile.mockResolvedValue({
+    skillName: 'gh-skill',
+    path: 'SKILL.md',
+    content: '---\nname: gh-skill\ndescription: From GitHub\n---\n',
+    size: 40,
+    writable: true,
+  });
+};
+const renderAndOpenSkill = async () => {
+  await renderPage();
+  await act(async () => {
+    container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
+  });
+  await flush();
+  return editorTextarea()!;
+};
 describe('SkillsManagerPage inline editor, create, and refresh integration', () => {
   it('shows Refresh from source only for skills with GitHub metadata and guards unsaved leave', async () => {
     skillsState.current.listFiles.mockImplementation(async (name: string) => ({
@@ -172,7 +226,6 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     });
     await renderPage();
     expect(findButton('New skill', container)).toBeDefined();
-    // Open local-skill -> no Refresh from source button
     await act(async () => {
       container
         .querySelector<HTMLElement>('[aria-label="local-skill"]')!
@@ -180,29 +233,21 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     });
     await flush();
     expect(findButton('Refresh from source', container)).toBeUndefined();
-    // Return to list cleanly and open gh-skill -> Refresh from source shown
     await act(async () => findButton('Skills', container)!.click());
     await act(async () => {
       container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
     });
     await flush();
     expect(findButton('Refresh from source', container)).toBeDefined();
-    // Dirty editor blocks navigating back until confirmed
-    const editor = container.querySelector<HTMLTextAreaElement>(
-      '[data-testid="skill-file-editor-textarea"]',
-    )!;
+    const editor = editorTextarea()!;
     await act(async () => {
       setInputValue(editor, `${editor.value}\nunsaved change`);
     });
     await act(async () => findButton('Skills', container)!.click());
     expect(document.body.textContent).toContain('Discard unsaved changes?');
-    expect(
-      container.querySelector('[data-testid="skill-file-editor-textarea"]'),
-    ).not.toBeNull();
+    expect(editorTextarea()).not.toBeNull();
     await act(async () => findButton('Discard changes')!.click());
-    expect(
-      container.querySelector('[data-testid="skill-file-editor-textarea"]'),
-    ).toBeNull();
+    expect(editorTextarea()).toBeNull();
   });
   it('does not open a shadowing higher-priority skill after creating a global duplicate', async () => {
     skillsState.current.create.mockResolvedValue({
@@ -211,29 +256,12 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       installedPath: '/home/demo/.qwen/skills/gh-skill/SKILL.md',
     });
     await renderPage();
-    await act(async () => findButton('New skill', container)!.click());
-    await act(async () => {
-      setInputValue(
-        document.body.querySelector<HTMLInputElement>(
-          'input[placeholder="e.g. code-review"]',
-        )!,
-        'gh-skill',
-      );
-      setInputValue(
-        document.body.querySelector<HTMLInputElement>(
-          'input[placeholder="What this skill helps the agent do"]',
-        )!,
-        'Shadowed global copy',
-      );
-    });
-    await act(async () => findButton('Create skill')!.click());
+    await submitCreateDialog('gh-skill', 'Shadowed global copy');
     await flush();
     expect(document.body.textContent).toContain(
       'hidden by a higher-priority skill',
     );
-    expect(
-      container.querySelector('[data-testid="skill-file-editor-textarea"]'),
-    ).toBeNull();
+    expect(editorTextarea()).toBeNull();
   });
   it('hides create and inline editor surfaces when daemon lacks workspace_skill_files', async () => {
     workspaceState.current.capabilities.features = ['workspace_skill_manage'];
@@ -243,35 +271,18 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
     });
     expect(skillsState.current.listFiles).not.toHaveBeenCalled();
-    expect(
-      container.querySelector('[data-testid="skill-file-editor-textarea"]'),
-    ).toBeNull();
+    expect(editorTextarea()).toBeNull();
     expect(findButton('New file', container)).toBeUndefined();
   });
   it('guards dirty edits before Run and hides the editor in an untrusted workspace', async () => {
-    skillsState.current.listFiles.mockImplementation(async (name: string) => ({
-      skillName: name,
-      level: 'project',
-      scope: 'workspace',
-      writable: true,
-      files: [{ path: 'SKILL.md', size: 30 }],
-    }));
-    skillsState.current.readFile.mockResolvedValue({
-      skillName: 'gh-skill',
-      path: 'SKILL.md',
-      content: '---\nname: gh-skill\ndescription: From GitHub\n---\n',
-      size: 40,
-      writable: true,
-    });
+    mockSkillFiles();
     const onUseSkill = vi.fn();
     await renderPage(onUseSkill);
     await act(async () => {
       container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
     });
     await flush();
-    const editor = container.querySelector<HTMLTextAreaElement>(
-      '[data-testid="skill-file-editor-textarea"]',
-    )!;
+    const editor = editorTextarea()!;
     await act(async () => {
       setInputValue(editor, `${editor.value}\nunsaved change`);
     });
@@ -295,34 +306,12 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
     });
     await flush();
-    expect(
-      container.querySelector('[data-testid="skill-file-editor-textarea"]'),
-    ).toBeNull();
+    expect(editorTextarea()).toBeNull();
     expect(skillsState.current.listFiles).toHaveBeenCalledTimes(1);
   });
   it('guards app-level navigation while the editor is dirty', async () => {
-    skillsState.current.listFiles.mockResolvedValue({
-      skillName: 'gh-skill',
-      level: 'project',
-      scope: 'workspace',
-      writable: true,
-      files: [{ path: 'SKILL.md', size: 30 }],
-    });
-    skillsState.current.readFile.mockResolvedValue({
-      skillName: 'gh-skill',
-      path: 'SKILL.md',
-      content: '---\nname: gh-skill\ndescription: From GitHub\n---\n',
-      size: 40,
-      writable: true,
-    });
-    await renderPage();
-    await act(async () => {
-      container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
-    });
-    await flush();
-    const editor = container.querySelector<HTMLTextAreaElement>(
-      '[data-testid="skill-file-editor-textarea"]',
-    )!;
+    mockSkillFiles();
+    const editor = await renderAndOpenSkill();
     await act(async () => {
       setInputValue(editor, `${editor.value}\nunsaved sidebar navigation`);
     });
@@ -333,33 +322,6 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     await act(async () => findButton('Discard changes')!.click());
     expect(proceed).toHaveBeenCalledTimes(1);
   });
-  const mockSkillFiles = (source?: Record<string, unknown>) => {
-    skillsState.current.listFiles.mockResolvedValue({
-      skillName: 'gh-skill',
-      level: 'project',
-      scope: 'workspace',
-      writable: true,
-      files: [{ path: 'SKILL.md', size: 30 }],
-      ...(source ? { source } : {}),
-    });
-    skillsState.current.readFile.mockResolvedValue({
-      skillName: 'gh-skill',
-      path: 'SKILL.md',
-      content: '---\nname: gh-skill\ndescription: From GitHub\n---\n',
-      size: 40,
-      writable: true,
-    });
-  };
-  const renderAndOpenSkill = async () => {
-    await renderPage();
-    await act(async () => {
-      container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
-    });
-    await flush();
-    return container.querySelector<HTMLTextAreaElement>(
-      '[data-testid="skill-file-editor-textarea"]',
-    )!;
-  };
   it('cancels a pending async guarded action when the user keeps editing', async () => {
     mockSkillFiles();
     const editor = await renderAndOpenSkill();
@@ -462,9 +424,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
     });
     await flush();
-    const reopened = container.querySelector<HTMLTextAreaElement>(
-      '[data-testid="skill-file-editor-textarea"]',
-    )!;
+    const reopened = editorTextarea()!;
     await act(async () => {
       setInputValue(reopened, `${reopened.value}\nunsaved again`);
     });
@@ -531,9 +491,67 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     expect(skillsState.current.readFile).toHaveBeenCalledTimes(2);
     await act(async () => findButton('Done')!.click());
     await flush();
-    const reloaded = container.querySelector<HTMLTextAreaElement>(
-      '[data-testid="skill-file-editor-textarea"]',
-    )!;
-    expect(reloaded.value).toBe(updated);
+    expect(editorTextarea()!.value).toBe(updated);
+  });
+  it('ignores a create response that resolves after a workspace switch', async () => {
+    mockSkillFiles();
+    let resolveCreate!: (value: DaemonSkillMutationResult) => void;
+    skillsState.current.create.mockReturnValue(
+      new Promise<DaemonSkillMutationResult>((resolve) => {
+        resolveCreate = resolve;
+      }),
+    );
+    await renderPage();
+    await submitCreateDialog('gh-skill', 'Stale create');
+    workspaceState.current.client = { switched: true };
+    await renderPage();
+    skillsState.current.reloadConfig.mockClear();
+    await act(async () => {
+      resolveCreate({
+        skillName: 'gh-skill',
+        scope: 'workspace',
+        installedPath: '/workspace/other/.qwen/skills/gh-skill/SKILL.md',
+      });
+    });
+    await flush();
+    expect(skillsState.current.reloadConfig).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain('created.');
+    expect(findButton('New skill', container)).toBeDefined();
+    expect(editorTextarea()).toBeNull();
+    expect(skillsState.current.listFiles).not.toHaveBeenCalled();
+  });
+  it('ignores a refresh response that resolves after a workspace switch', async () => {
+    mockSkillFiles(githubSource);
+    let resolveRefresh!: (value: DaemonSkillSourceRefreshResult) => void;
+    skillsState.current.refreshFromSource.mockReturnValue(
+      new Promise<DaemonSkillSourceRefreshResult>((resolve) => {
+        resolveRefresh = resolve;
+      }),
+    );
+    await renderAndOpenSkill();
+    await act(async () =>
+      findButton('Refresh from source', container)!.click(),
+    );
+    await act(async () => findButton('Refresh now')!.click());
+    workspaceState.current.client = { switched: true };
+    await renderPage();
+    skillsState.current.reloadConfig.mockClear();
+    skillsState.current.listFiles.mockClear();
+    await act(async () => {
+      resolveRefresh({
+        skillName: 'gh-skill',
+        scope: 'workspace',
+        source: githubSource,
+        changes: {
+          added: [],
+          updated: ['SKILL.md'],
+          removed: [],
+          unchanged: 0,
+        },
+      });
+    });
+    await flush();
+    expect(skillsState.current.reloadConfig).not.toHaveBeenCalled();
+    expect(skillsState.current.listFiles).not.toHaveBeenCalled();
   });
 });

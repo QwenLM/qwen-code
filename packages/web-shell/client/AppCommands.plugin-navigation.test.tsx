@@ -32,6 +32,13 @@ const setAutofixCapabilities = () => {
     ],
   };
 };
+const installGuard = () => {
+  const guarded: Array<() => void> = [];
+  const unregister = registerUnsavedNavigationGuard((proceed) => {
+    guarded.push(proceed);
+  });
+  return { guarded, unregister };
+};
 describe('App Plugins sidebar navigation', () => {
   it('restarts the Plugins manager when the sidebar Plugins entry is clicked again', async () => {
     const { container } = renderApp();
@@ -44,10 +51,7 @@ describe('App Plugins sidebar navigation', () => {
     expect(testState.latestPluginManagerProps?.navigationRequest).toBe(2);
   });
   it('defers Plugins navigation reset until an unsaved navigation guard confirms', async () => {
-    const guarded: Array<() => void> = [];
-    const unregister = registerUnsavedNavigationGuard((proceed) => {
-      guarded.push(proceed);
-    });
+    const { guarded, unregister } = installGuard();
     try {
       const { container } = renderApp();
       await flush();
@@ -71,19 +75,10 @@ describe('App Plugins sidebar navigation', () => {
   it('guards Escape and sidebar Home exits while an unsaved guard is active', async () => {
     const { container } = renderApp();
     await flush();
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>('[data-testid="open-plugins"]')
-        ?.click();
-      await Promise.resolve();
-    });
-    await flush();
+    await clickPlugins(container);
     const panel = () => container.querySelector('[data-testid="inline-panel"]');
     expect(panel()).not.toBeNull();
-    const guarded: Array<() => void> = [];
-    const unregister = registerUnsavedNavigationGuard((proceed) => {
-      guarded.push(proceed);
-    });
+    const { guarded, unregister } = installGuard();
     try {
       await act(async () => {
         document.dispatchEvent(
@@ -137,10 +132,7 @@ describe('App Plugins sidebar navigation', () => {
         watch: { task: 'feedc0ffee12' },
       },
     };
-    const guarded: Array<() => void> = [];
-    const unregister = registerUnsavedNavigationGuard((proceed) => {
-      guarded.push(proceed);
-    });
+    const { guarded, unregister } = installGuard();
     try {
       const pending = openWatch!(entry).then(
         () => 'done',
