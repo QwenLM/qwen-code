@@ -1515,6 +1515,147 @@ describe('McpTransportPool', () => {
       expect(drainResolved).toBe(true);
       expect(settling.size).toBe(0);
     });
+
+    it('awaits a second silent-drop teardown added to settling while drainAll is waiting on an earlier teardown', async () => {
+      const gateA = deferred();
+      const gateB = deferred();
+      const mockA = mockMcpSuccess();
+      const mockB = mockMcpSuccess();
+      vi.mocked(ClientLib.Client)
+        .mockReturnValueOnce(mockA as unknown as ClientLib.Client)
+        .mockReturnValueOnce(mockB as unknown as ClientLib.Client);
+      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport')
+        .mockReturnValueOnce({
+          close: vi.fn().mockImplementation(() => gateA.promise),
+        } as unknown as SdkClientStdioLib.StdioClientTransport)
+        .mockReturnValueOnce({
+          close: vi.fn().mockImplementation(() => gateB.promise),
+        } as unknown as SdkClientStdioLib.StdioClientTransport);
+
+      const pool = mkPool();
+      await acquire(pool, 'srvA', argCfg('-a'), 's1');
+      await acquire(pool, 'srvB', argCfg('-b'), 's1');
+
+      sdkOnError(mockA, new Error('EPIPE A'));
+
+      let drainResolved = false;
+      const draining = pool.drainAll({ timeoutMs: 5000 }).then((res) => {
+        drainResolved = true;
+        return res;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(drainResolved).toBe(false);
+
+      // Entry B silently drops while drainAll is waiting on entry A's teardown.
+      sdkOnError(mockB, new Error('EPIPE B'));
+
+      gateA.resolve();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      expect(drainResolved).toBe(false);
+
+      gateB.resolve();
+      await draining;
+      const { settling } = pool as unknown as {
+        settling: Set<Promise<unknown>>;
+      };
+      expect(drainResolved).toBe(true);
+      expect(settling.size).toBe(0);
+    });
+
+    it('tracks silent-drop teardown on unpooled entries in pool settling and awaits it in drainAll', async () => {
+      const gate = deferred();
+      const mocked = mockMcpSuccess();
+      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport').mockReturnValue({
+        close: vi.fn().mockImplementation(() => gate.promise),
+      } as unknown as SdkClientStdioLib.StdioClientTransport);
+
+      const pool = mkPool({ pooledTransports: pooled() });
+      await acquire(pool, 'srv', new MCPServerConfig('node'), 's1');
+      sdkOnError(mocked, new Error('EPIPE unpooled'));
+
+      const { settling } = pool as unknown as {
+        settling: Set<Promise<unknown>>;
+      };
+      expect(settling.size).toBeGreaterThan(0);
+
+      let drainResolved = false;
+      const draining = pool.drainAll({ timeoutMs: 5000 }).then((res) => {
+        drainResolved = true;
+        return res;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(drainResolved).toBe(false);
+
+      gate.resolve();
+      await draining;
+      expect(drainResolved).toBe(true);
+      expect(settling.size).toBe(0);
+    });
+
+    it('coalesces concurrent forceShutdown calls onto the in-flight shutdown promise', async () => {
+      const gate = deferred();
+      const closeSpy = vi.fn().mockImplementation(() => gate.promise);
+      mockMcpSuccess();
+      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport').mockReturnValue({
+        close: closeSpy,
+      } as unknown as SdkClientStdioLib.StdioClientTransport);
+
+      const pool = mkPool();
+      const cfg = new MCPServerConfig('node');
+      await acquire(pool, 'srv', cfg, 's1');
+      const entry = entryOf(pool, cfg);
+
+      const first = entry.forceShutdown('manual');
+      let secondResolved = false;
+      const second = entry.forceShutdown('manual').then(() => {
+        secondResolved = true;
+      });
+
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      expect(secondResolved).toBe(false);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+
+      gate.resolve();
+      await Promise.all([first, second]);
+      expect(secondResolved).toBe(true);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+
+      // Post-completion calls resolve immediately without closing again.
+      await entry.forceShutdown('manual');
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('joins an in-flight silent-drop sweep when forceShutdown is called on the failed entry', async () => {
+      const gate = deferred();
+      const closeSpy = vi.fn().mockImplementation(() => gate.promise);
+      const mocked = mockMcpSuccess();
+      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport').mockReturnValue({
+        close: closeSpy,
+      } as unknown as SdkClientStdioLib.StdioClientTransport);
+
+      const pool = mkPool();
+      const cfg = new MCPServerConfig('node');
+      await acquire(pool, 'srv', cfg, 's1');
+      const entry = entryOf(pool, cfg);
+
+      sdkOnError(mocked, new Error('EPIPE silent drop'));
+
+      let shutdownResolved = false;
+      const shutdown = entry.forceShutdown('manual').then(() => {
+        shutdownResolved = true;
+      });
+
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      expect(shutdownResolved).toBe(false);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+
+      gate.resolve();
+      await shutdown;
+      expect(shutdownResolved).toBe(true);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('workspace budget integration (F2 commit 6)', () => {

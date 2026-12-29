@@ -877,8 +877,9 @@ export class PoolEntry {
    * commit 3's `pid-descendants` integration in
    * `McpTransportPool.shutdownEntry`).
    *
-   * Idempotent: repeated calls no-op once state === `closed` or
-   * `failed`.
+   * Idempotent: a call made while shutdown is already in flight returns
+   * that same promise and resolves when teardown completes; a call after
+   * shutdown has completed resolves immediately.
    */
   async forceShutdown(
     reason: 'drain_timer' | 'max_idle' | 'manual',

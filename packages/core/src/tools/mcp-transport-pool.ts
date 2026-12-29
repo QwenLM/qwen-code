@@ -738,28 +738,37 @@ export class McpTransportPool {
     for (const waits of [...this.sessionWaits.values()]) {
       for (const wait of [...waits]) wait.abort();
     }
-    if (this.settling.size > 0) {
+    while (this.settling.size > 0) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        debugLogger.warn(
+          `drainAll: ${this.settling.size} connection attempt(s) or ` +
+            `close(s) still running after ${timeoutMs}ms. ` +
+            `Proceeding with drain.`,
+        );
+        break;
+      }
       const spawnWait = Promise.allSettled([...this.settling]);
+      let timedOut = false;
       let inflightTimer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
         spawnWait.then(() => {
           if (inflightTimer) clearTimeout(inflightTimer);
         }),
         new Promise<void>((resolve) => {
-          inflightTimer = setTimeout(
-            () => {
-              debugLogger.warn(
-                `drainAll: ${this.settling.size} connection attempt(s) or ` +
-                  `close(s) still running after ${timeoutMs}ms. ` +
-                  `Proceeding with drain.`,
-              );
-              resolve();
-            },
-            Math.max(0, deadline - Date.now()),
-          );
+          inflightTimer = setTimeout(() => {
+            timedOut = true;
+            debugLogger.warn(
+              `drainAll: ${this.settling.size} connection attempt(s) or ` +
+                `close(s) still running after ${timeoutMs}ms. ` +
+                `Proceeding with drain.`,
+            );
+            resolve();
+          }, remainingMs);
           inflightTimer.unref?.();
         }),
       ]);
+      if (timedOut) break;
     }
     // Snapshot AFTER spawnInFlight settles (or timed out) so any
     // entry that just got `entries.set` from a completing spawn is
