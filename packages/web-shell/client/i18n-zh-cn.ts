@@ -5342,6 +5342,7 @@ export const ZH: Messages = {
   'tool.viewCurrentFile': '查看当前文件',
   'tool.collapseHint': '收起',
   'tool.status.failed': '执行失败',
+  'tool.skill.query': '查询技能',
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': (v) => `调用了 ${v?.count ?? 0} 个工具`,
   'toolGroup.summary.ranAgents': (v) =>
