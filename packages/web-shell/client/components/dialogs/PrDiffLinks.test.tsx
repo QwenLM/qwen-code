@@ -418,6 +418,80 @@ describe('PR layer diff', () => {
     expect(detail(sessions, selected)?.querySelectorAll('a')).toHaveLength(1);
   });
 
+  it('rejects malformed deeper dependency refs without throwing', () => {
+    const first = {
+      ...lower,
+      number: 1,
+      url: `${repo}/pull/1`,
+      headRefName: 'h1',
+      baseRefName: 'main',
+      dependsOnPrs: [{} as never],
+    };
+    const second = {
+      ...first,
+      number: 2,
+      url: `${repo}/pull/2`,
+      headRefName: 'h2',
+      dependsOnPrs: [{ number: 1, url: `${repo}/pull/1` }],
+    };
+    const third = {
+      ...first,
+      number: 3,
+      url: `${repo}/pull/3`,
+      headRefName: 'h3',
+      dependsOnPrs: [{ number: 2, url: `${repo}/pull/2` }],
+    };
+    const sessions: DaemonSessionSummary[] = [
+      { sessionId: 's', workspaceCwd: '/repo', prs: [first, second, third] },
+    ];
+    const selected = {
+      ...pr,
+      number: 3,
+      url: `${repo}/pull/3`,
+      headRefName: 'h3',
+      baseRefName: 'main',
+    };
+    expect(detail(sessions, selected)?.querySelectorAll('a')).toHaveLength(1);
+  });
+
+  it('canonicalizes legacy refs while walking exact dependency cycles', () => {
+    const first = {
+      ...lower,
+      number: 1,
+      url: `${repo}/pull/1`,
+      headRefName: 'h1',
+      baseRefName: 'main',
+      dependsOnPrs: [
+        { number: 2, url: 'http://git.example.org:8443/o/r/pull/2' },
+      ],
+    };
+    const second = {
+      ...first,
+      number: 2,
+      url: `${repo}/pull/2`,
+      headRefName: 'h2',
+      dependsOnPrs: [{ number: 1, url: `${repo}/pull/1` }],
+    };
+    const third = {
+      ...first,
+      number: 3,
+      url: `${repo}/pull/3`,
+      headRefName: 'h3',
+      dependsOnPrs: [{ number: 2, url: `${repo}/pull/2` }],
+    };
+    const sessions: DaemonSessionSummary[] = [
+      { sessionId: 's', workspaceCwd: '/repo', prs: [first, second, third] },
+    ];
+    const selected = {
+      ...pr,
+      number: 3,
+      url: `${repo}/pull/3`,
+      headRefName: 'h3',
+      baseRefName: 'main',
+    };
+    expect(detail(sessions, selected)?.querySelectorAll('a')).toHaveLength(1);
+  });
+
   it('rejects a longer dependency cycle in the exact graph', () => {
     const ring = [1, 2, 3].map((number) => ({
       ...lower,

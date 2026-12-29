@@ -141,8 +141,13 @@ function resolveLayer(
       visiting.add(current);
       for (const binding of bindings) {
         if (binding.key !== current) continue;
-        const next = binding.bound.dependsOnPrs?.[0]?.url.toLowerCase();
-        if (next && hasCycle(next)) return true;
+        const refs = binding.bound.dependsOnPrs;
+        if (refs === undefined) continue;
+        if (!Array.isArray(refs) || refs.length !== 1) return true;
+        const nextRef = refs[0];
+        if (!nextRef || typeof nextRef !== 'object') return true;
+        const next = bindingIdentity(nextRef);
+        if (!next || hasCycle(next.url)) return true;
       }
       visiting.delete(current);
       visited.add(current);

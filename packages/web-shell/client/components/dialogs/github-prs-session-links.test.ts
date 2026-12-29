@@ -128,6 +128,40 @@ describe('github-prs-session-links', () => {
     ]);
   });
 
+  it('matches legacy binding URL spellings in session links and activity indexes', () => {
+    for (const url of [
+      `${prUrl(60)}/files`,
+      `${prUrl(60)}.diff`,
+      'http://github.com/o/r/pull/60',
+    ]) {
+      const sessions = [
+        {
+          sessionId: 's',
+          workspaceCwd: '/repo',
+          displayName: 'Legacy session',
+          prs: [
+            {
+              number: 60,
+              url,
+              state: 'open' as const,
+              activity: {
+                observedAt: '2026-12-29T00:00:00.000Z',
+                mergeable: 'conflicting' as const,
+              },
+            },
+          ],
+        },
+      ];
+      const links = indexPrLinksFromSessions(sessions);
+      expect(findLinkedSessionsForPr(links, prUrl(60))).toEqual([
+        { sessionId: 's', label: 'Legacy session' },
+      ]);
+      expect(
+        indexPrActivitiesFromSessions(sessions).get(prUrl(60))?.mergeable,
+      ).toBe('conflicting');
+    }
+  });
+
   it('indexes and merges PR activity maps by newest observedAt timestamp', () => {
     const activity = (observedAt: string, status: 'running' | 'failed') => ({
       observedAt,

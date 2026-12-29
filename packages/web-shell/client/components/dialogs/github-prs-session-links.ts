@@ -9,7 +9,7 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import { canonicalSessionPrUrl } from '../../utils/pr-command';
+import { canonicalSessionPrBindingUrl } from '../../utils/pr-command';
 import {
   mergeSameHeadPrActivity,
   type MergeablePrActivity,
@@ -53,7 +53,7 @@ export function indexPrSessionLinks(
   const map = new Map<string, LinkedPrSession[]>();
   for (const link of links) {
     if (!link.url || !link.sessionId) continue;
-    const key = canonicalSessionPrUrl(link.url);
+    const key = canonicalSessionPrBindingUrl(link.url);
     if (!key) continue;
     appendUniqueSession(map, key, {
       sessionId: link.sessionId,
@@ -74,7 +74,7 @@ export function indexPrLinksFromSessions(
     if (!session.prs?.length) continue;
     for (const bound of session.prs) {
       if (!bound.url) continue;
-      const key = canonicalSessionPrUrl(bound.url);
+      const key = canonicalSessionPrBindingUrl(bound.url);
       if (!key) continue;
       appendUniqueSession(map, key, {
         sessionId: session.sessionId,
@@ -112,7 +112,7 @@ export function indexPrActivitiesFromLinks(
   const map = new Map<string, DaemonSessionPrActivity>();
   for (const link of links) {
     if (!link.url || !link.activity) continue;
-    const key = canonicalSessionPrUrl(link.url);
+    const key = canonicalSessionPrBindingUrl(link.url);
     if (!key) continue;
     map.set(key, pickNewerActivity(map.get(key), link.activity));
   }
@@ -127,7 +127,7 @@ export function indexPrActivitiesFromSessions(
     if (!session.prs?.length) continue;
     for (const bound of session.prs) {
       if (!bound.url || !bound.activity) continue;
-      const key = canonicalSessionPrUrl(bound.url);
+      const key = canonicalSessionPrBindingUrl(bound.url);
       if (!key) continue;
       map.set(key, pickNewerActivity(map.get(key), bound.activity));
     }
@@ -152,6 +152,6 @@ export function findLinkedSessionsForPr(
   prUrl: string,
 ): readonly LinkedPrSession[] {
   if (!prUrl || linksByPrUrl.size === 0) return [];
-  const key = canonicalSessionPrUrl(prUrl);
+  const key = canonicalSessionPrBindingUrl(prUrl);
   return key ? (linksByPrUrl.get(key) ?? []) : [];
 }

@@ -10,7 +10,7 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
-import { canonicalSessionPrUrl } from '../../utils/pr-command';
+import { canonicalSessionPrBindingUrl } from '../../utils/pr-command';
 import {
   appendUniqueSession,
   indexPrActivitiesFromLinks,
@@ -146,7 +146,7 @@ export function useWorkspacePrSessionLinks(
   }, [client, listPrLinks, workspaceCwd, refreshNonce]);
 
   const recordBoundSession = useCallback((prUrl: string, sessionId: string) => {
-    const key = canonicalSessionPrUrl(prUrl);
+    const key = canonicalSessionPrBindingUrl(prUrl);
     if (!key) return;
     if (
       !optimisticBoundSessionsRef.current.entries.some(
