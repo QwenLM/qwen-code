@@ -23,6 +23,19 @@ const MAX_SLOTS = 64;
 const sleep = (ms) =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 
+function quotaRefused(error) {
+  // Image pulls can fail during create. A repository path containing
+  // "storage-opt" is not a diagnostic about the daemon's quota support.
+  const message = (error.stderr || error.message || '').trim();
+  return (
+    /^unsupported size$/i.test(message) ||
+    /(?:^|[\s'"])--storage-opt\b/i.test(message) ||
+    /(?:^|[\s'"])(?:storage[- ]?opt(?:ion)?s?|prjquota|pquota|project quota)(?=$|[\s'"])/i.test(
+      message,
+    )
+  );
+}
+
 function githubResponse(output) {
   const head = /^HTTP\/[\d.]+ (\d{3})[^\n]*\n((?:[^\r\n]+\r?\n)*)\r?\n/.exec(
     output,
@@ -549,16 +562,24 @@ export function createManager(config, dependencies = {}) {
       sample.bytes = metric(size);
       if (sample.bytes >= config.storage?.bytes) trip('budget');
       if (typeof upper !== 'string' || !isAbsolute(upper)) return;
-      for (
-        let attempt = 0;
-        attempt < (config.storage?.inodes ? 2 : 1);
-        attempt++
-      ) {
+      let attempts = config.storage?.inodes ? 2 : 1;
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        if (attempt) await delay(250 * attempt, undefined, { signal });
         const output = await run('du', ['--inodes', '-sx', '--', upper], {
           timeout: 3000,
           signal,
           env: { PATH: process.env.PATH },
-        }).catch(() => '');
+        }).catch((error) => {
+          // A disappearing child merits one more scan, never a partial count.
+          if (
+            attempt === 1 &&
+            error.exitCode === 1 &&
+            error.stderr?.includes(`${upper}/`) &&
+            error.stderr.includes('No such file or directory')
+          )
+            attempts = 3;
+          return '';
+        });
         if (signal.aborted) return;
         sample.inodes = metric(Number(output.match(/^(\d+)\s/)?.[1]));
         if (sample.inodes !== undefined) break;
@@ -1558,7 +1579,7 @@ export function createManager(config, dependencies = {}) {
           ],
           { env },
         ).catch((error) => {
-          if (hard) trip('quota');
+          if (hard && quotaRefused(error)) trip('quota');
           throw error;
         })
       ).trim();
@@ -1574,7 +1595,7 @@ export function createManager(config, dependencies = {}) {
           '--format',
           '{{index .HostConfig.StorageOpt "size"}}',
           id,
-        ]).catch(() => '');
+        ]);
         if (applied.trim() !== String(config.storage.bytes)) {
           trip('quota');
           throw new Error('Hard storage quota not confirmed');

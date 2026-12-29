@@ -420,16 +420,32 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
           ),
         );
     expect((await takeover()).status).toBe(409);
+    const enableCurrent = async () =>
+      update({ enabled: true, revision: (await a.read()).fleet?.revision });
+    // Neither an unfinished drain nor a clean report for a different pool
+    // establishes that the original pool is safe to reassign.
+    expect((await reportRunner({ state: 'draining' })).status).toBe(200);
+    expect((await takeover()).status).toBe(409);
+    const replacement = { repo: 'org/other', poolId: 'host-new' };
+    expect((await reportRunner(replacement)).status).toBe(200);
+    expect((await enableCurrent()).status).toBe(409);
+    expect((await takeover()).status).toBe(409);
+    expect((await reportStorage({ ...observe, risk: 'cleanup' })).status).toBe(
+      200,
+    );
+    expect((await takeover()).status).toBe(409);
     expect((await a.report(body)).json).toEqual({ enabled: false });
+    expect((await reportRunner(replacement)).json).toEqual({ enabled: false });
+    expect((await enableCurrent()).json).toEqual({ enabled: true });
+    expect((await takeover()).json).toEqual({ enabled: true });
+    expect((await b.report(body)).json).toEqual({ enabled: true });
+    expect((await reportRunner(replacement)).json).toEqual({ enabled: true });
     expect(
-      (
-        await update({
-          enabled: true,
-          revision: (await a.read()).fleet?.revision,
-        })
-      ).status,
+      (await postJson(b.url() + '/runner', { enabled: false }, owner)).status,
     ).toBe(200);
+    expect((await b.report(body)).json).toEqual({ enabled: false });
     expect((await postJson(a.url() + '/revoke', {}, owner)).status).toBe(200);
+    await b.report({ ...body, runner: { ...body.runner, ...replacement } });
     expect((await takeover()).status).toBe(409);
     expect((await a.report(body)).status).toBe(401);
   } finally {

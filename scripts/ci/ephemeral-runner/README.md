@@ -406,7 +406,10 @@ At startup and after shutdown of a manager, fleet takes the manager lock
 and reconciles only slots with local state files, containers or networks.
 This runs even when disabled, without provisioning runners. Failed cleanup
 keeps the node draining and retries before accepting grants. A clean host
-reports stopped. Reports normally run every 10 seconds. Busy hosts may
+reports stopped. Stopped hosts normally report every 10 seconds. Running hosts
+schedule the next check within 6.5 seconds of a grant. The 15-second lease
+allows 3 seconds for the host check, 5 seconds for the report and half a
+second for scheduling delays. Busy hosts may
 report sooner to refresh runner identities, start a due job scan or
 publish a new match. The 30-second scan limit still applies. Check the node's
 persisted enablement before starting: a previous grant may still be enabled.
@@ -422,8 +425,10 @@ Omit `storage` for observation only. Limits are positive integers per writable
 layer. `soft` is sampled, not isolation. `hard` requires overlay2/XFS and passes
 `--storage-opt size=<bytes>` at create, checking Docker's recorded value before
 start. Capability probe failures reject new starts and replenishment without draining
-already-running quota-verified slots or latching quota; create or readback
-failures latch quota and stop the pool, never falling back. Once Docker root is
+already-running quota-verified slots or latching quota. A storage option
+refusal or a successful readback with a missing or mismatched size latches
+quota and stops the pool. Other create or inspect errors prevent that slot
+from starting and follow its normal retry policy. Once Docker root is
 readable, a low or missing host reserve still drains when the capability probe
 is unavailable.
 Configuration readback is not a write-to-exhaustion test. Inodes are always a
@@ -435,7 +440,9 @@ Layer peaks are maxima across live runners, not host totals. SizeRw and GNU
 with a one-second scheduler, independent of monitoring-loop network stalls. Missing GraphDriver
 reads null without discarding SizeRw; only an inode budget requires UpperDir.
 Inaccessible layers or slow scans can leave optional measurements unknown. With
-an inode budget, a failed scan gets one retry. Only one layer scan runs per slot
+an inode budget, a failed scan retries after 250 ms. If GNU `du` then reports
+a vanished child under UpperDir, the final retry follows after 500 ms. Failed
+scans never contribute partial counts. Only one layer scan runs per slot
 at a time, so a hung scan cannot be renewed by later ticks. A replacement scan
 started while the prior sample is still valid extends that sample once through
 the scan. Required measurements (soft bytes or configured inodes) that are
@@ -443,8 +450,8 @@ missing or expire after the latest scan start stop replenishment and drain, just
 like reaching a budget.
 Advisory metrics alone never trip this latch. Runtime single-slot cleanup failures retain their state
 and retry on that slot; startup and post-shutdown cleanup failures still keep
-the pool draining until clean. After a sampling or budget trip or hard quota
-create/readback failure, inspect the host and cleanup alerts before restarting
+the pool draining until clean. After a sampling, budget or hard quota
+trip, inspect the host and cleanup alerts before restarting
 fleet to clear the latch. A saved grant alone cannot clear it.
 
 Disable the node to drain. A rejected, invalid or timed-out report (5 seconds)
@@ -457,9 +464,11 @@ resources still cannot be verified clean. Restart after changing either
 configuration or rotating the device token. After a label or slot change or
 token rotation, refresh **Local service status** and enable the host again.
 Recovery also cleans up slots above a reduced limit before starting new ones.
-Within a gateway database, the first enable permanently pairs a node with
-one repository and pool ID. Drain and revocation keep this binding. To replace
-a node or switch pools, use a new pairing and a new pool ID.
+To switch pools or replace a node, first disable the original node and wait
+for it to report `stopped` after cleanup with its original repository and pool
+ID. If you already changed the configuration, restore it for this step. Draining,
+report expiry and revocation alone keep the binding. If the node can no longer
+confirm cleanup, pair a new node with a new pool ID.
 
 ## Install and operate
 

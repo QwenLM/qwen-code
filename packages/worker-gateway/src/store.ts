@@ -467,13 +467,24 @@ export class SqliteGatewayStore implements GatewayStore {
     }
   }
 
-  runnerGrant(tenant: string, node: string): string | undefined {
+  // A null policy still pins the pool until the owner confirms cleanup.
+  runnerGrant(tenant: string, node: string): string | null | undefined {
     const row = this.#db
       .prepare(
         'SELECT policy FROM runner_grants WHERE tenant_id=? AND node_id=?',
       )
       .get(tenant, node);
-    return row && row['policy'] !== null ? str(row, 'policy') : undefined;
+    if (!row) return undefined;
+    return row['policy'] === null ? null : str(row, 'policy');
+  }
+
+  releaseStoppedRunnerPool(tenant: string, node: string, poolKey: string) {
+    this.#db
+      .prepare(
+        `DELETE FROM runner_grants
+         WHERE tenant_id=? AND node_id=? AND pool_key=? AND policy IS NULL`,
+      )
+      .run(tenant, node, poolKey);
   }
 
   setRunnerGrant(

@@ -31,7 +31,7 @@ Local probes run every five seconds. Keep the previous sample while a probe is p
 
 ## Operational constraints
 
-Within one Gateway database the first enable permanently pairs one node with one repository/pool ID. Drain and revocation do not release this identity: a disconnected manager may still be cleaning up. Use a new ID and a new pairing for replacements. Never clone a device configuration. Reports expire after 30 seconds; enabling requires the current revision. Token rotation, changes to labels, repository, pool or slots invalidate approval. A manager reporting `running` is not proof of an idle GitHub runner.
+Within each tenant, enabling a node reserves its repository and pool ID. Before switching pools or replacing a node, disable it and wait for the original node to report `stopped` for that repository and pool after cleanup. Draining, expiry and revocation alone keep the reservation. If the original node cannot confirm cleanup, pair a new node with a new pool ID. Never clone a device configuration. Reports expire after 30 seconds; enabling requires the current revision. Token rotation, changes to labels, repository, pool or slots invalidate approval. A manager reporting `running` is not proof of an idle GitHub runner.
 
 Recovery checks all existing slots in the pool, including those above a reduced limit. Only provisioning uses the new limit. Hosts can report up to 100 labels.
 

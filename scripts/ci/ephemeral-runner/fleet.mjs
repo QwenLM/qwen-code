@@ -7,6 +7,9 @@ import { createManager } from './manager.mjs';
 
 const interval = 10_000;
 const timeout = 5_000;
+// Reserve docker info (2s), statfs (1s) and scheduling slack (0.5s)
+// before the next POST. The independent lease still expires after 15s.
+const renewalWait = interval - 3000 - 500;
 const maxErrorBodyBytes = 4096;
 
 async function readErrorCode(response, deviceToken) {
@@ -130,6 +133,7 @@ export async function runFleet(
   let cleanupFailed = false;
   let completion;
   let lease;
+  let pendingReport;
   // A stopped manager can resolve even when its final slot cleanup failed.
   // Verify under the pool lock before advertising stopped or accepting grants.
   async function reconcile() {
@@ -160,7 +164,12 @@ export async function runFleet(
     state = 'draining';
     manager.stop();
   }
-  signal.addEventListener('abort', drain, { once: true });
+  function shutdown() {
+    pendingReport?.abort();
+    wake.abort();
+    drain();
+  }
+  signal.addEventListener('abort', shutdown, { once: true });
   try {
     while (!signal.aborted) {
       if (state === 'draining' && !completion) await reconcile();
@@ -175,7 +184,10 @@ export async function runFleet(
         !['none', 'unknown'].includes(disk.risk) &&
         !(quotaUnavailable && storage.blocked !== 'quota');
       if (blocked) drain();
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+      const controller = new AbortController();
+      pendingReport = controller;
+      const deadline = controller.signal;
+      const timer = setTimeout(() => controller.abort(), timeout);
       const reported = state;
       let reportBy = Infinity;
       let enabled = false;
@@ -286,6 +298,9 @@ export async function runFleet(
               : 'transport or invalid response';
           console.error(`fleet: report failed (${reason}); disabling runners`);
         }
+      } finally {
+        clearTimeout(timer);
+        pendingReport = undefined;
       }
       if (!enabled || deadline.aborted || blocked || storage.blocked) drain();
       else if (
@@ -315,11 +330,12 @@ export async function runFleet(
       if (signal.aborted) break;
       // A scan can finish during the POST. Only interrupt the sleep so
       // reports stay serialized and the current grant is always processed.
-      const waitSignal = AbortSignal.any([signal, wake.signal]);
+      const waitSignal = wake.signal;
       const delay = Math.max(
         1,
         Math.min(
           interval - (performance.now() - started),
+          state === 'running' ? renewalWait : interval,
           reportBy - Date.now(),
         ),
       );
@@ -329,7 +345,7 @@ export async function runFleet(
       wake = new AbortController();
     }
   } finally {
-    signal.removeEventListener('abort', drain);
+    signal.removeEventListener('abort', shutdown);
     drain();
     await completion;
     // The reporting loop can no longer retry a failed reconciliation.

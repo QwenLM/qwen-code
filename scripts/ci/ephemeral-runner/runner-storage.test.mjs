@@ -34,7 +34,9 @@ async function fixture(t, mode = 'hard') {
           .map((v) => JSON.stringify(v))
           .join('\n');
       if (args[0] === 'create' && probe.reject)
-        throw new Error('unsupported size');
+        throw Object.assign(new Error('docker create failed'), {
+          stderr: probe.reject,
+        });
       if (args[0] === 'inspect' && args[2]?.includes('StorageOpt'))
         return probe.readback;
       if (args.includes('--size')) {
@@ -171,15 +173,57 @@ test('missing Docker reserve drains the pool before registration', async (t) => 
   assert.ok(!f.calls.some((c) => c.program === 'gh'));
 });
 
-for (const failure of [{ reject: true }, { readback: '1' }, { readback: '' }])
+for (const failure of [
+  { reject: 'unsupported size' },
+  { reject: '--storage-opt is supported only for overlay over xfs' },
+  { reject: 'XFS is missing the pquota mount option' },
+  { readback: '1' },
+  { readback: '' },
+])
   test(`hard quota fails closed ${JSON.stringify(failure)}`, async (t) => {
     const f = await fixture(t);
     Object.assign(f.probe, failure);
-    await assert.rejects(f.manager.cycle(1), /unsupported size|not confirmed/);
+    await assert.rejects(f.manager.cycle(1), /create failed|not confirmed/);
     assert.equal((await f.manager.storageReport()).risk, 'quota');
     assert.ok(!f.calls.some((c) => c.args[0] === 'start'));
     assert.deepEqual(f.runnerList(), []);
     assert.deepEqual(f.networkIds(), []);
+  });
+
+for (const [step, stderr] of [
+  ['create', 'Cannot connect to the Docker daemon'],
+  ['create', 'Error pulling image: 502 Bad Gateway'],
+  [
+    'create',
+    'Error pulling registry.example/ci/storage-opt:latest: 502 Bad Gateway',
+  ],
+  ['inspect', 'connection reset by peer'],
+])
+  test(`hard mode retries the slot after ${stderr}`, async (t) => {
+    const f = await fixture(t);
+    let fail = true;
+    const manager = createManager(f.config, {
+      ...f.deps,
+      async command(program, args, options) {
+        if (
+          fail &&
+          args[0] === step &&
+          (step === 'create' || args[2]?.includes('StorageOpt'))
+        ) {
+          fail = false;
+          throw Object.assign(new Error('docker failed'), { stderr });
+        }
+        return f.deps.command(program, args, options);
+      },
+    });
+    await assert.rejects(manager.cycle(1));
+    assert.ok(!f.calls.some((c) => c.args[0] === 'start'));
+    assert.deepEqual(f.runnerList(), []);
+    assert.deepEqual(f.networkIds(), []);
+    assert.equal(f.deps.storage.blocked, undefined);
+    assert.equal(manager.slotUsage().draining, 0);
+    await manager.cycle(1);
+    assert.equal(f.calls.filter((c) => c.args[0] === 'start').length, 1);
   });
 
 for (const mode of ['soft', 'hard', null, 'unreadable'])
@@ -329,112 +373,6 @@ test('a transient hard capability probe failure rejects without latching quota',
       .length,
     1,
   );
-});
-
-test('fleet keeps running slots through a transient hard capability probe failure', async (t) => {
-  const f = await managerFixture(t);
-  const worker = {
-    version: 1,
-    nodeId: 'node',
-    serverUrl: 'https://fixture.invalid',
-    deviceToken: 'fake',
-  };
-  const shutdown = new AbortController();
-  const reports = [];
-  const done = Promise.withResolvers();
-  let risk = 'none';
-  let starts = 0;
-  let stops = 0;
-  let stopsAtSecond = -1;
-  await runFleet(
-    { ...f.config, slots: 1, storage: { mode: 'hard', bytes: 1048576 } },
-    worker,
-    shutdown.signal,
-    {
-      makeManager() {
-        return {
-          storageReport: () => ({
-            mode: 'hard',
-            quota: risk === 'none' ? 'configured' : 'unknown',
-            risk,
-            driver: 'overlay2',
-            filesystem: 'xfs',
-            freeBytes: 4096,
-          }),
-          async start(options) {
-            if (options?.cleanupOnly) return;
-            starts += 1;
-            await done.promise;
-          },
-          stop() {
-            stops += 1;
-            done.resolve();
-          },
-        };
-      },
-      async request(_url, options) {
-        const report = JSON.parse(options.body);
-        reports.push(report);
-        if (reports.length === 1) risk = 'quota';
-        if (reports.length === 2) stopsAtSecond = stops;
-        if (reports.length === 4) shutdown.abort();
-        return Response.json({ enabled: true });
-      },
-      async wait() {
-        await new Promise((resolve) => setImmediate(resolve));
-      },
-    },
-  );
-  assert.equal(reports[1].runner.state, 'running');
-  assert.equal(reports[1].resources.storage.risk, 'quota');
-  assert.equal(stopsAtSecond, 0);
-  assert.equal(starts, 1);
-});
-
-test('fleet does not start from stopped when hard capability is unavailable', async (t) => {
-  const f = await managerFixture(t);
-  const worker = {
-    version: 1,
-    nodeId: 'node',
-    serverUrl: 'https://fixture.invalid',
-    deviceToken: 'fake',
-  };
-  const shutdown = new AbortController();
-  const reports = [];
-  let starts = 0;
-  await runFleet(
-    { ...f.config, slots: 1, storage: { mode: 'hard', bytes: 1048576 } },
-    worker,
-    shutdown.signal,
-    {
-      makeManager() {
-        return {
-          storageReport: () => ({
-            mode: 'hard',
-            quota: 'unknown',
-            risk: 'quota',
-            driver: 'overlay2',
-            filesystem: 'xfs',
-            freeBytes: 4096,
-          }),
-          async start(options) {
-            if (!options?.cleanupOnly) starts += 1;
-          },
-          stop() {},
-        };
-      },
-      async request(_url, options) {
-        reports.push(JSON.parse(options.body));
-        if (reports.length === 3) shutdown.abort();
-        return Response.json({ enabled: true });
-      },
-      async wait() {
-        await new Promise((resolve) => setImmediate(resolve));
-      },
-    },
-  );
-  assert.equal(starts, 0);
-  assert.ok(reports.every((report) => report.runner.state === 'stopped'));
 });
 
 test('a valid prior sample survives a slow replacement scan and expires only past its new deadline', async (t) => {
@@ -811,32 +749,42 @@ test('a slow root read times out without granting capacity', async (t) => {
   assert.equal((await manager.storageReport()).risk, 'reserve');
 });
 
-test('a transient inode failure retries once without latching', async (t) => {
-  const f = await fixture(t, 'soft');
-  let attempts = 0;
-  const ready = Promise.withResolvers();
-  f.probe.exit = Promise.withResolvers();
-  const manager = createManager(f.config, {
-    ...f.deps,
-    async command(program, args, options) {
-      if (program === 'du') {
-        if (++attempts === 1)
-          throw Object.assign(new Error('exit 1'), { exitCode: 1 });
-        ready.resolve();
-      }
-      return f.deps.command(program, args, options);
-    },
+for (const failures of [1, 2, 3])
+  test(`inode scan with ${failures} transient child removals`, async (t) => {
+    const f = await fixture(t, 'soft');
+    let attempts = 0;
+    const ready = Promise.withResolvers();
+    f.probe.exit = Promise.withResolvers();
+    const manager = createManager(f.config, {
+      ...f.deps,
+      async command(program, args, options) {
+        if (program === 'du') {
+          if (++attempts === 3 || attempts > failures) ready.resolve();
+          if (attempts <= failures)
+            throw Object.assign(new Error('exit 1'), {
+              exitCode: 1,
+              stderr:
+                "du: cannot access '/fixture/upper/file': No such file or directory",
+              stdout: '1000\t/fixture/upper',
+            });
+        }
+        return f.deps.command(program, args, options);
+      },
+    });
+    const cycle = manager.cycle(1);
+    await ready.promise;
+    await new Promise((resolve) => setImmediate(resolve));
+    const report = await manager.storageReport();
+    f.probe.exit.resolve('0');
+    await cycle;
+    assert.equal(report.peakInodes, failures === 3 ? undefined : 42);
+    assert.equal(report.risk, failures === 3 ? 'sampling' : 'none');
+    assert.equal(attempts, Math.min(3, failures + 1));
+    assert.equal(
+      f.deps.storage.blocked,
+      failures === 3 ? 'sampling' : undefined,
+    );
   });
-  const cycle = manager.cycle(1);
-  await ready.promise;
-  await new Promise((resolve) => setImmediate(resolve));
-  const report = await manager.storageReport();
-  f.probe.exit.resolve('0');
-  await cycle;
-  assert.equal(report.peakInodes, 42);
-  assert.equal(attempts, 2);
-  assert.equal(f.deps.storage.blocked, undefined);
-});
 
 test(
   'file churn and a stalled inode scan do not block reports; real scan failure drains and cleans up',

@@ -294,6 +294,10 @@ interface Snapshot {
   expiresAt: number;
 }
 
+function poolKey({ repo, poolId }: Snapshot['report']['runner']) {
+  return `${repo}/${poolId}`.toLowerCase();
+}
+
 function key(node: AuthenticatedWorkerNode) {
   return JSON.stringify([
     node.tenantId,
@@ -336,8 +340,19 @@ export class RunnerFleet {
     const revision =
       previous?.policy === policy ? previous.revision : randomUUID();
     const grant = this.store.runnerGrant(node.tenantId, node.nodeId);
-    if (grant && grant !== policy)
+    if (grant && grant !== policy) {
       this.store.setRunnerGrant(node.tenantId, node.nodeId, undefined);
+    } else if (
+      grant === null &&
+      report.runner.state === 'stopped' &&
+      report.resources.storage?.risk !== 'cleanup'
+    ) {
+      this.store.releaseStoppedRunnerPool(
+        node.tenantId,
+        node.nodeId,
+        poolKey(report.runner),
+      );
+    }
     this.#reports.set(key(node), {
       report,
       revision,
@@ -383,11 +398,10 @@ export class RunnerFleet {
       );
     }
     if (enabled && current) {
-      const { repo, poolId } = current.report.runner;
       if (
         !this.store.setRunnerGrant(node.tenantId, node.nodeId, {
           policy: current.policy,
-          poolKey: `${repo}/${poolId}`.toLowerCase(),
+          poolKey: poolKey(current.report.runner),
         })
       ) {
         throw new GatewayError(
