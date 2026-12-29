@@ -3907,6 +3907,19 @@ class ManagedAgentApiContractTest {
         assertThat(CONTRACT.validate(inspect, pathRequest)).isEmpty();
         pathRequest.put("cwdRelative", cwd + "b");
         assertThat(CONTRACT.validate(inspect, pathRequest)).isNotEmpty();
+
+        for (String badBranch : List.of("a..b", "topic.", "a/.b", "a//b", "foo.lock", "v1.0+build", "HEAD")) {
+            assertThat(CONTRACT.validate(mutate, branch.put("name", badBranch))).as(badBranch).isNotEmpty();
+        }
+        assertThat(CONTRACT.validate(mutate, branch.put("name", "topic/sub-1"))).isEmpty();
+        var start = objectMapper.createObjectNode().put("operation", "cloneStart").put("requestId", "r")
+                .put("name", "ok").put("url", "https://github.com/o/r");
+        for (String badUrl : List.of("https://github.com/o/..", "https://github.com/o/.git", "https://github.com/a--b/r")) {
+            assertThat(CONTRACT.validate(clone, start.put("url", badUrl))).as(badUrl).isNotEmpty();
+        }
+        for (String badName : List.of(".wip", "repo.", " foo", "a\u00a0")) {
+            assertThat(CONTRACT.validate(clone, start.put("url", "https://github.com/o/r").put("name", badName))).as(badName).isNotEmpty();
+        }
     }
 
     @Test
@@ -3939,6 +3952,8 @@ class ManagedAgentApiContractTest {
         assertThat(CONTRACT.validate(inspect, objectMapper.readTree(refs.replace("\"ahead\":0", "\"ahead\":9007199254740992")))).isNotEmpty();
         assertThat(CONTRACT.validate(inspect, objectMapper.readTree(refs.replace("company.com", "a..b")))).isNotEmpty();
         assertThat(CONTRACT.validate(inspect, objectMapper.readTree(preview.replace("Jane.Doe+dev@Example.COM", "a b@c")))).isNotEmpty();
+        assertThat(CONTRACT.validate(inspect, objectMapper.readTree(refs.replace("\"name\":\"main\"", "\"name\":\"‮main\"")))).isNotEmpty();
+        assertThat(CONTRACT.validate(inspect, objectMapper.readTree(refs.replace("origin/topic", "origin/‮topic")))).isNotEmpty();
     }
 
     @Test

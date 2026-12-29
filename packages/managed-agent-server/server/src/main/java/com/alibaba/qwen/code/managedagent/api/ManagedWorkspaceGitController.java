@@ -30,6 +30,7 @@ import java.util.Optional;
 public class ManagedWorkspaceGitController {
     private static final int LIMIT = 2 * 1024 * 1024;
     // Protocol strictness must not depend on application-wide mapper settings.
+    // Covers inspect/mutate/clone; read intentionally keeps its shipped @RequestBody binding.
     private static final ObjectMapper JSON = new ObjectMapper()
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);

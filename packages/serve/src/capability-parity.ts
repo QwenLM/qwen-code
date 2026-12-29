@@ -951,6 +951,9 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'MODEL_CATALOG_GET',
   'MODEL_CATALOG_PUT',
   'MODEL_CATALOG_DELETE',
+  // Admission-only partial clone route; the daemon's git_workspace_clone tag
+  // stays absent until an executor serves real clone operations.
+  'WORKSPACE_GIT_CLONE',
 ]);
 
 /**
@@ -1021,7 +1024,6 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'WORKSPACE_GITHUB_CREDENTIALS_STATUS',
   'WORKSPACE_GITHUB_PRS_PREVIEW',
   'WORKSPACE_GITHUB_PRS_PREVIEW_CHECKS',
-  'WORKSPACE_GIT_CLONE',
   'WORKSPACE_GIT_INSPECT',
   'WORKSPACE_GIT_MUTATE',
   'WORKSPACE_GIT_READ',

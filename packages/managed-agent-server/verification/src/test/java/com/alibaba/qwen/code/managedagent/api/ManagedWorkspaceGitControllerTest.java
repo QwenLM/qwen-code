@@ -229,6 +229,7 @@ class ManagedWorkspaceGitControllerTest {
         for (String op : List.of("cloneStatus", "cloneRetry", "cloneCancel")) {
             command(disabled, "clone", "{\"operation\":\"" + op + "\",\"jobId\":\"" + JOB + "\"" + (op.equals("cloneStatus") ? "}" : ",\"requestId\":\"r\"}"));
         }
+        verify(commands, times(14)).handle(eq("t"), eq("a"), anyMap());
         verifyNoInteractions(files, inspector);
     }
 
@@ -273,6 +274,16 @@ class ManagedWorkspaceGitControllerTest {
         for (String name : List.of("\\\"alice\\\"", "alice.", "<alice>", " alice")) {
             send("mutate", commit.formatted(name), 400);
         }
+        send("inspect", mapper.writeValueAsString(Map.of("operation", "preview", "workspaceId", "ws", "cwdRelative", "./services/api")), 400);
+        for (String badBranch : List.of("a..b", "topic.", "a/.b", "a//b", "foo.lock", "v1.0+build", "HEAD")) {
+            send("mutate", mapper.writeValueAsString(Map.of("operation", "switchBranch", "sessionId", "s", "requestId", "r", "target", HASH,
+                    "expectedHead", HEAD, "refsVersion", HASH, "name", badBranch)), 400);
+        }
+        for (String escape : List.of("m\\uD800", "m\\uDC00")) {
+            send("mutate", "{\"operation\":\"commit\",\"sessionId\":\"s\",\"requestId\":\"r\",\"target\":\"" + HASH
+                    + "\",\"expectedHead\":\"" + HEAD + "\",\"previewId\":\"" + HASH
+                    + "\",\"identity\":{\"name\":\"A\",\"email\":\"a@b\"},\"message\":\"" + escape + "\"}", 400);
+        }
         verifyNoInteractions(commands, files, inspector);
     }
 
@@ -288,6 +299,8 @@ class ManagedWorkspaceGitControllerTest {
         when(commands.handle(eq("t"), eq("a"), anyMap())).thenReturn(Map.of("operation", "refs", "data", refsData));
         command(disabled, "inspect", PREVIEW.replace("preview", "refs")).andExpect(jsonPath("$.data.remotes[0].name").value("company.com"))
                 .andExpect(jsonPath("$.data.branches[1].behind").value(3));
+        WorkspaceGitHttp.result("refs", null, Map.of("operation", "refs", "data",
+                withField(refsData, "branches", List.of(Map.of("name", "qüx-分支", "oid", HEAD, "current", true, "occupied", false)))));
 
         Map<String, Object> previewData = mapper.readValue("""
                 {"v":1,"target":"%s","head":"%s","previewId":"%s",
@@ -311,7 +324,13 @@ class ManagedWorkspaceGitControllerTest {
                 Map.of("operation", "refs", "data", withField(refsData, "remotes", List.of(Map.of("name", "a..b")))),
                 Map.of("operation", "refs", "data", withField(refsData, "branches", List.of(Map.of(
                         "name", "b", "oid", HEAD, "current", false, "occupied", false, "ahead", 9007199254740992L)))),
-                Map.of("operation", "preview", "data", withField(previewData, "identity", Map.of("name", "\"alice\"", "email", "a@b"))))) {
+                Map.of("operation", "preview", "data", withField(previewData, "identity", Map.of("name", "\"alice\"", "email", "a@b"))),
+                Map.of("operation", "cloneStatus", "data", Map.of("v", 1, "jobId", JOB, "state", "queued", "percent", 250)),
+                Map.of("operation", "cloneStatus", "data", Map.of("v", 1, "jobId", JOB, "state", "paused")),
+                Map.of("operation", "refs", "data", withField(refsData, "branches", List.of(
+                        Map.of("name", "\u202Emain", "oid", HEAD, "current", false, "occupied", false)))),
+                Map.of("operation", "refs", "data", withField(refsData, "branches", List.of(
+                        Map.of("name", "main", "oid", HEAD, "current", false, "occupied", false, "upstream", "origin/\u202Etopic")))))) {
             String op = (String) broken.get("operation");
             assertThatThrownBy(() -> WorkspaceGitHttp.result(op, null, broken))
                     .isInstanceOfSatisfying(ManagedAgentException.class, e -> assertThat(e.getStatus()).isEqualTo(503));
@@ -420,11 +439,16 @@ class ManagedWorkspaceGitControllerTest {
                 .thenReturn(Map.of("operation", "cloneStart", "data", Map.of("v", 1, "jobId", JOB, "state", "queued", "workspaceId", "w")));
         send("mutate", STAGE, 503);
         send("mutate", STAGE, 503);
-        send("mutate", STAGE, 503).andExpect(jsonPath("$.data").doesNotExist());
+        send("mutate", STAGE, 503).andExpect(jsonPath("$.data").doesNotExist())
+                .andExpect(result -> assertThat(result.getResponse().getContentAsString()).doesNotContain("secret"));
         send("clone", CLONE, 503);
         when(commands.handle(eq("t"), eq("a"), anyMap())).thenReturn(
                 Map.of("operation", "cloneStatus", "data", Map.of("v", 1, "jobId", JOB, "state", "running")));
         send("clone", "{\"operation\":\"cloneStatus\",\"jobId\":\"" + "d".repeat(32) + "\"}", 503);
+        when(commands.handle(eq("t"), eq("a"), anyMap())).thenReturn(
+                Map.of("operation", "cloneCancel", "data", Map.of("v", 1, "jobId", JOB, "state", "cancelled")));
+        send("clone", "{\"operation\":\"cloneCancel\",\"jobId\":\"" + "e".repeat(32) + "\",\"requestId\":\"r\"}", 503)
+                .andExpect(jsonPath("$.error.code").value("workspace_git_unavailable"));
     }
 
     @Test

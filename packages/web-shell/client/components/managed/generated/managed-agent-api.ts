@@ -1960,7 +1960,7 @@ export interface paths {
         put?: never;
         /**
          * Start, inspect, cancel or retry an anonymous public GitHub clone
-         * @description Requires actor creation rights and workspaceGitClone v1. Jobs are actor scoped. Acceptance is not publication. Disabled without command support. Responses are not cacheable.
+         * @description Requires actor creation rights and a deployed Worker that accepts gitClone operations (no workspaceGitClone capability is advertised). Jobs are actor scoped. Acceptance is not publication. Disabled without command support. Responses are not cacheable.
          */
         post: operations["webShellWorkspaceGitClone"];
         delete?: never;
@@ -6056,6 +6056,7 @@ export interface components {
             /** @enum {string} */
             operation: "preview" | "refs";
             workspaceId: string;
+            /** @description Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected. */
             cwdRelative: string;
         };
         WebShellWorkspaceGitInspectResponse: {
@@ -6152,6 +6153,7 @@ export interface components {
                 version: string;
             }[];
             workspaceId: string;
+            /** @description Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected. */
             cwdRelative: string;
         } | {
             /** @enum {string} */
@@ -6173,6 +6175,7 @@ export interface components {
             identity: components["schemas"]["WebShellWorkspaceGitIdentity"];
             message: string;
             workspaceId: string;
+            /** @description Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected. */
             cwdRelative: string;
         } | {
             /** @enum {string} */
@@ -6192,6 +6195,7 @@ export interface components {
             refsVersion: string;
             name: string;
             workspaceId: string;
+            /** @description Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected. */
             cwdRelative: string;
         } | {
             /** @enum {string} */
@@ -6211,6 +6215,7 @@ export interface components {
             refsVersion: string;
             name: string;
             workspaceId: string;
+            /** @description Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected. */
             cwdRelative: string;
         } | {
             /** @enum {string} */
@@ -6232,6 +6237,7 @@ export interface components {
             name: string;
             url: string;
             workspaceId: string;
+            /** @description Canonical workspace-relative directory (normalized path, 1-1024 Unicode code points); non-canonical spellings are rejected. */
             cwdRelative: string;
         };
         WebShellWorkspaceGitMutateResponse: {

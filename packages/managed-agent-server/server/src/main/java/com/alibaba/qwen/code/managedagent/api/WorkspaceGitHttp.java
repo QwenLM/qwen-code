@@ -19,7 +19,9 @@ final class WorkspaceGitHttp {
     private static final String EDGE = "\"'.,:;<>\\";
     private static final String GITHUB = "https://github\\.com/(?![^/]*--)[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/";
     private static final String URL = GITHUB + "[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}";
-    private static final Pattern CLONE = Pattern.compile(GITHUB + "([A-Za-z0-9._-]{1,100}?)(?:\\.git)?");
+    private static final String BRANCH = "^(?!HEAD$)(?!.*\\.\\.)[A-Za-z0-9_](?!.*(?:/\\.|//|\\.lock(?:/|$)))(?!.*[/.]$)[A-Za-z0-9_./-]{0,199}$";
+    private static final String CLONE_URL = "^" + GITHUB + "(?!(?:\\.|\\.\\.|\\.[gG][iI][tT])(?:\\.git)?$)[A-Za-z0-9._-]{1,100}(?:\\.git)?$";
+    private static final String CLONE_NAME = "^(?!(?:\\.|\\.\\.|\\.[gG][iI][tT])$)(?![\"'.,:;<>\\s\\uFEFF\\p{Z}])(?![\\s\\S]*[\"'.,:;<>\\s\\uFEFF\\p{Z}]$)[^/\\\\\\p{Cc}\\p{Cs}\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]+$";
     private static final Pattern UNSAFE = Pattern.compile("[\\p{Cc}\\p{Cs}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]");
 
     private WorkspaceGitHttp() {
@@ -69,11 +71,7 @@ final class WorkspaceGitHttp {
                 keys.addAll(Set.of("name", "refsVersion"));
                 String name = text(request, "name");
                 if (op.endsWith("Branch")) {
-                    require(name.matches("[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}") && !name.equals("HEAD")
-                            && !name.contains("..") && !name.endsWith("."));
-                    for (String part : name.split("/", -1)) {
-                        require(!part.isEmpty() && !part.startsWith(".") && !part.endsWith(".lock"));
-                    }
+                    require(name.matches(BRANCH));
                 } else {
                     require(name.matches(REMOTE));
                     if (!op.equals("removeRemote")) {
@@ -85,12 +83,8 @@ final class WorkspaceGitHttp {
             case "cloneStart" -> {
                 keys.addAll(Set.of("name", "url"));
                 String name = text(request, "name");
-                var match = CLONE.matcher(text(request, "url"));
-                require(route.equals("clone") && !name.isBlank() && name.codePointCount(0, name.length()) <= 128
-                        && !name.contains("/") && !name.contains("\\") && !name.equals(".") && !name.equals("..")
-                        && !name.equalsIgnoreCase(".git") && !UNSAFE.matcher(name).find()
-                        && !edge(name.codePointAt(0)) && !edge(name.codePointBefore(name.length()))
-                        && match.matches() && !Set.of(".", "..", ".git").contains(match.group(1).toLowerCase(Locale.ROOT)));
+                require(route.equals("clone") && name.matches(CLONE_NAME) && name.codePointCount(0, name.length()) <= 128
+                        && text(request, "url").matches(CLONE_URL));
             }
             case "cloneStatus", "cloneCancel", "cloneRetry" -> {
                 keys.add("jobId");
@@ -150,11 +144,13 @@ final class WorkspaceGitHttp {
         require(data.get("branches") instanceof List<?> branches && branches.size() <= 1000);
         for (Object item : (List<?>) data.get("branches")) {
             var row = object(item);
-            require(!text(row, "name").isBlank() && text(row, "oid").matches(OID)
+            String branch = text(row, "name");
+            require(!branch.isBlank() && !UNSAFE.matcher(branch).find() && text(row, "oid").matches(OID)
                     && row.get("current") instanceof Boolean && row.get("occupied") instanceof Boolean);
             int size = 4;
             if (row.containsKey("upstream")) {
-                require(!text(row, "upstream").isBlank());
+                String upstream = text(row, "upstream");
+                require(!upstream.isBlank() && !UNSAFE.matcher(upstream).find());
                 size++;
             }
             for (String key : List.of("ahead", "behind")) {
