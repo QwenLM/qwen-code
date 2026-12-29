@@ -760,7 +760,7 @@ it('does not pull focus to refresh after SWR drops a deep-linked PR and the user
   const firstReload = Promise.withResolvers<unknown>();
   const secondReload = Promise.withResolvers<unknown>();
   list
-    .mockResolvedValueOnce(fresh)
+    .mockResolvedValueOnce(stale)
     .mockReturnValueOnce(swrDrop.promise)
     .mockReturnValueOnce(firstReload.promise)
     .mockReturnValueOnce(secondReload.promise);
@@ -769,11 +769,17 @@ it('does not pull focus to refresh after SWR drops a deep-linked PR and the user
     initialPrUrl: 'https://github.com/a/b/pull/2',
   };
   await renderContent();
+  const revalidation = list.mock.calls[1]![0];
+  expect(revalidation).toMatchObject({
+    cacheMode: 'revalidate',
+    ifEntryId: 'a',
+  });
+  expect(revalidation).not.toHaveProperty('refresh');
+
   await renderContent(target);
   expect(button('pr-detail-back')).not.toBeNull();
+  expect(files.mock.lastCall?.[1]).toBe('a/b');
 
-  await renderContent({ ...target, reloadNonce: 1 });
-  expect(list.mock.calls[1]![0]).toMatchObject({ refresh: true });
   await act(async () => (document.activeElement as HTMLElement).blur());
   await act(async () =>
     swrDrop.resolve({ ...fresh, entryId: 'b', pullRequests: [] }),
@@ -781,7 +787,8 @@ it('does not pull focus to refresh after SWR drops a deep-linked PR and the user
   expect(button('pr-detail-back')).toBeNull();
   expect(document.activeElement).toBe(document.body);
 
-  await renderContent({ ...target, workspaceCwd: 'w2', reloadNonce: 1 });
+  await renderContent({ ...target, workspaceCwd: 'w2' });
+  expect(document.activeElement).toBe(document.body);
   const searchInput = container.querySelector<HTMLInputElement>(
     '[data-testid="github-prs-search"]',
   )!;
@@ -789,12 +796,12 @@ it('does not pull focus to refresh after SWR drops a deep-linked PR and the user
   await act(async () => searchInput.focus());
   expect(document.activeElement).toBe(searchInput);
 
-  await renderContent({ ...target, workspaceCwd: 'w3', reloadNonce: 1 });
+  await renderContent({ ...target, workspaceCwd: 'w3' });
   expect(document.activeElement).toBe(searchInput);
   await act(async () => (document.activeElement as HTMLElement).blur());
   expect(document.activeElement).toBe(document.body);
   await act(async () => secondReload.resolve(fresh));
+  expect(button('pr-row-2')).not.toBeNull();
   expect(button('github-prs-refresh')).not.toBeNull();
-  expect(document.activeElement).not.toBe(button('github-prs-refresh'));
   expect(document.activeElement).toBe(document.body);
 });
