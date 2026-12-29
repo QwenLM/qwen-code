@@ -111,6 +111,11 @@ const mkAnalysis = (
       sessionId,
       summary,
       occurredAt: T0 + off,
+      ...(id === 'evt-3'
+        ? { eventNumber: 42 }
+        : id === 'evt-2'
+          ? { eventNumber: 43 }
+          : {}),
     }),
   );
   const g = {
@@ -361,6 +366,17 @@ describe('InboxAgent Copilot UI', () => {
       'Inspect failing shard for PR #102. <script>alert(1)</script>';
     eq([preview.textContent, preview.querySelector('script')], [expPrev, null]);
     const esc = byId('inbox-agent-escalations');
+    expect(
+      within(esc).getByRole('button', { name: 'Copy number E42' }),
+    ).toBeTruthy();
+    const actionItem = byId('inbox-action-item-act-playbook');
+    expect(
+      within(actionItem).getByRole('button', { name: 'Copy number E43' }),
+    ).toBeTruthy();
+    const deferredItem = byId('inbox-deferred-item-act-defer');
+    expect(
+      within(deferredItem).getByRole('button', { name: 'Copy number E43' }),
+    ).toBeTruthy();
     const uBtn = within(esc).getByRole('button', {
       name: /Untrusted workspace prompt/,
     }) as HTMLButtonElement;
@@ -645,6 +661,10 @@ describe('InboxAgent Copilot UI', () => {
     click(within(esc).getByRole('button', { name: /Needs shell approval/ }));
     await screen.findByText('Readonly session transcript body');
     expect(client.workspaceById).toHaveBeenCalledWith('ws-1');
+    const sourceHeader = byId('inbox-source-back').parentElement!;
+    expect(
+      within(sourceHeader).getByRole('button', { name: 'Copy number E42' }),
+    ).toBeTruthy();
     const region = screen.getByRole('region', { name: 'Inbox Agent' });
     fireEvent.keyDown(region, { key: 'Escape' });
     await waitFor(() => expect(qId('inbox-source-back')).toBeNull());
