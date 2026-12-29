@@ -8,7 +8,7 @@ import type { Content, ContentListUnion } from '@google/genai';
 import type { Part } from '@google/genai';
 import { createHash } from 'node:crypto';
 import { approxBase64Bytes } from '../core/inlineMediaLimit.js';
-import { getFunctionResponseParts } from './compactionInputSlimming.js';
+import { getFunctionResponseParts } from '../utils/transcript-records.js';
 
 const IMAGE_ID_LENGTH = 12;
 // Anchor the match to the full output of `imageReferenceText` so only the
