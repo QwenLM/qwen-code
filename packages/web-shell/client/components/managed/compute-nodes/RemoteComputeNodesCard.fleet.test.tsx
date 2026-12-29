@@ -1363,7 +1363,8 @@ describe('RemoteComputeNodesCard runner hosts', () => {
   });
 
   it('routes job log links through the desktop external opener', () => {
-    openExternal.mockClear();
+    openExternal.mockReset();
+    openExternal.mockReturnValue(false);
     const fleet: NonNullable<WorkerGatewayNode['fleet']> = {
       enabled: true,
       remainingMs: 30_000,
@@ -1403,19 +1404,35 @@ describe('RemoteComputeNodesCard runner hosts', () => {
       </I18nProvider>,
     );
     const link = getByRole<HTMLAnchorElement>('link', { name: 'GitHub logs' });
-    link.addEventListener('click', (event) => event.preventDefault(), {
-      once: true,
+    const browserEvent = new MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
     });
     act(() => {
-      link.dispatchEvent(
-        new MouseEvent('click', { bubbles: true, cancelable: true }),
-      );
+      link.dispatchEvent(browserEvent);
     });
     expect(openExternal).toHaveBeenCalledTimes(1);
+    expect(openExternal.mock.calls[0]?.[0]?.nativeEvent).toBe(browserEvent);
     expect(openExternal.mock.calls[0]?.[1]).toBe(
       'https://github.com/team/code/actions/runs/42/job/78',
     );
+    expect(browserEvent.defaultPrevented).toBe(false);
     expect(link.getAttribute('target')).toBe('_blank');
     expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+
+    openExternal.mockImplementationOnce((event) => {
+      event?.preventDefault();
+      return true;
+    });
+    const desktopEvent = new MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      link.dispatchEvent(desktopEvent);
+    });
+    expect(desktopEvent.defaultPrevented).toBe(true);
+    openExternal.mockReset();
+    openExternal.mockReturnValue(false);
   });
 });
