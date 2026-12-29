@@ -4,27 +4,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import type {
-  AcpSessionBridge,
-  TurnModelOverride,
-} from '@qwen-code/acp-bridge/bridgeTypes';
-import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
 import {
   DEFAULT_INBOX_AGENT_SETTINGS,
-  type InboxAgentModelPool,
   type InboxAgentSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { ModelRouteHealthTracker } from '../model-route-health.js';
-import { SessionArchiveCoordinator } from '../server/session-archive.js';
-import type { WorkspaceRegistry } from '../workspace-registry.js';
 import type { InboxModelRoute } from './conversation-model.js';
 import { createInboxActionExecutor } from './executor.js';
-import * as fx from './inbox-fixtures.test-helper.js';
+import {
+  cleanupModelPoolTempDirs,
+  flashARoute,
+  flashBRoute,
+  flashMaintenancePool,
+  highMaintenancePool,
+  highRoute,
+  httpRoute,
+  prCreationPool,
+  setupRuntimeHarness,
+} from './model-pool-execution.test-helper.js';
 import {
   buildInboxModelPoolModelStates,
   classifyInboxModelPoolFailure,
@@ -32,94 +30,8 @@ import {
   selectAuthorizedInboxModelPool,
   type InboxKnowledgePreferenceList,
 } from './model-pool-runtime.js';
-import { createInboxRuntimeExecutorDeps } from './runtime-adapter.js';
 
-type SendPromptContext = NonNullable<
-  Parameters<AcpSessionBridge['sendPrompt']>[3]
->;
-
-const { mkRt, mkSum } = fx;
-
-const tempDirs: string[] = [];
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
-  }
-});
-
-function mkRoute(
-  id: string,
-  model: string,
-  registryRouteKey: string,
-  endpoint = `https://${model}.example/v1/chat/completions`,
-): InboxModelRoute {
-  return {
-    id,
-    label: model,
-    model,
-    protocol: 'openai',
-    registryRouteKey,
-    endpoint,
-    apiKey: 'secret-api-key-never-logged',
-  };
-}
-
-const flashARoute = mkRoute(
-  'qwen-route:v1:flash-a',
-  'flash-a',
-  'openai|flash-a|https://flash-a.example/v1',
-);
-const flashBRoute = mkRoute(
-  'qwen-route:v1:flash-b',
-  'flash-b',
-  'openai|flash-b|https://flash-b.example/v1',
-);
-const highRoute = mkRoute(
-  'qwen-route:v1:high-a',
-  'high-a',
-  'openai|high-a|https://high-a.example/v1',
-);
-const httpRoute = mkRoute(
-  'inbox-http:local-1',
-  'local-1',
-  'openai|local-1|http://127.0.0.1:9999/v1',
-);
-
-const flashMaintenancePool: InboxAgentModelPool = {
-  id: 'pool-flash-maint',
-  name: 'Flash Maintenance',
-  purpose: 'maintenance',
-  costTier: 'flash',
-  members: [
-    {
-      modelServiceId: flashARoute.id,
-      reasoningEffort: 'medium',
-      enabled: true,
-    },
-    { modelServiceId: flashARoute.id, reasoningEffort: 'low', enabled: true },
-    { modelServiceId: flashBRoute.id, reasoningEffort: 'low', enabled: true },
-  ],
-};
-
-const highMaintenancePool: InboxAgentModelPool = {
-  id: 'pool-high-maint',
-  name: 'High Maintenance',
-  purpose: 'maintenance',
-  costTier: 'high',
-  members: [
-    { modelServiceId: highRoute.id, reasoningEffort: 'high', enabled: true },
-  ],
-};
-
-const prCreationPool: InboxAgentModelPool = {
-  id: 'pool-pr-create',
-  name: 'PR Creation High',
-  purpose: 'pr_creation',
-  costTier: 'high',
-  members: [
-    { modelServiceId: highRoute.id, reasoningEffort: 'xhigh', enabled: true },
-  ],
-};
+afterEach(cleanupModelPoolTempDirs);
 
 describe('model-pool-runtime pure logic', () => {
   it('maps ModelRouteHealthTracker routeKey states strictly by full authorized service ID and excludes inbox-http', () => {
@@ -358,161 +270,6 @@ describe('model-pool-runtime pure logic', () => {
 });
 
 describe('executor + runtime-adapter model pool execution', () => {
-  function setupRuntimeHarness(opts: {
-    settings?: InboxAgentSettings;
-    routes?: () => readonly InboxModelRoute[];
-    healthTracker?: ModelRouteHealthTracker;
-    preferences?: InboxKnowledgePreferenceList;
-    onSendPrompt: (
-      override: TurnModelOverride | undefined,
-      emit: (event: BridgeEvent) => void,
-    ) => Promise<void>;
-  }) {
-    const dir = mkdtempSync(join(tmpdir(), 'inbox-m9-exec-'));
-    tempDirs.push(dir);
-    const sessionId = randomUUID();
-    const auditFilePath = join(dir, 'audit.json');
-    const eventsBuffer: BridgeEvent[] = [];
-    let nextId = 1;
-    const waiters = new Set<() => void>();
-    const emit = (event: Omit<BridgeEvent, 'id'> | BridgeEvent) => {
-      const full: BridgeEvent = { ...event, id: nextId++ };
-      eventsBuffer.push(full);
-      for (const wake of waiters) wake();
-    };
-
-    const overrides: Array<TurnModelOverride | undefined> = [];
-    const setSessionModelSpy = vi.fn();
-
-    const sessionSummary = mkSum({ sessionId, workspaceCwd: dir });
-    const rt = mkRt({
-      workspaceId: 'ws-1',
-      workspaceCwd: dir,
-      primary: true,
-      sessions: [sessionSummary],
-      bridge: {
-        setSessionModel: setSessionModelSpy,
-        getSessionLastEventId: () => eventsBuffer.length,
-        async *subscribeEvents(
-          _sessionId: string,
-          subOpts?: { lastEventId?: number; signal?: AbortSignal },
-        ) {
-          let cursor = subOpts?.lastEventId ?? 0;
-          while (!subOpts?.signal?.aborted) {
-            while (cursor < eventsBuffer.length) {
-              yield eventsBuffer[cursor++]!;
-            }
-            await new Promise<void>((resolve) => {
-              const onAbort = () => {
-                waiters.delete(wake);
-                resolve();
-              };
-              const wake = () => {
-                subOpts?.signal?.removeEventListener('abort', onAbort);
-                waiters.delete(wake);
-                resolve();
-              };
-              waiters.add(wake);
-              subOpts?.signal?.addEventListener('abort', onAbort, {
-                once: true,
-              });
-            });
-          }
-        },
-        sendPrompt: vi.fn(
-          (
-            _sessionId: string,
-            _prompt: unknown,
-            _signal: AbortSignal | undefined,
-            context?: SendPromptContext,
-          ) => {
-            context?.onPromptAdmitted?.();
-            overrides.push(context?.turnModelOverride);
-            const promptId = context?.promptId ?? 'p1';
-            return opts
-              .onSendPrompt(context?.turnModelOverride, (event) => {
-                if (event.type === 'turn_error') {
-                  sessionSummary.hasTurnError = true;
-                }
-                emit({
-                  ...event,
-                  data:
-                    event.type === 'turn_error' ||
-                    event.type === 'turn_complete'
-                      ? { promptId, ...(event.data as object) }
-                      : event.data,
-                });
-              })
-              .then(() => {
-                sessionSummary.hasTurnError = false;
-                return { stopReason: 'end_turn' as const };
-              });
-          },
-        ),
-      },
-    });
-
-    const registry = {
-      primary: rt,
-      getByWorkspaceId: (id: string) => (id === 'ws-1' ? rt : undefined),
-      getManagedEntryByWorkspaceId: () => undefined,
-      resolveLiveSessionOwner: (sid: string) =>
-        sid === sessionId
-          ? { kind: 'found' as const, runtime: rt }
-          : { kind: 'not_found' as const },
-    } as unknown as WorkspaceRegistry;
-
-    const inboxEvents = [
-      {
-        id: 'ev-1',
-        version: 'v1',
-        kind: 'pr_attention',
-        workspaceId: 'ws-1',
-        sessionId,
-        summary: 'PR #10 CI failing',
-        occurredAt: 1,
-      },
-    ];
-
-    const deps = createInboxRuntimeExecutorDeps({
-      workspaceRegistry: registry,
-      archiveCoordinator: new SessionArchiveCoordinator(),
-      events: () => inboxEvents,
-      auditFilePath,
-      collectPrWatches: async () => new Map(),
-      modelRouteHealthTracker: opts.healthTracker,
-      readInboxAgentSettings: () => opts.settings,
-      listModelRoutes:
-        opts.routes ?? (() => [flashARoute, flashBRoute, highRoute]),
-      readConfirmedPreferences: () => opts.preferences ?? [],
-    });
-
-    const executor = createInboxActionExecutor(deps);
-    const action = {
-      actionId: 'act-1',
-      kind: 'dispatch_playbook' as const,
-      workspaceId: 'ws-1',
-      sessionId,
-      eventId: 'ev-1',
-      eventVersion: 'v1',
-      playbookId: 'investigate_pr_ci',
-      title: 'Investigate CI failure',
-      reason: 'CI failing',
-      promptText: 'Check failing CI on PR #10',
-      issuedAt: Date.now(),
-    };
-    executor.registerCandidates([action]);
-
-    return {
-      executor,
-      action,
-      overrides,
-      setSessionModelSpy,
-      auditFilePath,
-      sessionSummary,
-    };
-  }
-
   it('falls back within Flash pool on 429 quota, skips same-service efforts, never touches setSessionModel, and persists redacted audit', async () => {
     const settings: InboxAgentSettings = {
       ...structuredClone(DEFAULT_INBOX_AGENT_SETTINGS),
@@ -914,83 +671,23 @@ describe('executor + runtime-adapter model pool execution', () => {
   });
 
   it('fails closed without retrying when bridge lacks subscribeEvents so zero-side-effect cannot be proven', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'inbox-m9-nosub-'));
-    tempDirs.push(dir);
-    const sessionId = randomUUID();
-    const overrides: Array<TurnModelOverride | undefined> = [];
-    const rt = mkRt({
-      workspaceId: 'ws-1',
-      workspaceCwd: dir,
-      primary: true,
-      sessions: [mkSum({ sessionId, workspaceCwd: dir })],
-      bridge: {
-        // subscribeEvents intentionally omitted.
-        sendPrompt: vi.fn(
-          (
-            _sid: string,
-            _prompt: unknown,
-            _sig: AbortSignal | undefined,
-            ctx?: SendPromptContext,
-          ) => {
-            ctx?.onPromptAdmitted?.();
-            overrides.push(ctx?.turnModelOverride);
-            return Promise.reject(
-              Object.assign(new Error('Too Many Requests'), { status: 429 }),
-            );
-          },
-        ),
+    const h = setupRuntimeHarness({
+      eventStream: false,
+      settings: {
+        ...structuredClone(DEFAULT_INBOX_AGENT_SETTINGS),
+        mode: 'assist',
+        modelPools: [flashMaintenancePool],
+      },
+      routes: () => [flashARoute, flashBRoute],
+      onSendPrompt: async () => {
+        throw Object.assign(new Error('Too Many Requests'), { status: 429 });
       },
     });
-    const registry = {
-      primary: rt,
-      getByWorkspaceId: (id: string) => (id === 'ws-1' ? rt : undefined),
-      getManagedEntryByWorkspaceId: () => undefined,
-      resolveLiveSessionOwner: () => ({ kind: 'found' as const, runtime: rt }),
-    } as unknown as WorkspaceRegistry;
-    const executor = createInboxActionExecutor(
-      createInboxRuntimeExecutorDeps({
-        workspaceRegistry: registry,
-        archiveCoordinator: new SessionArchiveCoordinator(),
-        events: () => [
-          {
-            id: 'ev-nosub',
-            version: 'v1',
-            kind: 'pr_attention',
-            workspaceId: 'ws-1',
-            sessionId,
-            summary: 'CI failing',
-            occurredAt: 1,
-          },
-        ],
-        auditFilePath: join(dir, 'audit.json'),
-        collectPrWatches: async () => new Map(),
-        readInboxAgentSettings: () => ({
-          ...structuredClone(DEFAULT_INBOX_AGENT_SETTINGS),
-          mode: 'assist',
-          modelPools: [flashMaintenancePool],
-        }),
-        listModelRoutes: () => [flashARoute, flashBRoute],
-      }),
-    );
-    const action = {
-      actionId: 'act-nosub',
-      kind: 'dispatch_playbook' as const,
-      workspaceId: 'ws-1',
-      sessionId,
-      eventId: 'ev-nosub',
-      eventVersion: 'v1',
-      playbookId: 'investigate_pr_ci',
-      title: 'Check CI',
-      reason: 'CI failing',
-      promptText: 'Check CI',
-      issuedAt: Date.now(),
-    };
-    executor.registerCandidates([action]);
-    const [res] = await executor.execute({
-      actionIds: [action.actionId],
+    const [res] = await h.executor.execute({
+      actionIds: [h.action.actionId],
       confirmed: true,
     });
     expect(res?.status).toBe('failed');
-    expect(overrides).toHaveLength(1);
+    expect(h.overrides).toHaveLength(1);
   });
 });
