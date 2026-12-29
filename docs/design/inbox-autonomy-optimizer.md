@@ -56,6 +56,9 @@ Dispatch is never treated as success:
 - `verification: 'unverified'` (or any unrecognized runtime `verification` value) on `outcome: 'success'` is counted in `unverifiedSuccessCount` and blocks promotion (`unverified_success`).
 - `verification: 'stale'`, `verifiedHead !== currentHead`, missing `verifiedHead` when `currentHead` is set, or an explicitly supplied blank `verifiedHead` / `currentHead` is counted in `staleVerificationCount` and blocks promotion (`stale_verification`).
 - A blank `sample.id` cannot count as a verified success because it has no auditable identity.
+- Unrecognized runtime `outcome` values (including a missing `outcome`) fail closed as `'failure'`, so they neither count as verified success nor bypass rollback.
+- Omitted `feedback` defaults to `'unknown'`; any present unrecognized runtime `feedback` value fails closed as `'conflict'` and blocks promotion (`conflicting_feedback`).
+- `rolledBack` is treated as false only when omitted or strictly `false`; any other runtime value fails closed as rolled back.
 - A sample counts as a clean verified success only when it has a non-empty `id`, `outcome === 'success'`, `verification === 'verified'`, non-stale verification, no `rolledBack`, `humanIntervention === 'none'`, `duplicateDispatches === 0`, and `feedback` is neither `'disagree'` nor `'conflict'`.
 - Malformed runtime counts (`NaN` or `+Infinity` on `duplicateDispatches` or `attempts`) fail closed rather than collapsing to `0` / `1`, and counter additions saturate at `Number.MAX_SAFE_INTEGER`.
 
@@ -78,7 +81,7 @@ Default thresholds (`DEFAULT_INBOX_AUTONOMY_THRESHOLDS`):
 
 Decision rules:
 
-- **Immediate demotion / rollback triggers**: Any sample in `sampleWindow` with `outcome === 'failure'` (verified or unverified), `rolledBack === true`, `humanIntervention === 'takeover' | 'correction'` (or unrecognized non-`'none'` runtime values), or `duplicateDispatches > 0` steps down one level from `min(currentLevel, hardCeiling)` and sets `rollback: true`. When `currentLevel` is already `observe`, `nextLevel` remains `observe` (`change: 'hold'`) while `rollback` is still set to `true`.
+- **Immediate demotion / rollback triggers**: Any sample in `sampleWindow` with `outcome === 'failure'` (verified or unverified, including malformed or missing runtime `outcome` values mapped fail-closed to `'failure'`), `rolledBack` true (including malformed non-`false` runtime values), `humanIntervention === 'takeover' | 'correction'` (or unrecognized non-`'none'` runtime values), or `duplicateDispatches > 0` steps down one level from `min(currentLevel, hardCeiling)` and sets `rollback: true`. When `currentLevel` is already `observe`, `nextLevel` remains `observe` (`change: 'hold'`) while `rollback` is still set to `true`.
 - **Promotion blockers (hold at clamped level)**: Promotion is blocked if any of the following holds:
   - `sampleCount < minSamples` or `verifiedSuccessCount < minVerifiedSuccesses` (`insufficient_samples`)
   - Exact verified success ratio `< minSuccessRate` (`low_success_rate`, evaluated without 4-digit rounding)
@@ -102,7 +105,7 @@ In `selectInboxAutonomyCandidate`, eligible candidates are ranked by a strict le
    - Higher exact verified success ratio (`verifiedSuccessCount / sampleCount`, compared via `BigInt` cross-multiplication)
    - Fewer `conflictCount`, `disagreementCount`, unverified/stale/dispatch samples, and `retryCount`
    - Higher exact `confidence` and higher authorized `nextLevel`
-2. **Cost tie-breaker only**: Consulted only when two candidates are equal across every quality dimension above, comparing `effectiveCost` (`observed averageCost ?? estimatedCostPerRun`, lower wins). Unknown cost (`null`) never masquerades as `0` and ranks after known finite costs; `costTieBreakApplied: true` and `selectionReason: 'cost_tie_breaker'` are reported only when winner and runner-up tie on quality and both have known differing costs.
+2. **Cost tie-breaker only**: Consulted only when two candidates are equal across every quality dimension above, comparing exact unrounded `effectiveCost` (exact decimal mean of observed per-sample costs when samples report cost, otherwise exact `estimatedCostPerRun`, lower wins) via decimal rational arithmetic so differences below 6 decimal places are preserved (`metrics.totalCost` and `metrics.averageCost` remain 6-decimal display metrics). Unknown cost (`null`) never masquerades as `0` and ranks after known finite costs; `costTieBreakApplied: true` and `selectionReason: 'cost_tie_breaker'` are reported only when winner and runner-up tie on quality and both have known differing costs.
 3. **Deterministic fallback**: Code-unit ordering of `candidateId` (`selectionReason: 'deterministic_tie_breaker'`).
 
 ### Determinism, replayability, and fingerprint
@@ -119,14 +122,14 @@ In `selectInboxAutonomyCandidate`, eligible candidates are ranked by a strict le
 
 ## Validation plan
 
-- Unit tests in `packages/serve/src/inbox/autonomy-optimizer.test.ts` and `packages/serve/src/inbox/autonomy-optimizer.adversarial.test.ts` covering all 7 hard contracts plus adversarial edge cases: level ladder, hard ceiling clamping, authority boundary rejection, verified vs dispatch/unverified/stale/invalid-enum discrimination, conservative promotion blockers, exact rate/degradation/budget precision, immediate demotion and `observe`-floor `rollback` flagging, replay deduplication and ID conflicts, quality-first vs cost-tie-breaker selection, prototype-pollution and extreme-value resilience, determinism without `Date.now()`, and fail-closed control parameter validation.
+- Unit tests in `packages/serve/src/inbox/autonomy-optimizer.test.ts` and `packages/serve/src/inbox/autonomy-optimizer.adversarial.test.ts` covering all 7 hard contracts plus adversarial edge cases: level ladder, hard ceiling clamping, authority boundary rejection, verified vs dispatch/unverified/stale/invalid-enum and malformed runtime outcome/feedback/rolledBack fail-closed discrimination, conservative promotion blockers, exact rate/degradation/budget and sub-1e-6 cost tie-break precision, immediate demotion and `observe`-floor `rollback` flagging, replay deduplication and ID conflicts, quality-first vs cost-tie-breaker selection, prototype-pollution and extreme-value resilience, determinism without `Date.now()`, and fail-closed control parameter validation.
 - Build and typecheck for `@qwen-code/serve`, plus Prettier, Oxlint, ESLint, test file size check, and `git diff --check`.
 
 ## Acceptance criteria
 
 1. `optimizeInboxAutonomy` and `selectInboxAutonomyCandidate` are pure functions with zero IO, zero network calls, and zero modifications to existing settings, UI, SDK, or `episode-store.ts`.
 2. `nextLevel` never exceeds `hardCeiling`, `grantsAuthority` is always `false`, and unauthorized workspaces/model pools/permissions/budgets are rejected fail-closed.
-3. `dispatched`, `unverified`, and `stale` (including head mismatch or missing `verifiedHead`) never count as verified success and never trigger promotion.
+3. `dispatched`, `unverified`, and `stale` (including head mismatch or missing `verifiedHead`) never count as verified success and never trigger promotion; malformed runtime `outcome` / `feedback` / `rolledBack` values fail closed conservatively.
 4. Insufficient samples, conflicting/negative feedback, retries, and recent degradation block promotion; failures, rollbacks, human intervention, and duplicate dispatches immediately demote or flag `rollback: true` (including at `observe`).
-5. Cost breaks ties only between equal-quality candidates and never selects a lower-quality candidate over a higher-quality one.
+5. Cost breaks ties only between equal-quality candidates using exact unrounded decimal comparison and never selects a lower-quality candidate over a higher-quality one.
 6. Replaying permuted inputs or duplicate rows produces identical outputs and `fingerprint`.

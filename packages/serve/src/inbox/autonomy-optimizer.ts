@@ -430,7 +430,7 @@ function normalizeSample(sample: InboxAutonomySample): NormalizedSample {
     typeof sample.outcome === 'string' &&
     VALID_OUTCOMES.has(sample.outcome as InboxAutonomyOutcome)
       ? sample.outcome
-      : 'unknown';
+      : 'failure';
   const verification: InboxAutonomyVerification =
     sample.verification === 'verified' || sample.verification === 'stale'
       ? sample.verification
@@ -451,7 +451,9 @@ function normalizeSample(sample: InboxAutonomySample): NormalizedSample {
     typeof sample.feedback === 'string' &&
     VALID_FEEDBACK.has(sample.feedback as InboxAutonomyFeedback)
       ? sample.feedback
-      : 'unknown';
+      : sample.feedback === undefined
+        ? 'unknown'
+        : 'conflict';
   let duplicateDispatches = 0;
   if (sample.duplicateDispatches !== undefined) {
     if (typeof sample.duplicateDispatches !== 'number') {
@@ -493,7 +495,7 @@ function normalizeSample(sample: InboxAutonomySample): NormalizedSample {
     duplicateDispatches,
     attempts,
     cost,
-    rolledBack: sample.rolledBack === true,
+    rolledBack: sample.rolledBack !== undefined && sample.rolledBack !== false,
   };
 }
 
@@ -592,6 +594,56 @@ function compareRatioToDecimal(
   const left = BigInt(numerator) * scaleFactor;
   const right = BigInt(denominator) * parsed.digits * thresholdFactor;
   return left < right ? -1 : left > right ? 1 : 0;
+}
+
+interface ExactCost {
+  readonly digits: bigint;
+  readonly scale: number;
+  readonly divisor: bigint;
+}
+
+function exactAverageCost(costs: readonly number[]): ExactCost {
+  const parsed = costs.map(parseDecimal);
+  let minScale = Number.POSITIVE_INFINITY;
+  for (const item of parsed) {
+    if (item.scale < minScale) minScale = item.scale;
+  }
+  let digits = 0n;
+  for (const item of parsed) {
+    digits += item.digits * 10n ** BigInt(item.scale - minScale);
+  }
+  return { digits, scale: minScale, divisor: BigInt(costs.length) };
+}
+
+const exactDecimalCost = (value: number): ExactCost => ({
+  ...parseDecimal(value),
+  divisor: 1n,
+});
+
+function exactCostToNumber(cost: ExactCost): number {
+  if (cost.digits % cost.divisor === 0n) {
+    const quotient = cost.digits / cost.divisor;
+    const exact = Number(`${quotient}e${cost.scale}`);
+    if (Number.isFinite(exact)) return normalizeZero(exact);
+  }
+  const direct = Number(`${cost.digits}e${cost.scale}`) / Number(cost.divisor);
+  if (Number.isFinite(direct)) return normalizeZero(direct);
+  if (cost.scale >= 0) {
+    const scaled =
+      (Number(cost.digits) / Number(cost.divisor)) * 10 ** cost.scale;
+    if (Number.isFinite(scaled)) return normalizeZero(scaled);
+  }
+  return Number.NaN;
+}
+
+function compareExactCost(a: ExactCost | null, b: ExactCost | null): number {
+  if (a === b) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  const commonScale = Math.min(a.scale, b.scale);
+  const aScaled = a.digits * 10n ** BigInt(a.scale - commonScale) * b.divisor;
+  const bScaled = b.digits * 10n ** BigInt(b.scale - commonScale) * a.divisor;
+  return compareBigInt(aScaled, bScaled);
 }
 
 function evaluateInboxAutonomy(input: InboxAutonomyOptimizerInput): {
@@ -1002,9 +1054,6 @@ function compareCandidateQuality(
   );
 }
 
-const compareCost = (a: number | null, b: number | null) =>
-  a === b ? 0 : a === null ? 1 : b === null ? -1 : cmpNum(a, b);
-
 function parseAllowlist(
   values: unknown,
   label: string,
@@ -1178,7 +1227,10 @@ export function selectInboxAutonomyCandidate(
     }
   }
 
-  const eligible: InboxAutonomyCandidateEvaluation[] = [];
+  const ranked: Array<{
+    evaluation: InboxAutonomyCandidateEvaluation;
+    exactCost: ExactCost | null;
+  }> = [];
   const rejectedMap = new Map<
     string,
     { candidateId: string; reasons: Set<InboxAutonomyCandidateRejectionReason> }
@@ -1288,11 +1340,22 @@ export function selectInboxAutonomyCandidate(
       thresholds,
       now,
     });
-    const observedCost = recommendation.metrics.averageCost;
+    const observedExact =
+      groupCosts.length > 0 ? exactAverageCost(groupCosts) : null;
     const rawEstimated = c.estimatedCostPerRun;
+    const exactCost =
+      observedExact ??
+      (rawEstimated !== undefined ? exactDecimalCost(rawEstimated) : null);
+    const observedNumber =
+      observedExact !== null ? exactCostToNumber(observedExact) : null;
     const effectiveCost =
-      observedCost ??
-      (rawEstimated !== undefined ? round(rawEstimated, 6) : null);
+      observedExact !== null
+        ? Number.isFinite(observedNumber)
+          ? observedNumber
+          : recommendation.metrics.averageCost
+        : rawEstimated !== undefined
+          ? normalizeZero(rawEstimated)
+          : null;
 
     if (
       maxCostPerRun !== undefined &&
@@ -1305,21 +1368,29 @@ export function selectInboxAutonomyCandidate(
       continue;
     }
 
-    eligible.push({
-      candidateId,
-      workspaceId,
-      modelPoolId,
-      effectiveCost,
-      recommendation,
+    ranked.push({
+      evaluation: {
+        candidateId,
+        workspaceId,
+        modelPoolId,
+        effectiveCost,
+        recommendation,
+      },
+      exactCost,
     });
   }
 
-  eligible.sort(
+  ranked.sort(
     (a, b) =>
-      compareCandidateQuality(a, b, thresholds.minSamples) ||
-      compareCost(a.effectiveCost, b.effectiveCost) ||
-      cmpStr(a.candidateId, b.candidateId),
+      compareCandidateQuality(
+        a.evaluation,
+        b.evaluation,
+        thresholds.minSamples,
+      ) ||
+      compareExactCost(a.exactCost, b.exactCost) ||
+      cmpStr(a.evaluation.candidateId, b.evaluation.candidateId),
   );
+  const eligible = ranked.map((entry) => entry.evaluation);
 
   const rejected: InboxAutonomyRejectedCandidate[] = [...rejectedMap.values()]
     .map((e) => ({
@@ -1338,15 +1409,19 @@ export function selectInboxAutonomyCandidate(
   if (eligible.length === 1) {
     selectionReason = 'single_candidate';
   } else if (eligible.length >= 2) {
-    const [winner, runnerUp] = [eligible[0]!, eligible[1]!];
+    const [winner, runnerUp] = [ranked[0]!, ranked[1]!];
     if (
-      compareCandidateQuality(winner, runnerUp, thresholds.minSamples) !== 0
+      compareCandidateQuality(
+        winner.evaluation,
+        runnerUp.evaluation,
+        thresholds.minSamples,
+      ) !== 0
     ) {
       selectionReason = 'quality';
     } else if (
-      winner.effectiveCost !== null &&
-      runnerUp.effectiveCost !== null &&
-      winner.effectiveCost < runnerUp.effectiveCost
+      winner.exactCost !== null &&
+      runnerUp.exactCost !== null &&
+      compareExactCost(winner.exactCost, runnerUp.exactCost) < 0
     ) {
       selectionReason = 'cost_tie_breaker';
       costTieBreakApplied = true;

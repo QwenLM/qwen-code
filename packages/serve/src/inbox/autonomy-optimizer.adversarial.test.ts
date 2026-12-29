@@ -9,8 +9,10 @@ import {
   optimizeInboxAutonomy,
   selectInboxAutonomyCandidate,
   type InboxAutonomyCandidate,
+  type InboxAutonomyFeedback,
   type InboxAutonomyLevel,
   type InboxAutonomyOptimizerInput,
+  type InboxAutonomyOutcome,
   type InboxAutonomySample,
 } from './autonomy-optimizer.js';
 
@@ -82,6 +84,12 @@ function makeCandidate(
     ...overrides,
   };
 }
+
+const neutralNonSuccess = {
+  outcome: 'unknown' as const,
+  verification: 'verified' as const,
+  feedback: 'unknown' as const,
+};
 
 describe('autonomy-optimizer adversarial & edge contracts', () => {
   it('fails closed on invalid runtime enum values and blank explicit heads', () => {
@@ -795,5 +803,195 @@ describe('autonomy-optimizer adversarial & edge contracts', () => {
       routineId: 'pr-maintenance',
     });
     expect(explicitDefaults).toEqual(compact);
+  });
+
+  it('fails closed on malformed runtime outcome, feedback, and rolledBack values', () => {
+    const run = (extra: Partial<InboxAutonomySample>) =>
+      optimizeInboxAutonomy(
+        baseInput({
+          currentLevel: 'assisted',
+          samples: [...verifiedSamples(5), verifiedSample(6, extra)],
+        }),
+      );
+
+    for (const bad of [
+      'FAILURE',
+      'Failure',
+      ' failure ',
+      'FAILED',
+      undefined,
+    ]) {
+      expect(
+        run({ outcome: bad as unknown as InboxAutonomyOutcome }),
+      ).toMatchObject({
+        nextLevel: 'recommend',
+        change: 'lower',
+        rollback: true,
+        reason: 'failure',
+        metrics: { failureCount: 1, verifiedSuccessCount: 5 },
+      });
+    }
+
+    for (const bad of ['Disagree', 'DISAGREE', ' disagree ', 'Conflict']) {
+      const result = run({
+        feedback: bad as unknown as InboxAutonomyFeedback,
+      });
+      expect(result).toMatchObject({
+        nextLevel: 'assisted',
+        change: 'hold',
+        rollback: false,
+        metrics: { verifiedSuccessCount: 5 },
+      });
+      expect(result.metrics.conflictCount).toBeGreaterThanOrEqual(1);
+      expect(result.reasonCodes).toContain('conflicting_feedback');
+    }
+
+    for (const bad of ['true', 'false', 1, 0, 'yes', {}]) {
+      expect(run({ rolledBack: bad as unknown as boolean })).toMatchObject({
+        nextLevel: 'recommend',
+        change: 'lower',
+        rollback: true,
+        reason: 'rollback',
+        metrics: { rollbackCount: 1, verifiedSuccessCount: 5 },
+      });
+    }
+
+    const omitted = optimizeInboxAutonomy(
+      baseInput({
+        currentLevel: 'recommend',
+        samples: verifiedSamples(5, {
+          feedback: undefined,
+          rolledBack: undefined,
+        }),
+      }),
+    );
+    expect(omitted).toMatchObject({
+      nextLevel: 'assisted',
+      change: 'raise',
+      rollback: false,
+    });
+    expect(omitted.metrics.verifiedSuccessCount).toBe(5);
+  });
+
+  it('breaks equal-quality cost ties on exact unrounded averages and estimates', () => {
+    const run = (candidates: InboxAutonomyCandidate[]) =>
+      selectInboxAutonomyCandidate({
+        routineId: 'pr-maintenance',
+        authority: { hardCeiling: 'autonomous' },
+        sampleWindow: WINDOW,
+        now: BASE_TIME,
+        candidates,
+      });
+
+    const observed = run([
+      makeCandidate('a-expensive', {
+        samples: verifiedSamples(5, { cost: 0.1000002 }),
+      }),
+      makeCandidate('b-cheaper', {
+        samples: verifiedSamples(5, { cost: 0.1000001 }),
+      }),
+    ]);
+    expect(observed).toMatchObject({
+      selectionReason: 'cost_tie_breaker',
+      costTieBreakApplied: true,
+      selected: { candidateId: 'b-cheaper', effectiveCost: 0.1000001 },
+    });
+    expect(observed.candidates[1]?.effectiveCost).toBe(0.1000002);
+
+    const estimated = run([
+      makeCandidate('a-estimated', {
+        estimatedCostPerRun: 0.1000002,
+        samples: verifiedSamples(5, { cost: undefined }),
+      }),
+      makeCandidate('b-estimated', {
+        estimatedCostPerRun: 0.1000001,
+        samples: verifiedSamples(5, { cost: undefined }),
+      }),
+    ]);
+    expect(estimated).toMatchObject({
+      selectionReason: 'cost_tie_breaker',
+      costTieBreakApplied: true,
+      selected: { candidateId: 'b-estimated', effectiveCost: 0.1000001 },
+    });
+
+    const zeroEstimate = run([
+      makeCandidate('zero', { estimatedCostPerRun: -0, samples: [] }),
+    ]);
+    expect(Object.is(zeroEstimate.selected?.effectiveCost, 0)).toBe(true);
+  });
+
+  it('pins exact minSuccessRate and recent-degradation ratios below 4-digit rounding', () => {
+    const batch = (
+      count: number,
+      successes: number,
+      prefix: string,
+      startAt: number,
+    ): InboxAutonomySample[] =>
+      Array.from({ length: count }, (_, i) =>
+        verifiedSample(0, {
+          id: `${prefix}-${i}`,
+          recordedAt: startAt - i,
+          ...(i < successes ? {} : neutralNonSuccess),
+        }),
+      );
+
+    expect(
+      optimizeInboxAutonomy(
+        baseInput({
+          currentLevel: 'recommend',
+          samples: batch(25000, 19999, 'short', BASE_TIME),
+        }),
+      ),
+    ).toMatchObject({
+      nextLevel: 'recommend',
+      change: 'hold',
+      reason: 'low_success_rate',
+      metrics: { verifiedSuccessCount: 19999, verifiedSuccessRate: 0.8 },
+    });
+
+    expect(
+      optimizeInboxAutonomy(
+        baseInput({
+          currentLevel: 'recommend',
+          samples: [
+            ...batch(5, 5, 'early', BASE_TIME - 10 * DAY_MS),
+            ...batch(25000, 19999, 'recent', BASE_TIME),
+          ],
+        }),
+      ),
+    ).toMatchObject({
+      nextLevel: 'recommend',
+      change: 'hold',
+      reason: 'recent_degradation',
+      metrics: { recentSampleCount: 25000 },
+    });
+  });
+
+  it('compares candidate success rates exactly instead of via 4-digit rounded values', () => {
+    const candidate = (candidateId: string, total: number, verified: number) =>
+      makeCandidate(candidateId, {
+        samples: Array.from({ length: total }, (_, i) =>
+          verifiedSample(0, {
+            id: `${candidateId}-${i}`,
+            recordedAt: BASE_TIME - i * 1000,
+            ...(i < verified ? {} : neutralNonSuccess),
+          }),
+        ),
+      });
+
+    const selection = selectInboxAutonomyCandidate({
+      routineId: 'pr-maintenance',
+      authority: { hardCeiling: 'autonomous' },
+      sampleWindow: WINDOW,
+      now: BASE_TIME,
+      thresholds: { minSamples: 2000, minVerifiedSuccesses: 4 },
+      candidates: [
+        candidate('a-exact-rate', 201, 200),
+        candidate('b-larger-confidence', 1000, 995),
+      ],
+    });
+    expect(selection.selected?.candidateId).toBe('a-exact-rate');
+    expect(selection.selectionReason).toBe('quality');
+    expect(selection.costTieBreakApplied).toBe(false);
   });
 });

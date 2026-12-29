@@ -56,6 +56,9 @@ Event Inbox 已经记录决策、事件片段结果和用户反馈，而操作�
 - `outcome: 'success'` 且 `verification: 'unverified'`（或运行时非法 `verification` 枚举值）计入 `unverifiedSuccessCount` 并阻止晋级（`unverified_success`）。
 - `verification: 'stale'`、`verifiedHead !== currentHead`、提供 `currentHead` 时缺少 `verifiedHead`，或显式传入空白 `verifiedHead` / `currentHead`，均计入 `staleVerificationCount` 并阻止晋级（`stale_verification`）。
 - 空白 `sample.id` 缺乏可审计身份，不能计为已验证成功。
+- 运行时非法 `outcome` 值（包括缺失 `outcome`）按 fail-closed 归为 `'failure'`，既不计为已验证成功也不绕过回滚。
+- 未提供 `feedback` 时默认 `'unknown'`；一旦提供非法运行时 `feedback` 值则按 fail-closed 归为 `'conflict'` 并阻止晋级（`conflicting_feedback`）。
+- 仅在省略 `rolledBack` 或严格等于 `false` 时视为未回滚；其他任何运行时值均按 fail-closed 视为已回滚。
 - 仅当样本同时满足非空 `id`、`outcome === 'success'`、`verification === 'verified'`、验证非过期、未 `rolledBack`、`humanIntervention === 'none'`、`duplicateDispatches === 0` 且 `feedback` 非 `'disagree'` / `'conflict'` 时，才计为有效已验证成功。
 - `duplicateDispatches` 与 `attempts` 出现非法运行时值（`NaN` 或 `+Infinity`）时按 fail-closed 处理，绝不静默归零为 `0` / `1`，且计数累加在 `Number.MAX_SAFE_INTEGER` 处饱和防溢出。
 
@@ -78,7 +81,7 @@ Event Inbox 已经记录决策、事件片段结果和用户反馈，而操作�
 
 决策规则：
 
-- **即时降级 / 回滚触发器**：窗口内任意样本出现 `outcome === 'failure'`（无论是否已验证）、`rolledBack === true`、`humanIntervention === 'takeover' | 'correction'`（或非 `'none'` 的非法运行时值）或 `duplicateDispatches > 0` 时，立即从 `min(currentLevel, hardCeiling)` 下调一级并设置 `rollback: true`。即使 `currentLevel` 已处于最低的 `observe`，`nextLevel` 保持 `observe`（`change: 'hold'`），仍必须标记 `rollback: true`。
+- **即时降级 / 回滚触发器**：窗口内任意样本出现 `outcome === 'failure'`（无论是否已验证，含运行时非法或缺失 `outcome` 被按 fail-closed 归为 `'failure'` 的样本）、`rolledBack` 为真（含任何非严格 `false` 的非法运行时值）、`humanIntervention === 'takeover' | 'correction'`（或非 `'none'` 的非法运行时值）或 `duplicateDispatches > 0` 时，立即从 `min(currentLevel, hardCeiling)` 下调一级并设置 `rollback: true`。即使 `currentLevel` 已处于最低的 `observe`，`nextLevel` 保持 `observe`（`change: 'hold'`），仍必须标记 `rollback: true`。
 - **晋级阻断条件（维持裁剪后当前等级）**：命中任一条件即禁止晋级：
   - `sampleCount < minSamples` 或 `verifiedSuccessCount < minVerifiedSuccesses`（`insufficient_samples`）
   - 精确已验证成功率 `< minSuccessRate`（`low_success_rate`，不做 4 位四舍五入截断）
@@ -102,7 +105,7 @@ Event Inbox 已经记录决策、事件片段结果和用户反馈，而操作�
    - 精确已验证成功率（`verifiedSuccessCount / sampleCount`，使用 `BigInt` 交叉相乘）更高
    - `conflictCount`、`disagreementCount`、未验证/过期/仅派发样本数与 `retryCount` 更少
    - 精确 `confidence` 更高且授权范围内的 `nextLevel` 更高
-2. **仅作同质量成本 Tie-Breaker**：仅当候选在上述所有质量维度完全相等时才比较 `effectiveCost`（观测 `averageCost ?? estimatedCostPerRun`，更低者胜出）。未知成本（`null`）绝不伪装为 `0` 并排在已知有限成本之后；仅当第一、第二名质量相等且双方均有已知不同成本时，才标记 `costTieBreakApplied: true` 与 `selectionReason: 'cost_tie_breaker'`。
+2. **仅作同质量成本 Tie-Breaker**：仅当候选在上述所有质量维度完全相等时才比较未舍入的精确 `effectiveCost`（样本上报成本时为观测单样本成本的精确十进制均值，否则为精确 `estimatedCostPerRun`，更低者胜出），并通过十进制有理数算术比较以保留 6 位小数以下差异（`metrics.totalCost` 与 `metrics.averageCost` 仍为 6 位小数的展示指标）。未知成本（`null`）绝不伪装为 `0` 并排在已知有限成本之后；仅当第一、第二名质量相等且双方均有已知不同成本时，才标记 `costTieBreakApplied: true` 与 `selectionReason: 'cost_tie_breaker'`。
 3. **确定性兜底**：按 `candidateId` 码元顺序决定（`selectionReason: 'deterministic_tie_breaker'`）。
 
 ### 确定性、可回放性与指纹
@@ -119,14 +122,14 @@ Event Inbox 已经记录决策、事件片段结果和用户反馈，而操作�
 
 ## 验证计划
 
-- 在 `packages/serve/src/inbox/autonomy-optimizer.test.ts` 与 `packages/serve/src/inbox/autonomy-optimizer.adversarial.test.ts` 中通过单元测试覆盖全部 7 项硬性契约及对抗边界：等级阶梯、硬上限裁剪、授权边界拒绝、已验证与 dispatch/unverified/stale/非法枚举区分、保守晋级阻断、精确成功率/近期退化/预算比较、即时降级与 `observe` 下限 `rollback` 标记、重放去重与 ID 冲突、质量优先与同质量成本 tie-breaker、原型链污染与极值防护、无 `Date.now()` 的确定性，以及非法控制参数 fail-closed 校验。
+- 在 `packages/serve/src/inbox/autonomy-optimizer.test.ts` 与 `packages/serve/src/inbox/autonomy-optimizer.adversarial.test.ts` 中通过单元测试覆盖全部 7 项硬性契约及对抗边界：等级阶梯、硬上限裁剪、授权边界拒绝、已验证与 dispatch/unverified/stale/非法枚举及畸形运行时 outcome/feedback/rolledBack fail-closed 区分、保守晋级阻断、精确成功率/近期退化/预算及 1e-6 以下成本 tie-break 精度、即时降级与 `observe` 下限 `rollback` 标记、重放去重与 ID 冲突、质量优先与同质量成本 tie-breaker、原型链污染与极值防护、无 `Date.now()` 的确定性，以及非法控制参数 fail-closed 校验。
 - 执行 `@qwen-code/serve` 构建与类型检查，以及 Prettier、Oxlint、ESLint、测试文件体积检查与 `git diff --check`。
 
 ## 验收标准
 
 1. `optimizeInboxAutonomy` 与 `selectInboxAutonomyCandidate` 均为纯函数，无 IO、无网络，且不修改现有 settings、UI、SDK 或 `episode-store.ts`。
 2. `nextLevel` 永不超过 `hardCeiling`，`grantsAuthority` 恒为 `false`，越权的工作区、模型池、权限与预算均按 fail-closed 拒绝。
-3. `dispatched`、`unverified` 与 `stale`（含 head 不一致或缺失 `verifiedHead`）永不计入已验证成功且永不触发晋级。
+3. `dispatched`、`unverified` 与 `stale`（含 head 不一致或缺失 `verifiedHead`）永不计入已验证成功且永不触发晋级；畸形运行时 `outcome` / `feedback` / `rolledBack` 值按 fail-closed 保守处理。
 4. 样本不足、冲突/负向反馈、重试与近期退化均阻止晋级；失败、回滚、人工介入/接管与重复派发均立即降级或标记 `rollback: true`（包含 `observe` 层）。
-5. 成本仅在同质量候选之间作为 tie-breaker，绝不以低质量换低成本。
+5. 成本仅在同质量候选之间使用未舍入精确十进制比较作为 tie-breaker，绝不以低质量换低成本。
 6. 重放乱序输入或重复行产生完全一致的输出与 `fingerprint`。
