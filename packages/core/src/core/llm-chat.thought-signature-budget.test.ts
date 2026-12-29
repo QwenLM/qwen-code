@@ -353,8 +353,8 @@ describe('LlmChat thoughtSignature wire-aware budgeting', () => {
     {
       name: 'prompt only',
       usageMetadata: { promptTokenCount: 25_000 },
-      min: 3_000,
-      max: 8_000,
+      min: 8_000,
+      max: 15_000,
     },
   ])(
     'pins prompt-fresh/output-omitted recovery budget for $name',

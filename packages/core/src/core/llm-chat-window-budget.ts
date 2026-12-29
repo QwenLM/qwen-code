@@ -321,20 +321,14 @@ export function computeRecoveryPromptEstimate(options: {
         )
       : 0;
   // When the immediately preceding truncated response reported fresh
-  // authoritative prompt + output usage, trust it directly instead of letting a
-  // local history walk (which can over-bill opaque signatures not tokenized at
+  // authoritative prompt usage, trust it directly instead of letting a local
+  // history walk (which can over-bill opaque signatures not tokenized at
   // chars/4) crush max_tokens down to 1. Fall back to max(countBased, walk)
-  // whenever usage was omitted or lacked output tokens.
-  if (
-    lastResponseReportedUsage &&
-    lastPromptTokenCount > 0 &&
-    lastOutputTokenCount > 0
-  ) {
+  // only when usage was omitted.
+  if (lastResponseReportedUsage && lastPromptTokenCount > 0) {
     // Some streaming backends (e.g. Anthropic message_start) report a
     // placeholder 1 output token at start and omit the final count on
-    // message_delta. Only override a reported count that is below the chars/4
-    // lower bound; accurate provider counts (including CJK output) remain
-    // authoritative instead of being replaced by the 1.5x CJK heuristic.
+    // message_delta, while prompt-only usage omits output tokens entirely.
     // Price only what THIS response produced (pre-merge continuation parts)
     // so a re-sent transport prefix already inside lastPromptTokenCount does
     // not masquerade as output.
@@ -344,6 +338,21 @@ export function computeRecoveryPromptEstimate(options: {
       authType,
       baseUrl,
     );
+    if (lastOutputTokenCount === 0) {
+      return estimatePromptTokens(
+        [],
+        recoveryUserContent,
+        lastPromptTokenCount,
+        lastAssistantOutput.conservative,
+        imageTokenEstimate,
+        true,
+        authType,
+        baseUrl,
+      );
+    }
+    // Only override a reported count that is below the chars/4 lower bound;
+    // accurate provider counts (including CJK output) remain authoritative
+    // instead of being replaced by the 1.5x CJK heuristic.
     if (lastOutputTokenCount < lastAssistantOutput.lowerBound) {
       return estimatePromptTokens(
         [],

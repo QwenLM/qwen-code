@@ -324,7 +324,13 @@ function measureOutputTokensForWindow(
     // estimate (#17321 F2): the resolution charge can fall below what the
     // provider actually transports, and that gap is exactly the
     // non-retryable 400 this budget exists to prevent.
-    estimateContentTokens(contents, imageTokenEstimate, imageTokenEstimate) -
+    estimateContentTokens(
+      contents,
+      imageTokenEstimate,
+      imageTokenEstimate,
+      contentGeneratorConfig?.authType,
+      contentGeneratorConfig?.baseUrl,
+    ) -
     estimateSystemInstructionTokens(requestConfig.systemInstruction) -
     estimateToolTokens(tools) -
     estimateResponseSchemaTokens(requestConfig.responseJsonSchema);
@@ -751,6 +757,10 @@ export class BaseLlmClient {
     const requestContents = slimCompactionInput(
       contents,
       contentGeneratorConfig.modalities,
+      {
+        targetAuthType: contentGeneratorConfig.authType,
+        targetBaseUrl: contentGeneratorConfig.baseUrl,
+      },
     ).slimmedHistory;
     const { config: budgetedConfig, contents: budgetedContents } =
       budgetOutputTokensForWindow(
@@ -907,6 +917,10 @@ export class BaseLlmClient {
     const requestContents = slimCompactionInput(
       contents,
       contentGeneratorConfig.modalities,
+      {
+        targetAuthType: contentGeneratorConfig.authType,
+        targetBaseUrl: contentGeneratorConfig.baseUrl,
+      },
     ).slimmedHistory;
     const { config: budgetedConfig, contents: budgetedContents } =
       budgetOutputTokensForWindow(
