@@ -13,7 +13,10 @@ import {
   setup,
   text,
 } from './managed-pending-inbox-test-harness';
-import { sendManagedResponse } from './managed-response-guard';
+import {
+  inboxResponseState,
+  sendManagedResponse,
+} from './managed-response-guard';
 import { inboxTarget } from './managed-inbox-target';
 
 afterEach(() => cleanup());
@@ -228,6 +231,25 @@ it('keeps the form answerable when a non-retryable request is refused', async ()
   expect(button('Yes, allow once')).toBeTruthy();
   await press();
   expect(respond).toHaveBeenCalledTimes(2);
+});
+
+it('blocks a detail whose locator differs from the stored attempt', async () => {
+  const { provider, respond } = setup();
+  respond.mockImplementationOnce(async (_, __, options) => {
+    options.onAccepted?.(op);
+  });
+  await act(async () => {
+    await expect(
+      sendManagedResponse(provider, action, 'allow', {
+        clientId: 'client',
+        idempotencyKey: 'a:allow',
+        inboxTarget: inboxTarget(action, 'owner'),
+      }),
+    ).rejects.toThrow('not confirmed');
+  });
+  expect(
+    inboxResponseState(provider, 'client', action, 'different-locator'),
+  ).toBe('blocked');
 });
 
 it('warns when Check status cannot verify a completion receipt', async () => {
@@ -729,12 +751,12 @@ it('keeps retries scoped to each failed question target', async () => {
   await press('Submit');
   await press('back');
   await click(
-    '[data-web-shell-managed-pending-item="askA"] [data-web-shell-managed-pending-open]',
+    '[data-web-shell-managed-pending-item="askB"] [data-web-shell-managed-pending-open]',
   );
   await press('Try again');
   await act(async () => {});
   await click(
-    '[data-web-shell-managed-pending-item="askB"] [data-web-shell-managed-pending-open]',
+    '[data-web-shell-managed-pending-item="askA"] [data-web-shell-managed-pending-open]',
   );
   await press('Try again');
   await act(async () => {});
