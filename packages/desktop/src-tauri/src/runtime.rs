@@ -36,9 +36,131 @@ pub struct DesktopRuntime {
     stopping: Arc<AtomicBool>,
 }
 
+#[derive(Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SkydiveWorkspaceRequest {
+    id: Option<String>,
+    cwd: Option<String>,
+    origin: Option<String>,
+}
+
+pub(crate) struct SkydiveWorkspace {
+    pub(crate) id: String,
+    pub(crate) label: String,
+}
+
+#[derive(Clone)]
+pub(crate) struct SkydiveWorkspaceLookup {
+    base: Url,
+    token: String,
+}
+
+#[derive(serde::Deserialize)]
+struct SkydiveCapabilities {
+    workspaces: Vec<SkydiveWorkspaceEntry>,
+}
+
+#[derive(serde::Deserialize)]
+struct SkydiveWorkspaceEntry {
+    id: String,
+    cwd: PathBuf,
+    primary: bool,
+    trusted: bool,
+    ssh: Option<serde_json::Value>,
+}
+
+impl SkydiveWorkspaceLookup {
+    pub(crate) fn resolve(
+        self,
+        request: SkydiveWorkspaceRequest,
+    ) -> Result<SkydiveWorkspace, String> {
+        if request.origin.as_deref().is_some_and(|origin| {
+            Url::parse(origin).map_or(true, |url| url.origin() != self.base.origin())
+        }) {
+            return Err("Skydive task storage requires a local Desktop workspace.".into());
+        }
+        let unavailable = || "The Skydive workspace could not be verified.".to_string();
+        let url = self.base.join("capabilities").map_err(|_| unavailable())?;
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .max_redirects(0)
+            .proxy(None)
+            .timeout_global(Some(HEALTH_REQUEST_TIMEOUT))
+            .build()
+            .into();
+        let response = agent
+            .get(url.as_str())
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .call()
+            .map_err(|_| unavailable())?;
+        if !response.status().is_success() {
+            return Err(unavailable());
+        }
+        let mut bytes = Vec::new();
+        response
+            .into_body()
+            .as_reader()
+            .take(512 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| unavailable())?;
+        if bytes.len() > 512 * 1024 {
+            return Err(unavailable());
+        }
+        let capabilities: SkydiveCapabilities =
+            serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+        select_skydive_workspace(capabilities.workspaces, &request).ok_or_else(unavailable)
+    }
+}
+
+fn select_skydive_workspace(
+    workspaces: Vec<SkydiveWorkspaceEntry>,
+    request: &SkydiveWorkspaceRequest,
+) -> Option<SkydiveWorkspace> {
+    let mut matching = workspaces.into_iter().filter(|workspace| {
+        if request.id.is_none() && request.cwd.is_none() {
+            return workspace.primary;
+        }
+        request.id.as_ref().map_or(true, |id| id == &workspace.id)
+            && request
+                .cwd
+                .as_deref()
+                .map_or(true, |cwd| Path::new(cwd) == workspace.cwd)
+    });
+    let workspace = matching.next()?;
+    if matching.next().is_some()
+        || !workspace.trusted
+        || workspace.ssh.is_some()
+        || !workspace.cwd.is_absolute()
+        || workspace.id.is_empty()
+        || workspace.id.len() > 256
+        || workspace.id.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let label = workspace
+        .cwd
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .filter(|name| !name.chars().any(char::is_control))
+        .unwrap_or("Local workspace")
+        .chars()
+        .take(72)
+        .collect();
+    Some(SkydiveWorkspace {
+        id: workspace.id,
+        label,
+    })
+}
+
 impl DesktopRuntime {
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    pub(crate) fn skydive_workspace_lookup(&self) -> SkydiveWorkspaceLookup {
+        SkydiveWorkspaceLookup {
+            base: self.base_url.clone(),
+            token: self.token.clone(),
+        }
     }
 
     pub fn start(
@@ -184,6 +306,32 @@ impl RuntimeLayout {
         require_file(&entry, "Qwen Code runtime entry")?;
         Ok(Self { node, entry })
     }
+}
+
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows"),
+    any(debug_assertions, feature = "skydive-bundle")
+))]
+pub(crate) fn skydive_model_worker(app: &AppHandle) -> Option<(PathBuf, PathBuf)> {
+    #[cfg(debug_assertions)]
+    let layout = RuntimeLayout::resolve(app).ok()?;
+    #[cfg(not(debug_assertions))]
+    let layout = {
+        let root = dunce::canonicalize(app.path().resource_dir().ok()?)
+            .ok()?
+            .join("runtime/qwen-code");
+        let (node, entry) = layout_from_root(root);
+        let worker = entry.with_file_name("cli.js");
+        if !node.is_file()
+            || dunce::canonicalize(&node).ok().as_ref() != Some(&node)
+            || dunce::canonicalize(&worker).ok().as_ref() != Some(&worker)
+        {
+            return None;
+        }
+        RuntimeLayout { node, entry }
+    };
+    let entry = layout.entry.with_file_name("cli.js");
+    entry.is_file().then_some((layout.node, entry))
 }
 
 fn layout_from_root(root: PathBuf) -> (PathBuf, PathBuf) {
@@ -615,12 +763,13 @@ mod tests {
     use super::{
         append_failure_output, apply_daemon_path_env, daemon_path_prepend_entries,
         merged_daemon_path, parse_listening_url, resolve_workspace, runtime_arguments,
-        DesktopRuntime, RuntimeStopped, FAILURE_OUTPUT_LIMIT,
+        select_skydive_workspace, DesktopRuntime, RuntimeStopped, SkydiveWorkspaceEntry,
+        SkydiveWorkspaceLookup, SkydiveWorkspaceRequest, FAILURE_OUTPUT_LIMIT,
     };
-    #[cfg(unix)]
-    use super::{stop_runtime_handle, wait_for_listening};
     #[cfg(windows)]
     use super::{layout_from_root, spawn_runtime_group};
+    #[cfg(unix)]
+    use super::{stop_runtime_handle, wait_for_listening};
     use std::path::Path;
     #[cfg(windows)]
     use std::path::PathBuf;
@@ -628,6 +777,118 @@ mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
     use url::Url;
+
+    fn skydive_workspace(id: &str, primary: bool) -> SkydiveWorkspaceEntry {
+        SkydiveWorkspaceEntry {
+            id: id.into(),
+            cwd: std::env::temp_dir().join(id),
+            primary,
+            trusted: true,
+            ssh: None,
+        }
+    }
+
+    #[test]
+    fn skydive_uses_exact_registered_local_workspace() {
+        let secondary = skydive_workspace("secondary", false);
+        let mut request = SkydiveWorkspaceRequest {
+            id: Some(secondary.id.clone()),
+            cwd: Some(secondary.cwd.to_str().unwrap().into()),
+            origin: None,
+        };
+        let found = select_skydive_workspace(
+            vec![skydive_workspace("primary", true), secondary],
+            &request,
+        )
+        .unwrap();
+        assert_eq!(found.id, "secondary");
+        assert_eq!(found.label, "secondary");
+        request.id = Some("primary".into());
+        assert!(select_skydive_workspace(
+            vec![
+                skydive_workspace("primary", true),
+                skydive_workspace("secondary", false)
+            ],
+            &request,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn skydive_rejects_untrusted_remote_and_ambiguous_workspaces() {
+        let request = SkydiveWorkspaceRequest::default();
+        let mut untrusted = skydive_workspace("local", true);
+        untrusted.trusted = false;
+        assert!(select_skydive_workspace(vec![untrusted], &request).is_none());
+        let mut ssh = skydive_workspace("remote", true);
+        ssh.ssh = Some(serde_json::json!({ "host": "remote" }));
+        assert!(select_skydive_workspace(vec![ssh], &request).is_none());
+        assert!(select_skydive_workspace(
+            vec![
+                skydive_workspace("first", true),
+                skydive_workspace("second", true)
+            ],
+            &request,
+        )
+        .is_none());
+        let lookup = SkydiveWorkspaceLookup {
+            base: Url::parse("http://127.0.0.1:2/").unwrap(),
+            token: "local-token".into(),
+        };
+        let report = lookup.resolve(SkydiveWorkspaceRequest {
+            origin: Some("https://remote.example/".into()),
+            ..request
+        });
+        assert!(report.err().unwrap().contains("local Desktop workspace"));
+    }
+
+    #[test]
+    fn skydive_resolves_workspace_through_local_capabilities() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let request = SkydiveWorkspaceRequest {
+            id: Some("local".into()),
+            origin: Some(base.origin().ascii_serialization()),
+            ..Default::default()
+        };
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let headers = BufReader::new(&socket)
+                .lines()
+                .map(Result::unwrap)
+                .take_while(|line| !line.is_empty())
+                .collect::<Vec<_>>();
+            assert_eq!(headers[0], "GET /capabilities HTTP/1.1");
+            assert!(headers
+                .iter()
+                .any(|header| header.eq_ignore_ascii_case("Authorization: Bearer local-token")));
+            let body = serde_json::json!({ "workspaces": [{
+                "id": "local", "cwd": std::env::temp_dir().join("local"), "primary": true, "trusted": true
+            }] });
+            let body = body.to_string();
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let selected = SkydiveWorkspaceLookup {
+            base,
+            token: "local-token".into(),
+        }
+        .resolve(request)
+        .unwrap();
+        assert_eq!(selected.id, "local");
+        server.join().unwrap();
+    }
 
     #[test]
     fn resolve_workspace_strips_windows_verbatim_prefix() {

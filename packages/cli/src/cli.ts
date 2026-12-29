@@ -641,6 +641,20 @@ export async function runCliEntry(
     await runWorkspaceRecoveryWorker();
     return;
   }
+  if (rawArgv.length === 1 && rawArgv[0] === '--skydive-picture-worker') {
+    const { runSkydivePictureWorker } = await import(
+      './skydive/picture-worker.js'
+    );
+    await runSkydivePictureWorker();
+    return;
+  }
+  if (rawArgv.length === 1 && rawArgv[0] === '--skydive-realtime-worker') {
+    const { runSkydiveRealtimeWorker } = await import(
+      './skydive/realtime-worker.js'
+    );
+    await runSkydiveRealtimeWorker();
+    return;
+  }
 
   // Before ANY route can start a child: an inherited messaging pair names
   // an ancestor session's inbox plus a token that authenticates to it, and

@@ -34,7 +34,8 @@
     "packages/harness/resource",
     "!packages/desktop",
     "!packages/live-host",
-    "!packages/mobile-shell"
+    "!packages/mobile-shell",
+    "!packages/skydive-service"
   ],
   "repository": {
     "type": "git",

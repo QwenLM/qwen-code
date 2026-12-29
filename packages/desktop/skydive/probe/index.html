@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Skydive media probe</title>
+  </head>
+  <body>
+    <h1>Skydive media probe</h1>
+    <p>
+      Sends the numbered test card to Qwen-Omni-Realtime when the session is
+      ready. Microphone input is optional. The probe cannot see or control your
+      desktop.
+    </p>
+    <p>
+      <label
+        ><input id="microphone" type="checkbox" /> Send microphone audio</label
+      >
+      <label><input id="playback" type="checkbox" /> Receive audio</label>
+      <label
+        ><input id="ink" type="checkbox" /> Probe one simulated Ink call</label
+      >
+      <label><input id="lines" type="checkbox" /> Probe line commands</label>
+      <label>
+        <input id="flip-after-header" type="checkbox" />
+        Change card after response header
+      </label>
+      <button id="connect" type="button">Connect</button>
+      <button id="stop" type="button" disabled>Stop</button>
+      <button id="change" type="button">Change test card</button>
+    </p>
+    <canvas
+      id="card"
+      width="480"
+      height="160"
+      aria-label="Synthetic video card"
+    ></canvas>
+    <audio id="audio" controls></audio>
+    <h2>Probe events</h2>
+    <pre id="events" aria-live="polite"></pre>
+    <script src="/probe.mjs" type="module"></script>
+  </body>
+</html>

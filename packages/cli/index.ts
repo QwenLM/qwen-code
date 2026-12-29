@@ -34,9 +34,19 @@ const startup =
         ? import('./src/serve/workspace-recovery-worker.js').then(
             ({ runWorkspaceRecoveryWorker }) => runWorkspaceRecoveryWorker(),
           )
-        : import('./src/cli.js').then(({ runCliEntryPoint }) =>
-            runCliEntryPoint(),
-          );
+        : process.argv.length === 3 &&
+            process.argv[2] === '--skydive-picture-worker'
+          ? import('./src/skydive/picture-worker.js').then(
+              ({ runSkydivePictureWorker }) => runSkydivePictureWorker(),
+            )
+          : process.argv.length === 3 &&
+              process.argv[2] === '--skydive-realtime-worker'
+            ? import('./src/skydive/realtime-worker.js').then(
+                ({ runSkydiveRealtimeWorker }) => runSkydiveRealtimeWorker(),
+              )
+            : import('./src/cli.js').then(({ runCliEntryPoint }) =>
+                runCliEntryPoint(),
+              );
 
 void startup.catch((error: unknown) => {
   process.stderr.write(

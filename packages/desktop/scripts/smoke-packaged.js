@@ -15,23 +15,66 @@ const packageDir = path.resolve(
 const repoRoot = path.resolve(packageDir, '../..');
 const executable = process.argv[2];
 if (!executable)
-  throw new Error('Usage: node scripts/smoke-packaged.js <executable>');
+  throw new Error(
+    'Usage: node scripts/smoke-packaged.js <executable> [app-id] [--installed]',
+  );
 if (!fs.statSync(executable, { throwIfNoEntry: false })?.isFile()) {
   throw new Error(`Packaged executable is missing: ${executable}`);
 }
 verifyMacRuntimeCommit();
+
+const installed = process.argv.slice(3).includes('--installed');
+const appId =
+  process.argv.slice(3).find((value) => value !== '--installed') ??
+  JSON.parse(
+    fs.readFileSync(
+      path.join(packageDir, 'src-tauri', 'tauri.conf.json'),
+      'utf8',
+    ),
+  ).identifier;
+if (
+  installed &&
+  process.platform === 'win32' &&
+  appId === 'com.alibaba.qwen-code.skydive.acceptance'
+) {
+  const installDir = path.dirname(fs.realpathSync(executable));
+  const previewName = 'qwen-skydive-preview.exe';
+  for (const name of [previewName, 'qwen-skydive-hotkeys.exe']) {
+    const helper = path.join(installDir, name);
+    if (
+      !fs.statSync(helper, { throwIfNoEntry: false })?.isFile() ||
+      fs.realpathSync(helper) !== helper
+    ) {
+      throw new Error(
+        'Installed Skydive helper is missing or linked: ' + helper,
+      );
+    }
+  }
+  const output = execFileSync(
+    path.join(installDir, previewName),
+    ['--test-live-ink'],
+    {
+      cwd: installDir,
+      encoding: 'utf8',
+      env: { SystemRoot: process.env.SystemRoot },
+      maxBuffer: 16 * 1024,
+      timeout: 30_000,
+      windowsHide: true,
+    },
+  );
+  if (!output.split(/\r?\n/).includes('Skydive Live Ink loopback passed.')) {
+    throw new Error(
+      'Installed Skydive Live Ink loopback did not report completion.',
+    );
+  }
+  console.log('Installed Skydive Live Ink loopback passed.');
+}
 
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-desktop-smoke-'));
 const isolatedHome = path.join(workspace, 'home');
 const isolatedState = path.join(workspace, 'state');
 fs.mkdirSync(isolatedHome);
 fs.mkdirSync(isolatedState);
-const appId = JSON.parse(
-  fs.readFileSync(
-    path.join(packageDir, 'src-tauri', 'tauri.conf.json'),
-    'utf8',
-  ),
-).identifier;
 // On Windows the log lives under the real %LOCALAPPDATA% (a machine-global
 // path shared with any running desktop app), not the smoke workspace. The
 // packaged app also uses a Windows-known config directory, so opt this smoke
@@ -47,13 +90,23 @@ let previousLog = fs.readFileSync(logPath, {
   encoding: 'utf8',
   flag: 'a+',
 });
+const runtimeEnvironment = { ...process.env };
+if (installed) {
+  delete runtimeEnvironment.QWEN_DESKTOP_RUNTIME_DIR;
+} else if (process.platform !== 'darwin') {
+  runtimeEnvironment.QWEN_DESKTOP_RUNTIME_DIR = path.join(
+    packageDir,
+    'runtime',
+    'qwen-code',
+  );
+}
 // The packaged app opens the log append-only and never rotates it, so every
 // read extends this pre-spawn snapshot. A broken prefix means a foreign
 // writer rewrote the file; readNewLog then warns and rebases the baseline.
 const child = spawn(executable, [], {
   detached: process.platform !== 'win32',
   env: {
-    ...process.env,
+    ...runtimeEnvironment,
     QWEN_DESKTOP_WORKSPACE: workspace,
     QWEN_CODE_SUPPRESS_YOLO_WARNING: '1',
     HOME: isolatedHome,
@@ -68,15 +121,6 @@ const child = spawn(executable, [], {
     ...(process.platform === 'linux'
       ? { NO_AT_BRIDGE: '1', GTK_A11Y: 'none' }
       : {}),
-    ...(process.platform === 'darwin'
-      ? {}
-      : {
-          QWEN_DESKTOP_RUNTIME_DIR: path.join(
-            packageDir,
-            'runtime',
-            'qwen-code',
-          ),
-        }),
     ...(process.platform === 'win32'
       ? { QWEN_DESKTOP_DISABLE_SETTINGS_PERSISTENCE: '1' }
       : {}),

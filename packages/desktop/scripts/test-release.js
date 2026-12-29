@@ -54,6 +54,7 @@ try {
   const canSpawnShebang = probeShebangExecution(path.join(root, 'exec-probe'));
   testBootstrapBridgeConfiguration();
   testZoomHotkeyScript();
+  testSkydiveShortcutFocus();
   await testBootstrapWorkspaceVisibility();
   testLegacyApplicationIdentity();
   testWindowsInstallerStopsBundledRuntime();
@@ -74,6 +75,7 @@ try {
   testRuntimeTargetMappings();
   testUpdaterMirrorConfiguration();
   testResolveLogRoot();
+  testInstalledSkydiveSmoke(path.join(root, 'Skydive install'));
   testSliceNewLog();
   testUpdateManifest(path.join(root, 'manifest'));
   testElectronBridgeManifest(path.join(root, 'electron-bridge'));
@@ -2608,9 +2610,9 @@ function testBootstrapBridgeConfiguration() {
   });
   assert.deepEqual(webShellCapability.windows, ['main']);
   // The daemon-served page reaches the external-URL opener, the zoom
-  // shortcut, the desktop Conversations-folder setting (#19428), and the
-  // live Web Preview origin registration (#21395). The workspace, updater,
-  // and log commands stay bootstrap-only.
+  // shortcut, the desktop Conversations-folder setting (#19428), Skydive
+  // controls, and the live Web Preview origin registration (#21395). The
+  // workspace, updater, and log commands stay bootstrap-only.
   assert.deepEqual(webShellCapability.permissions, [
     'core:window:allow-start-dragging',
     {
@@ -2620,13 +2622,53 @@ function testBootstrapBridgeConfiguration() {
     'allow-change-zoom',
     'allow-choose-conversations-dir',
     'allow-conversations-dir-state',
+    'allow-open-skydive',
     'allow-reset-conversations-dir',
+    'allow-set-skydive-position',
     'allow-set-web-preview-origin',
   ]);
 
   assert.match(main, /title_bar_style\(tauri::TitleBarStyle::Overlay\)/);
   assert.match(main, /hidden_title\(true\)/);
   assert.match(main, /initialization_script\(MACOS_TITLEBAR_INIT_SCRIPT\)/);
+}
+
+function testSkydiveShortcutFocus() {
+  const desktop = fs.readFileSync(
+    path.join(packageDir, 'src-tauri', 'src', 'main.rs'),
+    'utf8',
+  );
+  const script =
+    /const FOCUS_SKYDIVE_ENTRY_SCRIPT: &str = r#"([\s\S]*?)"#;/.exec(
+      desktop,
+    )?.[1];
+  assert.ok(script, 'Desktop must have a Skydive focus action');
+  const focused = [];
+  const entry = (
+    name,
+    { blocked, hasLayout = true, active, visibility = 'visible' } = {},
+  ) => ({
+    closest(selector) {
+      return selector.includes('data-pane-active') ? active : blocked;
+    },
+    getClientRects: () => (hasLayout ? [{}] : []),
+    visibility,
+    focus: () => focused.push(name),
+  });
+  const run = (entries) =>
+    vm.runInNewContext(script, {
+      document: { querySelectorAll: () => entries },
+      getComputedStyle: (button) => ({ visibility: button.visibility }),
+    });
+  const away = entry('hidden', { hasLayout: false });
+  const inert = entry('inert', { blocked: true });
+  const invisible = entry('invisible', { visibility: 'hidden' });
+  const regular = entry('regular');
+  const active = entry('active', { active: true });
+  run([away, inert, invisible, regular]);
+  run([regular, away, active]);
+  run([away, inert, invisible]);
+  assert.deepEqual(focused, ['regular', 'active']);
 }
 
 function testZoomHotkeyScript() {
@@ -2904,11 +2946,47 @@ function testResolveLogRoot() {
     /const logRoot = resolveLogRoot\(process\.platform, process\.env, \{/,
     'smoke must resolve log root via resolveLogRoot',
   );
-  assert.match(
-    smoke,
-    /const appId = JSON\.parse\(\s*fs\.readFileSync\(\s*path\.join\(packageDir, 'src-tauri', 'tauri\.conf\.json'\),\s*'utf8',\s*\),\s*\)\.identifier;/,
-    'smoke appId must be derived from the tauri.conf.json identifier',
+  const appIdExpression = /const appId =\s*([^;]+);/.exec(smoke)?.[1];
+  assert.ok(appIdExpression, 'smoke must resolve an application identifier');
+  const appIdFor = (argv) =>
+    vm.runInNewContext(appIdExpression, {
+      fs,
+      path,
+      packageDir,
+      process: { argv },
+    });
+  const smokeArgs = ['node', 'smoke-packaged.js', 'desktop'];
+  assert.equal(appIdFor(smokeArgs), tauriConfig.identifier);
+  assert.equal(appIdFor([...smokeArgs, '--installed']), tauriConfig.identifier);
+  const skydiveAppId = 'com.alibaba.qwen-code.skydive.acceptance';
+  assert.equal(
+    appIdFor([...smokeArgs, skydiveAppId, '--installed']),
+    skydiveAppId,
+    'the opt-in package must use its own log directory',
   );
+  const runtimeEnvironmentScript =
+    /const runtimeEnvironment = [\s\S]+?(?=const child = spawn)/.exec(
+      smoke,
+    )?.[0];
+  assert.ok(runtimeEnvironmentScript);
+  const runtimeOverrideFor = (platform, installed) =>
+    vm.runInNewContext(
+      runtimeEnvironmentScript +
+        '\nruntimeEnvironment.QWEN_DESKTOP_RUNTIME_DIR',
+      {
+        path,
+        packageDir,
+        installed,
+        process: { platform, env: { QWEN_DESKTOP_RUNTIME_DIR: 'fixture' } },
+      },
+    );
+  assert.equal(
+    runtimeOverrideFor('win32', false),
+    path.join(packageDir, 'runtime', 'qwen-code'),
+  );
+  assert.equal(runtimeOverrideFor('win32', true), undefined);
+  assert.equal(runtimeOverrideFor('darwin', false), 'fixture');
+  assert.equal(runtimeOverrideFor('darwin', true), undefined);
   const previousLogIndex = smoke.indexOf(
     'let previousLog = fs.readFileSync(logPath',
   );
@@ -2944,6 +3022,66 @@ function testResolveLogRoot() {
     /function smokeError[\s\S]*?Log: \$\{logPath\}/,
     'smokeError must embed the log path like the timeout error does',
   );
+}
+
+function testInstalledSkydiveSmoke(installDir) {
+  fs.mkdirSync(installDir);
+  const executable = path.join(installDir, 'qwen-code-desktop.exe');
+  const preview = path.join(installDir, 'qwen-skydive-preview.exe');
+  const hotkeys = path.join(installDir, 'qwen-skydive-hotkeys.exe');
+  for (const file of [executable, preview, hotkeys]) fs.writeFileSync(file, '');
+
+  const smoke = fs.readFileSync(
+    path.join(packageDir, 'scripts', 'smoke-packaged.js'),
+    'utf8',
+  );
+  const branch = smoke.slice(
+    smoke.indexOf('const installed = '),
+    smoke.indexOf('const workspace = '),
+  );
+  const appId = 'com.alibaba.qwen-code.skydive.acceptance';
+  const args = ['node', 'smoke-packaged.js', executable, appId, '--installed'];
+  const SystemRoot = 'C:\\Windows';
+  const run = (platform, argv, execFileSync) =>
+    vm.runInNewContext(branch, {
+      console: { log() {} },
+      execFileSync,
+      executable,
+      fs,
+      packageDir,
+      path,
+      process: { platform, argv, env: { SystemRoot } },
+    });
+
+  let calls = 0;
+  run('win32', args, (file, parameters, options) => {
+    calls += 1;
+    assert.equal(file, fs.realpathSync(preview));
+    assert.deepEqual([...parameters], ['--test-live-ink']);
+    assert.equal(options.cwd, path.dirname(file));
+    assert.deepEqual({ ...options.env }, { SystemRoot });
+    assert.equal(options.timeout, 30_000);
+    return 'Skydive Live Ink loopback passed.\r\n';
+  });
+  assert.equal(calls, 1);
+  assert.throws(
+    () => run('win32', args, () => ''),
+    /did not report completion/,
+  );
+  assert.throws(
+    () =>
+      run('win32', args, () => {
+        throw new Error('fixture execution failed');
+      }),
+    /execution failed/,
+  );
+
+  const unexpected = () => assert.fail('Unexpected installed Skydive probe');
+  run('darwin', args, unexpected);
+  run('win32', args.slice(0, -1), unexpected);
+  run('win32', [...args.slice(0, 3), '--installed'], unexpected);
+  fs.unlinkSync(hotkeys);
+  assert.throws(() => run('win32', args, unexpected), /helper is missing/);
 }
 
 function testSliceNewLog() {

@@ -2,11 +2,15 @@
 
 mod desktop_state;
 mod runtime;
+mod skydive;
 
 use command_group::GroupChild;
 use desktop_state::{default_window_size, restore_window, zoom_after, SettingsStore, DEFAULT_ZOOM};
-use runtime::{resolve_workspace, stop_runtime_handle, DesktopRuntime};
+use runtime::{resolve_workspace, stop_runtime_handle, DesktopRuntime, SkydiveWorkspaceRequest};
 use serde::{Deserialize, Serialize};
+use skydive::{
+    check_model_modes, HotkeyAction, ModelModes, SkydiveMode, SkydivePosition, SkydivePreview,
+};
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -17,8 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewWindowBuilder};
 use tauri::{
-    AppHandle, Emitter, Listener, Manager, RunEvent, State, WebviewUrl, WebviewWindow,
-    WindowEvent,
+    AppHandle, Emitter, Listener, Manager, RunEvent, State, WebviewUrl, WebviewWindow, WindowEvent,
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_updater::{Update, UpdaterExt};
@@ -183,6 +186,7 @@ impl PendingRuntime {
 struct ApplicationState {
     runtime: Mutex<Option<DesktopRuntime>>,
     pending_runtime: Mutex<Option<PendingRuntime>>,
+    skydive: Mutex<SkydivePreview>,
     settings: SettingsStore,
     log_path: PathBuf,
     origin: Arc<Mutex<Option<Url>>>,
@@ -212,8 +216,10 @@ fn main() {
             conversations_dir_state,
             open_download_page,
             open_logs,
+            open_skydive,
             reset_conversations_dir,
             restart_runtime,
+            set_skydive_position,
             set_web_preview_origin,
             install_update,
         ])
@@ -278,6 +284,10 @@ fn main() {
         RunEvent::Exit | RunEvent::ExitRequested { .. } => {
             save_window_state(app_handle);
             stop_runtime(app_handle);
+            if let Some(state) = app_handle.try_state::<ApplicationState>() {
+                let mut preview = std::mem::take(&mut *lock(&state.skydive));
+                preview.shutdown();
+            }
         }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen {
@@ -332,51 +342,69 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     });
     let (width, height) = default_window_size();
 
-    let window_builder = WebviewWindowBuilder::new(
-        &handle,
-        "main",
-        WebviewUrl::App("index.html".into()),
-    )
-        .title("Qwen Code")
-        .inner_size(width, height)
-        .min_inner_size(900.0, 600.0)
-        // The native handler swallows OS file drops before the page sees them;
-        // Web Shell owns drag-and-drop through HTML5 events.
-        .disable_drag_drop_handler()
-        .initialization_script(ZOOM_HOTKEY_SCRIPT)
-        .on_page_load(|webview, payload| {
-            // Re-apply on every document: the bootstrap page and the
-            // daemon-served Web Shell are separate loads of the same webview.
-            if !matches!(payload.event(), PageLoadEvent::Finished) {
-                return;
-            }
-            if let Some(state) = webview.try_state::<ApplicationState>() {
-                let _ = webview.set_zoom(state.settings.zoom().unwrap_or(DEFAULT_ZOOM));
-            }
-        })
-        .on_navigation(move |url| {
-            is_allowed_navigation(url, &navigation_origin, &navigation_preview_origins)
-        })
-        .on_new_window(|url, _features| {
-            if is_safe_external_url(&url) {
-                let _ = open::that_detached(url.as_str());
-            }
-            NewWindowResponse::Deny
-        })
-        .on_download(|webview, event| match event {
-            DownloadEvent::Requested { url, .. } => webview
-                .url()
-                .ok()
-                .and_then(|current| origin_of(&current).ok())
-                .is_some_and(|current_origin| {
-                    url.scheme() == "blob"
-                        && lock(&webview.app_handle().state::<ApplicationState>().origin)
-                            .as_ref()
-                            .is_some_and(|runtime_origin| current_origin == *runtime_origin)
-                }),
-            DownloadEvent::Finished { .. } => true,
-            _ => false,
-        });
+    let window_builder =
+        WebviewWindowBuilder::new(&handle, "main", WebviewUrl::App("index.html".into()))
+            .title("Qwen Code")
+            .inner_size(width, height)
+            .min_inner_size(900.0, 600.0)
+            // The native handler swallows OS file drops before the page sees them;
+            // Web Shell owns drag-and-drop through HTML5 events.
+            .disable_drag_drop_handler()
+            .initialization_script(ZOOM_HOTKEY_SCRIPT)
+            .on_page_load(|webview, payload| {
+                if matches!(payload.event(), PageLoadEvent::Started) {
+                    if let Some(state) = webview.try_state::<ApplicationState>() {
+                        lock(&state.skydive).stop();
+                    }
+                }
+                // Re-apply on every document: the bootstrap page and the
+                // daemon-served Web Shell are separate loads of the same webview.
+                if !matches!(payload.event(), PageLoadEvent::Finished) {
+                    return;
+                }
+                if let Some(state) = webview.try_state::<ApplicationState>() {
+                    let _ = webview.set_zoom(state.settings.zoom().unwrap_or(DEFAULT_ZOOM));
+                    if let Some(origin) = lock(&state.origin)
+                        .as_ref()
+                        .filter(|origin| is_same_origin(payload.url(), origin))
+                    {
+                        if let Some(token) = lock(&state.skydive).authorize_document() {
+                            let origin =
+                                serde_json::to_string(origin.as_str().trim_end_matches('/'))
+                                    .expect("serialize Web Shell origin");
+                            let _ = webview.eval(format!(
+                        "if (window.self === window.top && location.origin === {origin}) {{\
+                            window.__QWEN_CODE_SKYDIVE__ = '{token}';\
+                            window.dispatchEvent(new Event('qwen-skydive-ready'));\
+                        }}"
+                    ));
+                        }
+                    }
+                }
+            })
+            .on_navigation(move |url| {
+                is_allowed_navigation(url, &navigation_origin, &navigation_preview_origins)
+            })
+            .on_new_window(|url, _features| {
+                if is_safe_external_url(&url) {
+                    let _ = open::that_detached(url.as_str());
+                }
+                NewWindowResponse::Deny
+            })
+            .on_download(|webview, event| match event {
+                DownloadEvent::Requested { url, .. } => webview
+                    .url()
+                    .ok()
+                    .and_then(|current| origin_of(&current).ok())
+                    .is_some_and(|current_origin| {
+                        url.scheme() == "blob"
+                            && lock(&webview.app_handle().state::<ApplicationState>().origin)
+                                .as_ref()
+                                .is_some_and(|runtime_origin| current_origin == *runtime_origin)
+                    }),
+                DownloadEvent::Finished { .. } => true,
+                _ => false,
+            });
     #[cfg(target_os = "macos")]
     let window_builder = window_builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
@@ -391,6 +419,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     handle.manage(ApplicationState {
         runtime: Mutex::new(None),
         pending_runtime: Mutex::new(None),
+        skydive: Mutex::new(SkydivePreview::for_desktop(&handle)),
         settings,
         log_path,
         origin,
@@ -403,6 +432,22 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         starting: AtomicU64::new(0),
         is_rosetta: is_running_under_rosetta(),
     });
+    let hotkey_app = handle.clone();
+    let state = handle.state::<ApplicationState>();
+    let hotkeys = lock(&state.skydive).start_hotkeys(move |action| {
+        let app = hotkey_app.clone();
+        let _ = hotkey_app.run_on_main_thread(move || match action {
+            HotkeyAction::Entry => reveal_skydive_entry(&app),
+            HotkeyAction::Stop => {
+                if let Some(state) = app.try_state::<ApplicationState>() {
+                    lock(&state.skydive).stop_from_shortcut();
+                }
+            }
+        });
+    });
+    if let Err(error) = hotkeys {
+        eprintln!("{error}");
+    }
 
     match initial_workspace(&handle) {
         Ok((workspace, create_if_missing)) => {
@@ -632,10 +677,7 @@ fn open_download_page(webview: WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn open_logs(
-    webview: WebviewWindow,
-    state: State<'_, ApplicationState>,
-) -> Result<(), String> {
+fn open_logs(webview: WebviewWindow, state: State<'_, ApplicationState>) -> Result<(), String> {
     require_bootstrap_origin(&webview)?;
     if let Some(parent) = state.log_path.parent() {
         fs::create_dir_all(parent)
@@ -846,6 +888,7 @@ fn stop_runtime(app: &AppHandle) {
     state.starting.store(0, Ordering::SeqCst);
     lock(&state.preview_origins).clear();
     let runtime = lock(&state.runtime).take();
+    lock(&state.skydive).stop();
     if let Some(runtime) = runtime {
         runtime.stop();
     }
@@ -888,10 +931,7 @@ fn default_workspace(app: &AppHandle) -> Result<(PathBuf, bool), String> {
         .path()
         .home_dir()
         .map_err(|error| format!("Failed to resolve the home directory: {error}"))?;
-    Ok((
-        default_workspace_path(&home, override_dir.as_deref()),
-        true,
-    ))
+    Ok((default_workspace_path(&home, override_dir.as_deref()), true))
 }
 
 // An empty override is treated as unset so the ~/Documents/Qwen default wins,
@@ -953,6 +993,31 @@ fn focus_main_window(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+    }
+}
+
+const FOCUS_SKYDIVE_ENTRY_SCRIPT: &str = r#"
+(() => {
+  const entries = [...document.querySelectorAll(
+    '[data-web-shell-root] button[data-web-shell-skydive-button]:enabled'
+  )].filter((button) =>
+    !button.closest('[hidden], [inert], [aria-hidden="true"]') &&
+    button.getClientRects().length > 0 &&
+    getComputedStyle(button).visibility === 'visible'
+  );
+  const activeEntry = entries.find((button) =>
+    button.closest('[data-web-shell-chat-pane][data-pane-active]')
+  );
+  (activeEntry ?? entries[0])?.focus();
+})();
+"#;
+
+fn reveal_skydive_entry(app: &AppHandle) {
+    focus_main_window(app);
+    if let Some(window) = app.get_webview_window("main") {
+        if require_runtime_origin(&window).is_ok() {
+            let _ = window.eval(FOCUS_SKYDIVE_ENTRY_SCRIPT);
+        }
     }
 }
 
@@ -1028,6 +1093,152 @@ fn require_runtime_origin(webview: &WebviewWindow) -> Result<Url, String> {
     Err("This command is only available from the daemon-served Web Shell.".to_string())
 }
 
+#[tauri::command]
+async fn open_skydive(
+    webview: WebviewWindow,
+    document_token: String,
+    workspace: Option<SkydiveWorkspaceRequest>,
+    mode: Option<SkydiveMode>,
+) -> Result<Option<ModelModes>, String> {
+    if webview.label() != "main" {
+        return Err("Skydive can only open from the main desktop window.".to_string());
+    }
+    let origin = require_runtime_origin(&webview)?;
+    let (runtime_id, lookup, generation) = {
+        let state = webview.state::<ApplicationState>();
+        let generation = lock(&state.skydive).begin_open(&document_token)?;
+        let runtime = lock(&state.runtime);
+        let runtime = runtime
+            .as_ref()
+            .filter(|runtime| is_same_origin(runtime.base_url(), &origin))
+            .ok_or_else(|| "The desktop runtime is unavailable.".to_string())?;
+        (runtime.id(), runtime.skydive_workspace_lookup(), generation)
+    };
+    let request = workspace.unwrap_or_default();
+    let workspace = {
+        let lookup = lookup.clone();
+        let request = request.clone();
+        tauri::async_runtime::spawn_blocking(move || lookup.resolve(request))
+            .await
+            .map_err(|_| "The Skydive workspace could not be verified.".to_string())??
+    };
+    let runtime_is_current = |runtime: &Option<DesktopRuntime>, origin: &Url| {
+        runtime.as_ref().is_some_and(|runtime| {
+            runtime.id() == runtime_id && is_same_origin(runtime.base_url(), origin)
+        })
+    };
+    let (worker, supports_live) = {
+        let origin = require_runtime_origin(&webview)?;
+        let state = webview.state::<ApplicationState>();
+        let runtime = lock(&state.runtime);
+        if !runtime_is_current(&runtime, &origin) {
+            return Err("The desktop runtime is unavailable.".to_string());
+        }
+        let mut preview = lock(&state.skydive);
+        if preview.reveal_existing(&document_token, generation, &workspace, mode)? {
+            return Ok(None);
+        }
+        (preview.model_worker(), preview.supports_live())
+    };
+    let (modes, mut workspace) = if mode == Some(SkydiveMode::Local) {
+        (ModelModes::default(), workspace)
+    } else {
+        let lookup = lookup.clone();
+        let request = request.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let modes = check_model_modes(worker, supports_live);
+            if mode.is_some() {
+                let current = lookup.resolve(request)?;
+                if workspace.id != current.id {
+                    return Err("The Skydive workspace changed before opening.".to_string());
+                }
+                Ok((modes, current))
+            } else {
+                Ok((modes, workspace))
+            }
+        })
+        .await
+        .map_err(|_| "The Skydive model configuration could not be checked.".to_string())??
+    };
+    loop {
+        let stopping = {
+            let origin = require_runtime_origin(&webview)?;
+            let state = webview.state::<ApplicationState>();
+            let runtime = lock(&state.runtime);
+            if !runtime_is_current(&runtime, &origin) {
+                return Err("The desktop runtime is unavailable.".to_string());
+            }
+            let mut preview = lock(&state.skydive);
+            if preview.reveal_existing(&document_token, generation, &workspace, mode)? {
+                return Ok(None);
+            }
+            if let Some(stopping) =
+                preview.prepare_start(&document_token, generation, &workspace, mode, modes)?
+            {
+                stopping
+            } else if let Some(mode) = mode {
+                preview.start(&workspace, mode, modes)?;
+                return Ok(None);
+            } else {
+                return Ok(Some(modes));
+            }
+        };
+        let lookup = lookup.clone();
+        let request = request.clone();
+        let current = tauri::async_runtime::spawn_blocking(move || {
+            if !stopping.wait() {
+                return Err("The previous Skydive preview could not be stopped.".to_string());
+            }
+            lookup.resolve(request)
+        })
+        .await
+        .map_err(|_| "The Skydive workspace could not be rechecked.".to_string())??;
+        if workspace.id != current.id {
+            return Err("The Skydive workspace changed before opening.".to_string());
+        }
+        workspace = current;
+    }
+}
+
+#[tauri::command]
+async fn set_skydive_position(
+    webview: WebviewWindow,
+    document_token: String,
+    workspace: Option<SkydiveWorkspaceRequest>,
+    position: SkydivePosition,
+) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err(
+            "Skydive positions are only available from the main desktop window.".to_string(),
+        );
+    }
+    let origin = require_runtime_origin(&webview)?;
+    let (runtime_id, lookup, target) = {
+        let state = webview.state::<ApplicationState>();
+        let runtime = lock(&state.runtime);
+        let runtime = runtime
+            .as_ref()
+            .filter(|runtime| is_same_origin(runtime.base_url(), &origin))
+            .ok_or_else(|| "The desktop runtime is unavailable.".to_string())?;
+        let target = lock(&state.skydive).begin_position(&document_token)?;
+        (runtime.id(), runtime.skydive_workspace_lookup(), target)
+    };
+    let workspace =
+        tauri::async_runtime::spawn_blocking(move || lookup.resolve(workspace.unwrap_or_default()))
+            .await
+            .map_err(|_| "The Skydive workspace could not be verified.".to_string())??;
+    let origin = require_runtime_origin(&webview)?;
+    let state = webview.state::<ApplicationState>();
+    let runtime = lock(&state.runtime);
+    if !runtime.as_ref().is_some_and(|runtime| {
+        runtime.id() == runtime_id && is_same_origin(runtime.base_url(), &origin)
+    }) {
+        return Err("The desktop runtime is unavailable.".to_string());
+    }
+    let mut preview = lock(&state.skydive);
+    preview.set_position(&document_token, target, &workspace, position)
+}
+
 fn is_allowed_navigation(
     url: &Url,
     origin: &Mutex<Option<Url>>,
@@ -1062,8 +1273,7 @@ fn is_loopback_preview_host(host: &str) -> bool {
 }
 
 fn preview_origin_of(raw: &str, runtime_origin: &Url) -> Result<Url, String> {
-    let parsed =
-        Url::parse(raw.trim()).map_err(|error| format!("Invalid preview URL: {error}"))?;
+    let parsed = Url::parse(raw.trim()).map_err(|error| format!("Invalid preview URL: {error}"))?;
     if !matches!(parsed.scheme(), "http" | "https")
         || !parsed.username().is_empty()
         || parsed.password().is_some()
@@ -1339,8 +1549,8 @@ mod tests {
         default_workspace_path, ensure_workspace_dir, is_allowed_navigation, is_bootstrap_url,
         is_rosetta_sysctl_output, is_safe_external_url, is_same_origin, origin_of,
         preview_origin_of, resolve_update_endpoints, update_web_preview_origin,
-        updates_disabled_value, BootstrapState, ErrorKind,
-        RuntimeFailure, BOOTSTRAP_URL, DESKTOP_DOWNLOAD_URL, UPDATE_FEED_URLS,
+        updates_disabled_value, BootstrapState, ErrorKind, RuntimeFailure, BOOTSTRAP_URL,
+        DESKTOP_DOWNLOAD_URL, UPDATE_FEED_URLS,
     };
     #[cfg(target_os = "macos")]
     use super::{
@@ -1417,9 +1627,7 @@ mod tests {
     #[test]
     fn updater_uses_configured_endpoints_over_the_default_feeds() {
         assert_eq!(
-            resolve_update_endpoints(Some(vec![
-                "https://brand.example/feed.json".to_string()
-            ])),
+            resolve_update_endpoints(Some(vec!["https://brand.example/feed.json".to_string()])),
             vec!["https://brand.example/feed.json".to_string()]
         );
     }
@@ -1455,7 +1663,10 @@ mod tests {
 
     #[test]
     fn updater_ignores_absent_or_blank_configured_target() {
-        assert_eq!(configured_updater_target_from_plugins(&HashMap::new()), None);
+        assert_eq!(
+            configured_updater_target_from_plugins(&HashMap::new()),
+            None
+        );
 
         let mut blank = HashMap::new();
         blank.insert("qwenDesktop".to_string(), json!({ "updaterTarget": "   " }));
@@ -1686,9 +1897,7 @@ mod tests {
 
     #[test]
     fn allows_only_the_recorded_origin_once_it_is_set() {
-        let origin = Mutex::new(Some(
-            Url::parse("http://127.0.0.1:49152/").expect("origin"),
-        ));
+        let origin = Mutex::new(Some(Url::parse("http://127.0.0.1:49152/").expect("origin")));
         let preview_origins = Mutex::new(HashMap::new());
         assert!(is_allowed_navigation(
             &Url::parse("http://127.0.0.1:49152/session/123").expect("same origin"),
@@ -1709,9 +1918,7 @@ mod tests {
 
     #[test]
     fn allows_bootstrap_even_after_origin_is_set() {
-        let origin = Mutex::new(Some(
-            Url::parse("http://127.0.0.1:49152/").expect("origin"),
-        ));
+        let origin = Mutex::new(Some(Url::parse("http://127.0.0.1:49152/").expect("origin")));
         let preview_origins = Mutex::new(HashMap::new());
         assert!(is_allowed_navigation(
             &Url::parse(BOOTSTRAP_URL).expect("bootstrap"),

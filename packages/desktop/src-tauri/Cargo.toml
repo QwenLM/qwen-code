@@ -28,3 +28,4 @@ url = "2.5.4"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+skydive-bundle = []

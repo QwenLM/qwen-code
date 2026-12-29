@@ -12,11 +12,15 @@
 
 use async_trait::async_trait;
 use cua_driver_core::{
+    background_input::ExactWindowTarget,
     protocol::ToolResult,
     tool::{Tool, ToolDef},
 };
 use serde_json::Value;
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 use crate::apps;
 use crate::ax::bindings::{
@@ -31,6 +35,40 @@ use super::ToolState;
 
 pub struct SetValueTool {
     state: Arc<ToolState>,
+}
+
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+fn native_dispatch<T>(cancelled: &AtomicBool, action: impl FnOnce() -> T) -> anyhow::Result<T> {
+    anyhow::ensure!(
+        !cancelled.load(Ordering::Acquire),
+        "set_value was cancelled"
+    );
+    Ok(action())
+}
+
+async fn run_set_value_worker<F>(
+    invoke: impl FnOnce(Arc<AtomicBool>) -> F,
+) -> Result<F::Output, tokio::task::JoinError>
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let lifetime = cua_driver_core::tool::retain_dispatch_lifetime();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let _cancel = CancelOnDrop(Arc::clone(&cancelled));
+    let work = invoke(cancelled);
+    tokio::spawn(async move {
+        let _lifetime = lifetime;
+        work.await
+    })
+    .await
 }
 
 impl SetValueTool {
@@ -144,9 +182,8 @@ impl Tool for SetValueTool {
             }
         };
 
-        // Retain out of the cache so a concurrent get_window_state can't free
-        // the element mid-action (use-after-free → daemon crash). Guard lives
-        // to the end of this method, past the AX write below.
+        // Retain outside the snapshot so an observation cannot invalidate
+        // the native object while the action worker is using it.
         let element_guard = match element_cache.get_element_retained(pid, window_id, element_index)
         {
             Some(e) => e,
@@ -156,13 +193,48 @@ impl Tool for SetValueTool {
                 ))
             }
         };
+        let cursor_key = super::cursor_tools::resolve_cursor_key(&args);
+        let worker = Self::new(Arc::clone(&self.state));
+        // This worker owns the target and lease even if the caller drops its future.
+        // Resolve the token and cursor in the caller's dispatch scope before spawning.
+        run_set_value_worker(move |cancelled| async move {
+            worker
+                .invoke_resolved(
+                    ExactWindowTarget { pid, window_id },
+                    element_index,
+                    element_guard,
+                    value,
+                    cursor_key,
+                    cancelled,
+                )
+                .await
+        })
+        .await
+        .unwrap_or_else(|error| ToolResult::error(format!("Task error: {error}")))
+    }
+}
+
+impl SetValueTool {
+    async fn invoke_resolved(
+        &self,
+        target: ExactWindowTarget,
+        element_index: usize,
+        element_guard: crate::ax::cache::RetainedElement,
+        value: String,
+        cursor_key: String,
+        cancelled: Arc<AtomicBool>,
+    ) -> ToolResult {
+        if let Err(error) = native_dispatch(&cancelled, || ()) {
+            return ToolResult::error(error.to_string());
+        }
+        let ExactWindowTarget { pid, window_id } = target;
         let element_ptr = element_guard.as_ptr();
 
         // set_value is an always-background semantic AX mutation. Re-prove
         // that the retained element still belongs to the requested exact
         // window immediately before any cursor or AX work; a cache hit alone
         // is not delivery proof after a window lifecycle or Space change.
-        let _mutation_lease = match super::gate_background_window_action(
+        let mutation_lease = match super::gate_background_window_action(
             pid,
             window_id,
             Some(element_ptr),
@@ -173,6 +245,9 @@ impl Tool for SetValueTool {
             Ok(lease) => lease,
             Err(refusal_result) => return refusal_result,
         };
+        if let Err(error) = native_dispatch(&cancelled, || ()) {
+            return ToolResult::error(error.to_string());
+        }
 
         let rename = unsafe {
             let element = element_ptr as AXUIElementRef;
@@ -210,35 +285,41 @@ impl Tool for SetValueTool {
         };
         if let Some(path) = rename {
             let renamed = tokio::task::spawn_blocking(move || {
-                crate::apple_events::finder_rename(&path, &value)
+                let _lease = mutation_lease;
+                native_dispatch(&cancelled, || {
+                    crate::apple_events::finder_rename(&path, &value)
+                })
             })
             .await;
             return match renamed {
-                Ok(Ok(path)) => {
+                Ok(Ok(Ok(path))) => {
                     ToolResult::text(format!("Renamed and verified on disk: {}", path.display()))
                         .with_structured(serde_json::json!({
                             "path":"apple_events","verified":true,"effect":"confirmed",
                             "delivery_mode":"background"
                         }))
                 }
-                Ok(Err(error)) => ToolResult::computer_use_error(
+                Ok(Ok(Err(error))) => ToolResult::computer_use_error(
                     error.code,
                     error.reason,
                     !matches!(error.code, "automation_denied" | "invalid_file_name"),
                 ),
+                Ok(Err(error)) => ToolResult::error(error.to_string()),
                 Err(error) => {
                     ToolResult::computer_use_error("rename_unconfirmed", error.to_string(), true)
                 }
             };
         }
 
-        let cursor_key = super::cursor_tools::resolve_cursor_key(&args);
         let center_ptr = element_ptr as usize;
         if let Ok(Some((screen_x, screen_y))) = tokio::task::spawn_blocking(move || unsafe {
             crate::ax::bindings::element_screen_center(center_ptr as AXUIElementRef)
         })
         .await
         {
+            if let Err(error) = native_dispatch(&cancelled, || ()) {
+                return ToolResult::error(error.to_string());
+            }
             crate::cursor::overlay::send_command(
                 cursor_key.clone(),
                 cursor_overlay::OverlayCommand::PinAbove(window_id as u64),
@@ -247,6 +328,9 @@ impl Tool for SetValueTool {
             self.state
                 .cursor_registry
                 .update_position(&cursor_key, screen_x, screen_y);
+        }
+        if let Err(error) = native_dispatch(&cancelled, || ()) {
+            return ToolResult::error(error.to_string());
         }
         // An AXValue read-back is not ground truth for web content. Chromium,
         // WebKit, and Electron can echo the write through accessibility while
@@ -272,7 +356,17 @@ impl Tool for SetValueTool {
             "set_value.AXValue",
             || async move {
                 tokio::task::spawn_blocking(move || {
-                    set_value_blocking(element_ptr, element_index, pid, window_id, &value)
+                    let retained = element_guard;
+                    let outcome = set_value_blocking(
+                        retained.as_ptr(),
+                        element_index,
+                        pid,
+                        window_id,
+                        &value,
+                        &cancelled,
+                    );
+                    // Hold the per-PID lease through the caller's window-change check.
+                    (outcome, retained, mutation_lease)
                 })
                 .await
             },
@@ -282,7 +376,7 @@ impl Tool for SetValueTool {
         let changes = snapshot.detect_async().await;
 
         match result {
-            Ok(Ok(mut outcome)) => {
+            Ok((Ok(mut outcome), _, _)) => {
                 apply_surface_trust(&mut outcome, ax_echo_surface);
                 apply_verification_label(&mut outcome);
                 let mut msg = outcome.detail;
@@ -303,10 +397,10 @@ impl Tool for SetValueTool {
                 }
                 ToolResult::text(msg).with_structured(structured)
             }
-            Ok(Err(error)) if error.is::<SafariFrontDocumentUnavailable>() => {
+            Ok((Err(error), _, _)) if error.is::<SafariFrontDocumentUnavailable>() => {
                 safari_front_document_refusal(pid, window_id)
             }
-            Ok(Err(e)) => ToolResult::error(format!("set_value failed: {e}")),
+            Ok((Err(e), _, _)) => ToolResult::error(format!("set_value failed: {e}")),
             Err(e) => ToolResult::error(format!("Task error: {e}")),
         }
     }
@@ -395,6 +489,7 @@ fn set_value_blocking(
     pid: i32,
     window_id: u32,
     value: &str,
+    cancelled: &AtomicBool,
 ) -> anyhow::Result<SetValueOutcome> {
     let element = element_ptr as AXUIElementRef;
 
@@ -403,14 +498,16 @@ fn set_value_blocking(
     if role == "AXPopUpButton" {
         let element_title = unsafe { copy_string_attr(element, "AXTitle") }.unwrap_or_default();
         // Menu-item selection, not an AXValue write — no read-back to report.
-        select_popup_option(
-            element,
-            element_index,
-            pid,
-            window_id,
-            value,
-            &element_title,
-        )
+        native_dispatch(cancelled, || {
+            select_popup_option(
+                element,
+                element_index,
+                pid,
+                window_id,
+                value,
+                &element_title,
+            )
+        })?
         .map(|detail| SetValueOutcome {
             detail,
             verified: None,
@@ -434,17 +531,12 @@ fn set_value_blocking(
         // Read the value before writing so an unchanged field can be reported as
         // idempotent rather than silently indistinguishable from a fresh write.
         let before = unsafe { copy_string_attr(element, "AXValue") };
-        let err = match numeric_target {
-            Some(n) => {
-                let e = unsafe { set_number_attr(element, "AXValue", n) };
-                if e == kAXErrorSuccess {
-                    e
-                } else {
-                    unsafe { set_string_attr(element, "AXValue", value) }
-                }
-            }
-            None => unsafe { set_string_attr(element, "AXValue", value) },
-        };
+        let err = write_native_value(
+            cancelled,
+            numeric_target,
+            |n| unsafe { set_number_attr(element, "AXValue", n) },
+            || unsafe { set_string_attr(element, "AXValue", value) },
+        )?;
         if err == kAXErrorSuccess {
             let after = unsafe { copy_string_attr(element, "AXValue") };
             let (verified, changed) = classify_write(
@@ -459,8 +551,9 @@ fn set_value_blocking(
             if verified == Some(true)
                 && changed == Some(true)
                 && matches!(role.as_str(), "AXTextArea" | "AXTextField")
-                && unsafe { crate::document_edit::ensure_marked_after_ax_write(pid, element, true) }
-                    == crate::document_edit::DocumentEdited::NotMarked
+                && native_dispatch(cancelled, || unsafe {
+                    crate::document_edit::ensure_marked_after_ax_write(pid, element, true)
+                })? == crate::document_edit::DocumentEdited::NotMarked
             {
                 anyhow::bail!("write_not_applied: text value changed but the document could not register it for saving; observe before retrying");
             }
@@ -478,7 +571,7 @@ fn set_value_blocking(
         } else if let Some(target) = numeric_target {
             // Both direct writes failed for a numeric target — fall back to
             // stepping the control via AXIncrement / AXDecrement actions.
-            if step_to_value(element, target) {
+            if step_to_value(element, target, cancelled)? {
                 let after = unsafe { copy_string_attr(element, "AXValue") };
                 let (verified, changed) =
                     classify_write(before.as_deref(), after.as_deref(), value, true);
@@ -496,6 +589,21 @@ fn set_value_blocking(
             anyhow::bail!("AXUIElementSetAttributeValue(AXValue) failed with error {err}")
         }
     }
+}
+
+fn write_native_value(
+    cancelled: &AtomicBool,
+    numeric: Option<f64>,
+    number: impl FnOnce(f64) -> i32,
+    text: impl FnOnce() -> i32,
+) -> anyhow::Result<i32> {
+    if let Some(value) = numeric {
+        let result = native_dispatch(cancelled, || number(value))?;
+        if result == kAXErrorSuccess {
+            return Ok(result);
+        }
+    }
+    native_dispatch(cancelled, text)
 }
 
 /// Decide what a post-write AXValue read proves.
@@ -551,11 +659,15 @@ fn classify_write(
 ///
 /// Returns `true` once the control's value lands within half of the last
 /// observed step of `target`, `false` if it can't be read or can't be moved.
-fn step_to_value(element: AXUIElementRef, target: f64) -> bool {
+fn step_to_value(
+    element: AXUIElementRef,
+    target: f64,
+    cancelled: &AtomicBool,
+) -> anyhow::Result<bool> {
     // Can't target precisely without feedback — bail if AXValue is unreadable.
     let mut current = match unsafe { copy_number_attr(element, "AXValue") } {
         Some(v) => v,
-        None => return false,
+        None => return Ok(false),
     };
 
     // Half of the last observed step. Start near-zero so we never declare the
@@ -568,7 +680,7 @@ fn step_to_value(element: AXUIElementRef, target: f64) -> bool {
     // Hard cap to prevent runaway on a control that never quite converges.
     for _ in 0..500 {
         if (current - target).abs() <= step_radius {
-            return true;
+            return Ok(true);
         }
 
         let action = if current < target {
@@ -576,17 +688,17 @@ fn step_to_value(element: AXUIElementRef, target: f64) -> bool {
         } else {
             "AXDecrement"
         };
-        let _ = unsafe { perform_action(element, action) };
+        let _ = native_dispatch(cancelled, || unsafe { perform_action(element, action) })?;
 
         let next = match unsafe { copy_number_attr(element, "AXValue") } {
             Some(v) => v,
-            None => return false,
+            None => return Ok(false),
         };
 
         // The action didn't move the value — the control can't be stepped (or
         // has hit a min/max bound short of target). Stop to avoid looping.
         if next == current {
-            return false;
+            return Ok(false);
         }
 
         // Refine the stop threshold to half of the actual step the control took.
@@ -598,7 +710,7 @@ fn step_to_value(element: AXUIElementRef, target: f64) -> bool {
     }
 
     // Exhausted the iteration cap without converging.
-    (current - target).abs() <= step_radius
+    Ok((current - target).abs() <= step_radius)
 }
 
 // ── AXPopUpButton path ───────────────────────────────────────────────────────
@@ -1047,9 +1159,71 @@ fn hex_digit(n: u8) -> char {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_surface_trust, apply_verification_label, classify_write,
-        safari_front_document_matches, SetValueOutcome,
+        apply_surface_trust, apply_verification_label, classify_write, native_dispatch,
+        run_set_value_worker, safari_front_document_matches, write_native_value, SetValueOutcome,
     };
+    use std::{
+        sync::atomic::{AtomicBool, Ordering},
+        time::Duration,
+    };
+
+    #[tokio::test]
+    async fn cancelled_caller_leaves_worker_in_charge_until_dispatch_is_refused() {
+        let pid = i32::MAX;
+        let bound = Duration::from_secs(3);
+        let (started, entered) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let (result, finished) = tokio::sync::oneshot::channel();
+        let caller = tokio::spawn(async move {
+            run_set_value_worker(move |cancelled| async move {
+                let lease = super::super::acquire_background_mutation(pid).await;
+                let outcome = tokio::task::spawn_blocking(move || {
+                    let _lease = lease;
+                    started.send(()).unwrap();
+                    blocked.recv_timeout(bound).unwrap();
+                    native_dispatch(&cancelled, || ())
+                })
+                .await
+                .unwrap();
+                result.send(outcome.is_err()).unwrap();
+            })
+            .await
+            .unwrap();
+        });
+        tokio::time::timeout(bound, entered).await.unwrap().unwrap();
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        assert!(tokio::time::timeout(
+            Duration::from_millis(40),
+            super::super::acquire_background_mutation(pid),
+        )
+        .await
+        .is_err());
+        release.send(()).unwrap();
+        assert!(tokio::time::timeout(bound, finished)
+            .await
+            .unwrap()
+            .unwrap());
+        let _lease = tokio::time::timeout(bound, super::super::acquire_background_mutation(pid))
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn cancellation_after_numeric_attempt_blocks_the_string_fallback() {
+        let cancelled = AtomicBool::new(false);
+        assert!(write_native_value(
+            &cancelled,
+            Some(42.0),
+            |number| {
+                assert_eq!(number, 42.0);
+                cancelled.store(true, Ordering::Release);
+                -25200
+            },
+            || panic!("cancelled AX string fallback reached the actuator"),
+        )
+        .is_err());
+    }
 
     #[test]
     fn safari_script_requires_the_exact_frontmost_window() {

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key>
+  <string>Skydive</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.alibaba.qwen-code.skydive.preview</string>
+  <key>CFBundleName</key>
+  <string>Qwen Skydive Preview</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Skydive uses the microphone for optional spoken instructions. In a voice-enabled session, press Mic to share audio with the model destination you approved.</string>
+</dict>
+</plist>

@@ -1,0 +1,23 @@
+{
+  "name": "@qwen-code/skydive-service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "npm run build && node --test --test-concurrency=1 dist/*.test.js",
+    "gateway": "node dist/gateway-main.js",
+    "worker": "node dist/worker-main.js"
+  },
+  "dependencies": {
+    "@livekit/rtc-node": "1.2.4",
+    "livekit-server-sdk": "2.21.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.15",
+    "typescript": "5.9.3"
+  }
+}

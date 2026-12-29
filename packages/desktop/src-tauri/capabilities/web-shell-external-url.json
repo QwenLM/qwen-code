@@ -18,7 +18,9 @@
     "allow-change-zoom",
     "allow-choose-conversations-dir",
     "allow-conversations-dir-state",
+    "allow-open-skydive",
     "allow-reset-conversations-dir",
+    "allow-set-skydive-position",
     "allow-set-web-preview-origin"
   ]
 }

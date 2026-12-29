@@ -158,6 +158,7 @@ import {
   useComposerVoiceBridge,
 } from './composer/ComposerVoiceControls';
 import { useSimpleComposerPress } from './composer/useSimpleComposerPress';
+import { SkydiveButton } from './desktop/SkydiveButton';
 import type { ComposerIntegrations } from './composer/composer-integrations';
 import { WorkspaceIndicator } from './WorkspaceIndicator';
 import {
@@ -3309,6 +3310,12 @@ export const ChatEditor = memo(
       selectedWorkspaceCwd ? entry.cwd === selectedWorkspaceCwd : entry.primary,
     );
     const selectedWorkspaceLabel = selectedWorkspace?.label ?? '';
+    const skydiveWorkspaceCwd =
+      modelPickerScope?.workspaceCwd || selectedWorkspaceCwd;
+    const skydiveWorkspace =
+      selectedWorkspace?.cwd === skydiveWorkspaceCwd
+        ? selectedWorkspace
+        : undefined;
     const workspaceSelectVisible = Boolean(
       workspaces &&
         onSelectWorkspace &&
@@ -4611,6 +4618,19 @@ export const ChatEditor = memo(
             {!isSimple && toolbarSecondary}
             {showSimpleContextUsageRing && contextUsageRing}
             {modeToggle}
+            {!isMobile && (
+              <SkydiveButton
+                className={styles.toolBtn}
+                workspace={{
+                  id: modelPickerScope?.workspaceId ?? skydiveWorkspace?.id,
+                  cwd: skydiveWorkspaceCwd,
+                  origin:
+                    skydiveWorkspace?.hostOrigin ||
+                    modelPickerScope?.daemonBaseUrl ||
+                    undefined,
+                }}
+              />
+            )}
             {showVoiceToolbarAction &&
               (LiveVoiceButtonComponent || VoiceButtonComponent) && (
                 <ComposerVoiceControls

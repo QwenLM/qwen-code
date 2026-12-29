@@ -7,6 +7,7 @@
     "tauri": "tauri",
     "dev": "tauri dev",
     "build": "npm run build:runtime && tauri build",
+    "build:skydive": "node scripts/build-skydive.js",
     "build:runtime": "node scripts/prepare-runtime.js",
     "smoke:runtime": "node scripts/smoke-runtime.js",
     "smoke:linux-installers": "node scripts/smoke-linux-installers.js",

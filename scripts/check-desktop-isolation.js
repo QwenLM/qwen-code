@@ -21,6 +21,7 @@ const nativePrefixes = [
   'packages/desktop-shell',
   'packages/live-host',
   'packages/mobile-shell',
+  'packages/skydive-service',
 ];
 const forbiddenRootPackages = [
   'electron',
