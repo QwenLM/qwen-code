@@ -1,8 +1,11 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitCapabilities;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceCreationStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedArtifactReader;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.WorkspaceSummary;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Descriptor;
 import com.alibaba.qwen.code.managedagent.workspace.WorkspaceDiscoveryService;
@@ -10,6 +13,7 @@ import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -35,6 +39,29 @@ class WorkspaceGitProjectionTest {
         assertThat(json.valueToTree(controller.publicGet(tenant, "ws").getBody()).has("gitOperations")).isFalse();
         when(discovery.get("tenant", "actor", "ws")).thenReturn(new WorkspaceSummary("ws", "Files", "DRAINING", true, "src", true));
         assertThat(controller.webShellGet(tenant, request).getBody().gitOperations()).isEmpty();
+    }
+
+    @Test
+    void workspaceListSnapshotsEachGrantWhenTheProviderReusesItsList() {
+        var discovery = mock(WorkspaceDiscoveryService.class);
+        var controller = new WorkspaceDiscoveryController(discovery, mock(WorkspaceCreationStore.class),
+                new ManagedAgentProperties(), mock(ManagedArtifactReader.class));
+        controller.configureGitCapabilities(capabilities);
+        var first = new WorkspaceSummary("a", "A", "ACTIVE", true);
+        var second = new WorkspaceSummary("b", "B", "ACTIVE", true, "src", true);
+        when(discovery.list("tenant", "actor", null, 2)).thenReturn(
+                new WorkspaceDiscoveryService.WorkspacePage(List.of(first, second), null, false, null));
+        var shared = new ArrayList<String>();
+        when(capabilities.workspace("tenant", "actor", "a", ".")).thenReturn(shared);
+        when(capabilities.workspace("tenant", "actor", "b", "src")).thenAnswer(invocation -> {
+            shared.addAll(List.of("preview", "stage"));
+            return shared;
+        });
+
+        var page = controller.webShellList(new TenantContext("tenant", "actor"),
+                new WorkspaceDiscoveryController.QueryRequest(null, 2)).getBody();
+        assertThat(json.valueToTree(page.data().getFirst()).has("gitOperations")).isFalse();
+        assertThat(page.data().getLast().gitOperations()).containsExactly("preview", "stage");
     }
 
     @Test

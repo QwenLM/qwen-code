@@ -163,7 +163,7 @@ public class WorkspaceDiscoveryController {
         List<String> operations = gitCapabilities == null || !"active".equals(state) ? List.of()
                 : gitCapabilities.workspace(tenant.tenantId(), tenant.requireActorId(), item.workspaceId(), item.defaultCwdRelative());
         return new WorkspaceSummary(item.workspaceId(), item.displayName(), state,
-                item.canCreateSession(), item.defaultCwdRelative(), item.canSelectDirectory(), operations);
+                item.canCreateSession(), item.defaultCwdRelative(), item.canSelectDirectory(), List.copyOf(operations));
     }
 
     private static <T> ResponseEntity<T> noStore(T body) {
