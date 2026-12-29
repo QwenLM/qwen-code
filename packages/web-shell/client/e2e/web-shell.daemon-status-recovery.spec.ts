@@ -137,9 +137,18 @@ test('collapsed resource warnings stay above the footer with the pinned strip of
   await page.locator('[data-web-shell-sidebar-collapse]').click();
   const rail = page.locator('[data-web-shell-navigation-rail]');
   const alert = rail.locator('[data-web-shell-resource-headroom-strip]');
-  await expect(rail.locator('[data-web-shell-resource-trigger]')).toHaveCount(
-    0,
+  const activity = rail.locator('[data-web-shell-resource-trigger]');
+  await expect(activity).toBeVisible();
+  await alert.focus();
+  await page.keyboard.press('Tab');
+  await expect(activity).toBeFocused();
+  await expect(page.getByRole('tooltip')).toContainText(
+    'Resources elevated · Load 1.8x',
   );
+  await activity.press('Enter');
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(activity).toBeFocused();
   for (const height of [900, 360]) {
     await page.setViewportSize({ width: 1440, height });
     await expect(alert).toBeInViewport({ ratio: 1 });
@@ -148,7 +157,7 @@ test('collapsed resource warnings stay above the footer with the pinned strip of
         alert.evaluate((button) => {
           const footer = button
             .closest('aside')!
-            .querySelector('[data-web-shell-settings-shortcut]')!;
+            .querySelector('[data-web-shell-resource-trigger]')!;
           const gap =
             footer.getBoundingClientRect().top -
             button.getBoundingClientRect().bottom;
@@ -172,6 +181,38 @@ function pinnedReadingsScenario() {
   });
   return scenario;
 }
+
+test('healthy desktop sessions reach the bottom without moving rail controls on collapse', async ({
+  page,
+  baseURL,
+}) => {
+  await installMockDaemon(page, createWebShellDaemonScenario(), { baseURL });
+  await page.route('**/daemon/status*', (route) =>
+    route.fulfill({ json: baseReport() }),
+  );
+  await page.goto('/?language=en');
+  const body = page.locator('[data-web-shell-sidebar-body]');
+  const activity = page.locator('[data-web-shell-resource-trigger]');
+  await expect(activity).toBeVisible();
+  await expect
+    .poll(() => body.evaluate((el) => el.getBoundingClientRect().bottom))
+    .toBe(page.viewportSize()!.height);
+  const controls = page.locator(
+    '[data-web-shell-resource-trigger], [data-web-shell-settings-shortcut], [data-web-shell-rail-more-trigger]',
+  );
+  const positions = () =>
+    controls.evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const { x, y } = button.getBoundingClientRect();
+        return [x, y];
+      }),
+    );
+  const expanded = await positions();
+  expect(expanded).toHaveLength(3);
+  await page.locator('[data-web-shell-sidebar-collapse]').click();
+  await expect(body).toBeHidden();
+  await expect.poll(positions).toEqual(expanded);
+});
 
 test('short collapsed rail keeps warnings visible before the pinned readings', async ({
   page,
@@ -250,9 +291,13 @@ test('pinned readings fit the collapsed rail at extra-large text sizes', async (
     'border-top-color',
     'rgba(0, 0, 0, 0)',
   );
+  const rail = page.locator('[data-web-shell-navigation-rail]');
   await expect(
-    dock.locator('[data-web-shell-settings-shortcut]'),
+    rail.locator('[data-web-shell-settings-shortcut]'),
   ).toBeVisible();
+  const height = (await dock.boundingBox())!.height;
+  expect(height).toBeGreaterThanOrEqual(28);
+  expect(height).toBeLessThanOrEqual(32);
   await page.locator('[data-web-shell-sidebar-collapse]').click();
   await expect(page.locator('[data-web-shell-status-ring]')).toHaveCount(1);
   await expect(page.locator('[data-web-shell-status-ring]')).toHaveAttribute(

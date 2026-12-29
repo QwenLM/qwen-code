@@ -109,7 +109,7 @@ export interface SidebarRailProps {
   statusLevel?: SidebarUnifiedFooterProps['statusLevel'];
   /** Custom content for the single collapsed bottom-left menu trigger. */
   railFooterSlot?: ReactNode;
-  /** Compact vertical resource headroom block rendered above the collapsed bottom trigger. */
+  /** Resource shortcut above Settings in the desktop rail. */
   collapsedHeadroom?: ReactNode;
   settingsActive: boolean;
   home: SidebarRailHome;
@@ -360,7 +360,7 @@ export function SidebarRail({
     healthStripCount ?? (overloadInRail ? 1 : 0) + (diskInRail ? 1 : 0);
   const primaryRef = useRef<HTMLDivElement>(null);
   const hasRailControls =
-    !expandedFooter && (Boolean(collapsedHeadroom) || settingsVisible);
+    Boolean(collapsedHeadroom) || (!expandedFooter && settingsVisible);
   const settings = settingsVisible && (
     <button
       type="button"
@@ -610,7 +610,7 @@ export function SidebarRail({
             data-web-shell-rail-headroom={collapsedHeadroom ? '' : undefined}
           >
             {collapsedHeadroom}
-            {settings}
+            {!expandedFooter && settings}
           </div>
         )}
       </nav>
@@ -645,6 +645,15 @@ export function SidebarRail({
         sideOffset={8}
         className="pointer-events-none w-auto bg-black px-3 py-1.5 text-xs text-white duration-0 data-open:animate-none data-closed:animate-none"
         onOpenAutoFocus={(event) => event.preventDefault()}
+        onFocusOutside={(event) => {
+          // Radix sees Tab between virtual anchors as leaving the previous hint.
+          if (
+            event.target instanceof Node &&
+            primaryRef.current?.parentElement?.contains(event.target)
+          ) {
+            event.preventDefault();
+          }
+        }}
         onCloseAutoFocus={(event) => event.preventDefault()}
       >
         {navigationHint?.getAttribute('aria-label')}

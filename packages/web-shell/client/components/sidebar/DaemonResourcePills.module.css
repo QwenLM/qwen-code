@@ -112,7 +112,37 @@
   outline-offset: 1px;
 }
 
+:global([data-web-shell-home-column])
+  :global([data-web-shell-unified-footer])
+  .groupSidebar {
+  gap: 4px;
+  padding-inline: 0;
+}
+
+:global([data-web-shell-home-column])
+  :global([data-web-shell-unified-footer])
+  .groupSidebar
+  .pill {
+  flex-basis: auto;
+  padding-inline: 2px;
+  font-size: var(--web-shell-text-2xs, 0.6875rem);
+}
+
+:global([data-web-shell-home-column])
+  :global([data-web-shell-unified-footer])
+  .groupSidebar
+  .pillLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 @media (pointer: coarse) {
+  :global([data-web-shell-home-column])
+    :global([data-web-shell-unified-footer])
+    .groupSidebar {
+    padding-block: 0;
+  }
+
   .pill {
     min-height: 32px;
   }

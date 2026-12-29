@@ -411,7 +411,7 @@ describe('SidebarRail', () => {
     ).toBeNull();
   });
 
-  it('keeps a single More trigger in the expanded footer and stacks readings only while collapsed', () => {
+  it('keeps Activity in the rail even with an expanded host footer', () => {
     mount({
       expandedFooter: {},
       hasBaseMoreContent: true,
@@ -422,7 +422,7 @@ describe('SidebarRail', () => {
         '[data-web-shell-unified-footer] [data-web-shell-rail-footer] [data-web-shell-rail-more-trigger]',
       ),
     ).toHaveLength(1);
-    expect(host!.querySelector('[data-testid="rail-headroom"]')).toBeNull();
+    expect(host!.querySelector('[data-testid="rail-headroom"]')).not.toBeNull();
     act(() => root!.unmount());
     host!.remove();
     mount({

@@ -78,11 +78,13 @@ export function SidebarUnifiedFooter({
   const label = expanded ? (
     (primary ?? (
       <>
-        <span
-          className={styles.dockStatusDot}
-          data-level={statusLevel}
-          aria-hidden="true"
-        />
+        {showStatusRing && (
+          <span
+            className={styles.dockStatusDot}
+            data-level={statusLevel}
+            aria-hidden="true"
+          />
+        )}
         <span className={styles.dockPrimaryLabel}>{brandName}</span>
         {versionLabel && (
           <span className={styles.dockVersion}>{versionLabel}</span>

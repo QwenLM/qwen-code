@@ -1,0 +1,17 @@
+# 桌面侧栏：全高列表与资源入口
+
+[English](sidebar-compact-s4.md) | [简体中文](sidebar-compact-s4.zh-CN.md)
+
+## 问题
+
+桌面展开时即使关闭读数，底栏也在两列下方常驻一行。收起时设置和更多发生位移。关闭固定读数还会移除 Activity 入口。
+
+## 设计
+
+- `WebShellSidebar` 在桌面展开和收起时都复用 `SidebarRail` 的纵向 Activity、设置、品牌更多。版本留在更多。移动抽屉、显式宿主底栏内容、权限门控和会话行不变。
+- 默认桌面网格中列表跨两行。`WebShellSidebar.module.css` 在 `SidebarHealthStrips` 无内容时不预留底部空间。仅有数据且开启 `ui.sidebar.showResourceStrip` 时常驻一行 28–32 px 的正常读数。不增加配置或轮询。
+- 有数据且宿主允许 `daemonStatus` 入口时，`DaemonResourcePills` 始终支持悬停或聚焦看摘要、激活看详情。有压力时唯一状态点从品牌移到 Activity，不表示连接状态。保留独立告警、溢出导航及短窗口键盘访问。
+
+## 验收
+
+在相同视口下分别测量开关两态改动前后的实际滚动区。检查焦点、详情跳转、版本、收起、宿主覆盖、手机、关怀模式和大字。无待决问题。

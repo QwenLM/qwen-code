@@ -919,6 +919,51 @@ describe('WebShellSidebar overload strip', () => {
     );
   });
 
+  it.each([true, false])(
+    'keeps Activity independent of pinned readings (%s)',
+    async (showResourceStrip) => {
+      const props = {
+        layout: 'rail' as const,
+        showResourceStrip,
+        loadAdmission: {
+          enabled: true,
+          overloaded: false,
+          reason: null,
+          loadRatio: 0.5,
+          eventLoopLagP99Ms: 5,
+          sampledAtMs: 1000,
+        },
+      };
+      renderSidebar(props);
+      await flushSidebar();
+      const activity = container.querySelector(
+        '[data-web-shell-resource-trigger]',
+      );
+      expect(activity?.getAttribute('aria-label')).toContain('0.5x');
+      expect(
+        container.querySelector(
+          '[data-web-shell-home-column] [data-daemon-resource-pill]',
+        ) !== null,
+      ).toBe(showResourceStrip);
+      expect(
+        container.querySelector(
+          '[data-web-shell-unified-footer] [data-web-shell-rail-more-trigger]',
+        ),
+      ).toBeNull();
+      renderSidebar({ ...props, collapsed: true });
+      await flushSidebar();
+      expect(container.querySelector('[data-web-shell-resource-trigger]')).toBe(
+        activity,
+      );
+      expect(container.querySelector('[data-daemon-resource-pill]')).toBeNull();
+      renderSidebar({ ...props, footer: { items: ['collapse'] } });
+      await flushSidebar();
+      expect(
+        container.querySelector('[data-web-shell-resource-trigger]'),
+      ).toBeNull();
+    },
+  );
+
   it('keeps one resource status dot on the rail trigger including overload pause', async () => {
     const healthyMemory = {
       enabled: true,
