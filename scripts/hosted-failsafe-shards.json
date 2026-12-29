@@ -6,6 +6,7 @@
     "com.alibaba.qwen.code.managedagent.HostedDynamicModelCatalogProcessIT",
     "com.alibaba.qwen.code.managedagent.HostedReasoningEffortProcessIT",
     "com.alibaba.qwen.code.managedagent.HostedSessionRelayFaultGatesIT",
+    "com.alibaba.qwen.code.managedagent.HostedShellEnvironmentProcessIT",
     "com.alibaba.qwen.code.managedagent.HostedShellLifecycleRecoveryIT",
     "com.alibaba.qwen.code.managedagent.HostedSideQueryProcessIT",
     "com.alibaba.qwen.code.managedagent.HostedWorkspaceToolTurnIT",
