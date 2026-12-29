@@ -1710,7 +1710,11 @@ export interface WebShellProps extends ThemePresetOptions {
   onError?: (error: Error) => void;
   /** Called when `/bug` is invoked. Receives system info. If omitted, web-shell opens the report URL itself. */
   onBugReport?: (info: BugReportInfo) => void;
-  /** Slash commands to hide from all composer suggestions and local help, e.g. `['approval-mode']`. */
+  /**
+   * Names to hide from command and skill suggestions in the main chat, split
+   * panes and side sessions, and from the main chat's local `/help` list.
+   * Managed sessions use a separate command list.
+   */
   hiddenSlashCommands?: string[];
   /** Slash command category order. Defaults to custom, skill, system. */
   slashCommandCategoryOrder?: CommandDisplayCategoryOrder;
