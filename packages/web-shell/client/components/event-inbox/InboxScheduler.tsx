@@ -384,6 +384,7 @@ export function InboxScheduler({
   preferenceTrackingEnabledRef.current = isPreferenceTrackingEnabled(view);
   const closeDetail = useCallback(() => {
     activeSelectionRef.current = null;
+    setListError((current) => (current === 'detail' ? null : current));
     setDetail(undefined);
     setStaleDetail(false);
   }, []);
@@ -982,6 +983,7 @@ export function InboxScheduler({
       const selected = await client.getInboxCase(id, signal);
       if (!signal.aborted && activeSelectionRef.current === generation) {
         syncInboxDecisionCase(client, selected.case);
+        setListError((current) => (current === 'detail' ? null : current));
         setStaleDetail(false);
         setDetail(selected);
       }
@@ -1010,6 +1012,7 @@ export function InboxScheduler({
         return;
       }
       syncInboxDecisionCase(client, selected.case);
+      setListError((current) => (current === 'detail' ? null : current));
       setStaleDetail(false);
       setDetail(selected);
     });

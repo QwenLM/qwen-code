@@ -794,6 +794,80 @@ describe('InboxScheduler', () => {
     expect(screen.queryByTestId('event-inbox-scheduler-list-retry')).toBeNull();
   });
 
+  it('clears a detail-scoped error after closing and successfully reopening the case', async () => {
+    const item = makeCase();
+    const detail: Sdk.DaemonInboxCaseDetail = { case: item, history: [] };
+    const { client, getInboxCase, updateInboxAgentSettings } = makeClient(
+      [item],
+      { [item.id]: detail },
+    );
+    updateInboxAgentSettings.mockResolvedValueOnce({
+      ...view,
+      revision: 2,
+      settings: { ...settings, mode: 'assist' },
+    });
+    renderScheduler(client);
+    await openCase('PR maintenance');
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    getInboxCase.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(button('Save settings'));
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByTestId('event-inbox-scheduler-list-retry')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
+    await waitFor(() => {
+      expect(
+        screen.queryByText(
+          'Request failed. Refresh to check the current state.',
+        ),
+      ).toBeNull();
+      expect(
+        screen.queryByTestId('event-inbox-scheduler-list-retry'),
+      ).toBeNull();
+    });
+    await openCase('PR maintenance');
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /^back$/i })).toBeTruthy(),
+    );
+    expect(
+      screen.queryByText('Request failed. Refresh to check the current state.'),
+    ).toBeNull();
+    expect(screen.queryByTestId('event-inbox-scheduler-list-retry')).toBeNull();
+  });
+
+  it('keeps an independent status error when closing the detail', async () => {
+    const item = makeCase();
+    const detail: Sdk.DaemonInboxCaseDetail = { case: item, history: [] };
+    const { client, getInboxAgentStatus, updateInboxAgentSettings } =
+      makeClient([item], { [item.id]: detail });
+    updateInboxAgentSettings.mockResolvedValueOnce({
+      ...view,
+      revision: 2,
+      settings: { ...settings, mode: 'assist' },
+    });
+    renderScheduler(client);
+    await openCase('PR maintenance');
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    getInboxAgentStatus.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(button('Save settings'));
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByTestId('event-inbox-scheduler-list-retry')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
+    expect(
+      screen.getByText('Request failed. Refresh to check the current state.'),
+    ).toBeTruthy();
+    expect(screen.getByTestId('event-inbox-scheduler-list-retry')).toBeTruthy();
+  });
+
   it('does not show another bucket page after the decision snapshot becomes unavailable', async () => {
     const awaiting = makeCase({ id: 'awaiting', title: 'Awaiting case' });
     const deferredCase = makeCase({
