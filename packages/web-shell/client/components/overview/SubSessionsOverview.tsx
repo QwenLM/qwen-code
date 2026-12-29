@@ -77,8 +77,10 @@ import {
   filterSubSessionRowsBySearch,
   filteredSubSessionRows,
   getSubSessionFollowUpAvailability,
+  getSubSessionParentTaskKey,
   groupSubSessionRows,
   SUB_SESSIONS_FILTERS,
+  type SubSessionTaskSnapshots,
   type SubSessionFollowUpBlockedReason,
   type SubSessionFollowUpPolicy,
   type SubSessionRow,
@@ -99,6 +101,12 @@ export interface SubSessionOpenTarget {
 }
 
 export interface SubSessionsOverviewProps {
+  parentScope?: {
+    workspaceCwd: string;
+    sessionId: string;
+    tasks: readonly DaemonSessionSubSessionTaskStatus[];
+    refresh: () => void;
+  };
   cards: readonly SessionCard[];
   excludedWorkspaceCwds: ReadonlySet<string>;
   workspaceOptions: readonly { cwd: string; label: string }[];
@@ -114,6 +122,8 @@ export interface SubSessionsOverviewProps {
   onRefreshWorkspace?: (workspaceCwd: string) => void;
   refreshVersion?: number;
 }
+
+const NO_CARDS: readonly SessionCard[] = [];
 
 interface BatchResultItem {
   key: string;
@@ -212,6 +222,7 @@ function taskToneClass(task: SubSessionTaskState): string {
 }
 
 export function SubSessionsOverview({
+  parentScope,
   cards,
   excludedWorkspaceCwds,
   workspaceOptions,
@@ -252,30 +263,31 @@ export function SubSessionsOverview({
   const [batchResult, setBatchResult] = useState<BatchResult | null>(null);
   const followUpPromptId = useId();
 
+  const discoveryCards = parentScope ? NO_CARDS : cards;
   const plan = useMemo(
     () =>
       collectSubSessionTaskLookupPlan(
-        cards,
+        discoveryCards,
         excludedWorkspaceCwds,
         undefined,
         workspaceCwd,
       ),
-    [cards, excludedWorkspaceCwds, workspaceCwd],
+    [discoveryCards, excludedWorkspaceCwds, workspaceCwd],
   );
   const activeParentKeys = useMemo(
     () =>
       collectActiveSubSessionParentKeys(
-        cards,
+        discoveryCards,
         excludedWorkspaceCwds,
         workspaceCwd,
       ),
-    [cards, excludedWorkspaceCwds, workspaceCwd],
+    [discoveryCards, excludedWorkspaceCwds, workspaceCwd],
   );
   const client = workspace.client;
   const {
-    snapshots,
+    snapshots: discovered,
     unsupported,
-    refresh: refreshParentTasks,
+    refresh,
   } = useSubSessionParentTasks({
     client,
     parents: plan.parents,
@@ -283,20 +295,41 @@ export function SubSessionsOverview({
     refreshVersion,
   });
 
-  const rows = useMemo(
+  const refreshParentTasks = parentScope?.refresh ?? refresh;
+  const parentKey =
+    parentScope &&
+    getSubSessionParentTaskKey(parentScope.workspaceCwd, parentScope.sessionId);
+  const tasks = parentScope?.tasks;
+  const snapshots = useMemo<SubSessionTaskSnapshots>(
     () =>
-      buildSubSessionRows({
-        cards,
-        excludedWorkspaceCwds,
-        ...(workspaceCwd !== undefined
-          ? { lockedWorkspaceCwd: workspaceCwd }
-          : {}),
-        snapshots,
-        unsupported,
-        plan,
-      }),
-    [cards, excludedWorkspaceCwds, plan, snapshots, unsupported, workspaceCwd],
+      parentKey
+        ? new Map([[parentKey, { state: 'ready', tasks }]])
+        : discovered,
+    [discovered, parentKey, tasks],
   );
+  const rows = useMemo(() => {
+    const all = buildSubSessionRows({
+      cards,
+      excludedWorkspaceCwds,
+      ...(workspaceCwd !== undefined
+        ? { lockedWorkspaceCwd: workspaceCwd }
+        : {}),
+      snapshots,
+      unsupported,
+      plan,
+    });
+    return parentKey
+      ? all.filter((row) => row.task.task && row.parent.key === parentKey)
+      : all;
+  }, [
+    cards,
+    excludedWorkspaceCwds,
+    parentKey,
+    plan,
+    snapshots,
+    unsupported,
+    workspaceCwd,
+  ]);
   const searchedRows = useMemo(
     () => filterSubSessionRowsBySearch(rows, searchQuery),
     [rows, searchQuery],

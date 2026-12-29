@@ -226,6 +226,7 @@ import { OverviewSidePanelToggle } from './overview/OverviewSideSessionPane';
 import {
   SubSessionsOverview,
   type SubSessionOpenTarget,
+  type SubSessionsOverviewProps,
 } from './overview/SubSessionsOverview';
 import { SessionSupervisor } from './overview/SessionSupervisor';
 import styles from './SessionOverviewPanel.module.css';
@@ -275,6 +276,7 @@ interface SessionOverviewPanelProps {
     restoredSession?: DaemonSessionClient,
     options?: { historyMode?: 'replace' },
   ) => void;
+  parentScope?: SubSessionsOverviewProps['parentScope'];
   onOpenSessionInPanel?: (target: SubSessionOpenTarget) => void;
   onOpenSplit?: (sessionIds: string[]) => void;
   onCurrentSessionRemoved?: (
@@ -293,6 +295,7 @@ interface SessionOverviewPanelProps {
 }
 
 function SessionOverviewPanelInner({
+  parentScope,
   onOpenSession,
   onOpenSessionInPanel,
   onOpenSplit,
@@ -3136,6 +3139,41 @@ function SessionOverviewPanelInner({
     setPendingTabFocus(next);
   };
 
+  const subSessionsOverview = (
+    <SubSessionsOverview
+      parentScope={parentScope}
+      cards={cards}
+      excludedWorkspaceCwds={excludedWorkspaceCwds}
+      workspaceOptions={workspaceOptions}
+      searchQuery={searchQuery}
+      workspaceCwd={workspaceCwd}
+      catalogLoading={loading}
+      catalogError={error?.message}
+      canCancelCard={canCancelCard}
+      isCurrentCard={isCurrentCard}
+      onOpenLocalSession={parentScope ? openSessionFullScreen : openSession}
+      onOpenInPanel={onOpenSessionInPanel}
+      onRefreshCatalog={() => reloadData()}
+      onRefreshWorkspace={(cwd) =>
+        sessionCatalogController.refreshWorkspace(cwd)
+      }
+      refreshVersion={overviewRefreshVersion}
+    />
+  );
+  if (parentScope) {
+    return (
+      <>
+        <Input
+          type="search"
+          aria-label={t('sessionsOverview.searchPlaceholder')}
+          placeholder={t('sessionsOverview.searchPlaceholder')}
+          value={searchQuery}
+          onChange={(event) => setSearchQuery(event.target.value)}
+        />
+        <div className="min-h-0 overflow-auto">{subSessionsOverview}</div>
+      </>
+    );
+  }
   const overviewContent = (
     <div
       ref={panelRef}
@@ -3384,26 +3422,7 @@ function SessionOverviewPanelInner({
             onOpen={openSession}
           />
         )}
-        {overviewView === 'subSessions' && (
-          <SubSessionsOverview
-            cards={cards}
-            excludedWorkspaceCwds={excludedWorkspaceCwds}
-            workspaceOptions={workspaceOptions}
-            searchQuery={searchQuery}
-            workspaceCwd={workspaceCwd}
-            catalogLoading={loading}
-            catalogError={error?.message}
-            canCancelCard={canCancelCard}
-            isCurrentCard={isCurrentCard}
-            onOpenLocalSession={openSession}
-            onOpenInPanel={onOpenSessionInPanel}
-            onRefreshCatalog={() => reloadData()}
-            onRefreshWorkspace={(cwd) =>
-              sessionCatalogController.refreshWorkspace(cwd)
-            }
-            refreshVersion={overviewRefreshVersion}
-          />
-        )}
+        {overviewView === 'subSessions' && subSessionsOverview}
         {overviewView === 'sessions' &&
           managed.enabled &&
           managed.providerFilter !== 'local' && (

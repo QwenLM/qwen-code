@@ -83,6 +83,7 @@ export interface ComposerSubSessionFleetProps {
   ) => Promise<void> | void;
   cancellingSubSessionIds?: ReadonlySet<string>;
   onOpenPanel?: () => void;
+  onOpenOverview?: (trigger: HTMLButtonElement) => void;
 }
 
 export interface ComposerTaskChipsHandle {
@@ -1102,6 +1103,23 @@ export const ComposerTaskChips = forwardRef<
                 )}
               </span>
             </div>
+            {subSessionFleet?.onOpenOverview && (
+              <button
+                type="button"
+                className={styles.fleetPanelButton}
+                data-testid="composer-fleet-open-overview"
+                aria-haspopup="dialog"
+                onClick={() => {
+                  const trigger = chipRefs.current.get('session');
+                  if (!trigger) return;
+                  setOpenKind(null);
+                  subSessionFleet.onOpenOverview?.(trigger);
+                }}
+                onKeyDown={handleListKeyDown}
+              >
+                {t('sessionsOverview.title')}
+              </button>
+            )}
             {subSessionFleet?.onOpenPanel && (
               <button
                 type="button"

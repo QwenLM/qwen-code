@@ -160,7 +160,10 @@ function defaultCards(): SessionCard[] {
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
-function renderOverview(language: WebShellLanguage = 'en'): void {
+function renderOverview(
+  language: WebShellLanguage = 'en',
+  parentScope?: React.ComponentProps<typeof SubSessionsOverview>['parentScope'],
+): void {
   if (!root) {
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -170,6 +173,7 @@ function renderOverview(language: WebShellLanguage = 'en'): void {
     root!.render(
       <I18nProvider language={language}>
         <SubSessionsOverview
+          parentScope={parentScope}
           cards={cardsState}
           excludedWorkspaceCwds={excludedState}
           workspaceOptions={[
@@ -296,6 +300,31 @@ afterEach(() => {
 });
 
 describe('SubSessionsOverview', () => {
+  it('uses only the exact connected parent snapshot even with duplicate IDs', () => {
+    cardsState.unshift(
+      makeCard({
+        sessionId: 'parent-a',
+        workspaceCwd: '/ws/b',
+        label: 'Wrong parent',
+      }),
+    );
+    connectionState.sessionId = 'parent-a';
+    const scope = {
+      workspaceCwd: '/ws/a',
+      sessionId: 'parent-a',
+      tasks: [makeTask({ sessionId: 'foreign', workspaceCwd: '/ws/b' })],
+      refresh: vi.fn(),
+    };
+    renderOverview('en', scope);
+    expect(workspaceClient.sessionTasks).not.toHaveBeenCalled();
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]?.textContent).toContain('foreign');
+    expect(container!.textContent).toContain('Parent A');
+    workspaceCwdState = '/ws/a';
+    renderOverview('en', scope);
+    expect(rows()).toHaveLength(0);
+  });
+
   it('groups multiple parents and workspaces, shows dual status, and opens rows in the side panel', async () => {
     tasksByParent.set('parent-a', [
       makeTask({
