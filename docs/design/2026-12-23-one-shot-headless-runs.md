@@ -196,7 +196,7 @@ Cost: a run that starts a server in the background and leaves it running ends up
 
 ### Which replies are printed
 
-With text output and no `--json-schema`, the run prints each reply as soon as its turn ends. Today it prints only the last one, after all waiting. If the model answers and then remarks on a background task that finished, the answer itself is lost, and longer waiting makes this common. A run without background work has one reply, so nothing changes for it. With background work, a script that captures the output gets several replies, one per turn.
+With text output and no `--json-schema`, the run prints each reply as soon as its turn ends. Today it prints only the last one, after all waiting. If the model answers and then remarks on a background task that finished, the answer itself is lost, and longer waiting makes this common. A run with one turn has one reply, so nothing changes for it. With background work or a Goal, a script that captures the output gets several replies, one per turn. What the model writes next to the call that ends a Goal turn is part of the reply. The reply to a message that a `SessionStart` hook puts before the prompt stays off stdout, as today.
 
 With `--json-schema`, text output reserves stdout for a single validated JSON value and a trailing newline. Intermediate replies stay off stdout, even while the run waits for a background task. On failure stdout stays empty.
 

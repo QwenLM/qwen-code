@@ -14,12 +14,12 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import * as os from 'node:os';
 import {
   createAgentRulesGetter,
-  deriveApprovalModeConfig,
   deriveConfig,
   deriveWorktreeConfig,
   installSessionWorkflowRevisionWriteThrough,
-  type Config,
-} from '../../config/config.js';
+} from '../../config/config-derive.js';
+import { deriveApprovalModeConfig } from '../../config/config-approval-mode.js';
+import type { Config } from '../../config/config.js';
 import {
   createWorkflowSandbox,
   debugLogger,
