@@ -24,7 +24,7 @@ Non-goals:
 
 ## Design
 
-`qwen extensions validate <path>` reads the manifest and the hooks module as a session does, with the options from the person's settings, and prints a table of hooks and a table of calls. Exit code 0 means the Mod loads; 1 means it does not, or that there is none.
+`qwen extensions validate <path>` checks the extension manifest before reading the hooks module. It reads the operator settings without writing migrations or recovering settings files. An installed marketplace Mod uses its `name@marketplace` settings. The command prints a table of hooks and a table of calls. Exit code 0 means the Mod can load on at least one listed host. Exit code 1 means no Mod was found, its module failed to load, or every listed host refuses it under the operator's policy.
 
 **Hooks come from loading the module.** `register` can compute the names it registers, from options or in a loop, so reading them from the source would miss some. The module is loaded in the same QuickJS worker and with the same limits as in a session. There, `register` has no `$`, so it can reach nothing outside the sandbox. No event is raised, so no hook runs.
 
@@ -32,13 +32,16 @@ Non-goals:
 
 **One support table.** The rule that decides which events a host raises moves out of the worker into a shared function; a session and the report both use it. The report adds what each kind of host offers:
 
-| Host      | Draws                   | `prompt.submit` | Tool events | Mod commands |
-| --------- | ----------------------- | --------------- | ----------- | ------------ |
-| Terminal  | every site              | yes             | yes         | yes          |
-| Headless  | nothing                 | yes             | yes         | yes          |
-| Web Shell | reply and thinking rows | no              | no          | no           |
+| Host                   | Draws                   | `prompt.submit` | Tool events | Invoke Mod commands |
+| ---------------------- | ----------------------- | --------------- | ----------- | ------------------- |
+| OpenTUI / Ink viewport | every site              | yes             | yes         | yes                 |
+| Ink scrollback         | AbovePrompt             | yes             | yes         | yes                 |
+| Headless               | nothing                 | yes             | yes         | yes                 |
+| Web Shell (legacy ACP) | reply and thinking rows | no              | no          | no                  |
 
-A `ui.render` hook is listed with the components its matcher allows. An event name Qwen Code does not know is marked `unknown name`. If the person's settings refuse Mods with skipped hooks, the report names the hosts where that happens.
+Ink screen-reader mode uses the scrollback row of this table. Qwen Next's ACP child does not load Mods. Legacy ACP accepts `$.command.register` during `session.start`. It has no entry point for invoking the registered command, and `$.prompt.submit` on this host returns a drop result.
+
+A `ui.render` hook is listed with the components its matcher allows. The report also checks matcher fields determined by the host, including the surface and session interactivity. Other matcher fields are checked at runtime. An event name Qwen Code does not know is marked `unknown name`. If the person's settings refuse Mods with skipped hooks, the report names the hosts where that happens.
 
 ## Risks
 
@@ -48,6 +51,6 @@ A `ui.render` hook is listed with the components its matcher allows. An event na
 ## Acceptance
 
 - A Mod with supported, unsupported and unknown hooks is listed with the right answer for each host, and a hook that throws does not affect the report.
-- A Mod that does not load gives the reason a session gives, and exit code 1.
+- A Mod that does not load gives the reason a session gives, with exit code 1. If the operator policy refuses it in every listed host, the report names those hosts and exits 1.
 - Options from the settings reach `register`.
 - The command changes no file.

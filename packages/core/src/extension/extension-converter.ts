@@ -6,7 +6,10 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { EXTENSIONS_CONFIG_FILENAME } from './variables.js';
+import {
+  EXTENSIONS_CONFIG_FILENAME,
+  QODER_PLUGIN_MANIFEST,
+} from './variables.js';
 import {
   convertGeminiExtensionPackage,
   isGeminiExtensionConfig,
@@ -15,10 +18,7 @@ import {
   convertClaudePluginPackage,
   convertClaudePluginStandalone,
 } from './claude-converter.js';
-import {
-  convertQoderPlugin,
-  QODER_PLUGIN_MANIFEST,
-} from './qoder-converter.js';
+import { convertQoderPlugin } from './qoder-converter.js';
 import type {
   ExtensionNetworkPolicy,
   ExtensionOriginSource,

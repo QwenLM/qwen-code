@@ -92,8 +92,13 @@ export interface ModSessionUsage {
 
 /** What one Mod registers and calls, as its module says. */
 export interface ModInspection {
-  /** Each hook's event pattern, and the sites a `ui.render` hook may hear. */
-  hooks: Array<{ pattern: string; sites: ModRenderSite[] | null }>;
+  /** Each hook's event pattern and matcher constraints on host-provided fields. */
+  hooks: Array<{
+    pattern: string;
+    sites: ModRenderSite[] | null;
+    surfaces?: Array<ModRenderSurface | null>;
+    interactive?: boolean[];
+  }>;
   /** The `$.noun.method` calls written in its source. */
   calls: string[];
 }

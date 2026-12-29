@@ -1,0 +1,151 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { text } from 'node:stream/consumers';
+import { setTimeout } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { removeScratchDir } from '../scratch-dir.js';
+
+const bundle = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
+const exec = promisify(execFile);
+
+describe('qwen extensions validate on the built CLI', () => {
+  let scratch: string;
+  let workspace: string;
+  let qwenHome: string;
+  let env: NodeJS.ProcessEnv;
+
+  beforeAll(async () => {
+    scratch = await mkdtemp(join(tmpdir(), 'qwen-mod-validate-'));
+    workspace = join(scratch, 'workspace');
+    qwenHome = join(scratch, 'settings');
+    const home = join(scratch, 'home');
+    await Promise.all([
+      mkdir(join(workspace, '.qwen'), { recursive: true }),
+      mkdir(qwenHome),
+      mkdir(home),
+    ]);
+    env = {
+      PATH: process.env['PATH'],
+      HOME: home,
+      USERPROFILE: home,
+      QWEN_HOME: qwenHome,
+      QWEN_RUNTIME_DIR: join(scratch, 'runtime'),
+      QWEN_CODE_SYSTEM_SETTINGS_PATH: join(scratch, 'policy.json'),
+      QWEN_CODE_SYSTEM_DEFAULTS_PATH: join(scratch, 'defaults.json'),
+      QWEN_CODE_NO_RELAUNCH: '1',
+      QWEN_TELEMETRY_DISABLED: '1',
+    };
+  });
+
+  afterAll(async () => {
+    if (scratch) await removeScratchDir(scratch);
+  });
+
+  async function mod(name: string, source: string, userConfig?: unknown) {
+    const directory = join(scratch, name);
+    const hooks = join(directory, 'hooks');
+    await mkdir(hooks, { recursive: true });
+    await Promise.all([
+      writeFile(
+        join(directory, 'qwen-extension.json'),
+        JSON.stringify({
+          name,
+          version: '1.0.0',
+          userConfig,
+        }),
+      ),
+      writeFile(join(hooks, 'hooks.json'), '{"modules":["./register.js"]}'),
+      writeFile(join(hooks, 'register.js'), source),
+    ]);
+    return directory;
+  }
+
+  it('reads configured options without writing settings on either exit status', async () => {
+    const userPath = join(qwenHome, 'settings.json');
+    const workspacePath = join(workspace, '.qwen/settings.json');
+    const user = JSON.stringify({
+      pluginConfigs: {
+        strict: {
+          options: { event: '${MOD_VALIDATE_EVENT}' },
+          unsupportedEvents: 'reject',
+        },
+      },
+    });
+    const workspaceSettings = '{"broken":\n';
+    await Promise.all([
+      writeFile(userPath, user),
+      writeFile(workspacePath, workspaceSettings),
+      writeFile(join(qwenHome, '.env'), 'MOD_VALIDATE_EVENT=classic.Stop\n'),
+    ]);
+    const directory = await mod(
+      'strict',
+      'export function register(on, {event}) { on(event, ($, e, next) => next(e)); }',
+      {
+        event: {
+          type: 'string',
+          title: 'Event',
+          description: 'Event name',
+          required: true,
+        },
+      },
+    );
+    const args = [bundle, 'extensions', 'validate', directory];
+    await expect(
+      exec(process.execPath, args, { cwd: workspace, env, timeout: 30_000 }),
+    ).rejects.toMatchObject({
+      code: 1,
+      stdout: expect.stringContaining('is refused in every listed host'),
+    });
+    await expect(
+      exec(process.execPath, args, {
+        cwd: workspace,
+        env: { ...env, MOD_VALIDATE_EVENT: 'tool.call' },
+        timeout: 30_000,
+      }),
+    ).resolves.toMatchObject({
+      stdout: expect.stringContaining('Mod "strict" loads.'),
+    });
+    expect(await readFile(userPath, 'utf8')).toBe(user);
+    expect(await readFile(workspacePath, 'utf8')).toBe(workspaceSettings);
+  });
+
+  it('drains a full report when stdout waits for its reader', async () => {
+    const directory = await mod(
+      'large-report',
+      `export function register(on) {
+        on('ui.' + 'long'.repeat(4000), () => {});
+        for (let i = 0; i < 110; i++) on('ui.fixture' + i, () => {});
+      }`,
+    );
+    const child = spawn(
+      process.execPath,
+      [bundle, 'extensions', 'validate', directory],
+      {
+        cwd: workspace,
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 30_000,
+      },
+    );
+    const closed = once(child, 'close');
+    const stderr = text(child.stderr);
+    await once(child.stdout, 'readable');
+    await setTimeout(100);
+    const output = await text(child.stdout);
+    const [status, diagnostics] = await Promise.all([closed, stderr]);
+    expect(status, diagnostics).toEqual([0, null]);
+    expect(output).toContain('ui.fixture109');
+    expect(output).toContain('another name than $ are missing.\n');
+  });
+});

@@ -4,33 +4,68 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { realpath } from 'node:fs/promises';
+import path from 'node:path';
+import {
+  AGENT_PLUGIN_MANIFEST,
+  classifyAgentPluginSchema,
+} from '../extension/agent-plugins-v1/manifest.js';
+import { isPathWithin } from '../extension/agent-plugins-v1/paths.js';
+import {
+  resolveQwenExtensionManifest,
+  validateName,
+} from '../extension/extension-manifest.js';
+import {
+  EXTENSIONS_CONFIG_FILENAME,
+  INSTALL_METADATA_FILENAME,
+  QODER_PLUGIN_MANIFEST,
+  type JsonValue,
+} from '../extension/variables.js';
 import { CLAUDE_CODE_EVENTS } from './claude-events.js';
-import { loadModSource, readManifest } from './discovery.js';
+import { loadModSource, readManifest, readModJson } from './discovery.js';
 import {
   isModMethod,
   MOD_READS,
   patternMatches,
+  record,
   supportedModEvents,
+  type ModEvent,
 } from './dispatch.js';
-import { resolveModOptions, resolveModUnsupportedEvents } from './options.js';
+import { resolveModConfiguration } from './options.js';
 import { MOD_RENDER_SITES, MOD_ROW_SITES } from './render-tree.js';
 import { ModRuntime } from './runtime.js';
 import type { ModInspection } from './types.js';
 
-// What the hosts raise and answer: a terminal (Ink and OpenTUI), a headless
-// run, and a Web Shell session, which offers no Mod commands and draws rows
-// only.
+// The sidecar can contain a whole marketplace catalog, unlike a Mod manifest.
+const MAX_INSTALL_METADATA_BYTES = 64 * 1024 * 1024;
+
+const terminal = {
+  surface: 'terminal',
+  prompts: true,
+  tools: true,
+  commands: true,
+} as const;
 const HOSTS = {
-  terminal: { sites: MOD_RENDER_SITES, prompts: true, tools: true },
-  headless: { sites: [], prompts: true, tools: true },
+  terminal: { ...terminal, sites: MOD_RENDER_SITES },
+  inkScrollback: { ...terminal, sites: ['AbovePrompt'] },
+  headless: {
+    surface: null,
+    sites: [],
+    prompts: true,
+    tools: true,
+    commands: true,
+  },
   webShell: {
+    surface: 'desktop',
     sites: MOD_RENDER_SITES.filter((site) => MOD_ROW_SITES.has(site)),
     prompts: false,
     tools: false,
+    commands: false,
   },
 } as const;
 export type ModHostName = keyof typeof HOSTS;
 export const MOD_HOST_NAMES = Object.keys(HOSTS) as ModHostName[];
+type Host = (typeof HOSTS)[ModHostName];
 
 export interface ModSupport {
   name: string;
@@ -48,34 +83,56 @@ export interface ModReport {
   dependencies: string[];
 }
 
-const perHost = (
-  runs: (host: (typeof HOSTS)[ModHostName], name: ModHostName) => boolean,
-) =>
+const perHost = (runs: (host: Host) => boolean) =>
   Object.fromEntries(
-    MOD_HOST_NAMES.map((name) => [name, runs(HOSTS[name], name)]),
+    MOD_HOST_NAMES.map((name) => [name, runs(HOSTS[name])]),
   ) as Record<ModHostName, boolean>;
 
-const eventsOf = (host: (typeof HOSTS)[ModHostName]) =>
+const eventsOf = (host: Host) =>
   supportedModEvents({ ...host, stores: true, reads: true });
 
-function hookSupport({
-  pattern,
-  sites,
-}: ModInspection['hooks'][number]): ModSupport {
-  const drawn = sites && patternMatches(pattern, 'ui.render') ? sites : null;
+function hookCanRun(
+  { pattern, sites, surfaces, interactive }: ModInspection['hooks'][number],
+  event: ModEvent,
+  host: Host,
+): boolean {
+  if (!patternMatches(pattern, event)) return false;
+  const onSurface = !surfaces || surfaces.includes(host.surface);
+  if (event === 'ui.render') {
+    return (
+      onSurface &&
+      !interactive &&
+      host.sites.some((site) => !sites || sites.includes(site))
+    );
+  }
+  if (event === 'session.start') {
+    return (
+      !sites &&
+      onSurface &&
+      (!interactive || interactive.includes(host.surface !== null))
+    );
+  }
+  return (
+    !sites &&
+    !surfaces &&
+    !interactive &&
+    (event !== 'command.run' || host.commands)
+  );
+}
+
+function hookSupport(hook: ModInspection['hooks'][number]): ModSupport {
+  const { pattern, sites, surfaces, interactive } = hook;
+  const matchers: string[] = [];
+  if (sites && patternMatches(pattern, 'ui.render'))
+    matchers.push(sites.join(', ') || 'other components');
+  if (surfaces)
+    matchers.push(`surface=${surfaces.map(String).join('|') || 'none'}`);
+  if (interactive)
+    matchers.push(`isInteractive=${interactive.join('|') || 'none'}`);
   return {
-    name: drawn
-      ? `${pattern} (${drawn.join(', ') || 'other components'})`
-      : pattern,
-    runs: perHost((host, name) =>
-      eventsOf(host).some(
-        (event) =>
-          patternMatches(pattern, event) &&
-          (event !== 'command.run' || name !== 'webShell') &&
-          (event !== 'ui.render' ||
-            !drawn ||
-            drawn.some((site) => host.sites.some((own) => own === site))),
-      ),
+    name: matchers.length ? `${pattern} (${matchers.join(', ')})` : pattern,
+    runs: perHost((host) =>
+      eventsOf(host).some((event) => hookCanRun(hook, event, host)),
     ),
     ...(!pattern.endsWith('*') &&
       !CLAUDE_CODE_EVENTS.includes(pattern.replace(/^!/, '')) && {
@@ -87,15 +144,37 @@ function hookSupport({
 const callSupport = (name: string): ModSupport => ({
   name: `$.${name}`,
   runs: perHost(
-    (host, hostName) =>
+    (host) =>
       name === 'plugin.name' ||
       name === 'plugin.root' ||
       (MOD_READS as readonly string[]).includes(name) ||
-      (isModMethod(name) &&
-        (name !== 'prompt.submit' || host.prompts) &&
-        (name !== 'command.register' || hostName !== 'webShell')),
+      (isModMethod(name) && (name !== 'prompt.submit' || host.prompts)),
   ),
 });
+
+function ignoreUnrecognizedJson(error: unknown): undefined {
+  if (
+    error instanceof SyntaxError ||
+    (error as NodeJS.ErrnoException).code === 'EISDIR'
+  )
+    return undefined;
+  throw error;
+}
+
+async function readFormatProbe(
+  root: string,
+  relative: string,
+  { ignoreOutside = false } = {},
+): Promise<unknown> {
+  const entry = await realpath(path.join(root, relative)).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined;
+      throw error;
+    },
+  );
+  if (!entry || (ignoreOutside && !isPathWithin(root, entry))) return undefined;
+  return readModJson(root, path.relative(root, entry));
+}
 
 /**
  * Says what the Mod in a directory registers and calls, and where each part
@@ -106,29 +185,88 @@ export async function inspectMod(
   directory: string,
   optionScopes: readonly unknown[] = [],
 ): Promise<ModReport | undefined> {
-  const source = await loadModSource(directory);
+  const root = await realpath(directory);
+  const agentPlugin = await readFormatProbe(root, AGENT_PLUGIN_MANIFEST).catch(
+    ignoreUnrecognizedJson,
+  );
+  if (classifyAgentPluginSchema(agentPlugin) !== 'unrelated') return undefined;
+  const native = await readManifest(root, EXTENSIONS_CONFIG_FILENAME);
+  const geminiProbe = native
+    ? undefined
+    : await readFormatProbe(root, 'gemini-extension.json', {
+        ignoreOutside: true,
+      });
+  const gemini =
+    record(geminiProbe) &&
+    typeof geminiProbe['name'] === 'string' &&
+    typeof geminiProbe['version'] === 'string'
+      ? geminiProbe
+      : undefined;
+  const qoder =
+    native || gemini
+      ? undefined
+      : await readManifest(root, QODER_PLUGIN_MANIFEST);
+  const manifest =
+    native ??
+    gemini ??
+    qoder ??
+    (await readManifest(root, '.claude-plugin/plugin.json'));
+  if (!manifest) return undefined;
+  if (gemini && !gemini['version'])
+    throw new Error(
+      'Gemini extension config must have name and version fields',
+    );
+  const qwenManifest =
+    native ??
+    (gemini
+      ? { name: gemini['name'], settings: gemini['settings'] }
+      : undefined);
+  const name = qwenManifest
+    ? resolveQwenExtensionManifest(
+        qwenManifest as JsonValue,
+        root,
+        process.cwd(),
+        'en',
+      ).name
+    : manifest['name'];
+  if (typeof name !== 'string' || !name)
+    throw new Error('Extension manifest must have a name.');
+  if (!qwenManifest) validateName(name);
+  const source = await loadModSource(
+    root,
+    qoder ? QODER_PLUGIN_MANIFEST : undefined,
+  );
   if (!source) return undefined;
-  const { root, entry } = source;
-  const manifest = {
-    ...(await readManifest(root, '.claude-plugin/plugin.json')),
-    ...(await readManifest(root, 'qwen-extension.json')),
-  };
-  const name = String(manifest['name'] ?? 'mod');
+  const metadata = await readModJson(
+    root,
+    INSTALL_METADATA_FILENAME,
+    MAX_INSTALL_METADATA_BYTES,
+  ).catch(ignoreUnrecognizedJson);
+  const marketplaceConfig = record(metadata)
+    ? metadata['marketplaceConfig']
+    : undefined;
+  const marketplace =
+    record(marketplaceConfig) && typeof marketplaceConfig['name'] === 'string'
+      ? marketplaceConfig['name']
+      : undefined;
+  const configuration = resolveModConfiguration(
+    source.userConfig,
+    optionScopes,
+    name,
+    marketplace,
+  );
   const { hooks, calls } = await ModRuntime.inspect({
     id: name,
     name,
-    source: { root, entry, source: source.source },
-    options: resolveModOptions(source.userConfig, optionScopes, name),
+    source: { root, entry: source.entry, source: source.source },
+    ...configuration,
   });
-  const byName = new Map(
-    hooks.map(hookSupport).map((support) => [support.name, support]),
-  );
   return {
     name,
-    hooks: [...byName.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    hooks: hooks.map(hookSupport).sort((a, b) => a.name.localeCompare(b.name)),
     calls: calls.map(callSupport),
     refusedOn:
-      resolveModUnsupportedEvents(optionScopes, name) === 'reject'
+      configuration.unsupportedEvents === 'reject'
         ? MOD_HOST_NAMES.filter((host) =>
             hooks.some(
               ({ pattern }) =>

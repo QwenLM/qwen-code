@@ -28,13 +28,17 @@ import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { getExtensionContextFileNames } from './context-files.js';
 import {
+  resolveQwenExtensionManifest,
+  validateName,
+} from './extension-manifest.js';
+import {
   EXTENSIONS_CONFIG_FILENAME,
   EXTENSION_SETTINGS_FILENAME,
   INSTALL_METADATA_FILENAME,
-  recursivelyHydrateStrings,
   substituteHookVariables,
   performVariableReplacement,
   replacePluginRootInMarkdown,
+  type JsonValue,
 } from './variables.js';
 import {
   resolveEnvVarsInObject,
@@ -58,10 +62,7 @@ import { downloadFromNpmRegistry } from './npm.js';
 import { redactUrlCredentials } from './redaction.js';
 import type { LoadExtensionContext } from './variableSchema.js';
 import { Override, type AllExtensionsEnablementConfig } from './override.js';
-import {
-  parseSkillStates,
-  resolveSkillDefaultEnabled,
-} from './skill-states.js';
+import { resolveSkillDefaultEnabled } from './skill-states.js';
 import {
   ExtensionPreferencesStore,
   type ExtensionScope,
@@ -88,11 +89,7 @@ import {
 } from './extension-manager-helpers.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { ExtensionStorage } from './storage.js';
-import {
-  resolveExtensionConfigLocale,
-  type RawExtensionConfig,
-  type LocalizableString,
-} from './i18n.js';
+import type { LocalizableString } from './i18n.js';
 import {
   getEnvContents,
   clearWorkspaceExtensionSettings,
@@ -100,7 +97,6 @@ import {
   prepareWorkspaceExtensionSettings,
   promptForSetting,
   type PreparedExtensionSettingsMutation,
-  validateExtensionSettingEnvVars,
 } from './extensionSettings.js';
 import type {
   ExtensionSetting,
@@ -2992,26 +2988,15 @@ export class ExtensionManager {
     }
     try {
       const configContent = fs.readFileSync(configFilePath, 'utf-8');
-      const parsedConfig = JSON.parse(configContent.replace(/^\uFEFF/, ''));
-      const skillStates = parseSkillStates(parsedConfig?.skillStates);
-      const rawConfig = recursivelyHydrateStrings(parsedConfig, {
-        extensionPath: extensionDir,
-        CLAUDE_PLUGIN_ROOT: extensionDir,
-        workspacePath: workspaceDir,
-        '/': path.sep,
-        pathSeparator: path.sep,
-      }) as unknown as RawExtensionConfig;
-
-      const config = resolveExtensionConfigLocale(rawConfig, this.locale);
-      if (skillStates !== undefined) config.skillStates = skillStates;
-
-      if (!config.name) {
-        throw new Error(
-          `Invalid configuration in ${configFilePath}: missing "name"`,
-        );
-      }
-      validateName(config.name);
-      validateExtensionSettingEnvVars(config.settings);
+      const manifest = JSON.parse(
+        configContent.replace(/^\uFEFF/, ''),
+      ) as JsonValue;
+      const config = resolveQwenExtensionManifest(
+        manifest,
+        extensionDir,
+        workspaceDir,
+        this.locale,
+      );
       return { format: 'qwen', config };
     } catch (e) {
       throw new Error(
@@ -4986,10 +4971,4 @@ export function hashValue(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
-export function validateName(name: string) {
-  if (!/^[a-zA-Z0-9-_.]+$/.test(name)) {
-    throw new Error(
-      `Invalid extension name: "${name}". Only letters (a-z, A-Z), numbers (0-9), underscores (_), dots (.), and dashes (-) are allowed.`,
-    );
-  }
-}
+export { validateName };

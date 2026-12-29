@@ -74,6 +74,12 @@ export function getAgentPluginSchemaStatus(
   } catch {
     return 'unrelated';
   }
+  return classifyAgentPluginSchema(value);
+}
+
+export function classifyAgentPluginSchema(
+  value: unknown,
+): AgentPluginSchemaStatus {
   if (!isRecord(value) || typeof value['$schema'] !== 'string') {
     return 'unrelated';
   }

@@ -17,11 +17,7 @@ import {
   orderResolvedModPlugins,
   resolveModDependency,
 } from '@qwen-code/qwen-code-core/mods/dependencies.js';
-import {
-  resolveModOptions,
-  resolveModToolDialect,
-  resolveModUnsupportedEvents,
-} from '@qwen-code/qwen-code-core/mods/options.js';
+import { resolveModConfiguration } from '@qwen-code/qwen-code-core/mods/options.js';
 import { ModRuntime } from '@qwen-code/qwen-code-core/mods/runtime.js';
 import { ModStore } from '@qwen-code/qwen-code-core/mods/store.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
@@ -438,28 +434,18 @@ export class ModSession implements ICommandLoader {
             marketplace,
             source,
             dependencies: source?.dependencies ?? [],
-            toolDialect: source
-              ? resolveModToolDialect(
-                  this.optionScopes,
-                  extension.name,
-                  marketplace,
-                )
-              : undefined,
-            unsupportedEvents: source
-              ? resolveModUnsupportedEvents(
-                  this.optionScopes,
-                  extension.name,
-                  marketplace,
-                )
-              : undefined,
-            options: source
-              ? resolveModOptions(
+            ...(source
+              ? resolveModConfiguration(
                   source.userConfig,
                   this.optionScopes,
                   extension.name,
                   marketplace,
                 )
-              : {},
+              : {
+                  toolDialect: undefined,
+                  unsupportedEvents: undefined,
+                  options: {},
+                }),
           });
         } catch (error) {
           leaveOut(extension.name, error);

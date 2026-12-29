@@ -313,19 +313,26 @@ export const MOD_GUEST_FACTORY = String.raw`
     return freeze(next);
   };
   return {
-    load: async (register, options) => {
+    load: async (register, options, inspect) => {
       if (typeof register !== 'function') throw new Error('Mod must export register(on, options)');
       registering = true;
       try { await register(on, frozen(parse(options))); } finally { registering = false; }
       // A render hook names the sites its matcher's component allows, so the
       // host raises a site only where some hook may hear it.
       const sites = ${JSON.stringify(MOD_RENDER_SITES)};
-      return stringify(hooks.map(h => ({
-        event: h.event,
-        sites: object(h.matcher) && hasOwn(h.matcher, 'component')
-          ? sites.filter(site => matches(h.matcher.component, site))
-          : null
-      })));
+      return stringify(hooks.map(({event, matcher}) => {
+        const allowed = (key, values) => object(matcher) && hasOwn(matcher, key)
+          ? values.filter(value => matches(matcher[key], value))
+          : undefined;
+        return {
+          pattern: event,
+          sites: allowed('component', sites) ?? null,
+          ...(inspect && {
+            surfaces: allowed('surface', [null, 'terminal', 'desktop']),
+            interactive: allowed('isInteractive', [false, true])
+          })
+        };
+      }));
     },
     run: async json => {
       const run = parse(json);

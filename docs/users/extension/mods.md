@@ -600,18 +600,25 @@ Mod discovery. Mod manifests must be relative paths inside the extension.
 ### Check a Mod before using it
 
 `qwen extensions validate <path>` loads the Mod in a local extension directory
-and lists what it registers and which `$` methods it calls, with a column for the
-terminal, for headless runs and for the Web Shell. It does not install the
-extension, and no hook runs. `yes` means Qwen Code runs that part there. `no` means it
-skips the hook, or that the call fails; `unknown name` marks an event Qwen Code does
-not know, which is often a typo. Other ACP clients are like the Web Shell without the
-reply and thinking rows.
+and lists what it registers and which `$` methods it calls. The columns cover
+OpenTUI and Ink's virtual viewport, Ink's terminal scrollback, headless runs,
+and Web Shell with the legacy ACP child. Ink's screen-reader mode uses the
+scrollback column. Qwen Next ACP does not load Mods. The command does not install
+the extension, and no hook runs. `yes` means the host supports the hook or call.
+Other matcher fields still apply at runtime. `unknown name` marks an event Qwen
+Code does not know, which is often a typo. Other ACP clients are like the Web Shell
+without the reply and thinking rows.
 
-The command uses the options in your settings, and ends with exit code 1 when the
-extension has no Mod or its Mod does not load. It does not check the plugins the Mod
-depends on. Calls are read from the source, so it misses those in minified code
-or through another name than `$`. The report says nothing about whether a Mod is
-safe to install.
+Web Shell can register a command during `session.start`. It has no entry point
+for invoking a Mod command. A Mod's `$.prompt.submit` call returns a drop result
+there.
+
+The command uses your Mod options without writing settings. It ends with exit
+code 1 when the extension has no Mod, the Mod fails to load, or every listed host
+refuses it under `unsupportedEvents: "reject"`. It does not check the plugins the
+Mod depends on. Calls are read from the source, so it misses those in minified
+code or through another name than `$`. The report says nothing about whether a
+Mod is safe to install.
 
 ### Mods that do not load
 

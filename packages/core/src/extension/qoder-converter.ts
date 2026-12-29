@@ -15,10 +15,13 @@ import {
   type ClaudePluginConfig,
 } from './claude-converter.js';
 import { realPathWithin } from './gemini-converter.js';
-import { EXTENSIONS_CONFIG_FILENAME } from './variables.js';
+import {
+  EXTENSIONS_CONFIG_FILENAME,
+  QODER_PLUGIN_MANIFEST,
+} from './variables.js';
 import { stripAnsiAndControl } from '../utils/textUtils.js';
 
-export const QODER_PLUGIN_MANIFEST = '.qoder-plugin/plugin.json';
+export { QODER_PLUGIN_MANIFEST };
 
 type QoderPluginConfig = Omit<ClaudePluginConfig, 'version'> & {
   version?: string;

@@ -23,6 +23,7 @@ function isContainedFile(root: string, file: string): boolean {
 export async function readModFile(
   root: string,
   file: string,
+  maxBytes = MOD_MAX_SOURCE_BYTES,
 ): Promise<{ entry: string; source: string }> {
   if (!isContainedFile(root, file)) {
     throw new Error('Mod file must stay inside the installed extension.');
@@ -47,16 +48,49 @@ export async function readModFile(
   const handle = await openNoFollow(entry);
   try {
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > MOD_MAX_SOURCE_BYTES) {
-      throw new Error('Mod file exceeds the 1 MiB regular-file limit.');
+    if (!stat.isFile() || stat.size > maxBytes) {
+      throw new Error(
+        `Mod file exceeds the ${maxBytes / (1024 * 1024)} MiB regular-file limit.`,
+      );
     }
-    const buffer = Buffer.alloc(MOD_MAX_SOURCE_BYTES + 1);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    if (bytesRead > MOD_MAX_SOURCE_BYTES)
-      throw new Error('Mod file is too large.');
-    return { entry, source: buffer.subarray(0, bytesRead).toString('utf8') };
+    const buffer = Buffer.alloc(stat.size + 1);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const { bytesRead } = await handle.read(
+        buffer,
+        offset,
+        buffer.length - offset,
+        offset,
+      );
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    if (offset !== stat.size)
+      throw new Error('Mod file changed while it was read.');
+    return { entry, source: buffer.subarray(0, offset).toString('utf8') };
   } finally {
     await handle.close();
+  }
+}
+
+export async function readModJson(
+  root: string,
+  relative: string,
+  maxBytes?: number,
+): Promise<unknown> {
+  try {
+    if (path.isAbsolute(relative)) {
+      throw new Error('Mod manifest path must be relative to the extension.');
+    }
+    const { source } = await readModFile(
+      root,
+      path.resolve(root, relative),
+      maxBytes,
+    );
+    return JSON.parse(source.replace(/^\uFEFF/, '')) as unknown;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
   }
 }
 
@@ -64,28 +98,17 @@ export async function readManifest(
   root: string,
   relative: string,
 ): Promise<Record<string, unknown> | undefined> {
-  try {
-    if (path.isAbsolute(relative)) {
-      throw new Error('Mod manifest path must be relative to the extension.');
-    }
-    const value: unknown = JSON.parse(
-      (await readModFile(root, path.resolve(root, relative))).source.replace(
-        /^\uFEFF/,
-        '',
-      ),
-    );
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      throw new Error('Mod manifest must be a JSON object.');
-    }
-    return value as Record<string, unknown>;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw error;
+  const value = await readModJson(root, relative);
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Mod manifest must be a JSON object.');
   }
+  return value as Record<string, unknown>;
 }
 
 export async function loadModSource(
   extensionPath: string,
+  legacyManifest = '.claude-plugin/plugin.json',
 ): Promise<ModDefinition | undefined> {
   const root = await fs.realpath(extensionPath);
   const qwen = await readManifest(root, 'qwen-extension.json');
@@ -98,7 +121,7 @@ export async function loadModSource(
     return undefined;
   }
   // Conversion preserves the effective Claude manifest and its relative paths.
-  const claude = await readManifest(root, '.claude-plugin/plugin.json');
+  const claude = await readManifest(root, legacyManifest);
   const hooksPath =
     typeof qwen?.['hooks'] === 'string'
       ? qwen['hooks']

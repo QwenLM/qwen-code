@@ -115,6 +115,19 @@ export function resolveModUnsupportedEvents(
   ]);
 }
 
+export function resolveModConfiguration(
+  declaration: unknown,
+  scopes: readonly unknown[],
+  name: string,
+  marketplace?: string,
+) {
+  return {
+    toolDialect: resolveModToolDialect(scopes, name, marketplace),
+    unsupportedEvents: resolveModUnsupportedEvents(scopes, name, marketplace),
+    options: resolveModOptions(declaration, scopes, name, marketplace),
+  };
+}
+
 export function resolveModOptions(
   declaration: unknown,
   scopes: readonly unknown[],

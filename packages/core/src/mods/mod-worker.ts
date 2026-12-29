@@ -25,6 +25,7 @@ import {
   MOD_END_TIMEOUT_MS,
   type ModCommand,
   type ModHostRead,
+  type ModInspection,
   type ModPlugin,
   type ModQueuedPrompt,
   type ModModelCompleteInput,
@@ -420,31 +421,35 @@ class Realm {
       input.dispose();
     }
   }
-  async load(): Promise<void> {
+  async load(inspect = false): Promise<ModInspection['hooks']> {
     const compiled = await compileModModules(this.plugin.source);
     // Module evaluation, registration and their pending jobs share one limit.
     const deadline = (this.loadDeadline = performance.now() + MOD_TIMEOUT_MS);
     const timeout = new Error('Loading timed out.');
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([
+      const hooks = await Promise.race([
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(timeout), MOD_TIMEOUT_MS);
         }),
-        this.register(compiled, deadline),
+        this.register(compiled, deadline, inspect),
       ]);
+      if (performance.now() >= deadline) throw timeout;
+      this.patterns = hooks.map((hook) => hook.pattern);
+      this.renderSites = hooks.map((hook) => hook.sites);
+      return hooks;
     } catch (error) {
       throw performance.now() >= deadline ? timeout : error;
     } finally {
       this.loadDeadline = Infinity;
       clearTimeout(timer);
     }
-    if (performance.now() >= deadline) throw timeout;
   }
   private async register(
     { modules, imports }: Awaited<ReturnType<typeof compileModModules>>,
     deadline: number,
-  ): Promise<void> {
+    inspect: boolean,
+  ): Promise<ModInspection['hooks']> {
     this.runtime.setModuleLoader(
       (name) => {
         const source = modules.get(name);
@@ -473,16 +478,18 @@ class Realm {
     const register = this.vm.getProp(namespace, 'register');
     const options = this.vm.newString(JSON.stringify(this.plugin.options));
     try {
-      if (performance.now() >= deadline) return;
-      const hooks = (await this.settle(
+      if (performance.now() >= deadline) return [];
+      return (await this.settle(
         this.execute(() =>
           this.vm.unwrapResult(
-            this.vm.callMethod(this.guest, 'load', [register, options]),
+            this.vm.callMethod(this.guest, 'load', [
+              register,
+              options,
+              inspect ? this.vm.true : this.vm.false,
+            ]),
           ),
         ),
-      )) as Array<{ event: string; sites: string[] | null }>;
-      this.patterns = hooks.map((hook) => hook.event);
-      this.renderSites = hooks.map((hook) => hook.sites);
+      )) as ModInspection['hooks'];
     } finally {
       register.dispose();
       options.dispose();
@@ -1546,12 +1553,9 @@ port.on('message', async (request: ModWorkerRequest) => {
       const { modules } = await compileModModules(plugin.source);
       const realm = new Realm(plugin);
       realms.push(realm);
-      await realm.load();
+      const hooks = await realm.load(true);
       result = {
-        hooks: realm.patterns.map((pattern, index) => ({
-          pattern,
-          sites: realm.renderSites[index],
-        })),
+        hooks,
         calls: modCalls([...modules.values()]),
       };
     } else if (request.type === 'command') {
