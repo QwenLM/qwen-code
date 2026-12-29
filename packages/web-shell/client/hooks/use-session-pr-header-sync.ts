@@ -26,7 +26,10 @@ import {
   subscribeSessionCatalogWorkspacePages,
   type SessionCatalogRouteCapabilities,
 } from '../session-catalog/session-catalog-store';
-import { canonicalSessionPrBindingUrl } from '../utils/pr-command';
+import {
+  canonicalPrUrl,
+  canonicalSessionPrBindingUrl,
+} from '../utils/pr-command';
 
 export type SessionSummaryMergeSource = 'catalog' | 'status' | 'standalone';
 
@@ -190,6 +193,13 @@ function sessionPrIdentityKey(pr: DaemonSessionPrInfo): string {
   return `${pr.number}\0${canonicalSessionPrBindingUrl(pr.url)}`;
 }
 
+function canonicalDependencyDeliveryUrl(url: string): string {
+  const parsed = canonicalPrUrl(url);
+  return parsed
+    ? parsed.url.replace(/^http:/i, 'https:')
+    : canonicalSessionPrBindingUrl(url);
+}
+
 function mergeSingleStatusPr(
   prev: DaemonSessionPrInfo,
   next: DaemonSessionPrInfo,
@@ -289,7 +299,7 @@ function mergeSingleStatusPr(
   if (dependsOnPrs === undefined) delete merged.dependsOnPrs;
   else {
     merged.dependsOnPrs = dependsOnPrs;
-    merged.url = canonicalSessionPrBindingUrl(dependencySource.url);
+    merged.url = canonicalDependencyDeliveryUrl(dependencySource.url);
   }
   if (dependsOnPrsUpdatedAt === undefined) delete merged.dependsOnPrsUpdatedAt;
   else merged.dependsOnPrsUpdatedAt = dependsOnPrsUpdatedAt;

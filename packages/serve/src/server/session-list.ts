@@ -73,6 +73,7 @@ export type {
 };
 import {
   SESSION_PR_LIST_LIMIT,
+  canonicalDependencyBindingUrl,
   canonicalSessionPrUrl,
   readSessionPrsDetailed,
   toSessionPrInfo,
@@ -1440,15 +1441,20 @@ function mergeSummaryPrs(
       ordered.push(p);
       continue;
     }
+    const liveIdentity =
+      canonicalDependencyBindingUrl(liveEntry.url) ??
+      canonicalSessionPrUrl(liveEntry.url);
     const samePr =
-      canonicalSessionPrUrl(p.url) === canonicalSessionPrUrl(liveEntry.url);
+      (canonicalDependencyBindingUrl(p.url) ?? canonicalSessionPrUrl(p.url)) ===
+      liveIdentity;
     // Matched by url, not a number-keyed map: a hand-edited sidecar can
     // hold two same-numbered entries, and the live binding must attach to
     // its own entry, not whichever one comes last.
     const matchedTwinExists = persisted.some(
       (q) =>
         q.number === p.number &&
-        canonicalSessionPrUrl(q.url) === canonicalSessionPrUrl(liveEntry.url),
+        (canonicalDependencyBindingUrl(q.url) ??
+          canonicalSessionPrUrl(q.url)) === liveIdentity,
     );
     if (!samePr && matchedTwinExists) continue;
     if (consumedLive.has(p.number)) continue;

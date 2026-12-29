@@ -79,14 +79,14 @@ describe('exact PR dependencies', () => {
     ]);
     expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
   });
-  it('matches an owner binding stored with an http URL variant', () => {
+  it.each([
+    'http://github.com/o/r/pull/3',
+    'https://github.com/o/r/PULL/3/files',
+    'https://github.com/o/r/pull/3.DIFF',
+  ])('matches an owner binding stored with URL variant %s', (url) => {
     const stacks = deriveSessionStacks([
       session('child', { prs: [downstream] }),
-      session('parent', {
-        prs: [
-          { ...upstream, url: upstream.url.replace('https://', 'http://') },
-        ],
-      }),
+      session('parent', { prs: [{ ...upstream, url }] }),
     ]);
     expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
   });

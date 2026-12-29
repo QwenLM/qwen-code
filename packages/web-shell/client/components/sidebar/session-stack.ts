@@ -8,10 +8,7 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import {
-  canonicalPrUrl,
-  canonicalSessionPrBindingUrl,
-} from '../../utils/pr-command';
+import { canonicalDependencyBindingUrl } from '../../utils/pr-command';
 
 function isDelivery(pr: DaemonSessionPrInfo): boolean {
   return (
@@ -25,15 +22,10 @@ function dependencyKey(
   session: DaemonSessionSummary,
   pr: Pick<DaemonSessionPrInfo, 'url' | 'number'>,
 ): string | undefined {
-  if (
-    !session.workspaceCwd ||
-    typeof pr?.url !== 'string' ||
-    !/^https?:\/\//i.test(pr.url)
-  )
-    return undefined;
-  const ref = canonicalPrUrl(pr.url);
-  if (!ref || ref.number !== pr.number) return undefined;
-  return `${session.workspaceCwd}\u0000${canonicalSessionPrBindingUrl(pr.url)}`;
+  if (!session.workspaceCwd || typeof pr?.url !== 'string') return undefined;
+  const identity = canonicalDependencyBindingUrl(pr.url);
+  if (!identity || !identity.endsWith(`/pull/${pr.number}`)) return undefined;
+  return `${session.workspaceCwd}\u0000${identity}`;
 }
 
 /**

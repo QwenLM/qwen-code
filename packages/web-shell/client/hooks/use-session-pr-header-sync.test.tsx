@@ -255,6 +255,32 @@ describe('mergeSessionSummary', () => {
       dependsOnPrs: [upstream],
       dependsOnPrsUpdatedAt: t3,
     });
+
+    const attestedUrl = 'https://github.com/QwenLM/qwen-code/pull/42';
+    const attestedEdge = makeSummary('s1', {
+      prs: [
+        {
+          ...base,
+          url: attestedUrl,
+          dependsOnPrs: [upstream],
+          dependsOnPrsUpdatedAt: t2,
+        },
+      ],
+    });
+    const attestedVariant = makeSummary('s1', {
+      prs: [
+        {
+          ...base,
+          url: `${attestedUrl}/files`,
+          dependsOnPrs: [upstream],
+          dependsOnPrsUpdatedAt: t3,
+        },
+      ],
+    });
+    expect(
+      mergeSessionSummary(attestedEdge, attestedVariant, 'status').prs?.[0]
+        ?.url,
+    ).toBe(attestedUrl);
   });
 
   it('prevents frozen bind-time /status snapshots from regressing merged/activity/source, handles comment skew, and matches daemon number identity and 10-PR cap', () => {

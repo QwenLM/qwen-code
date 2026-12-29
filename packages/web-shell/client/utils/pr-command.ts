@@ -157,14 +157,24 @@ export function canonicalSessionPrUrl(url: string): string {
 }
 
 /**
- * Dependency and session binding identity: validated repository + pull number,
- * ignoring /files, .diff/.patch suffixes, query/fragment, and http vs https.
+ * Dependency binding identity: matches core `canonicalDependencyBindingUrl`
+ * across host case, http vs https, and `/files`/`.diff`/`.patch` spellings.
  */
+export function canonicalDependencyBindingUrl(url: string): string | undefined {
+  if (!URL.canParse(url)) return undefined;
+  const parsed = new URL(url);
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
+    return undefined;
+  const match =
+    /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)(?:\/|\.(?:diff|patch)$|$)/i.exec(
+      parsed.pathname,
+    );
+  if (!match) return undefined;
+  return `https://${parsed.host}/${match[1]}/${match[2]}/pull/${match[3]}`.toLowerCase();
+}
+
 export function canonicalSessionPrBindingUrl(url: string): string {
-  const parsed = canonicalPrUrl(url);
-  return parsed
-    ? parsed.url.replace(/^http:/i, 'https:').toLowerCase()
-    : canonicalSessionPrUrl(url);
+  return canonicalDependencyBindingUrl(url) ?? canonicalSessionPrUrl(url);
 }
 
 function parseSinglePrRef(
