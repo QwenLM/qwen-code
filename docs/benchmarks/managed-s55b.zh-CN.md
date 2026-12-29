@@ -17,13 +17,13 @@
 | 5 +30 s  |          — |           275.86 | 204.88 |   123.12 |
 | 5 +60 s  |          — |           275.86 | 204.94 |   123.15 |
 
-四活跃列取同轮释放前的独立窗口。其余列以监听就绪或最后一个 DELETE 返回为起点。每窗五点，间隔约 0.11 秒；读取 Linux `/proc/self/status` 的 VmRSS、`smaps_rollup` 的 Pss 和 Node `process.memoryUsage().heapUsed`。差值按未舍入中位数计算。未强制 GC，heapUsed 不等于存活对象大小。
+四活跃列取同轮释放前的独立窗口。其余列以监听就绪或该轮最后一个 DELETE 返回为起点。释放后窗口标签为标称起点；每窗五点，间隔约 0.11 秒：读取 Linux `/proc/self/status` 的 VmRSS、`smaps_rollup` 的 Pss 和 Node `process.memoryUsage().heapUsed`。差值按未舍入中位数计算。未强制 GC，heapUsed 不等于存活对象大小。
 
 ## 方法与证据
 
-- 本次与 [S5.5a](managed-s55.zh-CN.md) 的检出目标均为 `d62532582e26e57fb42f4a8bc5c8492c68da5e36`。探针以只读方式复用 S5.5a 同一份本地已有 `dist`，未重新构建；S5.5a 记录其构建来源为 `df604f8edcbbf71ad1bfbf0f954ff793282433ea`。之后检出的 `d33e5f7b05639325fe4ffc7c92e58edb8949f63d` 的 `pnpm-lock.yaml` 与 `packages/` 受跟踪内容相同，但检出晚于构建。本次于 2026-12-29 在 Linux 主机上运行，使用 Node v26.12.1，可用 CPU 64；没有独占资源预留。
+- 本次与 [S5.5a](managed-s55.zh-CN.md) 使用同一个 `d33e5f7b05639325fe4ffc7c92e58edb8949f63d` 工作树，其受跟踪的 `pnpm-lock.yaml` 与 `packages/` 内容与 `d62532582e26e57fb42f4a8bc5c8492c68da5e36` 基准目标一致。探针以只读方式复用 S5.5a 同一份本地已有 `dist`，未重新构建；S5.5a 记录其构建来源为 `df604f8edcbbf71ad1bfbf0f954ff793282433ea`，早于 `d33e5f7` 检出。本次于 2026-12-29 在 Linux 主机上运行，使用 Node v26.12.1，可用 CPU 64。
 - 五轮共用同一个 HTTP 监听器。Store 工厂为 20 个会话逐次记录的进程 ID 均相同。
-- 真实 Hosted Harness 会话路由和本地 JSONL 日志；同一工作区每轮新建四个会话，按 A/B/A/B 交替归属两个合成租户，归属由 Store 工厂确认。先让会话 0 单独执行，再四路同时执行；合成模型等待 1200 ms，`ping` → `OK`，无工具。每轮四活跃窗口的五点均在四个模型调用的共同区间内。
+- 真实 Hosted Harness 会话路由和本地 JSONL 日志；每轮在同一工作区新建四个会话，按 A/B/A/B 交替归属两个合成租户，归属由 Store 工厂确认。先让会话 0 单独执行，再四路同时执行；合成模型等待 1200 ms，`ping` → `OK`，无工具。每轮四活跃窗口的五点均在四个模型调用的共同区间内。
 - 每轮删除后立即核对 `isDrained()` 为真、`freeClaimSlots()` 为 4；全部 35 个释放后采样点也同时满足这两项且活跃数为零。本配置未设置实例 ID，排空检查直接读取会话表是否为空。
 - 每轮释放后采样前，探针删除临时转录，清空自身的会话数组与提示映射，将本轮记录输出到进程外并重置集合。HTTP 驱动、合成 Store、模型和采样器仍共用进程，分配及未回收对象无法归因。未测完整控制面、真实 Provider 或容量。
 - 准备与采样通过独占锁与相关基准测试串行执行。Bubblewrap 隔离，临时主目录、合成身份、仅回环。测试正常退出，未发现残留测试进程。
