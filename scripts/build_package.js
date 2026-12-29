@@ -17,8 +17,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { execSync } from 'node:child_process';
-import { rmSync, writeFileSync } from 'node:fs';
+import { execSync, spawnSync } from 'node:child_process';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 if (!process.cwd().includes('packages')) {
@@ -26,16 +26,50 @@ if (!process.cwd().includes('packages')) {
   process.exit(1);
 }
 
-// Clean this package's stale outputs first to avoid TS5055 when tsbuildinfo
-// is out of sync with sources (e.g. after a version bump or branch switch)
-// under composite project references. We delete files directly rather than
-// using `tsc --build --clean`, because the latter walks project references
-// and would wipe upstream packages already built by scripts/build.js.
-rmSync('dist', { recursive: true, force: true });
-rmSync('tsconfig.tsbuildinfo', { force: true });
+const hasBuildInfo =
+  existsSync('tsconfig.tsbuildinfo') ||
+  existsSync(join(process.cwd(), 'dist', 'tsconfig.tsbuildinfo'));
+const incremental =
+  process.env.QWEN_INCREMENTAL_BUILD === '1' &&
+  hasBuildInfo &&
+  existsSync(join(process.cwd(), 'dist', '.last_build'));
 
-// build typescript files
-execSync('tsc --build', { stdio: 'inherit' });
+const cleanAndBuild = () => {
+  // Clean this package's stale outputs first to avoid TS5055 when tsbuildinfo
+  // is out of sync with sources (e.g. after a version bump or branch switch)
+  // under composite project references. We delete files directly rather than
+  // using `tsc --build --clean`, because the latter walks project references
+  // and would wipe upstream packages already built by scripts/build.js.
+  rmSync('dist', { recursive: true, force: true });
+  rmSync('tsconfig.tsbuildinfo', { force: true });
+  execSync('tsc --build', { stdio: 'inherit' });
+};
+
+if (incremental) {
+  const result = spawnSync('tsc', ['--build'], {
+    encoding: 'utf8',
+    shell: process.platform === 'win32',
+  });
+  if (result.error) {
+    throw result.error;
+  }
+  const combined = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+  if (result.status === 0) {
+    if (result.stdout) process.stdout.write(result.stdout);
+    if (result.stderr) process.stderr.write(result.stderr);
+  } else if (/TS5055|TS6305/u.test(combined)) {
+    console.warn(
+      'Incremental tsc --build hit stale composite state; retrying clean build.',
+    );
+    cleanAndBuild();
+  } else {
+    if (result.stdout) process.stdout.write(result.stdout);
+    if (result.stderr) process.stderr.write(result.stderr);
+    process.exit(result.status ?? 1);
+  }
+} else {
+  cleanAndBuild();
+}
 
 // copy .{md,json} files
 execSync('node ../../scripts/copy_files.js', { stdio: 'inherit' });

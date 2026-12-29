@@ -721,7 +721,7 @@ describe.skipIf(process.platform === 'win32')(
             jarBytes,
           );
         }
-        if (cmd === 'npm' && args.includes('bundle')) {
+        if (cmd === 'npm' && args.includes('--managed')) {
           fs.mkdirSync(path.join(repoRoot, 'dist'), { recursive: true });
           fs.writeFileSync(
             path.join(repoRoot, 'dist', 'cli.js'),
@@ -764,8 +764,14 @@ describe.skipIf(process.platform === 'win32')(
       ).toEqual([
         'mvn -Dmaven.javadoc.skip=true',
         'mvn -Dspotbugs.skip=true',
-        'npm --cli-only',
-        'npm bundle',
+        'npm --no-java',
+      ]);
+      expect(commands[2].args).toEqual([
+        'run',
+        'build',
+        '--',
+        '--managed',
+        '--no-java',
       ]);
       expect(commands[1].args).toEqual(
         expect.arrayContaining(['-pl', 'server-local', '-am']),

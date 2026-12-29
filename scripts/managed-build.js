@@ -1,0 +1,1494 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  accessSync,
+  constants as fsConstants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+export const DEFAULT_ROOT = path.resolve(__dirname, '..');
+
+export const MANAGED_BUILD_STAMP_RELATIVE_PATH = path.join(
+  '.qwen',
+  'cache',
+  'managed-build-stamps.json',
+);
+
+const OPENAPI_SPEC_RELATIVE_PATH = path.join(
+  'packages',
+  'managed-agent-server',
+  'contracts',
+  'src',
+  'main',
+  'resources',
+  'openapi',
+  'managed-agent-v1.yaml',
+);
+
+const GENERATED_API_RELATIVE_PATH = path.join(
+  'packages',
+  'web-shell',
+  'client',
+  'generated',
+  'managed-agent-api.ts',
+);
+
+const MANAGED_FAST_TS_WORKSPACES = [
+  '@qwen-code/network-policy',
+  '@qwen-code/acp-protocol',
+  '@qwen-code/audio-capture',
+  '@qwen-code/worker-gateway',
+  '@qwen-code/channel-base',
+  '@qwen-code/channel-dingtalk',
+  '@qwen-code/channel-dws',
+  '@qwen-code/channel-email',
+  '@qwen-code/channel-feishu',
+  '@qwen-code/channel-generic-webhook',
+  '@qwen-code/channel-github',
+  '@qwen-code/channel-gitlab',
+  '@qwen-code/channel-qqbot',
+  '@qwen-code/channel-telegram',
+  '@qwen-code/channel-wecom',
+  '@qwen-code/channel-weixin',
+];
+
+const DEFAULT_IGNORED_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'dist-managed-host',
+  'target',
+  'coverage',
+]);
+
+const DEFAULT_IGNORED_FILES = new Set([
+  '.DS_Store',
+  '.last_build',
+  'junit.xml',
+]);
+
+const TEST_FILE_RE = /\.(?:test|spec)\.(?:d\.)?[cm]?[jt]sx?$/;
+const JAVA_TEST_DIR_RE = /(?:^|\/)src\/test(?:\/|$)/;
+
+const MANAGED_MODIFIER_FLAGS = new Set([
+  '--no-java',
+  '--no-web',
+  '--no-bundle',
+  '--verify-java',
+]);
+
+const MANAGED_BUILD_USAGE =
+  'Usage: node scripts/build.js --managed [--managed-host] [--no-java] [--no-web] [--no-bundle] [--verify-java] [--force]\n' +
+  '   or: node scripts/build.js --managed-host [--force]';
+
+export function parseManagedBuildArgs(argv) {
+  const flags = new Set(argv);
+  const managed = flags.has('--managed');
+  const managedHost = flags.has('--managed-host');
+  const hasManagedModifier = argv.some(
+    (arg) => MANAGED_MODIFIER_FLAGS.has(arg) || arg === '--force',
+  );
+
+  if (!managed && !managedHost) {
+    if (hasManagedModifier) {
+      throw new Error(
+        `Managed build modifiers require --managed (or --managed-host with --force).\n${MANAGED_BUILD_USAGE}`,
+      );
+    }
+    return null;
+  }
+
+  if (flags.has('--cli-only') || flags.has('--preflight')) {
+    throw new Error(
+      `--managed/--managed-host cannot be combined with --cli-only or --preflight.\n${MANAGED_BUILD_USAGE}`,
+    );
+  }
+
+  const allowed = new Set([
+    '--managed',
+    '--managed-host',
+    '--force',
+    ...(managed ? MANAGED_MODIFIER_FLAGS : []),
+  ]);
+  for (const arg of argv) {
+    if (!allowed.has(arg)) {
+      throw new Error(
+        `Unsupported option for managed build: ${arg}\n${MANAGED_BUILD_USAGE}`,
+      );
+    }
+  }
+
+  return {
+    managed,
+    managedHost,
+    noJava: flags.has('--no-java'),
+    noWeb: flags.has('--no-web'),
+    noBundle: flags.has('--no-bundle'),
+    verifyJava: flags.has('--verify-java'),
+    force: flags.has('--force'),
+  };
+}
+
+export function parseMavenProjectVersion(pomXml, artifactId) {
+  const escaped = artifactId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = pomXml.match(
+    new RegExp(
+      `<artifactId>\\s*${escaped}\\s*</artifactId>\\s*(?:<packaging>[^<]*</packaging>\\s*)?<version>\\s*([^<]*?\\S)\\s*</version>`,
+      'u',
+    ),
+  );
+  if (!match) {
+    throw new Error(
+      `Could not read <version> for <artifactId>${artifactId}</artifactId>.`,
+    );
+  }
+  return match[1];
+}
+
+export function parseJavaMajorVersion(output) {
+  const match = output.match(
+    /^\s*java\.specification\.version\s*=\s*(\d+)\s*$/mu,
+  );
+  return match ? Number(match[1]) : undefined;
+}
+
+export function parseMavenVersion(output) {
+  const match = output.match(/Apache Maven\s+(\d+)\.(\d+)\.(\d+)/u);
+  if (!match) return undefined;
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    raw: `${match[1]}.${match[2]}.${match[3]}`,
+  };
+}
+
+export function parseMavenJavaMajorVersion(output) {
+  const match = output.match(/Java version:\s*(\d+)(?:[.\-+_]|$)/mu);
+  return match ? Number(match[1]) : undefined;
+}
+
+export function isMavenVersionSupported(version, minimum = [3, 8, 9]) {
+  if (!version) return false;
+  const current = [version.major, version.minor, version.patch];
+  for (let i = 0; i < 3; i += 1) {
+    if (current[i] > minimum[i]) return true;
+    if (current[i] < minimum[i]) return false;
+  }
+  return true;
+}
+
+function normalizePosixRelative(root, targetPath) {
+  return path.relative(root, targetPath).split(path.sep).join('/');
+}
+
+function shouldSkipPath(relPosix, excludePrefixes, excludeFileRe) {
+  for (const prefix of excludePrefixes) {
+    if (relPosix === prefix || relPosix.startsWith(`${prefix}/`)) return true;
+  }
+  if (excludeFileRe && excludeFileRe.test(relPosix)) return true;
+  return false;
+}
+
+export function computeInputsDigest(
+  root,
+  relativeEntries,
+  { ignoreDirs = DEFAULT_IGNORED_DIRS, excludePaths = [], excludeFileRe } = {},
+) {
+  const excludePrefixes = excludePaths.map((p) =>
+    p.split(/[\\/]/).join('/').replace(/\/+$/, ''),
+  );
+  const items = [];
+
+  const visit = (absPath, isRootEntry) => {
+    let lst;
+    try {
+      lst = lstatSync(absPath);
+    } catch {
+      return;
+    }
+    const relPosix = normalizePosixRelative(root, absPath);
+    if (relPosix && shouldSkipPath(relPosix, excludePrefixes, excludeFileRe)) {
+      return;
+    }
+    if (lst.isSymbolicLink()) {
+      items.push({
+        kind: 'symlink',
+        relPosix,
+        target: readlinkSync(absPath),
+        mtimeMs: lst.mtimeMs,
+      });
+      return;
+    }
+    if (lst.isDirectory()) {
+      const base = path.basename(absPath);
+      if (!isRootEntry && relPosix && ignoreDirs.has(base)) return;
+      const children = readdirSync(absPath).sort();
+      for (const child of children) {
+        if (
+          DEFAULT_IGNORED_FILES.has(child) ||
+          child.endsWith('.tsbuildinfo')
+        ) {
+          continue;
+        }
+        visit(path.join(absPath, child), false);
+      }
+      return;
+    }
+    if (lst.isFile()) {
+      const base = path.basename(absPath);
+      if (DEFAULT_IGNORED_FILES.has(base) || base.endsWith('.tsbuildinfo')) {
+        return;
+      }
+      items.push({ kind: 'file', relPosix, absPath, mtimeMs: lst.mtimeMs });
+    }
+  };
+
+  for (const entry of [...relativeEntries].sort()) {
+    visit(path.resolve(root, entry), true);
+  }
+
+  items.sort((a, b) => a.relPosix.localeCompare(b.relPosix));
+  const hash = createHash('sha256');
+  let newestMtimeMs = 0;
+  let newestFile;
+  for (const item of items) {
+    if (item.mtimeMs > newestMtimeMs) {
+      newestMtimeMs = item.mtimeMs;
+      newestFile = item.relPosix;
+    }
+    hash.update(item.kind);
+    hash.update('\0');
+    hash.update(item.relPosix);
+    hash.update('\0');
+    if (item.kind === 'symlink') {
+      hash.update(item.target);
+    } else {
+      hash.update(readFileSync(item.absPath));
+    }
+    hash.update('\0');
+  }
+  return {
+    digest: hash.digest('hex'),
+    count: items.length,
+    newestMtimeMs,
+    newestFile,
+  };
+}
+
+export function computeManagedJavaSourceDigest(root) {
+  return computeInputsDigest(
+    root,
+    [
+      'packages/sdk-java/qwencode',
+      'packages/managed-agent-server',
+      'packages/core/src/managed-runtime/contracts',
+    ],
+    {
+      excludePaths: ['packages/managed-agent-server/verification'],
+      excludeFileRe: JAVA_TEST_DIR_RE,
+    },
+  );
+}
+
+export function resolveCoreDistImports(root, sourceDirRelative) {
+  const coreManifestPath = path.join(root, 'packages', 'core', 'package.json');
+  if (!existsSync(coreManifestPath)) return [];
+  const coreManifest = JSON.parse(readFileSync(coreManifestPath, 'utf8'));
+  const exportsMap = coreManifest.exports ?? {};
+  const sourceRoot = path.resolve(root, sourceDirRelative);
+  if (!existsSync(sourceRoot)) return [];
+
+  const specifiers = new Set();
+  const scan = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (
+        entry.name === 'node_modules' ||
+        entry.name === 'dist' ||
+        entry.name === 'e2e'
+      ) {
+        continue;
+      }
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        scan(full);
+      } else if (
+        entry.isFile() &&
+        /\.[cm]?[jt]sx?$/.test(entry.name) &&
+        !TEST_FILE_RE.test(entry.name)
+      ) {
+        const text = readFileSync(full, 'utf8');
+        for (const match of text.matchAll(
+          /(?:from\s+|import\s*\(\s*)['"]@qwen-code\/qwen-code-core(?:\/([^'"]+))?['"]/gu,
+        )) {
+          specifiers.add(match[1] ?? '');
+        }
+      }
+    }
+  };
+  scan(sourceRoot);
+
+  const distFiles = new Set();
+  for (const subpath of specifiers) {
+    const key = subpath ? `./${subpath}` : '.';
+    const explicit = exportsMap[key];
+    const targets = [];
+    if (typeof explicit === 'string') {
+      targets.push(explicit);
+    } else if (explicit && typeof explicit === 'object') {
+      if (typeof explicit.import === 'string') targets.push(explicit.import);
+      if (typeof explicit.types === 'string') targets.push(explicit.types);
+    } else if (subpath) {
+      const jsRel = `./dist/src/${subpath}`;
+      targets.push(jsRel);
+      if (jsRel.endsWith('.js')) {
+        targets.push(jsRel.replace(/\.js$/, '.d.ts'));
+      }
+    }
+    for (const target of targets) {
+      const normalized = path.posix.join(
+        'packages/core',
+        target.replace(/^\.\//, ''),
+      );
+      if (existsSync(path.resolve(root, normalized))) {
+        distFiles.add(normalized);
+      }
+    }
+  }
+  return [...distFiles].sort();
+}
+
+export function readBuildStamps(stampPath) {
+  if (!existsSync(stampPath)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(stampPath, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function writeBuildStamps(stampPath, stamps) {
+  mkdirSync(path.dirname(stampPath), { recursive: true });
+  const tempPath = `${stampPath}.${process.pid}.tmp`;
+  writeFileSync(tempPath, `${JSON.stringify(stamps, null, 2)}\n`, 'utf8');
+  renameSync(tempPath, stampPath);
+}
+
+function allOutputsExist(root, relativeOutputs) {
+  return relativeOutputs.every((rel) => existsSync(path.resolve(root, rel)));
+}
+
+function isExecutableFile(candidate, platform = process.platform) {
+  try {
+    if (!statSync(candidate).isFile()) return false;
+    if (platform === 'win32') return true;
+    accessSync(candidate, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveJavaExecutable(
+  env = process.env,
+  platform = process.platform,
+) {
+  const binary = platform === 'win32' ? 'java.exe' : 'java';
+  const javaHome = env['JAVA_HOME']?.trim();
+  if (javaHome) {
+    const candidate = path.resolve(javaHome, 'bin', binary);
+    return isExecutableFile(candidate, platform) ? candidate : undefined;
+  }
+  const pathKey =
+    platform === 'win32'
+      ? Object.keys(env).find((key) => key.toUpperCase() === 'PATH')
+      : 'PATH';
+  const pathVal = (pathKey ? env[pathKey] : '') ?? '';
+  for (const entry of pathVal.split(path.delimiter)) {
+    const dir = entry.replace(/^"(.*)"$/, '$1');
+    if (!dir) continue;
+    const candidate = path.resolve(dir, binary);
+    if (isExecutableFile(candidate, platform)) return candidate;
+  }
+  return undefined;
+}
+
+export function withHeapLimit(env = process.env, megabytes = 4096) {
+  const existing = env['NODE_OPTIONS']?.trim() ?? '';
+  if (/(?:^|\s)--max-old-space-size(?:=|\s)/u.test(existing)) {
+    return env;
+  }
+  const heapFlag = `--max-old-space-size=${megabytes}`;
+  return {
+    ...env,
+    NODE_OPTIONS: existing ? `${existing} ${heapFlag}` : heapFlag,
+  };
+}
+
+export function scrubManagedMavenEnv(env = process.env) {
+  return Object.fromEntries(
+    Object.entries(env).filter(([key]) => {
+      const canonical = key.replace(/[._-]/g, '').toUpperCase();
+      return (
+        !canonical.startsWith('QWENMANAGEDAGENT') &&
+        !canonical.startsWith('SPRING') &&
+        !canonical.startsWith('MANAGEMENT') &&
+        !canonical.startsWith('SERVER') &&
+        !canonical.startsWith('OTEL') &&
+        canonical !== 'JAVATOOLOPTIONS' &&
+        canonical !== 'JDKJAVAOPTIONS' &&
+        canonical !== 'JAVAOPTIONS'
+      );
+    }),
+  );
+}
+
+export function defaultRunCommand(command, args, options = {}) {
+  const isWin = process.platform === 'win32';
+  const needsShell =
+    isWin && ['corepack', 'npm', 'npx', 'mvn'].includes(command);
+  const result = spawnSync(command, args, {
+    stdio: options.capture ? 'pipe' : 'inherit',
+    encoding: options.capture ? 'utf8' : undefined,
+    shell: needsShell,
+    cwd: options.cwd,
+    env: options.env ?? process.env,
+  });
+  if (result.error) {
+    throw new Error(
+      `Failed to run "${command} ${args.join(' ')}": ${result.error.message}`,
+    );
+  }
+  if (result.status !== 0) {
+    const detail = options.capture
+      ? `\n${`${result.stdout ?? ''}\n${result.stderr ?? ''}`.trim()}`
+      : '';
+    throw new Error(
+      `Command "${command} ${args.join(' ')}" exited with status ${result.status ?? 1}.${detail}`,
+    );
+  }
+  return result;
+}
+
+export function verifyJavaToolchain({
+  env = process.env,
+  platform = process.platform,
+  runCommand = defaultRunCommand,
+  resolveJava = resolveJavaExecutable,
+} = {}) {
+  const javaExe = resolveJava(env, platform);
+  if (!javaExe) {
+    throw new Error(
+      'Java 21 is required to build Managed Agent server. ' +
+        'Set JAVA_HOME to JDK 21 or add it to PATH, or re-run with --no-java.',
+    );
+  }
+  let javaResult;
+  try {
+    javaResult = runCommand(
+      javaExe,
+      ['-XshowSettings:properties', '-version'],
+      {
+        capture: true,
+        env,
+      },
+    );
+  } catch (error) {
+    throw new Error(
+      `Could not verify Java 21 at ${javaExe} (${error instanceof Error ? error.message : String(error)}). ` +
+        'Re-run with --no-java to build TypeScript artifacts only.',
+    );
+  }
+  const major = parseJavaMajorVersion(
+    `${javaResult.stdout ?? ''}\n${javaResult.stderr ?? ''}`,
+  );
+  if (major !== 21) {
+    throw new Error(
+      `Managed Agent server requires Java 21, but found Java ${major ?? 'unknown'} at ${javaExe}. ` +
+        'Set JAVA_HOME to JDK 21 or re-run with --no-java.',
+    );
+  }
+
+  let mvnResult;
+  try {
+    mvnResult = runCommand('mvn', ['-v'], { capture: true, env });
+  } catch (error) {
+    throw new Error(
+      `Maven 3.8.9+ is required to build Managed Agent server (${error instanceof Error ? error.message : String(error)}). ` +
+        'Install Maven 3.8.9+ or re-run with --no-java.',
+    );
+  }
+  const mvnOutput = `${mvnResult.stdout ?? ''}\n${mvnResult.stderr ?? ''}`;
+  const mvnVersion = parseMavenVersion(mvnOutput);
+  if (!isMavenVersionSupported(mvnVersion)) {
+    throw new Error(
+      `Managed Agent server requires Maven 3.8.9+, but found ${mvnVersion?.raw ?? 'unknown'}. ` +
+        'Upgrade Maven or re-run with --no-java.',
+    );
+  }
+  const mvnJavaMajor = parseMavenJavaMajorVersion(mvnOutput);
+  if (mvnJavaMajor !== undefined && mvnJavaMajor !== 21) {
+    throw new Error(
+      `Maven is using Java ${mvnJavaMajor}, but Managed Agent server requires Java 21. ` +
+        'Set JAVA_HOME to your JDK 21 installation or re-run with --no-java.',
+    );
+  }
+  return { javaExe, mavenVersion: mvnVersion.raw };
+}
+
+export function syncManagedAgentApi({
+  root,
+  stamps,
+  force = false,
+  env = process.env,
+  runCommand = defaultRunCommand,
+  log = console.log,
+}) {
+  const specPath = path.join(root, OPENAPI_SPEC_RELATIVE_PATH);
+  if (!existsSync(specPath)) return false;
+
+  const { digest } = computeInputsDigest(root, [OPENAPI_SPEC_RELATIVE_PATH]);
+  const generatedPath = path.join(root, GENERATED_API_RELATIVE_PATH);
+  if (
+    !force &&
+    existsSync(generatedPath) &&
+    stamps.openapiSpec?.digest === digest
+  ) {
+    log('[managed-build] OpenAPI client is up to date; skipped regeneration.');
+    return false;
+  }
+
+  log('[managed-build] Syncing Web Shell Managed Agent OpenAPI client...');
+  runCommand(
+    'npm',
+    ['run', 'generate:managed-agent-api', '--workspace=packages/web-shell'],
+    { cwd: root, env },
+  );
+  if (!existsSync(generatedPath)) {
+    throw new Error(
+      `OpenAPI client generation did not create ${GENERATED_API_RELATIVE_PATH}.`,
+    );
+  }
+  stamps.openapiSpec = { digest };
+  return true;
+}
+
+function combineDigests(parts) {
+  const hash = createHash('sha256');
+  for (const part of parts) {
+    hash.update(String(part ?? ''));
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+function buildCachedStep({
+  key,
+  label,
+  root,
+  stamps,
+  force,
+  computeDigest,
+  upstreamDigests = [],
+  requiredOutputs,
+  build,
+  log,
+}) {
+  const own = computeDigest();
+  const digest =
+    upstreamDigests.length > 0
+      ? combineDigests([own.digest, ...upstreamDigests])
+      : own.digest;
+  if (
+    !force &&
+    allOutputsExist(root, requiredOutputs) &&
+    stamps[key]?.digest === digest
+  ) {
+    log(`[managed-build] ${label} unchanged; skipped.`);
+    return false;
+  }
+  log(`[managed-build] Building ${label}...`);
+  build();
+  const missing = requiredOutputs.filter(
+    (rel) => !existsSync(path.resolve(root, rel)),
+  );
+  if (missing.length > 0) {
+    throw new Error(
+      `${label} completed but expected outputs are missing: ${missing.join(', ')}`,
+    );
+  }
+  stamps[key] = { digest };
+  return true;
+}
+
+function runPnpmBuild(root, workspaces, runCommand, baseEnv, extraEnv) {
+  const args = ['pnpm', '-r'];
+  for (const workspace of workspaces) {
+    args.push('--filter', workspace);
+  }
+  args.push('run', 'build');
+  runCommand('corepack', args, {
+    cwd: root,
+    env: extraEnv ? { ...baseEnv, ...extraEnv } : baseEnv,
+  });
+}
+
+function resolveMavenRepoDir(env = process.env) {
+  const override = env['QWEN_MANAGED_MAVEN_REPO_LOCAL']?.trim();
+  return override
+    ? path.resolve(override)
+    : path.join(os.homedir(), '.m2', 'repository');
+}
+
+function mavenRepoArgs(env = process.env) {
+  const override = env['QWEN_MANAGED_MAVEN_REPO_LOCAL']?.trim();
+  return override ? [`-Dmaven.repo.local=${path.resolve(override)}`] : [];
+}
+
+function buildJavaArtifacts({
+  root,
+  stamps,
+  options,
+  env,
+  platform,
+  runCommand,
+  resolveJava,
+  log,
+}) {
+  verifyJavaToolchain({ env, platform, runCommand, resolveJava });
+
+  const sdkPomPath = path.join(
+    root,
+    'packages',
+    'sdk-java',
+    'qwencode',
+    'pom.xml',
+  );
+  const sdkVersion = parseMavenProjectVersion(
+    readFileSync(sdkPomPath, 'utf8'),
+    'qwencode-sdk',
+  );
+  const m2Repo = resolveMavenRepoDir(env);
+  const sdkInstalledJar = path.join(
+    m2Repo,
+    'com',
+    'alibaba',
+    'qwencode-sdk',
+    sdkVersion,
+    `qwencode-sdk-${sdkVersion}.jar`,
+  );
+  const sdkDigest = computeInputsDigest(root, ['packages/sdk-java/qwencode'], {
+    excludeFileRe: JAVA_TEST_DIR_RE,
+  }).digest;
+  const repoArgs = mavenRepoArgs(env);
+
+  const shouldInstallSdk =
+    options.force ||
+    options.verifyJava ||
+    !existsSync(sdkInstalledJar) ||
+    stamps.sdkJava?.digest !== sdkDigest ||
+    stamps.sdkJava?.repoDir !== m2Repo;
+
+  if (shouldInstallSdk) {
+    log(
+      '[managed-build] Installing packages/sdk-java/qwencode into local Maven repo...',
+    );
+    const sdkArgs = [
+      '--batch-mode',
+      '--no-transfer-progress',
+      '-f',
+      path.join('packages', 'sdk-java', 'qwencode', 'pom.xml'),
+      ...repoArgs,
+      '-Dgpg.skip=true',
+      '-Dmaven.javadoc.skip=true',
+    ];
+    if (!options.verifyJava) {
+      sdkArgs.push('-DskipTests', '-Dcheckstyle.skip=true');
+    }
+    sdkArgs.push('install');
+    runCommand('mvn', sdkArgs, { cwd: root, env });
+    stamps.sdkJava = {
+      digest: sdkDigest,
+      repoDir: m2Repo,
+      version: sdkVersion,
+    };
+  } else {
+    log(
+      '[managed-build] packages/sdk-java/qwencode unchanged; skipped Maven install.',
+    );
+  }
+
+  const serverParentPomPath = path.join(
+    root,
+    'packages',
+    'managed-agent-server',
+    'pom.xml',
+  );
+  const serverVersion = parseMavenProjectVersion(
+    readFileSync(serverParentPomPath, 'utf8'),
+    'qwen-managed-agent-parent',
+  );
+  const hasServerLocal = existsSync(
+    path.join(
+      root,
+      'packages',
+      'managed-agent-server',
+      'server-local',
+      'pom.xml',
+    ),
+  );
+  const serverJarRel = path.join(
+    'packages',
+    'managed-agent-server',
+    'server',
+    'target',
+    `qwen-managed-agent-server-${serverVersion}-exec.jar`,
+  );
+  const serverLocalJarRel = path.join(
+    'packages',
+    'managed-agent-server',
+    'server-local',
+    'target',
+    `qwen-managed-agent-server-local-${serverVersion}-exec.jar`,
+  );
+  const expectedJars = hasServerLocal
+    ? [serverJarRel, serverLocalJarRel]
+    : [serverJarRel];
+  const javaDigest = computeManagedJavaSourceDigest(root).digest;
+
+  const shouldBuildServer =
+    options.force ||
+    options.verifyJava ||
+    shouldInstallSdk ||
+    !allOutputsExist(root, expectedJars) ||
+    stamps.managedAgentServer?.digest !== javaDigest ||
+    stamps.managedAgentServer?.hasServerLocal !== hasServerLocal;
+
+  if (shouldBuildServer) {
+    const projectList = hasServerLocal ? 'server,server-local' : 'server';
+    log(
+      options.verifyJava
+        ? `[managed-build] Verifying and packaging packages/managed-agent-server (${projectList} + modules)...`
+        : `[managed-build] Packaging packages/managed-agent-server executable JARs (-pl ${projectList} -am)...`,
+    );
+    const serverArgs = [
+      '--batch-mode',
+      '--no-transfer-progress',
+      '-f',
+      path.join('packages', 'managed-agent-server', 'pom.xml'),
+      ...repoArgs,
+      '-pl',
+      projectList,
+      '-am',
+    ];
+    if (options.verifyJava) {
+      serverArgs.push('verify');
+    } else {
+      serverArgs.push(
+        '-DskipTests',
+        '-Dcheckstyle.skip=true',
+        '-Dspotbugs.skip=true',
+        'package',
+      );
+    }
+    runCommand('mvn', serverArgs, {
+      cwd: root,
+      env: scrubManagedMavenEnv(env),
+    });
+    const missingJars = expectedJars.filter(
+      (rel) => !existsSync(path.join(root, rel)),
+    );
+    if (missingJars.length > 0) {
+      throw new Error(
+        `Expected packaged server JAR(s) not found after Maven build: ${missingJars.join(', ')}`,
+      );
+    }
+    // Spring Boot reproducible builds clamp packaged JAR mtimes to 1980-02-01;
+    // refresh them so mtime-based callers (e.g. dev:managed-local) recognize
+    // the freshly built JARs as up to date.
+    const now = new Date();
+    for (const rel of expectedJars) {
+      utimesSync(path.join(root, rel), now, now);
+    }
+    stamps.managedAgentServer = {
+      digest: javaDigest,
+      version: serverVersion,
+      hasServerLocal,
+    };
+  } else {
+    log(
+      '[managed-build] packages/managed-agent-server unchanged; skipped Maven package.',
+    );
+  }
+}
+
+function ensureBrowserUse({ root, stamps, force, runCommand, env, log }) {
+  return buildCachedStep({
+    key: 'browserUse',
+    label: '@qwen-code/browser-use',
+    root,
+    stamps,
+    force,
+    computeDigest: () => computeInputsDigest(root, ['packages/browser-use']),
+    requiredOutputs: ['packages/browser-use/dist/index.js'],
+    build: () =>
+      runPnpmBuild(root, ['@qwen-code/browser-use'], runCommand, env),
+    log,
+  });
+}
+
+function ensureCore({ root, stamps, force, runCommand, env, log }) {
+  return buildCachedStep({
+    key: 'core',
+    label: '@qwen-code/qwen-code-core',
+    root,
+    stamps,
+    force,
+    computeDigest: () =>
+      computeInputsDigest(
+        root,
+        [
+          'packages/core',
+          'packages/network-policy/dist',
+          'packages/acp-protocol/dist',
+          'packages/browser-use/dist',
+        ],
+        {
+          excludeFileRe: TEST_FILE_RE,
+        },
+      ),
+    requiredOutputs: [
+      'packages/core/dist/index.js',
+      'packages/core/dist/index.d.ts',
+      'packages/core/dist/.last_build',
+    ],
+    build: () =>
+      runPnpmBuild(
+        root,
+        ['@qwen-code/qwen-code-core'],
+        runCommand,
+        env,
+        force ? undefined : { QWEN_INCREMENTAL_BUILD: '1' },
+      ),
+    log,
+  });
+}
+
+function ensureSettings({ root, stamps, force, runCommand, env, log }) {
+  return buildCachedStep({
+    key: 'settings',
+    label: '@qwen-code/settings',
+    root,
+    stamps,
+    force,
+    computeDigest: () =>
+      computeInputsDigest(root, ['packages/settings'], {
+        excludeFileRe: TEST_FILE_RE,
+      }),
+    upstreamDigests: [stamps.core?.digest],
+    requiredOutputs: ['packages/settings/dist/.last_build'],
+    build: () =>
+      runPnpmBuild(
+        root,
+        ['@qwen-code/settings'],
+        runCommand,
+        env,
+        force ? undefined : { QWEN_INCREMENTAL_BUILD: '1' },
+      ),
+    log,
+  });
+}
+
+function ensureAcpBridge({ root, stamps, force, runCommand, env, log }) {
+  return buildCachedStep({
+    key: 'acpBridge',
+    label: '@qwen-code/acp-bridge',
+    root,
+    stamps,
+    force,
+    computeDigest: () =>
+      computeInputsDigest(
+        root,
+        ['packages/acp-bridge', 'packages/acp-protocol/dist'],
+        {
+          excludeFileRe: TEST_FILE_RE,
+        },
+      ),
+    upstreamDigests: [stamps.core?.digest],
+    requiredOutputs: [
+      'packages/acp-bridge/dist/index.js',
+      'packages/acp-bridge/dist/index.d.ts',
+      'packages/acp-bridge/dist/.last_build',
+    ],
+    build: () =>
+      runPnpmBuild(
+        root,
+        ['@qwen-code/acp-bridge'],
+        runCommand,
+        env,
+        force ? undefined : { QWEN_INCREMENTAL_BUILD: '1' },
+      ),
+    log,
+  });
+}
+
+function ensureSdkProtocol({ root, stamps, force, runCommand, env, log }) {
+  return buildCachedStep({
+    key: 'sdkProtocol',
+    label: '@qwen-code/sdk-protocol',
+    root,
+    stamps,
+    force,
+    computeDigest: () =>
+      computeInputsDigest(
+        root,
+        [
+          'packages/sdk-protocol',
+          'packages/acp-bridge/dist',
+          ...resolveCoreDistImports(root, 'packages/sdk-protocol/src'),
+        ],
+        {
+          excludeFileRe: TEST_FILE_RE,
+        },
+      ),
+    requiredOutputs: [
+      'packages/sdk-protocol/dist/sdk-protocol/src/index.js',
+      'packages/sdk-protocol/dist/sdk-protocol/src/index.d.ts',
+    ],
+    build: () =>
+      runPnpmBuild(root, ['@qwen-code/sdk-protocol'], runCommand, env),
+    log,
+  });
+}
+
+function ensureSdkTypescript({ root, stamps, force, runCommand, env, log }) {
+  return buildCachedStep({
+    key: 'sdkTypescript',
+    label: '@qwen-code/sdk',
+    root,
+    stamps,
+    force,
+    computeDigest: () =>
+      computeInputsDigest(
+        root,
+        [
+          'packages/sdk-typescript',
+          'packages/sdk-protocol/dist',
+          'packages/acp-bridge/dist',
+          ...resolveCoreDistImports(root, 'packages/sdk-typescript/src'),
+        ],
+        {
+          excludePaths: ['packages/sdk-typescript/test'],
+          excludeFileRe: TEST_FILE_RE,
+        },
+      ),
+    requiredOutputs: [
+      'packages/sdk-typescript/dist/index.mjs',
+      'packages/sdk-typescript/dist/daemon/index.js',
+      'packages/sdk-typescript/dist/daemon/transcript.js',
+    ],
+    build: () => runPnpmBuild(root, ['@qwen-code/sdk'], runCommand, env),
+    log,
+  });
+}
+
+export function runManagedBuild(
+  argv,
+  {
+    root = DEFAULT_ROOT,
+    env = process.env,
+    platform = process.platform,
+    runCommand = defaultRunCommand,
+    resolveJava = resolveJavaExecutable,
+    log = console.log,
+  } = {},
+) {
+  const options = parseManagedBuildArgs(argv);
+  if (!options) return false;
+
+  const stampPath = path.join(root, MANAGED_BUILD_STAMP_RELATIVE_PATH);
+  const stamps = readBuildStamps(stampPath);
+  const startedAt = Date.now();
+
+  try {
+    // Keep OpenAPI client in sync before any Web Shell or Managed Host build.
+    syncManagedAgentApi({
+      root,
+      stamps,
+      force: options.force,
+      env,
+      runCommand,
+      log,
+    });
+
+    runCommand('npm', ['run', 'generate'], { cwd: root, env });
+
+    ensureBrowserUse({
+      root,
+      stamps,
+      force: options.force,
+      runCommand,
+      env,
+      log,
+    });
+
+    if (options.managedHost && !options.managed) {
+      log(
+        '[managed-build] Building Managed Host dependency chain (core -> acp-bridge -> sdk-protocol -> sdk)...',
+      );
+      runPnpmBuild(
+        root,
+        ['@qwen-code/network-policy', '@qwen-code/acp-protocol'],
+        runCommand,
+        env,
+      );
+      ensureCore({
+        root,
+        stamps,
+        force: options.force,
+        runCommand,
+        env,
+        log,
+      });
+      ensureAcpBridge({
+        root,
+        stamps,
+        force: options.force,
+        runCommand,
+        env,
+        log,
+      });
+      ensureSdkProtocol({
+        root,
+        stamps,
+        force: options.force,
+        runCommand,
+        env,
+        log,
+      });
+      ensureSdkTypescript({
+        root,
+        stamps,
+        force: options.force,
+        runCommand,
+        env,
+        log,
+      });
+      log(
+        '[managed-build] Building @qwen-code/web-shell managed-host entry...',
+      );
+      runCommand(
+        'npm',
+        ['run', 'build:managed-host', '--workspace=@qwen-code/web-shell'],
+        { cwd: root, env: withHeapLimit(env, 4096) },
+      );
+      writeBuildStamps(stampPath, stamps);
+      log(
+        `[managed-build] Done in ${((Date.now() - startedAt) / 1000).toFixed(1)}s.`,
+      );
+      return true;
+    }
+
+    if (!options.noBundle) {
+      buildCachedStep({
+        key: 'generatedUi',
+        label: '@qwen-code/generated-ui',
+        root,
+        stamps,
+        force: options.force,
+        computeDigest: () =>
+          computeInputsDigest(root, ['integrations/generated-ui']),
+        requiredOutputs: [
+          'integrations/generated-ui/dist/bundled-main.js',
+          'integrations/generated-ui/dist/app.html',
+          'integrations/generated-ui/dist/skills/generated-ui/SKILL.md',
+          'integrations/generated-ui/dist/THIRD_PARTY_NOTICES.txt',
+        ],
+        build: () =>
+          runPnpmBuild(root, ['@qwen-code/generated-ui'], runCommand, env),
+        log,
+      });
+    }
+
+    log(
+      '[managed-build] Building fast incremental TypeScript workspaces (protocols, channels, worker-gateway)...',
+    );
+    runPnpmBuild(
+      root,
+      MANAGED_FAST_TS_WORKSPACES,
+      runCommand,
+      env,
+      options.force ? undefined : { QWEN_INCREMENTAL_BUILD: '1' },
+    );
+
+    ensureCore({
+      root,
+      stamps,
+      force: options.force,
+      runCommand,
+      env,
+      log,
+    });
+
+    ensureSettings({
+      root,
+      stamps,
+      force: options.force,
+      runCommand,
+      env,
+      log,
+    });
+
+    ensureAcpBridge({
+      root,
+      stamps,
+      force: options.force,
+      runCommand,
+      env,
+      log,
+    });
+
+    ensureSdkProtocol({
+      root,
+      stamps,
+      force: options.force,
+      runCommand,
+      env,
+      log,
+    });
+
+    ensureSdkTypescript({
+      root,
+      stamps,
+      force: options.force,
+      runCommand,
+      env,
+      log,
+    });
+
+    const webTemplateOutputs = [
+      'packages/web-templates/dist/index.js',
+      'packages/web-templates/dist/index.d.ts',
+      'packages/web-templates/src/generated/insightTemplate.ts',
+      'packages/web-templates/src/generated/exportTranscriptDocumentTemplate.ts',
+    ];
+    const computeMinimalTemplatesDigest = () =>
+      computeInputsDigest(root, ['packages/web-templates'], {
+        excludePaths: ['packages/web-templates/src/generated'],
+        excludeFileRe: TEST_FILE_RE,
+      }).digest;
+
+    let activeTemplatesDigest;
+
+    if (options.noWeb) {
+      const templatesDigest = computeMinimalTemplatesDigest();
+      const templatesReady =
+        !options.force &&
+        allOutputsExist(root, webTemplateOutputs) &&
+        stamps.webTemplatesMinimal?.digest === templatesDigest;
+      if (!templatesReady) {
+        const transcriptPath = path.join(
+          root,
+          'packages',
+          'web-shell',
+          'dist',
+          'transcript.js',
+        );
+        if (options.force || !existsSync(transcriptPath)) {
+          log(
+            '[managed-build] Building minimal @qwen-code/web-shell transcript entry for web-templates...',
+          );
+          runCommand(
+            'corepack',
+            [
+              'pnpm',
+              '--filter',
+              '@qwen-code/web-shell',
+              'exec',
+              'vite',
+              'build',
+              '--config',
+              'vite.lib.config.ts',
+              '--mode',
+              'transcript',
+            ],
+            {
+              cwd: root,
+              env: withHeapLimit(env, 4096),
+            },
+          );
+        }
+        log('[managed-build] Building @qwen-code/web-templates...');
+        runPnpmBuild(root, ['@qwen-code/web-templates'], runCommand, env);
+        const missing = webTemplateOutputs.filter(
+          (rel) => !existsSync(path.resolve(root, rel)),
+        );
+        if (missing.length > 0) {
+          throw new Error(
+            `@qwen-code/web-templates completed but expected outputs are missing: ${missing.join(', ')}`,
+          );
+        }
+        stamps.webTemplatesMinimal = { digest: templatesDigest };
+      } else {
+        log(
+          '[managed-build] Skipping @qwen-code/web-shell and @qwen-code/web-templates (--no-web).',
+        );
+      }
+      activeTemplatesDigest = stamps.webTemplatesMinimal?.digest;
+    } else {
+      buildCachedStep({
+        key: 'webShell',
+        label: '@qwen-code/web-shell',
+        root,
+        stamps,
+        force: options.force,
+        computeDigest: () =>
+          computeInputsDigest(
+            root,
+            [
+              'packages/web-shell',
+              'packages/sdk-typescript/dist',
+              'packages/sdk-protocol/dist',
+              'packages/acp-bridge/dist',
+              ...resolveCoreDistImports(root, 'packages/web-shell/client'),
+            ],
+            {
+              excludePaths: [
+                'packages/web-shell/NOTICES.txt',
+                'packages/web-shell/client/e2e',
+              ],
+              excludeFileRe: TEST_FILE_RE,
+            },
+          ),
+        requiredOutputs: [
+          'packages/web-shell/dist/index.html',
+          'packages/web-shell/dist/assets',
+          'packages/web-shell/dist/transcript.js',
+          'packages/web-shell/dist/index.js',
+        ],
+        build: () =>
+          runPnpmBuild(root, ['@qwen-code/web-shell'], runCommand, env, {
+            QWEN_SKIP_NOTICE_GENERATION: '1',
+          }),
+        log,
+      });
+
+      const rebuiltTemplates = buildCachedStep({
+        key: 'webTemplates',
+        label: '@qwen-code/web-templates',
+        root,
+        stamps,
+        force: options.force,
+        computeDigest: () =>
+          computeInputsDigest(
+            root,
+            ['packages/web-templates', 'packages/web-shell/dist/transcript.js'],
+            {
+              excludePaths: ['packages/web-templates/src/generated'],
+              excludeFileRe: TEST_FILE_RE,
+            },
+          ),
+        requiredOutputs: webTemplateOutputs,
+        build: () =>
+          runPnpmBuild(root, ['@qwen-code/web-templates'], runCommand, env),
+        log,
+      });
+      if (rebuiltTemplates || !stamps.webTemplatesMinimal) {
+        stamps.webTemplatesMinimal = {
+          digest: computeMinimalTemplatesDigest(),
+        };
+      }
+      activeTemplatesDigest = stamps.webTemplates?.digest;
+    }
+
+    buildCachedStep({
+      key: 'serve',
+      label: '@qwen-code/serve',
+      root,
+      stamps,
+      force: options.force,
+      computeDigest: () =>
+        computeInputsDigest(root, ['packages/serve', 'packages/channels'], {
+          excludePaths: ['packages/serve/src/__fixtures__'],
+          excludeFileRe: TEST_FILE_RE,
+        }),
+      upstreamDigests: [
+        stamps.core?.digest,
+        stamps.settings?.digest,
+        stamps.acpBridge?.digest,
+        stamps.sdkProtocol?.digest,
+        stamps.sdkTypescript?.digest,
+        activeTemplatesDigest,
+      ],
+      requiredOutputs: ['packages/serve/dist/.last_build'],
+      build: () =>
+        runPnpmBuild(
+          root,
+          ['@qwen-code/serve'],
+          runCommand,
+          env,
+          options.force ? undefined : { QWEN_INCREMENTAL_BUILD: '1' },
+        ),
+      log,
+    });
+
+    buildCachedStep({
+      key: 'cli',
+      label: '@qwen-code/qwen-code (packages/cli)',
+      root,
+      stamps,
+      force: options.force,
+      computeDigest: () =>
+        computeInputsDigest(
+          root,
+          ['packages/cli', 'packages/channels', 'packages/audio-capture/dist'],
+          {
+            excludeFileRe: TEST_FILE_RE,
+          },
+        ),
+      upstreamDigests: [
+        stamps.core?.digest,
+        stamps.settings?.digest,
+        stamps.acpBridge?.digest,
+        stamps.sdkProtocol?.digest,
+        stamps.sdkTypescript?.digest,
+        stamps.serve?.digest,
+        activeTemplatesDigest,
+      ],
+      requiredOutputs: [
+        'packages/cli/dist/index.js',
+        'packages/cli/dist/.last_build',
+      ],
+      build: () =>
+        runPnpmBuild(
+          root,
+          ['{./packages/cli}'],
+          runCommand,
+          env,
+          options.force ? undefined : { QWEN_INCREMENTAL_BUILD: '1' },
+        ),
+      log,
+    });
+
+    if (options.managedHost) {
+      log(
+        '[managed-build] Building @qwen-code/web-shell managed-host entry...',
+      );
+      runCommand(
+        'npm',
+        ['run', 'build:managed-host', '--workspace=@qwen-code/web-shell'],
+        { cwd: root, env: withHeapLimit(env, 4096) },
+      );
+    }
+
+    if (!options.noBundle) {
+      const cliBundlePath = path.join(root, 'dist', 'cli.js');
+      const webShellBundlePath = path.join(
+        root,
+        'dist',
+        'web-shell',
+        'index.html',
+      );
+      const bundleExtraDigest = computeInputsDigest(
+        root,
+        [
+          'esbuild.config.js',
+          'scripts/esbuild-shims.js',
+          'scripts/copy_bundle_assets.js',
+          'integrations/external-context/src',
+          'packages/worker-gateway/src',
+        ],
+        { excludeFileRe: TEST_FILE_RE },
+      ).digest;
+      const bundleCompositeDigest = combineDigests([
+        bundleExtraDigest,
+        stamps.core?.digest,
+        stamps.settings?.digest,
+        stamps.acpBridge?.digest,
+        stamps.sdkProtocol?.digest,
+        stamps.sdkTypescript?.digest,
+        stamps.generatedUi?.digest,
+        stamps.serve?.digest,
+        stamps.cli?.digest,
+        activeTemplatesDigest,
+        options.noWeb ? 'no-web' : stamps.webShell?.digest,
+      ]);
+      const currentBundleStat = existsSync(cliBundlePath)
+        ? statSync(cliBundlePath)
+        : undefined;
+      const needsBundle =
+        options.force ||
+        !currentBundleStat ||
+        (!options.noWeb && !existsSync(webShellBundlePath)) ||
+        stamps.managedBundle?.compositeDigest !== bundleCompositeDigest ||
+        stamps.managedBundle?.cliJsMtimeMs !== currentBundleStat.mtimeMs ||
+        stamps.managedBundle?.cliJsSize !== currentBundleStat.size;
+
+      if (needsBundle) {
+        log('[managed-build] Bundling dist/cli.js...');
+        runCommand('npm', ['run', 'bundle'], {
+          cwd: root,
+          env: withHeapLimit(env, 4096),
+        });
+        if (existsSync(cliBundlePath)) {
+          const bundleStat = statSync(cliBundlePath);
+          stamps.managedBundle = {
+            compositeDigest: bundleCompositeDigest,
+            cliJsMtimeMs: bundleStat.mtimeMs,
+            cliJsSize: bundleStat.size,
+            builtAt: new Date().toISOString(),
+          };
+        }
+      } else {
+        log('[managed-build] dist/cli.js bundle unchanged; skipped.');
+      }
+    }
+
+    if (!options.noJava) {
+      buildJavaArtifacts({
+        root,
+        stamps,
+        options,
+        env,
+        platform,
+        runCommand,
+        resolveJava,
+        log,
+      });
+    }
+
+    writeBuildStamps(stampPath, stamps);
+    log(
+      `[managed-build] Done in ${((Date.now() - startedAt) / 1000).toFixed(1)}s.`,
+    );
+    return true;
+  } catch (error) {
+    // Persist stamps for stages that already succeeded so retries skip them.
+    try {
+      writeBuildStamps(stampPath, stamps);
+    } catch {
+      // Ignore cache write errors while surfacing the primary build failure.
+    }
+    throw error;
+  }
+}

@@ -1459,11 +1459,10 @@ export async function runManagedLocalDev(
       log(
         `[dev:managed-local] Building and bundling CLI (${jsCheck.reason})...`,
       );
-      runCommand('npm', ['run', 'build', '--', '--cli-only'], {
+      runCommand('npm', ['run', 'build', '--', '--managed', '--no-java'], {
         cwd: repoRoot,
         env: buildEnv,
       });
-      runCommand('npm', ['run', 'bundle'], { cwd: repoRoot, env: buildEnv });
     } else {
       log(`[dev:managed-local] Reusing up-to-date CLI bundle: ${cliEntry}`);
     }

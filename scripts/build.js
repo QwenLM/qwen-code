@@ -25,6 +25,29 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, '..');
 
+const MANAGED_TRIGGER_FLAGS = new Set([
+  '--managed',
+  '--managed-host',
+  '--no-java',
+  '--no-web',
+  '--no-bundle',
+  '--verify-java',
+  '--force',
+]);
+
+const cliArgs = process.argv.slice(2);
+const usesManagedBuild = cliArgs.some((arg) => MANAGED_TRIGGER_FLAGS.has(arg));
+let managedBuildModule = null;
+if (usesManagedBuild) {
+  managedBuildModule = await import('./managed-build.js');
+  try {
+    managedBuildModule.parseManagedBuildArgs(cliArgs);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+}
+
 // Shared with the incremental CI build (scripts/ci-build-cache.mjs), which
 // rebuilds only changed workspaces and so never reaches the rest of this file.
 const preflight = () => {
@@ -80,6 +103,18 @@ const preflight = () => {
 
 preflight();
 if (process.argv.includes('--preflight')) {
+  process.exit(0);
+}
+
+if (managedBuildModule) {
+  try {
+    managedBuildModule.runManagedBuild(cliArgs, { root });
+  } catch (error) {
+    console.error(
+      `[managed-build] ${error instanceof Error ? error.message : String(error)}`,
+    );
+    process.exit(1);
+  }
   process.exit(0);
 }
 

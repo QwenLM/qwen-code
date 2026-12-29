@@ -1,0 +1,81 @@
+# Managed Agent 开发者构建工作流
+
+[English](2026-12-29-managed-agent-build-workflow.md) | [简体中文](2026-12-29-managed-agent-build-workflow.zh-CN.md)
+
+状态：已实现
+
+## 问题陈述
+
+默认的 `npm run build` 面向全仓库 40 余个 JS/TS workspace，在 Managed Agent 开发场景下存在五处明显缺口：
+
+1. **JS/TS 与 Java 控制面构建割裂**：`scripts/build.js` 不会构建 `packages/sdk-java/qwencode`，也不会打包 `packages/managed-agent-server`（`server` 与 `server-local` 可执行 JAR）。开发者在迭代 Managed Agent 集成测试或端到端联调时必须手动串联多条 npm 与 Maven 命令。
+2. **`npm run build` 不会刷新 `dist/cli.js`**：Java 集成测试（`packages/managed-agent-server/verification/src/test/**`）、`scripts/run-managed-agent-server-e2e.ts` 与 `npm run dev:managed-local` 全部运行 `dist/cli.js`。修改 `packages/core/src/managed-runtime/**` 或 `packages/serve/src/**` 后仅执行 `npm run build` 会导致 `dist/cli.js` 陈旧。
+3. **全量构建与 `--cli-only` 过重且缺少增量构建**：`npm run build -- --cli-only` 仍会经 `packages/cli -> @qwen-code/web-templates -> @qwen-code/web-shell` 拉入重型前端包；更关键的是，`scripts/generate-git-commit-info.js` 每次无条件覆写 `git-commit.ts`，且 `scripts/build_package.js` 每次删除 `dist/` 与 `tsconfig.tsbuildinfo`，导致任意单行改动都要从零重编 `core`、`settings`、`acp-bridge`、`serve`、`cli`、`sdk-typescript`、`web-shell` 和 `web-templates`——直接拖慢独立构建与 `npm run dev:managed-local`。
+4. **OpenAPI 客户端同步与 `build:managed-host` 游离于构建之外**：修改 `packages/managed-agent-server/contracts/src/main/resources/openapi/managed-agent-v1.yaml` 不会在构建时自动同步到 `packages/web-shell/client/generated/managed-agent-api.ts`；构建嵌入式 `managed-host` 入口也需要手动执行多步依赖链（`core -> acp-bridge -> sdk-protocol -> sdk -> web-shell:build:managed-host`）。
+5. **`npm run dev -- serve --managed` 延迟报晦涩子进程错误**：源码直跑模式下 `process.argv[1]` 指向 `packages/cli/index.ts`，`managed-local-serve` 会将其交给裸 `node` 拉起子进程导致失败。
+
+## 目标与范围边界
+
+### 目标
+
+- 在不改变默认 `npm run build`、`--cli-only` 与 `--preflight` 行为的前提下，为 `scripts/build.js` 增加显式 Managed Agent 构建模式（`--managed`、`--managed-host` 及 `--no-java`、`--no-web`、`--no-bundle`、`--verify-java`、`--force`）与简洁根脚本（`build:managed`、`build:managed:runtime`、`build:managed:host`）。
+- 在 `scripts/build_package.js` 中支持 opt-in 的真增量 `tsc --build`（`QWEN_INCREMENTAL_BUILD=1`），并在 `scripts/generate-git-commit-info.js` 中改为仅在内容变更时写入，配合 `.qwen/cache/managed-build-stamps.json` 的复合上游输入摘要缓存。
+- 让 `scripts/managed-local-dev.mjs`（`npm run dev:managed-local`）将 JS/TS/Web Shell 重建委托给 `npm run build -- --managed --no-java`，自动获得增量编译与重型包跳过提速。
+- 在 `resolveManagedLocalRuntime` 中尽早拦截 TypeScript 源码入口（`index.ts`）并给出清晰指引。
+
+### 非目标
+
+- 不要求默认 `npm run build`、`--cli-only` 或纯 JS CI 车道依赖 JDK 21 或 Maven 3.8.9+。
+- 不重复实现 `npm run dev:managed-local` 已具备的 Java 21 自动发现、`-Pmanaged-local-aot` 构建与本地 runtime staging。
+- 不引入新的构建编排框架（Turborepo、Nx、Bazel），不向 `dist/` 写入开发缓存元数据。
+
+## 方案设计
+
+### 1. TypeScript 真增量编译基础能力
+
+- **`scripts/generate-git-commit-info.js`**：仅当内容变化时才覆写 `packages/cli/src/generated/git-commit.ts`，确保同一提交上的重复构建不会刷新 mtime 破坏 `tsc --build` 缓存。
+- **`scripts/build_package.js`**：默认路径保持原样（清空重建）；当显式传入 `QWEN_INCREMENTAL_BUILD=1` 且存在 `tsconfig.tsbuildinfo`（包根目录或 `dist/tsconfig.tsbuildinfo`）与 `dist/.last_build` 时直接执行增量 `tsc --build`，遇 `TS5055` 或 `TS6305` 自动回退清空全量重编。
+
+### 2. Managed 构建编排（`scripts/managed-build.js` + `scripts/build.js`）
+
+`scripts/build.js` 对默认构建、`--cli-only` 与 `--preflight` 保持单文件自包含，仅在检测到 Managed 参数时动态导入 `./managed-build.js`：
+
+- **`npm run build:managed`（`node scripts/build.js --managed`）**：
+  1. **OpenAPI 自动同步**：对 `packages/managed-agent-server/contracts/src/main/resources/openapi/managed-agent-v1.yaml` 计算摘要，仅在变化或目标缺失时执行 `npm run generate:managed-agent-api --workspace=packages/web-shell`。
+  2. **带复合上游摘要缓存的最小 TS 依赖闭包**：
+     - 缓存重型前置包：`@qwen-code/browser-use` 以及（未传 `--no-bundle` 时）`@qwen-code/generated-ui`。
+     - 快速增量 TS workspace：`@qwen-code/network-policy`、`@qwen-code/acp-protocol`、`@qwen-code/audio-capture`、`@qwen-code/worker-gateway` 及 12 个内置 channel 包（保持 `scripts/vitest-global-setup.js` 对 `packages/cli` 和 `packages/serve` 的单测前置完整）。
+     - 复合上游摘要缓存 + 增量编译（非 `--force` 时传 `QWEN_INCREMENTAL_BUILD=1`）：`@qwen-code/qwen-code-core`、`@qwen-code/settings`、`@qwen-code/acp-bridge`、`@qwen-code/sdk-protocol`、`@qwen-code/sdk`、`@qwen-code/web-shell`（`--no-web` 时跳过，设置 `QWEN_SKIP_NOTICE_GENERATION=1` 避免污染受跟踪的 `NOTICES.txt`）、`@qwen-code/web-templates`（`--no-web` 冷树仅跑轻量 `vite --mode transcript` + `web-templates`）、`@qwen-code/serve` 与 `@qwen-code/qwen-code`（`packages/cli`）。
+     - `sdk-protocol`、`sdk` 与 `web-shell` 动态扫描生产源码对 `@qwen-code/qwen-code-core` 的导入并经 `packages/core/package.json` `exports` 映射对应 dist 文件，修改 `packages/core/src/managed-runtime/` 下未被前端引用的文件不会触发前端重建。
+  3. **按需刷新 Bundle**（未传 `--no-bundle` 时）：仅当上游摘要、bundle 脚本、`external-context` 或 `worker-gateway` 变更、`dist/cli.js` 缺失/被外部改动、或非 `--no-web` 下缺少 `dist/web-shell/index.html` 时运行 `npm run bundle`；纯 Java 修改或无改动重跑直接跳过。
+  4. **Java 控制面构建**（未传 `--no-java` 时）：
+     - 校验 Java 21（严格尊重 `JAVA_HOME`，不静默回退 `PATH`）、Maven `>= 3.8.9` 及 Maven 自身运行在 Java 21 上。
+     - 仅当 `packages/sdk-java/qwencode` 生产源码（排除 `src/test`）变更或本地 Maven 仓库缺 JAR 时执行 `install`（支持 `QWEN_MANAGED_MAVEN_REPO_LOCAL`）。
+     - 在单次 Maven reactor 调用中同时打包 `server` 与 `server-local` 可执行 JAR（`mvn ... -pl server,server-local -am -DskipTests -Dcheckstyle.skip=true -Dspotbugs.skip=true package`，传入 `--verify-java` 时执行 `verify` 不跳过检查），执行前剥离宿主机 `SPRING_*` / `QWEN_MANAGED_AGENT_*` / `JAVA_TOOL_OPTIONS` 等环境变量，并将共享契约目录 `packages/core/src/managed-runtime/contracts` 纳入 Java 源码摘要。
+- **`npm run build:managed:runtime`（`--managed --no-java --no-web`）**：面向 Managed TS（`core` / `serve` / `cli`）与 `dist/cli.js` 的极速高频内循环。
+- **`npm run build:managed:host`（`--managed-host`）**：执行 `npm run generate`、OpenAPI 同步，并按最小依赖链构建嵌入式 Managed Host（`browser-use`、`network-policy`、`acp-protocol`、`core`、`acp-bridge`、`sdk-protocol`、`sdk`，最后执行 `web-shell:build:managed-host`）。
+
+### 3. `dev:managed-local` 联动与源码入口早期护栏
+
+- **`scripts/managed-local-dev.mjs`**：将原有的 `npm run build -- --cli-only` + `npm run bundle` 替换为单条 `npm run build -- --managed --no-java`，在本地 Managed serve 开发中直接复用增量编译与前端/SDK 缓存。
+- **`packages/serve/src/managed-local-runtime.ts`**：在 `resolveManagedLocalRuntime` 完成 `realpath` 解析后立即拒绝 `.ts`/`.tsx`/`.mts`/`.cts` 源码入口，指引开发者改用 `npm run dev:managed-local`（或 `npm run dev:managed-agent`）。
+
+## 设计决策与依据
+
+- **复合上游摘要消除跨模式缓存穿透**：将上游已落盘摘要纳入下游复合缓存键（`acpBridge`、`settings`、`serve`、`cli`、`bundle`），确保修改 `core` 后先执行 `--managed-host` 不会导致紧接着的 `--managed --no-java --no-web` 误跳过 `serve`、`cli` 或 `dist/cli.js`。
+- **缓存落盘在 `.qwen/cache/managed-build-stamps.json`**：放在已被 `.gitignore` 忽略的 `.qwen/cache/` 下，绝不污染 `scripts/prepare-package.js` 与 `scripts/create-standalone-package.js` 扫描的 `dist/` 发布目录。
+- **保持 `scripts/build.js` 的单文件 `--preflight` 兼容性**：通过按需动态 `import('./managed-build.js')`，确保 `scripts/tests/ci-build-cache.test.js` 单文件拷贝执行 `--preflight` 不受影响。
+
+## 约束与风险
+
+- **中途失败保留已完成缓存**：`runManagedBuild` 在后置阶段失败时仍落盘已完成阶段的摘要，避免重试时重复执行前置重型构建。
+- **外部手动重建**：传入 `--force` 可绕过缓存摘要并强制全量非增量重建所有选定阶段。
+
+## 验证计划与验收标准
+
+1. `scripts/tests/managed-build.test.js` 单元测试覆盖参数冲突校验、Java/Maven 工具链检查、环境变量剥离、摘要稳定性（忽略 `*.tsbuildinfo`/`junit.xml`）、core 动态导入追踪、冷/热缓存跳过、共享契约失效触发、跨模式失效、`--managed-host` 与 `--verify-java`。
+2. 既有回归套件（`scripts/tests/managed-local-dev.test.js`、`scripts/tests/managed-local-dev-hardening.test.js`、`scripts/tests/package-scripts.test.js`、`scripts/tests/ci-build-cache.test.js`、`scripts/tests/web-shell-managed-host-workflow.test.js`、`packages/serve/src/managed-local-runtime.test.ts`）全部通过。
+3. 在本机 checkout 做真实环境验证：
+   - 实测冷启动、热重跑与单文件改动下的 `npm run build:managed:runtime`、`npm run build:managed`、`npm run build:managed:host`，验证真实提速且 `git status` 干净。
+   - 实跑 `npm run dev:managed-local -- --dry-run` 与活体 `npm run dev:managed-local -- --port 0 --managed-data-dir <tmp>`，确认端到端启动返回真实 HTTP 200 并干净停机。
+   - 实跑 `npm run dev -- serve --managed` 确认立即拦截并输出指引。
