@@ -14,7 +14,7 @@ Use `gitPlan` for both prepare and actual. Dispatch once through `gitIndex` or `
 
 ## Claim ownership
 
-Before committing `running`, D28 must record the fresh `executionId` minted by the witness, not the separate fence token used for recheck and release. Keep the attempt on the claiming thread and end it in `finally` even on claim failure. A second thread cannot reconstruct authority from journal fields. Dispatch uses a private copy of the prepared input, including nested fields. Input drift or identity loss must never redirect a write. Closing a domain does not certify exit.
+Before committing `running`, D28 must record the fresh `executionId` minted by the witness, not the separate fence token used for recheck and release. Keep the attempt on the claiming thread and end it in `finally` even on claim failure. A second thread cannot reconstruct authority from journal fields. A pre-dispatch rejection cancels the same-thread attempt explicitly before asking for proof; `proof` only reads witness state and never cancels. A `notDispatched` proof therefore requires a cancelled attempt with no isolation ID, and cancellation after dispatch must fail. Dispatch uses the deep copy of the prepared input made at preparation, including nested fields; `run` adds `commitTime` to a shallow copy of that private map. Input drift or identity loss must never redirect a write. Closing a domain does not certify exit.
 
 ## Acceptance and follow-up
 

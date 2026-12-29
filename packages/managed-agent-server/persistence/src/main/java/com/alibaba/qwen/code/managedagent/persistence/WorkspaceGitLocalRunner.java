@@ -149,13 +149,19 @@ public final class WorkspaceGitLocalRunner implements WorkspaceGitMutations.Runn
     }
 
     @Override
+    public void cancel(Execution execution) {
+        Claim claim = current(execution);
+        require(!claim.runStarted);
+        claim.attempt.cancel();
+        claim.rejected = true;
+    }
+
+    @Override
     public Map<String, Object> proof(Execution execution) {
         Claim claim = current(execution);
         boolean rejected = execution.isolationId() == null;
         if (rejected) {
-            require(!claim.runStarted);
-            claim.attempt.cancel();
-            claim.rejected = true;
+            require(!claim.runStarted && claim.rejected);
         } else {
             require(claim.attempt.sealed(execution.isolationId()));
         }

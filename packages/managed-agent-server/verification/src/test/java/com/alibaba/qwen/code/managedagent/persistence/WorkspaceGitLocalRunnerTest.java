@@ -70,11 +70,13 @@ class WorkspaceGitLocalRunnerTest {
     @Test
     void preDispatchWitnessIsScopedAndPermanentlyBarsDispatch() throws Exception {
         begin();
+        runner.cancel(start);
         var proof = runner.proof(start);
         assertThat(witness.verify(entry(false), proof)).isTrue();
         assertThat(new WorkspaceGitWitness(supervisor).verify(entry(false), proof)).isFalse();
         assertThatThrownBy(() -> witness.begin("operation", 1, "host", "boot")).isInstanceOf(ManagedAgentException.class);
         var foreign = new FutureTask<>(() -> {
+            assertThatThrownBy(() -> runner.cancel(start)).isInstanceOf(ManagedAgentException.class);
             assertThatThrownBy(() -> runner.proof(start)).isInstanceOf(ManagedAgentException.class);
             assertThatThrownBy(() -> runner.end(start)).isInstanceOf(ManagedAgentException.class);
             return witness.verify(entry(false), proof);
@@ -88,6 +90,29 @@ class WorkspaceGitLocalRunnerTest {
         runner.end(start);
         assertThat(witness.verify(entry(false), proof)).isFalse();
         verify(supervisor, never()).reserve(any());
+    }
+
+    @Test
+    void cancelIsRequiredBeforeNotDispatchedProofAndCannotFollowDispatch() throws Exception {
+        begin();
+        assertThatThrownBy(() -> runner.proof(start)).isInstanceOf(ManagedAgentException.class);
+        runner.cancel(start);
+        assertThat(runner.proof(start).get("kind")).isEqualTo("notDispatched");
+        assertThatThrownBy(() -> runner.run(write, ROOT, Map.of("operation", "stage")))
+                .isInstanceOf(ManagedAgentException.class);
+        runner.end(start);
+        begin();
+        var snapshot = Map.<String, Object>of("head", HEAD, "symbolicRef", HASH, "index", HASH, "files", HASH,
+                "refs", HASH, "config", HASH);
+        when(supervisor.capabilities()).thenReturn(JSON.writeValueAsBytes(Map.of("protocolVersion", 1,
+                "capabilities", Map.of("workspaceGitIndex", 1, "workspaceGitPlan", 1))));
+        when(supervisor.read(eq(ROOT), any())).thenReturn(reply("gitPlan", "prepare",
+                Map.of("v", 1, "before", snapshot, "intended", snapshot)));
+        runner.prepare(start, ROOT, Map.of("operation", "stage", "files", List.of()));
+        when(domain.dispatch(any())).thenReturn(reply("gitIndex", "stage", Map.of("v", 1, "head", HEAD)));
+        runner.run(write, ROOT, Map.of("operation", "stage", "files", List.of()));
+        assertThatThrownBy(() -> runner.cancel(write)).isInstanceOf(ManagedAgentException.class);
+        runner.end(start);
     }
 
     @ParameterizedTest
