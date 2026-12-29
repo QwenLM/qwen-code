@@ -1317,6 +1317,8 @@ export interface ToolInfoConfirmationDetails {
   /** Display the prompt literally instead of interpreting inline Markdown. */
   renderPromptAsPlainText?: boolean;
   urls?: string[];
+  /** Auto-Edit asks for this call instead of approving it. */
+  autoEditAsks?: boolean;
   /** Permission rules for persistence, e.g. 'WebFetch(example.com)'. */
   permissionRules?: string[];
 }

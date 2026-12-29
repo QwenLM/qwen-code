@@ -40,6 +40,7 @@ import {
 import {
   META_KEYS,
   QWEN_STRUCTURED_QUESTIONS_CAPABILITY_KEY,
+  RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 interface NegotiatedChannelCapabilities {
@@ -88,6 +89,7 @@ export function createChannelInitializeRequest(
         [META_KEYS.mcpAppHost]: true,
         ...(desktopProject ? { [DESKTOP_PROJECT_CAPABILITY]: true } : {}),
         [MOD_ROWS_CLIENT_CAPABILITY]: WEB_SHELL_MOD_ROW_SITES,
+        [RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY]: true,
         ...(sameHostStaging
           ? { [SAME_HOST_STAGING_CAPABILITY_META_KEY]: sameHostStaging }
           : {}),
