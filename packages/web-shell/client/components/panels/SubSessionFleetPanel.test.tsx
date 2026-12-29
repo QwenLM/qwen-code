@@ -305,8 +305,8 @@ describe('SubSessionFleetPanel', () => {
     const onCancel = vi.fn();
     const tasks = [
       makeTask('done-1', { status: 'completed', endTime: 2000 }),
-      makeTask('run-1', { status: 'running' }),
-      makeTask('wait-1', { status: 'running', waitingForInput: true }),
+      makeTask('run-1', { label: 'Build' }),
+      makeTask('wait-1', { label: 'Build', waitingForInput: true }),
       makeTask('fail-1', { status: 'failed', endTime: 1900 }),
       makeTask('remote-1', { daemonLink: 'devbox', status: 'running' }),
     ];
@@ -370,7 +370,7 @@ describe('SubSessionFleetPanel', () => {
     expect(stopButtons).toHaveLength(2);
     expect(
       stopButtons.map((button) => button.getAttribute('aria-label')),
-    ).toEqual(['Stop Slice wait-1', 'Stop Slice run-1']);
+    ).toEqual(['Stop Build · wait-1', 'Stop Build · run-1']);
     expect(stopButtons[0]!.disabled).toBe(false);
     expect(stopButtons[1]!.disabled).toBe(true);
     expect(stopButtons[1]!.querySelector('.animate-spin')).not.toBeNull();

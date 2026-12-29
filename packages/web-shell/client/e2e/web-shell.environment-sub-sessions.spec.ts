@@ -577,144 +577,95 @@ test('keeps task names visible and clear of status and acknowledge controls on n
   }
 });
 
-test('keeps same-name tasks distinguishable by source on narrow viewports', async ({
-  page,
-}, testInfo) => {
-  const now = Date.now();
-  const label = 'Verify deployment and run smoke tests';
-  const subSessions = [
-    launch({
-      id: 'deploy-prod',
-      sessionId: 'child-deploy-prod',
-      label,
-      status: 'failed',
-      lostContact: true,
-      daemonLink: 'prod',
-      endTime: now - 10_000,
-    }),
-    launch({
-      id: 'deploy-preview',
-      sessionId: 'child-deploy-preview',
-      label,
-      status: 'failed',
-      lostContact: true,
-      daemonLink: 'preview',
-      endTime: now - 5_000,
-    }),
-  ];
-  await mountFleetSession(page, testInfo, {
-    subSessions,
-    viewport: { width: 390, height: 844 },
-    theme: 'light',
-  });
+test.describe('same-name tasks on narrow touch screens', () => {
+  test.use({ isMobile: true, hasTouch: true });
 
-  const chip = page
-    .getByTestId('composer-task-chips')
-    .locator('button[data-kind="session"][data-fleet="true"]');
-  await expect(chip).toBeVisible();
-  await chip.click();
-  const list = page.getByTestId('composer-task-list');
-  await expect(list).toBeVisible();
+  const prefix = 'a'.repeat(63);
+  for (const sources of [
+    ['prod', 'preview'],
+    ['production-us-east', 'production-us-west'],
+    [`${prefix}1`, `${prefix}2`],
+  ]) {
+    test(`keeps sources distinguishable for ${sources[0]}`, async ({
+      page,
+    }, testInfo) => {
+      const label = 'Verify deployment and run smoke tests';
+      const subSessions = sources.map((daemonLink, index) =>
+        launch({
+          id: `deploy-${index}`,
+          sessionId: `child-${index}`,
+          label,
+          status: 'failed',
+          lostContact: true,
+          daemonLink,
+          endTime: Date.now() - 5_000,
+        }),
+      );
+      await mountFleetSession(page, testInfo, {
+        subSessions,
+        viewport: { width: 390, height: 844 },
+        theme: 'light',
+      });
 
-  for (const width of [390, 360]) {
-    await page.setViewportSize({ width, height: 844 });
-    const rows = await list.evaluate((el) =>
-      Array.from(
-        el.querySelectorAll<HTMLElement>('[data-testid="composer-task-row"]'),
-      ).map((row) => {
-        const box = (node: Element | null | undefined) => {
-          if (!node) return null;
-          const rect = node.getBoundingClientRect();
-          return {
-            left: rect.left,
-            right: rect.right,
-            top: rect.top,
-            bottom: rect.bottom,
-            width: rect.width,
-            height: rect.height,
+      await page.locator('button[data-fleet="true"]').tap();
+      const list = page.getByTestId('composer-task-list');
+      await expect(list.getByTestId('composer-task-row')).toHaveCount(2);
+      const acknowledge = (index: number) =>
+        list.getByRole('button', {
+          name: `Acknowledge · ${label} · ${sources[index]} · deploy-${index}`,
+          exact: true,
+        });
+
+      for (const width of [390, 360]) {
+        await page.setViewportSize({ width, height: 844 });
+        expect(
+          await list.evaluate((el) => el.scrollWidth - el.clientWidth),
+        ).toBeLessThanOrEqual(1);
+        for (const [index, source] of sources.entries()) {
+          const row = list.locator(`[data-session-id="child-${index}"]`);
+          const name = row.getByText(label, { exact: true });
+          const badge = row.getByText(source, { exact: true });
+          const status = row.getByText('Status unknown', { exact: true });
+          const ack = acknowledge(index);
+          for (const text of [name, badge]) {
+            await expect(text).toBeVisible();
+            expect(
+              await text.evaluate((el) => el.scrollWidth - el.clientWidth),
+            ).toBeLessThanOrEqual(1);
+          }
+
+          const bounds = (el: Element) => {
+            const { left, right, top, bottom, width } =
+              el.getBoundingClientRect();
+            return { left, right, top, bottom, width };
           };
-        };
-        const label = row.querySelector<HTMLElement>(
-          '[title="Verify deployment and run smoke tests"]',
-        );
-        const spans = Array.from(row.querySelectorAll<HTMLElement>('span'));
-        const source = spans.find(
-          (span) =>
-            span.textContent === 'prod' || span.textContent === 'preview',
-        );
-        const status = spans.find(
-          (span) => span.textContent === 'Status unknown',
-        );
-        const ack = Array.from(
-          row.querySelectorAll<HTMLButtonElement>('button'),
-        ).find((button) => button.textContent === 'Acknowledge');
-        return {
-          labelText: label?.textContent ?? '',
-          label: box(label),
-          labelScrollWidth: label?.scrollWidth ?? 0,
-          labelClientWidth: label?.clientWidth ?? 0,
-          sourceText: source?.textContent ?? '',
-          source: box(source),
-          sourceScrollWidth: source?.scrollWidth ?? 0,
-          sourceClientWidth: source?.clientWidth ?? 0,
-          status: box(status),
-          ack: box(ack),
-          ackLabel: ack?.getAttribute('aria-label') ?? '',
-          row: box(row),
-        };
-      }),
-    );
-    expect(rows).toHaveLength(2);
-    expect(rows.map((row) => row.labelText)).toEqual([label, label]);
-    expect(rows.map((row) => row.sourceText).sort()).toEqual([
-      'preview',
-      'prod',
-    ]);
-    const overflow = await list.evaluate(
-      (el) => el.scrollWidth - el.clientWidth,
-    );
-    expect(overflow).toBeLessThanOrEqual(1);
-    for (const row of rows) {
-      expect(row.label?.width ?? 0).toBeGreaterThanOrEqual(48);
-      expect(row.labelScrollWidth).toBeLessThanOrEqual(
-        row.labelClientWidth + 1,
-      );
-      expect(row.source).not.toBeNull();
-      expect(row.source!.width).toBeGreaterThan(20);
-      expect(row.sourceScrollWidth).toBeLessThanOrEqual(
-        row.sourceClientWidth + 1,
-      );
-      expect(row.status).not.toBeNull();
-      expect(row.ack).not.toBeNull();
-      expect(row.ackLabel).toContain(row.sourceText);
-      const noOverlap = (
-        a: NonNullable<typeof row.label>,
-        b: NonNullable<typeof row.label>,
-      ) =>
-        a.right <= b.left + 1 ||
-        b.right <= a.left + 1 ||
-        a.bottom <= b.top + 1 ||
-        b.bottom <= a.top + 1;
-      expect(noOverlap(row.label!, row.source!)).toBe(true);
-      expect(noOverlap(row.label!, row.status!)).toBe(true);
-      expect(noOverlap(row.source!, row.status!)).toBe(true);
-      expect(noOverlap(row.status!, row.ack!)).toBe(true);
-      expect(row.label!.bottom).toBeLessThanOrEqual(row.row!.bottom + 1);
-      expect(row.source!.bottom).toBeLessThanOrEqual(row.row!.bottom + 1);
-      expect(row.status!.bottom).toBeLessThanOrEqual(row.row!.bottom + 1);
-      expect(row.ack!.right).toBeLessThanOrEqual(row.row!.right + 1);
-    }
+          const task = await name.evaluate(bounds);
+          const location = await badge.evaluate(bounds);
+          const state = await status.evaluate(bounds);
+          const action = await ack.evaluate(bounds);
+          const container = await row.evaluate(bounds);
+          expect(task.width).toBeGreaterThanOrEqual(48);
+          expect(location.width).toBeGreaterThan(20);
+          const controls = [task, location, state, action];
+          for (const [i, a] of controls.entries()) {
+            expect(a.right).toBeLessThanOrEqual(container.right + 1);
+            expect(a.bottom).toBeLessThanOrEqual(container.bottom + 1);
+            for (const b of controls.slice(i + 1)) {
+              expect(
+                a.right <= b.left + 1 ||
+                  b.right <= a.left + 1 ||
+                  a.bottom <= b.top + 1 ||
+                  b.bottom <= a.top + 1,
+              ).toBe(true);
+            }
+          }
+        }
+      }
+      await acknowledge(1).tap();
+      await expect(acknowledge(1)).toHaveCount(0);
+      await expect(acknowledge(0)).toBeVisible();
+    });
   }
-  await expect(
-    list.getByRole('button', {
-      name: `Acknowledge · ${label} · prod · deploy-prod`,
-    }),
-  ).toHaveCount(1);
-  await expect(
-    list.getByRole('button', {
-      name: `Acknowledge · ${label} · preview · deploy-preview`,
-    }),
-  ).toHaveCount(1);
 });
 
 test('keeps the status icon with a very long task label on narrow viewports', async ({

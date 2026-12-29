@@ -552,19 +552,19 @@
 
 .fleetLocation {
   flex-shrink: 0;
-  max-width: 110px;
-  overflow: hidden;
+  box-sizing: border-box;
+  max-width: 100%;
   padding: 1px 6px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: 10px;
   color: var(--muted-foreground);
   font-size: var(
     --web-shell-text-xs,
     calc(12px * var(--web-shell-font-scale, 1))
   );
   line-height: 1.3;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .fleetPrBadge {

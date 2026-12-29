@@ -612,7 +612,9 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     const stopButton = localRow.querySelector<HTMLButtonElement>(
       '[data-testid="composer-fleet-stop"]',
     )!;
-    expect(stopButton).not.toBeNull();
+    expect(stopButton.getAttribute('aria-label')).toBe(
+      'Stop Local Worker · other-repo · r-1',
+    );
     act(() => stopButton.click());
     expect(onCancelSubSession).toHaveBeenCalledWith(localRunning);
     expect(
