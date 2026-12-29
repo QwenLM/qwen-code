@@ -362,19 +362,18 @@ final class RuntimeExecutionDispatcher {
             DispatchRenewal renewal = new DispatchRenewal(executing, context, grant, renewalChannel);
             renewalRef.set(renewal);
             renewal.start();
-            boolean checkOwner = !started && evidence != null;
             Supplier<CompletionStage<Map<String, Object>>> activate = () -> {
-                if (checkOwner && !ownsCurrentDispatch(executing)) {
-                    activationSkipped.set(true);
-                    channelRef.set(CompletableFuture.completedFuture(null));
-                    return CompletableFuture.completedFuture(skippedDispatch(executing));
+                if (evidence != null) {
+                    if (!ownsCurrentDispatch(executing) || closed.get()) {
+                        activationSkipped.set(true);
+                        channelRef.set(CompletableFuture.completedFuture(null));
+                        return CompletableFuture.completedFuture(skippedDispatch(executing));
+                    }
+                    // Waiting for the execution row can outlast either evidence deadline.
+                    evidence.requireCurrent();
                 }
-                // A dispatch this process did not start (the recovery arm) arrives
-                // without a channel. `begin` is idempotent per execution, so opening it
-                // here gets the same channel the original dispatch used. It runs on the
-                // invocation's own stage, never under the session lock, and it must
-                // complete before the Shell starts: the worker prepares against a
-                // channel that already exists.
+                // Opening a channel is idempotent per execution, including recovery.
+                // The worker needs it before the Shell starts. Never wait under the session lock.
                 CompletionStage<String> channel = externalChannelId != null
                         ? CompletableFuture.completedFuture(externalChannelId)
                         : externalShellLane.channel(context, executing, grant);
@@ -510,7 +509,8 @@ final class RuntimeExecutionDispatcher {
     }
 
     private boolean ownsCurrentDispatch(ToolExecutionRecord executing) {
-        ToolExecutionRecord current = executionRepository.findByExecutionCallId(executing.getExecutionCallId());
+        // Only the repository clock can fence a lapsed EXECUTING claim, even without a competing Broker.
+        ToolExecutionRecord current = executionRepository.claimDispatch(executing.getExecutionCallId(), brokerOwnerId, dispatchLeaseDuration);
         return current != null && current.getState() == ToolExecutionRecord.State.EXECUTING
                 && current.sameIdentity(executing) && current.sameAuthorization(executing) && ownsDispatch(current, executing);
     }

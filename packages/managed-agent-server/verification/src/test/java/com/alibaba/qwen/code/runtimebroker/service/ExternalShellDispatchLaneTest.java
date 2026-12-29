@@ -573,7 +573,7 @@ class ExternalShellDispatchLaneTest {
             when(binding.getGeneration()).thenReturn(1L);
             when(prepared.getState()).thenReturn(ToolExecutionRecord.State.DISPATCHING);
             when(executing.getState()).thenReturn(ToolExecutionRecord.State.EXECUTING);
-            when(executions.claimDispatch("execution", "broker", LEASE)).thenReturn(prepared);
+            when(executions.claimDispatch("execution", "broker", LEASE)).thenReturn(prepared, executing);
             when(executions.claimValidatedDispatch(eq("execution"), eq("broker"), eq(LEASE), any()))
                     .thenReturn(prepared);
             when(bindings.authorizeDispatch(sessions, executions, prepared, "broker", 7L))

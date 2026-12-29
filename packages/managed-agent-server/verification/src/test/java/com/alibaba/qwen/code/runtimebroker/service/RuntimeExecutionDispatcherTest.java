@@ -746,9 +746,6 @@ class RuntimeExecutionDispatcherTest {
             }
             return call.callRealMethod();
         }).when(evidence).handoff(any());
-        var fenced = mock(ToolExecutionRecord.class);
-        when(fenced.getExecutionCallId()).thenReturn("execution");
-        when(fenced.getState()).thenReturn(ToolExecutionRecord.State.UNKNOWN);
         var failure = new AtomicReference<Throwable>();
         var dispatched = new Thread(() -> {
             try {
@@ -762,7 +759,7 @@ class RuntimeExecutionDispatcherTest {
             assertTrue(entered.await(2, TimeUnit.SECONDS));
             verify(fixture.renewalScheduler).scheduleWithFixedDelay(any(Runnable.class),
                     anyLong(), anyLong(), eq(TimeUnit.MILLISECONDS));
-            when(fixture.executions.findByExecutionCallId("execution")).thenReturn(fenced);
+            when(fixture.executions.claimDispatch("execution", "broker", Fixture.LEASE)).thenReturn(null);
             release.countDown();
             dispatched.join(2_000);
             assertFalse(dispatched.isAlive());
@@ -783,8 +780,37 @@ class RuntimeExecutionDispatcherTest {
     }
 
     @Test
+    void evidenceExpiresDuringDispatchClaimCheck() {
+        var fixture = new Fixture();
+        var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
+        var clock = mock(Clock.class);
+        var deadline = Instant.EPOCH.plusSeconds(1);
+        when(clock.instant()).thenReturn(Instant.EPOCH);
+        var evidence = new DeploymentEvidence(target, clock);
+        evidence.replace(1, new DeploymentEvidence.Snapshot(target, deadline, Instant.MAX));
+        when(fixture.registry.deploymentEvidence()).thenReturn(evidence);
+        when(fixture.executing.sameIdentity(fixture.executing)).thenReturn(true);
+        when(fixture.executing.sameAuthorization(fixture.executing)).thenReturn(true);
+        when(fixture.executions.claimDispatch("execution", "broker", Fixture.LEASE))
+                .thenReturn(fixture.prepared).thenAnswer(call -> {
+                    when(clock.instant()).thenReturn(deadline);
+                    return fixture.executing;
+                });
+
+        fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared);
+
+        verifyNoInteractions(fixture.transport);
+        verify(fixture.state).settleExecution(eq(fixture.executing), argThat(result ->
+                "not_started".equals(result.get("executionStatus"))
+                        && result.get("error") instanceof Map<?, ?> error
+                        && "runtime_deployment_evidence_required".equals(error.get("type"))));
+        verify(fixture.renewal).cancel(false);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     @Timeout(15)
-    void dispatchCancelledWhileWaitingForDeploymentGateSettlesNotStarted() throws Exception {
+    void cancellationOrCloseWhileWaitingForDeploymentGateSettlesNotStarted(boolean close) throws Exception {
         var fixture = new Fixture();
         var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
         var evidence = org.mockito.Mockito.spy(new DeploymentEvidence(target,
@@ -802,13 +828,14 @@ class RuntimeExecutionDispatcherTest {
             }
             return call.callRealMethod();
         }).when(evidence).handoff(any());
-        var cancelled = mock(ToolExecutionRecord.class);
-        when(cancelled.getExecutionCallId()).thenReturn("execution");
-        when(cancelled.getState()).thenReturn(ToolExecutionRecord.State.CANCEL_REQUESTED);
-        when(cancelled.sameIdentity(fixture.executing)).thenReturn(true);
-        when(cancelled.sameAuthorization(fixture.executing)).thenReturn(true);
-        when(cancelled.getDispatchOwner()).thenReturn("broker");
-        when(cancelled.getDispatchGeneration()).thenReturn(7L);
+        var current = mock(ToolExecutionRecord.class);
+        when(current.getExecutionCallId()).thenReturn("execution");
+        when(current.getState()).thenReturn(close ? ToolExecutionRecord.State.EXECUTING
+                : ToolExecutionRecord.State.CANCEL_REQUESTED);
+        when(current.sameIdentity(fixture.executing)).thenReturn(true);
+        when(current.sameAuthorization(fixture.executing)).thenReturn(true);
+        when(current.getDispatchOwner()).thenReturn("broker");
+        when(current.getDispatchGeneration()).thenReturn(7L);
         var failure = new AtomicReference<Throwable>();
         var dispatched = new Thread(() -> {
             try {
@@ -820,7 +847,12 @@ class RuntimeExecutionDispatcherTest {
         try {
             dispatched.start();
             assertTrue(entered.await(2, TimeUnit.SECONDS));
-            when(fixture.executions.findByExecutionCallId("execution")).thenReturn(cancelled);
+            when(fixture.executions.claimDispatch("execution", "broker", Fixture.LEASE)).thenReturn(current);
+            when(fixture.executions.findByExecutionCallId("execution")).thenReturn(current);
+            if (close) {
+                fixture.closed.set(true);
+                fixture.dispatcher.cancelPendingOperations();
+            }
             release.countDown();
             dispatched.join(2_000);
             assertFalse(dispatched.isAlive());
@@ -901,6 +933,7 @@ class RuntimeExecutionDispatcherTest {
         // First the slot is occupied; the first tick takes it and its dispatch
         // fails retryably; the next tick re-reads the DISPATCHING row.
         when(executions.findByExecutionCallId("execution")).thenReturn(prepared, claimed, executing, claimed);
+        when(executions.claimDispatch("execution", "broker", Duration.ofSeconds(60))).thenReturn(executing);
         when(executions.claimValidatedDispatch(eq("execution"), eq("broker"), any(Duration.class), any()))
                 .thenReturn(null, claimed);
         when(bindings.authorizeDispatch(sessions, executions, claimed, "broker", 7L))
