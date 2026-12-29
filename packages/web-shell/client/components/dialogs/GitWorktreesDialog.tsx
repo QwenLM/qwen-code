@@ -57,6 +57,14 @@ import {
   sameWorkspacePath,
   type WorktreeScope,
 } from './worktree-cleanup/worktree-ownership-scope';
+import { WorktreeReleasePanel } from './WorktreeReleasePanel';
+import type {
+  WorktreeReleaseExecuteRequest,
+  WorktreeReleasePreview,
+  WorktreeReleasePreviewRequest,
+  WorktreeReleaseResult,
+  WorktreeReleaseState,
+} from './worktree-release';
 import cleanupStyles from './worktree-cleanup/WorktreeCleanup.module.css';
 import styles from './GitWorktreesDialog.module.css';
 
@@ -268,6 +276,7 @@ const WorktreeRow = memo(function WorktreeRow({
   busy,
   onToggleSelect,
   onOpenSession,
+  onPreviewRelease,
   onRemove,
   onCancelRemove,
 }: {
@@ -283,6 +292,7 @@ const WorktreeRow = memo(function WorktreeRow({
   busy: boolean;
   onToggleSelect: (path: string) => void;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
+  onPreviewRelease?: (path: string) => void;
   onRemove: (path: string, force: boolean) => void;
   onCancelRemove: () => void;
 }) {
@@ -614,6 +624,20 @@ const WorktreeRow = memo(function WorktreeRow({
         )}
         {statusNode}
         <span className={styles.spacer} />
+        {onPreviewRelease && removable && !removal && (
+          <button
+            type="button"
+            className={styles.releaseBtn}
+            disabled={batchBusy || busy}
+            onClick={() => onPreviewRelease(worktree.path)}
+            aria-label={t('worktreeOps.release.previewLabel', {
+              name: worktree.slug ?? baseName(worktree.path),
+            })}
+            data-testid="worktree-release-preview-trigger"
+          >
+            {t('worktreeOps.release.preview')}
+          </button>
+        )}
         {removable && !removal && !busy && (
           <button
             type="button"
@@ -685,8 +709,16 @@ export function GitWorktreesContent({
   onOpenSession,
   onNewWorktreeSession,
   onSubtitleChange,
+  onPreviewRelease,
+  onExecuteRelease,
 }: {
   workspaceCwd: string;
+  onPreviewRelease?: (
+    request: WorktreeReleasePreviewRequest,
+  ) => Promise<WorktreeReleasePreview>;
+  onExecuteRelease?: (
+    request: WorktreeReleaseExecuteRequest,
+  ) => Promise<WorktreeReleaseResult>;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
   onNewWorktreeSession?: () => void;
   onSubtitleChange?: (subtitle: string | undefined) => void;
@@ -715,6 +747,8 @@ export function GitWorktreesContent({
     () => new Set(),
   );
   const [wizard, setWizard] = useState<WorktreeWizardState>({ stage: 'idle' });
+  const [release, setRelease] = useState<WorktreeReleaseState | null>(null);
+  const releaseRequestSeq = useRef(0);
   const batchAbortRef = useRef<AbortController | null>(null);
   const [removal, setRemoval] = useState<RemoveState | null>(null);
   // Outlives the row it is about: the removal succeeded, so the refresh that
@@ -837,6 +871,8 @@ export function GitWorktreesContent({
     setGovernanceFilter('all');
     setSelectedPaths(new Set());
     setWizard({ stage: 'idle' });
+    setRelease(null);
+    releaseRequestSeq.current += 1;
   }, [client, workspaceCwd, resetStatuses]);
 
   useEffect(
@@ -1569,6 +1605,84 @@ export function GitWorktreesContent({
 
   const previewTargetPaths =
     wizard.stage === 'preview' ? new Set(wizard.targetPaths) : null;
+  const previewRelease = useCallback(
+    (worktreePath: string) => {
+      if (!onPreviewRelease || release?.phase === 'previewing' || batchBusy) {
+        return;
+      }
+      const id = (releaseRequestSeq.current += 1);
+      setRelease({ path: worktreePath, phase: 'previewing' });
+      void onPreviewRelease({ workspaceCwd, worktreePath })
+        .then((preview) => {
+          if (releaseRequestSeq.current !== id) return;
+          setRelease({ path: worktreePath, phase: 'previewed', preview });
+        })
+        .catch((error: unknown) => {
+          if (releaseRequestSeq.current !== id) return;
+          setRelease({
+            path: worktreePath,
+            phase: 'error',
+            message: error instanceof Error ? error.message : String(error),
+          });
+        });
+    },
+    [batchBusy, onPreviewRelease, release?.phase, workspaceCwd],
+  );
+
+  const requestReleaseConfirmation = useCallback(() => {
+    setRelease((prev) =>
+      prev?.phase === 'previewed' ? { ...prev, phase: 'confirming' } : prev,
+    );
+  }, []);
+
+  const cancelReleaseConfirmation = useCallback(() => {
+    setRelease((prev) =>
+      prev?.phase === 'confirming' ? { ...prev, phase: 'previewed' } : prev,
+    );
+  }, []);
+
+  const executeRelease = useCallback(() => {
+    if (
+      !onExecuteRelease ||
+      !release?.preview ||
+      release.phase !== 'confirming'
+    ) {
+      return;
+    }
+    const { path, preview } = release;
+    const id = releaseRequestSeq.current;
+    setRelease({ ...release, phase: 'executing' });
+    void onExecuteRelease({
+      workspaceCwd,
+      worktreePath: path,
+      planId: preview.planId,
+    })
+      .then((result) => {
+        if (releaseRequestSeq.current !== id) return;
+        setRelease({
+          path,
+          phase: 'success',
+          preview,
+          result,
+        });
+      })
+      .catch((error: unknown) => {
+        if (releaseRequestSeq.current !== id) return;
+        const body = errorBody(error);
+        const code = typeof body?.['code'] === 'string' ? body['code'] : '';
+        setRelease({
+          path,
+          phase: code.includes('stale') ? 'stale' : 'error',
+          preview,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      });
+  }, [onExecuteRelease, release, workspaceCwd]);
+
+  const closeRelease = useCallback(() => {
+    releaseRequestSeq.current += 1;
+    setRelease(null);
+  }, []);
   // A refusal or failure being shown keeps the list on screen for it to be
   // read in, even when the refresh behind it failed.
   const answerOnScreen = Boolean(
@@ -1621,6 +1735,7 @@ export function GitWorktreesContent({
               busy={removing.includes(worktree.path) || batchBusy}
               onToggleSelect={toggleSelectPath}
               onOpenSession={onOpenSession}
+              onPreviewRelease={onPreviewRelease ? previewRelease : undefined}
               onRemove={remove}
               onCancelRemove={cancelRemove}
             />
@@ -1667,6 +1782,19 @@ export function GitWorktreesContent({
           </button>
         )}
       </div>
+      {release && (
+        <WorktreeReleasePanel
+          state={release}
+          executeAvailable={
+            Boolean(onExecuteRelease) && !batchBusy && removing.length === 0
+          }
+          onRequestConfirmation={requestReleaseConfirmation}
+          onCancelConfirmation={cancelReleaseConfirmation}
+          onExecute={executeRelease}
+          onRetryPreview={() => previewRelease(release.path)}
+          onClose={closeRelease}
+        />
+      )}
       {list?.available && governanceEntries.length > 0 && (
         <WorktreeCleanupBar
           activeFilter={governanceFilter}
