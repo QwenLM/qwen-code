@@ -12,7 +12,7 @@ export interface WebShellSidebarTopRowCollapseProps {
   showTopCollapseToggle: boolean;
   railLayout: boolean;
   collapsed: boolean;
-  mobileOpen: boolean;
+  mobileOpen?: boolean;
   homePreviewOpen: boolean;
   /** Whether the footer already carries its own collapse item. */
   hasFooterCollapseItem: boolean;
