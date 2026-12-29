@@ -10,7 +10,7 @@ D23 describes commands but discovery cannot tell WebShell which operations the c
 
 `WorkspaceDiscoveryController` asks `WorkspaceGitCapabilities` about the tenant, actor, active Workspace and default cwd. `ManagedAgentService` clears previous hints for Session lists and details. Only a ready worktree matching a non-deleted Session, tenant binding, Workspace and cwd qualifies for a fresh lookup. Without a provider or grants the field is omitted. Never substitute the primary checkout.
 
-The provider must return distinct operations from the nine OpenAPI values. UI #22926 matches the Workspace cwd and intersects Session list and detail hints. Neither `switchBranch` nor Clone is advertised. Future providers must verify ownership and execution support; command handlers must authorize each request again.
+The provider must return distinct operations from the nine OpenAPI values. Discovery still sanitizes provider lists: `null` or empty lists are omitted, and unknown values (including `switchBranch`), `null` elements and duplicates are removed so malformed hints never fail or corrupt discovery responses. UI #22926 matches the Workspace cwd and intersects Session list and detail hints. Neither `switchBranch` nor Clone is advertised. Future providers must verify ownership and execution support; command handlers must authorize each request again.
 
 ## Acceptance
 

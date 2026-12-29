@@ -13,6 +13,7 @@ import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -62,6 +63,32 @@ class WorkspaceGitProjectionTest {
                 new WorkspaceDiscoveryController.QueryRequest(null, 2)).getBody();
         assertThat(json.valueToTree(page.data().getFirst()).has("gitOperations")).isFalse();
         assertThat(page.data().getLast().gitOperations()).containsExactly("preview", "stage");
+    }
+
+    @Test
+    void nullOrNonContractHintsAreDroppedWithoutFailingDiscovery() {
+        var discovery = mock(WorkspaceDiscoveryService.class);
+        var controller = new WorkspaceDiscoveryController(discovery, null, null, null);
+        var tenant = new TenantContext("tenant", "actor");
+        var request = new WorkspaceDiscoveryController.GetRequest("ws");
+        when(discovery.get("tenant", "actor", "ws")).thenReturn(new WorkspaceSummary("ws", "Files", "ACTIVE", true, "src", true));
+        controller.configureGitCapabilities(capabilities);
+        when(capabilities.workspace("tenant", "actor", "ws", "src")).thenReturn(null);
+        assertThat(json.valueToTree(controller.webShellGet(tenant, request).getBody()).has("gitOperations")).isFalse();
+        when(capabilities.workspace("tenant", "actor", "ws", "src"))
+                .thenReturn(Arrays.asList("switchBranch", "preview", "preview", null, "commit"));
+        assertThat(controller.webShellGet(tenant, request).getBody().gitOperations()).containsExactly("preview", "commit");
+
+        var session = mock(SessionRecord.class);
+        when(session.tenantId()).thenReturn("tenant");
+        when(session.sessionId()).thenReturn("session");
+        when(session.deletedAt()).thenReturn(null);
+        when(session.workspace()).thenReturn(new ContextBinding("tenant", "ws", 1, "storage", "src", "config", 1));
+        var tree = new Descriptor("id", "session", "ws", "ready", "main", "a".repeat(40), "src", "op", 1, null);
+        when(capabilities.session("tenant", "actor", tree)).thenReturn(null);
+        assertThat(json.valueToTree(WorkspaceGitCapabilities.project(capabilities, "actor", session, tree)).has("gitOperations")).isFalse();
+        when(capabilities.session("tenant", "actor", tree)).thenReturn(Arrays.asList("refs", "switchBranch", "refs", null));
+        assertThat(WorkspaceGitCapabilities.project(capabilities, "actor", session, tree).gitOperations()).containsExactly("refs");
     }
 
     @Test
