@@ -31,6 +31,7 @@ import { conformance } from '../conformance.js';
 import type { Daemon } from '../daemon.js';
 import { hang, reply } from '../fake-model.js';
 import initializeRequest from '../initialize-request.json' with { type: 'json' };
+import { directoryIdentityFromStat } from '../sandbox.js';
 
 const TEXT = expect.stringMatching(/./);
 const OFFERED = initializeRequest._meta;
@@ -246,16 +247,15 @@ async function standaloneSession(daemon: Daemon, home: string) {
       [DAEMON_OWNED_STANDALONE_CREATION_KEY]: true,
     },
   });
-  const identity = async (canonicalPath: string) => {
-    const { dev: device, ino: inode } = await lstat(canonicalPath);
-    return { canonicalPath, device, inode };
-  };
   const binding: ManagedConversationBindingParams = {
     sessionId,
     conversationDirectoryExpectation: {
       canonicalSessionId: sessionId,
-      root: await identity(root),
-      child: { name, ...(await identity(directory)) },
+      root: directoryIdentityFromStat(root, await lstat(root)),
+      child: {
+        name,
+        ...directoryIdentityFromStat(directory, await lstat(directory)),
+      },
     },
   };
   return {
