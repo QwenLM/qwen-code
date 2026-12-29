@@ -196,7 +196,11 @@ function makeBridge(
   const spawnOrAttach = vi.fn(async () => {
     const sessionId = randomUUID();
     spawnedIds.push(sessionId);
-    return { sessionId, attached: false };
+    return {
+      sessionId,
+      attached: false,
+      clientId: `client_${randomUUID()}`,
+    };
   });
   const changeSessionCwd = vi.fn(
     async (sessionId: string, req: { path: string }) => ({
@@ -480,6 +484,42 @@ describe('POST /session/:id/worktree-reset', () => {
     expect(newSidecar?.supersededBy).toBeUndefined();
     await expectMarkerOwner(fixture, newId);
     expect(archiveMocks.deleteDaemonSessionIfOrphan).not.toHaveBeenCalled();
+  });
+
+  it('forwards a worker client-id hint to the replacement spawn (R1-1)', async () => {
+    const fixture = makeFixture();
+    const oldId = randomUUID();
+    fixture.writeTranscript(oldId);
+    await fixture.writeSidecar(oldId);
+    await fixture.createMarker(oldId);
+    const hint = 'qwen-channel-worker:4242';
+
+    const res = await request(fixture.app)
+      .post(`/session/${oldId}/worktree-reset`)
+      .set('x-qwen-client-id', hint)
+      .send({ sourceType: 'channel' });
+
+    expect(res.status).toBe(200);
+    expect(fixture.fake.spawnOrAttach).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientId: hint,
+        sourceType: 'channel',
+      }),
+    );
+    expect(res.body.clientId).toBeDefined();
+    expect(res.body.clientId).not.toBe(hint);
+  });
+
+  it('rejects a malformed x-qwen-client-id before any reset work (R2-7)', async () => {
+    const fixture = makeFixture();
+    const res = await request(fixture.app)
+      .post(`/session/${randomUUID()}/worktree-reset`)
+      .set('x-qwen-client-id', 'not a token!')
+      .send({});
+
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('invalid_client_id');
+    expect(fixture.fake.spawnOrAttach).not.toHaveBeenCalled();
   });
 
   it('carries the superseded session start onto the replacement (R9-13)', async () => {
