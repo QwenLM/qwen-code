@@ -77,14 +77,18 @@ public final class WorkspaceGitMutations {
         try {
             var wire = new WorkspaceGitMutationsWire(request);
             Target target = access.resolve(tenant, actor, wire.locator, wire.operation);
+            if (!wire.read() && !target.target().equals(wire.target)) {
+                throw WorkspaceGitProtocol.invalidScope();
+            }
+            // The LOCAL supervisor can only mount a checkout with its own .git directory.
+            if (target.binding().getCwdRelative().startsWith(".qwen-managed-worktrees/")) {
+                throw WorkspaceGitProtocol.unsupported();
+            }
             if (wire.read()) {
                 var data = new HashMap<>(inspect(target, wire.operation));
                 access.recheck(tenant, actor, wire.locator, wire.operation, target.target());
                 data.put("target", target.target());
                 return Map.of("operation", wire.operation, "data", Map.copyOf(data));
-            }
-            if (!target.target().equals(wire.target)) {
-                throw WorkspaceGitProtocol.invalidScope();
             }
             var intent = intent(wire, target);
             beforeAdmission = false;
