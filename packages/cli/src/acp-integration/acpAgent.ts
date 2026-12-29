@@ -393,6 +393,7 @@ import { applyHooksReloadToConfigs } from './hooks-settings-reload.js';
 import {
   applyStandbyDeferredInitOptions,
   createAcpHooksSettingsWatcherLifecycle,
+  deferBehindFirstTurnGate,
   ensureStandbyBootstrapSkillManager,
   type AcpHooksSettingsWatcherLifecycle,
   type AcpStandbyBootstrapOptions,
@@ -3281,7 +3282,11 @@ export async function runAcpAgent(
       disableBundledGeneratedUi: true,
       workspaceSessionCache: standbyCache,
       ...(options?.standbyOnlyLightweightBootstrap
-        ? { skipSkillManager: true, lenientToolWarmup: true }
+        ? {
+            skipSkillManager: true,
+            lenientToolWarmup: true,
+            lightweightBootstrap: true,
+          }
         : {}),
       // Bind the workspace-level manager's SDK callback so a runtime-added
       // client-hosted MCP server (#5626) round-trips over the parent WS.
@@ -18576,7 +18581,9 @@ class QwenAgent implements Agent {
       );
     }
     if (!provisionalWorkspace && !agentHostReadOnly) {
-      startNonInteractiveOpenAILogHousekeeping(config, settings);
+      const hk = () =>
+        startNonInteractiveOpenAILogHousekeeping(config, settings);
+      deferBehindFirstTurnGate(config, hk, hk);
     }
     // ACP sessions served to browser clients are interactive: MCP tools can
     // arrive progressively, but session creation/loading must not wait for a
@@ -19493,9 +19500,11 @@ class QwenAgent implements Agent {
       }
       session.startCronScheduler();
 
-      setTimeout(() => {
-        void session.sendAvailableCommandsUpdate();
-      }, 0);
+      deferBehindFirstTurnGate(
+        config,
+        () => setTimeout(() => void session.sendAvailableCommandsUpdate(), 0),
+        () => void session.sendAvailableCommandsUpdate(),
+      );
       return session;
     } catch (error) {
       if (!published) {
