@@ -107,9 +107,9 @@ drain 内的单一 `settled` 闩锁与 `OutgoingReport.settled` 既有的仅运�
   但观察超时、事件流不完整或订阅失败会将任务结算为 `failed` 且
   `lostContact: true`。
 - 不引入新的任务 `status` 值；最终结果未知沿用既有 `lostContact` 标志。
-- daemon-link 启动流仅在首回合观察提前结束时于 `settled` 事件增加可选
-  `lostContact` 字段，缺省时保持旧行为；链式目标仍靠既有 keepalive 将流保持到
-  drain 结算。
+- daemon-link 启动流在首回合观察提前结束或 sent drain 失联时，于 `settled`
+  事件增加可选 `lostContact` 字段，缺省时保持旧行为；链式目标仍靠既有
+  keepalive 将流保持到 drain 结算。
 - 真正卡死的回合由双窗口无进展出口兜底；持续有进展的长回合会无限重置预算，
   对应实测的误判场景。无进展与重连时间可通过 launcher 选项覆盖，用于短时钟测试。
 

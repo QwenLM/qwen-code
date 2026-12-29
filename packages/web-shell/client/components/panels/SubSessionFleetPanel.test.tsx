@@ -488,6 +488,37 @@ describe('SubSessionFleetPanel', () => {
     );
   });
 
+  it('treats out-of-range timestamps as invalid without throwing', () => {
+    const outOfRange = 9_000_000_000_000_000;
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SubSessionFleetPanel
+            subSessions={[
+              makeTask('bad-end', {
+                status: 'completed',
+                startTime: 1000,
+                endTime: outOfRange,
+              }),
+              makeTask('bad-start', {
+                status: 'running',
+                startTime: outOfRange,
+              }),
+            ]}
+            baseWorkspaceCwd="/work/qwen-code"
+          />
+        </I18nProvider>,
+      );
+    });
+    const rowText = (label: string) =>
+      Array.from(
+        container.querySelectorAll('[data-testid="sub-session-fleet-row"]'),
+      ).find((row) => row.textContent?.includes(label))?.textContent ?? '';
+    expect(rowText('Slice bad-end')).toContain('Started');
+    expect(rowText('Slice bad-end')).not.toContain('Ended');
+    expect(rowText('Slice bad-start')).not.toContain('Invalid Date');
+  });
+
   it('shows start time rather than ended for unknown and interrupted observations', () => {
     act(() => {
       root.render(

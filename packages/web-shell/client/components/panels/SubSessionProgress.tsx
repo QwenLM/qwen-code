@@ -8,6 +8,17 @@ import { useI18n } from '../../i18n';
 import { formatDateTime } from '../../utils/formatDateTime';
 import type { SubSessionFleetEntry } from './sub-session-fleet-model';
 
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
+function isDisplayableTimestamp(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value > 0 &&
+    value <= MAX_DATE_MS
+  );
+}
+
 export function SubSessionProgress({ entry }: { entry: SubSessionFleetEntry }) {
   const { t } = useI18n();
   const { task, lastTurnAt, bucket } = entry;
@@ -24,14 +35,13 @@ export function SubSessionProgress({ entry }: { entry: SubSessionFleetEntry }) {
     bucket !== 'unknown' &&
     bucket !== 'interrupted' &&
     task.endTime != null &&
-    Number.isFinite(task.startTime) &&
-    Number.isFinite(task.endTime) &&
+    isDisplayableTimestamp(task.startTime) &&
+    isDisplayableTimestamp(task.endTime) &&
     task.endTime >= task.startTime;
   const at = ended ? task.endTime : (lastTurnAt ?? task.startTime);
-  const iso =
-    typeof at === 'number' && Number.isFinite(at) && at > 0
-      ? new Date(at).toISOString()
-      : undefined;
+  const iso = isDisplayableTimestamp(at)
+    ? new Date(at).toISOString()
+    : undefined;
   if (!iso && !notes.length) return null;
   return (
     <span className="block w-full min-w-0 ps-6 text-xs text-muted-foreground tabular-nums [overflow-wrap:anywhere]">

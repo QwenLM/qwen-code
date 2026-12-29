@@ -141,9 +141,9 @@ wiring:
 - No new task `status` values are introduced; loss of final outcome uses the
   existing `lostContact` flag.
 - The daemon-link launch stream adds only an optional `lostContact` field on
-  `settled` when a first-turn observation ends early; absence keeps the old
-  behavior. A linked target keeps its stream open via existing keepalives until
-  its drain settles.
+  `settled` when a first-turn observation ends early or a sent drain loses
+  contact; absence keeps the old behavior. A linked target keeps its stream
+  open via existing keepalives until its drain settles.
 - A genuinely hung turn is bounded by the two-window no-progress exit. A
   long but progressing turn resets its budget indefinitely, matching the
   reported false-failure case. The no-progress and reconnect timings are
