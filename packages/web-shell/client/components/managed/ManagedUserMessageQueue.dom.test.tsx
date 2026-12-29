@@ -18,13 +18,18 @@ const mounted: Array<{ root: Root; container: HTMLElement }> = [];
 function render(
   snapshot: ManagedUserMessageSnapshot,
   command = vi.fn().mockResolvedValue(undefined),
+  active = false,
 ) {
   const container = document.createElement('div');
   document.body.append(container);
   const root = createRoot(container);
   act(() =>
     root.render(
-      <ManagedUserMessageQueue snapshot={snapshot} command={command} />,
+      <ManagedUserMessageQueue
+        snapshot={snapshot}
+        command={command}
+        active={active}
+      />,
     ),
   );
   mounted.push({ root, container });
@@ -203,5 +208,47 @@ describe('ManagedUserMessageQueue', () => {
       messageId: 'umsg_1',
       expectedRevision: 3,
     });
+  });
+
+  it('shows Send now while active for a single queued message and dispatches send_now', async () => {
+    const { container, command } = render(snapshot, undefined, true);
+    await act(async () => button(container, 'queue.sendNow').click());
+    expect(command).toHaveBeenCalledWith({ action: 'send_now' });
+  });
+
+  it('shows Send all now while active when multiple messages are queued', async () => {
+    const { container, command } = render(
+      {
+        paused: false,
+        messages: [
+          snapshot.messages[0],
+          {
+            id: 'umsg_2',
+            sequence: 2,
+            revision: 1,
+            state: 'queued',
+            input: [{ type: 'text', text: 'second' }],
+          },
+        ],
+      },
+      undefined,
+      true,
+    );
+    await act(async () => button(container, 'queue.sendAll').click());
+    expect(command).toHaveBeenCalledWith({ action: 'send_now' });
+  });
+
+  it('hides Send now when idle, paused, or editing disables it', () => {
+    const idle = render(snapshot, undefined, false);
+    expect(idle.container.textContent).not.toContain('queue.sendNow');
+
+    const paused = render({ ...snapshot, paused: true }, undefined, true);
+    expect(paused.container.textContent).not.toContain('queue.sendNow');
+
+    const active = render(snapshot, undefined, true);
+    const sendNowBtn = button(active.container, 'queue.sendNow');
+    expect(sendNowBtn.disabled).toBe(false);
+    act(() => button(active.container, 'managed.queue.edit').click());
+    expect(sendNowBtn.disabled).toBe(true);
   });
 });

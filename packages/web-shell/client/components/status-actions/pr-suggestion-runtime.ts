@@ -20,6 +20,7 @@ export interface TranscriptModelSwitchBlockLike {
   readonly kind?: string;
   readonly source?: string;
   readonly text?: string;
+  readonly meta?: Readonly<Record<string, unknown>>;
 }
 
 export function hasModelSwitchSinceLastTurn(
@@ -31,11 +32,24 @@ export function hasModelSwitchSinceLastTurn(
     if (
       block.kind === 'status' &&
       (block.source === 'model_switch_summary' ||
+        block.source === 'model_change' ||
         block.text?.startsWith('Model switched: ') === true)
     ) {
       return true;
     }
-    if (block.kind === 'user' || block.kind === 'assistant') {
+    if (block.kind === 'assistant') {
+      const meta = block.meta;
+      if (meta?.['source'] === 'model_change') return true;
+      if (
+        meta?.['qwenDiscreteMessage'] === true ||
+        meta?.['source'] === 'reasoning_effort_change' ||
+        meta?.['source'] === 'chat_compression'
+      ) {
+        continue;
+      }
+      return false;
+    }
+    if (block.kind === 'user') {
       return false;
     }
   }
