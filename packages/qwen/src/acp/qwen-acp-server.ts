@@ -4,10 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual } from 'node:crypto';
 import { access, readFile } from 'node:fs/promises';
 import {
   RequestError,
+  type CancelNotification,
   type ForkSessionRequest,
   type ForkSessionResponse,
   type InitializeRequest,
@@ -46,7 +47,6 @@ import {
   PROMPT_CANCEL_METHOD,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
-  START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import {
   parseHarnessTranscriptJsonl,
@@ -129,12 +129,17 @@ import {
   createSessionDataHandlers,
   SessionRuntimeStatsTracker,
 } from './ext/session-data.js';
+import { handleSessionFeedback } from './ext/session-feedback.js';
 import {
   createSessionGoalController,
   type HarnessGoalSnapshot,
   type SessionGoalController,
 } from './ext/session-goal.js';
 import { handleSessionHooksStatus } from './ext/session-hooks-status.js';
+import {
+  createSessionMcpAppControl,
+  type SessionMcpAppController,
+} from './ext/session-mcp-app.js';
 import {
   createSessionRewindController,
   type SessionRewindController,
@@ -173,15 +178,18 @@ import {
   createWorkspaceMcpDiscoveryTracker,
   readMergedExcludedMcpServers,
 } from './ext/workspace-mcp-control.js';
+import { createVscodeDirectHandlers } from './ext/vscode-direct.js';
 import { createWorkspaceRefreshHandlers } from './ext/workspace-refresh-control.js';
 import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
 import { createWorkspaceStatusHandlers } from './ext/workspace-status.js';
-import { createVscodeDirectHandlers } from './ext/vscode-direct.js';
+import { PermissionCancellationTracker } from './permission-cancellation.js';
+import { RetryStatusTracker } from './retry-status.js';
 import {
   normalizeSessionId,
   parseRequestedSessionId,
   sessionIdConflict,
 } from './session-id.js';
+import { TurnLifecycleController } from './turn-lifecycle.js';
 import type { UpdateMetaTracker } from './update-meta.js';
 
 type ThreadUserMessage = Parameters<
@@ -244,13 +252,6 @@ export class QwenAcpServer extends AcpServer {
       readonly modelText: string;
     }>
   >();
-  private readonly activeBackgroundTurns = new Map<
-    string,
-    {
-      readonly turnId: string;
-      readonly startPromise: Promise<boolean>;
-    }
-  >();
   private readonly turnLedger = new SessionTurnLedger();
   private readonly sessionStats = new SessionRuntimeStatsTracker();
   private readonly hookDecisionOverrides = new Map<
@@ -259,11 +260,15 @@ export class QwenAcpServer extends AcpServer {
   >();
   private readonly mcpDiscovery = createWorkspaceMcpDiscoveryTracker();
   private readonly runtimeMcp: RuntimeMcpController;
+  private readonly sessionMcpApp: SessionMcpAppController;
   private readonly sessionBackgroundNotifications: SessionBackgroundNotificationController;
   private readonly sessionTasks: SessionTaskController;
   private readonly sessionRewind: SessionRewindController;
   private readonly sessionGoal: SessionGoalController;
   private readonly sessionSideActions: SessionSideActionsController;
+  private readonly turnLifecycle: TurnLifecycleController;
+  private readonly retryStatus: RetryStatusTracker;
+  private readonly permissionCancellation: PermissionCancellationTracker;
   private readonly isWorkspaceTrusted: (workspaceDir: string) => boolean;
   private readonly sessionContinueHost: SessionContinueHost;
   private readonly extHandlers: ReadonlyMap<string, ExtHandler>;
@@ -300,14 +305,15 @@ export class QwenAcpServer extends AcpServer {
       CoreEvent.HookDiagnosticsChanged,
       this.onHookDiagnosticsChanged,
     );
+    const isTrustedParent = () =>
+      this.options.parentCapability !== undefined &&
+      this.parentState === 'accepted';
     this.runtimeMcp = createRuntimeMcpControl({
       isLive: (sessionId) => this.manager.isLive(sessionId),
       getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
       getSessionConfig: (sessionId) =>
         this.manager.get?.(sessionId)?.requireConfig?.(),
-      isTrustedParent: () =>
-        this.options.parentCapability !== undefined &&
-        this.parentState === 'accepted',
+      isTrustedParent,
       addDynamicMcpServer: (sessionId, name, config) =>
         this.manager.addDynamicMcpServer(
           this.getCallContext(sessionId),
@@ -339,6 +345,40 @@ export class QwenAcpServer extends AcpServer {
           : undefined,
       emitSessionMcpChanged: (sessionId) =>
         this.emitSessionMcpChanged(sessionId),
+    });
+    this.sessionMcpApp = createSessionMcpAppControl({
+      isTrustedParent,
+      isLive: (sessionId) => this.manager.isLive(sessionId),
+      getSessionMcpManager: (sessionId) => {
+        const session = this.manager.get?.(sessionId);
+        return (
+          session?.getSessionMcpManager?.() ??
+          session?.requireConfig?.()?.getSessionMcpManager?.()
+        );
+      },
+      getSessionSignal: (sessionId) => {
+        try {
+          return this.getCallContext(sessionId).signal;
+        } catch {
+          return undefined;
+        }
+      },
+      callMcpTool: (sessionId, payload, signal) => {
+        let baseCtx: ReturnType<QwenAcpServer['getCallContext']>;
+        try {
+          baseCtx = this.getCallContext(sessionId);
+        } catch {
+          throw RequestError.invalidParams(
+            undefined,
+            `Session not found: ${sessionId}`,
+          );
+        }
+        return this.manager.callMcpTool(
+          { ...baseCtx, signal },
+          sessionId,
+          payload,
+        );
+      },
     });
     this.unsubscribeManager = this.manager.subscribe?.((event) => {
       if (event.type === 'sessionOpened') {
@@ -373,10 +413,108 @@ export class QwenAcpServer extends AcpServer {
         this.activeWorkReporter?.notifyChanged();
       }
     });
+    this.turnLifecycle = new TurnLifecycleController({
+      isDaemonChild: () => this.isDaemonChild(),
+      isForegroundPrompt: (sessionId, commandUuid) => {
+        const active = this.activePrompts.get(normalizeSessionId(sessionId));
+        if (!active || active.size === 0) return false;
+        if (!commandUuid) return true;
+        for (const record of active) {
+          if (record.promptId === commandUuid) return true;
+        }
+        return false;
+      },
+      getGoalTurnsUsed: (sessionId) => {
+        try {
+          return this.getLiveSessionConfig(sessionId)
+            ?.getGoalManager?.()
+            ?.getGoal?.()?.turnsUsed;
+        } catch {
+          return undefined;
+        }
+      },
+      consumePendingBackgroundNotification: (sessionId, modelText) =>
+        this.consumePendingBackgroundNotification(sessionId, modelText),
+      extMethod:
+        typeof params.connection.extMethod === 'function'
+          ? (method, payload) => params.connection.extMethod(method, payload)
+          : undefined,
+      extNotification:
+        typeof params.connection.extNotification === 'function'
+          ? (method, payload) =>
+              params.connection.extNotification(method, payload)
+          : undefined,
+      interruptTurn: async (sessionId) => {
+        if (!this.manager.isLive(sessionId)) return;
+        await this.manager.interrupt(
+          this.getCallContext(sessionId),
+          sessionId,
+          { cancelQueued: false },
+        );
+      },
+      flushSessionUpdates: (sessionId) => {
+        const state = this.getSessionState(sessionId);
+        if (!state || (!state.eventChain && !state.updateChain)) return;
+        return (async () => {
+          await state.eventChain?.catch(() => {});
+          await state.updateChain?.catch(() => {});
+        })();
+      },
+    });
+    const isPrimaryTurnCommand = (
+      sessionId: string,
+      commandUuid?: string,
+    ): boolean => {
+      if (!commandUuid) return true;
+      const key = normalizeSessionId(sessionId);
+      if (this.turnLifecycle.isActiveTurnCommand(sessionId, commandUuid)) {
+        return true;
+      }
+      const executing = this.executingPromptIds.get(key);
+      if (executing !== undefined) {
+        return executing === commandUuid;
+      }
+      return true;
+    };
+    this.retryStatus = new RetryStatusTracker({
+      isDaemonChild: () => this.isDaemonChild(),
+      isLive: (sessionId) => this.manager.isLive(sessionId),
+      isTurnCommand: isPrimaryTurnCommand,
+      extNotification:
+        typeof params.connection.extNotification === 'function'
+          ? (method, payload) =>
+              params.connection.extNotification(method, payload)
+          : undefined,
+    });
+    this.permissionCancellation = new PermissionCancellationTracker({
+      isDaemonChild: () => this.isDaemonChild(),
+      isTurnCommand: isPrimaryTurnCommand,
+      extNotification:
+        typeof params.connection.extNotification === 'function'
+          ? (method, payload) =>
+              params.connection.extNotification(method, payload)
+          : undefined,
+    });
     options.updateMeta?.setMessageReader(
       (sessionId) =>
         this.manager.get?.(sessionId)?.peekQueryRunner()?.getMessages() ?? [],
     );
+    options.updateMeta?.setOutboundHooks({
+      getOutboundGate: (sessionId) =>
+        this.turnLifecycle.getOutboundGate(sessionId),
+      beforeOutbound: (sessionId) =>
+        this.turnLifecycle.waitForOutboundGate(sessionId),
+      shouldSuppressUpdate: (sessionId, updateKind) =>
+        this.turnLifecycle.shouldSuppressOutboundUpdate(sessionId, updateKind),
+      decorateUpdate: (notification) =>
+        this.turnLifecycle.decorateOutboundUpdate(notification),
+      observeUpdate: (notification) =>
+        this.permissionCancellation.observeOutboundUpdate(notification),
+      preparePermission: (request) =>
+        this.permissionCancellation.prepareRequest(
+          this.turnLifecycle.decorateOutboundPermission(request),
+        ),
+    });
     if (this.isDaemonChild()) {
       options.updateMeta?.setDaemonModeVocabulary(true);
       options.updateMeta?.setConfigReader((sessionId) =>
@@ -857,7 +995,10 @@ export class QwenAcpServer extends AcpServer {
             isLive: (sessionId) => this.manager.isLive(sessionId),
             persist: (sessionId) =>
               this.manager.requireSession(sessionId).persistSessionCheckpoint(),
-            close: (sessionId) => this.closeSession({ sessionId }),
+            close: (sessionId) => {
+              this.sessionMcpApp.cancelSession(sessionId);
+              return this.closeSession({ sessionId });
+            },
             collectHolds: (sessionId, options) =>
               this.evaluateSessionActiveWorkFor(sessionId, options).holds,
           }),
@@ -1228,7 +1369,20 @@ export class QwenAcpServer extends AcpServer {
           this.emitSessionMcpChanged(sessionId),
         discovery: this.mcpDiscovery,
       }),
+      [
+        SERVE_CONTROL_EXT_METHODS.sessionFeedback,
+        (request) =>
+          handleSessionFeedback(request, {
+            isLive: (sessionId) => this.manager.isLive(sessionId),
+            getSessionConfig: (sessionId) =>
+              this.manager.get?.(sessionId)?.requireConfig?.(),
+            getPrimaryDirectory,
+            isTrusted: isWorkspaceTrusted,
+            flagSettings: this.options.flagSettings,
+          }),
+      ],
       ...this.runtimeMcp.handlers(),
+      ...this.sessionMcpApp.handlers(),
       ...this.sessionRewind.handlers(),
       ...this.sessionGoal.handlers(),
       ...this.sessionSideActions.handlers(),
@@ -1583,6 +1737,9 @@ export class QwenAcpServer extends AcpServer {
     };
     const active = this.activePromptsFor(sessionId);
     active.add(record);
+    if (promptId) {
+      this.turnLifecycle.recordForegroundPrompt(sessionId, promptId);
+    }
     this.activeWorkReporter?.notifyChanged();
     const renameToken = isExplicitRenamePrompt(record.promptText)
       ? Symbol()
@@ -1621,6 +1778,7 @@ export class QwenAcpServer extends AcpServer {
       const response = await super.prompt(forwardedParams);
       const effectivePromptId = promptId ?? response.userMessageId ?? undefined;
       if (effectivePromptId) {
+        this.turnLifecycle.recordCompletedPrompt(sessionId, effectivePromptId);
         const promptSlice = truncateTurnText(record.promptText);
         const resultSlice = truncateTurnText(record.resultText);
         const state =
@@ -1691,6 +1849,7 @@ export class QwenAcpServer extends AcpServer {
       }
       throw error;
     } finally {
+      this.retryStatus.clear(sessionId);
       if (promptId) {
         this.pendingSessionReferenceBlocks.delete(
           sessionReferenceBlockKey(sessionId, promptId),
@@ -1710,6 +1869,16 @@ export class QwenAcpServer extends AcpServer {
       if (active.size === 0) this.activePrompts.delete(sessionId);
       await this.activeWorkReporter?.flush();
       resolveSettled();
+    }
+  }
+
+  override async cancel(params: CancelNotification): Promise<void> {
+    this.permissionCancellation.cancelSession(params.sessionId);
+    try {
+      await super.cancel(params);
+    } finally {
+      this.retryStatus.clear(params.sessionId);
+      this.turnLifecycle.onCancel(params.sessionId);
     }
   }
 
@@ -1910,6 +2079,9 @@ export class QwenAcpServer extends AcpServer {
     const sessionKey = normalizeSessionId(sessionId);
     this.options.midTurn?.onThreadEvent(sessionId, event);
     this.options.updateMeta?.onThreadEvent(sessionId, event);
+    this.turnLifecycle.onThreadEvent(sessionId, event);
+    this.retryStatus.onThreadEvent(sessionId, event);
+    this.permissionCancellation.onThreadEvent(sessionId, event);
     this.sessionStats.onThreadEvent(sessionId, event);
     if (this.sessionGoal.onThreadEvent(sessionId, event)) {
       if (
@@ -1956,13 +2128,7 @@ export class QwenAcpServer extends AcpServer {
     if (this.options.parentCapability === undefined) return;
 
     if (event.kind === 'messageReplay') {
-      const inbound = event.message as
-        | {
-            isSynthetic?: boolean;
-            commandMode?: unknown;
-            message?: { content?: unknown };
-          }
-        | undefined;
+      const inbound = event.message as { isSynthetic?: boolean } | undefined;
       if (inbound?.isSynthetic !== true) {
         void this.connection
           .extNotification(CHILD_NOTIFICATIONS.lastUserPrompt, {
@@ -1971,43 +2137,6 @@ export class QwenAcpServer extends AcpServer {
             timestamp: new Date().toISOString(),
           })
           .catch(() => {});
-      } else {
-        this.maybeStartBackgroundNotificationTurn(
-          sessionId,
-          sessionKey,
-          event.commandUuid,
-          inbound,
-        );
-      }
-      return;
-    }
-
-    if (event.kind === 'turnFailed') {
-      this.maybeFinishBackgroundNotificationTurn(
-        sessionId,
-        sessionKey,
-        'error',
-      );
-      return;
-    }
-
-    if (event.kind === 'threadMessage') {
-      const message = event.message as
-        | { type?: string; stop_reason?: unknown; subtype?: unknown }
-        | undefined;
-      if (message?.type === 'result') {
-        const reason =
-          typeof message.stop_reason === 'string' &&
-          message.stop_reason.length > 0
-            ? message.stop_reason
-            : message.subtype === 'error_during_execution'
-              ? 'error'
-              : 'end_turn';
-        this.maybeFinishBackgroundNotificationTurn(
-          sessionId,
-          sessionKey,
-          reason,
-        );
       }
       return;
     }
@@ -2125,6 +2254,8 @@ export class QwenAcpServer extends AcpServer {
     | {
         readonly active?: boolean;
         readonly disposed?: boolean;
+        readonly eventChain?: Promise<void>;
+        readonly updateChain?: Promise<void>;
         readonly host: { sendAvailableCommands(): Promise<void> };
       }
     | undefined {
@@ -2135,6 +2266,8 @@ export class QwenAcpServer extends AcpServer {
           {
             readonly active?: boolean;
             readonly disposed?: boolean;
+            readonly eventChain?: Promise<void>;
+            readonly updateChain?: Promise<void>;
             readonly host: { sendAvailableCommands(): Promise<void> };
           }
         >;
@@ -2338,76 +2471,36 @@ export class QwenAcpServer extends AcpServer {
     };
   }
 
-  private maybeStartBackgroundNotificationTurn(
+  private consumePendingBackgroundNotification(
     sessionId: string,
-    sessionKey: string,
-    commandUuid: string | undefined,
-    inbound: {
-      commandMode?: unknown;
-      message?: { content?: unknown };
-    },
-  ): void {
-    if (this.activeBackgroundTurns.has(sessionKey)) return;
-    if (inbound.commandMode !== 'task-notification') return;
+    modelText: string | undefined,
+  ):
+    | {
+        readonly taskId: string;
+        readonly kind: BackgroundNotificationRecord['kind'];
+        readonly label?: string;
+        readonly toolUseId?: string;
+      }
+    | undefined {
+    if (modelText === undefined) return undefined;
+    const sessionKey = normalizeSessionId(sessionId);
     const pending = this.pendingBackgroundNotifications.get(sessionKey);
-    if (!pending || pending.length === 0) return;
-    const content =
-      typeof inbound.message?.content === 'string'
-        ? inbound.message.content
-        : undefined;
-    const matchIndex =
-      content !== undefined
-        ? pending.findIndex((item) => item.modelText === content)
-        : -1;
-    if (matchIndex < 0) return;
+    if (!pending || pending.length === 0) return undefined;
+    const matchIndex = pending.findIndex(
+      (item) => item.modelText === modelText,
+    );
+    if (matchIndex < 0) return undefined;
     const [matched] = pending.splice(matchIndex, 1);
-    const record = matched!.record;
     if (pending.length === 0) {
       this.pendingBackgroundNotifications.delete(sessionKey);
     }
-    const turnId =
-      typeof commandUuid === 'string' && commandUuid.length > 0
-        ? commandUuid
-        : randomUUID();
-    const startPromise =
-      typeof this.connection.extMethod === 'function'
-        ? this.connection
-            .extMethod(START_TURN_METHOD, {
-              sessionId,
-              source: 'background_notification',
-              turnId,
-              taskId: record.taskId,
-              kind: record.kind,
-              startedAt: Date.now(),
-              ...(record.label ? { label: record.label } : {}),
-              ...(record.toolUseId ? { toolUseId: record.toolUseId } : {}),
-            })
-            .then(
-              (reply) => reply['accepted'] === true,
-              () => false,
-            )
-        : Promise.resolve(false);
-    this.activeBackgroundTurns.set(sessionKey, { turnId, startPromise });
-  }
-
-  private maybeFinishBackgroundNotificationTurn(
-    sessionId: string,
-    sessionKey: string,
-    reason: string,
-  ): void {
-    const active = this.activeBackgroundTurns.get(sessionKey);
-    if (!active) return;
-    this.activeBackgroundTurns.delete(sessionKey);
-    void active.startPromise.then((accepted) => {
-      void this.connection
-        .extNotification(CHILD_NOTIFICATIONS.endTurn, {
-          sessionId,
-          source: 'background_notification',
-          ...(accepted ? { turnId: active.turnId } : {}),
-          reason,
-        })
-        .catch(() => {});
-    });
+    const record = matched!.record;
+    return {
+      taskId: record.taskId,
+      kind: record.kind,
+      ...(record.label ? { label: record.label } : {}),
+      ...(record.toolUseId ? { toolUseId: record.toolUseId } : {}),
+    };
   }
 
   private cleanupSession(sessionId: string): void {
@@ -2418,13 +2511,16 @@ export class QwenAcpServer extends AcpServer {
     this.activePrompts.delete(key);
     this.executingPromptIds.delete(key);
     this.pendingBackgroundNotifications.delete(key);
-    this.activeBackgroundTurns.delete(key);
     this.turnLedger.clearSession(key);
+    this.turnLifecycle.clearSession(sessionId);
+    this.retryStatus.clearSession(sessionId);
+    this.permissionCancellation.cancelSession(sessionId);
     this.sessionStats.clearSession(key);
     this.sessionBackgroundNotifications.cleanupSession(key);
     this.options.subSessions?.clearSession(key);
     this.sessionTasks.cleanupSession(key);
     this.runtimeMcp.cleanupSession(key);
+    this.sessionMcpApp.cancelSession(key);
     this.sessionRewind.cleanupSession(key);
     this.sessionGoal.cleanupSession(key);
     this.sessionSideActions.cleanupSession(key);
@@ -2458,10 +2554,13 @@ export class QwenAcpServer extends AcpServer {
       CoreEvent.HookDiagnosticsChanged,
       this.onHookDiagnosticsChanged,
     );
+    this.turnLifecycle.dispose();
+    this.retryStatus.dispose();
+    this.permissionCancellation.cancelAll();
     this.pendingBackgroundNotifications.clear();
-    this.activeBackgroundTurns.clear();
     this.pendingSessionReferenceBlocks.clear();
     this.sessionSideActions.dispose();
+    this.sessionMcpApp.dispose();
     this.options.updateMeta?.dispose();
   }
 

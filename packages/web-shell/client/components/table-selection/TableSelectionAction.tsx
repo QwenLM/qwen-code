@@ -27,6 +27,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { selectionMessages } from './messages';
 import {
   isChartEligible,
+  isDataResultSelection,
   selectionRevision,
   selectionTag,
   type TableSelection,
@@ -118,7 +119,8 @@ export function TableSelectionAction({
   const scope = useTableSelectionScope();
   const { language } = useI18n();
   const [blocked, setBlocked] = useState(false);
-  const result = selection?.source === 'data-result/v1';
+  const result =
+    selection !== undefined && isDataResultSelection(selection.source);
   const [missingEditor, setMissingEditor] = useState(true);
   // The sibling composer may attach its handle later in the same commit.
   useEffect(() => {

@@ -44,6 +44,7 @@ import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-
 import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_ZH } from './components/dialogs/daemon-cleanup-messages.js';
+import { DAEMON_LOGS_MESSAGES_ZH } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_ZH } from './typography/font-scale-messages.js';
 import { CHAT_NOISE_MODE_MESSAGES_ZH } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH } from './components/dialogs/workspace-hooks-messages.js';
@@ -453,6 +454,11 @@ export const ZH: Messages = {
   'managed.result.emptyStream': '空输出（0 字节）',
   'managed.result.close': '关闭输出',
   'managed.result.refresh': '刷新输出',
+  'managed.result.catalog.itemId': '条目 ID',
+  'managed.result.catalog.turnId': '轮次 ID',
+  'managed.result.catalog.reasonCode': '原因代码',
+  'managed.result.catalog.stdoutArtifact': '含 stdout 产物',
+  'managed.result.catalog.noStdoutArtifact': '无 stdout 产物',
   'managed.phase.created': '已创建',
   'managed.creationSkillsFromSettings':
     '技能页面中已启用的 Skills 会用于新建 Managed 会话。已有会话保留创建时的 Skills。',
@@ -703,6 +709,61 @@ export const ZH: Messages = {
   'branchSelect.local': '本地',
   'gitDiff.title': '变更',
   'managed.gitChanges.title': '会话变更',
+  'managed.gitIndex': '暂存与提交',
+  'managed.gitRefs': '分支与远端',
+  'managed.gitIndex.commitAria': '暂存与提交面板',
+  'managed.gitIndex.changes': '变更',
+  'managed.gitIndex.updating': '正在更新变更…',
+  'managed.gitIndex.verifyFailed': '无法核对变更，请刷新后查看当前状态。',
+  'managed.gitRetry': '重试请求',
+  'managed.gitIndex.empty': '没有变更。',
+  'managed.gitIndex.stage': '暂存',
+  'managed.gitIndex.unstage': '取消暂存',
+  'managed.gitIndex.allStaged': '全部暂存变更',
+  'managed.gitIndex.previewRequired': '需要完整的文本预览才能提交。',
+  'managed.gitIndex.authorName': '作者与提交者姓名',
+  'managed.gitIndex.email': '本次提交邮箱',
+  'managed.gitIndex.message': '提交说明',
+  'managed.gitIndex.confirm': '我确认全部暂存变更和这次使用的身份。',
+  'managed.gitIndex.commitButton': '提交暂存变更',
+  'managed.gitRefs.branches': '分支',
+  'managed.gitRefs.updating': '正在更新…',
+  'managed.gitRefs.verifyFailed': '无法核对仓库状态，请先刷新再继续。',
+  'managed.gitRefs.noAttachedHead': '没有关联的 HEAD，无法修改分支。',
+  'managed.gitRefs.ahead': '领先',
+  'managed.gitRefs.behind': '落后',
+  'managed.gitRefs.noUpstream': '无上游分支',
+  'managed.gitRefs.current': '当前分支',
+  'managed.gitRefs.inUse': '使用中',
+  'managed.gitRefs.switch': '切换',
+  'managed.gitRefs.switchTo': '切换到',
+  'managed.gitRefs.createBranch': '创建分支',
+  'managed.gitRefs.newBranchAria': '新分支',
+  'managed.gitRefs.branchNamePlaceholder': '分支名称',
+  'managed.gitRefs.remotes': '远端',
+  'managed.gitRefs.noRemotes': '没有远端',
+  'managed.gitRefs.removeRemote': '移除远端',
+  'managed.gitRefs.urlHidden': '地址已隐藏',
+  'managed.gitRefs.remoteName': '远端名称',
+  'managed.gitRefs.remoteNamePlaceholder': '新建或已有远端名称',
+  'managed.gitRefs.githubUrl': 'GitHub 地址',
+  'managed.gitRefs.updateRemote': '更新远端',
+  'managed.gitRefs.addRemote': '添加远端',
+  'managed.gitCancel': '取消',
+  'managed.gitConfirm': '确认',
+  'managed.gitIndex.nameHelp':
+    '1–128 个字符；首尾不含空格、点、引号、逗号、冒号、分号或反斜杠，且不含尖括号、控制或双向字符。',
+  'managed.gitIndex.emailHelp':
+    '有效的邮箱地址，最长 254 个字符，不含显示名或空白。',
+  'managed.gitIndex.messageConfirmHelp':
+    '请输入非空提交说明（最长 8192 个字符），并勾选确认框后再提交。',
+  'managed.gitRefs.nameUnsupported':
+    '此名称超出受管 Git API 的格式规则，无法在此处变更。',
+  'managed.gitRevoked':
+    '服务器拒绝了部分写入控件权限。未获允许的控制项已隐藏，草稿与重试状态仍保留。',
+  'managed.gitRecheck': '重新检查权限',
+  'managed.gitRefs.urlHelp':
+    '使用类似 https://github.com/owner/repo 的 GitHub HTTPS 地址（不含凭据、查询串或片段）。',
   'managed.gitChanges.download': '下载补丁',
   'managed.gitChanges.preparing': '正在准备补丁…',
   'managed.gitChanges.summary': (v) =>
@@ -773,7 +834,6 @@ export const ZH: Messages = {
   'gitWorktrees.unavailable': '此工作区不可用 Git',
   'gitWorktrees.empty': '没有 worktree',
   'gitWorktrees.noMatches': '没有匹配的 worktree',
-  'gitWorktrees.filter': '按路径或分支过滤',
   'gitWorktrees.newSession': '新建 worktree 会话…',
   'gitWorktrees.main': '主工作树',
   'gitWorktrees.current': '当前工作区',
@@ -3455,6 +3515,8 @@ export const ZH: Messages = {
   'queue.insertTip': '插入当前回合',
   'queue.insertCommandDisabled': '命令不能插入当前回合',
   'queue.sendNow': '立即发送',
+  'queue.sendingNow': '发送中...',
+  'queue.sendNowPending': '已请求立即发送，正在等待当前步骤可接收。',
   'queue.sendAll': '全部发送',
   'queue.thisTurn': '本轮',
   'queue.midTurnCount': (v) => `本轮有 ${v?.count} 条消息排队中`,
@@ -4357,10 +4419,23 @@ export const ZH: Messages = {
     ? {}
     : ({
         'approval.option.executeHere': (v) => `在当前会话执行 · ${v?.mode}`,
+        'approval.option.executeHereShort': '在当前会话执行',
         'approval.planSubSessionFailed':
           '未能确认子会话是否启动。请查看工具结果后再重试。',
         'approval.option.executeInSubSession': (v) =>
           `在新子会话执行（仅带入计划） · ${v?.mode}`,
+        'approval.option.executeInSubSessionShort': '在新子会话执行',
+        'approval.plan.hereDescription':
+          '保留规划上下文，退出计划模式后继续实施',
+        'approval.plan.subSessionDescription':
+          '仅带入本计划，独立上下文执行，不影响父会话',
+        'approval.plan.chooseDestination': '选择执行会话',
+        'approval.plan.chooseMode': '执行审批模式',
+        'approval.plan.chooseModel': '执行模型与思考强度',
+        'approval.plan.switchedToSubSession':
+          '已自动切至「在新子会话执行」，不改父会话模型。',
+        'approval.plan.resetModel': '恢复',
+        'approval.plan.noReasoning': '不支持调节',
       } satisfies Messages)),
   'mode.label.plan': '计划',
   'mode.label.default': '请求批准',
@@ -4699,10 +4774,23 @@ export const ZH: Messages = {
   'contextUsage.compressUnavailable':
     '会话连接正常、空闲且有上下文压缩权限时可用。',
   'contextCompression.result': (v) =>
-    `上下文已压缩 ${v?.from ?? ''} → ${v?.to ?? ''}`,
+    `上下文已压缩 · ${v?.from ?? ''} → ${v?.to ?? ''} tokens`,
   'contextCompression.instructionsTruncated': (v) =>
     `压缩指令已截断为 ${v?.max ?? ''} 个字符。`,
   'contextCompression.noop': '无需压缩。',
+  'timelineDivider.model': (v) => `模型 · ${v?.to ?? ''}`,
+  'timelineDivider.modelTransition': (v) =>
+    `模型 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.modelPending': (v) => `正在切换模型 · ${v?.to ?? ''}…`,
+  'timelineDivider.modelPendingTransition': (v) =>
+    `正在切换模型 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffort': (v) => `思考强度 · ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortTransition': (v) =>
+    `思考强度 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortPending': (v) =>
+    `正在调整思考强度 · ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffortPendingTransition': (v) =>
+    `正在调整思考强度 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
   'contextUsage.retry': '重试',
   'contextUsage.loadError': '上下文使用情况加载失败。',
   'contextUsage.previousReading': '刷新失败，当前显示先前读数。',
@@ -6136,6 +6224,7 @@ export const ZH: Messages = {
   ...OAUTH_SESSION_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
   ...DAEMON_CLEANUP_MESSAGES_ZH,
+  ...DAEMON_LOGS_MESSAGES_ZH,
   ...FONT_SCALE_MESSAGES_ZH,
   ...CHAT_NOISE_MODE_MESSAGES_ZH,
   ...WORKSPACE_HOOKS_MESSAGES_ZH,

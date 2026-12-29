@@ -36,6 +36,7 @@ import { initStartupProfiler } from './utils/startupProfiler.js';
 import { installBundledChunkResolver } from './utils/bundled-chunk-resolver.js';
 import { initCpuProfiler } from './utils/cpuProfiler.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
+import { exitAfterStdout } from './utils/flush-stdout.js';
 import { installCliServeHost } from './serve-host.js';
 import {
   handleUncaughtException,
@@ -69,7 +70,7 @@ export const TOP_LEVEL_COMMANDS = [
   ['auth', 'Configure authentication (removed)'],
   [
     'backup',
-    'Back up and restore Qwen data in a directory (no OSS or Managed)',
+    'Back up and restore Qwen data or offline Managed H2 using a directory or OSS',
   ],
   [
     'batch <command>',
@@ -762,17 +763,16 @@ export async function handleCriticalError(error: unknown): Promise<void> {
     import('./utils/deferred-core-runtime.js'),
     import('./utils/errors.js'),
   ]);
-
   if (error instanceof FatalError) {
     let errorMessage = error.message;
     if (!process.env['NO_COLOR']) {
       errorMessage = `\x1b[31m${errorMessage}\x1b[0m`;
     }
     writeStderrLine(errorMessage);
-    process.exit(error.exitCode);
+    return exitAfterStdout(error.exitCode);
   }
   if (error instanceof AlreadyReportedError) {
-    process.exit(error.exitCode);
+    return exitAfterStdout(error.exitCode);
   }
   writeStderrLine('An unexpected critical error occurred:');
   if (error instanceof Error) {
@@ -780,7 +780,7 @@ export async function handleCriticalError(error: unknown): Promise<void> {
   } else {
     writeStderrLine(String(error));
   }
-  process.exit(1);
+  return exitAfterStdout(1);
 }
 
 function writeStderrLine(line: string): void {

@@ -1751,9 +1751,36 @@ describe('runCleanup', () => {
             }),
           }),
         );
+        expect(mocks.rmSync).toHaveBeenCalledWith(`${tmpDir}/${orphan}`, {
+          force: true,
+        });
+        expect(mocks.rmSync).not.toHaveBeenCalledWith(
+          `${dir}/${orphan}`,
+          expect.anything(),
+        );
         expect(mocks.writeStdoutLine).toHaveBeenCalledWith(
           `Reaped orphaned capture server: ${orphan}`,
         );
+      });
+
+      it('de-duplicates socket bases resolved to the same path by realpathSync', () => {
+        const tmpDir = `/tmp/tmux-${String(uid)}`;
+        mocks.realpathSync.mockImplementation((p: string) => {
+          if (p === dir || p === tmpDir) return tmpDir;
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        });
+        mocks.readdirSync.mockImplementation((p: string) =>
+          p === dir || p === tmpDir ? [orphan] : [],
+        );
+        runCleanup('local');
+        expect(
+          mocks.readdirSync.mock.calls.filter(
+            ([p]) => p === dir || p === tmpDir,
+          ),
+        ).toEqual([[dir]]);
+        expect(
+          mocks.execFileSync.mock.calls.filter(([bin]) => bin === SWEEP_TMUX),
+        ).toHaveLength(1);
       });
 
       it('pins the manual-reap note base to /tmp when TMUX_TMPDIR points elsewhere', () => {

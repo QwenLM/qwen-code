@@ -5,12 +5,21 @@
  */
 
 import { attachVideoTasks, hasLiveVideoTasks } from './session-video-tasks.js';
+import { notificationForModel } from './session-notification-delay.js';
+import {
+  type MovedShellMoveState,
+  movedShellReasonForCloseMode,
+  requestMovedShellCancel,
+  type SessionCloseMode,
+  stopMovedShell,
+} from './session-shell-interruptions.js';
 import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
 import type { ChannelSample } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
 import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
 import {
+  buildAutoCompressionMeta,
   formatCompressionDiagnostic,
   maskApiKeyForDisplay,
 } from './session-display-formatting.js';
@@ -110,6 +119,7 @@ import {
 import { shellResultText } from '@qwen-code/qwen-code-core/shellResult';
 import { createUserPromptSubmitContextPart } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit-context.js';
 import { runUserPromptSubmit } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit.js';
+import { recordMcpEventAttendance } from '@qwen-code/qwen-code-core/mcp/events/attendance.js';
 import { setHookTerminalSequenceSink } from '@qwen-code/qwen-code-core/hooks/hook-terminal-sequence.js';
 import { runPermissionDeniedHooks } from '@qwen-code/qwen-code-core/permissions/permission-denied-hooks.js';
 import {
@@ -360,17 +370,20 @@ import {
 } from '@qwen-code/qwen-code-core/core/permissionFlow.js';
 import { NOT_CURRENTLY_GENERATING_CANCEL_MESSAGE } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
+  CHANNEL_ATTENDANCE_META_KEY,
   CHANNEL_OUTPUT_MODE_META_KEY,
   CHANNEL_PROMPT_META_KEY,
   CHANNEL_TASK_OUTPUT_META_KEY,
   CHANNEL_TASK_RESULT_META_KEY,
   CHANNEL_TASK_RESULT_PARTIAL_META_KEY,
+  CHANNEL_TOOL_CALL_CAP_CODE,
   CHANNEL_TURN_NOTICE_META_KEY,
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
   MID_TURN_DRAIN_BATCH,
   parseChannelWorkflowOrigin,
   type ChannelWorkflowOrigin,
 } from '@qwen-code/channel-base';
+import { formatLoopDetectedMessage } from '../../utils/loop-detected-message.js';
 import { QWEN_CODE_SERVE_ENV } from '../../config/acp-channel-fallback.js';
 import { normalizeSessionIdForLookup } from '../../config/session-id.js';
 import type { PeerQueuedDelivery } from '../../peerMessaging/peer-messaging.js';
@@ -420,8 +433,11 @@ import {
   CHILD_NOTIFICATIONS,
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
+import { readChannelAttendance } from '@qwen-code/acp-protocol/child/channel-attendance.js';
+import { observeFirstLlmRequestDispatch } from './llm-dispatch-notifier.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type { BridgeMcpAppToolCall } from '@qwen-code/acp-protocol/child/families/mcp.js';
+import type { CurrentSessionScheduledTaskCreateResult } from '@qwen-code/acp-protocol/child/families/tasks.js';
 import type { SessionContinueResult } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { getCommandSubcommandNames } from '../../services/commandMetadata.js';
 import { cleanupReviewWorktreeLeases } from '../../services/review-worktree-lease.js';
@@ -496,6 +512,10 @@ import {
   SettingScope,
   type LoadedSettings,
 } from '../../config/settings.js';
+import {
+  createWorkflowKeywordSettingReader,
+  type WorkflowKeywordSettingReader,
+} from './workflow-keyword-setting.js';
 import { insertAfterFunctionResponses } from '../../nonInteractive/nonInteractiveHelpers.js';
 import { isSameConversationPath } from '../../utils/conversation-directory-identity.js';
 import { normalizePartList } from '../../utils/normalize-part-list.js';
@@ -556,7 +576,10 @@ import {
   type PersistedReasoningScope,
   type PersistReasoningPreferenceResult,
 } from './reasoning-preference-persistence.js';
-import { recordDaemonSessionModel } from '../session-model-persistence.js';
+import {
+  buildSessionModelSwitchPayload,
+  recordDaemonSessionModel,
+} from '../session-model-persistence.js';
 import { SessionEffortPersistence } from './session-effort-persistence.js';
 import { disposeSessionRecap } from '../session-recap-ext.js';
 import {
@@ -667,7 +690,10 @@ import {
   readDaemonInputAnnotations,
   readPromptSource,
 } from './daemon-prompt-context.js';
-import { subSessionCreateParams } from './sub-session-request.js';
+import {
+  createSubSessionRequester,
+  subSessionCreateParams,
+} from './sub-session-request.js';
 import { createSubSessionQuerier } from './session-sub-session-querier.js';
 const debugLogger = createDebugLogger('SESSION');
 const MAX_RETAINED_SESSION_ROUTE_COUNTS = 8;
@@ -697,7 +723,7 @@ interface MovableShell {
   /** Resolves when the shell's tool call settles. */
   settled: Promise<void>;
   settle(): void;
-  move?: { shellId?: string; stopRequested?: true };
+  move?: MovedShellMoveState;
 }
 /** The failure a Goal turn stopped by loop protection pauses with. */
 const GOAL_LOOP_STOP_FAILURE = 'loop detected';
@@ -1061,10 +1087,14 @@ function repetitiveToolCallsRequestError(
 
 function createLoopDetectedTurnError(
   loopState: Pick<DaemonToolLoopState, 'loopType' | 'loopDetail'>,
+  channelCap: boolean,
 ): RequestError {
   const detail = loopState.loopDetail;
-  return new RequestError(-32603, LOOP_DETECTED_TURN_ERROR_MESSAGE, {
-    code: 'LOOP_DETECTED',
+  const message = channelCap
+    ? formatLoopDetectedMessage({ loopType: loopState.loopType, ...detail })
+    : LOOP_DETECTED_TURN_ERROR_MESSAGE;
+  return new RequestError(-32603, message, {
+    code: channelCap ? CHANNEL_TOOL_CALL_CAP_CODE : 'LOOP_DETECTED',
     errorKind: 'loop_detected',
     ...(loopState.loopType ? { loopType: loopState.loopType } : {}),
     ...(detail?.loopReason ? { loopReason: detail.loopReason } : {}),
@@ -1078,22 +1108,25 @@ function createLoopDetectedTurnError(
 }
 
 // Cancellation takes precedence when it races a loop-detected stop.
-function cancelledOrThrowLoopDetected(
+function settleLoopDetectedPrompt(
   signal: AbortSignal,
-  loopState: DaemonToolLoopState,
-): 'cancelled' {
+  loopState: Pick<DaemonToolLoopState, 'loopType' | 'loopDetail'>,
+  rejectOnLoopDetected: boolean,
+  reportChannelCap: boolean,
+): 'cancelled' | 'end_turn' {
   if (signal.aborted) return 'cancelled';
-  throw createLoopDetectedTurnError(loopState);
+  const channelCap =
+    reportChannelCap && loopState.loopType === LoopType.TURN_TOOL_CALL_CAP;
+  if (rejectOnLoopDetected || channelCap) {
+    throw createLoopDetectedTurnError(loopState, channelCap);
+  }
+  return 'end_turn';
 }
 
 function isLoopDetectedTurnError(error: unknown): boolean {
   if (!(error instanceof RequestError)) return false;
-  const data = error.data;
-  return (
-    typeof data === 'object' &&
-    data !== null &&
-    (data as { code?: unknown }).code === 'LOOP_DETECTED'
-  );
+  const code = (error.data as { code?: unknown } | undefined)?.code;
+  return code === 'LOOP_DETECTED' || code === CHANNEL_TOOL_CALL_CAP_CODE;
 }
 
 function recordDaemonToolCalls(
@@ -1500,6 +1533,7 @@ export interface BackgroundNotificationQueueItem {
 }
 
 interface QueuedBackgroundNotification extends BackgroundNotificationQueueItem {
+  enqueuedAt?: number;
   channelWorkflowOrigin?: ChannelWorkflowOrigin;
   recordedBy?: ChatRecordingService;
   turn?: BackgroundNotificationTurn;
@@ -1833,14 +1867,15 @@ function collectMcpServerMentionRefs(
  */
 export async function registerCreateSubSessionTool(
   config: Config,
-): Promise<void> {
+  options?: { deferSetTools?: boolean },
+): Promise<boolean | void> {
   const tools = [
     ...(config.getSubSessionSpawner() ? [CreateSubSessionTool] : []),
     ...(config.getSubSessionQuerier()
       ? [ListSubSessionsTool, WaitSubSessionsTool]
       : []),
   ];
-  if (!tools.length) return;
+  if (!tools.length) return false;
   const pm = config.getPermissionManager();
   const registry = config.getToolRegistry();
   let changed = false;
@@ -1855,10 +1890,11 @@ export async function registerCreateSubSessionTool(
       );
     else registry.registerTool(new Tool(config));
   }
-  if (!changed) return;
+  if (!changed) return false;
   const llmClient = config.getLlmClient();
-  await llmClient.setTools();
+  if (!options?.deferSetTools) await llmClient.setTools();
   await llmClient.refreshStartupContextReminder?.();
+  return true;
 }
 
 export interface AvailableCommandsSnapshot {
@@ -2248,6 +2284,8 @@ export class Session implements SessionContext {
   // on a session whose registries are already unregistered.
   private disposed = false;
   private closing = false;
+  shutdownPrepared = false;
+  private closeMovedShellReason = movedShellReasonForCloseMode();
   private closeAbortReason = SESSION_DISPOSE_ABORT_REASON;
   private historyMutationActive = false;
   private pendingDeletedApiPromptIds: Set<string> | undefined;
@@ -2402,6 +2440,7 @@ export class Session implements SessionContext {
    */
   private permissionQueue = new SessionPermissionQueue();
   private readonly retryStatusNotifier: RetryStatusNotifier;
+  private readonly workflowKeywordSettingReader: WorkflowKeywordSettingReader;
   readonly hibernation: SessionHibernationController;
 
   constructor(
@@ -2442,6 +2481,11 @@ export class Session implements SessionContext {
     this.sessionId = id;
     this.requestLifecycleSessionId = id;
     this.retryStatusNotifier = createSessionRetryNotifier(id, this.client);
+    this.workflowKeywordSettingReader = createWorkflowKeywordSettingReader(
+      settings,
+      config.storage?.getProjectRoot?.() ?? '',
+      config.isTrustedFolder?.() ?? false,
+    );
     // Config releases the restore projection after this Session is created.
     this.restoredHistoryGaps = config.getSessionRestoreRuntime?.()?.historyGaps;
     this.workflowHistory = [...workflowHistory];
@@ -3511,7 +3555,10 @@ export class Session implements SessionContext {
           onRegistered: (shellId) => {
             move.shellId = shellId;
             if (move.stopRequested) {
-              this.config.getBackgroundShellRegistry().requestCancel(shellId);
+              requestMovedShellCancel(
+                this.config.getBackgroundShellRegistry(),
+                move,
+              );
             }
           },
         } satisfies ShellAbortReason);
@@ -3537,10 +3584,11 @@ export class Session implements SessionContext {
   #stopMovedShell(shell: MovableShell | undefined): void {
     const move = shell?.move;
     if (!move || move.stopRequested) return;
-    move.stopRequested = true;
-    if (move.shellId) {
-      this.config.getBackgroundShellRegistry().requestCancel(move.shellId);
-    }
+    stopMovedShell(
+      move,
+      this.closing ? this.closeMovedShellReason : undefined,
+      this.config.getBackgroundShellRegistry(),
+    );
   }
 
   clearActiveTodoPlanRevision(): void {
@@ -3575,27 +3623,7 @@ export class Session implements SessionContext {
     ) {
       return;
     }
-    const request = async (
-      method: string,
-      params: Record<string, unknown>,
-    ): Promise<Record<string, unknown>> => {
-      try {
-        return await this.client.extMethod(method, {
-          ...params,
-          callerSessionId: this.sessionId,
-        });
-      } catch (error) {
-        // The daemon's refusal reason arrives as the RPC error's data.details.
-        const details =
-          isRecord(error) && isRecord(error['data'])
-            ? error['data']['details']
-            : undefined;
-        if (typeof details === 'string' && details.length > 0) {
-          throw new Error(details);
-        }
-        throw error;
-      }
-    };
+    const request = createSubSessionRequester(this.client, this.sessionId);
     this.config.setSubSessionQuerier(createSubSessionQuerier(request));
     this.config.setSubSessionSpawner(
       async (req) => {
@@ -3676,26 +3704,31 @@ export class Session implements SessionContext {
       const promptId =
         getInvocationContext()?.promptId ?? promptIdContext.getStore();
       if (!promptId) throw new Error('No active prompt for Watch and Fix');
-      const result = await this.client.extMethod(
-        SERVE_CONTROL_EXT_METHODS.updateAutofixWatch,
-        {
-          callerSessionId: this.sessionId,
-          promptId,
-          action,
-          prUrl,
-          task,
-          autonomous,
-          ...(takeOver === true ? { takeOver: true } : {}),
-        },
-      );
+      const result: Partial<Record<'ok' | 'task', unknown>> =
+        await requestDaemon(
+          this.client,
+          SERVE_CONTROL_EXT_METHODS.updateAutofixWatch,
+          {
+            callerSessionId: this.sessionId,
+            promptId,
+            action,
+            prUrl,
+            task,
+            autonomous,
+            ...(takeOver === true ? { takeOver: true } : {}),
+          },
+        );
       if (result['ok'] !== true || result['task'] !== task) {
         throw new Error('Invalid Watch and Fix acknowledgment');
       }
     };
     this.config.setCurrentSessionScheduledTaskCreator(async (req) => {
-      let resp: Record<string, unknown>;
+      let resp: Partial<
+        Record<keyof CurrentSessionScheduledTaskCreateResult, unknown>
+      >;
       try {
-        resp = await this.client.extMethod(
+        resp = await requestDaemon(
+          this.client,
           SERVE_CONTROL_EXT_METHODS.createCurrentSessionScheduledTask,
           {
             callerSessionId: this.sessionId,
@@ -3729,22 +3762,17 @@ export class Session implements SessionContext {
         }
         throw error;
       }
-      if (
-        typeof resp['id'] !== 'string' ||
-        resp['id'].length === 0 ||
-        typeof resp['cron'] !== 'string' ||
-        resp['cron'].length === 0
-      ) {
+      const { id, cron, gate } = resp;
+      if (typeof id !== 'string' || !id || typeof cron !== 'string' || !cron) {
         throw new Error(
           'cron_create: bridge returned an invalid scheduled-task result',
         );
       }
       // A daemon that predates gated tasks echoes no `gate`; cron_create
       // reads the absence as a dropped gate.
-      const gate = resp['gate'];
       return {
-        id: resp['id'],
-        cron: resp['cron'],
+        id,
+        cron,
         ...(typeof gate === 'string' || gate === null ? { gate } : {}),
       };
     });
@@ -4671,7 +4699,7 @@ export class Session implements SessionContext {
     };
   }
 
-  beginClose(cancelReason?: 'user'): () => void {
+  beginClose(cancelReason?: SessionCloseMode): () => void {
     if (this.closing) {
       throw RequestError.invalidParams(
         undefined,
@@ -4679,6 +4707,7 @@ export class Session implements SessionContext {
       );
     }
     this.closing = true;
+    this.closeMovedShellReason = movedShellReasonForCloseMode(cancelReason);
     this.followupAbort?.abort();
     void this.messageEmitter.flushBestEffort();
     this.closeAbortReason =
@@ -4703,6 +4732,7 @@ export class Session implements SessionContext {
       resolveGate();
       if (this.disposed) return;
       this.closing = false;
+      this.closeMovedShellReason = undefined;
       this.closeAbortReason = SESSION_DISPOSE_ABORT_REASON;
       void this.#drainGoalQueue();
       void this.#drainCronQueue();
@@ -4710,11 +4740,13 @@ export class Session implements SessionContext {
     };
   }
 
-  beginCloseIfAvailable(): (() => void) | null {
+  beginCloseIfAvailable(mode?: SessionCloseMode): (() => void) | null {
     if (this.disposed) {
       throw RequestError.invalidParams(undefined, 'Session has been disposed');
     }
-    return this.closing ? null : this.beginClose();
+    if (!this.closing) return this.beginClose(mode);
+    if (mode === 'shutdown') this.closeMovedShellReason = 'daemon_shutdown';
+    return null;
   }
 
   waitForCloseGateToRelease(): Promise<void> {
@@ -4872,6 +4904,7 @@ export class Session implements SessionContext {
         .clearStatusChangeCallback(this.#statusChangeCallback);
       this.#statusChangeCallback = undefined;
     }
+    this.config.getMonitorRegistry().abortAll?.({ notify: false });
     this.config.getMonitorRegistry().setNotificationCallback(undefined);
     if (this.#monitorStatusChangeCallback) {
       this.config
@@ -4880,6 +4913,7 @@ export class Session implements SessionContext {
       this.#monitorStatusChangeCallback = undefined;
     }
     const shellRegistry = this.config.getBackgroundShellRegistry();
+    shellRegistry.abortAll?.('session_dispose');
     shellRegistry.setNotificationCallback(undefined);
     if (this.#shellStatusChangeCallback) {
       shellRegistry.clearStatusChangeCallback(this.#shellStatusChangeCallback);
@@ -5483,16 +5517,22 @@ export class Session implements SessionContext {
     );
     if (admissionCancellation?.aborted) recordAdmissionCancellation();
     try {
-      let result = await this.#promptWithTurnRecording(
-        params,
-        invocationContext,
-        admissionCancellation,
-        modelPrompt,
-        scheduledGoalTurn,
-        turnRecording,
-        channelTask,
-        restricted,
-        promptAbort,
+      let result = await observeFirstLlmRequestDispatch(
+        this.client,
+        this.sessionId,
+        invocationContext?.promptId,
+        () =>
+          this.#promptWithTurnRecording(
+            params,
+            invocationContext,
+            admissionCancellation,
+            modelPrompt,
+            scheduledGoalTurn,
+            turnRecording,
+            channelTask,
+            restricted,
+            promptAbort,
+          ),
       );
       if (
         restricted &&
@@ -5965,15 +6005,8 @@ export class Session implements SessionContext {
         responseCapture,
         invocationContext,
         modelPrompt,
-        // Channel turns are non-interactive deliveries: like cron,
-        // background-notification, and goal turns they keep the graceful
-        // end-turn handling so the collected response text is still
-        // delivered. Only the authenticated CHANNEL_PROMPT_META_KEY turns
-        // sent by the channel bridges qualify; the delivery meta alone
-        // schedules the delivery but keeps the foreground rejection. Goal
-        // turns bypass the bridge entirely, so a rejection there would
-        // settle the turn as failed and pause the goal without any
-        // turn_error ever being published.
+        // Channel bridges handle tool-cap failures while retaining streamed
+        // text. Other Channel loop stops and automatic Goal turns end cleanly.
         !channelPromptTurn && goalTurn === undefined,
         goalTurn,
         channelPromptTurn,
@@ -7216,6 +7249,25 @@ export class Session implements SessionContext {
                 ? getChannelWorkflowOrigin()?.userInitiated === true
                 : promptMetadata?.[DAEMON_USER_PROMPT_META_KEY] !== false &&
                   (!delegatedPromptSource || checkDelegatedPrompt));
+            const channelAttendance = channelTurn
+              ? readChannelAttendance(
+                  promptMetadata?.[CHANNEL_ATTENDANCE_META_KEY],
+                )
+              : undefined;
+            // The daemon reports acceptance before its queue dispatches.
+            if (
+              !getInvocationContext() &&
+              !delegatedPromptSource &&
+              modelPrompt === undefined &&
+              (channelTurn
+                ? isFreshUserTurn && channelAttendance !== undefined
+                : isNewUserPrompt)
+            ) {
+              recordMcpEventAttendance(
+                this.config,
+                channelAttendance === 'human' ? undefined : channelAttendance,
+              );
+            }
             const hookSubmittedPrompt =
               isUserSubmissionTurn && submittedPrompt.trim().length > 0
                 ? submittedPrompt
@@ -7242,6 +7294,8 @@ export class Session implements SessionContext {
               : isFreshUserTurn
                 ? SendMessageType.UserQuery
                 : SendMessageType.Retry;
+            const reportChannelCap =
+              channelTurn && goalTurn?.origin !== 'runtime';
             // Loop protection that ends a Goal turn on the shared loop pauses
             // the Goal, as the client does when its own guard stops a round.
             const pauseGoalForLoopStop = () => {
@@ -7436,16 +7490,11 @@ export class Session implements SessionContext {
                 : undefined;
             if (workflowHumanInput && this.config.isWorkflowsEnabled?.()) {
               try {
-                const liveSettings = readSettingsSnapshot(
-                  this.config.storage.getProjectRoot(),
-                  {
-                    environment: process.env,
-                    workspaceTrusted: this.config.isTrustedFolder(),
-                  },
-                );
                 this.config.setWorkflowKeywordTriggerEnabled(
-                  liveSettings.merged.ui?.disableWorkflowKeywordTrigger !==
-                    true,
+                  this.workflowKeywordSettingReader.readEnabled(
+                    this.config.storage.getProjectRoot(),
+                    this.config.isTrustedFolder(),
+                  ),
                 );
               } catch (error) {
                 this.config.setWorkflowKeywordTriggerEnabled(false);
@@ -7775,12 +7824,12 @@ export class Session implements SessionContext {
                     pendingSend.signal,
                   );
                   return {
-                    stopReason: rejectOnLoopDetected
-                      ? cancelledOrThrowLoopDetected(
-                          pendingSend.signal,
-                          toolLoopState,
-                        )
-                      : getAbortAwareEndTurnStopReason(pendingSend.signal),
+                    stopReason: settleLoopDetectedPrompt(
+                      pendingSend.signal,
+                      toolLoopState,
+                      rejectOnLoopDetected,
+                      reportChannelCap,
+                    ),
                   };
                 }
                 if (nextMessage?.parts && systemReminders.length > 0) {
@@ -7996,13 +8045,12 @@ export class Session implements SessionContext {
                     // this covers a pause or release that failed there, so
                     // `#settleGoalTurn` still pauses with the loop reason.
                     pauseGoalForLoopStop();
-                    if (rejectOnLoopDetected) {
-                      throw createLoopDetectedTurnError({
-                        loopType: loopStop?.loopType,
-                        loopDetail: loopStop,
-                      });
-                    }
-                    return 'end_turn';
+                    return settleLoopDetectedPrompt(
+                      pendingSend.signal,
+                      { loopType: loopStop?.loopType, loopDetail: loopStop },
+                      rejectOnLoopDetected,
+                      reportChannelCap,
+                    );
                   },
                 });
                 if (roundResult.ended) return roundResult.ended;
@@ -8109,12 +8157,12 @@ export class Session implements SessionContext {
                       pendingSend.signal,
                     );
                     return {
-                      stopReason: rejectOnLoopDetected
-                        ? cancelledOrThrowLoopDetected(
-                            pendingSend.signal,
-                            toolLoopState,
-                          )
-                        : getAbortAwareEndTurnStopReason(pendingSend.signal),
+                      stopReason: settleLoopDetectedPrompt(
+                        pendingSend.signal,
+                        toolLoopState,
+                        rejectOnLoopDetected,
+                        reportChannelCap,
+                      ),
                     };
                   }
                 }
@@ -8140,6 +8188,7 @@ export class Session implements SessionContext {
               // A turn that left before handing its round the batch ends the
               // round's loop call.
               void roundLoop?.close();
+              this.config.getLlmClient().clearToolCallCap?.(promptId);
               logConversationFinishedEvent(
                 this.config,
                 new ConversationFinishedEvent(
@@ -8433,6 +8482,7 @@ export class Session implements SessionContext {
                     this.config.getModel(),
                   ),
                   `Failed to emit compression notification for prompt ${promptId}`,
+                  buildAutoCompressionMeta(event.value),
                 );
                 break;
               case LlmEventType.SessionTokenLimitExceeded:
@@ -8775,6 +8825,7 @@ export class Session implements SessionContext {
       // A turn that left before handing its round the batch ends the round's
       // loop call.
       void roundLoop?.close();
+      this.config.getLlmClient().clearToolCallCap?.(promptId);
       // The client started a cron turn's memory recall.
       if (turn.type === SendMessageType.Cron) {
         this.config.getLlmClient().finishManagedAutoMemoryRecall();
@@ -9131,7 +9182,10 @@ export class Session implements SessionContext {
         payload,
         recording.finalAnswer.historyPromptId,
       );
-      if (state === 'cancelled') {
+      if (
+        state === 'cancelled' ||
+        recording.recordingService?.hasDeferredInitialWrite?.()
+      ) {
         await recording.recordingService?.flush();
       }
     } catch (recordError) {
@@ -9533,18 +9587,23 @@ export class Session implements SessionContext {
   async #emitAgentDiagnosticMessageSafely(
     text: string,
     failureContext: string,
+    meta?: Record<string, unknown>,
   ): Promise<void> {
     try {
-      await this.#emitAgentDiagnosticMessage(text);
+      await this.#emitAgentDiagnosticMessage(text, meta);
     } catch (notifyError) {
       debugLogger.warn(`${failureContext}: ${this.#formatError(notifyError)}`);
     }
   }
 
-  async #emitAgentDiagnosticMessage(text: string): Promise<void> {
+  async #emitAgentDiagnosticMessage(
+    text: string,
+    meta?: Record<string, unknown>,
+  ): Promise<void> {
     await this.sendUpdate({
       sessionUpdate: 'agent_message_chunk',
       content: { type: 'text', text },
+      ...(meta ? { _meta: meta } : {}),
     });
   }
 
@@ -10120,7 +10179,8 @@ export class Session implements SessionContext {
     if (this.config.getShellExecutionSandbox?.()) return;
     const method = SERVE_CONTROL_EXT_METHODS.sessionReference;
     const request = { callerSessionId: this.sessionId, promptId, sessionId };
-    const { workspaceGeneration } = await this.client.extMethod(
+    const { workspaceGeneration } = await requestDaemon(
+      this.client,
       method,
       request,
     );
@@ -10129,7 +10189,7 @@ export class Session implements SessionContext {
     return async (cursor, signal) => {
       const params = { ...request, workspaceGeneration, cursor };
       const page = await raceWithAbort(signal, () =>
-        this.client.extMethod(method, params),
+        requestDaemon(this.client, method, params),
       );
       const { text, truncated, nextCursor } = page;
       if (typeof text !== 'string' || typeof truncated !== 'boolean') return;
@@ -10357,7 +10417,8 @@ export class Session implements SessionContext {
     }
     let sessionId: string;
     try {
-      const response = await this.client.extMethod(
+      const response = await requestDaemon(
+        this.client,
         SERVE_CONTROL_EXT_METHODS.createSubSession,
         {
           prompt: buildScheduledTaskRunPrompt({
@@ -11088,18 +11149,16 @@ export class Session implements SessionContext {
             .catch(() => {
               // Best-effort, matching the vendor notification below.
             });
-          void this.client
-            .extNotification(CHILD_NOTIFICATIONS.titleUpdate, {
-              v: 1,
-              sessionId,
-              title: customTitle,
-              titleSource,
-              ...(explicitRename ? { explicitRename: true } : {}),
-            })
-            .catch(() => {
-              // Best-effort: a dropped notification only delays the title
-              // until the client's next session-list refresh.
-            });
+          void notifyDaemon(this.client, CHILD_NOTIFICATIONS.titleUpdate, {
+            v: 1,
+            sessionId,
+            title: customTitle,
+            titleSource,
+            ...(explicitRename ? { explicitRename: true } : {}),
+          }).catch(() => {
+            // Best-effort: a dropped notification only delays the title
+            // until the client's next session-list refresh.
+          });
         },
       );
 
@@ -11129,12 +11188,13 @@ export class Session implements SessionContext {
     this.config
       .getSessionService()
       .setSessionGoalChangedCallback((sessionId) => {
-        void this.client
-          .extNotification(CHILD_NOTIFICATIONS.goalChanged, { v: 1, sessionId })
-          .catch(() => {
-            // Best-effort: a dropped notification only delays the marker
-            // until the client's next catalog refresh.
-          });
+        void notifyDaemon(this.client, CHILD_NOTIFICATIONS.goalChanged, {
+          v: 1,
+          sessionId,
+        }).catch(() => {
+          // Best-effort: a dropped notification only delays the marker
+          // until the client's next catalog refresh.
+        });
       });
 
     if (typeof this.config.onChatRecordingFailure === 'function') {
@@ -11150,6 +11210,7 @@ export class Session implements SessionContext {
   }
 
   #enqueueBackgroundNotification(item: QueuedBackgroundNotification): void {
+    if (['shell', 'agent'].includes(item.kind)) item.enqueuedAt ??= Date.now();
     const backgroundQueue = this.notificationQueue.filter(
       (queued) => queued.kind !== 'peer',
     );
@@ -11183,6 +11244,10 @@ export class Session implements SessionContext {
       }
     }
     this.notificationQueue.push(item);
+    const displayOnlyRecord =
+      this.disposed ||
+      this.shutdownPrepared ||
+      (this.closing && this.closeMovedShellReason !== undefined);
     this.config.getChatRecordingService()?.recordBackgroundTaskCompleted?.({
       displayText: item.displayText,
       backgroundTask: {
@@ -11191,6 +11256,7 @@ export class Session implements SessionContext {
         status: item.status,
         kind: item.kind,
         toolUseId: item.toolUseId,
+        ...(displayOnlyRecord ? { displayOnly: true } : {}),
         ...item.structured,
       },
     });
@@ -11619,7 +11685,7 @@ export class Session implements SessionContext {
           },
         );
       }
-      parts.push({ text: item.modelText });
+      parts.push({ text: notificationForModel(item) });
       await this.#emitBackgroundNotificationDisplay(item);
     }
     if (parts.length > 0) this.#activeWorkChanged();
@@ -12028,7 +12094,9 @@ export class Session implements SessionContext {
             }
             this.pendingExternalAgentContext.delete(`send:${item.taskId}`);
           }
-          const notificationParts: Part[] = [{ text: modelText }];
+          const notificationParts: Part[] = [
+            { text: notificationForModel(item, modelText) },
+          ];
           if (droppedSummary) {
             notificationParts.unshift({ text: droppedSummary.modelText });
           }
@@ -12658,6 +12726,7 @@ export class Session implements SessionContext {
     const previousModelKey = this.config.getModelPreferenceKey?.({
       includeInactive: true,
     });
+    const previousReasoningEffort = this.effortPersistence.effectiveEffort;
     const selectedAuthType = parsed.authType ?? previousAuthType;
 
     if (!selectedAuthType) {
@@ -12810,17 +12879,21 @@ export class Session implements SessionContext {
         previousBaseUrl !== this.config.getCurrentModelRegistryBaseUrl?.(),
     );
     const reasoningEffort = this.effortPersistence.recorded;
-    void recordDaemonSessionModel(this.config, {
-      ...(reasoningEffort ? { reasoningEffort } : {}),
-      modelId: isRuntime
-        ? (resolvedRoute?.modelId ?? parsed.modelId)
-        : effectiveModelId,
-      authType: effectiveAuthType,
-      ...(resolvedRoute && !isRuntime && resolvedRoute.baseUrl !== undefined
-        ? { baseUrl: resolvedRoute.baseUrl ?? '' }
-        : {}),
-      ...(isRuntime ? { isRuntime: true } : {}),
-    });
+    void recordDaemonSessionModel(
+      this.config,
+      buildSessionModelSwitchPayload({
+        reasoningEffort,
+        modelId: isRuntime
+          ? (resolvedRoute?.modelId ?? parsed.modelId)
+          : effectiveModelId,
+        authType: effectiveAuthType,
+        baseUrl: isRuntime ? undefined : resolvedRoute?.baseUrl,
+        isRuntime,
+        previousModelId,
+        previousReasoningEffort,
+        nextReasoningEffort: this.effortPersistence.effectiveEffort,
+      }),
+    );
     const activeRuntimeSnapshot = this.config.getActiveRuntimeModelSnapshot?.();
     const currentAcpModelId = getCurrentAcpModelId(
       buildAcpModelOptions(this.config.getAllConfiguredModels()),
@@ -12986,8 +13059,12 @@ export class Session implements SessionContext {
 
   async setSessionReasoningSelection(
     selection: ReasoningSelection | undefined,
+    transition?: {
+      previousReasoningEffort?: ReasoningSelection;
+      nextReasoningEffort?: ReasoningSelection;
+    },
   ): Promise<void> {
-    await this.effortPersistence.setSelection(selection);
+    await this.effortPersistence.setSelection(selection, transition);
   }
 
   getSessionReasoningSelection(): ReasoningSelection | undefined {
@@ -16420,6 +16497,7 @@ export class Session implements SessionContext {
               let output: RequestPermissionResponse & {
                 answers?: Record<string, string>;
                 expectedPlanExecutionMode?: string;
+                planExecutionMode?: string;
               };
               let outcome: ToolConfirmationOutcome;
               let answers: Record<string, string> | undefined;
@@ -16441,6 +16519,7 @@ export class Session implements SessionContext {
                   )) as RequestPermissionResponse & {
                     answers?: Record<string, string>;
                     expectedPlanExecutionMode?: string;
+                    planExecutionMode?: string;
                   });
                 const permissionRequestCancellation =
                   cancelBeforeExecutionIfAborted(toolName);
@@ -16531,6 +16610,11 @@ export class Session implements SessionContext {
                   ? {
                       expectedPlanExecutionMode:
                         output.expectedPlanExecutionMode,
+                    }
+                  : {}),
+                ...(output.planExecutionMode !== undefined
+                  ? {
+                      requestedPlanExecutionMode: output.planExecutionMode,
                     }
                   : {}),
               };
