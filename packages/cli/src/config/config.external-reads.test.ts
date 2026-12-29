@@ -51,6 +51,22 @@ describe('loadCliConfig AUTO external read approval policy', () => {
       true,
       new Set(),
     );
+    const userAndWorkspaceLoaded = new LoadedSettings(
+      { path: '/sys', settings: {}, originalSettings: {} },
+      { path: '/sys-defaults', settings: {}, originalSettings: {} },
+      {
+        path: '/user',
+        settings: { tools: { approvalMode: ApprovalMode.AUTO } },
+        originalSettings: { tools: { approvalMode: ApprovalMode.AUTO } },
+      },
+      {
+        path: '/ws',
+        settings: { tools: { approvalMode: ApprovalMode.AUTO } },
+        originalSettings: { tools: { approvalMode: ApprovalMode.AUTO } },
+      },
+      true,
+      new Set(),
+    );
 
     process.argv = ['node', 'script.js', '-p', 'read'];
     const argv = await parseArguments();
@@ -66,7 +82,16 @@ describe('loadCliConfig AUTO external read approval policy', () => {
       undefined,
       [],
     );
+    const userAndWorkspaceConfig = await loadCliConfig(
+      userAndWorkspaceLoaded.merged,
+      argv,
+      undefined,
+      [],
+    );
     expect(workspaceConfig.requireExternalReadApprovalInAuto).toBe(true);
     expect(userConfig.requireExternalReadApprovalInAuto).toBe(false);
+    expect(userAndWorkspaceConfig.requireExternalReadApprovalInAuto).toBe(
+      false,
+    );
   });
 });

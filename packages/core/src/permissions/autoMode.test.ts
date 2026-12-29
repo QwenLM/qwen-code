@@ -595,6 +595,12 @@ describe('evaluateAutoMode', () => {
         { via: 'fallback', reason: 'external_read' },
       );
     }
+    expect(
+      await evaluate(
+        { toolName: ToolNames.GLOB },
+        { toolParams: { pattern: '../.ssh/*' } },
+      ),
+    ).toEqual({ via: 'fallback', reason: 'external_read' });
     // The same root keeps an ordinary search on the fast path, and so does an
     // absolute pattern that stays inside the workspace.
     expect(
@@ -649,6 +655,23 @@ describe('evaluateAutoMode', () => {
         path.join(os.homedir(), '.qwen/settings.json'),
       ),
       onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.qwen/.env')),
+      onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.env.production')),
+      onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.pgpass')),
+      onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.my.cnf')),
+      onFile(
+        ToolNames.READ_FILE,
+        path.join(os.homedir(), '.cargo/credentials.toml'),
+      ),
+      onFile(
+        ToolNames.READ_FILE,
+        path.join(os.homedir(), '.terraform.d/credentials.tfrc.json'),
+      ),
+      onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.m2/settings.xml')),
+      onFile(
+        ToolNames.READ_FILE,
+        path.join(os.homedir(), '.aliyun/config.json'),
+      ),
+      onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.python_history')),
       onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.zsh_history')),
       onFile(
         ToolNames.READ_FILE,
@@ -660,14 +683,29 @@ describe('evaluateAutoMode', () => {
       ),
       onFile(
         ToolNames.READ_FILE,
+        path.join(os.homedir(), '.config/github-copilot/hosts.json'),
+      ),
+      onFile(
+        ToolNames.READ_FILE,
+        path.join(os.homedir(), '.local/share/keyrings/login.keyring'),
+      ),
+      onFile(
+        ToolNames.READ_FILE,
         path.join(os.homedir(), '.claude/.credentials.json'),
       ),
       onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.codex/auth.json')),
+      ...(process.platform === 'win32'
+        ? []
+        : [
+            onFile(ToolNames.READ_FILE, '/run/secrets/db_password'),
+            onFile(ToolNames.GREP, '/run'),
+          ]),
       onFile(ToolNames.ZOOM_IMAGE, path.join(os.homedir(), '.ssh/image.png')),
       onFile(ToolNames.GREP, path.join(os.homedir(), '.aws')),
       onFile(ToolNames.GREP, os.homedir()),
       onFile(ToolNames.GREP, path.join(os.homedir(), '.config')),
       onFile(ToolNames.GREP, path.join(os.homedir(), '.config/gh')),
+      onFile(ToolNames.GREP, path.join(os.homedir(), '.cargo')),
       onFile(ToolNames.GREP, path.join(os.homedir(), '.docker')),
       onFile(ToolNames.GLOB, path.join(os.homedir(), '.ssh')),
       onFile(ToolNames.LS, path.parse(os.homedir()).root),

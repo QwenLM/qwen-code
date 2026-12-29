@@ -742,9 +742,20 @@ const workspaceOnlyApprovalModeTools = new WeakSet<
   NonNullable<Settings['tools']>
 >();
 
+function normalizeApprovalModeForComparison(
+  value: unknown,
+): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const normalized = value.trim().toLowerCase();
+  return normalized === 'auto_edit' || normalized === 'autoedit'
+    ? 'auto-edit'
+    : normalized;
+}
+
 /**
- * True when `tools.approvalMode` in a merged Settings object was supplied by
- * Workspace scope and not overridden by System scope.
+ * True when `tools.approvalMode` in a merged Settings object came from
+ * Workspace scope rather than matching an operator scope (System, User, or
+ * SystemDefaults).
  */
 export function isWorkspaceOnlyApprovalMode(settings: Settings): boolean {
   return (
@@ -907,11 +918,17 @@ function mergeSettings(
       catalogRefresh: operatorCatalogRefresh,
     } as Settings['model'];
   }
+  const operatorApprovalMode =
+    system.tools?.approvalMode ??
+    user.tools?.approvalMode ??
+    systemDefaults.tools?.approvalMode;
   if (
     system.tools?.approvalMode === undefined &&
     safeWorkspace.tools?.approvalMode !== undefined &&
     merged.tools &&
-    typeof merged.tools === 'object'
+    typeof merged.tools === 'object' &&
+    normalizeApprovalModeForComparison(operatorApprovalMode) !==
+      normalizeApprovalModeForComparison(merged.tools.approvalMode)
   ) {
     workspaceOnlyApprovalModeTools.add(merged.tools);
   }

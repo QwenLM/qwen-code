@@ -1618,20 +1618,29 @@ function isReadOperation(op: ShellOperation): boolean {
 const PROTECTED_EXTERNAL_READ_HOME_DIRS = [
   '.config/gh',
   '.config/gcloud',
+  '.config/github-copilot',
   '.docker',
   '.claude',
   '.codex',
+  '.local/share/keyrings',
   'library/keychains',
 ];
 
 const PROTECTED_EXTERNAL_READ_HOME_FILES = [
   '.config/git/credentials',
   '.env',
-  '.env.local',
+  '.pgpass',
+  '.my.cnf',
+  '.cargo/credentials',
+  '.cargo/credentials.toml',
+  '.terraform.d/credentials.tfrc.json',
+  '.m2/settings.xml',
+  '.aliyun/config.json',
   '.bash_history',
   '.zsh_history',
   '.sh_history',
   '.fish_history',
+  '.python_history',
   '.local/share/fish/fish_history',
   '.claude.json',
 ];
@@ -1652,7 +1661,7 @@ export function isProtectedExternalRead(
         targetLower === '/etc/gshadow' ||
         targetLower === '/etc/master.passwd' ||
         /^(?:[a-z]:)?\/$/i.test(target) ||
-        /^\/(?:proc|sys|dev)(?:\/|$)/.test(target) ||
+        /^\/(?:proc|sys|dev|run\/secrets)(?:\/|$)/.test(targetLower) ||
         homes.some((home) => isSameOrAncestor(target, home)) ||
         qwenRoots.some((root) => isSameOrAncestor(root, target)) ||
         homes.some((home) => {
@@ -1660,16 +1669,19 @@ export function isProtectedExternalRead(
           if (!targetLower.startsWith(prefix)) return false;
           const rel = targetLower.slice(prefix.length);
           return (
+            rel.startsWith('.env.') ||
             PROTECTED_EXTERNAL_READ_HOME_DIRS.some(
               (dir) => rel === dir || rel.startsWith(`${dir}/`),
-            ) || PROTECTED_EXTERNAL_READ_HOME_FILES.includes(rel)
+            ) ||
+            PROTECTED_EXTERNAL_READ_HOME_FILES.includes(rel)
           );
         })
       )
         return true;
       if (!recursive) return false;
       return (
-        target === '/etc' ||
+        targetLower === '/etc' ||
+        targetLower === '/run' ||
         qwenRoots.some((root) => isSameOrAncestor(target, root)) ||
         homes.some((home) => {
           const homeLower = home.toLowerCase();

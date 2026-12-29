@@ -836,11 +836,12 @@ export async function evaluateAutoMode(
     // The fast path below only sees the search root, but a glob pattern can
     // reach past it, so an escaping pattern needs review like an external read.
     const globPattern = input.toolParams['pattern'];
+    const globRoot =
+      readFilePath ?? input.config.getTargetDir?.() ?? input.config.getCwd();
     if (
       input.ctx.toolName === ToolNames.GLOB &&
-      readFilePath &&
       typeof globPattern === 'string' &&
-      globPatternLeavesRoot(globPattern, readFilePath)
+      (!globRoot || globPatternLeavesRoot(globPattern, globRoot))
     ) {
       return { via: 'fallback', reason: 'external_read' };
     }

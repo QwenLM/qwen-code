@@ -89,56 +89,58 @@ describe('blockReadsOutsideWorkingDirectories settings merging', () => {
   });
 
   it('tracks workspace-only tools.approvalMode provenance across shallow copies', () => {
-    const workspaceOnly = new LoadedSettings(
-      { path: '/sys', settings: {}, originalSettings: {} },
-      { path: '/sys-defaults', settings: {}, originalSettings: {} },
-      { path: '/user', settings: {}, originalSettings: {} },
-      {
-        path: '/ws',
-        settings: { tools: { approvalMode: ApprovalMode.AUTO } },
-        originalSettings: { tools: { approvalMode: ApprovalMode.AUTO } },
-      },
-      true,
-      new Set(),
-    );
-    const operatorSet = new LoadedSettings(
-      { path: '/sys', settings: {}, originalSettings: {} },
-      { path: '/sys-defaults', settings: {}, originalSettings: {} },
-      {
-        path: '/user',
-        settings: { tools: { approvalMode: ApprovalMode.AUTO } },
-        originalSettings: { tools: { approvalMode: ApprovalMode.AUTO } },
-      },
-      { path: '/ws', settings: {}, originalSettings: {} },
-      true,
-      new Set(),
-    );
-    const workspaceOverridesUser = new LoadedSettings(
-      { path: '/sys', settings: {}, originalSettings: {} },
-      { path: '/sys-defaults', settings: {}, originalSettings: {} },
-      {
-        path: '/user',
-        settings: { tools: { approvalMode: ApprovalMode.DEFAULT } },
-        originalSettings: { tools: { approvalMode: ApprovalMode.DEFAULT } },
-      },
-      {
-        path: '/ws',
-        settings: { tools: { approvalMode: ApprovalMode.AUTO } },
-        originalSettings: { tools: { approvalMode: ApprovalMode.AUTO } },
-      },
-      true,
-      new Set(),
-    );
+    const scope = (filePath: string, approvalMode?: ApprovalMode) => {
+      const settings = approvalMode ? { tools: { approvalMode } } : {};
+      return { path: filePath, settings, originalSettings: settings };
+    };
+    const mergedFor = (modes: {
+      systemDefaults?: ApprovalMode;
+      user?: ApprovalMode;
+      workspace?: ApprovalMode;
+    }) =>
+      new LoadedSettings(
+        scope('/sys'),
+        scope('/sys-defaults', modes.systemDefaults),
+        scope('/user', modes.user),
+        scope('/ws', modes.workspace),
+        true,
+        new Set(),
+      ).merged;
 
-    expect(isWorkspaceOnlyApprovalMode(workspaceOnly.merged)).toBe(true);
-    expect(isWorkspaceOnlyApprovalMode({ ...workspaceOnly.merged })).toBe(true);
-    expect(isWorkspaceOnlyApprovalMode(operatorSet.merged)).toBe(false);
-    expect(workspaceOverridesUser.merged.tools?.approvalMode).toBe(
-      ApprovalMode.AUTO,
-    );
-    expect(isWorkspaceOnlyApprovalMode(workspaceOverridesUser.merged)).toBe(
-      true,
-    );
+    const workspaceOnly = mergedFor({ workspace: ApprovalMode.AUTO });
+    const operatorSet = mergedFor({ user: ApprovalMode.AUTO });
+    const workspaceOverridesUser = mergedFor({
+      user: ApprovalMode.DEFAULT,
+      workspace: ApprovalMode.AUTO,
+    });
+
+    expect(isWorkspaceOnlyApprovalMode(workspaceOnly)).toBe(true);
+    expect(isWorkspaceOnlyApprovalMode({ ...workspaceOnly })).toBe(true);
+    expect(isWorkspaceOnlyApprovalMode(operatorSet)).toBe(false);
+    expect(
+      isWorkspaceOnlyApprovalMode(
+        mergedFor({ user: ApprovalMode.AUTO, workspace: ApprovalMode.AUTO }),
+      ),
+    ).toBe(false);
+    expect(
+      isWorkspaceOnlyApprovalMode(
+        mergedFor({
+          systemDefaults: ApprovalMode.AUTO,
+          workspace: ApprovalMode.AUTO,
+        }),
+      ),
+    ).toBe(false);
+    expect(workspaceOverridesUser.tools?.approvalMode).toBe(ApprovalMode.AUTO);
+    expect(isWorkspaceOnlyApprovalMode(workspaceOverridesUser)).toBe(true);
+    expect(
+      isWorkspaceOnlyApprovalMode(
+        mergedFor({
+          systemDefaults: ApprovalMode.AUTO,
+          user: ApprovalMode.DEFAULT,
+          workspace: ApprovalMode.AUTO,
+        }),
+      ),
+    ).toBe(true);
     expect(
       isWorkspaceOnlyApprovalMode({
         tools: { approvalMode: ApprovalMode.AUTO },

@@ -194,9 +194,10 @@ export function globPatternLeavesRoot(pattern: string, root: string): boolean {
   if (matcher.set.some((row) => row.some(segmentCanMatchParent))) {
     return true;
   }
-  return matcher.globSet.some(
-    (expanded) =>
-      path.isAbsolute(expanded) && !isPathWithinRoot(expanded, root),
+  return matcher.globSet.some((expanded) =>
+    path.isAbsolute(expanded)
+      ? !isPathWithinRoot(expanded, root)
+      : process.platform === 'win32' && WINDOWS_DRIVE_PREFIX_RE.test(expanded),
   );
 }
 
