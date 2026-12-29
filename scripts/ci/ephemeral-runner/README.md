@@ -415,8 +415,7 @@ is advisory: CPU, memory and free space on the local `stateDir` filesystem,
 not remote Docker capacity. Docker root free bytes and free inodes are separate.
 Fleet checks `minDiskBytes` and optional positive `minFreeInodes` there before
 provisioning and on reports. Missing required readings or insufficient space
-block starts; once Docker root is readable, low or missing host reserve drains
-the pool until recovery. Cleanup continues while blocked.
+block starts and drain the pool until recovery. Cleanup continues while blocked.
 
 Optional local policy example: `"storage": {"mode":"soft","bytes":32212254720,"inodes":500000}`.
 Omit `storage` for observation only. Limits are positive integers per writable

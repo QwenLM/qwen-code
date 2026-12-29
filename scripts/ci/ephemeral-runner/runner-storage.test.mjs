@@ -79,6 +79,35 @@ test('refuses invalid local policies and unknown or unsupported hard capability 
   assert.ok(!f.calls.some((c) => c.program === 'gh'));
 });
 
+test('an unreadable docker info probe drains observe mode but not hard slots', async (t) => {
+  const observe = await fixture(t, null);
+  const observeManager = createManager(observe.config, {
+    ...observe.deps,
+    async command(program, args, options) {
+      if (args[0] === 'info' && args[2]?.includes('DriverStatus'))
+        throw new Error('daemon busy');
+      return observe.deps.command(program, args, options);
+    },
+  });
+  const observeReport = await observeManager.storageReport();
+  assert.equal(observeReport.risk, 'reserve');
+  assert.equal(observe.deps.storage.blocked, undefined);
+
+  const hard = await fixture(t, 'hard');
+  hard.config.minDiskBytes = 1_000_000;
+  const hardManager = createManager(hard.config, {
+    ...hard.deps,
+    async command(program, args, options) {
+      if (args[0] === 'info' && args[2]?.includes('DriverStatus'))
+        throw new Error('daemon busy');
+      return hard.deps.command(program, args, options);
+    },
+  });
+  const hardReport = await hardManager.storageReport();
+  assert.equal(hardReport.risk, 'quota');
+  assert.equal(hard.deps.storage.blocked, undefined);
+});
+
 test('known Docker reserve shortfall outranks an unavailable hard capability', async (t) => {
   const f = await fixture(t, 'hard');
   f.config.minDiskBytes = 1_000_000;

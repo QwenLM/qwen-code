@@ -435,11 +435,13 @@ export function createManager(config, dependencies = {}) {
         .trim()
         .split('\n')
         .map((line) => JSON.parse(line));
-      infoOk = true;
       driver = name(engine);
       filesystem = name(
-        status?.find((pair) => pair[0] === 'Backing Filesystem')?.[1],
+        status?.find(
+          (pair) => Array.isArray(pair) && pair[0] === 'Backing Filesystem',
+        )?.[1],
       );
+      infoOk = true;
       if (isAbsolute(root)) {
         const controller = new AbortController();
         const disk = await Promise.race([
