@@ -196,7 +196,11 @@ function PreviewBody({
   const body = useRef<HTMLDivElement>(null);
   const { t } = useI18n();
   const [data, setData] = useState<PreviewState>();
-  const [receivedWall, setReceivedWall] = useState<number>();
+  const [ageSample, setAgeSample] = useState<{
+    baseMs: number;
+    atPerf: number;
+    nowPerf: number;
+  }>();
   const [error, setError] = useState<
     | 'managed.prPreviewExpired'
     | 'managed.prPreviewError'
@@ -223,6 +227,14 @@ function PreviewBody({
       hadCacheCapability.current = true;
     }
   }, [summaryCacheEnabled]);
+  useEffect(() => {
+    if (hidden || data?.fromCache !== true) return;
+    const timer = setInterval(() => {
+      const nowPerf = performance.now();
+      setAgeSample((old) => (old ? { ...old, nowPerf } : old));
+    }, 1_000);
+    return () => clearInterval(timer);
+  }, [hidden, data?.fromCache]);
   useLayoutEffect(() => {
     if (hidden || !restoreFocus.current) return;
     const key = restoreFocus.current;
@@ -272,7 +284,7 @@ function PreviewBody({
       abort.abort();
       clearTimeout(timer);
       setData(undefined);
-      setReceivedWall(undefined);
+      setAgeSample(undefined);
       setError(expired ? 'managed.prPreviewExpired' : message);
       setLoading(undefined);
       setTimes({});
@@ -301,7 +313,8 @@ function PreviewBody({
       }
       checkTime();
       if (!document.hidden && !abort.signal.aborted) {
-        setReceivedWall(Date.now());
+        const nowPerf = performance.now();
+        setAgeSample((old) => (old ? { ...old, nowPerf } : old));
       }
       setHidden(document.hidden);
     };
@@ -337,6 +350,7 @@ function PreviewBody({
         );
     };
     setData(undefined);
+    setAgeSample(undefined);
     setError(undefined);
     setLoading(undefined);
     setRetry([]);
@@ -350,7 +364,16 @@ function PreviewBody({
         if (!checkTime()) return;
         if (!validRows(page, negotiated)) throw new Error('Invalid PR preview');
         if (!remaining(page.remainingMs, 0)) return;
-        setReceivedWall(Date.now());
+        const atPerf = performance.now();
+        setAgeSample(
+          page.fromCache === true
+            ? {
+                baseMs: Math.max(0, 60_000 - page.remainingMs),
+                atPerf,
+                nowPerf: atPerf,
+              }
+            : undefined,
+        );
         setData({
           ...page,
           rows: [...page.rows].sort(
@@ -446,12 +469,14 @@ function PreviewBody({
     data.fromCache === true
       ? Math.max(
           0,
-          Math.floor(((receivedWall ?? Date.now()) - data.observedAt) / 1000),
+          Math.floor(
+            ((ageSample?.baseMs ?? 60_000 - data.remainingMs) +
+              (ageSample
+                ? Math.max(0, ageSample.nowPerf - ageSample.atPerf)
+                : 0)) /
+              1000,
+          ),
         )
-      : undefined;
-  const cachedAtLabel =
-    data.fromCache === true && data.cachedAt !== undefined
-      ? `${t('managed.prPreviewCachedAt')} ${new Date(data.cachedAt).toLocaleTimeString()}`
       : undefined;
   return (
     <div ref={body} className="min-h-0 overflow-y-auto px-4 pb-4 text-sm">
@@ -476,26 +501,32 @@ function PreviewBody({
               role="note"
               data-preview-cache="hit"
               className="inline-flex items-center rounded border border-border bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
-              title={cachedAtLabel}
-              aria-label={
-                cachedAtLabel
-                  ? `${t('managed.prPreviewCachedBadge')}, ${cachedAtLabel}`
-                  : undefined
-              }
             >
               {t('managed.prPreviewCachedBadge')}
             </span>
             <span
               data-preview-observed="cached"
-              className="text-xs text-muted-foreground"
+              className="text-xs text-muted-foreground tabular-nums"
             >
               {t('managed.prPreviewCachedObserved', {
                 seconds: cachedAgeSeconds ?? 0,
               })}{' '}
+              · {t('managed.prPreviewObservedAt')}{' '}
               <time dateTime={new Date(data.observedAt).toISOString()}>
-                ({new Date(data.observedAt).toLocaleTimeString()})
+                {new Date(data.observedAt).toLocaleTimeString()}
               </time>
             </span>
+            {data.cachedAt !== undefined && (
+              <span
+                data-preview-cached-at="true"
+                className="text-xs text-muted-foreground tabular-nums"
+              >
+                {t('managed.prPreviewCachedAt')}{' '}
+                <time dateTime={new Date(data.cachedAt).toISOString()}>
+                  {new Date(data.cachedAt).toLocaleTimeString()}
+                </time>
+              </span>
+            )}
           </>
         ) : (
           <time

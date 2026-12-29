@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrPreviewCache.Loo
 import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrPreviewCache.ObservedRepo;
 import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrPreviewCache.SummaryEntry;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore;
+import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore.WorkspaceToken;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 
 import java.util.ArrayList;
@@ -27,9 +28,11 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 public final class ManagedGitHubPrPreview {
     private static final Set<String> LEGACY_SUMMARY_KEYS = Set.of(
@@ -87,6 +90,7 @@ public final class ManagedGitHubPrPreview {
     private final Map<String, Handle> handles = new HashMap<>();
     private final Map<Long, Owner> pending = new HashMap<>();
     private long sequence;
+    private final AtomicLong credentialObservationSequence = new AtomicLong();
     private final boolean enabled;
     private final boolean previewCacheActive;
     private final WorkspaceGitHubExecutor executor;
@@ -204,6 +208,15 @@ public final class ManagedGitHubPrPreview {
         Handle handle;
         long generation;
         EpochTicket ticket = null;
+        WorkspaceToken initialToken;
+        try {
+            initialToken = !detail && previewCacheActive
+                    ? credentials.workspaceToken(tenant, workspace) : null;
+        } catch (ManagedAgentException error) {
+            throw error;
+        } catch (RuntimeException error) {
+            throw unavailable();
+        }
         boolean tryHotHit = false;
         synchronized (handles) {
             long now = clock.getAsLong();
@@ -222,6 +235,9 @@ public final class ManagedGitHubPrPreview {
             }
             if (previewCacheActive) {
                 ticket = cache.captureEpoch(tenant, actor, workspace);
+                if (initialToken != null && initialToken.generation() != null) {
+                    ticket = cache.withCredentialGeneration(ticket, initialToken.generation());
+                }
                 tryHotHit = preferCache
                         && cache.hasFreshCandidate(tenant, actor, workspace, selection.cwdRelative(), now);
             }
@@ -236,12 +252,13 @@ public final class ManagedGitHubPrPreview {
         var observedScope = new AtomicReference<PreviewScope>(detail ? handle.scope() : null);
         var hitContext = new AtomicReference<HitContext>();
         var ticketRef = new AtomicReference<>(ticket);
+        var tokenTracker = new TokenTracker(tenant, workspace);
         ManagedAgentException directClientError = null;
         boolean succeeded = false;
         try {
             if (tryHotHit) {
                 Map<String, Object> hit = tryServeCachedSummary(
-                        owner, id, start, deadline, generation, ticketRef, observedScope, hitContext);
+                        owner, id, start, deadline, generation, ticketRef, observedScope, hitContext, tokenTracker);
                 if (hit != null) {
                     succeeded = true;
                     return hit;
@@ -260,7 +277,7 @@ public final class ManagedGitHubPrPreview {
                     throw negotiated ? invalidRequest() : unavailable();
                 }
                 return executor.preview(tenant, actor, owner.workspace(), detail ? handle.scope() : null,
-                        worker, () -> credentials.workspaceToken(tenant, workspace));
+                        worker, tokenTracker.supplier);
             });
             long observed = System.currentTimeMillis();
             Map<String, Object> github = result.github();
@@ -273,7 +290,7 @@ public final class ManagedGitHubPrPreview {
             Map<String, Object> response = detail
                     ? checks(handle, id, worker, result, deadline, observed, ticketRef.get())
                     : summary(owner, id, result, start, expires, deadline, observed,
-                            generation, negotiated, ticketRef.get());
+                            generation, negotiated, ticketRef, tokenTracker);
             succeeded = true;
             return response;
         } catch (ProofInvalidatedException invalidated) {
@@ -338,14 +355,14 @@ public final class ManagedGitHubPrPreview {
 
     private Map<String, Object> tryServeCachedSummary(Owner owner, String id, long start, long deadline,
             long generation, AtomicReference<EpochTicket> ticketRef, AtomicReference<PreviewScope> observedScope,
-            AtomicReference<HitContext> hitContext)
+            AtomicReference<HitContext> hitContext, TokenTracker tokenTracker)
             throws ExecutionException, InterruptedException, TimeoutException {
         String tenant = owner.tenant();
         String actor = owner.actor();
         String workspace = owner.workspace().workspaceId();
         String cwd = owner.workspace().cwdRelative();
 
-        PreviewScope beforeScope = runBounded(deadline, () -> verifyLocalScope(owner));
+        PreviewScope beforeScope = runBounded(deadline, () -> verifyLocalScope(owner, tokenTracker));
         if (beforeScope == null) {
             throw unavailable();
         }
@@ -354,7 +371,9 @@ public final class ManagedGitHubPrPreview {
                 tenant, actor, workspace, cwd, beforeScope);
         SummaryEntry entry;
         synchronized (handles) {
-            EpochTicket ticket = ticketRef.get();
+            EpochTicket ticket = cache.bindCredentialGeneration(
+                    ticketRef.get(), beforeScope.credentialGeneration(), tokenTracker.observationSeq());
+            ticketRef.set(ticket);
             if (!pending.containsKey(generation) || !cache.isEpochUnchanged(ticket)) {
                 throw unavailable();
             }
@@ -367,9 +386,6 @@ public final class ManagedGitHubPrPreview {
                     && !h.scope().credentialGeneration().equals(beforeScope.credentialGeneration());
             if ((removeOlderConflictingHandles(beforeScope, null, null, staleCred, generation) & 2) != 0) {
                 discardConflictingEarlierSummaries(owner, generation, true);
-                if (lookup.ticket() == ticket) {
-                    ticketRef.set(cache.noteCredentialRotationAndRefresh(ticket));
-                }
             }
             if (entry != null) {
                 SummaryEntry candidate = entry;
@@ -393,7 +409,7 @@ public final class ManagedGitHubPrPreview {
             cache.pruneExpired(clock.getAsLong());
             throw unavailable();
         }
-        PreviewScope afterScope = runBounded(hitDeadline, () -> verifyLocalScope(owner));
+        PreviewScope afterScope = runBounded(hitDeadline, () -> verifyLocalScope(owner, tokenTracker));
         if (!beforeScope.equals(afterScope)) {
             throw new ManagedAgentException(409, "workspace_file_scope_changed", "Workspace scope changed.");
         }
@@ -426,9 +442,7 @@ public final class ManagedGitHubPrPreview {
             if ((removedFlags & 1) != 0) {
                 discardConflictingEarlierSummaries(owner, observedGeneration, (removedFlags & 6) != 0);
             }
-            if ((removedFlags & 2) != 0) {
-                cache.noteCredentialRotation(tenant, workspace);
-            } else if ((removedFlags & 5) != 0) {
+            if ((removedFlags & 2) == 0 && (removedFlags & 5) != 0) {
                 cache.noteWorkspaceScopeChange(tenant, workspace);
             }
             if (handles.size() >= 128 || handles.putIfAbsent(id, handle) != null) {
@@ -439,7 +453,7 @@ public final class ManagedGitHubPrPreview {
         }
     }
 
-    private PreviewScope verifyLocalScope(Owner owner) {
+    private PreviewScope verifyLocalScope(Owner owner, TokenTracker tokenTracker) {
         if (Thread.currentThread().isInterrupted()) {
             throw unavailable();
         }
@@ -447,7 +461,7 @@ public final class ManagedGitHubPrPreview {
             throw invalidRequest();
         }
         return executor.verifyPreviewScope(owner.tenant(), owner.actor(), owner.workspace(),
-                () -> credentials.workspaceToken(owner.tenant(), owner.workspace().workspaceId()));
+                tokenTracker.supplier);
     }
 
     private static boolean isInvalidRequest(Throwable cause) {
@@ -483,8 +497,10 @@ public final class ManagedGitHubPrPreview {
             if (failureKind == FailureKind.TRANSIENT) {
                 return;
             }
-            boolean alreadyFenced = ticket != null
-                    ? !cache.isRotationEpochUnchanged(ticket)
+            EpochTicket boundTicket = ticket != null && observedScope != null
+                    ? cache.withCredentialGeneration(ticket, observedScope.credentialGeneration()) : ticket;
+            boolean alreadyFenced = boundTicket != null
+                    ? !cache.isRotationEpochUnchanged(boundTicket)
                     : !removedOwn;
             if (alreadyFenced) {
                 return;
@@ -701,7 +717,7 @@ public final class ManagedGitHubPrPreview {
     }
 
     private Map<String, Object> summary(Owner owner, String id, PreviewResult result, long start, long expires,
-            long deadline, long observed, long generation, boolean negotiated, EpochTicket ticket) {
+            long deadline, long observed, long generation, boolean negotiated, AtomicReference<EpochTicket> ticketRef, TokenTracker tokenTracker) {
         ValidatedSummary validated = validateSummary(result.github());
         LocalScopeKey observedLocalScope = previewCacheActive
                 ? ManagedGitHubPrPreviewCache.localScopeKey(
@@ -717,12 +733,15 @@ public final class ManagedGitHubPrPreview {
         var handle = new Handle(owner, result.scope(), validated.repositoryId(), validated.repositoryName(),
                 validated.heads(), expires, generation);
         synchronized (handles) {
+            EpochTicket boundTicket = cache.bindCredentialGeneration(
+                    ticketRef.get(), result.scope().credentialGeneration(), tokenTracker.observationSeq());
+            ticketRef.set(boundTicket);
             long now = clock.getAsLong();
             long remaining = remaining(expires, deadline, now);
             if (pending.remove(generation) == null) {
                 throw unavailable();
             }
-            if (ticket != null && !cache.isEpochUnchanged(ticket)) {
+            if (boundTicket != null && !cache.isEpochUnchanged(boundTicket)) {
                 throw unavailable();
             }
             handles.values().removeIf(h -> h.expires() - now <= 0);
@@ -744,28 +763,20 @@ public final class ManagedGitHubPrPreview {
                     cache.evictConflictingOlderEntries(observedLocalScope,
                             validated.repositoryId(), validated.repositoryName(), generation, now);
                 }
-                if (previewCacheActive) {
-                    if ((removedFlags & 2) != 0) {
-                        cache.noteCredentialRotation(owner.tenant(), owner.workspace().workspaceId());
-                    } else if ((removedFlags & 5) != 0) {
-                        cache.noteWorkspaceScopeChange(owner.tenant(), owner.workspace().workspaceId());
-                    }
+                if (previewCacheActive && (removedFlags & 2) == 0 && (removedFlags & 5) != 0) {
+                    cache.noteWorkspaceScopeChange(owner.tenant(), owner.workspace().workspaceId());
                 }
                 throw unavailable();
             }
             handles.put(id, handle);
             if (candidate != null) {
-                cache.put(candidate, ticket, now);
+                cache.put(candidate, boundTicket, now);
             } else if (observedLocalScope != null) {
                 cache.evictConflictingOlderEntries(observedLocalScope,
                         validated.repositoryId(), validated.repositoryName(), generation, now);
             }
-            if (previewCacheActive) {
-                if ((removedFlags & 2) != 0) {
-                    cache.noteCredentialRotation(owner.tenant(), owner.workspace().workspaceId());
-                } else if ((removedFlags & 5) != 0) {
-                    cache.noteWorkspaceScopeChange(owner.tenant(), owner.workspace().workspaceId());
-                }
+            if (previewCacheActive && (removedFlags & 2) == 0 && (removedFlags & 5) != 0) {
+                cache.noteWorkspaceScopeChange(owner.tenant(), owner.workspace().workspaceId());
             }
             return buildSummaryResponse(id, remaining, observed, validated.hasMore(), validated.rows(),
                     negotiated, false, 0L);
@@ -805,7 +816,9 @@ public final class ManagedGitHubPrPreview {
             if (!handle.scope().equals(result.scope())) {
                 throw new ManagedAgentException(409, "workspace_file_scope_changed", "Workspace scope changed.");
             }
-            if (handles.get(id) != handle || (ticket != null && !cache.isRotationEpochUnchanged(ticket))) {
+            EpochTicket boundTicket = cache.withCredentialGeneration(
+                    ticket, handle.scope().credentialGeneration());
+            if (handles.get(id) != handle || (boundTicket != null && !cache.isRotationEpochUnchanged(boundTicket))) {
                 throw unavailable();
             }
             long remaining = remaining(handle.expires(), deadline, clock.getAsLong());
@@ -842,5 +855,27 @@ public final class ManagedGitHubPrPreview {
 
     private static ManagedAgentException unavailable() {
         return new ManagedAgentException(409, "github_preview_unavailable", "GitHub preview is unavailable.");
+    }
+
+    private final class TokenTracker {
+        private final String tenant;
+        private final String workspaceId;
+        final AtomicLong lastReadSeq = new AtomicLong(-1L);
+        final Supplier<WorkspaceToken> supplier;
+
+        TokenTracker(String tenant, String workspaceId) {
+            this.tenant = tenant;
+            this.workspaceId = workspaceId;
+            this.supplier = () -> {
+                WorkspaceToken token = credentials.workspaceToken(this.tenant, this.workspaceId);
+                lastReadSeq.set(credentialObservationSequence.incrementAndGet());
+                return token;
+            };
+        }
+
+        long observationSeq() {
+            long seq = lastReadSeq.get();
+            return seq >= 0 ? seq : credentialObservationSequence.incrementAndGet();
+        }
     }
 }

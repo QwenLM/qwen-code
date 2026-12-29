@@ -122,6 +122,33 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
         service.revoke("t", "a", "ws");
         assertThat(service.cacheSize()).isZero();
         assertThat(service.epochBucketCount()).isZero();
+
+        String codePointOversized = "x".repeat(129);
+        String lengthOversized = "y".repeat(257);
+        var cache = new ManagedGitHubPrPreviewCache();
+        var preview = new ManagedGitHubPrPreview(true, true, executor, credentials, clock::get, cache);
+        var scope = currentScope.get();
+        for (String wsId : List.of(codePointOversized, lengthOversized, "ws-normal")) {
+            var localScope = ManagedGitHubPrPreviewCache.localScopeKey("t", "a", wsId, ".", scope);
+            var entry = ManagedGitHubPrPreviewCache.createEntry(localScope, scope, "repo-1", "owner/repo",
+                    List.of(), Map.of(), false, 0L, TimeUnit.SECONDS.toNanos(60), 1L, 1L, 1L);
+            var t = cache.captureEpoch("t", "a", wsId);
+            assertThat(cache.put(entry, t, 0L)).isTrue();
+            cache.releaseTicket(t);
+        }
+        var holder = cache.captureEpoch("t", "a", codePointOversized);
+        assertThat(preview.cacheSize()).isEqualTo(3);
+
+        preview.revoke("t", "a", codePointOversized);
+        preview.revoke("t", "a", lengthOversized);
+        assertThat(preview.cacheSize()).isEqualTo(3);
+        assertThat(cache.isEpochUnchanged(holder)).isTrue();
+
+        preview.revoke("t", "a", "ws-normal");
+        assertThat(preview.cacheSize()).isEqualTo(2);
+        assertThat(cache.isEpochUnchanged(holder)).isTrue();
+        cache.releaseTicket(holder);
+        assertThat(preview.epochBucketCount()).isZero();
     }
 
     @Test
@@ -236,11 +263,13 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
     }
 
     @Test
-    void classifyFailureRevokesOnRuntimeBrokerUnsupportedAndTerminalWorkspaceDenialCodes() {
+    void classifyFailureRevokesOnRuntimeBrokerUnsupportedAndTerminalWorkspaceDenialCodes() throws Exception {
         List<RuntimeException> terminalFailures = List.of(
+                new ManagedAgentException(404, "workspace_not_found", "Not found"),
+                new ManagedAgentException(403, "workspace_forbidden", "Forbidden workspace"),
                 LocalWorkspaceFiles.unsupported(),
-                new ManagedAgentException(409, "workspace_unavailable", "Unavailable"),
                 new ManagedAgentException(409, "workspace_files_disabled", "Disabled"),
+                new ManagedAgentException(409, "workspace_unavailable", "Unavailable"),
                 new ManagedAgentException(403, "runtime_node_forbidden", "Forbidden"),
                 new ManagedAgentException(409, "workspace_shared_directory", "Shared"),
                 new ManagedAgentException(403, "actor_scope_mismatch", "Mismatch"),
@@ -249,22 +278,61 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
         for (int i = 0; i < terminalFailures.size(); i++) {
             String wsId = "ws-" + i;
             var localService = new ManagedGitHubPrPreview(true, true, true, executor, credentials, clock::get);
-            doAnswer(call -> summaryResult(currentScope.get(), "repo-1", "owner/repo", "PUBLIC", "Ok"))
-                    .when(executor).preview(any(), any(), any(), any(), any(), any());
-            localService.read("t", "actorA", negotiated(wsId, ".", "tab", "prefer"), false);
+            doAnswer(call -> {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> req = call.getArgument(4);
+                if ("previewChecks".equals(req.get("operation"))) {
+                    return checksResult(currentScope.get(), "repo-1", "owner/repo", "PUBLIC");
+                }
+                return summaryResult(currentScope.get(), "repo-1", "owner/repo", "PUBLIC", "Ok");
+            }).when(executor).preview(any(), any(), any(), any(), any(), any());
+            var openA = localService.read("t", "actorA", negotiated(wsId, ".", "tab", "prefer"), false);
             localService.read("t", "actorB", negotiated(wsId, ".", "tab", "prefer"), false);
             assertThat(localService.cacheSize()).isEqualTo(2);
+            assertThat(localService.activeHandles()).isEqualTo(2);
 
             RuntimeException failure = terminalFailures.get(i);
+            var earlierEntered = new CountDownLatch(1);
+            var releaseEarlier = new CountDownLatch(1);
             doAnswer(call -> {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> req = call.getArgument(4);
+                if ("previewChecks".equals(req.get("operation"))) {
+                    return checksResult(currentScope.get(), "repo-1", "owner/repo", "PUBLIC");
+                }
+                if ("earlier".equals(((WorkspaceSelection) call.getArgument(2)).cwdRelative())) {
+                    earlierEntered.countDown();
+                    assertThat(releaseEarlier.await(5, TimeUnit.SECONDS)).isTrue();
+                    return summaryResult(currentScope.get(), "repo-1", "owner/repo", "PUBLIC", "Earlier");
+                }
                 throw failure;
             }).when(executor).preview(any(), any(), any(), any(), any(), any());
-            assertThatThrownBy(() -> localService.read("t", "actorA",
-                    negotiated(wsId, ".", "tab", "refresh"), false))
-                    .isInstanceOf(ManagedAgentException.class);
+
+            try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+                Future<?> earlierActorA = pool.submit(() -> localService.read("t", "actorA",
+                        negotiated(wsId, "earlier", "tab-earlier", "refresh"), false));
+                try {
+                    assertThat(earlierEntered.await(5, TimeUnit.SECONDS)).isTrue();
+                    assertThatThrownBy(() -> localService.read("t", "actorA",
+                            negotiated(wsId, ".", "tab", "refresh"), false))
+                            .isInstanceOf(ManagedAgentException.class);
+                } finally {
+                    releaseEarlier.countDown();
+                }
+                assertThatThrownBy(() -> earlierActorA.get(5, TimeUnit.SECONDS))
+                        .as("pending removal for WORKSPACE_DENIED on %s", failure)
+                        .hasCauseInstanceOf(ManagedAgentException.class);
+            }
+
+            assertThat(localService.activeHandles())
+                    .as("handle removal for WORKSPACE_DENIED on %s", failure)
+                    .isEqualTo(1);
             assertThat(localService.cacheSize())
                     .as("terminal failure %s should revoke actorA only", failure.getMessage())
                     .isEqualTo(1);
+            assertThatThrownBy(() -> localService.read("t", "actorA",
+                    detail(wsId, ".", "tab", openA.get("previewId")), true))
+                    .isInstanceOf(ManagedAgentException.class);
             assertThat(localService.read("t", "actorB", negotiated(wsId, ".", "tab", "prefer"), false))
                     .containsEntry("fromCache", true);
         }
@@ -429,6 +497,23 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
         assertThat(service.read("t", "a", legacy("ws", ".", maxValidEmoji), false))
                 .containsEntry("kind", "preview");
         assertThatThrownBy(() -> service.read("t", "a", legacy("ws", ".", tooManyEmoji), false))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(400);
+                    assertThat(e.getCode()).isEqualTo("invalid_request");
+                });
+
+        String maxValidBmp = "中".repeat(256);
+        String tooManyBmp = "中".repeat(257);
+        assertThat(maxValidBmp.length()).isLessThanOrEqualTo(512);
+        assertThat(tooManyBmp.length()).isLessThanOrEqualTo(512);
+        assertThat(service.read("t", "a", legacy("ws", ".", maxValidBmp), false))
+                .containsEntry("kind", "preview");
+        assertThatThrownBy(() -> service.read("t", "a", legacy("ws", ".", tooManyBmp), false))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(400);
+                    assertThat(e.getCode()).isEqualTo("invalid_request");
+                });
+        assertThatThrownBy(() -> service.read("t", "a", legacy("ws", ".", "a".repeat(513)), false))
                 .isInstanceOfSatisfying(ManagedAgentException.class, e -> {
                     assertThat(e.getStatus()).isEqualTo(400);
                     assertThat(e.getCode()).isEqualTo("invalid_request");
@@ -822,6 +907,7 @@ class ManagedGitHubPrPreviewCacheConcurrencyTest {
             }
             assertThatThrownBy(() -> staleRev1Detail.get(5, TimeUnit.SECONDS))
                     .hasCauseInstanceOf(ManagedAgentException.class);
+            assertThat(svcRev.activeHandles()).isEqualTo(1);
             assertThat(svcRev.cacheSize()).isOne();
             assertThat(svcRev.read("t", "actorA", negotiated("ws", ".", "tab-3", "prefer"), false))
                     .containsEntry("fromCache", true);

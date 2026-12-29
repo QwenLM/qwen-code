@@ -579,18 +579,6 @@ class ManagedGitHubPrPreviewCacheEdgeCasesTest {
     void handlesOnlyCredRotationRefreshesPreferTicketAndFencesInFlightPreRotationChecks() throws Exception {
         var cred1 = new PreviewScope("rev-1", GIT_A, "cred-1");
         var cred2 = new PreviewScope("rev-1", GIT_A, "cred-2");
-        var smallCache = new ManagedGitHubPrPreview(true, true, executor, credentials, clock::get,
-                new ManagedGitHubPrPreviewCache(1, 16 * 1024 * 1024, 2 * 1024 * 1024));
-        currentScope.set(cred1);
-        doAnswer(call -> summaryResult(cred1, "repo-1", "owner/repo", "PUBLIC", "Cred1"))
-                .when(executor).preview(any(), any(), any(), any(), any(), any());
-        var hCred1 = smallCache.read("t", "actorA", negotiated("ws-rot", ".", "tab-1", "prefer"), false);
-        // Evict ws-rot's cache entry via 1-slot LRU while keeping hCred1 in handles, then cache ws-rot on sub with cred-1
-        smallCache.read("t", "actorA", negotiated("ws-other", ".", "tab-other", "prefer"), false);
-        assertThat(smallCache.cacheSize()).isOne();
-
-        // Populate ws-rot with a fresh candidate on a sibling cwd? Use a 2-slot cache where only "." has a candidate
-        // for actorB, or directly exercise noteCredentialRotationAndRefresh + checks() rotation fence:
         var svc = new ManagedGitHubPrPreview(true, true, true, executor, credentials, clock::get);
         svc.read("t", "actorA", negotiated("ws-rot", ".", "tab-1", "prefer"), false);
         var hA = svc.read("t", "actorA", negotiated("ws-rot", ".", "tab-2", "prefer"), false);
@@ -625,20 +613,77 @@ class ManagedGitHubPrPreviewCacheEdgeCasesTest {
         assertThat(svc.cacheSize()).isOne();
         assertThat(svc.epochBucketCount()).isZero();
 
-        // Direct test of noteCredentialRotationAndRefresh when cache entry is absent (handles-only rotation)
         var rawCache = new ManagedGitHubPrPreviewCache();
-        var t1 = rawCache.captureEpoch("t", "a", "ws");
-        var t2 = rawCache.captureEpoch("t", "b", "ws");
-        var refreshed = rawCache.noteCredentialRotationAndRefresh(t1);
-        assertThat(rawCache.isEpochUnchanged(refreshed)).isTrue();
-        assertThat(rawCache.isRotationEpochUnchanged(refreshed)).isTrue();
+        var tLate = rawCache.captureEpoch("t", "late", "ws");
+        var t1 = rawCache.bindCredentialGeneration(rawCache.captureEpoch("t", "a", "ws"), "cred-1", 10L);
+        var t2 = rawCache.bindCredentialGeneration(rawCache.captureEpoch("t", "b", "ws"), "cred-1", 11L);
+        assertThat(rawCache.isEpochUnchanged(t1)).isTrue();
+        assertThat(rawCache.isEpochUnchanged(t2)).isTrue();
+
+        var tPost = rawCache.captureEpoch("t", "c", "ws");
+        var refreshedPost = rawCache.bindCredentialGeneration(tPost, "cred-2", 20L);
+        assertThat(rawCache.isEpochUnchanged(refreshedPost)).isTrue();
+        assertThat(rawCache.isRotationEpochUnchanged(refreshedPost)).isTrue();
+        assertThat(rawCache.isEpochUnchanged(t1)).isFalse();
+        assertThat(rawCache.isRotationEpochUnchanged(t1)).isFalse();
         assertThat(rawCache.isEpochUnchanged(t2)).isFalse();
-        assertThat(rawCache.isRotationEpochUnchanged(t2)).isFalse();
-        // Already-fenced t2 cannot refresh itself
-        assertThat(rawCache.noteCredentialRotationAndRefresh(t2)).isSameAs(t2);
-        rawCache.releaseTicket(refreshed);
-        rawCache.releaseTicket(t2);
+
+        // Ticket whose credential was observed before the latest rotation cannot overwrite the newer stamp.
+        var boundLate = rawCache.bindCredentialGeneration(tLate, "cred-1", 15L);
+        assertThat(rawCache.isEpochUnchanged(boundLate)).isFalse();
+        assertThat(rawCache.isEpochUnchanged(refreshedPost)).isTrue();
+
+        var otherPost = rawCache.bindCredentialGeneration(
+                rawCache.captureEpoch("t", "d", "ws"), "cred-2", 30L);
+        assertThat(rawCache.isEpochUnchanged(otherPost)).isTrue();
+        var localScope2 = ManagedGitHubPrPreviewCache.localScopeKey("t", "a", "ws", ".", cred2);
+        var lookup = rawCache.lookupFresh(localScope2, 100L, refreshedPost, 0L);
+        assertThat(rawCache.isEpochUnchanged(lookup.ticket())).isTrue();
+        assertThat(lookup.ticket().credentialGeneration()).isEqualTo("cred-2");
+
+        for (var ticket : List.of(tLate, t1, t2, tPost, otherPost)) {
+            rawCache.releaseTicket(ticket);
+        }
         assertThat(rawCache.epochBucketCount()).isZero();
-        assertThat(hCred1).containsKey("previewId");
+    }
+
+    @Test
+    void findObservedRepoIsolatesGenerationScopeAndActorFallbackClauses() {
+        var cache = new ManagedGitHubPrPreviewCache();
+        var scopeB = new PreviewScope("rev-B1", GIT_A, "cred-1");
+        var localB = ManagedGitHubPrPreviewCache.localScopeKey("t", "actorB", "ws", ".", scopeB);
+        var entryB = ManagedGitHubPrPreviewCache.createEntry(localB, scopeB, "repo-1", "owner/repo",
+                List.of(), Map.of(), false, 0L, TimeUnit.SECONDS.toNanos(60), 1L, 1L, 1L);
+        var tPutB = cache.captureEpoch("t", "actorB", "ws");
+        assertThat(cache.put(entryB, tPutB, 0L)).isTrue();
+        cache.releaseTicket(tPutB);
+
+        // maxGenerationExclusive filter: entry at generation 1 is excluded when maxExclusive <= 1.
+        assertThat(cache.findObservedRepo("t", "actorA", "ws", ".", 1L, null, 0L)).isNull();
+        assertThat(cache.findObservedRepo("t", "actorA", "ws", ".", 2L, null, 0L)).isNotNull();
+
+        // observedScope filter: credential mismatch and same-actor revision mismatch are excluded.
+        var otherCred = new PreviewScope("rev-B1", GIT_A, "cred-2");
+        assertThat(cache.findObservedRepo("t", "actorB", "ws", ".", 10L, otherCred, 0L)).isNull();
+        var otherRev = new PreviewScope("rev-B2", GIT_A, "cred-1");
+        assertThat(cache.findObservedRepo("t", "actorB", "ws", ".", 10L, otherRev, 0L)).isNull();
+        assertThat(cache.findObservedRepo("t", "actorC", "ws", ".", 10L, otherRev, 0L)).isNotNull();
+
+        // Preferred actor entry wins over cross-actor fallback (entryB inserted first).
+        var scopeA = new PreviewScope("rev-A", GIT_A, "cred-1");
+        var localA = ManagedGitHubPrPreviewCache.localScopeKey("t", "actorA", "ws", ".", scopeA);
+        var entryA = ManagedGitHubPrPreviewCache.createEntry(localA, scopeA, "repo-1", "owner/repo",
+                List.of(), Map.of(), false, 0L, TimeUnit.SECONDS.toNanos(60), 1L, 1L, 2L);
+        var tPutA = cache.captureEpoch("t", "actorA", "ws");
+        assertThat(cache.put(entryA, tPutA, 0L)).isTrue();
+        cache.releaseTicket(tPutA);
+
+        var forA = cache.findObservedRepo("t", "actorA", "ws", ".", 10L, null, 0L);
+        assertThat(forA).isNotNull();
+        assertThat(forA.scopeActor()).isEqualTo("actorA");
+        assertThat(forA.scope().revision()).isEqualTo("rev-A");
+        var forC = cache.findObservedRepo("t", "actorC", "ws", ".", 10L, null, 0L);
+        assertThat(forC).isNotNull();
+        assertThat(forC.scopeActor()).isEqualTo("actorB");
     }
 }

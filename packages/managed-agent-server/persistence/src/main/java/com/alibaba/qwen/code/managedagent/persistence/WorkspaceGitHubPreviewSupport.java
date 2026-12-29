@@ -76,6 +76,9 @@ final class WorkspaceGitHubPreviewSupport {
         Map<String, Object> payload = mapper.convertValue(contents,
                 mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class));
         payload.remove("gitIdentity");
+        if (!verified.credential().equals(credentials.get())) {
+            throw new PreviewScopeChangedException(verified.scope(), false);
+        }
         return new PreviewResult(verified.scope(), payload);
     }
 

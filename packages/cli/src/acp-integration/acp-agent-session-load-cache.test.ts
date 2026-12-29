@@ -406,6 +406,7 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
       // With no workspace env pending and unchanged environment generation,
       // request settings are reused without re-reading scopes from disk.
       expect(atomicReloadSpy).toHaveBeenCalledTimes(0);
+      expect(s1.setFastModel).not.toHaveBeenCalled();
 
       // Changing workspace .env invalidates the settings snapshot so the next
       // load re-reads scopes from disk.
@@ -420,6 +421,7 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
       });
 
       expect(atomicReloadSpy).toHaveBeenCalledTimes(1);
+      expect(s2.setFastModel).toHaveBeenCalledWith('$S4_FAST_MODEL');
     } finally {
       mockConnectionState.resolve();
       await agentPromise;

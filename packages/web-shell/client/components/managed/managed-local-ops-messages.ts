@@ -68,7 +68,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managed.prPreviewEmpty': 'No matching PRs',
   'managed.prPreviewCachedBadge': 'Cached summary',
   'managed.prPreviewCachedObserved': (v) =>
-    `Summary observed ${v?.['seconds'] ?? 0}s ago (from cache)`,
+    `Cache window age ${v?.['seconds'] ?? 0}s (from cache)`,
+  'managed.prPreviewObservedAt': 'Observed at',
   'managed.prPreviewCachedAt': 'Cached at',
   'managedLocalOps.title': 'Local Managed runtime',
   'managedLocalOps.subtitle':
@@ -319,7 +320,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
   'managed.prPreviewEmpty': '一致する PR はありません',
   'managed.prPreviewCachedBadge': 'キャッシュ済み概要',
   'managed.prPreviewCachedObserved': (v) =>
-    `${v?.['seconds'] ?? 0}秒前に取得した概要（キャッシュ）`,
+    `キャッシュウィンドウの経過時間 ${v?.['seconds'] ?? 0}秒`,
+  'managed.prPreviewObservedAt': '観測時刻',
   'managed.prPreviewCachedAt': 'キャッシュ時刻',
   'managedLocalOps.title': 'ローカル Managed ランタイム',
   'managedLocalOps.subtitle':
@@ -571,7 +573,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managed.prPreviewEmpty': '无匹配的 PR',
   'managed.prPreviewCachedBadge': '缓存摘要',
   'managed.prPreviewCachedObserved': (v) =>
-    `摘要观测于 ${v?.['seconds'] ?? 0} 秒前（来自缓存）`,
+    `缓存窗口已计时 ${v?.['seconds'] ?? 0} 秒`,
+  'managed.prPreviewObservedAt': '观测时间',
   'managed.prPreviewCachedAt': '缓存时间',
   'managedLocalOps.title': '本地 Managed 运行态运维',
   'managedLocalOps.subtitle':
@@ -813,7 +816,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managed.prPreviewEmpty': '沒有符合條件的 PR',
   'managed.prPreviewCachedBadge': '快取摘要',
   'managed.prPreviewCachedObserved': (v) =>
-    `摘要觀測於 ${v?.['seconds'] ?? 0} 秒前（來自快取）`,
+    `快取視窗已計時 ${v?.['seconds'] ?? 0} 秒`,
+  'managed.prPreviewObservedAt': '觀測時間',
   'managed.prPreviewCachedAt': '快取時間',
   'managedLocalOps.title': '本機 Managed 執行態維運',
   'managedLocalOps.subtitle':
@@ -1059,7 +1063,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managed.prPreviewEmpty': 'Нет подходящих PR',
   'managed.prPreviewCachedBadge': 'Кэшированная сводка',
   'managed.prPreviewCachedObserved': (v) =>
-    `Сводка получена ${v?.['seconds'] ?? 0} с назад (из кэша)`,
+    `Возраст окна кэша: ${v?.['seconds'] ?? 0} с`,
+  'managed.prPreviewObservedAt': 'Время наблюдения',
   'managed.prPreviewCachedAt': 'Кэшировано',
   'managedLocalOps.title': 'Локальная среда Managed',
   'managedLocalOps.subtitle':
@@ -1314,7 +1319,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managed.prPreviewEmpty': 'لا توجد طلبات سحب مطابقة',
   'managed.prPreviewCachedBadge': 'ملخص مخزّن مؤقتًا',
   'managed.prPreviewCachedObserved': (v) =>
-    `تم رصد الملخص قبل ${v?.['seconds'] ?? 0} ث (من الذاكرة المؤقتة)`,
+    `مدة نافذة التخزين المؤقت: ${v?.['seconds'] ?? 0} ث`,
+  'managed.prPreviewObservedAt': 'وقت الرصد',
   'managed.prPreviewCachedAt': 'وقت التخزين المؤقت',
   'managedLocalOps.title': 'تشغيل Managed المحلي',
   'managedLocalOps.subtitle':

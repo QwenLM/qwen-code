@@ -23,7 +23,10 @@ final class ManagedGitHubPrPreviewCache {
     record BucketKey(String tenant, String actor, String workspaceId) { }
 
     record EpochTicket(WorkspaceBucket workspaceBucket, BucketKey actorBucket,
-            long rotationEpoch, long workspaceEpoch, long actorEpoch) { }
+            long rotationEpoch, long workspaceEpoch, long actorEpoch,
+            String credentialGeneration) { }
+
+    private record CredentialStamp(String credentialGeneration, long credentialRevision, long observationSeq) { }
 
     record ObservedRepo(String repositoryId, String repositoryName, PreviewScope scope, String scopeActor) { }
 
@@ -87,6 +90,7 @@ final class ManagedGitHubPrPreviewCache {
     private final LinkedHashMap<SummaryKey, SummaryEntry> entries = new LinkedHashMap<>(128, 0.75f, true);
     private final Map<LocalScopeKey, SummaryKey> byLocalScope = new HashMap<>();
     private final Map<WorkspaceBucket, Long> workspaceRotationEpochs = new HashMap<>();
+    private final Map<WorkspaceBucket, CredentialStamp> currentCredentials = new HashMap<>();
     private final Map<WorkspaceBucket, Long> workspaceEpochs = new HashMap<>();
     private final Map<BucketKey, Long> actorEpochs = new HashMap<>();
     private final Map<WorkspaceBucket, Integer> activeWorkspaceTickets = new HashMap<>();
@@ -161,53 +165,96 @@ final class ManagedGitHubPrPreviewCache {
                 actorBucket,
                 workspaceRotationEpochs.getOrDefault(wsBucket, 0L),
                 workspaceEpochs.getOrDefault(wsBucket, 0L),
-                actorEpochs.getOrDefault(actorBucket, 0L));
+                actorEpochs.getOrDefault(actorBucket, 0L),
+                null);
     }
 
     synchronized void releaseTicket(EpochTicket ticket) {
         if (decrement(activeWorkspaceTickets, ticket.workspaceBucket())) {
             workspaceRotationEpochs.remove(ticket.workspaceBucket());
             workspaceEpochs.remove(ticket.workspaceBucket());
+            currentCredentials.remove(ticket.workspaceBucket());
         }
         if (decrement(activeActorTickets, ticket.actorBucket())) {
             actorEpochs.remove(ticket.actorBucket());
         }
     }
 
-    synchronized boolean isEpochUnchanged(EpochTicket ticket) {
-        return workspaceRotationEpochs.getOrDefault(ticket.workspaceBucket(), 0L) == ticket.rotationEpoch()
-                && workspaceEpochs.getOrDefault(ticket.workspaceBucket(), 0L) == ticket.workspaceEpoch()
-                && actorEpochs.getOrDefault(ticket.actorBucket(), 0L) == ticket.actorEpoch();
-    }
-
-    synchronized boolean isRotationEpochUnchanged(EpochTicket ticket) {
-        return workspaceRotationEpochs.getOrDefault(ticket.workspaceBucket(), 0L) == ticket.rotationEpoch()
-                && actorEpochs.getOrDefault(ticket.actorBucket(), 0L) == ticket.actorEpoch();
-    }
-
-    synchronized void noteCredentialRotation(String tenant, String workspaceId) {
-        bumpWorkspaceRotationEpoch(tenant, workspaceId);
-    }
-
-    synchronized void noteWorkspaceScopeChange(String tenant, String workspaceId) {
-        bumpWorkspaceEpoch(tenant, workspaceId);
-    }
-
-    synchronized EpochTicket noteCredentialRotationAndRefresh(EpochTicket ticket) {
-        if (ticket == null) {
-            return null;
+    synchronized EpochTicket bindCredentialGeneration(EpochTicket ticket, String credentialGeneration,
+            long observationSeq) {
+        if (ticket == null || credentialGeneration == null) {
+            return ticket;
         }
-        boolean alreadyFenced = !isEpochUnchanged(ticket);
-        bumpWorkspaceRotationEpoch(ticket.workspaceBucket().tenant(), ticket.workspaceBucket().workspaceId());
-        if (alreadyFenced) {
+        CredentialStamp current = currentCredentials.get(ticket.workspaceBucket());
+        long revision = credentialRevision(credentialGeneration);
+        if (current == null || isNewerCredential(revision, observationSeq, current)) {
+            currentCredentials.put(ticket.workspaceBucket(),
+                    new CredentialStamp(credentialGeneration, revision, observationSeq));
+        }
+        return withCredentialGeneration(ticket, credentialGeneration);
+    }
+
+    // Store generations embed the DB settings_revision as "<revision>:<hash>"; DB revision order is
+    // immune to post-query decrypt/parse delays reordering local observation sequences.
+    private static long credentialRevision(String generation) {
+        int colon = generation.indexOf(':');
+        if (colon <= 0 || colon > 18) {
+            return -1L;
+        }
+        for (int i = 0; i < colon; i++) {
+            char c = generation.charAt(i);
+            if (c < '0' || c > '9') {
+                return -1L;
+            }
+        }
+        return Long.parseLong(generation.substring(0, colon));
+    }
+
+    private static boolean isNewerCredential(long revision, long observationSeq, CredentialStamp current) {
+        if (revision > 0L && current.credentialRevision() > 0L) {
+            return revision > current.credentialRevision()
+                    || (revision == current.credentialRevision() && observationSeq > current.observationSeq());
+        }
+        return observationSeq > current.observationSeq();
+    }
+
+    synchronized EpochTicket withCredentialGeneration(EpochTicket ticket, String credentialGeneration) {
+        if (ticket == null || credentialGeneration == null
+                || credentialGeneration.equals(ticket.credentialGeneration())) {
             return ticket;
         }
         return new EpochTicket(
                 ticket.workspaceBucket(),
                 ticket.actorBucket(),
-                workspaceRotationEpochs.getOrDefault(ticket.workspaceBucket(), 0L),
-                workspaceEpochs.getOrDefault(ticket.workspaceBucket(), 0L),
-                ticket.actorEpoch());
+                ticket.rotationEpoch(),
+                ticket.workspaceEpoch(),
+                ticket.actorEpoch(),
+                credentialGeneration);
+    }
+
+    private boolean isTicketCredentialCurrent(EpochTicket ticket) {
+        if (ticket.credentialGeneration() == null) {
+            return true;
+        }
+        CredentialStamp current = currentCredentials.get(ticket.workspaceBucket());
+        return current == null || ticket.credentialGeneration().equals(current.credentialGeneration());
+    }
+
+    synchronized boolean isEpochUnchanged(EpochTicket ticket) {
+        return workspaceRotationEpochs.getOrDefault(ticket.workspaceBucket(), 0L) == ticket.rotationEpoch()
+                && workspaceEpochs.getOrDefault(ticket.workspaceBucket(), 0L) == ticket.workspaceEpoch()
+                && actorEpochs.getOrDefault(ticket.actorBucket(), 0L) == ticket.actorEpoch()
+                && isTicketCredentialCurrent(ticket);
+    }
+
+    synchronized boolean isRotationEpochUnchanged(EpochTicket ticket) {
+        return workspaceRotationEpochs.getOrDefault(ticket.workspaceBucket(), 0L) == ticket.rotationEpoch()
+                && actorEpochs.getOrDefault(ticket.actorBucket(), 0L) == ticket.actorEpoch()
+                && isTicketCredentialCurrent(ticket);
+    }
+
+    synchronized void noteWorkspaceScopeChange(String tenant, String workspaceId) {
+        bumpWorkspaceEpoch(tenant, workspaceId);
     }
 
     synchronized boolean hasFreshCandidate(String tenant, String actor, String workspaceId,
@@ -249,28 +296,18 @@ final class ManagedGitHubPrPreviewCache {
     synchronized LookupResult lookupFresh(LocalScopeKey localScope, long generation,
             EpochTicket ticket, long nowNanos) {
         pruneExpired(nowNanos);
-        boolean alreadyFencedBeforeEvict = ticket != null && !isEpochUnchanged(ticket);
-        boolean credentialChanged = evictMismatchedScopes(localScope, generation);
-        EpochTicket effectiveTicket = ticket;
-        if (ticket != null && !alreadyFencedBeforeEvict && credentialChanged) {
-            effectiveTicket = new EpochTicket(
-                    ticket.workspaceBucket(),
-                    ticket.actorBucket(),
-                    workspaceRotationEpochs.getOrDefault(ticket.workspaceBucket(), 0L),
-                    workspaceEpochs.getOrDefault(ticket.workspaceBucket(), 0L),
-                    ticket.actorEpoch());
-        }
+        evictMismatchedScopes(localScope, generation);
         SummaryKey key = byLocalScope.get(localScope);
         if (key == null) {
-            return new LookupResult(null, effectiveTicket);
+            return new LookupResult(null, ticket);
         }
         SummaryEntry entry = entries.get(key);
         if (entry == null || entry.expiresNanos() - nowNanos <= 0) {
             evictKey(key);
             byLocalScope.remove(localScope, key);
-            return new LookupResult(null, effectiveTicket);
+            return new LookupResult(null, ticket);
         }
-        return new LookupResult(entry, effectiveTicket);
+        return new LookupResult(entry, ticket);
     }
 
     synchronized boolean hasNewerConflictingEntry(LocalScopeKey localScope, String repositoryId,
@@ -336,9 +373,7 @@ final class ManagedGitHubPrPreviewCache {
                 evictKey(oldKey);
             }
         }
-        if (credentialChanged) {
-            bumpWorkspaceRotationEpoch(localScope.tenant(), localScope.workspaceId());
-        } else if (identityChanged) {
+        if (!credentialChanged && identityChanged) {
             bumpWorkspaceEpoch(localScope.tenant(), localScope.workspaceId());
         }
     }
@@ -394,9 +429,7 @@ final class ManagedGitHubPrPreviewCache {
                 evictKey(oldKey);
             }
         }
-        if (credentialChanged) {
-            bumpWorkspaceRotationEpoch(localScope.tenant(), localScope.workspaceId());
-        } else if (identityChanged) {
+        if (!credentialChanged && identityChanged) {
             bumpWorkspaceEpoch(localScope.tenant(), localScope.workspaceId());
         }
         if (maxEntries <= 0 || entry.bytes() > maxEntryBytes || entry.bytes() > maxTotalBytes) {
@@ -555,9 +588,8 @@ final class ManagedGitHubPrPreviewCache {
                 || !existing.repositoryName().equals(repositoryName);
     }
 
-    private boolean evictMismatchedScopes(LocalScopeKey current, long generation) {
+    private void evictMismatchedScopes(LocalScopeKey current, long generation) {
         List<SummaryKey> stale = null;
-        boolean credentialChanged = false;
         for (SummaryEntry entry : entries.values()) {
             LocalScopeKey existing = entry.key().localScope();
             if (!existing.tenant().equals(current.tenant())
@@ -572,9 +604,6 @@ final class ManagedGitHubPrPreviewCache {
             if (!credDiffers && !sameLocDiffers) {
                 continue;
             }
-            if (credDiffers) {
-                credentialChanged = true;
-            }
             if (stale == null) {
                 stale = new ArrayList<>();
             }
@@ -585,10 +614,6 @@ final class ManagedGitHubPrPreviewCache {
                 evictKey(key);
             }
         }
-        if (credentialChanged) {
-            bumpWorkspaceRotationEpoch(current.tenant(), current.workspaceId());
-        }
-        return credentialChanged;
     }
 
     private void bumpWorkspaceRotationEpoch(String tenant, String workspaceId) {

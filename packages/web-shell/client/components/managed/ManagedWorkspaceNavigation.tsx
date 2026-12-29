@@ -360,8 +360,6 @@ export function ManagedWorkspaceNavigation({
                         );
                       } else if (canCache) {
                         onOpenGitHubPrs(id, name, cwd, trigger, true);
-                      } else if (trigger) {
-                        onOpenGitHubPrs(id, name, cwd, trigger);
                       } else {
                         onOpenGitHubPrs(id, name, cwd);
                       }

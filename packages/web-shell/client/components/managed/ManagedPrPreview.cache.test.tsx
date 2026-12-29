@@ -118,13 +118,20 @@ describe('ManagedPrPreview summary cache (PR 2D)', () => {
     const badge = document.querySelector('[data-preview-cache="hit"]');
     expect(badge?.getAttribute('role')).toBe('note');
     expect(badge?.textContent).toBe('Cached summary');
-    expect(badge?.getAttribute('title')).toContain('Cached at');
-    expect(badge?.getAttribute('aria-label')).toContain(
-      'Cached summary, Cached at',
+    expect(badge?.getAttribute('title')).toBeNull();
+    expect(badge?.getAttribute('aria-label')).toBeNull();
+    const cachedAtNode = document.querySelector(
+      '[data-preview-cached-at="true"]',
+    );
+    expect(cachedAtNode?.textContent).toBe(
+      `Cached at ${new Date(now - 39_000).toLocaleTimeString()}`,
+    );
+    expect(cachedAtNode?.querySelector('time')?.getAttribute('dateTime')).toBe(
+      new Date(now - 39_000).toISOString(),
     );
     const observed = document.querySelector('[data-preview-observed="cached"]');
     expect(observed?.textContent).toContain(
-      'Summary observed 40s ago (from cache)',
+      'Cache window age 40s (from cache)',
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Load CI #42' }));
@@ -378,12 +385,16 @@ describe('ManagedPrPreview summary cache (PR 2D)', () => {
     );
 
     await screen.findByRole('alert');
+    expect(screen.getByRole('alert').textContent).toBe(
+      'CI temporarily unavailable',
+    );
     expect(screen.queryByText('#42 Cached preview row')).toBeNull();
     expect(list).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await screen.findByText('#42 Cached preview row');
     expect(list).toHaveBeenCalledTimes(2);
+    expect('summaryCacheMode' in list.mock.calls[1][0]).toBe(false);
     expect(list.mock.calls[1][0]).toEqual({
       version: 1,
       workspaceId: 'ws-1',
@@ -392,7 +403,7 @@ describe('ManagedPrPreview summary cache (PR 2D)', () => {
     });
   });
 
-  it('expires cached summary strictly at remainingMs and refreshes cached age on visibility return', async () => {
+  it('expires cached summary strictly at remainingMs and advances cached age without focus events', async () => {
     vi.useFakeTimers();
     const startWall = 1_710_000_050_000;
     vi.setSystemTime(startWall);
@@ -400,7 +411,7 @@ describe('ManagedPrPreview summary cache (PR 2D)', () => {
       kind: 'preview',
       version: 1,
       previewId: 'p-short',
-      remainingMs: 10_000,
+      remainingMs: 20_000,
       observedAt: startWall - 40_000,
       fromCache: true,
       cachedAt: startWall - 39_000,
@@ -416,18 +427,23 @@ describe('ManagedPrPreview summary cache (PR 2D)', () => {
     expect(screen.getByText('#42 Cached preview row')).toBeTruthy();
     expect(
       document.querySelector('[data-preview-observed="cached"]')?.textContent,
-    ).toContain('Summary observed 40s ago (from cache)');
+    ).toContain('Cache window age 40s (from cache)');
 
     await act(async () => {
       vi.advanceTimersByTime(5_000);
-      window.dispatchEvent(new Event('focus'));
     });
     expect(
       document.querySelector('[data-preview-observed="cached"]')?.textContent,
-    ).toContain('Summary observed 45s ago (from cache)');
+    ).toContain('Cache window age 45s (from cache)');
 
     await act(async () => {
-      vi.advanceTimersByTime(5_000);
+      vi.advanceTimersByTime(20_000 - 5_000 - 1);
+    });
+    expect(screen.getByText('#42 Cached preview row')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    await act(async () => {
+      vi.advanceTimersByTime(1);
     });
     expect(screen.queryByText('#42 Cached preview row')).toBeNull();
     expect(screen.getByRole('alert').textContent).toBe(
@@ -549,12 +565,12 @@ describe('ManagedPrPreview summary cache (PR 2D)', () => {
           JSON.stringify({
             kind: 'other',
             version: 1,
-            previewId: '   ',
-            remainingMs: 99_999,
+            previewId: 'p1',
+            remainingMs: 40_000,
             observedAt: 1_710_000_000_000,
             fromCache: false,
             hasMore: false,
-            rows: [],
+            rows: [row],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         ),

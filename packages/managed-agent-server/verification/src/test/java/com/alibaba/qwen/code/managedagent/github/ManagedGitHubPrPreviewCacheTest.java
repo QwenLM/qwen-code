@@ -42,6 +42,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -49,6 +50,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -85,12 +87,10 @@ class ManagedGitHubPrPreviewCacheTest {
         when(executor.supportsPreview()).thenReturn(true);
         service = new ManagedGitHubPrPreview(true, true, true, executor, credentials, clock::get);
         when(executor.verifyPreviewScope(any(), any(), any(), any())).thenAnswer(call -> {
-            assertThat(service.holdsPreviewMonitors()).isFalse();
             localVerifyCalls.incrementAndGet();
             return currentScope.get();
         });
         when(executor.preview(any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
-            assertThat(service.holdsPreviewMonitors()).isFalse();
             @SuppressWarnings("unchecked")
             Map<String, Object> req = call.getArgument(4);
             String op = String.valueOf(req.get("operation"));
@@ -251,8 +251,13 @@ class ManagedGitHubPrPreviewCacheTest {
                 .containsKey("cachedAt");
         assertThat(hit.get("previewId")).isNotEqualTo(cold.get("previewId"));
         assertThat((Long) hit.get("cachedAt")).isPositive();
+        clock.set(TimeUnit.SECONDS.toNanos(59) + 1000);
+        var hitAgain = service.read("t", "a", negotiatedSummary("ws", "tab-2b", "prefer"), false);
+        assertThat(hitAgain).containsEntry("fromCache", true)
+                .containsEntry("observedAt", cold.get("observedAt"))
+                .containsEntry("cachedAt", hit.get("cachedAt"));
         assertThat(remoteSummaryCalls).hasValue(1);
-        assertThat(localVerifyCalls).hasValue(2);
+        assertThat(localVerifyCalls).hasValue(4);
 
         clock.set(TimeUnit.SECONDS.toNanos(60));
         var afterExpiry = service.read("t", "a", negotiatedSummary("ws", "tab-3", "prefer"), false);
@@ -260,6 +265,9 @@ class ManagedGitHubPrPreviewCacheTest {
                 .doesNotContainKey("cachedAt")
                 .containsEntry("remainingMs", 55000L);
         assertThat(remoteSummaryCalls).hasValue(2);
+        var hitAfterRefresh = service.read("t", "a", negotiatedSummary("ws", "tab-4", "prefer"), false);
+        assertThat(hitAfterRefresh).containsEntry("fromCache", true)
+                .containsEntry("observedAt", afterExpiry.get("observedAt"));
     }
 
     @Test
@@ -369,7 +377,6 @@ class ManagedGitHubPrPreviewCacheTest {
         var entered = new CountDownLatch(2);
         var release = new CountDownLatch(1);
         doAnswer(call -> {
-            assertThat(service.holdsPreviewMonitors()).isFalse();
             entered.countDown();
             assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
             return new PreviewResult(currentScope.get(), Map.of(
@@ -464,14 +471,141 @@ class ManagedGitHubPrPreviewCacheTest {
         assertThat(service.read("t", "a", negotiatedSummary("ws-2", "tab-2", "prefer"), false))
                 .containsEntry("fromCache", true);
 
-        var prService = mock(ManagedGitHubPrService.class);
-        when(prService.setWorkspaceCredential("t", "op", "ws-2", "tok", null, false))
+        visibility.set("PUBLIC");
+        doAnswer(call -> {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> req = call.getArgument(4);
+            if ("previewChecks".equals(req.get("operation"))) {
+                return new PreviewResult(currentScope.get(), Map.of(
+                        "protocolVersion", 1, "kind", "previewChecks", "repositoryId", "repo-id-1",
+                        "repositoryName", "owner/repo", "visibility", "PUBLIC",
+                        "number", 3, "headSha", SHA, "ci", Map.of("state", "confirmed", "value", "passing")));
+            }
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("number", 3);
+            row.put("headSha", SHA);
+            row.put("title", "Ws1");
+            row.put("url", "https://github.com/owner/repo/pull/3");
+            row.put("author", "alice");
+            row.put("isDraft", false);
+            row.put("updatedAt", 1710000000000L);
+            row.put("ci", Map.of("state", "unconfirmed"));
+            return new PreviewResult(currentScope.get(), Map.of(
+                    "protocolVersion", 1, "kind", "preview", "repositoryId", "repo-id-1",
+                    "repositoryName", "owner/repo", "visibility", "PUBLIC",
+                    "rows", List.of(row), "hasMore", false));
+        }).when(executor).preview(any(), any(), any(), any(), any(), any());
+        var credService = new ManagedGitHubPrPreview(true, true, true, executor, credentials, clock::get);
+        var ws1Handle = credService.read("t", "a", negotiatedSummary("ws-1", "tab-1", "prefer"), false);
+        credService.read("t", "a", negotiatedSummary("ws-2", "tab-1", "prefer"), false);
+        assertThat(credService.cacheSize()).isEqualTo(2);
+        assertThat(credService.activeHandles()).isEqualTo(2);
+
+        var credPrService = mock(ManagedGitHubPrService.class);
+        when(credPrService.setWorkspaceCredential("t", "op", "ws-2", "tok", null, false))
                 .thenReturn(new ManagedGitHubPrService.CredentialStatusResponse(
                         "ws-2", true, Source.WORKSPACE.wireName(), null, false));
-        var controller = new ManagedGitHubPrController(prService, service);
+        var controller = new ManagedGitHubPrController(credPrService, credService);
         controller.setCredential(new TenantContext("t", "op"),
                 new ManagedGitHubPrController.SetCredentialRequest("ws-2", "tok", null, false));
-        assertThat(service.cacheSize()).isZero();
+        assertThat(credService.cacheSize()).isEqualTo(1);
+        assertThat(credService.activeHandles()).isEqualTo(1);
+        assertThat(credService.read("t", "a", negotiatedSummary("ws-1", "tab-2", "prefer"), false))
+                .containsEntry("fromCache", true);
+        assertThat(credService.read("t", "a", detailReq("ws-1", "tab-1", ws1Handle.get("previewId")), true))
+                .containsEntry("kind", "previewChecks");
+    }
+
+    @Test
+    void lruEvictsLeastRecentlyUsedVictimAndHitRefreshesRecency() {
+        var lruCache = new ManagedGitHubPrPreviewCache(2, 16 * 1024 * 1024, 2 * 1024 * 1024);
+        var lruService = new ManagedGitHubPrPreview(true, true, executor, credentials, clock::get, lruCache);
+        lruService.read("t", "a", negotiatedSummary("ws-1", "tab", "prefer"), false);
+        lruService.read("t", "a", negotiatedSummary("ws-2", "tab", "prefer"), false);
+        assertThat(lruService.cacheSize()).isEqualTo(2);
+
+        var hit = lruService.read("t", "a", negotiatedSummary("ws-1", "tab-hit", "prefer"), false);
+        assertThat(hit).containsEntry("fromCache", true);
+        lruService.read("t", "a", negotiatedSummary("ws-3", "tab", "prefer"), false);
+        assertThat(lruService.cacheSize()).isEqualTo(2);
+        assertThat(lruCache.hasFreshCandidate("t", "a", "ws-1", ".", clock.get())).isTrue();
+        assertThat(lruCache.hasFreshCandidate("t", "a", "ws-3", ".", clock.get())).isTrue();
+        assertThat(lruCache.hasFreshCandidate("t", "a", "ws-2", ".", clock.get())).isFalse();
+    }
+
+    @Test
+    void preferHitDeadlineIsBoundedAtThirtySecondsEvenWhenEntryTtlIsSixtySeconds() {
+        service.read("t", "a", negotiatedSummary("ws", "tab-1", "prefer"), false);
+        assertThat(remoteSummaryCalls).hasValue(1);
+        assertThat(service.activeHandles()).isOne();
+
+        clock.set(TimeUnit.SECONDS.toNanos(10));
+        var probes = new AtomicInteger();
+        doAnswer(call -> {
+            if (probes.incrementAndGet() == 2) {
+                clock.set(TimeUnit.SECONDS.toNanos(45));
+            }
+            return currentScope.get();
+        }).when(executor).verifyPreviewScope(any(), any(), any(), any());
+
+        assertThatThrownBy(() -> service.read("t", "a", negotiatedSummary("ws", "tab-2", "prefer"), false))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(409);
+                    assertThat(e.getCode()).isEqualTo("github_preview_unavailable");
+                });
+        assertThat(remoteSummaryCalls).hasValue(1);
+        assertThat(service.activeHandles()).isOne();
+        assertThat(service.cacheSize()).isOne();
+    }
+
+    @Test
+    void runBoundedExpiresBeforeDispatchWithoutInvokingWorkerWhenFakeClockPassesDeadline() {
+        var calls = new AtomicInteger();
+        LongSupplier supplier = () -> {
+            int n = calls.incrementAndGet();
+            return n <= 2 ? 0L : TimeUnit.SECONDS.toNanos(31);
+        };
+        var boundedService = new ManagedGitHubPrPreview(
+                true, true, true, executor, credentials, supplier);
+        assertThatThrownBy(() -> boundedService.read(
+                "t", "a", negotiatedSummary("ws", "tab", "prefer"), false))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(409);
+                    assertThat(e.getCode()).isEqualTo("github_preview_unavailable");
+                });
+        assertThat(remoteSummaryCalls).hasValue(0);
+        assertThat(boundedService.activeHandles()).isZero();
+    }
+
+    @Test
+    void previewDispatchDoesNotHoldHandleOrCacheMonitorsWhileWorkerBlocked() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        doAnswer(call -> {
+            entered.countDown();
+            assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
+            return new PreviewResult(currentScope.get(), summaryGithub());
+        }).when(executor).preview(any(), any(), any(), any(), any(), any());
+
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var future = pool.submit(() -> service.read(
+                    "t", "a", negotiatedSummary("ws", "tab", "prefer"), false));
+            try {
+                assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(CompletableFuture.supplyAsync(service::activeHandles).get(2, TimeUnit.SECONDS))
+                        .isEqualTo(0);
+                assertThat(CompletableFuture.supplyAsync(service::cacheSize).get(2, TimeUnit.SECONDS))
+                        .isEqualTo(0);
+            } finally {
+                release.countDown();
+            }
+            future.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    private Map<String, Object> summaryGithub() {
+        return Map.of("protocolVersion", 1, "kind", "preview", "repositoryId", repositoryId.get(),
+                "repositoryName", repositoryName.get(), "visibility", "PUBLIC", "rows", List.of(), "hasMore", false);
     }
 
     @Test
@@ -771,6 +905,91 @@ class ManagedGitHubPrPreviewCacheTest {
                     "tenant", "actorA", negotiatedSummary(ws, "tab-a3", "prefer"), false))
                     .isInstanceOf(ManagedAgentException.class);
             assertThat(realPreview.cacheSize()).isOne();
+        }
+    }
+
+    @Test
+    void realWorkerPreviewScopeChangedPayloadSetsRemoteProofRejectedAndRevokesSameCredSiblings(
+            @TempDir Path temp) throws Exception {
+        var source = new DriverManagerDataSource("jdbc:h2:mem:pr2d-scope-" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        ManagedSchema.initialize(source);
+        var jdbc = new ManagedSchemaJdbcTemplate(source);
+        var properties = new ManagedAgentProperties();
+        properties.getRuntimeBroker().setEnabled(true);
+        properties.getHarness().setWorkspaceFilesEnabled(true);
+        properties.getRuntimeBroker().setWorkspaceCreationRoot(
+                Files.createDirectory(temp.resolve("created")).toRealPath().toString());
+        properties.getRuntimeBroker().setVerifiedWorkspaceRecoveryEnabled(true);
+        properties.getRuntimeBroker().setNodeExecutable("node");
+        properties.getRuntimeBroker().setWorkerEntry("/original/cli.js");
+        var manager = new DataSourceTransactionManager(source);
+        var registry = new JdbcManagedWorkspaceRegistry(jdbc);
+        var guard = new WorkspaceStorageGuard(jdbc, manager, properties,
+                path -> new StorageIdentityReader.Identity(
+                        path.toString(), "test-host", "1", "2", "2026-10-15T00:00:00.123456789Z"));
+        var mapper = new ObjectMapper();
+        String ws = new WorkspaceCreationStore(jdbc, manager, guard, registry, properties, mapper, Clock.systemUTC())
+                .create("tenant", "actor", "PreviewScope2D", "create").workspaceId();
+        var files = VerificationFixtures.configure(new WorkspaceFileStore(
+                registry, guard, mock(SshWorkspaceService.class), properties, jdbc, manager, mapper));
+        try (files) {
+            String storageId = jdbc.queryForObject(
+                    "SELECT storage_id FROM ma_storage WHERE tenant_id = 'tenant'", String.class);
+            Files.createDirectories(guard.createdStorageRoot("tenant", storageId).resolve("packages/b"));
+            var local = mock(LocalWorkspaceFiles.class);
+            files.configureLocalFiles(local);
+            when(local.supportsGitHubPreview(anyString(), anyString())).thenReturn(true);
+            var malformed = new AtomicReference<>(false);
+            when(local.readGitHub(anyString(), anyString(), any(), any())).thenAnswer(call -> {
+                Map<String, Object> envelope = call.getArgument(2);
+                Map<?, ?> github = (Map<?, ?>) envelope.get("github");
+                if ("listIdentity".equals(github.get("operation"))) {
+                    return Map.of("github", Map.of("protocolVersion", 1, "kind", "ok", "key", GIT_A));
+                }
+                if ("packages/b".equals(envelope.get("cwdRelative"))) {
+                    return Map.of("github", Map.of(
+                            "protocolVersion", 1, "kind", "preview", "gitIdentity", GIT_A,
+                            "repositoryId", "repo-b", "repositoryName", "owner/repo-b",
+                            "visibility", "PUBLIC", "rows", List.of(), "hasMore", false));
+                }
+                if (malformed.get()) {
+                    return Map.of("github", Map.of("protocolVersion", 2, "kind", "previewScopeChanged"));
+                }
+                return Map.of("github", Map.of("protocolVersion", 1, "kind", "previewScopeChanged"));
+            });
+
+            var credStore = mock(WorkspaceGitHubCredentialStore.class);
+            var token = new WorkspaceToken("tok-1", "1:abc");
+            when(credStore.workspaceToken("tenant", ws)).thenReturn(token);
+            var realPreview = new ManagedGitHubPrPreview(true, true, true, files, credStore, clock::get);
+
+            Map<String, Object> subPrefer = new LinkedHashMap<>(negotiatedSummary(ws, "tab-b", "prefer"));
+            subPrefer.put("cwdRelative", "packages/b");
+            var sibling = realPreview.read("tenant", "actor", subPrefer, false);
+            assertThat(sibling).containsEntry("fromCache", false);
+            assertThat(realPreview.cacheSize()).isOne();
+            assertThat(realPreview.activeHandles()).isOne();
+
+            assertThatThrownBy(() -> realPreview.read("tenant", "actor",
+                    negotiatedSummary(ws, "tab-a", "refresh"), false))
+                    .isInstanceOfSatisfying(ManagedAgentException.class,
+                            e -> assertThat(e.getStatus()).isEqualTo(409));
+            assertThat(realPreview.cacheSize()).isZero();
+            assertThat(realPreview.activeHandles()).isZero();
+            assertThat(realPreview.read("tenant", "actor", subPrefer, false))
+                    .containsEntry("fromCache", false);
+
+            malformed.set(true);
+            assertThat(realPreview.cacheSize()).isOne();
+            assertThat(realPreview.activeHandles()).isOne();
+            assertThatThrownBy(() -> realPreview.read("tenant", "actor",
+                    negotiatedSummary(ws, "tab-a2", "refresh"), false))
+                    .isInstanceOf(ManagedAgentException.class);
+            assertThat(realPreview.cacheSize()).isOne();
+            assertThat(realPreview.activeHandles()).isOne();
+            assertThat(realPreview.read("tenant", "actor", subPrefer, false))
+                    .containsEntry("fromCache", true);
         }
     }
 }
