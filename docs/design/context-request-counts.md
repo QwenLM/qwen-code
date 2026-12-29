@@ -14,11 +14,13 @@ The CLI command and its ACP and control consumers use this input for both summar
 
 If a later response omits usage, new permission or memory context still increases the compaction budget. The panel keeps the provider total and details from the last measured request together.
 
+The request merges adjacent user messages. The snapshot records how many leading parts came from the original startup entry. First-turn permission and plan reminders count as messages even when they precede the question.
+
 ## Counting
 
 For Qwen models, the collector loads the packaged Qwen3 vocabulary on demand. It counts text without added special tokens, limits intermediate allocations by splitting long inputs at Unicode code point boundaries and caches up to 1,024 chunk digests and counts. Other models retain the existing heuristic. Media sizing and the provider total are unchanged. Model versions, chunk boundaries and provider serialization can all affect the estimate. Category values are never scaled to force a match. Compaction and billing do not use this counter. Telemetry still uses the existing heuristic, so its category counts can differ from `/context` for the same Qwen request.
 
-To ship the vocabulary offline within the 168 MiB unpacked npm budget, the main CLI build shortens local identifiers with esbuild while preserving function and class names.
+The offline vocabulary ships within the unpacked npm size limit. The shared esbuild configuration minifies the CLI and workers while preserving function and class names.
 
 ## Acceptance
 

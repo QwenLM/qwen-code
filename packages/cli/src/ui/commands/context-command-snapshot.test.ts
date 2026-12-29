@@ -18,6 +18,7 @@ const userMemory = `--- Context from: QWEN.md ---\n${rules}--- End of Context fr
 function fixture(...history: Content[]) {
   const snapshot = {
     promptTokenCount: 1234,
+    startupPartCount: 1,
     model: 'qwen4-max',
     workingDir: process.cwd(),
     userMemory,
@@ -89,6 +90,29 @@ describe('request-scoped context breakdown', () => {
     expect(summary.breakdown).toEqual(data.breakdown);
     expect(summary.instructionFiles).toEqual([]);
   });
+
+  it.each([0, 1])(
+    'bills first-turn reminders to messages with %i startup parts',
+    async (startupPartCount) => {
+      const { config, snapshot } = fixture();
+      const startup = '<system-reminder>environment</system-reminder>';
+      const plan = '<system-reminder>Plan mode is active</system-reminder>';
+      const question = 'How does this work?';
+      snapshot.startupPartCount = startupPartCount;
+      snapshot.contents[0].parts = [
+        ...(startupPartCount ? [{ text: startup }] : []),
+        { text: plan },
+        { text: question },
+      ];
+
+      const { breakdown } = await collectContextData(config, true);
+      const count = await contextTokenCounter(snapshot.model);
+      expect(breakdown.startupContext).toBe(
+        startupPartCount ? count(startup) : 0,
+      );
+      expect(breakdown.messages).toBe(count(plan) + count(question));
+    },
+  );
 
   it('bills a sent skill body once under skills', async () => {
     const { config } = fixture({

@@ -26,7 +26,6 @@ import { getCustomSystemPrompt } from '@qwen-code/qwen-code-core/core/prompts.js
 import {
   buildAvailableSkillsReminder,
   isSkillListingReminder,
-  isSystemReminderContent,
   getStartupContextLength,
 } from '@qwen-code/qwen-code-core/core/environmentContext.js';
 import { DEFAULT_TOKEN_LIMIT } from '@qwen-code/qwen-code-core/core/tokenLimits.js';
@@ -424,14 +423,14 @@ function estimateConversationTokens(
   return tokens;
 }
 
-// 请求会把相邻 user 消息合并。拆出开头的提醒，避免把启动上下文算进首条提问。
-function splitStartupReminders(contents: Content[]): Content[] {
+function splitStartupReminders(
+  contents: Content[],
+  boundary: number,
+): Content[] {
   const first = contents[0];
-  if (first?.role !== 'user' || !first.parts) return contents;
-  const boundary = first.parts.findIndex(
-    (part) => !isSystemReminderContent({ parts: [part] }),
-  );
-  if (boundary <= 0) return contents;
+  if (!boundary || !first?.parts || boundary >= first.parts.length) {
+    return contents;
+  }
   return [
     { role: 'user', parts: first.parts.slice(0, boundary) },
     { ...first, parts: first.parts.slice(boundary) },
@@ -476,7 +475,7 @@ export async function collectContextData(
     !hasTokenCount || activeChat?.isLastPromptTokenCountEstimated() === true;
   const countText = await contextTokenCounter(snapshot?.model ?? modelName);
   const history = snapshot
-    ? splitStartupReminders(snapshot.contents)
+    ? splitStartupReminders(snapshot.contents, snapshot.startupPartCount)
     : (activeChat?.getHistoryShallow?.() ?? activeChat?.getHistory?.() ?? []);
   // Determine the boundary before filtering; catalog-only entries can disappear.
   const preludeLength = getStartupContextLength(history);

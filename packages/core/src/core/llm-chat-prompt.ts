@@ -12,6 +12,10 @@ import type {
 import type { Config } from '../config/config.js';
 import { DiscoveredMCPTool } from '../tools/mcp-tool.js';
 import { ToolNames } from '../tools/tool-names.js';
+import {
+  getStartupContextLength,
+  isSkillListingReminder,
+} from './environmentContext.js';
 import type { ActiveAttemptRoute } from './llm-chat-retry.js';
 import type { DispatchedLlmRequest } from './llm-chat.js';
 import { getSystemPromptModel } from './request-model.js';
@@ -49,6 +53,7 @@ export interface PromptSnapshot {
   readonly declarations: readonly FunctionDeclaration[];
   readonly mcpNames: ReadonlyMap<string, string>;
   readonly contents: Content[];
+  readonly startupPartCount: number;
   readonly workingDir: string;
   readonly userMemory: string;
   readonly autoMemory: string;
@@ -66,7 +71,23 @@ export function capturePrompt(
   config: Config,
   { model, generationConfig }: DispatchedLlmRequest,
   contents: Content[],
+  history: readonly Content[],
 ): PromptSnapshot {
+  // 相邻的 user 消息已合并。只计入实际发送的启动片段，目录可能被过滤，
+  // 技能列表也可能在发送前移除内置技能。
+  let startupPartCount = 0;
+  if (getStartupContextLength(history) === 1) {
+    for (const { text } of history[0].parts ?? []) {
+      const sent = contents[0]?.parts?.[startupPartCount]?.text;
+      if (
+        text === sent ||
+        (isSkillListingReminder(text ?? '') &&
+          isSkillListingReminder(sent ?? ''))
+      ) {
+        startupPartCount++;
+      }
+    }
+  }
   const registry = config.getToolRegistry?.();
   const declarations = (generationConfig.tools ?? []).flatMap((tool) =>
     'functionDeclarations' in tool ? (tool.functionDeclarations ?? []) : [],
@@ -86,6 +107,7 @@ export function capturePrompt(
     declarations,
     mcpNames,
     contents,
+    startupPartCount,
     workingDir: config.getWorkingDir?.(),
     userMemory: config.getUserMemory?.() ?? '',
     autoMemory: config.getAutoMemoryPrompt?.() ?? '',

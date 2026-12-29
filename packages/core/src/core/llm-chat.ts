@@ -6744,6 +6744,7 @@ export class LlmChat {
           this.config,
           this.dispatchedRequest,
           requestContents,
+          this.history,
         );
       }
       onModelRequestDispatched?.();
@@ -7960,10 +7961,10 @@ export class LlmChat {
             cachedContentTokenCount,
             thoughtsTokenCount,
           };
-          const lastPromptTokenCount = hasUsablePromptTokenCount
+          const reportedCount = hasUsablePromptTokenCount
             ? promptTokenCount
             : totalTokenCount;
-          if (lastPromptTokenCount) {
+          if (reportedCount) {
             // Always update the per-chat counter so this chat (including
             // subagents) can make its own compaction decisions.
             // Retain whatever route's counts currently occupy the slots
@@ -7978,15 +7979,12 @@ export class LlmChat {
               this.retainCurrentTokenCounts();
             }
             this.unaccountedContextSnapshots = new WeakSet<Part>();
-            this.lastPromptTokenCount = lastPromptTokenCount;
+            this.lastPromptTokenCount = reportedCount;
             this.countedPrompt = snapshot
               ? {
                   routeKey,
-                  budgetTokens: lastPromptTokenCount,
-                  snapshot: {
-                    ...snapshot,
-                    promptTokenCount: lastPromptTokenCount,
-                  },
+                  budgetTokens: reportedCount,
+                  snapshot: { ...snapshot, promptTokenCount: reportedCount },
                 }
               : undefined;
             this.lastPromptTokenCountIsEstimated = false;
@@ -8007,9 +8005,7 @@ export class LlmChat {
             // Mirror to the global telemetry only when wired — subagents
             // pass `telemetryService=undefined` to keep their context usage
             // out of the main session's UI counters.
-            this.telemetryService?.setLastPromptTokenCount(
-              lastPromptTokenCount,
-            );
+            this.telemetryService?.setLastPromptTokenCount(reportedCount);
             // Always mirror onto the chat — including zero — so a later
             // /context in this session cannot keep another session's cache
             // hit, and route retain/restore has a per-chat source (#12047).
