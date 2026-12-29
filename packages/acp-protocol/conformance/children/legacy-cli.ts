@@ -30,7 +30,8 @@ const legacyCli: ChildUnderTest = {
         security: { auth: { selectedType: 'openai' } },
         telemetry: { enabled: false },
         privacy: { usageStatisticsEnabled: false },
-        tools: { workflowsEnabled: true },
+        tools: { workflowsEnabled: true, approvalMode: 'default' },
+        experimental: { agentTeam: true },
         hooks: {
           UserPromptSubmit: [
             { hooks: [{ type: 'command', command: promptHook }] },
@@ -92,6 +93,30 @@ const legacyCli: ChildUnderTest = {
       input: { ...input, durable: true, sessionMode: 'current' },
     }),
     giveTitle: (input) => ({ name: 'respond_in_schema', input }),
+    giveAgent: (input) => ({ name: 'respond_in_schema', input }),
+    startAgent: ({ background, ...input }) => ({
+      name: 'agent',
+      input: { ...input, run_in_background: background },
+    }),
+    createTeam: ({ name }) => ({
+      name: 'team_create',
+      input: { team_name: name },
+    }),
+    startTeammate: ({ name, prompt }) => ({
+      name: 'agent',
+      input: { name, prompt, description: `Starts ${name}` },
+    }),
+    createSubSession: (input) => ({ name: 'create_sub_session', input }),
+    listSubSessions: () => ({ name: 'list_sub_sessions', input: {} }),
+    waitForSubSessions: (input) => ({ name: 'wait_sub_sessions', input }),
+    readSession: ({ sessionId, cursor }) => ({
+      name: 'read_session',
+      input: { session_id: sessionId, cursor },
+    }),
+    endWatch: ({ pr }) => ({
+      name: 'autofix_pr',
+      input: { command: 'cleanup', pr },
+    }),
     addSource: ({ title, url }) => ({
       name: 'record_source',
       input: { title, locator: { type: 'url', url } },

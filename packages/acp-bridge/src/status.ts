@@ -23,11 +23,22 @@ import type {
 } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type { WorkspaceProvidersResult } from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import type { WorkspaceSkillsResult } from '@qwen-code/acp-protocol/child/families/skills.js';
-import type {
-  ServeSessionAgentTaskStatus,
-  ServeWorkflowActionInput,
-} from '@qwen-code/acp-protocol/child/families/tasks.js';
+import type { ServeWorkflowActionInput } from '@qwen-code/acp-protocol/child/families/tasks.js';
 
+export type {
+  ServeAgentTraceNode,
+  ServeSessionAgentsStatus,
+  ServeSessionAgentTrace,
+  ServeSessionTeamLifecycleState,
+  ServeSessionTeamMember,
+  ServeSessionTeamMemberStatus,
+  ServeSessionTeamSnapshot,
+  ServeSessionTeamStatus,
+  ServeSessionTeamTask,
+  ServeSessionTeamTaskStatus,
+  ServeSessionTeamTaskSubmissionState,
+  ServeSessionTeamTaskVerificationState,
+} from '@qwen-code/acp-protocol/child/families/agents.js';
 export {
   ACP_PREFLIGHT_KINDS,
   SERVE_ERROR_KINDS,
@@ -356,39 +367,6 @@ export function readServeWorkflowActionInput(
     input.script = body['script'] as ServeWorkflowActionInput['script'];
   }
   return Object.keys(input).length > 0 ? input : undefined;
-}
-
-export interface ServeSessionAgentsStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  sessionId: string;
-  now: number;
-  tasks: ServeSessionAgentTaskStatus[];
-}
-
-export type * from './session-team-status.js';
-
-export interface ServeAgentTraceNode {
-  agentId: string;
-  agentType: string;
-  description: string;
-  parentSessionId: string;
-  parentAgentId: string | null;
-  rootAgentId: string;
-  toolUseId?: string;
-  depth?: number;
-  status?: 'running' | 'completed' | 'failed' | 'cancelled' | 'paused';
-  createdAt: string;
-  lastUpdatedAt?: string;
-  lastError?: string;
-  lineageState: 'complete' | 'orphaned' | 'cycle';
-}
-
-export interface ServeSessionAgentTrace {
-  v: typeof STATUS_SCHEMA_VERSION;
-  sessionId: string;
-  nodes: ServeAgentTraceNode[];
-  rootAgentIds: string[];
-  warnings: string[];
 }
 
 /**

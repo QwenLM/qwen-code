@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { AgentsRequests } from './families/agents.js';
 import type {
   ArtifactsNotifications,
   ArtifactsRequests,
@@ -37,6 +38,7 @@ import type {
   SourcesNotifications,
   SourcesRequests,
 } from './families/sources.js';
+import type { SubSessionsRequestsToDaemon } from './families/sub-sessions.js';
 import type { TasksRequests, TasksRequestsToDaemon } from './families/tasks.js';
 import type {
   TurnControlNotifications,
@@ -61,6 +63,7 @@ export interface DaemonToChildRequests
     GenerationRequests,
     TasksRequests,
     GoalRequests,
+    AgentsRequests,
     SourcesRequests,
     ArtifactsRequests,
     SessionRecordsRequests,
@@ -68,7 +71,8 @@ export interface DaemonToChildRequests
 export interface ChildToDaemonRequests
   extends TurnControlRequestsToDaemon,
     McpRequestsToDaemon,
-    TasksRequestsToDaemon {}
+    TasksRequestsToDaemon,
+    SubSessionsRequestsToDaemon {}
 export interface ChildToDaemonNotifications
   extends LifecycleNotifications,
     TurnControlNotifications,

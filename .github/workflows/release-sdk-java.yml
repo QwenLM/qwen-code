@@ -17,6 +17,7 @@ env:
   SDK_DIRECTORY: 'packages/sdk-java/qwencode'
   SDK_VERSION: '0.1.0-alpha'
   RELEASE_TAG: 'sdk-java-v0.1.0-alpha'
+  QWEN_USAGE_STATISTICS_ENABLED: 'false'
 
 jobs:
   prepare:
