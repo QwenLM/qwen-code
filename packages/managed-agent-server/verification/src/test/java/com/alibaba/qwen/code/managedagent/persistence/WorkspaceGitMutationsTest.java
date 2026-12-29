@@ -374,6 +374,7 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         fault = "inspectFailure";
         refused(query, 503);
         if (operation.equals("preview")) {
+            fault = "";
             previewPath = "../invalid";
             refused(query, 503);
         } else {
@@ -427,7 +428,12 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         fault = mode;
         refused(request, 409);
         assertThat(holder()).isEqualTo(operationId);
-        assertThat(journal.get("tenant", "actor", operationId).state()).isEqualTo("blocked");
+        var entry = journal.get("tenant", "actor", operationId);
+        assertThat(entry.state()).isEqualTo("blocked");
+        var evidence = (Map<?, ?>) entry.data().get("evidence");
+        boolean recorded = Set.of("ambiguous", "lateDrift", "wrongReply").contains(mode);
+        assertThat(evidence.containsKey("proof")).isEqualTo(recorded);
+        assertThat(evidence.containsKey("actual")).isEqualTo(recorded);
         if (mode.equals("drift") || mode.equals("lateDrift")) {
             assertThatThrownBy(() -> handle(request)).isInstanceOf(ManagedAgentException.class);
         } else {
@@ -440,7 +446,7 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         assertThat(begins).isOne();
         assertThat(ends).isOne();
         assertThat(runs).isOne();
-        assertThat(observations).isEqualTo(Set.of("ambiguous", "partial", "lateDrift", "wrongReply").contains(mode) ? 1 : 0);
+        assertThat(observations).isEqualTo(recorded || mode.equals("partial") ? 1 : 0);
     }
 
     @ParameterizedTest
