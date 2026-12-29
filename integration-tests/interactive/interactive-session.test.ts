@@ -172,17 +172,19 @@ setTimeout(() => process.exit(3), 500);`,
     expect(Date.now() - startedAt).toBeLessThan(5_000);
   });
 
-  it('forwards only TMPDIR into the isolated child env', async () => {
+  it('forwards only TMPDIR and disables usage statistics in isolated child env', async () => {
     // An inheritEnv:false suite keeps the operator environment out, but
     // TMPDIR keeps the child's temp files and compile cache in the run's own
-    // temp dir.
+    // temp dir and usage statistics stays disabled unless explicitly opted in.
     vi.stubEnv('QWEN_LOOP_PROBE_OPERATOR_VAR', 'should-not-leak');
+    vi.stubEnv('QWEN_USAGE_STATISTICS_ENABLED', 'true');
     const dir = mkdtempSync(join(tmpdir(), 'qwen-interactive-session-'));
     vi.stubEnv('TMPDIR', dir);
     const envFile = join(dir, 'env.json');
     const stub = `require('node:fs').writeFileSync(${JSON.stringify(envFile)}, JSON.stringify({
   operator: process.env.QWEN_LOOP_PROBE_OPERATOR_VAR ?? null,
   tmpdir: process.env.TMPDIR ?? null,
+  usage: process.env.QWEN_USAGE_STATISTICS_ENABLED ?? null,
 }));
 console.log('Type your message');
 setTimeout(() => {}, 120_000);`;
@@ -194,6 +196,25 @@ setTimeout(() => {}, 120_000);`;
       const captured = JSON.parse(readFileSync(envFile, 'utf8'));
       expect(captured.operator).toBeNull();
       expect(captured.tmpdir).toBe(dir);
+      expect(captured.usage).toBe('false');
+      await session.close();
+      session = undefined;
+
+      session = await InteractiveSession.start({
+        command: { bin: process.execPath, args: ['-e', stub] },
+        inheritEnv: false,
+        env: { QWEN_USAGE_STATISTICS_ENABLED: 'true' },
+      });
+      const optedIn = JSON.parse(readFileSync(envFile, 'utf8'));
+      expect(optedIn.usage).toBe('true');
+      await session.close();
+      session = undefined;
+
+      session = await InteractiveSession.start({
+        command: { bin: process.execPath, args: ['-e', stub] },
+      });
+      const inherited = JSON.parse(readFileSync(envFile, 'utf8'));
+      expect(inherited.usage).toBe('false');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
