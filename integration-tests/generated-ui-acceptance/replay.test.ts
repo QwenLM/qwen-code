@@ -164,7 +164,7 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
       summary: 'Compare the paths, details and timeouts.',
       html: `<div class="gu-tabs">
         <div id="tab-bar"><button>Paths</button><button>Details</button><button>Timeouts</button></div>
-        <section id="paths">Request paths</section>
+        <section id="paths"><label for="path-filter">Path filter</label><input id="path-filter"></section>
         <section id="details"><label for="query">Filter</label><input id="query"></section>
         <section id="timeouts">Timeouts</section>
       </div>`,
@@ -196,7 +196,7 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
 
     await resizeCard(560);
     await expect.poll(visible).toEqual(['details']);
-    const query = view.getByRole('textbox', { name: 'Filter' });
+    const query = view.getByRole('textbox', { name: 'Filter', exact: true });
     await query.fill('queue');
     await view.getByRole('tab', { name: 'Updated details (5)' }).waitFor();
     expect(await visible()).toEqual(['details']);
@@ -235,6 +235,20 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     await expect.poll(visible).toEqual(['paths']);
     await resizeCard(560);
     await expect.poll(visible).toEqual(['details']);
+
+    await resizeCard(380);
+    await expect.poll(visible).toEqual(['paths', 'details', 'timeouts']);
+    const pathFilter = view.getByRole('textbox', { name: 'Path filter' });
+    await pathFilter.fill('a');
+    await resizeCard(560);
+    await expect.poll(visible).toEqual(['paths', 'details', 'timeouts']);
+    await env.page.keyboard.type('b');
+    expect(await pathFilter.inputValue()).toBe('ab');
+    await resizeCard(760);
+    await expect.poll(visible).toEqual(['paths']);
+    expect(await pathFilter.evaluate((input) => input.matches(':focus'))).toBe(
+      true,
+    );
   }, 600_000);
 
   it('keeps topics readable after fitting, redrawing and a runtime error', async () => {

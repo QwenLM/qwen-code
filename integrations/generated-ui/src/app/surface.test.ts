@@ -158,6 +158,65 @@ describe('technical diagrams', () => {
     expect(h.onEvent).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['surviving wrappers', 'timeouts', 'Timeouts'],
+    ['replaced anonymous wrappers', 'timeouts', 'Timeouts'],
+    ['removed destination topic', 'details', 'Details'],
+    ['exchanged inactive topics', 'timeouts', 'Timeouts'],
+  ])(
+    'keeps each group selection after moving a topic with %s',
+    (mode, id, label) => {
+      const paths = ['paths', 'Paths'] as const;
+      const events = ['events', 'Events'] as const;
+      const details = ['details', 'Details'] as const;
+      const timeouts = ['timeouts', 'Timeouts'] as const;
+      const topics = (...items: ReadonlyArray<readonly [string, string]>) =>
+        '<div>' +
+        items.map(([, title]) => `<button>${title}</button>`).join('') +
+        '</div>' +
+        items
+          .map(([id, title]) => `<section id="${id}">${title}</section>`)
+          .join('');
+      const exchanged = mode === 'exchanged inactive topics';
+      const anonymous = mode === 'replaced anonymous wrappers' || exchanged;
+      const nextSource = exchanged ? topics(details, events) : topics(paths);
+      let nextDestination = topics(events, timeouts);
+      if (exchanged) nextDestination = topics(paths, timeouts);
+      if (mode === 'removed destination topic')
+        nextDestination = topics(details, events);
+      const groups = (first: string, second: string) =>
+        anonymous
+          ? `<div class="gu-tabs">${first}</div><div class="gu-tabs">${second}</div>`
+          : `<div class="gu-tabs" id="source">${first}</div><div class="gu-tabs" id="destination">${second}</div>`;
+      const { content, surface } = harness(
+        `<div id="results">${groups(topics(paths, events), topics(details, timeouts))}</div>`,
+      );
+      const buttons = content.querySelectorAll<HTMLButtonElement>('[role=tab]');
+      buttons[1].click();
+      buttons[3].click();
+      surface.apply(
+        anonymous
+          ? [
+              {
+                kind: 'html',
+                id: 'results',
+                value: groups(nextSource, nextDestination),
+              },
+            ]
+          : [
+              { kind: 'html', id: 'source', value: nextSource },
+              { kind: 'html', id: 'destination', value: nextDestination },
+            ],
+      );
+      const visible = Array.from(
+        content.querySelectorAll('section:not([hidden])'),
+        (panel) => panel.id,
+      );
+      expect(visible).toEqual([exchanged ? 'events' : 'paths', id]);
+      expect(content.activeElement?.textContent).toBe(label);
+    },
+  );
+
   it('shows all panels if the enclosing fieldset disables navigation', () => {
     const { content } = harness(
       '<fieldset disabled>' + diagram + '</fieldset>',

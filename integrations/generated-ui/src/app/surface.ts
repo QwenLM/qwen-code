@@ -6,13 +6,12 @@
 import createDOMPurify from 'dompurify';
 import {
   DIAGRAM_STYLE,
+  DiagramTabs,
   clearIcons,
   drawIcons,
   expandUnavailableTabs,
   findTab,
-  interactiveTabGroups,
   selectTab,
-  syncTabs,
   type TabSelection,
 } from './diagrams.js';
 import type { InputValues, UiEvent, UiPatch } from './runtime-contract.js';
@@ -113,7 +112,7 @@ export class ViewSurface {
   private stopped = false;
   private hostStyle: HostStyle = {};
   private fittedWidth = 0;
-  private selectedPanels = new Set<string | HTMLElement>();
+  private tabs = new DiagramTabs();
 
   constructor(
     private readonly frame: HTMLIFrameElement,
@@ -176,7 +175,7 @@ export class ViewSurface {
 
   attach(doc: Document, html: string, css: string): void {
     this.cleanup?.();
-    this.selectedPanels.clear();
+    this.tabs = new DiagramTabs();
     this.content = doc;
     this.applyHostStyle(doc);
     const style = doc.createElement('style');
@@ -443,35 +442,10 @@ export class ViewSurface {
     const laidOut = this.fittedWidth > 0;
     if (!laidOut && !redrawIcons && !selection) return;
 
-    const focus =
-      selection ?? focusedTab ?? findTab(body.ownerDocument.activeElement);
-    const focusedId = focus?.button.getAttribute('aria-controls');
-    // IDs are unique within this view and survive replacement of a whole group.
-    const previous = this.selectedPanels;
-    this.selectedPanels = new Set();
-    for (const group of interactiveTabGroups(body)) {
-      const { button, panel, visibilityChanged } = syncTabs(
-        group,
-        laidOut,
-        previous,
-        selection?.group === group ? selection.button : undefined,
-      );
-      if (panel) this.selectedPanels.add(panel.id || panel);
-      redrawIcons ||= visibilityChanged;
-      if (
-        button &&
-        button !== body.ownerDocument.activeElement &&
-        (group === focus?.group || (focusedId && panel?.id === focusedId))
-      ) {
-        button.focus();
-      }
-    }
-    this.layout(body, redrawIcons);
-    // A height media rule can hide another bar after fitting. Each pass
-    // only expands groups, so conflicting media rules cannot oscillate.
-    while (laidOut && expandUnavailableTabs(body, false)) {
-      this.layout(body, true);
-    }
+    this.tabs.layout(body, { laidOut, selection, focusedTab }, (changed) => {
+      this.layout(body, redrawIcons || changed);
+      redrawIcons = false;
+    });
   }
 
   private layout(body: HTMLElement, redrawIcons: boolean): void {

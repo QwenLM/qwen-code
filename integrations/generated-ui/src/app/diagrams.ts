@@ -112,6 +112,34 @@ function tabButtons(list: Element) {
   );
 }
 
+type TabGroupKey = Element | string;
+
+function groupKey(group: Element): TabGroupKey {
+  return group.id || group;
+}
+
+function tabGroup(element: Element) {
+  const list = element.firstElementChild;
+  if (!list?.matches('div')) return;
+  const panels = Array.from(element.children).filter(
+    (el): el is HTMLElement => el.tagName === 'SECTION',
+  );
+  return {
+    element,
+    key: groupKey(element),
+    list,
+    buttons: tabButtons(list),
+    panels,
+  };
+}
+
+type TabGroup = NonNullable<ReturnType<typeof tabGroup>>;
+
+interface RememberedGroup {
+  panelIds: string[];
+  selected?: HTMLElement;
+}
+
 function isAvailableTab(button: HTMLButtonElement, laidOut: boolean) {
   return (
     !button.matches(':disabled') &&
@@ -125,7 +153,7 @@ function isAvailableTab(button: HTMLButtonElement, laidOut: boolean) {
 const originals = new WeakMap<Element, Map<string, string | null>>();
 const tabEventsSupported = new WeakMap<Document, boolean>();
 
-export function interactiveTabGroups(body: HTMLElement) {
+function interactiveTabGroups(body: HTMLElement) {
   const groups = body.querySelectorAll('.gu-tabs');
   if (!groups.length) return groups;
 
@@ -161,17 +189,15 @@ function restoreAttribute(element: Element, name: string) {
   else element.setAttribute(name, value);
 }
 
-function restoreTabs(list: Element, panel?: HTMLElement) {
+function restoreTabs(list: Element) {
   const group = list.parentElement!;
   const panels = group.querySelectorAll(':scope > section');
-  const visibilityChanged = !!group.querySelector(':scope > section[hidden]');
   for (const element of [list, ...tabButtons(list), ...panels]) {
     for (const name of originals.get(element)?.keys() ?? []) {
       restoreAttribute(element, name);
     }
     originals.delete(element);
   }
-  return { panel, visibilityChanged };
 }
 
 export function expandUnavailableTabs(body: HTMLElement, stopped: boolean) {
@@ -187,24 +213,13 @@ export function expandUnavailableTabs(body: HTMLElement, stopped: boolean) {
   return expanded;
 }
 
-export function syncTabs(
-  group: Element,
+function showTabs(
+  { list, buttons, panels }: TabGroup,
   laidOut: boolean,
-  previous: ReadonlySet<string | HTMLElement>,
-  selected?: HTMLButtonElement,
-): {
-  button?: HTMLButtonElement;
-  panel?: HTMLElement;
-  visibilityChanged: boolean;
-} {
-  const list = group.firstElementChild;
-  if (!list?.matches('div')) return { visibilityChanged: false };
-  const buttons = tabButtons(list);
-  const panels = Array.from(group.children).filter(
-    (el): el is HTMLElement => el.tagName === 'SECTION',
-  );
-  const remembered = panels.find((panel) => previous.has(panel.id || panel));
-  if (buttons.length !== panels.length) return restoreTabs(list, remembered);
+  preferred: HTMLElement | undefined,
+  keepFocus: boolean,
+): HTMLButtonElement | undefined {
+  if (buttons.length !== panels.length) return;
 
   remember(list, 'role');
   list.setAttribute('role', 'tablist');
@@ -212,16 +227,13 @@ export function syncTabs(
     remember(button, 'role', 'aria-selected', 'tabindex', 'aria-controls');
     button.setAttribute('role', 'tab');
   }
-  const focused = group.ownerDocument.activeElement;
-  const current = [
-    selected,
-    buttons[panels.findIndex((panel) => panel.contains(focused))],
-    remembered && buttons[panels.indexOf(remembered)],
-    ...buttons,
-  ].find((button) => button && isAvailableTab(button, laidOut));
-  if (!current) return restoreTabs(list, remembered);
+  const preferredButton = preferred && buttons[panels.indexOf(preferred)];
+  const current =
+    preferredButton && isAvailableTab(preferredButton, laidOut)
+      ? preferredButton
+      : buttons.find((button) => isAvailableTab(button, laidOut));
+  if (!current || (keepFocus && current !== preferredButton)) return;
 
-  let visibilityChanged = false;
   buttons.forEach((button, i) => {
     const panel = panels[i];
     const active = button === current;
@@ -235,20 +247,169 @@ export function syncTabs(
       button.getAttribute('aria-label') || button.textContent || '',
     );
     panel.tabIndex = 0;
-    const hidden = !active;
-    visibilityChanged ||= panel.hidden !== hidden;
-    panel.hidden = hidden;
+    panel.hidden = !active;
     // Author CSS, including inline grid/flex, can override the browser's hidden rule.
     if (active) restoreAttribute(panel, 'style');
     else panel.style.setProperty('display', 'none', 'important');
   });
   // Authored styles can also react to the selection attributes we just set.
-  if (!isAvailableTab(current, laidOut)) return restoreTabs(list, remembered);
-  return {
-    button: current,
-    panel: panels[buttons.indexOf(current)],
-    visibilityChanged,
+  return isAvailableTab(current, laidOut) ? current : undefined;
+}
+
+function samePanel(panel: HTMLElement, previous: HTMLElement | undefined) {
+  return panel === previous || (!!panel.id && panel.id === previous?.id);
+}
+
+function matchPreviousGroups(
+  groups: TabGroup[],
+  previous: Map<TabGroupKey, RememberedGroup>,
+) {
+  const matches = new Map<TabGroupKey, TabGroupKey>();
+  const unclaimed = new Set(previous.keys());
+  const byPanelId = new Map<string, TabGroupKey>();
+  for (const [key, { panelIds }] of previous) {
+    for (const id of panelIds) byPanelId.set(id, key);
+  }
+
+  const unmatched = new Map<
+    TabGroupKey,
+    { panels: HTMLElement[]; owners: TabGroupKey[] }
+  >();
+  for (const { key, panels } of groups) {
+    if (previous.has(key)) {
+      matches.set(key, key);
+      unclaimed.delete(key);
+    } else {
+      const owners = new Set<TabGroupKey>();
+      for (const panel of panels) {
+        const owner = byPanelId.get(panel.id);
+        if (owner !== undefined) owners.add(owner);
+      }
+      if (owners.size) unmatched.set(key, { panels, owners: [...owners] });
+    }
+  }
+
+  const assign = (requireSelectedPanel: boolean) => {
+    const proposals = new Map<TabGroupKey, TabGroupKey | null>();
+    for (const [key, { panels, owners }] of unmatched) {
+      const available = owners.filter(
+        (owner) =>
+          unclaimed.has(owner) &&
+          (!requireSelectedPanel ||
+            panels.some((panel) =>
+              samePanel(panel, previous.get(owner)?.selected),
+            )),
+      );
+      if (available.length !== 1) continue;
+      const [owner] = available;
+      proposals.set(owner, proposals.has(owner) ? null : key);
+    }
+    let matched = false;
+    for (const [owner, key] of proposals) {
+      if (key === null) continue;
+      matches.set(key, owner);
+      unclaimed.delete(owner);
+      unmatched.delete(key);
+      matched = true;
+    }
+    return matched;
   };
+  // Resolve group membership first so moving a topic cannot steal selection.
+  // Break remaining ties only when a surviving selected panel uniquely identifies its group.
+  while (assign(false) || assign(true)) {
+    // Each pass consumes matches before reconsidering the remaining groups.
+  }
+  return matches;
+}
+
+export class DiagramTabs {
+  private groups = new Map<TabGroupKey, RememberedGroup>();
+
+  layout(
+    body: HTMLElement,
+    {
+      laidOut,
+      selection,
+      focusedTab,
+    }: {
+      laidOut: boolean;
+      selection?: TabSelection;
+      focusedTab?: TabSelection;
+    },
+    fitContents: (visibilityChanged: boolean) => void,
+  ): void {
+    const groups = Array.from(interactiveTabGroups(body), tabGroup).filter(
+      (group): group is TabGroup => group !== undefined,
+    );
+    const focused = body.ownerDocument.activeElement;
+    const focus = selection ?? focusedTab ?? findTab(focused);
+    const focusKey = focus && groupKey(focus.group);
+    const previousKeys = matchPreviousGroups(groups, this.groups);
+    const next = new Map<TabGroupKey, RememberedGroup>();
+    const open = new Map<HTMLButtonElement, TabGroup>();
+    let focusButton: HTMLButtonElement | undefined;
+    let visibilityChanged = false;
+
+    for (const group of groups) {
+      const { element, key, list, buttons, panels } = group;
+      const previousKey = previousKeys.get(key);
+      const previousPanel =
+        previousKey === undefined
+          ? undefined
+          : this.groups.get(previousKey)?.selected;
+      const previous = panels.find((panel) => samePanel(panel, previousPanel));
+      const chosen =
+        selection?.group === element
+          ? panels[buttons.indexOf(selection.button)]
+          : undefined;
+      const editing = panels.find((panel) => panel.contains(focused));
+      next.set(key, {
+        panelIds: panels.map((panel) => panel.id).filter(Boolean),
+        selected: chosen ?? previous,
+      });
+      const hidden = panels.map((panel) => panel.hidden);
+      const button = showTabs(
+        group,
+        laidOut,
+        chosen ?? editing ?? previous,
+        !chosen && !!editing,
+      );
+      if (button) {
+        open.set(button, group);
+        if (
+          focusKey !== undefined &&
+          (focusKey === key || focusKey === previousKey)
+        ) {
+          focusButton = button;
+        }
+      } else {
+        restoreTabs(list);
+      }
+      visibilityChanged ||= panels.some(
+        (panel, i) => panel.hidden !== hidden[i],
+      );
+    }
+
+    if (
+      focusButton &&
+      focusButton !== focused &&
+      isAvailableTab(focusButton, laidOut)
+    ) {
+      focusButton.focus();
+    }
+    fitContents(visibilityChanged);
+    // Each pass only expands groups, so changing the height cannot make it
+    // repeatedly collapse and re-expand the same sections.
+    while (laidOut && expandUnavailableTabs(body, false)) fitContents(true);
+
+    for (const [button, group] of open) {
+      if (originals.has(button)) {
+        next.get(group.key)!.selected =
+          group.panels[group.buttons.indexOf(button)];
+      }
+    }
+    this.groups = next;
+  }
 }
 
 export interface TabSelection {
