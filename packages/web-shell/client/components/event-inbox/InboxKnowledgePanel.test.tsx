@@ -47,6 +47,22 @@ async function setup() {
     listInboxProposals: vi.fn().mockResolvedValue(empty),
     listInboxExperience: vi.fn().mockResolvedValue(empty),
     listInboxEpisodes: vi.fn().mockResolvedValue(empty),
+    listInboxObservations: vi.fn().mockResolvedValue({
+      items: [],
+      summary: {
+        totalCount: 0,
+        withUsageCount: 0,
+        byAction: {},
+        byPrSignal: {},
+        byModel: [],
+        tokens: {
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0,
+        },
+      },
+    }),
     listInboxKnowledge: vi
       .fn()
       .mockResolvedValue({ ...empty, revision: 'empty' }),

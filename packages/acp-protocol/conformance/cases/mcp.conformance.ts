@@ -489,6 +489,10 @@ conformance.daemonToChildRequest(
     expect(
       await add({ name, config: { httpUrl: server.url('workspace-again') } }),
     ).toEqual(added(name, { replaced: true }));
+    await vi.waitFor(
+      () => expect(server.connections('workspace-again')).toBeGreaterThan(0),
+      { timeout: daemon.waitMs },
+    );
     await checkRefusals(add);
   },
 );
@@ -542,6 +546,10 @@ conformance.daemonToChildRequest(
     expect(
       await add({ name, config: { httpUrl: server.url('session-again') } }),
     ).toEqual(added(name, { replaced: true }));
+    await vi.waitFor(
+      () => expect(server.connections('session-again')).toBeGreaterThan(0),
+      { timeout: daemon.waitMs },
+    );
 
     await checkRefusals(add);
     await expect(

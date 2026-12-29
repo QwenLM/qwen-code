@@ -2026,6 +2026,7 @@ export class LocalManagedSessionAuthority {
       configBinding?: ManagedConfigBinding;
     },
     actor: ManagedSessionActor,
+    options?: ManagedSessionAppendOptions,
   ): Promise<ManagedSessionDomainReceipt> {
     const store = this.resources;
     if (store === undefined) {
@@ -2188,6 +2189,8 @@ export class LocalManagedSessionAuthority {
             : []),
         ],
         request.configBinding ? [actor, actor] : [actor],
+        undefined,
+        options,
       );
       if (receipt.replayed) {
         throw new ManagedSessionConflictError(
@@ -2204,7 +2207,9 @@ export class LocalManagedSessionAuthority {
    * by the record's own identity and follows the journal, so the first
    * revision must open its run and each later one must be a successor of the
    * one before. An input commits in the same transaction, together with the
-   * wake the authority generates for it.
+   * wake the authority generates for it. The Store refuses both events inside
+   * a commit batch and a refusal stops this writer's appends, so a commit
+   * carrying an input must never be marked `batchWithNext`.
    */
   async commitExtensionRecord(
     command: ManagedSessionCommand,
@@ -2214,8 +2219,16 @@ export class LocalManagedSessionAuthority {
       readonly input?: ManagedSessionInputRequest;
     },
     actor: ManagedSessionActor,
+    options?: ManagedSessionAppendOptions,
   ): Promise<ManagedSessionExtensionReceipt> {
-    return this.commitExtensionRecordWithCompaction(command, request, actor);
+    return this.commitExtensionRecordWithCompaction(
+      command,
+      request,
+      actor,
+      undefined,
+      undefined,
+      options,
+    );
   }
 
   commitHistoryMaintenance(
@@ -2253,6 +2266,7 @@ export class LocalManagedSessionAuthority {
       readonly actor: ManagedSessionActor;
     },
     maintenanceActor?: ManagedSessionActor,
+    options?: ManagedSessionAppendOptions,
   ): Promise<ManagedSessionExtensionReceipt> {
     const body = MANAGED_EXTENSION_RECORD_BODIES[request.domain];
     if (body === undefined) {
@@ -2484,21 +2498,27 @@ export class LocalManagedSessionAuthority {
       let applied = undefined as
         | Omit<ManagedSessionExtensionReceipt, 'receipt'>
         | undefined;
-      const receipt = await this.commit(command, values, actors, {
-        eventId,
-        // Applied with the rest of the transaction's state, so no reader
-        // sees the event committed and the record not.
-        apply: () => {
-          applied = this.applyExtensionRevision(
-            sequence,
-            occurredAt,
-            command.commandId,
-            request.domain,
-            parsed,
-            recordRef,
-          );
+      const receipt = await this.commit(
+        command,
+        values,
+        actors,
+        {
+          eventId,
+          // Applied with the rest of the transaction's state, so no reader
+          // sees the event committed and the record not.
+          apply: () => {
+            applied = this.applyExtensionRevision(
+              sequence,
+              occurredAt,
+              command.commandId,
+              request.domain,
+              parsed,
+              recordRef,
+            );
+          },
         },
-      });
+        options,
+      );
       if (applied === undefined) {
         // The command key named another transaction, which the replay
         // check above refuses before anything is published.

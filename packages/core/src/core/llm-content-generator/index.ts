@@ -8,7 +8,7 @@ import {
   LlmContentGenerator,
   normalizeGeminiBaseUrl,
 } from './llm-content-generator.js';
-import { AuthType } from '../contentGenerator.js';
+import { AuthType } from '../../utils/auth-type.js';
 import type {
   ContentGenerator,
   ContentGeneratorConfig,
