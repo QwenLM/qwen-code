@@ -38,12 +38,12 @@ import {
   UnauthorizedError,
   toFriendlyError,
 } from '../utils/errors.js';
-import {
-  LlmRequestPreparationError,
-  type LlmChat,
-  type LlmChatSendOptions,
-  type LlmPreparedRequest,
-  type LlmPreparedRequestCallback,
+import { LlmRequestPreparationError } from './llm-chat-helpers.js';
+import type {
+  LlmChat,
+  LlmChatSendOptions,
+  LlmPreparedRequest,
+  LlmPreparedRequestCallback,
 } from './llm-chat.js';
 import { getActiveTurnTiming } from './turn-timing-tracker.js';
 import { bindRetryWaitObserver } from '../utils/retry-wait.js';

@@ -11,6 +11,10 @@ import path from 'node:path';
 import lockfile from 'proper-lockfile';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { AuthType } from '../core/contentGenerator.js';
+import { makeFakeConfig } from '../test-utils/config.js';
+import { preloadRuntimeFetchModule } from '../utils/runtimeFetchOptions.js';
+import { QwenContentGenerator } from './qwenContentGenerator.js';
 import { SharedTokenManager } from './sharedTokenManager.js';
 import {
   cacheQwenCredentials,
@@ -115,6 +119,34 @@ describe('SharedTokenManager lock ownership (real filesystem)', () => {
       ).rejects.toMatchObject({
         code: 'ENOENT',
       });
+    },
+  );
+
+  it.each([400, 401])(
+    'keeps the /auth hint without retrying a rejected refresh (HTTP %i)',
+    async (status) => {
+      await preloadRuntimeFetchModule();
+      await cacheQwenCredentials({
+        ...account('A'),
+        expiry_date: Date.now() - 1,
+      });
+      vi.stubGlobal('fetch', async () =>
+        Response.json({ error: 'invalid_grant' }, { status }),
+      );
+      const generator = new QwenContentGenerator(
+        new QwenOAuth2Client(),
+        { authType: AuthType.QWEN_OAUTH, model: 'qwen-turbo', apiKey: 'test' },
+        makeFakeConfig(),
+      );
+      const lookup = vi.spyOn(manager, 'getValidCredentials');
+
+      await expect(
+        generator.generateContent(
+          { model: 'qwen-turbo', contents: 'Hi' },
+          'id',
+        ),
+      ).rejects.toThrow('/auth');
+      expect(lookup).toHaveBeenCalledTimes(1);
     },
   );
 

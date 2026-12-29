@@ -72,7 +72,8 @@ PR changes a single package or a few unit tests:
     every workspace with `test:ci` to the reverse-import selector. This includes
     consumers without a manifest dependency, so these runs bypass the
     manifest-based pass cache. Selection also follows the path-based launches
-    of the fuzzy search worker, Code Mode host and both sandbox relays.
+    of the fuzzy search worker, Code Mode host, sandbox file worker and both
+    sandbox relays.
     These links affect test selection only. The cycle check uses module imports.
     The managed event envelope source scan, standalone runtime checks and
     no-AK integration stay enabled. Root exports,
@@ -80,10 +81,12 @@ PR changes a single package or a few unit tests:
     indirect dependencies on Core retain full suites. An unmapped Core source
     or a selector error also runs all suites. Setup dependencies, large runtime
     cycles and selections above 65% retain the existing workspace fallbacks.
-  - **Core cycles**. Child agents use the original approval methods on
-    `Config.prototype`. CI caps the cycle containing `config/config.ts` at 37
-    files and other cycles at 11. The selector still runs full suites for Core
-    and its dependents when a change reaches a cycle of 20 or more files.
+  - **Core cycles**. Approval-mode derivation and extension lifecycle telemetry
+    no longer form a runtime cycle with `config/config.ts`, and remaining leaf
+    cycles in `llm-chat`, `mcp-pool-key`, and `telemetry/sdk` are broken. CI
+    enforces a single unified ceiling of 6 files across all of `packages/core`
+    (failing closed if no Core production files are discovered), well below the
+    selector's 20-file large-SCC fallback threshold.
   - `skip_unit_tests` & `skip_no_ak_integration`: Dedicated lightweight scopes
     handle `integration-tests/**`-only PRs (`skip_unit_tests: true`,
     `run_ci_meta_tests: true`, keeping `test_build` + `integration_no_ak` +
@@ -170,10 +173,12 @@ PR changes a single package or a few unit tests:
 
 - A covered Core leaf schedules each matching Core and downstream test once
   across three shards. Adding an unmapped source to that PR runs all suites.
-- Changes to the Config cycle or its dependencies trigger full suites for
-  Core and its dependents. Growth beyond either cycle limit fails CI.
+- Every runtime cycle in `packages/core` stays at or below the unified 6-file
+  ceiling (with no `config/config.ts` exception); growth above the ceiling or
+  an empty Core graph fails CI.
 - Changes to either relay's status parser include the shared Linux relay test.
-  Changes to worker or host code reach tests through the launcher.
+  Changes to worker (including `sandbox/file-worker.ts`) or host code reach
+  their tests through scoped launcher selection.
 - Unit tests cover `pr-test-scope.mjs`, `select-scripts-tests.mjs`, and the
   tightened `classify-web-shell-smoke.mjs` rules (including fail-closed cases).
 - CI workflow contract tests (`ci-platform-lanes.test.js`,
