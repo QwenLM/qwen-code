@@ -919,7 +919,7 @@ function isForeignLibcPackage(entry, musl = hostUsesMusl()) {
  * In the esbuild single-file bundle @opentui/core's package-relative asset
  * fallback (`new URL('./assets/…', import.meta.url)`) points into `dist/`
  * and misses, so code-block syntax highlighting degrades to single color.
- * The runtime (`packages/cli/src/ui/opentui/opentui-assets.ts`) therefore
+ * The runtime (`packages/cli/src/ui/opentui/opentui-assets-init.ts`) therefore
  * points `OTUI_ASSET_ROOT` at `dist/opentui-assets/` — but only when the tree
  * there is complete, because @opentui/core throws on any missing key under a
  * configured root (including the native library). This copier writes the

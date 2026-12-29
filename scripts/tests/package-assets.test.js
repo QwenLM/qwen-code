@@ -2263,7 +2263,7 @@ describe('package asset scripts', () => {
     ).toThrow(/installed 0\.35\.4, packages\/core declares \^0\.34\.0/);
   });
 
-  it('publishes a complete POSIX asset tree and leaves host-only dist assets intact', () => {
+  it('ships one complete OpenTUI tree per supported native package and preserves dist', () => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
     stubConsole();
@@ -2274,19 +2274,28 @@ describe('package asset scripts', () => {
     const published = JSON.parse(
       readFileSync(path.join(rootDir, 'dist/package.json'), 'utf8'),
     );
-    expect(published.files).toEqual(
-      expect.arrayContaining([
-        'opentui-assets/@opentui/core',
-        'opentui-assets/web-tree-sitter',
-        ...Object.keys(NPM_OPENTUI_NATIVE_ASSETS).map(
-          (name) => `opentui-assets/${name}`,
-        ),
-      ]),
-    );
-    expect(published.files).not.toContain('opentui-assets');
-    expect(published.files).not.toContain(
-      'opentui-assets/@opentui/core-win32-x64',
-    );
+    expect(
+      published.files.some((file) => file.startsWith('opentui-assets')),
+    ).toBe(false);
+    for (const { id } of NATIVE_PLATFORM_SPECS) {
+      const dir = path.join(rootDir, 'dist-native', id);
+      const manifest = JSON.parse(
+        readFileSync(path.join(dir, 'package.json'), 'utf8'),
+      );
+      const assets = path.join(dir, 'opentui-assets');
+      const renderer = `@opentui/core-${id}`;
+      const library = NPM_OPENTUI_NATIVE_ASSETS[renderer];
+      expect(manifest.files.includes('opentui-assets')).toBe(Boolean(library));
+      expect(existsSync(assets)).toBe(Boolean(library));
+      if (!library) continue;
+      expect(readdirSync(path.join(assets, '@opentui')).sort()).toEqual([
+        'core',
+        `core-${id}`,
+      ]);
+      for (const key of [...OPENTUI_COMMON_ASSETS, `${renderer}/${library}`]) {
+        expect(readFileSync(path.join(assets, key), 'utf8')).toBe(key);
+      }
+    }
     expect(readFileSync(path.join(rootDir, windowsAsset), 'utf8')).toBe(
       'windows-host-library',
     );
