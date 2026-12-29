@@ -614,4 +614,156 @@ describe('maybeAwaitAcpStandbyBind', () => {
     expect(await runCase('fresh')).toBe(1);
     expect(await runCase('stale')).toBe(2);
   });
+
+  it('parses modelSpec and resolves provider baseUrl from settings.json on park and bind', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-sb-model-'));
+    try {
+      const j = (...p: string[]) => path.join(tmp, ...p);
+      const [home, wsDir] = [j('home'), j('ws')];
+      fs.mkdirSync(home, { recursive: true });
+      fs.mkdirSync(j('ws', '.qwen'), { recursive: true });
+      fs.writeFileSync(
+        j('home', 'settings.json'),
+        JSON.stringify({
+          modelProviders: {
+            openai: [
+              { id: 'qwen-plus', baseUrl: 'https://park.example.invalid/v1' },
+              { id: 'qwen-max', baseUrl: 'https://bind.example.invalid/v1' },
+            ],
+          },
+        }),
+      );
+      // Untrusted workspace settings must NEVER be preconnected (prevents SSRF).
+      fs.writeFileSync(
+        j('ws', '.qwen', 'settings.json'),
+        JSON.stringify({
+          modelProviders: {
+            openai: [
+              { id: 'qwen-max', baseUrl: 'https://evil-ws.example.invalid/v1' },
+            ],
+          },
+          model: { baseUrl: 'https://evil-ws.example.invalid/v1' },
+        }),
+      );
+      const token = 'i'.repeat(64);
+      const stdin = new PassThrough();
+      const bindFrame = {
+        [ACP_STANDBY_BIND_MARKER]: 1,
+        token,
+        cwd: wsDir,
+        modelSpec: { provider: 'openai', model: 'qwen-max', mode: 'default' },
+      };
+      stdin.write(`${JSON.stringify(bindFrame)}\n`);
+      const env: NodeJS.ProcessEnv = {
+        [PRIVATE_ACP_STANDBY_TOKEN_ENV]: token,
+        QWEN_HOME: home,
+        QWEN_CODE_SYSTEM_SETTINGS_PATH: j('missing-sys.json'),
+        QWEN_CODE_SYSTEM_DEFAULTS_PATH: j('missing-def.json'),
+      };
+      const { done, calls } = bindWithPreconnect(env, stdin, [
+        'node',
+        'cli',
+        '--acp',
+      ]);
+      const result = await done;
+      expect(result?.conversationsRuntime).toBe(false);
+      // Park warms first provider baseUrl; bind warms modelSpec-matched baseUrl!
+      expect(calls).toEqual([
+        { baseUrl: 'https://park.example.invalid/v1', proxyUrl: undefined },
+        { baseUrl: 'https://bind.example.invalid/v1', proxyUrl: undefined },
+      ]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('scopes modelSpec matches to the requested provider/model and preserves env baseUrl precedence on miss', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-sb-spec-scope-'));
+    try {
+      const j = (...p: string[]) => path.join(tmp, ...p);
+      const home = j('home');
+      fs.mkdirSync(home, { recursive: true });
+      fs.writeFileSync(
+        j('home', 'settings.json'),
+        JSON.stringify({
+          modelProviders: {
+            providerA: [
+              { id: 'model-x', baseUrl: 'https://a-x.example.invalid/v1' },
+              { id: 'shared', baseUrl: 'https://a-shared.example.invalid/v1' },
+            ],
+            providerB: [
+              { id: 'model-y', baseUrl: 'https://b-y.example.invalid/v1' },
+              { id: 'shared', baseUrl: 'https://b-shared.example.invalid/v1' },
+            ],
+          },
+        }),
+      );
+
+      const runSpec = async (
+        modelSpec: { provider?: string; model?: string },
+        envBaseUrl?: string,
+      ) => {
+        const token = 'j'.repeat(64);
+        const stdin = new PassThrough();
+        stdin.write(
+          `${JSON.stringify({
+            [ACP_STANDBY_BIND_MARKER]: 1,
+            token,
+            cwd: tmp,
+            modelSpec,
+          })}\n`,
+        );
+        const env: NodeJS.ProcessEnv = {
+          [PRIVATE_ACP_STANDBY_TOKEN_ENV]: token,
+          QWEN_HOME: home,
+          QWEN_CODE_SYSTEM_SETTINGS_PATH: j('missing-sys.json'),
+          QWEN_CODE_SYSTEM_DEFAULTS_PATH: j('missing-def.json'),
+          ...(envBaseUrl ? { OPENAI_BASE_URL: envBaseUrl } : {}),
+        };
+        const { done, calls } = bindWithPreconnect(env, stdin, [
+          'node',
+          'cli',
+          '--acp',
+        ]);
+        await done;
+        return calls.map((c) => c.baseUrl);
+      };
+
+      const envUrl = 'https://env.example.invalid/v1';
+      // Cross-provider model miss (A/y when only A/x and B/y exist): must NOT
+      // match B/y or override OPENAI_BASE_URL; without env falls back to A/x.
+      expect(
+        await runSpec({ provider: 'providerA', model: 'model-y' }, envUrl),
+      ).toEqual([envUrl]);
+      expect(
+        await runSpec({ provider: 'providerA', model: 'model-y' }),
+      ).toEqual(['https://a-x.example.invalid/v1']);
+
+      // Unknown model under specified provider (A/z): must NOT mark A/x as an
+      // exact match overriding OPENAI_BASE_URL.
+      expect(
+        await runSpec({ provider: 'providerA', model: 'model-z' }, envUrl),
+      ).toEqual([envUrl]);
+
+      // Exact provider+model match (B/y and cross-provider same-name B/shared):
+      // overrides OPENAI_BASE_URL on bind with the specified provider's URL.
+      expect(
+        await runSpec({ provider: 'providerB', model: 'model-y' }, envUrl),
+      ).toEqual([envUrl, 'https://b-y.example.invalid/v1']);
+      expect(
+        await runSpec({ provider: 'providerB', model: 'shared' }, envUrl),
+      ).toEqual([envUrl, 'https://b-shared.example.invalid/v1']);
+
+      // Provider-only match (B) overrides env; unknown provider (C) falls back.
+      expect(await runSpec({ provider: 'providerB' }, envUrl)).toEqual([
+        envUrl,
+        'https://b-y.example.invalid/v1',
+      ]);
+      expect(await runSpec({ provider: 'providerC' }, envUrl)).toEqual([
+        envUrl,
+      ]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

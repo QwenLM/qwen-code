@@ -183,7 +183,41 @@ export class ManagedExtensionCache {
     return { present, missing };
   }
 
+  snapshotPath(digest: string): string {
+    this.assertDigest(digest);
+    return path.join(this.directory, MATERIALIZED_DIR, digest);
+  }
+
+  isSharedSnapshot(digest: string, directory: string): boolean {
+    if (!DIGEST.test(digest)) return false;
+    return directory === path.join(this.directory, MATERIALIZED_DIR, digest);
+  }
+
+  isAnySharedSnapshot(directory: string): boolean {
+    return (
+      path.dirname(directory) === path.join(this.directory, MATERIALIZED_DIR) &&
+      DIGEST.test(path.basename(directory))
+    );
+  }
+
+  isMaterializedPath(digest: string, directory: string): boolean {
+    if (!DIGEST.test(digest)) return false;
+    return (
+      this.isSharedSnapshot(digest, directory) ||
+      (path.dirname(directory) === this.directory &&
+        new RegExp(`^${digest}-[0-9a-f-]{36}$`, 'u').test(
+          path.basename(directory),
+        ))
+    );
+  }
+
   async prematerialize(digest: string): Promise<string> {
+    this.assertDigest(digest);
+    const template = await this.ensureTemplate(digest);
+    return template.dir;
+  }
+
+  async acquireSnapshot(digest: string): Promise<string> {
     this.assertDigest(digest);
     const template = await this.ensureTemplate(digest);
     return template.dir;
@@ -220,19 +254,14 @@ export class ManagedExtensionCache {
     const cached = this.verifiedTemplates.get(digest);
     if (cached && sameFingerprint(cached.archive, archiveFp)) {
       try {
-        if ((await fs.lstat(cached.dir)).isDirectory()) {
-          setLru(
-            this.verifiedTemplates,
-            digest,
-            cached,
-            MAX_VERIFIED_TEMPLATES,
-          );
-          return cached;
-        }
+        await this.verifyMaterialized(digest, cached.dir);
+        setLru(this.verifiedTemplates, digest, cached, MAX_VERIFIED_TEMPLATES);
+        return cached;
       } catch {
-        // Template vanished on disk; rebuild below.
+        // Template vanished or drifted on disk; rebuild below.
       }
       this.verifiedTemplates.delete(digest);
+      this.verifiedMaterialized.delete(cached.dir);
     }
     const existing = this.templateInFlight.get(digest);
     if (existing) {
@@ -267,6 +296,7 @@ export class ManagedExtensionCache {
       if (stat.isDirectory()) {
         const expected = (await fs.readFile(integrityPath, 'utf8')).trim();
         if (expected && (await this.treeDigest(templateDir)) === expected) {
+          await this.seedVerifiedMaterialized(templateDir, expected);
           return { dir: templateDir, integrity: expected, archive: archiveFp };
         }
       }
@@ -288,16 +318,23 @@ export class ManagedExtensionCache {
         mode: 0o600,
         flag: 'wx',
       });
+      const matchesExistingTemplate = async (): Promise<boolean> => {
+        try {
+          return (
+            (await fs.lstat(templateDir)).isDirectory() &&
+            (await this.treeDigest(templateDir)) === integrity
+          );
+        } catch {
+          return false;
+        }
+      };
       // Publish directly first so a concurrent process's live templateDir is
       // never moved or deleted; quarantine only if an existing entry is corrupt.
       try {
         await fs.rename(stage, templateDir);
         await fs.rename(stageIntegrity, integrityPath);
       } catch (renameError) {
-        const existingValid = await this.treeDigest(templateDir)
-          .then((existingDigest) => existingDigest === integrity)
-          .catch(() => false);
-        if (existingValid) {
+        if (await matchesExistingTemplate()) {
           await fs.rename(stageIntegrity, integrityPath).catch(() => undefined);
           return { dir: templateDir, integrity, archive: archiveFp };
         }
@@ -313,10 +350,7 @@ export class ManagedExtensionCache {
           await fs.rename(stage, templateDir);
           await fs.rename(stageIntegrity, integrityPath);
         } catch {
-          const recoveredValid = await this.treeDigest(templateDir)
-            .then((existingDigest) => existingDigest === integrity)
-            .catch(() => false);
-          if (recoveredValid) {
+          if (await matchesExistingTemplate()) {
             await fs
               .rename(stageIntegrity, integrityPath)
               .catch(() => undefined);
@@ -338,6 +372,27 @@ export class ManagedExtensionCache {
         .rm(stage, { recursive: true, force: true })
         .catch(() => undefined);
       await fs.rm(`${stage}.integrity`, { force: true }).catch(() => undefined);
+    }
+  }
+
+  private async seedVerifiedMaterialized(
+    directory: string,
+    integrity: string,
+  ): Promise<void> {
+    try {
+      const { statDigest, maxTimestampNs } =
+        await this.treeStatDigest(directory);
+      const nowNs = BigInt(Date.now()) * 1_000_000n;
+      if (nowNs - maxTimestampNs >= RACY_STAT_WINDOW_NS) {
+        setLru(
+          this.verifiedMaterialized,
+          directory,
+          { integrity, statDigest },
+          MAX_VERIFIED_MATERIALIZED,
+        );
+      }
+    } catch {
+      // Leave uncached; verifyMaterialized will check on demand.
     }
   }
 
@@ -411,11 +466,9 @@ export class ManagedExtensionCache {
 
   async restoreMaterialized(digest: string, directory: string): Promise<void> {
     this.assertDigest(digest);
+    const isShared = this.isSharedSnapshot(digest, directory);
     if (
-      path.dirname(directory) !== this.directory ||
-      !new RegExp(`^${digest}-[0-9a-f-]{36}$`, 'u').test(
-        path.basename(directory),
-      ) ||
+      !this.isMaterializedPath(digest, directory) ||
       !(await fs.lstat(this.directory)).isDirectory()
     )
       throw new Error('Extension cache scope conflicts.');
@@ -426,6 +479,11 @@ export class ManagedExtensionCache {
       this.verifiedMaterialized.delete(directory);
       this.verifiedTemplates.delete(digest);
       // Only explicit preparation repairs assets; ordinary tool reads only verify.
+    }
+    if (isShared) {
+      await this.ensureTemplate(digest);
+      await this.verifyMaterialized(digest, directory);
+      return;
     }
     const fresh = await this.materialize(digest);
     const quarantine = path.join(this.directory, `.quarantine-${randomUUID()}`);
@@ -457,14 +515,16 @@ export class ManagedExtensionCache {
 
   async verifyMaterialized(digest: string, directory: string): Promise<void> {
     this.assertDigest(digest);
-    if (
-      path.dirname(directory) !== this.directory ||
-      !path.basename(directory).startsWith(`${digest}-`)
-    )
+    const isLegacyClone =
+      path.dirname(directory) === this.directory &&
+      path.basename(directory).startsWith(`${digest}-`);
+    if (!this.isSharedSnapshot(digest, directory) && !isLegacyClone)
       throw new Error('Extension cache scope conflicts.');
     if (!(await fs.lstat(directory)).isDirectory())
       throw new Error('Extension cache root is unsafe.');
-    const expected = await fs.readFile(`${directory}.integrity`, 'utf8');
+    const expected = (
+      await fs.readFile(`${directory}.integrity`, 'utf8')
+    ).trim();
     const { statDigest, maxTimestampNs } = await this.treeStatDigest(directory);
     const cached = this.verifiedMaterialized.get(directory);
     if (
