@@ -61,6 +61,7 @@ export function ChannelsHubPage({
   const blocked = Boolean(
     selectedWorkspaceCwd &&
       navigation &&
+      selectedWorkspaceCwd !== navigation.legacyPrimary &&
       !navigation.workspaces.includes(selectedWorkspaceCwd),
   );
   const header = useRef<HTMLElement>(null);

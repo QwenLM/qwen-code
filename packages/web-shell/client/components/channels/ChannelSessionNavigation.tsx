@@ -62,6 +62,7 @@ export function useChannelSessionNavigation(client: object) {
 }
 
 export const ChannelSessionNavigation = createContext<{
+  legacyPrimary?: string;
   workspaces: readonly string[];
   open: (link: ChannelSessionLink) => void;
 } | null>(null);
@@ -97,6 +98,11 @@ export function ChannelSessionProvider({
   return (
     <ChannelSessionNavigation.Provider
       value={{
+        // Legacy single-workspace daemons can show their own Hub, but cannot prove session ownership.
+        legacyPrimary:
+          capabilities?.workspaces === undefined
+            ? capabilities?.workspaceCwd
+            : undefined,
         workspaces: registeredCwds(capabilities, workspaces),
         open: (link) => {
           openSession(link.sessionId, link.owner, {
