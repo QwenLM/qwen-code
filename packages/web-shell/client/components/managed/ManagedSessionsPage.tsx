@@ -112,11 +112,10 @@ import { getComputeNodesMessages } from './compute-nodes/compute-nodes-messages'
 import type { ManagedCreationSkillsSource } from './managed-creation-skills';
 import {
   ManagedGatewayContext,
-  ManagedLocalOpsContext,
   ManagedSheetContext,
   ManagedStandaloneSidebar,
 } from './ManagedStandaloneSidebar';
-import { ManagedStandalonePrimaryNav } from './ManagedStandalonePrimaryNav';
+import { ManagedGatewayNavigation } from './ManagedGatewayNavigation';
 import { ManagedStatusEmbeddedEntry } from './status/ManagedStatusLauncher';
 import {
   EMPTY_MANAGED_SEARCH_STATE,
@@ -5127,36 +5126,17 @@ function ManagedSessionsContent({
       </div>
     </div>
   );
-  const renderLocalOps = useContext(ManagedLocalOpsContext);
-  const pendingInbox = provider.actions ? (
-    <ManagedPendingInbox
-      provider={provider}
-      clientId={clientId}
-      onOpenSession={(item) => {
-        if (item.ownerSessionId !== sessionId) openSession(item.ownerSessionId);
-        else setSidebarOpen(false);
-        approvals.focusInboxAction(item);
-      }}
-    />
-  ) : undefined;
-  const currentWorkspaceId = summary?.workspace?.workspaceId;
-  const currentWorkspaceLabel = currentWorkspaceId
-    ? (workspaceLabelMap.get(currentWorkspaceId) ?? currentWorkspaceId)
-    : undefined;
-  const canOpenArtifactLibrary = Boolean(
-    currentWorkspaceId && provider.workspaceArtifacts && provider.toolResults,
-  );
-  const canOpenGitHubPrs = Boolean(currentWorkspaceId && provider.githubPrs);
-
   return gateway ? (
     <ManagedStandaloneSidebar
       navigation={navigation}
       primaryNavigation={
-        <ManagedStandalonePrimaryNav
-          pendingInbox={pendingInbox}
-          localOpsEntry={
-            renderLocalOps ? t('managedLocalOps.openDialogButton') : undefined
-          }
+        <ManagedGatewayNavigation
+          provider={provider}
+          clientId={clientId}
+          sessionId={sessionId}
+          workspace={summary?.workspace}
+          workspaceLabels={workspaceLabelMap}
+          openPullRequests={githubPrs.openWorkspace}
           onHome={goHome}
           onSessions={() => {
             setSidebarOpen(false);
@@ -5164,29 +5144,10 @@ function ManagedSessionsContent({
             setNavSearchScope('all');
             setArchiveState('unarchived');
           }}
-          onOpenArtifactLibrary={
-            canOpenArtifactLibrary
-              ? () => {
-                  setSidebarOpen(false);
-                  setArtifactLibraryWorkspace({
-                    workspaceId: currentWorkspaceId!,
-                    label: currentWorkspaceLabel!,
-                  });
-                }
-              : undefined
-          }
-          onOpenGitHubPrs={
-            canOpenGitHubPrs
-              ? () => {
-                  setSidebarOpen(false);
-                  githubPrs.openWorkspace(
-                    currentWorkspaceId!,
-                    currentWorkspaceLabel!,
-                    summary?.workspace?.cwdRelative,
-                  );
-                }
-              : undefined
-          }
+          onCloseSidebar={() => setSidebarOpen(false)}
+          onOpenSession={openSession}
+          onFocusInboxItem={approvals.focusInboxAction}
+          onOpenArtifactLibrary={setArtifactLibraryWorkspace}
         />
       }
       busy={busy}
