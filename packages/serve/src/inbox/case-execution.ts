@@ -6,11 +6,14 @@
 
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import type { TurnModelOverride } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
-import { resolveInboxAgentLearningSettings } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
+import {
+  resolveInboxAgentLearningSettings,
+  type InboxAgentModelPool,
+} from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import type { DaemonModelHealthResponse } from '../model-route-health.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { InboxAgentSettingsService } from './agent-settings.js';
@@ -282,6 +285,20 @@ async function readWorkspaceCheckout(rt: WorkspaceRuntime) {
     return { head, dirty: false };
   } catch {
     return undefined;
+  }
+}
+
+function isLockedPoolCurrent(
+  service: Pick<InboxAgentSettingsService, 'current'>,
+  pool: InboxAgentModelPool,
+): boolean {
+  try {
+    const current = service
+      .current()
+      .settings.modelPools?.find((candidate) => candidate.id === pool.id);
+    return isDeepStrictEqual(current, pool);
+  } catch {
+    return false;
   }
 }
 
@@ -884,13 +901,23 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
               result.evidence.signals,
             );
             if (poolSelection.mode === 'pool') {
+              const lockedPool = structuredClone(poolSelection.pool);
               const execution = await executeWithInboxModelPool({
-                pool: poolSelection.pool,
+                pool: lockedPool,
                 taskCategory: 'maintenance',
                 getRoutes,
                 getAuthorizedModelServiceIds,
                 getHealthSnapshot,
                 attempt: async (candidate) => {
+                  if (!isLockedPoolCurrent(service, lockedPool)) {
+                    return {
+                      ok: false,
+                      sideEffectFree: true,
+                      failureReason: 'config-invalid',
+                      detail:
+                        'Model pool configuration changed before dispatch',
+                    };
+                  }
                   if (key === undefined) {
                     reserve(target, candidate.routing);
                   } else {
@@ -988,14 +1015,24 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
                 (action === 'resume_session' && target),
             );
             if (poolSelection.mode === 'pool') {
+              const lockedPool = structuredClone(poolSelection.pool);
               let reservedSessionId: string | undefined;
               const execution = await executeWithInboxModelPool({
-                pool: poolSelection.pool,
+                pool: lockedPool,
                 taskCategory: 'maintenance',
                 getRoutes,
                 getAuthorizedModelServiceIds,
                 getHealthSnapshot,
                 attempt: async (candidate) => {
+                  if (!isLockedPoolCurrent(service, lockedPool)) {
+                    return {
+                      ok: false,
+                      sideEffectFree: true,
+                      failureReason: 'config-invalid',
+                      detail:
+                        'Model pool configuration changed before dispatch',
+                    };
+                  }
                   const modelOverride: TurnModelOverride = {
                     modelServiceId: candidate.modelServiceId,
                     ...(candidate.reasoningEffort !== undefined

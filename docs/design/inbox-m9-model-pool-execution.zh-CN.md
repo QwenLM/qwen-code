@@ -37,7 +37,7 @@ M1–M5 已完成 `modelPools` 设置契约、确定性同池回退解析器（`
 
 - **ACP 协议层（`packages/acp-protocol`）**：
   - 新增 `DAEMON_TURN_MODEL_OVERRIDE_META_KEY = 'qwen.daemon.turnModelOverride'`，承载 `{ modelServiceId: string; reasoningEffort?: ReasoningEffort }`。
-  - 在 `RestrictedTurnParams` 增加可选 `modelOverride`，在 `RestrictedTurnResult` 增加可选脱敏 `failureCode`（`'config_invalid' | 'quota' | 'rate_limit' | 'service_unavailable' | 'context_incompatible'`）与 `sideEffectFree?: boolean`。
+  - 在 `RestrictedTurnParams` 增加可选 `modelOverride` 与可选 `modelRoute`（通过私有 worker IPC 传递的已授权 provider 路由），在 `RestrictedTurnResult` 增加可选脱敏 `failureCode`（`'config_invalid' | 'quota' | 'rate_limit' | 'service_unavailable' | 'context_incompatible'`）与 `sideEffectFree?: boolean`。
 - **ACP 桥接与派发准入层（`packages/acp-bridge`、`packages/serve`）**：
   - 在 HTTP 准入与桥接层无条件剥离外部传入的 `DAEMON_TURN_MODEL_OVERRIDE_META_KEY`，仅允许可信 Daemon 经由 `SendPromptContext.turnModelOverride` 重新注入。
 - **ACP 子进程层（`packages/cli/src/acp-integration`）**：
@@ -66,12 +66,12 @@ M1–M5 已完成 `modelPools` 设置契约、确定性同池回退解析器（`
 - **失败分类（`classifyInboxModelPoolFailure`）**：
   - 取消、队列满、会话忙、工作区代际关闭等返回 `undefined`（绝不重试）。
   - 限额优先于限流判断：`402`、`insufficient_quota`、`quota_exceeded`、`Throttling.AllocationQuota`、账单/额度耗尽（含携带 quota 特征的 HTTP 429）归类为 `'quota'`。
-  - 鉴权失败/未注册/配置无效（`401`、非 quota 的 `403`、`model_config_invalid`、`model_not_found`、`invalid_api_key`）归类为 `'config-invalid'`，立即停止不回退。
+  - 鉴权失败/未注册/配置无效（`401`、非 quota 的 `403`、`404` 模型或路由不存在、`model_config_invalid`、`model_not_found`、`invalid_api_key`、`incorrect api key`、`forbidden`、`permission denied`，包括跨 ACP 序列化到 `data.details` 或以前导 HTTP 状态码表示的错误）归类为 `'config-invalid'`，立即停止不回退。
   - 不支持的 `reasoningEffort` 或上下文长度超限归类为 `'context-incompatible'`。
   - 常规 `429`/限流归类为 `'rate-limit'`；`500`/`502`/`503`/`504`/`529` 及网络不可达归类为 `'service-unavailable'`。
 - **同池回退循环（`executeWithInboxModelPool`）**：
   - 每轮尝试均重新读取当前授权模型列表与健康快照，确保运行中被撤权的成员立刻被跳过。
-  - 每个池可通过可选布尔字段 `allowFallback` 控制回退，默认开启。手动派发在入队前复查已锁定的池和模型授权，若池发生变更则暂停。
+  - 每个池可通过可选布尔字段 `allowFallback` 控制回退，默认开启。手动派发与自主 case 执行均会在每次入队前按当前实时设置复查已锁定的池快照，若池发生变更或成员被禁用则以 `config-invalid` 暂停。
   - 仅在 `sideEffectFree === true`、`pool.allowFallback !== false` 且失败原因不为 `'config-invalid'` 时切同池下一成员。
   - 一旦已产生任何输出或工具调用（`sideEffectFree === false`），立刻停止绝不重发，严格杜绝重复派发。
 
@@ -89,7 +89,7 @@ M1–M5 已完成 `modelPools` 设置契约、确定性同池回退解析器（`
   - 当 `settings.modelPools` 存在匹配的维护池时，在预留/准入维护动作（`dispatch_playbook`、`resume_session`、`create_session`）前解析目标池与候选。
   - 若选池或选成员暂停（偏好冲突、`config-invalid`、`allowFallback: false` 或池耗尽），经 `store.hold` 将 case 置为 `awaiting_user`，写入脱敏 `model_pool_paused:*` 原因与结构化 `modelRouting` 记录。
   - 受限 turn 透传 `modelOverride`；若返回明确 `sideEffectFree` 的可回退错误，在同池内切换下一可用成员；遇 `config-invalid` 或耗尽则暂停等待，绝不跨池升级。
-  - 守护进程根据受限设置核对注册表键、凭据与显式上下文窗口，仅通过私有 IPC 将当前轮次获授权的 OpenAI 兼容路由交给 worker。创建线程时不做推理。worker 在单轮生成器中应用选定档位，每次请求只尝试一次，收到首个响应便禁止回退，随后才允许调用工具或写入历史。
+  - 守护进程根据受限设置核对注册表键、凭据与显式上下文窗口，仅通过私有 IPC 将当前轮次获授权的 OpenAI 兼容路由交给 worker。创建线程时不做推理。在开启轮次前，若所选 provider 配置的 reasoning 能力（`capabilities.reasoning.efforts` 或未声明能力时被禁用的 `generationConfig.reasoning`）不支持所请求的档位，守护进程亦以 `context_incompatible` fail-closed 拒绝。worker 在单轮生成器中应用选定档位，每次请求只尝试一次，收到首个响应便禁止回退，随后才允许调用工具或写入历史。
   - 只有确认发生在首个响应前的错误才会写入不含 turn ID 的 `inbox_not_delivered` 账本标记。冷恢复在核对会话记录时仅跳过这些条目。
   - 在 case 意图记录中保存脱敏 `modelRouting`，SDK 的审计记录、列表、详情和决策响应均支持相同的可选结构。
 
@@ -107,6 +107,7 @@ M1–M5 已完成 `modelPools` 设置契约、确定性同池回退解析器（`
    - `packages/acp-bridge/src/session/turn-model-override.test.ts`
    - `packages/cli/src/acp-integration/session/turn-model-override.test.ts`
    - `packages/serve/src/inbox/model-pool-execution.test.ts`
+   - `packages/serve/src/inbox/restricted-runtime.model-override.test.ts`
    - `packages/serve/src/inbox/case-execution.model-pool.test.ts`
 2. 运行全仓 `npm run build && npm run typecheck`，以及变更文件的 Prettier、Oxlint、ESLint、`node scripts/ts-file-size-ratchet.mjs` 与 `node .github/scripts/check-test-file-size.mjs`。
 3. 本地隔离真实环境验证（临时 `HOME`/`QWEN_HOME` + 本地回环模拟 OpenAI HTTP provider 对成员 1 返回 HTTP 429 / `insufficient_quota`、对成员 2 返回 200）：

@@ -22,6 +22,28 @@ function readNumericStatus(error: unknown, depth = 0): number | undefined {
   ) {
     return code;
   }
+  const data = obj['data'];
+  if (data && typeof data === 'object') {
+    const dataObj = data as Record<string, unknown>;
+    for (const key of ['status', 'statusCode']) {
+      const val = dataObj[key];
+      if (
+        typeof val === 'number' &&
+        Number.isInteger(val) &&
+        val >= 400 &&
+        val <= 599
+      ) {
+        return val;
+      }
+    }
+    if (typeof dataObj['details'] === 'string') {
+      const match = /^\s*(\d{3})\b/.exec(dataObj['details']);
+      const parsed = match ? Number(match[1]) : undefined;
+      if (parsed !== undefined && parsed >= 400 && parsed <= 599) {
+        return parsed;
+      }
+    }
+  }
   const response = obj['response'];
   if (response && typeof response === 'object') {
     const status = (response as Record<string, unknown>)['status'];
@@ -60,15 +82,22 @@ function readErrorName(error: unknown): string {
 function collectErrorText(error: unknown, depth = 0): string {
   if (depth > 3 || error === undefined || error === null) return '';
   if (typeof error === 'string') return error;
-  if (error instanceof Error) {
-    const causeText = collectErrorText(error.cause, depth + 1);
-    return causeText ? `${error.message} ${causeText}` : error.message;
-  }
-  if (typeof error === 'object') {
-    const obj = error as Record<string, unknown>;
-    const msg = typeof obj['message'] === 'string' ? obj['message'] : '';
+  if (error instanceof Error || typeof error === 'object') {
+    const obj = error as unknown as Record<string, unknown>;
+    const parts: string[] = [];
+    if (typeof obj['message'] === 'string') parts.push(obj['message']);
+    const data = obj['data'];
+    if (typeof data === 'string') {
+      parts.push(data);
+    } else if (data && typeof data === 'object') {
+      const dataObj = data as Record<string, unknown>;
+      for (const key of ['details', 'message', 'description', 'reason']) {
+        if (typeof dataObj[key] === 'string') parts.push(dataObj[key]);
+      }
+    }
     const causeText = collectErrorText(obj['cause'], depth + 1);
-    return causeText ? `${msg} ${causeText}` : msg;
+    if (causeText) parts.push(causeText);
+    return parts.join(' ');
   }
   return '';
 }
@@ -101,7 +130,7 @@ const QUOTA_RE =
 const RATE_LIMIT_RE =
   /\bhttp\s*429\b|\bstatus(?:\s+code)?\s*[:=]?\s*429\b|\b429\s+too\s+many\s+requests\b|rate[_ -]?limit|too many requests|throttl(ed|ing)|requests per minute|\brpm\b|\btpm\b|concurrency limit/i;
 const CONFIG_INVALID_RE =
-  /model_not_found|\bunknown model\b|\bno such model\b|unknown or stale model route|invalid[_ ]api[_ ]key|authentication[_ ]?(failed|error)|unauthorized|not authorized|authType cannot be determined|\bnot registered\b|\bnot configured\b|restricted by policy/i;
+  /model_not_found|\bunknown model\b|\bno such model\b|unknown or stale model route|invalid[_ ]api[_ ]key|invalidapi[_ ]?key|incorrect[_ ]api[_ ]key|authentication[_ ]?(failed|error)|unauthorized|not authorized|forbidden|permission[_ ]denied|access denied|authType cannot be determined|\bnot registered\b|\bnot configured\b|restricted by policy|\bthe model\b[\s\S]{0,80}\b(?:does not exist|not found)\b|\bhttp\s*(401|403|404)\b|\bstatus(?:\s+code)?\s*[:=]?\s*(401|403|404)\b|(?:^|\s)404\s+not\s+found\b/i;
 const CONTEXT_INCOMPATIBLE_RE =
   /reasoning effort cannot be applied|reasoning is not supported|reasoning selection was not applied|unknown reasoning effort|unsupported reasoning effort|context[_ ]length[_ ]exceeded|maximum context length/i;
 const SERVICE_UNAVAILABLE_RE =

@@ -16,6 +16,7 @@ import {
   type InboxAgentSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import type { Settings } from '@qwen-code/settings/config/settings.js';
+import type { InboxModelRoute } from './conversation-model.js';
 import { SessionArchiveCoordinator } from '../server/session-archive.js';
 import { createRequestedSessionIdAdmission } from '../session-id-admission.js';
 import {
@@ -89,6 +90,7 @@ export async function createRuntimeFixture(
     maxConcurrentThreads?: number;
     idleTimeoutMs?: number;
     connectImpl?: InboxRestrictedRuntimeDeps['connect'];
+    listModelRoutes?: () => readonly InboxModelRoute[];
   } = {},
 ) {
   const sessions: BridgeSessionSummary[] = [];
@@ -276,6 +278,7 @@ export async function createRuntimeFixture(
     readAgentSettings: () => agentSettings,
     readUserSettings: () => userSettings,
     readEnv: () => env,
+    listModelRoutes: opts.listModelRoutes,
     isClosing: () => closing,
     turns,
     maxConcurrentThreads: opts.maxConcurrentThreads,

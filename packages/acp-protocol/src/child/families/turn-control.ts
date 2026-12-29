@@ -159,6 +159,14 @@ export interface TurnModelOverride {
   reasoningEffort?: TurnModelOverrideReasoningEffort;
 }
 
+export interface RestrictedTurnModelRoute {
+  model: string;
+  contextWindowSize: number;
+  apiKey: string;
+  baseUrl: string;
+  modelServiceId: string;
+}
+
 export type RestrictedTurnFailureCode =
   | 'config_invalid'
   | 'quota'
@@ -180,6 +188,8 @@ export type RestrictedTurnParams = {
   ceiling?: RestrictedToolCeiling;
   /** Per-turn transient model and optional reasoning effort override. */
   modelOverride?: TurnModelOverride;
+  /** Authorized provider route for the isolated worker when overriding the opening model. */
+  modelRoute?: RestrictedTurnModelRoute;
 };
 
 export interface RestrictedTurnResult {

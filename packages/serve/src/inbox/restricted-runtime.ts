@@ -9,11 +9,13 @@ import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, sep } from 'node:path';
 import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { resolveModelSelectionAuthType } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
+import { parseModelReasoningCapabilities } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import type { ProviderModelConfig } from '@qwen-code/qwen-code-core';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { stripRuntimeSnapshotPrefix } from '@qwen-code/qwen-code-core/utils/runtimeModelPrefix.js';
 import { findCliEntryPath } from '../support/commands/channel/cli-entry-path.js';
+import { isReasoningSelectionSupported } from '../support/acp-integration/model-configuration.js';
 import {
   collectProviderModelsForProtocol,
   getAuthTypeFromEnv,
@@ -281,6 +283,7 @@ function resolveTurnModel(
   settings: Settings,
   env: Readonly<NodeJS.ProcessEnv>,
   route: InboxModelRoute | undefined,
+  effort: TurnModelOverride['reasoningEffort'],
 ): RestrictedInheritedModel {
   // The public selector is opaque. Match the daemon's exact registry entry
   // against the isolated worker's provider settings, including its endpoint.
@@ -307,8 +310,29 @@ function resolveTurnModel(
         target &&
         target.model === route.model &&
         target.apiKey === route.apiKey.trim()
-      )
+      ) {
+        if (effort) {
+          const configuredReasoning = parseModelReasoningCapabilities(
+            provider.capabilities?.reasoning,
+          );
+          if (
+            (provider.generationConfig?.reasoning === false &&
+              !configuredReasoning) ||
+            (configuredReasoning &&
+              !isReasoningSelectionSupported(
+                target.model,
+                effort,
+                false,
+                configuredReasoning,
+              ))
+          ) {
+            throw new RestrictedTurnSideEffectFreeFailureError(
+              'context_incompatible',
+            );
+          }
+        }
         return target;
+      }
     }
   }
   throw new RestrictedTurnSideEffectFreeFailureError('config_invalid');
@@ -796,6 +820,7 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
             readUserSettings(),
             readEnv(),
             deps.listModelRoutes?.().find((route) => route.id === selector),
+            turnOptions?.modelOverride?.reasoningEffort,
           )
         : undefined;
       return await entry.handle.run((client) =>

@@ -405,6 +405,30 @@ describe('classifyRestrictedTurnFailure & runRestrictedTurn modelOverride', () =
       ),
     ).toBe('config_invalid');
     expect(
+      classifyRestrictedTurnFailure(
+        new Error('HTTP 401: Incorrect API key provided: sk-test'),
+      ),
+    ).toBe('config_invalid');
+    expect(
+      classifyRestrictedTurnFailure(new Error('HTTP 403: Forbidden')),
+    ).toBe('config_invalid');
+    expect(
+      classifyRestrictedTurnFailure(
+        Object.assign(new Error('Internal error'), {
+          code: -32603,
+          data: { details: '401 Incorrect API key provided: sk-<redacted>' },
+        }),
+      ),
+    ).toBe('config_invalid');
+    expect(
+      classifyRestrictedTurnFailure(
+        Object.assign(new Error('Internal error'), {
+          code: -32603,
+          data: { details: '403 Forbidden' },
+        }),
+      ),
+    ).toBe('config_invalid');
+    expect(
       classifyRestrictedTurnFailure({
         data: { errorKind: 'model_context_incompatible' },
       }),

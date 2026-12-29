@@ -64,8 +64,9 @@ introduce a trusted per-turn override channel:
 - **ACP protocol (`packages/acp-protocol`)**:
   - Add `DAEMON_TURN_MODEL_OVERRIDE_META_KEY = 'qwen.daemon.turnModelOverride'`
     carrying `{ modelServiceId: string; reasoningEffort?: ReasoningEffort }`.
-  - Extend `RestrictedTurnParams` with optional `modelOverride` and
-    `RestrictedTurnResult` with optional redacted `failureCode`
+  - Extend `RestrictedTurnParams` with optional `modelOverride`, optional
+    `modelRoute` (the authorized provider route forwarded over private worker
+    IPC), and `RestrictedTurnResult` with optional redacted `failureCode`
     (`'config_invalid' | 'quota' | 'rate_limit' | 'service_unavailable' | 'context_incompatible'`)
     and `sideEffectFree?: boolean`.
 - **ACP bridge & prompt admission (`packages/acp-bridge`, `packages/serve`)**:
@@ -145,15 +146,18 @@ Add `packages/serve/src/inbox/model-pool-runtime.ts`:
     carrying quota signals) is classified as `'quota'` before checking generic
     429 `'rate-limit'`.
   - Invalid/unauthorized/unregistered model or auth failures (`401`, non-quota
-    `403`, `model_config_invalid`, `model_not_found`, `invalid_api_key`) are
-    classified as `'config-invalid'` and terminate immediately without fallback.
+    `403`, `404` model/route not found, `model_config_invalid`, `model_not_found`,
+    `invalid_api_key`, `incorrect api key`, `forbidden`, `permission denied`,
+    including errors serialized by ACP behind `data.details` or a leading HTTP
+    status code) are classified as `'config-invalid'` and terminate immediately
+    without fallback.
   - Unsupported effort or context-limit errors map to `'context-incompatible'`.
   - Generic `429` / throttling maps to `'rate-limit'`; `500`/`502`/`503`/`504`/
     `529` / network unreachable maps to `'service-unavailable'`.
 - **Same-pool execution loop (`executeWithInboxModelPool`)**:
   - Re-reads current authorized model IDs and health snapshot on every attempt
     so revoked members are skipped immediately.
-  - Each pool has an optional `allowFallback` boolean that defaults to true. Manual dispatch rechecks the locked pool and model authorization immediately before admission. Changes to the pool pause the operation.
+  - Each pool has an optional `allowFallback` boolean that defaults to true. Both manual dispatch and autonomous case execution recheck the locked pool snapshot against live settings before admission; any pool change or member disable pauses with `config-invalid`.
   - Retries only when `sideEffectFree === true`, `pool.allowFallback !== false`,
     and `reason` is not `'config-invalid'`.
   - Stops immediately without retry whenever output/tool execution has begun
@@ -198,7 +202,7 @@ Add `packages/serve/src/inbox/model-pool-runtime.ts`:
   - Pass `modelOverride` through restricted turn execution; on a confirmed
     `sideEffectFree` retriable turn error, fail over inside the same pool
     before settling the case, and hold when exhausted or on `config-invalid`.
-  - A private worker receives the exact authorized OpenAI-compatible provider route over private IPC for one turn. The daemon verifies its registry key, credentials and explicit context window using the restricted settings. Opening a thread does not run inference. The worker applies the selected effort in a turn-local generator, attempts each request once and stops fallback on the first response, before any tool or transcript write.
+  - A private worker receives the exact authorized OpenAI-compatible provider route over private IPC for one turn. The daemon verifies its registry key, credentials and explicit context window using the restricted settings. Opening a thread does not run inference. Before opening a turn, the daemon also fails closed with `context_incompatible` when the selected provider's configured reasoning capability (`capabilities.reasoning.efforts` or a disabled `generationConfig.reasoning` without declared capabilities) does not support the requested effort. The worker applies the selected effort in a turn-local generator, attempts each request once and stops fallback on the first response, before any tool or transcript write.
   - Only proven pre-response errors get a ledger marker `inbox_not_delivered` without a turn ID. Cold restore excludes precisely those entries from transcript matching.
   - Record redacted `modelRouting` on case intents and expose the same optional shape on SDK audit entries, case lists, details and decisions.
 
@@ -221,6 +225,7 @@ Add `packages/serve/src/inbox/model-pool-runtime.ts`:
    - `packages/acp-bridge/src/session/turn-model-override.test.ts`
    - `packages/cli/src/acp-integration/session/turn-model-override.test.ts`
    - `packages/serve/src/inbox/model-pool-execution.test.ts`
+   - `packages/serve/src/inbox/restricted-runtime.model-override.test.ts`
    - `packages/serve/src/inbox/case-execution.model-pool.test.ts`
 2. Full `npm run build && npm run typecheck`, Prettier, Oxlint, ESLint,
    `node scripts/ts-file-size-ratchet.mjs`, and

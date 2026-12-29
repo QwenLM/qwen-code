@@ -275,6 +275,51 @@ describe('case-execution model pool routing and same-pool fallback', () => {
     expect(f.store.get(f.id).history.at(-1)?.reason).toBe('receipt_unknown');
   });
 
+  it('pauses with config-invalid if the selected pool changes between fallback attempts', async () => {
+    const f = await fixture();
+    f.settings.modelPools = [flashPool, highPool];
+    f.view.modelServiceIds = [
+      'm',
+      flashARoute.id,
+      flashBRoute.id,
+      highRoute.id,
+    ];
+    f.deps.listModelRoutes = () => [flashARoute, flashBRoute, highRoute];
+
+    const seenOverrides: Array<TurnModelOverride | undefined> = [];
+    f.deps.restricted!.admit = vi.fn(async (op) => {
+      seenOverrides.push(op.modelOverride);
+      // Simulate an operator disabling the backup member while the loop is in flight.
+      f.settings.modelPools = [
+        {
+          ...flashPool,
+          members: flashPool.members.map((member) =>
+            member.modelServiceId === flashBRoute.id
+              ? { ...member, enabled: false }
+              : member,
+          ),
+        },
+        highPool,
+      ];
+      throw new RestrictedTurnSideEffectFreeFailureError('quota');
+    });
+
+    await f.decide(dispatch);
+    await f.execute();
+
+    expect(seenOverrides).toEqual([
+      { modelServiceId: flashARoute.id, reasoningEffort: 'medium' },
+    ]);
+    const d = f.store.get(f.id);
+    expect(d.case.state).toBe('awaiting_user');
+    expect(d.history.at(-1)?.reason).toBe('model_pool_paused:config-invalid');
+    expect(d.case.modelRouting).toMatchObject({
+      outcome: 'paused',
+      poolId: flashPool.id,
+      pauseReason: 'config-invalid',
+    });
+  });
+
   it('allows restricted-turn to unlink claim and throw RestrictedTurnSideEffectFreeFailureError so retry reuses durable key', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'inbox-m9-rturn-'));
     tempDirs.push(dir);
