@@ -4321,6 +4321,7 @@ class ManagedSessionStoreHttpClient {
         recoveryImages: renewed.recoveryImages,
         bootLease: renewed.bootLease,
         commitBatches: renewed.commitBatches,
+        extendedCommitBatches: renewed.extendedCommitBatches,
         sessionResourceObjects: renewed.sessionResourceObjects,
         actionParkIdleMs: renewed.actionParkIdleMs,
       };
