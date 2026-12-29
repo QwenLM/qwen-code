@@ -14680,6 +14680,7 @@ export function createSessionControlPlane(
         const latest = existing[existing.length - 1];
         if (
           latest?.number === bound.number &&
+          latest.url === bound.url &&
           (canonicalDependencyBindingUrl(latest.url) ??
             canonicalSessionPrUrl(latest.url)) ===
             (canonicalDependencyBindingUrl(bound.url) ??
