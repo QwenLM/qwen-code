@@ -1048,6 +1048,10 @@ function formatDroppedSkillNames(dropped: readonly string[]): string {
     : shown.join(', ');
 }
 
+function skillFailure(message: string): ToolResult {
+  return { isError: true, llmContent: message, returnDisplay: message };
+}
+
 class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
   // Populated by scheduler via setPromptId; empty = direct/non-scheduled
   // call, filter `prompt_id != ''` downstream. See design doc §4.1.1.
@@ -1186,10 +1190,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
           this.params.args ?? '',
         );
         if (content && typeof content === 'object' && 'error' in content) {
-          return {
-            llmContent: content.error,
-            returnDisplay: content.error,
-          };
+          return skillFailure(content.error);
         }
         if (typeof content === 'string') {
           // Delegated to a same-named non-skill command (file command
@@ -1217,7 +1218,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       });
     }
     const msg = `Skill "${this.skillName}" is disabled. Re-enable it via /skills or remove it from skills.disabled.`;
-    return { llmContent: msg, returnDisplay: msg };
+    return skillFailure(msg);
   }
 
   async execute(
@@ -1235,10 +1236,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
             this.params.args ?? '',
           );
           if (content && typeof content === 'object' && 'error' in content) {
-            return {
-              llmContent: content.error,
-              returnDisplay: content.error,
-            };
+            return skillFailure(content.error);
           }
           if (typeof content === 'string') {
             return {
@@ -1265,7 +1263,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         });
       }
       const msg = `Skill "${this.skillName}" not found.`;
-      return { llmContent: msg, returnDisplay: msg };
+      return skillFailure(msg);
     }
 
     // Disabled-skill guard. Mirrors validateToolParams's commandExists →
@@ -1309,7 +1307,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
           success: false,
         });
         const msg = `Skill "${this.skillName}" was not loaded: its hooks or allowedTools now apply differently than when this call was checked. Call it again to use the current version.`;
-        return { llmContent: msg, returnDisplay: msg };
+        return skillFailure(msg);
       }
 
       if (!skill) {
@@ -1329,10 +1327,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
               this.config,
               new SkillLaunchEvent(this.skillName, false, this.promptId),
             );
-            return {
-              llmContent: commandResult.error,
-              returnDisplay: commandResult.error,
-            };
+            return skillFailure(commandResult.error);
           }
           if (typeof commandResult === 'string') {
             logSkillLaunch(
@@ -1378,10 +1373,9 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
             ? `\nErrors:\n${errorMessages.join('\n')}`
             : '';
 
-        return {
-          llmContent: `Skill "${this.skillName}" not found.${errorDetail}`,
-          returnDisplay: `Skill "${this.skillName}" not found.${errorDetail}`,
-        };
+        return skillFailure(
+          `Skill "${this.skillName}" not found.${errorDetail}`,
+        );
       }
 
       // Log successful skill launch
@@ -1487,10 +1481,9 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         });
       }
 
-      return {
-        llmContent: `Failed to load skill "${this.skillName}": ${errorMessage}`,
-        returnDisplay: `Failed to load skill "${this.skillName}": ${errorMessage}`,
-      };
+      return skillFailure(
+        `Failed to load skill "${this.skillName}": ${errorMessage}`,
+      );
     }
   }
 }
