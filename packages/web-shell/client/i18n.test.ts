@@ -1616,6 +1616,20 @@ describe('web-shell zh-TW locale', () => {
       '托管技能',
     );
     expect(tw('managed.install.skillsTitle')).toBe('託管技能');
+    expect(getTranslator('zh-CN')('managed.extensions.title')).toBe('托管扩展');
+    expect(tw('managed.extensions.title')).toBe('託管擴充');
+    expect(getTranslator('zh-CN')('local.memory')).toBe('管理记忆');
+    expect(tw('local.memory')).toBe('管理記憶');
+    expect(getTranslator('zh-CN')('contextUsage.memoryFiles')).toBe('记忆文件');
+    expect(tw('contextUsage.memoryFiles')).toBe('記憶檔案');
+    expect(
+      getTranslator('zh-CN')('sidebar.removeWorkspaceMemoryTasks', {
+        count: 2,
+      }),
+    ).toBe('记忆任务：2');
+    expect(tw('sidebar.removeWorkspaceMemoryTasks', { count: 2 })).toBe(
+      '記憶任務：2',
+    );
   });
 
   it('covers every Simplified Chinese catalog key in Traditional Chinese', () => {

@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import { SIMPLIFIED_ONLY_GLYPHS } from '../../../test/zh-tw-glyphs';
 import {
   COMPUTE_NODES_MESSAGES_EN,
   COMPUTE_NODES_MESSAGES_ZH,
@@ -446,6 +447,37 @@ describe('worker-gateway-client', () => {
     expect(getComputeNodesMessages('en').title).toBe(
       COMPUTE_NODES_MESSAGES_EN.title,
     );
+    const samples: Record<string, unknown[]> = {
+      summaryCounts: [1, 2, 0],
+      capacitySessions: [1, 2],
+      capacityTurns: [1, 2],
+      capacityWeight: [1],
+      allowedRootsLabel: [['/srv/ws']],
+      nodeActionUnsupported: ['drain'],
+      workspacesTitle: [2],
+      placementSelected: ['node-1'],
+      placementScore: [0.5],
+      placementIneligible: ['offline'],
+      pairingApprovedFeedback: ['dev'],
+      pairingExpiresIn: ['01:00'],
+      loopbackTunnelDescription: [8080],
+      workspaceBindTitle: ['node'],
+      workspaceCreateSummary: ['node', '/tmp', 'shared'],
+      workspaceProbeAllowed: ['/tmp'],
+      workspaceProbeBlocked: ['denied'],
+      workspaceCreatedFeedback: ['ws', '/mnt'],
+      locationNodeLabel: ['dev', 'linux', 'online'],
+      existingWorkspaceDifferentIsolation: ['shared'],
+    };
+    for (const [key, value] of Object.entries(COMPUTE_NODES_MESSAGES_ZH_TW)) {
+      const text =
+        typeof value === 'function'
+          ? String(value(...(samples[key] ?? [])))
+          : Array.isArray(value)
+            ? value.join('')
+            : String(value);
+      expect(`${key}: ${text}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+    }
     expect(formatCapacityBytes(16 * 1024 * 1024 * 1024)).toBe('16.0 GiB');
     expect(formatCapacityBytes(512 * 1024 * 1024)).toBe('512 MiB');
     expect(formatCapacityBytes(null)).toBeNull();
