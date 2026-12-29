@@ -44,14 +44,7 @@ function renderNav(
   props: Partial<Parameters<typeof ManagedGatewayNavigation>[0]> = {},
   options: { localOpsRender?: () => ReactNode; openLocalOps?: () => void } = {},
 ) {
-  const provider = { ...props.provider } as ManagedAgentProvider;
-  delete (provider as Record<string, unknown>).actions;
-  const finalProvider = {
-    ...provider,
-    ...props.provider,
-  } as ManagedAgentProvider;
   const mergedProps: Parameters<typeof ManagedGatewayNavigation>[0] = {
-    provider: finalProvider,
     clientId: 'client-1',
     workspace: { workspaceId: 'ws-1' },
     workspaceLabels: new Map([['ws-1', 'Workspace One']]),
@@ -62,7 +55,7 @@ function renderNav(
     onFocusInboxItem: vi.fn(),
     onOpenArtifactLibrary: vi.fn(),
     ...props,
-    provider: finalProvider,
+    provider: props.provider ?? ({} as ManagedAgentProvider),
   };
   return act(async () =>
     root.render(
@@ -155,6 +148,23 @@ describe('ManagedGatewayNavigation', () => {
       label: 'Web workspace',
     });
     expect(onCloseSidebar).toHaveBeenCalledTimes(2);
+  });
+
+  it('opens Local Ops only when the local ops context is available', async () => {
+    const openLocalOps = vi.fn();
+    await renderNav(
+      {},
+      {
+        localOpsRender: () => <div>ops</div>,
+        openLocalOps,
+      },
+    );
+    const button = host.querySelector<HTMLButtonElement>(
+      '[data-managed-primary-nav-item="local-ops"]',
+    );
+    expect(button).not.toBeNull();
+    await act(async () => button!.click());
+    expect(openLocalOps).toHaveBeenCalledOnce();
   });
 
   it('hides PR, Artifact Library and Local Ops when capabilities are missing', async () => {
