@@ -1661,8 +1661,8 @@ export async function runNonInteractive(
                 slashCommandResult.messageType !== 'error' &&
                 modSession?.hasSubmittedPrompts
               ) {
-                // Text output prints only the run's last answer, which is
-                // the Mod turn's, so the reply is written as it comes.
+                // Text output prints the replies of the model, so this one is
+                // written here.
                 if (outputFormat === OutputFormat.TEXT)
                   process.stdout.write(`${slashCommandResult.content}\n`);
                 else
@@ -2123,7 +2123,23 @@ export async function runNonInteractive(
       // actually said instead of a static, context-free message.
       let plainTextPreview = '';
       let foregroundRoundText = '';
+      // A tool call splits the adapter's message, so the round text above misses
+      // what the model wrote before the call.
+      let roundContent = '';
       let drainRoundText = '';
+      // `--json-schema` keeps stdout for its one value. A turn that brings its
+      // own adapter only comes before the prompt's, for a `SessionStart` hook.
+      const printsReplies =
+        ownsAdapter &&
+        outputFormat === OutputFormat.TEXT &&
+        !config.getJsonSchema();
+      let replyPrinted = false;
+      /** Text output prints each reply when its turn ends. */
+      const printReply = (text: string): void => {
+        if (!printsReplies || !text.trim()) return;
+        process.stdout.write(`${text}\n`);
+        replyPrinted = true;
+      };
       const truncationMessage = 'Response truncated due to token limits.';
       const PLAIN_TEXT_PREVIEW_LIMIT = 200;
       let loopDetected = false;
@@ -2519,6 +2535,7 @@ export async function runNonInteractive(
               roundStartedAt = Date.now();
               attemptPreviewLength = plainTextPreview.length;
               scope.onRoundStart(round);
+              roundContent = '';
               adapter.startAssistantMessage();
             },
             onModelEvent: async (event, discardedCalls) => {
@@ -2537,6 +2554,7 @@ export async function runNonInteractive(
                         0,
                         attemptPreviewLength,
                       );
+                      roundContent = '';
                     }
                   : undefined,
               );
@@ -2545,8 +2563,9 @@ export async function runNonInteractive(
               if (event.type === LlmEventType.Finished) {
                 modelReplies.finished = true;
               }
-              if (event.type === LlmEventType.Content && event.value.trim()) {
-                modelReplies.hasText = true;
+              if (event.type === LlmEventType.Content) {
+                roundContent += event.value;
+                if (event.value.trim()) modelReplies.hasText = true;
               }
               if (event.type === LlmEventType.UserPromptSubmitBlocked) {
                 process.stderr.write(
@@ -2994,6 +3013,7 @@ export async function runNonInteractive(
               break;
             case 'tool_ended_turn': {
               shouldFinalizeTurn = true;
+              printReply(roundContent);
               if (!activeGoalTurn) break;
               await references.close();
               await modTurn?.complete();
@@ -3022,6 +3042,7 @@ export async function runNonInteractive(
             }
             default:
               shouldFinalizeTurn = true;
+              if (!truncationError) printReply(foregroundRoundText);
           }
         }
         if (shouldFinalizeTurn) {
@@ -3129,6 +3150,11 @@ export async function runNonInteractive(
           // Also drain any final teammate messages.
           if (pendingTeammateMessages.length > 0) {
             continue;
+          }
+
+          // Only now is it clear that no later turn replaces the cut-off reply.
+          if (truncationError) {
+            printReply(sanitizeTerminalText(foregroundRoundText));
           }
 
           let lastDrainReplyTruncated = false;
@@ -3295,6 +3321,9 @@ export async function runNonInteractive(
             } else if (result.reason === 'max_session_turns') {
               await exitForSessionTurnLimit();
             }
+            if (!loopDetected && !notificationTruncated) {
+              printReply(drainRoundText);
+            }
             // A duplicate provider call raises no LoopDetected event, so the
             // turn ends as an error here.
             await itemTurn?.complete(
@@ -3325,9 +3354,9 @@ export async function runNonInteractive(
               }
             })();
             drainPromise = p;
-            void p.finally(() => {
+            p.finally(() => {
               if (drainPromise === p) drainPromise = null;
-            });
+            }).catch(() => {});
             return p;
           };
 
@@ -3575,6 +3604,7 @@ export async function runNonInteractive(
           }
 
           if (
+            ownsAdapter &&
             errorMessage === undefined &&
             modelReplies.finished &&
             !modelReplies.hasText
@@ -3590,11 +3620,7 @@ export async function runNonInteractive(
             numTurns: turnCount,
             errorMessage,
             ...(lastDrainReplyTruncated ? { summary: lastCompleteReply } : {}),
-            ...(!config.getJsonSchema() &&
-            truncationError &&
-            foregroundRoundText
-              ? { partialText: foregroundRoundText }
-              : {}),
+            replyPrinted,
             usage,
             stats,
           });
