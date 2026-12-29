@@ -50,7 +50,7 @@ export function useWorkspacePrSessionLinks(
   const sessionTitlesRef = useRef<Map<string, string>>(new Map());
   const optimisticBoundSessionsRef = useRef<{
     workspaceCwd: string;
-    entries: Array<{ key: string; sessionId: string }>;
+    entries: Array<{ key: string; sessionId: string; fresh: boolean }>;
   }>({ workspaceCwd, entries: [] });
 
   useEffect(() => {
@@ -58,82 +58,102 @@ export function useWorkspacePrSessionLinks(
     if (optimisticBoundSessionsRef.current.workspaceCwd !== workspaceCwd) {
       optimisticBoundSessionsRef.current = { workspaceCwd, entries: [] };
     }
-    sessionTitlesRef.current = new Map();
     const ws = client.workspaceByCwd(workspaceCwd);
     const prLinksPromise =
       typeof listPrLinks === 'function'
-        ? Promise.resolve(listPrLinks(workspaceCwd)).catch(() => null)
-        : Promise.resolve(null);
-    const sessionsPromise: Promise<{
-      sessions: readonly DaemonSessionSummary[];
-      complete: boolean;
-    } | null> =
+        ? Promise.resolve(listPrLinks(workspaceCwd))
+            .then((value) => ({ ok: true, value }))
+            .catch(() => ({ ok: false, value: null }))
+        : Promise.resolve({ ok: false, value: null });
+    const sessionsPromise: Promise<
+      | {
+          ok: true;
+          value: {
+            sessions: readonly DaemonSessionSummary[];
+            complete: boolean;
+          };
+        }
+      | { ok: false; value: null }
+    > =
       typeof ws.listWorkspaceSessionsPage === 'function'
         ? Promise.resolve(ws.listWorkspaceSessionsPage({ pageSize: 100 }))
             .then((page) =>
               page && Array.isArray(page.sessions)
                 ? {
-                    sessions: page.sessions,
-                    complete:
-                      !page.nextCursor &&
-                      page.truncated !== true &&
-                      page.liveMergeFailed !== true,
+                    ok: true as const,
+                    value: {
+                      sessions: page.sessions,
+                      complete:
+                        !page.nextCursor &&
+                        page.truncated !== true &&
+                        page.liveMergeFailed !== true,
+                    },
                   }
-                : null,
+                : { ok: false as const, value: null },
             )
-            .catch(() => null)
+            .catch(() => ({ ok: false as const, value: null }))
         : typeof ws.listWorkspaceSessions === 'function'
           ? Promise.resolve(ws.listWorkspaceSessions({ pageSize: 100 }))
               .then((sessions) =>
-                Array.isArray(sessions) ? { sessions, complete: true } : null,
+                Array.isArray(sessions)
+                  ? {
+                      ok: true as const,
+                      value: { sessions, complete: true },
+                    }
+                  : { ok: false as const, value: null },
               )
-              .catch(() => null)
-          : Promise.resolve(null);
+              .catch(() => ({ ok: false as const, value: null }))
+          : Promise.resolve({ ok: false as const, value: null });
 
     void Promise.all([prLinksPromise, sessionsPromise]).then(
-      ([prLinksRes, sessionResult]) => {
+      ([prLinksResult, sessionResult]) => {
         if (cancelled) return;
-        const sessions = sessionResult?.sessions ?? null;
-        const complete = sessionResult?.complete === true;
+        if (!prLinksResult.ok || !sessionResult.ok) return;
+        const prLinksRes = prLinksResult.value;
+        if (!prLinksRes) return;
+        const sessions = sessionResult.value.sessions;
+        const complete = sessionResult.value.complete;
         const titles = new Map<string, string>();
-        if (Array.isArray(sessions)) {
-          for (const session of sessions) {
-            if (session.displayName?.trim()) {
-              titles.set(session.sessionId, session.displayName.trim());
-            }
+        for (const session of sessions) {
+          if (session.displayName?.trim()) {
+            titles.set(session.sessionId, session.displayName.trim());
           }
         }
         setSnapshot({
           client,
           workspaceCwd,
-          ...(Array.isArray(sessions) ? { sessions } : {}),
+          sessions,
           complete,
         });
         sessionTitlesRef.current = titles;
-        const fromLinks = prLinksRes
-          ? indexPrSessionLinks(prLinksRes.links, titles)
-          : new Map<string, LinkedPrSession[]>();
-        const fromSessions = Array.isArray(sessions)
-          ? indexPrLinksFromSessions(sessions)
-          : new Map<string, LinkedPrSession[]>();
+        const fromLinks = indexPrSessionLinks(prLinksRes.links, titles);
+        const fromSessions = indexPrLinksFromSessions(sessions);
         const mergedLinks = mergePrSessionLinkMaps(fromLinks, fromSessions);
+        const retainedOptimistic: typeof optimisticBoundSessionsRef.current.entries =
+          [];
         for (const entry of optimisticBoundSessionsRef.current.entries) {
-          appendUniqueSession(mergedLinks, entry.key, {
-            sessionId: entry.sessionId,
-            label: shortSessionLabel(
-              entry.sessionId,
-              titles.get(entry.sessionId),
-            ),
-          });
+          const confirmed = mergedLinks
+            .get(entry.key)
+            ?.some((item) => item.sessionId === entry.sessionId);
+          if (confirmed) continue;
+          if (entry.fresh) {
+            appendUniqueSession(mergedLinks, entry.key, {
+              sessionId: entry.sessionId,
+              label: shortSessionLabel(
+                entry.sessionId,
+                titles.get(entry.sessionId),
+              ),
+            });
+            retainedOptimistic.push({ ...entry, fresh: false });
+          }
         }
+        optimisticBoundSessionsRef.current.entries = retainedOptimistic;
         setLinksByPrUrl(mergedLinks);
 
-        const activitiesFromLinks = prLinksRes
-          ? indexPrActivitiesFromLinks(prLinksRes.links)
-          : new Map<string, DaemonSessionPrActivity>();
-        const activitiesFromSessions = Array.isArray(sessions)
-          ? indexPrActivitiesFromSessions(sessions)
-          : new Map<string, DaemonSessionPrActivity>();
+        const activitiesFromLinks = indexPrActivitiesFromLinks(
+          prLinksRes.links,
+        );
+        const activitiesFromSessions = indexPrActivitiesFromSessions(sessions);
         setActivityByPrUrl(
           mergePrActivityMaps(activitiesFromLinks, activitiesFromSessions),
         );
@@ -148,12 +168,17 @@ export function useWorkspacePrSessionLinks(
   const recordBoundSession = useCallback((prUrl: string, sessionId: string) => {
     const key = canonicalSessionPrBindingUrl(prUrl);
     if (!key) return;
-    if (
-      !optimisticBoundSessionsRef.current.entries.some(
-        (entry) => entry.key === key && entry.sessionId === sessionId,
-      )
-    ) {
-      optimisticBoundSessionsRef.current.entries.push({ key, sessionId });
+    const existing = optimisticBoundSessionsRef.current.entries.find(
+      (entry) => entry.key === key && entry.sessionId === sessionId,
+    );
+    if (existing) {
+      existing.fresh = true;
+    } else {
+      optimisticBoundSessionsRef.current.entries.push({
+        key,
+        sessionId,
+        fresh: true,
+      });
     }
     setLinksByPrUrl((prev) => {
       const next = new Map<string, LinkedPrSession[]>();

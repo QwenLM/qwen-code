@@ -377,6 +377,120 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
     expect(result.current.stackSessions).toBeUndefined();
   });
 
+  it('drops optimistic bound sessions after authoritative refresh no longer returns them', async () => {
+    const prUrl = 'https://github.com/org/repo/pull/77';
+    const listWorkspaceSessionsPage = vi.fn().mockResolvedValue({
+      sessions: [{ sessionId: 'sess-1', displayName: 'Primary task', prs: [] }],
+    });
+    daemonMocks.useWorkspace.mockReturnValue({
+      client: {
+        workspaceByCwd: () => ({ listWorkspaceSessionsPage }),
+      },
+      actions: {
+        listPrLinks: vi.fn().mockResolvedValue({ links: [] }),
+      },
+    });
+
+    const { result, rerender } = renderHook(
+      ({ refreshNonce }) => useWorkspacePrSessionLinks('/repo', refreshNonce),
+      { initialProps: { refreshNonce: 0 } },
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    act(() => {
+      result.current.recordBoundSession(prUrl, 'sess-1');
+    });
+    expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
+      { sessionId: 'sess-1', label: 'Primary task' },
+    ]);
+
+    rerender({ refreshNonce: 1 });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
+      { sessionId: 'sess-1', label: 'Primary task' },
+    ]);
+
+    rerender({ refreshNonce: 2 });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.linksByPrUrl.get(prUrl)).toBeUndefined();
+  });
+
+  it('keeps previous links, activity and stack sessions when refresh fails', async () => {
+    const prUrl = 'https://github.com/org/repo/pull/77';
+    const listPrLinks = vi
+      .fn()
+      .mockResolvedValueOnce({
+        links: [{ url: prUrl, sessionId: 'sess-1' }],
+      })
+      .mockRejectedValueOnce(new Error('offline'));
+    const listWorkspaceSessionsPage = vi
+      .fn()
+      .mockResolvedValueOnce({
+        sessions: [
+          {
+            sessionId: 'sess-1',
+            workspaceCwd: '/repo',
+            displayName: 'Primary task',
+            prs: [
+              {
+                number: 77,
+                url: prUrl,
+                state: 'open',
+                activity: {
+                  observedAt: '2026-12-29T00:00:00.000Z',
+                  mergeable: 'conflicting',
+                },
+              },
+            ],
+          },
+        ],
+      })
+      .mockRejectedValueOnce(new Error('offline'));
+    daemonMocks.useWorkspace.mockReturnValue({
+      client: {
+        workspaceByCwd: () => ({ listWorkspaceSessionsPage }),
+      },
+      actions: { listPrLinks },
+    });
+
+    const { result, rerender } = renderHook(
+      ({ refreshNonce }) => useWorkspacePrSessionLinks('/repo', refreshNonce),
+      { initialProps: { refreshNonce: 0 } },
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.stackSessions).toBeDefined();
+    expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
+      { sessionId: 'sess-1', label: 'Primary task' },
+    ]);
+    expect(result.current.activityByPrUrl.get(prUrl)).toMatchObject({
+      mergeable: 'conflicting',
+    });
+
+    rerender({ refreshNonce: 1 });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.stackSessions).toBeDefined();
+    expect(result.current.linksByPrUrl.get(prUrl)).toEqual([
+      { sessionId: 'sess-1', label: 'Primary task' },
+    ]);
+    expect(result.current.activityByPrUrl.get(prUrl)).toMatchObject({
+      mergeable: 'conflicting',
+    });
+  });
+
   it('useWorkspacePrSessionLinks optimistically records and deduplicates bound sessions', async () => {
     daemonMocks.useWorkspace.mockReturnValue({
       client: {

@@ -8,7 +8,7 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import { collectStackCandidates, prRepoKey } from './session-stack';
+import { collectStackCandidates, isDelivery, prRepoKey } from './session-stack';
 
 /**
  * Stack lifecycle derivation for sibling sessions whose delivery units form a
@@ -189,18 +189,12 @@ interface UpstreamEdge {
   dependencyAmbiguous?: boolean;
 }
 
-function isDependencyDelivery(pr: StackPrInfo): boolean {
-  return pr.source !== 'review' && pr.role !== 'review' && pr.role !== 'verify';
-}
-
 function isActivePr(pr: StackPrInfo): boolean {
   return pr.state === undefined || pr.state === 'open';
 }
 
 function deliveryPrs(session: StackSession): StackPrInfo[] {
-  return ((session.prs ?? []) as readonly StackPrInfo[]).filter(
-    isDependencyDelivery,
-  );
+  return ((session.prs ?? []) as readonly StackPrInfo[]).filter(isDelivery);
 }
 
 function pickDeliveryPr(session: StackSession): StackPrInfo | undefined {

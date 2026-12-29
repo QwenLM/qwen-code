@@ -278,6 +278,44 @@ describe('session list explicit PR dependencies', () => {
     },
   );
 
+  it.each(['review', 'verify'] as const)(
+    'does not publish a dependency marker without a persisted dependency for role %s',
+    async (role) => {
+      const marker = '2026-12-29T01:00:00.000Z';
+      const live = summary(0);
+      await persist(live);
+      await writePrSidecar(
+        live,
+        JSON.stringify({
+          prs: [
+            {
+              number: 42,
+              url,
+              createdAt: live.createdAt,
+              source: 'create',
+              dependsOnPrsUpdatedAt: marker,
+            },
+          ],
+        }),
+      );
+      const { bridge } = bridgeFor([
+        {
+          ...live,
+          prs: [{ number: 42, url, source: 'create', role }],
+        },
+      ]);
+      const result = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        {},
+        { runtimeBaseDir },
+      );
+      expect(result.sessions[0]?.prs?.[0]).not.toHaveProperty(
+        'dependsOnPrsUpdatedAt',
+      );
+    },
+  );
+
   it.each([undefined, 'review', 'verify'] as const)(
     'publishes owner provenance without a dependency history (role %s)',
     async (role) => {

@@ -127,6 +127,7 @@ export interface GitHubPrDetailViewProps {
   pr: DaemonGitHubPullRequest;
   stackSessions?: readonly DaemonSessionSummary[];
   listedPrs?: readonly DaemonGitHubPullRequest[];
+  listedPrsComplete?: boolean;
   workspaceCwd: string;
   repo?: string;
   now: number;
@@ -143,6 +144,7 @@ export function GitHubPrDetailViewContent({
   pr,
   stackSessions,
   listedPrs,
+  listedPrsComplete,
   workspaceCwd,
   repo,
   now,
@@ -438,6 +440,7 @@ export function GitHubPrDetailViewContent({
         workspaceCwd={workspaceCwd}
         sessions={readOnly ? undefined : stackSessions}
         listedPrs={listedPrs}
+        listedPrsComplete={listedPrsComplete}
         decision={liveDecision}
         filesHead={
           filesState.kind === 'ready' ? filesState.data.headSha : undefined

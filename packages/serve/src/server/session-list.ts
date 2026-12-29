@@ -1410,11 +1410,12 @@ function sidecarToPrInfos(sidecar: readonly SessionPr[]): SessionPrInfo[] {
  * whenever a persisted-only binding is NEWER than a live one — exactly what
  * a shell-hook write lands after a GitDialog bind. For `state`, `issues` and
  * `activity` the persisted sidecar wins: the refresh timer rewrites them there, while
- * the live entry is frozen at bind-time — and only for the same PR (same
- * canonical url), whose live spelling (a query, a trailing slash) is kept
+ * the live entry is frozen at bind-time — and only for the same PR identity
+ * (`canonicalDependencyBindingUrl ?? canonicalSessionPrUrl`), whose live
+ * spelling (a query, a trailing slash, `/files`, `.diff`/`.patch`, `http:`) is kept
  * unless an explicit dependency edge is published: the wire guard rejects a
  * non-canonical URL beside an edge, so the sidecar's canonical URL replaces
- * it in that case. A same-numbered entry at a DIFFERENT canonical url is another PR: the
+ * it in that case. A same-numbered entry at a DIFFERENT PR identity is another PR: the
  * sidecar-only writers (the shell hook, backfill) re-bind without touching
  * the live entry, so the persisted binding wins wholesale and no stale live
  * field survives; when a hand-edited sidecar holds two same-numbered

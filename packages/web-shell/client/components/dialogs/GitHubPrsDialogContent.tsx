@@ -1186,6 +1186,13 @@ export function GitHubPrsContentInner({
           listedPrs={
             list?.workspaceCwd === workspaceCwd ? list.pullRequests : undefined
           }
+          listedPrsComplete={
+            list?.workspaceCwd === workspaceCwd &&
+            list.available === true &&
+            list.truncated !== true &&
+            !hasExplicitQuery &&
+            !searchInput.trim()
+          }
           workspaceCwd={workspaceCwd}
           repo={selectedPrRepo}
           now={now}

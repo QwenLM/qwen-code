@@ -183,6 +183,17 @@ describe('mergeSessionSummary', () => {
       mergeSessionSummary(edge, staleNoEdge, 'status').prs?.[0],
     ).toMatchObject({ dependsOnPrs: [upstream], dependsOnPrsUpdatedAt: t2 });
 
+    const equalEdge = makeSummary('s1', { prs: [withEdge(t2)] });
+    const equalClear = makeSummary('s1', {
+      prs: [{ ...base, dependsOnPrsUpdatedAt: t2 }],
+    });
+    expect(
+      mergeSessionSummary(equalEdge, equalClear, 'status').prs?.[0],
+    ).toMatchObject({ dependsOnPrs: [upstream], dependsOnPrsUpdatedAt: t2 });
+    expect(
+      mergeSessionSummary(equalClear, equalEdge, 'status').prs?.[0],
+    ).toMatchObject({ dependsOnPrs: [upstream], dependsOnPrsUpdatedAt: t2 });
+
     const cleared = makeSummary('s1', {
       prs: [{ ...base, dependsOnPrsUpdatedAt: t2 }],
     });

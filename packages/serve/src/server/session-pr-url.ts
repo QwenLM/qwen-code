@@ -9,9 +9,9 @@ import { canonicalGhRepoHost } from '@qwen-code/qwen-code-core/utils/github-prs.
 /**
  * Identity of a PR url as `host/owner/repo` plus number, tolerant of the
  * spellings the bind path accepts (`www.`, `http:`, a `/files` suffix,
- * case). Wider than `canonicalSessionPrUrl` on purpose: same-PR identity
- * everywhere else (re-binds, the sidecar's write gate, the session-list
- * merge) keeps the canonical rule. Shared by the PR refresh sweep and the
+ * case). Same-PR identity in re-binds, the sidecar write gate and the
+ * session-list merge uses the same wider `canonicalDependencyBindingUrl ??
+ * canonicalSessionPrUrl` composition. Shared by the PR refresh sweep and the
  * PR-state watch observation so both normalise a binding URL identically.
  */
 export function pullRequestKey(

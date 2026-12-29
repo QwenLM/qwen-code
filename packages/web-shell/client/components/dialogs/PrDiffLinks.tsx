@@ -86,11 +86,15 @@ function resolveLayer(
   url: string,
   pr: LayerPr,
   listedPrs: readonly DaemonGitHubPullRequest[],
+  listedComplete: boolean,
 ) {
   if (pr.state !== 'open' && pr.state !== 'draft') return;
+  if (!listedComplete) return null;
   const deliveries = sessions.map((s) => ({
     ...s,
-    prs: s.prs?.filter(isDelivery).map((bound) => ({ ...bound })),
+    prs: s.prs
+      ?.filter((bound) => isDelivery(bound) && isActiveBinding(bound.state))
+      .map((bound) => ({ ...bound })),
   }));
   const bindings = deliveries.flatMap((session) =>
     (session.prs ?? []).map((bound) => {
@@ -309,6 +313,7 @@ export function PrDiffLinks({
   workspaceCwd,
   sessions,
   listedPrs = [],
+  listedPrsComplete = true,
   decision,
   filesHead,
 }: {
@@ -317,6 +322,7 @@ export function PrDiffLinks({
   workspaceCwd: string;
   sessions?: readonly DaemonSessionSummary[];
   listedPrs?: readonly DaemonGitHubPullRequest[];
+  listedPrsComplete?: boolean;
   decision: DaemonGitHubPrDecision | null;
   filesHead?: string;
 }) {
@@ -349,6 +355,7 @@ export function PrDiffLinks({
         url,
         current,
         listedPrs,
+        listedPrsComplete,
       )
     : undefined;
   const compare = `https://${parsed.repoSlug}/compare/`;

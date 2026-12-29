@@ -690,6 +690,49 @@ describe('PR layer diff', () => {
       ),
     ).toHaveLength(1);
   });
+  it('marks stale when only the files listing observes a newer head', () => {
+    const root = document.createElement('div');
+    root.innerHTML = renderToStaticMarkup(
+      <I18nProvider language="en">
+        <PrDiffLinks
+          pr={pr}
+          workspaceCwd="/repo"
+          sessions={[up, down]}
+          filesHead={'e'.repeat(40)}
+        />
+      </I18nProvider>,
+    );
+    expect(root.textContent).toContain('may be stale');
+  });
+
+  it('suppresses comparison when the listed PR catalog is incomplete', () => {
+    const root = document.createElement('div');
+    root.innerHTML = renderToStaticMarkup(
+      <I18nProvider language="en">
+        <PrDiffLinks
+          pr={pr}
+          workspaceCwd="/repo"
+          sessions={[up, down]}
+          listedPrs={[]}
+          listedPrsComplete={false}
+        />
+      </I18nProvider>,
+    );
+    expect(root.querySelectorAll('a')).toHaveLength(1);
+  });
+
+  it('ignores terminal duplicate bindings of the selected PR when resolving ownership', () => {
+    const terminalSibling = {
+      ...down.prs![0]!,
+      state: 'merged' as const,
+    };
+    const view = detail([
+      up,
+      { ...down, prs: [terminalSibling, down.prs![0]!] },
+    ]);
+    expect(view?.querySelectorAll('a')).toHaveLength(3);
+  });
+
   it('does not expose daemon comparisons in read-only detail', () => {
     const view = detail([up, down], pr, true);
     expect(view?.querySelectorAll('a')).toHaveLength(1);
