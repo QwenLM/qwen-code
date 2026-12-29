@@ -836,4 +836,58 @@ describe('daemon log redaction separator rounds', () => {
       String.raw`note="Cookie: [REDACTED] it's" status=200`,
     );
   });
+
+  it('closes round-97 key, escaped-quote, entity, cookie, and escaped-JSON authorization witnesses', () => {
+    const redacted = redactDaemonLogText(
+      [
+        'db connect failed db_pass=ZqDbPassSecret host=db1',
+        String.raw`{\x22password\x22:\x22ZqHexQuoteSecret\x22}`,
+        String.raw`{\u{22}password\u{22}:\u{22}ZqBraceQuoteSecret\u{22}}`,
+        String.raw`authorization: \x22user=admin ZqHexAuthSecret\x22`,
+        `authorization: %22user=admin ZqPercentAuthSecret%22`,
+        String.raw`authorization: &quot;user=admin ZqEntityAuthSecret&quot;`,
+        'headers="Cookie: a=1 ZqCookieBareToken" status=200',
+        'headers="Cookie: [REDACTED] ZqCookieMarkerBareToken" status=200',
+        'Cookie: a=1 ,b=ZqCookieCommaSecret',
+        String.raw`{\"authorization\": Bearer extra \"ZqExtraBearerSecret\"}`,
+        String.raw`{\"authorization\": Digest username=\"u\", response=\"ZqDigestResponseSecret\"}`,
+        String.raw`{\"authorization\": Bearer \"abc\"ZqGluedBearerSecret\"}`,
+        String.raw`{\"password\":\"ab\" ZqGluedTailSecret}`,
+        'authorization=[REDACTED] ZqAuthEqualsBareTail',
+        'proxy-authorization=[REDACTED] ZqProxyAuthEqualsBareTail',
+        'cookie=[REDACTED]\tZqCookieTabSecret',
+        String.raw`note="Cookie: [REDACTED] it's" status=200`,
+        'authorization: [REDACTED] ZqAuthColonTailKept',
+      ].join('\n'),
+    );
+    for (const secret of [
+      'ZqDbPassSecret',
+      'ZqHexQuoteSecret',
+      'ZqBraceQuoteSecret',
+      'ZqHexAuthSecret',
+      'ZqPercentAuthSecret',
+      'ZqEntityAuthSecret',
+      'ZqCookieBareToken',
+      'ZqCookieMarkerBareToken',
+      'ZqCookieCommaSecret',
+      'ZqExtraBearerSecret',
+      'ZqDigestResponseSecret',
+      'ZqGluedBearerSecret',
+      'ZqGluedTailSecret',
+      'ZqAuthEqualsBareTail',
+      'ZqProxyAuthEqualsBareTail',
+      'ZqCookieTabSecret',
+    ]) {
+      expect(redacted).not.toContain(secret);
+    }
+    expect(redacted).toContain('db_pass=[REDACTED] host=db1');
+    expect(redacted).toContain('headers="Cookie: [REDACTED]" status=200');
+    expect(redacted).toContain(
+      String.raw`note="Cookie: [REDACTED] it's" status=200`,
+    );
+    expect(redacted).toContain('authorization: [REDACTED] ZqAuthColonTailKept');
+    expect(redactDaemonLogText('cookie=[REDACTED]\tkeepMeOut')).toBe(
+      'cookie=[REDACTED]',
+    );
+  });
 });

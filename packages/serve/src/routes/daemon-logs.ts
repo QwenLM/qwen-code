@@ -116,6 +116,52 @@ function firstPositionAtOrAfter(positions: number[], target: number): number {
   return lo < positions.length ? positions[lo]! : -1;
 }
 
+// URL/entity quote spellings (`%22`, `&quot;`, `&#34;`, `&#x22;`) around an
+// authorization value are decoded by the writer; redact their span linearly.
+const ENTITY_AUTH_QUOTE_PREFIX_RE =
+  /(?:proxy-)?authorization[ \t]*(?:[:=]|\\+u003[ad]|\\+x3[ad]|%3[ad])[ \t]*(?:(?:Bearer|Basic|Token|Digest)[ \t]+)?/gi;
+const ENTITY_AUTH_QUOTES = ['&quot;', '&#x22;', '&#34;', '%22'];
+
+function redactEntityQuotedAuthorizationValues(line: string): string {
+  if (!/(?:proxy-)?authorization/i.test(line)) return line;
+  const lowerLine = line.toLowerCase();
+  let out = '';
+  let cursor = 0;
+  let changed = false;
+  let pos = 0;
+  while (pos < line.length) {
+    ENTITY_AUTH_QUOTE_PREFIX_RE.lastIndex = pos;
+    const match = ENTITY_AUTH_QUOTE_PREFIX_RE.exec(line);
+    if (!match) break;
+    const prefixEnd = match.index + match[0].length;
+    const lowerTail = lowerLine.slice(prefixEnd, prefixEnd + 6);
+    let opener = '';
+    for (const candidate of ENTITY_AUTH_QUOTES) {
+      if (lowerTail.startsWith(candidate)) {
+        opener = line.slice(prefixEnd, prefixEnd + candidate.length);
+        break;
+      }
+    }
+    if (!opener) {
+      pos = prefixEnd;
+      continue;
+    }
+    const contentStart = prefixEnd + opener.length;
+    const closeIndex = lowerLine.indexOf(opener.toLowerCase(), contentStart);
+    if (closeIndex < 0) {
+      out += line.slice(cursor, contentStart) + '[REDACTED]';
+      cursor = line.length;
+      changed = true;
+      break;
+    }
+    out += line.slice(cursor, contentStart) + '[REDACTED]';
+    cursor = closeIndex;
+    changed = true;
+    pos = closeIndex + opener.length;
+  }
+  return changed ? out + line.slice(cursor) : line;
+}
+
 // Linear-time replacement for the former nested-quantifier auth-quoted rule:
 // jump straight to the next quote with O(1) boundary checks instead of
 // re-scanning unquoted tokens to end-of-line for every authorization mention.
@@ -196,7 +242,7 @@ const COOKIE_HEADER_UNQUOTED_RE = new RegExp(
   'gi',
 );
 const SENSITIVE_KEY_ALT =
-  '(?:(?:aws[_-]?)?secret[_-]?key(?:[_-]?base)?|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|api[_-]?key|account[_-]?key|secret[_-]?value|connection[_-]?string|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|runtime[_-]?token|session[_-]?token|bearer[_-]?token|csrf[_-]?token|token|session|sid|password|passphrase|passwd|pwd|secret|client[_-]?secret|private[_-]?key|cookie(?!\\s*:)|set-cookie(?!\\s*:)|x-api-key|x-auth-token)';
+  '(?:(?:aws[_-]?)?secret[_-]?key(?:[_-]?base)?|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|api[_-]?key|account[_-]?key|secret[_-]?value|connection[_-]?string|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|runtime[_-]?token|session[_-]?token|bearer[_-]?token|csrf[_-]?token|token|session|sid|password|passphrase|passwd|pwd|pass|credentials?|secret|client[_-]?secret|private[_-]?key|cookie(?!\\s*:)|set-cookie(?!\\s*:)|x-api-key|x-auth-token)';
 // Keys separate their words with spaces as well as `_` or `-` (`api key`,
 // `x api key`), so both passes accept the same spellings.
 const SENSITIVE_KEY_ALT_FLEX = SENSITIVE_KEY_ALT.replace(
@@ -212,7 +258,7 @@ const SENSITIVE_KEY_ALT_FLEX = SENSITIVE_KEY_ALT.replace(
 // `password=\"v\"`). The escaped scanner reads this shape: this pattern marks
 // where a sensitive bare key ends right before an escaped quote token.
 const BARE_KEY_BEFORE_ESCAPED_VALUE_RE = new RegExp(
-  `(["']?(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)["']?(?:\\s|\\\\+c[A-Za-z])*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:(?:${AUTH_WS_TOKEN_SRC})+(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))\\s*(?:(?:Bearer|Basic|Token|Digest)\\s+)?)(?=\\\\+["']|\\\\+u002[27])`,
+  `(["']?(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)["']?(?:\\s|\\\\+c[A-Za-z])*(?:\\\\*[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|%3[ad]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?|(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*(?:(?:${AUTH_WS_TOKEN_SRC})+(?:%25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)(?:%25|25|&#0*37;?|&#x0*25;?|&percnt;?|\\\\+u0025|\\\\+x25)*)*(?:3[ad]|${AUTH_WS_OR_EMPTY_SRC}(?:[:=]|\\\\+u003[ad]|\\\\+U0{6}3[ad]|\\\\+N\\{U\\+0*3[ad]\\}|\\\\+x3[ad]|\\\\+0?7[25]|\\\\+u\\{0{0,8}3[ad]\\}|\\\\+x\\{0{0,8}3[ad]\\}|&#0*(?:58|61);?|&#x0*3[ad];?|&(?:equals|colon);?)))\\s*(?:(?:Bearer|Basic|Token|Digest)\\s+)?)(?=\\\\+["']|\\\\+u002[27]|\\\\+x2[27]|\\\\+u\\{0*2[27]\\})`,
   'gi',
 );
 const SENSITIVE_KV_QUOTED_RE = new RegExp(
@@ -447,16 +493,43 @@ function collectEscapedQuoteTokens(line: string): EscapedQuoteToken[] {
       index += 1;
       continue;
     }
-    const escape = line.slice(index, index + 5).toLowerCase();
-    if (escape === 'u0022' || escape === 'u0027') {
+    const escape = line.slice(index, index + 6).toLowerCase();
+    let escapeLen = 0;
+    let quoteChar = '';
+    if (escape.startsWith('u0022')) {
+      escapeLen = 5;
+      quoteChar = '"';
+    } else if (escape.startsWith('u0027')) {
+      escapeLen = 5;
+      quoteChar = "'";
+    } else if (escape.startsWith('x22')) {
+      escapeLen = 3;
+      quoteChar = '"';
+    } else if (escape.startsWith('x27')) {
+      escapeLen = 3;
+      quoteChar = "'";
+    } else if (escape.startsWith('u{22}')) {
+      escapeLen = 5;
+      quoteChar = '"';
+    } else if (escape.startsWith('u{27}')) {
+      escapeLen = 5;
+      quoteChar = "'";
+    } else if (escape.startsWith('x{22}')) {
+      escapeLen = 5;
+      quoteChar = '"';
+    } else if (escape.startsWith('x{27}')) {
+      escapeLen = 5;
+      quoteChar = "'";
+    }
+    if (quoteChar) {
       tokens.push({
         start,
-        end: index + 5,
+        end: index + escapeLen,
         run,
         unicode: true,
-        char: escape === 'u0022' ? '"' : "'",
+        char: quoteChar,
       });
-      index += 5;
+      index += escapeLen;
     }
   }
   return tokens;
@@ -744,6 +817,7 @@ function redactEscapedJsonPairs(line: string): string {
     let valueEnd: number;
     let next: number;
     let openedWithEscapedQuote = false;
+    let unquotedAuthScheme = false;
     if (valueOpen && valueOpen.start === valueStart) {
       openedWithEscapedQuote = true;
       valueStart = valueOpen.end;
@@ -777,6 +851,7 @@ function redactEscapedJsonPairs(line: string): string {
           /^(?:Bearer|Basic|Token|Digest)$/i.test(firstWord) ||
           /^[A-Z][A-Za-z0-9!#$%&'*+.^_`|~-]*$/.test(firstWord);
         if (isAuthScheme) {
+          unquotedAuthScheme = true;
           let credentialStart = valueEnd;
           while (
             credentialStart < line.length &&
@@ -810,6 +885,23 @@ function redactEscapedJsonPairs(line: string): string {
       next = extended
         ? firstEscapedTokenAtOrAfter(tokens, valueEnd)
         : index + 2;
+    }
+    if (unquotedAuthScheme) {
+      valueEnd = line.length;
+      next = tokens.length;
+    } else if (openedWithEscapedQuote && valueOpen && valueEnd > valueStart) {
+      const closingToken = tokens[next - 1];
+      if (
+        closingToken &&
+        closingToken.start >= valueOpen.end &&
+        closingToken.run === valueOpen.run &&
+        closingToken.unicode === valueOpen.unicode &&
+        closingToken.char === valueOpen.char &&
+        !isSafeEscapedValueFollowTail(line, closingToken.end)
+      ) {
+        valueEnd = line.length;
+        next = tokens.length;
+      }
     }
     if (valueEnd <= valueStart) {
       if (openedWithEscapedQuote && valueOpen) {
@@ -1108,7 +1200,10 @@ function findUnquotedCookieHeaderEnd(
     if (
       ch === ',' &&
       segmentHasEquals &&
-      (line[i + 1] === ' ' || line[i + 1] === '\t')
+      (line[i + 1] === ' ' ||
+        line[i + 1] === '\t' ||
+        line[i - 1] === ' ' ||
+        line[i - 1] === '\t')
     ) {
       commaWhitespace = true;
     }
@@ -1221,6 +1316,17 @@ function hasSpacedCookieHeaderPair(
   return false;
 }
 
+function hasBareCookieToken(value: string, startIndex: number): boolean {
+  const parts = value.trim().split(/\s+/).filter(Boolean);
+  for (let i = startIndex; i < parts.length; i += 1) {
+    const part = parts[i]!;
+    if (!part.includes("'") && /^[A-Za-z0-9_./+-]{2,}$/.test(part)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // A quoted Cookie field must be a `;`-separated list of non-empty
 // `name=value` pairs; bare tokens or empty names fail closed over the whole
 // field instead of reaching the pair regex, which can only redact the pairs it
@@ -1233,7 +1339,8 @@ function hasMalformedQuotedCookieHeaderBody(
   const content = line.slice(start, end).trim();
   if (!content) return false;
   if (content.startsWith('[REDACTED]')) {
-    return /[;=]/.test(content.slice('[REDACTED]'.length));
+    const rest = content.slice('[REDACTED]'.length);
+    return /[;=]/.test(rest) || hasBareCookieToken(rest, 0);
   }
   if (content.startsWith(';')) return true;
   for (const segment of content.split(';')) {
@@ -1243,12 +1350,14 @@ function hasMalformedQuotedCookieHeaderBody(
       continue;
     }
     if (trimmed.startsWith('[REDACTED]')) {
-      if (trimmed.slice('[REDACTED]'.length).includes('=')) return true;
+      const rest = trimmed.slice('[REDACTED]'.length);
+      if (rest.includes('=') || hasBareCookieToken(rest, 0)) return true;
       continue;
     }
     const equals = trimmed.indexOf('=');
     if (equals <= 0) return true;
     if (/[\s"'\\]/.test(trimmed.slice(0, equals))) return true;
+    if (hasBareCookieToken(trimmed.slice(equals + 1), 1)) return true;
   }
   return false;
 }
@@ -1870,11 +1979,13 @@ function redactAuthorizationQuotedValues(line: string): string {
         quoteChar = line[j]!;
         j += 1;
       } else {
-        const escapeMatch = /^u002[27]/i.exec(line.slice(j, j + 5));
+        const escapeMatch = /^(?:u002[27]|x2[27]|u\{2[27]\}|x\{2[27]\})/i.exec(
+          line.slice(j, j + 6),
+        );
         if (escapeMatch) {
           unicode = true;
-          quoteChar = escapeMatch[0].slice(4) === '2' ? '"' : "'";
-          j += 5;
+          quoteChar = /22/.test(escapeMatch[0]) ? '"' : "'";
+          j += escapeMatch[0].length;
         }
       }
       const syn = line.slice(i, j);
@@ -2814,11 +2925,13 @@ function redactRedactedMarkerTails(line: string): string {
       match = REDACTED_MARKER_PREFIX_RE.exec(line);
       continue;
     }
+    const colonHeaderProseAllowed =
+      /(?:cookie|(?:proxy-)?authorization)/i.test(prefix) &&
+      /:\s*\[REDACTED\]$/.test(prefix);
     const cookieProseAllowed =
-      /cookie/i.test(prefix) && /:\s*\[REDACTED\]$/.test(prefix);
+      /cookie/i.test(prefix) && colonHeaderProseAllowed;
     if (
-      (line[after] === ' ' &&
-        (/authorization/i.test(prefix) || cookieProseAllowed)) ||
+      (line[after] === ' ' && colonHeaderProseAllowed) ||
       (line[after] === '\t' && cookieProseAllowed)
     ) {
       match = REDACTED_MARKER_PREFIX_RE.exec(line);
@@ -3134,20 +3247,22 @@ function redactSingleLogLine(line: string): string {
   const withAuth = redactAuthorizationQuotedValues(
     redactAuthEscapedJsonSiblingValues(
       redactAuthorizationHeaderQuotedValue(
-        redactEscapedCookieHeaders(redactEscapedJsonPairs(line))
-          .replace(BEARER_OR_BASIC_RE, '$1 [REDACTED]')
-          .replace(
-            URL_USERINFO_RE,
-            (
-              _match: string,
-              scheme: string,
-              _user: string,
-              password?: string,
-            ) =>
-              password === undefined
-                ? `${scheme}[REDACTED]@`
-                : `${scheme}[REDACTED]:[REDACTED]@`,
-          ),
+        redactEntityQuotedAuthorizationValues(
+          redactEscapedCookieHeaders(redactEscapedJsonPairs(line))
+            .replace(BEARER_OR_BASIC_RE, '$1 [REDACTED]')
+            .replace(
+              URL_USERINFO_RE,
+              (
+                _match: string,
+                scheme: string,
+                _user: string,
+                password?: string,
+              ) =>
+                password === undefined
+                  ? `${scheme}[REDACTED]@`
+                  : `${scheme}[REDACTED]:[REDACTED]@`,
+            ),
+        ),
       ).replace(DIGEST_AUTH_RE, '$1[REDACTED]'),
     ),
   );
