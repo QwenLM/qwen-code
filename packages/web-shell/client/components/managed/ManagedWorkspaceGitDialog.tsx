@@ -167,8 +167,16 @@ function Repository({
   });
   const [rechecking, setRechecking] = useState<'index' | 'refs' | null>(null);
   const recheckAbort = useRef<AbortController | null>(null);
+  const focusAfterRecheck = useRef<'index' | 'refs' | null>(null);
   const indexTabRef = useRef<HTMLButtonElement>(null);
   const refsTabRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const scope = focusAfterRecheck.current;
+    if (!scope) return;
+    focusAfterRecheck.current = null;
+    const tab = scope === 'index' ? indexTabRef.current : refsTabRef.current;
+    if (tab && isFocusUnclaimed(tab.getRootNode())) tab.focus();
+  }, [revokedScopes]);
   useEffect(
     () => () => {
       recheckAbort.current?.abort();
@@ -193,18 +201,20 @@ function Repository({
               controller.signal,
             );
       const expectedOperation = scope === 'index' ? 'preview' : 'refs';
+      if (controller.signal.aborted || reply.data?.v !== 1) return;
       if (
-        controller.signal.aborted ||
-        reply.operation !== expectedOperation ||
-        reply.data?.v !== 1
+        scope === 'index'
+          ? reply.operation !== 'preview' ||
+            typeof reply.data.previewId !== 'string' ||
+            !Array.isArray(reply.data.files)
+          : reply.operation !== 'refs' ||
+            typeof reply.data.refsVersion !== 'string' ||
+            !Array.isArray(reply.data.branches) ||
+            !Array.isArray(reply.data.remotes)
       )
         return;
+      focusAfterRecheck.current = scope;
       setRevokedScopes((prev) => ({ ...prev, [scope]: false }));
-      queueMicrotask(() => {
-        const tab =
-          scope === 'index' ? indexTabRef.current : refsTabRef.current;
-        if (tab && isFocusUnclaimed(tab.getRootNode())) tab.focus();
-      });
     } catch {
       // Keep the local revoked marker until a probe actually succeeds.
     } finally {

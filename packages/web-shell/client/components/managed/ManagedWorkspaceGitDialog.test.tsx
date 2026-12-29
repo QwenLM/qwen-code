@@ -831,9 +831,16 @@ describe('Managed workspace Git', () => {
         .querySelector('section[aria-label="Commit changes"]')
         ?.closest('[hidden]'),
     ).not.toBeNull();
+    const recheckBtn = button('Re-check permission')!;
     denied = false;
-    await click('Re-check permission');
+    await act(async () => {
+      recheckBtn.focus();
+      recheckBtn.click();
+    });
     await vi.waitFor(() => expect(button('Stage and commit')).toBeDefined());
+    await vi.waitFor(() =>
+      expect(document.activeElement?.textContent).toBe('Stage and commit'),
+    );
     await click('Stage and commit');
     await vi.waitFor(() => expect(button('Retry request')).toBeDefined());
     await click('Retry request');
