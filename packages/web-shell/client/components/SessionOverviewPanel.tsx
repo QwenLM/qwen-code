@@ -673,6 +673,7 @@ function SessionOverviewPanelInner({
   const [popupBlocked, setPopupBlocked] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [taskType, setTaskType] = useState('');
   const [viewMode, setViewMode] = useState<SessionOverviewViewMode>(() =>
     readOverviewViewMode(),
   );
@@ -3409,11 +3410,22 @@ function SessionOverviewPanelInner({
             }
             search={searchQuery}
             excluded={excludedWorkspaceCwds}
+            type={taskType}
+            setType={setTaskType}
             refreshVersion={overviewRefreshVersion}
             canStop={(row) => canControlTasks({ ...row, isStandalone: false })}
-            onOpen={({ sessionId, workspaceCwd: cwd }) =>
-              onOpenSession(sessionId, cwd, { kind: 'workspace', cwd })
-            }
+            onOpen={(row) => {
+              const card = findSessionCardForMonitorCard(cardsBySessionId, {
+                ...row,
+                isStandalone: false,
+              });
+              if (card) openSession(card);
+              else
+                onOpenSession(row.sessionId, row.workspaceCwd, {
+                  kind: 'workspace',
+                  cwd: row.workspaceCwd,
+                });
+            }}
           />
         )}
         {overviewView === 'supervisor' && (

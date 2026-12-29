@@ -10,7 +10,7 @@ import {
   SANITIZED_SECONDARY_WORKSPACE,
 } from './utils/subSessionsOverviewFixture';
 
-test('running tasks opens the secondary owner from session overview', async ({
+test('running tasks opens the secondary owner from session overview @smoke', async ({
   page,
 }, testInfo) => {
   const scenario = createSubSessionsOverviewScenario();
@@ -95,7 +95,7 @@ test('running tasks opens the secondary owner from session overview', async ({
   await page.locator('[data-web-shell-overview-view="runningTasks"]').click();
   const rows = page.locator('[data-running-task]');
   await expect(rows).toHaveCount(2);
-  await page.getByLabel('All task types').selectOption('monitor');
+  await page.getByLabel('Task type', { exact: true }).selectOption('monitor');
   await expect(rows).toHaveCount(1);
   await expect(rows).toContainText(SANITIZED_SECONDARY_WORKSPACE);
   await expect(rows).toContainText('9s');
@@ -120,8 +120,24 @@ test('running tasks opens the secondary owner from session overview', async ({
   await expect(
     rows.getByRole('button', { name: 'Confirm stop' }),
   ).toBeVisible();
-  await rows.getByRole('button', { name: 'Cancel' }).click();
-  await expect(stop).toBeVisible();
+  await expect(rows.getByRole('button', { name: /^cancel$/i })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(stop).toBeFocused();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const toggle = page.locator('[data-web-shell-overview-side-toggle]');
+  if ((await toggle.getAttribute('aria-pressed')) === 'false')
+    await toggle.click();
+  await rows.getByRole('button', { name: 'Open session' }).click();
+  await expect(
+    page.locator('[data-web-shell-overview-side-session-id="parent-beta"]'),
+  ).toBeVisible();
+  await page.locator('[data-web-shell-overview-side-close]').click();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByLabel('Task type', { exact: true })).toHaveValue(
+    'monitor',
+  );
+  await expect(rows).toHaveCount(1);
   const load = page.waitForRequest('**/session/parent-beta/load');
   await rows.getByRole('button', { name: 'Open session' }).click();
   expect((await load).postDataJSON()).toMatchObject({

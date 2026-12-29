@@ -14,6 +14,8 @@ Respect the daemon's workspace batch limit. One session can mix foreground and b
 
 Open the exact workspace and session through overview navigation. Offer confirmed stop under the monitor card ownership rules. Recheck owner, activity and task instance before using composer cancellation. Scheduled sessions and startup reservations without an instance timestamp are navigation only. The owner API does not offer atomic compare-and-cancel.
 
+Honor the side-pane preference for matching cards. Keep row focus on refresh, focus Cancel on confirmation and allow Escape. A refresh during stop validation invalidates the attempt with an explicit message; a request already sent still reports its outcome. Hidden workspaces and known active video jobs do not trigger incomplete-data warnings. Monitor cards retain idle teammates for inspection.
+
 ## Acceptance and open questions
 
 Test filters, mixed activity, workflow transitions, stale and partial reads, confirmation and managed isolation. Verify the destination workspace, session title and URL after the secondary session loads. Check narrow and desktop layouts, build, typecheck and bundle. Exact scheduled turn attribution requires future runtime evidence.

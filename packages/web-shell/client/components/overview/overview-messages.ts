@@ -57,6 +57,10 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.view.supervisor': 'AI triage',
   'sessionsOverview.view.runningTasks': 'Running tasks',
   'runningTasks.types': 'All task types',
+  'runningTasks.type': 'Task type',
+  'runningTasks.openFailed':
+    'Cannot open session. The session owner changed or is unavailable.',
+  'runningTasks.unsupported': 'Running tasks are unavailable on this daemon.',
   'runningTasks.scheduled': 'Scheduled session',
   'runningTasks.scope':
     'Snapshot of trusted local workspaces. Scheduled sessions show prompt activity, not a confirmed fire. — means duration unavailable.',
@@ -504,6 +508,11 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
   'sessionsOverview.view.supervisor': 'AI トリアージ',
   'sessionsOverview.view.runningTasks': '実行中のタスク',
   'runningTasks.types': 'すべてのタスク種別',
+  'runningTasks.type': 'タスク種別',
+  'runningTasks.openFailed':
+    'セッションの所有者が変更されたか、利用できないため開けません。',
+  'runningTasks.unsupported':
+    'このデーモンでは実行中のタスクを表示できません。',
   'runningTasks.scheduled': '定期タスクのセッション',
   'runningTasks.scope':
     '信頼済みローカルワークスペースのスナップショット。定期セッションはプロンプトの実行を示し、特定の起動を保証しません。— は時間不明です。',
@@ -961,6 +970,9 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.view.supervisor': 'AI 分诊',
   'sessionsOverview.view.runningTasks': '运行任务',
   'runningTasks.types': '全部任务类型',
+  'runningTasks.type': '任务类型',
+  'runningTasks.openFailed': '无法打开会话，所属工作区已变更或会话不可用。',
+  'runningTasks.unsupported': '此 Daemon 不支持查看运行任务。',
   'runningTasks.scheduled': '定时任务会话',
   'runningTasks.scope':
     '受信任的本地工作区快照。定时会话仅表示有提示正在执行，不能确认是哪次触发。— 表示时长未知。',
@@ -1377,6 +1389,10 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.view.supervisor': 'AI 分診',
   'sessionsOverview.view.runningTasks': '執行中任務',
   'runningTasks.types': '全部任務類型',
+  'runningTasks.type': '任務類型',
+  'runningTasks.openFailed':
+    '無法開啟工作階段，所屬工作區已變更或工作階段無法使用。',
+  'runningTasks.unsupported': '此 Daemon 不支援檢視執行中的任務。',
   'runningTasks.scheduled': '排程任務工作階段',
   'runningTasks.scope':
     '受信任的本機工作區快照。排程工作階段僅表示有提示正在執行，無法確認是哪次觸發。— 表示時長未知。',
@@ -1799,6 +1815,11 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.view.supervisor': 'ИИ-разбор',
   'sessionsOverview.view.runningTasks': 'Активные задачи',
   'runningTasks.types': 'Все типы задач',
+  'runningTasks.type': 'Тип задачи',
+  'runningTasks.openFailed':
+    'Не удалось открыть сеанс: владелец изменился или недоступен.',
+  'runningTasks.unsupported':
+    'Этот демон не поддерживает просмотр активных задач.',
   'runningTasks.scheduled': 'Сеанс по расписанию',
   'runningTasks.scope':
     'Снимок доверенных локальных рабочих областей. Активность сеанса не подтверждает запуск по расписанию. — означает неизвестную длительность.',
@@ -2253,6 +2274,10 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.view.supervisor': 'فرز ذكي',
   'sessionsOverview.view.runningTasks': 'المهام الجارية',
   'runningTasks.types': 'كل أنواع المهام',
+  'runningTasks.type': 'نوع المهمة',
+  'runningTasks.openFailed':
+    'تعذر فتح الجلسة لأن مالكها تغير أو لم يعد متاحًا.',
+  'runningTasks.unsupported': 'لا تدعم هذه الخدمة عرض المهام الجارية.',
   'runningTasks.scheduled': 'جلسة مجدولة',
   'runningTasks.scope':
     'لقطة لمساحات العمل المحلية الموثوقة. نشاط الجلسة لا يؤكد تنفيذًا مجدولًا بعينه. — تعني أن المدة غير معروفة.',

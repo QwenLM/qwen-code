@@ -4,9 +4,9 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { act } from 'react';
+import { act, useState, type ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
-import { expect, it, vi } from 'vitest';
+import { expect, it, vi, onTestFinished } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { RunningTasksOverview } from './RunningTasksOverview';
 import { loadRunningTasks, type TaskClient } from './running-tasks';
@@ -18,6 +18,12 @@ const workspaces = ['a', 'b'].map((id) => ({
   trusted: true,
   primary: id === 'a',
 }));
+function TaskPanel(
+  props: Omit<ComponentProps<typeof RunningTasksOverview>, 'type' | 'setType'>,
+) {
+  const [type, setType] = useState('');
+  return <RunningTasksOverview {...props} type={type} setType={setType} />;
+}
 function fixture() {
   const members = workspaces.map(({ id, cwd }) => ({
     workspace: id,
@@ -70,6 +76,247 @@ function fixture() {
   };
   return { members, tasks, client: client as unknown as TaskClient };
 }
+async function mountTasks({ client } = fixture(), scope = workspaces) {
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  const onOpen = vi.fn();
+  const canStop = vi.fn(() => true);
+  const render = async (refreshVersion = 0, excluded = new Set<string>()) => {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <TaskPanel
+            client={client}
+            workspaces={scope}
+            excluded={excluded}
+            search=""
+            refreshVersion={refreshVersion}
+            canStop={canStop}
+            onOpen={onOpen}
+          />
+        </I18nProvider>,
+      ),
+    );
+  };
+  await render();
+  const buttons = () =>
+    host.querySelectorAll<HTMLButtonElement>(
+      '[data-running-task="shell"] button',
+    );
+  const click = async (index: number) => {
+    await act(async () => buttons()[index]!.click());
+  };
+  return {
+    host,
+    client,
+    onOpen,
+    canStop,
+    render,
+    buttons,
+    click,
+    cleanup: async () => {
+      await act(async () => root.unmount());
+      host.remove();
+    },
+  };
+}
+
+it.each(['owner', 'snapshot'])(
+  'reports a refresh during stop %s validation',
+  async (stage) => {
+    const { host, client, click, render, cleanup } = await mountTasks();
+    onTestFinished(cleanup);
+    const gate = Promise.withResolvers<void>();
+    if (stage === 'owner') {
+      const owner = await client.sessionStatus('b');
+      vi.mocked(client.sessionStatus).mockImplementationOnce(async () => {
+        await gate.promise;
+        return owner;
+      });
+    } else {
+      const snapshot = await client.sessionWorkflowTasks('b');
+      vi.mocked(client.sessionWorkflowTasks).mockImplementationOnce(
+        async () => {
+          await gate.promise;
+          return snapshot;
+        },
+      );
+    }
+    await click(1);
+    await click(1);
+    await render(1);
+    await act(async () => gate.resolve());
+    expect(client.sessionTaskCancel).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('No stop request was sent');
+  },
+);
+
+it('reports a dispatched cancellation failure even when refreshed in flight', async (ctx) => {
+  const { host, client, render, click, cleanup } = await mountTasks();
+  ctx.onTestFinished(cleanup);
+  const gate = Promise.withResolvers<never>();
+  vi.mocked(client.sessionTaskCancel).mockReturnValueOnce(gate.promise);
+  await click(1);
+  await click(1);
+  await render(1);
+  expect(client.sessionTaskCancel).toHaveBeenCalledTimes(1);
+  await act(async () => gate.reject(new Error('failed')));
+  expect(host.textContent).toContain('Failed to cancel task');
+});
+
+it('keeps focus on refresh, describes each task and safely dismisses confirmation', async (ctx) => {
+  const { host, client, buttons, click, render, cleanup } = await mountTasks();
+  ctx.onTestFinished(cleanup);
+  const stop = buttons()[1]!;
+  stop.focus();
+  await render(1);
+  expect(document.activeElement).toBe(stop);
+  await click(1);
+  expect(document.activeElement).toBe(buttons()[2]);
+  await act(async () => {
+    document.activeElement!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+  });
+  expect(document.activeElement).toBe(stop);
+  expect(buttons()).toHaveLength(2);
+  expect(client.sessionTaskCancel).not.toHaveBeenCalled();
+  for (const row of host.querySelectorAll('[data-running-task]'))
+    for (const button of row.querySelectorAll('button'))
+      expect(
+        document.getElementById(button.getAttribute('aria-describedby')!)
+          ?.parentElement,
+      ).toBe(row);
+  expect(host.querySelector('select')?.getAttribute('aria-label')).toBe(
+    'Task type',
+  );
+});
+
+it('distinguishes unavailable owners from cancellation failures', async (ctx) => {
+  const { host, client, onOpen, click, cleanup } = await mountTasks();
+  ctx.onTestFinished(cleanup);
+  const reject = () =>
+    vi
+      .mocked(client.sessionStatus)
+      .mockRejectedValueOnce(new Error('owner changed'));
+  reject();
+  await click(0);
+  expect(onOpen).not.toHaveBeenCalled();
+  expect(host.textContent).toContain('session owner');
+  reject();
+  await click(1);
+  await click(1);
+  expect(host.textContent).toContain('No stop request was sent');
+  expect(client.sessionTaskCancel).not.toHaveBeenCalled();
+  for (const code of ['not_running', 'not_found', 'disabled']) {
+    vi.mocked(client.sessionTaskCancel).mockRejectedValueOnce(
+      Object.assign(new Error(), { code }),
+    );
+    await click(1);
+    await click(1);
+    expect(host.textContent).toContain(
+      code === 'disabled' ? 'Failed to cancel task' : 'Task already stopped',
+    );
+  }
+});
+
+it('rejects changed permissions, duplicated and retyped instances', async (ctx) => {
+  const { client, canStop, click, cleanup } = await mountTasks();
+  ctx.onTestFinished(cleanup);
+  const snap = await client.sessionWorkflowTasks('b');
+  const shell = snap.tasks[1]!;
+  for (const tasks of [
+    [shell, shell],
+    [{ ...shell, kind: 'monitor' }],
+    [shell],
+  ]) {
+    await click(1);
+    vi.mocked(client.sessionWorkflowTasks).mockResolvedValueOnce({
+      ...snap,
+      tasks,
+    } as typeof snap);
+    if (tasks[0] === shell && tasks.length === 1)
+      canStop.mockReturnValue(false);
+    await click(1);
+    canStop.mockReturnValue(true);
+    expect(client.sessionTaskCancel).not.toHaveBeenCalled();
+  }
+});
+
+it('does not warn for empty scope or expose a hidden workspace failure', async (ctx) => {
+  const empty = await mountTasks(fixture(), []);
+  ctx.onTestFinished(empty.cleanup);
+  expect(empty.host.querySelector('[role="alert"]')).toBeNull();
+  expect(empty.host.querySelector('[role="status"]')).not.toBeNull();
+  const data = fixture();
+  data.members.pop();
+  const { host, render, cleanup } = await mountTasks(data);
+  ctx.onTestFinished(cleanup);
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('/b');
+  await render(0, new Set(['/b']));
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('distinguishes live video from unexplained background activity', async () => {
+  const { client } = fixture();
+  const load = () =>
+    loadRunningTasks(client, [workspaces[1]!], new AbortController().signal);
+  const snapshot = { v: 1 as const, sessionId: 'b', tasks: [], now: 1 };
+  vi.mocked(client.sessionWorkflowTasks).mockResolvedValue(snapshot);
+  expect((await load()).missing).toEqual(['/b']);
+  vi.mocked(client.sessionWorkflowTasks).mockResolvedValue({
+    ...snapshot,
+    videoTasks: [
+      {
+        taskId: 'v',
+        toolCallId: 't',
+        sessionId: 'b',
+        operation: 'video',
+        createdAt: 0,
+        phase: 'running',
+        active: true,
+        canRetry: false,
+        outputs: [],
+      },
+    ],
+  });
+  expect((await load()).missing).toEqual([]);
+});
+
+it.each([
+  'standalone',
+  'voice',
+  'duplicate',
+  'workspace',
+  'unknown',
+  'backgroundTurn',
+])('checks %s before trusting session activity', async (kind) => {
+  const { members, client } = fixture();
+  const a = members[0]!;
+  if (kind === 'duplicate') members.push(a);
+  if (kind === 'workspace') a.workspaceId = 'b';
+  if (kind === 'unknown') a.sessions[0]!.hasActivePrompt = false;
+  if (kind === 'standalone' || kind === 'voice' || kind === 'backgroundTurn') {
+    const owner = await client.sessionStatus('a');
+    Object.assign(
+      owner,
+      kind === 'backgroundTurn'
+        ? { backgroundTurn: { kind: 'agent' } }
+        : { sourceType: kind === 'voice' ? 'qwen-live' : 'standalone' },
+    );
+    vi.mocked(client.sessionStatus).mockResolvedValue(owner);
+  }
+  const result = await loadRunningTasks(
+    client,
+    [workspaces[0]!],
+    new AbortController().signal,
+  );
+  expect(result.rows).toEqual([]);
+  expect(result.missing).toEqual(kind === 'backgroundTurn' ? [] : ['/a']);
+  if (kind !== 'backgroundTurn')
+    expect(client.sessionWorkflowTasks).not.toHaveBeenCalled();
+});
+
 it('keeps confirmed rows, skips idle sessions, rejects ambiguous or mismatched owners', async () => {
   const { members, client } = fixture();
   const load = () =>
@@ -213,7 +460,7 @@ it('shows starting and pausing workflows once and only offers Stop for a known i
   await act(async () =>
     root.render(
       <I18nProvider language="en">
-        <RunningTasksOverview
+        <TaskPanel
           client={client}
           workspaces={[workspaces[1]!]}
           excluded={new Set()}
@@ -245,7 +492,7 @@ it('filters by workspace and type, opens the owner and confirms only the same ru
     await act(async () =>
       root.render(
         <I18nProvider language="en">
-          <RunningTasksOverview
+          <TaskPanel
             client={client}
             workspaces={workspaces}
             excluded={new Set(['/a'])}

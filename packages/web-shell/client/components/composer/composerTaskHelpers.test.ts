@@ -191,7 +191,9 @@ describe('composerTaskHelpers', () => {
     expect(isBackgroundChipTask(makeShell({ isBackgrounded: false }))).toBe(
       false,
     );
-    expect(isBackgroundChipTask(makeAgent({ isIdle: true }))).toBe(false);
+    expect(
+      isBackgroundChipTask(makeAgent({ isBackgrounded: true, isIdle: true })),
+    ).toBe(true);
     expect(isBackgroundChipTask(makeAgent({ isBackgrounded: true }))).toBe(
       true,
     );

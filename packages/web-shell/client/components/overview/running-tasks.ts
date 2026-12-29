@@ -61,6 +61,7 @@ export async function readTasks(client: TaskClient, sessionId: string) {
     }
     return (
       isBackgroundChipTask(task) &&
+      !(task.kind === 'agent' && task.isIdle) &&
       (task.kind !== 'workflow' ||
         (!task.isHistorical &&
           (!task.parentSessionId || task.parentSessionId === sessionId)))
@@ -70,7 +71,10 @@ export async function readTasks(client: TaskClient, sessionId: string) {
   for (const task of tasks) {
     if (task.kind === 'workflow') starting.delete(task.id);
   }
-  return { tasks, starting, incomplete };
+  const activeVideo = snapshot.videoTasks?.some(
+    (video) => video.sessionId === sessionId && video.active,
+  );
+  return { tasks, starting, incomplete, activeVideo };
 }
 
 export async function loadRunningTasks(
@@ -157,14 +161,17 @@ export async function loadRunningTasks(
             name,
             task: { kind: 'scheduled', id: scheduled, status: 'running' },
           });
-        const { tasks, starting, incomplete } = await readTasks(
+        const { tasks, starting, incomplete, activeVideo } = await readTasks(
           client,
           sessionId,
         );
         if (signal.aborted) return;
         if (
           incomplete ||
-          (!tasks.length && !starting.size && session.hasRunningBackgroundTasks)
+          (!tasks.length &&
+            !starting.size &&
+            !activeVideo &&
+            session.hasRunningBackgroundTasks)
         )
           missing.add(workspaceCwd);
         for (const task of tasks) rows.push({ ...owner, name, task });
@@ -187,5 +194,5 @@ export async function loadRunningTasks(
       a.sessionId.localeCompare(b.sessionId) ||
       a.task.id.localeCompare(b.task.id),
   );
-  return { rows, missing: [...missing], unavailable: !local.length };
+  return { rows, missing: [...missing] };
 }

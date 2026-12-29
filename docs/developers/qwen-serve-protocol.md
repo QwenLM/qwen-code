@@ -3398,9 +3398,10 @@ names only; clients must not expect skill bodies or paths over this route.
 This route is a read-only out-of-band snapshot. Both `GET /session/:id/tasks`
 and `GET /session/:id/stats` emit deterministic weak `ETag` validators with
 `Cache-Control: private, no-cache` and return `304 Not Modified` on matching
-`If-None-Match`. The tasks validator ignores `now` but includes each task's
-`runtimeMs` so a refreshed view gets the current duration. The stats validator
-ignores `durationMs`. The tasks request is independent of a
+`If-None-Match`. The tasks validator ignores `now` and includes `runtimeMs`
+for entries in `tasks`. For entries in `subSessions` without an `endTime`,
+it excludes `runtimeMs`, so elapsed time alone does not invalidate the cached
+response. The stats validator ignores `durationMs`. The tasks request is independent of a
 prompt and can be queried while the session is streaming. Agent, shell, and
 monitor registry entries contain only whitelisted metadata; controllers,
 timers, offsets, pending messages, and raw registry objects are never

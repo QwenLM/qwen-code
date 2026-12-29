@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { formatRuntime } from '../../utils/formatRuntime';
@@ -24,6 +24,8 @@ interface Props {
   maxBatchWorkspaces?: number;
   excluded: ReadonlySet<string>;
   search: string;
+  type: string;
+  setType: (type: string) => void;
   refreshVersion: number;
   canStop: (row: RunningRow) => boolean;
   onOpen: (row: RunningRow) => void;
@@ -35,19 +37,28 @@ export function RunningTasksOverview({
   maxBatchWorkspaces,
   excluded,
   search,
+  type,
+  setType,
   refreshVersion,
   canStop,
   onOpen,
 }: Props) {
   const { t } = useI18n();
-  const [type, setType] = useState('');
   const [result, setResult] =
     useState<Awaited<ReturnType<typeof loadRunningTasks>>>();
   const [revision, setRevision] = useState(0);
   const [confirm, setConfirm] = useState<RunningRow>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const prefix = useId();
+  const filter = useRef<HTMLSelectElement>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const [loading, setLoading] = useState(true);
   const current = useRef<AbortController | null>(null);
+  function dismiss() {
+    setConfirm(undefined);
+    trigger.current?.focus();
+  }
   const allowed = useRef(canStop);
   useLayoutEffect(() => {
     allowed.current = canStop;
@@ -61,29 +72,32 @@ export function RunningTasksOverview({
   useLayoutEffect(() => {
     const request = new AbortController();
     current.current = request;
-    setResult(undefined);
+    setLoading(true);
     setConfirm(undefined);
-    setBusy(false);
     void loadRunningTasks(
       client,
       workspaces ?? [],
       request.signal,
       maxBatchWorkspaces,
     ).then((value) => {
-      if (!request.signal.aborted) setResult(value);
+      if (request.signal.aborted) return;
+      setResult(value);
+      setLoading(false);
     });
     return () => request.abort();
   }, [client, workspaces, maxBatchWorkspaces, refreshVersion, revision]);
   async function act(row: RunningRow, stop: boolean) {
     const request = current.current;
-    if (!request || busy) return;
+    if (!request || busy || loading) return;
+    let sent = false;
+    if (stop) filter.current?.focus();
     setBusy(true);
     setConfirm(undefined);
     setError('');
     try {
       const { task, sessionId } = row;
       await readOwner(client, row);
-      if (request.signal.aborted) return;
+      request.signal.throwIfAborted();
       if (!stop) {
         onOpen(row);
         return;
@@ -93,8 +107,8 @@ export function RunningTasksOverview({
       const fresh = tasks.filter(
         (item) => item.id === task.id && item.kind === task.kind,
       );
-      if (request.signal.aborted) return;
       if (
+        request.signal.aborted ||
         !allowed.current(row) ||
         fresh.length !== 1 ||
         fresh[0]?.startTime !== task.startTime
@@ -104,23 +118,23 @@ export function RunningTasksOverview({
       }
       await cancelComposerTask(
         {
-          cancelTask: (id, kind) =>
-            client.sessionTaskCancel(sessionId, id, kind),
+          cancelTask: (id, kind) => {
+            sent = true;
+            return client.sessionTaskCancel(sessionId, id, kind);
+          },
         },
         task,
       );
     } catch (error) {
-      if (request.signal.aborted) return;
       const code = error instanceof Error && 'code' in error && error.code;
-      if (!stop) setError(t('runningTasks.partial'));
+      if (!stop) setError(t('runningTasks.openFailed'));
+      else if (!sent) setError(t('runningTasks.changed'));
       else if (code === 'not_running' || code === 'not_found')
         setError(t('tasks.alreadyStopped'));
       else setError(t('tasks.cancelFailed'));
     } finally {
-      if (!request.signal.aborted) {
-        setBusy(false);
-        if (stop) setRevision((v) => v + 1);
-      }
+      setBusy(false);
+      if (stop && (sent || !request.signal.aborted)) setRevision((v) => v + 1);
     }
   }
   const kinds = {
@@ -143,12 +157,23 @@ export function RunningTasksOverview({
         'label' in task ? task.label : '',
       ].some((text) => text.toLowerCase().includes(query)),
   );
+  const missing = result?.missing.filter((cwd) => !excluded.has(cwd)) ?? [];
   return (
-    <section className="flex min-w-0 flex-col gap-2 [overflow-wrap:anywhere]">
+    <section
+      className="flex min-w-0 flex-col gap-2 [overflow-wrap:anywhere]"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && confirm) {
+          event.preventDefault();
+          event.stopPropagation();
+          dismiss();
+        }
+      }}
+    >
       <div className="flex flex-wrap items-center gap-2">
         <select
           className="min-h-10 max-w-full rounded-md border bg-background px-2 text-foreground"
-          aria-label={t('runningTasks.types')}
+          ref={filter}
+          aria-label={t('runningTasks.type')}
           value={type}
           onChange={(e) => {
             setType(e.target.value);
@@ -167,18 +192,21 @@ export function RunningTasksOverview({
         </span>
       </div>
       {error && <div role="alert">{error}</div>}
-      {!result ? (
+      {!workspaces ? (
+        <div role="status">{t('runningTasks.unsupported')}</div>
+      ) : !result || loading ? (
         <div role="status">{t('common.loading')}</div>
-      ) : result.unavailable || result.missing.length ? (
+      ) : missing.length ? (
         <div role="alert">
-          {t('runningTasks.partial')} {result.missing.join(', ')}
+          {t('runningTasks.partial')} {missing.join(', ')}
         </div>
       ) : !rows?.length ? (
         <div role="status">
           {t(result.rows.length ? 'common.noResults' : 'tasks.empty')}
         </div>
       ) : null}
-      {rows?.map((row) => {
+      {rows?.map((row, index) => {
+        const description = `${prefix}-${index}`;
         const { task, name, sessionId, workspaceCwd } = row;
         const duration =
           'runtimeMs' in task &&
@@ -192,7 +220,7 @@ export function RunningTasksOverview({
             className="flex flex-wrap items-center gap-2 border-b py-2"
             data-running-task={task.kind}
           >
-            <div className="min-w-0 flex-1 basis-64">
+            <div id={description} className="min-w-0 flex-1 basis-64">
               <div className="font-medium">
                 {kinds[task.kind]} · {t(`tasks.${task.status}`)} ·{' '}
                 <span className="tabular-nums">{duration}</span>
@@ -208,7 +236,8 @@ export function RunningTasksOverview({
             </div>
             <Button
               variant="outline"
-              disabled={busy}
+              aria-describedby={description}
+              aria-disabled={loading || busy}
               onClick={() => void act(row, false)}
             >
               {t('sources.openSession')}
@@ -219,10 +248,17 @@ export function RunningTasksOverview({
                 <>
                   <Button
                     variant="ghost"
-                    disabled={busy}
-                    onClick={() =>
-                      confirm === row ? void act(row, true) : setConfirm(row)
-                    }
+                    aria-describedby={description}
+                    aria-disabled={loading || busy}
+                    onClick={(event) => {
+                      if (loading || busy) return;
+                      if (confirm === row) {
+                        void act(row, true);
+                        return;
+                      }
+                      trigger.current = event.currentTarget;
+                      setConfirm(row);
+                    }}
                   >
                     {t(
                       confirm === row
@@ -233,7 +269,9 @@ export function RunningTasksOverview({
                   {confirm === row && (
                     <Button
                       variant="ghost"
-                      onClick={() => setConfirm(undefined)}
+                      aria-describedby={description}
+                      autoFocus
+                      onClick={dismiss}
                     >
                       {t('common.cancel')}
                     </Button>
