@@ -2658,11 +2658,14 @@ export class Config {
   private prePlanMode?: ApprovalMode;
   private planExecutionMode?: ApprovalMode;
   private approvalModeRevision = 0;
-  private manualPlanExitNoticeEventState: ManualPlanExitNoticeEventState = {
+  // Storage for ./config-approval-mode.js, which reads and writes these off the
+  // instance, so they cannot be private. The initializers keep those reflective
+  // reads total: a derived Config (Object.create(base)) inherits them.
+  manualPlanExitNoticeEventState: ManualPlanExitNoticeEventState = {
     version: 0,
     kind: 'clear',
   };
-  private manualPlanExitNoticeCursorState: ManualPlanExitNoticeCursorState = {
+  manualPlanExitNoticeCursorState: ManualPlanExitNoticeCursorState = {
     seenVersion: 0,
   };
   private autoModeDenialState: AutoModeDenialState = createDenialState();

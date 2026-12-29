@@ -656,7 +656,6 @@ export class ExtensionManager {
       getTelemetryOtlpEndpoint: () => telemetrySettings?.otlpEndpoint,
       getTelemetryOtlpProtocol: () => telemetrySettings?.otlpProtocol,
       getTelemetryOutfile: () => telemetrySettings?.outfile,
-      getTelemetryUseCollector: () => telemetrySettings?.useCollector ?? false,
     } as unknown as Config;
   }
 
