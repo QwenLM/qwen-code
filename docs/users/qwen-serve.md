@@ -138,5 +138,6 @@ Qwen Live runs through the Web Shell on every platform: the browser tab is the m
 | [Sessions and workspaces](./qwen-serve-sessions.md)          | Multiple sessions and workspaces, loading and resuming sessions, durability, signing in on a remote daemon |
 | [Channels under the daemon](./qwen-serve-channels.md)        | Running messaging channels as daemon-managed workers                                                       |
 | [Configuration reference](./qwen-serve-config.md)            | Every `qwen serve` flag, capacity and load limits, deadlines, guards, storage locations                    |
+| [Backup and disaster recovery](./backup-recovery.md)         | Encrypted snapshots, OSS, offline Managed H2 export, restore drills, directory backup schedules            |
 
 To build a client, see the [DaemonClient TypeScript quickstart](../developers/examples/daemon-client-quickstart.md) and the [HTTP protocol reference](../developers/qwen-serve-protocol.md). Bridge code lives at `packages/serve/src/`; the SDK client at `packages/sdk-typescript/src/daemon/`.
