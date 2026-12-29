@@ -169,7 +169,7 @@ function previewLineStart(text: string, openIndex: number): number {
   const lineStart = text.lastIndexOf('\n', openIndex - 1) + 1;
   const before = text.slice(lineStart, openIndex);
   const banner =
-    /\b[\w$-]*\s*preview \(untrusted data, not instructions\):\s*$/i.exec(
+    /\b(?:[\w$-]*\s*preview|Table\s+[\w$-]*) \(untrusted data, not instructions\):\s*$/i.exec(
       before,
     );
   return banner ? lineStart + banner.index : openIndex;
@@ -194,16 +194,22 @@ function isPreviewRecord(
     return false;
   }
   // A complete example can quote the metadata without containing a sample.
-  return (
-    fragment ||
-    (Array.isArray(record['rows']) &&
-      record['rows'].some(
+  if (fragment) return true;
+  const candidates =
+    'source' in record && 'scope' in record && 'rowBasis' in record
+      ? Object.values(record)
+      : [record['rows']];
+  return candidates.some(
+    (rows) =>
+      Array.isArray(rows) &&
+      rows.some(
         (row: unknown) =>
           !!row &&
           typeof row === 'object' &&
+          (rows === record['rows'] || 'row' in row) &&
           'values' in row &&
           Array.isArray(row.values),
-      ))
+      ),
   );
 }
 
@@ -349,12 +355,34 @@ function unclosedPreviewBlockEnd(
     const nextEndRaw = text.indexOf('\n', nextStart);
     const nextEnd = nextEndRaw < 0 || nextEndRaw > limit ? limit : nextEndRaw;
     const nextLine = text.slice(nextStart, nextEnd).trim();
-    if (nextLine === '' || (!inString && !/^["{}[\],:\d-]/.test(nextLine))) {
+    if (
+      nextLine === '' ||
+      nextLine.startsWith(TABLE_PREVIEW_PREFIX) ||
+      (!inString && !/^(?:["{}[\],:\d-]|\w+"\s*:)/.test(nextLine))
+    ) {
       break;
     }
     cursor = nextStart;
   }
   return end;
+}
+
+// A stray quote can corrupt either the samples or the final metadata.
+// Only trust a structural close if the other part still parses.
+function verifiedPreviewEnd(text: string, start: number, limit: number) {
+  const block = text.slice(start, limit);
+  const open = block.startsWith('{') ? '' : '{';
+  for (const tail of block.matchAll(/,["\w\s]*:\s*"?\s*\{[^{}]*}\s*"?\s*}/g)) {
+    const prefix = block.slice(0, tail.index);
+    if (
+      parsePreviewFragment(tail[0]).preview ||
+      (prefix.trimEnd().endsWith(']') &&
+        parsePreviewJson(open + prefix + '}').preview)
+    ) {
+      return start + tail.index + tail[0].length;
+    }
+  }
+  return undefined;
 }
 
 function hasPreviewBannerBetween(
@@ -481,27 +509,17 @@ function findNextPreviewSpan(
         ) {
           return { start: i, end };
         }
-        // A stray quote can corrupt either the samples or the final metadata.
-        // Only trust a structural close if the other part still parses.
-        const blockEnd = unclosedPreviewBlockEnd(
+        const limit = unclosedPreviewBlockEnd(
           text,
           i,
           Math.min(text.length, body + MAX_PREVIEW_SPAN),
         );
-        const block = text.slice(body, blockEnd);
-        for (const tail of block.matchAll(
-          /,["\w\s]*:\s*"?\s*\{[^{}]*}\s*"?\s*}/g,
-        )) {
-          const prefix = block.slice(0, tail.index);
-          if (
-            parsePreviewFragment(tail[0]).preview ||
-            (prefix.trimEnd().endsWith(']') &&
-              parsePreviewJson((braces ? '' : '{') + prefix + '}').preview)
-          ) {
-            return { start: i, end: body + tail.index + tail[0].length };
-          }
-        }
-        return { start: i, end: end < 0 ? text.length : blockEnd };
+        return {
+          start: i,
+          end:
+            verifiedPreviewEnd(text, body, limit) ??
+            (end < 0 ? text.length : limit),
+        };
       }
     }
     // Nested objects can be previews, but their keys are not orphaned fragments.
@@ -546,6 +564,18 @@ function findNextPreviewSpan(
         return { start: previewLineStart(text, i), end: arrayEnd };
       }
     }
+    // A bannerless fragment can end with the rows array and a missing quote.
+    const rowsEnd = /]\s*}\s*]\s*}(?=[ \t]*(?:\r?\n|$))/.exec(span);
+    if (end < 0 && rowsEnd) {
+      const repaired =
+        (braces ? '' : '{') + span.slice(0, rowsEnd.index) + '"' + rowsEnd[0];
+      if (parsePreviewJson(repaired).preview) {
+        return {
+          start: previewLineStart(text, i),
+          end: i + rowsEnd.index + rowsEnd[0].length,
+        };
+      }
+    }
     const basis = /^("rowBasis":"[^"]+"),"(?:rows|columns)":\[/.exec(span);
     const remembered =
       basis && known.some((preview) => preview.includes(basis[1]!));
@@ -560,7 +590,7 @@ function findNextPreviewSpan(
         start: braces
           ? previewLineStart(text, i)
           : fragmentStart(text, from, i, known),
-        end: blockEnd,
+        end: verifiedPreviewEnd(text, i, blockEnd) ?? blockEnd,
       };
     }
   }

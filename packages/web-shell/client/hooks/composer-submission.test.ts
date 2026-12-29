@@ -297,6 +297,8 @@ it.each([
   'Is {"rowBasis":"worksheet","rows":[]} valid?',
   'Is {"rowBasis":"worksheet","rows":[],"rowCount":2,"columnCount":1} valid?',
   'Is {"omitted":{"rows":0},"rowCount":2,"columnCount":1} valid?',
+  'Is {"source":"team","scope":"demo","columns":[],"omitted":{},"rowBasis":"foo"} valid?',
+  'Is {"source":"team","scope":"demo","columns":[{"values":[1]}],"omitted":{},"rowBasis":"foo"} valid?',
 ])('keeps a question quoting a JSON snippet: %s', (question) => {
   const preview = previewTag().serialized!;
   for (const known of [[], [preview]]) {
@@ -451,11 +453,45 @@ it('drops a brace-less banner fragment without a tail', () => {
   ).toBe('');
 });
 
+it('keeps the question after multiple edits to a closed preview', () => {
+  const preview = previewTag('CONFIDENTIAL-alpha').serialized!;
+  const bare = preview.slice(TABLE_PREVIEW_PREFIX.length);
+  for (const edited of [
+    preview.replace('{"source"', '{\nsource"'),
+    bare.replace('alpha"', 'alpha'),
+    bare.slice(1).replace('alpha"', 'alpha'),
+    bare.slice(0, bare.indexOf(',"omitted"')).replace('alpha"', 'alpha') + '}',
+    preview
+      .replace('Table', 'Tble')
+      .replace('columnCount', 'columnCont')
+      .replace('"rows":[', '"rws":['),
+    preview
+      .replace('preview', 'sample')
+      .replace('columnCount', 'count')
+      .replace('"rows":[', '"lines":['),
+  ]) {
+    for (const known of [[], [preview]]) {
+      expect(withoutRestoredSnapshots(edited + '\nask', [], known)).toBe('ask');
+    }
+  }
+});
+
 it('conservatively drops malformed previews without a structural close', () => {
   const preview = previewTag().serialized!;
+  const cell = preview.slice(0, preview.indexOf('sample'));
+  expect(withoutRestoredSnapshots(cell + 'literal]}]}\nprivate\nask', [])).toBe(
+    '',
+  );
   for (const known of [[], [preview]]) {
     expect(
       withoutRestoredSnapshots(preview.slice(0, -2) + '\n\nask', [], known),
+    ).toBe('');
+    expect(
+      withoutRestoredSnapshots(
+        preview.slice(0, -2) + '\nask\n' + preview + '\nafter',
+        [],
+        known,
+      ),
     ).toBe('');
   }
   expect(

@@ -3,6 +3,7 @@ import fileIconUrl from '../assets/icons/at-file.svg';
 import mcpIconUrl from '../assets/icons/at-mcp.svg';
 import skillIconUrl from '../assets/icons/at-skill.svg';
 import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
+import { tablePreviewSamples } from './table-preview';
 import type {
   UserMessageContentParser,
   WebShellBuiltinComposerTagKind,
@@ -404,9 +405,21 @@ export function hoistInlineDraftReferences(
     (a, b) => b.start - a.start,
   ))
     nextText = nextText.slice(0, start) + nextText.slice(end);
+  let { previewValueIndices } = draft;
+  if (nextText !== draft.text && Array.isArray(previewValueIndices)) {
+    const before = tablePreviewSamples(draft.text);
+    const known = new Set(
+      previewValueIndices
+        .filter(Number.isInteger)
+        .map((index) => before[index]),
+    );
+    previewValueIndices = tablePreviewSamples(nextText).flatMap(
+      (sample, index) => (known.has(sample) ? [index] : []),
+    );
+  }
   return {
     suppressSessionSuggestion: draft.suppressSessionSuggestion,
-    previewValueIndices: draft.previewValueIndices,
+    previewValueIndices,
     text: nextText,
     inlineTags: [],
     tags: [
