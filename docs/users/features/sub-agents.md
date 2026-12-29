@@ -34,6 +34,8 @@ executor:
     - '@agentclientprotocol/claude-agent-acp'
 ```
 
+This example uses the bundled npm, so point to the `npx-cli.js` selected by `npx.cmd` if it uses a different version. If the first `npx` install exceeds the 10-second ACP initialization timeout, install the adapter in advance and use its JavaScript entry point.
+
 Run Codex in WSL on Windows.
 
 Claude Code uses the ACP executor and supports continued input while its session is retained. Codex uses an ephemeral app-server thread for a single task and returns the final answer. Codex tasks cannot receive messages or resume; start a new task instead. Native tool progress, token counts, and cost are not reported for Codex. Native sessions cannot be restored after restarting Qwen Code.
