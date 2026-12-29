@@ -2814,9 +2814,12 @@ function redactRedactedMarkerTails(line: string): string {
       match = REDACTED_MARKER_PREFIX_RE.exec(line);
       continue;
     }
+    const cookieProseAllowed =
+      /cookie/i.test(prefix) && !/=\s*\[REDACTED\]$/.test(prefix);
     if (
-      (line[after] === ' ' && /authorization|cookie/i.test(prefix)) ||
-      (line[after] === '\t' && /cookie/i.test(prefix))
+      (line[after] === ' ' &&
+        (/authorization/i.test(prefix) || cookieProseAllowed)) ||
+      (line[after] === '\t' && cookieProseAllowed)
     ) {
       match = REDACTED_MARKER_PREFIX_RE.exec(line);
       continue;

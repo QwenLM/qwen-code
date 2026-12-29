@@ -870,6 +870,9 @@ describe('daemon log route redaction matrix', () => {
       `password: [REDACTED] " routeWsDquoteWhitespaceSecret`,
       `password: [REDACTED] ' routeWsSquoteWhitespaceSecret`,
       `token: [REDACTED] " " routeWsDoubleQuoteSecret`,
+      `password: [REDACTED] :routeNoQuoteColonSecret`,
+      `cookie=[REDACTED] " routeCookieEqSpaceSecret`,
+      `set-cookie=[REDACTED] " routeSetCookieEqSpaceSecret`,
     ];
     await fs.writeFile(
       logPath,
@@ -1057,6 +1060,9 @@ describe('daemon log route redaction matrix', () => {
       'routeWsDquoteWhitespaceSecret',
       'routeWsSquoteWhitespaceSecret',
       'routeWsDoubleQuoteSecret',
+      'routeNoQuoteColonSecret',
+      'routeCookieEqSpaceSecret',
+      'routeSetCookieEqSpaceSecret',
       'dop_v1_' + '0123456789abcdef'.repeat(4),
     ]) {
       expect(combined).not.toContain(secret);

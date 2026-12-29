@@ -795,4 +795,37 @@ describe('daemon log redaction separator rounds', () => {
       expect(redactDaemonLogText(line)).toBe(line);
     }
   });
+
+  it('keeps the no-quote punctuation guard and closes bare cookie equals tails', () => {
+    for (const line of [
+      `password: [REDACTED] :keepMeOut`,
+      `password: [REDACTED] .keepMeOut`,
+      `password: [REDACTED] !keepMeOut`,
+      `password: [REDACTED] ?keepMeOut`,
+      `password: [REDACTED] [keepMeOut`,
+      `token: [REDACTED] :keepMeOut status=200`,
+    ]) {
+      const out = redactDaemonLogText(line);
+      expect(out).not.toContain('keepMeOut');
+      expect(out).toContain('[REDACTED]');
+    }
+    const cookieEq = redactDaemonLogText(
+      [
+        `cookie=[REDACTED] " cookieEqSpaceSecret`,
+        `set-cookie=[REDACTED] " setCookieEqSpaceSecret`,
+        `cookie=[REDACTED] cookieEqPlainSecret`,
+        String.raw`note="Cookie: [REDACTED] it's" status=200`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'cookieEqSpaceSecret',
+      'setCookieEqSpaceSecret',
+      'cookieEqPlainSecret',
+    ]) {
+      expect(cookieEq).not.toContain(secret);
+    }
+    expect(cookieEq).toContain(
+      String.raw`note="Cookie: [REDACTED] it's" status=200`,
+    );
+  });
 });
