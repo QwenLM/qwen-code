@@ -648,4 +648,34 @@ describe('BaseLlmClient output budget for a kept image (#17321 F2)', () => {
       sentParts().every((part) => part.thoughtSignature === undefined),
     ).toBe(true);
   });
+
+  it('prices signatures outside model slimming with the active route auth', async () => {
+    mockConfig.getModel.mockReturnValue('gpt-4o');
+    mockConfig.getContentGeneratorConfig.mockReturnValue({
+      model: 'gpt-4o',
+      authType: AuthType.USE_OPENAI,
+      contextWindowSize: 32_768,
+    });
+    mockGenerateContent.mockResolvedValue(createMockTextResponse('ok'));
+
+    await client.generateText({
+      contents: [
+        { role: 'user', parts: [{ text: 'u'.repeat(112_000) }] },
+        {
+          role: 'assistant',
+          parts: [
+            {
+              text: 'legacy',
+              thoughtSignature: 'g'.repeat(400_000),
+            },
+          ],
+        },
+      ],
+      model: 'gpt-4o',
+      abortSignal: abortController.signal,
+      promptId: 'p',
+    });
+
+    expect(sentBudget()).toBeGreaterThan(0);
+  });
 });
