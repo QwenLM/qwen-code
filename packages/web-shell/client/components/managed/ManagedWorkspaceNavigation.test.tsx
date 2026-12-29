@@ -4,6 +4,7 @@ import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { createDeferred } from '../../test/deferred';
 import {
   PersonalWorkerCatalogContext,
   type PersonalWorkerCatalogValue,
@@ -159,6 +160,120 @@ describe('Managed workspace navigation', () => {
       `[data-managed-workspace="${id}"]`,
     )!;
   }
+
+  it.each(['resolve', 'reject'])(
+    'keeps the Git trigger mounted during a background list refresh (%s)',
+    async (outcome) => {
+      const onOpenGit = vi.fn();
+      const pending = createDeferred<{
+        data: (typeof workspace)[];
+        supported: boolean;
+      }>();
+      list
+        .mockResolvedValueOnce({
+          data: [{ ...workspace, defaultCwdRelative: 'src' }],
+          supported: true,
+        })
+        .mockReturnValueOnce(pending.promise);
+      const scopedProvider: ManagedAgentProvider = {
+        ...provider,
+        gitDiscovery: {
+          capabilities: vi.fn(),
+          readWorkspaceGit: vi.fn(),
+        },
+      };
+      await render({
+        provider: scopedProvider,
+        gitWorkspace: { workspaceId: 'a', cwdRelative: 'src' },
+        onOpenGit,
+      });
+      const before = group('a').querySelector<HTMLButtonElement>(
+        '[aria-label="Git: Project"]',
+      )!;
+      expect(before).not.toBeNull();
+      await render({ revision: props.revision + 1 });
+      const after = group('a').querySelector<HTMLButtonElement>(
+        '[aria-label="Git: Project"]',
+      );
+      expect(after).toBe(before);
+      expect(after?.isConnected).toBe(true);
+      await act(async () => {
+        if (outcome === 'reject') pending.reject(new Error('503 busy'));
+        else pending.resolve({ data: [workspace], supported: true });
+      });
+      expect(group('a').querySelector('[aria-label="Git: Project"]')).toBe(
+        before,
+      );
+    },
+  );
+
+  it.each(['archived', 'recovery_blocked'] as const)(
+    'hides discovered Git for a %s workspace group',
+    async (state) => {
+      list.mockResolvedValue({
+        data: [{ ...workspace, state }],
+        supported: true,
+      });
+      await render({
+        provider: {
+          ...provider,
+          gitDiscovery: { capabilities: vi.fn(), readWorkspaceGit: vi.fn() },
+        },
+        gitWorkspace: { workspaceId: 'a', cwdRelative: 'src' },
+        onOpenGit: vi.fn(),
+      });
+      await vi.waitFor(() => expect(list).toHaveBeenCalled());
+      await act(async () => {
+        await new Promise((done) => setTimeout(done, 20));
+      });
+      expect(container.querySelector('[aria-label="Git: Project"]')).toBeNull();
+    },
+  );
+
+  it('scopes discovered Git to its matching group without relying on caller filtering', async () => {
+    const onOpenGit = vi.fn();
+    list.mockResolvedValue({
+      data: [
+        { ...workspace, displayName: 'First', defaultCwdRelative: 'one' },
+        {
+          ...workspace,
+          workspaceId: 'b',
+          displayName: 'Second',
+          defaultCwdRelative: 'two',
+        },
+      ],
+      supported: true,
+    });
+    await render({
+      provider: {
+        ...provider,
+        gitDiscovery: {
+          capabilities: vi.fn(),
+          readWorkspaceGit: vi.fn(),
+        },
+      },
+      gitWorkspace: { workspaceId: 'b', cwdRelative: 'only-b' },
+      onOpenGit,
+    });
+    expect(group('a').querySelector('[aria-label="Git: First"]')).toBeNull();
+    const trigger = group('b').querySelector<HTMLButtonElement>(
+      '[aria-label="Git: Second"]',
+    )!;
+    await act(async () => {
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    const items = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    );
+    expect(items.map((el) => el.textContent)).toEqual(['Git']);
+    await act(async () => items[0]!.click());
+    expect(onOpenGit).toHaveBeenCalledWith(
+      { workspaceId: 'b', cwdRelative: 'only-b' },
+      trigger,
+    );
+  });
 
   it('derives creation availability from local import and directory selection gates', async () => {
     const onWorkspacesChange = vi.fn();
