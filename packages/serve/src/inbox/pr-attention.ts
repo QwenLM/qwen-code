@@ -194,9 +194,7 @@ export function derivePrAttention(
         key =
           sameFailure && sameCiRun && previousCiKey
             ? previousCiKey
-            : !sameFailure && sameCiRun && previousCiKey
-              ? `ci:${observedAt}`
-              : `ci:${ciFailure.runId}:job:${ciFailure.jobId}`;
+            : `ci:${ciFailure.runId}:job:${ciFailure.jobId}`;
       } else {
         key = (sameFailure ? previousCiKey : undefined) ?? `ci:${observedAt}`;
       }

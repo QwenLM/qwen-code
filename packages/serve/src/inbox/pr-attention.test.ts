@@ -478,3 +478,56 @@ it('rotates CI identity for a replacement Actions run while keeping repeats stab
   )!;
   expect(ciKeyOf(jobChanged)).toBe('ci:9002:job:404');
 });
+
+it('settles a same-run failing-check change on the run/job identity without a second rotation', () => {
+  const base: PrWatchState = {
+    ...current,
+    checks: 'failing',
+    failingChecks: ['Unit'],
+    failingChecksTotal: 1,
+  };
+  const ciKeyOf = (
+    summary: NonNullable<ReturnType<typeof derivePrAttention>>,
+  ) => summary.reasons.find((reason) => reason.kind === 'ci')?.key;
+  const first = derivePrAttention(
+    undefined,
+    base,
+    interval,
+    review,
+    'ci:9001:1',
+  )!;
+  expect(ciKeyOf(first)).toBe('ci:9001:1');
+  const changedState: PrWatchState = {
+    ...base,
+    failingChecks: ['Unit', 'Lint'],
+    failingChecksTotal: 2,
+    observedAt: '2026-12-28T04:45:00.000Z',
+    detailObservedAt: '2026-12-28T04:45:00.000Z',
+    commentsObservedAt: '2026-12-28T04:45:00.000Z',
+  };
+  const changed = derivePrAttention(
+    { ...base, inboxAttention: first },
+    changedState,
+    interval,
+    review,
+    undefined,
+    false,
+    { runId: 9001, jobId: 202 },
+  )!;
+  expect(ciKeyOf(changed)).toBe('ci:9001:job:202');
+  const settled = derivePrAttention(
+    { ...changedState, inboxAttention: changed },
+    {
+      ...changedState,
+      observedAt: '2026-12-28T04:50:00.000Z',
+      detailObservedAt: '2026-12-28T04:50:00.000Z',
+      commentsObservedAt: '2026-12-28T04:50:00.000Z',
+    },
+    interval,
+    review,
+    undefined,
+    false,
+    { runId: 9001, jobId: 202 },
+  )!;
+  expect(ciKeyOf(settled)).toBe('ci:9001:job:202');
+});
