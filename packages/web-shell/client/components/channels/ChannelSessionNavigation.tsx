@@ -45,6 +45,18 @@ export const ChannelSessionNavigation = createContext<{
   open: (link: ChannelSessionLink) => void;
 } | null>(null);
 
+function registeredCwds(
+  capabilities: ReturnType<typeof useWorkspace>['capabilities'],
+  allowed: readonly string[],
+) {
+  return (capabilities?.workspaces ?? [])
+    .filter(
+      ({ cwd, trusted, kind }) =>
+        trusted && kind !== 'live' && allowed.includes(cwd),
+    )
+    .map(({ cwd }) => cwd);
+}
+
 export function ChannelSessionProvider({
   workspaces,
   openSession,
@@ -60,10 +72,11 @@ export function ChannelSessionProvider({
   remember: (link: ChannelSessionLink) => void;
   children: ReactNode;
 }) {
+  const { capabilities } = useWorkspace();
   return (
     <ChannelSessionNavigation.Provider
       value={{
-        workspaces,
+        workspaces: registeredCwds(capabilities, workspaces),
         open: (link) => {
           openSession(link.sessionId, link.owner, {
             kind: 'workspace',
@@ -169,9 +182,10 @@ export function ChannelLogsButton({
 }) {
   const { t } = useI18n();
   const connection = useConnection();
-  const workspace = useWorkspace();
+  const { capabilities } = useWorkspace();
+  const registered = registeredCwds(capabilities, workspaces);
   if (
-    !workspace.capabilities?.features.includes('channel_management') ||
+    !capabilities?.features.includes('channel_management') ||
     connection.status !== 'connected' ||
     connection.missingSession ||
     connection.loadingTranscript ||
@@ -179,8 +193,8 @@ export function ChannelLogsButton({
     connection.sessionContext.cwd !== link.owner ||
     connection.workspaceCwd !== link.owner ||
     connection.sessionId !== link.sessionId ||
-    !workspaces.includes(link.owner) ||
-    !workspaces.includes(link.channelCwd)
+    !registered.includes(link.owner) ||
+    !registered.includes(link.channelCwd)
   )
     return null;
   const label = `${t('channels.session.logs')}: ${link.channel} · ${link.channelCwd}`;

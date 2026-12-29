@@ -14,10 +14,75 @@ import { I18nProvider } from '../../i18n';
 import {
   ChannelSessionButton,
   ChannelSessionNavigation,
+  ChannelSessionProvider,
+  ChannelLogsButton,
   useChannelSessionNavigation,
 } from './ChannelSessionNavigation';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const registered = [{ cwd: '/primary', trusted: true }];
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useWorkspace: () => ({
+    capabilities: { features: ['channel_management'], workspaces: registered },
+  }),
+  useConnection: () => ({
+    status: 'connected',
+    sessionId: 'target',
+    workspaceCwd: '/b',
+    sessionContext: { kind: 'workspace', cwd: '/b' },
+  }),
+}));
+
+it('requires live registration even when the locked workspace is still cached', () => {
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const link = {
+    channel: 'bot',
+    channelCwd: '/b',
+    owner: '/b',
+    sessionId: 'target',
+  };
+  const openSession = vi.fn();
+  const remember = vi.fn();
+  const render = () =>
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelSessionProvider
+            workspaces={['/b']}
+            openSession={openSession}
+            remember={remember}
+          >
+            <ChannelSessionButton
+              workspaceCwd="/b"
+              channel="bot"
+              events={[row]}
+            />
+          </ChannelSessionProvider>
+          <ChannelLogsButton
+            workspaces={['/b']}
+            link={link}
+            inset={false}
+            onOpen={vi.fn()}
+          />
+        </I18nProvider>,
+      ),
+    );
+  registered.push({ cwd: '/b', trusted: true });
+  render();
+  expect(host.querySelectorAll('button')).toHaveLength(2);
+  host.querySelector('button')!.click();
+  expect(openSession).toHaveBeenCalledWith('target', '/b', {
+    kind: 'workspace',
+    cwd: '/b',
+  });
+  expect(remember).toHaveBeenCalledWith(link);
+  registered.pop();
+  render();
+  expect(host.querySelectorAll('button')).toHaveLength(0);
+  act(() => root.unmount());
+});
 
 it('forgets the chat and mounted journal when the host changes even if paths and IDs match', () => {
   const root = createRoot(document.createElement('div'));
