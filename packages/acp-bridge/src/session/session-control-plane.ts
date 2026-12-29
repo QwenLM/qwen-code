@@ -14708,9 +14708,11 @@ export function createSessionControlPlane(
           (canonicalDependencyBindingUrl(latest.url) ??
             canonicalSessionPrUrl(latest.url)) === boundIdentity &&
           latest.url === effectiveUrl &&
-          // A re-bind carrying a new state or role is a change: the live
-          // entry, the metadata event, and the catalog revision must all
-          // see it. Prefer the effective persisted values over raw inputs.
+          // A re-bind carrying a new state, role, or source is a change:
+          // the live entry, the metadata event, and the catalog revision
+          // must all see it. Prefer the effective persisted values over
+          // raw inputs.
+          latest.source === source &&
           latest.state === effectiveState &&
           latest.role === role
         ) {
