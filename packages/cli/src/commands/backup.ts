@@ -15,7 +15,10 @@ import {
   getMemoryBaseDir,
   USER_AUTO_MEMORY_DIRNAME,
 } from '@qwen-code/qwen-code-core/memory/paths.js';
-import { DirectoryBackupStorage } from '@qwen-code/serve/backup/directory.js';
+import {
+  DirectoryBackupStorage,
+  repositoryRoot,
+} from '@qwen-code/serve/backup/directory.js';
 import { BackupService } from '@qwen-code/serve/backup/engine.js';
 import { exportManagedBackupStream } from '@qwen-code/serve/backup/managed.js';
 import {
@@ -300,6 +303,18 @@ async function run(options: Options) {
       if (typeof options.restoreParent !== 'string')
         throw new Error('pass --restore-parent once.');
       await outsideRoots(options.restoreParent, []);
+      // outsideRoots canonicalizes the parent of the argument; the directory
+      // being scanned has to be canonical too, or the scan would silently
+      // refuse a symlinked root and report "incomplete" instead of a reason.
+      if (
+        path.relative(
+          await realpath(options.restoreParent),
+          options.restoreParent,
+        )
+      )
+        throw new Error(
+          `Restore parent must be a canonical path without symlinks: ${options.restoreParent}`,
+        );
     }
     step = 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)';
     const { roots: sources, settings } = await sourceRoots(
@@ -467,7 +482,7 @@ async function run(options: Options) {
         step = 'check backup integrity';
         result = await diagnoseBackup(
           service,
-          oss ? undefined : path.join(target, 'qwen-code', repositoryId),
+          oss ? undefined : repositoryRoot(target, repositoryId),
           options.restoreParent,
         );
         if (!result.ok) process.exitCode = 1;

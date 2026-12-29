@@ -6,16 +6,47 @@
 
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs/promises';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { DirectoryBackupStorage } from '@qwen-code/serve/backup/directory.js';
+import {
+  DirectoryBackupStorage,
+  repositoryRoot,
+} from '@qwen-code/serve/backup/directory.js';
 import type { BackupService } from '@qwen-code/serve/backup/engine.js';
 import { diagnoseBackup } from './backup-doctor.js';
+import {
+  restoreMarker,
+  restoreStaging,
+  restoreStagingPrefix,
+} from './backup-restore.js';
 import {
   repository,
   runBackup,
   setupBackup,
 } from '../test-utils/backup-fixture.js';
+
+vi.mock('node:os', async (importOriginal) => {
+  const os = await importOriginal<typeof import('node:os')>();
+  return { ...os, homedir: vi.fn(os.homedir) };
+});
+
+/** Capture what a run writes to stderr alongside its JSON report. */
+async function withStderr<T>(run: () => Promise<T>) {
+  let errors = '';
+  const spy = vi
+    .spyOn(process.stderr, 'write')
+    .mockImplementation((chunk, _encoding, callback) => {
+      errors += String(chunk);
+      callback?.();
+      return true;
+    });
+  try {
+    return { value: await run(), errors };
+  } finally {
+    spy.mockRestore();
+  }
+}
 
 /** A snapshot set that verifies, without touching a real repository. */
 const verifier = (): Pick<BackupService, 'snapshotIds' | 'restoreStream'> => ({
@@ -37,7 +68,7 @@ async function fixture() {
     home,
     target,
     key,
-    repo: path.join(target, 'qwen-code', repository),
+    repo: repositoryRoot(target, repository),
     create: () => runBackup(key, 'create', '--to', target),
     doctor: (...args: string[]) =>
       runBackup(key, 'doctor', '--from', target, ...args),
@@ -106,12 +137,14 @@ it.skipIf(process.platform !== 'linux')(
     vi.spyOn(DirectoryBackupStorage.prototype, 'list')
       .mockResolvedValueOnce({ keys: [key], nextCursor: key })
       .mockRejectedValueOnce(new Error('incomplete'));
-    expect(await doctor()).toMatchObject({
+    const { value, errors } = await withStderr(() => doctor());
+    expect(value).toMatchObject({
       ok: false,
       verified: 1,
       integrity: 'incomplete',
       publication: { orphanCandidates: 'unknown' },
     });
+    expect(errors).toBe('Backup snapshot listing stopped early.\n');
   },
 );
 
@@ -156,7 +189,7 @@ it('keeps the verdict of a verified repository where residue scanning is unavail
 });
 
 it.skipIf(process.platform !== 'linux')(
-  'still scans when HOME cannot be resolved',
+  'scans a repository elsewhere when HOME does not exist',
   async () => {
     const { root, repo } = await fixture();
     expect((await diagnoseBackup(verifier(), repo)).ok).toBe(true);
@@ -168,11 +201,103 @@ it.skipIf(process.platform !== 'linux')(
   },
 );
 
+it.skipIf(process.platform !== 'linux')(
+  'scans when the home directory cannot be determined at all',
+  async () => {
+    const { repo } = await fixture();
+    // homedir() throws for an unset HOME with no passwd entry. Refusing every
+    // root in that state would fail a healthy repository for a reason the
+    // operator cannot act on.
+    vi.mocked(homedir).mockImplementationOnce(() => {
+      throw new Error('uv_os_homedir returned ENOENT');
+    });
+    expect(await diagnoseBackup(verifier(), repo)).toMatchObject({
+      ok: true,
+      publication: { candidates: 0, orphanCandidates: 0 },
+    });
+  },
+);
+
+it.skipIf(process.platform !== 'linux')(
+  'does not resolve a missing or relative HOME against the working directory',
+  async () => {
+    const { root, repo } = await fixture();
+    const parent = path.join(root, 'parent');
+    await fs.mkdir(parent);
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
+    try {
+      // HOME="" is falsy, so only the absoluteness check below can stop
+      // resolve() from turning it into the working directory; HOME="parent"
+      // would resolve onto the very directory the operator named.
+      for (const home of ['', 'parent', './parent']) {
+        vi.stubEnv('HOME', home);
+        expect(await diagnoseBackup(verifier(), repo, parent)).toMatchObject({
+          ok: true,
+          restore: { candidates: 0 },
+        });
+      }
+      // A real absolute HOME is still refused by spelling.
+      vi.stubEnv('HOME', parent);
+      expect(await diagnoseBackup(verifier(), repo, parent)).toMatchObject({
+        ok: false,
+        restore: 'unsafe',
+      });
+    } finally {
+      cwd.mockRestore();
+    }
+  },
+);
+
+it.skipIf(process.platform !== 'linux')(
+  'reports only the counts each scan could have produced',
+  async () => {
+    const { repo, root } = await fixture();
+    const parent = path.join(root, 'parent');
+    await fs.mkdir(parent);
+    const publication = (await diagnoseBackup(verifier(), repo, parent))
+      .publication;
+    const restore = (await diagnoseBackup(verifier(), repo, parent)).restore;
+    // An INCOMPLETE marker can only sit inside a restore staging directory,
+    // and an orphan directory only inside a repository's objects/ layer.
+    expect(publication).toEqual({ candidates: 0, orphanCandidates: 0 });
+    expect(restore).toEqual({ candidates: 0, incompleteMarkers: 0 });
+  },
+);
+
+it.skipIf(process.platform !== 'linux')(
+  'refuses a root that is not an absolute canonical path',
+  async () => {
+    const { root, repo } = await fixture();
+    // Built by concatenation: path.join() would normalize ".." away and the
+    // scanner would never see a parent-directory segment.
+    for (const bad of ['parent', `${root}/a/../parent`])
+      expect(await diagnoseBackup(verifier(), repo, bad)).toMatchObject({
+        ok: false,
+        restore: 'unsafe',
+      });
+  },
+);
+
 it('rejects a relative --restore-parent before reading the repository', async () => {
   const { doctor } = await fixture();
+  // The name promises ordering, so assert it: moving this check after the
+  // verification pass would keep the message identical and the test green.
+  const list = vi.spyOn(DirectoryBackupStorage.prototype, 'list');
   await expect(doctor('--restore-parent', 'parent')).rejects.toThrow(
     /^Backup failed to validate --restore-parent\. \(Path must be absolute and contain no "\.\." segments: parent\)$/,
   );
+  expect(list).not.toHaveBeenCalled();
+});
+
+it('asks for a single --restore-parent', async () => {
+  const { doctor } = await fixture();
+  const list = vi.spyOn(DirectoryBackupStorage.prototype, 'list');
+  await expect(
+    doctor('--restore-parent', '/tmp/a', '--restore-parent', '/tmp/b'),
+  ).rejects.toThrow(
+    /^Backup failed to validate --restore-parent\. \(pass --restore-parent once\.\)$/,
+  );
+  expect(list).not.toHaveBeenCalled();
 });
 
 it.skipIf(process.platform !== 'linux')(
@@ -277,17 +402,27 @@ it.skipIf(process.platform !== 'linux')(
       ok: true,
       restore: 'not-requested',
     });
+    // The exit code is the command's contract for scripts and CI gates, so it
+    // is pinned in the clean direction too: an unconditional failure would
+    // keep every other assertion here green.
+    expect(process.exitCode ?? 0).toBe(0);
     // A clean parent passes the restore arm, and a harmless spelling of the
     // same directory must not fail the whole diagnosis.
-    for (const dir of [parent, `${parent}/`])
+    for (const dir of [parent, `${parent}/`, `${parent}//`, `${parent}/.`]) {
       expect(await check(dir)).toMatchObject({
         ok: true,
         restore: { candidates: 0, incompleteMarkers: 0 },
       });
-    const staging = path.join(parent, '.qwen-restore-abc123');
-    await fs.mkdir(staging);
-    const marker = path.join(staging, 'INCOMPLETE');
+      expect(process.exitCode ?? 0).toBe(0);
+    }
+    // Created the way a real restore creates it, so the doctor's pattern is
+    // pinned to Node's suffix and to the producer's prefix, not to a literal.
+    const staging = await fs.mkdtemp(path.join(parent, restoreStagingPrefix));
+    expect(restoreStaging.test(path.basename(staging))).toBe(true);
+    const marker = path.join(staging, restoreMarker);
     await fs.writeFile(marker, 'secret destination');
+    // A staging directory with no marker is still residue, just less far gone.
+    const fresh = await fs.mkdtemp(path.join(parent, restoreStagingPrefix));
     const pending = path.join(
       repo,
       'snapshots',
@@ -298,16 +433,33 @@ it.skipIf(process.platform !== 'linux')(
       ok: false,
       integrity: 'verified',
       publication: { candidates: 1 },
-      restore: { candidates: 1, incompleteMarkers: 1 },
+      restore: { candidates: 2, incompleteMarkers: 1 },
     });
     expect(await fs.readFile(marker, 'utf8')).toBe('secret destination');
     expect(await fs.readFile(pending, 'utf8')).toBe('pending');
+    expect(await fs.readdir(fresh)).toEqual([]);
     // A refused root is an operator mistake ('unsafe'), distinct from a scan
-    // that could not finish ('incomplete'), even though both fail closed.
-    expect((await check(root)).restore).toBe('unsafe');
-    await fs.symlink(staging, path.join(parent, '.qwen-restore-def456'));
-    expect((await check(parent)).restore).toBe('incomplete');
+    // that could not finish ('incomplete'), even though both fail closed. Each
+    // also says so on stderr, because the JSON cannot carry a reason.
+    const refused = await withStderr(() => check(root));
+    expect(refused.value.restore).toBe('unsafe');
+    expect(refused.errors).toBe(
+      'Backup restore parent residue scan refused its root.\n',
+    );
+    await fs.symlink(
+      staging,
+      path.join(parent, `${restoreStagingPrefix}def456`),
+    );
+    const unfinished = await withStderr(() => check(parent));
+    expect(unfinished.value.restore).toBe('incomplete');
+    expect(unfinished.errors).toBe(
+      'Backup restore parent residue scan did not finish.\n',
+    );
     await fs.symlink(parent, path.join(root, 'alias'));
-    expect((await check(path.join(root, 'alias'))).restore).toBe('incomplete');
+    // A symlinked start is refused by the command layer with a reason, rather
+    // than reaching the scan and coming back as a bare "incomplete".
+    await expect(check(path.join(root, 'alias'))).rejects.toThrow(
+      /Restore parent must be a canonical path without symlinks: /,
+    );
   },
 );

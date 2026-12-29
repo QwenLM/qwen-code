@@ -17,7 +17,6 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import * as fsPromises from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -336,10 +335,18 @@ describe('DirectoryBackupStorage', () => {
     expect(await readFile(sentinel)).toEqual(bytes);
   });
 
-  it('names staging the way the shared grammar and the doctor expect', () => {
-    // The doctor reports residue through pendingStaging; if the writer ever
-    // changed shape, residue would pass as healthy instead of failing here.
-    expect(pendingStaging.test(`.pending-${randomUUID()}`)).toBe(true);
+  it('publishes through a name the shared staging grammar matches', async () => {
+    // The doctor reports residue through pendingStaging. If the writer's name
+    // changed shape, residue would pass as healthy instead of failing here —
+    // so this drives the real writer rather than restating the name.
+    const storage = await initialize();
+    vi.mocked(link).mockClear();
+    await storage.putIfAbsent(object, bytes);
+    // Publishing is exactly one link, and its source is the staging name.
+    const [[staged]] = vi.mocked(link).mock.calls;
+    expect(pendingStaging.test(path.basename(String(staged)))).toBe(true);
+    // Storage accepts a wider name than randomUUID() produces, and the doctor
+    // must accept exactly what storage accepts.
     expect(pendingStaging.test(`.pending-${'0'.repeat(36)}`)).toBe(true);
     expect(pendingStaging.test('.pending-short')).toBe(false);
   });

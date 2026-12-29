@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
 import { openManagedLocalState } from '@qwen-code/serve/managed-local-state.js';
 import { backupCommand } from './backup.js';
+import { restoreStagingPrefix } from './backup-restore.js';
 import {
   repository,
   runBackup,
@@ -131,7 +132,7 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     return objects;
   }
 
-  it('checks OSS with GET only and redacts a failed listing', async () => {
+  it('checks OSS with GET only and discards a failed listing', async () => {
     mockOss();
     await run('init', '--to', uri, ...flags());
     await run('create', '--to', uri, ...flags());
@@ -143,6 +144,7 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
       verified: 1,
       publication: 'unsupported-oss',
     });
+    expect(process.exitCode ?? 0).toBe(0);
     for (const [, init] of transport.mock.calls)
       expect(init?.method ?? 'GET').toBe('GET');
     const original = transport.getMockImplementation()!;
@@ -163,15 +165,66 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     try {
       const result = await doctor();
       expect(result).toMatchObject({ ok: false, integrity: 'incomplete' });
+      // The provider error is dropped outright, so neither stream can carry
+      // it: OSS gets no diagnostic line at all, unlike a directory repository.
       expect(JSON.stringify(result)).not.toContain(sts.securityToken);
-      // The command family does write diagnostics to stderr, so the redaction
-      // promise has to cover that stream too.
-      expect(errors).not.toContain(sts.securityToken);
+      expect(errors).toBe('');
       expect(process.exitCode).toBe(1);
     } finally {
       stderr.mockRestore();
       process.exitCode = previous;
     }
+  });
+
+  it('scans an explicit restore parent next to an OSS repository', async () => {
+    mockOss();
+    await run('init', '--to', uri, ...flags());
+    await run('create', '--to', uri, ...flags());
+    const parent = path.join(root, 'staging-parent');
+    await fs.mkdir(parent);
+    const staging = await fs.mkdtemp(path.join(parent, restoreStagingPrefix));
+    const previous = process.exitCode;
+    try {
+      expect(
+        await run(
+          'doctor',
+          '--from',
+          uri,
+          '--restore-parent',
+          parent,
+          ...flags(),
+        ),
+      ).toMatchObject({
+        ok: false,
+        verified: 1,
+        publication: 'unsupported-oss',
+        restore: { candidates: 1, incompleteMarkers: 0 },
+      });
+      expect(process.exitCode).toBe(1);
+      expect(await fs.readdir(staging)).toEqual([]);
+    } finally {
+      process.exitCode = previous;
+    }
+  });
+
+  it('keeps an OSS transport failure out of the failure message', async () => {
+    mockOss();
+    await run('init', '--to', uri, ...flags());
+    const transport = vi.mocked(fetch);
+    const original = transport.getMockImplementation()!;
+    transport.mockImplementation((input, init) => {
+      if (String(input).includes('repository.json'))
+        throw new Error(sts.securityToken);
+      return original(input, init);
+    });
+    const error = await run('doctor', '--from', uri, ...flags()).catch(
+      (reason: unknown) => reason,
+    );
+    // Equality on the whole message, not a substring check: the OSS gate drops
+    // the cause entirely, so nothing can ride along with it.
+    expect((error as Error).message).toBe(
+      'Backup failed to open repository with recovery key.',
+    );
   });
 
   it('rejects bucket-root or trailing-slash OSS targets with a prefix remedy', async () => {

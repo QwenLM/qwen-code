@@ -10,39 +10,55 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { pendingStaging } from '@qwen-code/serve/backup/directory.js';
 import type { BackupService } from '@qwen-code/serve/backup/engine.js';
+import { restoreMarker, restoreStaging } from './backup-restore.js';
 
-const objectId = /^[0-9a-f]{32}$/;
+const objectId = /^[0-9a-f]{32}$/u;
 
-/** A scan result: counts for the arm that ran, or why no counts exist. Each
- *  arm carries only the counts it can populate, so `orphanCandidates` belongs
- *  to a publication scan and `incompleteMarkers` to a restore scan. */
-type Scan =
-  | {
-      candidates: number;
-      incompleteMarkers: number;
-      orphanCandidates?: number | 'unknown';
-    }
-  | 'unsafe'
-  | 'incomplete'
-  | 'unsupported-platform';
+/** What each scan can report about itself. A publication scan counts staging
+ *  names and orphan object directories; a restore scan counts staging
+ *  directories and how many carry an INCOMPLETE marker. Neither reports a
+ *  count it could not have produced. */
+type PublicationScan = {
+  candidates: number;
+  orphanCandidates: number | 'unknown';
+};
+type RestoreScan = { candidates: number; incompleteMarkers: number };
+type ScanStopped = 'unsafe' | 'incomplete' | 'unsupported-platform';
 
+async function scan(
+  root: string,
+  restore: true,
+): Promise<RestoreScan | ScanStopped>;
+async function scan(
+  root: string,
+  restore: false,
+  seen: ReadonlySet<string> | undefined,
+): Promise<PublicationScan | ScanStopped>;
 async function scan(
   root: string,
   restore: boolean,
   seen?: ReadonlySet<string>,
-): Promise<Scan> {
+): Promise<PublicationScan | RestoreScan | ScanStopped> {
   let target: string;
   try {
     if (!path.isAbsolute(root) || root.split(path.sep).includes('..'))
       return 'unsafe';
     target = path.resolve(root);
-    if (target === path.parse(target).root) return 'unsafe';
-    // Compare the spelling before the platform gate so the guard cannot vanish
-    // when HOME exists only as a string.
-    if (target === path.resolve(homedir())) return 'unsafe';
   } catch {
     return 'unsafe';
   }
+  if (target === path.parse(target).root) return 'unsafe';
+  // Refuse HOME by spelling. homedir() throws when HOME is unset and the uid
+  // has no passwd entry, and returns an empty string for HOME="", either of
+  // which would otherwise refuse every root or compare against the cwd.
+  let home: string | undefined;
+  try {
+    home = homedir();
+  } catch {
+    home = undefined;
+  }
+  if (home && path.isAbsolute(home) && target === path.resolve(home))
+    return 'unsafe';
   // Residue scanning pins each component through /proc/self/fd and is
   // implemented and verified on Linux only. Elsewhere report it and keep the
   // snapshot verdict, which does not depend on the platform.
@@ -77,11 +93,11 @@ async function scan(
             }
           }
           if (kind === 'parent') {
-            if (!/^\.qwen-restore-[a-zA-Z0-9]{6}$/.test(name)) continue;
+            if (!restoreStaging.test(name)) continue;
             counts.candidates++;
             await visit(dir, [name], 'staging');
           } else if (kind === 'staging') {
-            if (name !== 'INCOMPLETE') continue;
+            if (name !== restoreMarker) continue;
             if (!entry.isFile()) throw new Error();
             counts.incompleteMarkers++;
           } else if (
@@ -91,7 +107,7 @@ async function scan(
             await visit(dir, [name], name);
           } else if (kind === 'objects' && objectId.test(name)) {
             await visit(dir, [name], 'blocks');
-          } else if (!restore && pendingStaging.test(name)) {
+          } else if (pendingStaging.test(name)) {
             if (!entry.isFile()) throw new Error();
             counts.candidates++;
           }
@@ -107,8 +123,14 @@ async function scan(
       restore ? 'parent' : 'repository',
     );
     return restore
-      ? counts
-      : { ...counts, orphanCandidates: seen ? orphanCandidates : 'unknown' };
+      ? {
+          candidates: counts.candidates,
+          incompleteMarkers: counts.incompleteMarkers,
+        }
+      : {
+          candidates: counts.candidates,
+          orphanCandidates: seen ? orphanCandidates : 'unknown',
+        };
   } catch {
     // The scan could not finish: an unreadable, vanished or link-bearing
     // component. A root the tool refuses to scan is reported before this.
@@ -139,7 +161,12 @@ export async function diagnoseBackup(
     }
     listingComplete = true;
   } catch {
-    // Preserve completed checks without exposing provider diagnostics.
+    // Provider diagnostics stay undisclosed, but a directory operator is told
+    // on stderr that the snapshot set was only partly examined — the JSON
+    // cannot say more than "incomplete", and this command family already
+    // reports per-item problems there.
+    if (repository !== undefined)
+      process.stderr.write('Backup snapshot listing stopped early.\n');
   }
   const publication =
     repository === undefined
@@ -149,6 +176,19 @@ export async function diagnoseBackup(
     restoreParent === undefined
       ? 'not-requested'
       : await scan(restoreParent, true);
+  // Both refusals fail the verdict but ask for different things of the
+  // operator: "unsafe" means fix the argument, "incomplete" means the
+  // filesystem moved and the run is worth repeating.
+  for (const [arm, value] of [
+    ['publication', publication],
+    ['restore parent', restore],
+  ] as const)
+    if (value === 'unsafe' || value === 'incomplete')
+      process.stderr.write(
+        `Backup ${arm} residue scan ${
+          value === 'unsafe' ? 'refused its root' : 'did not finish'
+        }.\n`,
+      );
   const integrity = !listingComplete
     ? 'incomplete'
     : failedSnapshotIds.length
@@ -160,8 +200,8 @@ export async function diagnoseBackup(
   // a restore scan gates on its staging candidates, whose INCOMPLETE marker
   // count is diagnostic detail — a marker only exists inside a counted
   // directory, so gating on it again would be unreachable code.
-  // An unavailable scan is disclosed, never mistaken for a finding; an unsafe
-  // or incomplete scan still fails closed.
+  // An unavailable scan is disclosed without gating; a refused or unfinished
+  // scan fails closed.
   const ok =
     integrity === 'verified' &&
     (typeof publication === 'object'
@@ -180,6 +220,6 @@ export async function diagnoseBackup(
     publication,
     restore,
     scope:
-      'Verified every referenced byte of visible snapshots only; missing history, restore policy and application restart are not checked. Staging and orphan counts are hints that may reflect an active operation and never mean safe deletion: an object directory counts only when every entry is a single-link regular block, so empty, mixed or link-bearing residue is not reported. Residue scanning is Linux-only for directories and absent for OSS; an unavailable scan never gates the verdict.',
+      'Read-only check of visible snapshots; missing history, restore policy and application restart are not covered, so a verified snapshot can still hold entries the current restore refuses. Staging and orphan counts are hints that may reflect an active operation and never mean safe deletion; an object directory counts only when every entry is a single-link regular block, so empty, mixed or link-bearing residue is not reported. Counts exist only where a scan ran: restore staging is scanned only with --restore-parent, publication residue only on Linux directory repositories and not on OSS. A refused ("unsafe") or unfinished ("incomplete") scan fails the verdict; an unavailable one is disclosed without gating it.',
   };
 }

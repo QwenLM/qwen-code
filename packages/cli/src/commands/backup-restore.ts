@@ -25,6 +25,20 @@ import { importManagedBackupStream } from '@qwen-code/serve/backup/managed.js';
 import { validateManagedLocalH2RestorePath } from '@qwen-code/serve/managed-local-state.js';
 import { openNoFollowRegularFileForRead } from '@qwen-code/serve/no-follow-open.js';
 
+export const restoreStagingPrefix = '.qwen-restore-';
+
+/** Written inside a staging directory until the restore publishes and cleans
+ *  up. The doctor counts it, so the name is shared rather than restated. */
+export const restoreMarker = 'INCOMPLETE';
+
+/** A restore stages here, beside its destination. mkdtemp appends exactly six
+ *  characters drawn from [0-9A-Za-z]. The read-only doctor counts staging
+ *  directories through this pattern, so a prefix change that left the doctor
+ *  behind would hide residue as a healthy repository. */
+export const restoreStaging = new RegExp(
+  `^\\${restoreStagingPrefix}[0-9A-Za-z]{6}$`,
+);
+
 export const restoreAdvice =
   'If interrupted, do not use the destination or .qwen-restore-* staging directories. Retry into a new directory and inspect leftovers before manual removal';
 
@@ -143,7 +157,7 @@ export async function restoreBackup(
   // The importer checks the staging path, not the final H2 JDBC path.
   if ('managed' in files) await validateManagedLocalH2RestorePath(target);
   const staging = await mkdtemp(
-    path.join(path.dirname(target), '.qwen-restore-'),
+    path.join(path.dirname(target), restoreStagingPrefix),
   );
   const staged = path.join(staging, 'data');
   let checkStaging: Awaited<ReturnType<typeof directoryGuard>>;
@@ -155,7 +169,7 @@ export async function restoreBackup(
     await rmdir(staging).catch(() => {});
     throw error;
   }
-  const marker = path.join(staging, 'INCOMPLETE');
+  const marker = path.join(staging, restoreMarker);
   let markerCreated = false;
   let incomplete = false;
   let published = false;
