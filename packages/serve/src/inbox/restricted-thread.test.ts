@@ -450,6 +450,17 @@ describe('openRestrictedThread fail-closed boundaries', () => {
         );
         await afterInterrupted.close();
         writeFileSync(ledgerPath, originalLedger);
+        appendPromptLedgerRecord(ledgerPath, {
+          v: 1,
+          promptId: randomUUID(),
+          turnId: 'turn-unmarked-err',
+          terminal: 'error',
+          at: Date.now(),
+        });
+        await expect(
+          openRestrictedThread(f.options, bound, f.store, { restore: key }),
+        ).rejects.toThrow();
+        writeFileSync(ledgerPath, originalLedger);
         const rows = original
           .trim()
           .split('\n')

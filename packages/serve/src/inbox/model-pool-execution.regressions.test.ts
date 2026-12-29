@@ -719,4 +719,170 @@ describe('model-pool-execution review regressions', () => {
       pauseReason: 'config-invalid',
     });
   });
+
+  it('stays in legacy mode when no maintenance pool exists even if preferences fail', async () => {
+    const settings: InboxAgentSettings = {
+      ...structuredClone(DEFAULT_INBOX_AGENT_SETTINGS),
+      mode: 'assist',
+      modelPools: [
+        {
+          id: 'pool-pr-only',
+          name: 'PR Only',
+          purpose: 'pr_creation',
+          costTier: 'high',
+          members: [
+            {
+              modelServiceId: highRoute.id,
+              reasoningEffort: 'xhigh',
+              enabled: true,
+            },
+          ],
+        },
+      ],
+    };
+    const { executor, action, overrides } = setupRuntimeHarness({
+      settings,
+      readConfirmedPreferences: () => {
+        throw new Error('corrupt preference file');
+      },
+      onSendPrompt: async () => {},
+    });
+    const [res] = await executor.execute({
+      actionIds: [action.actionId],
+      confirmed: true,
+    });
+    expect(res?.status).toBe('succeeded');
+    expect(overrides).toEqual([undefined]);
+  });
+
+  it('pauses as settings-unreadable without leaking errors when settings read throws', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'inbox-m9-settings-err-'));
+    tempDirs.push(dir);
+    const sessionId = randomUUID();
+    const rt = mkRt({
+      workspaceId: 'ws-1',
+      workspaceCwd: dir,
+      primary: true,
+      sessions: [mkSum({ sessionId, workspaceCwd: dir })],
+      bridge: { sendPrompt: vi.fn() },
+    });
+    const registry = {
+      primary: rt,
+      getByWorkspaceId: (id: string) => (id === 'ws-1' ? rt : undefined),
+      getManagedEntryByWorkspaceId: () => undefined,
+      resolveLiveSessionOwner: () => ({ kind: 'found' as const, runtime: rt }),
+    } as unknown as WorkspaceRegistry;
+    const executor = createInboxActionExecutor(
+      createInboxRuntimeExecutorDeps({
+        workspaceRegistry: registry,
+        archiveCoordinator: new SessionArchiveCoordinator(),
+        events: () => [
+          {
+            id: 'ev-settings-err',
+            version: 'v1',
+            kind: 'pr_attention',
+            workspaceId: 'ws-1',
+            sessionId,
+            summary: 'CI failing',
+            occurredAt: 1,
+          },
+        ],
+        auditFilePath: join(dir, 'audit.json'),
+        collectPrWatches: async () => new Map(),
+        readInboxAgentSettings: () => {
+          throw new Error('secret settings parse failure');
+        },
+        listModelRoutes: () => [flashARoute],
+      }),
+    );
+    const action = {
+      actionId: 'act-settings-err',
+      kind: 'dispatch_playbook' as const,
+      workspaceId: 'ws-1',
+      sessionId,
+      eventId: 'ev-settings-err',
+      eventVersion: 'v1',
+      playbookId: 'investigate_pr_ci',
+      title: 'Check CI',
+      reason: 'CI failing',
+      promptText: 'Check CI',
+      issuedAt: Date.now(),
+    };
+    executor.registerCandidates([action]);
+    const [res] = await executor.execute({
+      actionIds: [action.actionId],
+      confirmed: true,
+    });
+    expect(res?.status).toBe('failed');
+    expect(res?.modelRouting).toEqual({
+      outcome: 'paused',
+      pauseReason: 'settings-unreadable',
+    });
+    expect(JSON.stringify(res)).not.toContain('secret settings parse failure');
+  });
+
+  it('omits selected routing on pre-aborted signal and ignores backgroundTurn carrier frames', async () => {
+    const settings: InboxAgentSettings = {
+      ...structuredClone(DEFAULT_INBOX_AGENT_SETTINGS),
+      mode: 'assist',
+      modelPools: [flashMaintenancePool],
+    };
+    const abort = new AbortController();
+    abort.abort();
+    const { executor, action, overrides } = setupRuntimeHarness({
+      settings,
+      onSendPrompt: async () => {},
+    });
+    const [abortedRes] = await executor.execute({
+      actionIds: [action.actionId],
+      confirmed: true,
+      signal: abort.signal,
+    });
+    expect(overrides).toHaveLength(0);
+    expect(abortedRes?.status).toBe('skipped_stale');
+    expect(abortedRes?.modelRouting?.outcome).not.toBe('selected');
+
+    const {
+      executor: bgExec,
+      action: bgAction,
+      overrides: bgOverrides,
+    } = setupRuntimeHarness({
+      settings,
+      onSendPrompt: async (override, emit) => {
+        emit({
+          v: 1,
+          type: 'session_update',
+          data: {
+            update: {
+              sessionUpdate: 'tool_call',
+              _meta: { backgroundTurn: true },
+            },
+          },
+        });
+        if (override?.modelServiceId === flashARoute.id) {
+          emit({ v: 1, type: 'turn_error', data: { message: 'quota' } });
+          throw Object.assign(new Error('quota'), {
+            status: 429,
+            code: 'insufficient_quota',
+          });
+        }
+        emit({
+          v: 1,
+          type: 'session_update',
+          data: {
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: 'Real response' },
+            },
+          },
+        });
+      },
+    });
+    const [bgRes] = await bgExec.execute({
+      actionIds: [bgAction.actionId],
+      confirmed: true,
+    });
+    expect(bgRes?.status).toBe('succeeded');
+    expect(bgOverrides).toHaveLength(2);
+  });
 });

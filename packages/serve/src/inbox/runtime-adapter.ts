@@ -1147,11 +1147,11 @@ export function createInboxRuntimeExecutorDeps(
     const update = data?.['update'] as Record<string, unknown> | undefined;
     const kind = update?.['sessionUpdate'];
     if (typeof kind !== 'string' || !DELIVERY_UPDATES.has(kind)) return false;
-    if (kind === 'tool_call' || kind === 'tool_call_update') return true;
     const meta = update?.['_meta'] as Record<string, unknown> | undefined;
     if (
       meta &&
-      ('executionLifecycle' in meta ||
+      ('backgroundTurn' in meta ||
+        'executionLifecycle' in meta ||
         meta[META_KEYS.discreteMessage] === true ||
         meta['discreteMessage'] === true ||
         (typeof meta['source'] === 'string' &&
@@ -1160,6 +1160,7 @@ export function createInboxRuntimeExecutorDeps(
     ) {
       return false;
     }
+    if (kind === 'tool_call' || kind === 'tool_call_update') return true;
     const content = update?.['content'] as Record<string, unknown> | undefined;
     if (content === undefined) {
       return meta === undefined;
@@ -1205,6 +1206,7 @@ export function createInboxRuntimeExecutorDeps(
       return {
         ok: false,
         sideEffectFree: false,
+        cancelled: true,
         detail: 'Execution cancelled',
       };
     }
@@ -1249,15 +1251,30 @@ export function createInboxRuntimeExecutorDeps(
           ) {
             return { ok: false as const, reason: 'Session is no longer idle' };
           }
-          const currentPool = deps
-            .readInboxAgentSettings?.()
-            ?.modelPools?.find((p) => p.id === pool.id);
-          if (
-            !isDeepStrictEqual(currentPool, pool) ||
-            !deps
-              .listModelRoutes?.()
-              .some((route) => route.id === candidate.modelServiceId)
-          ) {
+          let currentPool: InboxAgentModelPool | undefined;
+          let routeAuthorized = false;
+          try {
+            currentPool = deps
+              .readInboxAgentSettings?.()
+              ?.modelPools?.find((p) => p.id === pool.id);
+            routeAuthorized =
+              deps
+                .listModelRoutes?.()
+                .some((route) => route.id === candidate.modelServiceId) ??
+              false;
+          } catch (error) {
+            daemonLog?.warn('Model pool settings unreadable before dispatch', {
+              workspaceId: runtime.workspaceId,
+              errorType:
+                error instanceof Error ? error.constructor.name : typeof error,
+            });
+            return {
+              ok: false as const,
+              reason: 'Model pool settings unreadable',
+              settingsUnreadable: true as const,
+            };
+          }
+          if (!isDeepStrictEqual(currentPool, pool) || !routeAuthorized) {
             return {
               ok: false as const,
               reason: 'Model pool authorization changed',
@@ -1312,6 +1329,14 @@ export function createInboxRuntimeExecutorDeps(
         },
       );
       if (!admitted.ok) {
+        if ('settingsUnreadable' in admitted && admitted.settingsUnreadable) {
+          return {
+            ok: false,
+            sideEffectFree: true,
+            pauseReason: 'settings-unreadable',
+            detail: admitted.reason,
+          };
+        }
         return {
           ok: false,
           sideEffectFree: !!admitted.revoked,
@@ -1323,11 +1348,17 @@ export function createInboxRuntimeExecutorDeps(
       }
       admission = admitted.admission;
     } catch (error) {
+      const isAbort =
+        Boolean(signal?.aborted) ||
+        (error instanceof Error && error.name === 'AbortError');
       return {
         ok: false,
-        sideEffectFree: true,
+        sideEffectFree: !isAbort,
+        ...(isAbort ? { cancelled: true as const } : {}),
         error,
-        detail: errorReason(error, 'Failed to dispatch playbook prompt'),
+        detail: isAbort
+          ? 'Execution cancelled'
+          : errorReason(error, 'Failed to dispatch playbook prompt'),
       };
     }
 
@@ -1407,6 +1438,7 @@ export function createInboxRuntimeExecutorDeps(
         return { ok: true, value: undefined };
       }
       if (turnCancelled) {
+        admission.releaseIdempotencyKey?.();
         return {
           ok: false,
           sideEffectFree: false,
@@ -1452,21 +1484,31 @@ export function createInboxRuntimeExecutorDeps(
         };
       }
 
+      const isRestoreError =
+        turnError instanceof Error &&
+        turnError.name === 'TurnModelOverrideRestoreError';
+      const isAbortError =
+        Boolean(signal?.aborted) ||
+        (turnError instanceof Error && turnError.name === 'AbortError');
       const verifiedNoOutput =
-        isPreLlmOverrideError(turnError) ||
-        (canSubscribe &&
-          (sawTurnErrorEvent ||
-            (endEventId !== undefined &&
-              endEventId >= startEventId &&
-              lastSeenEventId >= endEventId)));
+        !isRestoreError &&
+        (isPreLlmOverrideError(turnError) ||
+          (canSubscribe &&
+            (sawTurnErrorEvent ||
+              (endEventId !== undefined &&
+                endEventId >= startEventId &&
+                lastSeenEventId >= endEventId))));
       if (verifiedNoOutput) {
         admission.releaseIdempotencyKey?.();
       }
       return {
         ok: false,
-        sideEffectFree: verifiedNoOutput,
+        sideEffectFree: verifiedNoOutput && !isAbortError,
+        ...(isAbortError ? { cancelled: true as const } : {}),
         error: turnError,
-        detail: errorReason(turnError, 'Model dispatch failed'),
+        detail: isAbortError
+          ? 'Execution cancelled'
+          : errorReason(turnError, 'Model dispatch failed'),
       };
     } finally {
       if (waitTimer !== undefined) clearTimeout(waitTimer);
@@ -1496,8 +1538,31 @@ export function createInboxRuntimeExecutorDeps(
                 modelRouting?: InboxModelRoutingAudit;
               }
           > {
-            const settings = deps.readInboxAgentSettings?.();
-            if (!settings?.modelPools?.length) {
+            let settings: InboxAgentSettings | undefined;
+            try {
+              settings = deps.readInboxAgentSettings?.();
+            } catch (error) {
+              daemonLog?.warn('Model pool settings unreadable', {
+                workspaceId: input.workspaceId,
+                errorType:
+                  error instanceof Error
+                    ? error.constructor.name
+                    : typeof error,
+              });
+              return {
+                ok: false,
+                reason: 'Model pool settings unreadable',
+                modelRouting: {
+                  outcome: 'paused',
+                  pauseReason: 'settings-unreadable',
+                },
+              };
+            }
+            if (
+              !settings?.modelPools?.some(
+                (pool) => pool.purpose === 'maintenance',
+              )
+            ) {
               return { mode: 'legacy' };
             }
             let confirmedPreferences: InboxKnowledgePreferenceList | undefined;

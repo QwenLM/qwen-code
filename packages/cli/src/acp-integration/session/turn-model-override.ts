@@ -211,6 +211,7 @@ export async function withSessionTurnModelOverride<T>(
     const recordRestoreError = (error: unknown) => {
       if (restoreError === undefined) restoreError = error;
     };
+    let modelRestored = !switched;
     if (switched && previousAuthType && previousModelId) {
       const previousSwitchOptions =
         typeof previousBaseUrl === 'string' && previousBaseUrl.length > 0
@@ -222,11 +223,12 @@ export async function withSessionTurnModelOverride<T>(
           previousModelId,
           previousSwitchOptions,
         );
+        modelRestored = true;
       } catch (error) {
         recordRestoreError(error);
       }
     }
-    if (switched || reasoningMutated) {
+    if (modelRestored && (switched || reasoningMutated)) {
       try {
         const restoredGeneration = config.getContentGeneratorConfig?.();
         if (restoredGeneration && previousGenerationState) {
@@ -292,10 +294,12 @@ export async function withSessionTurnModelOverride<T>(
         typeof config.getSessionId === 'function'
           ? config.getSessionId()
           : 'unknown';
-      throw new Error(
+      const error = new Error(
         `Failed to restore session model state after turn model override (session ${sessionId})`,
         { cause: restoreError },
       );
+      error.name = 'TurnModelOverrideRestoreError';
+      throw error;
     }
   };
 

@@ -576,12 +576,18 @@ export async function openRestrictedThread(
         if (!isPromptLedgerTerminalRecord(entry)) continue;
         check(!terminalPrompts.has(entry.promptId));
         terminalPrompts.add(entry.promptId);
-        if (entry.terminal !== 'completed') {
-          if (isUndeliveredInboxPrompt(entry)) {
-            notDeliveredPrompts.set(entry.promptId, entry.terminal);
-          }
+        if (isUndeliveredInboxPrompt(entry)) {
+          notDeliveredPrompts.set(entry.promptId, entry.terminal);
           continue;
         }
+        if (
+          entry.terminal === 'interrupted' &&
+          entry.code === 'daemon_lost' &&
+          entry.turnId === undefined
+        ) {
+          continue;
+        }
+        check(entry.terminal === 'completed');
         const { promptId, turnId } = entry;
         check(
           typeof promptId === 'string' &&

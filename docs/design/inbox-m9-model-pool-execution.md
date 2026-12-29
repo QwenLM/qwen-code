@@ -92,9 +92,10 @@ introduce a trusted per-turn override channel:
     rather than silently ignoring effort.
   - Always restore the developer's exact prior model and reasoning state in
     `finally`, leaving transcript `session_model` records and settings
-    untouched. Attempt reasoning restoration even when model restoration
-    throws, and surface any restore failure by failing the turn with the
-    session ID rather than silently leaving the session on the override model.
+    untouched. Only restore the prior model's reasoning state once the prior
+    model is active again (never write prior reasoning onto a still-active
+    override model if `switchModel` fails), and surface any restore failure as a
+    non-retriable `TurnModelOverrideRestoreError` carrying the session ID.
   - An overridden turn receives HTTP retry events even for the first backoff
     below two seconds. Ordinary turns keep the existing notification threshold.
     While a per-turn override is active, `createTurnModelFailFastGuard` aborts

@@ -24,6 +24,7 @@ import { isTurnResultRecordPayload } from '@qwen-code/qwen-code-core/services/ch
 import {
   danglingInFlightPromptIds,
   isPromptLedgerTerminalRecord,
+  isUndeliveredInboxPrompt,
   readPromptLedgerRecordsAsync,
 } from '@qwen-code/acp-bridge/promptLedger';
 import {
@@ -179,9 +180,20 @@ async function history(service: SessionService, input: Opening) {
     new Set(turns.map((entry) => entry.promptId)).size === turns.length &&
       new Set(turns.map((entry) => entry.turnId)).size === turns.length,
   );
-  const terminals = ledger
-    .filter(isPromptLedgerTerminalRecord)
-    .filter((entry) => entry.terminal === 'completed');
+  const allTerminals = ledger.filter(isPromptLedgerTerminalRecord);
+  check(
+    new Set(allTerminals.map((entry) => entry.promptId)).size ===
+      allTerminals.length,
+  );
+  const terminals = allTerminals.filter(
+    (entry) =>
+      !isUndeliveredInboxPrompt(entry) &&
+      !(
+        entry.terminal === 'interrupted' &&
+        entry.code === 'daemon_lost' &&
+        entry.turnId === undefined
+      ),
+  );
   check(
     terminals.length === turns.length &&
       terminals.every(

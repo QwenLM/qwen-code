@@ -37,7 +37,7 @@ function readNumericStatus(error: unknown, depth = 0): number | undefined {
       }
     }
     if (typeof dataObj['details'] === 'string') {
-      const match = /^\s*(\d{3})\b/.exec(dataObj['details']);
+      const match = /^\s*(?:HTTP\s+)?(\d{3})\b/i.exec(dataObj['details']);
       const parsed = match ? Number(match[1]) : undefined;
       if (parsed !== undefined && parsed >= 400 && parsed <= 599) {
         return parsed;
@@ -104,6 +104,7 @@ function collectErrorText(error: unknown, depth = 0): string {
 
 const NON_RETRYABLE_ERROR_NAMES = new Set([
   'AbortError',
+  'TurnModelOverrideRestoreError',
   'WorkspaceGenerationClosedError',
   'DaemonDrainingError',
   'PromptQueueFullError',
@@ -188,27 +189,7 @@ export function classifyRestrictedTurnFailure(
     return 'config_invalid';
   }
 
-  if (QUOTA_RE.test(text)) {
-    return 'quota';
-  }
-
-  if (
-    status === 429 ||
-    code === 'rate_limit_exceeded' ||
-    code === 'too_many_requests'
-  ) {
-    return 'rate_limit';
-  }
-
-  if (CONFIG_INVALID_RE.test(text)) {
-    return 'config_invalid';
-  }
-
-  if (CONTEXT_INCOMPATIBLE_RE.test(text)) {
-    return 'context_incompatible';
-  }
-
-  if (RATE_LIMIT_RE.test(text)) {
+  if (code === 'rate_limit_exceeded' || code === 'too_many_requests') {
     return 'rate_limit';
   }
 
@@ -223,9 +204,32 @@ export function classifyRestrictedTurnFailure(
     code === 'econnreset' ||
     code === 'etimedout' ||
     code === 'enotfound' ||
-    code === 'eai_again' ||
-    SERVICE_UNAVAILABLE_RE.test(text)
+    code === 'eai_again'
   ) {
+    return 'service_unavailable';
+  }
+
+  if (status === 429) {
+    return QUOTA_RE.test(text) ? 'quota' : 'rate_limit';
+  }
+
+  if (CONFIG_INVALID_RE.test(text)) {
+    return 'config_invalid';
+  }
+
+  if (QUOTA_RE.test(text)) {
+    return 'quota';
+  }
+
+  if (CONTEXT_INCOMPATIBLE_RE.test(text)) {
+    return 'context_incompatible';
+  }
+
+  if (RATE_LIMIT_RE.test(text)) {
+    return 'rate_limit';
+  }
+
+  if (SERVICE_UNAVAILABLE_RE.test(text)) {
     return 'service_unavailable';
   }
 

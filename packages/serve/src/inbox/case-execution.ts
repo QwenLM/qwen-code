@@ -877,29 +877,36 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
           };
           const head = result.evidence.head;
           const prNumber = request.pr.number;
+          const hasMaintenancePool = (execSettings.modelPools ?? []).some(
+            (pool) => pool.purpose === 'maintenance',
+          );
           let confirmedPreferences:
             | ReturnType<NonNullable<typeof deps.readPreferences>>
             | undefined;
-          try {
-            confirmedPreferences = deps.readPreferences?.(workspaceId);
-          } catch (error) {
-            debugLogger.warn(
-              'Model pool preferences unreadable',
-              error instanceof Error ? error.constructor.name : typeof error,
-            );
-            hold(c, 'model_pool_paused:preferences-unreadable', false, {
-              outcome: 'paused',
-              pauseReason: 'preferences-unreadable',
-            });
-            return;
+          if (hasMaintenancePool) {
+            try {
+              confirmedPreferences = deps.readPreferences?.(workspaceId);
+            } catch (error) {
+              debugLogger.warn(
+                'Model pool preferences unreadable',
+                error instanceof Error ? error.constructor.name : typeof error,
+              );
+              hold(c, 'model_pool_paused:preferences-unreadable', false, {
+                outcome: 'paused',
+                pauseReason: 'preferences-unreadable',
+              });
+              return;
+            }
           }
-          const poolSelection = selectAuthorizedInboxModelPool({
-            settings: execSettings,
-            taskCategory: 'maintenance',
-            workspaceId,
-            prSignals: result.evidence.signals,
-            confirmedPreferences,
-          });
+          const poolSelection = hasMaintenancePool
+            ? selectAuthorizedInboxModelPool({
+                settings: execSettings,
+                taskCategory: 'maintenance',
+                workspaceId,
+                prSignals: result.evidence.signals,
+                confirmedPreferences,
+              })
+            : ({ mode: 'legacy' } as const);
           if (poolSelection.mode === 'pause') {
             hold(c, `model_pool_paused:${poolSelection.reason}`, false, {
               outcome: 'paused',

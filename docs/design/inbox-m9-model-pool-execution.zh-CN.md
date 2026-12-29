@@ -46,7 +46,7 @@ M1–M5 已完成 `modelPools` 设置契约、确定性同池回退解析器（`
   - turn 启动前：快照会话当前模型路由与内存推理配置；仅在内存中切换 `config` 模型，绝不调用 `recordDaemonSessionModel`、`settings.setValue` 或 `notifyDaemon`；校验并应用 `reasoningEffort`（若未指定，则按目标模型默认推理配置重置内存态，防止用户的高推理档位泄露给 Flash 成员）。
   - 若目标模型非法/未注册/被认证策略拒绝，抛出 `RequestError.invalidParams({ errorKind: 'model_config_invalid' })`。
   - 若目标模型不支持指定的 `reasoningEffort`，立刻恢复原状态并抛出 `RequestError.invalidParams({ errorKind: 'model_context_incompatible' })`，绝不静默假装设置成功。
-  - 在 `finally` 中无条件精确恢复用户原有模型与推理状态，transcript `session_model` 与持久化设置保持零改动。即使模型恢复抛出异常，也必须继续尝试恢复推理状态，并通过让本轮失败（错误信息包含会话 ID）使恢复漂移显式暴露，绝不能静默留在池成员模型上。
+  - 在 `finally` 中无条件精确恢复用户原有模型与推理状态，transcript `session_model` 与持久化设置保持零改动。仅在原模型重新生效后才恢复原模型的推理配置（若切回模型失败，绝不把原模型推理参数覆写到仍在生效的覆盖模型上），并将恢复失败作为不可重试的 `TurnModelOverrideRestoreError`（包含会话 ID）显式暴露。
   - 单轮覆盖会收到首次短于两秒的 HTTP 退避事件，普通会话沿用原有通知阈值。在输出或调用工具前，`createTurnModelFailFastGuard` 收到首个携带可重试/配置类失败（`quota`、`rate_limit`、`service_unavailable`、`config_invalid`、`context_incompatible`）的 `LlmEventType.Retry` 时立即停止本轮退避，保留父会话信号，并在 HTTP 429 的 `RequestError.data` 中保留 `{ errorKind }` 以区分限额耗尽与普通限流。
 
 ### 2. 模型池运行时、健康映射与失败分类

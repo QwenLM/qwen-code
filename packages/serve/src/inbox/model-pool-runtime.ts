@@ -345,6 +345,7 @@ export type InboxModelPoolAttemptOutcome<T> =
       sideEffectFree: boolean;
       error?: unknown;
       failureReason?: InboxModelPoolFailureReason;
+      pauseReason?: InboxModelPoolPauseReason;
       detail?: string;
       cancelled?: true;
     };
@@ -506,6 +507,21 @@ export async function executeWithInboxModelPool<T>(input: {
       return { ok: true, value: outcome.value, routing };
     }
 
+    if (outcome.pauseReason !== undefined) {
+      const pausedRouting: InboxModelRoutingAudit = {
+        outcome: 'paused',
+        poolId: pool.id,
+        pauseReason: outcome.pauseReason,
+        ...(skippedBefore ? { skipped: skippedBefore } : {}),
+      };
+      return {
+        ok: false,
+        paused: true,
+        routing: pausedRouting,
+        detail: outcome.detail ?? formatModelPoolPauseDetail(pausedRouting),
+      };
+    }
+
     if (!outcome.sideEffectFree) {
       return {
         ok: false,
@@ -527,6 +543,7 @@ export async function executeWithInboxModelPool<T>(input: {
         ok: false,
         paused: false,
         delivered: false,
+        ...(outcome.cancelled ? { cancelled: true as const } : {}),
         routing,
         detail: outcome.detail ?? 'Dispatch failed with non-retriable error',
         error: outcome.error,

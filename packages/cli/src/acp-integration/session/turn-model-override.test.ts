@@ -344,7 +344,7 @@ describe('withSessionTurnModelOverride', () => {
     expect(generation.reasoning).toEqual({ effort: 'xhigh' });
   });
 
-  it('surfaces restore failure and still attempts reasoning restore when switching back fails', async () => {
+  it('surfaces non-retriable restore failure without mutating override model reasoning when switching back fails', async () => {
     const { config, deps, generation } = createFakeConfig({
       authType: AuthType.USE_ANTHROPIC,
       model: 'claude-opus',
@@ -355,22 +355,31 @@ describe('withSessionTurnModelOverride', () => {
     vi.mocked(config.switchModel).mockImplementation(async (...args) => {
       switchCount++;
       if (switchCount === 2) {
-        throw new Error('credential refresh failed during restore');
+        throw Object.assign(
+          new Error('credential refresh failed during restore'),
+          { status: 503 },
+        );
       }
       return await switchImpl(...args);
     });
-    await expect(
-      withSessionTurnModelOverride(
+    let caught: unknown;
+    try {
+      await withSessionTurnModelOverride(
         deps,
         { modelServiceId: 'qwen-flash(openai)', reasoningEffort: 'low' },
         async () => 'ok',
-      ),
-    ).rejects.toThrow(
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).name).toBe('TurnModelOverrideRestoreError');
+    expect((caught as Error).message).toMatch(
       /Failed to restore session model state after turn model override \(session session-test-id\)/,
     );
+    expect(classifyRestrictedTurnFailure(caught)).toBeUndefined();
     expect(switchCount).toBe(2);
-    expect(config.getReasoningEffort()).toBe('xhigh');
-    expect(generation.reasoning).toEqual({ effort: 'xhigh' });
+    expect(generation.reasoning).toEqual({ effort: 'low' });
   });
 
   it('honours a matching wire-pinned GPT effort during override', async () => {
@@ -501,6 +510,27 @@ describe('classifyRestrictedTurnFailure & runRestrictedTurn modelOverride', () =
         }),
       ),
     ).toBe('quota');
+    expect(
+      classifyRestrictedTurnFailure(
+        Object.assign(
+          new Error('Quota exceeded for quota metric: requests per minute'),
+          { status: 429, code: 'rate_limit_exceeded' },
+        ),
+      ),
+    ).toBe('rate_limit');
+    expect(
+      classifyRestrictedTurnFailure(
+        Object.assign(new Error('Bad Gateway: upstream access denied'), {
+          status: 502,
+        }),
+      ),
+    ).toBe('service_unavailable');
+    expect(
+      classifyRestrictedTurnFailure({
+        code: -32603,
+        data: { details: 'HTTP 404: model not found (quota exceeded)' },
+      }),
+    ).toBe('config_invalid');
     for (const error of [
       { status: 401 },
       { status: 403 },
