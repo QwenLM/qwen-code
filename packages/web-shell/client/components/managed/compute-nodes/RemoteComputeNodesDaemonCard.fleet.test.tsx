@@ -81,7 +81,7 @@ it('forwards fleetOnly to the daemon card variant', async () => {
   expect(screen.queryByRole('button', { name: 'Pair device' })).toBeNull();
 });
 
-it('keeps an empty fleet panel hidden while loading', async () => {
+it('hides an empty fleet panel after loading finishes', async () => {
   const pending = Promise.withResolvers<Response>();
   mocks.request.mockImplementation((path: string) =>
     path === '/v1/personal-workers/nodes'
@@ -94,7 +94,7 @@ it('keeps an empty fleet panel hidden while loading', async () => {
     </I18nProvider>,
   );
   await act(async () => {});
-  expect(screen.queryByText('GitHub Actions')).toBeNull();
+  expect(screen.queryByText('GitHub Actions')).not.toBeNull();
   await act(async () => {
     pending.resolve(jsonResponse({ nodes: [] }));
   });

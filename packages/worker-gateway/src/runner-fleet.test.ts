@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +13,19 @@ import { createWorkerGateway } from './gateway-server.js';
 import { actorHeaders, postJson } from './test-helpers.js';
 
 it('binds runner grants to a fresh, owned configuration without claiming workspace presence', async () => {
+  const measurements: {
+    valid: { slotUsage: object };
+    invalidCapacity: object[];
+    invalidMeasurements: object[];
+  } = JSON.parse(
+    await readFile(
+      new URL(
+        '../../../scripts/tests/fixtures/runner-resources.json',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+  );
   const dir = await mkdtemp(join(tmpdir(), 'runner-fleet-'));
   let now = Date.now();
   const open = () =>
@@ -27,24 +40,42 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
   try {
     const owner = actorHeaders('tenant', 'alice', 'management');
     const base = () => gateway.publicUrl + '/v1/personal-workers';
-    const enroll = async () => {
-      const issued = await postJson(base() + '/enrollment-tokens', {}, owner);
+    const enroll = async (headers = owner) => {
+      const issued = await postJson(base() + '/enrollment-tokens', {}, headers);
       const { json, status } = await postJson(
         gateway.publicUrl + '/v1/worker/v1/enroll',
         { enrollmentToken: issued.json['enrollmentToken'] },
       );
       expect(status).toBe(200);
       const url = () => `${base()}/nodes/${json['nodeId']}`;
+      const deviceHeaders = {
+        Authorization: `Bearer ${json['deviceToken']}`,
+      };
       return {
         url,
+        headers: deviceHeaders,
         token: json['deviceToken'] as string,
         report: (body: unknown) =>
-          postJson(gateway.publicUrl + '/v1/worker/v1/runner-report', body, {
-            Authorization: `Bearer ${json['deviceToken']}`,
-          }),
+          postJson(
+            gateway.publicUrl + '/v1/worker/v1/runner-report',
+            body,
+            deviceHeaders,
+          ),
         read: async () =>
-          (await fetch(url(), { headers: owner })).json() as Promise<{
-            fleet?: { revision: string; remainingMs?: number };
+          (await fetch(url(), { headers })).json() as Promise<{
+            fleet?: {
+              revision: string;
+              remainingMs?: number;
+              enabled?: boolean;
+              report?: {
+                resources: {
+                  busyRunners?: Array<Record<string, unknown>>;
+                  budget?: Record<string, unknown>;
+                  [key: string]: unknown;
+                };
+                runner: Record<string, unknown>;
+              };
+            };
           }>,
       };
     };
@@ -61,7 +92,7 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       runner: {
         repo: 'org/repo',
         poolId: 'host-a',
-        labels: ['qwen-managed'],
+        labels: ['self-hosted', 'Linux', 'qwen-managed'],
         state: 'stopped',
       },
     };
@@ -69,54 +100,64 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       (await postJson(gateway.publicUrl + '/v1/worker/v1/runner-report', body))
         .status,
     ).toBe(401);
-    for (const raw of [
-      '{',
-      JSON.stringify({ resources: { padding: 'x'.repeat(8200) } }),
-    ]) {
-      expect(
-        (await postJson(gateway.publicUrl + '/v1/worker/v1/runner-report', raw))
-          .status,
-      ).toBe(401);
-    }
-    for (const [raw, status, code] of [
-      ['{', 400, 'invalid_json'],
-      [
-        JSON.stringify({ resources: { padding: 'x'.repeat(8200) } }),
-        413,
-        'payload_too_large',
-      ],
-    ] as const) {
-      const rejected = await postJson(
-        gateway.publicUrl + '/v1/worker/v1/runner-report',
-        raw,
-        { Authorization: `Bearer ${a.token}` },
-      );
-      expect(rejected.status).toBe(status);
-      expect(
-        (rejected.json['error'] as { code?: string } | undefined)?.code,
-      ).toBe(code);
-    }
-    const exact = {
+    const malformed = await fetch(
+      gateway.publicUrl + '/v1/worker/v1/runner-report',
+      {
+        method: 'POST',
+        body: '{',
+      },
+    );
+    expect(malformed.status).toBe(401);
+    const malformedAuthenticated = await fetch(
+      gateway.publicUrl + '/v1/worker/v1/runner-report',
+      {
+        method: 'POST',
+        headers: { ...a.headers, 'content-type': 'application/json' },
+        body: '{',
+      },
+    );
+    expect(malformedAuthenticated.status).toBe(400);
+    const oversizedAuthenticated = await fetch(
+      gateway.publicUrl + '/v1/worker/v1/runner-report',
+      {
+        method: 'POST',
+        headers: { ...a.headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ ...body, padding: 'x'.repeat(8192) }),
+      },
+    );
+    expect(oversizedAuthenticated.status).toBe(413);
+    const boundaryBase = JSON.stringify({
       ...body,
       resources: { ...body.resources, padding: '' },
-    };
-    const padLength = 8192 - Buffer.byteLength(JSON.stringify(exact));
+    });
     const exactBody = JSON.stringify({
       ...body,
-      resources: { ...body.resources, padding: 'x'.repeat(padLength) },
+      resources: {
+        ...body.resources,
+        padding: 'x'.repeat(8192 - Buffer.byteLength(boundaryBase)),
+      },
     });
     expect(Buffer.byteLength(exactBody)).toBe(8192);
-    const boundary = await postJson(
+    const boundaryAuthenticated = await fetch(
       gateway.publicUrl + '/v1/worker/v1/runner-report',
-      exactBody,
-      { Authorization: `Bearer ${a.token}` },
+      {
+        method: 'POST',
+        headers: { ...a.headers, 'content-type': 'application/json' },
+        body: exactBody,
+      },
     );
-    expect(boundary.status).toBe(200);
-    expect(boundary.json).toEqual({ enabled: false });
-    expect(
-      (await a.report({ ...body, resources: { ...body.resources, slots: 65 } }))
-        .status,
-    ).toBe(400);
+    expect(boundaryAuthenticated.status).toBe(200);
+    expect(await boundaryAuthenticated.json()).toEqual({ enabled: false });
+    for (const invalid of measurements.invalidCapacity) {
+      expect(
+        (
+          await a.report({
+            ...body,
+            resources: { ...body.resources, ...invalid },
+          })
+        ).status,
+      ).toBe(400);
+    }
     const labels = Array.from({ length: 100 }, (_, i) => `label-${i}`);
     const reportRunner = (runner: Record<string, unknown>) =>
       a.report({ ...body, runner: { ...body.runner, ...runner } });
@@ -137,93 +178,28 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect((await reportRunner({ labels })).status).toBe(200);
     expect((await a.report(body)).json).toEqual({ enabled: false });
     const node = await a.read();
-    const resources = {
-      ...body.resources,
-      cpuUsagePercent: 42.5,
-      usedMemoryBytes: 8192,
-      availableMemoryBytes: 0,
-      diskBytes: 2048,
-      busyRunners: [
-        {
-          slot: 2,
-          runnerId: 71,
-          validMs: 9000,
-          job: {
-            id: 78,
-            runId: 42,
-            name: 'Linux',
-            branch: 'fix/one',
-            pr: 17,
-            elapsedMs: 60000,
-            validMs: 5000,
-          },
-        },
-      ],
-      budget: {
-        remaining: 0,
-        windowMs: 60000,
-        reset: true,
-        cooldownMs: 75000,
-        cleanupFailed: true,
-      },
-      slotUsage: { busy: 1, idle: 0, failed: 0, unknown: 1, draining: 2 },
-    };
-    const sample = {
-      sampledAt: now,
-      resources,
-      runner: { ...body.runner, state: 'draining' },
-    };
-    for (const invalid of [
-      { cpuUsagePercent: 101 },
-      { diskBytes: 100 },
-      { availableMemoryBytes: 2 },
-      { usedMemoryBytes: -1 },
-      { slotUsage: null },
-      { slotUsage: { ...resources.slotUsage, idle: 1 } },
-      { slotUsage: { ...resources.slotUsage, draining: 0 } },
-    ]) {
+    const resources = measurements.valid;
+    const sample = { resources, runner: { ...body.runner, state: 'draining' } };
+    for (const state of ['running', 'stopped']) {
+      const draining = state === 'running' ? 2 : 0;
+      expect(
+        (
+          await a.report({
+            runner: { ...body.runner, state },
+            resources: {
+              ...resources,
+              slotUsage: { ...resources.slotUsage, draining },
+            },
+          })
+        ).status,
+      ).toBe(400);
+    }
+    for (const invalid of measurements.invalidMeasurements) {
       expect(
         (await a.report({ ...sample, resources: { ...resources, ...invalid } }))
           .status,
       ).toBe(400);
     }
-    expect(
-      (
-        await a.report({
-          ...sample,
-          runner: { ...body.runner, state: 'running' },
-          resources: {
-            ...resources,
-            slotUsage: {
-              busy: 1,
-              idle: 0,
-              failed: 0,
-              unknown: 1,
-              draining: 1,
-            },
-          },
-        })
-      ).status,
-    ).toBe(400);
-    expect(
-      (
-        await a.report({
-          ...sample,
-          runner: { ...body.runner, state: 'stopped' },
-          resources: {
-            ...resources,
-            slotUsage: {
-              busy: 1,
-              idle: 1,
-              failed: 0,
-              unknown: 0,
-              draining: 0,
-            },
-            busyRunners: undefined,
-          },
-        })
-      ).status,
-    ).toBe(400);
     const sampleAt = now;
     expect((await a.report(sample)).status).toBe(200);
     now = sampleAt + 29_999;
@@ -232,90 +208,22 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect((await a.read()).fleet?.remainingMs).toBe(1);
     now = sampleAt + 30_000;
     expect(await a.read()).not.toHaveProperty('fleet');
-    now = sampleAt;
-    await a.report({
-      ...sample,
-      resources: {
-        ...resources,
-        busyRunners: [{ slot: 3, runnerId: 71, validMs: 1000 }],
-        budget: { remaining: -1, windowMs: 1000, cooldownMs: 'secret' },
-      },
-    });
-    expect(await a.read()).not.toHaveProperty(
-      'fleet.report.resources.busyRunners',
-    );
-    expect(await a.read()).not.toHaveProperty(
-      'fleet.report.resources.budget.remaining',
-    );
-    expect(
-      (
-        await a.report({
-          ...sample,
-          resources: {
-            ...resources,
-            busyRunners: [
-              {
-                ...resources.busyRunners[0],
-                job: {
-                  ...resources.busyRunners[0]!.job,
-                  url: 'secret',
-                  steps: ['secret'],
-                },
-              },
-            ],
-            budget: { ...resources.budget, stderr: 'secret' },
-          },
-        })
-      ).status,
-    ).toBe(200);
-    expect(JSON.stringify(await a.read())).not.toContain('secret');
-    for (const headers of [
-      actorHeaders('tenant', 'bob', 'management'),
-      actorHeaders('other', 'alice', 'management'),
-    ]) {
-      expect((await fetch(a.url(), { headers })).status).toBe(404);
-    }
     now = sampleAt + 2500;
+    expect(await a.read()).not.toHaveProperty('fleet');
+    expect((await a.report(sample)).status).toBe(200);
     const refreshed = await a.read();
     expect(refreshed).toMatchObject({
-      fleet: {
-        remainingMs: 27500,
-        report: { resources, runner: sample.runner },
-      },
+      fleet: { remainingMs: 30_000, report: sample },
     });
-    expect(refreshed.fleet?.revision).toBeTruthy();
-    expect(refreshed.fleet?.revision).not.toBe(node.fleet?.revision);
     expect(node).toMatchObject({
       online: false,
       fleet: { enabled: false, report: body },
     });
-    now += 2500;
-    expect(await a.read()).not.toHaveProperty(
-      'fleet.report.resources.busyRunners.0.job',
-    );
-    await a.report({ ...sample, sampledAt: now - 5000 });
-    expect(await a.read()).not.toHaveProperty(
-      'fleet.report.resources.busyRunners.0.job',
-    );
-    expect(await a.read()).toHaveProperty(
-      'fleet.report.resources.busyRunners.0.runnerId',
-      71,
-    );
-    await a.report({ ...sample, sampledAt: now - 10000 });
-    expect(await a.read()).not.toHaveProperty(
-      'fleet.report.resources.busyRunners',
-    );
-    expect(await a.read()).toMatchObject({
-      fleet: {
-        report: {
-          resources: {
-            budget: { windowMs: 50000, cooldownMs: 65000 },
-          },
-        },
-      },
-    });
     const enable = { enabled: true, revision: refreshed.fleet?.revision };
+    now += 10_000;
     vi.advanceTimersByTime(10_000);
+    expect((await a.read()).fleet?.revision).toBe(enable.revision);
+    expect((await a.report(body)).json).toEqual({ enabled: false });
     expect((await a.read()).fleet?.revision).toBe(enable.revision);
     const update = (data: unknown, headers = owner) =>
       postJson(a.url() + '/runner', data, headers);
@@ -330,6 +238,44 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect((await update(enable)).json).toEqual({ enabled: true });
     expect((await a.report(body)).json).toEqual({ enabled: true });
     expect(
+      (await reportRunner({ labels: [...body.runner.labels].reverse() })).json,
+    ).toEqual({ enabled: true });
+    expect(
+      (await reportRunner({ repo: 'Org/Repo', poolId: 'Host-A' })).json,
+    ).toEqual({ enabled: true });
+    expect((await a.read()).fleet?.revision).toBe(enable.revision);
+    expect((await update(enable)).status).toBe(200);
+    expect((await reportRunner({ labels: ['other'] })).json).toEqual({
+      enabled: false,
+    });
+    expect((await update(enable)).status).toBe(409);
+    await a.report(body);
+    expect(
+      (
+        await update({
+          enabled: true,
+          revision: (await a.read()).fleet?.revision,
+        })
+      ).status,
+    ).toBe(200);
+    const secondOwner = actorHeaders('other', 'alice', 'management');
+    const second = await enroll(secondOwner);
+    expect((await second.report(body)).json).toEqual({ enabled: false });
+    const list = await fetch(base() + '/nodes', { headers: secondOwner });
+    expect(await list.json()).toMatchObject({
+      nodes: [{ fleet: { enabled: false, report: body } }],
+    });
+    const grant = {
+      enabled: true,
+      revision: (await second.read()).fleet?.revision,
+    };
+    expect(
+      await postJson(second.url() + '/runner', grant, secondOwner),
+    ).toMatchObject({
+      status: 200,
+      json: { enabled: true },
+    });
+    expect(
       (
         await b.report({
           ...body,
@@ -340,14 +286,20 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect(await c.read()).not.toHaveProperty('fleet');
     await b.report(body);
     expect(
-      (
-        await postJson(
-          b.url() + '/runner',
-          { enabled: true, revision: (await b.read()).fleet?.revision },
-          owner,
-        )
-      ).status,
-    ).toBe(409);
+      await postJson(
+        b.url() + '/runner',
+        { enabled: true, revision: (await b.read()).fleet?.revision },
+        owner,
+      ),
+    ).toMatchObject({
+      status: 409,
+      json: {
+        error: {
+          code: 'runner_pool_unavailable',
+          message: expect.stringMatching(/permanently binds.*new pool ID/s),
+        },
+      },
+    });
     expect((await a.report(body)).json).toEqual({ enabled: true });
     const other = { ...body, runner: { ...body.runner, poolId: 'host-c' } };
     await c.report(other);
@@ -406,8 +358,201 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       ).status,
     ).toBe(200);
     expect((await postJson(a.url() + '/revoke', {}, owner)).status).toBe(200);
+    expect(await update(enable)).toMatchObject({
+      status: 409,
+      json: { error: { code: 'worker_revoked' } },
+    });
+    expect((await second.report(body)).json).toEqual({ enabled: true });
+    await second.report(other);
+    expect(
+      (
+        await postJson(
+          second.url() + '/runner',
+          { enabled: true, revision: (await second.read()).fleet?.revision },
+          secondOwner,
+        )
+      ).status,
+    ).toBe(409);
     expect((await takeover()).status).toBe(409);
     expect((await a.report(body)).status).toBe(401);
+  } finally {
+    await gateway.close();
+    vi.useRealTimers();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('validates and projects runner job and budget metadata with rotation and rollback guards', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'runner-fleet-jobs-'));
+  let now = Date.now();
+  const open = () =>
+    createWorkerGateway({
+      dbPath: join(dir, 'jobs.db'),
+      managementToken: 'management',
+      providerToken: 'provider',
+      now: () => now,
+    });
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const gateway = await open();
+  try {
+    const owner = actorHeaders('tenant', 'alice', 'management');
+    const base = () => gateway.publicUrl + '/v1/personal-workers';
+    const enroll = async (headers = owner) => {
+      const issued = await postJson(base() + '/enrollment-tokens', {}, headers);
+      const { json, status } = await postJson(
+        gateway.publicUrl + '/v1/worker/v1/enroll',
+        { enrollmentToken: issued.json['enrollmentToken'] },
+      );
+      expect(status).toBe(200);
+      const url = () => `${base()}/nodes/${json['nodeId']}`;
+      const deviceHeaders = {
+        Authorization: `Bearer ${json['deviceToken']}`,
+      };
+      return {
+        url,
+        headers: deviceHeaders,
+        token: json['deviceToken'] as string,
+        report: (body: unknown) =>
+          postJson(
+            gateway.publicUrl + '/v1/worker/v1/runner-report',
+            body,
+            deviceHeaders,
+          ),
+        read: async () =>
+          (await fetch(url(), { headers })).json() as Promise<{
+            fleet?: {
+              revision: string;
+              remainingMs?: number;
+              enabled?: boolean;
+              report?: {
+                resources: {
+                  busyRunners?: Array<Record<string, unknown>>;
+                  budget?: Record<string, unknown>;
+                  [key: string]: unknown;
+                };
+                runner: Record<string, unknown>;
+              };
+            };
+          }>,
+      };
+    };
+    const a = await enroll();
+    const body = {
+      resources: {
+        cpuCount: 1,
+        memoryBytes: 1024,
+        freeDiskBytes: 0,
+        slots: 2,
+      },
+      runner: {
+        repo: 'team/code',
+        poolId: 'ci',
+        labels: ['x'],
+        state: 'draining',
+      },
+    };
+    const job = {
+      id: 78,
+      runId: 42,
+      name: 'Linux',
+      branch: 'fix/one',
+      pr: 17,
+      elapsedMs: 60000,
+      validMs: 5000,
+    };
+    const busyRunners = [{ slot: 2, runnerId: 71, validMs: 9000, job }];
+    const budget = {
+      remaining: 0,
+      windowMs: 60000,
+      reset: true,
+      cooldownMs: 75000,
+      cleanupFailed: true,
+    };
+    const slotUsage = { busy: 1, idle: 0, failed: 0, unknown: 1, draining: 2 };
+    const resources = { ...body.resources, slotUsage, busyRunners, budget };
+    const sample = { sampledAt: now, resources, runner: body.runner };
+    const sampleAt = now;
+    expect((await a.report(sample)).status).toBe(200);
+    const initial = await a.read();
+    expect(initial.fleet?.report).toMatchObject({
+      resources: { busyRunners, budget, slotUsage },
+      runner: body.runner,
+    });
+    expect(
+      (
+        await a.report({
+          ...sample,
+          resources: {
+            ...resources,
+            busyRunners: [{ slot: 3, runnerId: 71, validMs: 1000 }],
+            budget: { remaining: -1, windowMs: 1000, cooldownMs: 'secret' },
+          },
+        })
+      ).status,
+    ).toBe(200);
+    expect(await a.read()).not.toHaveProperty(
+      'fleet.report.resources.busyRunners',
+    );
+    expect(await a.read()).not.toHaveProperty(
+      'fleet.report.resources.budget.remaining',
+    );
+    expect(
+      (
+        await a.report({
+          ...sample,
+          resources: {
+            ...resources,
+            busyRunners: [
+              {
+                ...busyRunners[0],
+                job: { ...job, url: 'secret', steps: ['secret'] },
+              },
+            ],
+            budget: { ...budget, stderr: 'secret' },
+          },
+        })
+      ).status,
+    ).toBe(200);
+    expect(JSON.stringify(await a.read())).not.toContain('secret');
+    for (const headers of [
+      actorHeaders('tenant', 'bob', 'management'),
+      actorHeaders('other', 'alice', 'management'),
+    ]) {
+      expect((await fetch(a.url(), { headers })).status).toBe(404);
+    }
+    now = sampleAt + 2500;
+    const refreshed = await a.read();
+    expect(refreshed.fleet?.remainingMs).toBe(27500);
+    expect(
+      refreshed.fleet?.report?.resources.busyRunners?.[0]?.['job'],
+    ).toMatchObject({
+      elapsedMs: 60000,
+    });
+    now += 2500;
+    expect(await a.read()).not.toHaveProperty(
+      'fleet.report.resources.busyRunners.0.job',
+    );
+    await a.report({ ...sample, sampledAt: now - 5000 });
+    expect(await a.read()).not.toHaveProperty(
+      'fleet.report.resources.busyRunners.0.job',
+    );
+    expect(await a.read()).toHaveProperty(
+      'fleet.report.resources.busyRunners.0.runnerId',
+      71,
+    );
+    await a.report({ ...sample, sampledAt: now - 10000 });
+    expect(await a.read()).not.toHaveProperty(
+      'fleet.report.resources.busyRunners',
+    );
+    expect(await a.read()).toMatchObject({
+      fleet: {
+        report: {
+          resources: {
+            budget: { windowMs: 50000, cooldownMs: 65000 },
+          },
+        },
+      },
+    });
     const d = await enroll();
     const staleBody = JSON.stringify(body);
     const slow = httpRequest(
@@ -462,9 +607,9 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     slow.end(staleBody.slice(5));
     const stale = await staleResponse;
     expect(stale.status).toBe(401);
-    expect(
-      (stale.json['error'] as Record<string, unknown> | undefined)?.['code'],
-    ).toBe('worker_token_revoked');
+    expect((stale.json['error'] as { code?: string } | undefined)?.code).toBe(
+      'worker_token_revoked',
+    );
     expect((await nextReport(freshBody)).json).toEqual({ enabled: true });
     const e = await enroll();
     const expiryBody = {

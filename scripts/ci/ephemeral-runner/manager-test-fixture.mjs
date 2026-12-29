@@ -30,6 +30,7 @@ export async function managerFixture(t) {
   let runnerCounter = 0;
   let networkCounter = 0;
   let containerCounter = 0;
+  let orphanCounter = 0;
   let foreignCounter = 0;
   let failRemove = false;
   let failNetworkRemove = false;
@@ -250,7 +251,7 @@ export async function managerFixture(t) {
       deleteStatus = status;
     },
     addOrphanContainer(labels) {
-      const id = `container-orphan-${containers.size}`;
+      const id = `container-orphan-${orphanCounter++}`;
       containers.set(id, { labels });
       return id;
     },

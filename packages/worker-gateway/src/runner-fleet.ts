@@ -233,7 +233,7 @@ export class RunnerFleet {
     private readonly now: () => number,
   ) {}
 
-  #time() {
+  #clock() {
     const now = this.now();
     if (this.#lastNow !== undefined && now < this.#lastNow) {
       const rollback = this.#lastNow - now;
@@ -244,26 +244,26 @@ export class RunnerFleet {
   }
 
   sweep() {
-    const now = this.#time();
+    const now = this.#clock();
     for (const [id, report] of this.#reports) {
       if (report.expiresAt <= now) this.#reports.delete(id);
     }
   }
 
-  #current(node: AuthenticatedWorkerNode, now = this.#time()) {
+  #current(node: AuthenticatedWorkerNode, now = this.#clock()) {
     const current = this.#reports.get(key(node));
     return current && current.expiresAt > now ? current : undefined;
   }
 
   report(node: AuthenticatedWorkerNode, body: Record<string, unknown>) {
-    const now = this.#time();
+    const now = this.#clock();
     const report = parseReport(body, now);
     const { repo, poolId, labels } = report.runner;
     const policy = JSON.stringify([
       node.actorId,
-      repo,
-      poolId,
-      labels,
+      repo.toLowerCase(),
+      poolId.toLowerCase(),
+      [...labels].sort(),
       report.resources.slots,
     ]);
     const previous = this.#current(node, now);
@@ -282,7 +282,7 @@ export class RunnerFleet {
   }
 
   describe(node: AuthenticatedWorkerNode) {
-    const now = this.#time();
+    const now = this.#clock();
     const current = this.#current(node, now);
     const enabled = !!this.store.runnerGrant(node.tenantId, node.nodeId);
     if (!current) return enabled ? { enabled } : undefined;
@@ -327,7 +327,7 @@ export class RunnerFleet {
         throw new GatewayError(
           409,
           'runner_pool_unavailable',
-          'Runner pool unavailable.',
+          'Runner pool unavailable. First enable permanently binds this node to its repository/pool ID, even after revocation; to replace it or switch pools, use a new pairing and a new pool ID.',
         );
       }
     } else {

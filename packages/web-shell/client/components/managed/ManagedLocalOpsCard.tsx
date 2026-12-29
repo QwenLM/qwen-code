@@ -221,7 +221,6 @@ function ManagedLocalOpsCardBody({
     if (paused) {
       setPaused(false);
       setStandalonePollKey((k) => k + 1);
-      setFleetRefreshKey((k) => k + 1);
     } else {
       setPaused(true);
     }
@@ -324,7 +323,7 @@ function ManagedLocalOpsCardBody({
       request={requester}
       fleetOnly
       refreshKey={fleetRefreshKey}
-      pollingPaused={paused}
+      pollingPaused={paused && !unavailable}
     />
   ) : null;
   if (unavailable) return fleet;

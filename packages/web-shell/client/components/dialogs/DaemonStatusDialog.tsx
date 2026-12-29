@@ -1213,7 +1213,6 @@ function DaemonStatusDialogInner({
   const [diagnosticsCopied, flashDiagnosticsCopied] = useCopiedFlash();
 
   const [managedOpsRefreshKey, setManagedOpsRefreshKey] = useState(0);
-  const [managedOpsFleetRefreshKey, setManagedOpsFleetRefreshKey] = useState(0);
   const [managedOpsPollKey, setManagedOpsPollKey] = useState(0);
   const managedOpsClient = (workspace as { client?: DaemonClient }).client;
   const managedOpsRequester = useMemo(
@@ -1257,7 +1256,6 @@ function DaemonStatusDialogInner({
   const toggleAutoRefresh = useCallback(() => {
     if (autoRefreshPaused) {
       setAutoRefreshPaused(false);
-      if (managedOpsActive) setManagedOpsFleetRefreshKey((count) => count + 1);
       if (!document.hidden && !summaryPollInFlightRef.current) {
         summaryPollInFlightRef.current = true;
         if (managedOpsActive) setManagedOpsPollKey((count) => count + 1);
@@ -1301,7 +1299,6 @@ function DaemonStatusDialogInner({
     void summaryReload();
     void fullReload();
     setManagedOpsRefreshKey((count) => count + 1);
-    setManagedOpsFleetRefreshKey((count) => count + 1);
   }, [summaryReload, fullReload]);
 
   const opsClient = (workspace as { client?: DaemonOpsClient }).client;
@@ -2955,7 +2952,7 @@ function DaemonStatusDialogInner({
                 <RemoteComputeNodesCard
                   request={managedOpsRequester}
                   gatewayOrigin={workspace.baseUrl}
-                  refreshKey={managedOpsRefreshKey + managedOpsFleetRefreshKey}
+                  refreshKey={managedOpsRefreshKey}
                   pollingPaused={autoRefreshPaused}
                   onWorkspaceCreated={
                     isPageOriginDaemon(workspace.baseUrl)

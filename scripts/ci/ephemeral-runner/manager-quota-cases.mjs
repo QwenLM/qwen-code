@@ -472,6 +472,7 @@ test('a successful response resets the rate-limit failure ladder', async (t) => 
 
 async function retrySeconds(t, fields) {
   const f = await managerFixture(t);
+  t.mock.method(Math, 'random', () => 0);
   t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
   const messages = [];
   t.mock.method(console, 'log', (message) => messages.push(message));

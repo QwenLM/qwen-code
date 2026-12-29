@@ -935,7 +935,7 @@ it('suppresses multi-tenant Service Status launcher when ManagedLocalOpsContext 
       .click(),
   );
   const dialog = document.querySelector('[role="dialog"]');
-  expect(dialog?.textContent).toContain('Gateway down');
+  expect(dialog?.textContent).toContain('could not complete the request');
   const retry = Array.from(dialog!.querySelectorAll('button')).find(
     (button) => button.textContent === 'Refresh nodes',
   );
@@ -947,7 +947,9 @@ it('suppresses multi-tenant Service Status launcher when ManagedLocalOpsContext 
       .click(),
   );
   expect(nodeReads).toBe(3);
+  expect(dialog?.textContent).toContain('GitHub Actions');
   expect(dialog?.textContent).toContain('Drain runner');
+  expect(dialog?.querySelector('[data-remote-compute-nodes]')).toBeNull();
   expect(
     dialog?.querySelector('[data-testid="worker-toggle-drain"]'),
   ).toBeNull();

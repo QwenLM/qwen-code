@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { hash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import {
@@ -22,6 +22,10 @@ const MAX_SLOTS = 64;
 const sleep = (ms) =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 
+// GitHub's primary window resets hourly; ignore implausible future deadlines.
+const MAX_RATE_LIMIT_WAIT_MS = 2 * 60 * 60 * 1000;
+const MAX_RUNNER_PAGES = 1000;
+
 function githubResponse(output) {
   const head = /^HTTP\/[\d.]+ (\d{3})[^\n]*\n((?:[^\r\n]+\r?\n)*)\r?\n/.exec(
     output,
@@ -37,11 +41,17 @@ function githubResponse(output) {
     const value = headers.get(key);
     if (/^\d{1,12}$/.test(value)) return Number(value);
   };
+  let retry = number('retry-after');
+  if (retry === undefined) {
+    const date = Date.parse(headers.get('retry-after') ?? '');
+    if (Number.isFinite(date))
+      retry = Math.max(0, Math.ceil((date - Date.now()) / 1000));
+  }
   return {
     status: Number(head[1]),
     remaining: number('x-ratelimit-remaining'),
     reset: number('x-ratelimit-reset'),
-    retry: number('retry-after'),
+    retry,
     next: /rel="next"/.test(headers.get('link')),
     body: output.slice(head[0].length),
   };
@@ -151,7 +161,7 @@ function parseSshDockerHost(value) {
 
 function validate(c) {
   if (
-    !/^[\w.-]+\/[\w.-]+$/.test(c.repo || '') ||
+    !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(c.repo || '') ||
     !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$/.test(c.poolId || '') ||
     !/^(?:[a-zA-Z0-9][a-zA-Z0-9._:/-]*@)?sha256:[a-f0-9]{64}$/.test(
       c.image || '',
@@ -234,6 +244,16 @@ export function backoffDelay(failures, isRateLimited) {
 
 export function createManager(config, dependencies = {}) {
   validate(config);
+  // GitHub's offline runner sweep sees a repository, not Gateway tenants.
+  // Scope both registration names and Docker labels to this pairing.
+  if (dependencies.fleetNodeId) {
+    const key = JSON.stringify([
+      dependencies.fleetNodeId,
+      config.repo.toLowerCase(),
+      config.poolId.toLowerCase(),
+    ]);
+    config = { ...config, poolId: `fleet-${hash('sha256', key).slice(0, 32)}` };
+  }
   const runnerName = (slot) =>
     `ecs-qwen-${config.poolId}-${String(slot).padStart(2, '0')}`;
   // The GitHub registration name must be unique per registration. Reusing the
@@ -244,6 +264,7 @@ export function createManager(config, dependencies = {}) {
   const uniqueRunnerName = (slot) =>
     `${runnerName(slot)}-${randomUUID().slice(0, 8)}`;
   const execute = dependencies.command || command;
+  const removeEntry = dependencies.rm ?? rm;
   const remoteSsh = config.dockerHost
     ? parseSshDockerHost(config.dockerHost)
     : null;
@@ -453,53 +474,91 @@ export function createManager(config, dependencies = {}) {
   let listing;
 
   function expireWindow(now) {
-    if (quota.resetAt <= now) {
+    if (quota.resetAt !== undefined && quota.resetAt <= now) {
       quota.left = undefined;
       quota.resetAt = undefined;
+      quota.resetSynthetic = false;
+      quota.generation = (quota.generation ?? 0) + 1;
     }
   }
 
-  function observe(response) {
+  function observe(
+    response,
+    requestGeneration = quota.generation ?? 0,
+    requestStartedAt = Date.now(),
+  ) {
     const { status, remaining, reset, retry, limitMessage } = response;
     const now = Date.now();
+    expireWindow(now);
+    if (requestGeneration !== (quota.generation ?? 0)) return;
     const limited =
       status === 429 ||
       (status === 403 &&
         (remaining === 0 || retry !== undefined || limitMessage));
     const exhausted = remaining === 0;
-    const previousWindow = reset !== undefined && reset * 1000 <= now;
-    const resetAt = reset * 1000 > now ? reset * 1000 : 0;
-    const knownResetAt = quota.resetAt > now ? quota.resetAt : 0;
-    if (!previousWindow) {
-      if (limited || exhausted) {
-        const deadline = Math.max(
-          exhausted ? resetAt || knownResetAt : 0,
-          retry ? now + retry * 1000 : 0,
-        );
-        quota.failures = (quota.failures ?? 0) + 1;
-        quota.until = Math.max(
-          quota.until ?? 0,
-          deadline || now + backoffDelay(quota.failures, true),
-        );
-        response.retryAt = quota.until;
-      } else if (status >= 200 && status < 300) quota.failures = 0;
-    } else if (limited && retry !== undefined && retry > 0) {
-      quota.failures = (quota.failures ?? 0) + 1;
-      quota.until = Math.max(quota.until ?? 0, now + retry * 1000);
-      response.retryAt = quota.until;
-    }
-    expireWindow(now);
+    const rawResetAt = reset * 1000;
+    const resetAt =
+      rawResetAt > now && rawResetAt - now <= MAX_RATE_LIMIT_WAIT_MS
+        ? rawResetAt
+        : 0;
+    const retryDelayMs =
+      retry !== undefined && retry * 1000 <= MAX_RATE_LIMIT_WAIT_MS
+        ? retry * 1000
+        : 0;
     if (
-      !previousWindow &&
+      reset !== undefined &&
+      rawResetAt > 0 &&
+      rawResetAt <= now &&
+      (requestStartedAt < rawResetAt || retryDelayMs === 0)
+    )
+      return;
+    const replacesReset =
+      resetAt > 0 &&
+      (quota.resetAt === undefined ||
+        quota.resetSynthetic === true ||
+        resetAt > quota.resetAt);
+    const staleReset =
+      resetAt > 0 &&
+      quota.resetAt !== undefined &&
+      !replacesReset &&
+      resetAt < quota.resetAt;
+    const knownResetAt = replacesReset ? resetAt : quota.resetAt || resetAt;
+    if (limited || (exhausted && !staleReset)) {
+      const deadline = Math.max(
+        exhausted && !staleReset ? knownResetAt : 0,
+        retryDelayMs ? now + retryDelayMs : 0,
+      );
+      quota.failures = (quota.failures ?? 0) + 1;
+      quota.until = Math.max(
+        quota.until ?? 0,
+        deadline || now + backoffDelay(quota.failures, true),
+      );
+      response.retryAt = quota.until;
+    } else if (status >= 200 && status < 300) quota.failures = 0;
+    if (replacesReset) {
+      quota.left =
+        remaining !== undefined
+          ? remaining
+          : quota.resetSynthetic === true
+            ? undefined
+            : quota.left;
+      quota.resetAt = resetAt;
+      quota.resetSynthetic = false;
+    } else if (
+      !staleReset &&
       remaining !== undefined &&
-      (resetAt || remaining <= reserve)
+      (remaining === 0 || resetAt || (remaining > 0 && remaining <= reserve))
     ) {
-      // Concurrent responses can arrive out of order. Never refund spent calls.
-      quota.left = Math.min(quota.left ?? Infinity, remaining);
-      if (resetAt) quota.headerResetAt = resetAt;
-      quota.resetAt = resetAt || quota.resetAt || now + 30000;
+      // Clamp concurrent responses only within the same budget window.
+      if (quota.resetAt === undefined) {
+        quota.left = remaining;
+        quota.resetAt = resetAt || now + 30000;
+        quota.resetSynthetic = !resetAt;
+      } else {
+        quota.left = Math.min(quota.left ?? Infinity, remaining);
+      }
     }
-    if (!previousWindow && (limited || remaining <= reserve))
+    if (limited || remaining <= reserve)
       log(
         `GitHub budget HTTP ${status}: remaining=${remaining ?? 'unknown'} reset=${reset ?? 'unknown'} retry-after=${retry ?? 'unknown'}`,
       );
@@ -515,6 +574,8 @@ export function createManager(config, dependencies = {}) {
     if (retryAt > now)
       throw Object.assign(new Error('GitHub budget paused'), { retryAt });
     if (quota.left !== undefined) quota.left--;
+    const requestGeneration = quota.generation ?? 0;
+    const requestStartedAt = Date.now();
     const mutation = args.includes('-X');
     if (mutation) listing = undefined;
     try {
@@ -528,14 +589,18 @@ export function createManager(config, dependencies = {}) {
         },
       );
       const response = githubResponse(output);
-      observe(response);
+      observe(response, requestGeneration, requestStartedAt);
       return response;
     } catch (error) {
-      observe(error);
+      observe(error, requestGeneration, requestStartedAt);
       throw error;
     } finally {
       if (mutation) listing = undefined;
     }
+  }
+
+  async function gh(args, input) {
+    return (await api(args, input, !args.includes('DELETE'))).body;
   }
 
   const jobs = new Map();
@@ -682,16 +747,12 @@ export function createManager(config, dependencies = {}) {
     }
   }
 
-  async function gh(args, input) {
-    return (await api(args, input, !args.includes('DELETE'))).body;
-  }
-
-  async function save(slot, state) {
-    const path = slotPath(slot);
+  async function writeState(path, state) {
     const temp = `${path}.${randomUUID()}.tmp`;
     await writeFile(temp, JSON.stringify(state), { mode: 0o600 });
-    await rename(temp, path);
+    await (dependencies.rename ?? rename)(temp, path);
   }
+  const save = (slot, state) => writeState(slotPath(slot), state);
 
   async function load(slot) {
     try {
@@ -725,7 +786,7 @@ export function createManager(config, dependencies = {}) {
         !/^[0-9a-f-]{36}$/.test(name.slice(prefix.length)) ||
         (state.runnerName !== undefined &&
           !validRunnerName(state.runnerName)) ||
-        (state.rejected !== undefined && typeof state.rejected !== 'boolean') ||
+        (state.rejected !== undefined && state.rejected !== true) ||
         typeof state.uncertain !== 'boolean' ||
         (!state.uncertain &&
           (!Number.isSafeInteger(state.runnerId) || state.runnerId < 1)) ||
@@ -855,7 +916,11 @@ export function createManager(config, dependencies = {}) {
   async function scanRunners() {
     const all = [];
     const ids = new Set();
-    for (let page = 1; ; page++) {
+    let expected;
+    for (let page = 1; page <= MAX_RUNNER_PAGES; page++) {
+      if (page > 1 && stopping && Date.now() >= stopAt)
+        throw new Error('Manager shutdown deadline elapsed');
+      await assertStillOwner();
       const { body, next } = await api([
         `/repos/${config.repo}/actions/runners?per_page=100&page=${page}`,
       ]);
@@ -867,6 +932,9 @@ export function createManager(config, dependencies = {}) {
         (next && !runners.length)
       )
         throw new Error('Invalid GitHub runner list');
+      expected ??= total;
+      if (total !== expected || all.length > total)
+        throw new Error('Invalid GitHub runner list');
       for (const runner of runners) {
         if (
           typeof runner?.name !== 'string' ||
@@ -876,14 +944,20 @@ export function createManager(config, dependencies = {}) {
         )
           throw new Error('Invalid GitHub runner list');
         ids.add(runner.id);
-        all.push(runner);
+        all.push({
+          id: runner.id,
+          name: runner.name,
+          status: runner.status,
+        });
       }
+      if (all.length > total) throw new Error('Invalid GitHub runner list');
       if (!next) {
         if (total !== all.length)
           throw new Error('Incomplete GitHub runner list');
         return all;
       }
     }
+    throw new Error('Invalid GitHub runner list');
   }
 
   function listRunners() {
@@ -999,6 +1073,10 @@ export function createManager(config, dependencies = {}) {
               { cause: error },
             );
             rejected.status = error.status;
+            if (error.limitMessage) rejected.limitMessage = true;
+            if (error.remaining !== undefined)
+              rejected.remaining = error.remaining;
+            if (error.retryAt !== undefined) rejected.retryAt = error.retryAt;
             throw rejected;
           }
         }
@@ -1086,6 +1164,10 @@ export function createManager(config, dependencies = {}) {
             { cause: error },
           );
           rejected.status = error.status;
+          if (error.limitMessage) rejected.limitMessage = true;
+          if (error.remaining !== undefined)
+            rejected.remaining = error.remaining;
+          if (error.retryAt !== undefined) rejected.retryAt = error.retryAt;
           throw rejected;
         }
       }
@@ -1254,12 +1336,28 @@ export function createManager(config, dependencies = {}) {
       uncertain: true,
     };
     await save(slot, state);
-    await assertStillOwner();
-    if (stopping) {
-      // No JIT request was sent; don't leave an uncertain registration.
-      await rm(slotPath(slot), { force: true });
-      return;
+    try {
+      await assertStillOwner();
+    } finally {
+      // No JIT request was sent. Never unlink a successor's slot record.
+      if (stopping && (await load(slot))?.name === state.name) {
+        try {
+          await removeEntry(slotPath(slot), { force: true });
+        } catch (cleanupError) {
+          try {
+            await save(slot, { ...state, rejected: true });
+          } catch (saveError) {
+            log(
+              `slot ${slot}: failed to mark preflight intent rejected (${saveError.code})`,
+            );
+          }
+          log(
+            `slot ${slot}: failed to remove preflight intent (${cleanupError.code})`,
+          );
+        }
+      }
     }
+    if (stopping) return;
     let result;
     try {
       result = parseJson(
@@ -1286,18 +1384,40 @@ export function createManager(config, dependencies = {}) {
         error.status === 429 ||
         (!error.status && error.retryAt)
       ) {
-        await rm(slotPath(slot), { force: true });
+        try {
+          await removeEntry(slotPath(slot), { force: true });
+        } catch (cleanupError) {
+          try {
+            await save(slot, { ...state, rejected: true });
+          } catch (saveError) {
+            log(
+              `slot ${slot}: failed to mark JIT intent rejected (${saveError.code})`,
+            );
+          }
+          log(
+            `slot ${slot}: failed to remove JIT intent (${cleanupError.code})`,
+          );
+        }
       } else if (
         error.status >= 400 &&
         error.status < 500 &&
         error.status !== 408
       ) {
-        // Persist the deterministic rejection before cleanup: a failed list
-        // or budget pause must not strand the preflight intent as a lost JIT
-        // response on the next cycle.
         state.rejected = true;
         await save(slot, state);
-        await cleanup(slot, state);
+        try {
+          await cleanup(slot, { ...state, uncertain: false });
+        } catch (cleanupError) {
+          if (cleanupError.ownershipLost) throw cleanupError;
+          const failure = new Error(cleanupError.message, { cause: error });
+          failure.status = cleanupError.status;
+          if (cleanupError.limitMessage) failure.limitMessage = true;
+          if (cleanupError.remaining !== undefined)
+            failure.remaining = cleanupError.remaining;
+          if (cleanupError.retryAt !== undefined)
+            failure.retryAt = cleanupError.retryAt;
+          throw failure;
+        }
       } else {
         await cleanup(slot, state);
       }
@@ -1752,20 +1872,49 @@ export function createManager(config, dependencies = {}) {
     };
   }
 
-  async function start({ cleanupOnly = false } = {}) {
-    const lock = await acquireLock();
-    lockToken = lock.token;
-    try {
-      // Confirm the published token before scanning or recovering the pool.
-      let held = null;
+  async function recoverFleetPool(runSlots, cleanupOnly) {
+    const path = join(stateDir, 'fleet-pool.json');
+    const saved = await readFile(path, 'utf8').catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    // A recovery probe must not claim an unmarked directory with legacy slots.
+    if (saved === undefined && cleanupOnly) return;
+    if (saved !== undefined) {
+      let previous;
       try {
-        held = (await readFile(lockPath, 'utf8')).trim();
+        previous = JSON.parse(saved);
       } catch {
-        held = null;
+        throw new Error('Invalid fleet pool state');
       }
-      if (held !== lock.token.trim()) {
-        throw new Error('Could not acquire manager lock');
+      if (
+        typeof previous?.repo !== 'string' ||
+        typeof previous.poolId !== 'string' ||
+        !/^fleet-[0-9a-f]{32}$/.test(previous.poolId)
+      )
+        throw new Error('Invalid fleet pool state');
+      const { repo, poolId } = previous;
+      if (
+        poolId === config.poolId &&
+        repo.toLowerCase() === config.repo.toLowerCase()
+      )
+        return;
+      // Only this locked state directory can identify a predecessor. Keep
+      // that identity on disk until all its slots have been retired.
+      const current = config;
+      try {
+        config = { ...current, repo, poolId };
+        validate(config);
+        await runSlots(true);
+      } finally {
+        config = current;
       }
+    }
+    await assertStillOwner();
+    await writeState(path, { repo: config.repo, poolId: config.poolId });
+  }
+
+  async function start(options = {}) {
+    async function runSlots(cleanupOnly) {
       const slots = (
         await run('docker', [
           'ps',
@@ -1883,6 +2032,23 @@ export function createManager(config, dependencies = {}) {
       );
       const failure = results.find((result) => result.status === 'rejected');
       if (failure) throw failure.reason;
+    }
+    const lock = await acquireLock();
+    lockToken = lock.token;
+    try {
+      // Confirm the published token before scanning or recovering the pool.
+      let held = null;
+      try {
+        held = (await readFile(lockPath, 'utf8')).trim();
+      } catch {
+        held = null;
+      }
+      if (held !== lock.token.trim()) {
+        throw new Error('Could not acquire manager lock');
+      }
+      if (dependencies.fleetNodeId)
+        await recoverFleetPool(runSlots, options.cleanupOnly);
+      await runSlots(options.cleanupOnly);
     } finally {
       await lock.release();
       lockToken = null;
