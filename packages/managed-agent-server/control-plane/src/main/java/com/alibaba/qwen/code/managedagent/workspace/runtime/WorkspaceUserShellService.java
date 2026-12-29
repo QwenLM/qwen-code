@@ -31,6 +31,9 @@ import java.util.concurrent.TimeoutException;
 
 /** Runs a WebShell composer command under the existing user-terminal authority. */
 public final class WorkspaceUserShellService implements AutoCloseable {
+    public static final String CODE_WORKSPACE_UNAVAILABLE = "workspace_unavailable";
+    public static final String CODE_OUTCOME_UNKNOWN = "user_shell_outcome_unknown";
+
     private static final String WORKER_PATH = "/internal/managed-runtime/v3/user-shell";
     private static final String PROCESS_SUFFIX = ":process";
     private static final String CODE_NOT_STARTED = "managed_user_shell_not_started";
@@ -196,17 +199,17 @@ public final class WorkspaceUserShellService implements AutoCloseable {
                     if (isNotStartedConflict(response.body())) {
                         throw new CommandNotStartedException("The Session worker did not return a shell result.");
                     }
-                    throw unavailable("The Session worker did not return a shell result.");
+                    throw outcomeUnknown("The Session worker did not return a shell result.");
                 }
                 closeQuietly(response.body());
-                throw unavailable("The Session worker did not return a shell result.");
+                throw outcomeUnknown("The Session worker did not return a shell result.");
             }
             byte[] body;
             try (InputStream bodyStream = response.body()) {
                 body = readBounded(bodyStream, MAX_WORKER_BODY_BYTES, BODY_READ_TIMEOUT, readExecutor);
             }
             if (body == null) {
-                throw unavailable("The Session worker did not return a shell result.");
+                throw outcomeUnknown("The Session worker did not return a shell result.");
             }
             JsonNode result = json.readTree(body);
             if (result == null || !result.path("protocolVersion").isIntegralNumber()
@@ -216,16 +219,16 @@ public final class WorkspaceUserShellService implements AutoCloseable {
                     || !result.path("exitCode").isIntegralNumber() || !result.path("exitCode").canConvertToInt()
                     || !result.path("timedOut").isBoolean() || !result.path("aborted").isBoolean()
                     || !result.path("truncated").isBoolean()) {
-                throw unavailable("The Session worker returned an invalid shell result.");
+                throw outcomeUnknown("The Session worker returned an invalid shell result.");
             }
             return new UserShellCommandResult(sessionId, executionId, command, result.path("output").asText(),
                     result.path("exitCode").asInt(), result.path("truncated").asBoolean(),
                     result.path("timedOut").asBoolean(), result.path("aborted").asBoolean());
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            throw unavailable("Shell execution was interrupted; check the Session before retrying.");
+            throw outcomeUnknown("Shell execution was interrupted; check the Session before retrying.");
         } catch (IOException transport) {
-            throw unavailable("Shell execution status is unknown; check the Session before retrying.");
+            throw outcomeUnknown("Shell execution status is unknown; check the Session before retrying.");
         }
     }
 
@@ -314,6 +317,10 @@ public final class WorkspaceUserShellService implements AutoCloseable {
     }
 
     private static ManagedAgentException unavailable(String message) {
-        return new ManagedAgentException(409, "workspace_unavailable", message);
+        return new ManagedAgentException(409, CODE_WORKSPACE_UNAVAILABLE, message);
+    }
+
+    private static ManagedAgentException outcomeUnknown(String message) {
+        return new ManagedAgentException(409, CODE_OUTCOME_UNKNOWN, message);
     }
 }

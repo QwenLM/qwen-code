@@ -225,6 +225,7 @@ it.skipIf(process.platform === 'win32')(
   'supports file-to-directory and directory-to-file replacements',
   async () => {
     mkdirSync(join(dir, 'folder'));
+    write('folder/.gitattributes', 'inner text\n');
     write('folder/inner', 'inner bytes\n');
     git('add', '.');
     git('commit', '-qm', 'base directory');
@@ -897,7 +898,7 @@ it
           'for arg do',
           '  if [ "$arg" = --name-status ]; then',
           change === 'core.filemode'
-            ? `    "${rg}" config core.filemode false`
+            ? `    "${rg}" -C ${JSON.stringify(dir)} config core.filemode false`
             : `    printf 'mutated-during-export\\n' > ${JSON.stringify(join(dir, 'edited'))}`,
           '    break',
           '  fi',

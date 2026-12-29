@@ -64,6 +64,15 @@ class HarnessSdkValuesTest {
         verify(delegate).supportsReasoningEffort();
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void boundaryForwardsHostModelCatalogCapability(boolean supported) {
+        var delegate = mock(HarnessConnector.class);
+        when(delegate.supportsHostModelCatalog()).thenReturn(supported);
+        assertThat(new SdkHarnessBoundary(delegate).supportsHostModelCatalog()).isEqualTo(supported);
+        verify(delegate).supportsHostModelCatalog();
+    }
+
     @Test
     void boundaryForwardsSideQueriesAndConvertsTheTargetsFailures() throws Exception {
         var delegate = mock(HarnessConnector.class);

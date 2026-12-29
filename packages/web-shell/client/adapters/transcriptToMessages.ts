@@ -144,7 +144,7 @@ function collectBackgroundTaskUpdates(
       ) {
         agentUpdates.set(toolUseId, {
           status,
-          awaitingProcessing: completed,
+          awaitingProcessing: completed && task['displayOnly'] !== true,
           endTime:
             (!completed ? agentUpdates.get(toolUseId)?.endTime : undefined) ??
             block.serverTimestamp ??
@@ -739,12 +739,14 @@ export function transcriptBlocksToDaemonMessages(
       );
       const taskId = getString(task, 'taskId');
       if (taskId) completedTaskIds.add(taskId);
+      const displayOnly = task?.['displayOnly'] === true;
       const awaitingProcessing =
-        (lastConsumedTaskIndex.get(taskId ?? '') ?? -1) <= i;
+        !displayOnly && (lastConsumedTaskIndex.get(taskId ?? '') ?? -1) <= i;
       if (
-        !awaitingProcessing ||
-        (task?.['kind'] === 'agent' &&
-          loadedToolIds.has(getString(task, 'toolUseId') ?? ''))
+        !displayOnly &&
+        (!awaitingProcessing ||
+          (task?.['kind'] === 'agent' &&
+            loadedToolIds.has(getString(task, 'toolUseId') ?? '')))
       )
         continue;
       messages.push({

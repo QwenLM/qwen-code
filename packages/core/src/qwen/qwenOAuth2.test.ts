@@ -44,6 +44,8 @@ const mockOpenBrowserSecurely = vi.hoisted(() => vi.fn());
 
 // Mock SharedTokenManager
 vi.mock('./sharedTokenManager.js', () => ({
+  withQwenCredentialWriteLock: (_path: string, write: () => Promise<void>) =>
+    write(),
   SharedTokenManager: class {
     private static instance: MockSharedTokenManager | null = null;
 
@@ -228,8 +230,10 @@ function setClientManager(
   ).sharedManager = { getValidCredentials };
 }
 
-// Device-flow fallback: no cached file and a failing token manager, so
-// getQwenOAuthClient goes to fetch, which answers with `responses`.
+const login = (config: Config) =>
+  getQwenOAuthClient(config, { requireCachedCredentials: false });
+
+// Explicit login with a failing token manager and mocked device responses.
 function startDeviceFlow(...responses: Response[]) {
   vi.mocked(fs.readFile).mockRejectedValue(new Error('No cached credentials'));
   const restore = stubManager(failingManager());
@@ -242,12 +246,12 @@ async function expectDeviceFlowFailure(
   ...responses: Response[]
 ) {
   const restore = startDeviceFlow(...responses);
-  await expect(getQwenOAuthClient(config)).rejects.toThrow(message);
+  await expect(login(config)).rejects.toThrow(message);
   restore();
 }
 async function completeDeviceFlow(config: Config) {
   const restore = startDeviceFlow(okJson(deviceAuth()), okJson(deviceToken()));
-  const client = await getQwenOAuthClient(config);
+  const client = await login(config);
   restore();
   return client;
 }
@@ -679,7 +683,7 @@ describe('QwenOAuth2Client', () => {
       );
     });
 
-    it('should clear credentials and throw CredentialsClearRequiredError on 401 response', async () => {
+    it('requests conditional credential clearing on 401 response', async () => {
       respond(httpError(401, 'Unauthorized', 'Unauthorized'));
       await expect(s.client.refreshAccessToken()).rejects.toBeInstanceOf(
         CredentialsClearRequiredError,
@@ -730,12 +734,27 @@ describe('getQwenOAuthClient', () => {
     restore();
   });
 
+  it('never starts device authorization on repeated background failures', async () => {
+    const restore = stubManager(failingManager('Token refresh failed'));
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await expect(getQwenOAuthClient(s.config)).rejects.toThrow(
+          'Qwen OAuth credentials expired',
+        );
+      }
+      expect(global.fetch).not.toHaveBeenCalled();
+      expect(mockOpenBrowserSecurely).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
   it('should handle cached credentials refresh failure', async () => {
     const restore = stubManager(failingManager('Token refresh failed'));
     respond(okJson(INVALID_REQUEST)); // the device flow fails too
 
     // Invalid cached credentials end in the device-flow error.
-    await expect(getQwenOAuthClient(s.config)).rejects.toThrow(
+    await expect(login(s.config)).rejects.toThrow(
       'Device authorization flow failed',
     );
     restore();
@@ -767,9 +786,7 @@ describe('getQwenOAuthClient', () => {
     );
     const emitSpy = vi.spyOn(qwenOAuth2Events, 'emit');
 
-    const thrownError = await getQwenOAuthClient(s.config).catch(
-      (error: unknown) => error,
-    );
+    const thrownError = await login(s.config).catch((error: unknown) => error);
 
     expect(thrownError).toBeInstanceOf(Error);
     const { message } = thrownError as Error;
@@ -859,7 +876,7 @@ describe('getQwenOAuthClient - Enhanced Error Scenarios', () => {
     const restore = stubManager(failingManager('Refresh failed'));
     respond(okJson(INVALID_REQUEST)); // the device flow fails too
 
-    await expect(getQwenOAuthClient(s.config)).rejects.toThrow(
+    await expect(login(s.config)).rejects.toThrow(
       'Device authorization flow failed',
     );
     restore();
@@ -909,12 +926,11 @@ describe('authWithQwenDeviceFlow - Comprehensive Testing', () => {
   });
 
   it('should handle successful authentication flow', async () => {
-    vi.mocked(fs.readFile).mockRejectedValue(
-      new Error('No cached credentials'),
+    const client = await completeDeviceFlow(s.config);
+    expect(client.getCredentials().access_token).toBe(
+      deviceToken().access_token,
     );
-    respond(okJson(deviceAuth()), okJson(deviceToken()));
-
-    expect(await getQwenOAuthClient(s.config)).toBeInstanceOf(Object);
+    expect(mockOpenBrowserSecurely).toHaveBeenCalledOnce();
   });
 
   it('should handle 401 error during token polling', async () => {
@@ -1172,12 +1188,12 @@ describe('Enhanced Error Handling and Edge Cases', () => {
       } as Response);
     };
 
-    it('should call clearQwenCredentials on 400 error', async () => {
+    it('leaves deletion to the token manager on 400 error', async () => {
       rejectExpiredRefresh();
       await expect(s.client.refreshAccessToken()).rejects.toThrow(
         REFRESH_EXPIRED,
       );
-      expect(fs.unlink).toHaveBeenCalled();
+      expect(fs.unlink).not.toHaveBeenCalled();
     });
 
     it('should throw CredentialsClearRequiredError on 400 error', async () => {
@@ -1198,7 +1214,7 @@ describe('Enhanced Error Handling and Edge Cases', () => {
         }
       }
 
-      expect(fs.unlink).toHaveBeenCalled();
+      expect(fs.unlink).not.toHaveBeenCalled();
     });
 
     it('should preserve existing refresh token when new one not provided', async () => {
@@ -1269,13 +1285,12 @@ describe('SharedTokenManager Integration in QwenOAuth2Client', () => {
         );
 
       try {
-        await getQwenOAuthClient(mockConfig);
-      } catch {
-        // Expected to fail in test environment
+        const client = await login(mockConfig);
+        expect(client.getCredentials().access_token).toBe('new-token');
+      } finally {
+        restore();
+        vi.clearAllMocks();
       }
-
-      restore();
-      vi.clearAllMocks();
     }
   });
 });

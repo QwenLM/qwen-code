@@ -8,7 +8,7 @@ import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
 import { describe, expect, it, vi } from 'vitest';
 import { makeBridge, makeChannel, WS_A } from '../internal/testUtils.js';
 import type { AcpChannel } from './channel.js';
-import { BridgeTimeoutError } from '../status.js';
+import { BridgeTimeoutError, PREPARE_SHUTDOWN_EXT_METHOD } from '../status.js';
 import {
   SHARD_CHANNEL_LIVENESS_INTERVAL_MS,
   SHARD_CHANNEL_LIVENESS_PROBE_TIMEOUT_MS,
@@ -19,6 +19,35 @@ import {
 } from '../bridgeTypes.js';
 
 describe('channel startup', () => {
+  it.each([true, false])(
+    'negotiates shutdown preparation only with supporting children: %s',
+    async (supported) => {
+      const handle = makeChannel({
+        initializeImpl: async () => ({
+          protocolVersion: PROTOCOL_VERSION,
+          _meta: supported ? { [PREPARE_SHUTDOWN_EXT_METHOD]: 1 } : {},
+        }),
+      });
+      const register =
+        vi.fn<NonNullable<AcpChannel['setShutdownPreparation']>>();
+      handle.channel.setShutdownPreparation = register;
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      try {
+        await bridge.preheat();
+        expect(register).toHaveBeenCalledTimes(supported ? 1 : 0);
+        if (supported) {
+          await register.mock.calls[0][0]();
+          expect(handle.agent.extMethodCalls).toContainEqual({
+            method: PREPARE_SHUTDOWN_EXT_METHOD,
+            params: {},
+          });
+        }
+      } finally {
+        await bridge.shutdown();
+      }
+    },
+  );
+
   it('uses the remaining factory budget for initialize', async () => {
     vi.useFakeTimers();
     let finishInitialize!: () => void;
