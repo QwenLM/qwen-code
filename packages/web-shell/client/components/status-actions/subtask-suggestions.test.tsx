@@ -186,6 +186,37 @@ it('keeps full-batch synthesis and only hides acknowledged failure entries', () 
   ).toEqual([]);
 });
 
+it('does not synthesize completed drafts after acknowledging a settled failure', () => {
+  const completed = task({
+    id: 'done',
+    sessionId: 'child-done',
+    label: 'Alpha',
+    endTime: now - 100,
+  });
+  const failed = task({
+    id: 'failed',
+    sessionId: 'child-failed',
+    label: 'Beta',
+    status: 'failed',
+    endTime: now,
+  });
+  expect(
+    statusActions({ ...owner, tasks: [completed, failed] }, now).map(
+      (action) => action.kind,
+    ),
+  ).toEqual(['failed', 'analyze', 'retry']);
+  expect(
+    statusActions(
+      {
+        ...owner,
+        tasks: [completed, failed],
+        acknowledgedTasks: new Set([failed]),
+      },
+      now,
+    ),
+  ).toEqual([]);
+});
+
 it('keeps aggregate drafts unavailable after acknowledging an interrupted task', () => {
   const completed = task({
     id: 'done',
