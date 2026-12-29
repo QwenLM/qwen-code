@@ -75,13 +75,16 @@ describe('assembleStackDependencyEdges', () => {
     const other = {
       ...pr(5),
       source: 'worktree' as const,
-      dependsOnPrs: [second],
+      dependsOnPrs: [{ number: second.number, url: second.url }],
     };
     const fork = session('fork', other);
     const rows = [target, fork, parent, sibling];
     expect(summary(rows, fork)?.state).toBe('blocked');
     expect(summary(rows)?.state).toBe('satisfied');
-    const duplicate = { ...pr(6), dependsOnPrs: [first] };
+    const duplicate = {
+      ...pr(6),
+      dependsOnPrs: [{ number: first.number, url: first.url }],
+    };
     expect(
       summary(rows, session('both', child, other, duplicate))?.edges.map(
         (e) => e.reason,
@@ -203,7 +206,10 @@ describe('assembleStackDependencyEdges', () => {
       const alias = { ...first, url: first.url + suffix };
       const rows = [session('a', alias)];
       expect(summary(rows, session('t', child))?.state).toBe('satisfied');
-      const invalid = { ...pr(4), dependsOnPrs: [alias] };
+      const invalid = {
+        ...pr(4),
+        dependsOnPrs: [{ number: alias.number, url: alias.url }],
+      };
       expect(summary(rows, session('t', invalid))).toBeUndefined();
       const coarse = { ...session('t', pr(4)), dependsOnSessionIds: ['a'] };
       expect(summary(rows, coarse)?.state).toBe(
@@ -272,15 +278,20 @@ describe('assembleStackDependencyEdges', () => {
 
   it('ignores malformed exact declarations without losing session edges', () => {
     for (const dependsOnPrs of [
-      [first, second],
-      [{ ...first, number: 9 }],
-      [{ ...first, url: `${first.url}?tab=files` }],
-      [{ ...first, url: first.url.replace('https:', 'http:') }],
-      [{ ...first, url: `${first.url}/` }],
-      [{ ...first, url: first.url.replace('github.com', 'GITHUB.COM') }],
-      [{ ...first, url: 'https://github.com/acme/widgets/pull/01' }],
-      [{ ...first, url: 'https://github..com/acme/widgets/pull/1' }],
-      [pr(4)],
+      [
+        { number: 1, url: first.url },
+        { number: 2, url: second.url },
+      ],
+      [{ number: 9, url: first.url }],
+      [{ number: 1, url: `${first.url}?tab=files` }],
+      [{ number: 1, url: first.url.replace('https:', 'http:') }],
+      [{ number: 1, url: `${first.url}/` }],
+      [{ number: 1, url: first.url.replace('github.com', 'GITHUB.COM') }],
+      [{ number: 1, url: 'https://github.com/acme/widgets/pull/01' }],
+      [{ number: 1, url: 'https://github..com/acme/widgets/pull/1' }],
+      [{ number: 1, url: first.url, extra: true }],
+      [Object.create({ number: 1, url: first.url })],
+      [{ number: 4, url: pr(4).url }],
     ]) {
       const delivery = { ...pr(4), dependsOnPrs };
       const down = { ...session('t', delivery), dependsOnSessionIds: ['b'] };

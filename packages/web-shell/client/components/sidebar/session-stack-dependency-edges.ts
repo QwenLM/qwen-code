@@ -35,6 +35,19 @@ function isValidHostname(hostname: string): boolean {
   );
 }
 
+function isPrRef(value: unknown): value is PrRef {
+  if (typeof value !== 'object' || value === null) return false;
+  const keys = Object.keys(value);
+  const candidate = value as { number?: unknown; url?: unknown };
+  return (
+    keys.length === 2 &&
+    keys.includes('number') &&
+    keys.includes('url') &&
+    typeof candidate.number === 'number' &&
+    typeof candidate.url === 'string'
+  );
+}
+
 function exactKey(pr: PrRef): string | undefined {
   if (typeof pr?.url !== 'string' || pr.url.length > 2048) return undefined;
   const match = DECLARATION_URL.exec(pr.url);
@@ -106,7 +119,8 @@ export function assembleStackDependencyEdges(
     )
       continue;
     const own = exactKey(pr);
-    const ref: PrRef = pr.dependsOnPrs[0];
+    const ref = pr.dependsOnPrs[0];
+    if (!isPrRef(ref)) continue;
     const key = exactKey(ref);
     if (own && key && key !== own) refs.set(key, ref);
   }
