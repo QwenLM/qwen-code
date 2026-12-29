@@ -1,0 +1,425 @@
+package com.alibaba.qwen.code.managedagent.persistence;
+
+import com.alibaba.qwen.code.managedagent.adapters.workspace.LocalWorktreeFiles;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitMutations.Completion;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitMutations.Execution;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitMutations.Host;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitMutations.Plan;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.provisioning.NativeStorageIdentityReader;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static com.alibaba.qwen.code.managedagent.persistence.SessionWorktreeStoreTest.git;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements WorkspaceGitMutations.Runner {
+    private static final String HEAD = "a".repeat(40);
+    private static final String NEXT = "b".repeat(40);
+    private static final String VERSION = "c".repeat(64);
+    private static final String OTHER = "d".repeat(64);
+    private static final Map<String, String> FILE = Map.of("path", "a b", "version", VERSION);
+    private WorkspaceGitMutations service;
+    private WorkspaceGitJournal journal;
+    private Path repo;
+    private int runs;
+    private int checks;
+    private int observations;
+    private String fault = "";
+    private String previewPath = "a b";
+    private String operationId;
+
+    @Override
+    StorageIdentityReader identities() {
+        return new NativeStorageIdentityReader();
+    }
+
+    @BeforeEach
+    void setupGit() throws Exception {
+        var manager = new DataSourceTransactionManager(jdbc.getDataSource());
+        var access = new WorkspaceGitAccess(files, registry, guard, jdbc, manager, (binding, physical) -> {
+            if (fault.equals("beforeAdmission") || fault.equals("beforeDispatch") && operationId != null
+                    || fault.equals("afterDispatch") && runs > 0) {
+                throw new RuntimeBrokerException(409, "workspace_unavailable", "Transient refusal", true);
+            }
+            return true;
+        });
+        var fence = new WorkspaceGitFence(jdbc, manager, guard, new LocalWorktreeFiles());
+        journal = new WorkspaceGitJournal(jdbc, manager, (entry, proof) -> !Set.of("unverified", "unprovenStart").contains(fault));
+        service = new WorkspaceGitMutations(access, fence, journal, this);
+        repo = guard.verifiedRoot(files.scope("tenant", "actor", workspace, "src").binding()).resolve("src");
+        git(repo, "init", "-b", "main");
+        git(repo, "commit", "--allow-empty", "-m", "base");
+    }
+
+    private Map<String, Object> handle(Map<String, Object> request) {
+        return service.handle("tenant", "actor", request);
+    }
+
+    private Map<String, Object> request(String operation) {
+        String family = Set.of("stage", "unstage", "commit").contains(operation) ? "preview" : "refs";
+        var request = new HashMap<String, Object>(Map.of("workspaceId", workspace, "cwdRelative", "src", "operation", family));
+        var preview = (Map<?, ?>) handle(request).get("data");
+        request.put("target", preview.get("target"));
+        request.put("expectedHead", preview.get("head"));
+        request.put("operation", operation);
+        request.put("requestId", "request-" + operation);
+        if (family.equals("preview")) {
+            request.put("previewId", preview.get("previewId"));
+            if (operation.equals("commit")) {
+                request.put("message", "private message");
+                request.put("identity", Map.of("name", "Example", "email", "me@example.org"));
+            } else {
+                request.put("files", List.of(FILE));
+            }
+        } else {
+            request.put("refsVersion", preview.get("refsVersion"));
+            request.put("name", "topic");
+            if (Set.of("addRemote", "setRemote").contains(operation)) {
+                request.put("url", "https://github.com/example/repo");
+            }
+        }
+        return request;
+    }
+
+    private String holder() {
+        return jdbc.queryForObject("SELECT maintenance_id FROM ma_storage_owner", String.class);
+    }
+
+    @Override
+    public Host host() {
+        return new Host("local", "boot");
+    }
+
+    @Override
+    public Map<String, Object> inspect(WorkspaceGitAccess.Target target, Map<String, Object> input) {
+        assertThat(target.root()).isEqualTo(repo);
+        assertThat(input).containsOnlyKeys("operation");
+        assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+        if (holder() != null) {
+            checks++;
+        }
+        if ("refs".equals(input.get("operation"))) {
+            return Map.of("operation", "refs", "data", Map.of("v", 1, "head", HEAD, "refsVersion", VERSION,
+                    "branches", List.of(Map.of("name", "main", "oid", HEAD, "current", true, "occupied", false)),
+                    "remotes", List.of(Map.of("name", "origin", "url", fault.equals("url")
+                            ? "https://secret@github.com/example/repo" : "https://github.com/example/repo"))));
+        }
+        return Map.of("operation", "preview", "data", Map.of("v", 1, "head", HEAD, "previewId", VERSION,
+                "stagedPatch", "sensitive patch", "files", List.of(Map.of("path", previewPath, "version", VERSION,
+                        "staged", true, "unstaged", true))));
+    }
+
+    private Map<String, Object> snapshot(Object operation, String value) {
+        boolean commit = "commit".equals(operation);
+        boolean branch = "switchBranch".equals(operation);
+        boolean refs = commit || "createBranch".equals(operation);
+        return Map.of("head", (branch || commit) && OTHER.equals(value) ? NEXT : HEAD,
+                "symbolicRef", branch ? value : VERSION, "refs", refs ? value : VERSION,
+                "index", Set.of("stage", "unstage").contains(operation) ? value : VERSION,
+                "config", operation.toString().endsWith("Remote") ? value : VERSION, "files", VERSION);
+    }
+
+    @Override
+    public Plan prepare(Execution claim, Path root, Map<String, Object> input) {
+        operationId = claim.operationId();
+        assertThat(holder()).isEqualTo(operationId);
+        assertThat(checks).isOne();
+        assertThat(claim.isolationId()).isNull();
+        assertThat(root).isEqualTo(repo);
+        if (fault.equals("revoke")) {
+            revoke();
+        }
+        if (fault.equals("lostCapability") || fault.equals("unprovenStart")) {
+            throw new IllegalStateException();
+        }
+        return new Plan(snapshot(input.get("operation"), VERSION), snapshot(input.get("operation"), OTHER), "domain");
+    }
+
+    @Override
+    public Completion run(Execution execution, Path root, Map<String, Object> input) {
+        runs++;
+        assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+        assertThat(root).isEqualTo(repo);
+        assertThat(holder()).isEqualTo(operationId);
+        var current = journal.get("tenant", "actor", operationId);
+        assertThat(current.generation()).isOne();
+        assertThat(current.state()).isEqualTo("running");
+        var facts = (Map<?, ?>) current.data().get("evidence");
+        assertThat(facts.get("isolationId")).isEqualTo("domain");
+        assertThat(facts.get("before")).isEqualTo(snapshot(input.get("operation"), VERSION));
+        assertThat(facts.get("intended")).isEqualTo(snapshot(input.get("operation"), OTHER));
+        assertThat(input).doesNotContainKeys("workspaceId", "cwdRelative", "sessionId", "requestId", "target");
+        if (fault.equals("timeout")) {
+            throw new IllegalStateException("secret");
+        }
+        if (fault.equals("drift")) {
+            revoke();
+        }
+        if (fault.equals("refusal")) {
+            return new Completion(true, Map.of());
+        }
+        Object op = input.get("operation");
+        return new Completion(false, Map.of("operation", fault.equals("wrongReply") ? "refs" : op,
+                "data", Map.of("v", 1, "head", snapshot(op, OTHER).get("head"))));
+    }
+
+    @Override
+    public Map<String, Object> proof(Execution execution) {
+        var proof = new HashMap<String, Object>();
+        proof.put("operationId", execution.operationId());
+        proof.put("generation", execution.generation());
+        proof.put("executionId", fault.equals("wrongId") ? "other" : execution.executionId());
+        proof.put("hostId", execution.host().hostId());
+        proof.put("bootId", execution.host().bootId());
+        proof.put("kind", execution.isolationId() == null ? "notDispatched" : "exited");
+        if (execution.isolationId() != null) {
+            proof.put("isolationId", execution.isolationId());
+        }
+        return proof;
+    }
+
+    @Override
+    public Map<String, Object> actual(Execution execution, Path root, Map<String, Object> input) {
+        observations++;
+        assertThat(holder()).isEqualTo(operationId);
+        if (fault.equals("lateDrift")) {
+            revoke();
+        }
+        if (fault.equals("partial")) {
+            return Map.of("head", HEAD);
+        }
+        return snapshot(input.get("operation"), switch (fault) {
+            case "refusal" -> VERSION;
+            case "ambiguous" -> "e".repeat(64);
+            default -> OTHER;
+        });
+    }
+
+    private void revoke() {
+        jdbc.update("UPDATE ma_workspace_access SET role = 'READER'");
+    }
+
+    private void refused(Map<String, Object> request, int status) {
+        assertThatThrownBy(() -> handle(request)).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+            assertThat(error.getStatus()).isEqualTo(status);
+            assertThat(error.getMessage()).doesNotContain("secret");
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"stage", "unstage", "commit", "createBranch", "switchBranch", "addRemote", "setRemote", "removeRemote"})
+    void settlesAndReplaysOnlyAfterAuthorization(String operation) {
+        var request = request(operation);
+        var response = handle(request);
+        assertThat(response).isEqualTo(Map.of("operation", operation, "data", Map.of("v", 1, "head",
+                Set.of("commit", "switchBranch").contains(operation) ? NEXT : HEAD)));
+        assertThat(holder()).isNull();
+        assertThat(journal.get("tenant", "actor", operationId).data().toString())
+                .doesNotContain("sensitive patch", "private message", "me@example.org", "github.com");
+        assertThat(handle(Map.copyOf(request))).isEqualTo(response);
+        var changed = new HashMap<>(request);
+        changed.put(operation.equals("commit") ? "message" : "expectedHead", operation.equals("commit") ? "changed" : NEXT);
+        refused(changed, 409);
+        revoke();
+        assertThatThrownBy(() -> handle(request)).isInstanceOf(ManagedAgentException.class);
+        assertThat(runs).isOne();
+        assertThat(checks).isOne();
+        assertThat(observations).isOne();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"timeout", "wrongId", "unverified", "ambiguous", "partial", "drift", "lateDrift", "wrongReply"})
+    void quarantinesUnknownResults(String mode) {
+        var request = request("stage");
+        fault = mode;
+        refused(request, 409);
+        assertThat(holder()).isEqualTo(operationId);
+        assertThat(journal.get("tenant", "actor", operationId).state()).isEqualTo("blocked");
+        if (mode.equals("drift") || mode.equals("lateDrift")) {
+            assertThatThrownBy(() -> handle(request)).isInstanceOf(ManagedAgentException.class);
+        } else {
+            assertThatThrownBy(() -> handle(request)).isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                assertThat(error.getCode()).isEqualTo("workspace_busy");
+                assertThat(error.isRetryable()).isTrue();
+            });
+        }
+        assertThat(holder()).isEqualTo(operationId);
+        assertThat(runs).isOne();
+        assertThat(observations).isEqualTo(Set.of("ambiguous", "partial", "lateDrift", "wrongReply").contains(mode) ? 1 : 0);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"previewId", "refsVersion", "files", "expectedHead", "revoke", "refusal"})
+    void settlesProvenFailures(String mode) {
+        var request = request(mode.equals("refsVersion") ? "createBranch" : "stage");
+        fault = mode;
+        switch (mode) {
+            case "previewId", "refsVersion" -> request.put(mode, OTHER);
+            case "expectedHead" -> request.put(mode, NEXT);
+            case "files" -> request.put(mode, List.of(Map.of("path", "a b", "version", OTHER)));
+            default -> assertThat(mode).isIn("revoke", "refusal");
+        }
+        refused(request, 409);
+        assertThat(holder()).isNull();
+        assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace_git_journal", String.class)).isEqualTo("failed");
+        assertThatThrownBy(() -> handle(request)).isInstanceOf(ManagedAgentException.class);
+        assertThat(checks).isOne();
+        assertThat(runs).isEqualTo(mode.equals("refusal") ? 1 : 0);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"lostCapability", "unprovenStart"})
+    void requiresIndependentProofEvenWhenPrepareFails(String mode) {
+        var request = request("stage");
+        fault = mode;
+        refused(request, 409);
+        var entry = journal.get("tenant", "actor", operationId);
+        var facts = (Map<?, ?>) entry.data().get("evidence");
+        assertThat(facts.containsKey("isolationId")).isFalse();
+        if (mode.equals("lostCapability")) {
+            assertThat(entry.state()).isEqualTo("failed");
+            assertThat(((Map<?, ?>) facts.get("proof")).get("kind")).isEqualTo("notDispatched");
+            assertThat(holder()).isNull();
+        } else {
+            assertThat(entry.state()).isEqualTo("blocked");
+            assertThat(holder()).isEqualTo(operationId);
+        }
+        assertThat(runs).isZero();
+        assertThat(observations).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"beforeAdmission", "beforeDispatch", "afterDispatch"})
+    void limitsRetryableAccessRefusalsToPreAdmission(String phase) {
+        var request = request("stage");
+        fault = phase;
+        if (phase.equals("beforeAdmission")) {
+            assertThatThrownBy(() -> handle(request)).isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                assertThat(error.getCode()).isEqualTo("workspace_unavailable");
+                assertThat(error.isRetryable()).isTrue();
+            });
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace_git_journal", Integer.class)).isZero();
+            assertThat(runs).isZero();
+            return;
+        }
+        refused(request, 409);
+        var entry = journal.get("tenant", "actor", operationId);
+        if (phase.equals("beforeDispatch")) {
+            assertThat(entry.state()).isEqualTo("failed");
+            assertThat(holder()).isNull();
+            assertThat(runs).isZero();
+        } else {
+            assertThat(entry.state()).isEqualTo("blocked");
+            assertThat(holder()).isEqualTo(operationId);
+            assertThat(runs).isOne();
+        }
+        assertThat(observations).isZero();
+    }
+
+    @Test
+    void countsCommitCodePointsAndRejectsBlankOrMalformedMessagesBeforeAdmission() {
+        var commit = request("commit");
+        String message = "m".repeat(8191) + "😀";
+        String name = "n".repeat(127) + "😀";
+        for (String invalid : List.of(message + "x", "\t\u00a0\u2028\ufeff", "x\0", "x\ud800")) {
+            commit.put("message", invalid);
+            refused(commit, 400);
+        }
+        commit.put("message", message);
+        commit.put("identity", Map.of("name", name + "x", "email", "me@example.org"));
+        refused(commit, 400);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace_git_journal", Integer.class)).isZero();
+        commit.put("identity", Map.of("name", name, "email", "me@example.org"));
+        assertThat(handle(commit)).containsEntry("operation", "commit");
+        assertThat(runs).isOne();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"stage", "unstage"})
+    void sharesIndexPathLimitsWithPreviewAndJournal(String operation) {
+        var request = request(operation);
+        String segment = "a".repeat(127);
+        String path = (segment + "/").repeat(7) + segment + "😀";
+        for (String invalid : List.of(path + "x", "\u017f:dir", "\u212a:dir", "a\u202eb")) {
+            request.put("files", List.of(Map.of("path", invalid, "version", VERSION)));
+            refused(request, 400);
+        }
+        previewPath = path;
+        request.put("files", List.of(Map.of("path", path, "version", VERSION)));
+        assertThat(handle(request)).containsEntry("operation", operation);
+        assertThat(runs).isOne();
+    }
+
+    @Test
+    void allowsDottedRemoteLabelsOnlyOnReadAndRejectsBlankRefs() {
+        var branch = new HashMap<String, Object>(Map.of("name", "main", "oid", HEAD, "current", true, "occupied", false));
+        String remote = "a." + "b".repeat(252);
+        var data = new HashMap<String, Object>(Map.of("v", 1, "head", HEAD, "refsVersion", VERSION,
+                "branches", List.of(branch), "remotes", List.of(Map.of("name", remote))));
+        Map<String, Object> reply = Map.of("operation", "refs", "data", data);
+        assertThat(WorkspaceGitMutationsWire.response("refs", reply)).isEqualTo(data);
+        for (String field : List.of("name", "upstream")) {
+            branch.put(field, "\u00a0\u2028\ufeff");
+            assertThatThrownBy(() -> WorkspaceGitMutationsWire.response("refs", reply)).isInstanceOf(ManagedAgentException.class);
+            branch.put(field, "main");
+        }
+        for (String invalid : List.of(remote + "x", "a..b")) {
+            data.put("remotes", List.of(Map.of("name", invalid)));
+            assertThatThrownBy(() -> WorkspaceGitMutationsWire.response("refs", reply)).isInstanceOf(ManagedAgentException.class);
+        }
+        var write = request("removeRemote");
+        write.put("name", "a.b");
+        refused(write, 400);
+    }
+
+    @Test
+    void rejectsInvalidRequestsBeforeAdmissionAndUnsafeWorkerReplies() {
+        var stage = request("stage");
+        stage.put("sessionId", "session");
+        refused(stage, 400);
+        stage.remove("sessionId");
+        stage.put("files", List.of(FILE, FILE));
+        refused(stage, 400);
+        stage.put("files", List.of(Map.of("path", "../a", "version", VERSION)));
+        refused(stage, 400);
+        stage.put("files", List.of(Map.of("path", "a\ufffdb", "version", VERSION)));
+        refused(stage, 400);
+        var invalidBranch = request("switchBranch");
+        for (String name : List.of("a..b", "a//b", "a/", "a.", "a/.b", "a.lock/b")) {
+            invalidBranch.put("name", name);
+            refused(invalidBranch, 400);
+        }
+        var invalidIdentity = request("commit");
+        for (String name : List.of("'Alice", "Alice;", "Alice\\")) {
+            invalidIdentity.put("identity", Map.of("name", name, "email", "me@example.org"));
+            refused(invalidIdentity, 400);
+        }
+        var commit = request("commit");
+        commit.put("message", "m".repeat(8193));
+        refused(commit, 400);
+        var remote = request("addRemote");
+        remote.put("url", "https://github.com/a--b/repo");
+        refused(remote, 400);
+        var branch = request("createBranch");
+        branch.put("target", OTHER);
+        refused(branch, 409);
+        fault = "url";
+        refused(Map.of("operation", "refs", "workspaceId", workspace, "cwdRelative", "src"), 503);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace_git_journal", Integer.class)).isZero();
+        assertThat(runs).isZero();
+    }
+}
