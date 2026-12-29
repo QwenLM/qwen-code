@@ -4,7 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useContext, useEffect, useState, type Ref } from 'react';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type Ref,
+} from 'react';
 import { ChannelSessionNavigation } from './ChannelSessionNavigation';
 import { ArrowLeftIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
@@ -39,7 +47,6 @@ export function ChannelsHubPage({
 }: ChannelsHubPageProps) {
   const { t } = useI18n();
   const navigation = useContext(ChannelSessionNavigation);
-  const [sessionReturn, setSessionReturn] = useState(Boolean(initialChannel));
   const [selectedWorkspaceCwd, setSelectedWorkspaceCwd] = useState<
     string | undefined
   >(() => initialWorkspaceCwd);
@@ -47,9 +54,31 @@ export function ChannelsHubPage({
     initialChannel,
   );
 
+  const selectWorkspace = useCallback((cwd: string) => {
+    setSelectedWorkspaceCwd(cwd);
+    setLogChannelFilter(undefined);
+  }, []);
+  const blocked = Boolean(
+    selectedWorkspaceCwd &&
+      navigation &&
+      !navigation.workspaces.includes(selectedWorkspaceCwd),
+  );
+  const header = useRef<HTMLElement>(null);
+  const wasBlocked = useRef(blocked);
+  useLayoutEffect(() => {
+    if (
+      wasBlocked.current !== blocked &&
+      document.activeElement === document.body
+    ) {
+      header.current
+        ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+        ?.focus();
+    }
+    wasBlocked.current = blocked;
+  }, [blocked]);
+
   useEffect(() => {
     if (navigationRequest === undefined) return;
-    setSessionReturn(false);
     if (initialWorkspaceCwd !== undefined) {
       setSelectedWorkspaceCwd(initialWorkspaceCwd);
     }
@@ -85,7 +114,7 @@ export function ChannelsHubPage({
       className={styles.page}
       data-testid="channels-hub-page"
     >
-      <header className={styles.pageHeader}>
+      <header ref={header} className={styles.pageHeader}>
         <div className={styles.headerTitleGroup}>
           {onClose ? (
             <Button
@@ -113,10 +142,7 @@ export function ChannelsHubPage({
         </TabsList>
       </header>
 
-      {sessionReturn &&
-      selectedWorkspaceCwd &&
-      navigation &&
-      !navigation.workspaces.includes(selectedWorkspaceCwd) ? (
+      {blocked && navigation ? (
         <div className="flex flex-col items-start gap-2 overflow-auto p-4">
           <p role="alert">{t('capacityChoice.blocked.runtime_unavailable')}</p>
           {navigation.workspaces.map((cwd) => (
@@ -125,8 +151,7 @@ export function ChannelsHubPage({
               variant="outline"
               className="max-w-full"
               onClick={() => {
-                setLogChannelFilter(undefined);
-                setSelectedWorkspaceCwd(cwd);
+                selectWorkspace(cwd);
               }}
             >
               <span className="truncate" dir="auto">
@@ -145,7 +170,7 @@ export function ChannelsHubPage({
                 initialWorkspaceCwd={initialWorkspaceCwd}
                 navigationRequest={navigationRequest}
                 workspaceCwd={selectedWorkspaceCwd}
-                onWorkspaceCwdChange={setSelectedWorkspaceCwd}
+                onWorkspaceCwdChange={selectWorkspace}
                 onInspectLogs={handleInspectLogs}
               />
             ) : null}
@@ -156,10 +181,7 @@ export function ChannelsHubPage({
               <ChannelEventsPage
                 embedded
                 workspaceCwd={selectedWorkspaceCwd}
-                onWorkspaceCwdChange={(cwd) => {
-                  setSelectedWorkspaceCwd(cwd);
-                  setLogChannelFilter(undefined);
-                }}
+                onWorkspaceCwdChange={selectWorkspace}
                 initialChannel={logChannelFilter}
                 onChannelChange={setLogChannelFilter}
               />

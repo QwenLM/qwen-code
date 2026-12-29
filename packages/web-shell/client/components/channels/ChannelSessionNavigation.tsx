@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   useConnection,
   useWorkspace,
@@ -105,21 +112,37 @@ export function ChannelSessionProvider({
   );
 }
 
+function useNavigationFocus() {
+  const current = useRef<HTMLButtonElement | null>(null);
+  return useCallback((node: HTMLButtonElement | null) => {
+    const old = current.current;
+    current.current = node;
+    if (!node && old?.matches(':focus')) {
+      const panel = old.closest(
+        '[data-testid="channels-hub-page"], [data-web-shell-chat-pane]',
+      );
+      const fallback = panel?.querySelector<HTMLElement>(
+        '[role="tab"][aria-selected="true"], [data-web-shell-message-list]',
+      );
+      fallback?.focus({ preventScroll: true });
+    }
+  }, []);
+}
+
 export function ChannelSessionButton({
   workspaceCwd,
-  loading,
   event,
   recent,
   className,
 }: {
   workspaceCwd?: string;
-  loading: boolean;
   event: DaemonChannelEvent;
   recent?: boolean;
   className?: string;
 }) {
   const navigation = useContext(ChannelSessionNavigation);
   const { t } = useI18n();
+  const focusRef = useNavigationFocus();
   const { channel, sessionId, sessionWorkspaceCwd: owner } = event;
   if (
     useDaemonAvailability() !== 'available' ||
@@ -138,20 +161,19 @@ export function ChannelSessionButton({
     : t('channelEvents.openSession');
   return (
     <Button
+      ref={focusRef}
       variant="ghost"
       size={recent ? 'sm' : 'icon'}
       className={className}
-      aria-disabled={loading}
       aria-label={label}
       title={label}
       onClick={() => {
-        if (!loading)
-          navigation.open({
-            channel,
-            channelCwd: workspaceCwd,
-            sessionId,
-            owner,
-          });
+        navigation.open({
+          channel,
+          channelCwd: workspaceCwd,
+          sessionId,
+          owner,
+        });
       }}
     >
       <MessageSquareIcon />
@@ -172,6 +194,7 @@ export function ChannelLogsButton({
   onOpen: () => void;
 }) {
   const { t } = useI18n();
+  const focusRef = useNavigationFocus();
   const connection = useConnection();
   const { capabilities } = useWorkspace();
   const registered = registeredCwds(capabilities, workspaces);
@@ -191,6 +214,7 @@ export function ChannelLogsButton({
   const label = `${t('channels.session.logs')}: ${link.channel} · ${link.channelCwd}`;
   return (
     <Button
+      ref={focusRef}
       variant="ghost"
       size="sm"
       className="max-w-full shrink-0 self-start"

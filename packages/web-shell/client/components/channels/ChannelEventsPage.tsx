@@ -282,7 +282,9 @@ export function ChannelEventsPage({
       : registeredWorkspaces.find(
           (entry) => entry.cwd === effectiveWorkspaceCwd,
         );
-  const workspaceCwd = activeWorkspace?.cwd;
+  const workspaceCwd = activeWorkspace?.trusted
+    ? activeWorkspace.cwd
+    : undefined;
   const [selection, setSelection] = useState({
     workspaceCwd,
     channel: initialChannel,
@@ -352,7 +354,7 @@ export function ChannelEventsPage({
   });
   const {
     channels,
-    snapshot,
+    reload: reloadChannels,
     error: channelsError,
   } = useChannels({
     autoLoad: supportsChannelEvents && Boolean(workspaceCwd),
@@ -437,6 +439,26 @@ export function ChannelEventsPage({
             <AlertTitle>{t('channelEvents.errorTitle')}</AlertTitle>
             <AlertDescription>
               {t('channelEvents.unavailable')}
+            </AlertDescription>
+          </Alert>
+        ) : !workspaceCwd && (effectiveWorkspaceCwd || activeWorkspace) ? (
+          <Alert role="alert">
+            <AlertCircleIcon />
+            <AlertTitle>
+              {t('capacityChoice.blocked.runtime_unavailable')}
+            </AlertTitle>
+            <AlertDescription>
+              {registeredWorkspaces
+                .filter((entry) => entry.trusted)
+                .map((entry) => (
+                  <Button
+                    key={entry.id}
+                    variant="outline"
+                    onClick={() => handleSelectWorkspace(entry.cwd)}
+                  >
+                    {entry.cwd}
+                  </Button>
+                ))}
             </AlertDescription>
           </Alert>
         ) : (
@@ -540,18 +562,23 @@ export function ChannelEventsPage({
                 variant="outline"
                 className={styles.refreshButton}
                 disabled={loading || !workspaceCwd}
-                onClick={() => void reload()}
+                onClick={() => {
+                  void reloadChannels();
+                  void reload();
+                }}
               >
                 {loading ? <Spinner /> : <RefreshCwIcon />}
                 {t('channelEvents.refresh')}
               </Button>
             </div>
 
-            {error ? (
+            {error || channelsError ? (
               <Alert variant="destructive">
                 <AlertCircleIcon />
                 <AlertTitle>{t('channelEvents.errorTitle')}</AlertTitle>
-                <AlertDescription>{extractErrorDetail(error)}</AlertDescription>
+                <AlertDescription>
+                  {extractErrorDetail(error ?? channelsError)}
+                </AlertDescription>
               </Alert>
             ) : null}
 
@@ -566,14 +593,7 @@ export function ChannelEventsPage({
               </div>
             ) : null}
 
-            {!workspaceCwd && effectiveWorkspaceCwd ? (
-              <Alert role="alert">
-                <AlertCircleIcon />
-                <AlertTitle>
-                  {t('capacityChoice.blocked.runtime_unavailable')}
-                </AlertTitle>
-              </Alert>
-            ) : !loading && !error && emptyJournal ? (
+            {!loading && !error && emptyJournal ? (
               <Empty>
                 <EmptyHeader>
                   <EmptyMedia variant="icon">
@@ -812,13 +832,9 @@ export function ChannelEventsPage({
                             </>
                           ) : null}
                           {event.sessionId &&
-                          !error &&
-                          snapshot &&
-                          !channelsError &&
                           !ambiguousNames.has(event.channel) ? (
                             <ChannelSessionButton
                               event={event}
-                              loading={loading}
                               workspaceCwd={workspaceCwd}
                               className={styles.sessionButton}
                             />

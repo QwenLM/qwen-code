@@ -4,7 +4,7 @@
 
 ## Problem and limits
 
-Cards show activity but cannot open a session. Logs guess the journal workspace for old records. A bound delivery may belong elsewhere. `sourceType: channel` and `sourceId` record a creation label, not the channel workspace or an immutable instance ID. Neither a name nor a session directory proves origin.
+Cards show activity but cannot open a session. Logs guess the journal workspace for old records. A bound delivery may belong elsewhere. `sourceType: channel` and `sourceId` record a creation label, not the channel workspace or an immutable instance ID. Neither a name nor a session directory proves origin. If a sanitized label does not match the journal file identity, the reader keeps the row but withholds its optional routing workspace, even after deletion. Cached rows in the same query remain actionable during refresh; explicit workspace selections must still be trusted and available on both tabs.
 
 ## Design
 

@@ -79,7 +79,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     useChannelsMock(options);
     return {
       channels: channelsState.current,
-      snapshot: { instances: channelsState.current },
+      reload: vi.fn(),
     };
   },
   useWorkspace: () => workspaceState.current,
@@ -607,25 +607,37 @@ describe('ChannelEventsPage', () => {
     });
   });
 
-  it('does not load the primary journal for a removed return address', async () => {
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ChannelEventsPage workspaceCwd="/removed" initialChannel="gh-bot" />
-        </I18nProvider>,
+  it.each(['/removed', '/untrusted'])(
+    'blocks %s without showing cached journal controls',
+    async (cwd) => {
+      workspaceState.current.capabilities.workspaces = [
+        { id: 'main', cwd: '/workspace/demo', primary: true, trusted: true },
+        { id: 'other', cwd: '/untrusted', primary: false, trusted: false },
+      ];
+      eventsState.current.data = { events: [], truncated: true };
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <ChannelEventsPage workspaceCwd={cwd} initialChannel="gh-bot" />
+          </I18nProvider>,
+        );
+      });
+      expect(eventsMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ enabled: false }),
       );
-    });
-    expect(eventsMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ enabled: false }),
-    );
-    expect(useChannelsMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ enabled: false, autoLoad: false }),
-    );
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      'Workspace unavailable or untrusted',
-    );
-    expect(container.textContent).not.toContain('No events yet');
-  });
+      expect(useChannelsMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ enabled: false, autoLoad: false }),
+      );
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'Workspace unavailable or untrusted',
+      );
+      expect(container.textContent).not.toContain('No events yet');
+      expect(container.textContent).not.toContain(
+        'Older events are not shown.',
+      );
+      expect(container.textContent).toContain('/workspace/demo');
+    },
+  );
 
   it('does not route a sanitized journal label to a different channel', async () => {
     channelsState.current = { 'team\u200Bbot': {}, 'team bot': {} };
@@ -1186,6 +1198,14 @@ describe('ChannelEventsPage', () => {
     const lastCall = eventsMock.mock.calls.at(-1)?.[0];
     expect(lastCall).toMatchObject({ workspaceCwd: '/workspace/a' });
     expect(lastCall?.channel).toBeUndefined();
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <ChannelEventsPage embedded workspaceCwd="/workspace/b" />
+        </I18nProvider>,
+      ),
+    );
+    expect(eventsMock.mock.calls.at(-1)?.[0].channel).toBeUndefined();
     expect(eventsMock).not.toHaveBeenCalledWith(
       expect.objectContaining({
         workspaceCwd: '/workspace/a',

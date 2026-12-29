@@ -115,7 +115,7 @@ describe('ChannelsHubPage', () => {
   });
 
   it.each(['settings', 'logs'] as const)(
-    'blocks a removed return workspace on %s',
+    'blocks a removed explicit workspace on %s even outside session returns',
     (tab) => {
       act(() => {
         root.render(
@@ -123,11 +123,7 @@ describe('ChannelsHubPage', () => {
             <ChannelSessionNavigation.Provider
               value={{ workspaces: ['/primary'], open: vi.fn() }}
             >
-              <StatefulHub
-                initialTab={tab}
-                initialWorkspaceCwd="/removed"
-                initialChannel="bot"
-              />
+              <StatefulHub initialTab={tab} initialWorkspaceCwd="/removed" />
             </ChannelSessionNavigation.Provider>
           </I18nProvider>,
         );

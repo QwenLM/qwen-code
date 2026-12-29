@@ -68,12 +68,7 @@ it('requires live registration even when the locked workspace is still cached', 
             openSession={openSession}
             remember={remember}
           >
-            <ChannelSessionButton
-              workspaceCwd="/b"
-              event={row}
-              loading={false}
-              recent
-            />
+            <ChannelSessionButton workspaceCwd="/b" event={row} recent />
           </ChannelSessionProvider>
           <ChannelLogsButton
             workspaces={['/b']}
@@ -93,6 +88,16 @@ it('requires live registration even when the locked workspace is still cached', 
     cwd: '/b',
   });
   expect(remember).toHaveBeenCalledWith(link);
+  link.channelCwd = '/a';
+  render();
+  expect(host.querySelectorAll('button')).toHaveLength(1);
+  link.channelCwd = '/b';
+  registered[1]!.trusted = false;
+  render();
+  expect(host.querySelectorAll('button')).toHaveLength(0);
+  Object.assign(registered[1]!, { trusted: true, kind: 'live' });
+  render();
+  expect(host.querySelectorAll('button')).toHaveLength(0);
   registered.pop();
   render();
   expect(host.querySelectorAll('button')).toHaveLength(0);
@@ -190,7 +195,7 @@ it('uses the latest explicit association in the selected journal, not the sessio
   expect(document.activeElement).toBe(button);
   expect(button.disabled).toBe(false);
   button.click();
-  expect(open).not.toHaveBeenCalled();
+  expect(open).toHaveBeenCalledTimes(1);
   render([row]);
   expect(document.activeElement).toBe(button);
   host.remove();

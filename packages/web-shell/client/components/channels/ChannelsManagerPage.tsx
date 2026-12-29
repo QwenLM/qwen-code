@@ -1263,11 +1263,10 @@ export function ChannelsManagerPage({
                             {t('channels.action.viewLogs')}
                           </Button>
                         ) : null}
-                        {showActivity && sessionEvent && !journalError ? (
+                        {showActivity && sessionEvent ? (
                           <ChannelSessionButton
                             recent
                             event={sessionEvent}
-                            loading={journalLoading}
                             workspaceCwd={activeWorkspaceCwd}
                           />
                         ) : null}
