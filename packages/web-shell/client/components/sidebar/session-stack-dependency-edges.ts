@@ -61,6 +61,7 @@ export function assembleStackDependencyEdges(
       own &&
       key &&
       key !== own &&
+      pr.url.toLowerCase().replace(/\/+$/, '') === own &&
       ref.url.toLowerCase().replace(/\/+$/, '') === key
     ) {
       refs.set(key, ref);

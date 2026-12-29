@@ -218,6 +218,8 @@ describe('assembleStackDependencyEdges', () => {
     for (const url of [
       child.url.replace('https:', 'http:'),
       child.url.replace('/pull/', '/pulls/'),
+      `${child.url}/not-a-pr-path`,
+      `${child.url}?tab=files`,
     ]) {
       expect(
         summary([parent], session('t', { ...child, url })),
