@@ -174,6 +174,55 @@ it('groups gateway sessions, keeps the draft mounted and queries archives only o
   expect(host.querySelector('[data-draft]')).toBe(draft);
 });
 
+it('keeps both artifact library entries in sync across refresh and retry', async () => {
+  const original = fetch;
+  const url = location.href;
+  let enabled: boolean | undefined;
+  let workspaceQueries = 0;
+  vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
+    if (!path.endsWith('/workspaces/query')) return original(path, init);
+    workspaceQueries++;
+    if (enabled === undefined) return new Response(null, { status: 503 });
+    return Response.json({
+      capabilities: {
+        workspaceBinding: true,
+        workspaceArtifactLibrary: enabled,
+      },
+      data: [{ workspaceId: 'project', displayName: 'My project' }],
+    });
+  });
+  const check = (visible: boolean) => {
+    for (const selector of [
+      '[data-managed-primary-nav-item="artifacts"]',
+      '[data-managed-workspace] [aria-label^="Artifact library:"]',
+    ]) {
+      expect(Boolean(host.querySelector(selector))).toBe(visible);
+    }
+  };
+  try {
+    await boot();
+    await act(async () =>
+      host
+        .querySelector<HTMLElement>(
+          'aside [data-managed-session-id="current"]',
+        )!
+        .click(),
+    );
+    check(false);
+    for (enabled of [true, false, true]) {
+      await act(async () =>
+        host
+          .querySelector<HTMLButtonElement>('aside [aria-label="Refresh"]')!
+          .click(),
+      );
+      check(enabled);
+    }
+    expect(workspaceQueries).toBe(4);
+  } finally {
+    history.replaceState(null, '', url);
+  }
+});
+
 it('opens a compact drawer, isolates the conversation and returns focus on Escape', async () => {
   vi.stubGlobal('innerWidth', 390);
   await boot();
