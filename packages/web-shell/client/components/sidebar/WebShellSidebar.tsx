@@ -345,6 +345,7 @@ import {
 import { SidebarFooter } from '../../sidebar-core/SidebarFooter';
 import { SidebarHeader } from '../../sidebar-core/SidebarHeader';
 import { SidebarCollapseButton } from '../../sidebar-core/SidebarCollapseButton';
+import { SidebarNewTaskButton } from '../../sidebar-core/SidebarNewTaskButton';
 import type { SidebarNavEntry } from '../../sidebar-core/contract';
 import { groupSessionsByChannelType } from './channelSessionGroups';
 import {
@@ -404,6 +405,10 @@ import { StandaloneRecents } from './StandaloneRecents';
 import { RecentSessions } from './RecentSessions';
 import { ActivityDateSessions } from './ActivityDateSessions';
 import { useSidebarWorkingFold } from './WebShellSidebarWorkingFold';
+import {
+  WebShellSidebarTopRowCollapse,
+  isFooterCollapseShown,
+} from './WebShellSidebarTopRowCollapse';
 import { LocalFilesControl } from '../LocalFilesControl';
 import { DesktopRelayControl } from '../DesktopRelayControl';
 import {
@@ -687,6 +692,8 @@ export function normalizeCustomSidebarItems(
 export interface WebShellSidebarPrimaryNavOptions {
   /** Built-in primary nav entries to show. Embedded hosts default to New session only. */
   items?: readonly WebShellSidebarPrimaryNavItem[];
+  newTaskLabel?: string;
+  newTaskIcon?: 'pen' | 'plus';
   /** Structured custom entries appended to the primary navigation rail/list. */
   customItems?: readonly WebShellSidebarCustomItem[];
   /** Additional custom content rendered after the built-in nav buttons. */
@@ -934,6 +941,10 @@ interface WebShellSidebarProps {
   showLive?: boolean;
   /** Whether to hide the "Workspaces" header row (with search and add workspace). Defaults to false (shown). */
   hideProjectHeader?: boolean;
+  standaloneGroupLabel?: string | false;
+  standaloneShowCount?: boolean;
+  hideSessionActionControls?: boolean;
+  showTopCollapseToggle?: boolean;
   /** Customize which action buttons appear on session rows. */
   sessionActions?: WebShellSidebarSessionActionsOptions;
   footer?: false | WebShellSidebarFooterOptions;
@@ -1162,6 +1173,10 @@ export function WebShellSidebar({
   showSessionSourceSwitch = true,
   showLive = false,
   hideProjectHeader,
+  standaloneGroupLabel,
+  standaloneShowCount = false,
+  hideSessionActionControls = false,
+  showTopCollapseToggle = false,
   sessionActions: sessionActionsOptions,
   footer,
   workspaceOverview,
@@ -8766,6 +8781,7 @@ export function WebShellSidebar({
     sidebarWorkspaces.length > 1 ||
     workspaceFilter !== 'all';
   const sessionActionControlsVisible =
+    !hideSessionActionControls &&
     !sectionView &&
     sessionContent === undefined &&
     (railLayout || !collapsed || mobileOpen);
@@ -9045,7 +9061,18 @@ export function WebShellSidebar({
       {primaryNavOptions?.render?.()}
     </SidebarPrimaryNav>
   );
-  const collapseControl = (mobileOpen || footerItems.has('collapse')) && (
+  const topRowCollapse = {
+    showTopCollapseToggle,
+    railLayout,
+    collapsed,
+    mobileOpen,
+    homePreviewOpen,
+    hasFooterCollapseItem: footerItems.has('collapse'),
+    onMobileClose,
+    onCollapsedChange,
+  };
+  const footerCollapseShown = isFooterCollapseShown(topRowCollapse);
+  const collapseControl = (mobileOpen || footerCollapseShown) && (
     <SidebarCollapseButton
       railLayout={railLayout}
       mobileOpen={mobileOpen}
@@ -9139,7 +9166,8 @@ export function WebShellSidebar({
         else item.onClick?.();
       }),
   }));
-  const footerContent = (footer !== false || mobileOpen) && (
+  const showFooter = footer !== false || mobileOpen || footerCollapseShown;
+  const footerContent = showFooter && (
     <SidebarFooter
       railLayout={railLayout}
       collapsed={collapsed}
@@ -10303,10 +10331,14 @@ export function WebShellSidebar({
                   )}
                   {topRowSearchVisible &&
                     renderSearchToggle(styles.searchToggle)}
+                  <WebShellSidebarTopRowCollapse {...topRowCollapse} />
                   {phoneDrawerClose}
                 </>
               }
             />
+          )}
+          {!sectionView && !railLayout && branding === false && (
+            <WebShellSidebarTopRowCollapse {...topRowCollapse} standaloneRow />
           )}
           {!sectionView &&
             !selectionMode &&
@@ -10344,21 +10376,13 @@ export function WebShellSidebar({
                     </button>
                   </div>
                 ) : primaryNavItems.has('newTask') ? (
-                  <button
-                    className={styles.newChatButton}
-                    type="button"
-                    title={t('sidebar.newTask')}
-                    aria-label={t('sidebar.newTask')}
+                  <SidebarNewTaskButton
+                    label={primaryNavOptions?.newTaskLabel}
+                    icon={primaryNavOptions?.newTaskIcon}
+                    showLabel={railLayout || !collapsed}
                     disabled={newSessionDisabled}
                     onClick={() => handleNewSession()}
-                  >
-                    <span className={styles.navIcon}>
-                      <SquarePenIcon size={16} strokeWidth={1.2} />
-                    </span>
-                    {(railLayout || !collapsed) && (
-                      <span>{t('sidebar.newTask')}</span>
-                    )}
-                  </button>
+                  />
                 ) : null}
                 {sessionActionControlsVisible && (
                   <div className="ms-auto flex shrink-0 items-center gap-1">
@@ -11576,6 +11600,12 @@ export function WebShellSidebar({
                   }
                   refreshKey={
                     standaloneRefreshKey + standaloneSessionsReloadToken
+                  }
+                  groupLabel={standaloneGroupLabel}
+                  showCount={standaloneShowCount}
+                  hideHeaderNewSessionAction={
+                    standaloneGroupLabel !== undefined &&
+                    primaryNavItems.has('newTask')
                   }
                   renderSession={(session, standalone) =>
                     renderSessionRow(session, {

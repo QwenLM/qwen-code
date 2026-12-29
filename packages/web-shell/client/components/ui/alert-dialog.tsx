@@ -56,15 +56,19 @@ type AlertDialogContentProps = React.ComponentProps<
   typeof AlertDialogPrimitive.Content
 > & {
   size?: 'default' | 'sm' | 'middle';
+  overlayProps?: React.ComponentProps<typeof AlertDialogPrimitive.Overlay>;
 };
 
 const AlertDialogContent = React.forwardRef<
   React.ComponentRef<typeof AlertDialogPrimitive.Content>,
   AlertDialogContentProps
->(function AlertDialogContent({ className, size = 'default', ...props }, ref) {
+>(function AlertDialogContent(
+  { className, size = 'default', overlayProps, ...props },
+  ref,
+) {
   return (
     <AlertDialogPortal>
-      <AlertDialogOverlay />
+      <AlertDialogOverlay {...overlayProps} />
       <AlertDialogPrimitive.Content
         ref={ref}
         data-slot="alert-dialog-content"

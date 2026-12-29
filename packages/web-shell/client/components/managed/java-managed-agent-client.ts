@@ -23,7 +23,15 @@ import {
   InvalidWorkspaceGitCapabilitiesError,
   normalizeGitCwd,
 } from './managed-workspace-git';
-import type { GitScope, Locator, Query, Result } from './managed-workspace-git';
+import type {
+  ControlRequest,
+  ControlResult,
+  Preview,
+  GitScope,
+  Locator,
+  Query,
+  Result,
+} from './managed-workspace-git';
 import type {
   Request as InspectRequest,
   Result as InspectResult,
@@ -487,6 +495,43 @@ export class JavaManagedAgentClient {
     signal: AbortSignal,
   ): Promise<Schemas['WebShellPrPreviewChecks']> {
     return this.post('/workspaces/github/prs/preview-checks', request, signal);
+  }
+
+  previewWorkspaceGit(
+    request: Extract<ControlRequest, Preview>,
+    signal: AbortSignal,
+  ) {
+    return this.gitOperation<Extract<ControlResult, Preview>>(
+      'inspect',
+      request,
+      signal,
+    );
+  }
+
+  mutateWorkspaceGit(
+    request: Exclude<ControlRequest, Preview>,
+    signal: AbortSignal,
+  ) {
+    return this.gitOperation<Exclude<ControlResult, Preview>>(
+      'mutate',
+      request,
+      signal,
+    );
+  }
+
+  private async gitOperation<T extends ControlResult>(
+    route: 'inspect' | 'mutate',
+    request: ControlRequest,
+    signal: AbortSignal,
+  ) {
+    const result = await this.post<T>(
+      `/workspaces/git/${route}`,
+      request,
+      signal,
+    );
+    if (result.operation !== request.operation || result.data.v !== 1)
+      throw new Error('Invalid workspace Git response');
+    return result;
   }
 
   async readWorkspaceGit(
