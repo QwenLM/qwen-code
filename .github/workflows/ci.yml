@@ -2791,6 +2791,8 @@ jobs:
             exit 0
           fi
           echo "Running ${#suites[@]} CI-meta scripts/tests suite(s): ${suites[*]}"
+          # Core imports @qwen-code/acp-protocol's compiled transcript entry.
+          npm run build --workspace=@qwen-code/acp-protocol
           npm run test:scripts:unit -- "${suites[@]}"
 
       # Only on a java_only change, whose unit-test shards skip: the
