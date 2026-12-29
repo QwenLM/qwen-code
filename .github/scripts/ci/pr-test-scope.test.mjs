@@ -218,6 +218,12 @@ describe('classifyPrTestScope', () => {
       'packages/cli',
       'packages/vscode-ide-companion',
     ]);
+    // Neither scanner's owning workspace is in this closure, so the selector
+    // cannot force-run them and both must arrive through extra_tests.
+    assert.deepEqual(scope.extra_tests, [
+      'packages/core:src/managed-runtime/managed-event-envelope.test.ts',
+      'packages/serve:src/daemon-housekeeping.degradation.test.ts',
+    ]);
   });
 
   it('scopes packages/serve production edits to serve + cli + qwen + vscode-ide-companion', (t) => {
@@ -233,6 +239,11 @@ describe('classifyPrTestScope', () => {
       'packages/qwen',
       'packages/serve',
       'packages/vscode-ide-companion',
+    ]);
+    // Core is outside this closure, so the every-workspace envelope scanner
+    // needs extra_tests; serve runs full and covers its own two scanners.
+    assert.deepEqual(scope.extra_tests, [
+      'packages/core:src/managed-runtime/managed-event-envelope.test.ts',
     ]);
   });
 
