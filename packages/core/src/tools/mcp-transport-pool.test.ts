@@ -1463,7 +1463,7 @@ describe('McpTransportPool', () => {
 
       await vi.advanceTimersByTimeAsync(10);
       const { settling } = pool as unknown as {
-        settling: Set<Promise<unknown>>;
+        settling: Map<Promise<unknown>, unknown>;
       };
       expect(settling.size).toBeGreaterThan(0);
 
@@ -1500,7 +1500,7 @@ describe('McpTransportPool', () => {
       sdkOnError(mocked, new Error('EPIPE'));
 
       const { settling } = pool as unknown as {
-        settling: Set<Promise<unknown>>;
+        settling: Map<Promise<unknown>, unknown>;
       };
       expect(settling.size).toBeGreaterThan(0);
 
@@ -1560,7 +1560,7 @@ describe('McpTransportPool', () => {
       gateB.resolve();
       await draining;
       const { settling } = pool as unknown as {
-        settling: Set<Promise<unknown>>;
+        settling: Map<Promise<unknown>, unknown>;
       };
       expect(drainResolved).toBe(true);
       expect(settling.size).toBe(0);
@@ -1578,7 +1578,7 @@ describe('McpTransportPool', () => {
       sdkOnError(mocked, new Error('EPIPE unpooled'));
 
       const { settling } = pool as unknown as {
-        settling: Set<Promise<unknown>>;
+        settling: Map<Promise<unknown>, unknown>;
       };
       expect(settling.size).toBeGreaterThan(0);
 
@@ -1751,6 +1751,126 @@ describe('McpTransportPool', () => {
           String(msg).includes('still running after'),
         );
       expect(stillRunningWarnings).toHaveLength(1);
+    });
+
+    describe('drainAll counts a teardown whose entry is already evicted', () => {
+      /** One pool whose first transport closes on `gate`, later ones at once. */
+      const gatedPool = (overrides: Partial<McpTransportPoolOptions> = {}) => {
+        const gate = deferred();
+        const mocked = mockMcpSuccess();
+        vi.spyOn(SdkClientStdioLib, 'StdioClientTransport')
+          .mockReturnValue({
+            close: vi.fn().mockResolvedValue(undefined),
+          } as unknown as SdkClientStdioLib.StdioClientTransport)
+          .mockReturnValueOnce({
+            close: vi.fn().mockImplementation(() => gate.promise),
+          } as unknown as SdkClientStdioLib.StdioClientTransport);
+        return { gate, mocked, pool: mkPool(overrides) };
+      };
+      const cfg = new MCPServerConfig('node');
+
+      /** Each way an entry leaves `entries` while its close still runs. */
+      const evictions = {
+        'silent drop': async () => {
+          const world = gatedPool();
+          await acquire(world.pool, 'srv', cfg, 's1');
+          sdkOnError(world.mocked, new Error('EPIPE'));
+          return { ...world, healthy: 0 };
+        },
+        'release of an unpooled entry': async () => {
+          const world = gatedPool({ pooledTransports: pooled() });
+          (await acquire(world.pool, 'srv', cfg, 's1')).release();
+          return { ...world, healthy: 0 };
+        },
+        'budget reclaim of an idle entry': async () => {
+          const world = gatedPool({ budget: enforceBudget(1) });
+          (await acquire(world.pool, 'srv', cfg, 's1')).release();
+          await acquire(world.pool, 'other', cfg, 's1');
+          return { ...world, healthy: 1 };
+        },
+        'respawn under the same id': async () => {
+          const world = gatedPool();
+          await acquire(world.pool, 'srv', cfg, 's1');
+          sdkOnError(world.mocked, new Error('EPIPE'));
+          await acquire(world.pool, 'srv', cfg, 's1');
+          return { ...world, healthy: 1 };
+        },
+      };
+
+      it.each(Object.entries(evictions))(
+        'as forced when it outlives the deadline: %s',
+        async (_name, evict) => {
+          const { pool, healthy } = await evict();
+          expect(entriesOf(pool).size).toBe(healthy);
+
+          const draining = pool.drainAll({ force: true, timeoutMs: 20 });
+          await vi.advanceTimersByTimeAsync(20);
+
+          expect(await draining).toEqual({
+            drained: healthy,
+            forced: 1,
+            errors: [],
+          });
+        },
+      );
+
+      it.each(Object.entries(evictions))(
+        'as drained, once, when it finishes in time: %s',
+        async (_name, evict) => {
+          const { pool, gate, healthy } = await evict();
+
+          const draining = pool.drainAll({ force: true, timeoutMs: 5000 });
+          gate.resolve();
+
+          expect(await draining).toEqual({
+            drained: healthy + 1,
+            forced: 0,
+            errors: [],
+          });
+        },
+      );
+    });
+
+    it('drainAll counts a connection attempt that outlives the deadline as forced', async () => {
+      const mocked = mockMcpSuccess();
+      mocked.connect.mockReturnValue(new Promise(() => {}));
+      const pool = mkPool();
+      const acquiring = acquire(
+        pool,
+        'srv',
+        new MCPServerConfig('node'),
+        's1',
+      ).catch(() => {});
+
+      const draining = pool.drainAll({ timeoutMs: 20 });
+      await vi.advanceTimersByTimeAsync(20);
+      await acquiring;
+
+      expect(await draining).toEqual({ drained: 0, forced: 1, errors: [] });
+    });
+
+    it('drainAll puts an entry whose shutdown rejects in errors only', async () => {
+      mockMcpSuccess();
+      const pool = mkPool();
+      const cfg = new MCPServerConfig('node');
+      await acquire(pool, 'srv', cfg, 's1');
+      await acquire(pool, 'other', cfg, 's1');
+      vi.spyOn(entryOf(pool, cfg), 'forceShutdown').mockRejectedValue(
+        new Error('close failed'),
+      );
+
+      const result = await pool.drainAll({ timeoutMs: 1000 });
+
+      expect(result).toEqual({
+        drained: 1,
+        forced: 0,
+        errors: [
+          expect.objectContaining({
+            serverName: 'srv',
+            error: expect.stringContaining('close failed'),
+          }),
+        ],
+      });
     });
   });
 

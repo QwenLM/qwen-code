@@ -40,7 +40,7 @@ export async function settle() {
  */
 export async function settlePool(pool: McpTransportPool) {
   const { settling, entries, opts } = pool as unknown as {
-    settling: Set<Promise<unknown>>;
+    settling: Map<Promise<unknown>, unknown>;
     entries: Map<string, { currentState: string }>;
     opts: { drainDelayMs: number };
   };
@@ -48,7 +48,7 @@ export async function settlePool(pool: McpTransportPool) {
     opts.drainDelayMs === 0 &&
     [...entries.values()].some((entry) => entry.currentState === 'draining');
   do {
-    await Promise.all(settling);
+    await Promise.all(settling.keys());
     await settle();
   } while (settling.size > 0 || hasPendingZeroDrain());
 }
