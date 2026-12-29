@@ -49,6 +49,7 @@ import {
   tryReadRuntimeWorktreeRoot,
 } from '../server/worktree-root.js';
 import { applyReadHeaders } from './workspace-file-read.js';
+import { registerWorktreePreview } from './workspace-worktree-preview.js';
 import {
   gitErrorText,
   redactGitMessage,
@@ -356,6 +357,7 @@ function isNoRecord(read: StrictWorktreeSession): boolean {
 async function countLiveSessionsIn(
   registry: WorkspaceRegistry,
   worktreePath: string,
+  consume?: () => boolean,
 ): Promise<{ sessions: number; unknown: number }> {
   const target = await realpathOnDiskOrSelfAsync(worktreePath);
   // Sessions usually carry the very path git listed, so compare the strings
@@ -366,10 +368,13 @@ async function countLiveSessionsIn(
   const sessionIds = new Set<string>();
   const unknownIds = new Set<string>();
   for (const runtime of registry.listManaged()) {
+    if (consume && !consume()) return { sessions: sessionIds.size, unknown: 1 };
     let sessions: SessionService | undefined;
     for (const session of runtime.bridge.listWorkspaceSessions(
       runtime.workspaceCwd,
     )) {
+      if (consume && !consume())
+        return { sessions: sessionIds.size, unknown: 1 };
       if (
         session.worktree !== undefined &&
         (await names(session.worktree.path))
@@ -482,6 +487,7 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
     mutate: (opts?: { strict?: boolean }) => RequestHandler;
   },
 ): void {
+  registerWorktreePreview(app, deps.workspaceRegistry, countLiveSessionsIn);
   app.get('/workspaces/:workspace/git/worktrees', async (req, res) => {
     const route = 'GET /workspaces/:workspace/git/worktrees';
     const runtime = resolveTrustedRuntime(deps.workspaceRegistry, req, res);
