@@ -402,6 +402,20 @@ describe('optimizeInboxAutonomy', () => {
     });
     expect(retried.reasonCodes).toContain('recent_degradation');
     expect(retried.reasonCodes).toContain('multiple_attempts');
+
+    const retrySample = {
+      ...verifiedSample(6, { attempts: 2 }),
+      recordedAt: BASE_TIME - 10 * DAY_MS,
+    };
+    const oldRetry = optimizeInboxAutonomy(
+      baseInput({
+        currentLevel: 'assisted',
+        samples: [...verifiedSamples(5), retrySample],
+      }),
+    );
+    expect([oldRetry.nextLevel, oldRetry.change]).toEqual(['assisted', 'hold']);
+    expect(oldRetry.metrics.retryCount).toBe(1);
+    expect(oldRetry.reasonCodes).toContain('multiple_attempts');
   });
 
   it.each<{
@@ -665,6 +679,24 @@ describe('selectInboxAutonomyCandidate', () => {
       'mid',
       'high-cap',
     ]);
+    const obsCosts = [0.1, 0.1, 0.1, 0.1, 0.1, 0.2];
+    const rational = selectInboxAutonomyCandidate({
+      routineId: 'pr-maintenance',
+      authority: { hardCeiling: 'autonomous' },
+      sampleWindow: WINDOW,
+      now: BASE_TIME,
+      candidates: [
+        makeCandidate('a-obs', {
+          samples: obsCosts.map((cost, i) => verifiedSample(i + 1, { cost })),
+        }),
+        makeCandidate('z-est', {
+          estimatedCostPerRun: 0.11666666666666665,
+          samples: verifiedSamples(6, { cost: undefined }),
+        }),
+      ],
+    });
+    expect(rational.selected?.candidateId).toBe('z-est');
+    expect(rational.selectionReason).toBe('cost_tie_breaker');
   });
 
   it('never sacrifices quality to save money across rate, verification, rollback, retries, or confidence', () => {
