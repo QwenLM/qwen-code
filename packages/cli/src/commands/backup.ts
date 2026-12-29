@@ -297,15 +297,9 @@ async function run(options: Options) {
     if (action === 'doctor' && options.restoreParent !== undefined) {
       // Rejected before the verification pass, which can read gigabytes.
       step = 'validate --restore-parent';
-      const parent = options.restoreParent;
-      if (
-        typeof parent !== 'string' ||
-        !path.isAbsolute(parent) ||
-        parent.split(path.sep).includes('..')
-      )
-        throw new Error(
-          `--restore-parent must be an absolute directory without ".." segments: ${parent}`,
-        );
+      if (typeof options.restoreParent !== 'string')
+        throw new Error('pass --restore-parent once.');
+      await outsideRoots(options.restoreParent, []);
     }
     step = 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)';
     const { roots: sources, settings } = await sourceRoots(
@@ -607,7 +601,7 @@ export const backupCommand: CommandModule = {
             type: 'string',
             requiresArg: true,
             describe:
-              'Check this absolute directory for restore staging hints (Linux only)',
+              'Absolute directory that holds restore staging, i.e. the parent of a restore --to destination (Linux only)',
           }),
         (argv) => run({ ...argv, action: 'doctor' }),
       )

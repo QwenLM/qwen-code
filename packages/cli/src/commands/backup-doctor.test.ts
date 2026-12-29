@@ -109,7 +109,7 @@ it.skipIf(process.platform !== 'linux')(
     expect(await doctor()).toMatchObject({
       ok: false,
       verified: 1,
-      listingComplete: false,
+      integrity: 'incomplete',
       publication: { orphanCandidates: 'unknown' },
     });
   },
@@ -143,6 +143,12 @@ it('keeps the verdict of a verified repository where residue scanning is unavail
         publication: 'unsupported-platform',
         restore: 'unsupported-platform',
       });
+      // An unusable root is refused identically on every platform, so a bad
+      // argument cannot exit 0 just because the scan is unavailable here.
+      expect(await diagnoseBackup(verifier(), repo, '/')).toMatchObject({
+        ok: false,
+        restore: 'unsafe',
+      });
     } finally {
       Object.defineProperty(process, 'platform', platform);
     }
@@ -165,9 +171,57 @@ it.skipIf(process.platform !== 'linux')(
 it('rejects a relative --restore-parent before reading the repository', async () => {
   const { doctor } = await fixture();
   await expect(doctor('--restore-parent', 'parent')).rejects.toThrow(
-    /^Backup failed to validate --restore-parent\. \(--restore-parent must be an absolute directory without "\.\." segments: parent\)$/,
+    /^Backup failed to validate --restore-parent\. \(Path must be absolute and contain no "\.\." segments: parent\)$/,
   );
 });
+
+it.skipIf(process.platform !== 'linux')(
+  'recognizes every staging name storage accepts, and keeps a refused root distinct',
+  async () => {
+    const { repo, create, doctor } = await fixture();
+    const { snapshotId } = await create();
+    const dir = path.join(repo, 'objects', snapshotId);
+    const [block] = (await fs.readdir(dir)).sort();
+    // Storage tolerates nlink=2 while a sibling staging name points at the same
+    // inode, so a residue pattern narrower than storage's would call that
+    // state healthy forever.
+    const loose = path.join(dir, `.pending-${'0'.repeat(36)}`);
+    await fs.link(path.join(dir, block), loose);
+    expect(await doctor()).toMatchObject({
+      ok: false,
+      integrity: 'verified',
+      verified: 1,
+      publication: { candidates: 1, orphanCandidates: 0 },
+    });
+    await fs.unlink(loose);
+    // A staging name directly under objects/ is residue too.
+    const nested = path.join(repo, 'objects', `.pending-${'f'.repeat(36)}`);
+    await fs.writeFile(nested, 'staged');
+    expect((await doctor()).publication).toMatchObject({ candidates: 1 });
+    await fs.unlink(nested);
+    expect((await doctor()).publication).toMatchObject({ candidates: 0 });
+    // The repository directory is never a refused root.
+    expect((await doctor('--restore-parent', repo)).restore).toMatchObject({
+      candidates: 0,
+    });
+  },
+);
+
+it.skipIf(process.platform !== 'linux')(
+  'refuses the home directory by spelling even when it cannot be resolved',
+  async () => {
+    const { root, repo } = await fixture();
+    const missing = path.join(root, 'no-such-home');
+    vi.stubEnv('HOME', missing);
+    expect(await diagnoseBackup(verifier(), repo, missing)).toMatchObject({
+      ok: false,
+      integrity: 'verified',
+      restore: 'unsafe',
+    });
+    // A repository elsewhere still scans.
+    expect((await diagnoseBackup(verifier(), repo)).ok).toBe(true);
+  },
+);
 
 it.skipIf(process.platform !== 'linux')(
   'continues past linked and corrupt manifests and detects a damaged last block',
@@ -248,7 +302,9 @@ it.skipIf(process.platform !== 'linux')(
     });
     expect(await fs.readFile(marker, 'utf8')).toBe('secret destination');
     expect(await fs.readFile(pending, 'utf8')).toBe('pending');
-    expect((await check(root)).restore).toBe('incomplete');
+    // A refused root is an operator mistake ('unsafe'), distinct from a scan
+    // that could not finish ('incomplete'), even though both fail closed.
+    expect((await check(root)).restore).toBe('unsafe');
     await fs.symlink(staging, path.join(parent, '.qwen-restore-def456'));
     expect((await check(parent)).restore).toBe('incomplete');
     await fs.symlink(parent, path.join(root, 'alias'));

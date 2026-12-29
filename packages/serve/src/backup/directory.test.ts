@@ -17,10 +17,11 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import * as fsPromises from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DirectoryBackupStorage } from './directory.js';
+import { DirectoryBackupStorage, pendingStaging } from './directory.js';
 
 vi.mock(import('node:fs/promises'), async (importOriginal) => {
   const fs = await importOriginal();
@@ -333,5 +334,13 @@ describe('DirectoryBackupStorage', () => {
     ).rejects.toThrow();
     await expect(storage.list('snapshots/')).rejects.toThrow();
     expect(await readFile(sentinel)).toEqual(bytes);
+  });
+
+  it('names staging the way the shared grammar and the doctor expect', () => {
+    // The doctor reports residue through pendingStaging; if the writer ever
+    // changed shape, residue would pass as healthy instead of failing here.
+    expect(pendingStaging.test(`.pending-${randomUUID()}`)).toBe(true);
+    expect(pendingStaging.test(`.pending-${'0'.repeat(36)}`)).toBe(true);
+    expect(pendingStaging.test('.pending-short')).toBe(false);
   });
 });

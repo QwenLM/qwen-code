@@ -152,12 +152,24 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
       return original(input, init);
     });
     const previous = process.exitCode;
+    let errors = '';
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((chunk, _encoding, callback) => {
+        errors += String(chunk);
+        callback?.();
+        return true;
+      });
     try {
       const result = await doctor();
       expect(result).toMatchObject({ ok: false, integrity: 'incomplete' });
       expect(JSON.stringify(result)).not.toContain(sts.securityToken);
+      // The command family does write diagnostics to stderr, so the redaction
+      // promise has to cover that stream too.
+      expect(errors).not.toContain(sts.securityToken);
       expect(process.exitCode).toBe(1);
     } finally {
+      stderr.mockRestore();
       process.exitCode = previous;
     }
   });

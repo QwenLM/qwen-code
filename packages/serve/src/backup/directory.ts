@@ -120,6 +120,11 @@ async function optionalStat(file: string) {
   }
 }
 
+/** The staging name a publisher links from. The read-only doctor reuses this
+ *  grammar: a wider or narrower residue pattern than what storage accepts
+ *  would let residue pass as healthy. */
+export const pendingStaging = /^\.pending-[0-9a-f-]{36}$/u;
+
 async function regularFile(file: string) {
   const stat = await optionalStat(file);
   if (!stat) return undefined;
@@ -127,7 +132,7 @@ async function regularFile(file: string) {
   if (stat.nlink !== 1n) {
     // A publisher may still own the staging name immediately after link().
     for (const name of await readdir(path.dirname(file))) {
-      if (!/^\.pending-[0-9a-f-]{36}$/u.test(name)) continue;
+      if (!pendingStaging.test(name)) continue;
       const pending = await optionalStat(path.join(path.dirname(file), name));
       if (pending && stat.nlink === 2n && same(stat, pending)) return stat;
     }
