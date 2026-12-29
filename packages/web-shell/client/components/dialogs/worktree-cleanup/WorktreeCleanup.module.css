@@ -391,6 +391,10 @@
   flex-direction: column;
 }
 
+.previewList:empty {
+  display: none;
+}
+
 .previewItem {
   display: flex;
   align-items: flex-start;

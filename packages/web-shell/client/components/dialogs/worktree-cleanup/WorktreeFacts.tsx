@@ -5,6 +5,7 @@
  */
 
 import { useI18n } from '../../../i18n';
+import { formatRelativeTime } from '../../../utils/formatRelativeTime';
 import type { WorktreeGovernanceEntry } from './worktree-cleanup-model';
 import styles from './WorktreeCleanup.module.css';
 
@@ -15,10 +16,23 @@ export function WorktreeFacts({ entry }: { entry: WorktreeGovernanceEntry }) {
   const activity =
     entry.lastActivityMs === null
       ? unknown
-      : new Date(entry.lastActivityMs)
-          .toISOString()
-          .slice(0, 16)
-          .replace('T', ' ') + ' UTC';
+      : formatRelativeTime(new Date(entry.lastActivityMs).toISOString(), t);
+  const sessionCount =
+    summary?.totalCount ??
+    (entry.sessionTotalCount > 0 ? `${entry.sessionTotalCount}+` : unknown);
+  const prRefs = new Set<string>();
+  for (const session of entry.sessions) {
+    for (const pr of session.prs ?? []) {
+      const source =
+        pr.source === 'review'
+          ? t('prLinks.role.review')
+          : pr.source === 'create' || pr.source === 'worktree'
+            ? t('worktreeOps.ownedPr')
+            : unknown;
+      const state = pr.state ? t(`prDiscussion.state.${pr.state}`) : unknown;
+      prRefs.add(`#${pr.number} (${source} · ${state})`);
+    }
+  }
   const facts = [
     entry.blockReason
       ? t(`worktreeOps.block.${entry.blockReason}`)
@@ -26,15 +40,15 @@ export function WorktreeFacts({ entry }: { entry: WorktreeGovernanceEntry }) {
     entry.ahead === null
       ? t('worktreeOps.pushUnknown')
       : `${t('worktreeOps.filter.ahead')} ↑ ${entry.ahead}`,
-    `${t('sidebar.overview.sessions')}: ${summary?.totalCount ?? unknown}`,
+    `${t('sidebar.overview.sessions')}: ${sessionCount}`,
     summary?.primarySessionTitle ??
       summary?.primarySessionId ??
       entry.sessions[0]?.displayName ??
       entry.sessions[0]?.sessionId,
     `${t('worktreeOps.activity')}: ${activity}`,
-    `Agent: ${entry.agentSources.join(', ') || unknown}`,
     summary?.hasOpenPr && t('worktreeOps.openPr'),
-    entry.prRefs.length ? `PR: ${entry.prRefs.join(', ')}` : `PR #: ${unknown}`,
+    (prRefs.size > 0 || (!summary?.hasOpenPr && !entry.hasMergedOrClosedPr)) &&
+      `${t('sidebar.pullRequests')}: ${[...prRefs].join(', ') || unknown}`,
   ];
   return (
     <span className={styles.facts}>{facts.filter(Boolean).join(' · ')}</span>

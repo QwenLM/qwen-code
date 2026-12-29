@@ -85,8 +85,6 @@ export interface WorktreeGovernanceEntry {
   isDirty: boolean;
   dirtyCount: number;
   ahead: number | null;
-  agentSources: string[];
-  prRefs: string[];
   sessionTotalCount: number;
   activeSessionCount: number;
   archivedSessionCount: number;
@@ -283,16 +281,6 @@ export function classifyWorktreeGovernance(
     readyAvailable && status.data.ahead && status.data.ahead > 0
       ? status.data.ahead
       : null;
-  const agentSources = new Set<string>();
-  const prRefs = new Set<string>();
-  for (const session of sessions) {
-    if (session.sourceType === 'agent' && session.sourceId) {
-      agentSources.add(session.sourceId);
-    }
-    for (const pr of session.prs ?? []) {
-      prRefs.add(`#${pr.number} (${pr.source ?? '?'} · ${pr.state ?? '?'})`);
-    }
-  }
   const dirtyCount = readyAvailable ? computeDirtyCount(status.data) : 0;
   const isClean = readyAvailable && dirtyCount === 0;
   const isDirty = readyAvailable && dirtyCount > 0;
@@ -366,8 +354,6 @@ export function classifyWorktreeGovernance(
     isDirty,
     dirtyCount,
     ahead,
-    agentSources: [...agentSources],
-    prRefs: [...prRefs],
     sessionTotalCount,
     activeSessionCount,
     archivedSessionCount,

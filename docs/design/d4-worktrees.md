@@ -8,8 +8,12 @@ GitWorktreesDialog already batches status, scopes by workspace and links session
 
 ## Design
 
-Extend worktree-cleanup-model with searchable session IDs, names, Agent creator IDs and PR references. Count blocked, ahead and occupied rows alongside existing filters. Reuse cached entries and render WorktreeFacts in the list and WorktreeCleanupWizard. Report session activity, not filesystem time; distinguish review references from ownership. Missing evidence stays unknown. Zero ahead can mean no upstream; positive ahead is local tracking evidence, not a remote check. Exclude positive ahead from both batch modes and wait for pending status checks before offering force. Only a server summary can establish zero sessions for filtering. Preserve individual confirmation and server checks. Do not scan disk usage or fetch remotes.
+Search available session IDs, names and PR references. The session catalog hides Agent sessions, so the dialog omits Agent source IDs. Reuse cached entries and show WorktreeFacts in the list and WorktreeCleanupWizard. Localize session activity and distinguish review references from owned PRs. Without a server summary, show known session counts as lower bounds and leave empty counts unknown. Only a server summary establishes zero sessions for filtering.
+
+Count protected, ahead and occupied rows within search results. Explicit selections persist across searches within the workspace scope. Without a selection, preview the visible candidates. Capture the ordinary exclusion count when opening the preview. Changing workspace scope closes the preview. The force preview counts opted-in targets and omits the ordinary exclusion notice.
+
+Zero ahead can mean no upstream. Positive ahead reflects local tracking data and blocks both batch modes. Keep force unavailable during initial probes and retries, including single-path fallback. Preserve individual confirmation and server checks. Do not scan disk usage or fetch remotes.
 
 ## Acceptance and limits
 
-Test hundreds of entries, partial summaries, dirty and busy rows, filtered counts, preview without removal and capability gating. Compare global and bundled CLI in a disposable repository and inspect narrow and desktop layouts. Session details can be partial across workspaces; whether to extend the protocol for authoritative upstream and Agent data remains open.
+Test hundreds of entries, partial summaries, dirty and busy rows, delayed status retries, selection across searches, preview without removal and capability gating. Compare the global and bundled CLI in a disposable repository and inspect narrow and desktop layouts. Session details are limited to the first page of the current workspace and the worktree summaries. Authoritative upstream and Agent data would require a separate protocol decision.

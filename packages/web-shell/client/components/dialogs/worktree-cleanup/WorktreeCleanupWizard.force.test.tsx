@@ -128,7 +128,6 @@ function renderWizard(state: WorktreeWizardState) {
         <WorktreeCleanupWizard
           state={state}
           entryByPath={entryByPath}
-          protectedCount={2}
           onTogglePreviewPath={vi.fn()}
           onToggleForceOptIn={vi.fn()}
           onCancelPreview={vi.fn()}
@@ -163,6 +162,7 @@ describe('WorktreeCleanupWizard force flow', () => {
       '[data-testid="worktree-batch-confirm"]',
     )!;
     expect(confirm.disabled).toBe(true);
+    expect(container.textContent).toContain('Preview batch removal (0)');
 
     renderWizard({
       stage: 'preview',
@@ -175,6 +175,10 @@ describe('WorktreeCleanupWizard force flow', () => {
     )!;
     expect(enabled.disabled).toBe(false);
     expect(enabled.textContent).toBe('Confirm force removal (1)');
+    expect(container.textContent).toContain('Preview batch removal (1)');
+    expect(container.textContent).not.toContain('excluded automatically');
+    expect(container.textContent).not.toContain('always skipped');
+    expect(container.textContent).not.toContain('Preview safe removal');
   });
 
   it('distinguishes force removals in running progress and summary while keeping refusal/skipped lists', () => {

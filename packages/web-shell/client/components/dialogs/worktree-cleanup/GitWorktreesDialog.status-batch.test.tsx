@@ -560,6 +560,73 @@ describe('GitWorktreesDialog batched status probing', () => {
     expect(rowFor('swift-fox').textContent).toContain('clean');
   });
 
+  it.each(['batch', 'single'])(
+    'blocks force during a %s status retry after removal',
+    async (mode) => {
+      const clean = { ...FEATURE, slug: 'clean', path: '/repo/clean' };
+      workspaceGitWorktrees
+        .mockResolvedValueOnce(listPayload([MAIN, FEATURE, clean]))
+        .mockResolvedValue(listPayload([MAIN, FEATURE]));
+      listWorkspaceSessions.mockResolvedValue([]);
+      workspaceGitRemoveWorktree.mockResolvedValue({
+        removed: true,
+        path: clean.path,
+      });
+      const retry = Promise.withResolvers<void>();
+      if (mode === 'batch') {
+        workspaceGitWorktreeStatuses
+          .mockResolvedValueOnce({
+            v: 1,
+            items: [
+              batchItem(MAIN.path),
+              { path: FEATURE.path, error: 'status_unavailable' },
+              batchItem(clean.path),
+            ],
+          })
+          .mockImplementationOnce(async () => {
+            await retry.promise;
+            return { v: 1, items: [batchItem(FEATURE.path, { ahead: 2 })] };
+          });
+      } else {
+        workspaceGitWorktreeStatuses.mockRejectedValue(rejection({}, 404));
+        workspaceGitWorktreeStatus.mockImplementation(async (path: string) => {
+          if (path !== FEATURE.path) return status(path);
+          if (workspaceGitWorktrees.mock.calls.length === 1)
+            return status(path, { unstaged: 1 });
+          await retry.promise;
+          return status(path, { ahead: 2 });
+        });
+      }
+
+      mount();
+      await flush();
+      expect(button('Force remove (1)').disabled).toBe(false);
+      act(() => button('Safe remove (1)').click());
+      await act(async () => button('Confirm removal (1)').click());
+      if (mode === 'batch') {
+        expect(workspaceGitWorktreeStatuses).toHaveBeenLastCalledWith([
+          FEATURE.path,
+        ]);
+      } else {
+        expect(workspaceGitWorktreeStatus).toHaveBeenCalledTimes(5);
+      }
+      const force = () =>
+        container.querySelector(
+          '[data-testid="worktree-force-cleanup-trigger"]',
+        );
+      expect(rowFor('swift-fox').textContent).toContain('Checking Git status');
+      expect(force()).toBeNull();
+      await act(async () => retry.resolve());
+      expect(rowFor('swift-fox').textContent).toContain('Ahead ↑ 2');
+      expect(force()).toBeNull();
+      expect(button('Select worktree swift-fox').disabled).toBe(true);
+      expect(workspaceGitRemoveWorktree).toHaveBeenCalledExactlyOnceWith(
+        clean.path,
+        { force: false },
+      );
+    },
+  );
+
   it('resets statuses and probes again when the workspace changes', async () => {
     const OTHER_MAIN = {
       ...MAIN,
