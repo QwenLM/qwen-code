@@ -94,7 +94,7 @@ export function resolveManagedGitSession(
   };
 }
 
-export function hasManagedGitWorktreeConflict(
+function hasManagedGitWorktreeConflict(
   target: ManagedAgentSessionSummary | undefined,
   listed: ManagedAgentSessionSummary | undefined,
 ): boolean {
