@@ -13,7 +13,8 @@ import {
   loadModDependencies,
 } from '@qwen-code/qwen-code-core/mods/discovery.js';
 import {
-  orderModPlugins,
+  collectModDependencies,
+  orderResolvedModPlugins,
   resolveModDependency,
 } from '@qwen-code/qwen-code-core/mods/dependencies.js';
 import {
@@ -39,6 +40,7 @@ import {
 } from '@qwen-code/qwen-code-core/mods/types.js';
 import type {
   ModCommandPresentation,
+  ModDependency,
   ModHostReads,
   ModLog,
   ModMessagesRange,
@@ -403,6 +405,20 @@ export class ModSession implements ICommandLoader {
   private async load(signal: AbortSignal): Promise<void> {
     const sites = (this.sites = this.host?.sites?.() ?? []);
     if (!this.sources.extensions || !this.config.isTrustedFolder()) return;
+    const log = (entry: ModLog, plugin: string) => {
+      if (this.commandSignal?.aborted || this.toolSignal?.aborted) return;
+      this.pendingLogs.push({ ...entry, plugin, sessionId: this.sessionId });
+      if (this.logsReady) this.flushLogs();
+    };
+    // A Mod that does not load counts as not installed, and the person is told.
+    const leaveOut = (plugin: string, reason: unknown) =>
+      log(
+        {
+          text: `This Mod did not load: ${reason instanceof Error ? reason.message : String(reason)}`,
+          to: 'transcript',
+        },
+        plugin,
+      );
     try {
       const candidates = [];
       for (const extension of this.config
@@ -446,78 +462,71 @@ export class ModSession implements ICommandLoader {
               : {},
           });
         } catch (error) {
-          throw new Error(
-            `Mod ${extension.name}: ${error instanceof Error ? error.message : String(error)}`,
-          );
+          leaveOut(extension.name, error);
         }
       }
-      const pending = candidates.filter((item) => item.source);
-      const reachable = new Set<(typeof candidates)[number]>();
-      while (pending.length) {
+      const available = candidates;
+      type Candidate = (typeof available)[number];
+      const ordinaryDependencies = new Map<
+        Candidate,
+        Promise<ModDependency[]>
+      >();
+      const readDependencies = async (plugin: Candidate) => {
         signal.throwIfAborted();
-        const plugin = pending.shift()!;
-        if (reachable.has(plugin)) continue;
-        reachable.add(plugin);
-        if (!plugin.source) {
-          try {
-            plugin.dependencies = await loadModDependencies(
-              plugin.extension.path,
-            );
-          } catch (error) {
-            throw new Error(
-              `Mod dependency ${plugin.name}: ${error instanceof Error ? error.message : String(error)}`,
-            );
-          }
+        if (plugin.source) return plugin.dependencies;
+        let read = ordinaryDependencies.get(plugin);
+        if (!read) {
+          read = loadModDependencies(plugin.extension.path).catch(
+            (error: unknown) => {
+              throw new Error(
+                `Mod dependency ${plugin.name}: ${error instanceof Error ? error.message : String(error)}`,
+              );
+            },
+          );
+          ordinaryDependencies.set(plugin, read);
         }
-        for (const dependency of plugin.dependencies) {
-          pending.push(resolveModDependency(candidates, plugin, dependency));
+        return read;
+      };
+      const needs = new Map<Candidate, Set<Candidate>>();
+      for (const plugin of available.filter((item) => item.source)) {
+        try {
+          needs.set(
+            plugin,
+            await collectModDependencies(available, plugin, readDependencies),
+          );
+        } catch (error) {
+          signal.throwIfAborted();
+          leaveOut(plugin.name, error);
         }
       }
-      const selected = candidates.filter((item) => reachable.has(item));
-      orderModPlugins(selected);
       // Ordinary providers participate in preflight, not Mod registration order.
-      const mods = selected
-        .filter((item) => item.source)
-        .map((plugin) => ({
-          ...plugin,
-          dependencies: plugin.dependencies.filter(
-            (dependency) =>
-              resolveModDependency(selected, plugin, dependency).source,
+      const mods = [...needs].map(([plugin, required]) => {
+        const direct = new Set(
+          plugin.dependencies.map((dependency) =>
+            resolveModDependency(available, plugin, dependency),
           ),
-        }));
-      const ordered = orderModPlugins(mods);
-      if (ordered.length) {
+        );
+        const { root, entry, source } = plugin.source!;
+        return {
+          id: plugin.extension.id,
+          name: plugin.name,
+          source: { root, entry, source },
+          options: plugin.options,
+          toolDialect: plugin.toolDialect,
+          unsupportedEvents: plugin.unsupportedEvents,
+          requires: [...required]
+            .filter((item) => item.source && item !== plugin)
+            .map((item) => ({
+              id: item.extension.id,
+              direct: direct.has(item),
+            })),
+        };
+      });
+      if (mods.length) {
         this.runtime = await ModRuntime.createGroup(
-          ordered.map(
-            ({
-              extension,
-              source,
-              options,
-              toolDialect,
-              unsupportedEvents,
-            }) => ({
-              id: extension.id,
-              name: extension.name,
-              source: {
-                root: source!.root,
-                entry: source!.entry,
-                source: source!.source,
-              },
-              options,
-              toolDialect,
-              unsupportedEvents,
-            }),
-          ),
+          mods,
           this.config.getTargetDir(),
-          (entry, plugin) => {
-            if (this.commandSignal?.aborted || this.toolSignal?.aborted) return;
-            this.pendingLogs.push({
-              ...entry,
-              plugin,
-              sessionId: this.sessionId,
-            });
-            if (this.logsReady) this.flushLogs();
-          },
+          log,
           signal,
           (name) => this.config.getToolRegistry().ensureTool(name),
           this.host?.surface ?? null,
@@ -550,11 +559,15 @@ export class ModSession implements ICommandLoader {
           },
           isDebugLogFileEnabled,
         );
+        const { failed } = this.runtime;
+        for (const { id, name } of mods) {
+          const reason = failed.get(id);
+          if (reason !== undefined) leaveOut(name, reason);
+        }
         this.mods.push(
-          ...ordered.map(({ extension }) => ({
-            id: extension.id,
-            name: extension.name,
-          })),
+          ...orderResolvedModPlugins(
+            mods.filter(({ id }) => !failed.has(id)),
+          ).map(({ id, name }) => ({ id, name })),
         );
         // The first render runs after session.start.
         this.requestRender();

@@ -122,6 +122,10 @@ import {
   type DaemonCleanupClient,
 } from './DaemonCleanupSection';
 import {
+  DaemonLogsViewerCard,
+  type DaemonLogsClient,
+} from './DaemonLogsViewerCard';
+import {
   DaemonModelPerformanceSection,
   type DaemonModelPerformanceClient,
 } from './DaemonModelPerformanceSection';
@@ -1302,6 +1306,7 @@ function DaemonStatusDialogInner({
     ? undefined
     : (workspace as { client?: DaemonUpdateStatusClient }).client;
   const cleanupClient = (workspace as { client?: DaemonCleanupClient }).client;
+  const logsClient = (workspace as { client?: DaemonLogsClient }).client;
   const modelPerfClient = (
     workspace as { client?: DaemonModelPerformanceClient }
   ).client;
@@ -3075,6 +3080,7 @@ function DaemonStatusDialogInner({
                   daemon={logsDaemon}
                   detailDaemon={fullReport?.daemon}
                 />
+                <DaemonLogsViewerCard client={logsClient} />
               </div>
               {fullReport?.full && fullTargetMatchesSelection ? (
                 <DaemonStatusDiagnosticsDetail
