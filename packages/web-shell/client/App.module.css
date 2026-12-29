@@ -932,11 +932,22 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  justify-content: safe center;
-  overflow-y: auto;
   padding-top: 24px;
   padding-bottom: 16px;
+}
+
+/* `.content`'s only layout child is `.listFrame` (`flex: 1`), so aligning
+   `.content` itself can never move the welcome header — the header is a row
+   inside `.list`, which is the real scroll container. `safe` keeps the header's
+   top reachable once it grows taller than the pane; the plain fallback matches
+   what `.listWithWelcomeHeader` already ships for the mobile empty state. */
+.appChatEmpty[data-web-shell-welcome-layout='bottom-composer']
+  .content
+  [data-web-shell-message-list] {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  justify-content: safe center;
 }
 
 .appChatEmpty .chatViewWithApproval {
