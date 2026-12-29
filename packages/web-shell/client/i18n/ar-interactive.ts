@@ -4841,6 +4841,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channels.editor.section.access': 'التحكم في الوصول',
   'channels.editor.section.access.description':
     'هيّئ وصول الرسائل المباشرة والمجموعات على حدة.',
+  'channels.editor.draftPreview': 'معاينة المسودة',
+  'channels.editor.draftPreview.incompatibleWithNamedTasks':
+    'يتعارض مع المهام المسماة',
   'channels.editor.section.advanced': 'إعدادات متقدمة',
   'channels.editor.section.advanced.description':
     'ضبط نادر التغيير لسلوك الاتصال والتوجيه والجلسات.',
@@ -5299,6 +5302,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `تخزّن هذه القناة مدخل مجموعة ليس كائنًا: ${v?.['repositories'] ?? ''}. ترفض الخدمة الخلفية كل حفظ أثناء وجوده، ولا يحتوي النموذج على صف له. أصلح ذلك المدخل أو أزله في settings.json، ثم أعد تحميل القناة.`,
   'channels.editor.validation.invalidOption':
     'أزل القيم غير الموجودة في القائمة المسموح بها.',
+  'channels.editor.validation.requiresUserScope':
+    'اختر «حسب المستخدم» لعزل المحادثات أو عطّل «المهام المسماة».',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    'فعّل «التسليم إلى الجلسات المرتبطة بـ PR» أو أزل قوالب الإجراءات.',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     'فعّل "التسليم إلى الجلسات المرتبطة بـ PR" لتطلّب مراقبة نشطة.',
   'channels.editor.validation.repoFilterRequired':

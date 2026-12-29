@@ -39,6 +39,7 @@ import {
 } from './path-mapping.js';
 import { ExternalProviderService } from './provider-service.js';
 import { RelayCoordinator } from './relay-coordinator.js';
+import { RunnerFleet } from './runner-fleet.js';
 import { SqliteGatewayStore, type GatewayStore } from './store.js';
 import {
   TERMINAL_LOST_CLOSE_CODE,
@@ -372,14 +373,17 @@ export async function createWorkerGateway(
   );
   streamRegistryRef = streamRegistry;
 
-  const publicNode = (node: WorkerNodeRecord) =>
-    toPublicWorkerNode(
+  const fleet = new RunnerFleet(store, now);
+  const publicNode = (node: WorkerNodeRecord) => ({
+    ...toPublicWorkerNode(
       node,
       workerService.isNodeOnline(
         node,
         streamRegistry.hasActiveStream(node.tenantId, node.nodeId),
       ),
-    );
+    ),
+    fleet: node.status === 'ACTIVE' ? fleet.describe(node) : undefined,
+  });
 
   const unsubRevoke = workerService.onRevoked((tenantId, nodeId) => {
     streamRegistry.evictRevoked(tenantId, nodeId);
@@ -604,6 +608,26 @@ export async function createWorkerGateway(
         protocolVersion: asInt(body['protocolVersion'], 1),
       });
       writeJson(res, 200, enrolled);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/v1/worker/v1/runner-report') {
+      const worker = requireWorkerAuth(req);
+      const body = await readJsonObjectBody(req, 8192);
+      if (
+        !workerService.isActiveTokenGeneration(
+          worker.tenantId,
+          worker.nodeId,
+          worker.tokenGeneration,
+        )
+      ) {
+        throw new GatewayError(
+          401,
+          'worker_token_revoked',
+          'Worker credential is no longer active.',
+        );
+      }
+      writeJson(res, 200, fleet.report(worker, body));
       return;
     }
 
@@ -928,6 +952,16 @@ export async function createWorkerGateway(
         await readBoundedBody(req, CONTROL_BODY_LIMIT_BYTES);
         const revoked = workerService.revokeNode(tenantId, actorId, nodeId);
         writeJson(res, 200, toPublicWorkerNode(revoked, false));
+        return;
+      }
+
+      if (action === 'runner' && method === 'POST') {
+        const body = await readJsonObjectBody(req, 1024);
+        const node = workerService.requireOwnedNode(tenantId, actorId, nodeId);
+        if (node.status !== 'ACTIVE') {
+          throw new GatewayError(409, 'worker_revoked', 'Worker is revoked.');
+        }
+        writeJson(res, 200, fleet.update(node, body));
         return;
       }
 
@@ -1480,6 +1514,7 @@ export async function createWorkerGateway(
   if (sweepIntervalMs > 0) {
     sweepTimer = setInterval(() => {
       try {
+        fleet.sweep();
         workerService.sweepStaleState();
       } catch {
         // Ignore transient sweep errors.
