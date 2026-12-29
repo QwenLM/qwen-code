@@ -100,6 +100,7 @@ class ExternalDefinitionApprovalChangeTest {
                 WorkspaceToolProfiles.SHELL,
                 WorkspaceToolProfiles.EXTERNAL_FILES,
                 WorkspaceToolProfiles.EXTERNAL_SHELL));
+        properties.setDefinitionModels(List.of("definition-model"));
         properties.getHarness().setWorkspaceFilesEnabled(true);
         properties.getHarness().setWorkspaceShellEnabled(true);
         properties.getHarness().setApprovalMode("default");
@@ -376,7 +377,8 @@ class ExternalDefinitionApprovalChangeTest {
         catalog.putCatalog(tenant, null, List.of(
                 new ManagedModelCatalogStore.CatalogEntry("model-a", "A", 32_768L, List.of("low", "high"), null),
                 new ManagedModelCatalogStore.CatalogEntry("model-other", "Other", null, null, List.of("other"))));
-        var definition = define(WorkspaceToolProfiles.EXTERNAL_SHELL, "default", "Model agent");
+        var definition = define(WorkspaceToolProfiles.EXTERNAL_SHELL, "default", "Model agent",
+                Map.of("id", "definition-model"));
         assertThat(service.queryWebShellSessionOptions(tenant, "actor", definition.agentId())
                 .modelSelectionSupported()).isFalse();
         assertCode(() -> createWithModel(definition, "model-a", "high"), "unsupported_feature");
@@ -413,9 +415,14 @@ class ExternalDefinitionApprovalChangeTest {
 
     private JdbcManagedAgentDefinitionStore.DefinitionRevision define(
             String profile, String mode, String instructions) throws Exception {
+        return define(profile, mode, instructions, Map.of());
+    }
+
+    private JdbcManagedAgentDefinitionStore.DefinitionRevision define(
+            String profile, String mode, String instructions, Map<String, Object> model) throws Exception {
         String agent = "agent_" + UUID.randomUUID().toString().replace("-", "");
         var content = Map.of(
-                "model", Map.of(),
+                "model", model,
                 "instructions", instructions,
                 "tools", List.of(Map.of("type", "hosted_profile", "profile", profile)),
                 "permission_policy", Map.of("approval_mode", mode));

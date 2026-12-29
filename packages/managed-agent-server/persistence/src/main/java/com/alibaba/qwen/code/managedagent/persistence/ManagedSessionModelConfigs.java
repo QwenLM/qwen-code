@@ -117,7 +117,7 @@ public class ManagedSessionModelConfigs {
                 .filter(candidate -> candidate.modelId().equals(modelId))
                 .findFirst()
                 .orElseThrow(() -> new ManagedAgentException(400, "unsupported_model",
-                        "The model is not published for this Agent."));
+                        "The model is not published for this caller."));
         if (reasoningEffort != null) {
             if (!reasoningEffortSupported) {
                 throw new ManagedAgentException(409, "unsupported_feature",
