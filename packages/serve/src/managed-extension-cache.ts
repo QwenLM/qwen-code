@@ -50,13 +50,18 @@ export function resolveManagedExtensionConfigurationDirectory(
   );
 }
 
+export function resolveManagedExtensionPackagesDirectory(
+  configurationDirectory: string,
+): string {
+  return path.join(configurationDirectory, 'packages');
+}
+
 export function resolveManagedExtensionPackagesCacheDir(
   cacheRoot: string,
   scope: ManagedExtensionCacheScope,
 ): string {
-  return path.join(
+  return resolveManagedExtensionPackagesDirectory(
     resolveManagedExtensionConfigurationDirectory(cacheRoot, scope),
-    'packages',
   );
 }
 

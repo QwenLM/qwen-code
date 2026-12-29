@@ -28,7 +28,7 @@ const USAGE =
 export interface SeedExtensionCacheArgs {
   readonly help?: true;
   readonly cacheDir?: string;
-  readonly scope?: ManagedExtensionCacheScope;
+  readonly scopeRoot?: string;
   readonly manifestPath?: string;
   readonly stdin?: true;
 }
@@ -148,14 +148,14 @@ export function parseSeedExtensionCacheArgs(
       }
       return {
         cacheDir,
-        ...(scope ? { scope } : {}),
+        ...(scope ? { scopeRoot: resolvedBase } : {}),
         manifestPath: manifests[0],
       };
     }
     if (stdins!.length !== 1) return undefined;
     return {
       cacheDir,
-      ...(scope ? { scope } : {}),
+      ...(scope ? { scopeRoot: resolvedBase } : {}),
       stdin: true,
     };
   } catch {
@@ -288,26 +288,44 @@ async function readManifestFile(filePath: string): Promise<string> {
 async function ensureSafeCacheDir(
   cacheDir: string,
   createIfMissing: boolean,
+  scopeRoot?: string,
 ): Promise<boolean> {
-  if (!path.isAbsolute(cacheDir) || cacheDir.includes('\0')) {
+  if (
+    !path.isAbsolute(cacheDir) ||
+    cacheDir.includes('\0') ||
+    (scopeRoot !== undefined &&
+      (!path.isAbsolute(scopeRoot) || scopeRoot.includes('\0')))
+  ) {
     throw new Error('Cache directory must be an absolute path.');
   }
-  try {
-    const stat = await fs.lstat(cacheDir);
-    if (!stat.isDirectory()) {
-      throw new Error('Cache directory must be a non-symlink directory.');
+  const dirs =
+    scopeRoot !== undefined
+      ? [scopeRoot, path.dirname(cacheDir), cacheDir]
+      : [cacheDir];
+  for (let i = 0; i < dirs.length; i += 1) {
+    const dir = dirs[i]!;
+    try {
+      const stat = await fs.lstat(dir);
+      if (!stat.isDirectory()) {
+        throw new Error('Cache directory must be a non-symlink directory.');
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      if (!createIfMissing) return false;
+      try {
+        await fs.mkdir(dir, { recursive: i === 0, mode: 0o700 });
+      } catch (mkdirError) {
+        if ((mkdirError as NodeJS.ErrnoException).code !== 'EEXIST') {
+          throw mkdirError;
+        }
+      }
+      const stat = await fs.lstat(dir);
+      if (!stat.isDirectory()) {
+        throw new Error('Cache directory must be a non-symlink directory.');
+      }
     }
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    if (!createIfMissing) return false;
-    await fs.mkdir(cacheDir, { recursive: true, mode: 0o700 });
-    const stat = await fs.lstat(cacheDir);
-    if (!stat.isDirectory()) {
-      throw new Error('Cache directory must be a non-symlink directory.');
-    }
-    return true;
   }
+  return true;
 }
 
 async function openArchiveReadStream(archivePath: string): Promise<Readable> {
@@ -344,13 +362,28 @@ function formatError(error: unknown): string {
 export async function seedManagedExtensionCache(
   cacheDir: string,
   entries: readonly SeedExtensionCachePackageEntry[],
+  options?: { readonly scopeRoot?: string },
 ): Promise<SeedExtensionCacheSummary> {
   if (!path.isAbsolute(cacheDir) || cacheDir.includes('\0')) {
     throw new Error('Cache directory must be an absolute path.');
   }
   const resolvedCacheDir = path.resolve(cacheDir);
+  let resolvedScopeRoot: string | undefined;
+  if (options?.scopeRoot !== undefined) {
+    if (
+      !path.isAbsolute(options.scopeRoot) ||
+      options.scopeRoot.includes('\0')
+    ) {
+      throw new Error('Cache directory must be an absolute path.');
+    }
+    resolvedScopeRoot = path.resolve(options.scopeRoot);
+  }
   const hasUploads = entries.some((entry) => entry.archivePath !== undefined);
-  const dirExists = await ensureSafeCacheDir(resolvedCacheDir, hasUploads);
+  const dirExists = await ensureSafeCacheDir(
+    resolvedCacheDir,
+    hasUploads,
+    resolvedScopeRoot,
+  );
 
   const seeded: string[] = [];
   const reused: string[] = [];
@@ -448,7 +481,11 @@ export async function runSeedExtensionCacheCli(
   }
 
   try {
-    const summary = await seedManagedExtensionCache(parsed.cacheDir!, entries);
+    const summary = await seedManagedExtensionCache(
+      parsed.cacheDir!,
+      entries,
+      parsed.scopeRoot ? { scopeRoot: parsed.scopeRoot } : undefined,
+    );
     stdout.write(`${JSON.stringify(summary)}\n`);
     if (summary.failed.length > 0) {
       setExitCode(1);

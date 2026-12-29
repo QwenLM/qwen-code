@@ -65,7 +65,7 @@ qwen managed-runtime-worker seed-extension-cache \
 
 ### 输出与退出码
 
-stdout 输出单行 JSON 对象：
+执行预填充时，stdout 输出单行 JSON 对象：
 
 ```json
 {
@@ -78,12 +78,12 @@ stdout 输出单行 JSON 对象：
 ```
 
 - `0`：所有包均处于 `seeded` 或 `reused`，`missing` 与 `failed` 均为空。
-- `1`：参数非法、清单非法、缓存目录不安全，或 `failed` 非空（`failed` 优先级高于 `missing`）。
+- `1`：若 `failed` 非空（`failed` 优先级高于 `missing`），JSON 摘要仍输出至 stdout；若因参数非法、清单非法或缓存目录不安全失败，则诊断信息仅输出至 stderr 且 stdout 为空。
 - `2`（`SEED_EXTENSION_CACHE_EXIT_MISSING`）：`failed` 为空且至少有一个仅含摘要的条目位于 `missing`。
 
 ## 缓存布局与 Worker 路径派生
 
-`setupManagedExtensionContext` 与 `seed-extension-cache` 共享 `packages/serve/src/managed-extension-cache.ts` 中的 `resolveManagedExtensionConfigurationDirectory` 与 `resolveManagedExtensionPackagesCacheDir`：
+`setupManagedExtensionContext`、`ManagedExtensionRuntime` 与 `seed-extension-cache` 共享 `packages/serve/src/managed-extension-cache.ts` 中的 `resolveManagedExtensionConfigurationDirectory` 与 `resolveManagedExtensionPackagesDirectory`（由 `resolveManagedExtensionPackagesCacheDir` 组合）：
 
 ```text
 <cacheRoot>/<sha256(tenantId + "\0" + workspaceId + "\0" + workspaceGeneration)>/packages/
@@ -97,7 +97,7 @@ stdout 输出单行 JSON 对象：
 ## 并发与安全加固
 
 - **禁止跟随符号链接读取**：清单文件、源归档以及缓存归档校验均通过 `openNoFollowRegularFileForRead` 打开，跨平台拒绝符号链接、FIFO、目录及无法验证身份的文件（包括不支持 `O_NOFOLLOW` 的环境）。
-- **缓存目录安全校验**：`ensureSafeCacheDir` 要求绝对路径且不含 NUL 字节，并在写入前通过 `lstat` 确认目标为非符号链接目录。
+- **缓存目录安全校验**：`ensureSafeCacheDir` 要求绝对路径且不含 NUL 字节，并在写入前通过 `lstat` 确认目标目录（在绑定身份模式下包括从 `--cache-dir` 到 `<sha256>` 与 `packages` 的每一级目录）均为非符号链接目录。
 - **并发归档发布**：`ManagedExtensionCache.publishArchive` 优先通过 `fs.link(temporary, target)` 发布暂存文件并随即删除临时硬链接，避免在并发校验进行期间替换已有有效归档的 inode。在拒绝硬链接的文件系统（`EPERM`/`EXDEV`/`ENOTSUP`/`ENOSYS`）上，替换前仍会先校验已有目标。损坏或非普通文件条目通过单次原子 `fs.rename(temporary, target)` 替换（仅在目标为目录导致 `rename` 拒绝时走递归清理隔离路径），且 `statArchive` 遇到 `ENOENT` 时返回 `null`。
 - **资源清理**：有界流读取在超限时立即调用 `stream.destroy()`，归档上传流始终在 `finally` 中销毁。
 - **跳过完整启动**：`worker-roles.ts` 以 `skipsStartup: true` 注册 `managed-runtime-worker seed-extension-cache`，避免启动守护进程或加载完整 CLI 运行时。

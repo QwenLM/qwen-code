@@ -12,9 +12,9 @@ import { PassThrough, Readable } from 'node:stream';
 import * as tar from 'tar';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  MANAGED_EXTENSION_ARCHIVE_MAX_BYTES,
   ManagedExtensionCache,
   resolveManagedExtensionConfigurationDirectory,
-  resolveManagedExtensionPackagesCacheDir,
 } from './managed-extension-cache.js';
 import {
   MAX_SEED_MANIFEST_BYTES,
@@ -126,6 +126,14 @@ describe('parseSeedExtensionCacheArgs', () => {
       workspaceId: 'ws-1',
       workspaceGeneration: 'gen-1',
     };
+    const expectedScopeHash = createHash('sha256')
+      .update('tenant-1\0ws-1\0gen-1')
+      .digest('hex');
+    const expectedScopedDir = path.join(
+      path.resolve('/var/cache/root'),
+      expectedScopeHash,
+      'packages',
+    );
     expect(
       parseSeedExtensionCacheArgs([
         '--cache-dir',
@@ -139,12 +147,27 @@ describe('parseSeedExtensionCacheArgs', () => {
         '--stdin',
       ]),
     ).toEqual({
-      cacheDir: resolveManagedExtensionPackagesCacheDir(
-        path.resolve('/var/cache/root'),
-        scope,
-      ),
-      scope,
+      cacheDir: expectedScopedDir,
+      scopeRoot: path.resolve('/var/cache/root'),
       stdin: true,
+    });
+    expect(
+      parseSeedExtensionCacheArgs([
+        '--cache-dir',
+        '/var/cache/../cache/root/',
+        '--tenant-id',
+        scope.tenantId,
+        '--workspace-id',
+        scope.workspaceId,
+        '--workspace-generation',
+        scope.workspaceGeneration,
+        '--manifest',
+        '/tmp/seed.json',
+      ]),
+    ).toEqual({
+      cacheDir: expectedScopedDir,
+      scopeRoot: path.resolve('/var/cache/root'),
+      manifestPath: '/tmp/seed.json',
     });
   });
 
@@ -155,6 +178,8 @@ describe('parseSeedExtensionCacheArgs', () => {
     [['--cache-dir', '/var/cache/ext']],
     [['--cache-dir', 'relative/path', '--stdin']],
     [['--cache-dir', '/var/cache/\0ext', '--stdin']],
+    [['--cache-dir', '/var/cache/ext', '--manifest', '']],
+    [['--cache-dir', '/var/cache/ext', '--manifest', '/tmp/a\0b']],
     [['--cache-dir', '/var/cache/ext', '--manifest', '/tmp/a', '--stdin']],
     [['--cache-dir', '/var/cache/a', '--cache-dir', '/var/cache/b', '--stdin']],
     [
@@ -183,6 +208,34 @@ describe('parseSeedExtensionCacheArgs', () => {
         't1',
         '--workspace-id',
         'ws1',
+        '--stdin',
+      ],
+    ],
+    [
+      [
+        '--cache-dir',
+        '/var/cache/ext',
+        '--tenant-id',
+        't1',
+        '--tenant-id',
+        't2',
+        '--workspace-id',
+        'ws1',
+        '--workspace-generation',
+        'g1',
+        '--stdin',
+      ],
+    ],
+    [
+      [
+        '--cache-dir',
+        '/var/cache/ext',
+        '--tenant-id',
+        't1\0x',
+        '--workspace-id',
+        'ws1',
+        '--workspace-generation',
+        'g1',
         '--stdin',
       ],
     ],
@@ -256,16 +309,54 @@ describe('parseSeedExtensionCacheManifest', () => {
       ),
     ).toThrow('absolute path');
     expect(() => parseSeedExtensionCacheManifest('[]')).toThrow('JSON object');
+    expect(() => parseSeedExtensionCacheManifest('null')).toThrow(
+      'JSON object',
+    );
+    expect(() => parseSeedExtensionCacheManifest('{}')).toThrow(
+      'only a "packages"',
+    );
     expect(() => parseSeedExtensionCacheManifest('{"packages":{}}')).toThrow(
       'array',
     );
     expect(() =>
       parseSeedExtensionCacheManifest('{"packages":[null]}'),
     ).toThrow('object');
+    expect(() => parseSeedExtensionCacheManifest('{"packages":[[]]}')).toThrow(
+      'object',
+    );
+    expect(() =>
+      parseSeedExtensionCacheManifest(
+        JSON.stringify({ packages: [{ digest: 123 }] }),
+      ),
+    ).toThrow('Invalid package digest');
+    expect(() =>
+      parseSeedExtensionCacheManifest(
+        JSON.stringify({ packages: [{ digest: [validDigest] }] }),
+      ),
+    ).toThrow('Invalid package digest');
+    expect(() =>
+      parseSeedExtensionCacheManifest(
+        JSON.stringify({ packages: [{ digest: 'A'.repeat(64) }] }),
+      ),
+    ).toThrow('Invalid package digest');
     expect(() =>
       parseSeedExtensionCacheManifest(
         JSON.stringify({
           packages: [{ digest: validDigest, archivePath: '' }],
+        }),
+      ),
+    ).toThrow('absolute path');
+    expect(() =>
+      parseSeedExtensionCacheManifest(
+        JSON.stringify({
+          packages: [{ digest: validDigest, archivePath: '/tmp/a\0b.tar.gz' }],
+        }),
+      ),
+    ).toThrow('absolute path');
+    expect(() =>
+      parseSeedExtensionCacheManifest(
+        JSON.stringify({
+          packages: [{ digest: validDigest, archivePath: 123 }],
         }),
       ),
     ).toThrow('absolute path');
@@ -423,6 +514,14 @@ describe('seedManagedExtensionCache & CLI', () => {
       workspaceGeneration: 'gen-42',
     };
 
+    const expectedScopeHash = createHash('sha256')
+      .update('tenant-alpha\0workspace-beta\0gen-42')
+      .digest('hex');
+    const expectedConfigDir = path.join(cacheRoot, expectedScopeHash);
+    expect(
+      resolveManagedExtensionConfigurationDirectory(cacheRoot, scope),
+    ).toBe(expectedConfigDir);
+
     const seeded = await runCli(
       [
         '--cache-dir',
@@ -441,17 +540,14 @@ describe('seedManagedExtensionCache & CLI', () => {
     );
     expect(seeded.exitCode).toBe(0);
     expect(JSON.parse(seeded.stdout)).toMatchObject({
-      cacheDir: resolveManagedExtensionPackagesCacheDir(cacheRoot, scope),
+      cacheDir: path.join(expectedConfigDir, 'packages'),
       seeded: [pkg.digest],
       failed: [],
     });
 
     const runtime = new ManagedExtensionRuntime({
       executionMode: 'developer-process-group',
-      directory: resolveManagedExtensionConfigurationDirectory(
-        cacheRoot,
-        scope,
-      ),
+      directory: expectedConfigDir,
       admitted: async () => true,
       idle: () => true,
       compile: async () => {
@@ -594,7 +690,47 @@ describe('seedManagedExtensionCache & CLI', () => {
       unverifiableSpy.mockRestore();
     }
 
-    // Symlink cacheDir is refused fail-closed.
+    // Oversized archive (> MANAGED_EXTENSION_ARCHIVE_MAX_BYTES) fails early via stat before upload.
+    const oversizeArchive = path.join(temporary, 'oversize-archive.tar.gz');
+    await fs.writeFile(oversizeArchive, '');
+    await fs.truncate(oversizeArchive, MANAGED_EXTENSION_ARCHIVE_MAX_BYTES + 1);
+    const uploadSpy = vi.spyOn(ManagedExtensionCache.prototype, 'upload');
+    try {
+      const oversizeArchiveRes = await seedManagedExtensionCache(cacheDir, [
+        { digest: '4'.repeat(64), archivePath: oversizeArchive },
+      ]);
+      expect(oversizeArchiveRes.failed).toHaveLength(1);
+      expect(oversizeArchiveRes.failed[0]!.error).toContain('size limit');
+      expect(uploadSpy).not.toHaveBeenCalled();
+      expect(await fs.readdir(cacheDir)).toEqual([]);
+    } finally {
+      uploadSpy.mockRestore();
+    }
+
+    // Missing and directory --manifest paths report distinct fail-closed errors without spies.
+    const missingManifestRun = await runCli([
+      '--cache-dir',
+      cacheDir,
+      '--manifest',
+      path.join(temporary, 'missing-manifest.json'),
+    ]);
+    expect(missingManifestRun.exitCode).toBe(1);
+    expect(missingManifestRun.stdout).toBe('');
+    expect(missingManifestRun.stderr).toContain('Seed manifest file not found');
+
+    const dirManifest = path.join(temporary, 'dir-manifest.json');
+    await fs.mkdir(dirManifest);
+    const dirManifestRun = await runCli([
+      '--cache-dir',
+      cacheDir,
+      '--manifest',
+      dirManifest,
+    ]);
+    expect(dirManifestRun.exitCode).toBe(1);
+    expect(dirManifestRun.stdout).toBe('');
+    expect(dirManifestRun.stderr).toContain('non-symlink');
+
+    // Symlink cacheDir is refused fail-closed in both direct and binding-scope modes.
     const realTarget = path.join(temporary, 'real-target');
     await fs.mkdir(realTarget);
     const symlinkCacheDir = path.join(temporary, 'symlink-cache');
@@ -607,6 +743,52 @@ describe('seedManagedExtensionCache & CLI', () => {
     );
     expect(symlinkRun.exitCode).toBe(1);
     expect(symlinkRun.stderr).toContain('non-symlink');
+    expect(await fs.readdir(realTarget)).toEqual([]);
+
+    const scopedSymlinkRun = await runCli(
+      [
+        '--cache-dir',
+        symlinkCacheDir,
+        '--tenant-id',
+        't1',
+        '--workspace-id',
+        'ws1',
+        '--workspace-generation',
+        'g1',
+        '--stdin',
+      ],
+      JSON.stringify({
+        packages: [{ digest: good.digest, archivePath: good.archivePath }],
+      }),
+    );
+    expect(scopedSymlinkRun.exitCode).toBe(1);
+    expect(scopedSymlinkRun.stderr).toContain('non-symlink');
+    expect(await fs.readdir(realTarget)).toEqual([]);
+
+    // Intermediate symlink at <cacheRoot>/<scopeHash> is also refused fail-closed.
+    const realScopeRoot = path.join(temporary, 'real-scope-root');
+    await fs.mkdir(realScopeRoot);
+    const scopeHash = createHash('sha256').update('t1\0ws1\0g1').digest('hex');
+    await fs.symlink(realTarget, path.join(realScopeRoot, scopeHash));
+    const intermediateSymlinkRun = await runCli(
+      [
+        '--cache-dir',
+        realScopeRoot,
+        '--tenant-id',
+        't1',
+        '--workspace-id',
+        'ws1',
+        '--workspace-generation',
+        'g1',
+        '--stdin',
+      ],
+      JSON.stringify({
+        packages: [{ digest: good.digest, archivePath: good.archivePath }],
+      }),
+    );
+    expect(intermediateSymlinkRun.exitCode).toBe(1);
+    expect(intermediateSymlinkRun.stderr).toContain('non-symlink');
+    expect(await fs.readdir(realTarget)).toEqual([]);
 
     // Symlinked --manifest path is refused fail-closed.
     const realManifest = path.join(temporary, 'real-manifest.json');

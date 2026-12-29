@@ -65,7 +65,7 @@ qwen managed-runtime-worker seed-extension-cache \
 
 ### Output and Exit Codes
 
-Stdout receives a single JSON object:
+When seeding runs, stdout receives a single JSON object:
 
 ```json
 {
@@ -78,12 +78,12 @@ Stdout receives a single JSON object:
 ```
 
 - `0`: All packages were `seeded` or `reused`, with empty `missing` and `failed`.
-- `1`: Argument error, manifest error, unsafe cache directory, or any entry in `failed` (`failed` takes precedence over `missing`).
+- `1`: Either any entry is in `failed` (`failed` takes precedence over `missing`; JSON summary is written to stdout), or an argument error, manifest error, or unsafe cache directory occurred (diagnostic text is written to stderr and stdout is empty).
 - `2` (`SEED_EXTENSION_CACHE_EXIT_MISSING`): `failed` is empty and one or more digest-only entries are in `missing`.
 
 ## Cache Layout and Worker Derivation
 
-`setupManagedExtensionContext` and `seed-extension-cache` share `resolveManagedExtensionConfigurationDirectory` and `resolveManagedExtensionPackagesCacheDir` in `packages/serve/src/managed-extension-cache.ts`:
+`setupManagedExtensionContext`, `ManagedExtensionRuntime`, and `seed-extension-cache` share `resolveManagedExtensionConfigurationDirectory` and `resolveManagedExtensionPackagesDirectory` (wrapped by `resolveManagedExtensionPackagesCacheDir`) in `packages/serve/src/managed-extension-cache.ts`:
 
 ```text
 <cacheRoot>/<sha256(tenantId + "\0" + workspaceId + "\0" + workspaceGeneration)>/packages/
@@ -97,7 +97,7 @@ Sharing this derivation ensures post-claim seeding writes directly into the exac
 ## Concurrency and Security Hardening
 
 - **No-follow file reads**: Manifest files, source archives, and cached archive verification use `openNoFollowRegularFileForRead`, refusing symlinks, FIFOs, directories, and unverifiable file identities across platforms (including environments where `O_NOFOLLOW` is unavailable).
-- **Safe cache directory**: `ensureSafeCacheDir` requires an absolute path without NUL bytes and verifies via `lstat` that the target is a non-symlink directory before writing.
+- **Safe cache directory**: `ensureSafeCacheDir` requires an absolute path without NUL bytes and verifies via `lstat` that the target—and, in binding-scope mode, every segment from `--cache-dir` through `<sha256>` and `packages`—is a non-symlink directory before writing.
 - **Concurrent archive publication**: `ManagedExtensionCache.publishArchive` publishes staging files via `fs.link(temporary, target)` followed by removing the temporary link so already-valid archive inodes are never replaced underneath concurrent verifiers. On filesystems that reject hard links (`EPERM`/`EXDEV`/`ENOTSUP`/`ENOSYS`), existing targets are validated before replacement. Corrupt or non-regular entries are replaced atomically via `fs.rename(temporary, target)` (falling back to recursive quarantine cleanup only when replacing an occupying directory), and `statArchive` returns `null` on `ENOENT`.
 - **Resource cleanup**: Bounded manifest streams call `stream.destroy()` on overflow, and archive upload streams are always destroyed in a `finally` block.
 - **Startup bypass**: `worker-roles.ts` registers `managed-runtime-worker seed-extension-cache` with `skipsStartup: true` so the subcommand runs without starting daemon servers or loading full CLI runtime state.
