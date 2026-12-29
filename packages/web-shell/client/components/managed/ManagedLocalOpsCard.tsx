@@ -192,8 +192,7 @@ function ManagedLocalOpsCardBody({
   const [logsCopied, flashLogsCopied] = useCopiedFlash();
   const [diagnosticsCopied, flashDiagnosticsCopied] = useCopiedFlash();
 
-  const shouldAutoPoll =
-    standalone && !externalController && !paused && !unavailable;
+  const shouldAutoPoll = standalone && !externalController && !paused;
 
   useEffect(() => {
     if (!shouldAutoPoll) return undefined;

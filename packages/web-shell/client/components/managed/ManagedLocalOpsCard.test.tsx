@@ -472,11 +472,15 @@ describe('ManagedLocalOpsCard', () => {
     ).toBeNull();
   });
 
-  it('keeps standalone runner controls when the ops status route returns 404', async () => {
+  it('keeps polling for standalone runners when the ops status route returns 404', async () => {
+    vi.useFakeTimers();
+    let available = false;
     const request = vi.fn(async (path: string) => {
       if (path === '/v1/personal-workers/nodes') {
         return Response.json({
-          nodes: [{ nodeId: 'ci-host', fleet: { enabled: true } }],
+          nodes: available
+            ? [{ nodeId: 'ci-host', fleet: { enabled: true } }]
+            : [],
         });
       }
       return new Response(null, { status: 404 });
@@ -488,9 +492,16 @@ describe('ManagedLocalOpsCard', () => {
         </I18nProvider>,
       );
     });
-    expect(request.mock.calls.map(([path]) => path)).toContain(
-      '/managed/local/ops/status',
-    );
+    expect(container.textContent).not.toContain('ci-host');
+    available = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(
+      request.mock.calls.filter(
+        ([path]) => path === '/managed/local/ops/status',
+      ),
+    ).toHaveLength(1);
     expect(
       container.querySelector('[data-managed-local-ops="true"]'),
     ).toBeNull();
