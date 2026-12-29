@@ -426,6 +426,43 @@ it('clears branch drafts when a failed refresh is followed by a new target bindi
   ).toBe('');
 });
 
+it('keeps revoked confirmation mounted with Confirm disabled and never reopens it after restore', async () => {
+  await render(locator, ['refs', 'createBranch']);
+  await fill('New branch', 'draft-branch');
+  await click('Create branch');
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull(),
+  );
+  expect(button('Confirm').disabled).toBe(false);
+
+  await render(locator, ['refs']);
+  await vi.waitFor(() => {
+    const dialog = document.querySelector('[role="alertdialog"]');
+    expect(dialog).not.toBeNull();
+    expect(button('Confirm').disabled).toBe(true);
+  });
+  expect(call.mock.calls.some(([r]) => r.operation === 'createBranch')).toBe(
+    false,
+  );
+
+  await click('Cancel');
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull(),
+  );
+  await vi.waitFor(() =>
+    expect(document.activeElement?.textContent).toBe('Refresh'),
+  );
+
+  await render(locator, ['refs', 'createBranch']);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 80));
+  });
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(call.mock.calls.some(([r]) => r.operation === 'createBranch')).toBe(
+    false,
+  );
+});
+
 it('shows URL format help when typed URL is outside GitHub HTTPS grammar', async () => {
   await render();
   await fill('GitHub URL', 'http://example.test/not-https');

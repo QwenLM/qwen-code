@@ -11,7 +11,6 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
   AlertDialog,
-  AlertDialogTrigger,
   AlertDialogContent,
   AlertDialogTitle,
   AlertDialogDescription,
@@ -94,6 +93,47 @@ function isValidRemoteUrl(url: string) {
   );
 }
 
+export function isValidRefsSnapshot(data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false;
+  const s = data as Partial<Snapshot>;
+  if (
+    s.v !== 1 ||
+    typeof s.target !== 'string' ||
+    !s.target ||
+    typeof s.refsVersion !== 'string' ||
+    !s.refsVersion ||
+    typeof s.head !== 'string' ||
+    !s.head ||
+    !Array.isArray(s.branches) ||
+    !Array.isArray(s.remotes)
+  )
+    return false;
+  if (
+    new Set(s.branches.map((b) => b?.name)).size !== s.branches.length ||
+    new Set(s.remotes.map((r) => r?.name)).size !== s.remotes.length
+  )
+    return false;
+  return (
+    s.branches.every(
+      (b) =>
+        !!b &&
+        typeof b.name === 'string' &&
+        typeof b.oid === 'string' &&
+        typeof b.current === 'boolean' &&
+        typeof b.occupied === 'boolean' &&
+        (b.upstream === undefined || typeof b.upstream === 'string') &&
+        (b.ahead === undefined || typeof b.ahead === 'number') &&
+        (b.behind === undefined || typeof b.behind === 'number'),
+    ) &&
+    s.remotes.every(
+      (r) =>
+        !!r &&
+        typeof r.name === 'string' &&
+        (r.url === undefined || typeof r.url === 'string'),
+    )
+  );
+}
+
 function Panel({
   locator,
   call,
@@ -107,7 +147,12 @@ function Panel({
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [busy, setBusy] = useState(true);
   const [failed, setFailed] = useState(false);
-  const [openKey, setOpenKey] = useState<string>();
+  const [openConfirm, setOpenConfirm] = useState<{
+    label: string;
+    change: Change;
+    disabled: boolean;
+  }>();
+  const triggerButton = useRef<HTMLButtonElement | null>(null);
   const currentOperations = useRef(gitOperations);
   currentOperations.current = gitOperations;
   const [branch, setBranch] = useState('');
@@ -177,37 +222,7 @@ function Panel({
         { ...locator, operation: 'refs' },
         signal,
       );
-      if (
-        reply.operation !== 'refs' ||
-        reply.data.v !== 1 ||
-        !reply.data.target ||
-        typeof reply.data.target !== 'string' ||
-        !reply.data.refsVersion ||
-        typeof reply.data.refsVersion !== 'string' ||
-        !reply.data.head ||
-        typeof reply.data.head !== 'string' ||
-        !Array.isArray(reply.data.branches) ||
-        !Array.isArray(reply.data.remotes) ||
-        new Set(reply.data.branches.map((b) => b.name)).size !==
-          reply.data.branches.length ||
-        new Set(reply.data.remotes.map((r) => r.name)).size !==
-          reply.data.remotes.length ||
-        reply.data.branches.some(
-          (b) =>
-            typeof b.name !== 'string' ||
-            typeof b.oid !== 'string' ||
-            typeof b.current !== 'boolean' ||
-            typeof b.occupied !== 'boolean' ||
-            (b.upstream !== undefined && typeof b.upstream !== 'string') ||
-            (b.ahead !== undefined && typeof b.ahead !== 'number') ||
-            (b.behind !== undefined && typeof b.behind !== 'number'),
-        ) ||
-        reply.data.remotes.some(
-          (r) =>
-            typeof r.name !== 'string' ||
-            (r.url !== undefined && typeof r.url !== 'string'),
-        )
-      )
+      if (reply.operation !== 'refs' || !isValidRefsSnapshot(reply.data))
         throw new Error();
       if (signal.aborted) return;
       setRetry(undefined);
@@ -229,7 +244,7 @@ function Panel({
           (error.status === 400 || error.status === 409)
         )
           setRetry(undefined);
-        setOpenKey(undefined);
+        setOpenConfirm(undefined);
         setSnapshot(undefined);
       }
     } finally {
@@ -244,7 +259,7 @@ function Panel({
   initialLoad.current = load;
   const refsGranted = gitOperations.includes('refs');
   useEffect(() => {
-    if (unavailable || !refsGranted) setOpenKey(undefined);
+    if (unavailable || !refsGranted) setOpenConfirm(undefined);
   }, [unavailable, refsGranted]);
   useEffect(() => {
     void initialLoad.current();
@@ -275,245 +290,277 @@ function Panel({
 
   const writable = snapshot?.branches.some((b) => b.current);
   const existing = snapshot?.remotes.some((r) => r.name === name);
-  function confirmChange(label: string, change: Change, disabled = false) {
-    const key = JSON.stringify(change);
-    const permitted = gitOperations.includes(change.operation);
-    if (!permitted && openKey !== key) return null;
-    disabled ||=
-      !permitted ||
+  function confirmChange(label: string, change: Change, baseDisabled = false) {
+    if (!gitOperations.includes(change.operation)) return null;
+    const disabled =
+      baseDisabled ||
       (change.operation === 'createBranch' ||
       change.operation === 'switchBranch'
         ? !validBranch(change.name)
         : !isValidRemoteName(change.name));
     return (
-      <AlertDialog
-        open={openKey === key}
-        onOpenChange={(next) => {
-          if (next) {
-            if (permitted) setOpenKey(key);
-          } else setOpenKey(undefined);
+      <Button
+        type="button"
+        variant="outline"
+        disabled={disabled}
+        aria-label={
+          change.operation === 'switchBranch'
+            ? `${t('managed.gitRefs.switchTo')} ${sanitizeControlChars(change.name)}`
+            : change.operation === 'removeRemote'
+              ? `${label} ${sanitizeControlChars(change.name)}`
+              : undefined
+        }
+        onClick={(event) => {
+          if (!gitOperations.includes(change.operation)) return;
+          triggerButton.current = event.currentTarget;
+          confirmed.current = false;
+          setOpenConfirm({ label, change, disabled });
         }}
       >
-        {permitted && (
-          <AlertDialogTrigger asChild>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={disabled}
-              aria-label={
-                change.operation === 'switchBranch'
-                  ? `${t('managed.gitRefs.switchTo')} ${sanitizeControlChars(change.name)}`
-                  : change.operation === 'removeRemote'
-                    ? `${label} ${sanitizeControlChars(change.name)}`
-                    : undefined
-              }
-            >
-              {label}
-            </Button>
-          </AlertDialogTrigger>
-        )}
-        <AlertDialogContent
-          className="z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+2)]"
-          overlayProps={{
-            className:
-              'z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+1)]',
-          }}
-          onCloseAutoFocus={(event) => {
-            if (!currentOperations.current.includes(change.operation)) {
-              event.preventDefault();
-              focusRefreshIfUnclaimed();
-            }
-            if (confirmed.current) {
-              confirmed.current = false;
-              if (currentOperations.current.includes(change.operation)) {
-                event.preventDefault();
-                focusRefreshIfUnclaimed();
-              }
-            }
-          }}
-        >
-          <AlertDialogTitle>
-            {label}
-            {language === 'zh-CN' || language === 'zh-TW' || language === 'ja'
-              ? '？'
-              : '?'}
-          </AlertDialogTitle>
-          <AlertDialogDescription className="break-all">
-            {sanitizeControlChars(change.name)}
-            {'url' in change && ` → ${sanitizeControlChars(change.url)}`}
-          </AlertDialogDescription>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('managed.gitCancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              disabled={disabled || busy}
-              onClick={() => {
-                confirmed.current = true;
-                void load(change);
-              }}
-            >
-              {t('managed.gitConfirm')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        {label}
+      </Button>
     );
   }
+  const openPermitted =
+    openConfirm !== undefined &&
+    gitOperations.includes(openConfirm.change.operation);
   if (!refsGranted) return null;
   return (
-    <section
-      aria-label={t('managed.gitRefs')}
-      aria-busy={busy}
-      className="grid min-w-0 gap-3 text-sm text-foreground"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-medium">{t('managed.gitRefs.branches')}</h3>
-        <Button
-          type="button"
-          variant="outline"
-          ref={refresh}
-          aria-disabled={busy}
-          onClick={() => void load()}
-        >
-          {t('common.refresh')}
-        </Button>
-      </div>
-      {busy && <p role="status">{t('managed.gitRefs.updating')}</p>}
-      {failed && <p role="alert">{t('managed.gitRefs.verifyFailed')}</p>}
-      {failed && retry && gitOperations.includes(retry.operation) && (
-        <Button
-          onClick={() => {
-            refresh.current?.focus();
-            void load(retry);
-          }}
-        >
-          {t('managed.gitRetry')}
-        </Button>
-      )}
-      {snapshot && !unavailable && (
-        <fieldset disabled={busy || !writable} className="grid min-w-0 gap-3">
-          {!writable && <p>{t('managed.gitRefs.noAttachedHead')}</p>}
-          {snapshot.branches.map((b) => (
-            <div
-              key={b.name}
-              className="flex flex-wrap items-center justify-between gap-2"
-            >
-              <div className="min-w-0 break-all">
-                <strong>{sanitizeControlChars(b.name)}</strong>{' '}
-                <span className="text-muted-foreground">
-                  {b.oid.slice(0, 8)}
-                </span>
-                <p className="tabular-nums text-muted-foreground">
-                  {b.upstream
-                    ? `${sanitizeControlChars(b.upstream)} · ${t('managed.gitRefs.ahead')} ${b.ahead ?? '—'} · ${t('managed.gitRefs.behind')} ${b.behind ?? '—'}`
-                    : t('managed.gitRefs.noUpstream')}
-                </p>
+    <>
+      <section
+        aria-label={t('managed.gitRefs')}
+        aria-busy={busy}
+        className="grid min-w-0 gap-3 text-sm text-foreground"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-medium">{t('managed.gitRefs.branches')}</h3>
+          <Button
+            type="button"
+            variant="outline"
+            ref={refresh}
+            aria-disabled={busy}
+            onClick={() => void load()}
+          >
+            {t('common.refresh')}
+          </Button>
+        </div>
+        {busy && <p role="status">{t('managed.gitRefs.updating')}</p>}
+        {failed && <p role="alert">{t('managed.gitRefs.verifyFailed')}</p>}
+        {failed && retry && gitOperations.includes(retry.operation) && (
+          <Button
+            onClick={() => {
+              refresh.current?.focus();
+              void load(retry);
+            }}
+          >
+            {t('managed.gitRetry')}
+          </Button>
+        )}
+        {snapshot && !unavailable && (
+          <fieldset disabled={busy || !writable} className="grid min-w-0 gap-3">
+            {!writable && <p>{t('managed.gitRefs.noAttachedHead')}</p>}
+            {snapshot.branches.map((b) => (
+              <div
+                key={b.name}
+                className="flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="min-w-0 break-all">
+                  <strong>{sanitizeControlChars(b.name)}</strong>{' '}
+                  <span className="text-muted-foreground">
+                    {b.oid.slice(0, 8)}
+                  </span>
+                  <p className="tabular-nums text-muted-foreground">
+                    {b.upstream
+                      ? `${sanitizeControlChars(b.upstream)} · ${t('managed.gitRefs.ahead')} ${b.ahead ?? '—'} · ${t('managed.gitRefs.behind')} ${b.behind ?? '—'}`
+                      : t('managed.gitRefs.noUpstream')}
+                  </p>
+                </div>
+                {b.current ? (
+                  t('managed.gitRefs.current')
+                ) : b.occupied ? (
+                  t('managed.gitRefs.inUse')
+                ) : (
+                  <div className="flex flex-col gap-1">
+                    {confirmChange(
+                      t('managed.gitRefs.switch'),
+                      { operation: 'switchBranch', name: b.name },
+                      switchDisabled || 'sessionId' in locator,
+                    )}
+                    {!validBranch(b.name) && (
+                      <p className="text-xs text-muted-foreground">
+                        {t('managed.gitRefs.nameUnsupported')}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
-              {b.current ? (
-                t('managed.gitRefs.current')
-              ) : b.occupied ? (
-                t('managed.gitRefs.inUse')
-              ) : (
+            ))}
+            {gitOperations.includes('createBranch') && (
+              <div className="flex flex-wrap gap-2">
+                <Input
+                  aria-label={t('managed.gitRefs.newBranchAria')}
+                  placeholder={t('managed.gitRefs.branchNamePlaceholder')}
+                  className="flex-auto basis-40"
+                  value={branch}
+                  onChange={(e) => setBranch(e.target.value)}
+                />
+                {confirmChange(t('managed.gitRefs.createBranch'), {
+                  operation: 'createBranch',
+                  name: branch,
+                })}
+                {branch && !validBranch(branch) && (
+                  <p className="w-full text-xs text-muted-foreground">
+                    {t('managed.gitRefs.nameUnsupported')}
+                  </p>
+                )}
+              </div>
+            )}
+            <h3 className="border-t pt-3 font-medium">
+              {t('managed.gitRefs.remotes')}
+            </h3>
+            {!snapshot.remotes.length && (
+              <p>{t('managed.gitRefs.noRemotes')}</p>
+            )}
+            {snapshot.remotes.map((r) => (
+              <div
+                key={r.name}
+                className="flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="min-w-0 break-all">
+                  <strong>{sanitizeControlChars(r.name)}</strong>
+                  <p className="text-muted-foreground">
+                    {r.url
+                      ? sanitizeControlChars(r.url)
+                      : t('managed.gitRefs.urlHidden')}
+                  </p>
+                </div>
                 <div className="flex flex-col gap-1">
-                  {confirmChange(
-                    t('managed.gitRefs.switch'),
-                    { operation: 'switchBranch', name: b.name },
-                    switchDisabled || 'sessionId' in locator,
-                  )}
-                  {!validBranch(b.name) && (
+                  {confirmChange(t('managed.gitRefs.removeRemote'), {
+                    operation: 'removeRemote',
+                    name: r.name,
+                  })}
+                  {!isValidRemoteName(r.name) && (
                     <p className="text-xs text-muted-foreground">
                       {t('managed.gitRefs.nameUnsupported')}
                     </p>
                   )}
                 </div>
-              )}
-            </div>
-          ))}
-          {gitOperations.includes('createBranch') && (
-            <div className="flex flex-wrap gap-2">
-              <Input
-                aria-label={t('managed.gitRefs.newBranchAria')}
-                placeholder={t('managed.gitRefs.branchNamePlaceholder')}
-                className="flex-auto basis-40"
-                value={branch}
-                onChange={(e) => setBranch(e.target.value)}
-              />
-              {confirmChange(t('managed.gitRefs.createBranch'), {
-                operation: 'createBranch',
-                name: branch,
-              })}
-              {branch && !validBranch(branch) && (
-                <p className="w-full text-xs text-muted-foreground">
-                  {t('managed.gitRefs.nameUnsupported')}
-                </p>
-              )}
-            </div>
-          )}
-          <h3 className="border-t pt-3 font-medium">
-            {t('managed.gitRefs.remotes')}
-          </h3>
-          {!snapshot.remotes.length && <p>{t('managed.gitRefs.noRemotes')}</p>}
-          {snapshot.remotes.map((r) => (
-            <div
-              key={r.name}
-              className="flex flex-wrap items-center justify-between gap-2"
-            >
-              <div className="min-w-0 break-all">
-                <strong>{sanitizeControlChars(r.name)}</strong>
-                <p className="text-muted-foreground">
-                  {r.url
-                    ? sanitizeControlChars(r.url)
-                    : t('managed.gitRefs.urlHidden')}
-                </p>
               </div>
-              <div className="flex flex-col gap-1">
-                {confirmChange(t('managed.gitRefs.removeRemote'), {
-                  operation: 'removeRemote',
-                  name: r.name,
-                })}
-                {!isValidRemoteName(r.name) && (
-                  <p className="text-xs text-muted-foreground">
+            ))}
+            {(gitOperations.includes('addRemote') ||
+              gitOperations.includes('setRemote')) && (
+              <>
+                <Input
+                  aria-label={t('managed.gitRefs.remoteName')}
+                  placeholder={t('managed.gitRefs.remoteNamePlaceholder')}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                />
+                <Input
+                  aria-label={t('managed.gitRefs.githubUrl')}
+                  placeholder="https://github.com/owner/repo"
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                />
+                {confirmChange(
+                  existing
+                    ? t('managed.gitRefs.updateRemote')
+                    : t('managed.gitRefs.addRemote'),
+                  {
+                    operation: existing ? 'setRemote' : 'addRemote',
+                    name,
+                    url,
+                  },
+                  !isValidRemoteUrl(url),
+                )}
+                {name && !isValidRemoteName(name) && (
+                  <p className="w-full text-xs text-muted-foreground">
                     {t('managed.gitRefs.nameUnsupported')}
                   </p>
                 )}
-              </div>
-            </div>
-          ))}
-          {(gitOperations.includes('addRemote') ||
-            gitOperations.includes('setRemote')) && (
-            <>
-              <Input
-                aria-label={t('managed.gitRefs.remoteName')}
-                placeholder={t('managed.gitRefs.remoteNamePlaceholder')}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-              <Input
-                aria-label={t('managed.gitRefs.githubUrl')}
-                placeholder="https://github.com/owner/repo"
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-              />
-              {confirmChange(
-                existing
-                  ? t('managed.gitRefs.updateRemote')
-                  : t('managed.gitRefs.addRemote'),
-                { operation: existing ? 'setRemote' : 'addRemote', name, url },
-                !isValidRemoteUrl(url),
-              )}
-              {name && !isValidRemoteName(name) && (
-                <p className="w-full text-xs text-muted-foreground">
-                  {t('managed.gitRefs.nameUnsupported')}
-                </p>
-              )}
-              {url && !isValidRemoteUrl(url) && (
-                <p className="w-full text-xs text-muted-foreground">
-                  {t('managed.gitRefs.urlHelp')}
-                </p>
-              )}
-            </>
-          )}
-        </fieldset>
+                {url && !isValidRemoteUrl(url) && (
+                  <p className="w-full text-xs text-muted-foreground">
+                    {t('managed.gitRefs.urlHelp')}
+                  </p>
+                )}
+              </>
+            )}
+          </fieldset>
+        )}
+      </section>
+      {openConfirm && (
+        <AlertDialog
+          open
+          onOpenChange={(next) => {
+            if (!next) setOpenConfirm(undefined);
+          }}
+        >
+          <AlertDialogContent
+            className="z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+2)]"
+            overlayProps={{
+              className:
+                'z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+1)]',
+            }}
+            onCloseAutoFocus={(event) => {
+              const wasConfirmed = confirmed.current;
+              confirmed.current = false;
+              const stillPermitted = currentOperations.current.includes(
+                openConfirm.change.operation,
+              );
+              const trig = triggerButton.current;
+              if (wasConfirmed || !stillPermitted) {
+                event.preventDefault();
+                focusRefreshIfUnclaimed();
+                return;
+              }
+              if (
+                trig &&
+                trig.isConnected &&
+                !trig.disabled &&
+                !trig.closest('[hidden]')
+              ) {
+                event.preventDefault();
+                trig.focus();
+              } else {
+                event.preventDefault();
+                focusRefreshIfUnclaimed();
+              }
+            }}
+          >
+            <AlertDialogTitle>
+              {openConfirm.label}
+              {language === 'zh-CN' || language === 'zh-TW' || language === 'ja'
+                ? '\uff1f'
+                : '?'}
+            </AlertDialogTitle>
+            <AlertDialogDescription className="break-all">
+              {sanitizeControlChars(openConfirm.change.name)}
+              {'url' in openConfirm.change &&
+                ` \u2192 ${sanitizeControlChars(openConfirm.change.url)}`}
+            </AlertDialogDescription>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t('managed.gitCancel')}</AlertDialogCancel>
+              <AlertDialogAction
+                disabled={!openPermitted || openConfirm.disabled || busy}
+                onClick={(event) => {
+                  if (
+                    !currentOperations.current.includes(
+                      openConfirm.change.operation,
+                    )
+                  ) {
+                    event.preventDefault();
+                    return;
+                  }
+                  confirmed.current = true;
+                  void load(openConfirm.change);
+                }}
+              >
+                {t('managed.gitConfirm')}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       )}
-    </section>
+    </>
   );
 }

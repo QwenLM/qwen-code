@@ -88,6 +88,37 @@ function validCommitMessage(message: string) {
   );
 }
 
+export function isValidPreviewSnapshot(data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false;
+  const p = data as Partial<Preview>;
+  return (
+    p.v === 1 &&
+    typeof p.target === 'string' &&
+    p.target.length > 0 &&
+    typeof p.previewId === 'string' &&
+    p.previewId.length > 0 &&
+    typeof p.head === 'string' &&
+    p.head.length > 0 &&
+    typeof p.stagedPatch === 'string' &&
+    Array.isArray(p.files) &&
+    p.files.every(
+      (file) =>
+        !!file &&
+        typeof file.path === 'string' &&
+        file.path.length > 0 &&
+        typeof file.version === 'string' &&
+        file.version.length > 0 &&
+        typeof file.staged === 'boolean' &&
+        typeof file.unstaged === 'boolean',
+    ) &&
+    (p.identity === undefined ||
+      (p.identity !== null &&
+        typeof p.identity === 'object' &&
+        typeof p.identity.name === 'string' &&
+        typeof p.identity.email === 'string'))
+  );
+}
+
 export function CommitChanges(props: Props) {
   return <Checkout key={JSON.stringify(props.locator)} {...props} />;
 }
@@ -158,30 +189,7 @@ function Checkout({
         signal,
       );
       if (signal.aborted) return;
-      if (
-        reply.operation !== 'preview' ||
-        reply.data.v !== 1 ||
-        !reply.data.target ||
-        typeof reply.data.target !== 'string' ||
-        !reply.data.previewId ||
-        typeof reply.data.previewId !== 'string' ||
-        typeof reply.data.head !== 'string' ||
-        !reply.data.head ||
-        typeof reply.data.stagedPatch !== 'string' ||
-        !Array.isArray(reply.data.files) ||
-        reply.data.files.some(
-          (file) =>
-            typeof file.path !== 'string' ||
-            !file.path ||
-            typeof file.version !== 'string' ||
-            !file.version ||
-            typeof file.staged !== 'boolean' ||
-            typeof file.unstaged !== 'boolean',
-        ) ||
-        (reply.data.identity !== undefined &&
-          (typeof reply.data.identity.name !== 'string' ||
-            typeof reply.data.identity.email !== 'string'))
-      )
+      if (reply.operation !== 'preview' || !isValidPreviewSnapshot(reply.data))
         throw new Error();
       setRetry(undefined);
       setPreview(reply.data);

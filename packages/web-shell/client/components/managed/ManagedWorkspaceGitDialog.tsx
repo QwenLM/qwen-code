@@ -21,8 +21,14 @@ import { sanitizeControlChars } from '../messages/toolFormatting';
 import { Button } from '../ui/button';
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog';
 import { SessionChanges } from './git/changes/SessionChanges';
-import { CommitChanges } from './git/index/CommitChanges';
-import { BranchesRemotes } from './git/refs/BranchesRemotes';
+import {
+  CommitChanges,
+  isValidPreviewSnapshot,
+} from './git/index/CommitChanges';
+import {
+  BranchesRemotes,
+  isValidRefsSnapshot,
+} from './git/refs/BranchesRemotes';
 import type { ManagedSessionWorktree } from './managed-agent-provider';
 import type {
   ControlRequest,
@@ -211,7 +217,12 @@ function Repository({
     [],
   );
   async function recheckScope(scope: 'index' | 'refs') {
-    if (rechecking || !client.previewWorkspaceGit) return;
+    if (
+      rechecking ||
+      !client.previewWorkspaceGit ||
+      !baseAllowed.includes(scope === 'index' ? 'preview' : 'refs')
+    )
+      return;
     recheckAbort.current?.abort();
     const controller = new AbortController();
     recheckAbort.current = controller;
@@ -228,16 +239,11 @@ function Repository({
               { ...target, operation: 'refs' },
               controller.signal,
             );
-      if (controller.signal.aborted || reply.data?.v !== 1) return;
       if (
-        scope === 'index'
-          ? reply.operation !== 'preview' ||
-            typeof reply.data.previewId !== 'string' ||
-            !Array.isArray(reply.data.files)
-          : reply.operation !== 'refs' ||
-            typeof reply.data.refsVersion !== 'string' ||
-            !Array.isArray(reply.data.branches) ||
-            !Array.isArray(reply.data.remotes)
+        controller.signal.aborted ||
+        (scope === 'index'
+          ? reply.operation !== 'preview' || !isValidPreviewSnapshot(reply.data)
+          : reply.operation !== 'refs' || !isValidRefsSnapshot(reply.data))
       )
         return;
       recovered = true;
@@ -488,7 +494,10 @@ function Repository({
               type="button"
               variant="outline"
               aria-label={`${t('managed.gitRecheck')}: ${t(scope === 'index' ? 'managed.gitIndex' : 'managed.gitRefs')}`}
-              disabled={rechecking !== null}
+              disabled={
+                rechecking !== null ||
+                !baseAllowed.includes(scope === 'index' ? 'preview' : 'refs')
+              }
               onClick={() => void recheckScope(scope)}
             >
               {t(

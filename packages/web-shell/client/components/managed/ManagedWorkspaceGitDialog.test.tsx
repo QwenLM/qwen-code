@@ -885,6 +885,7 @@ describe('Managed workspace Git', () => {
             head: 'b'.repeat(40),
             target: 't',
             previewId: 'p2',
+            stagedPatch: '',
             files: [],
           },
         });

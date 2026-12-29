@@ -311,4 +311,78 @@ describe('ManagedWorkspaceGitDialog session target remount boundaries', () => {
     );
     expect(byText('Re-check permission')).toBeUndefined();
   });
+
+  it('disables Re-check and sends no preview probe when preview grant is not currently allowed', async () => {
+    const { client, previewWorkspaceGit } = baseClient(async () => {
+      throw Object.assign(new Error('forbidden'), { status: 403 });
+    });
+    await render(client, worktree, ['preview', 'stage']);
+    await act(async () => tab()!.click());
+    await vi.waitFor(() =>
+      expect(
+        portal.querySelector(
+          'button[aria-label="Re-check permission: Stage and commit"]',
+        ),
+      ).not.toBeNull(),
+    );
+    const countPreview = () =>
+      previewWorkspaceGit.mock.calls.filter(
+        ([r]) => (r as { operation: string }).operation === 'preview',
+      ).length;
+    const before = countPreview();
+
+    await render(client, worktree, ['stage']);
+    const recheckButton = portal.querySelector<HTMLButtonElement>(
+      'button[aria-label="Re-check permission: Stage and commit"]',
+    )!;
+    expect(recheckButton).not.toBeNull();
+    expect(recheckButton.disabled).toBe(true);
+    await act(async () => recheckButton.click());
+    expect(countPreview()).toBe(before);
+  });
+
+  it('keeps scope hidden on Re-check when probe returns incomplete snapshot fields', async () => {
+    const { client, mutateWorkspaceGit, previewWorkspaceGit } = baseClient();
+    await render(client, worktree, ['preview', 'stage']);
+    await act(async () => tab()!.click());
+    await vi.waitFor(() =>
+      expect(
+        portal.querySelector('button[aria-label="Stage a.txt"]'),
+      ).not.toBeNull(),
+    );
+    mutateWorkspaceGit.mockRejectedValueOnce(
+      Object.assign(new Error('forbidden'), { status: 403 }),
+    );
+    await act(async () =>
+      (
+        portal.querySelector(
+          'button[aria-label="Stage a.txt"]',
+        ) as HTMLButtonElement
+      ).click(),
+    );
+    const recheckSelector =
+      'button[aria-label="Re-check permission: Stage and commit"]';
+    await vi.waitFor(() =>
+      expect(portal.querySelector(recheckSelector)).not.toBeNull(),
+    );
+    expect(buttons().some((b) => b.textContent === 'Retry request')).toBe(true);
+
+    previewWorkspaceGit.mockImplementationOnce(
+      async () =>
+        ({
+          operation: 'preview',
+          data: { v: 1, previewId: '', files: [] },
+        }) as never,
+    );
+    await act(async () =>
+      portal.querySelector<HTMLButtonElement>(recheckSelector)!.click(),
+    );
+    await vi.waitFor(() =>
+      expect(
+        portal.querySelector<HTMLButtonElement>(recheckSelector)?.disabled,
+      ).toBe(false),
+    );
+    expect(tab()).toBeUndefined();
+    expect(portal.querySelector(recheckSelector)).not.toBeNull();
+  });
 });
