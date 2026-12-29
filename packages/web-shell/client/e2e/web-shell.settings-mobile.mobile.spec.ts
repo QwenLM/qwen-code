@@ -337,7 +337,7 @@ test('mobile settings deep-link, category reorg, scroll-into-view, and Daemon cr
   await expect(daemonBtn).toHaveAttribute('aria-current', 'page');
 });
 
-test('mobile OutputLanguageCombobox portals outside scroll container and commits tapped option @smoke', async ({
+test('mobile OutputLanguageCombobox portals outside scroll container and commits tapped option', async ({
   page,
 }, testInfo) => {
   const daemon = await installSettingsScenario(page, testInfo);

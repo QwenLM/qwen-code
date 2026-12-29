@@ -34,7 +34,8 @@ export interface FollowupSuggestionsProps {
   readonly disabled?: boolean;
   readonly showSendControls?: boolean;
   readonly onDismiss?: () => void;
-  readonly groupSource?: readonly string[];
+  readonly onDismissItem?: (text: string) => void;
+  readonly groupSource?: string | readonly string[];
   readonly primaryHidden?: boolean;
   readonly onSelect: (label: string, edited?: string) => boolean | void;
 }
@@ -47,6 +48,7 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
   groupSource,
   primaryHidden = false,
   onDismiss,
+  onDismissItem,
   onSelect,
 }: FollowupSuggestionsProps) {
   const { t } = useI18n();
@@ -108,6 +110,9 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
         showSendControls={showSendControls}
         disabled={disabled}
         onDismiss={onDismiss}
+        onDismissItem={
+          primaryHidden || items.length > 1 ? onDismissItem : undefined
+        }
         onSelect={select}
       />
     </div>
@@ -146,7 +151,8 @@ export interface UseFollowupTranscriptTailOptions {
   readonly hidden?: boolean;
   readonly disabled?: boolean;
   readonly onDismiss?: () => void;
-  readonly groupSource?: readonly string[];
+  readonly onDismissItem?: (text: string) => void;
+  readonly groupSource?: string | readonly string[];
   readonly primaryHidden?: boolean;
   readonly onFill: (text: string) => boolean;
   readonly onCommitFollowup: () => void;
@@ -167,6 +173,7 @@ export function useFollowupTranscriptTail({
   groupSource,
   primaryHidden = false,
   onDismiss,
+  onDismissItem,
   onFill,
   onCommitFollowup,
 }: UseFollowupTranscriptTailOptions): {
@@ -192,6 +199,7 @@ export function useFollowupTranscriptTail({
           primaryHidden={primaryHidden}
           disabled={effectiveDisabled}
           onDismiss={onDismiss}
+          onDismissItem={onDismissItem}
           onSelect={onSelect}
         />
       </>
@@ -205,6 +213,7 @@ export function useFollowupTranscriptTail({
     effectiveDisabled,
     onSelect,
     onDismiss,
+    onDismissItem,
   ]);
   return { tailContent, tailKey: leadingTailKey };
 }

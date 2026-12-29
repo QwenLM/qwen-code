@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import * as scanner from '@qwen-code/qwen-code-core/services/session-prompt-time-scanner.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { preloadRestoredSessionTimeline } from './live-session-timeline.js';
 import { makeBridge, makeChannel } from '../internal/testUtils.js';
@@ -87,6 +88,61 @@ describe('live session timeline authority', () => {
       recencyAt: RECENCY_TIME,
     });
   });
+
+  it.each([true, false])(
+    'starts a read-only scan during local load and releases it on success=%s',
+    async (success) => {
+      await writeTranscriptAndRecency();
+      vi.spyOn(scanner, 'hasRustPromptTimeScanHelper').mockReturnValue(true);
+      vi.spyOn(scanner, 'getRustPromptTimeScanMinBytes').mockReturnValue(0);
+      const dispose = vi.fn();
+      const get = vi.fn(async () => undefined);
+      const start = vi
+        .spyOn(scanner, 'startPromptTimeScanBatch')
+        .mockReturnValue({
+          lookup: { get, wasIncluded: () => true },
+          settled: Promise.resolve(),
+          dispose,
+        });
+      const handle = makeChannel({
+        loadSessionImpl: async () => {
+          await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+          expect(start.mock.calls[0][0][0].filePath).toBe(transcriptPath);
+          expect(start.mock.calls[0][1].signal?.aborted).toBe(false);
+          if (!success) throw new Error('restore failed');
+          return {};
+        },
+      });
+      const bridge = makeBridge({
+        boundWorkspace: workspaceCwd,
+        artifactSnapshotRuntimeBaseDir: runtimeBaseDir,
+        channelFactory: async () => handle.channel,
+        readLocalTranscriptPage: vi.fn(),
+      });
+      try {
+        const load = bridge.loadSession({
+          workspaceCwd,
+          sessionId: SESSION_ID,
+        });
+        if (success) {
+          await load;
+          expect(bridge.getSessionSummary(SESSION_ID).lastUserPromptAt).toBe(
+            FIRST_PROMPT,
+          );
+          expect(get).toHaveBeenCalledOnce();
+          expect(dispose).toHaveBeenCalledOnce();
+        } else {
+          await expect(load).rejects.toThrow();
+          expect(start.mock.calls[0][1].signal?.aborted).toBe(true);
+          expect(await fs.readdir(chatsDir)).not.toContain(
+            `${SESSION_ID}.prompt-time.json`,
+          );
+        }
+      } finally {
+        await bridge.shutdown();
+      }
+    },
+  );
 
   it('prewarms lastUserPromptAt on restore, updates on child notifications, and clears on deleteMessageGroups', async () => {
     await writeTranscriptAndRecency();

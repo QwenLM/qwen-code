@@ -13,6 +13,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -37,12 +38,12 @@ final class AgentSessionQueries {
     private final AgentStoreRows storeRows;
     private final WorktreeFiles worktreeFiles;
     private final JdbcTemplate jdbc;
-    private final List<WebShellModelOption> modelCatalog;
+    private final ManagedModelCatalogStore modelCatalog;
 
     AgentSessionQueries(AgentStoreRows storeRows,
             WorktreeFiles worktreeFiles,
             JdbcTemplate jdbc,
-            List<WebShellModelOption> modelCatalog) {
+            ManagedModelCatalogStore modelCatalog) {
         this.storeRows = storeRows;
         this.worktreeFiles = worktreeFiles;
         this.jdbc = jdbc;
@@ -269,6 +270,8 @@ final class AgentSessionQueries {
         arguments.add(tenantId);
         arguments.add(actorId);
         arguments.add(actorId);
+        String privateClause = ExternalPrivateWorkspaceGuard.notHiddenClause(
+                jdbc, tenantId, actorId, arguments, "ma_session.workspace_storage_id");
         String archiveClause = switch (archiveState) {
             case "archived" -> " AND ma_session.status = 'ARCHIVED'";
             case "unarchived" -> " AND ma_session.status <> 'ARCHIVED'";
@@ -296,6 +299,7 @@ final class AgentSessionQueries {
                 jdbc.query(
                         AgentStoreRows.SESSION_LIST_SELECT_FROM
                                 + AgentStoreRows.AUTHORIZED_SESSION_WHERE
+                                + privateClause
                                 + archiveClause + titleClause + cursorClause
                                 + " ORDER BY ma_session.gmt_create DESC, ma_session.session_id DESC"
                                 + " LIMIT ?",
@@ -411,7 +415,21 @@ final class AgentSessionQueries {
         return JdbcManagedExtensionRecordStore.findModelContexts(jdbc, tenantId, sessionIds);
     }
 
-    List<WebShellModelOption> modelOptions() { return modelCatalog; }
+    List<WebShellModelOption> modelOptions() { return modelCatalog.staticOptions(); }
+
+    List<WebShellModelOption> modelOptions(String tenantId, String actorId) {
+        return modelCatalog.visibleOptions(tenantId, actorId);
+    }
+
+    List<WebShellModelOption> modelOptions(
+            String tenantId, String actorId, boolean hostModelCatalogSupported) {
+        return modelCatalog.visibleOptions(tenantId, actorId, hostModelCatalogSupported);
+    }
+
+    void putCompressionModelSelection(Map<String, Object> request,
+            String tenantId, String actorId, String sessionId) {
+        modelCatalog.putCompressionModelSelection(request, tenantId, actorId, sessionId);
+    }
 
     Map<String, WebShellModelSelection> findModelSelections(String tenantId,
             List<String> sessionIds) {
@@ -422,26 +440,67 @@ final class AgentSessionQueries {
         args.add(tenantId);
         args.addAll(sessionIds);
         Map<String, WebShellModelSelection> result = new HashMap<>();
-        jdbc.query("SELECT session_id, model_id, model_revision FROM ma_session WHERE tenant_id = ?"
+        jdbc.query("SELECT session_id, model_id, model_revision, reasoning_effort FROM ma_session WHERE tenant_id = ?"
                 + " AND session_id IN (" + AgentStoreRows.placeholders(sessionIds.size())
                 + ") AND session_kind = 'PUBLIC' AND workspace_id IS NOT NULL AND model_id IS NOT NULL",
                 row -> {
                     result.put(row.getString("session_id"), new WebShellModelSelection(
-                            row.getString("model_id"), row.getLong("model_revision")));
+                            row.getString("model_id"), row.getLong("model_revision"),
+                            row.getString("reasoning_effort")));
                 }, args.toArray());
         return result;
     }
 
     WebShellModelSelection findTurnModelSelection(String tenantId, String sessionId,
             String promptId) {
-        var rows = jdbc.query("SELECT model_id, model_revision FROM ma_turn WHERE tenant_id = ?"
-                + " AND session_id = ? AND prompt_id = ?", (row, index) -> row.getString("model_id") == null
-                        ? null : new WebShellModelSelection(row.getString("model_id"),
-                                row.getLong("model_revision")), tenantId, sessionId, promptId);
+        var snapshot = findTurnModelSnapshot(tenantId, sessionId, promptId);
+        return snapshot == null ? null
+                : new WebShellModelSelection(snapshot.modelId(), snapshot.revision(), snapshot.reasoningEffort());
+    }
+
+    StoreModels.TurnModelSelection findTurnModelSnapshot(String tenantId, String sessionId,
+            String promptId) {
+        return findTurnSelection(tenantId, sessionId, promptId).model();
+    }
+
+    TurnSelection findTurnSelection(String tenantId, String sessionId, String promptId) {
+        var rows = jdbc.query("SELECT model_id, model_revision, reasoning_effort, model_context_window,"
+                + " model_reasoning_efforts, is_host_catalog_model, shell_environment_json FROM ma_turn"
+                + " WHERE tenant_id = ? AND session_id = ? AND prompt_id = ?", (row, index) -> {
+                    String modelId = row.getString("model_id");
+                    StoreModels.TurnModelSelection model = null;
+                    if (modelId != null) {
+                        long window = row.getLong("model_context_window");
+                        Long contextWindow = row.wasNull() ? null : window;
+                        model = new StoreModels.TurnModelSelection(modelId, row.getLong("model_revision"),
+                                row.getString("reasoning_effort"), contextWindow,
+                                ManagedModelCatalogStore.decodeReasoningEfforts(
+                                        row.getString("model_reasoning_efforts")),
+                                row.getInt("is_host_catalog_model") != 0);
+                    }
+                    return new TurnSelection(model,
+                            storeRows.readShellEnvironment(row.getString("shell_environment_json")));
+                },
+                tenantId, sessionId, promptId);
         if (rows.size() != 1) {
             throw new ManagedAgentException(409, "turn_not_found", "The model snapshot Turn was not found");
         }
         return rows.getFirst();
+    }
+
+    StoreModels.TurnModelSelection findSessionModelSnapshot(String tenantId, String sessionId) {
+        var rows = jdbc.query("SELECT model_id, model_revision, reasoning_effort, model_context_window,"
+                + " model_reasoning_efforts, is_host_catalog_model FROM ma_session WHERE tenant_id = ?"
+                + " AND session_id = ? AND session_kind = 'PUBLIC' AND workspace_id IS NOT NULL AND model_id IS NOT NULL",
+                (row, index) -> {
+                    long window = row.getLong("model_context_window");
+                    Long contextWindow = row.wasNull() ? null : window;
+                    return new StoreModels.TurnModelSelection(row.getString("model_id"),
+                            row.getLong("model_revision"), row.getString("reasoning_effort"), contextWindow,
+                            ManagedModelCatalogStore.decodeReasoningEfforts(row.getString("model_reasoning_efforts")),
+                            row.getInt("is_host_catalog_model") != 0);
+                }, tenantId, sessionId);
+        return rows.isEmpty() ? null : rows.getFirst();
     }
 
     Map<String, WebShellApprovalSelection> findApprovalSelections(String tenantId,
@@ -482,12 +541,12 @@ final class AgentSessionQueries {
                         + " s.workspace_id, s.tool_profile, s.parent_session_id, s.public_child_agents_version FROM ma_turn t JOIN ma_session s"
                         + " ON s.tenant_id=t.tenant_id AND s.session_id=t.session_id"
                         + " WHERE t.tenant_id=? AND t.session_id=? AND t.prompt_id=?", (row, index) -> {
-                    if (("qwen-code".equals(row.getString("agent_id"))
-                            ? row.getString("agent_definition_digest") != null
-                            : row.getString("agent_definition_digest") == null) || row.getString("workspace_id") == null
+                    if (!WorkspaceToolProfiles.hasAgentIdentity(
+                                    row.getString("agent_id"), row.getString("agent_definition_digest"))
+                            || row.getString("workspace_id") == null
                             || !(WorkspaceToolProfiles.isExternal(row.getString("tool_profile"))
-                                    ? "qwen-code".equals(row.getString("agent_id")) && row.getString("agent_definition_digest") == null
-                                            && row.getString("parent_session_id") == null && row.getInt("public_child_agents_version") == 0
+                                    ? row.getString("parent_session_id") == null
+                                            && row.getInt("public_child_agents_version") == 0
                                     : WorkspaceToolProfiles.FILES.equals(row.getString("tool_profile"))
                             || WorkspaceToolProfiles.FILES_V3.equals(row.getString("tool_profile"))
                             || WorkspaceToolProfiles.FILES_V4.equals(row.getString("tool_profile"))

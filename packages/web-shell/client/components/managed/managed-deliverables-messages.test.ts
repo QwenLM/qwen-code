@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { getTranslator } from '../../i18n';
 import {
   MANAGED_DELIVERABLES_MESSAGES_EN,
+  MANAGED_DELIVERABLES_MESSAGES_JA,
   MANAGED_DELIVERABLES_MESSAGES_ZH,
 } from './managed-deliverables-messages';
 import * as transcriptStub from './managed-deliverables-messages.transcript-stub';
@@ -41,14 +42,19 @@ describe('managed deliverables messages', () => {
     expect(Object.keys(MANAGED_DELIVERABLES_MESSAGES_ZH).sort()).toEqual(
       [...en].sort(),
     );
+    expect(Object.keys(MANAGED_DELIVERABLES_MESSAGES_JA).sort()).toEqual(
+      [...en].sort(),
+    );
   });
 
   it('are replaced by a stub of the same shape in the transcript build', () => {
     expect(Object.keys(transcriptStub).sort()).toEqual([
       'MANAGED_DELIVERABLES_MESSAGES_EN',
+      'MANAGED_DELIVERABLES_MESSAGES_JA',
       'MANAGED_DELIVERABLES_MESSAGES_ZH',
     ]);
     expect(transcriptStub.MANAGED_DELIVERABLES_MESSAGES_EN).toEqual({});
     expect(transcriptStub.MANAGED_DELIVERABLES_MESSAGES_ZH).toEqual({});
+    expect(transcriptStub.MANAGED_DELIVERABLES_MESSAGES_JA).toEqual({});
   });
 });

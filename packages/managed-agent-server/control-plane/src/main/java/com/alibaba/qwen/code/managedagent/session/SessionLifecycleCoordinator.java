@@ -292,11 +292,13 @@ public class SessionLifecycleCoordinator {
         LeaseRenewalRunner.RenewalHandle renewal;
         try {
             renewal = runner.startFixedDelay(
-                    period,
+                    leaseDuration, period,
                     () -> store.renewLifecycleOperation(tenantId, sessionId,
                             operationId, owner, claimed.claimGeneration(),
                             leaseDuration),
-                    ignored -> {});
+                    error -> LOG.warn("Managed Session operation lease renewal failed"
+                                    + " tenant={} session={} operation={}",
+                            tenantId, sessionId, operationId, error));
         } catch (RejectedExecutionException stopped) {
             span.setAttribute("managed_agent.outcome", "shutdown_abandoned");
             span.recordSafeError(stopped);

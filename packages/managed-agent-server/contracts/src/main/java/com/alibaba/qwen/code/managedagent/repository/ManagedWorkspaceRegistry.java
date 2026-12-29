@@ -6,12 +6,14 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceActor;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public interface ManagedWorkspaceRegistry {
     public static void requireSessionVisibility(
@@ -54,6 +56,12 @@ public interface ManagedWorkspaceRegistry {
 
     public boolean externalFilesAllowed(ContextBinding binding);
 
+    /** Storage ids among the given ones not backed by LOCAL or SSH_LOCAL storage. */
+    default Set<String> unsupportedFileStorageIds(String tenantId,
+            Collection<String> storageIds) {
+        return Set.of();
+    }
+
     /** Whether this binding still identifies a registered, shared external package Workspace. */
     default boolean isExternalPackageWorkspace(ContextBinding binding) { return false; }
 
@@ -81,7 +89,17 @@ public interface ManagedWorkspaceRegistry {
     }
 
     public record WorkspaceSummary(String workspaceId, String displayName,
-            String state, boolean canCreateSession, String defaultCwdRelative, boolean canSelectDirectory) {
+            String state, boolean canCreateSession, String defaultCwdRelative, boolean canSelectDirectory,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> gitOperations) {
+        public WorkspaceSummary {
+            gitOperations = gitOperations == null ? List.of() : List.copyOf(gitOperations);
+        }
+
+        public WorkspaceSummary(String workspaceId, String displayName, String state, boolean canCreateSession,
+                String defaultCwdRelative, boolean canSelectDirectory) {
+            this(workspaceId, displayName, state, canCreateSession, defaultCwdRelative, canSelectDirectory, List.of());
+        }
+
         public WorkspaceSummary(String workspaceId, String displayName, String state, boolean canCreateSession) {
             this(workspaceId, displayName, state, canCreateSession, ".", false);
         }

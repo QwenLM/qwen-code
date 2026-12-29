@@ -7,6 +7,7 @@
 import { existsSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import lockfile from 'proper-lockfile';
 import { isNodeError } from '../utils/errors.js';
 import { atomicWriteJSON } from '../utils/atomicFileWrite.js';
@@ -50,6 +51,11 @@ export interface SessionPrCommentActivity {
   createdAt: string;
   author?: string;
   excerpt?: string;
+}
+
+export interface SessionPrUnresolvedReviewThreadAuthor {
+  author: string;
+  count: number;
 }
 
 export function isSessionPrVerificationStatus(
@@ -100,8 +106,24 @@ export function isValidSessionPrMergeStateStatus(
   );
 }
 
+export type PrAttentionReason = {
+  kind: 'review' | 'thread' | 'ci' | 'conflict' | 'behind';
+  key: string;
+  state: 'action' | 'waiting' | 'unknown' | 'cleared';
+  evidence: string;
+};
+
+export type PrAttention = {
+  headSha: string;
+  observedAt: string;
+  validUntil: string;
+  complete: boolean;
+  reasons: PrAttentionReason[];
+};
+
 export interface SessionPrActivity {
   observedAt: string;
+  inboxAttention?: PrAttention;
   /** Last successful comment-activity query; absent when never read or failing. */
   commentsObservedAt?: string;
   headSha?: string;
@@ -116,10 +138,28 @@ export interface SessionPrActivity {
   reviewDecision?: SessionPrReviewDecision;
   approvedBy?: string[];
   approvedByTotal?: number;
+  /**
+   * Bounded list of distinct active `CHANGES_REQUESTED` reviewer logins
+   * ordered newest request first (at most 5). `[]` means the review query ran
+   * and observed none; `undefined` means unobserved.
+   */
+  changesRequestedBy?: string[];
+  /** Total distinct `CHANGES_REQUESTED` reviewers when exceeding the capped list. */
+  changesRequestedByTotal?: number;
   latestComment?: SessionPrCommentActivity;
   verification?: SessionPrVerification;
   unresolvedReviewThreads?: number;
+  /** True when earlier review threads were outside the sampled window, making the count a lower bound. */
   unresolvedReviewThreadsTruncated?: true;
+  /**
+   * Bounded breakdown of unresolved review threads by initiating comment
+   * author (at most 5, ordered by thread count descending then login). Only
+   * present when `unresolvedReviewThreads > 0` and at least one known author
+   * was observed.
+   */
+  unresolvedReviewThreadAuthors?: SessionPrUnresolvedReviewThreadAuthor[];
+  /** Total distinct unresolved thread authors when exceeding the capped list. */
+  unresolvedReviewThreadAuthorsTotal?: number;
 }
 
 export interface SessionPr {
@@ -217,6 +257,8 @@ export const SESSION_PR_URL_MAX_LENGTH = 2048;
 export const SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT = 5;
 export const SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH = 512;
 export const SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT = 5;
+export const SESSION_PR_ACTIVITY_CHANGES_REQUESTED_BY_LIMIT = 5;
+export const SESSION_PR_ACTIVITY_UNRESOLVED_THREAD_AUTHORS_LIMIT = 5;
 export const SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH = 100;
 /** Upper bound for a persisted branch ref; git names are far shorter. */
 export const SESSION_PR_REF_NAME_MAX_LENGTH = 255;
@@ -369,6 +411,106 @@ function isValidCommentActivity(
   return isValidSessionPrCommentActivity(value);
 }
 
+export function isValidSessionPrUnresolvedReviewThreadAuthors(
+  value: unknown,
+): value is SessionPrUnresolvedReviewThreadAuthor[] {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length > SESSION_PR_ACTIVITY_UNRESOLVED_THREAD_AUTHORS_LIMIT
+  ) {
+    return false;
+  }
+  return value.every((entry) => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      return false;
+    }
+    const item = entry as Record<string, unknown>;
+    return (
+      Object.keys(item).length === 2 &&
+      typeof item['author'] === 'string' &&
+      item['author'].length > 0 &&
+      item['author'].length <= SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH &&
+      !hasControlCharacter(item['author']) &&
+      typeof item['count'] === 'number' &&
+      Number.isInteger(item['count']) &&
+      item['count'] > 0 &&
+      item['count'] <= 10_000
+    );
+  });
+}
+
+function isValidReviewerLoginList(
+  value: unknown,
+  limit: number,
+): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= limit &&
+    value.every(
+      (login) =>
+        typeof login === 'string' &&
+        login.length > 0 &&
+        login.length <= SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH &&
+        !hasControlCharacter(login),
+    )
+  );
+}
+
+const PR_ATTENTION_EVIDENCE_KEYS = new Set([
+  'rerequested',
+  'head_updated',
+  'prior_review',
+  'changes_requested',
+  'recheck_requested',
+  'review_resolved',
+  'unresolved',
+  'threads_resolved',
+  'checks_failed',
+  'checks_passed',
+  'checks_pending',
+  'conflicting',
+  'mergeable',
+  'behind',
+  'up_to_date',
+  'incomplete',
+]);
+
+export function isPrAttention(value: unknown): value is PrAttention {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Partial<PrAttention>;
+  if (
+    typeof v.headSha !== 'string' ||
+    !/^[0-9a-f]{7,64}$/i.test(v.headSha) ||
+    !isValidTimestamp(v.observedAt) ||
+    !isValidTimestamp(v.validUntil) ||
+    typeof v.complete !== 'boolean' ||
+    !Array.isArray(v.reasons) ||
+    v.reasons.length > 5
+  ) {
+    return false;
+  }
+  const seen = new Set<string>();
+  for (const reason of v.reasons) {
+    if (
+      !reason ||
+      !['review', 'thread', 'ci', 'conflict', 'behind'].includes(reason.kind) ||
+      seen.has(reason.kind) ||
+      !['action', 'waiting', 'unknown', 'cleared'].includes(reason.state) ||
+      typeof reason.key !== 'string' ||
+      reason.key.length > 256 ||
+      !reason.key.trim() ||
+      hasControlOrBidiCharacter(reason.key) ||
+      typeof reason.evidence !== 'string' ||
+      !PR_ATTENTION_EVIDENCE_KEYS.has(reason.evidence)
+    ) {
+      return false;
+    }
+    seen.add(reason.kind);
+  }
+  return true;
+}
+
 function isValidActivity(value: unknown): value is SessionPrActivity {
   if (value === null || typeof value !== 'object') return false;
   const v = value as Record<string, unknown>;
@@ -379,6 +521,9 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
     (v['headSha'] === undefined ||
       (typeof v['headSha'] === 'string' &&
         /^[0-9a-f]{7,64}$/i.test(v['headSha']))) &&
+    (v['inboxAttention'] === undefined ||
+      (isPrAttention(v['inboxAttention']) &&
+        v['inboxAttention'].headSha === v['headSha'])) &&
     (v['isDraft'] === undefined || typeof v['isDraft'] === 'boolean') &&
     (v['mergeable'] === undefined ||
       v['mergeable'] === 'mergeable' ||
@@ -396,20 +541,25 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
       v['reviewDecision'] === 'changes_requested' ||
       v['reviewDecision'] === 'review_required') &&
     (v['approvedBy'] === undefined ||
-      (Array.isArray(v['approvedBy']) &&
-        v['approvedBy'].length <= SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT &&
-        v['approvedBy'].every(
-          (login) =>
-            typeof login === 'string' &&
-            login.length > 0 &&
-            login.length <= SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH &&
-            !hasControlCharacter(login),
-        ))) &&
+      isValidReviewerLoginList(
+        v['approvedBy'],
+        SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT,
+      )) &&
     (v['approvedByTotal'] === undefined ||
       (typeof v['approvedByTotal'] === 'number' &&
         Number.isInteger(v['approvedByTotal']) &&
         v['approvedByTotal'] > 0 &&
         v['approvedByTotal'] <= 10_000)) &&
+    (v['changesRequestedBy'] === undefined ||
+      isValidReviewerLoginList(
+        v['changesRequestedBy'],
+        SESSION_PR_ACTIVITY_CHANGES_REQUESTED_BY_LIMIT,
+      )) &&
+    (v['changesRequestedByTotal'] === undefined ||
+      (typeof v['changesRequestedByTotal'] === 'number' &&
+        Number.isInteger(v['changesRequestedByTotal']) &&
+        v['changesRequestedByTotal'] > 0 &&
+        v['changesRequestedByTotal'] <= 10_000)) &&
     (v['failingChecks'] === undefined ||
       (Array.isArray(v['failingChecks']) &&
         v['failingChecks'].length <= SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT &&
@@ -450,9 +600,20 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
         v['unresolvedReviewThreads'] > 0 &&
         v['unresolvedReviewThreads'] <= 10_000)) &&
     (v['unresolvedReviewThreadsTruncated'] === undefined ||
-      (v['unresolvedReviewThreadsTruncated'] === true &&
-        typeof v['unresolvedReviewThreads'] === 'number' &&
-        v['unresolvedReviewThreads'] > 0))
+      v['unresolvedReviewThreadsTruncated'] === true) &&
+    (v['unresolvedReviewThreadAuthors'] === undefined ||
+      (typeof v['unresolvedReviewThreads'] === 'number' &&
+        v['unresolvedReviewThreads'] > 0 &&
+        isValidSessionPrUnresolvedReviewThreadAuthors(
+          v['unresolvedReviewThreadAuthors'],
+        ))) &&
+    (v['unresolvedReviewThreadAuthorsTotal'] === undefined ||
+      (typeof v['unresolvedReviewThreads'] === 'number' &&
+        v['unresolvedReviewThreads'] > 0 &&
+        typeof v['unresolvedReviewThreadAuthorsTotal'] === 'number' &&
+        Number.isInteger(v['unresolvedReviewThreadAuthorsTotal']) &&
+        v['unresolvedReviewThreadAuthorsTotal'] > 0 &&
+        v['unresolvedReviewThreadAuthorsTotal'] <= 10_000))
   );
 }
 
@@ -1076,7 +1237,7 @@ const LOCK_OPTIONS: lockfile.LockOptions = {
   },
 };
 
-async function withSidecarLock<T>(
+export async function withSessionPrSidecarLock<T>(
   filePath: string,
   run: () => Promise<T>,
 ): Promise<T> {
@@ -1123,7 +1284,7 @@ function enqueuePrMutation<T>(
   const previous = mutationQueue.get(filePath) ?? Promise.resolve();
   const next = previous
     .catch(() => undefined)
-    .then(() => withSidecarLock(filePath, run));
+    .then(() => withSessionPrSidecarLock(filePath, run));
   mutationQueue.set(filePath, next);
   // The cleanup chain must absorb `next`'s rejection too — a derived
   // finally/catch promise would otherwise reject unhandled whenever the
@@ -1418,6 +1579,7 @@ export function sameSessionPrActivity(
     left.observedAt === right.observedAt &&
     left.commentsObservedAt === right.commentsObservedAt &&
     left.headSha === right.headSha &&
+    isDeepStrictEqual(left.inboxAttention, right.inboxAttention) &&
     left.isDraft === right.isDraft &&
     left.mergeable === right.mergeable &&
     left.mergeStateStatus === right.mergeStateStatus &&
@@ -1426,9 +1588,12 @@ export function sameSessionPrActivity(
     left.pendingChecksTotal === right.pendingChecksTotal &&
     left.reviewDecision === right.reviewDecision &&
     left.approvedByTotal === right.approvedByTotal &&
+    left.changesRequestedByTotal === right.changesRequestedByTotal &&
     left.unresolvedReviewThreads === right.unresolvedReviewThreads &&
     left.unresolvedReviewThreadsTruncated ===
       right.unresolvedReviewThreadsTruncated &&
+    left.unresolvedReviewThreadAuthorsTotal ===
+      right.unresolvedReviewThreadAuthorsTotal &&
     sameComment &&
     sameSessionPrVerification(left.verification, right.verification) &&
     (left.failingChecks ?? []).length === (right.failingChecks ?? []).length &&
@@ -1439,9 +1604,24 @@ export function sameSessionPrActivity(
     (left.pendingChecks ?? []).every(
       (name, index) => name === right.pendingChecks?.[index],
     ) &&
+    (left.approvedBy === undefined) === (right.approvedBy === undefined) &&
     (left.approvedBy ?? []).length === (right.approvedBy ?? []).length &&
     (left.approvedBy ?? []).every(
       (login, index) => login === right.approvedBy?.[index],
+    ) &&
+    (left.changesRequestedBy === undefined) ===
+      (right.changesRequestedBy === undefined) &&
+    (left.changesRequestedBy ?? []).length ===
+      (right.changesRequestedBy ?? []).length &&
+    (left.changesRequestedBy ?? []).every(
+      (login, index) => login === right.changesRequestedBy?.[index],
+    ) &&
+    (left.unresolvedReviewThreadAuthors ?? []).length ===
+      (right.unresolvedReviewThreadAuthors ?? []).length &&
+    (left.unresolvedReviewThreadAuthors ?? []).every(
+      (entry, index) =>
+        entry.author === right.unresolvedReviewThreadAuthors?.[index]?.author &&
+        entry.count === right.unresolvedReviewThreadAuthors?.[index]?.count,
     )
   );
 }
@@ -1559,7 +1739,7 @@ export function moveSessionPrSidecar(
       ? [sourcePath, destinationPath]
       : [destinationPath, sourcePath];
   return enqueuePrMutation(first, () =>
-    withSidecarLock(second, async () => {
+    withSessionPrSidecarLock(second, async () => {
       if (!existsSync(sourcePath)) return;
       await fs.mkdir(path.dirname(destinationPath), { recursive: true });
       if (!existsSync(destinationPath)) {

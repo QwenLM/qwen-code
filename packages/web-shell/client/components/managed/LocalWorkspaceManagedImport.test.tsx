@@ -550,6 +550,9 @@ describe('LocalWorkspaceManagedImport', () => {
     expect(
       importMessagesStub.LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_AR,
     ).toEqual({});
+    expect(
+      importMessagesStub.LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_JA,
+    ).toEqual({});
 
     const keys = Object.keys(LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_EN);
     expect(keys.length).toBeGreaterThan(20);
@@ -567,7 +570,7 @@ describe('LocalWorkspaceManagedImport', () => {
     for (const key of keys) {
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);

@@ -660,6 +660,7 @@ describe('useComposerCore touch keyboard dismissal on submit', () => {
       undefined,
       undefined,
       expect.any(Function),
+      { shellMode: true },
     );
     expect(textarea.value).toBe('ls -la');
     expect(document.activeElement).toBe(textarea);
@@ -673,6 +674,7 @@ describe('useComposerCore touch keyboard dismissal on submit', () => {
       undefined,
       undefined,
       expect.any(Function),
+      { shellMode: true },
     );
     expect(textarea.value).toBe('');
     expect(document.activeElement).not.toBe(textarea);

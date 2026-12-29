@@ -36,8 +36,10 @@ import { EnterWorktreeTool } from './enter-worktree.js';
 import { ExitPlanModeTool } from './exitPlanMode.js';
 import { ExitWorktreeTool } from './exit-worktree.js';
 import { GlobTool } from './glob.js';
+import { GetContextRemainingTool } from './get-context-remaining.js';
 import { GrepTool } from './grep.js';
 import { ImageGenTool } from './image-gen.js';
+import { VideoGenTool } from './video-gen.js';
 import { ListAgentsTool } from './list-agents.js';
 import { LoopWakeupTool } from './loop-wakeup.js';
 import { LSTool } from './ls.js';
@@ -176,12 +178,13 @@ const RESIDENT: ReadonlyArray<[name: string, build: Build, budget: number]> = [
   ['grep_search (fallback)', (c) => new GrepTool(c), 1_050],
   ['glob', (c) => new GlobTool(c), 800],
   ['mcp_events', (c) => new McpEventsTool(c), 750],
-  ['task_create', (c) => new TaskCreateTool(c), 650],
+  ['task_create', (c) => new TaskCreateTool(c), 750],
   ['tool_call', () => new ToolCallTool(), 650],
   ['team_plan_approval', (c) => new TeamPlanApprovalTool(c), 600],
   ['manage_memory', (c) => new ManageMemoryTool(c), 600],
   ['display_image', (c) => new DisplayImageTool(c), 550],
   ['task_list', (c) => new TaskListTool(c), 500],
+  ['task_stop', (c) => new TaskStopTool(c), 450],
   ['wait_for_user_input', (c) => new WaitForUserInputTool(c), 350],
   ['team_delete', (c) => new TeamDeleteTool(c), 300],
 ];
@@ -190,6 +193,8 @@ const RESIDENT: ReadonlyArray<[name: string, build: Build, budget: number]> = [
 const DEFERRED: ReadonlyArray<[name: string, build: Build]> = [
   ['get_goal', (c) => new GetGoalTool(c)],
   ['image_gen', (c) => new ImageGenTool(c)],
+  ['video_gen', (c) => new VideoGenTool(c)],
+  ['get_context_remaining', (c) => new GetContextRemainingTool(c)],
   ['list_agents', (c) => new ListAgentsTool(c)],
   ['propose_goal', (c) => new ProposeGoalTool(c)],
   ['update_goal', (c) => new UpdateGoalTool(c)],
@@ -215,7 +220,6 @@ const DEFERRED: ReadonlyArray<[name: string, build: Build]> = [
   ['report_findings', () => new ReportFindingsTool()],
   ['request_shutdown', (c) => new RequestShutdownTool(c)],
   ['send_message', (c) => new SendMessageTool(c)],
-  ['task_stop', (c) => new TaskStopTool(c)],
   ['web_fetch', (c) => new WebFetchTool(c)],
   ['web_search', (c) => new WebSearchTool(c)],
   ['zoom_image', (c) => new ZoomImageTool(c)],

@@ -174,6 +174,55 @@ it('groups gateway sessions, keeps the draft mounted and queries archives only o
   expect(host.querySelector('[data-draft]')).toBe(draft);
 });
 
+it('keeps both artifact library entries in sync across refresh and retry', async () => {
+  const original = fetch;
+  const url = location.href;
+  let enabled: boolean | undefined;
+  let workspaceQueries = 0;
+  vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
+    if (!path.endsWith('/workspaces/query')) return original(path, init);
+    workspaceQueries++;
+    if (enabled === undefined) return new Response(null, { status: 503 });
+    return Response.json({
+      capabilities: {
+        workspaceBinding: true,
+        workspaceArtifactLibrary: enabled,
+      },
+      data: [{ workspaceId: 'project', displayName: 'My project' }],
+    });
+  });
+  const check = (visible: boolean) => {
+    for (const selector of [
+      '[data-managed-primary-nav-item="artifacts"]',
+      '[data-managed-workspace] [aria-label^="Artifact library:"]',
+    ]) {
+      expect(Boolean(host.querySelector(selector))).toBe(visible);
+    }
+  };
+  try {
+    await boot();
+    await act(async () =>
+      host
+        .querySelector<HTMLElement>(
+          'aside [data-managed-session-id="current"]',
+        )!
+        .click(),
+    );
+    check(false);
+    for (enabled of [true, false, true]) {
+      await act(async () =>
+        host
+          .querySelector<HTMLButtonElement>('aside [aria-label="Refresh"]')!
+          .click(),
+      );
+      check(enabled);
+    }
+    expect(workspaceQueries).toBe(4);
+  } finally {
+    history.replaceState(null, '', url);
+  }
+});
+
 it('opens a compact drawer, isolates the conversation and returns focus on Escape', async () => {
   vi.stubGlobal('innerWidth', 390);
   await boot();
@@ -866,4 +915,91 @@ it('hides the local service status entry on external gateways and opens ManagedL
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
     'Ready (UP)',
   );
+});
+
+it('suppresses multi-tenant Service Status launcher when ManagedLocalOpsContext is active', async () => {
+  const statusRequests: string[] = [];
+  let nodeReads = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/v1/personal-workers/nodes')) {
+      nodeReads++;
+      if (nodeReads === 1) {
+        return Response.json(
+          {
+            error: {
+              code: 'worker_gateway_request_failed',
+              message: 'Gateway down',
+            },
+          },
+          { status: 502 },
+        );
+      }
+      if (nodeReads === 2) return Response.json({ nodes: [] });
+      return Response.json({
+        nodes: [{ nodeId: 'pwn_ci', fleet: { enabled: true } }],
+      });
+    }
+    if (url.endsWith('/managed/boot')) {
+      return Response.json({
+        ...options,
+        mode: 'managed',
+        managedOnly: true,
+        localOpsAvailable: true,
+      });
+    }
+    if (url.includes('/status/summary')) {
+      statusRequests.push(url);
+      return Response.json({});
+    }
+    if (url.endsWith('/workspaces/query')) {
+      return Response.json({
+        capabilities: { workspaceBinding: true },
+        data: [{ workspaceId: 'project', displayName: 'My project' }],
+      });
+    }
+    if (url.endsWith('/sessions/query')) {
+      return Response.json({ data: [], hasMore: false });
+    }
+    throw new Error(url);
+  });
+
+  await act(async () =>
+    root.render(
+      <ManagedStandaloneApp daemonToken="local-ops-tok">
+        {(provider) => <ManagedAgentWebShell managedAgentProvider={provider} />}
+      </ManagedStandaloneApp>,
+    ),
+  );
+
+  expect(statusRequests).toEqual([]);
+  expect(
+    host.querySelector('aside [aria-label="Local service status"]'),
+  ).not.toBeNull();
+  expect(host.querySelector('[data-managed-status-entry]')).toBeNull();
+  await act(async () =>
+    host
+      .querySelector<HTMLButtonElement>(
+        'aside [aria-label="Local service status"]',
+      )!
+      .click(),
+  );
+  const dialog = document.querySelector('[role="dialog"]');
+  expect(dialog?.textContent).toContain('could not complete the request');
+  const retry = Array.from(dialog!.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Refresh nodes',
+  );
+  await act(async () => retry!.click());
+  expect(dialog?.textContent).not.toContain('GitHub Actions');
+  await act(async () =>
+    dialog!
+      .querySelector<HTMLButtonElement>('[data-managed-local-ops-refresh]')!
+      .click(),
+  );
+  expect(nodeReads).toBe(3);
+  expect(dialog?.textContent).toContain('GitHub Actions');
+  expect(dialog?.textContent).toContain('Drain runner');
+  expect(dialog?.querySelector('[data-remote-compute-nodes]')).toBeNull();
+  expect(
+    dialog?.querySelector('[data-testid="worker-toggle-drain"]'),
+  ).toBeNull();
 });

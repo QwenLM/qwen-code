@@ -21,6 +21,8 @@ import java.util.TreeSet;
 public final class DefaultManagedExtensionPermissionPolicy implements ManagedExtensionPermissionPolicy {
     /** Mirrors Core {@code TOOL_NAME_ALIASES} in {@code packages/core/src/permissions/rule-parser.ts}. */
     private static final Map<String, String> TOOL_NAME_ALIASES = Map.ofEntries(
+            Map.entry("get_context_remaining", "get_context_remaining"),
+            Map.entry("GetContextRemaining", "get_context_remaining"),
             Map.entry("exec", "exec"),
             Map.entry("Exec", "exec"),
             Map.entry("ExecTool", "exec"),
@@ -33,6 +35,7 @@ public final class DefaultManagedExtensionPermissionPolicy implements ManagedExt
             Map.entry("MonitorTool", "monitor"),
             Map.entry("edit", "edit"),
             Map.entry("Edit", "edit"),
+            Map.entry("EditFile", "edit"),
             Map.entry("EditTool", "edit"),
             Map.entry("replace", "edit"),
             Map.entry("notebook_edit", "notebook_edit"),
@@ -171,6 +174,9 @@ public final class DefaultManagedExtensionPermissionPolicy implements ManagedExt
             Map.entry("image_gen", "image_gen"),
             Map.entry("ImageGen", "image_gen"),
             Map.entry("ImageGenTool", "image_gen"),
+            Map.entry("video_gen", "video_gen"),
+            Map.entry("VideoGen", "video_gen"),
+            Map.entry("VideoGenTool", "video_gen"),
             Map.entry("omni_downsample_image", "omni_downsample_image"),
             Map.entry("DownsampleImage", "omni_downsample_image"),
             Map.entry("omni_downscale_video", "omni_downscale_video"),

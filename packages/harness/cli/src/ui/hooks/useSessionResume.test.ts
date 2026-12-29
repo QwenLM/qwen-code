@@ -1976,5 +1976,33 @@ describe('useSessionResume', () => {
         { type: 'user', text: 'Regular message' },
       ]);
     });
+
+    it('bulk-loads large resumed histories in a single state update after yielding for the loading frame', async () => {
+      const total = 55;
+      const largeUiHistory = Array.from({ length: total }, (_, index) => ({
+        type: index % 2 === 0 ? ('user' as const) : ('gemini' as const),
+        text: `large-msg-${index}`,
+      }));
+
+      const { result } = await renderHook(() =>
+        useSessionResume(getDefaultProps()),
+      );
+
+      let resumed = false;
+      await act(async () => {
+        resumed = await result.current.loadHistoryForResume(largeUiHistory, {
+          sessionId: 'large-session',
+          messages: [],
+        });
+      });
+
+      expect(resumed).toBe(true);
+      expect(mockHistoryManager.loadHistoryItems).toHaveBeenCalledTimes(1);
+      expect(mockHistoryManager.loadHistoryItems).toHaveBeenCalledWith(
+        largeUiHistory,
+      );
+      expect(mockHistoryManager.loadHistory).not.toHaveBeenCalled();
+      expect(mockRequestTranscriptReplacement).toHaveBeenCalledTimes(1);
+    });
   });
 });

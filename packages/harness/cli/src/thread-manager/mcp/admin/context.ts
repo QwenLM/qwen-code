@@ -20,25 +20,28 @@ export interface DaemonMcpContext {
     serverId: string,
     allowDisabled?: boolean,
   ): ResolvedMcpServer;
+  resolveProject?(
+    serverId: string,
+    options?: {
+      readonly allowDisabled?: boolean;
+      readonly allowShadowed?: boolean;
+    },
+  ): ResolvedMcpServer;
   /** The process-wide pool; undefined in modes that do not run MCP. */
   getMcpManager(): McpManager | undefined;
   /** Product classification of how a server authorizes (oauth/brokered/none). */
   authMethodOf?(config: MCPServerConfig): McpAuthMethod;
   /** User-scope settings, re-read from disk. */
   readUserSettings(): LoadedSettings;
-  /** With the server's config, only that server's own identity is read. */
+  /** Only credentials matching the resolved server identity are visible. */
   hasCredentials(
     serverName: string,
-    config?: MCPServerConfig,
+    config: MCPServerConfig,
   ): Promise<boolean>;
-  /**
-   * Resolves true when some credentials existed. With the config, only that
-   * server's own identity (and the keys it may have been stored under) goes;
-   * without it, everything stored under the name, leaving plugin identities.
-   */
+  /** Never clear credentials by name alone across configuration scopes. */
   deleteCredentials(
     serverName: string,
-    config?: MCPServerConfig,
+    config: MCPServerConfig,
   ): Promise<boolean>;
   /**
    * Deletes the stored credentials only while they still hold `token`, so a
@@ -47,7 +50,7 @@ export interface DaemonMcpContext {
   deleteCredentialsIfToken(
     serverName: string,
     token: OAuthToken,
-    config?: MCPServerConfig,
+    config: MCPServerConfig,
   ): Promise<void>;
   /**
    * The user-level registrations (settings entries and user-level plugins)

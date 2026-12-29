@@ -1,0 +1,199 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { expect, test, type Page } from './utils/test';
+import {
+  createWebShellDaemonScenario,
+  installMockDaemon,
+} from './utils/mockDaemon';
+
+async function installManagedBoot(page: Page, managedOnly = false) {
+  await installMockDaemon(page, createWebShellDaemonScenario());
+  await page.route('**/?managed=1*', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      body: (await response.text()).replace(
+        '<head>',
+        '<head><meta name="qwen-managed-app" content="true">',
+      ),
+    });
+  });
+  await page.route('**/managed/boot', (route) =>
+    route.fulfill({
+      json: {
+        mode: 'managed',
+        productScope: 'local:sidebar',
+        agentId: 'qwen-code',
+        enableWorkspaceBinding: true,
+        managedOnly,
+        localOpsAvailable: managedOnly,
+      },
+    }),
+  );
+  await page.route('**/v1/personal-workers/**', (route) =>
+    route.fulfill({ status: 404 }),
+  );
+}
+
+async function openManagedHome(page: Page, workspaceCreation: boolean) {
+  await installManagedBoot(page);
+  await page.route('**/api/agent/web-shell/v1/**', (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/workspaces/query'))
+      return route.fulfill({
+        json: {
+          data: [],
+          hasMore: false,
+          capabilities: { workspaceBinding: true, workspaceCreation },
+        },
+      });
+    if (path.endsWith('/user-messages/query'))
+      return route.fulfill({ json: { paused: false, messages: [] } });
+    return route.fulfill({
+      json: { data: [], hasMore: false, supported: false },
+    });
+  });
+  await page.goto('/?managed=1');
+}
+
+async function openManagedSession(page: Page) {
+  await installManagedBoot(page, true);
+  const sessions = ['one', 'two'].map((sessionId) => ({
+    sessionId,
+    title: `Task ${sessionId}`,
+    status: 'active',
+    workspace: { workspaceId: 'project', cwdRelative: '.' },
+    createdAt: 1700000000000,
+    updatedAt: 1700000000000,
+    lastSequence: 0,
+    capabilities: {},
+  }));
+  await page.route('**/managed/local/ops/status', (route) =>
+    route.fulfill({ status: 503 }),
+  );
+  await page.route('**/api/agent/web-shell/v1/**', (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/workspaces/query'))
+      return route.fulfill({
+        json: {
+          data: [{ workspaceId: 'project', displayName: 'Project' }],
+          capabilities: {
+            workspaceBinding: true,
+            workspaceArtifactLibrary: true,
+          },
+        },
+      });
+    if (path.endsWith('/sessions/query'))
+      return route.fulfill({ json: { data: sessions, hasMore: false } });
+    if (path.endsWith('/sessions/get'))
+      return route.fulfill({
+        json: sessions.find(
+          (s) => s.sessionId === route.request().postDataJSON().sessionId,
+        ),
+      });
+    if (path.endsWith('/transcript/query'))
+      return route.fulfill({
+        json: { items: [], events: [], coveredSequence: 0, hasMore: false },
+      });
+    if (path.endsWith('/user-messages/query'))
+      return route.fulfill({ json: { paused: false, messages: [] } });
+    return route.fulfill({ json: { data: [], hasMore: false } });
+  });
+  await page.goto('/?managed=1&managedSession=one');
+}
+
+test('keeps sessions reachable in a short Managed drawer @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 568, height: 320 });
+  await openManagedSession(page);
+  await page.locator('button[aria-controls][aria-label="Expand"]').click();
+  const sidebar = page.locator('aside');
+  await expect(
+    sidebar.locator('[data-managed-primary-nav] button'),
+  ).toHaveCount(6);
+  await sidebar
+    .getByRole('button', { name: 'Managed sessions', exact: true })
+    .click();
+  await sidebar.getByRole('button', { name: 'Archived', exact: true }).click();
+  await sidebar.getByRole('button', { name: 'Sessions', exact: true }).click();
+  await sidebar.locator('[data-managed-session-id="two"]').click();
+  await expect(page).toHaveURL(/managedSession=two/);
+});
+
+test('returns focus after closing Managed navigation dialogs @smoke', async ({
+  page,
+}) => {
+  await openManagedSession(page);
+  for (const compact of [false, true]) {
+    if (compact) await page.setViewportSize({ width: 390, height: 844 });
+    const expand = page.locator('button[aria-controls][aria-label="Expand"]');
+    for (const id of ['artifacts', 'local-ops', 'pull-requests']) {
+      if (compact) await expand.click();
+      const button = page.locator(`[data-managed-primary-nav-item="${id}"]`);
+      await button.focus();
+      await page.keyboard.press('Enter');
+      const dialog = page.getByRole('dialog');
+      await expect(dialog).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+      await expect(compact ? expand : button).toBeFocused();
+    }
+  }
+});
+
+test('keeps the Managed workspace toggle and creation entry separate at minimum width @smoke', async ({
+  page,
+}) => {
+  await openManagedHome(page, true);
+  const sidebar = page.locator('aside').filter({
+    has: page.getByTestId('manage-workspaces'),
+  });
+  const create = sidebar.getByRole('button', { name: 'New workspace' });
+  await expect(create).toBeVisible();
+  await expect(create).toHaveCSS('pointer-events', 'auto');
+  const grip = sidebar.locator(
+    '[role="separator"][aria-orientation="vertical"]',
+  );
+  const handle = (await grip.boundingBox())!;
+  await page.mouse.move(handle.x + 1, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle.x - 100, handle.y + handle.height / 2);
+  await page.mouse.up();
+  await expect(sidebar).toHaveCSS('width', '276px');
+
+  const toggle = sidebar.getByRole('button', {
+    name: 'Workspaces',
+    exact: true,
+  });
+  const title = (await toggle.getByText('Workspaces').boundingBox())!;
+  const x = title.x + title.width - 4;
+  const y = title.y + title.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.click(x, y);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(toggle.locator('svg')).toBeVisible();
+
+  await create.focus();
+  await page.keyboard.press('Enter');
+  await expect(
+    page.getByRole('dialog', { name: 'New workspace' }),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(create).toBeFocused();
+});
+
+test('keeps the original icon when no Managed creation path is available @smoke', async ({
+  page,
+}) => {
+  await openManagedHome(page, false);
+  await expect(
+    page.locator('aside').getByText('No readable Workspaces are available.'),
+  ).toBeVisible();
+  await expect(
+    page.locator('[data-add-workspace-trigger]'),
+  ).toHaveAccessibleName('Add workspace');
+});

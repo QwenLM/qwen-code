@@ -73,8 +73,6 @@ export function SessionRow({
           number: pr.number,
           url: pr.url,
           workspaceCwd: session.workspaceCwd,
-          gitCwd: session.worktree?.path,
-          gitSessionId: session.worktree ? session.sessionId : undefined,
         })
     : undefined;
 

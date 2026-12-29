@@ -210,6 +210,8 @@ export const RU_PART1: Record<
     `${v?.count ?? 0} ${ruPlural(v?.count, 'цитата', 'цитаты', 'цитат')}`,
   'daemon.connection.paused':
     'Сервис недоступен. Автообновление приостановлено на время переподключения.',
+  'daemon.connection.offline':
+    'Нет подключения к сети. Соединение восстановится автоматически, когда сеть появится.',
   'daemon.connection.authRequired':
     'Ошибка аутентификации сервиса. Проверьте учётные данные; автообновление приостановлено.',
   'daemon.connection.unavailable': 'Сервис недоступен.',
@@ -363,6 +365,11 @@ export const RU_PART1: Record<
   'managed.result.emptyStream': 'Пустой вывод (0 байт)',
   'managed.result.close': 'Закрыть вывод',
   'managed.result.refresh': 'Обновить вывод',
+  'managed.result.catalog.itemId': 'ID элемента',
+  'managed.result.catalog.turnId': 'ID хода',
+  'managed.result.catalog.reasonCode': 'Код причины',
+  'managed.result.catalog.stdoutArtifact': 'Есть артефакт stdout',
+  'managed.result.catalog.noStdoutArtifact': 'Нет артефакта stdout',
   // `Результаты` is this catalog's tool-outputs label
   // (`managed.result.outputs`), so reuse the `workflow.deliverables.title`
   // term to keep the two headings apart, as the Arabic catalog does.
@@ -441,7 +448,7 @@ export const RU_PART1: Record<
   'managed.permissionRules.description':
     'Правила принадлежат этому разговору. Редактируйте в простое. Запрет имеет приоритет, а явное «Спрашивать» всегда требует вашего одобрения, в том числе в YOLO.',
   'managed.permissionRules.syntax':
-    'Одно правило в строке: Read, Bash(git status*), WebFetch(domain:example.com) или mcp__server__tool. Правила путей не поддерживаются. До 32 в каждом списке и 64 всего.',
+    'Одно правило в строке: Read, Bash(git status*), WebFetch(domain:example.com) или mcp__server__tool. Правила путей не поддерживаются. До 64 в «Разрешить», по 32 в «Спрашивать» и «Запретить» и 64 всего.',
   'managed.permissionRules.allow': 'Разрешить',
   'managed.permissionRules.ask': 'Спрашивать каждый раз',
   'managed.permissionRules.deny': 'Запретить',
@@ -691,7 +698,7 @@ export const RU_PART1: Record<
   'gitMode.worktreeBaseRefLabel': 'Базовая ссылка',
   'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
   'gitMode.worktreeHint':
-    'Необязательно — без базовой ссылки используется текущий HEAD; без ветки — отдельный checkout',
+    'Оставьте базу пустой для автоматического выбора или укажите HEAD для текущего коммита. Без имени ветки — отделённый HEAD.',
   'gitMode.confirmWorktree': 'Создать worktree',
   'gitMode.resetToCurrent': 'Сбросить на текущую ветку',
   'gitLog.title': 'История',
@@ -719,7 +726,6 @@ export const RU_PART1: Record<
   'gitWorktrees.unavailable': 'Git недоступен для этой рабочей области',
   'gitWorktrees.empty': 'Нет worktrees',
   'gitWorktrees.noMatches': 'Нет подходящих worktrees',
-  'gitWorktrees.filter': 'Фильтр по пути или ветке',
   'gitWorktrees.newSession': 'Новая сессия worktree…',
   'gitWorktrees.main': 'основной',
   'gitWorktrees.current': 'эта рабочая область',

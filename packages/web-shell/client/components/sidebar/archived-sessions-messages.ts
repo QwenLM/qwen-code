@@ -39,6 +39,35 @@ export const ARCHIVED_SESSIONS_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.archivedPaginationHint':
     'Sorting applies to loaded conversations in each workspace. Load more to include older items.',
 };
+export const ARCHIVED_SESSIONS_MESSAGES_JA: Record<string, MessageEntry> = {
+  'sidebar.archiveFilterAndSort': 'アーカイブした会話をフィルター・並べ替え',
+  'sidebar.archiveType': '種類',
+  'sidebar.archiveTypeAll': 'すべての会話',
+  'sidebar.archiveTypeLocal': 'ローカル',
+  'sidebar.archiveTypeCloud': 'クラウド',
+  'sidebar.archivedSearchPlaceholder': 'アーカイブした会話を検索',
+  'sidebar.clearSearch': '検索をクリア',
+  'sidebar.sortArchived': 'アーカイブ済み',
+  'sidebar.sortUpdated': '更新済み',
+  'sidebar.sortCreated': '作成済み',
+  'sidebar.sortAlphabetical': 'アルファベット順',
+  'sidebar.archivedAtLabel': (v) => `アーカイブ: ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.updatedAtLabel': (v) => `更新: ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.createdAtLabel': (v) => `作成: ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.lastQuestionAtLabel': (v) =>
+    `最後の質問: ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.allWorkspaces': 'すべてのワークスペース',
+  'sidebar.archivedCount': (v) => `${v?.['count'] ?? 0} 会話`,
+  'sidebar.archivedCountMore': (v) => `${v?.['count'] ?? 0}+ 件の会話`,
+  'sidebar.archivedLoadMore': 'さらに読み込む',
+  'sidebar.archivedFilteredEmpty': '一致するアーカイブ済み会話はありません。',
+  'sidebar.archivedWorkspaceEmpty':
+    'このワークスペースにアーカイブされた会話はありません。',
+  'sidebar.clearFilters': 'フィルターをクリア',
+  'sidebar.showAllWorkspaces': 'すべてのワークスペースを表示',
+  'sidebar.archivedPaginationHint':
+    '並べ替えは、各ワークスペースで読み込まれた会話に適用されます。古い項目を含めるには、さらに読み込んでください。',
+};
 
 export const ARCHIVED_SESSIONS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.archiveFilterAndSort': '筛选与排序已归档对话',

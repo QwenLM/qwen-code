@@ -65,6 +65,7 @@ import { formatRuntime } from '../utils/formatRuntime';
 import { PrQuickSignalBadge } from './monitor/PrQuickSignalBadge';
 import {
   buildSubSessionFleetEntries,
+  fleetStatusNotes,
   summarizeSubSessionFleet,
   type SubSessionFleetBucket,
   type SubSessionFleetEntry,
@@ -83,6 +84,9 @@ export interface ComposerSubSessionFleetProps {
   ) => Promise<void> | void;
   cancellingSubSessionIds?: ReadonlySet<string>;
   onOpenPanel?: () => void;
+  onOpenOverview?: (trigger: HTMLButtonElement) => void;
+  hasOverviewHistory?: boolean;
+  onAcknowledge?: (tasks: readonly DaemonSessionSubSessionTaskStatus[]) => void;
 }
 
 export interface ComposerTaskChipsHandle {
@@ -252,6 +256,8 @@ function TaskStatus({ task, now }: { task: ComposerChipTask; now: number }) {
 
 function FleetBucketIcon({ bucket }: { bucket: SubSessionFleetBucket }) {
   switch (bucket) {
+    case 'unknown':
+    case 'interrupted':
     case 'waiting':
       return (
         <span className={`${styles.rowIcon} ${styles.fleetRowIconWaiting}`}>
@@ -293,6 +299,16 @@ function FleetEntryStatus({
   now: number;
 }) {
   const { t } = useI18n();
+  if (
+    entry.task.status === 'running' &&
+    entry.task.trackingStatus === 'lost-contact'
+  ) {
+    return (
+      <span className={styles.waitingTag}>
+        {t('sessionsOverview.subSessions.tracking.lostContact')}
+      </span>
+    );
+  }
   switch (entry.bucket) {
     case 'waiting':
       return (
@@ -302,6 +318,18 @@ function FleetEntryStatus({
       const ms = Math.max(entry.task.runtimeMs, now - entry.task.startTime);
       return <span className={styles.elapsed}>{formatRuntime(ms)}</span>;
     }
+    case 'unknown':
+      return (
+        <span className={styles.waitingTag}>
+          {t('subSessionFleet.unknown')}
+        </span>
+      );
+    case 'interrupted':
+      return (
+        <span className={styles.waitingTag}>
+          {t('restartRecovery.interrupted')}
+        </span>
+      );
     case 'failed':
       return <span className={styles.failedTag}>{t('tasks.failed')}</span>;
     case 'completed':
@@ -362,8 +390,18 @@ export const ComposerTaskChips = forwardRef<
     () => summarizeSubSessionFleet(fleetEntries),
     [fleetEntries],
   );
+  const issues = fleetEntries.filter(
+    ({ bucket }) =>
+      bucket === 'failed' || bucket === 'interrupted' || bucket === 'unknown',
+  );
+  const acknowledge = subSessionFleet?.onAcknowledge;
   const fleetActive = Boolean(
     subSessionFleet && fleetSummary.shouldShowFleetChip,
+  );
+  const showOverviewChip = Boolean(
+    !fleetActive &&
+      subSessionFleet?.hasOverviewHistory &&
+      subSessionFleet?.onOpenOverview,
   );
   const baseGroups = useMemo(
     () => getComposerTaskChipGroups(tasks, { includeAgents }),
@@ -420,9 +458,10 @@ export const ComposerTaskChips = forwardRef<
   const kinds = useMemo(() => {
     const keys: string[] = groups.map((group) => group.kind);
     if (showScheduledChip) keys.push('scheduled');
+    if (showOverviewChip) keys.push('session-overview');
     if (intents) keys.push(...intents.items.map((item) => item.kind));
     return keys;
-  }, [groups, showScheduledChip, intents]);
+  }, [groups, showOverviewChip, showScheduledChip, intents]);
   const firstKind = kinds[0];
   const rootRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -486,7 +525,7 @@ export const ComposerTaskChips = forwardRef<
       observer.disconnect();
       toolbar.removeEventListener('scroll', update);
     };
-  }, [groups, showScheduledChip]);
+  }, [groups, showOverviewChip, showScheduledChip]);
 
   // A list whose group shrank to one task (or vanished) closes for good,
   // rather than popping back open if the group grows again.
@@ -589,14 +628,18 @@ export const ComposerTaskChips = forwardRef<
       focused.element.getAttribute('data-explain-kind') ??
       focused.element.getAttribute('data-stop-kind') ??
       focused.element.getAttribute('data-kind');
+    const fallbackChip =
+      firstKind && firstKind !== 'session-overview'
+        ? chipRefs.current.get(firstKind)
+        : undefined;
     const chip =
       (focusedKind &&
         chipRefs.current.get(focusedKind as ComposerTaskChipKind)) ||
       (openKind && chipRefs.current.get(openKind)) ||
-      (firstKind && chipRefs.current.get(firstKind));
+      fallbackChip;
     if (chip) chip.focus({ preventScroll: true });
     else onReturnToInput?.();
-  }, [kinds, firstKind, openKind, onReturnToInput]);
+  }, [fleetEntries, kinds, firstKind, openKind, onReturnToInput]);
 
   const listOpen = Boolean(openGroup);
   const dismissibleOpen = listOpen || confirmingStopKey !== null;
@@ -970,6 +1013,8 @@ export const ComposerTaskChips = forwardRef<
         })}`
       : '';
 
+  const fleetNotes = fleetStatusNotes(fleetSummary, t);
+  const notesSuffix = fleetNotes ? ` · ${fleetNotes}` : '';
   const groupLabel = (group: ComposerTaskChipGroup) => {
     if (group.kind === 'session' && fleetActive) {
       const remoteWaiting = countRemoteWaiting(group);
@@ -994,6 +1039,8 @@ export const ComposerTaskChips = forwardRef<
           completed,
           total,
         });
+      } else if (failed === 0) {
+        label = t('subSessionFleet.chip.title', { completed, total });
       } else {
         label = t('subSessionFleet.chip.failed', {
           failed,
@@ -1001,7 +1048,7 @@ export const ComposerTaskChips = forwardRef<
           total,
         });
       }
-      return `${label}${remoteWaitingSuffix(remoteWaiting)}`;
+      return `${label}${notesSuffix}${remoteWaitingSuffix(remoteWaiting)}`;
     }
     const waiting = group.tasks.filter(isWaiting).length;
     if (waiting > 0) return t('tasks.pill.sessionWaiting', { count: waiting });
@@ -1052,7 +1099,7 @@ export const ComposerTaskChips = forwardRef<
           ? `${t('subSessionFleet.chip.title', {
               completed: fleetSummary.completed,
               total: fleetSummary.total,
-            })}${remoteWaitingSuffix(remoteWaitingInOpenGroup)}`
+            })}${notesSuffix}${remoteWaitingSuffix(remoteWaitingInOpenGroup)}`
           : groupLabel(openGroup)
       }
       // Keep Escape-handling ancestor queries working when the list portals out
@@ -1096,6 +1143,19 @@ export const ComposerTaskChips = forwardRef<
                     })}
                   </span>
                 )}
+                {fleetNotes && (
+                  <span className={styles.fleetCountWaiting}>{fleetNotes}</span>
+                )}
+                {acknowledge && issues.length > 1 && (
+                  <button
+                    type="button"
+                    className={styles.fleetPanelButton}
+                    onKeyDown={handleListKeyDown}
+                    onClick={() => acknowledge(issues.map(({ task }) => task))}
+                  >
+                    {t('subSessionFleet.ackAll')}
+                  </button>
+                )}
                 {remoteWaitingInOpenGroup > 0 && (
                   <span className={styles.fleetCountWaiting}>
                     {t('subSessionFleet.chip.remoteWaiting', {
@@ -1105,6 +1165,23 @@ export const ComposerTaskChips = forwardRef<
                 )}
               </span>
             </div>
+            {subSessionFleet?.onOpenOverview && (
+              <button
+                type="button"
+                className={styles.fleetPanelButton}
+                data-testid="composer-fleet-open-overview"
+                aria-haspopup="dialog"
+                onClick={() => {
+                  const trigger = chipRefs.current.get('session');
+                  if (!trigger) return;
+                  setOpenKind(null);
+                  subSessionFleet.onOpenOverview?.(trigger);
+                }}
+                onKeyDown={handleListKeyDown}
+              >
+                {t('sessionsOverview.title')}
+              </button>
+            )}
             {subSessionFleet?.onOpenPanel && (
               <button
                 type="button"
@@ -1132,7 +1209,7 @@ export const ComposerTaskChips = forwardRef<
               waiting: fleetSummary.waiting,
               failed: fleetSummary.failed,
               total: fleetSummary.total,
-            })}${remoteWaitingSuffix(remoteWaitingInOpenGroup)}`}
+            })}${notesSuffix}${remoteWaitingSuffix(remoteWaitingInOpenGroup)}`}
             className={styles.fleetProgress}
           >
             {fleetSummary.completed > 0 && (
@@ -1156,6 +1233,14 @@ export const ComposerTaskChips = forwardRef<
                 className={styles.fleetProgressWaiting}
                 style={{
                   width: `${(fleetSummary.waiting / fleetTotalSafe) * 100}%`,
+                }}
+              />
+            )}
+            {fleetSummary.interrupted + fleetSummary.unknown > 0 && (
+              <span
+                className={styles.fleetProgressWaiting}
+                style={{
+                  width: `${((fleetSummary.interrupted + fleetSummary.unknown) / fleetTotalSafe) * 100}%`,
                 }}
               />
             )}
@@ -1187,12 +1272,20 @@ export const ComposerTaskChips = forwardRef<
                   onClick={() => openFleetTask(entry.task)}
                   onKeyDown={handleListKeyDown}
                 >
-                  <FleetBucketIcon bucket={entry.bucket} />
-                  <span className={styles.rowLabel} title={entry.displayLabel}>
-                    {entry.displayLabel}
+                  <span className={styles.fleetRowPrimary}>
+                    <FleetBucketIcon bucket={entry.bucket} />
+                    <span
+                      className={styles.rowLabel}
+                      title={entry.displayLabel}
+                    >
+                      {entry.displayLabel}
+                    </span>
                   </span>
                   {entry.location && (
-                    <span className={styles.fleetLocation}>
+                    <span
+                      className={styles.fleetLocation}
+                      title={entry.location}
+                    >
                       {entry.location}
                     </span>
                   )}
@@ -1203,6 +1296,26 @@ export const ComposerTaskChips = forwardRef<
                     <PrQuickSignalBadge signal={entry.prSignal} />
                   </span>
                 )}
+                {acknowledge && issues.includes(entry) && (
+                  <button
+                    type="button"
+                    className={styles.fleetPanelButton}
+                    aria-label={[
+                      t('subSessionFleet.ack'),
+                      entry.displayLabel,
+                      entry.location,
+                      ...(entry.displayLabel.includes(entry.task.id)
+                        ? []
+                        : [entry.task.id]),
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                    onKeyDown={handleListKeyDown}
+                    onClick={() => acknowledge([entry.task])}
+                  >
+                    {t('subSessionFleet.ack')}
+                  </button>
+                )}
                 {entry.canCancel && subSessionFleet?.onCancelSubSession && (
                   <button
                     type="button"
@@ -1210,7 +1323,15 @@ export const ComposerTaskChips = forwardRef<
                     data-testid="composer-fleet-stop"
                     aria-disabled={cancelling || undefined}
                     aria-label={t('subSessionFleet.stopAction', {
-                      name: entry.displayLabel,
+                      name: [
+                        entry.displayLabel,
+                        entry.location,
+                        ...(entry.displayLabel.includes(entry.task.id)
+                          ? []
+                          : [entry.task.id]),
+                      ]
+                        .filter(Boolean)
+                        .join(' · '),
                     })}
                     onClick={() => {
                       if (cancelling) return;
@@ -1438,6 +1559,7 @@ export const ComposerTaskChips = forwardRef<
               data-waiting={waiting ? '' : undefined}
               data-background-idle={backgroundIdleSingle ? 'true' : undefined}
               data-failed={failedOnly ? '' : undefined}
+              data-warning={isFleetChip && fleetNotes ? '' : undefined}
               aria-expanded={
                 multiple
                   ? openGroup === group
@@ -1459,7 +1581,7 @@ export const ComposerTaskChips = forwardRef<
                         waiting: fleetSummary.waiting,
                         failed: fleetSummary.failed,
                         total: fleetSummary.total,
-                      })}${remoteWaitingSuffix(countRemoteWaiting(group))}`
+                      })}${notesSuffix}${remoteWaitingSuffix(countRemoteWaiting(group))}`
                     : single?.kind === 'remote-run'
                       ? `${sanitizeControlChars(single.label)} · ${t(REMOTE_STATUS_KEYS[single.status])}`
                       : single && (singleSummary || undefined)
@@ -1588,6 +1710,37 @@ export const ComposerTaskChips = forwardRef<
               </span>
               <span className={styles.chipLabel}>
                 {t('tasks.pill.scheduled', { count: activeScheduledCount })}
+              </span>
+            </button>
+          </span>
+        )}
+        {showOverviewChip && (
+          <span className={styles.chipWrap}>
+            <button
+              ref={chipRef('session-overview')}
+              type="button"
+              className={styles.chip}
+              data-kind="session-overview"
+              data-testid="composer-fleet-open-overview"
+              aria-haspopup="dialog"
+              title={t('sessionsOverview.title')}
+              onKeyDown={(event) =>
+                handleChipKeyDown(
+                  event,
+                  groups.length + (showScheduledChip ? 1 : 0),
+                )
+              }
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                setOpenKind(null);
+                subSessionFleet?.onOpenOverview?.(event.currentTarget);
+              }}
+            >
+              <span className={styles.state} aria-hidden="true">
+                <GitForkIcon />
+              </span>
+              <span className={styles.chipLabel}>
+                {t('sessionsOverview.title')}
               </span>
             </button>
           </span>

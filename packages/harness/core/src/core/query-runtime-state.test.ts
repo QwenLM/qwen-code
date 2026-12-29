@@ -10,6 +10,7 @@ import { createUserMessage } from '../protocol/transcript/conversions.js';
 import type { AttachmentMessage } from '../protocol/transcript/message.js';
 import {
   createContinuationState,
+  createHistoryOnlyRuntimeState,
   createInitialQueryRuntimeState,
   getPendingUserMessage,
   getPendingTurnMessages,
@@ -32,6 +33,7 @@ describe('query-runtime-state', () => {
         },
       ],
       preProjectedMessageCount: history.length,
+      preProjectedProjectInstructionRemainingBytes: { agentsMd: 120, rules: 500 },
     });
 
     expect(state.messages).toEqual([...history, userMessage]);
@@ -39,9 +41,26 @@ describe('query-runtime-state', () => {
     expect(getRequestBaseHistory(state)).toEqual(history);
     expect(state.maxOutputTokensOverride).toBe(256);
     expect(state.preProjectedMessageCount).toBe(1);
+    expect(state.preProjectedProjectInstructionRemainingBytes).toEqual({
+      agentsMd: 120,
+      rules: 500,
+    });
     expect(state.autoCompactTracking).toEqual({ consecutiveFailures: 0 });
     expect(state.malformedToolUseRetryCount).toBe(0);
     expect(state.compressionState?.promptTooLongRetryCount).toBe(0);
+  });
+
+  it('retains an exhausted inherited project-instruction budget in history-only state', () => {
+    const state = createHistoryOnlyRuntimeState({
+      history: [],
+      preProjectedMessages: [],
+      preProjectedProjectInstructionRemainingBytes: { agentsMd: 0, rules: 0 },
+    });
+
+    expect(state.preProjectedProjectInstructionRemainingBytes).toEqual({
+      agentsMd: 0,
+      rules: 0,
+    });
   });
 
   it('creates continuation state with explicit transition metadata', () => {

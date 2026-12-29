@@ -18,6 +18,16 @@ export type ApprovalModeValue = `${ApprovalMode}`;
 
 export const APPROVAL_MODES = Object.values(ApprovalMode);
 
+export interface PermissionRuleSettings {
+  allow?: string[];
+  ask?: string[];
+  deny?: string[];
+  /** Tools that run only when allowed outright; no approval mode approves them. */
+  allowOnly?: string[];
+  /** Settings consumed by the AUTO approval mode classifier. */
+  autoMode?: AutoModeSettings;
+}
+
 /**
  * Settings for the AUTO approval mode classifier.
  *

@@ -24,10 +24,11 @@ import {
   unlinkSync,
 } from 'node:fs';
 import { spawn, type StdioOptions } from 'node:child_process';
-import { access } from 'node:fs/promises';
+import { access, lstat, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { Socket } from 'node:net';
 
 import {
   DEFAULT_SHELL_TYPE,
@@ -48,7 +49,12 @@ import { initTaskOutput, O_NOFOLLOW } from './task/diskOutput.js';
 import { runLogger } from './runLogger.js';
 import { getPlatform } from './platform.js';
 import { raceWithAbortSignal } from './abort-race.js';
-import { prepareWindowsBashTermination } from './windowsBashTermination.js';
+import {
+  prepareWindowsBashCommand,
+  prepareWindowsBashTermination,
+  windowsBashStartupError,
+  WINDOWS_BASH_OUTPUT_SETUP_ERROR,
+} from './windowsBashTermination.js';
 import { posixPathToWindowsPath, findGitBashPath } from './windowsPaths.js';
 import {
   ShellErrorDiagnostics,
@@ -73,6 +79,43 @@ export function setCwdChangedCallback(
 /** Default command timeout: 30 minutes. */
 const DEFAULT_TIMEOUT = 30 * 60 * 1000;
 
+const BASH_LIFETIME_FD = 19;
+const BASH_DESCENDANT_EXIT_GRACE_MS = 250;
+const BASH_DESCENDANT_OBSERVATION_LIMIT_MS = 2 * 60 * 60 * 1000;
+
+function observeBashDescendantExit(
+  child: ReturnType<typeof spawn>,
+  pipe: Socket,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    let shellExitedAt: number | undefined;
+    let observationTimeout: ReturnType<typeof setTimeout> | undefined;
+    const onShellExit = () => {
+      shellExitedAt = performance.now();
+      observationTimeout = setTimeout(
+        () => pipe.destroy(),
+        BASH_DESCENDANT_OBSERVATION_LIMIT_MS,
+      );
+      observationTimeout.unref();
+    };
+    child.once('exit', onShellExit);
+    pipe.once('end', () => {
+      resolve(
+        shellExitedAt !== undefined &&
+          performance.now() - shellExitedAt >= BASH_DESCENDANT_EXIT_GRACE_MS,
+      );
+    });
+    pipe.once('error', () => resolve(false));
+    pipe.once('close', () => {
+      child.off('exit', onShellExit);
+      clearTimeout(observationTimeout);
+      resolve(false);
+    });
+    pipe.resume();
+    pipe.unref?.();
+  });
+}
+
 /** Parameters for spawn transformation (environment sanitization). */
 export type SpawnParams = {
   program: string;
@@ -96,6 +139,8 @@ export type ExecOptions = {
   preventCwdChanges?: boolean;
   /** Whether to auto-background on timeout. */
   shouldAutoBackground?: boolean;
+  /** Watch for Bash descendants that outlive the shell. */
+  observeBashDescendantExit?: boolean;
   /**
    * Whether to redirect stdout to a file instead of piping through JS.
    * File mode avoids memory pressure for large outputs.
@@ -106,8 +151,12 @@ export type ExecOptions = {
   persistOutputToFile?: boolean;
   /** Observe raw stdout chunks in pipe mode. */
   onStdout?: (chunk: string) => void;
+  /** Observe raw stderr chunks in pipe mode. */
+  onStderr?: (chunk: string) => void;
   /** External taskId for this execution (for background task tracking). */
   taskId?: string;
+  /** Session ID owning this execution, used to isolate task output paths. */
+  sessionId?: string;
   /**
    * Override CWD for this command.
    * If not provided, uses the Shell module's tracked CWD.
@@ -442,6 +491,8 @@ export async function exec(
     undefined,
     options?.onStdout ?? null,
     options?.persistOutputToFile ?? false,
+    options?.onStderr ?? null,
+    options?.sessionId,
   );
 
   // Build the command string
@@ -466,17 +517,26 @@ export async function exec(
     }
 
     // Get spawn arguments and environment
+    let spawnArgsFinal = provider.getSpawnArgs(commandString);
+    let stdinInput: string | undefined;
+    let windowsBashOutputPath: string | undefined;
     if (getPlatform() === 'windows' && shellType === 'bash') {
+      const prepared = prepareWindowsBashCommand(spawnArgsFinal, commandString);
+      if ('error' in prepared) {
+        taskOutput.clear();
+        providerCleanup?.();
+        return createFailedCommand(prepared.error);
+      }
       windowsBash = prepareWindowsBashTermination(provider.shellPath);
+      if (stdoutToFile) windowsBashOutputPath = path.resolve(taskOutput.path);
+      spawnArgsFinal = windowsBash.wrapArgs(prepared, windowsBashOutputPath);
+      stdinInput = prepared.stdinInput;
     }
-    const userArgs = provider.getSpawnArgs(commandString);
-    const spawnArgs = windowsBash?.wrapArgs(userArgs) ?? userArgs;
     const envOverrides = await provider.getEnvironmentOverrides(command);
     const env = buildProcessEnv({ ...envOverrides, ...commandEnv });
 
     // Apply transformSpawn if provided (for environment sanitization)
     let spawnProgram = provider.shellPath;
-    let spawnArgsFinal = spawnArgs;
     let spawnEnv: Record<string, string | undefined> = env;
     let spawnCwd = cwd;
     let spawnCleanup: (() => void) | undefined;
@@ -497,29 +557,39 @@ export async function exec(
 
     // Set up stdio based on mode
     let outputFd: number | undefined;
-    let stdio: StdioOptions;
+    const detached = provider.detached && !windowsBash;
 
     if (stdoutToFile) {
-      // File mode: stdout and stderr go directly to a file fd
       let outputFileInitialized = false;
       try {
-        await initTaskOutput(taskId, taskOutput.path);
-        outputFileInitialized = true;
-        // On Windows, 'a' (append) mode strips FILE_WRITE_DATA (only grants
-        // FILE_APPEND_DATA) via libuv's fs__open. MSYS2/Cygwin probes inherited
-        // handles with NtQueryInformationFile(FileAccessInformation) and treats
-        // handles without FILE_WRITE_DATA as read-only, silently discarding all
-        // output. Using 'w' grants FILE_GENERIC_WRITE, avoiding the issue.
-        outputFd = openSync(
-          taskOutput.path,
-          getPlatform() === 'windows'
-            ? 'w'
-            : fsConstants.O_WRONLY |
-                fsConstants.O_APPEND |
-                fsConstants.O_CREAT |
-                (O_NOFOLLOW || 0),
-        );
-        stdio = ['pipe', outputFd, outputFd];
+        if (windowsBashOutputPath) {
+          await mkdir(path.dirname(windowsBashOutputPath), { recursive: true });
+          const existing = await lstat(windowsBashOutputPath).catch(
+            (error: NodeJS.ErrnoException) => {
+              if (error.code !== 'ENOENT') throw error;
+              return undefined;
+            },
+          );
+          if (existing) {
+            throw new Error(
+              `${WINDOWS_BASH_OUTPUT_SETUP_ERROR}: file already exists`,
+            );
+          }
+        } else {
+          await initTaskOutput(taskId, taskOutput.path);
+          outputFileInitialized = true;
+          // Windows 'a' grants FILE_APPEND_DATA without FILE_WRITE_DATA.
+          // MSYS2 can treat such inherited handles as read-only.
+          outputFd = openSync(
+            taskOutput.path,
+            getPlatform() === 'windows'
+              ? 'w'
+              : fsConstants.O_WRONLY |
+                  fsConstants.O_APPEND |
+                  fsConstants.O_CREAT |
+                  (O_NOFOLLOW || 0),
+          );
+        }
       } catch (error) {
         if (outputFileInitialized) {
           try {
@@ -568,7 +638,21 @@ export async function exec(
           );
         }
       }
-      stdio = ['pipe', 'pipe', 'pipe'];
+    }
+
+    // Windows Bash needs non-detached startup and pipes for CREATE_NO_WINDOW.
+    const stdio: Exclude<StdioOptions, string> =
+      outputFd !== undefined
+        ? ['pipe', outputFd, outputFd]
+        : ['pipe', 'pipe', 'pipe'];
+    const observeDescendants =
+      options?.observeBashDescendantExit === true &&
+      shellType === 'bash';
+    if (observeDescendants) {
+      // setsid and output redirection leave this fd inherited. EOF indicates
+      // that all holders closed it, without requiring a PID or a wait status.
+      while (stdio.length < BASH_LIFETIME_FD) stdio.push('ignore');
+      stdio.push('pipe');
     }
 
     // PowerShell preparation can await provider/transform/output I/O. A cancellation
@@ -593,12 +677,12 @@ export async function exec(
     // Spawn the child process
     let childProcess: ReturnType<typeof spawn>;
     try {
-      if (provider.detached) prepareDetachedProcessGuard();
+      if (detached) prepareDetachedProcessGuard();
       childProcess = spawn(spawnProgram, spawnArgsFinal, {
         env: spawnEnv,
         cwd: spawnCwd,
         stdio,
-        detached: provider.detached,
+        detached,
         windowsHide: true,
       });
     } catch (error) {
@@ -609,19 +693,22 @@ export async function exec(
       );
       throw error;
     } finally {
-      // Always release the parent's fd, including when spawn throws.
-      // After a successful spawn, the child retains its own reference.
+      // After spawn, the child retains its own reference to any inherited fd.
       if (outputFd !== undefined) {
         closeSync(outputFd);
       }
     }
 
-    if (provider.detached) guardDetachedProcess(childProcess);
+    if (detached) guardDetachedProcess(childProcess);
+    windowsBash?.bindChild(childProcess);
 
     runLogger.debug(
       `[Shell] spawn: pid=${childProcess.pid}, program=${spawnProgram}, ` +
-        `cwd=${spawnCwd}, stdio=${stdoutToFile ? 'file' : 'pipe'}, taskId=${taskId}, ` +
+        `cwd=${spawnCwd}, stdio=${outputFd !== undefined ? 'file' : 'pipe'}, taskId=${taskId}, ` +
         `argv_bytes=${spawnArgsFinal.reduce((sum, arg) => sum + Buffer.byteLength(arg), 0)}, ` +
+        (stdinInput !== undefined
+          ? `stdin_bytes=${Buffer.byteLength(stdinInput)}, `
+          : '') +
         `command_env_preserved=${Object.entries(commandEnv ?? {}).every(([key, value]) => spawnEnv[key] === value)}, ` +
         `transformed=${Boolean(options?.transformSpawn)}` +
         (diagnostics ? `, ${diagnostics}` : ''),
@@ -642,7 +729,10 @@ export async function exec(
             `[Shell] execution failed: taskId=${taskId}, pid=${childProcess.pid}, ` +
               `code=${String(code)}, signal=${String(signal)}, ${diagnostics}, ${summary}`,
           );
-        if (stdoutToFile) {
+        if (
+          stdoutToFile &&
+          (!windowsBashOutputPath || windowsBash?.hasOwnerIdentity())
+        ) {
           try {
             report(summarizeShellOutputFile(taskOutput.path));
           } catch {
@@ -659,16 +749,52 @@ export async function exec(
       });
     }
 
-    // Wrap the process with lifecycle management
-    const shellCommand = wrapSpawn(
-      childProcess,
-      abortSignal,
-      timeout,
-      options?.shouldAutoBackground,
+    const shellCommand = wrapSpawn(childProcess, abortSignal, timeout, {
+      shouldAutoBackground: options?.shouldAutoBackground,
       taskOutput,
       shellType,
-      windowsBash?.kill,
-    );
+      terminate: windowsBash?.kill,
+      stdinInput,
+    });
+    const lifetimePipe = childProcess.stdio.at(BASH_LIFETIME_FD);
+    if (observeDescendants && lifetimePipe) {
+      shellCommand.descendantsExited = observeBashDescendantExit(
+        childProcess,
+        lifetimePipe as Socket,
+      );
+    }
+    let outputReady: Promise<void> | undefined;
+    if (windowsBashOutputPath && windowsBash) {
+      const { hasOwnerIdentity } = windowsBash;
+      const readFromStdin = stdinInput !== undefined;
+      shellCommand.result = shellCommand.result.then((result) => {
+        if (hasOwnerIdentity()) return result;
+        // The wrapper opens the file before recording its identity. An early
+        // failure may leave somebody else's file at the configured path.
+        taskOutput.clear();
+        shellCommand.taskOutput = undefined;
+        return {
+          ...result,
+          code: result.code || 1,
+          outputFilePath: undefined,
+          ...(!result.interrupted && !result.timedOut && {
+            preSpawnError:
+              result.stderr.trim() ||
+              windowsBashStartupError(result.code, readFromStdin),
+          }),
+        };
+      });
+
+      // Callers can publish or poll the task file as soon as exec returns.
+      const startup = new AbortController();
+      outputReady = Promise.race([
+        windowsBash.waitForOwnerIdentity(startup.signal),
+        shellCommand.result,
+      ])
+        // Readiness only gates the return. The command result retains its error.
+        .then(() => undefined, () => undefined)
+        .finally(() => startup.abort());
+    }
     if (windowsBash) {
       const cleanup = windowsBash.cleanup;
       void shellCommand.result.then(cleanup, cleanup).catch(() => {});
@@ -758,6 +884,7 @@ export async function exec(
       });
     }
 
+    if (outputReady) await outputReady;
     return shellCommand;
   } catch (error) {
     windowsBash?.cleanup();

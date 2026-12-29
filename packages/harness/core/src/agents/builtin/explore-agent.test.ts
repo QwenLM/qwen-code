@@ -12,6 +12,31 @@ import { SHELL_TOOL_NAME, SKILL_TOOL_NAME } from '../../tools/tool-names.js';
 import { ExploreAgent } from './explore-agent.js';
 
 describe('ExploreAgent', () => {
+  it('does not recommend registered tools hidden from the model', () => {
+    const config = makeFakeConfig();
+    const toolRegistry = {
+      hasToolEnabled: () => true,
+      getAllTools: () => ['Bash', 'Read', 'Glob', 'Grep'].map((name) => ({ name })),
+    } as unknown as ToolRegistry;
+    const prompt = ExploreAgent(config).getSystemPrompt!({
+      config,
+      toolRegistry,
+      declaredToolNames: new Set(['Read']),
+    });
+    expect(prompt).toContain('Use Read when');
+    expect(prompt).not.toContain('Use Glob');
+    expect(prompt).not.toContain('Use Grep');
+    expect(prompt).not.toContain('Use Bash');
+    expect(prompt).not.toContain('via Bash');
+    expect(
+      ExploreAgent(config).getSystemPrompt!({
+        config,
+        toolRegistry,
+        declaredToolNames: new Set(),
+      }),
+    ).toContain('no usable exploration tools are available');
+  });
+
   it.each([
     { shells: ['Bash'] },
     { shells: ['PowerShell'] },

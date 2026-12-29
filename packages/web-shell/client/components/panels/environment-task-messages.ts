@@ -22,6 +22,22 @@ export const ENVIRONMENT_TASK_MESSAGES_EN: Record<string, MessageEntry> = {
   'environment.taskMeta.tools': (v) =>
     Number(v?.['count'] ?? 0) === 1 ? '1 tool' : `${v?.['count'] ?? 0} tools`,
 };
+export const ENVIRONMENT_TASK_MESSAGES_JA: Record<string, MessageEntry> = {
+  'environment.tasksCountRunningAria': (v) =>
+    `${v?.['running'] ?? 0} 件実行中 / 全 ${v?.['total'] ?? 0} 合計`,
+  'environment.tasksCountTotalAria': (v) => `${v?.['total'] ?? 0} 合計`,
+  'environment.tasksSettledGroup': (v) => `完了 (${v?.['count'] ?? 0})`,
+  'environment.taskMeta.exitCode': (v) => `終了コード ${v?.['code'] ?? 0}`,
+  'environment.taskMeta.events': (v) =>
+    Number(v?.['count'] ?? 0) === 1
+      ? '1 件のイベント'
+      : `${v?.['count'] ?? 0} 件のイベント`,
+  'environment.taskMeta.dropped': (v) => `${v?.['count'] ?? 0} 破棄済み`,
+  'environment.taskMeta.tools': (v) =>
+    Number(v?.['count'] ?? 0) === 1
+      ? '1 件のツール'
+      : `${v?.['count'] ?? 0} ツール`,
+};
 
 export const ENVIRONMENT_TASK_MESSAGES_ZH: Record<string, MessageEntry> = {
   'environment.tasksCountRunningAria': (v) =>

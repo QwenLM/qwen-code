@@ -11,6 +11,11 @@ export interface DaemonSessionPrCommentActivity {
   excerpt?: string;
 }
 
+export interface DaemonSessionPrUnresolvedReviewThreadAuthor {
+  author: string;
+  count: number;
+}
+
 export type DaemonSessionPrVerificationStatus =
   | 'running'
   | 'passed'
@@ -58,8 +63,24 @@ export type DaemonSessionPrMergeStateStatus =
   | 'unknown'
   | 'unstable';
 
+export type PrAttentionReason = {
+  kind: 'review' | 'thread' | 'ci' | 'conflict' | 'behind';
+  key: string;
+  state: 'action' | 'waiting' | 'unknown' | 'cleared';
+  evidence: string;
+};
+
+export type PrAttention = {
+  headSha: string;
+  observedAt: string;
+  validUntil: string;
+  complete: boolean;
+  reasons: PrAttentionReason[];
+};
+
 export interface DaemonSessionPrActivity {
   observedAt: string;
+  inboxAttention?: PrAttention;
   commentsObservedAt?: string;
   headSha?: string;
   isDraft?: boolean;
@@ -70,13 +91,17 @@ export interface DaemonSessionPrActivity {
   failingChecksTotal?: number;
   pendingChecks?: string[];
   pendingChecksTotal?: number;
-  reviewDecision?: DaemonSessionPrReviewDecision;
+  reviewDecision?: DaemonSessionPrReviewDecision | null;
   approvedBy?: string[];
   approvedByTotal?: number;
+  changesRequestedBy?: string[];
+  changesRequestedByTotal?: number;
   latestComment?: DaemonSessionPrCommentActivity;
   verification?: DaemonSessionPrVerification;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
+  unresolvedReviewThreadAuthors?: DaemonSessionPrUnresolvedReviewThreadAuthor[];
+  unresolvedReviewThreadAuthorsTotal?: number;
 }
 
 export type DaemonSessionPrRole = 'review' | 'verify' | 'fix';
@@ -193,6 +218,8 @@ export interface DaemonSessionPrMergeInfo {
   baseRefName?: string;
   mergeable?: 'mergeable' | 'conflicting' | 'unknown';
   mergeStateStatus?: DaemonSessionPrMergeStateStatus;
+  /** True when the pull request's base branch has a merge queue enabled. */
+  isMergeQueueEnabled?: boolean;
   allowedMergeMethods: DaemonSessionPrMergeMethod[];
   autoMergeAllowed: boolean;
   autoMergeRequest: DaemonSessionPrAutoMergeRequest | null;

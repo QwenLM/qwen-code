@@ -7,6 +7,7 @@
 import path from 'node:path';
 import { promises as fs, readFileSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import lockfile from 'proper-lockfile';
 
 import type { IQwenOAuth2Client } from './qwenOAuth2.js';
 import {
@@ -17,6 +18,7 @@ import {
   CredentialsClearRequiredError,
 } from './qwenOAuth2.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { getErrnoCode } from '../utils/errors.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { Storage } from '../config/storage.js';
 
@@ -31,6 +33,26 @@ const TOKEN_REFRESH_BUFFER_MS = 30 * 1000; // 30 seconds
 // Must exceed QWEN_OAUTH_REFRESH_TIMEOUT_MS so an in-flight refresh keeps its lock.
 const LOCK_TIMEOUT_MS = 35_000;
 const CACHE_CHECK_INTERVAL_MS = 5000; // 5 seconds cache check interval (increased from 1 second)
+
+// Login and logout must not wait for a network refresh. Serialize only
+// credential publication and the refresh's final compare-and-write.
+export async function withQwenCredentialWriteLock<T>(
+  filePath: string,
+  write: () => Promise<T>,
+): Promise<T> {
+  const release = await lockfile.lock(filePath, {
+    realpath: false,
+    retries: { retries: 10, minTimeout: 10, maxTimeout: 100 },
+    onCompromised: (error) => debugLogger.warn('Credential lock lost', error),
+  });
+  try {
+    return await write();
+  } finally {
+    await release().catch((error) =>
+      debugLogger.warn('Credential unlock failed', error),
+    );
+  }
+}
 
 // Lock acquisition configuration (can be overridden for testing)
 interface LockConfig {
@@ -66,8 +88,28 @@ export class TokenManagerError extends Error {
     message: string,
     public originalError?: unknown,
   ) {
-    super(message);
+    super(message, { cause: originalError });
     this.name = 'TokenManagerError';
+  }
+}
+
+export function cachedCredentialErrorMessage(error: unknown): string {
+  const failure = error instanceof TokenManagerError ? error : undefined;
+  if (
+    failure?.type === TokenError.NO_REFRESH_TOKEN ||
+    failure?.originalError instanceof CredentialsClearRequiredError
+  ) {
+    return 'Qwen OAuth credentials expired. Please use /auth to re-authenticate with qwen-oauth.';
+  }
+  switch (failure?.type) {
+    case TokenError.NETWORK_ERROR:
+      return 'Qwen OAuth refresh failed. Check your network connection and try again.';
+    case TokenError.LOCK_TIMEOUT:
+      return 'Timed out waiting for the Qwen OAuth credentials lock. Please try again.';
+    case TokenError.FILE_ACCESS_ERROR:
+      return 'Could not access the Qwen OAuth credentials file. Check the file and its permissions, then try again.';
+    default:
+      return 'Failed to obtain valid Qwen access token. Please try again.';
   }
 }
 
@@ -298,15 +340,13 @@ export class SharedTokenManager {
       return;
     }
 
-    const now = Date.now();
-
     // Limit check frequency to avoid excessive disk I/O
-    if (now - this.memoryCache.lastCheck < CACHE_CHECK_INTERVAL_MS) {
+    if (Date.now() - this.memoryCache.lastCheck < CACHE_CHECK_INTERVAL_MS) {
       return;
     }
 
     // Start the check operation and store the promise
-    this.checkPromise = this.performFileCheck(qwenClient, now);
+    this.checkPromise = this.performFileCheck(qwenClient);
 
     try {
       await this.checkPromise;
@@ -345,134 +385,43 @@ export class SharedTokenManager {
     ]);
   }
 
-  /**
-   * Perform the actual file check and reload operation
-   * This is separated to enable proper promise-based synchronization
-   */
   private async performFileCheck(
-    qwenClient: IQwenOAuth2Client | undefined,
-    checkTime: number,
+    qwenClient?: IQwenOAuth2Client,
+    forceReload = false,
   ): Promise<void> {
-    // Update lastCheck atomically at the start to prevent other calls from proceeding
-    this.memoryCache.lastCheck = checkTime;
-
+    const filePath = this.getCredentialFilePath();
     try {
-      const filePath = this.getCredentialFilePath();
-
-      const stats = await this.withTimeout(
+      const { mtimeMs } = await this.withTimeout(
         fs.stat(filePath),
         3000,
         'File operation',
       );
-      const fileModTime = stats.mtimeMs;
-
-      // Reload credentials if file has been modified since last cache
-      if (fileModTime > this.memoryCache.fileModTime) {
-        await this.reloadCredentialsFromFile(qwenClient);
-        // Update fileModTime only after successful reload
-        this.memoryCache.fileModTime = fileModTime;
-      }
-    } catch (error) {
-      // Handle file access errors
       if (
-        error instanceof Error &&
-        'code' in error &&
-        error.code !== 'ENOENT'
+        forceReload ||
+        !this.memoryCache.credentials ||
+        !this.memoryCache.lastCheck ||
+        mtimeMs !== this.memoryCache.fileModTime
       ) {
-        // Clear cache atomically for non-missing file errors
-        this.updateCacheState(null, 0, checkTime);
-
-        throw new TokenManagerError(
-          TokenError.FILE_ACCESS_ERROR,
-          `Failed to access credentials file: ${error.message}`,
-          error,
-        );
-      }
-
-      // For missing files (ENOENT), just reset file modification time
-      // but keep existing valid credentials in memory if they exist
-      this.memoryCache.fileModTime = 0;
-    }
-  }
-
-  /**
-   * Force a file check without time-based throttling (used during refresh operations)
-   */
-  private async forceFileCheck(qwenClient?: IQwenOAuth2Client): Promise<void> {
-    try {
-      const filePath = this.getCredentialFilePath();
-      const stats = await fs.stat(filePath);
-      const fileModTime = stats.mtimeMs;
-
-      // Reload credentials if file has been modified since last cache
-      if (fileModTime > this.memoryCache.fileModTime) {
-        await this.reloadCredentialsFromFile(qwenClient);
-        // Update cache state atomically
-        this.memoryCache.fileModTime = fileModTime;
+        const content = await fs.readFile(filePath, 'utf-8');
+        const credentials = validateCredentials(JSON.parse(content));
+        qwenClient?.setCredentials(credentials);
+        this.updateCacheState(credentials, mtimeMs);
+      } else {
         this.memoryCache.lastCheck = Date.now();
       }
     } catch (error) {
-      // Handle file access errors
-      if (
-        error instanceof Error &&
-        'code' in error &&
-        error.code !== 'ENOENT'
-      ) {
-        // Clear cache atomically for non-missing file errors
-        this.updateCacheState(null, 0);
-
-        throw new TokenManagerError(
-          TokenError.FILE_ACCESS_ERROR,
-          `Failed to access credentials file during refresh: ${error.message}`,
-          error,
-        );
+      if (getErrnoCode(error) === 'ENOENT') {
+        this.updateCacheState(null, 0, 0);
+        return;
       }
 
-      // For missing files (ENOENT), just reset file modification time
-      this.memoryCache.fileModTime = 0;
-    }
-  }
-
-  /**
-   * Load credentials from the file system into memory cache and sync with qwenClient
-   */
-  private async reloadCredentialsFromFile(
-    qwenClient?: IQwenOAuth2Client,
-  ): Promise<void> {
-    try {
-      const filePath = this.getCredentialFilePath();
-      const content = await fs.readFile(filePath, 'utf-8');
-      const parsedData = JSON.parse(content);
-      const credentials = validateCredentials(parsedData);
-
-      // Store previous state for rollback
-      const previousCredentials = this.memoryCache.credentials;
-
-      // Update memory cache first
-      this.memoryCache.credentials = credentials;
-
-      // Sync with qwenClient atomically - rollback on failure
-      try {
-        if (qwenClient) {
-          qwenClient.setCredentials(credentials);
-        }
-      } catch (clientError) {
-        // Rollback memory cache on client sync failure
-        this.memoryCache.credentials = previousCredentials;
-        throw clientError;
-      }
-    } catch (error) {
-      // Log validation errors for debugging but don't throw
-      if (
-        error instanceof Error &&
-        error.message.includes('Invalid credentials')
-      ) {
-        debugLogger.warn(
-          `Failed to validate credentials file: ${error.message}`,
-        );
-      }
-      // Clear credentials but preserve other cache state
-      this.memoryCache.credentials = null;
+      // An unreadable file is not a logout. Retry before using the cache again.
+      this.memoryCache.lastCheck = 0;
+      throw new TokenManagerError(
+        TokenError.FILE_ACCESS_ERROR,
+        'Failed to read Qwen OAuth credentials file',
+        error,
+      );
     }
   }
 
@@ -493,9 +442,9 @@ export class SharedTokenManager {
     let lockAcquired = false;
 
     try {
-      // Check if we have a refresh token before attempting refresh
-      const currentCredentials = qwenClient.getCredentials();
-      if (!currentCredentials.refresh_token) {
+      // A live client can still hold the previous account's token after logout.
+      if (!this.memoryCache.credentials?.refresh_token) {
+        qwenClient.setCredentials({});
         throw new TokenManagerError(
           TokenError.NO_REFRESH_TOKEN,
           'No refresh token available for token refresh',
@@ -515,9 +464,8 @@ export class SharedTokenManager {
         );
       }
 
-      // Double-check if another process already refreshed the token (unless force refresh is requested)
-      // Skip the time-based throttling since we're already in a locked refresh operation
-      await this.forceFileCheck(qwenClient);
+      // Another process may have switched accounts within the same mtime tick.
+      await this.performFileCheck(qwenClient, true);
 
       // Use refreshed credentials if they're now valid (unless force refresh is requested)
       if (
@@ -525,12 +473,23 @@ export class SharedTokenManager {
         this.memoryCache.credentials &&
         this.isTokenValid(this.memoryCache.credentials)
       ) {
-        // No need to call qwenClient.setCredentials here as checkAndReloadIfNeeded already did it
         return this.memoryCache.credentials;
       }
 
-      // Perform the actual token refresh
-      const response = await qwenClient.refreshAccessToken();
+      const currentCredentials = this.memoryCache.credentials;
+      if (!currentCredentials?.refresh_token) {
+        qwenClient.setCredentials({});
+        throw new TokenManagerError(
+          TokenError.NO_REFRESH_TOKEN,
+          'No refresh token available for token refresh',
+        );
+      }
+      const response = await qwenClient
+        .refreshAccessToken()
+        .catch((error: unknown) => {
+          if (error instanceof CredentialsClearRequiredError) return error;
+          throw error;
+        });
 
       // Check if the token refresh is taking too long
       const totalOperationTime = Date.now() - startTime;
@@ -541,60 +500,79 @@ export class SharedTokenManager {
         );
       }
 
-      if (!response || isErrorResponse(response)) {
-        const errorData = response as ErrorData;
-        throw new TokenManagerError(
-          TokenError.REFRESH_FAILED,
-          `Token refresh failed: ${errorData?.error || 'Unknown error'} - ${errorData?.error_description || 'No details provided'}`,
-        );
-      }
+      const filePath = this.getCredentialFilePath();
+      return await withQwenCredentialWriteLock(filePath, async () => {
+        // A device login can replace the file while the HTTP request is in
+        // flight, even within the same mtime tick. Compare both tokens.
+        try {
+          await this.performFileCheck(undefined, true);
+        } catch (error) {
+          // refreshAccessToken already updated the client before verification.
+          qwenClient.setCredentials(this.memoryCache.credentials ?? {});
+          throw error;
+        }
+        const latest = this.memoryCache.credentials;
+        if (!latest) {
+          qwenClient.setCredentials({});
+          throw new TokenManagerError(
+            TokenError.NO_REFRESH_TOKEN,
+            'Credentials removed during refresh',
+          );
+        }
+        if (
+          latest.access_token !== currentCredentials.access_token ||
+          latest.refresh_token !== currentCredentials.refresh_token
+        ) {
+          qwenClient.setCredentials(latest);
+          return latest;
+        }
+        if (response instanceof CredentialsClearRequiredError) {
+          await fs.unlink(filePath);
+          this.updateCacheState(null, 0, 0);
+          qwenClient.setCredentials({});
+          throw new TokenManagerError(
+            TokenError.REFRESH_FAILED,
+            response.message,
+            response,
+          );
+        }
+        if (!response || isErrorResponse(response)) {
+          const errorData = response as ErrorData;
+          throw new TokenManagerError(
+            TokenError.REFRESH_FAILED,
+            `Token refresh failed: ${errorData?.error || 'Unknown error'} - ${errorData?.error_description || 'No details provided'}`,
+          );
+        }
 
-      const tokenData = response as TokenRefreshData;
+        const tokenData = response as TokenRefreshData;
 
-      if (!tokenData.access_token) {
-        throw new TokenManagerError(
-          TokenError.REFRESH_FAILED,
-          'Failed to refresh access token: no token returned',
-        );
-      }
+        if (!tokenData.access_token) {
+          throw new TokenManagerError(
+            TokenError.REFRESH_FAILED,
+            'Failed to refresh access token: no token returned',
+          );
+        }
 
-      // Create updated credentials object
-      const credentials: QwenCredentials = {
-        access_token: tokenData.access_token,
-        token_type: tokenData.token_type,
-        refresh_token:
-          tokenData.refresh_token || currentCredentials.refresh_token,
-        resource_url: tokenData.resource_url,
-        expiry_date: Date.now() + tokenData.expires_in * 1000,
-      };
+        // Create updated credentials object
+        const credentials: QwenCredentials = {
+          access_token: tokenData.access_token,
+          token_type: tokenData.token_type,
+          refresh_token:
+            tokenData.refresh_token || currentCredentials.refresh_token,
+          resource_url: tokenData.resource_url,
+          expiry_date: Date.now() + tokenData.expires_in * 1000,
+        };
 
-      // Update memory cache and client credentials atomically
-      this.memoryCache.credentials = credentials;
-      qwenClient.setCredentials(credentials);
+        // Update memory cache and client credentials atomically
+        this.memoryCache.credentials = credentials;
+        qwenClient.setCredentials(credentials);
 
-      // Persist to file and update modification time
-      await this.saveCredentialsToFile(credentials);
+        // Persist to file and update modification time
+        await this.saveCredentialsToFile(credentials);
 
-      return credentials;
+        return credentials;
+      });
     } catch (error) {
-      // Handle credentials clear required error (400 status from refresh)
-      if (error instanceof CredentialsClearRequiredError) {
-        debugLogger.debug(
-          'SharedTokenManager: Clearing memory cache due to credentials clear requirement',
-        );
-        // Clear memory cache when credentials need to be cleared
-        this.memoryCache.credentials = null;
-        this.memoryCache.fileModTime = 0;
-        // Reset any ongoing refresh promise as the credentials are no longer valid
-        this.refreshPromise = null;
-
-        throw new TokenManagerError(
-          TokenError.REFRESH_FAILED,
-          error.message,
-          error,
-        );
-      }
-
       if (error instanceof TokenManagerError) {
         throw error;
       }

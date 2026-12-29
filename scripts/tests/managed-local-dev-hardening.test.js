@@ -394,6 +394,15 @@ describe.skipIf(process.platform === 'win32')(
       const env = makeEnv({
         JAVA_HOME: jdk21.home,
         MAVEN_ARGS: `-Dmaven.repo.local=${customRepo}`,
+        JAVA_TOOL_OPTIONS: '-Dmanagement.endpoints.web.exposure.exclude=health',
+        JDK_JAVA_OPTIONS: '-Dspring.main.lazy-initialization=true',
+        _JAVA_OPTIONS: '-Xmx64m',
+        QWEN_MANAGED_AGENT_TELEMETRY_ENABLED: 'true',
+        QWEN_MANAGED_AGENT_TELEMETRY_METRICS_EXPORT_ENABLED: 'true',
+        SPRING_APPLICATION_JSON:
+          '{"qwen.managed-agent.telemetry.enabled":true}',
+        SPRING_PROFILES_ACTIVE: 'cloud',
+        OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:4318',
       });
       await runManagedLocalDev(['--dry-run'], {
         repoRoot,
@@ -408,6 +417,20 @@ describe.skipIf(process.platform === 'win32')(
         writeStdout: () => {},
       });
       expect(runCommand).toHaveBeenCalledTimes(2);
+      expect(runCommand.mock.calls[1][1]).toContain('-Pmanaged-local-aot');
+      const serverBuildEnv = runCommand.mock.calls[1][2].env;
+      expect(
+        serverBuildEnv.QWEN_MANAGED_AGENT_TELEMETRY_ENABLED,
+      ).toBeUndefined();
+      expect(
+        serverBuildEnv.QWEN_MANAGED_AGENT_TELEMETRY_METRICS_EXPORT_ENABLED,
+      ).toBeUndefined();
+      expect(serverBuildEnv.SPRING_APPLICATION_JSON).toBeUndefined();
+      expect(serverBuildEnv.SPRING_PROFILES_ACTIVE).toBeUndefined();
+      expect(serverBuildEnv.OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
+      expect(serverBuildEnv.JAVA_TOOL_OPTIONS).toBeUndefined();
+      expect(serverBuildEnv.JDK_JAVA_OPTIONS).toBeUndefined();
+      expect(serverBuildEnv._JAVA_OPTIONS).toBeUndefined();
 
       runCommand.mockClear();
       await runManagedLocalDev(['--dry-run'], {

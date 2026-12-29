@@ -74,8 +74,8 @@ export function SettingsRow({
 }) {
   return (
     <Field
-      orientation="responsive"
-      className="min-h-20 gap-6 px-5 py-4 max-md:min-h-0 max-md:gap-3 max-md:px-4 max-md:py-3.5"
+      orientation="vertical"
+      className="min-h-0 gap-3 px-4 py-3.5 @xl/field-group:min-h-20 @xl/field-group:flex-row @xl/field-group:items-start @xl/field-group:gap-6 @xl/field-group:px-5 @xl/field-group:py-4 @xl/field-group:*:w-auto"
     >
       <FieldContent className="min-w-0">
         <FieldTitle>
@@ -89,7 +89,7 @@ export function SettingsRow({
         )}
         {error && <FieldError>{error}</FieldError>}
       </FieldContent>
-      <div className="flex min-w-0 justify-end max-md:justify-start">
+      <div className="flex min-w-0 max-w-full justify-start @xl/field-group:max-w-[55%] @xl/field-group:justify-end">
         {control}
       </div>
     </Field>

@@ -511,6 +511,22 @@ describe('BackgroundTaskRegistry', () => {
       expect(onStatusChange).toHaveBeenCalledTimes(3);
     });
 
+    it.each(['cron', 'user'])(
+      'attributes a resident restart to the calling chain %s',
+      (chain) => {
+        todoWorkChainContext.run('cron', () => reg('resident-1'));
+        registry.complete('resident-1', 'first result');
+        const notify = vi.fn();
+        registry.setNotificationCallback(notify);
+        todoWorkChainContext.run(chain, () =>
+          registry.restartCompletedAgent('resident-1', new AbortController()),
+        );
+        registry.complete('resident-1', 'second result');
+        expect(notify).toHaveBeenCalledOnce();
+        expect(notify.mock.calls[0]![2].todoWorkChainId).toBe(chain);
+      },
+    );
+
     it('leaves a completed entry unchanged when restart capacity is full', () => {
       capped(1);
       reg('resident-1');
@@ -2204,6 +2220,31 @@ describe('BackgroundTaskRegistry', () => {
       // A result for a call that never asked changes nothing.
       emitResult(emitter, 'c9');
       expect(onChange).toHaveBeenCalledTimes(3);
+    });
+
+    it('hands each waiting call to its listeners once', () => {
+      const onApproval = vi.fn();
+      const stop = registry.onInlineApproval(onApproval);
+      const { emitter } = track('fg-inline-host');
+      const first = makeWaitingEvent('fg', 'c1');
+      const second = makeWaitingEvent('fg', 'c2');
+
+      emitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, first);
+      emitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, first);
+      emitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, second);
+
+      const entry = registry.get('fg-inline-host');
+      expect(onApproval.mock.calls).toEqual([
+        [first, entry],
+        [second, entry],
+      ]);
+
+      stop();
+      emitter.emit(
+        AgentEventType.TOOL_WAITING_APPROVAL,
+        makeWaitingEvent('fg', 'c3'),
+      );
+      expect(onApproval).toHaveBeenCalledTimes(2);
     });
 
     it('drops an answered prompt before its result arrives', () => {

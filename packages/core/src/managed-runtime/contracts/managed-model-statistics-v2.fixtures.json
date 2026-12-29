@@ -1,0 +1,971 @@
+{
+  "valid": [
+    {
+      "name": "main-v2-timing",
+      "kind": "managed-hosted-model-usage-v2",
+      "body": {
+        "version": 2,
+        "turnId": "turn-1",
+        "model": "qwen-test",
+        "budget": null,
+        "statistics": {
+          "version": 2,
+          "snapshotRevision": 2,
+          "observedAt": 1766000002450,
+          "rawOutputTokensTotal": 612,
+          "coverage": {
+            "gaps": []
+          },
+          "totals": {
+            "requests": {
+              "total": 1,
+              "success": 1,
+              "error": 0,
+              "cancelled": 0,
+              "interrupted": 0
+            },
+            "tokens": {
+              "prompt": 18420,
+              "candidates": 612,
+              "total": 19032,
+              "cached": 14200,
+              "thoughts": 180
+            },
+            "usageKnown": {
+              "prompt": 1,
+              "candidates": 1,
+              "total": 1,
+              "cached": 1,
+              "thoughts": 1
+            },
+            "latencyMs": 2450,
+            "timing": {
+              "ttftCount": 1,
+              "totalTtftMs": 420,
+              "generationCount": 1,
+              "totalGenerationMs": 2030,
+              "throughputOutputTokens": 612,
+              "totalTimedGenerationMs": 2030,
+              "totalOutputSpeedTokens": 612,
+              "totalOutputSpeedDurationMs": 2450
+            },
+            "failures": {
+              "http": 0,
+              "transport": 0,
+              "timeout": 0,
+              "other": 0
+            },
+            "backoffRetries": 0
+          },
+          "sources": {
+            "main": {
+              "requests": {
+                "total": 1,
+                "success": 1,
+                "error": 0,
+                "cancelled": 0,
+                "interrupted": 0
+              },
+              "tokens": {
+                "prompt": 18420,
+                "candidates": 612,
+                "total": 19032,
+                "cached": 14200,
+                "thoughts": 180
+              },
+              "usageKnown": {
+                "prompt": 1,
+                "candidates": 1,
+                "total": 1,
+                "cached": 1,
+                "thoughts": 1
+              },
+              "latencyMs": 2450,
+              "timing": {
+                "ttftCount": 1,
+                "totalTtftMs": 420,
+                "generationCount": 1,
+                "totalGenerationMs": 2030,
+                "throughputOutputTokens": 612,
+                "totalTimedGenerationMs": 2030,
+                "totalOutputSpeedTokens": 612,
+                "totalOutputSpeedDurationMs": 2450
+              },
+              "failures": {
+                "http": 0,
+                "transport": 0,
+                "timeout": 0,
+                "other": 0
+              },
+              "backoffRetries": 0
+            },
+            "hook": {
+              "requests": {
+                "total": 0,
+                "success": 0,
+                "error": 0,
+                "cancelled": 0,
+                "interrupted": 0
+              },
+              "tokens": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "usageKnown": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "latencyMs": 0,
+              "timing": {
+                "ttftCount": 0,
+                "totalTtftMs": 0,
+                "generationCount": 0,
+                "totalGenerationMs": 0,
+                "throughputOutputTokens": 0,
+                "totalTimedGenerationMs": 0,
+                "totalOutputSpeedTokens": 0,
+                "totalOutputSpeedDurationMs": 0
+              },
+              "failures": {
+                "http": 0,
+                "transport": 0,
+                "timeout": 0,
+                "other": 0
+              },
+              "backoffRetries": 0
+            },
+            "compression": {
+              "requests": {
+                "total": 0,
+                "success": 0,
+                "error": 0,
+                "cancelled": 0,
+                "interrupted": 0
+              },
+              "tokens": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "usageKnown": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "latencyMs": 0,
+              "timing": {
+                "ttftCount": 0,
+                "totalTtftMs": 0,
+                "generationCount": 0,
+                "totalGenerationMs": 0,
+                "throughputOutputTokens": 0,
+                "totalTimedGenerationMs": 0,
+                "totalOutputSpeedTokens": 0,
+                "totalOutputSpeedDurationMs": 0
+              },
+              "failures": {
+                "http": 0,
+                "transport": 0,
+                "timeout": 0,
+                "other": 0
+              },
+              "backoffRetries": 0
+            }
+          },
+          "models": [
+            {
+              "key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "name": "qwen-test",
+              "nameTruncated": false,
+              "metrics": {
+                "requests": {
+                  "total": 1,
+                  "success": 1,
+                  "error": 0,
+                  "cancelled": 0,
+                  "interrupted": 0
+                },
+                "tokens": {
+                  "prompt": 18420,
+                  "candidates": 612,
+                  "total": 19032,
+                  "cached": 14200,
+                  "thoughts": 180
+                },
+                "usageKnown": {
+                  "prompt": 1,
+                  "candidates": 1,
+                  "total": 1,
+                  "cached": 1,
+                  "thoughts": 1
+                },
+                "latencyMs": 2450,
+                "timing": {
+                  "ttftCount": 1,
+                  "totalTtftMs": 420,
+                  "generationCount": 1,
+                  "totalGenerationMs": 2030,
+                  "throughputOutputTokens": 612,
+                  "totalTimedGenerationMs": 2030,
+                  "totalOutputSpeedTokens": 612,
+                  "totalOutputSpeedDurationMs": 2450
+                },
+                "failures": {
+                  "http": 0,
+                  "transport": 0,
+                  "timeout": 0,
+                  "other": 0
+                },
+                "backoffRetries": 0
+              }
+            }
+          ],
+          "overflow": {
+            "requests": {
+              "total": 0,
+              "success": 0,
+              "error": 0,
+              "cancelled": 0,
+              "interrupted": 0
+            },
+            "tokens": {
+              "prompt": 0,
+              "candidates": 0,
+              "total": 0,
+              "cached": 0,
+              "thoughts": 0
+            },
+            "usageKnown": {
+              "prompt": 0,
+              "candidates": 0,
+              "total": 0,
+              "cached": 0,
+              "thoughts": 0
+            },
+            "latencyMs": 0,
+            "timing": {
+              "ttftCount": 0,
+              "totalTtftMs": 0,
+              "generationCount": 0,
+              "totalGenerationMs": 0,
+              "throughputOutputTokens": 0,
+              "totalTimedGenerationMs": 0,
+              "totalOutputSpeedTokens": 0,
+              "totalOutputSpeedDurationMs": 0
+            },
+            "failures": {
+              "http": 0,
+              "transport": 0,
+              "timeout": 0,
+              "other": 0
+            },
+            "backoffRetries": 0
+          },
+          "recent": [
+            {
+              "executionId": "11111111-1111-4111-8111-111111111111",
+              "source": "main",
+              "modelKey": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "at": 1766000002450,
+              "outcome": "success",
+              "durationMs": 2450,
+              "ttftMs": 420,
+              "generationMs": 2030,
+              "outputTokens": 612,
+              "failureKind": null,
+              "statusCode": null,
+              "backoffRetryOrdinal": 0
+            }
+          ],
+          "modelBreakdownOmitted": false,
+          "samplesTruncated": false
+        },
+        "context": null
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "v2-missing-output-speed-field",
+      "kind": "managed-session-model-stats",
+      "body": {
+        "version": 1,
+        "budget": null,
+        "statistics": {
+          "version": 2,
+          "snapshotRevision": 1,
+          "observedAt": 0,
+          "rawOutputTokensTotal": 0,
+          "coverage": {
+            "gaps": []
+          },
+          "totals": {
+            "requests": {
+              "total": 0,
+              "success": 0,
+              "error": 0,
+              "cancelled": 0,
+              "interrupted": 0
+            },
+            "tokens": {
+              "prompt": 0,
+              "candidates": 0,
+              "total": 0,
+              "cached": 0,
+              "thoughts": 0
+            },
+            "usageKnown": {
+              "prompt": 0,
+              "candidates": 0,
+              "total": 0,
+              "cached": 0,
+              "thoughts": 0
+            },
+            "latencyMs": 0,
+            "timing": {
+              "ttftCount": 0,
+              "totalTtftMs": 0,
+              "generationCount": 0,
+              "totalGenerationMs": 0,
+              "throughputOutputTokens": 0,
+              "totalTimedGenerationMs": 0,
+              "totalOutputSpeedTokens": 0
+            },
+            "failures": {
+              "http": 0,
+              "transport": 0,
+              "timeout": 0,
+              "other": 0
+            },
+            "backoffRetries": 0
+          },
+          "sources": {
+            "main": {
+              "requests": {
+                "total": 0,
+                "success": 0,
+                "error": 0,
+                "cancelled": 0,
+                "interrupted": 0
+              },
+              "tokens": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "usageKnown": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "latencyMs": 0,
+              "timing": {
+                "ttftCount": 0,
+                "totalTtftMs": 0,
+                "generationCount": 0,
+                "totalGenerationMs": 0,
+                "throughputOutputTokens": 0,
+                "totalTimedGenerationMs": 0,
+                "totalOutputSpeedTokens": 0,
+                "totalOutputSpeedDurationMs": 0
+              },
+              "failures": {
+                "http": 0,
+                "transport": 0,
+                "timeout": 0,
+                "other": 0
+              },
+              "backoffRetries": 0
+            },
+            "hook": {
+              "requests": {
+                "total": 0,
+                "success": 0,
+                "error": 0,
+                "cancelled": 0,
+                "interrupted": 0
+              },
+              "tokens": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "usageKnown": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "latencyMs": 0,
+              "timing": {
+                "ttftCount": 0,
+                "totalTtftMs": 0,
+                "generationCount": 0,
+                "totalGenerationMs": 0,
+                "throughputOutputTokens": 0,
+                "totalTimedGenerationMs": 0,
+                "totalOutputSpeedTokens": 0,
+                "totalOutputSpeedDurationMs": 0
+              },
+              "failures": {
+                "http": 0,
+                "transport": 0,
+                "timeout": 0,
+                "other": 0
+              },
+              "backoffRetries": 0
+            },
+            "compression": {
+              "requests": {
+                "total": 0,
+                "success": 0,
+                "error": 0,
+                "cancelled": 0,
+                "interrupted": 0
+              },
+              "tokens": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "usageKnown": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "latencyMs": 0,
+              "timing": {
+                "ttftCount": 0,
+                "totalTtftMs": 0,
+                "generationCount": 0,
+                "totalGenerationMs": 0,
+                "throughputOutputTokens": 0,
+                "totalTimedGenerationMs": 0,
+                "totalOutputSpeedTokens": 0,
+                "totalOutputSpeedDurationMs": 0
+              },
+              "failures": {
+                "http": 0,
+                "transport": 0,
+                "timeout": 0,
+                "other": 0
+              },
+              "backoffRetries": 0
+            }
+          },
+          "models": [],
+          "overflow": {
+            "requests": {
+              "total": 0,
+              "success": 0,
+              "error": 0,
+              "cancelled": 0,
+              "interrupted": 0
+            },
+            "tokens": {
+              "prompt": 0,
+              "candidates": 0,
+              "total": 0,
+              "cached": 0,
+              "thoughts": 0
+            },
+            "usageKnown": {
+              "prompt": 0,
+              "candidates": 0,
+              "total": 0,
+              "cached": 0,
+              "thoughts": 0
+            },
+            "latencyMs": 0,
+            "timing": {
+              "ttftCount": 0,
+              "totalTtftMs": 0,
+              "generationCount": 0,
+              "totalGenerationMs": 0,
+              "throughputOutputTokens": 0,
+              "totalTimedGenerationMs": 0,
+              "totalOutputSpeedTokens": 0,
+              "totalOutputSpeedDurationMs": 0
+            },
+            "failures": {
+              "http": 0,
+              "transport": 0,
+              "timeout": 0,
+              "other": 0
+            },
+            "backoffRetries": 0
+          },
+          "recent": [],
+          "modelBreakdownOmitted": false,
+          "samplesTruncated": false
+        },
+        "context": null
+      }
+    },
+    {
+      "name": "v1-with-v2-timing-field",
+      "kind": "managed-session-model-stats",
+      "body": {
+        "version": 1,
+        "budget": null,
+        "statistics": {
+          "version": 1,
+          "snapshotRevision": 1,
+          "observedAt": 0,
+          "rawOutputTokensTotal": 0,
+          "coverage": {
+            "gaps": []
+          },
+          "totals": {
+            "requests": {
+              "total": 0,
+              "success": 0,
+              "error": 0,
+              "cancelled": 0,
+              "interrupted": 0
+            },
+            "tokens": {
+              "prompt": 0,
+              "candidates": 0,
+              "total": 0,
+              "cached": 0,
+              "thoughts": 0
+            },
+            "usageKnown": {
+              "prompt": 0,
+              "candidates": 0,
+              "total": 0,
+              "cached": 0,
+              "thoughts": 0
+            },
+            "latencyMs": 0,
+            "timing": {
+              "ttftCount": 0,
+              "totalTtftMs": 0,
+              "generationCount": 0,
+              "totalGenerationMs": 0,
+              "throughputOutputTokens": 0,
+              "totalTimedGenerationMs": 0
+            },
+            "failures": {
+              "http": 0,
+              "transport": 0,
+              "timeout": 0,
+              "other": 0
+            },
+            "backoffRetries": 0
+          },
+          "sources": {
+            "main": {
+              "requests": {
+                "total": 0,
+                "success": 0,
+                "error": 0,
+                "cancelled": 0,
+                "interrupted": 0
+              },
+              "tokens": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "usageKnown": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "latencyMs": 0,
+              "timing": {
+                "ttftCount": 0,
+                "totalTtftMs": 0,
+                "generationCount": 0,
+                "totalGenerationMs": 0,
+                "throughputOutputTokens": 0
+              },
+              "failures": {
+                "http": 0,
+                "transport": 0,
+                "timeout": 0,
+                "other": 0
+              },
+              "backoffRetries": 0
+            },
+            "hook": {
+              "requests": {
+                "total": 0,
+                "success": 0,
+                "error": 0,
+                "cancelled": 0,
+                "interrupted": 0
+              },
+              "tokens": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "usageKnown": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "latencyMs": 0,
+              "timing": {
+                "ttftCount": 0,
+                "totalTtftMs": 0,
+                "generationCount": 0,
+                "totalGenerationMs": 0,
+                "throughputOutputTokens": 0
+              },
+              "failures": {
+                "http": 0,
+                "transport": 0,
+                "timeout": 0,
+                "other": 0
+              },
+              "backoffRetries": 0
+            },
+            "compression": {
+              "requests": {
+                "total": 0,
+                "success": 0,
+                "error": 0,
+                "cancelled": 0,
+                "interrupted": 0
+              },
+              "tokens": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "usageKnown": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "latencyMs": 0,
+              "timing": {
+                "ttftCount": 0,
+                "totalTtftMs": 0,
+                "generationCount": 0,
+                "totalGenerationMs": 0,
+                "throughputOutputTokens": 0
+              },
+              "failures": {
+                "http": 0,
+                "transport": 0,
+                "timeout": 0,
+                "other": 0
+              },
+              "backoffRetries": 0
+            }
+          },
+          "models": [],
+          "overflow": {
+            "requests": {
+              "total": 0,
+              "success": 0,
+              "error": 0,
+              "cancelled": 0,
+              "interrupted": 0
+            },
+            "tokens": {
+              "prompt": 0,
+              "candidates": 0,
+              "total": 0,
+              "cached": 0,
+              "thoughts": 0
+            },
+            "usageKnown": {
+              "prompt": 0,
+              "candidates": 0,
+              "total": 0,
+              "cached": 0,
+              "thoughts": 0
+            },
+            "latencyMs": 0,
+            "timing": {
+              "ttftCount": 0,
+              "totalTtftMs": 0,
+              "generationCount": 0,
+              "totalGenerationMs": 0,
+              "throughputOutputTokens": 0
+            },
+            "failures": {
+              "http": 0,
+              "transport": 0,
+              "timeout": 0,
+              "other": 0
+            },
+            "backoffRetries": 0
+          },
+          "recent": [],
+          "modelBreakdownOmitted": false,
+          "samplesTruncated": false
+        },
+        "context": null
+      }
+    },
+    {
+      "name": "unknown-statistics-version-3",
+      "kind": "managed-session-model-stats",
+      "body": {
+        "version": 1,
+        "budget": null,
+        "statistics": {
+          "version": 3,
+          "snapshotRevision": 1,
+          "observedAt": 0,
+          "rawOutputTokensTotal": 0,
+          "coverage": {
+            "gaps": []
+          },
+          "totals": {
+            "requests": {
+              "total": 0,
+              "success": 0,
+              "error": 0,
+              "cancelled": 0,
+              "interrupted": 0
+            },
+            "tokens": {
+              "prompt": 0,
+              "candidates": 0,
+              "total": 0,
+              "cached": 0,
+              "thoughts": 0
+            },
+            "usageKnown": {
+              "prompt": 0,
+              "candidates": 0,
+              "total": 0,
+              "cached": 0,
+              "thoughts": 0
+            },
+            "latencyMs": 0,
+            "timing": {
+              "ttftCount": 0,
+              "totalTtftMs": 0,
+              "generationCount": 0,
+              "totalGenerationMs": 0,
+              "throughputOutputTokens": 0,
+              "totalTimedGenerationMs": 0,
+              "totalOutputSpeedTokens": 0,
+              "totalOutputSpeedDurationMs": 0
+            },
+            "failures": {
+              "http": 0,
+              "transport": 0,
+              "timeout": 0,
+              "other": 0
+            },
+            "backoffRetries": 0
+          },
+          "sources": {
+            "main": {
+              "requests": {
+                "total": 0,
+                "success": 0,
+                "error": 0,
+                "cancelled": 0,
+                "interrupted": 0
+              },
+              "tokens": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "usageKnown": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "latencyMs": 0,
+              "timing": {
+                "ttftCount": 0,
+                "totalTtftMs": 0,
+                "generationCount": 0,
+                "totalGenerationMs": 0,
+                "throughputOutputTokens": 0,
+                "totalTimedGenerationMs": 0,
+                "totalOutputSpeedTokens": 0,
+                "totalOutputSpeedDurationMs": 0
+              },
+              "failures": {
+                "http": 0,
+                "transport": 0,
+                "timeout": 0,
+                "other": 0
+              },
+              "backoffRetries": 0
+            },
+            "hook": {
+              "requests": {
+                "total": 0,
+                "success": 0,
+                "error": 0,
+                "cancelled": 0,
+                "interrupted": 0
+              },
+              "tokens": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "usageKnown": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "latencyMs": 0,
+              "timing": {
+                "ttftCount": 0,
+                "totalTtftMs": 0,
+                "generationCount": 0,
+                "totalGenerationMs": 0,
+                "throughputOutputTokens": 0,
+                "totalTimedGenerationMs": 0,
+                "totalOutputSpeedTokens": 0,
+                "totalOutputSpeedDurationMs": 0
+              },
+              "failures": {
+                "http": 0,
+                "transport": 0,
+                "timeout": 0,
+                "other": 0
+              },
+              "backoffRetries": 0
+            },
+            "compression": {
+              "requests": {
+                "total": 0,
+                "success": 0,
+                "error": 0,
+                "cancelled": 0,
+                "interrupted": 0
+              },
+              "tokens": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "usageKnown": {
+                "prompt": 0,
+                "candidates": 0,
+                "total": 0,
+                "cached": 0,
+                "thoughts": 0
+              },
+              "latencyMs": 0,
+              "timing": {
+                "ttftCount": 0,
+                "totalTtftMs": 0,
+                "generationCount": 0,
+                "totalGenerationMs": 0,
+                "throughputOutputTokens": 0,
+                "totalTimedGenerationMs": 0,
+                "totalOutputSpeedTokens": 0,
+                "totalOutputSpeedDurationMs": 0
+              },
+              "failures": {
+                "http": 0,
+                "transport": 0,
+                "timeout": 0,
+                "other": 0
+              },
+              "backoffRetries": 0
+            }
+          },
+          "models": [],
+          "overflow": {
+            "requests": {
+              "total": 0,
+              "success": 0,
+              "error": 0,
+              "cancelled": 0,
+              "interrupted": 0
+            },
+            "tokens": {
+              "prompt": 0,
+              "candidates": 0,
+              "total": 0,
+              "cached": 0,
+              "thoughts": 0
+            },
+            "usageKnown": {
+              "prompt": 0,
+              "candidates": 0,
+              "total": 0,
+              "cached": 0,
+              "thoughts": 0
+            },
+            "latencyMs": 0,
+            "timing": {
+              "ttftCount": 0,
+              "totalTtftMs": 0,
+              "generationCount": 0,
+              "totalGenerationMs": 0,
+              "throughputOutputTokens": 0,
+              "totalTimedGenerationMs": 0,
+              "totalOutputSpeedTokens": 0,
+              "totalOutputSpeedDurationMs": 0
+            },
+            "failures": {
+              "http": 0,
+              "transport": 0,
+              "timeout": 0,
+              "other": 0
+            },
+            "backoffRetries": 0
+          },
+          "recent": [],
+          "modelBreakdownOmitted": false,
+          "samplesTruncated": false
+        },
+        "context": null
+      }
+    }
+  ]
+}

@@ -22,6 +22,7 @@ describe('overview-messages catalog & transcript stub parity', () => {
       ['ZH_TW', overviewMessages.OVERVIEW_MESSAGES_ZH_TW],
       ['RU', overviewMessages.OVERVIEW_MESSAGES_RU],
       ['AR', overviewMessages.OVERVIEW_MESSAGES_AR],
+      ['JA', overviewMessages.OVERVIEW_MESSAGES_JA],
     ] as const) {
       expect(Object.keys(catalog).sort()).toEqual(OVERVIEW_KEYS);
     }
@@ -33,6 +34,7 @@ describe('overview-messages catalog & transcript stub parity', () => {
     expect(overviewStub.OVERVIEW_MESSAGES_ZH_TW).toEqual({});
     expect(overviewStub.OVERVIEW_MESSAGES_RU).toEqual({});
     expect(overviewStub.OVERVIEW_MESSAGES_AR).toEqual({});
+    expect(overviewStub.OVERVIEW_MESSAGES_JA).toEqual({});
 
     const viteLibConfig = readFileSync(
       resolve(__dirname, '../../../vite.lib.config.ts'),
@@ -89,7 +91,7 @@ describe('overview-messages catalog & transcript stub parity', () => {
         interpolatedKeyCount += 1;
       }
 
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const translatedA = getTranslator(language)(key, varsA);
         const translatedB = getTranslator(language)(key, varsB);
         expect(translatedA, `${language}:${key}`).not.toBe(key);

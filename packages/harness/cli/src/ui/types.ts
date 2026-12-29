@@ -167,6 +167,8 @@ export interface HistoryItemBase {
 export type HistoryItemUser = HistoryItemBase & {
   type: 'user';
   text: string;
+  /** Catalog match when spaces in a name would otherwise look like arguments. */
+  slashCommandName?: string;
 };
 
 export type HistoryItemGemini = HistoryItemBase & {

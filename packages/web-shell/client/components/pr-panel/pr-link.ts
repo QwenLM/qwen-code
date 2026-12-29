@@ -8,7 +8,7 @@ import { createContext, useContext } from 'react';
 
 export const OPEN_PR_PANEL_EVENT = 'qwen:open-pr-panel';
 
-export type PrPanelSection = 'summary' | 'changes';
+export type PrPanelSection = 'summary' | 'changes' | 'guide';
 
 export interface ParsedGitHubPrLink {
   host: string;
@@ -32,8 +32,6 @@ export interface OpenPrPanelRequest {
   section?: PrPanelSection;
   fragment?: string;
   workspaceCwd?: string;
-  gitCwd?: string;
-  gitSessionId?: string;
 }
 
 export type PrLinkOpener = (request: OpenPrPanelRequest) => boolean;

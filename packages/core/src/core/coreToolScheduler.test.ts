@@ -38,6 +38,7 @@ import type {
 import type { PermissionDecision } from '../permissions/types.js';
 import { ToolCallEvent } from '../telemetry/types.js';
 import { QwenLogger } from '../telemetry/qwen-logger/qwen-logger.js';
+import { ConditionalRulesRegistry } from '../config/rulesDiscovery.js';
 import { DEFAULT_MAX_SUBAGENT_DEPTH } from '../config/config.js';
 import type { SubSessionSpawnRequest } from '../config/config.js';
 import {
@@ -478,6 +479,7 @@ vi.mock('../telemetry/session-tracing.js', () => ({
 }));
 
 vi.mock('fs/promises', () => ({
+  realpath: async (file: string) => file,
   writeFile: vi.fn(),
   mkdir: vi.fn(),
 }));
@@ -1401,6 +1403,10 @@ describe('CoreToolScheduler', () => {
     deferredHiddenNames?: ReadonlySet<string>;
     includeToolSearch?: boolean;
     isToolExecutionAllowed?: (name: string) => boolean;
+    hasSessionAccess?: (
+      request: ToolCallRequestInfo,
+      target: string,
+    ) => Promise<boolean>;
     isInteractive?: boolean;
     inputFormat?: InputFormat;
   }) {
@@ -1495,6 +1501,7 @@ describe('CoreToolScheduler', () => {
           }),
           isInteractive: () => options.isInteractive ?? true,
           getInputFormat: () => options.inputFormat,
+          getSdkMode: () => options.inputFormat === InputFormat.STREAM_JSON,
           getExperimentalZedIntegration: () => false,
           getActiveTodoWorkChainOwner: options.getActiveTodoWorkChainOwner,
           // Threaded into resolveDeferredToolCall so the bridge's exclusion
@@ -1511,6 +1518,7 @@ describe('CoreToolScheduler', () => {
         chatRecordingService: options.chatRecordingService,
         onToolResultFullTurnModel: options.onToolResultFullTurnModel,
         isToolExecutionAllowed: options.isToolExecutionAllowed,
+        hasSessionAccess: options.hasSessionAccess,
       },
     );
 
@@ -3479,6 +3487,24 @@ describe('CoreToolScheduler', () => {
 
       expect(calls[0].status).toBe('success');
       expect(execute).toHaveBeenCalledOnce();
+    });
+
+    it('approves no info call of a one-shot run', async () => {
+      const execute = vi.fn().mockResolvedValue(textResult('executed'));
+      const { calls } = await runLoneTool(
+        askingInfoTool(execute),
+        'headless-no-rule-read',
+        'prompt-headless-no-rule-read',
+        {
+          approvalMode: ApprovalMode.AUTO_EDIT,
+          permissionManager: askingPm(false),
+          isInteractive: false,
+          waitForCompletion: true,
+        },
+      );
+
+      expect(calls[0].status).toBe('error');
+      expect(execute).not.toHaveBeenCalled();
     });
 
     it('denies an ask-rule match when no one can be asked', async () => {
@@ -6514,6 +6540,8 @@ describe('CoreToolScheduler', () => {
       autoModeFallback: {
         reason: 'classifier_unavailable',
         message: expect.stringContaining('Switching to Default Mode'),
+        detail:
+          'Stage 1 flagged this as risky; stage 2 review was unavailable.',
       },
     });
     expect(hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
@@ -7010,6 +7038,20 @@ describe('CoreToolScheduler', () => {
       shellRequest('auto-denied-hooks-off', 'rm -rf /tmp/example'),
     );
     expect(hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
+  });
+
+  it('checks the current call and path for an external read in AUTO mode', async () => {
+    const file = '/other/notes.md';
+    const execute = vi.fn().mockResolvedValue(textResult('ok'));
+    const hasSessionAccess = vi.fn().mockResolvedValue(true);
+    const tool = askingTool({ name: ToolNames.READ_FILE, execute });
+    const harness = autoScheduler(tool, { hasSessionAccess });
+    const request = toolRequest('read', tool.name, { file_path: file }, 'p1');
+
+    await scheduleAndSettle(harness, request);
+
+    expect(hasSessionAccess).toHaveBeenCalledWith(request, file);
+    expect(execute).toHaveBeenCalledOnce();
   });
 
   it('reviews a project test command before execution in AUTO mode', async () => {
@@ -10300,7 +10342,10 @@ describe('CoreToolScheduler request queueing', () => {
     expect(internals.toolCalls[0]).toMatchObject({
       status: 'awaiting_approval',
       confirmationDetails: {
-        autoModeFallback: { reason: 'consecutive_block' },
+        autoModeFallback: {
+          reason: 'consecutive_block',
+          detail: 'protected write',
+        },
       },
     });
     expect(hookSystem.firePermissionDeniedEvent).toHaveBeenCalledOnce();
@@ -12239,6 +12284,7 @@ describe('CoreToolScheduler telemetry spans', () => {
     canUpdateOutput?: boolean;
     isInteractive?: boolean;
     inputFormat?: InputFormat;
+    sdkMode?: boolean;
     shouldAvoidPermissionPrompts?: boolean;
     experimentalZedIntegration?: boolean;
     approvalMode?: ApprovalMode;
@@ -12289,6 +12335,7 @@ describe('CoreToolScheduler telemetry spans', () => {
           // Consumed by canPromptForAskBounce when a PreToolUse hook says 'ask'.
           isInteractive: () => options.isInteractive ?? true,
           getInputFormat: () => options.inputFormat ?? InputFormat.TEXT,
+          getSdkMode: () => options.sdkMode ?? false,
           getExperimentalZedIntegration: () =>
             options.experimentalZedIntegration ?? false,
           getIdeMode: () => options.ideMode ?? false,
@@ -14641,18 +14688,21 @@ describe('CoreToolScheduler telemetry spans', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it('denies a PreToolUse ask in non-interactive mode', async () => {
-    const execute = vi.fn();
-    const { onAllToolCallsComplete } = await scheduleWithAsk({
-      execute,
-      isInteractive: false,
-      inputFormat: InputFormat.TEXT,
-    });
+  it.each([InputFormat.TEXT, InputFormat.STREAM_JSON])(
+    'denies a PreToolUse ask in non-interactive mode without a host (%s)',
+    async (inputFormat) => {
+      const execute = vi.fn();
+      const { onAllToolCallsComplete } = await scheduleWithAsk({
+        execute,
+        isInteractive: false,
+        inputFormat,
+      });
 
-    await expectNotExecuted(onAllToolCallsComplete, 'error', execute);
-    // Never awaited approval → no blocked span.
-    expect(getBlockedSpans()).toHaveLength(0);
-  });
+      await expectNotExecuted(onAllToolCallsComplete, 'error', execute);
+      // Never awaited approval → no blocked span.
+      expect(getBlockedSpans()).toHaveLength(0);
+    },
+  );
 
   it('denies a PreToolUse ask for background agents', async () => {
     const execute = vi.fn();
@@ -14788,7 +14838,7 @@ describe('CoreToolScheduler telemetry spans', () => {
   it.each([
     [
       'asks in non-interactive STREAM_JSON (client can answer control requests)',
-      { inputFormat: InputFormat.STREAM_JSON },
+      { inputFormat: InputFormat.STREAM_JSON, sdkMode: true },
     ],
     [
       'asks in non-interactive mode under the Zed integration',
@@ -14962,13 +15012,13 @@ describe('CoreToolScheduler telemetry spans', () => {
       preToolUseIds: Map<string, string>;
       preToolUseAsks: Map<string, string>;
       preToolUseSessionHookIds: Map<string, Set<string>>;
-      hookReplacedInputCallIds: Set<string>;
+      replacedInputCallIds: Set<string>;
       toolSpans: Map<string, unknown>;
     };
     expect(internals.preToolUseIds.size).toBe(0);
     expect(internals.preToolUseAsks.size).toBe(0);
     expect(internals.preToolUseSessionHookIds.size).toBe(0);
-    expect(internals.hookReplacedInputCallIds.size).toBe(0);
+    expect(internals.replacedInputCallIds.size).toBe(0);
     expect(internals.toolSpans.size).toBe(0);
   });
 
@@ -15706,7 +15756,11 @@ describe('CoreToolScheduler telemetry spans', () => {
       new MockEditTool(),
       'noninteractive-1',
       'prompt-noninteractive',
-      { isInteractive: () => false, getInputFormat: () => undefined },
+      {
+        isInteractive: () => false,
+        getInputFormat: () => undefined,
+        getSessionApprovalMode: () => ApprovalMode.DEFAULT,
+      },
       'non_interactive_denied',
     );
     // The only denial a headless front end may answer with an approval-mode
@@ -17193,7 +17247,9 @@ describe('CoreToolScheduler IDE interaction', () => {
       fileDiff: 'diff',
       originalContent: 'originalContent',
       newContent: 'newContent',
-      onConfirm: vi.fn(),
+      onConfirm: vi
+        .fn()
+        .mockRejectedValue(new Error('confirmation handling failed')),
     } satisfies ToolCallConfirmationDetails;
     const internals = scheduler as unknown as {
       toolCalls: WaitingToolCall[];
@@ -17212,10 +17268,6 @@ describe('CoreToolScheduler IDE interaction', () => {
         confirmationDetails,
       },
     ];
-    vi.spyOn(scheduler, 'handleConfirmationResponse').mockRejectedValue(
-      new Error('confirmation handling failed'),
-    );
-
     await expect(
       internals.openIdeDiffIfEnabled(
         confirmationDetails,
@@ -17992,6 +18044,33 @@ describe('CoreToolScheduler activation wiring', () => {
     expect(matchAndActivateByPaths).toHaveBeenCalled();
     expect(responseText()).not.toContain('now available via the Skill tool');
     expect(responseText()).not.toContain('tsx-helper');
+  });
+
+  it('releases only the rules claimed by a discarded tool result', async () => {
+    const rules = new ConditionalRulesRegistry(
+      [
+        { filePath: 'a.md', paths: ['**/*.ts'], content: 'Earlier' },
+        { filePath: 'b.md', paths: ['src/**'], content: 'Retry' },
+      ],
+      '/proj',
+    );
+    await rules.matchAndConsume('/proj/a.ts');
+    const abort = new AbortController();
+    const activate = vi.fn(() => abort.abort());
+    const { scheduler, onAllToolCallsComplete } = schedulerWithCallbacks(
+      makeSchedulerConfig(
+        makeToolRegistry(readFileTool()),
+        skillConfig(activate, () => [], {
+          getConditionalRulesRegistry: () => rules,
+        }),
+      ),
+    );
+    await scheduler.schedule([readRequest('/proj/src/b.ts')], abort.signal);
+    expect(firstBatch(onAllToolCallsComplete)[0].status).toBe('cancelled');
+    expect(activate).toHaveBeenCalledOnce();
+    const retry = await rules.matchAndConsume('/proj/src/b.ts');
+    expect(retry).toContain('Retry');
+    expect(retry).not.toContain('Earlier');
   });
 
   it('coalesces rules + activation reminders into a single <system-reminder> envelope', async () => {

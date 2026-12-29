@@ -455,6 +455,7 @@ describe('Session', () => {
           // the request as an explicit retry.
           {
             isSessionTurn: true,
+            onChannelSample: expect.any(Function),
             retractToolCallsOnRetry: true,
             promptId,
             isExplicitRetry: true,
@@ -683,6 +684,7 @@ describe('Session', () => {
         .calls[0][4];
       expect(sendOptions).toEqual({
         isSessionTurn: true,
+        onChannelSample: expect.any(Function),
         retractToolCallsOnRetry: true,
         isExplicitRetry: true,
       });
@@ -727,6 +729,7 @@ describe('Session', () => {
         .calls[0][4];
       expect(sendOptions).toEqual({
         isSessionTurn: true,
+        onChannelSample: expect.any(Function),
         retractToolCallsOnRetry: true,
         isExplicitRetry: true,
       });
@@ -765,6 +768,7 @@ describe('Session', () => {
         .calls[0][4];
       expect(sendOptions).toEqual({
         isSessionTurn: true,
+        onChannelSample: expect.any(Function),
         retractToolCallsOnRetry: true,
         promptId: 'test-session-id########7',
         isExplicitRetry: true,

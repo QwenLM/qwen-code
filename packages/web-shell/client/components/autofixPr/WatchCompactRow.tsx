@@ -26,6 +26,12 @@ import {
   type AutofixPrWatchPhase,
 } from '../../utils/autofixPrWatches';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
+import {
+  hasFailingVerificationForHead,
+  mergePrActivitySnapshots,
+  type MergeablePrActivity,
+} from '../../utils/prAttention';
+import { Button } from '../ui/button';
 import { PrLinkGroup } from '../dialogs/PrLinkGroup';
 import {
   AutofixPrWatchSummary,
@@ -61,7 +67,7 @@ export interface WatchCompactRowLink {
   sessionId: string;
   kind: 'binding' | 'verify';
   role?: 'review' | 'verify' | 'fix';
-  activity?: DaemonSessionPrActivity;
+  activity?: MergeablePrActivity;
   cwd: string;
 }
 
@@ -79,6 +85,7 @@ interface WatchCompactRowCommonProps {
   onExpandedChange?: (expanded: boolean) => void;
   badges?: ReactNode;
   auditBadge?: ReactNode;
+  quickAction?: ReactNode;
   className?: string;
   testId?: string;
 }
@@ -104,15 +111,19 @@ export interface WatchCompactRowLinkOnlyProps
   extends WatchCompactRowCommonProps {
   kind: 'link-only';
   group: WatchCompactRowLinkGroup;
+  activity?: DaemonSessionPrActivity;
   onOpenSession: (sessionId: string, cwd: string) => void;
   action?: ReactNode;
+  note?: ReactNode;
 }
 
 export interface WatchCompactRowCatalogOnlyProps
   extends WatchCompactRowCommonProps {
   kind: 'catalog-only';
   item: ClassifiedFleetPr;
+  onOpenSession?: () => void;
   action?: ReactNode;
+  note?: ReactNode;
 }
 
 export type WatchCompactRowProps =
@@ -145,7 +156,7 @@ type Translate = ReturnType<typeof useI18n>['t'];
 
 function activityLabel(
   labels: Record<string, string>,
-  value: string | undefined,
+  value: string | null | undefined,
   t: Translate,
 ): string | undefined {
   if (!value) return undefined;
@@ -239,13 +250,7 @@ function phaseTone(
 function latestActivity(
   links: ReadonlyArray<WatchCompactRowLink>,
 ): DaemonSessionPrActivity | undefined {
-  const observed = (activity: DaemonSessionPrActivity) => {
-    const ms = Date.parse(activity.observedAt);
-    return Number.isFinite(ms) ? ms : -Infinity;
-  };
-  return links
-    .flatMap((link) => (link.activity ? [link.activity] : []))
-    .sort((a, b) => observed(b) - observed(a))[0];
+  return mergePrActivitySnapshots(links.map((link) => link.activity));
 }
 
 function catalogStatus(
@@ -365,9 +370,16 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
             })
           : t('autofixPrWatches.neverChecked'),
       ];
+      const watchFailingVerification = hasFailingVerificationForHead(
+        row.activity,
+        watch.headSha,
+      );
       meta = [
         props.workspaceLabel ?? row.workspaceCwd,
         row.title,
+        watchFailingVerification
+          ? t('watchFleet.badge.verificationFailed')
+          : undefined,
         watch.needsHuman.length > 0
           ? t('autofixPrWatches.needsHuman', {
               count: watch.needsHuman.length,
@@ -381,6 +393,9 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
       const workspace = props.workspaceLabel ?? row.workspaceCwd;
       const activityParts = row.activity
         ? [
+            watchFailingVerification
+              ? t('watchFleet.badge.verificationFailed')
+              : undefined,
             activityLabel(checkLabels, row.activity.checks, t),
             activityLabel(reviewLabels, row.activity.reviewDecision, t),
             t('sidebar.sessionPrUpdatedAt', {
@@ -431,7 +446,8 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
           workspaceCwd: groupCwd,
         };
       }
-      const activity = latestActivity(group.links);
+      const activity = props.activity ?? latestActivity(group.links);
+      const linkFailingVerification = hasFailingVerificationForHead(activity);
       const unknown = t('prLinks.unknown');
       if (group.links.length > 0) {
         const label = activity?.checks
@@ -448,6 +464,9 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
         chip = { label, tone };
       }
       const parts: string[] = [];
+      if (linkFailingVerification) {
+        parts.push(t('watchFleet.badge.verificationFailed'));
+      }
       if (group.links.length > 0) {
         parts.push(
           `${t('prLinks.threads')}: ${activity?.unresolvedReviewThreads ?? unknown}${
@@ -478,6 +497,7 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
             }}
             onOpenSession={props.onOpenSession}
           />
+          {props.note && <div className={styles.note}>{props.note}</div>}
           {props.action && (
             <div className={styles.actionSlot}>{props.action}</div>
           )}
@@ -505,6 +525,8 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
       chip = status;
       const activityParts = item.activity
         ? [
+            item.hasFailingVerification &&
+              t('watchFleet.badge.verificationFailed'),
             activityLabel(checkLabels, item.activity.checks, t),
             activityLabel(reviewLabels, item.activity.reviewDecision, t),
             item.activity.observedAt &&
@@ -522,8 +544,24 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
           {activityParts.length > 0 && (
             <div className={styles.activity}>{activityParts.join(' · ')}</div>
           )}
-          {props.action && (
-            <div className={styles.actionSlot}>{props.action}</div>
+          {props.note && <div className={styles.note}>{props.note}</div>}
+          {(props.onOpenSession || props.action) && (
+            <div className={styles.actionSlot}>
+              {props.onOpenSession && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-8 pointer-coarse:min-h-11"
+                  aria-label={`${t('autofixPrWatches.openSession')} ${prKey}`}
+                  onClick={props.onOpenSession}
+                  data-testid="watch-catalog-open-session"
+                >
+                  {t('autofixPrWatches.openSession')}
+                </Button>
+              )}
+              {props.action}
+            </div>
           )}
         </>
       );
@@ -664,6 +702,7 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
           </div>
           {meta && <div className={styles.lineTwo}>{meta}</div>}
         </div>
+        {props.quickAction}
         <button
           type="button"
           className={styles.toggle}
