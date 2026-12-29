@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   mergeSessionPrLists,
+  moveSessionPrSidecar,
   readSessionPrs,
   readSessionPrsDetailed,
   setSessionPrDependency,
@@ -277,6 +278,55 @@ describe('PR dependency sidecar', () => {
       (await setSessionPrDependency(path, delivery.url, null)).status,
     ).toBe('unreadable');
     expect(await readSessionPrs(path)).toBeNull();
+  });
+
+  it.each(['/files', '.diff'])(
+    'keeps the latest set and clear across split moves with a %s binding',
+    async (suffix) => {
+      const archive = join(dir, 'archived.pr.json');
+      const variant = { ...delivery, url: delivery.url + suffix };
+      const newer = { ...variant, createdAt: '2026-01-02T00:00:00Z' };
+      await writeSessionPrs(path, [variant]);
+      await writeSessionPrs(archive, [newer]);
+      const bound = await expectOk(
+        await setSessionPrDependency(path, delivery.url, upstream.url),
+      );
+      await moveSessionPrSidecar(path, archive);
+      expect(await readSessionPrs(archive)).toEqual([
+        { ...bound, createdAt: newer.createdAt },
+      ]);
+
+      await writeSessionPrs(path, [
+        {
+          ...bound,
+          createdAt: newer.createdAt,
+          dependsOnPrsUpdatedAt: '2026-01-03T00:00:00Z',
+        },
+      ]);
+      await writeSessionPrs(archive, [variant]);
+      const cleared = await expectOk(
+        await setSessionPrDependency(archive, delivery.url, null),
+      );
+      await moveSessionPrSidecar(archive, path);
+      expect(await readSessionPrs(path)).toEqual([
+        {
+          ...delivery,
+          createdAt: newer.createdAt,
+          dependsOnPrsUpdatedAt: cleared.dependsOnPrsUpdatedAt,
+        },
+      ]);
+    },
+  );
+
+  it('never carries a split dependency to another repository or unsupported route', () => {
+    const bound = { ...delivery, dependsOnPrs: [upstream] };
+    for (const url of [
+      'https://github.com/o/other/pull/2/files',
+      'https://github.com/o/r/issues/2',
+    ]) {
+      const other = { ...delivery, url, createdAt: '2026-01-02T00:00:00Z' };
+      expect(mergeSessionPrLists([bound], [other])).toEqual([other]);
+    }
   });
 
   it('keeps the older delivery dependency across a newer non-delivery split half', () => {

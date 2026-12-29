@@ -239,8 +239,12 @@ function topologicalOrder(
 export function deriveSessionStacks(
   sessions: readonly DaemonSessionSummary[],
 ): Map<string, SessionStackInfo> {
-  const byId = new Map<string, DaemonSessionSummary>();
-  for (const session of sessions) byId.set(session.sessionId, session);
+  // Count all PR owners, but the ID-keyed graph cannot represent a reused ID.
+  const byId = new Map<string, DaemonSessionSummary | undefined>();
+  for (const session of sessions) {
+    const id = session.sessionId;
+    byId.set(id, byId.has(id) ? undefined : session);
+  }
 
   // head ref (repo-qualified) and branch name → the sessions owning them.
   const prOwners = new Map<string, string[]>();
@@ -295,7 +299,7 @@ export function deriveSessionStacks(
 
   const candidates = new Map<string, StackEdge>();
   const offer = (edge: StackEdge): void => {
-    if (!byId.has(edge.upstream) || !byId.has(edge.downstream)) return;
+    if (!byId.get(edge.upstream) || !byId.get(edge.downstream)) return;
     const key = `${edge.downstream}\u0000${edge.upstream}`;
     const known = candidates.get(key);
     if (

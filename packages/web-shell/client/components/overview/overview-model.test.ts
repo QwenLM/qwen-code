@@ -541,6 +541,41 @@ describe('overview-model parent/child grouping', () => {
 });
 
 describe('overview-model stack derivation', () => {
+  it.each(['parent', 'child'])(
+    'omits PR edges when the %s ID also belongs to another workspace',
+    (id) => {
+      const upstream = makePr(3, { source: 'create' });
+      const parent = makeSession('parent', { prs: [upstream] });
+      const child = makeSession('child', {
+        prs: [
+          makePr(2, {
+            source: 'create',
+            dependsOnPrs: [{ number: 3, url: upstream.url }],
+          }),
+        ],
+      });
+      const unrelated = makeSession(id, {
+        workspaceCwd: '/ws-b',
+        hasTurnError: true,
+      });
+      const local = deriveSessionCards([child, parent], undefined);
+      expect(
+        local.find((c) => c.sessionId === 'child')?.stack?.stackChain,
+      ).toEqual(['parent', 'child']);
+      for (const rows of [
+        [child, parent, unrelated],
+        [unrelated, parent, child],
+      ]) {
+        const cards = deriveSessionCards(rows, undefined);
+        expect(cards).toHaveLength(3);
+        for (const card of cards) {
+          expect(card.stack).toBeUndefined();
+          expect(card.stackImpact).toBeUndefined();
+        }
+      }
+    },
+  );
+
   it('attaches stack order and membership derived from stacked PR bases', () => {
     const cards = deriveSessionCards(
       [
