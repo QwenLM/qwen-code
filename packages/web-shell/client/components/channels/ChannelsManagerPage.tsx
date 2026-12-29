@@ -26,6 +26,7 @@ import {
   RotateCwIcon,
   Trash2Icon,
 } from 'lucide-react';
+import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import type {
   DaemonChannelInstanceSnapshot,
   DaemonChannelRuntimeState,
@@ -102,6 +103,7 @@ import {
   ChannelPlatformPicker,
   ChannelMethodDetails,
 } from './ChannelPlatformPicker';
+import { ChannelSaveCheck, type SavedChannel } from './ChannelSaveCheck';
 import type { WeixinLoginApi } from './WeixinLoginPanel';
 import {
   cancelWeixinLoginFlow,
@@ -343,8 +345,11 @@ export function ChannelsManagerPage({
     return name === key ? platform.displayName : name;
   };
   const editorRef = useRef(editor);
-  useEffect(() => {
+  useLayoutEffect(() => {
     editorRef.current = editor;
+    return () => {
+      editorRef.current = undefined;
+    };
   }, [editor]);
   const activeWorkspaceCwd =
     editor?.workspaceCwd ?? selectedManagementWorkspace?.cwd;
@@ -598,12 +603,28 @@ export function ChannelsManagerPage({
     supportsManagement &&
     activeWorkspace?.trusted === true &&
     instances.length > 0;
-  const { data: journal } = useChannelEvents({
+  const {
+    data: journal,
+    error: journalError,
+    loading: journalLoading,
+  } = useChannelEvents({
     enabled: showActivity,
     workspaceCwd: activeWorkspaceCwd,
     types: ACTIVITY_TYPES,
     limit: 200,
   });
+  const ambiguousNames = useMemo(() => {
+    const names = new Set<string>();
+    // Match the journal writer, including channels the picker cannot manage.
+    for (const name of Object.keys(channels)) {
+      const label = sanitizeLogText(name, 255);
+      if (label !== name) {
+        names.add(name);
+        names.add(label);
+      }
+    }
+    return names;
+  }, [channels]);
   const activity = useMemo(() => {
     const byChannel = new Map<string, Map<ActivityType, number>>();
     for (const { channel, type, at, outcome } of journal?.events ?? []) {
@@ -665,16 +686,44 @@ export function ChannelsManagerPage({
     [manageableTypes],
   );
 
+  const [saved, setSaved] = useState<SavedChannel>();
+  const savedInstance =
+    saved &&
+    instances.find(
+      (item) => item.name === saved.name && item.config.type === saved.type,
+    );
+  if (
+    saved &&
+    (saved.workspaceCwd !== activeWorkspaceCwd ||
+      !canManage ||
+      !daemonAvailable ||
+      (activeFilter && activeFilter !== savedInstance?.runtime.state) ||
+      (!loading && !error && !savedInstance))
+  ) {
+    setSaved(undefined);
+  }
   const saveChannel = useCallback(
     async (name: string, request: DaemonChannelUpsertRequest) => {
-      const workspaceCwd = editor?.workspaceCwd;
       const result = await createOrUpdate(name, request);
-      if (workspaceCwd && editorRef.current?.workspaceCwd === workspaceCwd) {
-        setManagementWorkspaceCwd(workspaceCwd);
+      if (editor && editorRef.current === editor) {
+        const { workspaceCwd, descriptor } = editor;
+        handleSelectWorkspace(workspaceCwd);
+        setFilter(undefined);
+        setSaved({
+          workspaceCwd,
+          name,
+          type: descriptor.type,
+          outboundOnly: descriptor.outboundOnly,
+          trigger: editorReturnTrigger.current,
+          at: Date.now(),
+        });
+        // The check owns focus restoration after a successful save, even if
+        // switching workspaces replaces the original platform button.
+        editorReturnTrigger.current = null;
       }
       return result;
     },
-    [createOrUpdate, editor?.workspaceCwd],
+    [createOrUpdate, editor, handleSelectWorkspace],
   );
 
   const deleteChannel = useCallback(async () => {
@@ -941,6 +990,26 @@ export function ChannelsManagerPage({
           </Alert>
         ) : null}
 
+        {saved ? (
+          <ChannelSaveCheck
+            key={saved.at}
+            saved={saved}
+            ambiguous={ambiguousNames.has(saved.name)}
+            fallbackFocus={configuredHeading}
+            state={error ? undefined : savedInstance?.runtime.state}
+            journal={journal}
+            activityTime={activityTime}
+            journalLoading={journalLoading}
+            unavailable={Boolean(journalError || error || !savedInstance)}
+            onDismiss={() => {
+              setSaved(undefined);
+              const trigger = saved.trigger;
+              if (trigger?.isConnected && !trigger.disabled) trigger.focus();
+              else configuredHeading.current?.focus();
+            }}
+          />
+        ) : null}
+
         <section
           className={styles.section}
           aria-labelledby="configured-channels"
@@ -1097,7 +1166,9 @@ export function ChannelsManagerPage({
                               )}
                             </span>
                           </CardDescription>
-                          {showActivity && journal ? (
+                          {showActivity &&
+                          journal &&
+                          !ambiguousNames.has(channel.name) ? (
                             <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground tabular-nums">
                               {recent
                                 ? ACTIVITY_TYPES.map((type) => {
