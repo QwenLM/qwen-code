@@ -404,12 +404,17 @@ export class BackupService {
     }
   }
 
-  private async *snapshotIds() {
+  /** Unauthenticated candidates only; restoreStream authenticates each one. */
+  async *snapshotIds(candidatesOnly = false) {
     const snapshots = new Set<string>();
     const cursors = new Set<string>();
     let cursor: string | undefined;
     do {
-      const page = await this.storage.list('snapshots/', cursor);
+      const page = await this.storage.list(
+        'snapshots/',
+        cursor,
+        candidatesOnly,
+      );
       for (const key of page.keys) {
         const match = /^snapshots\/([0-9a-f]{32})\.enc$/.exec(key);
         if (!match) throw new Error('Invalid snapshot key');

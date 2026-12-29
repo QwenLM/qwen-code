@@ -20,7 +20,7 @@ import * as fsPromises from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DirectoryBackupStorage } from './directory.js';
+import { DirectoryBackupStorage, pendingStaging } from './directory.js';
 
 vi.mock(import('node:fs/promises'), async (importOriginal) => {
   const fs = await importOriginal();
@@ -333,5 +333,21 @@ describe('DirectoryBackupStorage', () => {
     ).rejects.toThrow();
     await expect(storage.list('snapshots/')).rejects.toThrow();
     expect(await readFile(sentinel)).toEqual(bytes);
+  });
+
+  it('publishes through a name the shared staging grammar matches', async () => {
+    // The doctor reports residue through pendingStaging. If the writer's name
+    // changed shape, residue would pass as healthy instead of failing here —
+    // so this drives the real writer rather than restating the name.
+    const storage = await initialize();
+    vi.mocked(link).mockClear();
+    await storage.putIfAbsent(object, bytes);
+    // Publishing is exactly one link, and its source is the staging name.
+    const [[staged]] = vi.mocked(link).mock.calls;
+    expect(pendingStaging.test(path.basename(String(staged)))).toBe(true);
+    // Storage accepts a wider name than randomUUID() produces, and the doctor
+    // must accept exactly what storage accepts.
+    expect(pendingStaging.test(`.pending-${'0'.repeat(36)}`)).toBe(true);
+    expect(pendingStaging.test('.pending-short')).toBe(false);
   });
 });
