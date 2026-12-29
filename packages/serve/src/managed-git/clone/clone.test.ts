@@ -244,7 +244,7 @@ itPosix(
         .trim(),
     ).toBe('refs/remotes/origin/develop');
     expect(
-      git('-C', root, 'config', '--get', 'remote.origin.fetch')
+      git('-C', root, 'config', '--get-all', 'remote.origin.fetch')
         .toString()
         .trim(),
     ).toBe('+refs/heads/develop:refs/remotes/origin/develop');
