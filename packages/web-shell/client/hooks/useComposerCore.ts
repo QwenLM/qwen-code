@@ -31,7 +31,6 @@ import {
   Transaction,
   StateEffect,
   StateField,
-  type ChangeDesc,
 } from '@codemirror/state';
 import {
   defaultKeymap,
@@ -202,6 +201,7 @@ import {
 } from './composer-submission';
 import {
   collectPreviewTexts,
+  previewValueIndices,
   rememberPreviewTexts,
 } from './composer-preview-texts';
 export {
@@ -247,10 +247,14 @@ import {
   getComposerDraftStorageKey,
   loadComposerDraft,
   loadComposerDraftData,
+  mapPendingDraftRange,
   saveComposerDraft,
   type StoredComposerReferenceDraft,
 } from './composer-draft-storage';
-export { getComposerDraftStorageKey } from './composer-draft-storage';
+export {
+  getComposerDraftStorageKey,
+  type PendingComposerDraftReferences,
+} from './composer-draft-storage';
 import {
   findComposerDraftSession,
   getComposerDraftSession,
@@ -1048,13 +1052,6 @@ export interface UseComposerCoreOptions {
 const COMPOSER_DRAFT_SAVE_DELAY_MS = 2000;
 const DEFER_CUSTOM_DRAFT_REFERENCES_LENGTH = 64 * 1024;
 
-type DraftReferenceRange = Pick<InlineTagPlacement, 'start' | 'end'>;
-
-export interface PendingComposerDraftReferences {
-  draft: StoredComposerReferenceDraft;
-  changes?: ChangeDesc;
-}
-
 function canRestoreCustomDraftReferences(
   draft: StoredComposerReferenceDraft,
 ): boolean {
@@ -1102,30 +1099,6 @@ function getCustomDraftReferences(
     inlineTags.push({ start, end, tag: part.tag });
   }
   return inlineTags;
-}
-
-function mapPendingDraftRange<T extends DraftReferenceRange>(
-  range: T,
-  pending: PendingComposerDraftReferences,
-  text: string,
-): T[] {
-  if (
-    !Number.isInteger(range?.start) ||
-    !Number.isInteger(range?.end) ||
-    range.start < 0 ||
-    range.end <= range.start ||
-    range.end > pending.draft.text.length
-  ) {
-    return [];
-  }
-  const changes = pending.changes;
-  if (!changes) return [range];
-  const start = changes.mapPos(range.start, 1);
-  const end = changes.mapPos(range.end, -1);
-  return end > start &&
-    text.slice(start, end) === pending.draft.text.slice(range.start, range.end)
-    ? [{ ...range, start, end }]
-    : [];
 }
 
 export function captureComposerDraftGuard(storageKey: string | undefined) {
@@ -1435,6 +1408,7 @@ export function useComposerCore(
   const mobileTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const expandedTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const suppressSuggestionRef = useRef(false);
+  const previewTextsRef = useRef<Set<string>>(new Set());
   const [mobileText, setMobileTextState] = useState(() => {
     if (!isTouchComposer) return '';
     const draft = loadComposerDraftData(
@@ -1443,6 +1417,7 @@ export function useComposerCore(
       persistFileReferences,
     );
     suppressSuggestionRef.current = !!draft?.suppressSessionSuggestion;
+    rememberPreviewTexts(previewTextsRef.current, undefined, draft);
     return draft?.text ?? '';
   });
   const mobileTextRef = useRef(mobileText);
@@ -1454,7 +1429,6 @@ export function useComposerCore(
   const pendingMobileCaretRef = useRef<number | null>(null);
   const composingRef = useRef(false);
   const restoredInputAnnotationsRef = useRef<DaemonInputAnnotation[]>([]);
-  const previewTextsRef = useRef<Set<string>>(new Set());
   const skipNextRestoredAnnotationMappingRef = useRef(false);
   const draftIdentityRef = useRef({
     sessionId,
@@ -2162,6 +2136,7 @@ export function useComposerCore(
           ? {
               ...content,
               suppressSessionSuggestion: stored.suppressSessionSuggestion,
+              previewValueIndices: stored.previewValueIndices,
               text: stored.text,
               tags: codexDraft.restorableDraftTags(stored, persistFiles),
               replyQuotes: composerReplyQuotes.loadReplyQuoteDraft(key),
@@ -2724,12 +2699,17 @@ export function useComposerCore(
     const persistFiles = persistFileReferencesRef.current;
     const persistCustom = view && parseUserMessageContentRef.current;
     const suppressSessionSuggestion = suppressSuggestionRef.current;
+    const valueIndices = previewValueIndices(
+      view?.state.doc.toString() ?? mobileTextRef.current,
+      previewTextsRef.current,
+    );
     const inlineTags = view ? getInlineComposerTagPlacements(view) : [];
     const tags = composerTagsRef.current;
     if (
       !persistFiles &&
       !persistCustom &&
       !suppressSessionSuggestion &&
+      !valueIndices &&
       !codexDraft.hasCodexReference({ tags, inlineTags })
     )
       return undefined;
@@ -2740,6 +2720,7 @@ export function useComposerCore(
       : '';
     return {
       suppressSessionSuggestion: suppressSessionSuggestion || undefined,
+      previewValueIndices: valueIndices,
       ...codexDraft.normalizeDraftTags({ inlineTags, tags }, persistFiles),
       customInlineRanges:
         persistCustom && (!pending || pending.draft.customInlineRanges)
@@ -3512,16 +3493,20 @@ export function useComposerCore(
     setHasContent(next);
   }, []);
 
-  readDraftContentRef.current = () => ({
-    suppressSessionSuggestion: suppressSuggestionRef.current,
-    text: viewRef.current?.state.doc.toString() ?? mobileTextRef.current,
-    inlineTags: viewRef.current
-      ? getInlineComposerTagPlacements(viewRef.current)
-      : [],
-    tags: composerTagsRef.current,
-    replyQuotes: quoteState.replyQuotesRef.current,
-    inputAnnotations: restoredInputAnnotationsRef.current,
-  });
+  readDraftContentRef.current = () => {
+    const text = viewRef.current?.state.doc.toString() ?? mobileTextRef.current;
+    return {
+      suppressSessionSuggestion: suppressSuggestionRef.current,
+      previewValueIndices: previewValueIndices(text, previewTextsRef.current),
+      text,
+      inlineTags: viewRef.current
+        ? getInlineComposerTagPlacements(viewRef.current)
+        : [],
+      tags: composerTagsRef.current,
+      replyQuotes: quoteState.replyQuotesRef.current,
+      inputAnnotations: restoredInputAnnotationsRef.current,
+    };
+  };
   publishDraftContentRef.current = () => {
     const shared = sharedDraftRef.current;
     if (
@@ -3590,7 +3575,11 @@ export function useComposerCore(
         setComposerTagsState(draft.tags);
         quoteState.replaceReplyQuotes(draft.replyQuotes ?? []);
         restoredInputAnnotationsRef.current = draft.inputAnnotations;
-        rememberPreviewTexts(previewTextsRef.current, draft.inputAnnotations);
+        rememberPreviewTexts(
+          previewTextsRef.current,
+          draft.inputAnnotations,
+          draft,
+        );
         const view = viewRef.current;
         if (view) {
           const textChanged =
@@ -5128,6 +5117,11 @@ export function useComposerCore(
     );
     suppressSuggestionRef.current =
       !!initialReferenceDraft?.suppressSessionSuggestion;
+    rememberPreviewTexts(
+      previewTextsRef.current,
+      undefined,
+      initialReferenceDraft,
+    );
     const initialDraft = initialReferenceDraft?.text ?? '';
     const state = EditorState.create({
       doc: initialDraft,
@@ -5504,6 +5498,7 @@ export function useComposerCore(
               inlineTags: pendingDraft.inlineTags,
               tags: pendingDraft.tags,
               customInlineRanges: pendingDraft.customInlineRanges,
+              previewValueIndices: pendingDraft.previewValueIndices,
               suppressSessionSuggestion: pendingDraft.suppressSessionSuggestion,
             });
           saveComposerDraft(assignment.storageKey, '');
@@ -5643,15 +5638,23 @@ export function useComposerCore(
     unscopedDraftEditedRef.current = false;
     const carryCurrentDraft =
       adoptUnscopedInMemoryDraft || transferDraftToTarget;
-    if (!carryCurrentDraft)
+    if (!carryCurrentDraft) {
       suppressSuggestionRef.current =
         !!storedReferenceDraft?.suppressSessionSuggestion;
+      rememberPreviewTexts(
+        previewTextsRef.current,
+        undefined,
+        storedReferenceDraft,
+      );
+    }
     const nextText = carryCurrentDraft ? currentText : (storedDraft ?? '');
     if (carryCurrentDraft) {
       saveComposerDraft(
         composerDraftStorageKey,
         currentText,
-        adoptUnscopedInMemoryDraft || suppressSuggestionRef.current
+        adoptUnscopedInMemoryDraft ||
+          suppressSuggestionRef.current ||
+          previousReferences?.previewValueIndices
           ? referenceDraft(view)
           : undefined,
       );

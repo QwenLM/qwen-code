@@ -363,6 +363,7 @@ export interface InlineTagPlacement {
 
 export interface ComposerReferenceDraft {
   suppressSessionSuggestion?: boolean;
+  previewValueIndices?: number[];
   text: string;
   inlineTags: InlineTagPlacement[];
   tags: WebShellComposerTag[];
@@ -405,6 +406,7 @@ export function hoistInlineDraftReferences(
     nextText = nextText.slice(0, start) + nextText.slice(end);
   return {
     suppressSessionSuggestion: draft.suppressSessionSuggestion,
+    previewValueIndices: draft.previewValueIndices,
     text: nextText,
     inlineTags: [],
     tags: [

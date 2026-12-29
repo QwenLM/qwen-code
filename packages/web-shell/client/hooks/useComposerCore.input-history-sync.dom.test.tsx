@@ -302,6 +302,7 @@ describe('useComposerCore cross-device input history sync', () => {
       .replaceAll('":', '": ');
     const cell = preview.slice(preview.indexOf('CONFIDENTIAL-alpha'));
     const example = 'Is {"omitted":{"rows":0},"a":1} wrong?';
+    const valuesExample = 'Explain\n\n"values":["Bob",27]}]}\n\nwhy?';
     const basis = preview.slice(
       preview.indexOf('"rowBasis"'),
       preview.indexOf(',"rowCount"'),
@@ -346,6 +347,19 @@ describe('useComposerCore cross-device input history sync', () => {
         ['row suffix', row, false],
         ['row suffix after remount', row, true],
         ['complete JSON example', example, false, '', `${example}\n\ncompare`],
+        [
+          'quoted question',
+          ']}],"omitted":{"rows":0}}',
+          true,
+          '"Why did Q3 drop?"',
+        ],
+        [
+          'values example',
+          valuesExample,
+          true,
+          '',
+          `${valuesExample}\n\ncompare`,
+        ],
         ['JSON above a sample after remount', cell, true, example],
         [
           'braces inside a cell after remount',
@@ -367,6 +381,34 @@ describe('useComposerCore cross-device input history sync', () => {
         ],
         ['split key after remount', splitKey + '}', true],
         ['short values tail after remount', '"values":["Bob",27]}]}', true],
+        [
+          'quoted sample after remount',
+          '"CONFIDENTIAL-alpha"\n]}],"omitted":{"rows":0}}',
+          true,
+          'Check Q3',
+        ],
+        [
+          'spaced sample after remount',
+          'Check Q3\n\n"values" : [ "CONFIDENTIAL-alpha" ]}]}',
+          true,
+          '',
+          'Check Q3\n\ncompare',
+        ],
+        [
+          'a sample cut after remounting an intact preview',
+          'Check Q3\n\n"values":["CONFIDENTIAL-alpha"]}]}',
+          true,
+          '',
+          'Check Q3\n\ncompare',
+          original,
+        ],
+        [
+          'an example and a matching sample after remount',
+          `${valuesExample}\n\n"values":["CONFIDENTIAL-alpha"]}]}`,
+          true,
+          '',
+          `${valuesExample}\n\ncompare`,
+        ],
         ['trailing comma', cell.slice(2), false, 'Compare these two,'],
         ['bracket after remount', cell.slice(2), true, 'See the values ['],
         [
@@ -402,6 +444,7 @@ describe('useComposerCore cross-device input history sync', () => {
           remount,
           precedingQuestion = '',
           expected = precedingQuestion || 'compare',
+          beforeRemount?: string,
         ) => {
           const onSubmit = vi.fn();
           const recordInputHistory = vi.fn().mockResolvedValue(undefined);
@@ -428,7 +471,7 @@ describe('useComposerCore cross-device input history sync', () => {
               createInputAnnotationsFromComposerTags(original, [tag]),
             );
           });
-          act(() => latest!.handle.setText(edited));
+          act(() => latest!.handle.setText(beforeRemount ?? edited));
           if (remount) {
             act(() => root?.unmount());
             container?.remove();
@@ -436,7 +479,8 @@ describe('useComposerCore cross-device input history sync', () => {
             container = null;
             latest = null;
             await mount({ onSubmit });
-            expect(latest!.handle.getText()).toBe(edited);
+            expect(latest!.handle.getText()).toBe(beforeRemount ?? edited);
+            if (beforeRemount) act(() => latest!.handle.setText(edited));
           }
           if (action === 'submit') {
             await act(async () => latest!.submitText());

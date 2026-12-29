@@ -4,6 +4,7 @@ import {
   TABLE_PREVIEW_PREFIX,
   hasPossibleTablePreview,
   hasTablePreview,
+  tablePreviewSamples,
 } from './table-preview';
 
 it('recognizes intact and edited table previews without matching quoted prose', () => {
@@ -46,4 +47,21 @@ it('recognizes intact and edited table previews without matching quoted prose', 
   ).toBe(true);
   expect(hasPossibleTablePreview('What does "rowBasis": mean?')).toBe(true);
   expect(hasPossibleTablePreview('@report.csv')).toBe(false);
+});
+
+it('still suppresses raw history for a values example between paragraphs', () => {
+  expect(
+    hasPossibleTablePreview('Explain\n\n"values":["Bob",27]}]}\n\nwhy?'),
+  ).toBe(true);
+});
+
+it('finds complete sample arrays through escaped quotes and brackets', () => {
+  const row = '"values":' + JSON.stringify(['He said "hi]"', 'a[b]', null, 1]);
+  expect(tablePreviewSamples('"values" : [ "a b", 2 ]')).toEqual([
+    '"values":["a b",2]',
+  ]);
+  expect(tablePreviewSamples(`{"rows":[{${row}},{"values":[2]}]}`)).toEqual([
+    row,
+    '"values":[2]',
+  ]);
 });

@@ -24,9 +24,24 @@ export function hasTablePreview(text: string): boolean {
   );
 }
 
+// A prefix cut can leave just a quoted cell above the closing delimiters.
+// Ignore spacing around JSON tokens, preserving it inside cell strings.
+export function tablePreviewSamples(text: string): string[] {
+  const samples = text.match(
+    /"values"\s*:\s*\[(?:"(?:[^"\\]|\\.)*"|[^"[\]])*]|^"(?:[^"\\\r\n]|\\.)*"(?=\s*]\s*}\s*]\s*,)/gm,
+  );
+  return (
+    samples?.map((sample) =>
+      sample.replace(/"(?:[^"\\]|\\.)*"|\s+/g, (part) =>
+        part.startsWith('"') ? part : '',
+      ),
+    ) ?? []
+  );
+}
+
 // A bare values field with the closing row, rows array and preview delimiters
 // can survive edits at both ends of a preview. Inline examples stay prose.
-// On a line of its own the same text is indistinguishable from a sample.
+// The raw history gate must also catch examples between paragraphs.
 export function* tableValuesTails(text: string) {
   const pattern =
     /^[ \t]*"values"[ \t]*:[ \t]*\[[^\r\n]*\][ \t]*}[ \t]*\][ \t]*}[ \t]*$/gm;

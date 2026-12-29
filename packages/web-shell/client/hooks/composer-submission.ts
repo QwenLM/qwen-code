@@ -12,6 +12,7 @@ import {
   hasPossibleTablePreview,
   hasTablePreview,
   TABLE_PREVIEW_PREFIX,
+  tablePreviewSamples,
   tableValuesTails,
 } from '../utils/table-preview';
 
@@ -178,8 +179,14 @@ function isPreviewRecord(
   record: Record<string, unknown>,
   fragment: boolean,
 ): boolean {
-  const dimensions = 'rowCount' in record && 'columnCount' in record;
-  if (dimensions && 'source' in record) return true;
+  if (
+    'source' in record &&
+    'scope' in record &&
+    'rowCount' in record &&
+    'columnCount' in record
+  ) {
+    return true;
+  }
   if (
     !('omitted' in record) &&
     !('rowBasis' in record && ('columns' in record || 'rows' in record))
@@ -189,7 +196,6 @@ function isPreviewRecord(
   // A complete example can quote the metadata without containing a sample.
   return (
     fragment ||
-    dimensions ||
     (Array.isArray(record['rows']) &&
       record['rows'].some(
         (row: unknown) =>
@@ -384,7 +390,12 @@ function hasPreviewBannerBetween(
   return false;
 }
 
-function fragmentStart(text: string, from: number, key: number): number {
+function fragmentStart(
+  text: string,
+  from: number,
+  key: number,
+  known: readonly string[],
+): number {
   const name = text.slice(key + 1, text.indexOf('"', key + 1));
   if (name.replace(/[\r\n\t]/g, '') === 'omitted') {
     // A prefix deletion can leave just the end of a cell and the rows array.
@@ -418,6 +429,15 @@ function fragmentStart(text: string, from: number, key: number): number {
           (/^(?:[,:]|$)/.test(next) &&
             /(?:"|\d|true|false|null)$/.test(previous));
         if (!continued) break;
+        // A complete quoted line needs an array opener or comma to connect it.
+        if (
+          !next &&
+          /^"(?:[^"\\]|\\.)*"$/.test(previous) &&
+          !known.some((preview) => preview.includes(previous)) &&
+          (prior < 0 || !/(?:,|\[)\s*$/.test(firstRow.slice(0, prior)))
+        ) {
+          break;
+        }
         // A clipped first cell can retain only its closing quote.
         const line = previous.replace(/^(?:[^"\\]|\\.)*"(?=\s*[:,]|$)/, '""');
         if (hasBareProseWords(line)) break;
@@ -503,7 +523,7 @@ function findNextPreviewSpan(
         return {
           start: braces
             ? previewLineStart(text, i)
-            : fragmentStart(text, from, i),
+            : fragmentStart(text, from, i, known),
           end,
         };
       }
@@ -513,7 +533,7 @@ function findNextPreviewSpan(
       }
     }
     if (!canFailClosed || i < objectEnd) continue;
-    const blockEnd = unclosedPreviewBlockEnd(text, i, limit);
+    const blockEnd = end >= 0 ? end : unclosedPreviewBlockEnd(text, i, limit);
     const span = text.slice(i, blockEnd);
     // A literal brace in a clipped cell must not consume the trailing metadata.
     if (braces && !/^\{\s*"\s*\w/.test(span)) continue;
@@ -539,7 +559,7 @@ function findNextPreviewSpan(
       return {
         start: braces
           ? previewLineStart(text, i)
-          : fragmentStart(text, from, i),
+          : fragmentStart(text, from, i, known),
         end: blockEnd,
       };
     }
@@ -547,16 +567,14 @@ function findNextPreviewSpan(
   return null;
 }
 
-function mentionRunEnd(text: string, start: number, limit: number): number {
-  let position = start;
-  while (position < limit && /\s/.test(text[position]!)) position += 1;
-  let found = false;
-  while (position < limit && text[position] === '@') {
-    found = true;
-    while (position < limit && !/\s/.test(text[position]!)) position += 1;
-    while (position < limit && /\s/.test(text[position]!)) position += 1;
-  }
-  return found ? position : -1;
+function mentionRunEnd(text: string, start: number): number {
+  const inline = /^(?:[ \t]*@[^\s(){}]+(?=\s|$))+[ \t]*/.exec(
+    text.slice(start),
+  );
+  const end = start + (inline?.[0].length ?? 0);
+  // Restored references on subsequent lines occupy one full line each.
+  const lines = /^[ \t]*(?:\r?\n@[^\s(){}]+(?=\r?\n|$))+/.exec(text.slice(end));
+  return end + (lines?.[0].length ?? 0);
 }
 
 function removeRanges(text: string, ranges: readonly PreviewSpan[]): string {
@@ -605,7 +623,22 @@ function stripPreviewSpans(
   // Parse the original text and remove all overlapping ranges together.
   const ranges = knownPreviewFragmentRanges(text, knownPreviews, removed);
   if (!possible) return removeRanges(text, ranges);
-  for (const tail of tableValuesTails(text)) ranges.push(tail);
+  for (const tail of tableValuesTails(text)) {
+    const gap = /^\r?\n[ \t]*\r?\n/.exec(text.slice(tail.end));
+    if (gap && /\n[ \t]*\r?\n$/.test(text.slice(0, tail.start))) {
+      const samples = tablePreviewSamples(text.slice(tail.start, tail.end));
+      if (
+        samples.length &&
+        !samples.some((sample) =>
+          knownPreviews.some((preview) => preview.includes(sample)),
+        )
+      )
+        continue;
+      ranges.push({ start: tail.start, end: tail.end + gap[0].length });
+    } else {
+      ranges.push(tail);
+    }
+  }
   const { markers, strongMarkers } = collectMarkerPositions(text);
   const edited = editedPreviewEnds(text, knownPreviews);
   let from = 0;
@@ -627,42 +660,7 @@ function stripPreviewSpans(
       from = span.end;
       continue;
     }
-    let end = span.end;
-    if (end < text.length) {
-      const lineEnd = text.indexOf('\n', end);
-      const lineStop = lineEnd < 0 ? text.length : lineEnd;
-      const runEnd = mentionRunEnd(text, end, lineStop);
-      if (runEnd >= 0) {
-        end = runEnd;
-        if (text.slice(runEnd, lineStop).trim() === '') {
-          end = lineStop;
-          let nextStart = lineEnd < 0 ? -1 : lineEnd + 1;
-          while (nextStart >= 0 && nextStart < text.length) {
-            const nextEnd = text.indexOf('\n', nextStart);
-            const stop = nextEnd < 0 ? text.length : nextEnd;
-            const nextRun = mentionRunEnd(text, nextStart, stop);
-            if (nextRun < 0 || text.slice(nextRun, stop).trim() !== '') {
-              break;
-            }
-            end = stop;
-            nextStart = nextEnd < 0 ? -1 : nextEnd + 1;
-          }
-        }
-      } else if (text.slice(end, lineStop).trim() === '' && lineEnd >= 0) {
-        let nextStart = lineEnd + 1;
-        while (nextStart < text.length) {
-          const nextEnd = text.indexOf('\n', nextStart);
-          const stop = nextEnd < 0 ? text.length : nextEnd;
-          const nextRun = mentionRunEnd(text, nextStart, stop);
-          if (nextRun < 0 || text.slice(nextRun, stop).trim() !== '') {
-            break;
-          }
-          end = stop;
-          if (nextEnd < 0) break;
-          nextStart = nextEnd + 1;
-        }
-      }
-    }
+    const end = mentionRunEnd(text, span.end);
     ranges.push({ start: span.start, end });
     from = end;
   }

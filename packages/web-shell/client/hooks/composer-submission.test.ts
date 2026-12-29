@@ -232,6 +232,25 @@ it('drops a run of reference tokens after a closed preview', () => {
   );
 });
 
+it.each([
+  ' @Component({\n selector: "app",\n})',
+  ' @Injectable()',
+  '@alice @bob',
+])('keeps a line other than a single reference after a preview: %s', (line) => {
+  const preview = previewTag().serialized!;
+  expect(
+    withoutRestoredSnapshots(`before ${preview}\n${line}\n\nask`, []),
+  ).toBe(`before\n${line}\n\nask`);
+});
+
+it('stops at the closing brace of a malformed preview', () => {
+  const invalid =
+    '{"rowBasis":"worksheet","columns":[],"rows":[{"row":1,"values":["x"]},]}';
+  expect(withoutRestoredSnapshots(`Why does ${invalid} appear?`, [])).toBe(
+    'Why does appear?',
+  );
+});
+
 it('keeps the question when the banner is removed and columns are on a new line', () => {
   const preview = previewTag().serialized!;
   const split = preview
@@ -276,6 +295,8 @@ it.each([
   '{"omitted":{"rows":0}}',
   'Is [{"nested":{"omitted":{"rows":0}}}] valid?',
   'Is {"rowBasis":"worksheet","rows":[]} valid?',
+  'Is {"rowBasis":"worksheet","rows":[],"rowCount":2,"columnCount":1} valid?',
+  'Is {"omitted":{"rows":0},"rowCount":2,"columnCount":1} valid?',
 ])('keeps a question quoting a JSON snippet: %s', (question) => {
   const preview = previewTag().serialized!;
   for (const known of [[], [preview]]) {
@@ -288,6 +309,9 @@ it.each([
 
 it('still strips nested previews and sample rows with omitted counts', () => {
   const bare = previewTag().serialized!.slice(TABLE_PREVIEW_PREFIX.length);
+  const damaged = bare.replace('"rows":[', '"ows":[');
+  expect(damaged).not.toBe(bare);
+  expect(withoutRestoredSnapshots(damaged + ' ask', [])).toBe('ask');
   const nested = withoutRestoredSnapshots(`{"data":${bare}} ask`, []);
   expect(nested).not.toContain('sample');
   expect(nested).toContain('ask');
@@ -531,6 +555,8 @@ it('keeps a question directly above a partial sample with or without a cache', (
     }
   }
   check('2026', ']}],\n"omitted":{"rows":50}}', '\n \n');
+  check('"Why did Q3 drop?"', ']}],"omitted":{"rows":0}}');
+  check('Check Q3', '100,\n"East"\n]}],"omitted":{"rows":0}}');
   check('What does {"rows":[2]} mean?', rows.replace('100,', '100,\n'));
   check('Explain:', rows.replace('100,', '100\n,'));
   check('Compare these two,', 'st",\n100]}],"omitted":{"rows":0}}');
@@ -583,6 +609,18 @@ it('removes a standalone values tail but keeps inline examples', () => {
   ]) {
     expect(withoutRestoredSnapshots(text, [])).toBe(text);
   }
+});
+
+it('keeps an isolated example between paragraphs unless it matches a sample', () => {
+  const text =
+    'Explain why this row prints this way:\n\n"values":["Bob",27]}]}\n\nand why the closing braces?';
+  for (const known of [[], [previewTag().serialized!]]) {
+    expect(withoutRestoredSnapshots(text, [], known)).toBe(text);
+  }
+  const sample = 'before\n\n"values":["sample"]}]}\n\nafter';
+  expect(
+    withoutRestoredSnapshots(sample, [], [previewTag().serialized!]),
+  ).not.toContain('sample');
 });
 
 it('skips structural parsing for unrelated rows after restoring a preview', () => {

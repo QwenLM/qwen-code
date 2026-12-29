@@ -8,15 +8,46 @@ import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import type { WebShellComposerTag } from '../customization';
 import {
   getComposerTagSerialized,
+  type ComposerReferenceDraft,
   type InlineTagPlacement,
 } from '../utils/composerTag';
+import { tablePreviewSamples } from '../utils/table-preview';
 
 const MAX_KNOWN_PREVIEW_TEXTS = 64;
+
+// Record matches even before a preview is clipped. The composer can remount
+// between edits, when it no longer has the original annotation.
+// Restoring inline tags on mobile can shift character offsets.
+export function previewValueIndices(text: string, known: ReadonlySet<string>) {
+  if (
+    !known.size ||
+    (!text.includes('"values"') && !text.includes('"omitted"'))
+  )
+    return undefined;
+  const previews = [...known];
+  const values = new Set(previews.flatMap(tablePreviewSamples));
+  const indices = tablePreviewSamples(text).flatMap((sample, index) => {
+    const matches = sample.startsWith('"values":')
+      ? values.has(sample)
+      : previews.some((preview) => preview.includes(sample));
+    return matches ? [index] : [];
+  });
+  return indices.length ? indices : undefined;
+}
 
 export function rememberPreviewTexts(
   target: Set<string>,
   annotations: readonly DaemonInputAnnotation[] | undefined,
+  draft?: ComposerReferenceDraft | null,
 ): void {
+  if (Array.isArray(draft?.previewValueIndices)) {
+    const values = tablePreviewSamples(draft.text);
+    for (const index of draft.previewValueIndices) {
+      if (!Number.isInteger(index)) continue;
+      const sample = values[index];
+      if (sample) target.add(sample);
+    }
+  }
   for (const annotation of annotations ?? []) {
     if (annotation?.reference?.kind === 'table-selection' && annotation.text) {
       target.add(annotation.text);

@@ -2,6 +2,7 @@ import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import { expect, it } from 'vitest';
 import {
   collectPreviewTexts,
+  previewValueIndices,
   rememberPreviewTexts,
 } from './composer-preview-texts';
 
@@ -32,6 +33,25 @@ it('remembers restored table previews with bounded deduplication', () => {
   expect(target.size).toBe(64);
   expect(target.has('preview-a')).toBe(false);
   expect(target.has('preview-69')).toBe(true);
+});
+
+it('restores only the matching values line when an example shares the draft', () => {
+  const example = '"values":["Bob",27]}]}';
+  const sample = '"values":["Alice"]}]}';
+  const text = [example, sample].join('\n\n');
+  const known = new Set(['{"rows":[{"values":["Alice"]},{"values":[5]}]}']);
+  const indices = previewValueIndices(text, known);
+  expect(indices).toEqual([1]);
+  const restored = new Set<string>();
+  rememberPreviewTexts(restored, [], {
+    text,
+    inlineTags: [],
+    tags: [],
+    previewValueIndices: indices,
+  });
+  expect([...restored]).toEqual(['"values":["Alice"]']);
+  expect(previewValueIndices(example, restored)).toBeUndefined();
+  expect(previewValueIndices([...known][0]!, restored)).toEqual([0]);
 });
 
 it('collects known previews from restored, top, and inline tags', () => {
