@@ -575,6 +575,7 @@ export function GitHubPrsContentInner({
   readOnly,
   linksByPrUrl,
   stackSessions,
+  onReload,
   activityByPrUrl = EMPTY_ACTIVITY_MAP,
   recordBoundSession,
 }: Omit<GitHubPrsContentProps, 'adapter'> & {
@@ -587,6 +588,7 @@ export function GitHubPrsContentInner({
   supportsRefresh: boolean;
   readOnly: boolean;
   stackSessions?: readonly DaemonSessionSummary[];
+  onReload?: () => void;
   linksByPrUrl: ReadonlyMap<string, readonly LinkedPrSession[]>;
   activityByPrUrl?: ReadonlyMap<string, DaemonSessionPrActivity>;
   recordBoundSession?: (prUrl: string, sessionId: string) => void;
@@ -948,6 +950,17 @@ export function GitHubPrsContentInner({
           }
           listRef.current = result;
           setList(result);
+          setSelectedPr((prev) => {
+            if (!prev) return prev;
+            const updated = result.pullRequests.find((candidate) =>
+              matchesTargetPullRequest(
+                candidate,
+                prev.number,
+                prev.url || undefined,
+              ),
+            );
+            return updated ?? prev;
+          });
           setNow(Date.now() / 1000);
           setError(null);
           setRefreshError(null);
@@ -1154,7 +1167,8 @@ export function GitHubPrsContentInner({
 
   const handleRefresh = useCallback(() => {
     loadPullRequests('refresh');
-  }, [loadPullRequests]);
+    onReload?.();
+  }, [loadPullRequests, onReload]);
 
   const notice =
     timedOut || background ? (

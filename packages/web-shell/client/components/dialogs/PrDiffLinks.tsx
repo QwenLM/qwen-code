@@ -35,6 +35,54 @@ function fullSha(value?: string) {
     : undefined;
 }
 
+function bindingIdentity(pr: { number: number; url: string }) {
+  const raw = pr.url;
+  // eslint-disable-next-line no-control-regex -- reject control characters in stored URLs
+  if (!raw || raw.includes('\\') || /[\u0000-\u001f\u007f]/.test(raw)) {
+    return;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return;
+  }
+  if (
+    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+    parsed.username ||
+    parsed.password
+  ) {
+    return;
+  }
+  const pathname = parsed.pathname.replace(/\/+$/, '');
+  const match =
+    /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)(?:(?:\.(?:diff|patch))|\/(?:files|commits))?$/i.exec(
+      pathname,
+    );
+  if (!match) return;
+  const [, owner, repo, numberText] = match;
+  if (
+    !owner ||
+    !repo ||
+    owner === '.' ||
+    owner === '..' ||
+    repo === '.' ||
+    repo === '..'
+  ) {
+    return;
+  }
+  const number = Number(numberText);
+  if (!Number.isSafeInteger(number) || number < 1 || number !== pr.number) {
+    return;
+  }
+  const host = parsed.host.toLowerCase();
+  const path = `/${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  return {
+    url: `https://${host}${path}/pull/${number}`,
+    repoSlug: `${host}${path}`,
+  };
+}
+
 function resolveLayer(
   sessions: readonly DaemonSessionSummary[],
   url: string,
@@ -47,17 +95,23 @@ function resolveLayer(
     prs: s.prs?.filter(isDelivery),
   }));
   const bindings = deliveries.flatMap((session) =>
-    (session.prs ?? []).map((bound) => ({
-      session,
-      bound,
-      key: identity(bound)?.url.toLowerCase(),
-    })),
+    (session.prs ?? []).map((bound) => {
+      const parsed = bindingIdentity(bound);
+      return {
+        session,
+        bound,
+        key: parsed?.url,
+        slug: parsed?.repoSlug,
+      };
+    }),
   );
   const targets = bindings.filter((b) => b.key === url);
   if (!targets.length) return;
   if (targets.length !== 1) return null;
-  const { session: target, bound: down } = targets[0]!;
-  const slug = identity(down)!.repoSlug.toLowerCase();
+  const targetBinding = targets[0]!;
+  const { session: target, bound: down } = targetBinding;
+  const slug = targetBinding.slug;
+  if (!slug) return null;
   const exact =
     down.dependsOnPrs !== undefined || down.dependsOnPrsUpdatedAt !== undefined;
   let up: typeof down | undefined;
@@ -70,21 +124,36 @@ function resolveLayer(
     if (owners.length !== 1) return null;
     up = owners[0]!.bound;
     if (!isDaemonSessionPrInfo(up)) return null;
-    const pending = [key];
-    const seen = new Set<string>([url]);
-    while (pending.length > 0) {
-      const current = pending.pop()!;
+    const visited = new Set<string>();
+    const visiting = new Set<string>();
+    const hasCycle = (current: string): boolean => {
+      if (current === url) return true;
+      if (visiting.has(current)) return true;
+      if (visited.has(current)) return false;
+      visiting.add(current);
       for (const binding of bindings) {
         if (binding.key !== current) continue;
         const next = binding.bound.dependsOnPrs?.[0]?.url.toLowerCase();
-        if (!next) continue;
-        if (next === url) return null;
-        if (!seen.has(next)) {
-          seen.add(next);
-          pending.push(next);
-        }
+        if (next && hasCycle(next)) return true;
       }
-    }
+      visiting.delete(current);
+      visited.add(current);
+      return false;
+    };
+    if (hasCycle(key)) return null;
+    const exactBase = fullSha(up.activity?.headSha);
+    const exactCreatedBase = fullSha(
+      target.worktree?.baseCommit ??
+        target.branch?.baseCommit ??
+        target.baseCommit,
+    );
+    stale = Boolean(
+      owners[0]!.session.sessionId !== target.sessionId &&
+        target.prs?.length === 1 &&
+        exactBase &&
+        exactCreatedBase &&
+        exactBase !== exactCreatedBase,
+    );
   } else {
     const upstreams = deriveSessionStacks(deliveries).get(
       target.sessionId,
@@ -92,13 +161,47 @@ function resolveLayer(
     if (!upstreams?.length) return;
     if (upstreams.length !== 1) return null;
     const edge = deriveStackLifecycle(deliveries, target);
-    if (
-      !edge ||
-      edge.targetPr !== down ||
-      edge.upstream.sessionId !== upstreams[0]
-    )
-      return null;
-    up = edge.upstreamPr;
+    if (edge) {
+      if (
+        edge.targetPr !== down ||
+        edge.upstream.sessionId !== upstreams[0] ||
+        !edge.upstreamPr
+      )
+        return null;
+      up = edge.upstreamPr;
+      stale = edge.state === 'upstream-updated-stale';
+    } else {
+      const targetPrs = target.prs ?? [];
+      const targetPr =
+        [...targetPrs].reverse().find((bound) => bound.state === 'open') ??
+        [...targetPrs].reverse()[0];
+      if (targetPr !== down) return null;
+      const targetBranch = target.worktree?.branch ?? target.branch?.name;
+      const targetBaseBranch = (
+        target.worktree?.baseBranch ?? target.branch?.baseBranch
+      )?.replace(/^origin\//, '');
+      const candidates = bindings.filter(
+        ({ session, bound, slug: bindingSlug }) =>
+          session.sessionId === upstreams[0] &&
+          bindingSlug === slug &&
+          bound.state !== 'merged' &&
+          bound.state !== 'closed' &&
+          Boolean(bound.headRefName) &&
+          (bound.headRefName === pr.baseRefName ||
+            (bound.baseRefName === pr.baseRefName &&
+              targetBranch === pr.headRefName &&
+              targetBaseBranch === bound.headRefName)),
+      );
+      if (candidates.length !== 1) return null;
+      up = candidates[0]!.bound;
+      const baseSha = fullSha(up.activity?.headSha);
+      const createdBase = fullSha(
+        target.worktree?.baseCommit ??
+          target.branch?.baseCommit ??
+          target.baseCommit,
+      );
+      stale = Boolean(baseSha && createdBase && baseSha !== createdBase);
+    }
     if (
       !up?.headRefName ||
       !pr.headRefName ||
@@ -119,25 +222,24 @@ function resolveLayer(
     const matches = bindings.filter(
       ({ bound }) =>
         bound.headRefName === upstreamHead &&
-        identity(bound)?.repoSlug.toLowerCase() === slug,
+        bindingIdentity(bound)?.repoSlug === slug &&
+        bound.state !== 'merged' &&
+        bound.state !== 'closed',
     );
-    if (matches.length !== 1) return null;
-    stale = edge.state === 'upstream-updated-stale';
+    if (matches.length !== 1 || matches[0]!.bound !== up) return null;
   }
   if (
     up.state !== 'open' ||
     down.state !== 'open' ||
     up.number === down.number ||
-    identity(up)?.repoSlug.toLowerCase() !== slug ||
+    bindingIdentity(up)?.repoSlug !== slug ||
     (down.headRefName &&
       pr.headRefName &&
       down.headRefName !== pr.headRefName) ||
     (down.baseRefName && pr.baseRefName && down.baseRefName !== pr.baseRefName)
   )
     return null;
-  const listed = listedPrs.filter(
-    (p) => identity(p)?.repoSlug.toLowerCase() === slug,
-  );
+  const listed = listedPrs.filter((p) => bindingIdentity(p)?.repoSlug === slug);
   const downstream = listed.find((p) => p.number === down.number);
   if (
     downstream &&
@@ -204,7 +306,11 @@ export function PrDiffLinks({
 }) {
   const { t } = useI18n();
   const open = useExternalLinkOpener();
-  const parsed = identity(pr);
+  const prIdentity = identity(pr);
+  const decisionIdentity = decision ? identity(decision) : undefined;
+  const parsed =
+    prIdentity ??
+    (decisionIdentity?.number === pr.number ? decisionIdentity : undefined);
   if (!parsed) return null;
   const slug = parsed.repoSlug.toLowerCase();
   if (
@@ -215,7 +321,7 @@ export function PrDiffLinks({
     return null;
   const url = parsed.url.toLowerCase();
   const matchingDecision =
-    decision && identity(decision)?.url.toLowerCase() === url ? decision : null;
+    decision && decisionIdentity?.url.toLowerCase() === url ? decision : null;
   const current = matchingDecision ?? pr;
   const layer = sessions
     ? resolveLayer(

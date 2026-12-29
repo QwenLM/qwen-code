@@ -28,7 +28,10 @@ import {
  * `useWorkspace`. Kept out of the daemon-free `github-prs-session-links` module
  * so the Managed host can import the pure link helpers without the daemon SDK.
  */
-export function useWorkspacePrSessionLinks(workspaceCwd: string) {
+export function useWorkspacePrSessionLinks(
+  workspaceCwd: string,
+  refreshNonce = 0,
+) {
   const workspace = useWorkspace();
   const client = workspace.client;
   const listPrLinks = workspace.actions?.listPrLinks;
@@ -41,24 +44,43 @@ export function useWorkspacePrSessionLinks(workspaceCwd: string) {
   const [snapshot, setSnapshot] = useState<{
     client: typeof client;
     workspaceCwd: string;
-    sessions: readonly DaemonSessionSummary[];
+    sessions?: readonly DaemonSessionSummary[];
   }>();
   const sessionTitlesRef = useRef<Map<string, string>>(new Map());
+  const optimisticBoundSessionsRef = useRef<{
+    workspaceCwd: string;
+    entries: Array<{ key: string; sessionId: string }>;
+  }>({ workspaceCwd, entries: [] });
 
   useEffect(() => {
     let cancelled = false;
+    if (optimisticBoundSessionsRef.current.workspaceCwd !== workspaceCwd) {
+      optimisticBoundSessionsRef.current = { workspaceCwd, entries: [] };
+    }
     sessionTitlesRef.current = new Map();
     const ws = client.workspaceByCwd(workspaceCwd);
     const prLinksPromise =
       typeof listPrLinks === 'function'
         ? Promise.resolve(listPrLinks(workspaceCwd)).catch(() => null)
         : Promise.resolve(null);
-    const sessionsPromise =
-      typeof ws.listWorkspaceSessions === 'function'
-        ? Promise.resolve(ws.listWorkspaceSessions({ pageSize: 100 })).catch(
-            () => null,
-          )
-        : Promise.resolve(null);
+    const sessionsPromise: Promise<readonly DaemonSessionSummary[] | null> =
+      typeof ws.listWorkspaceSessionsPage === 'function'
+        ? Promise.resolve(ws.listWorkspaceSessionsPage({ pageSize: 100 }))
+            .then((page) =>
+              page &&
+              Array.isArray(page.sessions) &&
+              !page.nextCursor &&
+              page.truncated !== true &&
+              page.liveMergeFailed !== true
+                ? page.sessions
+                : null,
+            )
+            .catch(() => null)
+        : typeof ws.listWorkspaceSessions === 'function'
+          ? Promise.resolve(ws.listWorkspaceSessions({ pageSize: 100 }))
+              .then((sessions) => (Array.isArray(sessions) ? sessions : null))
+              .catch(() => null)
+          : Promise.resolve(null);
 
     void Promise.all([prLinksPromise, sessionsPromise]).then(
       ([prLinksRes, sessions]) => {
@@ -74,7 +96,7 @@ export function useWorkspacePrSessionLinks(workspaceCwd: string) {
         setSnapshot({
           client,
           workspaceCwd,
-          sessions: Array.isArray(sessions) ? sessions : [],
+          ...(Array.isArray(sessions) ? { sessions } : {}),
         });
         sessionTitlesRef.current = titles;
         const fromLinks = prLinksRes
@@ -83,7 +105,17 @@ export function useWorkspacePrSessionLinks(workspaceCwd: string) {
         const fromSessions = Array.isArray(sessions)
           ? indexPrLinksFromSessions(sessions)
           : new Map<string, LinkedPrSession[]>();
-        setLinksByPrUrl(mergePrSessionLinkMaps(fromLinks, fromSessions));
+        const mergedLinks = mergePrSessionLinkMaps(fromLinks, fromSessions);
+        for (const entry of optimisticBoundSessionsRef.current.entries) {
+          appendUniqueSession(mergedLinks, entry.key, {
+            sessionId: entry.sessionId,
+            label: shortSessionLabel(
+              entry.sessionId,
+              titles.get(entry.sessionId),
+            ),
+          });
+        }
+        setLinksByPrUrl(mergedLinks);
 
         const activitiesFromLinks = prLinksRes
           ? indexPrActivitiesFromLinks(prLinksRes.links)
@@ -100,11 +132,18 @@ export function useWorkspacePrSessionLinks(workspaceCwd: string) {
     return () => {
       cancelled = true;
     };
-  }, [client, listPrLinks, workspaceCwd]);
+  }, [client, listPrLinks, workspaceCwd, refreshNonce]);
 
   const recordBoundSession = useCallback((prUrl: string, sessionId: string) => {
     const key = canonicalSessionPrUrl(prUrl);
     if (!key) return;
+    if (
+      !optimisticBoundSessionsRef.current.entries.some(
+        (entry) => entry.key === key && entry.sessionId === sessionId,
+      )
+    ) {
+      optimisticBoundSessionsRef.current.entries.push({ key, sessionId });
+    }
     setLinksByPrUrl((prev) => {
       const next = new Map<string, LinkedPrSession[]>();
       for (const [k, list] of prev) {

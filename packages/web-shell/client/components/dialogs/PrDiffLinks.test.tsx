@@ -204,6 +204,31 @@ describe('PR layer diff', () => {
     );
   });
 
+  it('uses a matching live decision identity when the fallback PR has no URL', () => {
+    const fallback = { ...pr, url: '' };
+    const decision = {
+      ...pr,
+      url: `${repo}/pull/2`,
+      state: 'open',
+    } as DaemonGitHubPrDecision;
+    const root = document.createElement('div');
+    root.innerHTML = renderToStaticMarkup(
+      <I18nProvider language="en">
+        <PrDiffLinks
+          pr={fallback}
+          workspaceCwd="/repo"
+          sessions={[up, down]}
+          decision={decision}
+        />
+      </I18nProvider>,
+    );
+    expect(root.querySelectorAll('a')).toHaveLength(3);
+    expect(root.querySelector('a[href*="/files"]')?.getAttribute('href')).toBe(
+      `${repo}/pull/2/files`,
+    );
+    expect(root.textContent).toContain('#1 → #2');
+  });
+
   it('does not warn on a non-default base or terminal PR without a layer', () => {
     const nonDefault = { ...pr, baseRefName: 'develop' };
     const view = detail([up, down], nonDefault);
@@ -214,6 +239,102 @@ describe('PR layer diff', () => {
       expect(terminal?.querySelectorAll('a')).toHaveLength(1);
       expect(terminal?.textContent).not.toContain('Not enough evidence');
     }
+  });
+
+  it('matches legacy stored binding URL spellings by canonical PR identity', () => {
+    for (const upstreamUrl of [
+      'http://git.example.org:8443/o/r/pull/1',
+      `${repo}/pull/1.diff`,
+      `${repo}/pull/1.patch`,
+      `${repo}/pull/1/files`,
+      `${repo}/pull/1/`,
+    ]) {
+      const legacyUp: DaemonSessionSummary = {
+        ...up,
+        prs: [{ ...lower, url: upstreamUrl }],
+      };
+      const view = detail([legacyUp, down]);
+      expect(view?.querySelectorAll('a')).toHaveLength(3);
+      expect(view?.querySelector(`a[href$="${base}...${head}"]`)).toBeTruthy();
+    }
+    const legacyTarget: DaemonSessionSummary = {
+      ...down,
+      prs: [{ ...down.prs![0]!, url: `${repo}/pull/2.diff` }],
+    };
+    expect(detail([up, legacyTarget])?.querySelectorAll('a')).toHaveLength(3);
+  });
+
+  it('ignores terminal same-head siblings when resolving a unique open upstream', () => {
+    const oldParent = {
+      ...lower,
+      number: 10,
+      url: `${repo}/pull/10`,
+      state: 'merged' as const,
+    };
+    const openParent = { ...oldParent, state: 'open' as const };
+    const target = {
+      ...down,
+      prs: [
+        {
+          ...down.prs![0]!,
+          number: 12,
+          url: `${repo}/pull/12`,
+        },
+      ],
+    };
+    const selected = {
+      ...pr,
+      number: 12,
+      url: `${repo}/pull/12`,
+      baseRefName: 'lower',
+      headRefName: 'upper',
+    };
+    const view = detail(
+      [{ ...up, prs: [oldParent, openParent] }, target],
+      selected,
+    );
+    expect(view?.textContent).toContain('#10 → #12');
+    expect(view?.querySelectorAll('a')).toHaveLength(3);
+  });
+
+  it('rejects a cycle reachable from the selected PR upstream chain', () => {
+    const first = {
+      ...lower,
+      number: 1,
+      url: `${repo}/pull/1`,
+      headRefName: 'h1',
+      baseRefName: 'main',
+      dependsOnPrs: [{ number: 2, url: `${repo}/pull/2` }],
+    };
+    const second = {
+      ...first,
+      number: 2,
+      url: `${repo}/pull/2`,
+      headRefName: 'h2',
+      dependsOnPrs: [{ number: 1, url: `${repo}/pull/1` }],
+    };
+    const selectedRing = {
+      ...first,
+      number: 3,
+      url: `${repo}/pull/3`,
+      headRefName: 'h3',
+      dependsOnPrs: [{ number: 1, url: `${repo}/pull/1` }],
+    };
+    const sessions: DaemonSessionSummary[] = [
+      {
+        sessionId: 'ring',
+        workspaceCwd: '/repo',
+        prs: [first, second, selectedRing],
+      },
+    ];
+    const selected = {
+      ...pr,
+      number: 3,
+      url: `${repo}/pull/3`,
+      headRefName: 'h3',
+      baseRefName: 'main',
+    };
+    expect(detail(sessions, selected)?.querySelectorAll('a')).toHaveLength(1);
   });
 
   it('rejects a longer dependency cycle in the exact graph', () => {
@@ -342,6 +463,17 @@ describe('PR layer diff', () => {
       )?.querySelectorAll('a'),
     ).toHaveLength(1);
   });
+  it('marks an exact separate-session creation-base conflict as possibly stale', () => {
+    const target = {
+      ...down,
+      baseCommit: 'c'.repeat(40),
+      prs: [delivery],
+    };
+    const view = detail([up, target]);
+    expect(view?.textContent).toContain('may be stale');
+    expect(view?.querySelector(`a[href$="${base}...${head}"]`)).toBeTruthy();
+  });
+
   it('marks a conflicting live head or creation base without repinning', () => {
     for (const view of [
       detail([up, { ...down, baseCommit: head }]),
