@@ -6,9 +6,11 @@
 
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import { Button } from '../ui/button';
+import { parseGitHubPrUrl } from '../pr-panel/pr-link';
 import {
   getSessionIdentity,
   indexSessionCardsBySessionId,
+  isStackDeliveryPr,
   type SessionCard,
 } from './overview-model';
 
@@ -30,22 +32,26 @@ export function OverviewStackGroup({
   members: readonly SessionCard[];
   upstreamLabel: string;
   downstreamLabel: string;
-  dependencies: (card: SessionCard) =>
-    | {
-        state: DependencyState;
-        edges: readonly {
-          upstreamSessionId: string;
-          state: DependencyState;
-          reason: string;
-        }[];
-      }
-    | undefined;
-  stateLabels: Record<DependencyState, string>;
-  reasonLabel: (reason: string) => string;
   onOpenSession?: (card: SessionCard) => void;
   onOpenPr?: (card: SessionCard, pr: DaemonSessionPrInfo) => void;
   t: (key: string, vars?: Record<string, string | number>) => string;
-}) {
+} & (
+  | { dependencies?: undefined; stateLabels?: never; reasonLabel?: never }
+  | {
+      dependencies: (card: SessionCard) =>
+        | {
+            state: DependencyState;
+            edges: readonly {
+              upstreamSessionId: string;
+              state: DependencyState;
+              reason: string;
+            }[];
+          }
+        | undefined;
+      stateLabels: Record<DependencyState, string>;
+      reasonLabel: (reason: string) => string;
+    }
+)) {
   if (!members.length) return null;
   const index = indexSessionCardsBySessionId(members);
   function memberName(id: string) {
@@ -78,7 +84,7 @@ export function OverviewStackGroup({
       </h3>
       <ul className="divide-y divide-border">
         {members.map((card) => {
-          const summary = dependencies(card);
+          const summary = dependencies?.(card);
           const name = card.label || card.sessionId.slice(0, 8);
           return (
             <li key={getSessionIdentity(card)} className="space-y-1 p-3">
@@ -99,9 +105,8 @@ export function OverviewStackGroup({
                 {card.prs
                   ?.filter(
                     (pr) =>
-                      pr.source !== 'review' &&
-                      pr.role !== 'review' &&
-                      pr.role !== 'verify',
+                      isStackDeliveryPr(pr) &&
+                      parseGitHubPrUrl(pr.url)?.number === pr.number,
                   )
                   .map((pr) =>
                     onOpenPr ? (
@@ -120,7 +125,7 @@ export function OverviewStackGroup({
                     ),
                   )}
               </div>
-              {summary ? (
+              {summary && stateLabels && reasonLabel ? (
                 <>
                   <p className="font-medium">
                     {upstreamLabel}: {stateLabels[summary.state]}

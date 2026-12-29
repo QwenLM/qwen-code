@@ -226,6 +226,8 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
     `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} merged`,
   'sessionsOverview.groupMergeReadyCount': (v) => `${v?.['count'] ?? 0} ready`,
   'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} blocked`,
+  'sessionsOverview.stackUpstream': 'Upstream',
+  'sessionsOverview.stackDownstream': 'Downstream',
   'sessionsOverview.waitingUpstream': 'Waiting upstream',
   'sessionsOverview.downstreamImpactCount': (v) =>
     `${v?.['count'] ?? 0} downstream`,
@@ -674,6 +676,8 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
     `${v?.['count'] ?? 0} 準備完了`,
   'sessionsOverview.groupBlockedCount': (v) =>
     `${v?.['count'] ?? 0} ブロック中`,
+  'sessionsOverview.stackUpstream': '上流',
+  'sessionsOverview.stackDownstream': '下流',
   'sessionsOverview.waitingUpstream': 'アップストリーム待機中',
   'sessionsOverview.downstreamImpactCount': (v) =>
     `${v?.['count'] ?? 0} ダウンストリーム`,
@@ -1098,6 +1102,8 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
     `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} 已合并`,
   'sessionsOverview.groupMergeReadyCount': (v) => `${v?.['count'] ?? 0} 可合并`,
   'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} 阻塞`,
+  'sessionsOverview.stackUpstream': '上游',
+  'sessionsOverview.stackDownstream': '下游',
   'sessionsOverview.waitingUpstream': '等待上游',
   'sessionsOverview.downstreamImpactCount': (v) =>
     `影响 ${v?.['count'] ?? 0} 下游`,
@@ -1510,6 +1516,8 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} 已合併`,
   'sessionsOverview.groupMergeReadyCount': (v) => `${v?.['count'] ?? 0} 可合併`,
   'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} 阻塞`,
+  'sessionsOverview.stackUpstream': '上游',
+  'sessionsOverview.stackDownstream': '下游',
   'sessionsOverview.waitingUpstream': '等待上游',
   'sessionsOverview.downstreamImpactCount': (v) =>
     `影響 ${v?.['count'] ?? 0} 下游`,
@@ -1944,6 +1952,8 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
     `${v?.['count'] ?? 0} готово к слиянию`,
   'sessionsOverview.groupBlockedCount': (v) =>
     `${v?.['count'] ?? 0} заблокировано`,
+  'sessionsOverview.stackUpstream': 'Зависит от',
+  'sessionsOverview.stackDownstream': 'Зависимые сессии',
   'sessionsOverview.waitingUpstream': 'Ждёт вышестоящую',
   'sessionsOverview.downstreamImpactCount': (v) => `${v?.['count'] ?? 0} ниже`,
   'sessionsOverview.stackOnly': 'Только стек',
@@ -2383,6 +2393,8 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.groupMergeReadyCount': (v) =>
     `${v?.['count'] ?? 0} جاهز للدمج`,
   'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} محظور`,
+  'sessionsOverview.stackUpstream': 'يعتمد على',
+  'sessionsOverview.stackDownstream': 'الجلسات التابعة',
   'sessionsOverview.waitingUpstream': 'بانتظار الأعلى',
   'sessionsOverview.downstreamImpactCount': (v) => `${v?.['count'] ?? 0} لاحق`,
   'sessionsOverview.stackOnly': 'المكدس فقط',

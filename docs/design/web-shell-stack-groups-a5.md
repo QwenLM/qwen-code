@@ -4,7 +4,7 @@
 
 ## Gap and scope
 
-Session Overview already groups stacks. A chain shows order, not which siblings depend on one another. This slice adds an internal presentation component and tests only. No overview entry, managed-host imports, daemon calls, polling or sample data in production.
+Session Overview already groups stacks. A chain shows order, not which siblings depend on one another. Use the existing position popover on Stack group headers in both desktop and mobile lists. No new entry, managed-host imports, daemon calls, polling or sample data in production.
 
 ## Design
 
@@ -12,4 +12,4 @@ Render `OverviewStackGroup.tsx` once per authorized group in `packages/web-shell
 
 ## Verification and handoff
 
-Test a diamond, absent members, multiple bindings, absent actions and empty input. Check wrapping and 44px touch targets in a narrow browser and keyboard use on desktop. The A4 interface, localized direction labels, authorization and routing remain integration work; keep the sub-session entry independent. Verify real navigation and managed-host exclusion again after wiring.
+Test a diamond, absent members, multiple bindings, absent actions and empty input. Check wrapping and 44px touch targets in a narrow browser and keyboard use on desktop. Pass only filtered `groupMembers` to the group header; leave expanded rows, selection, bulk controls, pagination and the sub-session entry intact. Exclude ambiguous workspace IDs and review/verification PR evidence before deriving the overview graph. Reuse session navigation and the workspace PR console with external fallback. Verify hidden members cannot be opened from grouped details and managed-host stays isolated. Until A4 assembles scoped edge inputs, omit verdicts entirely.
