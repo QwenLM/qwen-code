@@ -20,32 +20,37 @@ async function drainHarness(t) {
   return { f, clock };
 }
 
-test('a 403 retirement backs off instead of using the poll cadence', async (t) => {
-  const { f, clock } = await drainHarness(t);
-  f.config.drainTimeoutSeconds = 600;
-  f.setRejectFirstDelete(403);
-  const deleteTimes = [];
-  let manager;
-  const command = (program, args, options) => {
-    if (program === 'docker' && args[0] === 'start') manager.stop();
-    if (program === 'docker' && args[0] === 'wait')
-      return new Promise(() => {});
-    if (program === 'docker' && args[0] === 'top') return '';
-    if (program === 'gh' && args.includes('DELETE'))
-      deleteTimes.push(clock.now);
-    return f.command(program, args, options);
-  };
-  manager = createManager(f.config, {
-    command,
-    sleep: async (ms) => {
-      clock.now += ms;
-    },
+for (const status of [403, 404])
+  test(`a ${status} retirement backs off instead of using the poll cadence`, async (t) => {
+    const { f, clock } = await drainHarness(t);
+    f.config.drainTimeoutSeconds = 600;
+    f.setRejectFirstDelete(status);
+    const deleteTimes = [];
+    let manager;
+    const command = (program, args, options) => {
+      if (program === 'docker' && args[0] === 'start') manager.stop();
+      if (program === 'docker' && args[0] === 'wait')
+        return new Promise(() => {});
+      if (program === 'docker' && args[0] === 'top') return '';
+      if (program === 'gh' && args.includes('DELETE'))
+        deleteTimes.push(clock.now);
+      return f.command(program, args, options);
+    };
+    manager = createManager(f.config, {
+      command,
+      sleep: async (ms) => {
+        clock.now += ms;
+      },
+    });
+    await manager.start();
+    assert.equal(
+      deleteTimes.length,
+      2,
+      'the gate is retried after the refusal',
+    );
+    const gap = deleteTimes[1] - deleteTimes[0];
+    assert.ok(
+      gap >= 20_000,
+      `a ${status} retirement must back off, but retried after ${gap}ms`,
+    );
   });
-  await manager.start();
-  assert.equal(deleteTimes.length, 2, 'the gate is retried after the refusal');
-  const gap = deleteTimes[1] - deleteTimes[0];
-  assert.ok(
-    gap >= 20_000,
-    `a 403 retirement must back off, but retried after ${gap}ms`,
-  );
-});

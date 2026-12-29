@@ -1562,7 +1562,7 @@ export function createManager(config, dependencies = {}) {
                   );
                 }
                 if (refusal.retryAt) nextDrainCheck = refusal.retryAt;
-                else if (refusal.status === 403 || refusal.status === 429)
+                else if ([403, 404, 429].includes(refusal.status))
                   nextDrainCheck = Date.now() + backoffDelay(1, true);
               }
             }
