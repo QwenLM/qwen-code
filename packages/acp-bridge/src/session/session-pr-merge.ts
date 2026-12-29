@@ -5,6 +5,10 @@
  */
 
 import {
+  indexSessionPrs,
+  prIdentityKey,
+} from '@qwen-code/qwen-code-core/services/session-pr-index.js';
+import {
   capSessionPrListByAuthority,
   canonicalSessionPrUrl,
   SESSION_PR_LIST_LIMIT,
@@ -25,10 +29,6 @@ function parseTimestampMs(value: string | undefined): number {
   if (!value) return -Infinity;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : -Infinity;
-}
-
-function prIdentityKey(pr: { number: number; url: string }): string {
-  return `${pr.number}\0${canonicalSessionPrUrl(pr.url)}`;
 }
 
 function mergePrActivity(
@@ -272,66 +272,27 @@ export function mergeSessionPrsFromSidecar(
   options?: MergeSessionPrsFromSidecarOptions,
 ): SessionPrInfo[] {
   const preserveLiveOnly = options?.preserveLiveOnly === true;
-  if (!livePrs || livePrs.length === 0) {
-    return capSessionPrListByAuthority(sidecarPrs.map(toSessionPrInfo));
-  }
-  if (sidecarPrs.length === 0) {
-    return preserveLiveOnly
-      ? capSessionPrListByAuthority(livePrs.map(toSessionPrInfo))
-      : [];
-  }
-
-  const liveByKey = new Map<string, SessionPrInfo>();
-  const liveByNumber = new Map<number, SessionPrInfo[]>();
-  for (const pr of livePrs) {
-    liveByKey.set(prIdentityKey(pr), pr);
-    const bucket = liveByNumber.get(pr.number);
-    if (bucket) {
-      bucket.push(pr);
-    } else {
-      liveByNumber.set(pr.number, [pr]);
-    }
-  }
-
-  const sidecarCountByNumber = new Map<number, number>();
-  for (const pr of sidecarPrs) {
-    sidecarCountByNumber.set(
-      pr.number,
-      (sidecarCountByNumber.get(pr.number) ?? 0) + 1,
-    );
-  }
-
-  const consumedLiveKeys = new Set<string>();
+  const live = indexSessionPrs(livePrs);
+  const stored = indexSessionPrs(sidecarPrs);
+  const consumed = new Set<SessionPrInfo>();
   const merged: SessionPrInfo[] = [];
-  for (const sidecar of sidecarPrs) {
-    const key = prIdentityKey(sidecar);
-    const exactLive = liveByKey.get(key);
-    if (exactLive) {
-      consumedLiveKeys.add(key);
-      merged.push(mergeSingleSessionPr(exactLive, sidecar, preserveLiveOnly));
-      continue;
+  for (const [key, sidecar] of stored.byKey) {
+    const match =
+      live.byKey.get(key) ??
+      (stored.soleByNumber.get(sidecar.number)
+        ? live.soleByNumber.get(sidecar.number)
+        : undefined);
+    if (match) {
+      consumed.add(match);
+      merged.push(mergeSingleSessionPr(match, sidecar, preserveLiveOnly));
+    } else {
+      merged.push(toSessionPrInfo(sidecar));
     }
-    const sameNumberLive = liveByNumber.get(sidecar.number);
-    if (
-      sidecarCountByNumber.get(sidecar.number) === 1 &&
-      sameNumberLive?.length === 1
-    ) {
-      const soleLive = sameNumberLive[0]!;
-      const soleLiveKey = prIdentityKey(soleLive);
-      if (!consumedLiveKeys.has(soleLiveKey)) {
-        consumedLiveKeys.add(soleLiveKey);
-        merged.push(mergeSingleSessionPr(soleLive, sidecar, preserveLiveOnly));
-        continue;
-      }
-    }
-    merged.push(toSessionPrInfo(sidecar));
   }
 
   if (preserveLiveOnly) {
-    for (const live of livePrs) {
-      const key = prIdentityKey(live);
-      if (consumedLiveKeys.has(key)) continue;
-      merged.push(toSessionPrInfo(live));
+    for (const pr of live.byKey.values()) {
+      if (!consumed.has(pr)) merged.push(toSessionPrInfo(pr));
     }
   }
 

@@ -21,6 +21,18 @@ function pr(overrides: Partial<SessionPrInfo> = {}): SessionPrInfo {
 }
 
 describe('mergeSessionPrsFromSidecar', () => {
+  it('collapses canonical duplicates before resolving a same-number rebind', () => {
+    const updated = pr({ url: `${PR_URL}/?v=1`, state: 'merged' });
+    const other = pr({ url: 'https://github.com/org/other/pull/20427' });
+    const live = [pr(), updated];
+
+    expect(mergeSessionPrsFromSidecar(live, [other])).toEqual([other]);
+    expect(
+      mergeSessionPrsFromSidecar(live, [other], { preserveLiveOnly: true }),
+    ).toEqual([updated]);
+    expect(mergeSessionPrsFromSidecar([other], live)).toEqual([updated]);
+  });
+
   it('hydrates from sidecar when live bindings are empty', () => {
     const sidecar = [
       pr({
