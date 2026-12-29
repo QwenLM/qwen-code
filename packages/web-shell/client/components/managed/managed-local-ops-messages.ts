@@ -68,7 +68,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managed.prPreviewEmpty': 'No matching PRs',
   'managed.prPreviewCachedBadge': 'Cached summary',
   'managed.prPreviewCachedObserved': (v) =>
-    `Cache window age ${v?.['seconds'] ?? 0}s (from cache)`,
+    `Cache window age ${v?.['seconds'] ?? 0}s`,
   'managed.prPreviewObservedAt': 'Observed at',
   'managed.prPreviewCachedAt': 'Cached at',
   'managedLocalOps.title': 'Local Managed runtime',

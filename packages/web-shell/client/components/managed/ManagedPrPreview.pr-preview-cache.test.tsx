@@ -1,4 +1,10 @@
 // @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import {
   act,
   cleanup,
@@ -119,7 +125,7 @@ describe('ManagedPrPreview cached metadata visibility and clock-safe age', () =>
         await Promise.resolve();
       });
       expect(screen.getByText('#42 Cached preview row')).toBeTruthy();
-      expect(ageText()).toContain('Cache window age 5s (from cache)');
+      expect(ageText()).toContain('Cache window age 5s');
       expect(ageText()).toContain('Observed at');
       expect(
         document
@@ -130,12 +136,12 @@ describe('ManagedPrPreview cached metadata visibility and clock-safe age', () =>
       await act(async () => {
         vi.advanceTimersByTime(5_000);
       });
-      expect(ageText()).toContain('Cache window age 10s (from cache)');
+      expect(ageText()).toContain('Cache window age 10s');
 
       await act(async () => {
         vi.advanceTimersByTime(5_000);
       });
-      expect(ageText()).toContain('Cache window age 15s (from cache)');
+      expect(ageText()).toContain('Cache window age 15s');
     },
   );
 
@@ -178,7 +184,7 @@ describe('ManagedPrPreview cached metadata visibility and clock-safe age', () =>
     await act(async () => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
-    expect(ageText()).toContain('Cache window age 9s (from cache)');
+    expect(ageText()).toContain('Cache window age 9s');
   });
 
   it('clears age interval and expiry timer on capability loss and on unmount', async () => {

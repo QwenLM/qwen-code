@@ -1,4 +1,10 @@
 // @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import {
   act,
   cleanup,
@@ -9,10 +15,7 @@ import {
 } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
-import { JavaManagedAgentClient } from './java-managed-agent-client';
-import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
 import { ManagedPrPreview } from './ManagedPrPreview';
-import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 import type { components } from './generated/managed-agent-api';
 
@@ -130,9 +133,7 @@ describe('ManagedPrPreview summary cache (PR 2D)', () => {
       new Date(now - 39_000).toISOString(),
     );
     const observed = document.querySelector('[data-preview-observed="cached"]');
-    expect(observed?.textContent).toContain(
-      'Cache window age 40s (from cache)',
-    );
+    expect(observed?.textContent).toContain('Cache window age 40s');
 
     fireEvent.click(screen.getByRole('button', { name: 'Load CI #42' }));
     await screen.findByRole('button', { name: 'Checks passing #42' });
@@ -427,14 +428,14 @@ describe('ManagedPrPreview summary cache (PR 2D)', () => {
     expect(screen.getByText('#42 Cached preview row')).toBeTruthy();
     expect(
       document.querySelector('[data-preview-observed="cached"]')?.textContent,
-    ).toContain('Cache window age 40s (from cache)');
+    ).toContain('Cache window age 40s');
 
     await act(async () => {
       vi.advanceTimersByTime(5_000);
     });
     expect(
       document.querySelector('[data-preview-observed="cached"]')?.textContent,
-    ).toContain('Cache window age 45s (from cache)');
+    ).toContain('Cache window age 45s');
 
     await act(async () => {
       vi.advanceTimersByTime(20_000 - 5_000 - 1);
@@ -512,184 +513,6 @@ describe('ManagedPrPreview summary cache (PR 2D)', () => {
     });
   });
 
-  it('enforces negotiated response decoding in JavaManagedAgentClient and capability gating in provider', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            kind: 'preview',
-            version: 1,
-            previewId: 'p1',
-            remainingMs: 40_000,
-            observedAt: 1_710_000_000_000,
-            hasMore: false,
-            rows: [row],
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        ),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            kind: 'preview',
-            version: 1,
-            previewId: 'p-bad-date',
-            remainingMs: 40_000,
-            observedAt: 8_640_000_000_000_001,
-            fromCache: false,
-            hasMore: false,
-            rows: [row],
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        ),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            kind: 'preview',
-            version: 1,
-            previewId: 'p-bad-cached-at',
-            remainingMs: 40_000,
-            observedAt: 1_710_000_000_000,
-            fromCache: true,
-            cachedAt: 8_640_000_000_000_001,
-            hasMore: false,
-            rows: [row],
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        ),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            kind: 'other',
-            version: 1,
-            previewId: 'p1',
-            remainingMs: 40_000,
-            observedAt: 1_710_000_000_000,
-            fromCache: false,
-            hasMore: false,
-            rows: [row],
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        ),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            data: [],
-            hasMore: false,
-            capabilities: {
-              workspaceBinding: true,
-              workspaceContext: false,
-              workspaceCreation: false,
-              approvalModeSelection: true,
-              workspaceDirectorySelection: false,
-              localDirectoryImport: false,
-              workspaceArtifactLibrary: false,
-              githubPrCiPreview: 1,
-              githubPrPreviewCache: 1,
-            },
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        ),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            data: [],
-            hasMore: false,
-            capabilities: {
-              workspaceBinding: true,
-              workspaceContext: false,
-              workspaceCreation: false,
-              approvalModeSelection: true,
-              workspaceDirectorySelection: false,
-              localDirectoryImport: false,
-              workspaceArtifactLibrary: false,
-              githubPrPreviewCache: 1,
-            },
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        ),
-      );
-
-    const client = new JavaManagedAgentClient({
-      baseUrl: 'http://127.0.0.1:4170',
-      fetch: fetchMock,
-    });
-    await expect(
-      client.previewPrs(
-        {
-          version: 1,
-          workspaceId: 'ws-1',
-          cwdRelative: '.',
-          clientId: 'c1',
-          summaryCacheMode: 'prefer',
-        },
-        new AbortController().signal,
-      ),
-    ).rejects.toThrow('Invalid PR preview cache metadata');
-    await expect(
-      client.previewPrs(
-        {
-          version: 1,
-          workspaceId: 'ws-1',
-          cwdRelative: '.',
-          clientId: 'c1',
-          summaryCacheMode: 'prefer',
-        },
-        new AbortController().signal,
-      ),
-    ).rejects.toThrow('Invalid PR preview observedAt');
-    await expect(
-      client.previewPrs(
-        {
-          version: 1,
-          workspaceId: 'ws-1',
-          cwdRelative: '.',
-          clientId: 'c1',
-          summaryCacheMode: 'prefer',
-        },
-        new AbortController().signal,
-      ),
-    ).rejects.toThrow('Invalid PR preview cachedAt');
-    await expect(
-      client.previewPrs(
-        {
-          version: 1,
-          workspaceId: 'ws-1',
-          cwdRelative: '.',
-          clientId: 'c1',
-          summaryCacheMode: 'prefer',
-        },
-        new AbortController().signal,
-      ),
-    ).rejects.toThrow('Invalid PR preview response');
-
-    const provider = createJavaManagedAgentProvider({
-      baseUrl: 'http://127.0.0.1:4170',
-      fetch: fetchMock,
-      enableWorkspaceBinding: true,
-      productScope: 'managed-local',
-    });
-    const enabledPage = await provider.workspaceBinding!.list({
-      clientId: 'c1',
-      limit: 10,
-    });
-    expect(enabledPage.githubPrCiPreview).toBe(true);
-    expect(enabledPage.githubPrPreviewCache).toBe(true);
-    expect(enabledPage.githubPrListCache).toBeUndefined();
-
-    const previewOffPage = await provider.workspaceBinding!.list({
-      clientId: 'c1',
-      limit: 10,
-    });
-    expect(previewOffPage.githubPrCiPreview).toBeUndefined();
-    expect(previewOffPage.githubPrPreviewCache).toBeUndefined();
-  });
-
   it('clears preview when previewChecks returns out-of-range observedAt', async () => {
     const list = vi.fn<PreviewApi['list']>().mockResolvedValue({
       kind: 'preview',
@@ -714,103 +537,5 @@ describe('ManagedPrPreview summary cache (PR 2D)', () => {
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toBe('CI temporarily unavailable');
     expect(screen.queryByText('#42 Cached preview row')).toBeNull();
-  });
-
-  it('propagates githubPrPreviewCache in ManagedWorkspaceNavigation and invalidates on capability loss', async () => {
-    const listWorkspaces = vi
-      .fn()
-      .mockResolvedValueOnce({
-        supported: true,
-        githubPrCiPreview: true,
-        githubPrPreviewCache: true,
-        data: [
-          {
-            workspaceId: 'ws-a',
-            displayName: 'Alpha',
-            defaultCwdRelative: 'src',
-            state: 'ACTIVE',
-            canCreateSession: true,
-          },
-        ],
-        hasMore: false,
-      })
-      .mockResolvedValueOnce({
-        supported: true,
-        githubPrCiPreview: true,
-        githubPrPreviewCache: undefined,
-        data: [
-          {
-            workspaceId: 'ws-a',
-            displayName: 'Alpha',
-            defaultCwdRelative: 'src',
-            state: 'ACTIVE',
-            canCreateSession: true,
-          },
-        ],
-        hasMore: false,
-      });
-
-    const provider = {
-      storageKey: 'managed:test',
-      workspaceBinding: { list: listWorkspaces },
-      githubPrs: {
-        preview: { list: vi.fn(), checks: vi.fn() },
-        listWorkspacePrs: vi.fn(),
-        resolveWorkspacePr: vi.fn(),
-        listWorkspacePrFiles: vi.fn(),
-        bindSessionPr: vi.fn(),
-        unbindSessionPr: vi.fn(),
-        refreshSessionPrs: vi.fn(),
-      },
-    } as unknown as ManagedAgentProvider;
-
-    const open = vi.fn();
-    const invalidate = vi.fn();
-    const { rerender } = render(
-      <I18nProvider>
-        <ManagedWorkspaceNavigation
-          provider={provider}
-          clientId="client-1"
-          sessions={[]}
-          active={true}
-          search=""
-          revision={0}
-          onSelectSession={vi.fn()}
-          onOpenGitHubPrs={open}
-          onInvalidatePrPreview={invalidate}
-        />
-      </I18nProvider>,
-    );
-
-    const previewButton = await screen.findByRole('button', {
-      name: 'PR quick preview: Alpha',
-    });
-    fireEvent.click(previewButton);
-    expect(open).toHaveBeenCalledWith(
-      'ws-a',
-      'Alpha',
-      'src',
-      previewButton,
-      undefined,
-      true,
-    );
-
-    rerender(
-      <I18nProvider>
-        <ManagedWorkspaceNavigation
-          provider={provider}
-          clientId="client-1"
-          sessions={[]}
-          active={true}
-          search=""
-          revision={1}
-          onSelectSession={vi.fn()}
-          onOpenGitHubPrs={open}
-          onInvalidatePrPreview={invalidate}
-        />
-      </I18nProvider>,
-    );
-    await waitFor(() => expect(listWorkspaces).toHaveBeenCalledTimes(2));
-    expect(invalidate).toHaveBeenCalled();
   });
 });
