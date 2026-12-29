@@ -137,6 +137,7 @@ import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 import {
   resolveManagedGitSession,
   useManagedGitCatalog,
+  useManagedGitCatalogSync,
 } from './managed-git-session';
 import { useManagedGitDialog } from './use-managed-git-dialog';
 import {
@@ -1257,6 +1258,14 @@ function ManagedSessionsContent({
       );
     },
   });
+  useManagedGitCatalogSync(
+    git.openSessionId,
+    lifecycleSummaries,
+    unfilteredSessions,
+    gitCatalog,
+    Boolean(provider.gitDiscovery),
+    () => setListRevision((value) => value + 1),
+  );
   const lifecycle = useManagedSessionLifecycle(
     provider,
     clientId,

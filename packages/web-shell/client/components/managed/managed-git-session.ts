@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -92,4 +92,38 @@ export function resolveManagedGitSession(
       gitInspect: inspect ? tree.gitInspect : false,
     },
   };
+}
+
+export function useManagedGitCatalogSync(
+  sessionId: string | undefined,
+  lifecycleSummaries: ManagedAgentSessionSummary[],
+  unfilteredSessions: ManagedAgentSessionSummary[],
+  gitCatalog: Map<string, ManagedAgentSessionSummary>,
+  discovery: boolean,
+  onRefreshList: () => void,
+) {
+  const refreshRef = useRef(onRefreshList);
+  refreshRef.current = onRefreshList;
+  const lastRefresh = useRef(0);
+  useEffect(() => {
+    if (!sessionId) return;
+    const listed = gitCatalog.get(sessionId);
+    if (!listed) return;
+    const detail =
+      lifecycleSummaries.find((s) => s.sessionId === sessionId) ??
+      unfilteredSessions.find((s) => s.sessionId === sessionId);
+    if (resolveManagedGitSession(detail, listed, discovery)) return;
+    const delay = Math.max(0, 2_000 - (Date.now() - lastRefresh.current));
+    const timer = setTimeout(() => {
+      lastRefresh.current = Date.now();
+      refreshRef.current();
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [
+    sessionId,
+    lifecycleSummaries,
+    unfilteredSessions,
+    gitCatalog,
+    discovery,
+  ]);
 }

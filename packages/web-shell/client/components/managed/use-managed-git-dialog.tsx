@@ -432,6 +432,8 @@ export function useManagedGitDialog({
   return {
     openGit,
     gitDialog: dialog,
+    openSessionId:
+      target && 'sessionId' in target ? target.sessionId : undefined,
     access,
     onGitSelection:
       discovery && interactive && sessionId === undefined

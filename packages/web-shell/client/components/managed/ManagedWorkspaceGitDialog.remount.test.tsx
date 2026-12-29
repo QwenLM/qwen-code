@@ -6,17 +6,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act, type ComponentProps } from 'react';
+import { act, useEffect, useMemo, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { ManagedWorkspaceGitDialog } from './ManagedWorkspaceGitDialog';
 import type {
+  ManagedAgentProvider,
   ManagedAgentSessionSummary,
   ManagedSessionWorktree,
 } from './managed-agent-provider';
-import { resolveManagedGitSession } from './managed-git-session';
+import {
+  resolveManagedGitSession,
+  useManagedGitCatalog,
+  useManagedGitCatalogSync,
+} from './managed-git-session';
 
 const head = 'a'.repeat(40);
 const worktree: ManagedSessionWorktree = {
@@ -254,7 +259,7 @@ describe('ManagedWorkspaceGitDialog session target remount boundaries', () => {
             client={client}
             locator={{ sessionId: 's1' }}
             worktree={resolved?.worktree}
-            gitOperations={resolved?.worktree?.gitOperations ?? ops}
+            gitOperations={resolved?.worktree?.gitOperations}
             onClose={() => {}}
           />
         );
@@ -324,6 +329,107 @@ describe('ManagedWorkspaceGitDialog session target remount boundaries', () => {
       );
     },
   );
+
+  it('self-heals stale catalog rows via throttled list refresh for an open Git session and stops when closed', async () => {
+    const ops = ['preview', 'stage', 'refs'];
+    const { client, mutateWorkspaceGit } = baseClient();
+    const provider = {
+      workspaceGit: { previewWorkspaceGit: client.previewWorkspaceGit },
+    } as unknown as ManagedAgentProvider;
+    let serverBranch = 'main';
+    let fetches = 0;
+    const mkRow = (branch: string) =>
+      ({
+        sessionId: 's1',
+        updatedAt: 1,
+        workspace: { workspaceId: 'ws', cwdRelative: '.', state: 'ready' },
+        worktree: { ...worktree, branch, gitOperations: ops },
+      }) as unknown as ManagedAgentSessionSummary;
+
+    function PageHarness({
+      detailBranch,
+      open,
+    }: {
+      detailBranch: string;
+      open: boolean;
+    }) {
+      const { gitCatalog, recordGitPage } = useManagedGitCatalog(provider);
+      const rows = useMemo(() => [mkRow(detailBranch)], [detailBranch]);
+      useEffect(() => {
+        recordGitPage([mkRow(serverBranch)]);
+      }, [recordGitPage]);
+      useManagedGitCatalogSync(
+        open ? 's1' : undefined,
+        rows,
+        rows,
+        gitCatalog,
+        false,
+        () => {
+          fetches += 1;
+          recordGitPage([mkRow(serverBranch)]);
+        },
+      );
+      const resolved = resolveManagedGitSession(rows[0], gitCatalog.get('s1'));
+      return (
+        <ManagedWorkspaceGitDialog
+          client={client}
+          locator={{ sessionId: 's1' }}
+          worktree={resolved?.worktree}
+          gitOperations={resolved?.worktree?.gitOperations}
+          onClose={() => {}}
+        />
+      );
+    }
+
+    const mount = async (detailBranch: string, open: boolean) =>
+      act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellPortalRootContext.Provider value={portal}>
+              <PageHarness detailBranch={detailBranch} open={open} />
+            </WebShellPortalRootContext.Provider>
+          </I18nProvider>,
+        );
+      });
+
+    await mount('main', true);
+    expect(
+      buttons().some((btn) => btn.textContent === 'Stage and commit'),
+    ).toBe(true);
+    expect(fetches).toBe(0);
+
+    serverBranch = 'other-branch';
+    await mount('other-branch', true);
+    expect(
+      buttons().some(
+        (btn) =>
+          btn.textContent === 'Stage and commit' && !btn.closest('[hidden]'),
+      ),
+    ).toBe(false);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(fetches).toBe(1);
+    expect(
+      buttons().some(
+        (btn) =>
+          btn.textContent === 'Stage and commit' && !btn.closest('[hidden]'),
+      ),
+    ).toBe(true);
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(fetches).toBe(1);
+
+    serverBranch = 'third-branch';
+    await mount('other-branch', false);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(fetches).toBe(1);
+    expect(mutateWorkspaceGit).not.toHaveBeenCalled();
+  });
 
   it('closes an old branch confirmation when the worktree is replaced', async () => {
     const { client, mutateWorkspaceGit } = baseClient();
