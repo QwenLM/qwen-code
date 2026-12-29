@@ -10,7 +10,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { DaemonChannelTypeDescriptor } from '@qwen-code/sdk/daemon';
-import { I18nProvider } from '../../i18n';
+import { getTranslator, I18nProvider, WEB_SHELL_LANGUAGES } from '../../i18n';
 import {
   ChannelEditorDialog,
   type ChannelEditorDialogProps,
@@ -167,6 +167,82 @@ it('omits unsupported scope and private access on repositories', async () => {
     },
   });
   expect(document.querySelector('output')).toBeNull();
+});
+
+it.each(['weixin', 'wecom-callback'] as const)(
+  'omits direct-only group policy from the %s draft preview',
+  async (type) => {
+    await render({
+      descriptor: {
+        type,
+        displayName: type,
+        manageable: true,
+        fields: [
+          {
+            key: 'privatePolicy',
+            kind: 'enum',
+            label: 'Private policy',
+            required: true,
+            options: [{ value: 'allowlist', label: 'Allowlist' }],
+          },
+          {
+            key: 'groupPolicy',
+            kind: 'enum',
+            label: 'Group policy',
+            required: true,
+            options: [{ value: 'open', label: 'Open' }],
+          },
+        ],
+      },
+      instance: {
+        ...instance,
+        config: { type, privatePolicy: 'allowlist', groupPolicy: 'open' },
+      },
+    });
+    const preview = document.querySelector('output')?.textContent ?? '';
+    expect(preview).toContain('Allowlist');
+    expect(preview).not.toContain('Group policy');
+    expect(preview).not.toContain('Open');
+  },
+);
+
+it('shows the chosen isolation when named tasks conflict with a shared scope', async () => {
+  await render({
+    descriptor: {
+      ...descriptor,
+      fields: [
+        ...descriptor.fields,
+        {
+          key: 'multiSession',
+          kind: 'boolean',
+          label: 'Named tasks',
+        },
+      ],
+    },
+    instance: {
+      ...instance,
+      config: {
+        ...instance.config,
+        multiSession: true,
+        sessionScope: 'single',
+      },
+    },
+  });
+  expect(document.querySelector('output')?.textContent).toContain(
+    'Conversation isolation: Share all',
+  );
+});
+
+it('ships the draft preview label in every locale', () => {
+  const en = getTranslator('en')('channels.editor.draftPreview');
+  expect(en).toBe('Draft preview');
+  for (const language of WEB_SHELL_LANGUAGES) {
+    const value = getTranslator(language)('channels.editor.draftPreview');
+    expect(value).not.toBe('channels.editor.draftPreview');
+    if (language !== 'en') {
+      expect(value).not.toBe(en);
+    }
+  }
 });
 
 it('reveals the invalid watch gate even after re-collapsing it', async () => {

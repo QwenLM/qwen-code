@@ -17,6 +17,7 @@ import {
 
 const policies = ['open', 'disabled', 'pairing', 'allowlist'];
 const scopes = ['user', 'single', 'chat_thread', 'thread'];
+const directOnlyChannelTypes = new Set(['wecom-callback', 'weixin']);
 
 export function ChannelDraftPreview({
   descriptor,
@@ -33,7 +34,7 @@ export function ChannelDraftPreview({
     if (
       key === 'groupPolicy' &&
       (isPrivateOnlyChannelType(descriptor.type) ||
-        descriptor.type === 'weixin')
+        directOnlyChannelTypes.has(descriptor.type))
     )
       continue;
     const fallback =
@@ -54,8 +55,6 @@ export function ChannelDraftPreview({
           field.options?.some((option) => option.value === value),
       )
     )
-      continue;
-    if (scope && draft.values['multiSession'] === true && value !== 'user')
       continue;
     const label = `channels.editor.field.shared.${key}`;
     parts.push(`${t(label)}: ${t(`${label}.option.${value}`)}`);
