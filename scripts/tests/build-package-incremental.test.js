@@ -231,9 +231,10 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 if (existsSync(path.join(process.cwd(), 'tsconfig.tsbuildinfo'))) {
   for (let i = 0; i < 20000; i++) {
-    process.stderr.write('diag line ' + i + ' padding padding padding\\n');
+    process.stderr.write('diag line ' + i + ' padding padding padding padding padding padding padding\\n');
   }
   process.stderr.write('error TS5055: Cannot write file.\\nCOMPOSITE_STREAM_TAIL\\n');
+  await new Promise((resolve) => process.stderr.write('', resolve));
   process.exit(2);
 }
 mkdirSync(path.join(process.cwd(), 'dist'), { recursive: true });
@@ -283,9 +284,10 @@ if (existsSync(buildInfo)) {
   const mode = existsSync(modePath) ? readFileSync(modePath, 'utf8').trim() : '';
   if (mode === 'plain') {
     for (let i = 0; i < 20000; i++) {
-      process.stderr.write('plain diag ' + i + ' padding padding\\n');
+      process.stderr.write('plain diag ' + i + ' padding padding padding padding padding padding\\n');
     }
     process.stderr.write('PLAIN_FAIL_TAIL\\n');
+    await new Promise((resolve) => process.stderr.write('', resolve));
     process.exit(1);
   }
   process.exit(0);

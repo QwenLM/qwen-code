@@ -23,6 +23,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_ROOT = path.resolve(__dirname, '..');
@@ -33,7 +34,7 @@ export const MANAGED_BUILD_STAMP_RELATIVE_PATH = path.join(
   'managed-build-stamps.json',
 );
 
-export const MANAGED_BUILD_STAMPS_VERSION = 1;
+export const MANAGED_BUILD_STAMPS_VERSION = 2;
 
 // Global inputs whose changes affect every compiled/bundled Managed stage:
 // root workspace configs/dependency graph plus the shared build recipes that
@@ -45,8 +46,11 @@ export const GLOBAL_BUILD_INPUT_PATHS = [
   'tsconfig.json',
   '.npmrc',
   '.pnpmfile.mjs',
+  'scripts/build.js',
+  'scripts/managed-build.js',
   'scripts/build_package.js',
   'scripts/copy_files.js',
+  'patches',
   'esbuild.config.js',
 ];
 
@@ -346,11 +350,50 @@ export function computeGlobalBuildDigest(root) {
   return computeInputsDigest(root, GLOBAL_BUILD_INPUT_PATHS).digest;
 }
 
-function stripJsComments(source) {
-  return source.replace(
-    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//gu,
-    (token) => (token.startsWith('//') || token.startsWith('/*') ? ' ' : token),
+function scriptKindForFile(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.tsx') return ts.ScriptKind.TSX;
+  if (ext === '.jsx') return ts.ScriptKind.JSX;
+  if (ext === '.js' || ext === '.mjs' || ext === '.cjs') {
+    return ts.ScriptKind.JS;
+  }
+  return ts.ScriptKind.TS;
+}
+
+function extractImportSpecifiers(filePath, sourceText) {
+  const sourceFile = ts.createSourceFile(
+    filePath,
+    sourceText,
+    ts.ScriptTarget.Latest,
+    false,
+    scriptKindForFile(filePath),
   );
+  const specifiers = [];
+  const visit = (node) => {
+    if (
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteral(node.moduleSpecifier)
+    ) {
+      specifiers.push(node.moduleSpecifier.text);
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference) &&
+      ts.isStringLiteral(node.moduleReference.expression)
+    ) {
+      specifiers.push(node.moduleReference.expression.text);
+    } else if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      node.arguments.length > 0 &&
+      ts.isStringLiteral(node.arguments[0])
+    ) {
+      specifiers.push(node.arguments[0].text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return specifiers;
 }
 
 function resolveCoreExportTargets(root, exportsMap, subpath, jsOnly = false) {
@@ -437,11 +480,16 @@ export function resolveCoreDistImports(root, sourceDirRelative) {
         /\.[cm]?[jt]sx?$/.test(entry.name) &&
         !TEST_FILE_RE.test(entry.name)
       ) {
-        const text = stripJsComments(readFileSync(full, 'utf8'));
-        for (const match of text.matchAll(
-          /(?:from\s+|import\s*\(\s*|import\s+)['"]@qwen-code\/qwen-code-core(?:\/([^'"]+))?['"]/gu,
-        )) {
-          specifiers.add(match[1] ?? '');
+        const text = readFileSync(full, 'utf8');
+        if (!text.includes('@qwen-code/qwen-code-core')) continue;
+        for (const specifier of extractImportSpecifiers(full, text)) {
+          if (specifier === '@qwen-code/qwen-code-core') {
+            specifiers.add('');
+          } else if (specifier.startsWith('@qwen-code/qwen-code-core/')) {
+            specifiers.add(
+              specifier.slice('@qwen-code/qwen-code-core/'.length),
+            );
+          }
         }
       }
     }
@@ -478,14 +526,11 @@ export function resolveCoreDistImports(root, sourceDirRelative) {
     const currentAbs = path.resolve(root, currentRel);
     let source;
     try {
-      source = stripJsComments(readFileSync(currentAbs, 'utf8'));
+      source = readFileSync(currentAbs, 'utf8');
     } catch {
       continue;
     }
-    for (const match of source.matchAll(
-      /(?:from\s+|import\s*\(\s*|import\s+)['"]([^'"]+)['"]/gu,
-    )) {
-      const spec = match[1];
+    for (const spec of extractImportSpecifiers(currentAbs, source)) {
       if (spec.startsWith('./') || spec.startsWith('../')) {
         const nextRel = resolveRelativeCoreDistJs(root, currentAbs, spec);
         if (nextRel) {
@@ -861,10 +906,27 @@ function runPnpmBuild(root, workspaces, runCommand, baseEnv, extraEnv) {
     args.push('--filter', workspace);
   }
   args.push('run', 'build');
-  runCommand('corepack', args, {
-    cwd: root,
-    env: extraEnv ? { ...baseEnv, ...extraEnv } : baseEnv,
-  });
+  const env = { ...baseEnv, ...extraEnv };
+  if (extraEnv?.QWEN_INCREMENTAL_BUILD === '1') {
+    env.QWEN_INCREMENTAL_BUILD = '1';
+  } else {
+    delete env.QWEN_INCREMENTAL_BUILD;
+  }
+  runCommand('corepack', args, { cwd: root, env });
+}
+
+function computeFileSha256(filePath) {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+}
+
+function safeWriteBuildStamps(stampPath, stamps, log) {
+  try {
+    writeBuildStamps(stampPath, stamps);
+  } catch (error) {
+    log(
+      `[managed-build] Warning: failed to write build stamps (${error instanceof Error ? error.message : String(error)}).`,
+    );
+  }
 }
 
 function resolveMavenRepoDir(env = process.env) {
@@ -920,12 +982,18 @@ function buildJavaArtifacts({
   ]);
   const repoArgs = mavenRepoArgs(env);
 
+  const sdkJarExists = existsSync(sdkInstalledJar);
+  const sdkJarSha256 = sdkJarExists
+    ? computeFileSha256(sdkInstalledJar)
+    : undefined;
+
   const shouldInstallSdk =
     options.force ||
     options.verifyJava ||
-    !existsSync(sdkInstalledJar) ||
+    !sdkJarExists ||
     stamps.sdkJava?.digest !== sdkDigest ||
-    stamps.sdkJava?.repoDir !== m2Repo;
+    stamps.sdkJava?.repoDir !== m2Repo ||
+    stamps.sdkJava?.jarSha256 !== sdkJarSha256;
 
   if (shouldInstallSdk) {
     delete stamps.sdkJava;
@@ -946,10 +1014,16 @@ function buildJavaArtifacts({
     }
     sdkArgs.push('install');
     runCommand('mvn', sdkArgs, { cwd: root, env });
+    if (!existsSync(sdkInstalledJar)) {
+      throw new Error(
+        `Expected installed SDK JAR at ${sdkInstalledJar} after Maven install.`,
+      );
+    }
     stamps.sdkJava = {
       digest: sdkDigest,
       repoDir: m2Repo,
       version: sdkVersion,
+      jarSha256: computeFileSha256(sdkInstalledJar),
     };
   } else {
     log(
@@ -1087,7 +1161,10 @@ function ensureBrowserUse({
     stamps,
     force,
     globalInputsDigest,
-    computeDigest: () => computeInputsDigest(root, ['packages/browser-use']),
+    computeDigest: () =>
+      computeInputsDigest(root, ['packages/browser-use'], {
+        excludeFileRe: TEST_FILE_RE,
+      }),
     requiredOutputs: ['packages/browser-use/dist/index.js'],
     outputRoots: ['packages/browser-use/dist'],
     build: () =>
@@ -1284,6 +1361,10 @@ function ensureSdkTypescript({
           'packages/sdk-typescript',
           'packages/sdk-protocol/dist',
           'packages/acp-bridge/dist',
+          'packages/acp-protocol/dist',
+          'packages/network-policy/dist',
+          'packages/browser-use/dist',
+          'LICENSE',
           ...resolveCoreDistImports(root, 'packages/sdk-typescript/src'),
         ],
         {
@@ -1358,6 +1439,7 @@ export function runManagedBuild(
         ['@qwen-code/network-policy', '@qwen-code/acp-protocol'],
         runCommand,
         env,
+        options.force ? undefined : { QWEN_INCREMENTAL_BUILD: '1' },
       );
       ensureCore({
         root,
@@ -1403,7 +1485,7 @@ export function runManagedBuild(
         ['run', 'build:managed-host', '--workspace=@qwen-code/web-shell'],
         { cwd: root, env: withHeapLimit(env, 4096) },
       );
-      writeBuildStamps(stampPath, stamps);
+      safeWriteBuildStamps(stampPath, stamps, log);
       log(
         `[managed-build] Done in ${((Date.now() - startedAt) / 1000).toFixed(1)}s.`,
       );
@@ -1562,6 +1644,8 @@ export function runManagedBuild(
               'packages/sdk-typescript/dist',
               'packages/sdk-protocol/dist',
               'packages/acp-bridge/dist',
+              'packages/acp-protocol/dist',
+              'packages/network-policy/dist',
               ...resolveCoreDistImports(root, 'packages/web-shell/client'),
             ],
             {
@@ -1788,7 +1872,7 @@ export function runManagedBuild(
       });
     }
 
-    writeBuildStamps(stampPath, stamps);
+    safeWriteBuildStamps(stampPath, stamps, log);
     log(
       `[managed-build] Done in ${((Date.now() - startedAt) / 1000).toFixed(1)}s.`,
     );

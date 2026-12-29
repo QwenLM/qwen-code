@@ -135,7 +135,6 @@ export function parseBundledManagedRuntimeManifest(
 
 function isDevCheckoutMode(cliEntry: string): boolean {
   if (process.env['DEV'] === 'true') return true;
-  if (cliEntry.endsWith('.ts')) return true;
   const normalized = cliEntry.replace(/\\/g, '/');
   const marker = '/packages/cli/';
   const index = normalized.lastIndexOf(marker);

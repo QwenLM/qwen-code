@@ -21,6 +21,7 @@ import {
   probeJavaHome,
   readConfiguredManagedJavaHome,
   readMavenProjectVersion,
+  recordJsBuildStamp,
   resolveJava21Home,
   runManagedLocalDev,
   stageManagedRuntime,
@@ -626,7 +627,7 @@ describe.skipIf(process.platform === 'win32')(
         const extraSrc = path.join(extraDir, 'src', 'index.ts');
         fs.writeFileSync(extraSrc, 'export {};');
         setMtime(extraSrc, 12_000);
-        expect(watchPaths).not.toContain(extraDir);
+        expect(collectCliSourceWatchPaths(repoRoot)).not.toContain(extraDir);
       }
       expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(false);
 
@@ -673,6 +674,69 @@ describe.skipIf(process.platform === 'win32')(
       );
       setMtime(rootManifest, 55_000);
       expect(needsJsBuild({ repoRoot, cliEntry }).rebuild).toBe(true);
+    });
+
+    it('records a successful delegated-build baseline so content-identical touches converge', () => {
+      const repoRoot = path.join(root, 'repo');
+      const cliEntry = path.join(repoRoot, 'dist', 'cli.js');
+      const cliSrcDir = path.join(repoRoot, 'packages', 'cli', 'src');
+      const sourceFile = path.join(cliSrcDir, 'index.ts');
+      const stampPath = path.join(
+        repoRoot,
+        '.qwen',
+        'managed-local-dev',
+        'js-build-stamp.json',
+      );
+      fs.mkdirSync(cliSrcDir, { recursive: true });
+      fs.mkdirSync(path.dirname(cliEntry), { recursive: true });
+      fs.writeFileSync(
+        path.join(repoRoot, 'package.json'),
+        JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.30.0' }),
+      );
+      fs.writeFileSync(
+        path.join(repoRoot, 'packages', 'cli', 'package.json'),
+        JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.30.0' }),
+      );
+      const base = Date.now();
+      const setMtime = (filePath, offsetMs) => {
+        const t = new Date(base + offsetMs);
+        fs.utimesSync(filePath, t, t);
+      };
+      fs.writeFileSync(cliEntry, 'cli');
+      setMtime(cliEntry, 10_000);
+      fs.writeFileSync(sourceFile, 'export const x = 1;\n');
+      setMtime(sourceFile, 20_000);
+
+      // Source is newer than cli.js initially.
+      expect(needsJsBuild({ repoRoot, cliEntry, stampPath }).rebuild).toBe(
+        true,
+      );
+      // Simulate a successful delegated pass whose bundle was skipped because
+      // the content digest was unchanged: cli.js mtime stays put, yet the
+      // posted baseline must clear the trigger on the next launch.
+      recordJsBuildStamp({ repoRoot, cliEntry, stampPath });
+      expect(needsJsBuild({ repoRoot, cliEntry, stampPath }).rebuild).toBe(
+        false,
+      );
+
+      // Re-saving identical content bumps mtime again; it must converge after
+      // the next recorded pass instead of looping forever.
+      fs.writeFileSync(sourceFile, 'export const x = 1;\n');
+      setMtime(sourceFile, 40_000);
+      expect(needsJsBuild({ repoRoot, cliEntry, stampPath }).rebuild).toBe(
+        true,
+      );
+      recordJsBuildStamp({ repoRoot, cliEntry, stampPath });
+      expect(needsJsBuild({ repoRoot, cliEntry, stampPath }).rebuild).toBe(
+        false,
+      );
+
+      // A real content change still triggers a rebuild.
+      fs.writeFileSync(sourceFile, 'export const x = 2;\n');
+      setMtime(sourceFile, 60_000);
+      expect(needsJsBuild({ repoRoot, cliEntry, stampPath }).rebuild).toBe(
+        true,
+      );
     });
 
     it('orchestrates incremental builds, runtime staging, and launches serve --managed with passthrough flags', async () => {

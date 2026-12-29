@@ -252,14 +252,7 @@ detected versions.
      than the JAR, running
      `mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml -pl server -am package -DskipTests -Dcheckstyle.skip=true -Dspotbugs.skip=true`.
 3. **CLI JS Bundle (`dist/cli.js`)**:
-   - When `--skip-js-build` is not set, build (`npm run build -- --managed
---no-java`) if `dist/cli.js` is missing or older than root `package.json`,
-     `esbuild.config.js`, `scripts/copy_bundle_assets.js`, `packages/cli`, or
-     any workspace package in the CLI dependency closure (transitively resolved
-     from `packages/cli/package.json`, plus the `worker-gateway` /
-     `generated-ui` extras; excluding `*.test.*`/`*.spec.*`/`__tests__`/`e2e`/
-     `generated`/`junit.xml`). Incremental reuse and stage skipping are governed
-     by the Managed build stamps in `.qwen/cache/managed-build-stamps.json`.
+   - When `--skip-js-build` is not set, build (`npm run build -- --managed --no-java`) if `dist/cli.js` is missing or older than root `package.json`, `esbuild.config.js`, `scripts/copy_bundle_assets.js`, `packages/cli`, or any workspace package in the CLI dependency closure (transitively resolved from `packages/cli/package.json`, plus the `worker-gateway` / `generated-ui` extras; excluding `*.test.*`/`*.spec.*`/`__tests__`/`e2e`/`generated`/`junit.xml`). Incremental reuse and stage skipping are governed by the Managed build stamps in `.qwen/cache/managed-build-stamps.json`; after a successful delegated pass the launcher records the newest watched-source mtime in `.qwen/managed-local-dev/js-build-stamp.json` and compares against that baseline on later launches, so content-identical touches converge even when `npm run bundle` skips rewriting `dist/cli.js`.
 4. **Runtime Directory Staging**:
    - Resolve `cliVersion` with the spawned CLI's exact precedence
      (`env.CLI_VERSION || package.json.version`), so the staged manifest always

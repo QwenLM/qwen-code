@@ -80,10 +80,6 @@ function pruneStaleCopiedFiles(sourceDir, targetDir) {
       const normalizedSourcePath = relativePath.replace(/\\/g, '/');
 
       if (item.isDirectory()) {
-        if (EXCLUDED_SKILL_BUNDLE_DIRS.has(normalizedSourcePath)) {
-          fs.rmSync(targetPath, { recursive: true, force: true });
-          continue;
-        }
         walk(targetPath);
         try {
           if (fs.readdirSync(targetPath).length === 0) fs.rmdirSync(targetPath);

@@ -14,6 +14,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
@@ -22,6 +23,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  computeGlobalBuildDigest,
   computeInputsDigest,
   GENERATED_API_RELATIVE_PATH,
   isMavenVersionSupported,
@@ -143,6 +145,9 @@ function createFixtureRepo(root) {
     'docs/users/getting-started.md',
     '# Getting started\n\nUser docs.\n',
   );
+  writeText(root, 'scripts/build.js', '// fixture build entry\n');
+  writeText(root, 'scripts/managed-build.js', '// fixture managed build\n');
+  writeText(root, 'patches/fixture.patch', '+fixture\n');
   writeText(
     root,
     'packages/web-templates/src/index.ts',
@@ -254,7 +259,21 @@ function createFakeCommandRunner(root, m2Repo) {
         );
       }
       if (joined.includes('@qwen-code/acp-protocol')) {
-        writeText(root, 'packages/acp-protocol/dist/index.js', 'export {};\n');
+        const metaSource = path.join(
+          root,
+          'packages',
+          'acp-protocol',
+          'src',
+          'child',
+          'meta-keys.ts',
+        );
+        writeText(
+          root,
+          'packages/acp-protocol/dist/index.js',
+          existsSync(metaSource)
+            ? readFileSync(metaSource, 'utf8')
+            : 'export {};\n',
+        );
       }
       if (joined.includes('@qwen-code/qwen-code-core')) {
         writeText(root, 'packages/core/dist/index.js', 'export {};\n');
@@ -722,6 +741,11 @@ describe('computeInputsDigest and resolveCoreDistImports', () => {
       'packages/web-shell/client/comment-only.ts',
       "// import { x } from '@qwen-code/qwen-code-core';\n/* import '@qwen-code/qwen-code-core/utils/unrelated.js'; */\nexport const x = 1;\n",
     );
+    writeText(
+      tmp,
+      'packages/web-shell/client/poisoned-regex.ts',
+      "const re = /'/;\nconst glob = 'src/*/*.ts';\nimport { isShellResultDisplay } from '@qwen-code/qwen-code-core/shellResult';\nexport const probe = [isShellResultDisplay, re, glob];\n/* trailing */\n",
+    );
     expect(resolveCoreDistImports(tmp, 'packages/sdk-typescript/src')).toEqual([
       'packages/core/dist/src/utils/shell-result.d.ts',
       'packages/core/dist/src/utils/shell-result.js',
@@ -730,7 +754,37 @@ describe('computeInputsDigest and resolveCoreDistImports', () => {
       'packages/core/dist/src/managed-runtime/managed-permission-rules.d.ts',
       'packages/core/dist/src/managed-runtime/managed-permission-rules.js',
       'packages/core/dist/src/utils/auth-type.js',
+      'packages/core/dist/src/utils/shell-result.d.ts',
+      'packages/core/dist/src/utils/shell-result.js',
     ]);
+  });
+
+  it('exposes managed build npm scripts with the managed entry flags', () => {
+    const pkg = JSON.parse(
+      readFileSync(path.join(repoRoot, 'package.json'), 'utf8'),
+    );
+    expect(pkg.scripts['build:managed']).toContain(
+      'node scripts/build.js --managed',
+    );
+    expect(pkg.scripts['build:managed:runtime']).toContain(
+      '--managed --no-java --no-web',
+    );
+    expect(pkg.scripts['build:managed:host']).toContain('--managed-host');
+  });
+
+  it('hashes global build scripts and patches as shared inputs', () => {
+    const baseline = computeGlobalBuildDigest(tmp);
+    writeText(tmp, 'scripts/managed-build.js', '// rewritten managed build\n');
+    const afterManagedBuild = computeGlobalBuildDigest(tmp);
+    expect(afterManagedBuild).not.toBe(baseline);
+    writeText(tmp, 'scripts/build.js', '// rewritten build entry\n');
+    const afterBuildEntry = computeGlobalBuildDigest(tmp);
+    expect(afterBuildEntry).not.toBe(afterManagedBuild);
+    writeText(tmp, 'patches/fixture.patch', '+changed\n');
+    const afterPatch = computeGlobalBuildDigest(tmp);
+    expect(afterPatch).not.toBe(afterBuildEntry);
+    writeText(tmp, 'README.unrelated.md', '# unrelated\n');
+    expect(computeGlobalBuildDigest(tmp)).toBe(afterPatch);
   });
 });
 
@@ -1440,6 +1494,17 @@ describe('runManagedBuild orchestration and caching', () => {
       ),
     ).toBe(true);
 
+    // Settle the bundle after the --no-bundle step so the docs/users edit
+    // below is the only changed input.
+    const docsSettle = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java', '--no-web'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: docsSettle.runCommand,
+      log: () => {},
+    });
+
     // Editing docs/users must force a bundle.
     writeText(tmp, 'docs/users/getting-started.md', '# Updated docs\n');
     const docsEdit = createFakeCommandRunner(tmp, m2Repo);
@@ -1488,7 +1553,7 @@ describe('runManagedBuild orchestration and caching', () => {
     const forced = createFakeCommandRunner(tmp, m2Repo);
     runManagedBuild(['--managed', '--force'], {
       root: tmp,
-      env,
+      env: { ...env, QWEN_INCREMENTAL_BUILD: '1' },
       platform: 'darwin',
       runCommand: forced.runCommand,
       resolveJava: () => '/fake/java',
@@ -1534,6 +1599,129 @@ describe('runManagedBuild orchestration and caching', () => {
       );
       expect(call?.env?.QWEN_INCREMENTAL_BUILD).toBeUndefined();
     }
+    const fastWorkspaceCall = forced.calls.find(
+      (c) =>
+        c.command === 'corepack' &&
+        c.args.includes('@qwen-code/network-policy'),
+    );
+    expect(fastWorkspaceCall?.env?.QWEN_INCREMENTAL_BUILD).toBeUndefined();
+  });
+
+  it('rebuilds sdk and web-shell when inline workspace outputs change', () => {
+    writeText(
+      tmp,
+      'packages/acp-protocol/src/child/meta-keys.ts',
+      'export const META_VALUES = ["initial"];\n',
+    );
+    const settled = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: settled.runCommand,
+      log: () => {},
+    });
+
+    writeText(
+      tmp,
+      'packages/acp-protocol/src/child/meta-keys.ts',
+      'export const META_VALUES = ["changed"];\n',
+    );
+    const afterAcpProtocol = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: afterAcpProtocol.runCommand,
+      log: () => {},
+    });
+    const summary = afterAcpProtocol.calls.map(
+      (c) => `${c.command} ${c.args.join(' ')}`,
+    );
+    expect(summary).toContain(
+      'corepack pnpm -r --filter @qwen-code/sdk run build',
+    );
+    expect(summary).toContain(
+      'corepack pnpm -r --filter @qwen-code/web-shell run build',
+    );
+
+    writeText(
+      tmp,
+      'packages/network-policy/dist/index.js',
+      'export const POLICY = 2;\n',
+    );
+    const afterNetworkPolicy = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-java'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: afterNetworkPolicy.runCommand,
+      log: () => {},
+    });
+    const policySummary = afterNetworkPolicy.calls.map(
+      (c) => `${c.command} ${c.args.join(' ')}`,
+    );
+    expect(policySummary).toContain(
+      'corepack pnpm -r --filter @qwen-code/sdk run build',
+    );
+    expect(policySummary).toContain(
+      'corepack pnpm -r --filter @qwen-code/web-shell run build',
+    );
+  });
+
+  it('reinstalls the sibling Java SDK when the shared local Maven JAR is overwritten out of band', () => {
+    const settled = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: settled.runCommand,
+      resolveJava: () => '/fake/java',
+      log: () => {},
+    });
+    const sdkJar = path.join(
+      m2Repo,
+      'com',
+      'alibaba',
+      'qwencode-sdk',
+      '0.1.0-alpha',
+      'qwencode-sdk-0.1.0-alpha.jar',
+    );
+    expect(existsSync(sdkJar)).toBe(true);
+    writeFileSync(
+      sdkJar,
+      Buffer.concat([FAKE_JAR_BYTES, Buffer.from('other-checkout-sdk')]),
+    );
+
+    const rerun = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-web', '--no-bundle'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: rerun.runCommand,
+      resolveJava: () => '/fake/java',
+      log: () => {},
+    });
+    expect(
+      rerun.calls.some(
+        (c) => c.command === 'mvn' && c.args.includes('install'),
+      ),
+    ).toBe(true);
+
+    const settledAgain = createFakeCommandRunner(tmp, m2Repo);
+    runManagedBuild(['--managed', '--no-web', '--no-bundle'], {
+      root: tmp,
+      env,
+      platform: 'darwin',
+      runCommand: settledAgain.runCommand,
+      resolveJava: () => '/fake/java',
+      log: () => {},
+    });
+    expect(
+      settledAgain.calls.some(
+        (c) => c.command === 'mvn' && c.args.includes('install'),
+      ),
+    ).toBe(false);
   });
 
   it('drops failed stage stamps so partial failures never persist', () => {
@@ -1665,6 +1853,11 @@ describe('runManagedBuild orchestration and caching', () => {
         fixture,
         'node_modules/ink/build/frame-controller.d.ts',
         '// stub\n',
+      );
+      symlinkSync(
+        path.join(repoRoot, 'node_modules', 'typescript'),
+        path.join(fixture, 'node_modules', 'typescript'),
+        process.platform === 'win32' ? 'junction' : 'dir',
       );
       const patchedChokidar =
         'if (closer && !initialAdd && !target && !tracked) {}\n';

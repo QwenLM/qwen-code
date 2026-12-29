@@ -1019,35 +1019,85 @@ export function collectCliSourceWatchPaths(repoRoot) {
   return watchPaths;
 }
 
-export function needsJsBuild({ repoRoot, cliEntry }) {
+function newestCliSourceMtimeMs(repoRoot) {
+  return newestMtimeMs(collectCliSourceWatchPaths(repoRoot), {
+    skipDirs: new Set([
+      'target',
+      'node_modules',
+      'dist',
+      '.git',
+      'coverage',
+      '.qwen',
+      '__tests__',
+      'e2e',
+      'generated',
+    ]),
+    skipFile: (filePath) => {
+      const baseName = path.basename(filePath);
+      return baseName === 'junit.xml' || JS_TEST_FILE_RE.test(baseName);
+    },
+  });
+}
+
+function defaultJsBuildStampPath(repoRoot) {
+  return path.join(
+    repoRoot,
+    '.qwen',
+    'managed-local-dev',
+    'js-build-stamp.json',
+  );
+}
+
+export function needsJsBuild({
+  repoRoot,
+  cliEntry,
+  stampPath = defaultJsBuildStampPath(repoRoot),
+}) {
   if (!fs.existsSync(cliEntry)) {
     return { rebuild: true, reason: `missing ${cliEntry}` };
   }
   const cliMtimeMs = fs.statSync(cliEntry).mtimeMs;
-  const newestSourceMtimeMs = newestMtimeMs(
-    collectCliSourceWatchPaths(repoRoot),
-    {
-      skipDirs: new Set([
-        'target',
-        'node_modules',
-        'dist',
-        '.git',
-        'coverage',
-        '.qwen',
-        '__tests__',
-        'e2e',
-        'generated',
-      ]),
-      skipFile: (filePath) => {
-        const baseName = path.basename(filePath);
-        return baseName === 'junit.xml' || JS_TEST_FILE_RE.test(baseName);
-      },
-    },
-  );
+  const newestSourceMtimeMs = newestCliSourceMtimeMs(repoRoot);
+  if (fs.existsSync(stampPath)) {
+    try {
+      const stamp = JSON.parse(fs.readFileSync(stampPath, 'utf8'));
+      if (
+        stamp.repoRoot === path.resolve(repoRoot) &&
+        stamp.cliEntry === cliEntry &&
+        stamp.cliMtimeMs === cliMtimeMs
+      ) {
+        if (newestSourceMtimeMs > stamp.newestSourceMtimeMs) {
+          return {
+            rebuild: true,
+            reason: 'TypeScript/Web Shell sources changed',
+          };
+        }
+        return { rebuild: false, reason: 'up to date' };
+      }
+    } catch {
+      // Ignore unreadable stamps and fall back to cli.js mtime comparison.
+    }
+  }
   if (newestSourceMtimeMs > cliMtimeMs) {
     return { rebuild: true, reason: 'TypeScript/Web Shell sources changed' };
   }
   return { rebuild: false, reason: 'up to date' };
+}
+
+export function recordJsBuildStamp({
+  repoRoot,
+  cliEntry,
+  stampPath = defaultJsBuildStampPath(repoRoot),
+}) {
+  if (!fs.existsSync(cliEntry)) return;
+  const stamp = {
+    repoRoot: path.resolve(repoRoot),
+    cliEntry,
+    cliMtimeMs: fs.statSync(cliEntry).mtimeMs,
+    newestSourceMtimeMs: newestCliSourceMtimeMs(repoRoot),
+  };
+  fs.mkdirSync(path.dirname(stampPath), { recursive: true });
+  fs.writeFileSync(stampPath, `${JSON.stringify(stamp, null, 2)}\n`);
 }
 
 function sha256File(filePath) {
@@ -1445,6 +1495,7 @@ export async function runManagedLocalDev(
   }
 
   const cliEntry = path.join(repoRoot, 'dist', 'cli.js');
+  const jsStampPath = path.join(devStateDir, 'js-build-stamp.json');
   if (parsed.skipJsBuild) {
     if (!fs.existsSync(cliEntry)) {
       throw new Error(
@@ -1453,7 +1504,11 @@ export async function runManagedLocalDev(
     }
     log(`[dev:managed-local] Skipping JS build; reusing ${cliEntry}`);
   } else {
-    const jsCheck = needsJsBuild({ repoRoot, cliEntry });
+    const jsCheck = needsJsBuild({
+      repoRoot,
+      cliEntry,
+      stampPath: jsStampPath,
+    });
     if (jsCheck.rebuild) {
       log(
         `[dev:managed-local] Building and bundling CLI (${jsCheck.reason})...`,
@@ -1461,6 +1516,11 @@ export async function runManagedLocalDev(
       runCommand('npm', ['run', 'build', '--', '--managed', '--no-java'], {
         cwd: repoRoot,
         env: buildEnv,
+      });
+      recordJsBuildStamp({
+        repoRoot,
+        cliEntry,
+        stampPath: jsStampPath,
       });
     } else {
       log(`[dev:managed-local] Reusing up-to-date CLI bundle: ${cliEntry}`);
