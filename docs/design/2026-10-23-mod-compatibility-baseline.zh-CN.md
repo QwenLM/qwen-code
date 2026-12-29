@@ -38,7 +38,7 @@ Qwen Code 运行 Claude Code Mod API 的一个子集。插件的 hooks 模块导
 
 ### 1. 跳过 Qwen Code 尚未运行的事件的 hook
 
-如果注册的名字是 Claude Code 定义的事件，或前缀（如 `prompt.*`）属于它的某个命名空间，那么即使它匹配不到任何已支持的事件，也照常加载，只是永远不会运行。重复注册、matcher 和容量规则对它仍然生效。Claude Code 没有定义的名字（例如 `tool.calls`）仍会导致初始化失败。
+如果注册的名字是 Claude Code 定义的事件，或前缀（如 `prompt.*`）属于它的某个命名空间，那么即使它匹配不到任何已支持的事件，也照常加载，只是永远不会运行。重复注册、matcher 和容量规则对它仍然生效。Claude Code 没有定义的名字（例如 `tool.calls`）仍会让这个 Mod 无法加载。
 
 启动时，每个插件只报告一次被跳过的 pattern，输出位置与 transcript 日志相同：终端里是一条提示信息，文本模式写到 stderr，JSON 模式输出 `system/ui_log`。内容为 `Hooks for unsupported events will not run: prompt.submit, ui.render`。
 

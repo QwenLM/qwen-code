@@ -73,6 +73,8 @@ export interface ModPlugin {
   options: ModOptions;
   toolDialect?: ModToolDialect;
   unsupportedEvents?: ModUnsupportedEvents;
+  /** The ids of the Mods it depends on, direct or not; it loads only with them. */
+  requires?: string[];
 }
 
 export interface ModLog {

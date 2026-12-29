@@ -79,6 +79,32 @@ export function resolveModDependency<T extends ModPlugin>(
   return target;
 }
 
+/** Everything `plugin` needs, itself included; throws where that cannot be met. */
+export async function collectModDependencies<T extends ModPlugin>(
+  plugins: readonly T[],
+  plugin: T,
+  read: (plugin: T) => Promise<ModDependency[]>,
+): Promise<Set<T>> {
+  const found = new Set<T>();
+  const visit = async (current: T, path: readonly T[]): Promise<void> => {
+    if (path.includes(current))
+      throw new Error(
+        `Mod dependency cycle: ${[...path.slice(path.indexOf(current)), current]
+          .map(({ name }) => name)
+          .join(' -> ')}.`,
+      );
+    if (found.has(current)) return;
+    for (const dependency of await read(current))
+      await visit(resolveModDependency(plugins, current, dependency), [
+        ...path,
+        current,
+      ]);
+    found.add(current);
+  };
+  await visit(plugin, []);
+  return found;
+}
+
 export function orderModPlugins<T extends ModPlugin>(
   plugins: readonly T[],
 ): T[] {

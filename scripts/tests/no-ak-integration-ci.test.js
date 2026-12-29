@@ -284,6 +284,7 @@ describe('no-AK integration CI wiring', () => {
       './cli/list_directory.test.ts',
       './cli/tool-hook-context.test.ts',
       './cli/tool-hook-updated-input.test.ts',
+      './cli/mods-load-isolation.test.ts',
       './cli/mods-prompt-submit.test.ts',
       './cli/mods-claude-332.test.ts',
       './cli/mods-env-settings-telemetry.test.ts',

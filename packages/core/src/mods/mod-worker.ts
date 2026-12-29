@@ -414,7 +414,27 @@ class Realm {
     }
   }
   async load(): Promise<void> {
-    const { modules, imports } = await compileModModules(this.plugin.source);
+    const compiled = await compileModModules(this.plugin.source);
+    // A Mod that never finishes loading must not spend the time of the others.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.register(compiled),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('Loading timed out.')),
+            MOD_TIMEOUT_MS,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  private async register({
+    modules,
+    imports,
+  }: Awaited<ReturnType<typeof compileModModules>>): Promise<void> {
     this.runtime.setModuleLoader(
       (name) => {
         const source = modules.get(name);
@@ -475,6 +495,15 @@ function kick(): void {
     }
   })();
 }
+
+const skippedPatterns = (realm: Realm): string[] =>
+  [
+    ...new Set(
+      realm.patterns.filter(
+        (pattern) => !supported.some((event) => patternMatches(pattern, event)),
+      ),
+    ),
+  ].sort();
 
 function patternMatches(pattern: string, event: string): boolean {
   if (pattern.startsWith('!')) return !patternMatches(pattern.slice(1), event);
@@ -1416,33 +1445,44 @@ port.on('message', async (request: ModWorkerRequest) => {
                   ? readsHost
                   : sites.length > 0),
       );
+      const failed = new Map<string, string>();
       for (const plugin of request.plugins) {
         assertLive();
         const realm = new Realm(plugin);
         realms.push(realm);
         try {
           await realm.load();
+          const skipped = skippedPatterns(realm);
+          if (skipped.length && plugin.unsupportedEvents === 'reject')
+            throw new Error('Mod events not supported: ' + skipped.join(', '));
         } catch (error) {
-          throw new Error('Mod ' + plugin.name + ': ' + String(error));
+          assertLive();
+          // Out of the list, so its pending jobs no longer run.
+          realms.pop();
+          failed.set(plugin.id, String(error).slice(0, 2000));
         }
-        const skipped = [
-          ...new Set(
-            realm.patterns.filter(
-              (pattern) => !supported.some((e) => patternMatches(pattern, e)),
-            ),
-          ),
-        ].sort();
-        if (skipped.length && plugin.unsupportedEvents === 'reject')
-          throw new Error(
-            'Mod ' +
-              plugin.name +
-              ': Mod events not supported: ' +
-              skipped.join(', '),
-          );
+      }
+      // No hook has run yet, so a Mod can still leave without a trace.
+      for (const { plugin } of [...realms]) {
+        const missing = request.plugins.find(
+          ({ id }) => plugin.requires?.includes(id) && failed.has(id),
+        );
+        if (!missing) continue;
+        realms.splice(
+          realms.findIndex((realm) => realm.plugin === plugin),
+          1,
+        );
+        failed.set(
+          plugin.id,
+          'Its dependency ' + missing.name + ' did not load.',
+        );
+      }
+      for (const realm of realms) {
+        const skipped = skippedPatterns(realm);
         if (skipped.length)
           send({
             type: 'log',
-            plugin: plugin.name,
+            plugin: realm.plugin.name,
             to: 'transcript',
             text:
               'Hooks for unsupported events will not run: ' +
@@ -1469,6 +1509,7 @@ port.on('message', async (request: ModWorkerRequest) => {
               )
               .map((realm) => realm.plugin.name);
       result = {
+        failed: [...failed],
         commands: [...commands.values()],
         tools: hooked('tool.call').length + hooked('tool.check').length > 0,
         turnStart: hooked('turn.start').length > 0,

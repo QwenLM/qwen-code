@@ -61,7 +61,7 @@ ACP 宿主不触发 `ui.render`、`prompt.submit`、`tool.call` 和 `tool.check`
 
 一个 ACP 进程承载多个会话，每个会话有自己的 Config。每个 ACP 会话拥有一个 Mod 会话，随会话创建，在它的 Config 关闭之前关闭。客户端再次 load 或 resume 一个仍在运行的会话时，沿用它的 Mod 会话，所以 `session.start` 不会触发两次。从磁盘加载的会话得到一个新的 Mod 会话。
 
-加载 Mod 不拖慢 `newSession` 或 `loadSession`；prompt 会等加载完成后才开始 turn。Mod 加载失败时，会话用一个说明失败原因的错误拒绝每个 prompt。终端和 headless 运行同样失败即关闭，而不是在没有用户装的 Mod 的情况下继续运行。
+加载 Mod 不拖慢 `newSession` 或 `loadSession`；prompt 会等加载完成后才开始 turn。某个 Mod 加载失败时，会话报告并跳过它，带着其余的 Mod 继续运行，与终端和 headless 运行一致。如果 Mod 初始化整体失败，例如 worker 死亡，会话用一个说明失败原因的错误拒绝每个 prompt。
 
 ### 宿主形态
 

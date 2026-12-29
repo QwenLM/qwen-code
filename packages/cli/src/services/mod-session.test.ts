@@ -70,6 +70,11 @@ vi.mock('@qwen-code/qwen-code-core/mods/runtime.js', () => ({
   ModRuntime: { createGroup: mocks.create },
 }));
 
+type Adapter = { emitSystemMessage: ReturnType<typeof vi.fn> };
+
+const loadedIds = () =>
+  mocks.create.mock.calls[0][0].map(({ id }: { id: string }) => id);
+
 describe('Mod session ownership', () => {
   const sessions: ModSession[] = [];
   const tempDirs: string[] = [];
@@ -119,6 +124,7 @@ describe('Mod session ownership', () => {
       runCommand: vi.fn().mockResolvedValue('answer'),
       end: vi.fn().mockResolvedValue(undefined),
       dispose: vi.fn().mockResolvedValue(undefined),
+      failed: new Map<string, string>(),
       turnHooks: { start: false, complete: [] as string[] },
       promptHooks: [] as string[],
       submitPrompt:
@@ -157,6 +163,12 @@ describe('Mod session ownership', () => {
     );
     sessions.push(session);
     return { config, adapter, runtime, session, extension };
+  };
+  const leftOut = (session: ModSession, { emitSystemMessage }: Adapter) => {
+    session.flushLogs();
+    return emitSystemMessage.mock.calls
+      .map(([, { plugin, text }]) => `${plugin}: ${text}`)
+      .filter((line) => line.includes('This Mod did not load'));
   };
   afterEach(async () => {
     await Promise.all(sessions.splice(0).map((session) => session.close()));
@@ -2172,7 +2184,7 @@ describe('Mod session ownership', () => {
     },
   );
 
-  it('rejects an invalid unsupported-event policy before any worker starts', async () => {
+  it('leaves out a plugin with an invalid unsupported-event policy', async () => {
     const { config, adapter } = setup();
     const session = new ModSession(
       config as unknown as Config,
@@ -2180,13 +2192,14 @@ describe('Mod session ownership', () => {
       [{ 'hello-mod': { unsupportedEvents: 'warn' } }],
     );
     sessions.push(session);
-    await expect(
-      session.initialize(new AbortController().signal),
-    ).rejects.toThrow('Mod hello-mod: Invalid Mod unsupportedEvents');
+    await session.initialize(new AbortController().signal);
+    expect(leftOut(session, adapter)).toEqual([
+      expect.stringMatching(/^hello-mod: .*Invalid Mod unsupportedEvents/),
+    ]);
     expect(mocks.create).not.toHaveBeenCalled();
   });
 
-  it('rejects an invalid dialect on a later plugin before any worker starts without userConfig', async () => {
+  it('leaves out only the plugin with an invalid dialect, without userConfig', async () => {
     const extensions = [
       { id: 'a', name: 'a', path: '/a', version: '1.0.0', isActive: true },
       { id: 'b', name: 'b', path: '/b', version: '1.0.0', isActive: true },
@@ -2198,20 +2211,21 @@ describe('Mod session ownership', () => {
       [{ b: { toolDialect: 'unsupported' } }],
     );
     sessions.push(session);
-    await expect(
-      session.initialize(new AbortController().signal),
-    ).rejects.toThrow('Mod b: Invalid Mod toolDialect');
-    expect(mocks.create).not.toHaveBeenCalled();
+    await session.initialize(new AbortController().signal);
+    expect(leftOut(session, adapter)).toEqual([
+      expect.stringMatching(/^b: .*Invalid Mod toolDialect/),
+    ]);
+    expect(loadedIds()).toEqual(['a']);
   });
 
   it.each(['missing', 'cycle', 'options'])(
-    'starts no workers when a later plugin has invalid %s',
+    'leaves out only the plugins with invalid %s',
     async (kind) => {
       const extensions = [
         { id: 'a', name: 'a', path: '/a', version: '1.0.0', isActive: true },
         { id: 'b', name: 'b', path: '/b', version: '1.0.0', isActive: true },
       ];
-      const { session } = setup({ getExtensions: () => extensions });
+      const { session, adapter } = setup({ getExtensions: () => extensions });
       mocks.load.mockImplementation(async (path: string) => ({
         root: path,
         entry: path + '/entry.js',
@@ -2234,16 +2248,23 @@ describe('Mod session ownership', () => {
               }
             : undefined,
       }));
-      await expect(
-        session.initialize(new AbortController().signal),
-      ).rejects.toThrow(
+      await session.initialize(new AbortController().signal);
+      expect(leftOut(session, adapter)).toEqual(
         kind === 'cycle'
-          ? /cycle/
-          : kind === 'missing'
-            ? /installed, enabled/
-            : /required/,
+          ? [
+              expect.stringMatching(/^a: .*a -> b -> a/),
+              expect.stringMatching(/^b: .*b -> a -> b/),
+            ]
+          : [
+              expect.stringMatching(
+                kind === 'missing'
+                  ? /^b: .*installed, enabled/
+                  : /^b: .*required/,
+              ),
+            ],
       );
-      expect(mocks.create).not.toHaveBeenCalled();
+      if (kind === 'cycle') expect(mocks.create).not.toHaveBeenCalled();
+      else expect(loadedIds()).toEqual(['a']);
     },
   );
 
@@ -2285,7 +2306,7 @@ describe('Mod session ownership', () => {
       version: '1.0.0',
       isActive: true,
     }));
-    const { session } = setup({ getExtensions: () => extensions });
+    const { session, adapter } = setup({ getExtensions: () => extensions });
     mocks.load.mockImplementation(async (path: string) =>
       path !== '/consumer'
         ? undefined
@@ -2297,9 +2318,10 @@ describe('Mod session ownership', () => {
           },
     );
     mocks.dependencies.mockResolvedValue([{ name: 'missing' }]);
-    await expect(
-      session.initialize(new AbortController().signal),
-    ).rejects.toThrow(/ordinary.*missing.*installed/);
+    await session.initialize(new AbortController().signal);
+    expect(leftOut(session, adapter)).toEqual([
+      expect.stringMatching(/^consumer: .*ordinary.*missing.*installed/),
+    ]);
     expect(mocks.dependencies).toHaveBeenCalledExactlyOnceWith('/ordinary');
     expect(mocks.create).not.toHaveBeenCalled();
   });
@@ -2414,7 +2436,9 @@ describe('Mod session ownership', () => {
               };
             }),
           );
-          const { session } = setup({ getExtensions: () => extensions });
+          const { session, adapter } = setup({
+            getExtensions: () => extensions,
+          });
           const discovery = await vi.importActual<
             typeof import('@qwen-code/qwen-code-core/mods/discovery.js')
           >('@qwen-code/qwen-code-core/mods/discovery.js');
@@ -2433,13 +2457,16 @@ describe('Mod session ownership', () => {
               ),
             ).toEqual(['hello']);
           } else {
-            await expect(initialization).rejects.toThrow(
-              state === 'missing'
-                ? /dependency base.*installed, enabled/
-                : state === 'incompatible'
-                  ? /dependency base.*incompatible installed version/
-                  : /Invalid Mod dependencies declaration/,
-            );
+            await initialization;
+            expect(leftOut(session, adapter)).toEqual([
+              expect.stringMatching(
+                state === 'missing'
+                  ? /dependency base.*installed, enabled/
+                  : state === 'incompatible'
+                    ? /dependency base.*incompatible installed version/
+                    : /Invalid Mod dependencies declaration/,
+              ),
+            ]);
             expect(mocks.create).not.toHaveBeenCalled();
           }
         },
@@ -2504,7 +2531,7 @@ describe('Mod session ownership', () => {
   });
 
   it('invalidates the whole chain when another participating plugin is disabled', async () => {
-    const extensions = ['wrapper', 'provider'].map((name) => ({
+    const extensions = ['wrapper', 'provider', 'broken'].map((name) => ({
       id: name,
       name,
       path: '/' + name,
@@ -2512,12 +2539,15 @@ describe('Mod session ownership', () => {
       isActive: true,
     }));
     const { session, runtime } = setup({ getExtensions: () => extensions });
+    runtime.failed.set('broken', 'did not parse');
     const commands = await session.loadCommands(new AbortController().signal);
+    extensions[2].isActive = false; // It never joined the chain.
+    await commands[1].action!({} as CommandContext, '');
     extensions[0].isActive = false;
     await expect(commands[1].action!({} as CommandContext, '')).rejects.toThrow(
       /chain changed/,
     );
-    expect(runtime.runCommand).not.toHaveBeenCalled();
+    expect(runtime.runCommand).toHaveBeenCalledOnce();
     await session.close();
     expect(runtime.end).not.toHaveBeenCalled();
   });

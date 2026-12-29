@@ -163,6 +163,8 @@ export class ModRuntime {
   private pending?: (reply: ModReply) => void;
   private commands: Array<ModCommand & { plugin: string }> = [];
   private tools = false;
+  /** Why each Mod that did not load was left out, by plugin id. */
+  failed: ReadonlyMap<string, string> = new Map();
   private turns: { start: boolean; complete: string[] } = {
     start: false,
     complete: [],
@@ -297,12 +299,16 @@ export class ModRuntime {
     signal: AbortSignal,
     options: ModOptions = {},
   ): Promise<ModRuntime> {
-    return ModRuntime.createGroup(
+    const runtime = await ModRuntime.createGroup(
       [{ id: 'mod', name: 'mod', source, options }],
       cwd,
       log,
       signal,
     );
+    const reason = runtime.failed.get('mod');
+    if (reason === undefined) return runtime;
+    await runtime.dispose();
+    throw new Error(`Mod mod: ${reason}`);
   }
 
   static async createGroup(
@@ -405,6 +411,7 @@ export class ModRuntime {
         )
       )
         throw new Error('Invalid Mod declarations.');
+      runtime.failed = new Map(result['failed'] as Array<[string, string]>);
       const commands = result['commands'];
       if (
         !Array.isArray(commands) ||

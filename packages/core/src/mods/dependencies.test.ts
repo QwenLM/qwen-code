@@ -5,7 +5,11 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { orderModPlugins, parseModDependencies } from './dependencies.js';
+import {
+  collectModDependencies,
+  orderModPlugins,
+  parseModDependencies,
+} from './dependencies.js';
 import type { ModDependency } from './types.js';
 
 const plugin = (
@@ -87,5 +91,30 @@ describe('installed Mod dependencies', () => {
     expect(() => orderModPlugins([plugin('self', [{ name: 'self' }])])).toThrow(
       /cycle/,
     );
+  });
+
+  it('checks what each plugin needs on its own', async () => {
+    const plugins = [
+      plugin('top', [{ name: 'middle' }]),
+      plugin('middle', [{ name: 'base' }]),
+      plugin('base'),
+      plugin('lost', [{ name: 'absent' }]),
+      plugin('left', [{ name: 'right' }]),
+      plugin('right', [{ name: 'left' }]),
+      plugin('beside', [{ name: 'left' }]),
+    ];
+    const needs = async (name: string) =>
+      [
+        ...(await collectModDependencies(
+          plugins,
+          plugins.find((item) => item.name === name)!,
+          async (item) => item.dependencies,
+        )),
+      ].map((item) => item.name);
+    expect(await needs('top')).toEqual(['base', 'middle', 'top']);
+    expect(await needs('base')).toEqual(['base']);
+    await expect(needs('lost')).rejects.toThrow(/absent.*installed, enabled/);
+    await expect(needs('left')).rejects.toThrow('left -> right -> left');
+    await expect(needs('beside')).rejects.toThrow('left -> right -> left');
   });
 });

@@ -61,7 +61,7 @@ The text has ANSI and control characters removed and is capped as in headless ru
 
 One ACP process hosts many sessions, each with its own Config. Each ACP session owns one Mod session, created with the session and closed before its Config shuts down. A live session that a client loads or resumes again keeps its Mod session, so `session.start` is not raised twice. A session loaded from disk gets a new one.
 
-Loading the Mods does not hold up `newSession` or `loadSession`; a prompt waits for the load before its turn starts. If the Mods fail to load, the session refuses each prompt with an error that names the failure, as the terminal and headless runs fail closed rather than run without the Mods the person installed.
+Loading the Mods does not hold up `newSession` or `loadSession`; a prompt waits for the load before its turn starts. A Mod that does not load is reported and left out, and the session runs with the others, as in the terminal and headless runs. If Mod initialization fails as a whole, for example because the worker dies, the session refuses each prompt with an error that names the failure.
 
 ### Host shape
 

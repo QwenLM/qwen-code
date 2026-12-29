@@ -133,6 +133,7 @@ describe('Mod session renders', () => {
       renderHooksFor(site: ModRenderSite): readonly string[] {
         return sites.includes(site) ? this.renderHooks : [];
       },
+      failed: new Map<string, string>(),
       turnHooks: { start: false, complete: [] as string[] },
       getCommands: () => [],
       runTool: vi.fn<ModToolCall>(async (call, next, signal) =>
