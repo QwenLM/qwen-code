@@ -30,6 +30,11 @@ import { Input } from '../ui/input';
 import { Textarea } from '../ui/textarea';
 import { errorStatus } from './inbox-error-status';
 import { InboxKnowledgePanel } from './InboxKnowledgePanel';
+import {
+  InboxManagedSkillsSection,
+  InboxSkillInstallControl,
+  useInboxManagedSkills,
+} from './InboxSkillInstallControl';
 import { ReplaySummaryBlock } from './ReplaySummaryBlock';
 
 const PROPOSAL_STATUSES: ReadonlyArray<DaemonInboxProposalStatus | ''> = [
@@ -544,6 +549,38 @@ export function InboxLearningPanel({
   );
 
   const learningEnabled = view.settings.learning?.enabled === true;
+  const skillWorkspaces = useMemo(
+    () => (workspaceFilter ? [workspaceFilter] : authorizedWorkspaces),
+    [workspaceFilter, authorizedWorkspaces],
+  );
+  const experienceSignature = useMemo(
+    () =>
+      `${learningEnabled ? '1' : '0'}|${experiences
+        .map((e) => `${e.id}:${e.status}:${e.updatedAt}`)
+        .join('|')}`,
+    [learningEnabled, experiences],
+  );
+  const managedSkills = useInboxManagedSkills(
+    learning,
+    skillWorkspaces,
+    refreshToken,
+    experienceSignature,
+  );
+  const renderedActiveExperienceKeys = useMemo(
+    () =>
+      new Set(
+        experiences
+          .filter(
+            (entry) =>
+              learningEnabled &&
+              entry.status === 'active' &&
+              authorizedWorkspaces.includes(entry.workspaceId) &&
+              !experiencesStale,
+          )
+          .map((entry) => `${entry.workspaceId}:${entry.id}`),
+      ),
+    [experiences, learningEnabled, authorizedWorkspaces, experiencesStale],
+  );
 
   return (
     <div
@@ -1512,7 +1549,15 @@ export function InboxLearningPanel({
                 !busy &&
                 !editingEntry &&
                 confirmingDeleteId !== entry.id && (
-                  <SkillDraft entry={entry} label={label} />
+                  <>
+                    <SkillDraft entry={entry} label={label} />
+                    <InboxSkillInstallControl
+                      learning={learning}
+                      entry={entry}
+                      state={managedSkills}
+                      disabled={busy}
+                    />
+                  </>
                 )}
               <div className={row}>
                 <Button
@@ -1634,6 +1679,13 @@ export function InboxLearningPanel({
             </article>
           );
         })}
+
+        <InboxManagedSkillsSection
+          learning={learning}
+          state={managedSkills}
+          renderedActiveExperienceKeys={renderedActiveExperienceKeys}
+          disabled={busy}
+        />
       </section>
 
       {/* Backfill & Episodes section */}
