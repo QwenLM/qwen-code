@@ -90,12 +90,22 @@ test('a deterministic JIT rejection stays recoverable after failed cleanup', asy
   });
 });
 
-test('a refused generate-jitconfig leaves no runner in the fixture', async (t) => {
+test('a refused generate-jitconfig clears its slot state without deleting a runner', async (t) => {
   const f = await fixture(t);
   f.setJitStatus(403);
   await assert.rejects(
     createManager(f.config, { command: f.command }).cycle(1),
     (error) => error.status === 403 && !error.retryAt,
+  );
+  await assert.rejects(readFile(join(f.config.stateDir, 'slot-1.json')), {
+    code: 'ENOENT',
+  });
+  assert.equal(f.calls.filter((call) => call.program === 'gh').length, 1);
+  assert.equal(
+    f.calls.filter(
+      (call) => call.program === 'gh' && call.args.includes('DELETE'),
+    ).length,
+    0,
   );
   assert.deepEqual(f.runnerList(), []);
 });
