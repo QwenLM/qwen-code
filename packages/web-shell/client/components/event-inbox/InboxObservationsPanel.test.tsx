@@ -498,6 +498,102 @@ describe('InboxObservationsPanel', () => {
     ).toBeTruthy();
   });
 
+  it('drops cached rows on a 503 during pagination and retries from page one', async () => {
+    const listInboxObservations = vi
+      .fn()
+      .mockResolvedValueOnce(FULL_PAGE)
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Unavailable'), { status: 503 }),
+      )
+      .mockResolvedValueOnce(EMPTY_PAGE);
+    render(
+      <I18nProvider language="en">
+        <InboxObservationsPanel
+          learning={makeLearningMock({ listInboxObservations })}
+          workspaceId="alpha"
+          learningEnabled={true}
+          effectiveMode="observe"
+        />
+      </I18nProvider>,
+    );
+
+    const removed = `inbox-observation-item-${OBS_1.id}`;
+    expect(await screen.findByTestId(removed)).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Load more observations' }),
+    );
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.queryByTestId(removed)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByTestId('inbox-observations-empty')).toBeTruthy();
+    expect(listInboxObservations.mock.calls[2]![0]).toEqual({
+      workspaceId: 'alpha',
+      limit: 25,
+    });
+  });
+
+  it.each([false, true])(
+    'drops cleared rows before the last page (replacement added: %s)',
+    async (replacement) => {
+      const items = Array.from({ length: 60 }, (_, i) => ({
+        ...OBS_2,
+        id: crypto.randomUUID(),
+        workspaceId: i === 0 ? 'alpha' : 'beta',
+        recordedAt: OBS_2.recordedAt - i,
+      }));
+      const page = (start: number) => ({
+        items: items.slice(start, start + 25),
+        nextCursor: 'v1:next',
+        snapshotId: replacement
+          ? (items[0]!.workspaceId === 'alpha' ? 'a' : 'b').repeat(64)
+          : undefined,
+        summary: {
+          ...EMPTY_PAGE.summary,
+          totalCount: items.length,
+          byAction: { defer: items.length },
+          byPrSignal: { unresolvedThreads: items.length },
+        },
+      });
+      const first = page(0);
+      items.shift();
+      if (replacement) {
+        items.unshift({
+          ...OBS_2,
+          workspaceId: 'beta',
+          id: crypto.randomUUID(),
+        });
+      }
+      const listInboxObservations = vi
+        .fn()
+        .mockResolvedValueOnce(first)
+        .mockResolvedValueOnce(page(replacement ? 25 : 24))
+        .mockResolvedValueOnce(page(0));
+      render(
+        <I18nProvider language="en">
+          <InboxObservationsPanel
+            learning={makeLearningMock({ listInboxObservations })}
+            learningEnabled={true}
+            effectiveMode="observe"
+          />
+        </I18nProvider>,
+      );
+
+      const removed = `inbox-observation-item-${first.items[0]!.id}`;
+      expect(await screen.findByTestId(removed)).toBeTruthy();
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Load more observations' }),
+      );
+      await waitFor(() =>
+        expect(listInboxObservations).toHaveBeenCalledTimes(3),
+      );
+      expect(listInboxObservations.mock.calls[2]![0]).toEqual({ limit: 25 });
+      expect(screen.queryByTestId(removed)).toBeNull();
+      expect(screen.getAllByTestId(/^inbox-observation-item-/)).toHaveLength(
+        25,
+      );
+    },
+  );
+
   it('reloads from page 1 instead of mixing stale items when dataset shrinks mid-pagination', async () => {
     const shrunkPage: DaemonInboxObservationPage = {
       items: [OBS_2],

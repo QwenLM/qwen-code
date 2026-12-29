@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -40,8 +40,9 @@ function setup() {
     visible: new Set(['ws-a', 'ws-b']),
     offline: false,
   };
+  const file = join(dir, 'inbox.observations.json');
   const store = createInboxObservationStore({
-    file: join(dir, 'inbox.observations.json'),
+    file,
     readScope: () => {
       if (state.offline) throw new Error('storage unavailable');
       return {
@@ -92,7 +93,7 @@ function setup() {
     },
     store,
   });
-  return { http: request(app), state, learning, store };
+  return { http: request(app), state, file };
 }
 
 describe('inbox-agent-learning-observations routes', () => {
@@ -107,7 +108,7 @@ describe('inbox-agent-learning-observations routes', () => {
   });
 
   it('lists, paginates, filters, summarizes, and rechecks workspace scope', async () => {
-    const { http, state } = setup();
+    const { http, state, file } = setup();
 
     const page1 = await http
       .get(`${endpoint}?limit=1`)
@@ -164,6 +165,8 @@ describe('inbox-agent-learning-observations routes', () => {
       .get(`${endpoint}?workspaceId=ws-b`)
       .set(headers)
       .expect(403, { error: 'Workspace not authorized' });
+    expect(readFileSync(file, 'utf8')).not.toContain('ws-b');
+    state.visible.add('ws-b');
     const afterRevoke = await http.get(endpoint).set(headers).expect(200);
     expect(afterRevoke.body.items).toHaveLength(1);
     expect(afterRevoke.body.items[0].workspaceId).toBe('ws-a');

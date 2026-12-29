@@ -179,17 +179,15 @@ export function InboxObservationsPanel({
       const seen = new Set(page.items.map((item) => item.id));
       const appended = next.items.filter((item) => !seen.has(item.id));
       const mergedItems = [...page.items, ...appended];
-      if (mergedItems.length > next.summary.totalCount) {
-        // Server dataset shrank (e.g. revocation or clear) while paginating;
-        // reload from the first page so stale entries cannot linger.
+      if (
+        next.snapshotId !== page.snapshotId ||
+        next.summary.totalCount < page.summary.totalCount ||
+        mergedItems.length > next.summary.totalCount
+      ) {
         void loadInitial();
         return;
       }
-      setPage({
-        items: mergedItems,
-        nextCursor: next.nextCursor,
-        summary: next.summary,
-      });
+      setPage({ ...next, items: mergedItems });
     } catch (error) {
       if (ctrl.signal.aborted) return;
       const code = errorStatus(error);
@@ -199,6 +197,10 @@ export function InboxObservationsPanel({
       } else if (code === 403) {
         setPage(null);
         setStatus('forbidden');
+      } else if (code === 503) {
+        // Cleanup can fail after a workspace has already lost access.
+        setPage(null);
+        setStatus('error');
       } else {
         setLoadMoreFailed(true);
       }

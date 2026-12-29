@@ -164,6 +164,7 @@ export interface DaemonInboxObservationsQuery {
 
 export interface DaemonInboxObservationPage {
   items: DaemonInboxObservation[];
+  snapshotId?: string;
   nextCursor?: string;
   summary: DaemonInboxObservationSummary;
 }
@@ -946,6 +947,9 @@ function createLearningValidators() {
 
   const observationPageShape = object({
     items: array(observation),
+    snapshotId: optional(
+      (v): v is string => text(v) && /^[0-9a-f]{64}$/.test(v),
+    ),
     nextCursor: optional(id),
     summary: observationSummary,
   });

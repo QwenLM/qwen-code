@@ -10,6 +10,7 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmdirSync,
@@ -24,7 +25,7 @@ import {
   DEFAULT_INBOX_AGENT_LEARNING,
   type InboxAgentLearningSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createInboxObservationStore,
   InboxObservationError,
@@ -46,6 +47,7 @@ function createTempDir(prefix: string): string {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
@@ -383,6 +385,8 @@ describe('observation-store', () => {
     expect(page2.items).toHaveLength(1);
     expect(page2.nextCursor).toBeUndefined();
     expect(page2.summary).toStrictEqual(page1.summary);
+    expect(page1.snapshotId).toMatch(/^[0-9a-f]{64}$/);
+    expect(page2.snapshotId).toBe(page1.snapshotId);
 
     const allIds = [...page1.items, ...page2.items].map((item) => item.id);
     expect(new Set(allIds).size).toBe(3);
@@ -396,6 +400,12 @@ describe('observation-store', () => {
     expect(allPage.summary.byModel).toHaveLength(2);
     expect(allPage.summary.byModel[0]!.configuredModel).toBe('flash');
     expect(allPage.summary.byModel[1]!.configuredModel).toBe('pro');
+    reloaded.clear('ws-b');
+    reloaded.record(makeInput({ workspaceId: 'ws-b' }));
+    expect(reloaded.query().snapshotId).not.toBe(allPage.snapshotId);
+    expect(reloaded.query({ workspaceId: 'ws-a' }).snapshotId).toBe(
+      page1.snapshotId,
+    );
   });
 
   it('rejects invalid query parameters, unauthorized workspaces, and unavailable scope', () => {
@@ -669,6 +679,7 @@ describe('observation-store', () => {
 
   it('never resurrects revoked observations after a transient disk cleanup failure and retries cleanup fail-closed', () => {
     const dir = createTempDir('inbox-obs-no-resurrect-');
+    vi.stubEnv('QWEN_HOME', dir);
     const file = join(dir, 'inbox.observations.json');
     let scope = makeScope({ active: true, workspaces: ['ws-a'] });
     const store = createInboxObservationStore({
@@ -707,6 +718,71 @@ describe('observation-store', () => {
     expect(page.summary.totalCount).toBe(0);
     expect(existsSync(file)).toBe(false);
   });
+
+  it('does not rewrite revoked rows during a scoped clear', () => {
+    const file = join(createTempDir('inbox-obs-clear-'), 'observations.json');
+    let scope = makeScope();
+    const store = createInboxObservationStore({ file, readScope: () => scope });
+    store.record(makeInput());
+    store.record(makeInput({ workspaceId: 'ws-b' }));
+    scope = makeScope({ workspaces: ['ws-a'] });
+    store.clear('ws-a');
+    expect(existsSync(file)).toBe(false);
+    scope = makeScope();
+    expect(store.query().items).toEqual([]);
+  });
+
+  it.each(['disable', 'revoke'])(
+    'retries failed cleanup after restart even if settings revert (%s)',
+    (change) => {
+      const dir = createTempDir('inbox-obs-restart-');
+      vi.stubEnv('QWEN_HOME', dir);
+      const file = join(dir, 'inbox', 'observations.json');
+      let scope = makeScope();
+      const open = () =>
+        createInboxObservationStore({ file, readScope: () => scope });
+      const store = open();
+      store.record(makeInput());
+      store.record(makeInput({ workspaceId: 'ws-b' }));
+      const kept = store.query({ workspaceId: 'ws-b' }).items;
+      const removed = store
+        .query()
+        .items.filter(
+          (row) => change === 'disable' || row.workspaceId === 'ws-a',
+        );
+
+      const saved = `${file}.saved`;
+      renameSync(file, saved);
+      mkdirSync(file);
+      scope = makeScope({ active: change !== 'disable', workspaces: ['ws-b'] });
+      expect(() => store.reconcile()).toThrow(
+        expect.objectContaining({ status: 503 }),
+      );
+      const cleanupDir = join(dir, 'inbox-observation-cleanup');
+      const [name] = readdirSync(cleanupDir);
+      const marker = join(cleanupDir, name!);
+      expect(JSON.parse(readFileSync(marker, 'utf8')).sort()).toEqual(
+        removed.map((row) => row.id).sort(),
+      );
+      if (process.platform !== 'win32') {
+        expect(statSync(marker).mode & 0o777).toBe(0o600);
+      }
+      scope = makeScope();
+      rmdirSync(file);
+      renameSync(saved, file);
+
+      const restarted = open();
+      expect(existsSync(marker)).toBe(false);
+      expect(restarted.query().items).toEqual(change === 'disable' ? [] : kept);
+      if (change === 'disable') {
+        expect(existsSync(file)).toBe(false);
+      } else {
+        expect(readFileSync(file, 'utf8')).not.toContain('ws-a');
+      }
+      restarted.record(makeInput());
+      expect(open().query({ workspaceId: 'ws-a' }).items).toHaveLength(1);
+    },
+  );
 
   it('rejects non-canonical base64url cursors and timestamps past Date range', () => {
     const dir = createTempDir('inbox-obs-cursor-');

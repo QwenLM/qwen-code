@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
   fstatSync,
@@ -13,7 +13,8 @@ import {
   unlinkSync,
   type Stats,
 } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { Storage } from '@qwen-code/qwen-code-core/storage';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { isInboxHttpModelId } from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
 import { openSyncNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
@@ -149,6 +150,7 @@ export interface InboxObservationQueryOptions {
 
 export interface InboxObservationPage {
   items: InboxObservationRecord[];
+  snapshotId: string;
   nextCursor?: string;
   summary: InboxObservationSummary;
 }
@@ -252,16 +254,13 @@ function assertSafeRegularFile(stat: Stats): void {
   }
 }
 
-function readExistingSnapshot(file: string): {
-  exists: boolean;
-  observations: InboxObservationRecord[];
-} {
+function readPrivateFile<T>(file: string, schema: z.ZodType<T>): T | undefined {
   let fd: number | undefined;
   try {
     fd = openSyncNoFollow(file, { nonBlocking: true });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { exists: false, observations: [] };
+      return undefined;
     }
     throw new InboxObservationError(
       503,
@@ -290,23 +289,29 @@ function readExistingSnapshot(file: string): {
         'Incomplete read of observation store',
       );
     }
-    const parsed = snapshotSchema.safeParse(JSON.parse(bytes.toString('utf8')));
+    const parsed = schema.safeParse(JSON.parse(bytes.toString('utf8')));
     if (!parsed.success) {
       throw new InboxObservationError(503, 'Corrupt inbox observation store');
     }
-    const seenIds = new Set<string>();
-    for (const row of parsed.data.observations) {
-      if (seenIds.has(row.id)) {
-        throw new InboxObservationError(503, 'Duplicate observation in store');
-      }
-      seenIds.add(row.id);
-    }
-    return { exists: true, observations: parsed.data.observations };
+    return parsed.data;
   } catch (error) {
     if (error instanceof InboxObservationError) throw error;
     throw new InboxObservationError(503, 'Corrupt inbox observation store');
   } finally {
     if (fd !== undefined) closeSync(fd);
+  }
+}
+
+function writePrivateFile(file: string, payload: string): void {
+  try {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    atomicWriteFileSync(file, payload, {
+      mode: 0o600,
+      forceMode: true,
+      noFollow: true,
+    });
+  } catch {
+    throw new InboxObservationError(503, 'Unable to persist observation store');
   }
 }
 
@@ -498,13 +503,25 @@ function stripObservationId(record: InboxObservationRecord): InboxObservation {
 export function createInboxObservationStore(deps: InboxObservationStoreDeps) {
   const now = deps.now ?? Date.now;
   let nextSeq = 0;
-  const initial = readExistingSnapshot(deps.file);
-  let fileExistsOnDisk = initial.exists;
-  let pendingDiskSync = false;
-  let rows: StoredRow[] = initial.observations.map((observation) => ({
-    seq: nextSeq++,
-    observation,
-  }));
+  const initial = readPrivateFile(deps.file, snapshotSchema);
+  const observations = initial?.observations ?? [];
+  if (new Set(observations.map((row) => row.id)).size !== observations.length) {
+    throw new InboxObservationError(503, 'Duplicate observation in store');
+  }
+  // The inbox directory itself may be read-only while the user changes settings.
+  const key = createHash('sha256').update(resolve(deps.file)).digest('hex');
+  const cleanupFile = join(
+    Storage.getGlobalQwenDir(),
+    'inbox-observation-cleanup',
+    `${key}.json`,
+  );
+  const pending = new Set(
+    readPrivateFile(cleanupFile, z.array(z.uuid()).min(1)),
+  );
+  let savedRemovalCount = pending.size;
+  let rows: StoredRow[] = observations
+    .filter((row) => !pending.has(row.id))
+    .map((observation) => ({ seq: nextSeq++, observation }));
 
   function readScopeOrThrow(): InboxObservationScope {
     try {
@@ -543,15 +560,9 @@ export function createInboxObservationStore(deps: InboxObservationStoreDeps) {
     return withinScope.filter((row) => !dropIds.has(row.observation.id));
   }
 
-  function persist(
-    nextRows: StoredRow[],
-    options: { forceRemove?: boolean } = {},
-  ): StoredRow[] {
+  function persist(nextRows: StoredRow[]): StoredRow[] {
     if (nextRows.length === 0) {
-      if (fileExistsOnDisk || options.forceRemove) {
-        removeSnapshotFile(deps.file);
-        fileExistsOnDisk = false;
-      }
+      removeSnapshotFile(deps.file);
       return [];
     }
     const capped = applyFileSizeCap(nextRows);
@@ -559,64 +570,52 @@ export function createInboxObservationStore(deps: InboxObservationStoreDeps) {
       version: 1,
       observations: capped.map((row) => row.observation),
     });
-    try {
-      mkdirSync(dirname(deps.file), { recursive: true, mode: 0o700 });
-      atomicWriteFileSync(deps.file, payload, {
-        mode: 0o600,
-        forceMode: true,
-        noFollow: true,
-      });
-    } catch (error) {
-      if (error instanceof InboxObservationError) throw error;
-      throw new InboxObservationError(
-        503,
-        'Unable to persist observation store',
-      );
-    }
-    fileExistsOnDisk = true;
+    writePrivateFile(deps.file, payload);
     return capped;
   }
 
-  function rowsDiffer(
-    a: readonly StoredRow[],
-    b: readonly StoredRow[],
-  ): boolean {
-    return a.length !== b.length || a.some((row, index) => row !== b[index]);
+  function finishCleanup(): void {
+    if (!pending.size) return;
+    removeSnapshotFile(cleanupFile);
+    pending.clear();
+    savedRemovalCount = 0;
   }
 
   function reconcileWithScope(
     scope: InboxObservationScope,
     nowMs: number,
   ): void {
-    const nextRows = applyScope(rows, scope, nowMs);
-    const changed = rowsDiffer(rows, nextRows);
-    if (changed) {
-      // Permanently drop revoked/expired/off rows from memory so a transient
-      // disk cleanup failure can never resurrect them if settings flip back.
-      rows = nextRows;
-      pendingDiskSync = true;
+    const previous = rows;
+    rows = applyScope(rows, scope, nowMs);
+    if (previous.length === rows.length && !pending.size) return;
+    try {
+      rows = persist(rows);
+    } catch (error) {
+      const kept = new Set(rows);
+      for (const row of previous) {
+        if (!kept.has(row)) pending.add(row.observation.id);
+      }
+      if (pending.size !== savedRemovalCount) {
+        writePrivateFile(cleanupFile, JSON.stringify([...pending]));
+        savedRemovalCount = pending.size;
+      }
+      throw error;
     }
-    if (changed || pendingDiskSync || (rows.length === 0 && fileExistsOnDisk)) {
-      rows = persist(rows, { forceRemove: rows.length === 0 });
-      pendingDiskSync = false;
-    }
+    finishCleanup();
   }
 
-  if (fileExistsOnDisk) {
+  if (observations.length) {
     reconcileWithScope(readScopeOrThrow(), now());
+  } else {
+    if (initial) removeSnapshotFile(deps.file);
+    finishCleanup();
   }
 
   return {
     record(input: InboxObservationInput): void {
       const scope = readScopeOrThrow();
       const nowMs = now();
-      const pruned = applyScope(rows, scope, nowMs);
-      if (rowsDiffer(rows, pruned)) {
-        rows = pruned;
-        pendingDiskSync = true;
-      }
-      let candidate = rows;
-      let seqCursor = nextSeq;
+      reconcileWithScope(scope, nowMs);
       if (scope.active && scope.allowedWorkspaceIds.has(input.workspaceId)) {
         const sanitizedUsage = sanitizeInboxDecisionUsage(input.usage);
         const parsedUsage = sanitizedUsage
@@ -636,31 +635,24 @@ export function createInboxObservationStore(deps: InboxObservationStoreDeps) {
           recordedAt: nowMs,
         });
         if (parsed.success) {
-          candidate = applyScope(
-            [...rows, { seq: seqCursor++, observation: parsed.data }],
+          const candidate = applyScope(
+            [...rows, { seq: nextSeq, observation: parsed.data }],
             scope,
             nowMs,
           );
+          rows = persist(candidate);
+          nextSeq++;
         }
-      }
-      if (
-        rowsDiffer(rows, candidate) ||
-        pendingDiskSync ||
-        (candidate.length === 0 && fileExistsOnDisk)
-      ) {
-        rows = persist(candidate, { forceRemove: candidate.length === 0 });
-        pendingDiskSync = false;
-        nextSeq = seqCursor;
       }
     },
 
     reconcile(): void {
-      if (rows.length === 0 && !fileExistsOnDisk && !pendingDiskSync) return;
+      if (!rows.length && !pending.size) return;
       reconcileWithScope(readScopeOrThrow(), now());
     },
 
     listForWorkspace(workspaceId: string): InboxObservation[] {
-      if (rows.length > 0 || fileExistsOnDisk || pendingDiskSync) {
+      if (rows.length || pending.size) {
         reconcileWithScope(readScopeOrThrow(), now());
       }
       return rows
@@ -691,15 +683,12 @@ export function createInboxObservationStore(deps: InboxObservationStoreDeps) {
         cursor !== undefined ? decodeCursor(cursor) : undefined;
 
       const scope = readScopeOrThrow();
+      reconcileWithScope(scope, now());
       if (
         workspaceId !== undefined &&
         !scope.allowedWorkspaceIds.has(workspaceId)
       ) {
         throw new InboxObservationError(403, 'Workspace not authorized');
-      }
-
-      if (rows.length > 0 || fileExistsOnDisk || pendingDiskSync) {
-        reconcileWithScope(scope, now());
       }
 
       const matching = rows
@@ -729,6 +718,9 @@ export function createInboxObservationStore(deps: InboxObservationStoreDeps) {
       const hasMore = afterCursor.length > page.length;
       return {
         items: page.map((obs) => structuredClone(obs)),
+        snapshotId: createHash('sha256')
+          .update(ordered.map((obs) => obs.id).join(''))
+          .digest('hex'),
         ...(hasMore && page.length > 0
           ? { nextCursor: encodeCursor(page.at(-1)!) }
           : {}),
@@ -744,17 +736,15 @@ export function createInboxObservationStore(deps: InboxObservationStoreDeps) {
         throw new InboxObservationError(400, 'Invalid workspaceId');
       }
       if (workspaceId === undefined) {
-        rows = persist([], { forceRemove: true });
-        pendingDiskSync = false;
+        rows = persist([]);
+        finishCleanup();
         return;
       }
+      reconcileWithScope(readScopeOrThrow(), now());
       const kept = rows.filter(
         (row) => row.observation.workspaceId !== workspaceId,
       );
-      if (kept.length !== rows.length || pendingDiskSync) {
-        rows = persist(kept, { forceRemove: kept.length === 0 });
-        pendingDiskSync = false;
-      }
+      if (kept.length !== rows.length) rows = persist(kept);
     },
 
     size(): number {

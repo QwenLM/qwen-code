@@ -41,6 +41,7 @@ const sampleObservation: DaemonInboxObservation = {
 
 const samplePage: DaemonInboxObservationPage = {
   items: [sampleObservation],
+  snapshotId: 'a'.repeat(64),
   nextCursor: 'v1:next',
   summary: {
     totalCount: 2,
@@ -148,6 +149,7 @@ describe('DaemonClient inboxLearning.listInboxObservations', () => {
   });
 
   it.each<[string, unknown, DaemonInboxObservationsQuery?]>([
+    ['invalid snapshot id', { ...samplePage, snapshotId: 'invalid' }],
     [
       'extra forbidden field on observation',
       {
