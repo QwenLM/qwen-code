@@ -429,11 +429,11 @@ describe('getFileReadDefaultPermission', () => {
     it('does not read manifests for a candidate outside every skill root', () => {
       const { link } = makeSymlinkedSkill('unread-manifest-skill');
       const config = makeConfig({ validatedSkillRoots: [link] });
-      const readSpy = vi.spyOn(fs, 'readFileSync');
+      const openSpy = vi.spyOn(fs, 'openSync');
       expect(getFileReadDefaultPermission(config, layout.secretFile)).toBe(
         'ask',
       );
-      const manifestReads = readSpy.mock.calls.filter(([file]) =>
+      const manifestReads = openSpy.mock.calls.filter(([file]) =>
         String(file).endsWith('SKILL.md'),
       );
       expect(manifestReads).toEqual([]);
@@ -445,6 +445,24 @@ describe('getFileReadDefaultPermission', () => {
       const elsewhere = path.join(layout.base, 'elsewhere-SKILL.md');
       fs.renameSync(manifest, elsewhere);
       fs.symlinkSync(elsewhere, manifest);
+      const config = makeConfig({ validatedSkillRoots: [link] });
+      expect(
+        getFileReadDefaultPermission(
+          config,
+          path.join(link, 'references', 'guide.md'),
+        ),
+      ).toBe('ask');
+    });
+
+    it('asks when the manifest exceeds the size bound', () => {
+      const { realSkill, link } = makeSymlinkedSkill('oversized-manifest');
+      // Valid frontmatter, padded past the 4 MiB ceiling the curator
+      // applies to a managed SKILL.md: the re-check must refuse it
+      // instead of reading and parsing an unbounded manifest.
+      fs.appendFileSync(
+        path.join(realSkill, 'SKILL.md'),
+        'x'.repeat(4 * 1024 * 1024),
+      );
       const config = makeConfig({ validatedSkillRoots: [link] });
       expect(
         getFileReadDefaultPermission(

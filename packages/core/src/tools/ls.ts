@@ -139,19 +139,27 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
     const userSkillsDirs = this.config.storage.getUserSkillsDirs();
     const userExtensionsDir = Storage.getUserExtensionsDir();
 
+    // Canonicalize the candidate and the skill/extension roots before
+    // comparing, mirroring read_file: a lexical match would allow any
+    // path merely spelled under the skills dir, including a nested
+    // symlink escaping a skill to somewhere outside it. The memory root
+    // stays lexical, as in read_file, so a planted link cannot relocate
+    // it.
+    const canonicalDirPath = realpathNearestExisting(dirPath);
     if (
-      workspaceContext.isPathWithinWorkspace(dirPath) ||
-      isSubpaths(userSkillsDirs, dirPath) ||
-      isSubpath(userExtensionsDir, dirPath) ||
+      workspaceContext.isPathWithinWorkspace(canonicalDirPath) ||
+      isSubpaths(
+        userSkillsDirs.map(realpathNearestExisting),
+        canonicalDirPath,
+      ) ||
+      isSubpath(realpathNearestExisting(userExtensionsDir), canonicalDirPath) ||
       isSubpath(getMemoryBaseDir(), dirPath)
     ) {
       return 'allow';
     }
     // Mirror read_file: a discovery-validated symlinked user skill may be
-    // listed at its canonical target, not only through the link. The
-    // candidate is canonicalized so a nested symlink escaping the skill
-    // stays gated. Consulted last, as validation re-parses manifests.
-    const canonicalDirPath = realpathNearestExisting(dirPath);
+    // listed at its canonical target, not only through the link.
+    // Consulted last, as validation re-parses manifests.
     if (
       isSubpaths(
         getValidatedUserSkillRoots(this.config, canonicalDirPath),

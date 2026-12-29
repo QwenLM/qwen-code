@@ -146,6 +146,31 @@ describe('LSTool', () => {
             path: path.join(realSkill, 'references'),
           });
           expect(await invocation.getDefaultPermission()).toBe('allow');
+          // Listing through the link resolves inside the skill: allow.
+          expect(
+            await tool
+              .build({ path: path.join(link, 'references') })
+              .getDefaultPermission(),
+          ).toBe('allow');
+          // A nested symlink escaping the skill stays gated under both
+          // spellings, mirroring read_file.
+          const secretDir = path.join(outside, 'secret-dir');
+          await fs.mkdir(secretDir, { recursive: true });
+          await fs.symlink(
+            secretDir,
+            path.join(realSkill, 'references', 'escape'),
+            'dir',
+          );
+          expect(
+            await tool
+              .build({ path: path.join(realSkill, 'references', 'escape') })
+              .getDefaultPermission(),
+          ).toBe('ask');
+          expect(
+            await tool
+              .build({ path: path.join(link, 'references', 'escape') })
+              .getDefaultPermission(),
+          ).toBe('ask');
         } finally {
           await fs.rm(outside, { recursive: true, force: true });
         }

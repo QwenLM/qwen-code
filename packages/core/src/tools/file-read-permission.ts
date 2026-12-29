@@ -15,6 +15,50 @@ import { SKILL_FILE_NAME } from '../skills/skill-paths.js';
 import type { SkillConfig } from '../skills/types.js';
 import { isSubpaths, realpathNearestExisting } from '../utils/paths.js';
 
+// Same ceiling the skill curator applies to a managed SKILL.md
+// (MAX_MANIFEST_BYTES in skills/skill-curator.ts): a real manifest is a
+// small frontmatter plus body, so anything larger is not one.
+const MAX_SKILL_MANIFEST_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Synchronous sibling of the curator's readRegularFileNoFollow: O_NOFOLLOW
+ * refuses a symlink atomically at open, closing the lstat-to-read race, and
+ * the size bound is taken from an fstat on the descriptor actually read.
+ * O_NONBLOCK keeps a FIFO from hanging the open; the fstat then rejects it
+ * as non-regular. Both flags are absent on Windows, where they reduce to
+ * plain O_RDONLY and the caller's lstat check is the symlink guard.
+ * Resolved lazily so node:fs constants are not touched at import time.
+ */
+function readSkillManifest(manifest: string): string {
+  const flags =
+    (fs.constants.O_RDONLY ?? 0) |
+    (fs.constants.O_NOFOLLOW ?? 0) |
+    (fs.constants.O_NONBLOCK ?? 0);
+  const fd = fs.openSync(manifest, flags);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_SKILL_MANIFEST_BYTES) {
+      throw new Error(`Refusing unsafe skill manifest ${manifest}.`);
+    }
+    const buffer = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const read = fs.readSync(fd, buffer, offset, stat.size - offset, null);
+      if (read === 0) break;
+      offset += read;
+    }
+    // The file may have grown past the bound after the fstat; one extra
+    // byte proves it, and a manifest that changed under us is not trusted.
+    const extra = Buffer.alloc(1);
+    if (fs.readSync(fd, extra, 0, 1, null) !== 0) {
+      throw new Error(`Skill manifest grew while reading ${manifest}.`);
+    }
+    return buffer.toString('utf8', 0, offset);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /**
  * Canonical roots of user skills that skill discovery has already validated
  * (a loaded SKILL.md with the required frontmatter). A user skill is commonly
@@ -76,10 +120,7 @@ export function getValidatedUserSkillRoots(
       const manifest = path.join(canonical, SKILL_FILE_NAME);
       const manifestStat = fs.lstatSync(manifest);
       if (!manifestStat.isFile() || manifestStat.isSymbolicLink()) continue;
-      const parsed = parseSkillContent(
-        fs.readFileSync(manifest, 'utf8'),
-        manifest,
-      );
+      const parsed = parseSkillContent(readSkillManifest(manifest), manifest);
       if (parsed.name !== skill.name) continue;
     } catch {
       continue;
