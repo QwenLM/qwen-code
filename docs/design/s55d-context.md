@@ -19,7 +19,7 @@ One fresh process and one session per cell, one run each. Four equal ASCII block
 | History 32          |      43508 |   43623 |    42.601 |  167956 |
 | History 128         |     141812 |  141927 |   138.601 |  512020 |
 
-17 completed turns matched 17 chat POSTs. Counting complete original blocks in received user messages gave `1000 → 1100 → 1110 → 1111 → 1111` at every history size. The 128 KiB final request contained four 32795 B user contents (32768 B original each), four 2 B replies, 862 B current user content and 9381 B system content. No observable loss or summary substitution of the payload and no additional model calls. This cannot exclude internal transformations or establish real model compression thresholds.
+17 completed turns matched 17 chat POSTs. Counting complete occurrences of each original block in received user messages gave `[1,0,0,0] → [1,1,0,0] → [1,1,1,0] → [1,1,1,1] → [1,1,1,1]` at every history size, where the four elements correspond to the four blocks in order. The 128 KiB final request contained four 32795 B user contents (32768 B original each), four 2 B replies, 862 B current user content and 9381 B system content. No observable loss or summary substitution of the payload and no additional model calls. This cannot exclude internal transformations or establish real model compression thresholds.
 
 ## Why the single input was rejected
 
@@ -38,8 +38,8 @@ RSS/PSS in MiB. Independent medians from Linux `smaps_rollup`, 5 readings per wi
 | History 32  | 263.44/191.95 | 265.92/194.13 | 287.35/211.46 | 287.67/211.76 | 208.39/132.49 |
 | History 128 | 263.63/192.06 | 266.02/194.15 | 290.95/215.09 | 291.06/215.25 | 209.21/133.36 |
 
-From 8 to 128 KiB of history the final body grew by 120 KiB, but in-flight PSS differed by only +0.41 MiB with a lower middle cell. Idle variation exceeded that difference. First and fifth turns differ in warm-up. These observations cannot establish memory per KiB, peaks, leaks, steady state or capacity.
+From 8 to 128 KiB of history the final body grew by 120 KiB, but in-flight PSS differed by only +0.41 MiB with a lower middle cell. Idle variation exceeded that difference. The single-turn and five-turn cases differ in warm-up. These observations cannot establish memory per KiB, peaks, leaks, steady state or capacity.
 
 ## Method and verification
 
-Derived from S5.5, retaining real session routes, model turns and adapter. Only the HTTP Store factory was replaced (temporary JSONL, resource store and synthetic lease). Each case used full Bubblewrap isolation, a cleared environment, temporary HOME, synthetic identity and loopback only. All six cases ran serially on the same build. Memory includes the Harness, driver, client and local Store in one process, excluding the separate synthetic model process. It does not represent a full daemon, Java control plane or inference service. All sessions drained and all model processes exited normally.
+Derived from [S5.5](../benchmarks/managed-s55.md), retaining real session routes, model turns and adapter. Only the HTTP Store factory was replaced (temporary JSONL, resource store and synthetic lease). Each case used full Bubblewrap isolation, a cleared environment, temporary HOME, synthetic identity and loopback only. All six cases ran serially on the same build. Memory includes the Harness, driver, client and local Store in one process, excluding the separate synthetic model process. It does not represent a full daemon, Java control plane or inference service. All sessions drained and all model processes exited normally.
