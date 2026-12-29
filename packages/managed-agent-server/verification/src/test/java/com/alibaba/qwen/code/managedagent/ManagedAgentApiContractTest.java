@@ -213,6 +213,8 @@ class ManagedAgentApiContractTest {
                     entry(ApiModels.ArtifactResponse.class, List.of("ArtifactResponse")),
                     entry(ApiModels.ToolResultResponse.class, List.of("ToolResultResponse")),
                     entry(ApiModels.WebShellToolDetails.class, List.of("WebShellToolDetails")),
+                    entry(ApiModels.WebShellToolDetailsBatchEntry.class, List.of("WebShellToolDetailsBatchEntry")),
+                    entry(ApiModels.WebShellToolDetailsBatchResponse.class, List.of("WebShellToolDetailsBatchResponse")),
                     entry(ApiModels.WebShellShellResult.class, List.of("WebShellShellResult")),
                     entry(ApiModels.WebShellArtifactQueryRequest.class, List.of("WebShellArtifactQueryRequest")),
                     entry(ApiModels.WebShellWorkspaceArtifactQueryRequest.class, List.of("WebShellWorkspaceArtifactQueryRequest")),
@@ -232,6 +234,7 @@ class ManagedAgentApiContractTest {
                     entry(com.alibaba.qwen.code.managedagent.model.DeliverableApiModels.WebShellDeliverableDeleteRequest.class,
                             List.of("WebShellDeliverableDeleteRequest")),
                     entry(ApiModels.WebShellToolResultRequest.class, List.of("WebShellToolResultRequest")),
+                    entry(ApiModels.WebShellToolDetailsBatchRequest.class, List.of("WebShellToolDetailsBatchRequest")),
                     entry(SshWorkspaceController.DirectoryRequest.class, List.of("WebShellWorkspaceDirectoryRequest")),
                     entry(WorkspaceDiscoveryController.DirectoryRequest.class, List.of("WebShellWorkspaceDirectoryQueryRequest")),
                     entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.QueryRequest.class,
@@ -1081,6 +1084,9 @@ class ManagedAgentApiContractTest {
         exchange(drift, "getWebShellToolDetails", 401,
                 post("/api/agent/web-shell/v1/tool-details/get").header(TENANT, tenant),
                 "{\"sessionId\":\"%s\",\"itemId\":\"item_missing\"}".formatted(sessionId));
+        exchange(drift, "batchGetWebShellToolDetails", 401,
+                post("/api/agent/web-shell/v1/tool-details/batch-get").header(TENANT, tenant),
+                "{\"sessionId\":\"%s\",\"itemIds\":[\"item_missing\"]}".formatted(sessionId));
         exchange(drift, "getWebShellToolResult", 401,
                 post("/api/agent/web-shell/v1/tool-results/get").header(TENANT, tenant),
                 "{\"sessionId\":\"%s\",\"itemId\":\"item_missing\"}".formatted(sessionId));
@@ -3867,10 +3873,45 @@ class ManagedAgentApiContractTest {
     }
 
     @Test
+    void openApiDocumentFitsGitHubInlineContentLimit() throws Exception {
+        try (InputStream input = OpenApiContract.class.getResourceAsStream("/" + OpenApiContract.RESOURCE)) {
+            assertThat(input).isNotNull();
+            assertThat(input.readNBytes(1_048_577)).hasSizeLessThan(1_048_576);
+        }
+    }
+
+    @Test
+    void gitDiscoveryRequiresTheFullSessionWorktreeForInspection() throws Exception {
+        String pointer = CONTRACT.responsePointer(CONTRACT.operation("webShellWorkspaceGitRead"), 200)
+                + "/content/application~1json/schema";
+        var response = objectMapper.createObjectNode().put("operation", "capabilities");
+        var data = response.putObject("data").put("v", 1).put("workspaceId", "ws").put("cwdRelative", ".")
+                .put("gitRead", true).put("gitInspect", false);
+        assertThat(CONTRACT.validate(pointer, response)).isEmpty();
+        data.put("gitInspect", true);
+        assertThat(CONTRACT.validate(pointer, response)).isNotEmpty();
+        data.put("sessionId", "s").put("worktreeId", "wt").put("worktreeRevision", 2);
+        assertThat(CONTRACT.validate(pointer, response)).isEmpty();
+        data.put("worktreeRevision", 0);
+        assertThat(CONTRACT.validate(pointer, response)).isNotEmpty();
+        data.put("worktreeRevision", 2);
+        for (String key : List.of("sessionId", "worktreeId", "worktreeRevision", "gitRead", "gitInspect")) {
+            var incomplete = response.deepCopy();
+            ((ObjectNode) incomplete.get("data")).remove(key);
+            assertThat(CONTRACT.validate(pointer, incomplete)).as(key).isNotEmpty();
+        }
+        data.put("gitInspect", false).remove("worktreeRevision");
+        assertThat(CONTRACT.validate(pointer, response)).isNotEmpty();
+        response.putObject("data").put("v", 1).put("workspaceId", "ws").put("cwdRelative", ".")
+                .put("gitRead", true).put("gitInspect", false).put("worktreeId", "wt");
+        assertThat(CONTRACT.validate(pointer, response)).isNotEmpty();
+    }
+
+    @Test
     void gitReadsRequireExactlyOneLocatorAndOnlyOperationFields() throws Exception {
         String pointer = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitRead"));
         for (var locator : List.of(Map.of("sessionId", "s"), Map.of("workspaceId", "ws", "cwdRelative", "."))) {
-            for (String op : List.of("status", "diff", "diffFile", "log")) {
+            for (String op : List.of("status", "diff", "diffFile", "log", "capabilities")) {
                 ObjectNode request = objectMapper.valueToTree(locator);
                 request.put("operation", op);
                 if ("diffFile".equals(op)) {

@@ -64,6 +64,10 @@ const legacyCli: ChildUnderTest = {
       name: 'read_file',
       input: { file_path: input.path },
     }),
+    createFile: (input) => ({
+      name: 'write_file',
+      input: { file_path: input.path, content: input.content },
+    }),
     runInBackground: ({ command }) => ({
       name: 'run_shell_command',
       input: { command, is_background: true },
@@ -72,6 +76,7 @@ const legacyCli: ChildUnderTest = {
       name: 'video_gen',
       input: { operation: 'text', prompt },
     }),
+    giveTitle: (input) => ({ name: 'respond_in_schema', input }),
   },
   unsupported: {},
 };

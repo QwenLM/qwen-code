@@ -62,6 +62,11 @@ import type {
   ManagedSessionKey,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { assertManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import { LoopType } from '@qwen-code/qwen-code-core/telemetry/types.js';
+import {
+  hostedLoopStopMessage,
+  type HostedLoopStop,
+} from './hosted-turn-tool-call-cap.js';
 
 // H5b/H5c of #12827: the hosted funnel of a Session's channel routes and
 // deliveries. The control plane's adapter surface drives it through one
@@ -444,8 +449,7 @@ export class HostedChannelSession {
   /**
    * `planChannelDelivery` for the reply of one settled channel turn: one
    * delivery per input, derived from the turn's own settled result, so a
-   * crash between settle and plan re-plans the same chain on open. A turn
-   * that settled without a completed answer plans nothing.
+   * crash between settle and plan re-plans the same chain on open.
    */
   planReply(turnId: string): Promise<ChannelDelivery | undefined> {
     return this.serial(() => this.planReplyUnserialized(turnId));
@@ -457,8 +461,6 @@ export class HostedChannelSession {
     const deliveryId = channelDeliveryId(turnId);
     const existing = this.delivery(deliveryId);
     if (existing !== undefined) return existing;
-    const envelope = await this.envelopeOf(turnId);
-    if (envelope === undefined) return undefined;
     // The settle gate reads the journal, not the record projection: the
     // production sink commits turn results as `turn.settled` events and
     // never projects them, so only the journal knows the turn ended.
@@ -468,7 +470,13 @@ export class HostedChannelSession {
         (event) =>
           event.kind === 'turn.settled' && event.payload['turnId'] === turnId,
       );
-    if (settled?.payload['outcome'] !== 'completed') return undefined;
+    if (settled === undefined) return undefined;
+    const outcome = settled.payload['outcome'];
+    const loopFailure =
+      outcome === 'error' && settled.payload['stopReason'] === 'loop_detected';
+    if (outcome !== 'completed' && !loopFailure) return undefined;
+    const envelope = await this.envelopeOf(turnId);
+    if (envelope === undefined) return undefined;
     // The envelope pin must still hold before any byte is published: a
     // plan whose route re-keyed since its input was admitted would be
     // refused at commitDelivery, and every refused attempt would orphan a
@@ -476,7 +484,20 @@ export class HostedChannelSession {
     const route = this.route(envelope.routeId);
     if (route === undefined || route.routeRevision !== envelope.routeRevision)
       return undefined;
-    const text = (await this.store.sink.project())
+    let stopNotice: string | undefined;
+    if (loopFailure) {
+      const ref = assertManagedSessionDurableRef(
+        settled.payload['resultRef'],
+        'channel turn result',
+      );
+      const record = JSON.parse(
+        (await this.store.resources.read(ref)).toString('utf8'),
+      ) as { systemPayload?: { loopStop?: HostedLoopStop } };
+      const stop = record.systemPayload?.loopStop;
+      if (stop?.loopType !== LoopType.TURN_TOOL_CALL_CAP) return undefined;
+      stopNotice = hostedLoopStopMessage(stop);
+    }
+    const assistantText = (await this.store.sink.project())
       .filter(
         (entry) =>
           entry.type === 'assistant' && entry.daemonPromptId === turnId,
@@ -488,6 +509,8 @@ export class HostedChannelSession {
       )
       .join('')
       .trim();
+    // Keep the stop reason visible even if the draft exceeds the reply limit.
+    const text = [stopNotice, assistantText].filter(Boolean).join('\n\n');
     if (text.length === 0) return undefined;
     // The representative reply is envelope-fitted while the segments carry
     // the full answer. The reply resource must satisfy the inline bound

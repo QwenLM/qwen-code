@@ -3,12 +3,17 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 final class WorkspaceGitProtocol {
+    private static final Pattern DRIVE_PREFIX = Pattern.compile("(?s)^[a-zA-Z]:.*");
+    private static final Set<String> EXCLUDED_SEGMENTS = Set.of("", ".", "..", ".git", ".qwen-child-workspaces");
+
     private WorkspaceGitProtocol() {
     }
 
@@ -17,7 +22,7 @@ final class WorkspaceGitProtocol {
             throw invalid();
         }
         return switch (operation) {
-            case "status", "diff" -> {
+            case "status", "diff", "capabilities" -> {
                 if (query.size() != 1) {
                     throw invalid();
                 }
@@ -44,16 +49,37 @@ final class WorkspaceGitProtocol {
 
     static boolean path(Object value) {
         if (!(value instanceof String file) || file.length() > 1024 || file.indexOf('\\') >= 0
-                || file.matches("(?s)^[a-zA-Z]:.*")
+                || DRIVE_PREFIX.matcher(file).matches()
                 || file.codePoints().anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.SURROGATE)) {
             return false;
         }
         for (String part : file.toLowerCase(Locale.ROOT).split("/", -1)) {
-            if (Set.of("", ".", "..", ".git", ".qwen-child-workspaces").contains(part) || part.startsWith(".qwen-managed-")) {
+            if (EXCLUDED_SEGMENTS.contains(part) || part.startsWith(".qwen-managed-")) {
                 return false;
             }
         }
         return true;
+    }
+
+    static Map<String, Object> capabilities(WorkspaceFileStore.Locator locator, WorkspaceFileStore.Scope scope,
+            Map<String, Object> result, boolean inspect) {
+        if (!Map.of("workspaceGit", 1).equals(result)) {
+            throw unsupported();
+        }
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("v", 1);
+        data.put("gitRead", true);
+        data.put("gitInspect", inspect);
+        data.put("workspaceId", scope.binding().getWorkspaceId());
+        data.put("cwdRelative", scope.binding().getCwdRelative());
+        if (locator.sessionId() != null) {
+            data.put("sessionId", locator.sessionId());
+        }
+        if (scope.sessionFileScope() != null) {
+            data.put("worktreeId", scope.sessionFileScope().get("worktreeId"));
+            data.put("worktreeRevision", scope.sessionFileScope().get("worktreeRevision"));
+        }
+        return Map.of("operation", "capabilities", "data", data);
     }
 
     static Map<String, Object> result(Map<String, Object> git, Map<String, Object> result) {

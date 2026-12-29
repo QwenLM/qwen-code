@@ -151,6 +151,7 @@ export interface DiagnoseManagedLocalStartupFailureOptions {
   dataDirectory: string;
   logPath: string;
   logStartOffset?: number;
+  runtimeFingerprint?: string;
   backupPath?: string;
   originalError?: string;
   databaseEngine?: 'h2' | 'mysql';
@@ -1337,6 +1338,43 @@ export function checkManagedLocalMySqlRestartCompatibility(
   );
 }
 
+const STARTUP_BLOCKER = 'startup-blocker.json';
+
+async function checkSchemaBlocker(
+  directory: string,
+  target: string,
+  fingerprint: string,
+) {
+  const file = path.join(directory, STARTUP_BLOCKER);
+  const opened = await openNoFollowRegularFileForRead(file);
+  if (!opened.ok) return;
+  try {
+    if (opened.stat.size > MAX_CONTROL_FILE_BYTES) return;
+    const bytes = Buffer.alloc(MAX_CONTROL_FILE_BYTES);
+    const size = await readRangeAsync(opened.handle, bytes, bytes.length, 0);
+    const record: unknown = JSON.parse(bytes.toString('utf8', 0, size));
+    if (
+      !isObjectRecord(record) ||
+      record['databaseTarget'] !== target ||
+      record['runtimeFingerprint'] !== fingerprint
+    )
+      return;
+    const reason = record['reason'];
+    if (
+      reason === 'schema-version-newer' ||
+      reason === 'flyway-checksum-mismatch'
+    ) {
+      throw new Error(
+        `Managed MySQL startup blocked [${reason}]. Use a compatible runtime or remove ${file} after resolving the schema incompatibility to retry.`,
+      );
+    }
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  } finally {
+    await opened.handle.close();
+  }
+}
+
 export async function prepareManagedLocalStorageForStartup(
   dataDirectory: string,
   options: ManagedLocalStartupPrepareOptions,
@@ -1365,6 +1403,13 @@ export async function prepareManagedLocalStorageForStartup(
       corrupt,
       options.databaseTarget,
     );
+    if (options.runtimeFingerprint) {
+      await checkSchemaBlocker(
+        canonical,
+        options.databaseTarget,
+        options.runtimeFingerprint,
+      );
+    }
     await persistManagedLocalMySqlBinding(
       canonical,
       meta,
@@ -1557,6 +1602,11 @@ export async function recordManagedLocalStorageReady(
       : {}),
   };
   await writeJsonAtomically(path.join(canonical, STORAGE_META_FILE), updated);
+  if (resolvedDatabaseEngine === 'mysql') {
+    await rm(path.join(canonical, STARTUP_BLOCKER), { force: true }).catch(
+      () => {},
+    );
+  }
   return updated;
 }
 
@@ -1781,6 +1831,29 @@ export async function diagnoseManagedLocalStartupFailure(
   }
   if (!matched) {
     return undefined;
+  }
+  const blocked =
+    /^QWEN_SCHEMA_BLOCKED:(newer|checksum):([\d.]+):([\d.]+)$/mu.exec(logSlice);
+  if (
+    databaseEngine === 'mysql' &&
+    options.databaseTarget &&
+    options.runtimeFingerprint &&
+    blocked &&
+    matched.pattern.kind ===
+      (blocked[1] === 'newer'
+        ? 'schema-version-newer'
+        : 'flyway-checksum-mismatch')
+  ) {
+    await writeJsonAtomically(
+      path.join(options.dataDirectory, STARTUP_BLOCKER),
+      {
+        reason: matched.pattern.kind,
+        databaseTarget: options.databaseTarget,
+        runtimeFingerprint: options.runtimeFingerprint,
+        databaseVersion: blocked[2],
+        runtimeVersion: blocked[3],
+      },
+    ).catch(() => {});
   }
   const title =
     databaseEngine === 'mysql' && matched.pattern.mysqlTitle

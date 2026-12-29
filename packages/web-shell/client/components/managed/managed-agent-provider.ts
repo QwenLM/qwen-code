@@ -20,7 +20,7 @@ import type {
   DaemonSessionPrInfo,
 } from '@qwen-code/sdk/daemon';
 import type { components } from './generated/managed-agent-api';
-import type { WorkspaceGitReadClient } from './managed-workspace-git';
+import type { GitScope, WorkspaceGitReadClient } from './managed-workspace-git';
 import type {
   DirectoryListResult,
   PersonalWorkspaceRecord,
@@ -310,6 +310,13 @@ export type ManagedReasoningEffort =
   | 'xhigh'
   | 'max';
 
+export interface ManagedModelOption {
+  modelId: string;
+  label: string;
+  contextWindowSize?: number;
+  reasoningEfforts?: ManagedReasoningEffort[];
+}
+
 export interface ManagedSessionOptions {
   approvalMode: ManagedApprovalMode;
   availableApprovalModes: ManagedApprovalMode[];
@@ -318,6 +325,7 @@ export interface ManagedSessionOptions {
   skillsSupported?: boolean;
   modelSelectionSupported?: boolean;
   reasoningEffortSupported?: boolean;
+  models?: ManagedModelOption[];
 }
 
 export interface ManagedSessionApproval extends ManagedSessionOptions {
@@ -352,11 +360,7 @@ export interface ManagedModelSelection {
 }
 
 export interface ManagedSessionModels {
-  models: {
-    modelId: string;
-    label: string;
-    reasoningEfforts?: ManagedReasoningEffort[];
-  }[];
+  models: ManagedModelOption[];
   modelSelection: ManagedModelSelection;
   supported: boolean;
   reasoningEffortSupported?: boolean;
@@ -379,7 +383,7 @@ export type ManagedExportPage = components['schemas']['WebShellExportPage'];
 export type ManagedExportItem = components['schemas']['WebShellItem'];
 
 export type ManagedSessionWorktree =
-  components['schemas']['WebShellSessionWorktree'];
+  components['schemas']['WebShellSessionWorktree'] & { gitInspect?: boolean };
 export type ManagedSessionWorktreeOptions =
   components['schemas']['WebShellSessionWorktreeOptions'];
 
@@ -519,6 +523,7 @@ export interface ManagedAgentOperationAdmission {
 export interface ManagedAgentOperationSettlement
   extends ManagedAgentOperationAdmission {
   readonly status: components['schemas']['WebShellOperation']['status'];
+  readonly failureCode?: string | null;
 }
 
 export interface ManagedAgentOperationObserver {
@@ -851,6 +856,16 @@ export interface ManagedAgentProvider {
       response: ManagedAgentActionResponse,
       options: ManagedAgentCommandOptions & ManagedAgentOperationObserver,
     ): Promise<void>;
+    /** Stable reservation namespace; without an actor scope only the original instance can retry. */
+    readonly responseScope?: {
+      readonly key: string;
+      readonly identity: string | symbol;
+    };
+    confirmResponse?(
+      sessionId: string,
+      operationId: string,
+      options: ManagedAgentRequestOptions & ManagedAgentOperationObserver,
+    ): Promise<void>;
   };
   readonly toolResults?: ManagedToolResultReader;
   /** Session-scoped deliverable artifacts (distinct from raw stdout/stderr toolResults). */
@@ -869,6 +884,12 @@ export interface ManagedAgentProvider {
       itemId: string,
       options: ManagedAgentRequestOptions,
     ): Promise<components['schemas']['WebShellToolDetails']>;
+    getBatch?(
+      sessionId: string,
+      itemIds: readonly string[],
+      options: ManagedAgentRequestOptions,
+    ): Promise<components['schemas']['WebShellToolDetailsBatchResponse']>;
+    readonly maxBatchItems?: number;
   };
   readonly tasks?: {
     list(
@@ -1096,6 +1117,15 @@ export interface ManagedAgentProvider {
     ): Promise<ManagedSessionWorktree>;
   };
   readonly workspaceGit?: WorkspaceGitReadClient;
+  readonly gitDiscovery?: Pick<
+    WorkspaceGitReadClient,
+    'readWorkspaceGit' | 'inspectWorkspaceGit'
+  > & {
+    capabilities(
+      scope: GitScope,
+      signal: AbortSignal,
+    ): Promise<{ gitInspect: boolean }>;
+  };
   readonly githubPrs?: {
     readonly preview?: {
       list(

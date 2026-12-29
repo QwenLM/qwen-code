@@ -260,6 +260,37 @@ describe('ExitPlanModeTool', () => {
     },
   );
 
+  it('applies a valid requestedPlanExecutionMode override on current-session approval', async () => {
+    config.getPlanExecutionMode = vi.fn(() => ApprovalMode.AUTO_EDIT);
+    const invocation = tool.build({ plan: 'DAC plan' });
+    const confirmation = await invocation.getConfirmationDetails(newSignal());
+    await confirmation.onConfirm(ToolConfirmationOutcome.RestorePrevious, {
+      expectedPlanExecutionMode: ApprovalMode.AUTO_EDIT,
+      requestedPlanExecutionMode: ApprovalMode.YOLO,
+    });
+    const result = await invocation.execute(newSignal());
+    expect(result.error).toBeUndefined();
+    expect(approvalMode).toBe(ApprovalMode.YOLO);
+    expect(config.setApprovalMode).toHaveBeenCalledWith(ApprovalMode.YOLO, {
+      fromApprovedPlanExit: true,
+    });
+  });
+
+  it('rejects an invalid or plan requestedPlanExecutionMode override', async () => {
+    config.getPlanExecutionMode = vi.fn(() => ApprovalMode.AUTO_EDIT);
+    const invocation = tool.build({ plan: 'DAC plan' });
+    const confirmation = await invocation.getConfirmationDetails(newSignal());
+    await expect(
+      confirmation.onConfirm(ToolConfirmationOutcome.RestorePrevious, {
+        expectedPlanExecutionMode: ApprovalMode.AUTO_EDIT,
+        requestedPlanExecutionMode: ApprovalMode.PLAN,
+      }),
+    ).rejects.toThrow('Execution permission changed');
+    const rejected = await invocation.execute(newSignal());
+    expect(rejected.llmContent).toContain('Plan execution was not approved');
+    expect(approvalMode).toBe(ApprovalMode.PLAN);
+  });
+
   it('hands off only the frozen plan exactly once and ends the planner turn', async () => {
     const spawn = vi.fn(async () => ({ sessionId: 'child' }));
     config.getPlanExecutionMode = () => ApprovalMode.AUTO_EDIT;

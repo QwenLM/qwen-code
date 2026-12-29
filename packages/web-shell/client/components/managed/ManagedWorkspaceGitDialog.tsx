@@ -20,14 +20,22 @@ import {
 import { sanitizeControlChars } from '../messages/toolFormatting';
 import { Button } from '../ui/button';
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog';
-import {
-  JavaManagedAgentHttpError,
-  type JavaManagedAgentClient,
-} from './java-managed-agent-client';
-import type { Locator, Query, Result } from './managed-workspace-git';
+import { SessionChanges } from './git/changes/SessionChanges';
+import type { ManagedSessionWorktree } from './managed-agent-provider';
+import type {
+  Locator,
+  Query,
+  Result,
+  WorkspaceGitReadClient,
+} from './managed-workspace-git';
+import { escapeLiteralPath } from './managed-workspace-git';
 
 interface Props {
-  client: Pick<JavaManagedAgentClient, 'readWorkspaceGit'>;
+  client: Pick<
+    WorkspaceGitReadClient,
+    'readWorkspaceGit' | 'inspectWorkspaceGit'
+  >;
+  inspectTree?: ManagedSessionWorktree;
   locator: Locator;
   modalRestoreFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
@@ -38,6 +46,7 @@ type ReadGit = (query: Query, signal: AbortSignal) => Promise<Result>;
 export function ManagedWorkspaceGitDialog({
   client,
   locator,
+  inspectTree,
   modalRestoreFocusRef,
   onClose,
 }: Props) {
@@ -106,6 +115,7 @@ export function ManagedWorkspaceGitDialog({
         {open && (
           <Repository
             key={JSON.stringify(target)}
+            inspectTree={inspectTree}
             client={client}
             locator={target}
           />
@@ -115,7 +125,7 @@ export function ManagedWorkspaceGitDialog({
   );
 }
 
-function Repository({ client, locator }: Omit<Props, 'onClose'>) {
+function Repository({ client, locator, inspectTree }: Omit<Props, 'onClose'>) {
   const { t } = useI18n();
   const [target] = useState(locator);
   const clientRef = useRef(client);
@@ -125,17 +135,77 @@ function Repository({ client, locator }: Omit<Props, 'onClose'>) {
       clientRef.current.readWorkspaceGit({ ...target, ...query }, signal),
     [target],
   );
-  const [history, setHistory] = useState(false);
+  const [panel, setPanel] = useState<'diff' | 'log' | 'changes'>('diff');
+  const inspect =
+    inspectTree &&
+    'sessionId' in target &&
+    inspectTree.sessionId === target.sessionId
+      ? client.inspectWorkspaceGit?.bind(client)
+      : undefined;
+  const activePanel = panel === 'changes' && !inspect ? 'diff' : panel;
+  const inspectAvailable = Boolean(inspect);
+  const diffTabRef = useRef<HTMLButtonElement>(null);
+  const lastDialogFocusRef = useRef<Element | null>(null);
+  const prevInspectAvailableRef = useRef(inspectAvailable);
+  useEffect(() => {
+    if (panel === 'changes' && !inspect) setPanel('diff');
+  }, [panel, inspect]);
   const [snapshot, setSnapshot] = useState<{
     read: ReadGit;
     status?: Extract<Result, { operation: 'status' }>['data'];
     notRepo?: boolean;
   }>();
+  const [statusRetry, setStatusRetry] = useState(0);
+  const [statusLoading, setStatusLoading] = useState(false);
+  const focusResultOnCommit = useRef(false);
+  const retryButtonRef = useRef<HTMLButtonElement>(null);
+  const statusResultRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const host =
+      statusResultRef.current?.closest('[role="dialog"]') ??
+      statusResultRef.current?.getRootNode();
+    if (!host) return;
+    const record = (event: Event) => {
+      if (event.target && (event.target as Node).nodeType === 1)
+        lastDialogFocusRef.current = event.target as Element;
+    };
+    host.addEventListener('focusin', record, true);
+    return () => host.removeEventListener('focusin', record, true);
+  }, [snapshot]);
+  useEffect(() => {
+    const dropped = prevInspectAvailableRef.current && !inspectAvailable;
+    prevInspectAvailableRef.current = inspectAvailable;
+    if (!dropped) return;
+    const last = lastDialogFocusRef.current;
+    if (!last || last.isConnected) return;
+    queueMicrotask(() => {
+      const button = diffTabRef.current;
+      if (last.isConnected || !button?.isConnected) return;
+      const dialog = button.closest('[role="dialog"]');
+      if (!dialog) return;
+      const root = dialog.getRootNode();
+      const active =
+        root instanceof Document || root instanceof ShadowRoot
+          ? root.activeElement
+          : null;
+      if (
+        active === dialog ||
+        (active !== null && dialog.contains(active)) ||
+        isFocusUnclaimed(root)
+      )
+        button.focus();
+    });
+  }, [inspectAvailable]);
   useEffect(() => {
     const controller = new AbortController();
+    setStatusLoading(true);
     read({ operation: 'status' }, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) return;
+        const retry = retryButtonRef.current;
+        focusResultOnCommit.current =
+          retry !== null && getShadowAwareActiveElement(retry) === retry;
+        setStatusLoading(false);
         if (result.operation !== 'status') {
           setSnapshot({ read });
         } else {
@@ -144,16 +214,27 @@ function Repository({ client, locator }: Omit<Props, 'onClose'>) {
       })
       .catch((error: unknown) => {
         if (!controller.signal.aborted) {
+          focusResultOnCommit.current = false;
+          setStatusLoading(false);
           setSnapshot({
             read,
             notRepo:
-              error instanceof JavaManagedAgentHttpError &&
-              error.code === 'workspace_git_not_repository',
+              typeof error === 'object' &&
+              error !== null &&
+              (error as { status?: unknown }).status === 409 &&
+              (error as { code?: unknown }).code ===
+                'workspace_git_not_repository',
           });
         }
       });
     return () => controller.abort();
-  }, [read]);
+  }, [read, statusRetry]);
+  useEffect(() => {
+    if (focusResultOnCommit.current) {
+      focusResultOnCommit.current = false;
+      statusResultRef.current?.focus();
+    }
+  }, [snapshot]);
   if (snapshot?.read !== read)
     return <p role="status">{t('gitDiff.loading')}</p>;
   const { status } = snapshot;
@@ -161,12 +242,30 @@ function Repository({ client, locator }: Omit<Props, 'onClose'>) {
     return snapshot?.notRepo ? (
       <p>{t('changeOverview.notGit')}</p>
     ) : (
-      <p role="alert">{t('gitDiff.unavailable')}</p>
+      <div className="space-y-2">
+        <p role="alert">{t('gitDiff.unavailable')}</p>
+        <Button
+          ref={retryButtonRef}
+          variant="outline"
+          className="aria-disabled:opacity-50"
+          aria-disabled={statusLoading || undefined}
+          onClick={() => {
+            if (statusLoading) return;
+            setStatusRetry((n) => n + 1);
+          }}
+        >
+          {t(statusLoading ? 'gitDiff.loading' : 'common.retry')}
+        </Button>
+      </div>
     );
   }
   const branch = sanitizeControlChars(status.branch);
   return (
-    <div className="min-h-0 space-y-3 overflow-y-auto [overflow-wrap:anywhere] tabular-nums">
+    <div
+      ref={statusResultRef}
+      tabIndex={-1}
+      className="min-h-0 space-y-3 overflow-y-auto [overflow-wrap:anywhere] tabular-nums"
+    >
       <div className="font-medium">
         {status.detached
           ? `${t('git.detached')}: ${branch}`
@@ -184,37 +283,47 @@ function Repository({ client, locator }: Omit<Props, 'onClose'>) {
       ) : (
         <>
           <div className="flex flex-wrap gap-1">
-            <Button
-              variant={history ? 'ghost' : 'secondary'}
-              aria-pressed={!history}
-              onClick={() => setHistory(false)}
-            >
-              {t('gitDiff.title')}
-            </Button>
-            <Button
-              variant={history ? 'secondary' : 'ghost'}
-              aria-pressed={history}
-              onClick={() => setHistory(true)}
-            >
-              {t('gitLog.title')}
-            </Button>
+            {(
+              [
+                ['diff', 'gitDiff.title'],
+                ['log', 'gitLog.title'],
+                ['changes', 'managed.gitChanges.title'],
+              ] as const
+            ).map(([name, label]) =>
+              name === 'changes' && !inspect ? null : (
+                <Button
+                  key={name}
+                  ref={name === 'diff' ? diffTabRef : undefined}
+                  variant={activePanel === name ? 'secondary' : 'ghost'}
+                  aria-pressed={activePanel === name}
+                  onClick={() => setPanel(name)}
+                >
+                  {t(label)}
+                </Button>
+              ),
+            )}
           </div>
-          <GitPanel key={String(history)} read={read} history={history} />
+          {activePanel === 'changes' && inspect && inspectTree ? (
+            <SessionChanges
+              key={JSON.stringify([
+                inspectTree.id,
+                inspectTree.revision,
+                inspectTree.baseCommit,
+              ])}
+              locator={inspectTree}
+              call={inspect}
+            />
+          ) : (
+            <GitPanel
+              key={activePanel}
+              read={read}
+              history={activePanel === 'log'}
+            />
+          )}
         </>
       )}
     </div>
   );
-}
-
-function escapeLiteralPath(path: string) {
-  return sanitizeControlChars(path.replaceAll('\\', '\\\\'))
-    .replace(
-      /(?! )[\p{Zs}\p{Zl}\p{Zp}\ufeff]/gu,
-      (ch) => `\\u${ch.codePointAt(0)!.toString(16).padStart(4, '0')}`,
-    )
-    .replaceAll('\t', '\\t')
-    .replaceAll('\n', '\\n')
-    .replace(/ {2,}|^ | $/g, (spaces) => '\\x20'.repeat(spaces.length));
 }
 
 type HistoryEntry = Extract<

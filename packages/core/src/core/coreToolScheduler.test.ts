@@ -38,6 +38,7 @@ import type {
 import type { PermissionDecision } from '../permissions/types.js';
 import { ToolCallEvent } from '../telemetry/types.js';
 import { QwenLogger } from '../telemetry/qwen-logger/qwen-logger.js';
+import { ConditionalRulesRegistry } from '../config/rulesDiscovery.js';
 import { DEFAULT_MAX_SUBAGENT_DEPTH } from '../config/config.js';
 import type { SubSessionSpawnRequest } from '../config/config.js';
 import {
@@ -478,6 +479,7 @@ vi.mock('../telemetry/session-tracing.js', () => ({
 }));
 
 vi.mock('fs/promises', () => ({
+  realpath: async (file: string) => file,
   writeFile: vi.fn(),
   mkdir: vi.fn(),
 }));
@@ -18042,6 +18044,33 @@ describe('CoreToolScheduler activation wiring', () => {
     expect(matchAndActivateByPaths).toHaveBeenCalled();
     expect(responseText()).not.toContain('now available via the Skill tool');
     expect(responseText()).not.toContain('tsx-helper');
+  });
+
+  it('releases only the rules claimed by a discarded tool result', async () => {
+    const rules = new ConditionalRulesRegistry(
+      [
+        { filePath: 'a.md', paths: ['**/*.ts'], content: 'Earlier' },
+        { filePath: 'b.md', paths: ['src/**'], content: 'Retry' },
+      ],
+      '/proj',
+    );
+    await rules.matchAndConsume('/proj/a.ts');
+    const abort = new AbortController();
+    const activate = vi.fn(() => abort.abort());
+    const { scheduler, onAllToolCallsComplete } = schedulerWithCallbacks(
+      makeSchedulerConfig(
+        makeToolRegistry(readFileTool()),
+        skillConfig(activate, () => [], {
+          getConditionalRulesRegistry: () => rules,
+        }),
+      ),
+    );
+    await scheduler.schedule([readRequest('/proj/src/b.ts')], abort.signal);
+    expect(firstBatch(onAllToolCallsComplete)[0].status).toBe('cancelled');
+    expect(activate).toHaveBeenCalledOnce();
+    const retry = await rules.matchAndConsume('/proj/src/b.ts');
+    expect(retry).toContain('Retry');
+    expect(retry).not.toContain('Earlier');
   });
 
   it('coalesces rules + activation reminders into a single <system-reminder> envelope', async () => {

@@ -9,16 +9,22 @@ import { EventEmitter } from 'node:events';
 import {
   MCP_OAUTH_CLEAR_PARTIAL_MESSAGE,
   type WorkspaceMcpOAuthOutcome,
-} from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+} from '@qwen-code/acp-protocol/child/families/mcp.js';
 import {
   MCPOAuthProvider,
   OAUTH_AUTH_URL_EVENT,
   OAUTH_DISPLAY_MESSAGE_EVENT,
 } from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
 import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js';
-import { normalizeMcpEndpointUrl } from '@qwen-code/qwen-code-core/mcp/oauth-utils.js';
+import {
+  credentialsBindToConfiguredUrl,
+  normalizeMcpEndpointUrl,
+} from '@qwen-code/qwen-code-core/mcp/oauth-utils.js';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core/config/config.js';
-import { oauthRecoveryKey } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
+import {
+  isMcpOAuthRequired,
+  oauthRecoveryKey,
+} from '@qwen-code/qwen-code-core/tools/mcp-client.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
 const MCP_OAUTH_START_TIMEOUT_MS = 30_000;
@@ -127,6 +133,24 @@ export function checkMcpOAuthChange(
     // The notification can arrive after another workspace saved or cleared this grant.
     return isCurrent() && matchesEndpoint === (operation === 'discover');
   };
+}
+
+export async function requiresMcpLogin(
+  serverName: string,
+  server: MCPServerConfig,
+): Promise<boolean> {
+  if (isMcpOAuthRequired(serverName, server)) return true;
+  if (server.oauth?.enabled !== true) return false;
+  try {
+    const credentials = await new MCPOAuthTokenStorage().getCredentials(
+      serverName,
+    );
+    return !credentials || !credentialsBindToConfiguredUrl(credentials, server);
+  } catch {
+    // A token-storage read failure is not proof that authentication is
+    // required; let reconnect surface the underlying connection error.
+    return false;
+  }
 }
 
 function hasGrant(state: AuthenticationPhase['state'] | undefined): boolean {

@@ -251,16 +251,6 @@ export type WorkspaceChangeParams = {
     }
 );
 
-/** Available only to the private daemon parent that started the attempt. */
-export interface WorkspaceMcpOAuthOutcome {
-  id: string;
-  state: 'pending' | 'succeeded' | 'failed';
-  endpointId?: string;
-}
-
-export const MCP_OAUTH_CLEAR_PARTIAL_MESSAGE =
-  'The saved login was cleared. Other sessions may still be connected. Restart the affected sessions to disconnect them.';
-
 /** Any other answer is not an acknowledgement. */
 export interface WorkspaceChangeResult {
   v: 1;

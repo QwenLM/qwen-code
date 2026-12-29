@@ -22,9 +22,13 @@ export type OptionalCapability =
 /** What a case needs the model to do. Each child has tools of its own for it. */
 export interface Actions {
   readFile: { path: string };
+  /** The file does not exist yet. */
+  createFile: { path: string; content: string };
   /** Starts the shell command and ends the tool call while it still runs. */
   runInBackground: { command: string };
   generateVideo: { prompt: string };
+  /** Answers a request for a title, in a child that has a tool for that. */
+  giveTitle: { title: string };
 }
 
 export interface ToolCall {

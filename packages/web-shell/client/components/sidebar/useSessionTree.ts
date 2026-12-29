@@ -22,7 +22,7 @@ import {
   type SessionTreeRenderOptions,
   type SessionTreeRow,
 } from './sessionTree';
-import { deriveSessionStacks } from './session-stack';
+import { deriveSessionStacks, type SessionStackInfo } from './session-stack';
 
 function getActiveElements(element: HTMLElement): Element[] {
   const activeElements: Element[] = [];
@@ -118,6 +118,7 @@ function isFocusedElement(element: HTMLElement): boolean {
 }
 
 export interface SessionTreeControllers {
+  stacks: ReadonlyMap<string, SessionStackInfo>;
   focusedChildSessionId: string | null;
   focusedDisclosureParentId: string | null;
   focusedSessionId: string | null;
@@ -533,6 +534,7 @@ export function useSessionTree(
       menuAnchorSessionId,
       focusDisclosure,
       blurDisclosure,
+      stacks,
       buildRows,
       renderOptions,
       toggleAll,
@@ -547,6 +549,7 @@ export function useSessionTree(
       focusedDisclosureParentId,
       menuAnchorSessionId,
       renderOptions,
+      stacks,
       toggleAll,
     ],
   );

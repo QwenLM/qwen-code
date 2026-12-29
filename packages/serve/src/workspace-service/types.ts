@@ -26,6 +26,7 @@ import type {
   ServeWorkspacePreflightStatus,
   DaemonStatusProvider,
 } from '@qwen-code/acp-bridge';
+import type { RestartMcpServerResult } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type { SkillToggleBlock } from '../support/config/skill-settings.js';
 import type { WorkspaceTrustStatus } from '@qwen-code/settings/config/trustedFolders.js';
 import type {
@@ -50,6 +51,7 @@ import type {
   WorkspaceSkillScope,
 } from '../workspace-skill-management.js';
 
+export type { RestartMcpServerResult } from '@qwen-code/acp-protocol/child/families/mcp.js';
 export type {
   WorkspaceSkillInstallOptions,
   WorkspaceSkillInstallRequest,
@@ -546,29 +548,6 @@ export function mapWorkspaceSkillToggleError(
   }
   return undefined;
 }
-
-/** Discriminated union for MCP server restart outcomes. */
-export type RestartMcpServerResult =
-  | { serverName: string; restarted: true; durationMs: number }
-  | {
-      serverName: string;
-      restarted: false;
-      skipped: true;
-      reason:
-        | 'in_flight'
-        | 'disabled'
-        | 'budget_would_exceed'
-        | 'authentication_required';
-    }
-  | {
-      serverName: string;
-      entries: Array<{
-        entryIndex: number;
-        restarted: boolean;
-        durationMs?: number;
-        reason?: string;
-      }>;
-    };
 
 // ---------------------------------------------------------------------------
 // DaemonWorkspaceServiceDeps

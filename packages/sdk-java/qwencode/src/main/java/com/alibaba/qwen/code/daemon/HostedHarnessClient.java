@@ -662,6 +662,11 @@ public final class HostedHarnessClient implements AutoCloseable {
                 && !capabilities().getFeatures().contains("reasoning-effort/1")) {
             throw new DaemonException("Hosted reasoning effort is unavailable");
         }
+        if (request.getModelSelection() != null
+                && requiresHostModelCatalog(request.getModelSelection())
+                && !capabilities().getFeatures().contains("host-model-catalog/1")) {
+            throw new DaemonException("Hosted host model catalog is unavailable");
+        }
         if (request.getApprovalSelection() != null
                 && !capabilities().getFeatures().contains("approval-selection/1")) {
             throw new DaemonException("Hosted approval selection is unavailable");
@@ -1246,10 +1251,16 @@ public final class HostedHarnessClient implements AutoCloseable {
             throw new DaemonProtocolException("Hosted context compression capability is required");
         }
         Object selection = body == null ? null : body.get("modelSelection");
-        if (selection instanceof Map<?, ?>
-                && ((Map<?, ?>) selection).get("reasoningEffort") != null
-                && !capabilities().getFeatures().contains("reasoning-effort/1")) {
-            throw new DaemonProtocolException("Hosted reasoning effort capability is required");
+        if (selection instanceof Map<?, ?>) {
+            Map<?, ?> selectionMap = (Map<?, ?>) selection;
+            if (selectionMap.get("reasoningEffort") != null
+                    && !capabilities().getFeatures().contains("reasoning-effort/1")) {
+                throw new DaemonProtocolException("Hosted reasoning effort capability is required");
+            }
+            if (requiresHostModelCatalog(selectionMap)
+                    && !capabilities().getFeatures().contains("host-model-catalog/1")) {
+                throw new DaemonProtocolException("Hosted host model catalog capability is required");
+            }
         }
         String operation = "POST /session/:id/context/compress";
         HttpSupport.Response response = sendMutation(sessionPath(ref.getHarnessSessionId()) + "/context/compress",
@@ -1270,6 +1281,12 @@ public final class HostedHarnessClient implements AutoCloseable {
                 + "/context/compressions/" + java.net.URLEncoder.encode(id, StandardCharsets.UTF_8), ref, operation);
         DaemonClient.requireStatus(response, 200, operation);
         return contextCompressionResponse(response, id);
+    }
+
+    private static boolean requiresHostModelCatalog(Map<?, ?> selection) {
+        return Boolean.TRUE.equals(selection.get("hostCatalog"))
+                || selection.get("contextWindowSize") != null
+                || selection.get("reasoningEfforts") != null;
     }
 
     private static Map<String, Object> contextCompressionResponse(HttpSupport.Response response, Object operationId) {
@@ -1600,6 +1617,40 @@ public final class HostedHarnessClient implements AutoCloseable {
                 Map.of("promptId", targetPromptId), ref.getHarnessSessionId(),
                 ref.getHarnessClientId(), operation);
         requireMutationStatus(response, 204, operation);
+    }
+
+    public boolean sendUserMessagesNow(HarnessSessionRef session) {
+        HarnessSessionRef ref = requireSessionRef(session);
+        return doSendUserMessagesNow(ref.getHarnessSessionId(),
+                ref.getHarnessClientId());
+    }
+
+    public boolean sendUserMessagesNow(String harnessSessionId) {
+        ensureOpen();
+        return doSendUserMessagesNow(
+                requireUuid(harnessSessionId, "harnessSessionId"), null);
+    }
+
+    private boolean doSendUserMessagesNow(String sessionId, String clientId) {
+        if (!capabilities().getFeatures().contains("user-message-send-now/1")) {
+            throw new DaemonException(
+                    "Hosted mid-turn send-now is unavailable");
+        }
+        String operation = "POST /session/:id/user-messages:send-now";
+        HttpSupport.Response response = sendMutation(
+                sessionPath(sessionId) + "/user-messages:send-now",
+                Collections.emptyMap(), sessionId, clientId, operation);
+        DaemonClient.requireStatus(response, 200, operation);
+        Map<String, Object> json = JsonSupport.parseObject(
+                response.getBody(), "Hosted Harness send-now response");
+        String responseSessionId = parseWireUuid(
+                JsonSupport.requiredString(json, "sessionId", "sendNow"),
+                "sendNow.sessionId");
+        if (!sessionId.equals(responseSessionId)) {
+            throw new DaemonProtocolException(
+                    "Hosted Harness send-now response sessionId does not match");
+        }
+        return JsonSupport.requiredBoolean(json, "requested", "sendNow");
     }
 
     public HarnessHeartbeat heartbeat(HarnessSessionRef session) {

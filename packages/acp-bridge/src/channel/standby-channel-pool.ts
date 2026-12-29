@@ -29,6 +29,8 @@ import type {
 
 export const PRIVATE_ACP_STANDBY_TOKEN_ENV =
   'QWEN_CODE_PRIVATE_ACP_STANDBY_TOKEN';
+export const PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV =
+  'QWEN_CODE_PRIVATE_DIRECT_BIND_BOOTSTRAP';
 export const PRIVATE_RELAUNCH_ENV_PROVENANCE_ENV =
   'QWEN_CODE_PRIVATE_RELAUNCH_ENV_PROVENANCE';
 export const ACP_STANDBY_READY_MARKER = 'qwenAcpStandbyReady';
@@ -53,6 +55,7 @@ const PER_CHANNEL_PRIVATE_ENV_KEYS: ReadonlySet<string> = new Set([
   PRIVATE_EXTERNAL_TOOL_GUARD_ENV,
   PRIVATE_EXTERNAL_TOOL_GUARD_PROVIDER_ENV,
   PRIVATE_ACP_STANDBY_TOKEN_ENV,
+  PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV,
 ]);
 
 const PROTOTYPE_POLLUTION_KEYS: ReadonlySet<string> = new Set([
@@ -110,6 +113,18 @@ export type StandbyClaimResult =
   | 'miss_fingerprint'
   | 'miss_error';
 
+export interface StandbyExtensionPin {
+  readonly name: string;
+  readonly version: string;
+  readonly sha256: string;
+}
+
+export interface StandbyModelSpec {
+  readonly provider?: string;
+  readonly model?: string;
+  readonly mode?: string;
+}
+
 export interface AcpStandbyBindPayload {
   readonly [ACP_STANDBY_BIND_MARKER]: 1;
   readonly token: string;
@@ -120,6 +135,9 @@ export interface AcpStandbyBindPayload {
   readonly externalToolGuardProvider?: typeof EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE;
   readonly envOverrides?: Readonly<Record<string, string | null>>;
   readonly standbyOnlyLightweightBootstrap?: boolean;
+  readonly compiledIndexPath?: string;
+  readonly extensionPins?: readonly StandbyExtensionPin[];
+  readonly modelSpec?: StandbyModelSpec;
 }
 
 export interface AcpStandbyFingerprintInput {
@@ -238,6 +256,9 @@ export interface StandbyClaimRequest {
   readonly directBind?: boolean;
   readonly targetChildEnv?: Readonly<NodeJS.ProcessEnv>;
   readonly standbyOnlyLightweightBootstrap?: boolean;
+  readonly compiledIndexPath?: string;
+  readonly extensionPins?: readonly StandbyExtensionPin[];
+  readonly modelSpec?: StandbyModelSpec;
 }
 
 export interface StandbyLaunchSpec {
@@ -773,6 +794,13 @@ export class StandbyChannelPool {
         ...(request.standbyOnlyLightweightBootstrap
           ? { standbyOnlyLightweightBootstrap: true }
           : {}),
+        ...(request.compiledIndexPath
+          ? { compiledIndexPath: request.compiledIndexPath }
+          : {}),
+        ...(request.extensionPins && request.extensionPins.length > 0
+          ? { extensionPins: request.extensionPins }
+          : {}),
+        ...(request.modelSpec ? { modelSpec: request.modelSpec } : {}),
       };
       const serializedPayload = `${JSON.stringify(payload)}\n`;
       ackWait = readSingleControlLine(slot.child.stdout, {

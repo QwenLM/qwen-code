@@ -532,6 +532,7 @@ describe('handleSessionContext', () => {
         isLive: (id) => id === ID,
         getConfig: () => config,
         getWorkspaceCwd: () => '/work/repo',
+        canAcceptBackgroundNotifications: () => true,
       },
     );
 
@@ -539,7 +540,7 @@ describe('handleSessionContext', () => {
       v: 1,
       sessionId: ID,
       workspaceCwd: '/work/repo',
-      canAcceptBackgroundNotifications: false,
+      canAcceptBackgroundNotifications: true,
       recovery: { kind: 'clean', canContinue: false },
       state: {
         _meta: { authType: 'openai' },
