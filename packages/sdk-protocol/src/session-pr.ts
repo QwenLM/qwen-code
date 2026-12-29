@@ -330,6 +330,25 @@ function isValidUnresolvedReviewThreadAuthors(value: unknown): boolean {
   });
 }
 
+const PR_ATTENTION_EVIDENCE_KEYS = new Set([
+  'rerequested',
+  'head_updated',
+  'prior_review',
+  'changes_requested',
+  'recheck_requested',
+  'review_resolved',
+  'unresolved',
+  'threads_resolved',
+  'checks_failed',
+  'checks_passed',
+  'checks_pending',
+  'conflicting',
+  'mergeable',
+  'behind',
+  'up_to_date',
+  'incomplete',
+]);
+
 function isPrAttention(value: unknown): value is PrAttention {
   if (typeof value !== 'object' || value === null) return false;
   const v = value as Partial<PrAttention>;
@@ -356,7 +375,7 @@ function isPrAttention(value: unknown): value is PrAttention {
       !reason.key.trim() ||
       hasControlOrBidiCharacter(reason.key) ||
       typeof reason.evidence !== 'string' ||
-      !/^[a-z_]{1,64}$/.test(reason.evidence)
+      !PR_ATTENTION_EVIDENCE_KEYS.has(reason.evidence)
     ) {
       return false;
     }

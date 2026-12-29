@@ -4561,6 +4561,7 @@
           "inboxAttention": {
             "type": "object",
             "description": "Advisory PR attention snapshot, not an execution or approval signal. Incomplete or expired evidence cannot establish resolution.",
+            "additionalProperties": false,
             "required": [
               "headSha",
               "observedAt",
@@ -4578,6 +4579,7 @@
                 "maxItems": 5,
                 "items": {
                   "type": "object",
+                  "additionalProperties": false,
                   "required": ["kind", "key", "state", "evidence"],
                   "properties": {
                     "kind": {
@@ -4595,7 +4597,24 @@
                     },
                     "evidence": {
                       "type": "string",
-                      "pattern": "^[a-z_]{1,64}$"
+                      "enum": [
+                        "rerequested",
+                        "head_updated",
+                        "prior_review",
+                        "changes_requested",
+                        "recheck_requested",
+                        "review_resolved",
+                        "unresolved",
+                        "threads_resolved",
+                        "checks_failed",
+                        "checks_passed",
+                        "checks_pending",
+                        "conflicting",
+                        "mergeable",
+                        "behind",
+                        "up_to_date",
+                        "incomplete"
+                      ]
                     }
                   }
                 }

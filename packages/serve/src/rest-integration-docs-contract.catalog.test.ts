@@ -331,6 +331,46 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       Object.keys(activityFields).sort(),
     );
     expect(activitySchema.additionalProperties).toBe(false);
+    const attentionSchema = activitySchema.properties!['inboxAttention'] as {
+      additionalProperties?: unknown;
+      properties?: {
+        reasons?: {
+          items?: {
+            additionalProperties?: unknown;
+            properties?: { evidence?: { enum?: string[] } };
+          };
+        };
+      };
+    };
+    expect(attentionSchema.additionalProperties).toBe(false);
+    expect(
+      attentionSchema.properties?.reasons?.items?.additionalProperties,
+    ).toBe(false);
+    expect(
+      [
+        ...(attentionSchema.properties?.reasons?.items?.properties?.evidence
+          ?.enum ?? []),
+      ].sort(),
+    ).toEqual(
+      [
+        'rerequested',
+        'head_updated',
+        'prior_review',
+        'changes_requested',
+        'recheck_requested',
+        'review_resolved',
+        'unresolved',
+        'threads_resolved',
+        'checks_failed',
+        'checks_passed',
+        'checks_pending',
+        'conflicting',
+        'mergeable',
+        'behind',
+        'up_to_date',
+        'incomplete',
+      ].sort(),
+    );
 
     const commentRef = (
       activitySchema.properties!['latestComment'] as { $ref: string }

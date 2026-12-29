@@ -908,6 +908,8 @@ export type {
   DaemonSessionPrVerification,
   DaemonSessionPrVerificationReason,
   DaemonSessionPrVerificationStatus,
+  PrAttention,
+  PrAttentionReason,
   DaemonSessionGoalInfo,
   DaemonBranchPoint,
   DaemonSessionExportFormat,

@@ -55,6 +55,10 @@ it('distinguishes #21206 from a confirmed re-review after the new head', () => {
     noThreads: undefined,
     threadKey: 'thread1',
   });
+  expect(before?.reasons).toMatchObject([
+    { state: 'action', evidence: 'changes_requested' },
+    { state: 'action', evidence: 'unresolved' },
+  ]);
   expect(
     derivePrAttention(
       { ...withThread, inboxAttention: before },
@@ -94,15 +98,18 @@ it('distinguishes #21206 from a confirmed re-review after the new head', () => {
     ),
   ).toMatchObject({
     complete: false,
-    validUntil: '2026-12-28T05:10:00.000Z',
-    reasons: [{ state: 'unknown' }, { state: 'action' }],
+    validUntil: '2026-12-28T04:50:00.000Z',
+    reasons: [
+      { state: 'unknown', evidence: 'incomplete' },
+      { state: 'action', evidence: 'checks_failed' },
+    ],
   });
   expect(
     derivePrAttention(restored!, later, interval, {
       ...next,
       rerequestedAt: Date.parse(observedAt),
-    })?.reasons[0]?.state,
-  ).toBe('unknown');
+    })?.reasons[0],
+  ).toMatchObject({ state: 'unknown', evidence: 'prior_review' });
   expect(
     derivePrAttention(
       restored!,
@@ -160,6 +167,9 @@ it('keeps waiting across fingerprint skips and a full reread, not a new head or 
   expect(blocked.inboxAttention?.reasons.map((reason) => reason.state)).toEqual(
     ['action', 'action', 'action'],
   );
+  expect(
+    blocked.inboxAttention?.reasons.map((reason) => reason.evidence),
+  ).toEqual(['recheck_requested', 'unresolved', 'checks_failed']);
   const interrupted = derivePrAttention(blocked, blocked, interval);
   expect(interrupted?.complete).toBe(false);
   expect(interrupted?.reasons).toEqual(blocked.inboxAttention?.reasons);
@@ -172,15 +182,18 @@ it('keeps waiting across fingerprint skips and a full reread, not a new head or 
     )?.reasons.map((reason) => reason.state),
   ).toEqual(['waiting', 'cleared', 'cleared']);
   const failed = derivePrAttention(previous, previous, interval);
-  expect(failed?.reasons[0]?.state).toBe('unknown');
+  expect(failed?.reasons[0]).toMatchObject({
+    state: 'unknown',
+    evidence: 'recheck_requested',
+  });
   const recovered = { ...previous, inboxAttention: failed };
   expect(
     derivePrAttention(recovered, previous, interval, request)?.reasons[0]
       ?.state,
   ).toBe('waiting');
   expect(
-    derivePrAttention(recovered, previous, interval, review)?.reasons[0]?.state,
-  ).not.toBe('waiting');
+    derivePrAttention(recovered, previous, interval, review)?.reasons[0],
+  ).toMatchObject({ state: 'unknown', evidence: 'prior_review' });
   const at = new Date(
     Date.parse(previous.observedAt!) + interval,
   ).toISOString();
@@ -196,8 +209,8 @@ it('keeps waiting across fingerprint skips and a full reread, not a new head or 
       ...request,
       headSha: changed.headSha,
       rerequestedAt: Date.parse(previous.observedAt!) + 1,
-    })?.reasons[0]?.state,
-  ).not.toBe('waiting');
+    })?.reasons[0],
+  ).toMatchObject({ state: 'unknown', evidence: 'head_updated' });
 });
 
 it('preserves verified CI identity only while the same failure persists', () => {
@@ -217,7 +230,9 @@ it('preserves verified CI identity only while the same failure persists', () => 
     derivePrAttention(failed, s, interval)?.reasons.find((r) => r.kind === 'ci')
       ?.key;
   expect(key(failed)).toBe('ci:1:1');
-  expect(key({ ...failed, failingChecks: ['lint'] })).not.toBe('ci:1:1');
+  expect(key({ ...failed, failingChecks: ['lint'] })).toBe(
+    'ci:2026-12-28T04:40:00.000Z',
+  );
   expect(key({ ...failed, headSha: 'a'.repeat(40) })).not.toBe('ci:1:1');
 });
 
@@ -262,7 +277,10 @@ it('preserves blockers on incomplete, truncated, expired or cross-head reads', (
       interval,
       { headSha, noThreads: true, noRequests: true },
     )?.reasons,
-  ).toMatchObject([{ state: 'cleared' }, { state: 'cleared' }]);
+  ).toMatchObject([
+    { state: 'cleared', evidence: 'review_resolved' },
+    { state: 'cleared', evidence: 'threads_resolved' },
+  ]);
 });
 
 it('starts a new generation when a cleared merge blocker recurs', () => {
@@ -332,13 +350,36 @@ it('tracks checks and merge gates independently without emitting healthy cards',
     'conflict',
     'behind',
   ]);
+  expect(failing.inboxAttention?.reasons.map((r) => r.evidence)).toEqual([
+    'checks_failed',
+    'conflicting',
+    'behind',
+  ]);
+  expect(failing.inboxAttention).toMatchObject({ complete: true });
   expect(
     derivePrAttention(failing, { ...good, checks: 'pending' }, interval, sample)
       ?.reasons,
   ).toMatchObject([
-    { state: 'waiting' },
-    { state: 'cleared' },
-    { state: 'cleared' },
+    { state: 'waiting', evidence: 'checks_pending' },
+    { state: 'cleared', evidence: 'mergeable' },
+    { state: 'cleared', evidence: 'up_to_date' },
+  ]);
+  expect(
+    derivePrAttention(
+      failing,
+      {
+        ...good,
+        checks: 'passing',
+        mergeableObserved: 'mergeable',
+        mergeStateStatus: 'clean',
+      },
+      interval,
+      sample,
+    )?.reasons,
+  ).toMatchObject([
+    { state: 'cleared', evidence: 'checks_passed' },
+    { state: 'cleared', evidence: 'mergeable' },
+    { state: 'cleared', evidence: 'up_to_date' },
   ]);
   expect(
     derivePrAttention(failing, { ...good, checks: 'none' }, interval, sample)

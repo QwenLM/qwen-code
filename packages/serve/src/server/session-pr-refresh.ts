@@ -657,7 +657,16 @@ async function watchProjectionForBinding(
           (!Number.isFinite(watchCommentsAt) ||
             watchCommentsAt < sidecarCommentsAt);
         if (watchHasOlderComments) {
-          delete activity.inboxAttention;
+          if (
+            previousActivity.inboxAttention &&
+            previousActivity.inboxAttention.headSha === activity.headSha
+          ) {
+            activity.inboxAttention = structuredClone(
+              previousActivity.inboxAttention,
+            );
+          } else {
+            delete activity.inboxAttention;
+          }
           activity.commentsObservedAt = previousActivity.commentsObservedAt;
           if (previousActivity.approvedBy !== undefined) {
             activity.approvedBy = [...previousActivity.approvedBy];
@@ -774,6 +783,15 @@ async function watchProjectionForBinding(
       ) {
         if (activity.commentsObservedAt === undefined) {
           activity.commentsObservedAt = previousActivity.commentsObservedAt;
+        }
+        if (
+          activity.inboxAttention === undefined &&
+          previousActivity.inboxAttention &&
+          previousActivity.inboxAttention.headSha === activity.headSha
+        ) {
+          activity.inboxAttention = structuredClone(
+            previousActivity.inboxAttention,
+          );
         }
         if (activity.latestComment === undefined) {
           activity.latestComment = previousActivity.latestComment;

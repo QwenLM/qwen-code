@@ -33,7 +33,7 @@ describe('isDaemonSessionPrInfo', () => {
       kind: 'ci',
       key: 'ci:1',
       state: 'action',
-      evidence: 'failed',
+      evidence: 'checks_failed',
     };
     const summary = {
       headSha,
@@ -58,6 +58,7 @@ describe('isDaemonSessionPrInfo', () => {
       { key: 'x'.repeat(257) },
       { state: 'done' },
       { evidence: 1 },
+      { evidence: 'unknown_key' },
     ]) {
       expect(
         accepts({ ...summary, reasons: [{ ...reason, ...invalid }] }),

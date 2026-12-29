@@ -10,6 +10,8 @@ import type { PrWatchState } from '../server/pr-watch-store.js';
 
 type Reason = PrAttention['reasons'][number];
 
+const COMMENT_REASON_KINDS = new Set<Reason['kind']>(['review', 'thread']);
+
 export function derivePrAttention(
   previous: PrWatchState | undefined,
   current: PrWatchState,
@@ -25,11 +27,12 @@ export function derivePrAttention(
   const reasons: Reason[] = [];
   const old = (kind: Reason['kind']) =>
     prior?.reasons.find((r) => r.kind === kind);
+  const observedMs = Date.parse(observedAt);
   const detailExpiry = Date.parse(detailObservedAt) + 2 * intervalMs;
   const commentsExpiry = commentsObservedAt
     ? Date.parse(commentsObservedAt) + 2 * intervalMs
     : 0;
-  const fresh = commentsExpiry > Date.parse(observedAt);
+  const fresh = commentsExpiry > observedMs;
   const sample =
     review?.headSha === headSha && commentsObservedAt && fresh
       ? review
@@ -79,29 +82,34 @@ export function derivePrAttention(
   const reuseComments =
     commentsSkipped &&
     !review &&
-    prior?.complete &&
+    !!prior &&
     prior.headSha === headSha &&
     !!commentsObservedAt &&
     previous?.commentsObservedAt === commentsObservedAt &&
     previous?.reviewDecision === current.reviewDecision &&
     previous?.unresolvedReviewThreads === current.unresolvedReviewThreads &&
     !current.unresolvedReviewThreadsTruncated;
+  const reviewAfterHeadPush =
+    sample?.headPushedAt !== undefined &&
+    Number.isFinite(sample.headPushedAt) &&
+    sample.rerequestedAt !== undefined &&
+    sample.rerequestedAt > sample.headPushedAt;
   if (reuseComments && lastReview) reasons.push(lastReview);
   else if (
     current.reviewDecision === 'changes_requested' ||
     sample?.requestKey
   ) {
     const sameRequest = lastReview && lastReview.key === sample?.requestKey;
-    // Only a request observed after this head was already known can cover it.
     const confirmed =
       sameRequest &&
-      previous?.headSha === headSha &&
       sample?.rerequestedAt &&
-      sample.rerequestedAt <= Date.parse(observedAt) &&
-      (lastReview.state === 'waiting' ||
-        lastReview.evidence === 'recheck_requested' ||
-        sample.rerequestedAt > Date.parse(prior!.observedAt));
-    if (!sample?.requestKey && lastReview) {
+      sample.rerequestedAt <= observedMs &&
+      (reviewAfterHeadPush ||
+        (previous?.headSha === headSha &&
+          (lastReview.state === 'waiting' ||
+            lastReview.evidence === 'recheck_requested' ||
+            sample.rerequestedAt > Date.parse(prior!.observedAt))));
+    if (!sample?.requestKey && lastReview && lastReview.state !== 'cleared') {
       incomplete('review');
     } else if (
       sample?.targetsCurrentHead === false &&
@@ -132,7 +140,7 @@ export function derivePrAttention(
         confirmed && sample?.targetsCurrentHead === false
           ? 'recheck_requested'
           : 'changes_requested',
-        sample?.requestKey ?? 'review',
+        sample?.requestKey,
       );
   } else if (sample?.noRequests) record('review', 'cleared', 'review_resolved');
   else if (lastReview || previous?.reviewDecision === 'changes_requested')
@@ -168,7 +176,7 @@ export function derivePrAttention(
       'ci',
       'action',
       'checks_failed',
-      ciKey ?? (sameFailure ? old('ci')?.key : undefined) ?? 'ci',
+      ciKey ?? (sameFailure ? old('ci')?.key : undefined) ?? `ci:${observedAt}`,
     );
   } else if (old('ci') || previous?.checks === 'failing') {
     if (current.checks === 'passing') record('ci', 'cleared', 'checks_passed');
@@ -192,20 +200,33 @@ export function derivePrAttention(
   else if (old('behind')) incomplete('behind');
 
   if (!reasons.length) return undefined;
+  const hasCommentReasons = reasons.some((reason) =>
+    COMMENT_REASON_KINDS.has(reason.kind),
+  );
+  const hasDetailReasons = reasons.some(
+    (reason) => !COMMENT_REASON_KINDS.has(reason.kind),
+  );
+  const commentsComplete =
+    reuseComments ||
+    (completeThreads && !!(sample?.requestKey || sample?.noRequests));
+  const detailComplete =
+    detailExpiry > observedMs &&
+    current.mergeableObserved !== 'unknown' &&
+    !!current.mergeableObserved &&
+    !!current.mergeStateStatus &&
+    current.mergeStateStatus !== 'unknown';
+  const expiries: number[] = [];
+  if (hasCommentReasons) {
+    expiries.push(reuseComments ? detailExpiry : commentsExpiry);
+  }
+  if (hasDetailReasons) expiries.push(detailExpiry);
   return {
     headSha,
     observedAt,
-    validUntil: new Date(
-      sample ? Math.min(detailExpiry, commentsExpiry) : detailExpiry,
-    ).toISOString(),
+    validUntil: new Date(Math.min(...expiries)).toISOString(),
     complete:
-      detailExpiry > Date.parse(observedAt) &&
-      (reuseComments ||
-        (completeThreads && !!(sample?.requestKey || sample?.noRequests))) &&
-      current.mergeableObserved !== 'unknown' &&
-      !!current.mergeableObserved &&
-      !!current.mergeStateStatus &&
-      current.mergeStateStatus !== 'unknown' &&
+      (!hasCommentReasons || commentsComplete) &&
+      (!hasDetailReasons || detailComplete) &&
       !reasons.some((r) => r.state === 'unknown'),
     reasons,
   };

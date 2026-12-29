@@ -25,6 +25,10 @@ const page = (...nodes: unknown[]) => ({
   nodes,
   pageInfo: { hasPreviousPage: false },
 });
+const requestPage = (...nodes: unknown[]) => ({
+  nodes,
+  pageInfo: { hasNextPage: false },
+});
 function parse(overrides: Record<string, unknown> = {}) {
   const pullRequest = {
     headRefOid,
@@ -80,13 +84,170 @@ describe('PR comment activity attention evidence', () => {
       timelineItems: page(event),
     };
     expect(parse(sample)?.rerequestedAt).toBeUndefined();
-    expect(parse({ ...sample, reviewRequests: page(event) })).toMatchObject({
+    expect(
+      parse({ ...sample, reviewRequests: requestPage(event) }),
+    ).toMatchObject({
       noThreads: true,
       rerequestedAt: Date.parse(event.createdAt),
     });
     expect(
       parse({ latestOpinionatedReviews: page(), reviewThreads: page() }),
     ).toEqual({ headSha: headRefOid, noThreads: true, noRequests: true });
+  });
+
+  it('folds rerequestedAt to the latest re-request across every blocking reviewer', () => {
+    const alice = { login: 'alice' };
+    const bob = { login: 'bob' };
+    const sample = {
+      latestOpinionatedReviews: page(
+        {
+          ...request('r1'),
+          submittedAt: '2026-12-28T03:00:00Z',
+          author: alice,
+        },
+        {
+          ...request('r2'),
+          submittedAt: '2026-12-28T03:05:00Z',
+          author: bob,
+        },
+      ),
+      reviewThreads: page(),
+      reviewRequests: requestPage(
+        { requestedReviewer: alice },
+        { requestedReviewer: bob },
+      ),
+      timelineItems: page(
+        { requestedReviewer: alice, createdAt: '2026-12-28T04:10:00Z' },
+        { requestedReviewer: bob, createdAt: '2026-12-28T04:41:00Z' },
+      ),
+    };
+    expect(parse(sample)?.rerequestedAt).toBe(
+      Date.parse('2026-12-28T04:41:00Z'),
+    );
+    expect(
+      parse({
+        ...sample,
+        reviewRequests: requestPage({ requestedReviewer: alice }),
+      })?.rerequestedAt,
+    ).toBeUndefined();
+  });
+
+  it('uses the newest re-request event when a reviewer was requested twice', () => {
+    const reviewer = { login: 'alice' };
+    const sample = {
+      latestOpinionatedReviews: page({
+        ...request('r'),
+        submittedAt: '2026-12-28T03:11:00Z',
+        author: reviewer,
+      }),
+      reviewThreads: page(),
+      reviewRequests: requestPage({ requestedReviewer: reviewer }),
+      timelineItems: page(
+        { requestedReviewer: reviewer, createdAt: '2026-12-28T03:00:00Z' },
+        { requestedReviewer: reviewer, createdAt: '2026-12-28T04:41:00Z' },
+      ),
+    };
+    expect(parse(sample)?.rerequestedAt).toBe(
+      Date.parse('2026-12-28T04:41:00Z'),
+    );
+    expect(
+      parse({
+        ...sample,
+        timelineItems: page(
+          { requestedReviewer: reviewer, createdAt: '2026-12-28T02:00:00Z' },
+          { requestedReviewer: reviewer, createdAt: '2026-12-28T03:05:00Z' },
+        ),
+      })?.rerequestedAt,
+    ).toBeUndefined();
+  });
+
+  it('omits rerequestedAt when either review-request window is truncated', () => {
+    const reviewer = { login: 'alice' };
+    const sample = {
+      latestOpinionatedReviews: page({
+        ...request('r'),
+        submittedAt: '2026-12-28T03:11:00Z',
+        author: reviewer,
+      }),
+      reviewThreads: page(),
+      reviewRequests: requestPage({ requestedReviewer: reviewer }),
+      timelineItems: page({
+        requestedReviewer: reviewer,
+        createdAt: '2026-12-28T04:41:00Z',
+      }),
+    };
+    expect(parse(sample)?.rerequestedAt).toBe(
+      Date.parse('2026-12-28T04:41:00Z'),
+    );
+    expect(
+      parse({
+        ...sample,
+        reviewRequests: {
+          ...requestPage({ requestedReviewer: reviewer }),
+          pageInfo: { hasNextPage: true },
+        },
+      })?.rerequestedAt,
+    ).toBeUndefined();
+    expect(
+      parse({
+        ...sample,
+        timelineItems: {
+          ...page({
+            requestedReviewer: reviewer,
+            createdAt: '2026-12-28T04:41:00Z',
+          }),
+          pageInfo: { hasPreviousPage: true },
+        },
+      })?.rerequestedAt,
+    ).toBeUndefined();
+    expect(
+      parse({
+        ...sample,
+        timelineItems: { nodes: [] },
+      })?.rerequestedAt,
+    ).toBeUndefined();
+  });
+
+  it('accumulates a current-head target regardless of review order and ignores older requests', () => {
+    expect(
+      parse({
+        latestOpinionatedReviews: page(
+          request('r3', headRefOid),
+          request('r1'),
+        ),
+        reviewThreads: page(),
+      })?.targetsCurrentHead,
+    ).toBe(true);
+    const reviewer = { login: 'alice' };
+    const sample = {
+      latestOpinionatedReviews: page({
+        ...request('r'),
+        submittedAt: '2026-12-28T03:11:00Z',
+        author: reviewer,
+      }),
+      reviewThreads: page(),
+      reviewRequests: requestPage({ requestedReviewer: reviewer }),
+      timelineItems: page({
+        requestedReviewer: reviewer,
+        createdAt: '2026-12-28T03:00:00Z',
+      }),
+    };
+    expect(parse(sample)?.rerequestedAt).toBeUndefined();
+  });
+
+  it('extracts a valid server-side head push timestamp when present', () => {
+    expect(
+      parse({
+        commits: {
+          nodes: [{ commit: { pushedDate: '2026-12-28T04:36:00Z' } }],
+        },
+      })?.headPushedAt,
+    ).toBe(Date.parse('2026-12-28T04:36:00Z'));
+    expect(
+      parse({
+        commits: { nodes: [{ commit: { pushedDate: 'not-a-date' } }] },
+      })?.headPushedAt,
+    ).toBeUndefined();
   });
 
   it('distinguishes replacements and replies at identical counts', () => {

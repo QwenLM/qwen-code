@@ -2790,6 +2790,43 @@ export async function observeWorkspacePrBindings(
     }
   };
 
+  const renewQuietAttention = async (
+    target: ViewTarget,
+    fingerprint: GitHubPullRequestWatchFingerprint,
+    nowMs: number,
+    intervalMs: number,
+  ): Promise<void> => {
+    const filePath = prWatchFilePath(deps.watchDir, target.identity);
+    await deps.locks.runExclusive(filePath, async () => {
+      const read = await readPrWatchState(deps.watchDir, target.identity);
+      if (read.kind !== 'state') return;
+      const state = read.state;
+      const attention = state.inboxAttention;
+      if (
+        fingerprint.state !== 'open' ||
+        !attention?.complete ||
+        attention.headSha !== fingerprint.headSha ||
+        state.headSha !== fingerprint.headSha ||
+        state.watchFingerprint?.status !== fingerprint.status ||
+        state.watchFingerprint?.remarks !== fingerprint.remarks ||
+        !attention.reasons.some(
+          (reason) => reason.kind === 'review' && reason.state === 'waiting',
+        ) ||
+        Date.parse(attention.validUntil) > nowMs + intervalMs
+      ) {
+        return;
+      }
+      await writePrWatchState(deps.watchDir, target.identity, {
+        ...state,
+        inboxAttention: {
+          ...attention,
+          observedAt: new Date(nowMs).toISOString(),
+          validUntil: new Date(nowMs + 2 * intervalMs).toISOString(),
+        },
+      });
+    });
+  };
+
   let stopped = false;
   const canStart = () => {
     if (
@@ -2945,6 +2982,20 @@ export async function observeWorkspacePrBindings(
         const detail =
           plan.detail || (deps.nativeKeys?.has(target.key) ?? false);
         if (!detail && !plan.comments) {
+          if (previous?.inboxAttention && options.intervalMs) {
+            try {
+              await renewQuietAttention(
+                target,
+                fpResult.fingerprint,
+                probeNowMs,
+                options.intervalMs,
+              );
+            } catch (error) {
+              log(
+                `PR watch: attention renewal failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
+              );
+            }
+          }
           remaining.delete(target);
           consumed += 1;
           clearViewFailure(target);

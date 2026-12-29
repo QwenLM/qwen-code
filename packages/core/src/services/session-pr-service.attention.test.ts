@@ -22,7 +22,9 @@ const inboxAttention: PrAttention = {
   observedAt,
   validUntil: '2026-12-10T00:02:00Z',
   complete: true,
-  reasons: [{ kind: 'ci', key: 'ci:1', state: 'action', evidence: 'failed' }],
+  reasons: [
+    { kind: 'ci', key: 'ci:1', state: 'action', evidence: 'checks_failed' },
+  ],
 };
 const activity = { headSha, observedAt, inboxAttention };
 
@@ -41,6 +43,65 @@ it('rejects duplicate reasons and malformed keys', () => {
   }
 });
 
+it('rejects malformed attention fields', () => {
+  const [reason] = inboxAttention.reasons;
+  const invalid: Array<Record<string, unknown>> = [
+    { ...inboxAttention, headSha: 'xyz' },
+    { ...inboxAttention, observedAt: 'nope' },
+    { ...inboxAttention, validUntil: 'nope' },
+    { ...inboxAttention, complete: 'yes' },
+    {
+      ...inboxAttention,
+      reasons: [reason, reason, reason, reason, reason, reason],
+    },
+    {
+      ...inboxAttention,
+      reasons: [{ ...reason, key: 'a\u202eb' }],
+    },
+    {
+      ...inboxAttention,
+      reasons: [{ ...reason, key: 'a\u0007b' }],
+    },
+    {
+      ...inboxAttention,
+      reasons: [{ ...reason, key: '' }],
+    },
+    {
+      ...inboxAttention,
+      reasons: [{ ...reason, key: 'x'.repeat(257) }],
+    },
+    {
+      ...inboxAttention,
+      reasons: [{ ...reason, kind: 'merge' }],
+    },
+    {
+      ...inboxAttention,
+      reasons: [{ ...reason, state: 'done' }],
+    },
+    {
+      ...inboxAttention,
+      reasons: [{ ...reason, evidence: 'Not a key' }],
+    },
+    {
+      ...inboxAttention,
+      reasons: [{ ...reason, evidence: 'a'.repeat(65) }],
+    },
+    {
+      ...inboxAttention,
+      reasons: [{ ...reason, evidence: 'unknown_key' }],
+    },
+    {
+      ...inboxAttention,
+      reasons: [null],
+    },
+    {
+      ...inboxAttention,
+      reasons: ['review'],
+    },
+  ];
+  for (const value of invalid) expect(isPrAttention(value)).toBe(false);
+});
+
 it('reads attention only for a matching activity head', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'qwen-pr-attention-'));
   const file = join(dir, 'session.pr.json');
@@ -51,11 +112,29 @@ it('reads attention only for a matching activity head', async () => {
       createdAt: observedAt,
       activity: { ...activity, headSha },
     }));
+    prs.push({
+      number: 4,
+      url: 'https://github.com/o/r/pull/4',
+      createdAt: observedAt,
+      activity: {
+        ...activity,
+        inboxAttention: {
+          ...inboxAttention,
+          reasons: [
+            {
+              ...inboxAttention.reasons[0]!,
+              evidence: 'unknown_key' as never,
+            },
+          ],
+        },
+      },
+    });
     await writeFile(file, JSON.stringify({ prs }));
     const read = await readSessionPrsDetailed(file);
     if (read.status !== 'ok') throw new Error('expected ok read');
     expect(read.prs.map((pr) => pr.activity)).toEqual([
       activity,
+      undefined,
       undefined,
       undefined,
     ]);

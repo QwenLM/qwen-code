@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 
 export interface GitHubPrAttentionReview {
   headSha: string;
+  headPushedAt?: number;
   requestKey?: string;
   targetsCurrentHead?: boolean;
   threadKey?: string;
@@ -61,27 +62,48 @@ function attentionKey(ids: string[]): string {
     .slice(0, 16);
 }
 
+function completeForwardNodes(
+  value: unknown,
+  limit: number,
+): unknown[] | undefined {
+  const page = value as {
+    nodes?: unknown;
+    pageInfo?: { hasNextPage?: unknown };
+  } | null;
+  if (
+    page?.pageInfo?.hasNextPage !== false ||
+    !Array.isArray(page.nodes) ||
+    page.nodes.length > limit
+  )
+    return undefined;
+  return page.nodes;
+}
+
 function reviewRequests(record: Record<string, unknown>, headSha: string) {
   const nodes = completeNodes(record['latestOpinionatedReviews'], 20);
   if (!nodes) return undefined;
+  const pending = completeForwardNodes(record['reviewRequests'], 20);
+  const timeline = completeNodes(record['timelineItems'], 20);
   const active = new Set(
-    commentNodes(record['reviewRequests']).map(
+    (pending ?? []).map(
       (n) =>
         (n as { requestedReviewer?: { login?: string } } | null)
           ?.requestedReviewer?.login,
     ),
   );
   const requests = new Map<string, number>();
-  for (const item of commentNodes(record['timelineItems'])) {
-    const event = item as {
-      createdAt?: string;
-      requestedReviewer?: { login?: string };
-    } | null;
-    const login = event?.requestedReviewer?.login;
-    if (login && active.has(login) && event?.createdAt)
-      requests.set(login, Date.parse(event.createdAt));
+  if (pending && timeline) {
+    for (const item of timeline) {
+      const event = item as {
+        createdAt?: string;
+        requestedReviewer?: { login?: string };
+      } | null;
+      const login = event?.requestedReviewer?.login;
+      if (login && active.has(login) && event?.createdAt)
+        requests.set(login, Date.parse(event.createdAt));
+    }
   }
-  let rerequestedAt = Infinity;
+  let rerequestedAt = -Infinity;
   const ids = new Set<string>();
   let targetsCurrentHead = false;
   for (const node of nodes) {
@@ -105,9 +127,11 @@ function reviewRequests(record: Record<string, unknown>, headSha: string) {
       return undefined;
     ids.add(review.id);
     const requested = requests.get(review.author?.login ?? '');
-    rerequestedAt = Math.min(
+    rerequestedAt = Math.max(
       rerequestedAt,
-      requested && requested > Date.parse(review.submittedAt) ? requested : NaN,
+      requested !== undefined && requested > Date.parse(review.submittedAt)
+        ? requested
+        : NaN,
     );
     targetsCurrentHead ||= oid.toLowerCase() === headSha;
   }
@@ -153,6 +177,16 @@ function unresolvedThreadEvidence(value: unknown) {
     : { noThreads: true as const };
 }
 
+function headPushedAt(record: Record<string, unknown>): number | undefined {
+  const nodes = (record['commits'] as { nodes?: unknown } | null)?.nodes;
+  if (!Array.isArray(nodes) || nodes.length !== 1) return undefined;
+  const commit = (nodes[0] as { commit?: { pushedDate?: unknown } } | null)
+    ?.commit;
+  if (typeof commit?.pushedDate !== 'string') return undefined;
+  const pushed = Date.parse(commit.pushedDate);
+  return Number.isFinite(pushed) ? pushed : undefined;
+}
+
 export function parseAttentionReview(
   record: Record<string, unknown>,
 ): GitHubPrAttentionReview | undefined {
@@ -160,8 +194,10 @@ export function parseAttentionReview(
   if (typeof head !== 'string' || !HEAD_SHA_PATTERN.test(head))
     return undefined;
   const headSha = head.toLowerCase();
+  const pushed = headPushedAt(record);
   return {
     headSha,
+    ...(pushed !== undefined ? { headPushedAt: pushed } : {}),
     ...reviewRequests(record, headSha),
     ...unresolvedThreadEvidence(record['reviewThreads']),
   };

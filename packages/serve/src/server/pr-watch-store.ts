@@ -1108,6 +1108,13 @@ export function parsePrWatchState(
     if (!parsedAudit) return null;
     audit = parsedAudit;
   }
+  if (
+    state.inboxAttention !== undefined &&
+    (!isPrAttention(state.inboxAttention) ||
+      state.inboxAttention.headSha !== state.headSha)
+  ) {
+    return null;
+  }
   return {
     pr: {
       host: state.pr.host,
@@ -1115,8 +1122,7 @@ export function parsePrWatchState(
       number: state.pr.number,
     },
     ...(owner ? { autofix: owner } : {}),
-    ...(isPrAttention(state.inboxAttention) &&
-    state.inboxAttention.headSha === state.headSha
+    ...(state.inboxAttention !== undefined
       ? { inboxAttention: state.inboxAttention }
       : {}),
     ...(state.lastBoundAt !== undefined
