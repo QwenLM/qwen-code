@@ -349,6 +349,16 @@ class WorkspaceGitJournalTest {
     }
 
     @Test
+    void matchesIndexDrivePrefixesWithoutRejectingOtherUnicodeNames() {
+        for (String path : List.of("K:dir", "\u212A:dir", "\u017F:dir")) {
+            var intent = stageIntent(List.of(Map.of("path", path, "version", HASH)));
+            reject(400, () -> journal.admit("tenant", "actor", "bad", "stage", HASH, HASH, intent, NONE));
+        }
+        var accepted = stageIntent(List.of(Map.of("path", "\u0131:dir", "version", HASH)));
+        assertThat(journal.admit("tenant", "actor", "ok", "stage", HASH, HASH, accepted, NONE).state()).isEqualTo("pending");
+    }
+
+    @Test
     void validatesAllWriteShapesAgainstCanonicalPathsAndLocators() {
         List<Map<String, Object>> locators = List.of(Map.of("sessionId", "session-1"),
                 Map.of("workspaceId", "ws-1", "cwdRelative", "."),
@@ -373,7 +383,7 @@ class WorkspaceGitJournalTest {
 
         var base = stageIntent(List.of(Map.of("path", "ok.txt", "version", HASH)));
         for (String badPath : List.of("../.git/config", ".git/hooks/pre-commit", "/etc/passwd", "C:x", "a\\b",
-                "x".repeat(1025), "", "sub/../ok.txt")) {
+                "a\uFFFD", "a\u202Eb", "x".repeat(1025), "", "sub/../ok.txt")) {
             var intent = new HashMap<>(base);
             intent.put("files", List.of(Map.of("path", badPath, "version", HASH)));
             reject(400, () -> journal.admit("tenant", "actor", "bad", "stage", HASH, HASH, intent, NONE));
