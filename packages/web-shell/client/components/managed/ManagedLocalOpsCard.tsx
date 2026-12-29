@@ -319,7 +319,7 @@ function ManagedLocalOpsCardBody({
   }, [liveTakeoverActive]);
 
   const fleet =
-    standalone && (status !== null || unavailable) ? (
+    standalone && (status !== null || unavailable || error !== null) ? (
       <RemoteComputeNodesCard
         request={requester}
         fleetOnly

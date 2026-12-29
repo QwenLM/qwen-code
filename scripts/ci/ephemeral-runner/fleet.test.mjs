@@ -170,6 +170,10 @@ test('a pending probe preserves a fresh sample but cannot restore an exited slot
   now += 5000;
   await second.promise;
   assert.equal(manager.slotUsage().busy, 1);
+  t.mock.timers.tick(8000);
+  now += 8000;
+  assert.equal(manager.slotUsage().busy, 0);
+  assert.equal(manager.slotUsage().unknown, 1);
   exit.resolve('0');
   await cycle;
   pending.resolve('2 Runner.Worker');

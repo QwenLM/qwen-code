@@ -297,7 +297,7 @@ export function createManager(config, dependencies = {}) {
   const startLayerTimer =
     dependencies.layerTimer ??
     ((callback) => {
-      const timer = setInterval(callback, 10000);
+      const timer = setInterval(callback, 1000);
       timer.unref?.();
       return () => clearInterval(timer);
     });
@@ -1679,12 +1679,21 @@ export function createManager(config, dependencies = {}) {
         let stopLayerTimer;
         try {
           if ((dependencies.observeSlots || config.storage) && !remoteSsh) {
+            let nextLayerAt = 0;
             const scanLayer = () => {
-              if (controller.signal.aborted || layerScans.has(slot)) return;
+              if (
+                controller.signal.aborted ||
+                layerScans.has(slot) ||
+                Date.now() < nextLayerAt
+              )
+                return;
+              nextLayerAt = Date.now() + 10000;
               const scan = {};
               layerScans.set(slot, scan);
               void observeLayer(slot, id, controller.signal).finally(() => {
                 if (layerScans.get(slot) === scan) layerScans.delete(slot);
+                if (!controller.signal.aborted && Date.now() >= nextLayerAt)
+                  scanLayer();
               });
             };
             scanLayer();
