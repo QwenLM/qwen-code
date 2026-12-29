@@ -54,6 +54,11 @@ public final class WorkspaceToolProfiles {
         return isPublicShell(profile) || CONFINED_SHELL.equals(profile);
     }
 
+    public static boolean isFiles(String profile) {
+        return FILES.equals(profile) || FILES_V3.equals(profile)
+                || FILES_V4.equals(profile) || EXTERNAL_FILES.equals(profile);
+    }
+
     /** The external profiles: registered storage, one worker per Session. */
     public static boolean isExternal(String profile) {
         return EXTERNAL_FILES.equals(profile) || EXTERNAL_SHELL.equals(profile);

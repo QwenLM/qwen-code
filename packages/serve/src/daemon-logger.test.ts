@@ -28,6 +28,7 @@ import {
   initDaemonLogger,
   type DaemonLogger,
 } from './daemon-logger.js';
+import { createAccessAuditSink } from './server/audit-sink.js';
 
 // The access log's message text. The mirror policy keys on the emitter's
 // explicit opt-in, not on this string, so one case below logs the same text
@@ -2061,6 +2062,53 @@ describe('initDaemonLogger fallback retention', () => {
     await stable.close();
   });
 
+  it('prunes fallback audit directories together with their run directories', async () => {
+    const stable = await createLogger({
+      boundWorkspace: '/w',
+      baseDir: tmp,
+      runId: '11111111111111111111111111111111',
+      stderr: () => {},
+      policy: { stableAcquireBudgetMs: 0 },
+    });
+    const writeAudit = async (runId: string) => {
+      const logger = await createLogger({
+        boundWorkspace: '/w',
+        baseDir: tmp,
+        runId,
+        stderr: () => {},
+        policy: { stableAcquireBudgetMs: 0 },
+      });
+      const sink = createAccessAuditSink(logger.getLogPath());
+      sink.write({
+        kind: 'http_request',
+        timestamp: '2026-12-28T00:00:00Z',
+        requestId: runId,
+        transport: 'http',
+        method: 'GET',
+        route: '/',
+        status: 200,
+        durationMs: 1,
+        outcome: 'allowed',
+      });
+      await sink.close();
+      await logger.close();
+      return sink.getPath();
+    };
+    const firstAudit = await writeAudit('22222222222222222222222222222222');
+    expect(existsSync(firstAudit)).toBe(true);
+    expect(readFileSync(firstAudit, 'utf8')).toContain('"route":"/"');
+    const secondAudit = await writeAudit('33333333333333333333333333333333');
+    expect(existsSync(firstAudit)).toBe(false);
+    expect(existsSync(secondAudit)).toBe(true);
+    const thirdAudit = await writeAudit('44444444444444444444444444444444');
+    expect(existsSync(secondAudit)).toBe(false);
+    expect(existsSync(thirdAudit)).toBe(true);
+    expect(readdirSync(path.join(tmp, 'daemon', 'audits'))).toEqual([
+      'run-44444444444444444444444444444444',
+    ]);
+    await stable.close();
+  });
+
   it('reclaims a stale fallback owner instead of treating it as live', async () => {
     const stable = await createLogger({
       boundWorkspace: '/w',
@@ -2148,6 +2196,50 @@ describe('initDaemonLogger fallback retention', () => {
       await stable.close();
     },
   );
+
+  it('removes the paired audit directory when fallback initialization fails after allocation', async () => {
+    const stable = await createLogger({
+      boundWorkspace: '/w',
+      baseDir: tmp,
+      runId: '11111111111111111111111111111111',
+      stderr: () => {},
+      policy: { stableAcquireBudgetMs: 0 },
+    });
+    const runId = '55555555555555555555555555555555';
+    const auditDir = path.join(tmp, 'daemon', 'audits', `run-${runId}`);
+    await fsPromises.mkdir(auditDir, { recursive: true, mode: 0o700 });
+    await fsPromises.writeFile(path.join(auditDir, 'audit.log'), 'stale\n');
+    const activePath = path.join(
+      tmp,
+      'daemon',
+      'runs',
+      `run-${runId}`,
+      'daemon.log',
+    );
+    const failed = await createLogger({
+      boundWorkspace: '/w',
+      baseDir: tmp,
+      runId,
+      stderr: () => {},
+      policy: { stableAcquireBudgetMs: 0 },
+      fs: {
+        ...fsPromises,
+        lstat: (async (target: Parameters<typeof fsPromises.lstat>[0]) => {
+          if (String(target) === activePath) {
+            throw new Error('fallback active probe failed');
+          }
+          return fsPromises.lstat(target);
+        }) as typeof fsPromises.lstat,
+      },
+    });
+    expect(failed.getStatus()).toMatchObject({
+      mode: 'stderr-only',
+      issues: ['init_failed'],
+    });
+    expect(existsSync(auditDir)).toBe(false);
+    expect(existsSync(path.dirname(activePath))).toBe(false);
+    await stable.close();
+  });
 
   it('refuses a new fallback family when cleanup fails', async () => {
     const stable = await createLogger({

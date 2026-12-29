@@ -412,6 +412,7 @@ export async function finishMove(
         await runtime.bridge.closeSession(sessionId, undefined, {
           requireAgentClose: true,
           requireIdle: true,
+          skipTitleReanchor: true,
         });
       }
       assertSource();
@@ -594,19 +595,13 @@ export async function finishMove(
     }
     if (record.status !== 'confirmed') return record;
     try {
-      const remove = await runImportOperation(runtime, () =>
-        deps.archiveCoordinator.runExclusiveAfterShared(
-          sessionId,
-          prepareRemoval,
-        ),
-      );
-      // Closing a live session and waiting for readers can take a long time.
-      // Refresh the receipt outside both locks, then take the source without queuing.
-      await assertTarget();
+      // A new reader between close and cleanup can leave both copies behind.
       await runImportOperation(runtime, () =>
-        deps.archiveCoordinator.runExclusiveMany([sessionId], () =>
-          cleanup(remove),
-        ),
+        deps.archiveCoordinator.runExclusiveAfterShared(sessionId, async () => {
+          const remove = await prepareRemoval();
+          await assertTarget();
+          await cleanup(remove);
+        }),
       );
     } catch (error) {
       const status = moveConflictStatus(error);

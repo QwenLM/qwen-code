@@ -630,7 +630,7 @@ test('a compression outcome replaces the daemon sentence and refreshes the ring'
   // language, and the daemon's English sentence stays on the wire only for hosts
   // that render text as-is.
   await expect(
-    page.getByText('Context compressed 263,195 → ~99,799'),
+    page.getByText('Context compacted · 263k → ~100k tokens'),
   ).toBeVisible();
   await expect(page.getByText('Compressing…')).toHaveCount(0);
   await expect(
@@ -674,7 +674,7 @@ test('a compression outcome replaces the daemon sentence and refreshes the ring'
   // Two commands, two turns: the fast no-op is its own row and left the first
   // command's rows standing.
   await expect(
-    page.getByText('Context compressed 263,195 → ~99,799'),
+    page.getByText('Context compacted · 263k → ~100k tokens'),
   ).toBeVisible();
   await expect(
     page.getByText(

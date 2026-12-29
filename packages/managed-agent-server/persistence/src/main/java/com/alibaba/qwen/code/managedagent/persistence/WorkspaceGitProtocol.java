@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -21,7 +22,7 @@ final class WorkspaceGitProtocol {
             throw invalid();
         }
         return switch (operation) {
-            case "status", "diff" -> {
+            case "status", "diff", "capabilities" -> {
                 if (query.size() != 1) {
                     throw invalid();
                 }
@@ -58,6 +59,27 @@ final class WorkspaceGitProtocol {
             }
         }
         return true;
+    }
+
+    static Map<String, Object> capabilities(WorkspaceFileStore.Locator locator, WorkspaceFileStore.Scope scope,
+            Map<String, Object> result, boolean inspect) {
+        if (!Map.of("workspaceGit", 1).equals(result)) {
+            throw unsupported();
+        }
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("v", 1);
+        data.put("gitRead", true);
+        data.put("gitInspect", inspect);
+        data.put("workspaceId", scope.binding().getWorkspaceId());
+        data.put("cwdRelative", scope.binding().getCwdRelative());
+        if (locator.sessionId() != null) {
+            data.put("sessionId", locator.sessionId());
+        }
+        if (scope.sessionFileScope() != null) {
+            data.put("worktreeId", scope.sessionFileScope().get("worktreeId"));
+            data.put("worktreeRevision", scope.sessionFileScope().get("worktreeRevision"));
+        }
+        return Map.of("operation", "capabilities", "data", data);
     }
 
     static Map<String, Object> result(Map<String, Object> git, Map<String, Object> result) {
