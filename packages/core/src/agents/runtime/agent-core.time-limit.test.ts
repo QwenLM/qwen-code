@@ -19,6 +19,7 @@ import { Kind } from '../../tools/tools.js';
 import { makeFakeConfig } from '../../test-utils/config.js';
 import { MockTool } from '../../test-utils/mock-tool.js';
 import { modelChunk } from '../../test-utils/model-fixtures.js';
+import { beginRetryWait } from '../../utils/retry-wait.js';
 import { ToolRegistry } from '../../tools/tool-registry.js';
 
 const USAGE = {
@@ -57,7 +58,8 @@ function chatAnswering(textMs: number, usageMs: number) {
 
 /**
  * A round whose first attempt is given up after one chunk `firstMs` after the
- * request, and whose retry answers with the usage `finalMs` after it.
+ * request, and whose retry waits as long as a retry layer's backoff — which
+ * it announces — before answering with the usage `finalMs` after it.
  */
 function chatRetrying(firstMs: number, finalMs: number) {
   return {
@@ -69,7 +71,10 @@ function chatRetrying(firstMs: number, finalMs: number) {
           value: modelChunk([{ text: 'Lost.' }], 'STOP'),
         };
         yield { type: 'retry' };
-        await new Promise((resolve) => setTimeout(resolve, finalMs - firstMs));
+        const delayMs = finalMs - firstMs;
+        const endWait = beginRetryWait(delayMs);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        endWait();
         yield {
           type: 'chunk',
           value: modelChunk([{ text: 'Done.' }], 'STOP', USAGE),
@@ -112,6 +117,7 @@ interface RoundHooks {
   onRoundText?: () => void;
   onStreamText?: (event: AgentStreamTextEvent) => void;
   onRoundStart?: () => void;
+  onRetryWait?: () => void;
   tools?: MockTool[];
 }
 
@@ -123,6 +129,7 @@ async function runWithTimeLimit(
     onRoundText,
     onStreamText,
     onRoundStart,
+    onRetryWait,
     tools = [],
   }: RoundHooks = {},
 ) {
@@ -153,6 +160,9 @@ async function runWithTimeLimit(
   });
   emitter.on(AgentEventType.ROUND_START, () => {
     onRoundStart?.();
+  });
+  emitter.on(AgentEventType.RETRY_WAIT, () => {
+    onRetryWait?.();
   });
 
   const run = core.runReasoningLoop(
@@ -387,6 +397,48 @@ describe('AgentCore usage of a round that outlived the time limit', () => {
       expect(result.terminateMode).toBeNull();
       expect(result.text).toBe('Done.');
       expect(usageEvents).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the time a retry-wait listener took off the retried attempt's arrival", async () => {
+    vi.useFakeTimers();
+    try {
+      // The first attempt's chunk lands 30 s in and is given up. The retry
+      // wait it announces has a listener that takes 2 ms of the clock when
+      // the wait starts and 2 ms more when it ends, and the retry's answer,
+      // 1 ms before the limit in the provider's time, is read 3 ms past it:
+      // the wait's listener was no more the model's than a stream one is.
+      const { result, usageEvents } = await runWithTimeLimit(
+        chatRetrying(30_000, 59_999),
+        1,
+        { onRetryWait: () => vi.setSystemTime(Date.now() + 2) },
+      );
+
+      expect(result.terminateMode).toBeNull();
+      expect(result.text).toBe('Done.');
+      expect(usageEvents).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still ends with TIMEOUT for a retried answer that lands on the limit behind a retry-wait listener', async () => {
+    vi.useFakeTimers();
+    try {
+      // The same listener, but the wait is 1 ms longer: the retry's answer
+      // truly lands on the limit. Only the listener's time comes off — the
+      // backoff sleep is the model's time as much as the request is.
+      const { result } = await runWithTimeLimit(
+        chatRetrying(30_000, 60_000),
+        1,
+        {
+          onRetryWait: () => vi.setSystemTime(Date.now() + 2),
+        },
+      );
+
+      expect(result.terminateMode).toBe(AgentTerminateMode.TIMEOUT);
     } finally {
       vi.useRealTimers();
     }

@@ -488,6 +488,11 @@ interface RetryWaitScope {
   bind<T>(iterator: AsyncIterator<T>): AsyncIterableIterator<T>;
   /** True once the time limit aborted the round during a retry wait. */
   timedOut(): boolean;
+  /**
+   * Wall-clock time the round's RETRY_WAIT listeners have taken, which comes
+   * off the round's chunks the way the stream listeners' time does.
+   */
+  listenerMs(): number;
   close(): void;
 }
 
@@ -1595,6 +1600,7 @@ export class AgentCore {
     const active = new Set<string>();
     let closed = false;
     let timedOut = false;
+    let listenerMs = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const clearTimer = (): void => {
       if (timer) clearTimeout(timer);
@@ -1622,6 +1628,7 @@ export class AgentCore {
       );
     };
     const publish = (event: RetryWaitEvent): void => {
+      const startedAt = Date.now();
       emitter?.emit(AgentEventType.RETRY_WAIT, {
         ...event,
         subagentId: this.subagentId,
@@ -1629,6 +1636,7 @@ export class AgentCore {
         promptId,
         timestamp: Date.now(),
       });
+      listenerMs += Date.now() - startedAt;
     };
     const observer = (event: RetryWaitEvent): void => {
       if (closed) return;
@@ -1646,6 +1654,7 @@ export class AgentCore {
     return {
       bind: (iterator) => bindRetryWaitObserver(observer, iterator),
       timedOut: () => timedOut,
+      listenerMs: () => listenerMs,
       close: () => {
         if (closed) return;
         closed = true;
@@ -1713,7 +1722,9 @@ export class AgentCore {
     // the next chunk read 2 ms late, and the limit asks when the round
     // landed, not when the listeners gave it back. A retried attempt keeps
     // the count: the clock a given-up attempt's listeners used is gone for
-    // good (#22503).
+    // good (#22503). The listeners of the retry wait between the attempts
+    // are timed by the wait's scope and come off the same way; the backoff
+    // sleep itself still counts against the limit.
     let listenerMs = 0;
     const emitCounted = (emit: () => void) => {
       const startedAt = Date.now();
@@ -1753,7 +1764,8 @@ export class AgentCore {
             }),
           ),
         onChunk: ({ text, thoughtText, responseId, usageMetadata }) => {
-          model.arrivedAt = Date.now() - listenerMs;
+          model.arrivedAt =
+            Date.now() - listenerMs - (retryWaitScope?.listenerMs() ?? 0);
           if (responseId) model.responseId = responseId;
           if (usageMetadata) model.usageMetadata = usageMetadata;
           // A loop stop on Thought can close the stream before Content.
