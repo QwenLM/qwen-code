@@ -231,12 +231,14 @@ describe('createChannelWorkerSupervisor', () => {
 
   it('handles IPC failures until the worker exits without killing it twice', async () => {
     const child = new FakeChild(false);
+    const onLog = vi.fn();
     const supervisor = createChannelWorkerSupervisor({
       cliEntryPath: '/repo/dist/index.js',
       daemonUrl: 'http://127.0.0.1:4170',
       workspace: '/workspace',
       selection: { mode: 'all' },
       spawnWorker: () => child,
+      onLog,
     });
     const started = supervisor.start();
     child.emit('message', { type: 'ready', channels: ['telegram'] });
@@ -244,7 +246,14 @@ describe('createChannelWorkerSupervisor', () => {
     const unregister = { type: 'channel_loop_mcp_unregister', sessionId: 's' };
     child.emit('message', { ...unregister, id: 'a' });
     await new Promise((resolve) => setImmediate(resolve));
-    child.send.mock.calls[0]![1]!(new Error('write EPIPE'));
+    const controlResultCallback = child.send.mock.calls[0]![1]!;
+    controlResultCallback(new Error('write EPIPE'));
+    controlResultCallback(new Error('write EPIPE'));
+    expect(onLog).toHaveBeenCalledTimes(1);
+    expect(onLog).toHaveBeenCalledWith({
+      stream: 'stderr',
+      line: 'Channel worker IPC send failed: write EPIPE',
+    });
     child.emit('message', { ...unregister, id: 'b' });
     Object.assign(child, { connected: false });
     await new Promise((resolve) => setImmediate(resolve));

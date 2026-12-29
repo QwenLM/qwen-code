@@ -186,14 +186,12 @@ export interface ChannelWorkerChild {
   kill(signal?: NodeJS.Signals | number): boolean;
   on(event: 'message', listener: (message: unknown) => void): this;
   on(event: 'error', listener: (err: Error) => void): this;
-  removeListener(event: 'error', listener: (err: Error) => void): this;
   removeListener(event: 'message', listener: (message: unknown) => void): this;
   removeListener(
     event: 'exit',
     listener: (code: number | null, signal: NodeJS.Signals | null) => void,
   ): this;
   once(event: 'message', listener: (message: unknown) => void): this;
-  once(event: 'close', listener: () => void): this;
   once(
     event: 'exit',
     listener: (code: number | null, signal: NodeJS.Signals | null) => void,
@@ -1162,6 +1160,7 @@ export function createChannelWorkerSupervisor(
     const channelLoopMcpOwnerId = `channel-worker:${randomUUID()}`;
     const registeredChannelLoopMcpSessions = new Set<string>();
     const activeChannelLoopMcpControls = new Set<string>();
+    let ipcSendFailureLogged = false;
     const sendToStartedChild: ChannelLoopMcpIpcSend = (message, callback) => {
       if (
         child !== startedChild ||
@@ -1171,7 +1170,18 @@ export function createChannelWorkerSupervisor(
         throw new Error('Channel worker IPC is unavailable.');
       }
       // Without a callback, Node emits async write failures on the child.
-      return startedChild.send(message, callback ?? (() => {}));
+      return startedChild.send(
+        message,
+        callback ??
+          ((err) => {
+            if (!err || ipcSendFailureLogged) return;
+            ipcSendFailureLogged = true;
+            notifyLog(opts.onLog, {
+              stream: 'stderr',
+              line: `Channel worker IPC send failed: ${sanitizeWorkerError(err.message, redaction)}`,
+            });
+          }),
+      );
     };
     const sendChannelLoopMcpMessage = (
       sessionId: string,
@@ -1629,10 +1639,6 @@ export function createChannelWorkerSupervisor(
       startedChild.on('message', handleMessage);
       startedChild.once('exit', settleExit);
       startedChild.on('error', settleError);
-      // IPC errors can arrive after exit while the child's streams drain.
-      startedChild.once('close', () => {
-        startedChild.removeListener('error', settleError);
-      });
     });
   };
 
