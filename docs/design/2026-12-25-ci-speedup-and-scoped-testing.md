@@ -90,13 +90,20 @@ PR changes a single package or a few unit tests:
   - `skip_unit_tests` & `skip_no_ak_integration`: Dedicated lightweight scopes
     handle `integration-tests/**`-only PRs (`skip_unit_tests: true`,
     `run_ci_meta_tests: true`, keeping `test_build` + `integration_no_ak` +
-    `typecheck:integration` + `scripts/tests` + `HELPER_TESTS`) and
+    `typecheck:integration` + `scripts/tests` + `HELPER_TESTS`),
     `packages/web-shell/client/e2e/**` (+ `playwright*.config.ts`)-only PRs
     (`skip_unit_tests: true`, `skip_no_ak_integration: true`, keeping
     `test_build` + `web_shell_e2e_smoke`, plus `mockDaemon-fixture.test.ts` via
     `extra_tests` when `playwright.config.ts` or `global-setup.ts` changes, and
     `run_ci_meta_tests: true` for `playwright*.config.ts`, `client/e2e/visuals/`,
-    and `sessionListDensityFixture.ts`).
+    and `sessionListDensityFixture.ts`), and pure `TEST_READ_MARKDOWN` /
+    helper-read Markdown PRs such as `AGENTS.md` + `CONTRIBUTING.md` or
+    `docs/users/configuration/settings.md` (`skip_unit_tests: true`,
+    `skip_no_ak_integration: true`, running only the exact audited product
+    Vitest files via `extra_tests`, with key-parity and repo-wide fs-read drift
+    guards in `pr-test-scope.test.mjs`, and keeping `run_ci_meta_tests: true`
+    whenever any changed Markdown file is read by `HELPER_TESTS` or
+    `scripts/tests`).
     `skip_no_ak_integration` is also `true` for pure unit-test-only PRs or
     scoped closures that do not touch any package exercised by the no-AK
     integration suite.

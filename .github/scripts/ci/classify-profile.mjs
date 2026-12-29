@@ -83,6 +83,7 @@ export const CI_META_READ_EXACT = new Set([
   'packages/core/src/utils/errorParsing.ts',
   'packages/audio-capture/install.js',
   'packages/browser-use/build.mjs',
+  'integrations/generated-ui/skills/generated-ui/SKILL.md',
 ]);
 
 // Satellite paths directly verified by full-only lint checks in ci.yml
