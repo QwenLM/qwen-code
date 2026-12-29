@@ -7,6 +7,34 @@ import { createManager } from './manager.mjs';
 
 const interval = 10_000;
 const timeout = 5_000;
+const probeTimeout = 8_000;
+
+function raceAbort(value, signal) {
+  if (signal.aborted) {
+    return Promise.reject(
+      signal.reason ??
+        new DOMException('The operation was aborted', 'AbortError'),
+    );
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () =>
+      reject(
+        signal.reason ??
+          new DOMException('The operation was aborted', 'AbortError'),
+      );
+    signal.addEventListener('abort', onAbort, { once: true });
+    Promise.resolve(value).then(
+      (result) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(result);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
 
 function encodeReport(report) {
   const { resources } = report;
@@ -29,6 +57,22 @@ function encodeReport(report) {
       room -= bytes;
     }
   return JSON.stringify(report);
+}
+
+function validProbe(value) {
+  if (!Array.isArray(value) || value.length < 2) return false;
+  const [disk, memory] = value;
+  return (
+    !!disk &&
+    typeof disk === 'object' &&
+    Number.isFinite(disk.bavail) &&
+    disk.bavail >= 0 &&
+    Number.isFinite(disk.bsize) &&
+    disk.bsize > 0 &&
+    Number.isFinite(disk.blocks) &&
+    disk.blocks >= 0 &&
+    typeof memory === 'string'
+  );
 }
 
 function reportUrl({ version, serverUrl, nodeId, deviceToken }) {
@@ -61,10 +105,24 @@ export async function runFleet(
   config,
   worker,
   signal,
-  { request = fetch, makeManager = createManager, wait = sleep } = {},
+  {
+    request = fetch,
+    makeManager = createManager,
+    wait = sleep,
+    probe,
+    probeTimeoutMs = probeTimeout,
+    requestTimeoutMs = timeout,
+  } = {},
 ) {
   const url = reportUrl(worker);
   const { repo, poolId, labels, slots, stateDir } = config;
+  const readProbes =
+    probe ??
+    (() =>
+      Promise.all([
+        statfs(stateDir),
+        readFile('/proc/meminfo', 'utf8').catch(() => ''),
+      ]));
   if (config.dockerHost !== undefined)
     throw new Error('Fleet requires local Docker');
   const quota = {};
@@ -119,16 +177,39 @@ export async function runFleet(
       if (state === 'draining' && !completion) await reconcile();
       if (signal.aborted) break;
       const started = performance.now();
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
       const reported = state;
       let reportBy = Infinity;
       let enabled = false;
       let status;
+      let reportFailure;
+      let requestDeadline;
       try {
-        const [{ bavail, bsize, blocks }, memory] = await Promise.all([
-          statfs(stateDir),
-          readFile('/proc/meminfo', 'utf8').catch(() => ''),
-        ]);
+        const probeController = new AbortController();
+        const probeTimer = setTimeout(
+          () =>
+            probeController.abort(
+              new DOMException('probe timeout', 'TimeoutError'),
+            ),
+          probeTimeoutMs,
+        );
+        const probeSignal = AbortSignal.any([signal, probeController.signal]);
+        let probed;
+        try {
+          probed = await raceAbort(
+            Promise.resolve().then(readProbes),
+            probeSignal,
+          );
+          if (!validProbe(probed)) throw new Error('Invalid local probe');
+        } catch (error) {
+          if (!signal.aborted)
+            reportFailure = probeSignal.aborted
+              ? 'probe timeout'
+              : 'probe failed';
+          throw error;
+        } finally {
+          clearTimeout(probeTimer);
+        }
+        const [{ bavail, bsize, blocks }, memory] = probed;
         const memoryBytes = totalmem();
         const available =
           Number(memory.match(/^MemAvailable:\s+(\d+) kB/m)?.[1]) * 1024;
@@ -179,7 +260,11 @@ export async function runFleet(
           ...(quota.until > now && { cooldownMs: quota.until - now }),
           ...(cleanupFailed && { cleanupFailed }),
         };
-        deadline.throwIfAborted();
+        requestDeadline = AbortSignal.any([
+          signal,
+          AbortSignal.timeout(requestTimeoutMs),
+        ]);
+        requestDeadline.throwIfAborted();
         const response = await request(url, {
           method: 'POST',
           headers: {
@@ -187,7 +272,7 @@ export async function runFleet(
             'Content-Type': 'application/json',
           },
           redirect: 'error',
-          signal: deadline,
+          signal: requestDeadline,
           body: encodeReport({
             sampledAt: now,
             resources: {
@@ -220,15 +305,17 @@ export async function runFleet(
         enabled = reply.enabled;
       } catch {
         if (!signal.aborted) {
-          const reason = status
-            ? `HTTP ${status}`
-            : deadline.aborted
-              ? 'timeout'
-              : 'transport or invalid response';
+          const reason =
+            reportFailure ??
+            (status
+              ? `HTTP ${status}`
+              : requestDeadline?.aborted
+                ? 'timeout'
+                : 'transport or invalid response');
           console.error(`fleet: report failed (${reason}); disabling runners`);
         }
       }
-      if (!enabled || deadline.aborted) drain();
+      if (!enabled || requestDeadline?.aborted) drain();
       else if (reported === 'stopped' && state === 'stopped') {
         state = 'running';
         completion = manager

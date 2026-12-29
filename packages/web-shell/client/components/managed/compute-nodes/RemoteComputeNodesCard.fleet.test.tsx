@@ -263,6 +263,9 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     expect(button('Drain runner')?.disabled).toBe(false);
     await act(async () => button('Drain runner')!.click());
     expect(container.textContent).toContain('Try later');
+    const runnerAlert = screen.getByText('Try later');
+    expect(runnerAlert.getAttribute('role')).toBe('alert');
+    expect(runnerAlert.className).toContain('text-destructive');
     drained = true;
     await act(async () => pending.resolve(jsonResponse({ enabled: false })));
     expect(button('Draining…')).toBeUndefined();

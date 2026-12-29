@@ -67,6 +67,15 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       (await postJson(gateway.publicUrl + '/v1/worker/v1/runner-report', body))
         .status,
     ).toBe(401);
+    for (const raw of [
+      '{',
+      JSON.stringify({ resources: { padding: 'x'.repeat(8200) } }),
+    ]) {
+      expect(
+        (await postJson(gateway.publicUrl + '/v1/worker/v1/runner-report', raw))
+          .status,
+      ).toBe(401);
+    }
     expect(
       (await a.report({ ...body, resources: { ...body.resources, slots: 65 } }))
         .status,
@@ -138,6 +147,43 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
           .status,
       ).toBe(400);
     }
+    expect(
+      (
+        await a.report({
+          ...sample,
+          runner: { ...body.runner, state: 'running' },
+          resources: {
+            ...resources,
+            slotUsage: {
+              busy: 1,
+              idle: 0,
+              failed: 0,
+              unknown: 1,
+              draining: 1,
+            },
+          },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await a.report({
+          ...sample,
+          runner: { ...body.runner, state: 'stopped' },
+          resources: {
+            ...resources,
+            slotUsage: {
+              busy: 1,
+              idle: 1,
+              failed: 0,
+              unknown: 0,
+              draining: 0,
+            },
+            busyRunners: undefined,
+          },
+        })
+      ).status,
+    ).toBe(400);
     const sampleAt = now;
     expect((await a.report(sample)).status).toBe(200);
     now = sampleAt + 29_999;

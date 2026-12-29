@@ -21,13 +21,19 @@ const worker = {
   deviceToken: 'device_secret',
 };
 
-function fixture(cleanup = async () => {}, slotUsage, settings = config) {
+function fixture(
+  cleanup = async () => {},
+  slotUsage,
+  settings = config,
+  overrides = {},
+) {
   const shutdown = new AbortController();
   const events = [];
   const requests = [];
   const managers = [];
   const run = (responses, wait = async () => {}) =>
     runFleet(settings, worker, shutdown.signal, {
+      ...overrides,
       makeManager(localConfig, dependencies) {
         assert.equal(localConfig, settings);
         const { promise, resolve } = Promise.withResolvers();
@@ -46,7 +52,11 @@ function fixture(cleanup = async () => {}, slotUsage, settings = config) {
         };
       },
       async request(url, options) {
-        requests.push({ url, ...options });
+        requests.push({
+          url,
+          ...options,
+          signalAtRequest: options.signal?.aborted,
+        });
         const reply = responses.shift();
         return typeof reply === 'function'
           ? reply()
@@ -60,6 +70,86 @@ function fixture(cleanup = async () => {}, slotUsage, settings = config) {
     });
   return { shutdown, requests, events, managers, run };
 }
+
+test('a probe timeout has its own reason and does not issue a report', async (t) => {
+  const errors = [];
+  t.mock.method(console, 'error', (...args) => errors.push(args.join(' ')));
+  const f = fixture(undefined, undefined, config, {
+    probe: () => new Promise(() => {}),
+    probeTimeoutMs: 20,
+  });
+  await f.run([]);
+  assert.equal(f.requests.length, 0);
+  assert.ok(
+    errors.some((line) => line.includes('report failed (probe timeout)')),
+  );
+  assert.ok(!errors.some((line) => line.includes('report failed (timeout)')));
+});
+
+test('a malformed probe result reports a probe failure without a report', async (t) => {
+  const errors = [];
+  t.mock.method(console, 'error', (...args) => errors.push(args.join(' ')));
+  for (const result of [
+    [],
+    [null, ''],
+    [{ bavail: 100, bsize: 0, blocks: 10 }, ''],
+    [{ bavail: 100, bsize: 4096, blocks: 10 }, null],
+  ]) {
+    const f = fixture(undefined, undefined, config, {
+      probe: async () => result,
+    });
+    await f.run([]);
+    assert.equal(f.requests.length, 0);
+    assert.ok(
+      errors.some((line) => line.includes('report failed (probe failed)')),
+      `expected probe failed for ${JSON.stringify(result)}`,
+    );
+  }
+});
+
+test('a slow local probe does not consume the transport timeout', async (t) => {
+  const errors = [];
+  t.mock.method(console, 'error', (...args) => errors.push(args.join(' ')));
+  let resolveProbe;
+  const f = fixture(undefined, undefined, config, {
+    probe: () =>
+      new Promise((resolve) => {
+        resolveProbe = resolve;
+      }),
+    probeTimeoutMs: 1000,
+    requestTimeoutMs: 10,
+  });
+  const run = f.run([true]);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  resolveProbe([
+    { bavail: 100, bsize: 4096, blocks: 10 },
+    'MemAvailable: 1024 kB\n',
+  ]);
+  await run;
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].signalAtRequest, false);
+  assert.ok(!errors.some((line) => line.includes('report failed (timeout)')));
+});
+
+test('renews a nearly-expired busy sample no sooner than five seconds', async (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(Date, 'now', () => now);
+  const waits = [];
+  const f = fixture(undefined, () => ({
+    busy: 1,
+    unknown: 0,
+    busyRunners: [{ slot: 1, runnerId: 1, validMs: 800 }],
+  }));
+  await f.run([true, true], async (ms) => {
+    waits.push(ms);
+    now += ms;
+  });
+  assert.ok(
+    waits[0] >= 5000 && waits[0] <= 10_000,
+    `expected a five-second renewal floor, got ${waits[0]}ms`,
+  );
+});
 
 test('staggered busy samples cover each ten-second UI poll without extending TTL', async (t) => {
   let now = 0;

@@ -481,7 +481,7 @@ export function createManager(config, dependencies = {}) {
         );
         response.retryAt = quota.until;
       } else if (status >= 200 && status < 300) quota.failures = 0;
-    } else if (limited && retry !== undefined) {
+    } else if (limited && retry !== undefined && retry > 0) {
       quota.failures = (quota.failures ?? 0) + 1;
       quota.until = Math.max(quota.until ?? 0, now + retry * 1000);
       response.retryAt = quota.until;
@@ -1526,10 +1526,16 @@ export function createManager(config, dependencies = {}) {
                   throw new Error(
                     'runner identity or online status unconfirmed',
                   );
-              } catch {
-                log(
-                  `WATCHDOG ALERT slot ${slot}: runner health unconfirmed; container retained for inspection`,
-                );
+              } catch (error) {
+                const retryAt = error?.retryAt ?? error?.cause?.retryAt;
+                if (retryAt) {
+                  if (retryAt > Date.now())
+                    nextHealthCheck = Math.min(retryAt, Date.now() + 300000);
+                } else {
+                  log(
+                    `WATCHDOG ALERT slot ${slot}: runner health unconfirmed; container retained for inspection`,
+                  );
+                }
               }
             }
             if (
@@ -1561,7 +1567,8 @@ export function createManager(config, dependencies = {}) {
                     }; keeping the container and draining`,
                   );
                 }
-                if (refusal.retryAt) nextDrainCheck = refusal.retryAt;
+                if (refusal.retryAt && refusal.retryAt > Date.now())
+                  nextDrainCheck = refusal.retryAt;
                 else if ([403, 404, 429].includes(refusal.status))
                   nextDrainCheck = Date.now() + backoffDelay(1, true);
               }

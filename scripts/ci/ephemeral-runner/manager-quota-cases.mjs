@@ -82,6 +82,36 @@ function response(remaining, reset, body) {
   return `HTTP/2 200 OK\nX-RateLimit-Remaining: ${remaining}\nX-RateLimit-Reset: ${reset}\n\n${body}`;
 }
 
+test('a paused budget does not emit a false watchdog health alert', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  const messages = [];
+  t.mock.method(console, 'log', (message) => messages.push(message));
+  const quota = {};
+  let manager;
+  const command = (program, args, options) => {
+    if (program === 'docker' && args[0] === 'start')
+      quota.until = Date.now() + 60_000;
+    if (program === 'docker' && args[0] === 'wait')
+      return new Promise(() => {});
+    return f.command(program, args, options);
+  };
+  manager = createManager(
+    { ...f.config, ttlSeconds: 0.1 },
+    {
+      quota,
+      command,
+      sleep: async (ms) => {
+        advance(ms);
+        if (Date.now() >= 1_003_000) manager.stop();
+      },
+    },
+  );
+  await manager.start();
+  assert.match(messages.join(' '), /started runner/);
+  assert.doesNotMatch(messages.join(' '), /runner health unconfirmed/);
+});
+
 test('exhaustion retains the slot for cleanup before recovery', async (t) => {
   const f = await managerFixture(t);
   const advance = clock(t);
@@ -287,4 +317,52 @@ test('an explicit Retry-After is honored even when the response reset has passed
   });
   await assert.rejects(manager.cycle(1));
   assert.equal(quota.until, Date.now() + 90_000);
+});
+
+test('near-reserve remaining calls without a reset header use the fallback window', async (t) => {
+  const f = await managerFixture(t);
+  clock(t);
+  const quota = {};
+  const manager = createManager(f.config, {
+    quota,
+    async command(program, args, options) {
+      const result = await f.command(program, args, options);
+      if (program === 'gh' && args.includes('POST'))
+        return `HTTP/2 200 OK\nX-RateLimit-Remaining: 1\n\n${result}`;
+      return result;
+    },
+  });
+  await assert.rejects(manager.cycle(1));
+  assert.equal(quota.left <= 1, true);
+  assert.ok(quota.resetAt >= Date.now() + 29_000);
+  assert.ok(quota.resetAt <= Date.now() + 30_000);
+});
+
+test('out-of-order current-window responses cannot raise the remaining budget', async (t) => {
+  const f = await managerFixture(t);
+  clock(t);
+  const quota = {};
+  let posts = 0;
+  const manager = createManager(
+    { ...f.config, slots: 2 },
+    {
+      quota,
+      async command(program, args, options) {
+        const result = await f.command(program, args, options);
+        if (program === 'gh' && args.includes('POST')) {
+          posts++;
+          if (posts === 1) return response(7, Date.now() / 1000 + 3600, result);
+          if (posts === 2)
+            return response(2997, Date.now() / 1000 + 3600, result);
+        }
+        return result;
+      },
+    },
+  );
+  await manager.cycle(1);
+  await manager.cycle(2);
+  assert.ok(
+    quota.left < 100,
+    `out-of-order response raised remaining to ${quota.left}`,
+  );
 });

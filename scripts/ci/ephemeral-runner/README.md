@@ -414,8 +414,10 @@ Only an affirmative report response starts or renews the manager. Capacity
 is advisory: CPU, memory and free space on the local `stateDir` filesystem,
 not remote Docker capacity. The manager still checks the Docker disk itself.
 
-Disable the node to drain. A rejected, invalid or timed-out report (5 seconds)
-also stops replenishment. In-flight jobs get the existing `drainTimeoutSeconds`
+Disable the node to drain. Local resource probes have a separate 8-second bound
+below the 15-second lease; the 5-second report timeout starts after probes
+complete, and a probe timeout reports its own reason. A rejected, invalid or
+timed-out report also stops replenishment. In-flight jobs get the existing `drainTimeoutSeconds`
 plus `shutdownGraceSeconds` window, followed by cleanup. Reports continue
 while draining; re-enabling requires a fresh grant after cleanup. SIGTERM or
 SIGINT drains and exits without changing the saved enablement. If cleanup

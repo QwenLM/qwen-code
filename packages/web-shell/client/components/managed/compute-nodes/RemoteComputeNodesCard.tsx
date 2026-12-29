@@ -754,7 +754,11 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                   : copy.enableRunner}
           </Button>
         </div>
-        {runnerError && <p role="alert">{runnerError}</p>}
+        {runnerError && (
+          <p role="alert" className={ALERT_CLASS}>
+            {runnerError}
+          </p>
+        )}
         {runner && resources && (
           <>
             <p>{[runner.repo, runner.poolId, ...runner.labels].join(' · ')}</p>
@@ -782,7 +786,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     return (
       <Card ref={ref} size="sm">
         <CardHeader className="flex items-center justify-between">
-          <CardTitle>GitHub Actions</CardTitle>
+          <CardTitle>{copy.fleetTitle}</CardTitle>
           <Button
             type="button"
             size="sm"

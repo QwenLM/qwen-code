@@ -221,6 +221,33 @@ test('does not query github.com from an enterprise host', async (t) => {
   assert.deepEqual(calls, []);
 });
 
+test('queries github.com when GH_HOST is unset', async (t) => {
+  const { read, calls } = await busy(t);
+  delete process.env.GH_HOST;
+  read();
+  await flush();
+  assert.equal(calls.length, 2);
+});
+
+test('omits PR and branch when run metadata is ambiguous or unsafe', async (t) => {
+  const { read } = await busy(t, {
+    runs: [
+      {
+        ...run,
+        pull_requests: [{ number: 17 }, { number: 18 }],
+        head_branch: '\u202e',
+      },
+    ],
+    jobs: [job],
+  });
+  read();
+  await flush();
+  const projected = read();
+  assert.equal(projected?.name, 'Linux');
+  assert.equal(projected?.pr, undefined);
+  assert.equal(projected?.branch, undefined);
+});
+
 test('does not scan jobs when remaining calls are within the cleanup reserve', async (t) => {
   const quota = {};
   const { read, calls } = await busy(t, { quota });
@@ -246,6 +273,7 @@ test('slow reads do not block samples or issue follow-up requests after stop', a
   const pending = Promise.withResolvers();
   const { read, calls, manager } = await busy(t, { pending });
   read();
+  assert.equal(manager.slotUsage().busy, 1);
   t.mock.timers.tick(31000);
   assert.equal(read(), undefined);
   assert.equal(calls.length, 1);
