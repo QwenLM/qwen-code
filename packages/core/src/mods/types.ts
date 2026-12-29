@@ -17,6 +17,7 @@ import type {
 } from './render-tree.js';
 
 export const MOD_MAX_BYTES = 262_144;
+export const MOD_MAX_SOURCE_BYTES = 1_048_576;
 export const MOD_MAX_DEPTH = 512;
 export const MOD_TIMEOUT_MS = 10_000;
 export const MOD_END_TIMEOUT_MS = 1_500;
@@ -73,6 +74,8 @@ export interface ModPlugin {
   options: ModOptions;
   toolDialect?: ModToolDialect;
   unsupportedEvents?: ModUnsupportedEvents;
+  /** All required Mods. Only direct Mod dependencies affect hook order. */
+  requires?: Array<{ id: string; direct: boolean }>;
 }
 
 export interface ModLog {
