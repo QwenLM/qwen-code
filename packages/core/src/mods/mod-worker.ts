@@ -10,7 +10,10 @@ import {
   newQuickJSWASMModuleFromVariant,
   type QuickJSHandle,
 } from 'quickjs-emscripten-core';
-import { CLAUDE_CODE_EVENTS_VERSION } from './claude-events.js';
+import {
+  CLAUDE_CODE_EVENTS,
+  CLAUDE_CODE_EVENTS_VERSION,
+} from './claude-events.js';
 import { orderResolvedModPlugins } from './dependencies.js';
 import { MOD_GUEST_FACTORY } from './guest.js';
 import { compileModModules } from './module-loader.js';
@@ -511,7 +514,13 @@ const skippedPatterns = (realm: Realm): string[] =>
         (pattern) => !supported.some((event) => patternMatches(pattern, event)),
       ),
     ),
-  ].sort();
+  ]
+    .sort()
+    .map((pattern) =>
+      pattern.endsWith('.*') || CLAUDE_CODE_EVENTS.includes(pattern)
+        ? pattern
+        : pattern + ' (unknown name)',
+    );
 
 function patternMatches(pattern: string, event: string): boolean {
   if (pattern.startsWith('!')) return !patternMatches(pattern.slice(1), event);
