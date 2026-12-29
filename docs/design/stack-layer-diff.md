@@ -14,4 +14,4 @@ PR detail lists changed files, sometimes truncated. A stack position or non-defa
 
 ## Acceptance and follow-up
 
-Exercise identity, ambiguity, missing and conflicting SHA evidence, mobile wrapping, keyboard links, managed isolation and file-list regressions. Verify desktop and phone views with isolated fixtures. Verify A2 #23009 (`1a949100e6d15`) with multiple PRs, both targeting main, invalid references and role-only exclusions. A `dependsOnPrsUpdatedAt` timestamp without a dependency records an explicit clear: do not restore Compare from matching branches.
+Exercise identity, ambiguity, missing and conflicting SHA evidence, mobile wrapping, keyboard links, managed isolation and file-list regressions. Verify desktop and phone views with isolated fixtures. Verify A2 #23009 (`33f3ed33fa7d5`) with multiple PRs, both targeting main, invalid references and role-only exclusions. A `dependsOnPrsUpdatedAt` timestamp without a dependency records an explicit clear: do not restore Compare from matching branches.
