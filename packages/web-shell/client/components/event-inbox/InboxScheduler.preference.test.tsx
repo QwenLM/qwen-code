@@ -514,7 +514,8 @@ describe('InboxScheduler preference suggestions', () => {
           name: 'Save settings',
         }) as HTMLButtonElement
       ).disabled,
-    ).toBe(false);
+    ).toBe(true);
+    expect(screen.queryByText(/Unsaved changes/)).toBeNull();
   });
 
   it('keeps the review draft and edits across manual reanalysis after a stale preview', async () => {

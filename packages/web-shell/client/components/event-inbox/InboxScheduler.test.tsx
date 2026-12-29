@@ -626,7 +626,17 @@ describe('InboxScheduler', () => {
       target: { value: 'draft' },
     });
     expect(button('Pause').disabled).toBe(true);
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
     fireEvent.click(button('Needs my decision'));
+    expect(
+      (screen.getByLabelText('Instructions') as HTMLTextAreaElement).value,
+    ).toBe('draft');
+    fireEvent.click(button('Needs my decision'));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    confirm.mockRestore();
     expect(button('Pause').disabled).toBe(false);
   });
 
@@ -702,6 +712,9 @@ describe('InboxScheduler', () => {
     expect(await screen.findByText(/kept-detail/)).toBeTruthy();
     expect(getInboxCase).toHaveBeenCalledTimes(1);
     fireEvent.click(button('Settings'));
+    fireEvent.change(screen.getByLabelText('Instructions'), {
+      target: { value: 'Review changes' },
+    });
     fireEvent.click(button('Save settings'));
     await waitFor(() =>
       expect(updateInboxAgentSettings).toHaveBeenCalledTimes(1),
@@ -809,6 +822,9 @@ describe('InboxScheduler', () => {
       Object.assign(new Error('missing'), { status: 404 }),
     );
     fireEvent.click(button('Settings'));
+    fireEvent.change(screen.getByLabelText('Instructions'), {
+      target: { value: 'Review changes' },
+    });
     fireEvent.click(button('Save settings'));
     expect(await screen.findByText(/Changed elsewhere/)).toBeTruthy();
     expect(screen.queryByText(/Request failed/)).toBeNull();

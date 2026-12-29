@@ -563,6 +563,13 @@ for (const width of [390, 1360]) {
     await expect(agent).not.toContainText('schedulerSettings.evidence');
     const decision = agent.getByLabel('Decision model', { exact: true });
     await expect(decision.locator('option:checked')).toHaveText(south.label);
+    await expect(
+      agent.locator('dl').filter({ hasText: 'Saved mode' }),
+    ).toContainText(south.label);
+    await expect(
+      agent.getByText('Configuration only · No routing'),
+    ).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath('model-settings.png') });
     await expect(decision.locator('option')).toHaveText([
       'Not selected',
       south.label,
@@ -595,6 +602,11 @@ for (const width of [390, 1360]) {
     await button('Preview matches').click();
     await expect(agent).toContainText('Event versions changed');
     await expect(agent.getByLabel('Instructions')).toHaveValue('stale preview');
+    await button('Discard changes').click();
+    await expect(agent.getByLabel('Instructions')).toHaveValue(
+      settings.instructions,
+    );
+    await expect(button('Save settings')).toBeDisabled();
     expect(previews).toHaveLength(2);
     expect(patches).toEqual([]);
     expect(
@@ -633,10 +645,14 @@ for (const width of [390, 1360]) {
       revision: 3,
       settings: { ...settings, mode: 'off', instructions: 'invalid draft' },
     });
-    await agent.getByText(/Model pools/).press('Enter');
+    const pools = agent.locator('summary').filter({ hasText: 'Model pools' });
+    await pools.press('Enter');
     await expect(agent).toContainText('Configuration only');
     await button('Add pool').click();
     await expect(button('Save settings')).toBeDisabled();
+    await pools.press('Enter');
+    await agent.getByRole('button', { name: /Go to first error/ }).click();
+    await expect(agent.getByLabel('Pool ID')).toBeFocused();
     await agent.getByLabel('Pool ID').fill('tools');
     await agent.getByLabel('Pool name').fill('Tools');
     await agent.getByLabel('Member model').selectOption('model');

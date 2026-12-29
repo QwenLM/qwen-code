@@ -78,6 +78,38 @@ function click(name: string) {
 }
 
 describe('InboxSchedulerSettings', () => {
+  it('keeps the saved summary separate, locates errors and discards the entire draft', () => {
+    const onRefreshModels = vi.fn();
+    const { onSave } = setup({ onRefreshModels });
+    const save = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Save settings',
+    });
+    expect(save.disabled).toBe(true);
+    fireEvent.click(screen.getByText('Can’t find a model?'));
+    click('Refresh models');
+    expect(onRefreshModels).toHaveBeenCalledOnce();
+    change('Mode', 'assist');
+    expect(screen.getAllByRole('definition')[0].textContent).toBe('Off');
+    click('Go to first error (1)');
+    expect(document.activeElement).toBe(
+      screen.getByLabelText('Decision model'),
+    );
+    change('Decision model', 'model1');
+    expect(save.disabled).toBe(false);
+    change('Concurrent tasks', '0');
+    click('Go to first error (1)');
+    const tasks = screen.getByLabelText('Concurrent tasks') as HTMLInputElement;
+    expect(tasks.closest('details')?.open).toBe(true);
+    expect(document.activeElement).toBe(tasks);
+    click('Discard changes');
+    expect(tasks.value).toBe('3');
+    expect(save.disabled).toBe(true);
+    expect(onSave).not.toHaveBeenCalled();
+    change('Decision model', 'model1');
+    change('Decision model', '');
+    expect(save.disabled).toBe(true);
+  });
+
   it('explains an empty decision list without offering unauthorized models', () => {
     setup({
       view: { ...view, modelServiceIds: [] },
@@ -118,10 +150,10 @@ describe('InboxSchedulerSettings', () => {
     );
     const session = within(screen.getByLabelText('New session model'));
     expect(session.getAllByRole('option').map((o) => o.textContent)).toEqual([
-      'Inherit',
+      'Use default session model',
       'model1',
     ]);
-    fireEvent.click(screen.getByText(/Model pools/));
+    fireEvent.click(screen.getByText(/Model pools/, { selector: 'summary' }));
     click('Add pool');
     const member = within(screen.getByLabelText('Member model'));
     expect(member.getAllByRole('option').map((o) => o.textContent)).toEqual([
@@ -180,9 +212,14 @@ describe('InboxSchedulerSettings', () => {
 
   it('keeps decision grants separate and sends ordered, independent efforts to preview and save', () => {
     const { onSave, onPreview } = setup();
+    change('Instructions', 'draft');
     click('Save settings');
-    expect(onSave.mock.calls[0][0]).toStrictEqual(view.settings);
-    fireEvent.click(screen.getByText(/Model pools/));
+    expect(onSave.mock.calls[0][0]).toStrictEqual({
+      ...view.settings,
+      instructions: 'draft',
+    });
+    change('Instructions', '');
+    fireEvent.click(screen.getByText(/Model pools/, { selector: 'summary' }));
     click('Add pool');
     change('Pool ID', 'dev');
     change('Pool name', 'Development pool');
@@ -268,7 +305,7 @@ describe('InboxSchedulerSettings', () => {
     const { onSave } = setup({
       view: { ...view, settings: { ...view.settings, modelPools: [pool] } },
     });
-    fireEvent.click(screen.getByText(/Model pools/));
+    fireEvent.click(screen.getByText(/Model pools/, { selector: 'summary' }));
     const first = within(screen.getByRole('group', { name: 'Member 1' }));
     const last = within(screen.getByRole('group', { name: 'Member 3' }));
     expect(
@@ -335,7 +372,7 @@ describe('InboxSchedulerSettings', () => {
     const { onSave } = setup({
       view: { ...view, settings: { ...view.settings, modelPools: [pool] } },
     });
-    fireEvent.click(screen.getByText(/Model pools/));
+    fireEvent.click(screen.getByText(/Model pools/, { selector: 'summary' }));
     const first = within(screen.getByRole('group', { name: 'Member 1' }));
     const moveDown = first.getByRole('button', { name: 'Move down' });
     moveDown.focus();
@@ -381,7 +418,7 @@ describe('InboxSchedulerSettings', () => {
     const { onSave } = setup({
       view: { ...view, settings: { ...view.settings, modelPools: [pool] } },
     });
-    fireEvent.click(screen.getByText(/Model pools/));
+    fireEvent.click(screen.getByText(/Model pools/, { selector: 'summary' }));
     const second = within(screen.getByRole('group', { name: 'Member 2' }));
     const moveUp = second.getByRole('button', { name: 'Move up' });
     moveUp.focus();
@@ -426,7 +463,7 @@ describe('InboxSchedulerSettings', () => {
     setup({
       view: { ...view, settings: { ...view.settings, modelPools: [pool] } },
     });
-    fireEvent.click(screen.getByText(/Model pools/));
+    fireEvent.click(screen.getByText(/Model pools/, { selector: 'summary' }));
     const first = within(screen.getByRole('group', { name: 'Member 1' }));
     const remove = first.getByRole('button', { name: 'Remove' });
     remove.focus();
@@ -466,7 +503,7 @@ describe('InboxSchedulerSettings', () => {
         },
       },
     });
-    fireEvent.click(screen.getByText(/Model pools/));
+    fireEvent.click(screen.getByText(/Model pools/, { selector: 'summary' }));
     fireEvent.click(
       within(screen.getByRole('group', { name: 'Pool 1' })).getByRole(
         'button',
@@ -500,7 +537,7 @@ describe('InboxSchedulerSettings', () => {
       },
     });
     expect(screen.getByText('No authorized session models.')).toBeTruthy();
-    const summary = screen.getByText(/Model pools/);
+    const summary = screen.getByText(/Model pools/, { selector: 'summary' });
     fireEvent.click(summary);
     fireEvent.click(
       within(screen.getByRole('group', { name: 'Pool 1' })).getByRole(
@@ -527,8 +564,12 @@ describe('InboxSchedulerSettings', () => {
       modelPools: [pool, { ...pool, id: 'two' }],
     };
     const { onSave, update } = setup({ view: { ...view, settings } });
+    change('Instructions', 'draft');
     click('Save settings');
-    expect(onSave.mock.calls[0][0]).toStrictEqual(settings);
+    expect(onSave.mock.calls[0][0]).toStrictEqual({
+      ...settings,
+      instructions: 'draft',
+    });
     const id = screen.getAllByLabelText('Pool ID')[1];
     for (const value of ['one', ' ', 'bad\u0007']) {
       fireEvent.change(id, { target: { value } });
@@ -539,6 +580,7 @@ describe('InboxSchedulerSettings', () => {
       view: { ...view, revision: 2, settings, modelServiceIds: ['model1'] },
     });
     expect(screen.getAllByText('model2 — Unavailable')).toHaveLength(2);
+    change('Instructions', 'edit while paused');
     click('Save settings');
     expect(onSave).toHaveBeenCalledTimes(2);
     change('Decision model', 'model1');
@@ -825,7 +867,13 @@ describe('InboxSchedulerSettings', () => {
     click('Preview matches');
     expect(onPreview).not.toHaveBeenCalled();
     click('Save settings');
-    expect(onSave).toHaveBeenCalledWith(view.settings);
+    expect(onSave).not.toHaveBeenCalled();
+    change('Instructions', 'test');
+    click('Save settings');
+    expect(onSave).toHaveBeenCalledWith({
+      ...view.settings,
+      instructions: 'test',
+    });
     update({ busy: true });
     click('Save settings');
     expect(onSave).toHaveBeenCalledTimes(1);
@@ -869,6 +917,7 @@ describe('InboxSchedulerSettings', () => {
       draftPolicy: { key: 1, revision: 5, policy },
     });
     expect(screen.queryByRole('group', { name: 'Policy 1' })).toBeNull();
+    change('Concurrent tasks', '5');
     click('Save settings');
     expect(onSave).toHaveBeenLastCalledWith(
       expect.objectContaining({ policies: [] }),
@@ -884,6 +933,7 @@ describe('InboxSchedulerSettings', () => {
       draftPolicy: { key: 2, revision: 7, policy },
     });
     expect(screen.queryByRole('group', { name: 'Policy 2' })).toBeNull();
+    change('Concurrent tasks', '5');
     click('Save settings');
     expect(onSave).toHaveBeenLastCalledWith(
       expect.objectContaining({ policies: [policy] }),

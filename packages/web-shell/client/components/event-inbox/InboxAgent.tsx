@@ -346,6 +346,10 @@ export function InboxAgent({
   );
   const [caseDetailOpen, setCaseDetailOpen] = useState(false);
   const closeCaseDetailRef = useRef<(() => void) | null>(null);
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const canLeaveSettings = () =>
+    !settingsDirty ||
+    window.confirm(t('eventInbox.schedulerSettings.confirmDiscard'));
   useEffect(() => {
     if (manualTrigger > 0) setSchedulerOpen(false);
   }, [manualTrigger]);
@@ -810,10 +814,17 @@ export function InboxAgent({
       setSource(undefined);
       return;
     }
+    if (!canLeaveSettings()) return;
     setSource(undefined);
     onClose();
   }
-  const schedulerBack = start === 'settings' ? back : onExitInbox;
+  const schedulerBack =
+    start === 'settings'
+      ? back
+      : onExitInbox &&
+        (() => {
+          if (canLeaveSettings()) onExitInbox();
+        });
   const hasActionPlan = proposedActions.length > 0;
   return (
     <section
@@ -877,6 +888,8 @@ export function InboxAgent({
         <InboxScheduler
           client={client}
           models={initial.models}
+          onSettingsDirty={setSettingsDirty}
+          onRefreshModels={initial.refresh}
           decisions={decisions}
           start={start}
           attention={attention}

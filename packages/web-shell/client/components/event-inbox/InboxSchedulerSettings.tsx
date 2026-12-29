@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { InboxModelSummary } from './InboxModelSummary';
+import { inboxSettingsErrors } from './inbox-settings-errors';
 import {
   REASONING_EFFORT_TIERS,
   type ReasoningEffort,
@@ -33,6 +35,8 @@ type Props = {
     eventRefs: Array<{ id: string; version: string }>,
   ) => void;
   onEdit: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onRefreshModels?: () => void;
   draftPolicy?: { key: number; revision: number; policy: Policy };
 };
 type Policy = Settings['policies'][number];
@@ -55,11 +59,6 @@ const panel = 'grid min-w-0 gap-2 rounded-md border p-2';
 function replace<T>(items: T[], index: number, value: T) {
   return items.map((item, i) => (i === index ? value : item));
 }
-function relativePath(path: string) {
-  return (
-    !/^(?:[a-z]:|[/\\])/i.test(path) && !path.split(/[/\\]/).includes('..')
-  );
-}
 
 export function InboxSchedulerSettings(props: Props) {
   const draftPolicy =
@@ -81,6 +80,8 @@ function Editor({
   busy,
   refs,
   onEdit,
+  onDirtyChange,
+  onRefreshModels,
   onSave,
   onPreview,
   draftPolicy,
@@ -98,6 +99,28 @@ function Editor({
     }
     return settings;
   });
+  const form = useRef<HTMLFieldSetElement>(null);
+  const saved = { ...view.settings, ...view.unavailableModels };
+  const changed = (
+    Object.keys({ ...saved, ...draft }) as Array<keyof Settings>
+  ).filter(
+    (key) =>
+      JSON.stringify(draft[key] ?? (key === 'modelPools' ? [] : undefined)) !==
+      JSON.stringify(saved[key] ?? (key === 'modelPools' ? [] : undefined)),
+  ).length;
+  const dirty = changed > 0;
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+    if (!dirty) return;
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault();
+    }
+    window.addEventListener('beforeunload', warn);
+    return () => {
+      window.removeEventListener('beforeunload', warn);
+      onDirtyChange?.(false);
+    };
+  }, [dirty, onDirtyChange]);
   const nextRowKey = useRef(0);
   const rowKeysRef = useRef<{ pools: string[]; members: string[][] } | null>(
     null,
@@ -151,11 +174,13 @@ function Editor({
     choices: readonly T[],
     set: (v: T) => void,
     display: (v: T) => string = label,
+    field = key,
   ) {
     return (
       <label className="grid min-w-0 gap-1">
         {label(key)}
         <select
+          {...invalid(field)}
           aria-label={label(key)}
           className="h-8 w-full min-w-0 overflow-clip rounded-md border bg-background px-1"
           value={value}
@@ -172,6 +197,7 @@ function Editor({
             </option>
           ))}
         </select>
+        {error(field)}
       </label>
     );
   }
@@ -188,10 +214,12 @@ function Editor({
     choices: T[],
     selected: T[],
     set: (v: T[]) => void,
+    field = key,
   ) {
     return (
-      <fieldset className="min-w-0">
+      <fieldset className="min-w-0" tabIndex={-1} {...invalid(field)}>
         <legend className="mb-1">{label(key)}</legend>
+        {error(field)}
         <div className={row}>
           {Array.from(new Set([...choices, ...selected])).map((id) =>
             check(
@@ -210,12 +238,15 @@ function Editor({
       <label key={key}>
         {label(key)}
         <Input
+          aria-label={label(key)}
+          {...invalid(key)}
           className="h-8"
           type="number"
           min={key === 'archiveDelayMinutes' ? 0 : 1}
           value={Number.isNaN(value) ? '' : value}
           onChange={(e) => set(e.target.valueAsNumber)}
         />
+        {error(key)}
       </label>
     );
   }
@@ -224,6 +255,7 @@ function Editor({
     value: string,
     set: (s: string) => void,
     multiline = false,
+    field = key,
     inputRef?: (element: HTMLInputElement | null) => void,
   ) {
     return (
@@ -231,18 +263,23 @@ function Editor({
         {label(key)}
         {multiline ? (
           <Textarea
+            aria-label={label(key)}
+            {...invalid(field)}
             className="min-h-12"
             value={value}
             onChange={(e) => set(e.target.value)}
           />
         ) : (
           <Input
+            aria-label={label(key)}
+            {...invalid(field)}
             ref={inputRef}
             className="h-8"
             value={value}
             onChange={(e) => set(e.target.value)}
           />
         )}
+        {error(field)}
       </label>
     );
   }
@@ -267,93 +304,42 @@ function Editor({
         label(key === 'modelServiceId' ? 'choose' : 'inherit'),
     );
   }
-  const available = (id: string) => workspaceIds.includes(id);
   const pools = draft.modelPools ?? [];
   const effortChoices: readonly ('' | ReasoningEffort)[] = [
     '',
     ...REASONING_EFFORT_TIERS,
   ];
-  const validPoolsShape =
-    new Set(pools.map((pool) => pool.id)).size === pools.length &&
-    pools.every(
-      ({ id, name, purpose, costTier, members }) =>
-        [id, name, purpose].every((s) => s.trim() && !/\p{Cc}/u.test(s)) &&
-        (costTier === 'flash' || costTier === 'high') &&
-        members.some((m) => m.enabled === true) &&
-        members.every(
-          (m) =>
-            typeof m.enabled === 'boolean' &&
-            typeof m.modelServiceId === 'string' &&
-            m.modelServiceId.trim().length > 0 &&
-            !/\p{Cc}/u.test(m.modelServiceId) &&
-            (m.reasoningEffort === undefined ||
-              REASONING_EFFORT_TIERS.includes(
-                m.reasoningEffort as ReasoningEffort,
-              )),
-        ) &&
-        new Set(
-          members.map((m) =>
-            JSON.stringify([m.modelServiceId, m.reasoningEffort]),
-          ),
-        ).size === members.length,
-    );
-  const validPools =
-    validPoolsShape &&
-    (draft.mode === 'off' ||
-      pools.every(({ members }) =>
-        members.every((m) => sessionModels.includes(m.modelServiceId)),
-      ));
-  function validModel(key: 'modelServiceId' | 'executionModelServiceId') {
-    const id = draft[key];
-    const ids = key === 'modelServiceId' ? view.modelServiceIds : sessionModels;
+  const errors = inboxSettingsErrors(draft, view, sessionModels);
+  const valid = errors.size === 0;
+  const errorPrefix = useId();
+  function invalid(key: string) {
+    return errors.has(key)
+      ? ({
+          'aria-invalid': true,
+          'aria-describedby': `${errorPrefix}-${key}`,
+        } as const)
+      : {};
+  }
+  function error(key: string) {
+    const message = errors.get(key);
     return (
-      !id ||
-      ids.includes(id) ||
-      (draft.mode === 'off' && id === view.unavailableModels?.[key])
+      message && (
+        <span id={`${errorPrefix}-${key}`} className="block text-destructive">
+          {label(message)}
+        </span>
+      )
     );
   }
-  const valid =
-    validPools &&
-    (draft.mode === 'off' || !!draft.modelServiceId) &&
-    validModel('modelServiceId') &&
-    validModel('executionModelServiceId') &&
-    workspaceIds.every((id) => view.workspaceIds.includes(id)) &&
-    Number.isSafeInteger(session.archiveDelayMinutes) &&
-    session.archiveDelayMinutes >= 0 &&
-    Object.values(limits).every((n) => Number.isSafeInteger(n) && n > 0) &&
-    knowledge.every((k) => {
-      if (!available(k.workspaceId)) return false;
-      return 'text' in k
-        ? k.text.trim().length > 0
-        : k.path.trim().length > 0 && relativePath(k.path);
-    }) &&
-    (!learning ||
-      (Number.isSafeInteger(learning.maxEpisodes) &&
-        learning.maxEpisodes >= 1 &&
-        learning.maxEpisodes <= 10000 &&
-        Number.isSafeInteger(learning.retentionDays) &&
-        learning.retentionDays >= 1 &&
-        learning.retentionDays <= 365 &&
-        Number.isSafeInteger(learning.minPatternSupport) &&
-        learning.minPatternSupport >= 3 &&
-        Number.isFinite(learning.minAgreementRate) &&
-        learning.minAgreementRate >= 0.5 &&
-        learning.minAgreementRate <= 1)) &&
-    new Set(policies.map((p) => p.id)).size === policies.length &&
-    policies.every((p) => {
-      const kinds = p.eventKinds.map((id) => id.trim()).filter(Boolean);
-      const signals = (p.prSignals ?? [])
-        .map((id) => id.trim())
-        .filter(Boolean);
-      return (
-        p.id.trim() &&
-        p.name.trim() &&
-        p.workspaceIds.length &&
-        p.workspaceIds.every(available) &&
-        kinds.length > 0 &&
-        (!signals.length || kinds.includes('pr_attention'))
-      );
-    });
+  function focusError() {
+    const target = form.current?.querySelector<HTMLElement>(
+      '[aria-invalid="true"]',
+    );
+    if (!target) return;
+    const details = target.closest('details');
+    if (details) details.open = true;
+    target.focus();
+    target.scrollIntoView?.({ block: 'center' });
+  }
   function normalized() {
     if (!valid || busy) return;
     const ids = (values: string[]) =>
@@ -375,6 +361,7 @@ function Editor({
   }
   return (
     <fieldset
+      ref={form}
       disabled={busy}
       className="grid min-w-0 gap-3 text-xs [overflow-wrap:anywhere]"
     >
@@ -382,24 +369,54 @@ function Editor({
         <h3 className="text-sm font-medium">
           {schedulerLabel('modelSettings')}
         </h3>
+        <InboxModelSummary view={view} models={models} />
         {select('mode', draft.mode, modes, (mode) => edit({ mode }))}
         <div className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))] gap-2">
-          {model('modelServiceId')}
-          {model('executionModelServiceId')}
+          <div className="min-w-0 space-y-1">
+            {model('modelServiceId')}
+            <p className="text-muted-foreground">{label('decisionHint')}</p>
+          </div>
+          <div className="min-w-0 space-y-1">
+            {model('executionModelServiceId')}
+            <p className="text-muted-foreground">{label('executionHint')}</p>
+            {(!session.allowCreate || session.strategy === 'existing_only') && (
+              <p>{label('executionInactive')}</p>
+            )}
+          </div>
         </div>
         {!view.modelServiceIds.length && (
           <p role="status">{schedulerLabel('noDecisionModels')}</p>
         )}
         <details className="min-w-0">
           <summary className="cursor-pointer">{label('missingModel')}</summary>
-          <p className="mt-1 text-muted-foreground">
-            {label('modelTransport')}
-          </p>
+          <p className="my-1 text-muted-foreground">{label('modelHelp')}</p>
+          {onRefreshModels && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={dirty}
+              onClick={onRefreshModels}
+            >
+              {label('refreshModels')}
+            </Button>
+          )}
+          <details className="mt-2">
+            <summary className="cursor-pointer">
+              {label('transportTitle')}
+            </summary>
+            <p className="mt-1 text-muted-foreground">
+              {label('modelTransport')}
+            </p>
+          </details>
         </details>
       </section>
       <details open={!!view.settings.modelPools}>
         <summary className="cursor-pointer" ref={registerFocus('poolsSummary')}>
-          {label('pools')} ({pools.length})
+          {label('pools')} ({pools.length}){' '}
+          <span className="ms-1 rounded bg-muted px-1.5 py-0.5 text-muted-foreground">
+            {label('poolStatus')}
+          </span>
         </summary>
         <div className="mt-2 grid min-w-0 gap-2">
           <p className="text-muted-foreground">{label('poolHint')}</p>
@@ -420,9 +437,16 @@ function Editor({
                     pool.id,
                     (id) => change({ id }),
                     false,
+                    `pool:${i}:poolId`,
                     registerFocus(`pool:${poolKey}`),
                   )}
-                  {text('poolName', pool.name, (name) => change({ name }))}
+                  {text(
+                    'poolName',
+                    pool.name,
+                    (name) => change({ name }),
+                    false,
+                    `pool:${i}:poolName`,
+                  )}
                   {select(
                     'purpose',
                     pool.purpose,
@@ -432,6 +456,7 @@ function Editor({
                     (purpose) => change({ purpose }),
                     (v) =>
                       v === 'maintenance' || v === 'development' ? label(v) : v,
+                    `pool:${i}:purpose`,
                   )}
                   {select(
                     'costTier',
@@ -439,8 +464,14 @@ function Editor({
                     ['flash', 'high'] as const,
                     (costTier) => change({ costTier }),
                     (v) => v,
+                    `pool:${i}:costTier`,
                   )}
                 </div>
+                {errors.has(`pool:${i}:enabled`) && (
+                  <div tabIndex={-1} {...invalid(`pool:${i}:enabled`)}>
+                    {error(`pool:${i}:enabled`)}
+                  </div>
+                )}
                 {members.map((member, j) => {
                   const memberKey = memberKeys[j] ?? String(j);
                   const update = (value: typeof member) =>
@@ -477,6 +508,7 @@ function Editor({
                           (modelServiceId) =>
                             update({ ...member, modelServiceId }),
                           (v) => v || label('choose'),
+                          `pool:${i}:member:${j}`,
                         )}
                         {select(
                           'effort',
@@ -700,7 +732,10 @@ function Editor({
             <div className={grid}>
               <label>
                 {label('maxEpisodes')}
+                {error('maxEpisodes')}
                 <Input
+                  aria-label={label('maxEpisodes')}
+                  {...invalid('maxEpisodes')}
                   className="h-8"
                   type="number"
                   min={1}
@@ -722,7 +757,10 @@ function Editor({
               </label>
               <label>
                 {label('retentionDays')}
+                {error('retentionDays')}
                 <Input
+                  aria-label={label('retentionDays')}
+                  {...invalid('retentionDays')}
                   className="h-8"
                   type="number"
                   min={1}
@@ -744,7 +782,10 @@ function Editor({
               </label>
               <label>
                 {label('minPatternSupport')}
+                {error('minPatternSupport')}
                 <Input
+                  aria-label={label('minPatternSupport')}
+                  {...invalid('minPatternSupport')}
                   className="h-8"
                   type="number"
                   min={3}
@@ -765,7 +806,10 @@ function Editor({
               </label>
               <label>
                 {label('minAgreementRate')}
+                {error('minAgreementRate')}
                 <Input
+                  aria-label={label('minAgreementRate')}
+                  {...invalid('minAgreementRate')}
                   className="h-8"
                   type="number"
                   min={0.5}
@@ -806,6 +850,7 @@ function Editor({
                 workspaceIds,
                 (id) => change({ ...entry, workspaceId: id }),
                 (id) => id,
+                `knowledge:${i}:workspaceId`,
               )}
               {select(
                 'source',
@@ -825,9 +870,14 @@ function Editor({
                   entry.text,
                   (text) => change({ workspaceId, text }),
                   true,
+                  `knowledge:${i}:text`,
                 )
-              : text('path', entry.path, (path) =>
-                  change({ workspaceId, path }),
+              : text(
+                  'path',
+                  entry.path,
+                  (path) => change({ workspaceId, path }),
+                  false,
+                  `knowledge:${i}:path`,
                 )}
             <Button
               type="button"
@@ -854,8 +904,20 @@ function Editor({
               change({ enabled }),
             )}
             <div className={grid}>
-              {text('id', p.id, (id) => change({ id }))}
-              {text('name', p.name, (name) => change({ name }))}
+              {text(
+                'id',
+                p.id,
+                (id) => change({ id }),
+                false,
+                `policy:${i}:id`,
+              )}
+              {text(
+                'name',
+                p.name,
+                (name) => change({ name }),
+                false,
+                `policy:${i}:name`,
+              )}
               {select('mode', p.mode, modes, (mode) => change({ mode }))}
             </div>
             {multi(
@@ -863,6 +925,7 @@ function Editor({
               workspaceIds,
               p.workspaceIds,
               (workspaceIds) => change({ workspaceIds }),
+              `policy:${i}:workspaceIds`,
             )}
             {multi(
               'allowedActions',
@@ -880,6 +943,7 @@ function Editor({
                       (p[key] ?? []).join('\n'),
                       (value) => change({ [key]: value.split('\n') }),
                       true,
+                      `policy:${i}:${key}`,
                     )}
                   </div>
                 ),
@@ -956,7 +1020,11 @@ function Editor({
       </p>
       {!valid && (
         <p role="alert" className="text-destructive">
-          {label(validPools ? 'invalid' : 'invalidPool')}
+          {label(
+            [...errors.keys()].some((key) => key.startsWith('pool:'))
+              ? 'invalidPool'
+              : 'invalid',
+          )}
         </p>
       )}
       {scopeExpanded && (
@@ -965,6 +1033,36 @@ function Editor({
         </p>
       )}
       <div className="sticky bottom-0 flex flex-wrap items-center justify-end gap-2 border-t bg-background py-2">
+        {!valid && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="text-destructive"
+            onClick={focusError}
+          >
+            {label('firstError')} ({errors.size})
+          </Button>
+        )}
+        {dirty && (
+          <>
+            <span className="me-auto">
+              {label('unsaved')} ({changed})
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                rowKeysRef.current = null;
+                setDraft(saved);
+                onEdit();
+              }}
+            >
+              {label('discard')}
+            </Button>
+          </>
+        )}
         <Button
           type="button"
           size="sm"
@@ -984,7 +1082,7 @@ function Editor({
         <Button
           type="button"
           size="sm"
-          disabled={!valid}
+          disabled={!valid || !dirty}
           onClick={() => {
             const settings = normalized();
             if (settings) onSave(settings);

@@ -281,7 +281,11 @@ export function InboxScheduler({
   onStatusChange,
   onDetailOpenChange,
   closeDetailRef,
+  onSettingsDirty,
+  onRefreshModels,
 }: {
+  onSettingsDirty?: (dirty: boolean) => void;
+  onRefreshModels?: () => Promise<void>;
   start?: Bucket | 'settings';
   decisions?: InboxDecisionSnapshot;
   attention?: ReactNode;
@@ -353,6 +357,10 @@ export function InboxScheduler({
   const [busy, setBusy] = useState(false);
   const controller = useRef<AbortController | null>(null);
   const settingsPanel = useRef<HTMLDivElement>(null);
+  const [dirty, setDirty] = useState(false);
+  useEffect(() => onSettingsDirty?.(dirty), [dirty, onSettingsDirty]);
+  const canLeaveSettings = () =>
+    !dirty || window.confirm(t('eventInbox.schedulerSettings.confirmDiscard'));
   const selectionRef = useRef(0);
   const activeSelectionRef = useRef<number | null>(null);
   const detailRef = useRef(detail);
@@ -1153,8 +1161,11 @@ export function InboxScheduler({
         <InboxViews
           active={open && tab === 'cases' ? bucket : undefined}
           busy={busy}
-          onEvents={onEvents}
+          onEvents={() => {
+            if (canLeaveSettings()) onEvents();
+          }}
           onSelect={(key) => {
+            if (!canLeaveSettings()) return;
             onOpen(true);
             setPreview(undefined);
             setPendingDraftPolicy(undefined);
@@ -1198,6 +1209,7 @@ export function InboxScheduler({
             disabled={!view || busy}
             data-testid="inbox-scheduler-tab-learning"
             onClick={() => {
+              if (!canLeaveSettings()) return;
               onOpen(true);
               setPreview(undefined);
               setTab('learning');
@@ -1271,6 +1283,7 @@ export function InboxScheduler({
               variant="ghost"
               disabled={busy}
               onClick={() => {
+                if (!canLeaveSettings()) return;
                 onRefreshSessions?.();
                 setLearningRefreshToken((n) => n + 1);
                 decisions?.refresh();
@@ -1309,6 +1322,13 @@ export function InboxScheduler({
                   draftPolicy={pendingDraftPolicy}
                   refs={refs}
                   onSave={save}
+                  onDirtyChange={setDirty}
+                  onRefreshModels={() =>
+                    void run(async (signal) => {
+                      void onRefreshModels?.();
+                      await load(signal, filter, item);
+                    })
+                  }
                   onEdit={() => setPreview(undefined)}
                   onPreview={(settings, eventRefs) => {
                     const key = refKey;
