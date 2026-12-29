@@ -1485,8 +1485,13 @@ export function createManager(config, dependencies = {}) {
           throw settlement({ since, retryAt });
         };
         if (deferred && runner.busy === true) await defer();
-        if (deferred && (runner.busy !== false || runner.status !== 'offline'))
+        if (
+          deferred &&
+          (runner.busy !== false || runner.status !== 'offline')
+        ) {
+          progress.phase = 'remote';
           throw new Error('Runner release unconfirmed');
+        }
         await assertStillOwner();
         try {
           await gh([
@@ -1640,10 +1645,12 @@ export function createManager(config, dependencies = {}) {
     }
     if ((await listNetworks(slot)).length)
       throw new Error('Network cleanup failed');
-    if (orphanSweepBlocked)
+    if (orphanSweepBlocked) {
+      progress.phase = 'identity';
       throw new Error(
         'Orphaned resources carry no unambiguous slot identity; manual reconciliation required',
       );
+    }
     if (state?.name && !resourceAnchoredIdentity) await reconcileRegistration();
     await assertStillOwner();
     await rm(slotPath(slot), { force: true });

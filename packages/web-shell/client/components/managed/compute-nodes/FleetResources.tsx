@@ -151,8 +151,10 @@ export function FleetActivity({
       )}
       {(pendingCleanup || cleanupIssue) && (
         <p>
-          {copy.pendingCleanup}: {pendingCleanup ?? '—'}
-          {cleanupIssue && ` · ${copy.cleanupIssue[cleanupIssue]}`}
+          {copy.pendingCleanup(
+            String(pendingCleanup ?? '—'),
+            cleanupIssue && copy.cleanupIssue[cleanupIssue],
+          )}
         </p>
       )}
       {fleet.report!.runner.state !== 'stopped' &&

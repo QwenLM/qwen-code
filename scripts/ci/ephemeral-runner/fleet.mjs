@@ -159,7 +159,8 @@ export async function runFleet(
       cleanupFailed = false;
       unresolved = {};
     } catch (error) {
-      unresolved = manager.cleanupStatus?.() ?? {};
+      const currentCleanup = manager.cleanupStatus?.() ?? {};
+      if (currentCleanup.pendingCleanup) unresolved = currentCleanup;
       const deferred = error?.retryAt ?? error?.cause?.retryAt;
       cleanupFailed = !deferred || Boolean(unresolved.cleanupIssue);
       if (cleanupFailed)

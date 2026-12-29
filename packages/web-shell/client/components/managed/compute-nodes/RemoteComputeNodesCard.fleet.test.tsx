@@ -1219,6 +1219,7 @@ describe('RemoteComputeNodesCard runner hosts', () => {
           nodes: [
             host('running', 64, 'identity'),
             host('draining', 1, 'timeout'),
+            host('draining', 2, 'access'),
             host('stopped', 1, 'access'),
             host('running', 65, 'secret'),
             host('running', 0, '__proto__'),
@@ -1231,6 +1232,7 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     expect(nodes.map((n) => n.fleet?.report?.resources.budget)).toEqual([
       { pendingCleanup: 64, cleanupIssue: 'identity' },
       { pendingCleanup: 1, cleanupIssue: 'timeout' },
+      { pendingCleanup: 2, cleanupIssue: 'access' },
       {},
       {},
       {},
@@ -1249,11 +1251,12 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     expect(container.textContent).toContain(
       'Pending cleanup: 64 · Unverified owner',
     );
-    expect(container.textContent).toContain('待清理: 1 · 超时');
-    expect(container.textContent).toContain('Pending cleanup: — · Local error');
-    expect(container.textContent).not.toMatch(
-      /secret|Access denied|Remote error/,
+    expect(container.textContent).toContain('待清理：1 · 超时');
+    expect(container.textContent).toContain(
+      'Pending cleanup: 2 · Access or visibility error',
     );
+    expect(container.textContent).toContain('Pending cleanup: — · Local error');
+    expect(container.textContent).not.toMatch(/secret|Remote error/);
   });
 
   it('rejects oversized fleet slots and busy-runner lists at the client boundary', async () => {

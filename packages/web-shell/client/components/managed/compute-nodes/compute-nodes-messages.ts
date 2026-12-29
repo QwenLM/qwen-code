@@ -65,7 +65,7 @@ export interface ComputeNodesMessages {
   cooldown: (time: string) => string;
   reserve: (time: string) => string;
   cleanupFailed: string;
-  pendingCleanup: string;
+  pendingCleanup: (count: string, issue?: string) => string;
   cleanupIssue: Record<CleanupIssue, string>;
   slotRetry: string;
   runnerCapacity: (
@@ -293,10 +293,11 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
     `Rate limit: replenishment and cleanup API calls paused · Retry in ${time}`,
   reserve: (time) => `Cleanup reserve: replenishment paused · Retry in ${time}`,
   cleanupFailed: 'Cleanup incomplete · Retrying',
-  pendingCleanup: 'Pending cleanup',
+  pendingCleanup: (count, issue) =>
+    `Pending cleanup: ${count}${issue ? ` · ${issue}` : ''}`,
   cleanupIssue: {
     identity: 'Unverified owner',
-    access: 'Access denied',
+    access: 'Access or visibility error',
     timeout: 'Timed out',
     local: 'Local error',
     remote: 'Remote error',
@@ -569,10 +570,11 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   cooldown: (time) => `限流：补位与清理 API 已暂停 · ${time} 后可重试`,
   reserve: (time) => `为清理预留配额，暂停补位 · ${time} 后可重试`,
   cleanupFailed: '清理未完成，将重试',
-  pendingCleanup: '待清理',
+  pendingCleanup: (count, issue) =>
+    `待清理：${count}${issue ? ` · ${issue}` : ''}`,
   cleanupIssue: {
     identity: '归属未确认',
-    access: '访问被拒',
+    access: '访问或可见性异常',
     timeout: '超时',
     local: '本地错误',
     remote: '远端错误',

@@ -349,6 +349,50 @@ for (const risk of ['budget', 'sampling'])
     },
   );
 
+test('fleet keeps the last pending cleanup evidence when a later probe fails early', async (t) => {
+  const f = await managerFixture(t);
+  const shutdown = new AbortController();
+  const reports = [];
+  let starts = 0;
+  await runFleet(
+    f.config,
+    {
+      version: 1,
+      nodeId: 'local',
+      serverUrl: 'https://example.invalid',
+      deviceToken: 'fake',
+    },
+    shutdown.signal,
+    {
+      makeManager: () => ({
+        async start() {
+          starts++;
+          if (starts === 1)
+            throw Object.assign(new Error('pending'), {
+              pending: true,
+              retryAt: Date.now() + 1000,
+            });
+          if (starts === 2) throw new Error('docker daemon unavailable');
+        },
+        stop() {},
+        cleanupStatus: () => (starts === 1 ? { pendingCleanup: 1 } : {}),
+      }),
+      async request(_, options) {
+        reports.push(JSON.parse(options.body));
+        return Response.json({ enabled: false });
+      },
+      async wait() {
+        if (reports.length === 2) shutdown.abort();
+      },
+    },
+  );
+  assert.deepEqual(reports[0].resources.budget, { pendingCleanup: 1 });
+  assert.deepEqual(reports[1].resources.budget, {
+    pendingCleanup: 1,
+    cleanupFailed: true,
+  });
+});
+
 test('fleet stays draining through settlement and failed local removal', async (t) => {
   const { f, record } = await setup(t, 'local');
   const shutdown = new AbortController();
