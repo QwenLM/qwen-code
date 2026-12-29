@@ -223,6 +223,14 @@ describe('ManagedWorkspaceGitDialog focus and cross-realm errors', () => {
   });
 
   it('moves focus to Changes when inspect downgrade leaves focus unclaimed on body', async () => {
+    const nativeFocus = HTMLElement.prototype.focus;
+    let onlyChangesFocus = false;
+    const focusSpy = vi
+      .spyOn(HTMLElement.prototype, 'focus')
+      .mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
+        if (onlyChangesFocus && this.textContent !== 'Changes') return;
+        nativeFocus.call(this, options);
+      });
     let setDowngrade: ((next: boolean) => void) | undefined;
     const pending = Promise.withResolvers<never>();
     const fullClient: Pick<
@@ -273,13 +281,18 @@ describe('ManagedWorkspaceGitDialog focus and cross-realm errors', () => {
     ].find((b) => b.textContent === 'Refresh')!;
     await act(async () => refresh.focus());
     expect(getShadowAwareActiveElement(portal)).toBe(refresh);
-    await act(async () => {
-      setDowngrade?.(true);
-      await new Promise((done) => setTimeout(done, 20));
-    });
-    const changes = [
-      ...portal.querySelectorAll<HTMLButtonElement>('button'),
-    ].find((b) => b.textContent === 'Changes');
-    expect(getShadowAwareActiveElement(portal)).toBe(changes);
+    try {
+      onlyChangesFocus = true;
+      await act(async () => {
+        setDowngrade?.(true);
+        await new Promise((done) => setTimeout(done, 20));
+      });
+      const changes = [
+        ...portal.querySelectorAll<HTMLButtonElement>('button'),
+      ].find((b) => b.textContent === 'Changes');
+      expect(getShadowAwareActiveElement(portal)).toBe(changes);
+    } finally {
+      focusSpy.mockRestore();
+    }
   });
 });

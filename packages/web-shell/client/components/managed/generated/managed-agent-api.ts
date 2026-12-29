@@ -4020,10 +4020,10 @@ export interface components {
             }[];
             turnId?: string | null;
         };
-        /** @description submit queues input; edit only changes queued input. withdraw removes queued input or explicitly discards recovery_blocked input without replaying it. Unknown delivery may already have reached the original Turn: discarding does not undo it, preserves late durable receipts and keeps the queue paused until resume. In-flight claimed input remains immutable. Commands replay the actor-scoped recorded result before checking new-work availability. */
+        /** @description submit queues input; edit only changes queued input. withdraw removes queued input or explicitly discards recovery_blocked input without replaying it. send_now asks an active Turn to interrupt an open model stream and consume queued messages immediately instead of waiting for the next safe model boundary. Unknown delivery may already have reached the original Turn: discarding does not undo it, preserves late durable receipts and keeps the queue paused until resume. In-flight claimed input remains immutable. Commands replay the actor-scoped recorded result before checking new-work availability. */
         UserMessageCommand: {
             /** @enum {string} */
-            action: "submit" | "edit" | "withdraw" | "resume";
+            action: "submit" | "edit" | "withdraw" | "resume" | "send_now";
             messageId?: string;
             expectedRevision?: number;
             input?: components["schemas"]["InputBlock"][];
@@ -4530,7 +4530,7 @@ export interface components {
             cursor?: string | null;
             limit?: number | null;
         };
-        /** @description A committed event, replayed with the versions and identity it was accepted with. A stream.reconciled event is the exception: it means that Harness recovery retracted earlier deltas of its Turn, which now have empty text and no itemId or contentPartId, and that later deltas may name other Parts. Reload the transcript and resume after its lastSequence. */
+        /** @description A committed event, replayed with the versions and identity it was accepted with. A stream.reconciled event is the exception: it means that Harness recovery retracted earlier deltas of its Turn, which now have empty text and no itemId or contentPartId, and that later deltas may name other Parts. Reload the transcript and resume after its lastSequence. A turn.recovery_blocked event means that the Turn stopped and waits for recovery. It is not terminal, and data.code is the errorCode of the Turn at that point. It is sent once for a block, not again for each recheck that finds the same block. A later event of the Turn other than stream.reconciled shows that the Turn went on or, if terminal, that it ended. The Session recovery query gives the current state and the allowed actions. */
         WebShellEvent: {
             /** @default 1 */
             schemaVersion?: number;
@@ -6041,6 +6041,9 @@ export interface components {
             cwdRelative: string;
         }) & ({
             /** @constant */
+            operation: "capabilities";
+        } | {
+            /** @constant */
             operation: "status";
         } | {
             /** @constant */
@@ -6059,6 +6062,22 @@ export interface components {
             limit?: number;
         });
         WebShellWorkspaceGitReadResponse: {
+            /** @constant */
+            operation: "capabilities";
+            data: {
+                /** @constant */
+                v: 1;
+                /** @constant */
+                gitRead: true;
+                /** @description Only for a verified READY LOCAL Session worktree with independent inspect v1 support. */
+                gitInspect: boolean;
+                workspaceId: string;
+                cwdRelative: string;
+                sessionId?: string;
+                worktreeId?: string;
+                worktreeRevision?: number;
+            };
+        } | {
             /** @constant */
             operation: "status";
             data: components["schemas"]["WebShellGitStatus"];

@@ -383,6 +383,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.result.emptyStream': '空輸出（0 位元組）',
   'managed.result.close': '關閉輸出',
   'managed.result.refresh': '重新整理輸出',
+  'managed.result.catalog.itemId': '項目 ID',
+  'managed.result.catalog.turnId': '輪次 ID',
+  'managed.result.catalog.reasonCode': '原因代碼',
+  'managed.result.catalog.stdoutArtifact': '含 stdout 產物',
+  'managed.result.catalog.noStdoutArtifact': '無 stdout 產物',
   'managed.deliverables.groupDeliverables': (v) =>
     `交付產物 (${v?.count ?? 0})`,
   'managed.deliverables.groupReferences': (v) => `參考 (${v?.count ?? 0})`,
@@ -3531,6 +3536,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'queue.insertTip': '插入當前回合',
   'queue.insertCommandDisabled': '命令不能插入當前回合',
   'queue.sendNow': '立即傳送',
+  'queue.sendingNow': '傳送中...',
+  'queue.sendNowPending': '已請求立即傳送，正在等待目前步驟可接收。',
   'queue.sendAll': '全部傳送',
   'queue.thisTurn': '本輪',
   'queue.midTurnCount': (v) => `本輪有 ${v?.count} 則訊息排隊中`,
@@ -4766,10 +4773,23 @@ export const ZH_TW: Record<string, MessageValue> = {
   'contextUsage.compressUnavailable':
     '會話連線正常、空閒且有上下文壓縮權限時可用。',
   'contextCompression.result': (v) =>
-    `上下文已壓縮 ${v?.from ?? ''} → ${v?.to ?? ''}`,
+    `上下文已壓縮 · ${v?.from ?? ''} → ${v?.to ?? ''} tokens`,
   'contextCompression.instructionsTruncated': (v) =>
     `壓縮指令已截斷為 ${v?.max ?? ''} 個字元。`,
   'contextCompression.noop': '無需壓縮。',
+  'timelineDivider.model': (v) => `模型 · ${v?.to ?? ''}`,
+  'timelineDivider.modelTransition': (v) =>
+    `模型 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.modelPending': (v) => `正在切換模型 · ${v?.to ?? ''}…`,
+  'timelineDivider.modelPendingTransition': (v) =>
+    `正在切換模型 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffort': (v) => `思考強度 · ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortTransition': (v) =>
+    `思考強度 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortPending': (v) =>
+    `正在調整思考強度 · ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffortPendingTransition': (v) =>
+    `正在調整思考強度 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
   'contextUsage.retry': '重試',
   'contextUsage.loadError': '上下文使用情況載入失敗。',
   'contextUsage.previousReading': '重新整理失敗，當前顯示先前讀數。',
