@@ -279,7 +279,7 @@ import {
   getRemoteRunChipTasks,
   isComposerTask,
   lockedWorkspaceTabs,
-  sessionTabId,
+  sessionTabIdForTask,
   type ComposerChipTask,
 } from './utils/composerTasks';
 import {
@@ -792,6 +792,10 @@ import {
   navigateToDaemon,
 } from './config/daemon';
 import { Button } from './components/ui/button';
+import {
+  ParentSubSessionOverview,
+  useParentSubSessionOverview,
+} from './App-parent-sub-session-overview';
 import { isDesktopShell, openExternalUrl } from './utils/externalOpen';
 import {
   installWebShellShadowStyles,
@@ -7208,10 +7212,10 @@ export function App({
       const locked = !task.remote && !task.repliedHere && lockedWorkspaceCwd;
       if (locked && task.workspaceCwd !== lockedWorkspaceCwd) {
         pushToast('error', t('send.workspaceLocked'));
-        return;
+        return false;
       }
       const tab: ArtifactPanelTab = {
-        id: sessionTabId(task),
+        id: sessionTabIdForTask(artifactPanelTabsRef.current, task),
         kind: 'session',
         title: task.label || task.sessionId.slice(0, 8),
         sessionId: task.sessionId,
@@ -7227,6 +7231,7 @@ export function App({
         artifactPanelOpenRef.current ? width : getDefaultReviewPanelWidth(),
       );
       setArtifactPanelOpen(true);
+      return true;
     },
     [getDefaultReviewPanelWidth, lockedWorkspaceCwd, pushToast, t],
   );
@@ -27527,17 +27532,31 @@ export function App({
       ? [...sessionTasks, ...subSessions.tasks, ...remoteRuns]
       : sessionTasks;
   }, [sessionTasks, subSessions.tasks, sessionAgentRuns.runs]);
+  const parentOverview = useParentSubSessionOverview(
+    managedMode,
+    lockedWorkspaceCwd,
+  );
   const composerSubSessionFleet = useMemo(
-    () =>
-      environmentPanelReachable && environmentPanelItems.includes('subSessions')
-        ? subSessions.fleet
-        : {
-            ...subSessions.fleet,
-            // Keep acknowledgement available without the history panel so
-            // reminders can still be dismissed.
-            onOpenPanel: undefined,
-          },
-    [environmentPanelItems, environmentPanelReachable, subSessions.fleet],
+    () => ({
+      ...subSessions.fleet,
+      // Keep acknowledgement available without the history panel so
+      // reminders can still be dismissed.
+      onOpenPanel:
+        environmentPanelReachable &&
+        environmentPanelItems.includes('subSessions')
+          ? subSessions.fleet.onOpenPanel
+          : undefined,
+      onOpenOverview: subSessions.hasTaskSnapshot
+        ? parentOverview.open
+        : undefined,
+    }),
+    [
+      environmentPanelItems,
+      environmentPanelReachable,
+      parentOverview.open,
+      subSessions.fleet,
+      subSessions.hasTaskSnapshot,
+    ],
   );
   useEffect(() => {
     if (
@@ -32541,6 +32560,17 @@ export function App({
                             />
                           )}
                         </div>
+                        {parentOverview.dialog && (
+                          <ParentSubSessionOverview
+                            {...parentOverview.dialog}
+                            tasks={subSessions.tasks}
+                            refresh={() => setSubSessionTasksRefresh((n) => n + 1)}
+                            workspaceCwd={lockedWorkspaceCwd}
+                            onOpenSession={handleOpenSessionFromOverview}
+                            onOpenSessionInPanel={openSubSessionInPanel}
+                            onReturnFocus={handleReturnToEditor}
+                          />
+                        )}
                         {prBar}
                         {goalStagesWorkflow.inlineCardProps && (
                           <GoalStagesInlineCard
