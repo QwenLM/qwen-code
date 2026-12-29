@@ -707,11 +707,15 @@ function stringChars(value: unknown): number {
 
 export type { PipelineConfig } from './types.js';
 
+type RequestSamplingWireKey =
+  | 'temperature'
+  | 'top_p'
+  | 'top_k'
+  | 'presence_penalty'
+  | 'frequency_penalty';
+
 const REQUEST_SAMPLING_FIELDS: ReadonlyArray<
-  readonly [
-    keyof NonNullable<ContentGeneratorConfig['samplingParams']>,
-    keyof GenerateContentConfig,
-  ]
+  readonly [RequestSamplingWireKey, keyof GenerateContentConfig]
 > = [
   ['temperature', 'temperature'],
   ['top_p', 'topP'],
@@ -2368,7 +2372,7 @@ export class ContentGenerationPipeline {
       ...Object.assign(
         {},
         ...REQUEST_SAMPLING_FIELDS.map(([wireKey, requestKey]) =>
-          addParameterIfDefined(String(wireKey), wireKey, requestKey),
+          addParameterIfDefined(wireKey, wireKey, requestKey),
         ),
       ),
 

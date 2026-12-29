@@ -171,6 +171,34 @@ describe('ContentGenerationPipeline samplingParams request-level fallback', () =
     });
   });
 
+  it('keeps zero-valued config samplingParams precedence over request-level values', async () => {
+    const pipeline = buildPipeline({
+      temperature: 0,
+      top_p: 0,
+    });
+
+    await pipeline.execute(
+      {
+        model: 'local-model',
+        contents: [{ role: 'user', parts: [{ text: 'hello' }] }],
+        config: {
+          temperature: 0.9,
+          topP: 0.9,
+        },
+      },
+      'config-zero-wins',
+    );
+
+    const wireRequest = createMock.mock.calls[0]?.[0] as Record<
+      string,
+      unknown
+    >;
+    expect(wireRequest).toMatchObject({
+      temperature: 0,
+      top_p: 0,
+    });
+  });
+
   it('does not inject provider defaults when samplingParams is set and request omits those fields', async () => {
     const pipeline = buildPipeline(
       { max_completion_tokens: 1024 },
