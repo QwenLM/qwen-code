@@ -4,7 +4,37 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Content } from '@google/genai';
+import type { Content, Part } from '@google/genai';
+
+export const SHELL_NOTIFICATION_ID_METADATA = 'qwenOneShotShellNotificationId';
+
+export function getShellNotificationId(
+  part: Part | null | undefined,
+): string | undefined {
+  const id = part?.partMetadata?.[SHELL_NOTIFICATION_ID_METADATA];
+  return typeof id === 'string' && id.length > 0 ? id : undefined;
+}
+
+export function getRejectedShellNotificationIds(payload: unknown): string[] {
+  const ids = (payload as { shellNotificationIds?: unknown } | undefined)
+    ?.shellNotificationIds;
+  return Array.isArray(ids)
+    ? ids.filter((id): id is string => typeof id === 'string' && id.length > 0)
+    : [];
+}
+
+export function withoutShellNotificationParts(
+  content: Content,
+  ids: ReadonlySet<string>,
+): Content | null {
+  if (ids.size === 0 || !content.parts) return content;
+  const parts = content.parts.filter((part) => {
+    const id = getShellNotificationId(part);
+    return id === undefined || !ids.has(id);
+  });
+  if (parts.length === content.parts.length) return content;
+  return parts.length ? { ...content, parts } : null;
+}
 
 const API_HISTORY_PROMPT_ID = Symbol('apiHistoryPromptId');
 const INHERITED_SIDE_TASK_PROMPT = Symbol('inheritedSideTaskPrompt');

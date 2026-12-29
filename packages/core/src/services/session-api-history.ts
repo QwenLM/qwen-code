@@ -43,16 +43,20 @@ import {
 import {
   appendPermissionContext,
   findLatestPermissionContext,
+  PERMISSION_CONTEXT_METADATA,
 } from '../core/permission-context.js';
 import {
   clearApiHistoryDirectoryContext,
   clearInheritedSideTaskPrompt,
   getApiHistoryPromptId,
+  getRejectedShellNotificationIds,
+  getShellNotificationId,
   isApiHistoryDirectoryContext,
   markApiHistoryDeliveredNotificationTurn,
   markApiHistoryPrompt,
   markApiHistoryDirectoryContext,
   markInheritedSideTaskPrompt,
+  withoutShellNotificationParts,
 } from '../utils/api-history-metadata.js';
 import { replayMicrocompactionEdits } from './microcompaction/microcompact.js';
 import { withoutCompactionTranscriptHint } from './compaction-transcript-hint.js';
@@ -519,6 +523,7 @@ function isLegacyShellNotification(record: ChatRecord): boolean {
   return (
     !payload?.backgroundTask &&
     parts?.length === 1 &&
+    getShellNotificationId(parts[0]) === undefined &&
     /^<task-notification>\n<task-id>bg_[\da-f]{8}<\/task-id>\n<kind>shell<\/kind>\n/.test(
       parts[0]?.text ?? '',
     )
@@ -630,6 +635,47 @@ export class SessionApiHistoryAccumulator {
     }
   }
 
+  private removeRejectedShellNotifications(ids: ReadonlySet<string>): void {
+    const inputIndex = this.trailingInputIndex();
+    const input = this.history[inputIndex];
+    const toolInput =
+      input?.role === 'user' &&
+      input.parts?.some((part) => part.functionResponse)
+        ? input
+        : undefined;
+    const snapshots: Part[] = [];
+    for (let index = this.history.length - 1; index >= 0; index--) {
+      const content = this.history[index]!;
+      const retained = withoutShellNotificationParts(content, ids);
+      if (index === inputIndex && retained && snapshots.length > 0) {
+        appendPartsBeforePromptContext(retained, snapshots);
+      }
+      if (retained === content) continue;
+      // Snapshots written after a separate Shell record still belong to the
+      // tool request. A reminder-only tail would hide it from continuation.
+      const parts = retained?.parts ?? [];
+      if (
+        toolInput &&
+        index > inputIndex &&
+        this.systemNotificationFlags[index] &&
+        parts.length > 0 &&
+        parts.every(
+          (part) =>
+            part.partMetadata?.[PERMISSION_CONTEXT_METADATA] !== undefined ||
+            part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true,
+        )
+      ) {
+        snapshots.unshift(...parts);
+        this.removeHistoryEntry(index);
+      } else if (retained) {
+        this.history[index] = retained;
+      } else {
+        this.removeHistoryEntry(index);
+      }
+    }
+    this.lastMaterialRecord = undefined;
+  }
+
   add(record: ChatRecord): void {
     // Internal calls have no model-emitted function-call partner.
     if (isInternalCodeModeToolResult(record)) {
@@ -734,6 +780,12 @@ export class SessionApiHistoryAccumulator {
           }
           this.removeHistoryEntry(rejectedIndex);
           this.lastMaterialRecord = undefined;
+        }
+        const shellNotificationIds = new Set(
+          getRejectedShellNotificationIds(record.systemPayload),
+        );
+        if (shellNotificationIds.size > 0) {
+          this.removeRejectedShellNotifications(shellNotificationIds);
         }
         return;
       }

@@ -24,6 +24,7 @@ import {
   ToolNames,
   type ToolResult,
 } from '@qwen-code/qwen-code-core';
+import { SHELL_NOTIFICATION_ID_METADATA } from '@qwen-code/qwen-code-core/utils/api-history-metadata.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runWithSessionStartMessage } from './nonInteractive/session-start-message.js';
 import { runNonInteractive } from './nonInteractiveCli.js';
@@ -638,6 +639,7 @@ describe('background shells of a one-shot run', () => {
           text: expect.stringMatching(
             /<task-id>bg_failed<[^]*<status>failed<[^]*exited with code 7/,
           ),
+          partMetadata: { [SHELL_NOTIFICATION_ID_METADATA]: 'bg_failed' },
         },
       ]);
       expect(taskFrames()).toEqual([
@@ -714,6 +716,7 @@ describe('background shells of a one-shot run', () => {
       expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
       expect(modelNotices).toContainEqual({
         text: expect.stringContaining('<task-id>bg_gap_0</task-id>'),
+        partMetadata: { [SHELL_NOTIFICATION_ID_METADATA]: 'bg_gap_0' },
       });
       const frames = taskMessages();
       expect(

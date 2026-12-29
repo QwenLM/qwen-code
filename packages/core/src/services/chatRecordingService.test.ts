@@ -1156,6 +1156,19 @@ describe('ChatRecordingService', () => {
       expect(svc.getUserTurnCount()).toBe(0);
     });
 
+    it('records rejected Shell notifications without a user prompt', async () => {
+      svc.recordInputRejection(undefined, ['bg_1234abcd']);
+
+      const record = await flushed();
+      expect(record).toMatchObject({
+        type: 'system',
+        subtype: 'input_rejected',
+        systemPayload: { shellNotificationIds: ['bg_1234abcd'] },
+      });
+      expect(record).not.toHaveProperty('promptId');
+      expect(svc.getUserTurnCount()).toBe(0);
+    });
+
     it('persists teammateTurn only on a Teammate notification record (R17-1)', async () => {
       // Producer guard for the teammateTurn stamp: the resume Prompts seed
       // counts notification records bearing it, so the argument must survive

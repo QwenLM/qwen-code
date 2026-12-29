@@ -4,7 +4,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Content, Part } from '@google/genai';
+import { appendPartsBeforePromptContext } from '../hooks/user-prompt-submit-context.js';
+import {
+  getShellNotificationId,
+  withoutShellNotificationParts,
+} from '../utils/api-history-metadata.js';
 import { getErrorStatus } from '../utils/errors.js';
+import {
+  getApiHistoryPromptId,
+  isTrailingUserPrompt,
+} from '../services/session-api-history.js';
+import type { LlmChatSendOptions } from './llm-chat.js';
 
 const INSPECTION_CODE =
   /^(?:data[_-]?inspection[_-]?failed|content[_-]?filter)$/i;
@@ -53,4 +64,53 @@ export function isInputInspectionFailure(error: unknown): boolean {
   }
   const text = inner['message'] ?? message;
   return typeof text === 'string' && INPUT_MESSAGE.test(text);
+}
+
+export function createInputInspectionRequest(
+  options: LlmChatSendOptions | undefined,
+) {
+  const takePendingNotifications = options?.takePendingNotifications;
+  const shellNotificationIds = new Set<string>();
+  const trackShellNotifications = (parts: readonly Part[] | undefined) => {
+    for (const part of parts ?? []) {
+      const id = getShellNotificationId(part);
+      if (id) shellNotificationIds.add(id);
+    }
+  };
+
+  return {
+    trackShellNotifications,
+    appendNotifications(content: Content | undefined, signal?: AbortSignal) {
+      if (content?.role !== 'user' || !takePendingNotifications)
+        return undefined;
+      signal?.throwIfAborted();
+      const notifications = takePendingNotifications(
+        getApiHistoryPromptId(content),
+      );
+      if (!notifications.length) return undefined;
+      trackShellNotifications(notifications);
+      appendPartsBeforePromptContext(content, notifications);
+      return notifications;
+    },
+    rejected(error: unknown, history: readonly Content[]) {
+      if (!isInputInspectionFailure(error)) return undefined;
+      const promptId =
+        options?.isSessionTurn &&
+        !options.isExplicitRetry &&
+        options.promptId &&
+        isTrailingUserPrompt(history, options.promptId)
+          ? options.promptId
+          : undefined;
+      if (!promptId && shellNotificationIds.size === 0) return undefined;
+
+      const last = history.at(-1);
+      const retained =
+        last && withoutShellNotificationParts(last, shellNotificationIds);
+      return {
+        promptId,
+        shellNotificationIds: [...shellNotificationIds],
+        retained: retained === last ? undefined : retained,
+      };
+    },
+  };
 }

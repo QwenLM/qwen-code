@@ -215,7 +215,6 @@ import {
 } from '../telemetry/types.js';
 import type { UiTelemetryService } from '../telemetry/uiTelemetry.js';
 import {
-  appendPartsBeforePromptContext,
   createUserPromptSubmitContextPart,
   hasUserPromptSubmitContext,
 } from '../hooks/user-prompt-submit-context.js';
@@ -266,7 +265,7 @@ import {
   setToolCallPreparations,
 } from './tool-call-preparation.js';
 import { InvalidStreamError } from './invalid-stream-error.js';
-import { isInputInspectionFailure } from './input-inspection.js';
+import { createInputInspectionRequest } from './input-inspection.js';
 import { RejectedPromptCuts } from '../services/rejected-prompts.js';
 import { TaskNotificationPartFilter } from './task-notification-leak-filter.js';
 import {
@@ -277,8 +276,6 @@ import {
 } from './response-validity.js';
 import type { GoalTurnPermit } from '../goals/goal-protocol.js';
 import {
-  isTrailingUserPrompt,
-  getApiHistoryPromptId,
   markApiHistoryPrompt,
   cloneApiHistory,
   copyContentContainer,
@@ -3774,26 +3771,17 @@ export class LlmChat {
         startupContextLengthToSkip,
         livePrompt,
       );
-    const appendPendingNotifications = (content: Content) => {
-      if (!options?.takePendingNotifications) return;
-      params.config?.abortSignal?.throwIfAborted();
-      const notifications = options.takePendingNotifications(
-        getApiHistoryPromptId(content),
-      );
-      if (notifications.length === 0) return;
-      appendPartsBeforePromptContext(content, notifications);
-      return notifications;
-    };
+    const inspection = createInputInspectionRequest(options);
     const rebuildAfterCompaction = (
       startupContextWasMissing: boolean,
       budget: WindowBudget,
     ) => {
       // The consumer can reinstall copies of the history at COMPRESSED.
       currentUserContent = this.history.at(-1);
-      const notifications =
-        currentUserContent?.role === 'user'
-          ? appendPendingNotifications(currentUserContent)
-          : undefined;
+      const notifications = inspection.appendNotifications(
+        currentUserContent,
+        params.config?.abortSignal,
+      );
       const notificationTokens = notifications
         ? estimateContentTokens([{ role: 'user', parts: notifications }])
         : 0;
@@ -3858,6 +3846,7 @@ export class LlmChat {
         // gap where `lastPromptTokenCount === 0` and the gate would otherwise
         // see only the stale prior-turn count (0).
         let userContent = createUserContent(params.message);
+        inspection.trackShellNotifications(userContent.parts);
         // A replayed update may lose its predecessor during compression.
         // Regenerate it against the surviving chain at each budget boundary.
         if (userContent.parts?.some(isMemoryCatalogUpdate)) {
@@ -4505,7 +4494,12 @@ export class LlmChat {
 
         const notificationsAdded =
           compressionInfo.compressionStatus !== CompressionStatus.COMPRESSED &&
-          Boolean(appendPendingNotifications(userContent));
+          Boolean(
+            inspection.appendNotifications(
+              userContent,
+              params.config?.abortSignal,
+            ),
+          );
 
         // Reuse the gate estimate when preparation left the pending content
         // unchanged and the prior token count was zero.
@@ -5016,18 +5010,24 @@ export class LlmChat {
             lastError = error;
             if (params.config?.abortSignal?.aborted) throw error;
             if (stalledError) throw error;
-            if (
-              options?.isSessionTurn &&
-              !options.isExplicitRetry &&
-              !self.isForkedChat &&
-              !streamYieldedAnyChunk &&
-              options.promptId &&
-              isTrailingUserPrompt(self.history, options.promptId) &&
-              isInputInspectionFailure(error)
-            ) {
-              self.truncateHistory(self.history.length - 1);
-              self.rejectedPromptCuts.remember(options.promptId, self.history);
-              self.chatRecordingService?.recordInputRejection(options.promptId);
+            const rejection =
+              !self.isForkedChat && !streamYieldedAnyChunk
+                ? inspection.rejected(error, self.history)
+                : undefined;
+            if (rejection) {
+              const { promptId, retained, shellNotificationIds } = rejection;
+              if (promptId || retained === null) {
+                self.truncateHistory(self.history.length - 1);
+              } else if (retained) {
+                self.history[self.history.length - 1] = retained;
+                self.truncateHistory(self.history.length);
+              }
+              if (promptId)
+                self.rejectedPromptCuts.remember(promptId, self.history);
+              self.chatRecordingService?.recordInputRejection(
+                promptId,
+                shellNotificationIds,
+              );
               throw error;
             }
             // This attempt is over; fold what it delivered into the running

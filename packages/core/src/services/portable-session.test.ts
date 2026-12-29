@@ -17,6 +17,7 @@ import {
 import { SessionTranscriptReader } from './session-transcript-reader.js';
 import { PortableArtifactReferences } from './portable-session-artifacts.js';
 import { preparePortableSession } from './portable-session.js';
+import { SHELL_NOTIFICATION_ID_METADATA } from '../utils/api-history-metadata.js';
 
 const source = '11111111-1111-4111-8111-111111111111';
 const target = '22222222-2222-4222-8222-222222222222';
@@ -239,6 +240,46 @@ describe('preparePortableSession', () => {
     expect(detectTurnInterruption(runtime.apiHistory).kind).toBe(
       'interrupted_prompt',
     );
+  });
+
+  it('keeps rejected Shell output out of model history after import', async () => {
+    const shellId = 'bg_1234abcd';
+    const rows = history(
+      user,
+      {
+        type: 'user',
+        subtype: 'notification',
+        uuid: 'shell',
+        parentUuid: user.uuid,
+        provenance: 'system',
+        deliveredTurn: true,
+        message: {
+          role: 'user',
+          parts: [
+            {
+              text: 'Shell completion',
+              partMetadata: { [SHELL_NOTIFICATION_ID_METADATA]: shellId },
+            },
+            { text: 'Another completion' },
+          ],
+        },
+        systemPayload: { displayText: 'Shell completed' },
+      },
+      system('rejected', 'shell', 'input_rejected', {
+        shellNotificationIds: [shellId],
+      }),
+    );
+    const destination = await temp();
+    const exported = preparePortableSession(rows, source);
+    expect(exported.jsonl).toContain('Shell completed');
+    const imported = preparePortableSession(exported.jsonl, source, {
+      sessionId: target,
+      cwd: destination,
+    });
+    const { runtime } = await readBack(destination, imported.jsonl);
+    expect(runtime.apiHistory.at(-1)?.parts).toEqual([
+      { text: 'Another completion' },
+    ]);
   });
 
   it.each([true, false])(

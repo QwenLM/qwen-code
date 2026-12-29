@@ -25,6 +25,7 @@ import {
   type StructuredError,
 } from '@qwen-code/qwen-code-core/core/turn.js';
 import { isContextLengthExceededError } from '@qwen-code/qwen-code-core/utils/contextLengthError.js';
+import { SHELL_NOTIFICATION_ID_METADATA } from '@qwen-code/qwen-code-core/utils/api-history-metadata.js';
 import type { CompletedToolCall } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { WorkflowRunHandle } from '@qwen-code/qwen-code-core/agents/runtime/workflow-runner.js';
 import type { BackgroundShellNotificationCallback } from '@qwen-code/qwen-code-core/services/backgroundShellRegistry.js';
@@ -587,6 +588,16 @@ interface LocalQueueItem {
       tool_uses: number;
       duration_ms: number;
     };
+  };
+}
+
+function modelNotificationPart(item: LocalQueueItem): Part {
+  const shellId = item.shell && item.sdkNotification?.task_id;
+  return {
+    text: item.modelText,
+    ...(shellId && {
+      partMetadata: { [SHELL_NOTIFICATION_ID_METADATA]: shellId },
+    }),
   };
 }
 
@@ -2302,7 +2313,7 @@ export async function runNonInteractive(
         for (const item of takePendingShellNotices()) {
           emitNotificationToSdk(item);
           if (item.shell?.stoppedByModel) continue;
-          const part = { text: item.modelText };
+          const part = modelNotificationPart(item);
           const recorder = config.getChatRecordingService();
           if (promptId) {
             recorder?.recordPromptNotification(
@@ -3449,9 +3460,17 @@ export async function runNonInteractive(
 
             const forModel = batch.filter((i) => !i.shell?.stoppedByModel);
             if (forModel.length === 0) return;
+            const modelParts = forModel.some((queued) => queued.shell)
+              ? forModel.map(modelNotificationPart)
+              : [
+                  {
+                    text: forModel
+                      .map((queued) => queued.modelText)
+                      .join('\n\n'),
+                  },
+                ];
             const item = {
               displayText: forModel.map((i) => i.displayText).join('; '),
-              modelText: forModel.map((i) => i.modelText).join('\n\n'),
               sendMessageType: targetType,
               todoWorkChainId: batch[0]?.todoWorkChainId,
             };
@@ -3461,11 +3480,8 @@ export async function runNonInteractive(
             turnCount++;
 
             const itemParts = deferredReminder
-              ? (withReminder(
-                  [{ text: item.modelText }],
-                  deferredReminder,
-                ) as Part[])
-              : [{ text: item.modelText }];
+              ? (withReminder(modelParts, deferredReminder) as Part[])
+              : modelParts;
             deferredReminder = undefined;
             let itemModelOverride: string | undefined;
             const itemPromptId = `${prompt_id}/automatic/${turnCount}`;

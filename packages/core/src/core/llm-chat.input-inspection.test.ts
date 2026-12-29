@@ -16,10 +16,18 @@ import {
   userText,
 } from '../test-utils/model-fixtures.js';
 import type { ChatRecordingService } from '../services/chatRecordingService.js';
+import {
+  markApiHistoryDeliveredNotificationTurn,
+  SHELL_NOTIFICATION_ID_METADATA,
+} from '../utils/api-history-metadata.js';
 
 const code = 'data_inspection_failed';
 const message = 'Input text data may contain inappropriate content.';
 const accepted = [userText('previous'), modelText('answer')];
+const shellNotice = {
+  text: 'Shell result',
+  partMetadata: { [SHELL_NOTIFICATION_ID_METADATA]: 'bg_1234abcd' },
+};
 
 function setup(error: unknown, recording = true) {
   const config = makeFakeConfig({ usageStatisticsEnabled: false });
@@ -83,7 +91,7 @@ describe('input inspection recovery', () => {
       const { chat, send, generateContentStream, recordInputRejection } =
         setup(failure);
       await expect(send('blocked', 'p1')).rejects.toBe(failure);
-      expect(recordInputRejection).toHaveBeenCalledExactlyOnceWith('p1');
+      expect(recordInputRejection).toHaveBeenCalledExactlyOnceWith('p1', []);
       expect(chat.getHistory()).toEqual(accepted);
       await send('1+1', 'p2');
       expect(generateContentStream).toHaveBeenCalledTimes(2);
@@ -130,6 +138,109 @@ describe('input inspection recovery', () => {
     );
     await expect(drain(stream)).rejects.toBe(failure);
     expect(chat.getHistory().at(-1)?.parts).toContainEqual(part);
+    expect(recordInputRejection).not.toHaveBeenCalled();
+  });
+
+  it('records one rejection for a user prompt and its Shell notice', async () => {
+    const failure = Object.assign(new Error(message), { status: 400, code });
+    const { chat, recordInputRejection } = setup(failure);
+    const stream = await chat.sendMessageStream(
+      'test-model',
+      { message: 'question' },
+      'p1',
+      undefined,
+      {
+        isSessionTurn: true,
+        promptId: 'p1',
+        takePendingNotifications: () => [shellNotice],
+      },
+    );
+    await expect(drain(stream)).rejects.toBe(failure);
+    expect(chat.getHistory()).toEqual(accepted);
+    expect(recordInputRejection).toHaveBeenCalledExactlyOnceWith('p1', [
+      'bg_1234abcd',
+    ]);
+  });
+
+  it('removes a rejected Shell notice from a tool continuation', async () => {
+    const failure = Object.assign(new Error(message), { status: 400, code });
+    const { chat, send, generateContentStream, recordInputRejection } =
+      setup(failure);
+    const call = { id: 'call', name: 'read_file' };
+    chat.addHistory({
+      role: 'model',
+      parts: [{ functionCall: { ...call, args: {} } }],
+    });
+    const result = {
+      functionResponse: { ...call, response: { output: 'result' } },
+    };
+    const stream = await chat.sendMessageStream(
+      'test-model',
+      { message: [result] },
+      'p1',
+      undefined,
+      {
+        isSessionTurn: true,
+        takePendingNotifications: () => [shellNotice],
+      },
+    );
+    await expect(drain(stream)).rejects.toBe(failure);
+    expect(chat.getHistory().at(-1)?.parts).toEqual([result]);
+    expect(recordInputRejection).toHaveBeenCalledExactlyOnceWith(undefined, [
+      'bg_1234abcd',
+    ]);
+    await send('next question', 'p2');
+    const contents = generateContentStream.mock.calls[1]![0].contents;
+    expect(JSON.stringify(contents)).toContain('"output":"result"');
+    expect(JSON.stringify(contents)).not.toContain(shellNotice.text);
+  });
+
+  it.each(['Shell only', 'mixed'])(
+    'removes rejected Shell output from a %s notification turn',
+    async (kind) => {
+      const failure = Object.assign(new Error(message), { status: 400, code });
+      const { chat, recordInputRejection } = setup(failure);
+      const other = kind === 'mixed' ? [{ text: 'Unrelated task update' }] : [];
+      const stream = await chat.sendMessageStream(
+        'test-model',
+        { message: [shellNotice, ...other] },
+        'notification-turn',
+        undefined,
+        { deliveredNotificationTurn: true },
+      );
+      await expect(drain(stream)).rejects.toBe(failure);
+      expect(chat.getHistory()).toEqual(
+        other.length
+          ? [
+              ...accepted,
+              markApiHistoryDeliveredNotificationTurn({
+                role: 'user',
+                parts: other,
+              }),
+            ]
+          : accepted,
+      );
+      expect(recordInputRejection).toHaveBeenCalledExactlyOnceWith(undefined, [
+        'bg_1234abcd',
+      ]);
+    },
+  );
+
+  it('keeps a Shell notification after an unrelated provider failure', async () => {
+    const failure = Object.assign(new Error('failed'), {
+      status: 400,
+      error: { code, stage: 'output' },
+    });
+    const { chat, recordInputRejection } = setup(failure);
+    const stream = await chat.sendMessageStream(
+      'test-model',
+      { message: [shellNotice] },
+      'notification-turn',
+      undefined,
+      { deliveredNotificationTurn: true },
+    );
+    await expect(drain(stream)).rejects.toBe(failure);
+    expect(chat.getHistory().at(-1)?.parts).toEqual([shellNotice]);
     expect(recordInputRejection).not.toHaveBeenCalled();
   });
 });

@@ -10,6 +10,11 @@ import { PERMISSION_CONTEXT_METADATA } from '../core/permission-context.js';
 import { AUTO_MEMORY_SNAPSHOT_METADATA } from '../memory/request-context.js';
 import { SKILL_RESTORE_EFFECTS_METADATA } from '../tools/skill-utils.js';
 import {
+  getRejectedShellNotificationIds,
+  getShellNotificationId,
+  SHELL_NOTIFICATION_ID_METADATA,
+} from '../utils/api-history-metadata.js';
+import {
   restoreToolResultDisplayEnvelope,
   isToolResultDisplayEnvelope,
 } from '../utils/tool-result-display-envelope.js';
@@ -232,7 +237,10 @@ function portableMessage(
     }
     if (!Object.keys(next).length)
       throw new Error('Unsupported session message part.');
-    return next;
+    const shellId = getShellNotificationId(part);
+    return shellId
+      ? { ...next, partMetadata: { [SHELL_NOTIFICATION_ID_METADATA]: shellId } }
+      : next;
   });
   return { role: message.role, parts };
 }
@@ -425,7 +433,16 @@ function portableSystemRecord(
         },
       };
     }
-    case 'input_rejected':
+    case 'input_rejected': {
+      const shellNotificationIds =
+        getRejectedShellNotificationIds(systemPayload);
+      return {
+        subtype,
+        ...(shellNotificationIds.length > 0 && {
+          systemPayload: { shellNotificationIds },
+        }),
+      };
+    }
     case 'turn_attempt':
     case 'session_clear':
       return { subtype };

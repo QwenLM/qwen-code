@@ -17,8 +17,10 @@ import {
   CronScheduler,
   LlmEventType,
   OutputFormat,
+  SendMessageType,
   ToolNames,
 } from '@qwen-code/qwen-code-core';
+import { SHELL_NOTIFICATION_ID_METADATA } from '@qwen-code/qwen-code-core/utils/api-history-metadata.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runNonInteractive } from './nonInteractiveCli.js';
 import { runWithSessionStartMessage } from './nonInteractive/session-start-message.js';
@@ -165,8 +167,48 @@ describe('one-shot Shell shutdown', () => {
     expect(await runAfterStartup('Use the check.')).toBe(0);
     expect(recordPromptNotification).toHaveBeenCalledExactlyOnceWith(
       'startup#1',
-      [{ text: expect.stringContaining('<exit-code>7</exit-code>') }],
+      [
+        {
+          text: expect.stringContaining('<exit-code>7</exit-code>'),
+          partMetadata: { [SHELL_NOTIFICATION_ID_METADATA]: 'bg_check' },
+        },
+      ],
       expect.stringContaining('Background shell'),
+    );
+  });
+
+  it('keeps the Shell identity when it starts a standalone notification turn', async () => {
+    const { mockConfig, mockSettings, mockLlmClient, backgroundShellRegistry } =
+      fixture;
+    mockLlmClient.sendMessageStream.mockImplementationOnce(() => {
+      registerShell();
+      backgroundShellRegistry.fail(
+        'bg_check',
+        'exited with code 7',
+        Date.now(),
+        {
+          exitCode: 7,
+          signal: null,
+        },
+      );
+      return answer();
+    });
+    mockLlmClient.sendMessageStream.mockImplementation(answer);
+
+    expect(
+      await runNonInteractive(mockConfig, mockSettings, 'Run the check.', 'p1'),
+    ).toBe(0);
+    expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
+      2,
+      expect.arrayContaining([
+        {
+          text: expect.stringContaining('<exit-code>7</exit-code>'),
+          partMetadata: { [SHELL_NOTIFICATION_ID_METADATA]: 'bg_check' },
+        },
+      ]),
+      expect.anything(),
+      expect.any(String),
+      expect.objectContaining({ type: SendMessageType.Notification }),
     );
   });
 

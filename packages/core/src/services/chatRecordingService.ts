@@ -726,6 +726,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | autoMem.SessionAutomaticMemoryRecordPayload
     | NotificationRecordPayload
     | BackgroundNotificationDeliveryRecordPayload
+    | InputRejectionRecordPayload
     | UserPromptRecordPayload
     | OmittedArtifactsRecordPayload
     | MidTurnUserMessageRecordPayload
@@ -815,6 +816,10 @@ export interface BackgroundNotificationDeliveryRecordPayload {
    * pending-compression set on restore or on a pre-send cancellation).
    */
   deliveredTurn?: true;
+}
+
+export interface InputRejectionRecordPayload {
+  shellNotificationIds: readonly string[];
 }
 
 export interface AgentBootstrapRecordPayload {
@@ -3791,13 +3796,19 @@ export class ChatRecordingService {
     }
   }
 
-  recordInputRejection(promptId: string): void {
+  recordInputRejection(
+    promptId: string | undefined,
+    shellNotificationIds: readonly string[] = [],
+  ): void {
     try {
-      this.rejectedIds.add(promptId);
+      if (promptId) this.rejectedIds.add(promptId);
       this.appendRecord({
         ...this.createBaseRecord('system'),
         subtype: 'input_rejected',
-        promptId,
+        ...(promptId && { promptId }),
+        ...(shellNotificationIds.length > 0 && {
+          systemPayload: { shellNotificationIds },
+        }),
       });
     } catch (error) {
       debugLogger.error('Error saving input rejection:', error);

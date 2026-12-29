@@ -22,6 +22,7 @@ import {
 
 import type { SerializedFileHistorySnapshot } from '../services/fileHistoryService.js';
 import { removeFileHistorySnapshots } from './file-history-snapshots.js';
+import { getRejectedShellNotificationIds } from './api-history-metadata.js';
 
 export interface MessageGroup {
   id: string;
@@ -389,6 +390,11 @@ export function getTranscriptMessageGroups(
     if (
       group &&
       !independentInput &&
+      // The Shell notification can outlive this message group.
+      !(
+        record.subtype === 'input_rejected' &&
+        getRejectedShellNotificationIds(record.systemPayload).length > 0
+      ) &&
       (record.type !== 'system' ||
         GROUP_SYSTEM_SUBTYPES.has(record.subtype ?? ''))
     ) {
