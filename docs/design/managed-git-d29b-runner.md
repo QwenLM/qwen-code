@@ -6,6 +6,8 @@
 
 `WorkspaceGitLocalRunner` connects the D28 mutation journal to the D29 witness and the #22925 worker. It adds no routing, provider registration, clone, branch switching or automatic recovery. The runner and journal verifier must share one witness on the calling thread.
 
+The LOCAL supervisor requires an ordinary checkout with its own `.git` directory. After authorization and target validation, the service rejects linked Session worktrees with `409 workspace_git_unsupported` before any worker call or journal admission. It never redirects a request to the primary checkout. Sessions using an ordinary checkout remain eligible.
+
 ## Protocol and lifecycle
 
 Check `workspaceGitIndex` and `workspaceGitPlan` at version 1 before inspection and again before reservation. Refs also require `workspaceGitRefs` and `workspaceGitRefsPlan` at version 1. For `stage` and `unstage`, admission still permits up to 256 file entries while the worker caps one bootstrap request at 64 KiB; an oversized but admitted input is refused fail-closed at `prepare` (journal `failed`, client 409) rather than truncated. Recheck checkout and `.git` identities for each request. Target keys may carry either the current identity or the legacy storage identity accepted by `LocalStorageOwners.identity`; both must describe the same inode, host and birth time. The worker's `localRootIdentity` always uses the numeric `readLegacy` device and inode because the worker compares it against `stat`. Limit requests to 64 KiB and replies to 2 MiB.
