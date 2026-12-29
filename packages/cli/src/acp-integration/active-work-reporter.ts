@@ -5,6 +5,7 @@
  */
 
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { isFirstTurnYieldActive } from '@qwen-code/qwen-code-core/utils/first-turn-yield-gate.js';
 import {
   ACTIVE_WORK_HEARTBEAT_VERSION,
   ACTIVE_WORK_NOTIFICATION_METHOD,
@@ -65,7 +66,7 @@ export class ActiveWorkReporter {
   ) {
     this.#enabledCategories = new Set(enabledCategories);
     this.#timer = setInterval(() => {
-      this.#publish();
+      if (!isFirstTurnYieldActive()) this.#publish();
     }, intervalMs);
     this.#timer.unref?.();
     // Publish immediately so the daemon leaves the "negotiated but never

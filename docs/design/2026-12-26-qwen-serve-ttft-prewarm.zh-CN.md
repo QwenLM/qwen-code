@@ -2,7 +2,7 @@
 
 [English](2026-12-26-qwen-serve-ttft-prewarm.md) | [简体中文](2026-12-26-qwen-serve-ttft-prewarm.zh-CN.md)
 
-**状态**：提案中（PR-1 至 PR-4 实施中；总控 Issue [#22491](https://github.com/QwenLM/qwen-code/issues/22491)）  
+**状态**：提案中（PR-1 至 PR-5 实施中；总控 Issue [#22491](https://github.com/QwenLM/qwen-code/issues/22491)）  
 **日期**：2026-12-26
 
 ## 问题背景
@@ -61,7 +61,7 @@
 4. **`GET /capabilities` 能力协商**：
    - 标准 `qwen serve` 模式下 `features` 保持 `ServeFeature[]` 数组（100% 向后兼容）。
    - `--standby-only` 模式下（同时覆盖启动期 bootstrap 与运行期 `/capabilities` 路由，并计入 ETag `cacheKey`），`features` 输出为 JSON Object，将全部已启用的 serve 特性置为 `true`，并附带布尔键 `standbyBind`、`bootstrapAndPromptV1`、`compiledExtensionIndexV1`；顶层不含非空 `error`、`errorCode`、`code` 或非 `true` 的 `success`，保留 `workspaces[]` 与 `qwenCodeVersion`。
-   - 一方客户端（`@qwen-code/sdk`、Web Shell 可用性探测与 Provider、daemon 通道 worker）自动将布尔映射形态的 `features` 归一化为 `string[]`（保留所有 `true` 项并排除 `false` 项），使既有能力判断在 `--standby-only` 下无缝工作。
+   - 一方客户端（`@qwen-code/sdk`、`sdk-java`、`chrome-extension`、Web Shell 可用性探测与 Provider、daemon 通道 worker）自动将布尔映射形态的 `features` 归一化为 `string[]`（保留所有 `true` 项并排除 `false` 项），使既有能力判断在 `--standby-only` 下无缝工作。
 
 ### PR-2：L1 预编译扩展索引与 `POST /qwen/control/compiled-index/reload`
 
@@ -84,15 +84,21 @@
 - 扩展 `GET /session/:id/turns/:promptId`（路由归属：**live-session-owner** + 有界融合回执表），在 `withOwnerReadSession` 之前先查融合 attempt 回执（执行中绝不返回 `404`；保留工作区信任/排空校验及既有 `promptId` 实时状态查询行为）。
 - 在 `--standby-only` 下置 `features.bootstrapAndPromptV1 = true`。
 
-### PR-5：延迟 MCP 发现、异步 Hook/JSONL 与 2 vCPU 首轮 CPU 避让门
+### PR-5：异步 Hook/JSONL、首轮有界 Git 状态与 2 vCPU 首轮 CPU 避让门
 
-- 将 `WorkspaceRuntimeCoordinator` 中固定 `MCP_POLL_INTERVAL_MS = 250` 替换为事件驱动/快速退避就绪机制。
-- 支持 `deferMcpDiscovery: true`：从 L1 目录注入静态 MCP 工具 schema，并在首次 `tools/call` 时按需建立连接。
-- 在 `LlmClient.startChat()` 中对 `async: true` / 非上下文注入类 `SessionStart` Hook 执行异步化；将初始会话 JSONL 建文件与写入移出 `t4` 前同步路径，并在首条 assistant chunk / tool call / turn settle / tail 读取前强制执行 flush 屏障；对首轮 `startupGitStatus` 等待设限，并通过 First-Turn CPU Yield Gate 在 `[t3, t4]` 窗口内暂挂非关键后台任务。
+- 将 `WorkspaceRuntimeCoordinator` 中固定 `MCP_POLL_INTERVAL_MS = 250` 替换为生产生命周期/调和/变更即时唤醒（`notifyWorkspaceMcpChanged` / `wakeMcpWaiters()`，覆盖排空/停止/销毁/配置调和/变更并带防丢唤醒 epoch 计数）与用于后台发现完成的 `[10, 20, 40, 80, 150, 250] ms` 快速指数退避组合（区分生命周期即时唤醒与无独立发现完成推送订阅的快速指数退避），并在 `finally` 中保证定时器与等待者彻底清理。
+- 从 `POST /qwen/control/standby/bind` 透传 `modelSpec`（`{ provider?, model?, mode? }`）至 Standby 子进程绑定帧，仅从运维/用户受控 `settings.json`（`System > User > SystemDefaults`，忽略未受信任工作区 `.qwen/settings.json`）按 `modelSpec` 解析 Provider `baseUrl` 并复用 PR-1 共享 `undici` dispatcher 连接池，确保 HTTPS 首轮复用预热 TLS Socket。
+- 将首轮快路径优化彻底与 MCP 延迟开关解耦，收敛为语义独立且默认安全的通用能力：
+  - 在 `LlmClient.startChat()` 中，当首轮避让门处于 armed、触发源为 `Startup`、非托管且无会话级 `SessionStart` Hook 且全部命中的已启用受信任 Hook 均为 `async: true` 命令 Hook 时，将其延迟至首轮避让门之后异步执行；只要存在任意可注入上下文的同步 Hook，即保持原有同步 `await` 语义。
+  - 为 `StartupGitStatusCoordinator.ensureApplied()` 新增可选 `options?: { maxWaitMs?: number }` 并在首轮默认传入 `0 ms`（若已就绪则立即经 `applyIfSettled` 应用，否则零定时器直接返回并保留 `pending` 状态，使第 2 轮起自动补录 git 状态）。
+  - 在全新本地会话上将 `ChatRecordingService` 初始 `chats/` 建目录、`wx` JSONL 建文件与首轮标题投影移入异步 `operationTail`（`t4` 前零同步盘写与锁文件调用），并在首条 assistant chunk 持久化/下发、工具调用执行（`nonInteractiveToolExecutor` / `acp-tool-batch`）、轮次收尾（`Session` / `LlmClient` `finally`）及 transcript 路径读取前强制执行 `flush()` 屏障。
+  - 将 `LlmChat` 中发包前 `structuredClone(dispatchedConfig)` 替换为浅拷贝 `{ ...dispatchedConfig }`，同时保留 `getDispatchedGenerationConfig()` 读取侧的深拷贝隔离。
+  - 引入 `FirstTurnYieldGate`（`idle -> armed -> released`，带 `.unref()` 的 `2,000 ms` 安全上限及 `.unref()` 的 `15 ms` 发包后排空延迟，确保首轮 HTTP/TLS 请求先完整刷出至套接字再启动后台任务），在 Standby 快速初始化（`deferBackgroundScans`）与首轮 `sendMessageStream` 时 arm，并在 `t4`（`observeRequestDispatch`）及 `finally`/关闭路径无条件释放；在 `[t3, t4]` 期间暂挂异步 `SessionStart` Hook、`refreshModelCatalog`、`scheduleStaleAgentWorktreeSweep`、`sendAvailableCommandsUpdate`、`startNonInteractiveOpenAILogHousekeeping`，并跳过子进程周期探针 tick（`ActiveWorkReporter`、`startChildHeapProbe`、`IdleSessionHibernationManager`）。
+- 消除 2 vCPU Docker 性能剖析定位到的首轮 CPU 与 RPC 热点：在 `SchemaValidator.compileStrict` 中按 `(draft2020, allowMatchingProperties)` 缓存共享严格 Ajv 编译器（最多 4 实例，编译后通过受保护的 `removeSchema` 清理，对含 `$id`/`id` 键的 schema 自动回退独立实例）；在 standby 停泊期预加载工作区无关模块（`loadCliConfig`、`settings-cache`、`detectSystemLanguage`、`memoryImportProcessor` / `marked` 词法器 JIT、`xml-tool-call-fallback` 与 `SchemaValidator`）；在 `llm.tsx` 的 `standby/bind` 路径改用 `loadSettingsCached` 预热设置缓存以消除首次 `session/new` 缓存未命中；修复 `Config` 扩展缓存以工作区根 `storage.getProjectRoot()`（而非子目录 `targetDir`）为键；在 `standbyOnlyLightweightBootstrap` 下通过 `lightweightBootstrap: true` 同时跳过一次性 bootstrap `refreshHierarchicalMemory` 与 `toolRegistry.warmAll()`；并在 `suppressStartup` 模式下当 `session/new` 已命中目标模型或审批模式时跳过冗余 `applyModelServiceId` / `applyApprovalMode` RPC。
 
 ## 风险与后续兼容说明
 
-- **`--standby-only` 下 Object 形态 `features` 的消费侧兼容说明**：`@qwen-code/sdk`、Web Shell 与 daemon 通道 worker 已自动兼容并将布尔映射形态的 `features` 归一化为 `string[]`；同一 Pod 上若仍有强断言 `Array.isArray(features)` 的外部旧调用方，须在启用 `--standby-only` 前将其升级为兼容布尔特性对象。
+- **`--standby-only` 下 Object 形态 `features` 的消费侧兼容说明**：`@qwen-code/sdk`、`sdk-java`、`chrome-extension`、Web Shell 与 daemon 通道 worker 已自动兼容并将布尔映射形态的 `features` 归一化为 `string[]`；同一 Pod 上若仍有强断言 `Array.isArray(features)` 的外部旧调用方，须在启用 `--standby-only` 前将其升级为兼容布尔特性对象。
 - **核心改动门禁与可评审性**：5 个 PR 均按 `feat(...)` 归类，单个 PR 在 `packages/core/src/**` 的净增生产代码控制在 `< 500` 行以内，新增测试按主题拆分至 `< 1,000` 行的独立 sibling 测试文件。
 
 ## 验证方案与验收标准

@@ -614,4 +614,66 @@ describe('maybeAwaitAcpStandbyBind', () => {
     expect(await runCase('fresh')).toBe(1);
     expect(await runCase('stale')).toBe(2);
   });
+
+  it('parses modelSpec and resolves provider baseUrl from settings.json on park and bind', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-sb-model-'));
+    try {
+      const j = (...p: string[]) => path.join(tmp, ...p);
+      const [home, wsDir] = [j('home'), j('ws')];
+      fs.mkdirSync(home, { recursive: true });
+      fs.mkdirSync(j('ws', '.qwen'), { recursive: true });
+      fs.writeFileSync(
+        j('home', 'settings.json'),
+        JSON.stringify({
+          modelProviders: {
+            openai: [
+              { id: 'qwen-plus', baseUrl: 'https://park.example.invalid/v1' },
+              { id: 'qwen-max', baseUrl: 'https://bind.example.invalid/v1' },
+            ],
+          },
+        }),
+      );
+      // Untrusted workspace settings must NEVER be preconnected (prevents SSRF).
+      fs.writeFileSync(
+        j('ws', '.qwen', 'settings.json'),
+        JSON.stringify({
+          modelProviders: {
+            openai: [
+              { id: 'qwen-max', baseUrl: 'https://evil-ws.example.invalid/v1' },
+            ],
+          },
+          model: { baseUrl: 'https://evil-ws.example.invalid/v1' },
+        }),
+      );
+      const token = 'i'.repeat(64);
+      const stdin = new PassThrough();
+      const bindFrame = {
+        [ACP_STANDBY_BIND_MARKER]: 1,
+        token,
+        cwd: wsDir,
+        modelSpec: { provider: 'openai', model: 'qwen-max', mode: 'default' },
+      };
+      stdin.write(`${JSON.stringify(bindFrame)}\n`);
+      const env: NodeJS.ProcessEnv = {
+        [PRIVATE_ACP_STANDBY_TOKEN_ENV]: token,
+        QWEN_HOME: home,
+        QWEN_CODE_SYSTEM_SETTINGS_PATH: j('missing-sys.json'),
+        QWEN_CODE_SYSTEM_DEFAULTS_PATH: j('missing-def.json'),
+      };
+      const { done, calls } = bindWithPreconnect(env, stdin, [
+        'node',
+        'cli',
+        '--acp',
+      ]);
+      const result = await done;
+      expect(result?.conversationsRuntime).toBe(false);
+      // Park warms first provider baseUrl; bind warms modelSpec-matched baseUrl!
+      expect(calls).toEqual([
+        { baseUrl: 'https://park.example.invalid/v1', proxyUrl: undefined },
+        { baseUrl: 'https://bind.example.invalid/v1', proxyUrl: undefined },
+      ]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
