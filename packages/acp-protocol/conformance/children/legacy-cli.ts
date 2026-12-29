@@ -23,6 +23,7 @@ const legacyCli: ChildUnderTest = {
         security: { auth: { selectedType: 'openai' } },
         telemetry: { enabled: false },
         privacy: { usageStatisticsEnabled: false },
+        tools: { workflowsEnabled: true },
         hooks: {
           UserPromptSubmit: [
             { hooks: [{ type: 'command', command: promptHook }] },
@@ -75,6 +76,11 @@ const legacyCli: ChildUnderTest = {
     generateVideo: ({ prompt }) => ({
       name: 'video_gen',
       input: { operation: 'text', prompt },
+    }),
+    promptLater: (input) => ({ name: 'cron_create', input: { ...input } }),
+    scheduleTask: (input) => ({
+      name: 'cron_create',
+      input: { ...input, durable: true, sessionMode: 'current' },
     }),
     giveTitle: (input) => ({ name: 'respond_in_schema', input }),
   },
