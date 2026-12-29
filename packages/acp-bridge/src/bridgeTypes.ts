@@ -1533,7 +1533,10 @@ export interface SessionMetadataUpdate {
    */
   initialTitle?: boolean;
   /** Observations are daemon-derived, never client-bound — input omits them. */
-  pr?: Omit<SessionPrInfo, 'issues' | 'activity' | 'dependsOnPrs'>;
+  pr?: Omit<
+    SessionPrInfo,
+    'issues' | 'activity' | 'dependsOnPrs' | 'dependsOnPrsUpdatedAt'
+  >;
   /** Remove an existing PR binding from the session. Mutually exclusive with `pr`. */
   unbindPr?: SessionPrUnbindTarget;
   /** Full binding list after the update (return value only; ignored on input). */

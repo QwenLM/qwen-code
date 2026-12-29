@@ -156,8 +156,15 @@ describe('AcpSessionBridge.reconcileSessionPrs', () => {
     const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
     const url = 'https://github.com/QwenLM/qwen-code/pull/3001';
     const upstream = { number: 7, url: 'https://github.com/other/repo/pull/7' };
+    const updatedAt = '2026-12-29T00:00:00.000Z';
     bridge.seedSessionPrs?.(session.sessionId, [
-      { number: 3001, url, source: 'create', dependsOnPrs: [upstream] },
+      {
+        number: 3001,
+        url,
+        source: 'create',
+        dependsOnPrs: [upstream],
+        dependsOnPrsUpdatedAt: updatedAt,
+      },
     ]);
 
     bridge.updateSessionMetadata(session.sessionId, {
@@ -169,6 +176,7 @@ describe('AcpSessionBridge.reconcileSessionPrs', () => {
         state: 'open',
         source: 'create',
         dependsOnPrs: [upstream],
+        dependsOnPrsUpdatedAt: updatedAt,
       }),
     ]);
 
@@ -181,6 +189,9 @@ describe('AcpSessionBridge.reconcileSessionPrs', () => {
     expect(
       bridge.getSessionSummary(session.sessionId).prs?.[0],
     ).not.toHaveProperty('dependsOnPrs');
+    expect(
+      bridge.getSessionSummary(session.sessionId).prs?.[0],
+    ).not.toHaveProperty('dependsOnPrsUpdatedAt');
 
     await bridge.closeSession(session.sessionId);
     await bridge.shutdown();
@@ -198,8 +209,15 @@ describe('AcpSessionBridge.reconcileSessionPrs', () => {
     ]);
 
     const beforeAdd = bridge.getSessionCatalogVersion().revision;
+    const firstMarker = '2026-12-29T00:00:00.000Z';
     bridge.setSessionPrs?.(session.sessionId, [
-      { number: 3002, url, source: 'create', dependsOnPrs: [upstream] },
+      {
+        number: 3002,
+        url,
+        source: 'create',
+        dependsOnPrs: [upstream],
+        dependsOnPrsUpdatedAt: firstMarker,
+      },
     ]);
     expect(
       bridge.getSessionSummary(session.sessionId).prs?.[0]?.dependsOnPrs,
@@ -207,14 +225,36 @@ describe('AcpSessionBridge.reconcileSessionPrs', () => {
     const afterAdd = bridge.getSessionCatalogVersion().revision;
     expect(afterAdd).toBeGreaterThan(beforeAdd);
 
+    const refreshedMarker = '2026-12-29T00:01:00.000Z';
     bridge.setSessionPrs?.(session.sessionId, [
-      { number: 3002, url, source: 'create' },
+      {
+        number: 3002,
+        url,
+        source: 'create',
+        dependsOnPrs: [upstream],
+        dependsOnPrsUpdatedAt: refreshedMarker,
+      },
+    ]);
+    expect(
+      bridge.getSessionSummary(session.sessionId).prs?.[0]
+        ?.dependsOnPrsUpdatedAt,
+    ).toBe(refreshedMarker);
+    const afterRefresh = bridge.getSessionCatalogVersion().revision;
+    expect(afterRefresh).toBeGreaterThan(afterAdd);
+
+    bridge.setSessionPrs?.(session.sessionId, [
+      {
+        number: 3002,
+        url,
+        source: 'create',
+        dependsOnPrsUpdatedAt: '2026-12-29T00:02:00.000Z',
+      },
     ]);
     expect(
       bridge.getSessionSummary(session.sessionId).prs?.[0],
     ).not.toHaveProperty('dependsOnPrs');
     expect(bridge.getSessionCatalogVersion().revision).toBeGreaterThan(
-      afterAdd,
+      afterRefresh,
     );
 
     await bridge.closeSession(session.sessionId);

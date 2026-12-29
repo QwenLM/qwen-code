@@ -1481,7 +1481,10 @@ function mergeSummaryPrs(
             }
           : {}),
         ...(deliveryEligible && p.dependsOnPrsUpdatedAt
-          ? { dependsOnPrsUpdatedAt: p.dependsOnPrsUpdatedAt }
+          ? {
+              dependsOnPrsUpdatedAt: p.dependsOnPrsUpdatedAt,
+              source: effectiveSource,
+            }
           : {}),
         ...(p.state ? { state: p.state } : {}),
         ...(p.activity ? { activity: p.activity } : {}),

@@ -14649,12 +14649,14 @@ export function createSessionControlPlane(
           );
           const source = resolveMetadataPrSource(known?.source, bound.source);
           const role = (bound.role ?? known?.role) as SessionPrInfo['role'];
-          const dependsOnPrs =
+          const delivery =
             (source === 'create' || source === 'worktree') &&
             role !== 'review' &&
-            role !== 'verify'
-              ? known?.dependsOnPrs
-              : undefined;
+            role !== 'verify';
+          const dependsOnPrs = delivery ? known?.dependsOnPrs : undefined;
+          const dependsOnPrsUpdatedAt = delivery
+            ? known?.dependsOnPrsUpdatedAt
+            : undefined;
           entry.prs = [
             ...existing.filter((p) => p.number !== bound.number),
             {
@@ -14669,6 +14671,7 @@ export function createSessionControlPlane(
                 : {}),
               ...(role ? { role } : {}),
               ...(dependsOnPrs ? { dependsOnPrs } : {}),
+              ...(dependsOnPrsUpdatedAt ? { dependsOnPrsUpdatedAt } : {}),
               // The issue and activity snapshots are daemon-derived, never client-bound.
               ...(known?.activity ? { activity: known.activity } : {}),
               ...(known?.issues ? { issues: known.issues } : {}),
@@ -14790,7 +14793,8 @@ export function createSessionControlPlane(
             p.state === next[index]!.state &&
             sameActivity(p.activity, next[index]!.activity) &&
             sameIssueList(p.issues, next[index]!.issues) &&
-            sameDependencies(p.dependsOnPrs, next[index]!.dependsOnPrs),
+            sameDependencies(p.dependsOnPrs, next[index]!.dependsOnPrs) &&
+            p.dependsOnPrsUpdatedAt === next[index]!.dependsOnPrsUpdatedAt,
         );
       entry.prs = next;
       recordSessionPrWrite(entry, 'persisted');

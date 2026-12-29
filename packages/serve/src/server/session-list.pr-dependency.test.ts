@@ -244,6 +244,47 @@ describe('session list explicit PR dependencies', () => {
     ]);
   });
 
+  it('publishes a clear marker with the sidecar delivery source over a stale review live entry', async () => {
+    const clearedAt = '2026-12-29T01:00:00.000Z';
+    const live = summary(0);
+    await persist(live);
+    await writePrSidecar(
+      live,
+      JSON.stringify({
+        prs: [
+          {
+            number: 42,
+            url,
+            createdAt: live.createdAt,
+            source: 'create',
+            dependsOnPrsUpdatedAt: clearedAt,
+          },
+        ],
+      }),
+    );
+    const { bridge } = bridgeFor([
+      {
+        ...live,
+        prs: [{ number: 42, url, source: 'review' }],
+      },
+    ]);
+
+    const result = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      {},
+      { runtimeBaseDir },
+    );
+
+    expect(result.sessions[0]?.prs?.[0]).toEqual(
+      expect.objectContaining({
+        source: 'create',
+        dependsOnPrsUpdatedAt: clearedAt,
+      }),
+    );
+    expect(result.sessions[0]?.prs?.[0]).not.toHaveProperty('dependsOnPrs');
+  });
+
   it('clears persisted dependencies over a stale live entry', async () => {
     const clearedAt = '2026-12-29T01:00:00.000Z';
     const live = summary(0);
