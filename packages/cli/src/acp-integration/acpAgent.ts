@@ -1164,35 +1164,44 @@ function defaultAcpOnlyLocalReadRoots(): string[] {
 
 function buildAcpLocalReadRoots(config: Config): string[] {
   const outputDirectory = config.getExecutionEnvironment?.()?.outputDirectory;
-  const userOwned = filterSafeLocalReadRoots(
-    config,
-    [
-      outputDirectory,
-      path.join(config.getSessionRuntimeBaseDir(), 'tmp'),
-      getUserAutoMemoryRoot(),
-      ...config.storage.getUserSkillsDirs(),
-      Storage.getUserExtensionsDir(),
-      Storage.getUserWorkflowsDir(),
-    ],
-    { userOwned: true },
-  );
-  const projectScoped = filterSafeLocalReadRoots(config, [
-    config.storage.getProjectTempDir(),
-    path.join(config.storage.getProjectDir(), 'subagents'),
-    config.getProjectAutoMemoryRoot?.() ??
-      getAutoMemoryRoot(config.getTargetDir()),
+  const keep = (
+    roots: ReadonlyArray<string | undefined>,
+    userOwned = false,
+  ): string[] =>
+    filterSafeLocalReadRoots(config, roots, {
+      userOwned,
+      preserveOriginal: true,
+    });
+  return [
+    // SYNC: The first group mirrors ReadFileTool's default allowed local roots,
+    // including auto-memory roots, filtered through the same workspace-symlink
+    // and network guard. The ACP-only additions below expand only local read
+    // fallback, not read_file's default permission.
+    ...keep([
+      config.storage.getProjectTempDir(),
+      path.join(config.storage.getProjectDir(), 'subagents'),
+    ]),
+    ...keep([path.join(config.getSessionRuntimeBaseDir(), 'tmp')], true),
+    ...keep([
+      config.getProjectAutoMemoryRoot?.() ??
+        getAutoMemoryRoot(config.getTargetDir()),
+    ]),
+    ...keep(
+      [
+        outputDirectory,
+        getUserAutoMemoryRoot(),
+        ...config.storage.getUserSkillsDirs(),
+        Storage.getUserExtensionsDir(),
+      ],
+      true,
+    ),
     // Saved plan files (see ReadFileTool.getDefaultPermission for why the
     // plans dir must be readable without a confirmation prompt).
-    config.getPlansDir(),
+    ...keep([config.getPlansDir()]),
+    ...keep([Storage.getUserWorkflowsDir()], true),
     // Workflow run artifacts: resume journals, run snapshots, and persisted
     // inline scripts named by workflow results and notifications.
-    config.storage.getWorkflowRunsDir(),
-  ]);
-  return [
-    // SYNC: The first two groups mirror ReadFileTool's default allowed local
-    // roots, filtered through the same workspace-symlink and network guard.
-    ...userOwned,
-    ...projectScoped,
+    ...keep([config.storage.getWorkflowRunsDir()]),
     ...defaultAcpOnlyLocalReadRoots(),
     ...parseAcpLocalReadRootsEnv(),
   ];

@@ -1173,6 +1173,13 @@ describe('GlobTool', () => {
             .execute(abortSignal);
           expect(intraAuto.llmContent).toContain('util.ts');
 
+          // Recursive glob whose `path` is itself a symlinked directory must
+          // still walk into the target in AUTO (follow: false needs realpath).
+          const recursiveSymlinkDirAuto = await autoTool
+            .build({ path: 'packages/app/lib', pattern: '**/*.ts' })
+            .execute(abortSignal);
+          expect(recursiveSymlinkDirAuto.llmContent).toContain('util.ts');
+
           const ordinaryAuto = await autoTool
             .build({ pattern: 'sib/*.md' })
             .execute(abortSignal);

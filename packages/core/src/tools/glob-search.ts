@@ -68,14 +68,8 @@ export async function searchGlobDirectory(
       : (realpathOf(containmentRoot) ?? containmentRoot);
   // Start below the real directory: `follow: false` cannot recursively walk
   // a search root that is itself a symlink. Keep the caller's output spelling.
-  const searchDir =
-    root === undefined
-      ? requestedSearchDir
-      : (realpathOf(requestedSearchDir) ?? requestedSearchDir);
-  const projectRoot =
-    root === undefined
-      ? requestedProjectRoot
-      : (realpathOf(requestedProjectRoot) ?? requestedProjectRoot);
+  const searchDir = realpathOf(requestedSearchDir) ?? requestedSearchDir;
+  const projectRoot = realpathOf(requestedProjectRoot) ?? requestedProjectRoot;
   let effectivePattern = pattern;
   const fullPath = path.join(searchDir, effectivePattern);
   if (fs.existsSync(fullPath)) {

@@ -119,7 +119,7 @@ export function checkWorkspaceContainment(
 export function filterSafeLocalReadRoots(
   config: Config,
   roots: ReadonlyArray<string | undefined>,
-  options: { userOwned?: boolean } = {},
+  options: { userOwned?: boolean; preserveOriginal?: boolean } = {},
 ): string[] {
   const ws = config.getWorkspaceContext?.();
   const wsDirs = (ws?.getDirectories?.() ?? []).map((dir) => path.resolve(dir));
@@ -148,7 +148,7 @@ export function filterSafeLocalReadRoots(
     ) {
       continue;
     }
-    safe.push(canonical);
+    safe.push(options.preserveOriginal ? raw : canonical);
   }
   return safe;
 }
