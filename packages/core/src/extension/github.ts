@@ -277,6 +277,7 @@ export async function cloneFromGit(
       signal,
       networkPolicy: installMetadata.networkPolicy,
       networkConfig,
+      allowConfig: ['core.symlinks'],
       authentication: effectiveCredential
         ? { source: installMetadata.source, credential: effectiveCredential }
         : undefined,

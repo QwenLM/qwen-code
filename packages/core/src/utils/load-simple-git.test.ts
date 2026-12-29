@@ -13,7 +13,6 @@ import {
   LOADER_ALLOWED_CONFIG_KEYS,
   LOADER_ALLOWED_ENVIRONMENT_KEYS,
 } from './load-simple-git.js';
-import { NO_EXEC_CONFIG_SETTINGS } from './gitUtils.js';
 import { GIT_METADATA_RESTORE_KEYS } from './git-branches.js';
 
 describe('loadSimpleGit', () => {
@@ -176,16 +175,6 @@ describe('loadSimpleGit', () => {
     } finally {
       emitWarningSpy.mockRestore();
     }
-  });
-
-  it('allowlists every non-fsmonitor config key injected by NO_EXEC_CONFIG_SETTINGS', () => {
-    const injectedKeys = NO_EXEC_CONFIG_SETTINGS.map((entry) =>
-      entry.slice(0, entry.indexOf('=')).toLowerCase(),
-    ).filter((key) => key !== 'core.fsmonitor');
-    const allowedKeys = LOADER_ALLOWED_CONFIG_KEYS.map((key) =>
-      key.toLowerCase(),
-    );
-    expect(allowedKeys).toEqual(expect.arrayContaining(injectedKeys));
   });
 
   it('lets gitEnv-restored guarded variables through the v4 env guard', async () => {

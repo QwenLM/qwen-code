@@ -9,7 +9,7 @@ import type {
   SimpleGitFactory,
   SimpleGitOptions,
 } from 'simple-git';
-import { NO_EXEC_CONFIG_SETTINGS } from './gitUtils.js';
+import { NO_EXEC_CONFIG_SETTING, NO_EXEC_CONFIG_SETTINGS } from './gitUtils.js';
 import {
   GIT_METADATA_RESTORE_KEYS,
   REMOTE_GIT_TRANSPORT_KEYS,
@@ -40,7 +40,10 @@ export const GIT_ENV_RESTORED_KEYS = [
  * startup and keeps the `log.showSignature=false` guard working once
  * simple-git v5 blocks unlisted keys by default.
  */
-export const LOADER_ALLOWED_CONFIG_KEYS = ['log.showSignature'] as const;
+export const LOADER_ALLOWED_CONFIG_KEYS: readonly string[] =
+  NO_EXEC_CONFIG_SETTINGS.map((setting) =>
+    setting.slice(0, setting.indexOf('=')),
+  ).filter((key) => key !== NO_EXEC_CONFIG_SETTING.slice(0, -1));
 
 /**
  * Every guarded name this loader opts its clients into: the set `gitEnv()`
