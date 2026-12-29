@@ -873,6 +873,20 @@ it.each([
   },
 );
 
+it.each(['en', 'zh-CN', 'ru', 'zh-TW', 'ar', 'ja'])(
+  'emits no details prompt in transcript mode: %s',
+  async (language) => {
+    vi.stubEnv('MODE', 'transcript');
+    await loadLanguage(language);
+    expect(
+      getTranslator(language)('askUser.detailsPrompt', {
+        questions: '1. Which cache backend?',
+      }),
+    ).toBe('');
+    vi.unstubAllEnvs();
+  },
+);
+
 it('sends a retained initial prompt once transcript loading completes', async () => {
   connection.sessionId = 'side-session-1';
   connection.displayName = 'Side task';

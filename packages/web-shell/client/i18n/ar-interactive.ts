@@ -1310,7 +1310,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'askUser.askDetails': 'اسأل عن التفاصيل',
   'askUser.askDetailsHint': 'افتح مهمة جانبية تشرح هذا السؤال قبل أن تجيب',
   'askUser.detailsPrompt': (v) =>
-    `${v?.['questions'] ?? ''}
+    import.meta.env.MODE === 'transcript'
+      ? ''
+      : `${v?.['questions'] ?? ''}
 
 الجلسة الرئيسية تنتظر مني الإجابة عن الأسئلة أعلاه. أريد فهم التفاصيل قبل الإجابة. اقرأ الشيفرة والسياق ذوي الصلة أولًا. ابنِ كل ادعاء على ما تتحقق منه، وحدّد أي شيء غير مُتحقّق منه.
 

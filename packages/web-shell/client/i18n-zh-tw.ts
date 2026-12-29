@@ -1559,7 +1559,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'askUser.askDetails': '問細節',
   'askUser.askDetailsHint': '開啟側邊任務，在作答前解釋這個問題',
   'askUser.detailsPrompt': (v) =>
-    `${v?.questions ?? ''}
+    import.meta.env.MODE === 'transcript'
+      ? ''
+      : `${v?.questions ?? ''}
 
 主會話正在等我回答上面的問題。我想先了解細節，再作答。請先閱讀相關程式碼與上下文。結論以你核實到的事實為準，未核實的內容要標註。
 
