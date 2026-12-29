@@ -42,4 +42,4 @@ RSS/PSS，MiB。Linux `smaps_rollup` 各列独立中位数，每窗 5 点，间�
 
 ## 方法与复查
 
-参考 [S5.5](../benchmarks/managed-s55.zh-CN.md)，保留真实会话路由、模型回合和适配器，仅替换 HTTP Store 工厂（临时 JSONL、资源存储和合成租约）。每组独立 Bubblewrap 全隔离、空环境、临时 HOME、合成身份，仅回环。六组在同一构建上串行运行。内存包括同进程的 Harness、驱动、客户端和本地 Store，不包括独立的合成模型进程。结果不代表完整 daemon、Java 控制面或推理服务。所有会话均已排空，模型进程均正常退出。
+基于 [S5.5a](../benchmarks/managed-s55.zh-CN.md)，保留真实会话路由、模型回合和适配器，仅替换 HTTP Store 工厂（临时 JSONL、资源存储和合成租约）。每组独立 Bubblewrap 全隔离、空环境、临时 HOME、合成身份，仅回环。六组在同一构建上串行运行。内存包括同进程的 Harness、驱动、客户端和本地 Store，不包括独立的合成模型进程。结果不代表完整 daemon、Java 控制面或推理服务。所有会话均已排空，模型进程均正常退出。
