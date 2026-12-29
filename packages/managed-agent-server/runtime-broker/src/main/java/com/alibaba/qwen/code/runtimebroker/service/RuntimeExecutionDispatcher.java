@@ -44,8 +44,11 @@ import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.i
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isDetachedCapture;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isProtocolV3;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isPublicationV3;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.failedToSettle;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.renewalDelayMillis;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.safeStage;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.settleDispatch;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.skippedDispatch;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unavailable;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unwrap;
 
@@ -364,7 +367,7 @@ final class RuntimeExecutionDispatcher {
                 if (checkOwner && !ownsCurrentDispatch(executing)) {
                     activationSkipped.set(true);
                     channelRef.set(CompletableFuture.completedFuture(null));
-                    return CompletableFuture.<Map<String, Object>>completedFuture(null);
+                    return CompletableFuture.completedFuture(skippedDispatch(executing));
                 }
                 // A dispatch this process did not start (the recovery arm) arrives
                 // without a channel. `begin` is idempotent per execution, so opening it
@@ -438,26 +441,25 @@ final class RuntimeExecutionDispatcher {
                     invocations.remove(executing.getExecutionCallId());
                     externalShellLane.left(executing);
                     if (error != null || result == null) {
-                        markUnknown(context, executing);
+                        if (!activationSkipped.get()) {
+                            markUnknown(context, executing);
+                        }
                         if (error != null) {
                             bindingRegistry.workerFailed(executing.getBindingId());
                         }
                         return null;
                     }
                     try {
-                        executionState.settleExecution(executing, result);
-                        executionState.settleUnstartedBackgroundSiblings(
-                                executing.getExecutionCallId(), result);
-                        settledSuccessfully.set(true);
+                        settledSuccessfully.set(settleDispatch(executionState, executing, result));
                     } catch (RuntimeException exception) {
-                        if (refused.get()) {
-                            throw exception;
+                        if (refused.get() || activationSkipped.get()) {
+                            throw failedToSettle(executing, exception);
                         }
                         markUnknown(context, executing);
                     }
                     return null;
                 }).thenCompose(ignored -> {
-                    if (refused.get()) {
+                    if (refused.get() || activationSkipped.get()) {
                         return CompletableFuture.completedFuture(null);
                     }
                     if (!RuntimeProviderKinds.SSH_PROCESS.equals(context.binding().getRequest().getProvisionerKind())
@@ -505,13 +507,9 @@ final class RuntimeExecutionDispatcher {
     }
 
     private boolean ownsCurrentDispatch(ToolExecutionRecord executing) {
-        ToolExecutionRecord current = executionRepository.findByExecutionCallId(
-                executing.getExecutionCallId());
-        return current != null
-                && current.getState() == ToolExecutionRecord.State.EXECUTING
-                && current.sameIdentity(executing)
-                && current.sameAuthorization(executing)
-                && ownsDispatch(current, executing);
+        ToolExecutionRecord current = executionRepository.findByExecutionCallId(executing.getExecutionCallId());
+        return current != null && current.getState() == ToolExecutionRecord.State.EXECUTING
+                && current.sameIdentity(executing) && current.sameAuthorization(executing) && ownsDispatch(current, executing);
     }
 
     private CompletionStage<Map<String, Object>> invokeRaw(SessionContext context,

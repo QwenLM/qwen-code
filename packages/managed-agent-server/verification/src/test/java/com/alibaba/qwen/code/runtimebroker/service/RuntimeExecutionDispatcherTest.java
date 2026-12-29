@@ -18,11 +18,15 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -144,7 +148,7 @@ class RuntimeExecutionDispatcherTest {
         } else {
             doAnswer(call -> {
                 invokingAtPersistence.set(fixture.dispatcher.isInvoking("execution"));
-                return null;
+                return true;
             }).when(fixture.state).settleExecution(fixture.executing, Fixture.RESULT);
         }
         fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared);
@@ -187,6 +191,10 @@ class RuntimeExecutionDispatcherTest {
         field.setAccessible(true);
         var dispatches = (java.util.concurrent.ConcurrentMap<String, CompletableFuture<Void>>) field.get(
                 fixture.dispatcher);
+        Logger logger = (Logger) LoggerFactory.getLogger(RuntimeBrokerSupport.class);
+        ListAppender<ILoggingEvent> logged = new ListAppender<>();
+        logged.start();
+        logger.addAppender(logged);
         var dispatchThread = new Thread(() -> fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared));
         try {
             dispatchThread.start();
@@ -200,11 +208,16 @@ class RuntimeExecutionDispatcherTest {
         } finally {
             releaseSettle.countDown();
             dispatchThread.join(2_000);
+            logger.detachAppender(logged);
+            logged.stop();
         }
         verify(fixture.state).settleExecution(eq(fixture.executing), argThat(result ->
                 "not_started".equals(result.get("executionStatus"))));
         verify(fixture.state, never()).markUnknown(any());
         verifyNoInteractions(fixture.transport);
+        assertEquals(1, logged.list.size());
+        assertTrue(logged.list.getFirst().getFormattedMessage()
+                .contains("Failed to settle unstarted dispatch execution"));
     }
 
     @Test
@@ -721,6 +734,7 @@ class RuntimeExecutionDispatcherTest {
                 Clock.fixed(Instant.EPOCH, ZoneOffset.UTC)));
         evidence.replace(1, new DeploymentEvidence.Snapshot(target, Instant.MAX, Instant.MAX));
         when(fixture.registry.deploymentEvidence()).thenReturn(evidence);
+        when(fixture.state.settleExecution(any(), any())).thenReturn(false);
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         doAnswer(call -> {
@@ -758,7 +772,71 @@ class RuntimeExecutionDispatcherTest {
             dispatched.join(2_000);
         }
         verify(fixture.transport, never()).execute(fixture.lease, fixture.session, Fixture.REFERENCE);
-        verify(fixture.state, never()).settleExecution(any(), any());
+        verify(fixture.state).settleExecution(eq(fixture.executing), argThat(result ->
+                "not_started".equals(result.get("executionStatus"))
+                        && result.get("error") instanceof Map<?, ?> error
+                        && "runtime_execution_conflict".equals(error.get("type"))));
+        verify(fixture.state, never()).settleUnstartedBackgroundSiblings(any(), any());
+        verify(fixture.state, never()).markUnknown(any());
+        verify(fixture.renewal).cancel(false);
+        verify(fixture.executions, never()).renewDispatch(any(), any(), anyLong(), any());
+    }
+
+    @Test
+    @Timeout(15)
+    void dispatchCancelledWhileWaitingForDeploymentGateSettlesNotStarted() throws Exception {
+        var fixture = new Fixture();
+        var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
+        var evidence = org.mockito.Mockito.spy(new DeploymentEvidence(target,
+                Clock.fixed(Instant.EPOCH, ZoneOffset.UTC)));
+        evidence.replace(1, new DeploymentEvidence.Snapshot(target, Instant.MAX, Instant.MAX));
+        when(fixture.registry.deploymentEvidence()).thenReturn(evidence);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        doAnswer(call -> {
+            entered.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return call.callRealMethod();
+        }).when(evidence).handoff(any());
+        var cancelled = mock(ToolExecutionRecord.class);
+        when(cancelled.getExecutionCallId()).thenReturn("execution");
+        when(cancelled.getState()).thenReturn(ToolExecutionRecord.State.CANCEL_REQUESTED);
+        when(cancelled.sameIdentity(fixture.executing)).thenReturn(true);
+        when(cancelled.sameAuthorization(fixture.executing)).thenReturn(true);
+        when(cancelled.getDispatchOwner()).thenReturn("broker");
+        when(cancelled.getDispatchGeneration()).thenReturn(7L);
+        var failure = new AtomicReference<Throwable>();
+        var dispatched = new Thread(() -> {
+            try {
+                fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared);
+            } catch (Throwable throwable) {
+                failure.set(throwable);
+            }
+        });
+        try {
+            dispatched.start();
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            when(fixture.executions.findByExecutionCallId("execution")).thenReturn(cancelled);
+            release.countDown();
+            dispatched.join(2_000);
+            assertFalse(dispatched.isAlive());
+            assertNull(failure.get());
+        } finally {
+            release.countDown();
+            dispatched.join(2_000);
+        }
+        verify(fixture.state).settleExecution(eq(fixture.executing), argThat(result ->
+                "not_started".equals(result.get("executionStatus"))
+                        && result.get("error") instanceof Map<?, ?> error
+                        && "runtime_execution_conflict".equals(error.get("type"))));
+        verify(fixture.state, never()).markUnknown(any());
+        verify(fixture.transport, never()).execute(fixture.lease, fixture.session, Fixture.REFERENCE);
+        verify(fixture.renewal).cancel(false);
+        verify(fixture.executions, never()).renewDispatch(any(), any(), anyLong(), any());
     }
 
     // R5-2: a claim this wait committed, whose dispatch then failed retryably
@@ -1706,6 +1784,7 @@ class RuntimeExecutionDispatcherTest {
             when(executions.claimDispatch("execution", "broker", LEASE)).thenReturn(prepared);
             when(bindings.authorizeDispatch(sessions, executions, prepared, "broker", 7L)).thenReturn(executing);
             when(provisioner.isUsable(lease)).thenReturn(true);
+            when(state.settleExecution(any(), any())).thenReturn(true);
             when(transport.execute(lease, session, REFERENCE)).thenReturn(answer);
             when(renewalScheduler.scheduleWithFixedDelay(any(Runnable.class), anyLong(), anyLong(),
                     eq(TimeUnit.MILLISECONDS))).thenAnswer(call -> renewal);

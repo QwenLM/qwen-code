@@ -549,18 +549,45 @@ class DeploymentEvidenceTest {
         }
     }
 
-    @Test
-    void withdrawnEvidenceDeniesNonRecoveryControlButKeepsRecoveryControl() {
+    @ParameterizedTest
+    @ValueSource(strings = {"hook-status", "hook-cancel", "mcp-status", "mcp-cancel", "mcp-release",
+            "extension-command-status", "extension-command-cancel", "monitor-status", "monitor-stop"})
+    void withdrawnEvidenceDeniesNonRecoveryControlButKeepsRecoveryControl(String selected) {
         when(transport.acquire(any(), any())).thenReturn(completedFuture(null));
         when(transport.release(any(), any())).thenReturn(completedFuture(true));
         when(transport.control(any(), any(), any())).thenReturn(completedFuture(Map.of("state", "settled")));
         var startup = new Provider("external-workspace");
-        try (var broker = service(startup, managedScope)) {
+        boolean extension = selected.startsWith("extension-command");
+        boolean monitor = selected.startsWith("monitor-");
+        var scope = extension
+                ? new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                        ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session")
+                : managedScope;
+        var source = source();
+        try (var broker = service(startup, scope, source)) {
             startup.evidence = broker.requireDeploymentEvidence(TARGET);
             startup.evidence.replace(1, VALID);
             broker.warm("harness").toCompletableFuture().join();
-            broker.acquire("harness", "session", "bootstrap").toCompletableFuture().join();
-            var sessionKey = Map.of("tenantId", "tenant", "workspaceId", "workspace", "sessionId", "harness");
+            var acquired = broker.acquire("harness", "session", "bootstrap").toCompletableFuture().join();
+            if (extension) {
+                broker.configureExtensionCommandVerifier((runtime, session, operation) -> {});
+            }
+            if (monitor) {
+                var bindings = new JdbcRuntimeBindingRepository(source,
+                        new AesGcmSecretProtector("test", new byte[32]));
+                var sessions = new JdbcRuntimeSessionRepository(source);
+                var executions = new JdbcToolExecutionRepository(source);
+                var binding = bindings.findActive(startup.createRequest(scope, "harness"));
+                assertNotNull(binding);
+                var digest = "sha256:" + "b".repeat(64);
+                bindings.admitExecution(sessions, executions, ToolExecutionRecord.prepared(
+                        "monitor-call:process", "monitor-key", binding.getBindingId(), binding.getGeneration(),
+                        "harness", "session", "turn", "call", digest,
+                        Map.of("sessionId", "session", "promptId", "turn", "callId", "call",
+                                "argsDigest", digest, "dispatchMode", "background_v3_monitor")));
+            }
+            var sessionKey = Map.<String, Object>of("tenantId", "tenant", "workspaceId", "workspace",
+                    "sessionId", "harness");
             var ordinary = Map.<String, Object>of("kind", "hook-execute", "operationId", "hook",
                     "sessionKey", sessionKey);
             assertEquals(Map.of("state", "settled"),
@@ -571,12 +598,32 @@ class DeploymentEvidenceTest {
             denied(broker.control("harness", "session", ordinary));
             verify(transport, times(1)).control(any(), any(), any());
 
-            var recovery = Map.<String, Object>of("kind", "hook-status", "operationId", "status",
-                    "sessionKey", sessionKey);
-            broker.control("harness", "session", recovery).toCompletableFuture().join();
+            broker.control("harness", "session",
+                    recoveryControl(selected, sessionKey, acquired, scope)).toCompletableFuture().join();
             verify(transport, times(2)).control(any(), any(), any());
-            assertTrue(broker.release("harness", "session").toCompletableFuture().join());
+            if (!monitor) {
+                assertTrue(broker.release("harness", "session").toCompletableFuture().join());
+            }
         }
+    }
+
+    private static Map<String, Object> recoveryControl(String selected, Map<String, Object> sessionKey,
+            RuntimeSessionRecord session, RuntimeScope scope) {
+        if (selected.startsWith("extension-command")) {
+            return Map.<String, Object>of("kind", "extension-command",
+                    "operationId", "extension-recovery",
+                    "action", selected.endsWith("-cancel") ? "cancel" : "status",
+                    "grant", Map.of("sessionKey", sessionKey, "domain", "tool_stage",
+                            "ownerId", session.getRuntimeSessionId(),
+                            "workspaceGeneration", scope.getWorkspaceGeneration()),
+                    "toolName", "read_file", "input", Map.of(), "revision", 1L,
+                    "extensionId", "ext_00000000-0000-0000-0000-000000000000");
+        }
+        if (selected.startsWith("monitor-")) {
+            return Map.of("kind", selected, "operationId", "monitor-call",
+                    "targetOperationId", "call", "sessionKey", sessionKey);
+        }
+        return Map.of("kind", selected, "operationId", "recovery", "sessionKey", sessionKey);
     }
 
     @Test
@@ -678,6 +725,7 @@ class DeploymentEvidenceTest {
             evidence.replace(1, VALID);
             var binding = broker.warm("harness").toCompletableFuture().join();
             boolean initial = "initial".equals(route);
+            boolean recovery = "recovery".equals(route);
             if (!initial) {
                 broker.acquire("harness", "session", "bootstrap").toCompletableFuture().join();
             }
@@ -686,7 +734,7 @@ class DeploymentEvidenceTest {
                 evidence.replace(2, null);
                 return operation;
             }).doCallRealMethod().when(mounts).begin(any(), any(), anyLong(), any(), any(), any());
-            denied("recovery".equals(route)
+            denied(recovery
                     ? broker.acquireRecovery("harness", "session", binding.getBindingId(), binding.getGeneration())
                     : broker.acquire("harness", "session", "bootstrap"));
             verify(transport, times(initial ? 0 : 1)).acquire(any(), any());
@@ -696,8 +744,21 @@ class DeploymentEvidenceTest {
                 assertEquals(RuntimeSessionRecord.State.ACQUIRING, sessions.findById(managedScope, "session").getState());
             }
             evidence.replace(3, VALID);
-            assertEquals(RuntimeSessionRecord.State.READY,
-                    broker.acquire("harness", "session", "bootstrap").toCompletableFuture().join().getState());
+            var resumed = (recovery
+                    ? broker.acquireRecovery("harness", "session", binding.getBindingId(), binding.getGeneration())
+                    : broker.acquire("harness", "session", "bootstrap")).toCompletableFuture().join();
+            assertEquals(RuntimeSessionRecord.State.READY, resumed.getState());
+            verify(transport, times(1)).acquire(any(), any());
+            if ("cached".equals(route)) {
+                verify(transport, times(1)).reclaimMount(any(), any());
+                verify(transport, never()).reclaimRecoveryMount(any(), any());
+            } else if (recovery) {
+                verify(transport, times(1)).reclaimRecoveryMount(any(), any());
+                verify(transport, never()).reclaimMount(any(), any());
+            } else {
+                verify(transport, never()).reclaimMount(any(), any());
+                verify(transport, never()).reclaimRecoveryMount(any(), any());
+            }
         }
     }
 

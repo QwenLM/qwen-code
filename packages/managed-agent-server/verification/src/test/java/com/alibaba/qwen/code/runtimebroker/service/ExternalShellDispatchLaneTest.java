@@ -575,7 +575,7 @@ class ExternalShellDispatchLaneTest {
 
             org.mockito.Mockito.doAnswer(call -> {
                 settled.set(call.getArgument(1));
-                return null;
+                return true;
             }).when(state).settleExecution(any(), any());
             org.mockito.Mockito.doAnswer(call -> {
                 unknown.set(call.<ToolExecutionRecord>getArgument(0).getExecutionCallId());
