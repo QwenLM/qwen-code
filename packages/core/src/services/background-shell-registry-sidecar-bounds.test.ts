@@ -249,4 +249,44 @@ describe('BackgroundShellRegistry status sidecar identity bounds', () => {
     expect(recovered?.truncatedIds).toBeUndefined();
     expect(recovered?.cwd).toMatch(/\.\.\. \[truncated\]$/);
   });
+
+  it.each([
+    ['command', 'x'.repeat(32 * 1024), 't'.repeat(40 * 1024)],
+    ['description', '\x01'.repeat(4 * 1024), 't'.repeat(45 * 1024)],
+    ['error', 'e'.repeat(32 * 1024), 't'.repeat(40 * 1024)],
+    ['signal', 's'.repeat(32 * 1024), 't'.repeat(40 * 1024)],
+  ] as const)(
+    'shrinks display field %s before sacrificing a larger toolUseId',
+    (field, displayValue, longId) => {
+      const dir = makeTempDir();
+      const reg = new BackgroundShellRegistry();
+      const outputPath = join(dir, `shell-bg_disp_${field}.output`);
+      reg.register({
+        shellId: `bg_disp_${field}`,
+        command: field === 'command' ? displayValue : 'sleep 30',
+        description:
+          field === 'description' ? displayValue : 'display priority',
+        cwd: '/repo',
+        signal: field === 'signal' ? displayValue : undefined,
+        status: 'running',
+        startTime: 1_000,
+        outputPath,
+        abortController: new AbortController(),
+        toolUseId: longId,
+      });
+      if (field === 'error') {
+        reg.fail(`bg_disp_${field}`, displayValue, 2_000);
+      } else {
+        reg.abortAll('daemon_shutdown');
+      }
+
+      const raw = readFileSync(statusFilePathFor(outputPath), 'utf8');
+      expect(Buffer.byteLength(raw, 'utf8')).toBeLessThanOrEqual(64 * 1024);
+      const recovered = readEvictedShellTaskFromDisk(dir, `bg_disp_${field}`);
+      expect(recovered).not.toBeNull();
+      expect(recovered?.toolUseId).toBe(longId);
+      expect(recovered?.truncatedIds).toBeUndefined();
+      expect(recovered?.[field]).toMatch(/\.\.\. \[truncated\]$/);
+    },
+  );
 });
