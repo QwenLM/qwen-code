@@ -3430,7 +3430,6 @@ export class ShellToolInvocation extends BaseToolInvocation<
     const scope = getShellPermissionScope(this.config);
     const pending = await shellCommandsRequiringApproval(
       command,
-      cwd,
       async (part, covered) => {
         if (!scope.canRead) return false;
         try {

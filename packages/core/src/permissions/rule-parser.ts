@@ -1260,9 +1260,11 @@ export function splitCompoundCommand(command: string): string[] {
   return commands.length > 0 ? commands : [command];
 }
 
-// Ordinary word text matches the rest of an unbraced parameter name.
+// Ordinary word text matches the rest of an unbraced parameter name. A plain
+// replacement word can stay intact while joining the surrounding command.
 const BASH_PARAMETER_PART =
-  /\$(?:[\w*@#?$!-]|\{(?:[a-zA-Z_]\w*|\d+|[*@#?$!-])\})/.source;
+  /\$(?:[\w*@#?$!-]|\{(?:[a-zA-Z_]\w*|\d+|[*@#?$!-])(?::?[-+?][^\\'"$`<>&|;(){}\r\n]*)?\})/
+    .source;
 const BASH_DOUBLE_QUOTED_CHARACTER = /\\[^\r]|[^"\\$`\r]/.source;
 
 // Match simple Bash words, including parameter references, and a trailing

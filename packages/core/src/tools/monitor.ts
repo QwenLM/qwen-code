@@ -200,7 +200,6 @@ class MonitorToolInvocation extends BaseToolInvocation<
     const subCommands = splitCommands(normalized.safetyCommand);
     const pending = await shellCommandsRequiringApproval(
       normalized.safetyCommand,
-      cwd,
       async (command, covered) => {
         if (!canRead) return false;
         try {

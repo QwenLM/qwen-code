@@ -60,6 +60,8 @@ describe('normalizeBashRuleContinuedCommand', () => {
     '"$TEST_FILE"',
     '${TEST_FILE}',
     '"${TEST_FILE}"',
+    '"${TEST_FILE:-fixture}"',
+    '"${TEST_FILE:+named fixture}"',
     '"$1"',
     '"${10}"',
     '"$?"',
@@ -74,7 +76,7 @@ describe('normalizeBashRuleContinuedCommand', () => {
 
   it.each([
     '"$(printf fixture)"',
-    '"${TEST_FILE:-fixture}"',
+    '"${TEST_FILE:-$DEFAULT_FILE}"',
     '"fixture" > output.txt',
     '"fixture"#literal',
     '"fixture" # comment\nprintf ready',

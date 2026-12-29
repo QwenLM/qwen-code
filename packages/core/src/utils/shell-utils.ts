@@ -2068,7 +2068,9 @@ function parseMonitorShellWrapper(
       // whitespace. Only use Bash word boundaries for a known Bash launcher.
       const adjacentScript =
         launcher === 'bash'
-          ? /^[ \t]*('[^']*'|"[^"\\$`]*")(?=[;&|])/.exec(markerRest)
+          ? /^[ \t]*('[^']*'|"(?:\\[^\r]|[^"\\$`\r])*")(?=[;&|])/.exec(
+              markerRest,
+            )
           : null;
       const commandToken = adjacentScript
         ? {

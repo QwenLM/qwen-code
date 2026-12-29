@@ -13,12 +13,12 @@ import {
 import {
   collectDescendants,
   getCommandName,
-  isShellCommandReadOnlyASTInDirectory,
   getShellTreeMismatch,
   parseShellCommand,
   SHELL_EXPANSION_TYPES,
 } from '../utils/shellAstParser.js';
 import {
+  getShellConfiguration,
   unwrapPlainShell,
   type MonitorScript,
   type NormalizedMonitorCommand,
@@ -107,6 +107,7 @@ const OWN_VARIABLE = /^(?:\w{1,2}|\w*[a-z]\w*)$/;
 
 const LAUNCH_SEPARATORS = new Set(['&&', '||', ';', '|', '|&']);
 const LAUNCH_PARENTS = new Set(['program', 'list', 'pipeline']);
+const SEQUENTIAL_END = new Set(['&&', '||', ';', '\n']);
 const LAUNCH_EXPANSIONS = new Set([
   ...SHELL_EXPANSION_TYPES,
   'command_substitution',
@@ -119,41 +120,22 @@ function shellStatements(node: Parser.SyntaxNode): Parser.SyntaxNode[] {
     : [node];
 }
 
-async function needsWholeCommand(
+type ScopeEvaluation = 'independent' | 'whole' | 'sequenced';
+
+async function scopeEvaluation(
   command: string,
   segments: CompoundCommandSegment[],
   verifyBoundaries: boolean,
-): Promise<boolean> {
-  if (segments.some(({ command }) => /^(?:cd|pushd)(?:\s|$)/.test(command))) {
-    return true;
-  }
+): Promise<ScopeEvaluation> {
   try {
     const tree = await parseShellCommand(command);
     try {
       const root = tree.rootNode;
-      if (root.hasError) return true;
-      if (verifyBoundaries) {
-        const statements = shellStatements(root);
-        if (
-          getShellTreeMismatch(root, command) ||
-          statements.length !== segments.length ||
-          !segments.every(
-            ({ command, startIndex }, index) =>
-              statements[index]?.startIndex === startIndex &&
-              statements[index]?.endIndex === startIndex + command.length,
-          )
-        ) {
-          return true;
-        }
-      }
-      return collectDescendants(
+      if (root.hasError) return 'whole';
+      const changesEnvironment = collectDescendants(
         root,
-        new Set(['command', 'variable_assignment']),
+        new Set(['variable_assignment']),
       ).some((node) => {
-        if (node.type === 'command') {
-          const name = getCommandName(node);
-          return name === 'cd' || name === 'pushd';
-        }
         const variable = node.childForFieldName('name')?.text ?? '';
         return (
           // A=1 command sets the variable only for that command.
@@ -161,11 +143,41 @@ async function needsWholeCommand(
           (!OWN_VARIABLE.test(variable) || variable in process.env)
         );
       });
+      if (changesEnvironment) return 'whole';
+
+      const changesDirectory =
+        segments.some(({ command }) => /^(?:cd|pushd)(?:\s|$)/.test(command)) ||
+        collectDescendants(root, new Set(['command'])).some((node) => {
+          const name = getCommandName(node);
+          return name === 'cd' || name === 'pushd';
+        });
+      if (!changesDirectory && !verifyBoundaries) return 'independent';
+
+      const statements = shellStatements(root);
+      if (
+        getShellTreeMismatch(root, command) ||
+        statements.length !== segments.length ||
+        !segments.every(
+          ({ command, startIndex }, index) =>
+            statements[index]?.startIndex === startIndex &&
+            statements[index]?.endIndex === startIndex + command.length,
+        )
+      ) {
+        return 'whole';
+      }
+      if (!changesDirectory) return 'independent';
+
+      // Native Windows shells can expand the entire line before executing it.
+      // Only shorten a sequence when both readings agree on the syntax.
+      return getShellConfiguration().shell === 'bash' ||
+        /^[\w \t./"*?=|&~+-]*$/.test(command)
+        ? 'sequenced'
+        : 'whole';
     } finally {
       tree.delete();
     }
   } catch {
-    return true;
+    return 'whole';
   }
 }
 
@@ -250,7 +262,7 @@ export async function planShellDefaults(
         ? wholeInput
         : part.startIndex >= start &&
           part.startIndex + part.command.length <= end;
-    let wholeCommand: Promise<boolean> | undefined;
+    let evaluation: Promise<ScopeEvaluation> | undefined;
     let segments: CompoundCommandSegment[] | undefined;
 
     return async (
@@ -264,13 +276,27 @@ export async function planShellDefaults(
         return (await resolveDefault(source)) ? 1 : 0;
       }
       segments ??= splitCompoundCommandSegments(source);
-      if (
-        await (wholeCommand ??= needsWholeCommand(
-          source,
-          segments,
-          !wholeInput,
-        ))
-      ) {
+      const shape = await (evaluation ??= scopeEvaluation(
+        source,
+        segments,
+        !wholeInput,
+      ));
+      if (shape !== 'independent') {
+        const last = pending.at(-1)!;
+        const lastSegment =
+          shape === 'sequenced' && last.startIndex !== undefined
+            ? segments.find(
+                (segment) =>
+                  start + segment.startIndex === last.startIndex &&
+                  segment.command === last.command,
+              )
+            : undefined;
+        // An approved suffix cannot affect earlier operations across a
+        // sequencing operator. Pipeline stages can overlap.
+        const checkedEnd =
+          lastSegment && SEQUENTIAL_END.has(lastSegment.terminator)
+            ? lastSegment.startIndex + lastSegment.command.length
+            : source.length;
         const pendingParts = new Set(pending);
         const approvedPositions = new Map<number, string>();
         const approvedWithoutPositions = new Set<string>();
@@ -284,11 +310,12 @@ export async function planShellDefaults(
         }
         const approvedSegments = segments.filter(
           ({ command, startIndex }) =>
-            approvedPositions.get(start + startIndex) === command ||
-            approvedWithoutPositions.has(command),
+            startIndex < checkedEnd &&
+            (approvedPositions.get(start + startIndex) === command ||
+              approvedWithoutPositions.has(command)),
         );
         return (await resolveDefault(
-          source,
+          source.slice(0, checkedEnd),
           approvedSegments.length ? approvedSegments : undefined,
         ))
           ? pending.length
@@ -313,31 +340,14 @@ export async function planShellDefaults(
 /** Find which parts need a rule by applying the same default scope as a retry. */
 export async function shellCommandsRequiringApproval(
   command: string,
-  cwd: string,
   resolveDefault: ResolveShellDefault,
   monitor?: MonitorDefaultContext,
 ): Promise<CompoundCommandSegment[]> {
   const parts = shellPermissionSegments(command);
   const check = await planShellDefaults(command, monitor);
-  const structuralChecks = new Map<string, Promise<boolean>>();
   const pending: CompoundCommandSegment[] = [];
   for (const part of parts) {
-    const checkPart: ResolveShellDefault = async (scope, covered) => {
-      if (scope !== part.command) {
-        let readOnly = structuralChecks.get(scope);
-        if (!readOnly) {
-          readOnly = isShellCommandReadOnlyASTInDirectory(scope, cwd).catch(
-            () => false,
-          );
-          structuralChecks.set(scope, readOnly);
-        }
-        // A non-read-only operation elsewhere in the scope already has to
-        // be confirmed. Keep the individual rule for that operation.
-        if (!(await readOnly)) return resolveDefault(part.command);
-      }
-      return resolveDefault(scope, covered);
-    };
-    if (!(await check([part], parts, checkPart))) {
+    if (!(await check([part], parts, resolveDefault))) {
       pending.push(part);
     }
   }

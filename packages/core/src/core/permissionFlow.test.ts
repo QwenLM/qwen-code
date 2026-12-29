@@ -936,7 +936,9 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       expect(await decide('cd ./src && head \\\n  -n 1 ../package.json')).toBe(
         'allow',
       );
-      expect(await decide('cd ./src && head -n 1 "${FILE:1:2}"')).toBe('ask');
+      expect(await decide('cd ./src && head -n 1 "${FILE:1:2}" && pwd')).toBe(
+        'ask',
+      );
 
       deny = [ruleName + '(head *)'];
       expect(await decide(command)).toBe('deny');
@@ -950,7 +952,17 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
         },
         { command: 'cd .. && pwd', rules: ['cd *'] },
         { command: 'cd .. && cat package.json', rules: ['cd *', 'cat *'] },
+        { command: 'cd ./src && npm test', rules: ['npm test'] },
+        { command: 'cd ./src && pwd && npm test', rules: ['npm test'] },
+        {
+          command: 'cd ./src && cat package.json | npm test',
+          rules: ['cat *', 'npm test'],
+        },
         { command: 'npm \\\n  test && pwd', rules: ['npm test'] },
+        {
+          command: 'npm te\\\nst -- "${TEST_FILE:-smoke.test.ts}" && pwd',
+          rules: ['npm test *'],
+        },
       ];
       for (const fixture of cases) {
         allow = [];
@@ -968,6 +980,10 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
         expect(await decide(fixture.command)).toBe('allow');
       }
 
+      allow = [ruleName + '(npm test)'];
+      expect(await decide('cd ./src && npm test && cat package.json')).toBe(
+        'ask',
+      );
       allow = [ruleName + '(cd *)'];
       expect(await decide('cd .. && cat package.json')).toBe('ask');
       expect(await decide('cd "$DIRECTORY" && pwd')).toBe('allow');
@@ -977,6 +993,10 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
         for (const fixture of [
           { command: "bash -c 'npm test' && pwd", rules: ['npm test'] },
           { command: "bash -c 'npm test'; pwd", rules: ['npm test'] },
+          {
+            command: String.raw`bash -c "npm test -- \"smoke.test.ts\""; pwd`,
+            rules: ['npm test *'],
+          },
           { command: "bash -c 'npm test'|head -1", rules: ['npm test'] },
           { command: "bash -c 'pwd' && npm test", rules: ['npm test'] },
           {

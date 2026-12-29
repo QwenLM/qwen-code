@@ -1276,6 +1276,15 @@ describe('normalizeMonitorCommand', () => {
     },
   );
 
+  it('keeps escaped quotes in a literal script followed by a separator', () => {
+    const script = String.raw`npm test -- \"smoke.test.ts\"`;
+    const prefix = `bash -c "${script}"`;
+    const normalized = normalizeMonitorCommand(`${prefix}; pwd`, 'bash');
+    expect(normalized.analysisCommand).toBe(script);
+    expect(normalized.safetyCommand).toBe(`${script} ; pwd`);
+    expect(normalized.spawnCommand).toBe(`${prefix} ; pwd`);
+  });
+
   it('strips trailing ampersands from the -c script without dropping later argv', () => {
     expectNormalized(
       `/bin/bash -c 'tail -f /tmp/app.log &' ignored`,
