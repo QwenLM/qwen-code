@@ -83,6 +83,7 @@ export const CI_META_READ_EXACT = new Set([
   'packages/core/src/utils/errorParsing.ts',
   'packages/audio-capture/install.js',
   'packages/browser-use/build.mjs',
+  'integrations/generated-ui/skills/generated-ui/SKILL.md',
 ]);
 
 // Satellite paths directly verified by full-only lint checks in ci.yml
@@ -150,34 +151,19 @@ const CORE_CI_WORKFLOWS = new Set([
   '.github/workflows/qwen-autofix.yml',
 ]);
 
-// Core CI gate, classifier, runner, and product-read scripts stay on the full
-// profile so edits to the gate/runner itself always execute full self-tests.
+// Core CI build/runner/gate scripts and product-read scripts stay on the full
+// profile so edits to scripts executed during test_build, unit lanes, full
+// lint gates, or product tests always self-test end to end. Pure PR classifier
+// and scope-selection scripts (which classify_pr loads from the trusted base
+// branch rather than the PR head and which zero product/integration tests read)
+// route to ci_meta_only, where ESLint/Prettier, full HELPER_TESTS, and
+// referencing scripts/tests verify them without running 35 product workspaces
+// or no-AK integration tests.
 const CORE_CI_SCRIPTS = new Set([
   '.github/scripts/ci/build-cache-key.sh',
-  '.github/scripts/ci/classify-platform-sensitivity.mjs',
-  '.github/scripts/ci/classify-platform-sensitivity.test.mjs',
-  '.github/scripts/ci/classify-pr-profile.sh',
-  '.github/scripts/ci/classify-pr-profile.test.mjs',
-  '.github/scripts/ci/classify-profile.mjs',
-  '.github/scripts/ci/classify-profile.test.mjs',
-  '.github/scripts/ci/classify-web-shell-smoke.mjs',
-  '.github/scripts/ci/classify-web-shell-smoke.test.mjs',
-  '.github/scripts/ci/classify-comment-only.mjs',
-  '.github/scripts/ci/comment-only-diff.mjs',
-  '.github/scripts/ci/comment-only-diff.test.mjs',
-  '.github/scripts/ci/isolated-workspace.mjs',
-  '.github/scripts/ci/lint-needs-install.mjs',
-  '.github/scripts/ci/lint-needs-install.test.mjs',
-  '.github/scripts/ci/merge-base-tip.sh',
-  '.github/scripts/ci/pr-test-scope.mjs',
-  '.github/scripts/ci/pr-test-scope.test.mjs',
   '.github/scripts/ci/reap-isolated-home.sh',
-  '.github/scripts/ci/resolve-affected-shard.mjs',
   '.github/scripts/ci/run-in-isolated-netns.sh',
   '.github/scripts/ci/run-unit-test-lanes.sh',
-  '.github/scripts/ci/run-unit-test-lanes.test.mjs',
-  '.github/scripts/ci/select-scripts-tests.mjs',
-  '.github/scripts/ci/select-scripts-tests.test.mjs',
   '.github/scripts/check-ci-budget.mjs',
   '.github/scripts/check-disk-floor.sh',
   '.github/scripts/check-harness-direct-edits.mjs',
