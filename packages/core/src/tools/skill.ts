@@ -981,6 +981,7 @@ class SkillQueryInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       ];
       return {
         llmContent: llmParts.join('\n'),
+        skillActivation: { kind: 'query' },
         returnDisplay: `No skills matched the query "${formatArgsForDescription(rawQuery)}".`,
       };
     }
@@ -1023,6 +1024,7 @@ class SkillQueryInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     return {
       llmContent: [{ text }],
       returnDisplay: `Queried ${admitted.length} skill(s)`,
+      skillActivation: { kind: 'query' },
     };
   }
 }
@@ -1158,8 +1160,11 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
    * live) suspends the already-applied hooks and allow rules without a
    * restart, and a trust granted again restores them.
    */
-  private async applySideEffects(skill: SkillConfig): Promise<void> {
-    await applySkillSideEffects(this.config, skill);
+  private async applySideEffects(
+    skill: SkillConfig,
+    warnings: string[],
+  ): Promise<void> {
+    await applySkillSideEffects(this.config, skill, warnings);
   }
 
   private async recordAutoSkillUsageBestEffort(
@@ -1201,6 +1206,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
           return {
             llmContent: [{ text: content }],
             returnDisplay: `Delegated to command: ${this.skillName}`,
+            skillActivation: { kind: 'command' },
           };
         }
       } catch {
@@ -1242,6 +1248,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
             return {
               llmContent: [{ text: content }],
               returnDisplay: `Delegated to command: ${this.skillName}`,
+              skillActivation: { kind: 'command' },
             };
           }
         } catch (error) {
@@ -1342,6 +1349,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
             return {
               llmContent: [{ text: commandResult }],
               returnDisplay: `Executed command: ${this.skillName}`,
+              skillActivation: { kind: 'command' },
             };
           }
         }
@@ -1389,19 +1397,22 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       // live), and a project skill first invoked while untrusted must not
       // stay side-effect-less for the rest of the session. Both grants
       // dedup, so re-applying is idempotent.
+      const summaries: string[] = [];
       let activationWarning = '';
       try {
-        await this.applySideEffects(skill);
+        await this.applySideEffects(skill, summaries);
       } catch (error) {
         if (
           error instanceof ReviewWorkflowActivationError &&
           this.isSkillLoaded(this.skillName)
         ) {
+          summaries.push('Review workflow unavailable.');
           activationWarning = ` Warning: review workflow activation failed (${error.message}); workflow dispatch may be unavailable.`;
         } else if (
           error instanceof AutofixPrActivationError &&
           this.isSkillLoaded(this.skillName)
         ) {
+          summaries.push('Autofix tool unavailable.');
           activationWarning = ` Warning: autofix_pr tool activation failed (${error.message}); autofix_pr tool may be unavailable.`;
         } else {
           throw error;
@@ -1416,6 +1427,13 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       // stays a user action. Shared with the user-invoked paths (#17323 F3).
       const mcpWarning = buildMcpDependencyWarning(this.config, skill);
       const warnings = activationWarning + mcpWarning;
+      if (mcpWarning) summaries.push('MCP dependencies unavailable.');
+      const activation = {
+        ...(['bundled', 'project', 'user', 'extension'].includes(
+          skill.level,
+        ) && { source: skill.level }),
+        ...(summaries.length && { warnings: summaries }),
+      };
 
       // Prevent re-invoking an already-loaded skill from appending
       // duplicate instructions to context. The first invocation
@@ -1432,6 +1450,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
           // activation.
           llmContent: mcpWarning ? `${msg}\n${mcpWarning.trim()}` : msg,
           returnDisplay: msg,
+          skillActivation: { kind: 'reused', ...activation },
           skillRestoreEffects: isTextOnlySkill(skill)
             ? false
             : skillRestoreEffectsDigest(skill),
@@ -1460,6 +1479,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
           },
         ],
         returnDisplay: skill.description,
+        skillActivation: { kind: 'loaded', ...activation },
         modelOverride: skill.model,
         ...(this.textSkill && { skillRestoreEffects: false as const }),
       };

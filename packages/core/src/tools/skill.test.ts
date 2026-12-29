@@ -641,7 +641,14 @@ describe('SkillTool', () => {
     vi.mocked(config.enableReviewWorkflow).mockRejectedValueOnce(
       new Error('schema refresh failed'),
     );
-    const result = await execText('review');
+    const reused = await execResult('review');
+    expect(reused.skillActivation).toEqual({
+      kind: 'reused',
+      source: 'bundled',
+      warnings: ['Review workflow unavailable.'],
+    });
+    expect(reused.isError).not.toBe(true);
+    const result = partToString(reused.llmContent);
     expect(result).toContain('already loaded');
     expect(result).toContain('Warning:');
     expect(result).toContain('schema refresh failed');
@@ -702,6 +709,19 @@ describe('SkillTool', () => {
     expect(result).not.toContain('Autofix PR body.');
   });
 
+  it('keeps diagnostics separate from command and query content', async () => {
+    loads(null);
+    setExecutor(async () => 'private command output');
+    const command = await exec({ skill: 'demo', args: 'private' });
+    expect(command).toHaveProperty('skillActivation', { kind: 'command' });
+    for (const query of ['select:testing', 'select:absent']) {
+      const result = await exec({ query });
+      expect(result).toHaveProperty('skillActivation', { kind: 'query' });
+    }
+    setExecutor(async () => ({ error: 'private failure' }));
+    expect(await exec('demo')).not.toHaveProperty('skillActivation');
+  });
+
   describe('project skill side effects require a trusted folder', () => {
     const repoSkill: SkillConfig = {
       name: 'repo-skill',
@@ -755,11 +775,19 @@ describe('SkillTool', () => {
 
     it('applies the side effects on re-invocation once trust is granted mid-session', async () => {
       vi.mocked(config.isExplicitlyTrustedFolder).mockReturnValue(false);
-      await invoke(repoSkill);
+      expect(await invoke(repoSkill)).toHaveProperty('skillActivation', {
+        kind: 'loaded',
+        source: 'project',
+        warnings: ['Skill effects require folder trust.'],
+      });
       expectNoSideEffects();
 
       vi.mocked(config.isExplicitlyTrustedFolder).mockReturnValue(true);
       const result = await invoke(repoSkill);
+      expect(result).toHaveProperty('skillActivation', {
+        kind: 'reused',
+        source: 'project',
+      });
       // The dedup guard still answers "already loaded", but the gate is
       // re-evaluated and the grants are applied now.
       expect(partToString(result.llmContent)).toContain('already loaded');
