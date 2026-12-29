@@ -492,7 +492,7 @@ export interface SendMessageOptions {
    */
   promptContext?: readonly string[];
   /** Supplies host notifications after prompt preparation and compaction. */
-  takePendingNotifications?: () => Part[];
+  takePendingNotifications?: LlmChatSendOptions['takePendingNotifications'];
   /**
    * The Mod that submitted this UserQuery's prompt with `$.prompt.submit`.
    * The transcript records it as the Mod's prompt, not the person's.

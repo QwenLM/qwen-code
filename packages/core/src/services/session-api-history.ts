@@ -22,7 +22,10 @@ import type {
   UserPromptRecordPayload,
 } from './chatRecordingService.js';
 import type { PersistedTranscriptIndex } from './session-transcript-index-cache.js';
-import { restoreUserPromptSubmitContextReceipt } from '../hooks/user-prompt-submit-context.js';
+import {
+  appendPartsBeforePromptContext,
+  restoreUserPromptSubmitContextReceipt,
+} from '../hooks/user-prompt-submit-context.js';
 import {
   getFunctionResponseParts,
   isInternalCodeModeToolResult,
@@ -509,6 +512,19 @@ function isSystemNotificationRecord(record: ChatRecord): boolean {
   );
 }
 
+function isLegacyShellNotification(record: ChatRecord): boolean {
+  const payload = record.systemPayload as NotificationRecordPayload | undefined;
+  const parts = record.message?.parts;
+  // Earlier one-shot runs could write inline Shell notices without a prompt ID or task metadata.
+  return (
+    !payload?.backgroundTask &&
+    parts?.length === 1 &&
+    /^<task-notification>\n<task-id>bg_[\da-f]{8}<\/task-id>\n<kind>shell<\/kind>\n/.test(
+      parts[0]?.text ?? '',
+    )
+  );
+}
+
 export function getBackgroundNotificationReplayTaskId(
   record: ChatRecord,
 ): string | undefined {
@@ -575,16 +591,16 @@ export class SessionApiHistoryAccumulator {
   private history: Content[] = [];
   readonly rejectedPromptIds = new Set<string>();
   /**
-   * Per-entry companion to {@link history}: `true` when the entry was appended
-   * from a record the recorder stamped as a cold system-injected notification
-   * (see {@link isSystemNotificationRecord}).
+   * Per-entry companion to {@link history}: `true` for a cold notification,
+   * or `legacyShell` for a cold Shell notice written before prompt ownership
+   * was recorded (see {@link isSystemNotificationRecord}).
    *
    * Kept as a parallel array because the authoritative stamp lives on the
    * `ChatRecord` and cannot ride along on `Content` (that type comes from
    * `@google/genai`). Every mutation of `history` is mirrored here so the two
    * can never drift out of alignment.
    */
-  private systemNotificationFlags: boolean[] = [];
+  private systemNotificationFlags: Array<boolean | 'legacyShell'> = [];
   private notificationIndexByTaskId = new Map<string, number>();
   private pendingBackgroundNotifications = new Map<string, ChatRecord>();
   private compressionCandidate: unknown;
@@ -596,6 +612,23 @@ export class SessionApiHistoryAccumulator {
   constructor(
     private readonly options: { recoverPendingNotifications?: boolean } = {},
   ) {}
+
+  private trailingInputIndex(): number {
+    let index = this.history.length - 1;
+    while (this.systemNotificationFlags[index]) index--;
+    return index;
+  }
+
+  private removeHistoryEntry(index: number): void {
+    this.history.splice(index, 1);
+    this.systemNotificationFlags.splice(index, 1);
+    for (const [taskId, position] of this.notificationIndexByTaskId) {
+      if (position === index) this.notificationIndexByTaskId.delete(taskId);
+      else if (position > index) {
+        this.notificationIndexByTaskId.set(taskId, position - 1);
+      }
+    }
+  }
 
   add(record: ChatRecord): void {
     // Internal calls have no model-emitted function-call partner.
@@ -679,10 +712,7 @@ export class SessionApiHistoryAccumulator {
         return;
       }
       if (record.subtype === 'input_rejected') {
-        let rejectedIndex = this.history.length - 1;
-        // A Shell completion collected during request preparation is a
-        // separate transcript entry, so it can follow the rejected prompt.
-        while (this.systemNotificationFlags[rejectedIndex]) rejectedIndex--;
+        const rejectedIndex = this.trailingInputIndex();
         const prompt = this.history[rejectedIndex];
         if (
           prompt &&
@@ -691,13 +721,18 @@ export class SessionApiHistoryAccumulator {
           getApiHistoryPromptId(prompt) === record.promptId
         ) {
           this.rejectedPromptIds.add(record.promptId);
-          this.history.splice(rejectedIndex, 1);
-          this.systemNotificationFlags.splice(rejectedIndex, 1);
-          for (const [taskId, index] of this.notificationIndexByTaskId) {
-            if (index > rejectedIndex) {
-              this.notificationIndexByTaskId.set(taskId, index - 1);
+          // A legacy Shell notice has no owner to attach to on normal replay.
+          // Only the rejection of the immediately preceding input removes it.
+          for (
+            let index = this.history.length - 1;
+            index > rejectedIndex;
+            index--
+          ) {
+            if (this.systemNotificationFlags[index] === 'legacyShell') {
+              this.removeHistoryEntry(index);
             }
           }
+          this.removeHistoryEntry(rejectedIndex);
           this.lastMaterialRecord = undefined;
         }
         return;
@@ -810,6 +845,22 @@ export class SessionApiHistoryAccumulator {
     ) {
       return;
     }
+    const isColdNotification = isSystemNotificationRecord(record);
+    if (isColdNotification && record.promptId) {
+      const prompt = this.history[this.trailingInputIndex()];
+      if (
+        prompt &&
+        isPromptEntry(prompt) &&
+        getApiHistoryPromptId(prompt) === record.promptId
+      ) {
+        appendPartsBeforePromptContext(
+          prompt,
+          copyContentForApiHistory(record.message).parts ?? [],
+        );
+      }
+      // An explicitly attached notice without its prompt is display-only.
+      return;
+    }
     if (record.notificationAwaitingDelivery) {
       const taskId = getBackgroundNotificationReplayTaskId(record);
       if (taskId) this.pendingBackgroundNotifications.set(taskId, record);
@@ -850,8 +901,11 @@ export class SessionApiHistoryAccumulator {
       ) {
         markInheritedSideTaskPrompt(this.history[lengthBeforeAppend]!);
       }
-      const isColdNotification = isSystemNotificationRecord(record);
-      this.systemNotificationFlags.push(isColdNotification);
+      this.systemNotificationFlags.push(
+        isColdNotification && isLegacyShellNotification(record)
+          ? 'legacyShell'
+          : isColdNotification,
+      );
       if (isColdNotification) {
         const taskId = (
           record.systemPayload as NotificationRecordPayload | undefined
@@ -933,7 +987,7 @@ export class SessionApiHistoryAccumulator {
         const stripped = stripThoughtsFromContent(apiHistory[i]!);
         if (stripped === null) continue;
         keptHistory.push(stripped);
-        keptFlags.push(flags[i] === true);
+        keptFlags.push(Boolean(flags[i]));
       }
       apiHistory = keptHistory;
       flags = keptFlags;

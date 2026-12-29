@@ -2297,15 +2297,22 @@ export async function runNonInteractive(
 
       // With the tool results, the model knows of an end before it answers.
       // Afterwards, its reply to the notice would take the answer's place.
-      const takeShellNotices = (): Part[] => {
+      const takeShellNotices = (promptId?: string): Part[] => {
         const parts: Part[] = [];
         for (const item of takePendingShellNotices()) {
           emitNotificationToSdk(item);
           if (item.shell?.stoppedByModel) continue;
           const part = { text: item.modelText };
-          config
-            .getChatRecordingService()
-            ?.recordNotification([part], item.displayText);
+          const recorder = config.getChatRecordingService();
+          if (promptId) {
+            recorder?.recordPromptNotification(
+              promptId,
+              [part],
+              item.displayText,
+            );
+          } else {
+            recorder?.recordNotification([part], item.displayText);
+          }
           parts.push(part);
         }
         return parts;

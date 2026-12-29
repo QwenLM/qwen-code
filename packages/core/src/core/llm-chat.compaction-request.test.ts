@@ -376,7 +376,7 @@ describe('the request sent after a compaction', () => {
         { message: [{ text: 'Use the build' }, hookContext] },
         'prompt-id',
         undefined,
-        { takePendingNotifications },
+        { promptId: 'prompt-id', takePendingNotifications },
       );
       await vi.waitFor(() => expect(compress).toHaveBeenCalledOnce());
       expect(takePendingNotifications).not.toHaveBeenCalled();
@@ -384,7 +384,9 @@ describe('the request sent after a compaction', () => {
       for await (const _ of await pending) {
         /* drain output */
       }
-      expect(takePendingNotifications).toHaveBeenCalledOnce();
+      expect(takePendingNotifications).toHaveBeenCalledExactlyOnceWith(
+        'prompt-id',
+      );
       const contents = generate.mock.calls[0]![0].contents as Content[];
       expect(contents.at(-1)?.parts?.map((part) => part.text)).toEqual([
         hookContext.text,

@@ -215,9 +215,9 @@ import {
 } from '../telemetry/types.js';
 import type { UiTelemetryService } from '../telemetry/uiTelemetry.js';
 import {
+  appendPartsBeforePromptContext,
   createUserPromptSubmitContextPart,
   hasUserPromptSubmitContext,
-  isUserPromptSubmitContextPartText,
 } from '../hooks/user-prompt-submit-context.js';
 import {
   type ChatCompressionInfo,
@@ -278,6 +278,7 @@ import {
 import type { GoalTurnPermit } from '../goals/goal-protocol.js';
 import {
   isTrailingUserPrompt,
+  getApiHistoryPromptId,
   markApiHistoryPrompt,
   cloneApiHistory,
   copyContentContainer,
@@ -723,7 +724,7 @@ export interface LlmChatSendOptions {
   toolResultsOnly?: boolean;
   onPreparedRequest?: LlmPreparedRequestCallback;
   /** Collects host notifications when building the provider request. */
-  takePendingNotifications?: () => Part[];
+  takePendingNotifications?: (promptId?: string) => Part[];
   onModelRequestDispatched?: () => void;
   preparedRequest?: LlmPreparedRequest;
   /** Skip only the configured model fallback chain for this request. */
@@ -3776,13 +3777,11 @@ export class LlmChat {
     const appendPendingNotifications = (content: Content) => {
       if (!options?.takePendingNotifications) return;
       params.config?.abortSignal?.throwIfAborted();
-      const notifications = options.takePendingNotifications();
+      const notifications = options.takePendingNotifications(
+        getApiHistoryPromptId(content),
+      );
       if (notifications.length === 0) return;
-      const parts = (content.parts ??= []);
-      const offset = isUserPromptSubmitContextPartText(parts.at(-1)?.text ?? '')
-        ? parts.length - 1
-        : parts.length;
-      parts.splice(offset, 0, ...notifications);
+      appendPartsBeforePromptContext(content, notifications);
       return notifications;
     };
     const rebuildAfterCompaction = (

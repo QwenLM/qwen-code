@@ -665,7 +665,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
   version: string;
   /** Current git branch, if available */
   gitBranch?: string;
-  /** Stable identity shared with the visible user turn and API history. */
+  /** Identity shared with API history, including notifications attached to this prompt. */
   promptId?: string;
 
   // Content field - raw API format for history reconstruction
@@ -3945,6 +3945,23 @@ export class ChatRecordingService {
       deliveredTurn,
       teammateTurn,
     );
+  }
+
+  recordPromptNotification(
+    promptId: string,
+    message: PartListUnion,
+    displayText: string,
+  ): void {
+    try {
+      const record = this.createNotificationRecord(
+        message,
+        'notification',
+        displayText,
+      );
+      this.appendRecord({ ...record, promptId });
+    } catch (error) {
+      debugLogger.error('Error saving notification record:', error);
+    }
   }
 
   /**

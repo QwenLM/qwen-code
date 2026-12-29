@@ -150,6 +150,26 @@ describe('one-shot Shell shutdown', () => {
     },
   );
 
+  it('records the startup Shell notice as part of the admitted prompt', async () => {
+    const recordPromptNotification = vi.fn();
+    Object.assign(fixture.mockConfig.getChatRecordingService()!, {
+      recordPromptNotification,
+    });
+    fixture.mockLlmClient.sendMessageStream.mockImplementation(
+      (_message, _signal, promptId, options) => {
+        options.takePendingNotifications?.(promptId);
+        return answer();
+      },
+    );
+
+    expect(await runAfterStartup('Use the check.')).toBe(0);
+    expect(recordPromptNotification).toHaveBeenCalledExactlyOnceWith(
+      'startup#1',
+      [{ text: expect.stringContaining('<exit-code>7</exit-code>') }],
+      expect.stringContaining('Background shell'),
+    );
+  });
+
   it.each([
     [OutputFormat.JSON, false],
     [OutputFormat.STREAM_JSON, false],

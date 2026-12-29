@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Content, Part } from '@google/genai';
 import {
   isUserPromptSubmitContextPartText as isUserPromptSubmitContextPartTextInternal,
   USER_PROMPT_SUBMIT_CONTEXT_CLOSE,
@@ -83,6 +84,19 @@ export function restoreUserPromptSubmitContextReceipt(
   if (last?.text === wrapUserPromptSubmitContext(context)) {
     last[userPromptSubmitContextReceipt] = true;
   }
+}
+
+export function appendPartsBeforePromptContext(
+  content: Content,
+  appended: readonly Part[],
+): void {
+  const parts = (content.parts ??= []);
+  const offset = isUserPromptSubmitContextPartTextInternal(
+    parts.at(-1)?.text ?? '',
+  )
+    ? parts.length - 1
+    : parts.length;
+  parts.splice(offset, 0, ...appended);
 }
 
 /**

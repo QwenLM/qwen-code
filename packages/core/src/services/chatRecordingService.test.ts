@@ -1140,6 +1140,22 @@ describe('ChatRecordingService', () => {
       expect('deliveredTurn' in (cold as object)).toBe(false);
     });
 
+    it('records the prompt ID of an attached notification for replay', async () => {
+      svc.recordPromptNotification(
+        'prompt-1',
+        [{ text: 'Shell finished' }],
+        'Shell finished',
+      );
+
+      expect(await flushed()).toMatchObject({
+        subtype: 'notification',
+        provenance: 'system',
+        promptId: 'prompt-1',
+        systemPayload: { displayText: 'Shell finished' },
+      });
+      expect(svc.getUserTurnCount()).toBe(0);
+    });
+
     it('persists teammateTurn only on a Teammate notification record (R17-1)', async () => {
       // Producer guard for the teammateTurn stamp: the resume Prompts seed
       // counts notification records bearing it, so the argument must survive
