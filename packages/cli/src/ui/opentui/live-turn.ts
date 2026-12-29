@@ -520,26 +520,35 @@ export function useOpenTuiLiveTurn(
 
   // A steer carrier that keeps settling as "restored" would otherwise loop
   // forever (drain → restore → drain …), redelivering a message the model
-  // may already have seen and answered. Cap the re-queues per submission;
-  // beyond that, drop with a warning so a settle bug cannot trap the queue
-  // in an infinite redelivery loop. Identity holds across the cycle:
+  // may already have seen and answered. Only core's settle-driven restores
+  // (`settleDriven`) count: the CLI itself also hands batches back on
+  // ordinary failures — abort, an empty response batch, a failed memory
+  // refresh — and those legitimate redelivery decisions must not spend the
+  // loop's budget. Cap the counted re-queues per submission; beyond that,
+  // drop with a warning so a settle bug cannot trap the queue in an
+  // infinite redelivery loop. Identity holds across the cycle:
   // `resolveSteeredPromptParts` restores the original queue-entry objects.
   const steerRestoreCountsRef = useRef(new WeakMap<object, number>());
   const restoreQueue = useCallback(
-    (submissions: readonly OpenTuiSteeringSubmission[]) => {
+    (
+      submissions: readonly OpenTuiSteeringSubmission[],
+      settleDriven = false,
+    ) => {
       if (submissions.length === 0) return;
       const counts = steerRestoreCountsRef.current;
       const kept: OpenTuiSteeringSubmission[] = [];
       for (const entry of submissions) {
-        const n = (counts.get(entry) ?? 0) + 1;
-        counts.set(entry, n);
-        if (n > MAX_STEER_RESTORES) {
-          debugLogger.warn(
-            `Dropping steered prompt after ${MAX_STEER_RESTORES} restores ` +
-              `(settle kept reporting it undelivered): ` +
-              `${(entry.displayText ?? entry.text ?? '').slice(0, 80)}`,
-          );
-          continue;
+        if (settleDriven) {
+          const n = (counts.get(entry) ?? 0) + 1;
+          counts.set(entry, n);
+          if (n > MAX_STEER_RESTORES) {
+            debugLogger.warn(
+              `Dropping steered prompt after ${MAX_STEER_RESTORES} settles ` +
+                `(settle kept reporting it undelivered): ` +
+                `${(entry.displayText ?? entry.text ?? '').slice(0, 80)}`,
+            );
+            continue;
+          }
         }
         kept.push(entry);
       }
@@ -871,8 +880,9 @@ export function useOpenTuiLiveTurn(
             !mods?.failed
               ? drainQueue()
               : [],
-          restoreSteering: (submissions) => {
-            if (seq === turnSeqRef.current) restoreQueue(submissions);
+          restoreSteering: (submissions, settleDriven) => {
+            if (seq === turnSeqRef.current)
+              restoreQueue(submissions, settleDriven);
           },
           onExecutingShells: (calls) => {
             if (mountedRef.current && seq === turnSeqRef.current) {

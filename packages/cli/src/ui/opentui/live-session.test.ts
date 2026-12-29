@@ -2248,6 +2248,9 @@ describe('livePromptEvents', () => {
     );
     expect(restoreSteering).toHaveBeenCalledOnce();
     expect(restoreSteering.mock.calls[0][0][0]).toBe(entry);
+    // The abort path restores without a settle marker: it must not spend
+    // the CLI-side restore cap's budget.
+    expect(restoreSteering.mock.calls[0][1]).toBeUndefined();
     expect(sendMessageStream).toHaveBeenCalledOnce();
     expect(events.filter((event) => event.type === 'user')).toEqual([]);
   });
@@ -2310,6 +2313,9 @@ describe('livePromptEvents', () => {
       ).rejects.toThrow('not delivered');
       expect(restoreSteering).toHaveBeenCalledOnce();
       expect(restoreSteering.mock.calls[0][0][0]).toBe(entry);
+      // Core's carrier settle marks the restore settle-driven, so the
+      // CLI-side restore cap counts it toward the loop budget.
+      expect(restoreSteering.mock.calls[0][1]).toBe(true);
       expect(entry.promptHook).toEqual({ additionalContext: 'steer context' });
       expect(request).toHaveBeenCalledOnce();
       expect(recordMidTurnUserMessage).not.toHaveBeenCalled();
@@ -2636,7 +2642,10 @@ describe('livePromptEvents', () => {
         toolResponse,
         ...(mixed ? valid.content : []),
       ]);
-      expect(restoreSteering.mock.calls).toEqual(mixed ? [[[valid]]] : []);
+      // Core's carrier settle marks the restore settle-driven.
+      expect(restoreSteering.mock.calls).toEqual(
+        mixed ? [[[valid], true]] : [],
+      );
       const canonical = expectMentionCanonicalSource(events);
       expect(events).toContainEqual({
         type: 'tool-result',
@@ -2955,6 +2964,7 @@ describe('livePromptEvents', () => {
     expect(recordMidTurnUserMessage).not.toHaveBeenCalled();
     expect(restoreSteering).toHaveBeenCalledWith(
       steering('also check the tests'),
+      true,
     );
   });
 
@@ -5751,6 +5761,7 @@ describe('livePromptEvents on the shared agent loop', () => {
       ]);
       expect(restoreSteering).toHaveBeenCalledExactlyOnceWith(
         steering('steer me'),
+        true,
       );
       expect(onAcceptedSteering).not.toHaveBeenCalled();
       expect(recordMidTurnUserMessage).not.toHaveBeenCalled();

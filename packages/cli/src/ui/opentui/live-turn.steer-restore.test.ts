@@ -47,35 +47,58 @@ describe('useOpenTuiLiveTurn steering restore cap', () => {
     vi.restoreAllMocks();
   });
 
-  it('drops a steered prompt after three restores instead of re-queueing forever', () => {
+  const steeringOptions = (turn: number) =>
+    live.turns[turn - 1]?.options as unknown as {
+      drainSteering: () => OpenTuiSteeringSubmission[];
+      restoreSteering: (
+        submissions: readonly OpenTuiSteeringSubmission[],
+        settleDriven?: boolean,
+      ) => void;
+    };
+  const steeredEntry: OpenTuiSteeringSubmission = {
+    text: 'steer me',
+    content: 'steer me',
+    submittedPrompt: 'steer me',
+  };
+
+  it('drops a steered prompt after three settle-driven restores', () => {
     const { result } = renderHook(() =>
       useOpenTuiLiveTurn({ config: {} as Config }),
     );
     act(() => result.current.submit('first prompt'));
-    const { drainSteering, restoreSteering } = live.turns[0]
-      ?.options as unknown as {
-      drainSteering: () => OpenTuiSteeringSubmission[];
-      restoreSteering: (
-        submissions: readonly OpenTuiSteeringSubmission[],
-      ) => void;
-    };
+    const { drainSteering, restoreSteering } = steeringOptions(1);
     // Identity holds across the drain/restore cycle (the driver hands back
     // the original queue-entry objects), so the counter sees one entry.
-    const steered: OpenTuiSteeringSubmission = {
-      text: 'steer me',
-      content: 'steer me',
-      submittedPrompt: 'steer me',
-    };
     for (let restore = 0; restore < 3; restore++) {
-      act(() => restoreSteering([steered]));
+      act(() => restoreSteering([steeredEntry], true));
       expect(result.current.messageQueue).toEqual(['steer me']);
       act(() => {
-        expect(drainSteering()).toEqual([steered]);
+        expect(drainSteering()).toEqual([steeredEntry]);
       });
       expect(result.current.messageQueue).toEqual([]);
     }
-    // The fourth restore exceeds the cap: the entry is dropped, not queued.
-    act(() => restoreSteering([steered]));
+    // The fourth settle-driven restore exceeds the cap: the entry is
+    // dropped, not queued.
+    act(() => restoreSteering([steeredEntry], true));
     expect(result.current.messageQueue).toEqual([]);
+  });
+
+  it('never counts restores the CLI itself decides on (R1-1)', () => {
+    // The abort / empty-response-batch / failed-memory-refresh paths hand
+    // the batch back without a settle marker. Four ordinary failures must
+    // not spend the loop's budget and drop the entry.
+    const { result } = renderHook(() =>
+      useOpenTuiLiveTurn({ config: {} as Config }),
+    );
+    act(() => result.current.submit('first prompt'));
+    const { drainSteering, restoreSteering } = steeringOptions(1);
+    for (let restore = 0; restore < 4; restore++) {
+      act(() => restoreSteering([steeredEntry]));
+      expect(result.current.messageQueue).toEqual(['steer me']);
+      act(() => {
+        expect(drainSteering()).toEqual([steeredEntry]);
+      });
+      expect(result.current.messageQueue).toEqual([]);
+    }
   });
 });

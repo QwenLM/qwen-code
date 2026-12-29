@@ -189,8 +189,16 @@ export interface LivePromptOptions {
    * `midTurnRestoreRef`). Resolution is all-or-nothing — an abort anywhere in
    * it sends nothing to the model, so every text that left `drainSteering`
    * comes back here rather than vanishing with the turn.
+   *
+   * `settleDriven` marks a restore core's steer-carrier settle decided on
+   * (delivery failed); the CLI-side restore cap counts only those, so
+   * ordinary failures the CLI itself decides on — abort, an empty response
+   * batch, a failed memory refresh — do not spend the loop's budget.
    */
-  restoreSteering?: (submissions: readonly OpenTuiSteeringSubmission[]) => void;
+  restoreSteering?: (
+    submissions: readonly OpenTuiSteeringSubmission[],
+    settleDriven?: boolean,
+  ) => void;
   /**
    * Scheduler-level confirmation requests the permission flow did not
    * auto-approve (ask_user_question in every mode; edit/exec in DEFAULT).
@@ -1069,9 +1077,18 @@ async function* runLivePromptEvents(
     });
   } else if (!videoTaskId && (!options?.toolCall || options.retry))
     dualOutput?.emitUserMessage(normalizeParts(nextPrompt));
-  // Core settles this carrier at its request-local history push. Neither a
-  // stream event nor a normal empty stream proves that this input was pushed.
-  let pendingSteer: SteerInput | undefined;
+  // Core settles this carrier on delivery: the first model-input stream
+  // event proves the steered parts reached the model and outranks the push
+  // snapshot, which remains the fallback for a send that exits before
+  // streaming; a non-model-input first event (Retry) leaves the carrier
+  // open for the retried attempt. `restore` carries a settle-driven marker
+  // so the CLI-side restore cap counts core's settle loop but not the
+  // CLI's own restores below (abort, empty response batch, failed memory
+  // refresh).
+  type PendingSteer = SteerInput & {
+    restore: (settleDriven?: boolean) => void;
+  };
+  let pendingSteer: PendingSteer | undefined;
   const acceptedSteerEvents: OpenTuiStreamEvent[] = [];
   let first = true;
   const waitingSeen = new Set<string>();
@@ -1100,8 +1117,12 @@ async function* runLivePromptEvents(
         steerInput.accept();
         prepared.sessionReferenceIds = references.getAuthorizedIds();
       },
+      // Every restore through the carrier is settle-driven: core's settle
+      // decides it, or the finally safety net below fires for a carrier
+      // core never settled (genuine non-delivery). Either way it counts
+      // toward the CLI-side restore cap.
       restore: () => {
-        steerInput.restore();
+        steerInput.restore(true);
         if (!steerAccepted && steerInput.parts.length > 0) {
           prepared.content = normalizeParts(nextPrompt).slice(
             0,
@@ -2235,11 +2256,11 @@ async function* runLivePromptEvents(
               );
             }
           },
-          restore: () => {
+          restore: (settleDriven?: boolean) => {
             if (settled) return;
             settled = true;
             if (steered.accepted.length > 0) {
-              options?.restoreSteering?.(steered.accepted);
+              options?.restoreSteering?.(steered.accepted, settleDriven);
             }
           },
         };
