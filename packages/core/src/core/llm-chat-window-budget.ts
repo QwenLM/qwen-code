@@ -196,12 +196,17 @@ export function hasReportedPromptUsage(
   );
 }
 
-function estimateLastAssistantVisibleTokens(
+interface LastAssistantOutputEstimate {
+  lowerBound: number;
+  conservative: number;
+}
+
+function estimateLastAssistantOutputTokens(
   contents: Content[],
   imageTokenEstimate: number,
   authType?: AuthType,
   baseUrl?: string,
-): number {
+): LastAssistantOutputEstimate {
   for (let index = contents.length - 1; index >= 0; index--) {
     const entry = contents[index]!;
     if (entry.role !== 'model' || !entry.parts?.length) continue;
@@ -232,9 +237,15 @@ function estimateLastAssistantVisibleTokens(
         );
       }
     }
-    return Math.ceil(tokens);
+    return {
+      lowerBound: estimateContentTokens(
+        [{ role: entry.role, parts }],
+        imageTokenEstimate,
+      ),
+      conservative: Math.ceil(tokens),
+    };
   }
-  return 0;
+  return { lowerBound: 0, conservative: 0 };
 }
 
 export function computeRecoveryPromptEstimate(options: {
@@ -282,27 +293,34 @@ export function computeRecoveryPromptEstimate(options: {
   ) {
     // Some streaming backends (e.g. Anthropic message_start) report a
     // placeholder 1 output token at start and omit the final count on
-    // message_delta. Never let that placeholder drop the truncated turn's
-    // local visible output from the recovery prompt estimate.
-    const visibleOutputTokens = estimateLastAssistantVisibleTokens(
+    // message_delta. Only override a reported count that is below the chars/4
+    // lower bound; accurate provider counts (including CJK output) remain
+    // authoritative instead of being replaced by the 1.5x CJK heuristic.
+    const lastAssistantOutput = estimateLastAssistantOutputTokens(
       getRecoveryContents(),
       imageTokenEstimate,
       authType,
       baseUrl,
     );
-    if (visibleOutputTokens <= lastOutputTokenCount) {
-      return countBased;
+    if (lastOutputTokenCount < lastAssistantOutput.lowerBound) {
+      const outputTokens = Math.max(
+        lastOutputTokenCount,
+        lastAssistantOutput.conservative,
+      );
+      if (outputTokens > lastOutputTokenCount) {
+        return estimatePromptTokens(
+          [],
+          recoveryUserContent,
+          lastPromptTokenCount,
+          outputTokens,
+          imageTokenEstimate,
+          true,
+          authType,
+          baseUrl,
+        );
+      }
     }
-    return estimatePromptTokens(
-      [],
-      recoveryUserContent,
-      lastPromptTokenCount,
-      visibleOutputTokens,
-      imageTokenEstimate,
-      true,
-      authType,
-      baseUrl,
-    );
+    return countBased;
   }
   const walkEstimate =
     estimateContentTokens(
