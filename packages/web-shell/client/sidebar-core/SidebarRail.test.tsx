@@ -123,7 +123,14 @@ describe('SidebarRail', () => {
         onSettingsClick,
       });
       const footer = host!.querySelector('[data-web-shell-rail-footer]')!;
-      const gear = host!.querySelector('[data-web-shell-settings-shortcut]')!;
+      const gears = host!.querySelectorAll(
+        '[data-web-shell-settings-shortcut]',
+      );
+      expect(gears).toHaveLength(1);
+      const gear = gears[0]!;
+      expect(gear.closest('[data-web-shell-navigation-rail]') !== null).toBe(
+        !expanded,
+      );
       expect(gear.getAttribute('aria-current')).toBe('page');
       click(gear);
       expect(onSettingsClick).toHaveBeenCalledTimes(1);
@@ -135,6 +142,19 @@ describe('SidebarRail', () => {
       expect(
         trigger.querySelector('[data-testid="qwen-brand-mark"]'),
       ).not.toBeNull();
+    },
+  );
+
+  it.each([true, false])(
+    'omits the Settings shortcut when Settings is hidden (expanded: %s)',
+    (expanded) => {
+      mount({
+        expandedFooter: expanded ? {} : undefined,
+        settingsVisible: false,
+      });
+      expect(
+        host!.querySelectorAll('[data-web-shell-settings-shortcut]'),
+      ).toHaveLength(0);
     },
   );
 

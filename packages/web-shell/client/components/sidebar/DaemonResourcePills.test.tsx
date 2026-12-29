@@ -879,6 +879,54 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
     ]);
   });
 
+  it.each([
+    [
+      'elevated',
+      {
+        loadAdmission: {
+          ...healthySnapshots.loadAdmission,
+          loadRatio: 1.8,
+        },
+      },
+    ],
+    [
+      'warning',
+      {
+        hostMemory: {
+          ...healthySnapshots.hostMemory,
+          level: 'warning' as const,
+        },
+      },
+    ],
+    [
+      'critical',
+      {
+        loadAdmission: {
+          ...healthySnapshots.loadAdmission,
+          overloaded: true,
+        },
+      },
+    ],
+  ])(
+    'shows a %s resource status dot in the collapsed trigger',
+    (level, override) => {
+      const el = renderNode(
+        <DaemonResourcePills
+          variant="rail"
+          headroom={buildDaemonResourceHeadroom({
+            ...healthySnapshots,
+            ...override,
+          })}
+          language="en"
+          onInspect={vi.fn()}
+        />,
+      );
+      const trigger = el.querySelector('[data-web-shell-resource-trigger]')!;
+      expect(trigger.querySelector(`[data-level="${level}"]`)).not.toBeNull();
+      expect(trigger.getAttribute('aria-label')).toMatch(/^Resources tight/);
+    },
+  );
+
   it('isolates Arabic summary numerals with LRI/PDI while leaving LTR locales bare', () => {
     const headroom = buildDaemonResourceHeadroom(healthySnapshots);
     const arLine = formatResourceSummaryLine(headroom, 'ar')!;

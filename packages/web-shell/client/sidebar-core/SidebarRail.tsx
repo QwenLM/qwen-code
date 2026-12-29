@@ -462,8 +462,14 @@ export function SidebarRail({
       <nav
         onPointerOver={(event) => {
           const button = (event.target as Element).closest('button');
+          const resourcePopoverOpen = Boolean(
+            event.currentTarget.querySelector(
+              '[data-web-shell-resource-trigger][aria-expanded="true"]',
+            ),
+          );
           const suppressed =
             moreOpen ||
+            resourcePopoverOpen ||
             Boolean(button?.hasAttribute('data-daemon-resource-pill')) ||
             Boolean(button?.hasAttribute('data-web-shell-overload-strip')) ||
             Boolean(button?.hasAttribute('data-web-shell-disk-strip')) ||
@@ -499,8 +505,14 @@ export function SidebarRail({
         }}
         onFocusCapture={(event) => {
           const button = event.target.closest('button');
+          const resourcePopoverOpen = Boolean(
+            event.currentTarget.querySelector(
+              '[data-web-shell-resource-trigger][aria-expanded="true"]',
+            ),
+          );
           const suppressed =
             moreOpen ||
+            resourcePopoverOpen ||
             Boolean(button?.hasAttribute('data-daemon-resource-pill')) ||
             Boolean(
               home.previewAvailable &&

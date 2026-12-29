@@ -181,6 +181,7 @@ test('short collapsed rail keeps warnings visible before the pinned readings', a
   await page.route('**/daemon/status*', (route) =>
     route.fulfill({ json: report }),
   );
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 1280, height: 275 });
   await page.addInitScript(() => {
     localStorage.setItem('qwen-code-web-shell-care-mode', 'true');
@@ -200,6 +201,12 @@ test('short collapsed rail keeps warnings visible before the pinned readings', a
   await page.keyboard.press('Tab');
   await expect(reading).toBeFocused();
   await expect(reading).toBeInViewport({ ratio: 1 });
+  const settingsShortcut = rail.locator('[data-web-shell-settings-shortcut]');
+  await page.keyboard.press('Tab');
+  await expect(settingsShortcut).toBeFocused();
+  await expect(settingsShortcut).toBeInViewport({ ratio: 1 });
+  await reading.focus();
+  await expect(reading).toBeFocused();
   await reading.press('Enter');
   const load = page.locator(
     '[role="dialog"] [data-daemon-resource-pill="load"]',
@@ -209,6 +216,8 @@ test('short collapsed rail keeps warnings visible before the pinned readings', a
   await expect(
     page.getByRole('region', { name: 'Daemon Status' }),
   ).toBeVisible();
+  await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+  await expect(page.getByTestId('panel-back')).toBeFocused();
 });
 
 test('pinned readings fit the collapsed rail at extra-large text sizes', async ({
@@ -250,6 +259,10 @@ test('pinned readings fit the collapsed rail at extra-large text sizes', async (
     '[role="dialog"] [data-daemon-resource-pill="load"]',
   );
   await expect(pill).toHaveText('Load123ms');
+  await expect(pill).toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)');
+  await page.mouse.move(600, 400);
+  await trigger.hover();
+  await expect(page.getByRole('tooltip')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(trigger).toBeFocused();
   await trigger.click();
@@ -266,6 +279,11 @@ test('pinned readings fit the collapsed rail at extra-large text sizes', async (
   await expect(
     page.getByRole('region', { name: 'Daemon Status' }),
   ).toBeVisible();
+  await trigger.click();
+  await expect(pill).toHaveText('Load123ms');
+  await pill.click();
+  await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+  await expect(trigger).toBeFocused();
 });
 
 test('a resolving runtime issue clears its row and the badge @smoke', async ({

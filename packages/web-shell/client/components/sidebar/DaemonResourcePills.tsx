@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ActivityIcon } from 'lucide-react';
 import { useI18n, type WebShellLanguage } from '../../i18n.js';
 import {
@@ -54,15 +54,28 @@ function RailResources({
 }: DaemonResourcePillsProps) {
   const { isRtl } = useI18n();
   const [open, setOpen] = useState(false);
-  const label = getDaemonResourceCopy(language).groupLabel;
+  const inspectPendingRef = useRef(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const copy = getDaemonResourceCopy(language);
+  const summary = formatResourceSummaryLine(headroom, language) ?? '';
+  const accessibleLabel = headroom.hasAttention
+    ? copy.elevatedStripLabel(summary)
+    : `${copy.groupLabel}: ${summary}`;
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        if (next) inspectPendingRef.current = false;
+        setOpen(next);
+      }}
+    >
       <PopoverTrigger asChild>
         <button
+          ref={triggerRef}
           type="button"
           className={sidebar.pluginButton}
           data-web-shell-resource-trigger
-          aria-label={`${label}: ${formatResourceSummaryLine(headroom, language)}`}
+          aria-label={accessibleLabel}
         >
           <span className={sidebar.navIcon}>
             <ActivityIcon size={16} aria-hidden="true" />
@@ -79,7 +92,18 @@ function RailResources({
       <PopoverContent
         side={isRtl ? 'left' : 'right'}
         align="end"
-        aria-label={label}
+        aria-label={accessibleLabel}
+        onCloseAutoFocus={(event) => {
+          if (!inspectPendingRef.current) return;
+          inspectPendingRef.current = false;
+          event.preventDefault();
+          window.setTimeout(() => {
+            const active = document.activeElement;
+            if (!active || active === document.body) {
+              triggerRef.current?.focus();
+            }
+          }, 0);
+        }}
       >
         <DaemonResourcePills
           variant="sidebar"
@@ -87,6 +111,7 @@ function RailResources({
           headroom={headroom}
           language={language}
           onInspect={(target) => {
+            inspectPendingRef.current = true;
             setOpen(false);
             onInspect(target);
           }}

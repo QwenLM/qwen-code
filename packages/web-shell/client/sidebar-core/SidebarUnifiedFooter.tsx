@@ -68,7 +68,9 @@ export function SidebarUnifiedFooter({
   const brandName = useBrandName();
   const overflowOpener = useRef<HTMLButtonElement | null>(null);
   const { waterline, primary, actions, versionLabel } = expanded ?? {};
-  const hasRow = Boolean(moreVisible || primary || actions);
+  const hasRow = Boolean(
+    moreVisible || primary || actions || (expanded && settings),
+  );
   if (!waterline && !above && !hasRow) return null;
 
   const label = expanded ? (

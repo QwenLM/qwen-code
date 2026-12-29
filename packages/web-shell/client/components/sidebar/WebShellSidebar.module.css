@@ -4715,12 +4715,12 @@ button.livePendingSession:hover {
   justify-content: center;
 }
 
-.unifiedFooterRow .collapseButton {
+.unifiedFooterRow [data-web-shell-settings-shortcut] {
   width: 34px;
   height: 34px;
 }
 
-.unifiedFooterRow .collapseButton[aria-current='page'] {
+.unifiedFooterRow [data-web-shell-settings-shortcut][aria-current='page'] {
   background: var(--sidebar-accent);
   color: var(--sidebar-accent-foreground);
 }
@@ -4775,7 +4775,8 @@ button.livePendingSession:hover {
 @media (pointer: coarse) {
   .railBrandButton,
   .railOverflowPill,
-  .unifiedPrimaryTrigger {
+  .unifiedPrimaryTrigger,
+  .unifiedFooterRow [data-web-shell-settings-shortcut] {
     min-width: var(--sidebar-touch-target);
     min-height: var(--sidebar-touch-target);
   }

@@ -52,4 +52,13 @@ describe('DaemonResourcePills stylesheet', () => {
     expect(declsOf('.pill').get('height')).toBe('24px');
     expect(declsOf('.groupSidebar .pill').get('height')).toBe('22px');
   });
+
+  it('mutes normal-state pills in the desktop dock and detail popover selectors', () => {
+    const normal =
+      ":is(:global([data-web-shell-unified-footer]) .groupSidebar, .railDetails) [data-daemon-resource-level='normal']";
+    expect(declsOf(normal).get('border-color')).toBe('transparent');
+    expect(declsOf(`${normal} .pillBarFill`).get('background')).toBe(
+      'color-mix(in srgb, var(--muted-foreground) 45%, transparent)',
+    );
+  });
 });
