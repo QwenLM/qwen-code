@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.local;
 
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -16,6 +17,7 @@ import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
+import com.alibaba.qwen.code.runtimebroker.routing.RoutingRuntimeProvisioner;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -168,10 +170,24 @@ class LocalPhysicalWorkerPoolTest {
             assertEquals(LocalRuntimeStore.State.READY, activeB.state());
             assertTrue(regA.process().isAlive(), "Shared physical worker must remain alive for Workspace B");
 
+            provisioner.trimIdleWorker(drainingA);
             // Workspace B still attests and reconciles READY on the exact same physical worker.
             join(provisioner.confirm(reqB, leaseB));
             RuntimeObservation obsB = join(provisioner.reconcile(reqB, seedB, handleB, leaseB));
             assertEquals(RuntimeObservation.Outcome.READY, obsB.getOutcome());
+            var worker = regB.process();
+            var routed = new RoutingRuntimeProvisioner(Map.of(provisioner.kind(), provisioner), ignored -> provisioner.kind());
+            var workspace = new WorkspaceRuntimeProvisioner(routed, null, null);
+            assertEquals(worker.pid(), workspace.registeredLocalPid(seedB.getProvisionRequestId(), handleB.toJson()));
+            assertNull(workspace.registeredLocalPid(seedB.getProvisionRequestId(), handleA.toJson()));
+            assertNull(workspace.registeredLocalPid(seedA.getProvisionRequestId(), handleA.toJson()));
+            RuntimeBindingRecord drainingB = new RuntimeBindingRecord("binding-b", reqB, seedB, 1,
+                    RuntimeBindingRecord.State.DRAINING, leaseB, handleB, 1, true, null, null, 0, 0, null,
+                    Instant.now(), Instant.now());
+            assertTrue(join(provisioner.stopDrained(drainingB)).matches(drainingB));
+            workspace.trimIdleWorker(drainingB);
+            worker.onExit().get(5, TimeUnit.SECONDS);
+            assertFalse(worker.isAlive());
         }
     }
 
