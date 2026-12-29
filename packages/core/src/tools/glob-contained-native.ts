@@ -99,7 +99,7 @@ function realpathOf(target: string): string | null {
 
 function isInwardSymlink(
   candidate: string,
-  canonicalRoot: string | undefined,
+  canonicalRoots: readonly string[] | undefined,
 ): boolean {
   let lstat: fs.Stats;
   try {
@@ -110,17 +110,23 @@ function isInwardSymlink(
   if (!lstat.isSymbolicLink()) {
     return false;
   }
-  if (canonicalRoot === undefined) {
+  if (canonicalRoots === undefined) {
     return true;
   }
   const resolved = realpathOf(candidate);
-  return resolved !== null && isPathWithinRoot(resolved, canonicalRoot);
+  return (
+    resolved !== null &&
+    canonicalRoots.some(
+      (root) =>
+        isPathWithinRoot(resolved, root) || isPathWithinRoot(root, resolved),
+    )
+  );
 }
 
 function hasInwardSymlinkAncestorBetween(
   baseDir: string,
   targetPath: string,
-  canonicalRoot: string | undefined,
+  canonicalRoots: readonly string[] | undefined,
 ): boolean {
   const rel = path.relative(baseDir, targetPath);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
@@ -130,7 +136,7 @@ function hasInwardSymlinkAncestorBetween(
   let current = baseDir;
   for (const part of parts) {
     current = path.join(current, part);
-    if (isInwardSymlink(current, canonicalRoot)) {
+    if (isInwardSymlink(current, canonicalRoots)) {
       return true;
     }
   }
@@ -161,7 +167,7 @@ function resolveCaseInsensitiveEntries(
 function classifyLiteralDirPrefixSymlink(
   baseDir: string,
   pattern: string,
-  canonicalRoot: string | undefined,
+  canonicalRoots: readonly string[] | undefined,
 ): 'inward' | 'outward' | null {
   const parts = pattern.split('/');
   let current = baseDir;
@@ -187,10 +193,10 @@ function classifyLiteralDirPrefixSymlink(
       break;
     }
     if (lstat.isSymbolicLink()) {
-      if (canonicalRoot === undefined) {
+      if (canonicalRoots === undefined) {
         return 'inward';
       }
-      return isInwardSymlink(current, canonicalRoot) ? 'inward' : 'outward';
+      return isInwardSymlink(current, canonicalRoots) ? 'inward' : 'outward';
     }
     if (!lstat.isDirectory()) {
       break;
@@ -252,6 +258,17 @@ function buildContainedWalkPlan(
   if (options.containmentRoot !== undefined && canonicalRoot === undefined) {
     return { shortCircuitEmpty: true, reason: 'unresolvable_containment_root' };
   }
+  const canonicalAllowedRoots =
+    canonicalRoot === undefined
+      ? undefined
+      : [
+          ...new Set([
+            canonicalRoot,
+            ...(options.allowedContainmentRoots ?? [])
+              .map((r) => realpathOf(r))
+              .filter((r): r is string => r !== null),
+          ]),
+        ];
 
   // Without containmentRoot, `glob-search.ts` passes `requestedSearchDir`
   // directly to `globStream(..., { follow: false })` and keeps its lexical
@@ -311,7 +328,7 @@ function buildContainedWalkPlan(
       hasInwardSymlinkAncestorBetween(
         canonicalSearchDir,
         path.dirname(literalFullPath),
-        canonicalRoot,
+        canonicalAllowedRoots,
       )
     ) {
       return null;
@@ -339,7 +356,7 @@ function buildContainedWalkPlan(
     const prefixKind = classifyLiteralDirPrefixSymlink(
       canonicalSearchDir,
       pattern,
-      canonicalRoot,
+      canonicalAllowedRoots,
     );
     if (prefixKind === 'inward') {
       return null;

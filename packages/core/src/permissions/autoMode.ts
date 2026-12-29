@@ -30,7 +30,9 @@ import { ToolNames } from '../tools/tool-names.js';
 import { getToolCallRepeatKey } from '../tools/tool-call-repeat-key.js';
 import { resolveLspReadPaths } from '../tools/lsp-path.js';
 import {
+  checkWorkspaceContainment,
   getFileReadDefaultPermission,
+  getGlobLiteralExternalTargets,
   globPatternLeavesSearchRoots,
   isPathWithinPosixWorkspace,
 } from '../tools/file-read-permission.js';
@@ -783,7 +785,7 @@ function isWithinInvocationWorkspace(
 ): boolean {
   return ctx.remoteWorkspaceRoot !== undefined
     ? isPathWithinPosixWorkspace(targetPath, ctx.remoteWorkspaceRoot)
-    : config.getWorkspaceContext().isPathWithinWorkspace(targetPath);
+    : checkWorkspaceContainment(config, targetPath).allowed;
 }
 
 function externalReadPaths({
@@ -795,14 +797,40 @@ function externalReadPaths({
   if (ctx.toolName === ToolNames.LSP) {
     return externalLspPaths(config, toolParams, ctx.remoteWorkspaceRoot);
   }
+  const paths: string[] = [];
   if (
     ctx.filePath &&
     toolMatchesRuleToolName(ToolNames.READ_FILE, ctx.toolName) &&
     !isWithinInvocationWorkspace(ctx, config, ctx.filePath)
   ) {
-    return [ctx.filePath];
+    paths.push(ctx.filePath);
   }
-  return [];
+  if (
+    ctx.remoteWorkspaceRoot === undefined &&
+    ctx.toolName === ToolNames.GLOB &&
+    typeof toolParams['pattern'] === 'string'
+  ) {
+    const rawPath =
+      typeof toolParams['path'] === 'string' ? toolParams['path'].trim() : '';
+    const effectiveTargetDir = config.getTargetDir?.() ?? config.getCwd?.();
+    const explicitGlobPath = rawPath
+      ? (ctx.filePath ?? rawPath)
+      : ctx.filePath &&
+          (!effectiveTargetDir ||
+            path.resolve(ctx.filePath) !== path.resolve(effectiveTargetDir))
+        ? ctx.filePath
+        : undefined;
+    for (const entry of getGlobLiteralExternalTargets(
+      config,
+      toolParams['pattern'],
+      explicitGlobPath,
+    )) {
+      if (!paths.includes(entry.targetPath)) {
+        paths.push(entry.targetPath);
+      }
+    }
+  }
+  return paths;
 }
 
 export function recordAutoModeAllow(
@@ -873,7 +901,7 @@ export async function evaluateAutoMode(
     if (
       filePath &&
       (input.ctx.remoteWorkspaceRoot !== undefined ||
-        !input.config.getWorkspaceContext().isPathWithinWorkspace(filePath)) &&
+        !checkWorkspaceContainment(input.config, filePath).allowed) &&
       !(await input.hasSessionAccess?.(filePath))
     ) {
       return { via: 'fallback', reason: 'external_write' };

@@ -917,21 +917,95 @@ describe('GlobTool', () => {
       expect(reported).not.toContain(path.join(session, 'peek', 'secret.txt'));
     });
 
-    it('contains an ordinary external AUTO glob with a literal symlink branch', async () => {
-      const workspace = path.join(tempRootDir, 'workspace');
-      await mkdirp('workspace');
-      const tool = toolWith({
+    it('finds intra-workspace and ordinary literal symlink targets in AUTO while containing wildcard escapes', async () => {
+      await mkdirp('mono-ws/packages/app');
+      await mkdirp('mono-ws/packages/lib/src');
+      await mkdirp('mono-ws/.qwen');
+      await mkdirp('mono-ws/.agents/skills/demo');
+      await mkdirp('sibling/src');
+      const workspace = await fs.realpath(path.join(tempRootDir, 'mono-ws'));
+      await put('mono-ws/packages/lib/src/util.ts', 'export const x = 1;');
+      await put('mono-ws/.agents/skills/demo/SKILL.md', '# Demo');
+      await put('sibling/src/guide.md', '# Guide');
+      await fs.symlink(
+        path.join('..', 'lib'),
+        path.join(workspace, 'packages', 'app', 'lib'),
+      );
+      await fs.symlink(
+        path.join('..', '.agents', 'skills'),
+        path.join(workspace, '.qwen', 'skills'),
+      );
+      await fs.symlink(
+        await fs.realpath(path.join(tempRootDir, 'sibling')),
+        path.join(workspace, 'sib'),
+      );
+
+      const autoTool = toolWith({
         getApprovalMode: () => ApprovalMode.AUTO,
         getTargetDir: () => workspace,
         getWorkspaceContext: () => new WorkspaceContext(workspace),
       });
-      const result = await run(
-        { path: session, pattern: '{src,peek}/*' },
-        tool,
+
+      // Intra-workspace symlinks resolve inside the workspace root and must
+      // be found in AUTO without dropping to "No files found".
+      const appResult = await run(
+        { path: 'packages/app', pattern: 'lib/src/*.ts' },
+        autoTool,
       );
-      expect(result.collectedFilePaths).toEqual([
-        path.join(session, 'src/index.ts'),
+      expect(appResult.collectedFilePaths).toEqual([
+        path.join(workspace, 'packages/app/lib/src/util.ts'),
       ]);
+      const skillsResult = await run(
+        { path: '.qwen', pattern: 'skills/**/*.md' },
+        autoTool,
+      );
+      expect(skillsResult.collectedFilePaths).toEqual([
+        path.join(workspace, '.qwen/skills/demo/SKILL.md'),
+      ]);
+
+      // An ordinary external directory named by a literal symlink prefix is
+      // found in AUTO consistently with `glob({ path: 'sib', ... })`.
+      const sibViaPattern = await run({ pattern: 'sib/src/*.md' }, autoTool);
+      expect(sibViaPattern.collectedFilePaths).toEqual([
+        path.join(workspace, 'sib/src/guide.md'),
+      ]);
+      const sibViaPath = await run(
+        { path: 'sib', pattern: 'src/*.md' },
+        autoTool,
+      );
+      expect(sibViaPath.collectedFilePaths).toEqual([
+        path.join(workspace, 'sib/src/guide.md'),
+      ]);
+
+      // Wildcard traversal into an unlisted external symlink stays contained.
+      const wildcardEscape = await run(
+        { path: session, pattern: 'p*/*' },
+        autoTool,
+      );
+      expect(wildcardEscape.collectedFilePaths ?? []).not.toContain(
+        path.join(session, 'peek/secret.txt'),
+      );
+
+      // Under blockReadsOutsideWorkingDirectories, intra-workspace symlinks
+      // still work while external symlinks remain contained.
+      const blockedTool = toolWith({
+        blockReadsOutsideWorkingDirectories: true,
+        getApprovalMode: () => ApprovalMode.AUTO,
+        getTargetDir: () => workspace,
+        getWorkspaceContext: () => new WorkspaceContext(workspace),
+      });
+      const blockedIntra = await run(
+        { path: 'packages/app', pattern: 'lib/src/*.ts' },
+        blockedTool,
+      );
+      expect(blockedIntra.collectedFilePaths).toEqual([
+        path.join(workspace, 'packages/app/lib/src/util.ts'),
+      ]);
+      const blockedExternal = await run(
+        { pattern: 'sib/src/*.md' },
+        blockedTool,
+      );
+      expect(blockedExternal.collectedFilePaths ?? []).toEqual([]);
     });
 
     it('contains an implicit search root when external reads are blocked', async () => {

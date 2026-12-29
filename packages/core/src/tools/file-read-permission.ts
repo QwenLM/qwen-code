@@ -20,7 +20,10 @@ import {
   realpathNearestExisting,
   resolvePath,
 } from '../utils/paths.js';
-import { globPatternLeavesRoots } from './glob-native.js';
+import {
+  getGlobPatternConcreteTargets,
+  globPatternLeavesRoots,
+} from './glob-native.js';
 
 const IS_WIN32 = process.platform === 'win32';
 const IS_CASE_INSENSITIVE_FS = IS_WIN32 || process.platform === 'darwin';
@@ -337,15 +340,33 @@ function getWorkspaceAnchors(config: Config) {
   );
 }
 
+function isWithinUserQwenDir(resolved: string, canonical: string): boolean {
+  const qwenDir = Storage.getGlobalQwenDir();
+  if (!qwenDir) return false;
+  const qwenResolved = path.resolve(qwenDir);
+  const qwenCanonical = realpathNearestExisting(qwenResolved);
+  return (
+    isSubpathCaseAware(qwenResolved, resolved) &&
+    isSubpathCaseAware(qwenCanonical, canonical)
+  );
+}
+
 function resolveSafeLocalReadRoot(
   workspaceAnchors: ReadonlyArray<{ resolved: string; canonical: string }>,
   root: string,
+  options: { skipWorkspaceEscapeCheck?: boolean } = {},
 ): string | undefined {
   if (!root) return undefined;
   const walk = walkPathSafely(root);
   if (walk.touchedNetwork || walk.tooManySymlinks) return undefined;
   const resolved = path.resolve(root);
   const canonical = realpathNearestExisting(walk.resolvedPath);
+  if (
+    options.skipWorkspaceEscapeCheck ||
+    isWithinUserQwenDir(resolved, canonical)
+  ) {
+    return canonical;
+  }
   const escapesWorkspace = workspaceAnchors.some(
     (anchor) =>
       (isSubpathCaseAware(anchor.resolved, resolved) ||
@@ -364,21 +385,33 @@ function getManagedReadRoots(
   const storage = config.storage;
   const projectDir = storage?.getProjectDir?.();
   const anchors = getWorkspaceAnchors(config);
-  return [
-    storage?.getProjectTempDir?.(),
+  const userOwnedRoots = [
     config.getExecutionEnvironment?.()?.outputDirectory,
-    projectDir ? path.join(projectDir, 'subagents') : undefined,
     ...(storage?.getUserSkillsDirs?.() ?? []),
     Storage.getUserExtensionsDir(),
     Storage.getUserWorkflowsDir(),
+  ];
+  const configurableRoots = [
+    storage?.getProjectTempDir?.(),
+    projectDir ? path.join(projectDir, 'subagents') : undefined,
     storage?.getWorkflowRunsDir?.(),
     // Global temp and default ~/.qwen/plans stay single-file read-only, never search/list.
     ...(options.includeCrossProjectReadRoots
       ? [Storage.getGlobalTempDir(), config.getPlansDir?.()]
       : []),
-  ]
-    .map((root) => (root ? resolveSafeLocalReadRoot(anchors, root) : undefined))
-    .filter((root): root is string => root !== undefined);
+  ];
+  return [
+    ...userOwnedRoots.map((root) =>
+      root
+        ? resolveSafeLocalReadRoot(anchors, root, {
+            skipWorkspaceEscapeCheck: true,
+          })
+        : undefined,
+    ),
+    ...configurableRoots.map((root) =>
+      root ? resolveSafeLocalReadRoot(anchors, root) : undefined,
+    ),
+  ].filter((root): root is string => root !== undefined);
 }
 
 export function filterSafeLocalReadRoots(
@@ -391,7 +424,7 @@ export function filterSafeLocalReadRoots(
   );
 }
 
-function checkWorkspaceContainment(
+export function checkWorkspaceContainment(
   config: Config,
   candidate: string,
 ): { allowed: boolean; localCanonical?: string } {
@@ -406,6 +439,77 @@ function checkWorkspaceContainment(
       false,
     localCanonical,
   };
+}
+
+export interface GlobLiteralExternalTarget {
+  /** Caller-facing resolved target path (preserving symlink spelling). */
+  targetPath: string;
+  /** Canonical local target path when not an untrusted network path. */
+  canonicalPath?: string;
+}
+
+/**
+ * Returns concrete literal prefix targets of a glob pattern that resolve
+ * outside the workspace, managed search roots, and the search directory
+ * itself (for example, a literal symlink prefix like `sib/src/*.md` or
+ * `{src,peek}/*`). Intra-workspace symlinks resolve inside the workspace and
+ * are excluded.
+ */
+export function getGlobLiteralExternalTargets(
+  config: Config,
+  pattern: string,
+  explicitPath?: string,
+): GlobLiteralExternalTarget[] {
+  const baseDir = config.getTargetDir?.() ?? config.getCwd?.() ?? '';
+  const trimmedPath = explicitPath?.trim();
+  const searchDirs = trimmedPath
+    ? [path.resolve(resolvePath(baseDir, trimmedPath))]
+    : [
+        ...new Set(
+          [
+            baseDir,
+            ...(config.getWorkspaceContext?.()?.getDirectories?.() ?? []),
+          ]
+            .filter((dir): dir is string => Boolean(dir))
+            .map((dir) => path.resolve(dir)),
+        ),
+      ];
+  if (searchDirs.length === 0) return [];
+
+  const results: GlobLiteralExternalTarget[] = [];
+  const seen = new Set<string>();
+
+  for (const searchDir of searchDirs) {
+    const searchWalk = walkPathSafely(searchDir);
+    const canonicalSearchDir = searchWalk.touchedNetwork
+      ? undefined
+      : realpathNearestExisting(searchWalk.resolvedPath);
+    for (const target of getGlobPatternConcreteTargets(pattern, searchDir)) {
+      if (seen.has(target)) continue;
+      seen.add(target);
+      if (path.resolve(target) === searchDir) continue;
+      const ws = checkWorkspaceContainment(config, target);
+      if (ws.allowed) continue;
+      if (ws.localCanonical === undefined) {
+        results.push({ targetPath: target });
+        continue;
+      }
+      if (
+        canonicalSearchDir !== undefined &&
+        isSubpathCaseAware(canonicalSearchDir, ws.localCanonical)
+      ) {
+        continue;
+      }
+      if (isAllowedManagedReadPath(config, target)) {
+        continue;
+      }
+      results.push({
+        targetPath: target,
+        canonicalPath: ws.localCanonical,
+      });
+    }
+  }
+  return results;
 }
 
 function isAllowedManagedReadPath(

@@ -557,14 +557,212 @@ describe('AUTO read targets', () => {
 
   it.skipIf(skipOnWindows)(
     'checks the actual file reached through a relative link containing a directory link and ..',
-    () => {
+    async () => {
       const nested = path.join(layout.secretsDir, 'nested');
-      fs.mkdirSync(nested);
+      fs.mkdirSync(nested, { recursive: true });
       fs.symlinkSync(nested, path.join(layout.projectTempDir, 'hop'), 'dir');
       const link = path.join(layout.projectTempDir, 'report');
       fs.symlinkSync('hop/../credentials', link);
       expect(fs.readFileSync(link, 'utf8')).toBe('SENTINEL-SECRET');
       expect(permissionFor(link)).toBe('ask');
+
+      // The same hop/.. symlink inside the workspace must also trigger Auto's
+      // external-read protection instead of being classified as in-workspace.
+      const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-hop-home-'));
+      const homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(fakeHome);
+      const wsHop = path.join(layout.workspace, 'hop-ssh');
+      const wsReport = path.join(layout.workspace, 'report-ssh');
+      try {
+        const sshNested = path.join(fakeHome, '.ssh', 'some-dir');
+        fs.mkdirSync(sshNested, { recursive: true });
+        fs.writeFileSync(
+          path.join(fakeHome, '.ssh', 'id_rsa'),
+          'PRIVATE-KEY',
+          'utf8',
+        );
+        fs.symlinkSync(sshNested, wsHop, 'dir');
+        fs.symlinkSync('hop-ssh/../id_rsa', wsReport);
+        const config = makeConfig();
+        expect(getFileReadDefaultPermission(config, wsReport)).toBe('ask');
+        const inv = {
+          getDefaultPermission: async () => 'ask',
+        } as AnyToolInvocation;
+        expect(
+          await checkAuto(config, inv, ToolNames.READ_FILE, {
+            file_path: wsReport,
+          }),
+        ).toEqual({ via: 'fallback', reason: 'external_read' });
+        Object.assign(config, { requireExternalReadApprovalInAuto: true });
+        expect(
+          await checkAuto(config, inv, ToolNames.READ_FILE, {
+            file_path: wsReport,
+          }),
+        ).toEqual({ via: 'fallback', reason: 'external_read' });
+      } finally {
+        homeSpy.mockRestore();
+        fs.rmSync(wsReport, { force: true });
+        fs.rmSync(wsHop, { force: true });
+        fs.rmSync(fakeHome, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('protects other projects transcripts when Storage.getRuntimeBaseDir is outside QWEN_HOME', async () => {
+    const separateRuntime = path.dirname(layout.globalTempDir);
+    const otherTranscript = path.join(
+      separateRuntime,
+      'projects',
+      'other-project',
+      'chats',
+      'session.jsonl',
+    );
+    fs.mkdirSync(path.dirname(otherTranscript), { recursive: true });
+    fs.writeFileSync(otherTranscript, '{"secret":true}\n', 'utf8');
+    const runtimeSpy = vi
+      .spyOn(Storage, 'getRuntimeBaseDir')
+      .mockReturnValue(separateRuntime);
+    try {
+      const config = makeConfig();
+      const readInv = {
+        getDefaultPermission: async () =>
+          getFileReadDefaultPermission(config, otherTranscript),
+      } as AnyToolInvocation;
+      expect(
+        await checkAuto(config, readInv, ToolNames.READ_FILE, {
+          file_path: otherTranscript,
+        }),
+      ).toEqual({ via: 'fallback', reason: 'external_read' });
+
+      const grepInv = new GrepTool(config).build({
+        path: path.dirname(otherTranscript),
+        pattern: 'secret',
+      });
+      expect(
+        await checkAuto(config, grepInv, ToolNames.GREP, {
+          path: path.dirname(otherTranscript),
+          pattern: 'secret',
+        }),
+      ).toEqual({ via: 'fallback', reason: 'external_read' });
+    } finally {
+      runtimeSpy.mockRestore();
+    }
+  });
+
+  it.skipIf(skipOnWindows)(
+    'prompts in AUTO when a glob literal symlink prefix reaches a protected directory and allows ordinary external prefixes',
+    async () => {
+      const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-glob-ssh-'));
+      const homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(fakeHome);
+      const wsPeekSsh = path.join(layout.workspace, 'peek-ssh');
+      const wsSib = path.join(layout.workspace, 'sib-ordinary');
+      const ordinaryDir = path.join(layout.base, 'ordinary-sibling', 'src');
+      try {
+        const sshDir = path.join(fakeHome, '.ssh');
+        fs.mkdirSync(sshDir, { recursive: true });
+        fs.writeFileSync(path.join(sshDir, 'id_rsa'), 'KEY', 'utf8');
+        fs.mkdirSync(ordinaryDir, { recursive: true });
+        fs.writeFileSync(path.join(ordinaryDir, 'guide.md'), '# Guide', 'utf8');
+        fs.symlinkSync(sshDir, wsPeekSsh, 'dir');
+        fs.symlinkSync(path.dirname(ordinaryDir), wsSib, 'dir');
+
+        const config = makeConfig();
+        const globTool = new GlobTool(config);
+
+        const protectedParams = { pattern: '{src,peek-ssh}/*' };
+        const protectedInv = globTool.build(protectedParams);
+        expect(protectedInv.requiresAutoReviewOnAllow?.()).toBe(true);
+        expect(await protectedInv.getDefaultPermission()).toBe('ask');
+        expect(
+          await checkAuto(
+            config,
+            protectedInv,
+            ToolNames.GLOB,
+            protectedParams,
+          ),
+        ).toEqual({ via: 'fallback', reason: 'external_read' });
+
+        const ordinaryParams = { pattern: 'sib-ordinary/src/*.md' };
+        const ordinaryInv = globTool.build(ordinaryParams);
+        expect(ordinaryInv.requiresAutoReviewOnAllow?.()).toBe(false);
+        expect(await ordinaryInv.getDefaultPermission()).toBe('ask');
+        expect(
+          await checkAuto(config, ordinaryInv, ToolNames.GLOB, ordinaryParams),
+        ).toEqual({ via: 'fast-path:non-shell' });
+
+        // Under blockReadsOutsideWorkingDirectories, external literal symlink
+        // prefixes are hard-denied.
+        const blockedConfig = Object.assign(makeConfig(), {
+          blockReadsOutsideWorkingDirectories: true,
+          getApprovalMode: () => ApprovalMode.YOLO,
+        });
+        const blockedFlow = await evaluatePermissionFlow(
+          blockedConfig,
+          new GlobTool(blockedConfig).build(ordinaryParams),
+          ToolNames.GLOB,
+          ordinaryParams,
+        );
+        expect(blockedFlow.finalPermission).toBe('deny');
+        expect(blockedFlow.requiresUserInteraction).toBe(false);
+      } finally {
+        homeSpy.mockRestore();
+        fs.rmSync(wsPeekSsh, { force: true });
+        fs.rmSync(wsSib, { force: true });
+        fs.rmSync(path.dirname(ordinaryDir), { recursive: true, force: true });
+        fs.rmSync(fakeHome, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(skipOnWindows)(
+    'preserves managed roots when ~/.qwen is a symlink outside a home-directory workspace',
+    () => {
+      const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-home-ws-'));
+      const externalQwenTarget = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'qwen-external-cfg-'),
+      );
+      const qwenLink = path.join(fakeHome, '.qwen');
+      fs.symlinkSync(externalQwenTarget, qwenLink, 'dir');
+      const skillsDir = path.join(qwenLink, 'skills');
+      const skillFile = path.join(skillsDir, 'demo', 'SKILL.md');
+      const projectTemp = path.join(qwenLink, 'tmp', 'home-proj');
+      const tempOutput = path.join(projectTemp, 'tool-output.txt');
+      fs.mkdirSync(path.dirname(skillFile), { recursive: true });
+      fs.writeFileSync(skillFile, '# Demo\n', 'utf8');
+      fs.mkdirSync(projectTemp, { recursive: true });
+      fs.writeFileSync(tempOutput, 'ok\n', 'utf8');
+
+      const qwenSpy = vi
+        .spyOn(Storage, 'getGlobalQwenDir')
+        .mockReturnValue(qwenLink);
+      const extSpy = vi
+        .spyOn(Storage, 'getUserExtensionsDir')
+        .mockReturnValue(path.join(qwenLink, 'extensions'));
+      try {
+        const homeWorkspace = new WorkspaceContext(fakeHome);
+        const config = Object.assign(makeConfig(), {
+          getTargetDir: () => fakeHome,
+          getProjectRoot: () => fakeHome,
+          getWorkspaceContext: () => homeWorkspace,
+          storage: {
+            getProjectTempDir: () => projectTemp,
+            getProjectDir: () => path.join(qwenLink, 'projects', 'home-proj'),
+            getWorkflowRunsDir: () =>
+              path.join(qwenLink, 'projects', 'home-proj', 'workflow-runs'),
+            getUserSkillsDirs: () => [skillsDir],
+          },
+          getPlansDir: () => path.join(qwenLink, 'plans'),
+        }) as unknown as Config;
+
+        expect(getFileReadDefaultPermission(config, skillFile)).toBe('allow');
+        expect(getSearchDefaultPermission(config, skillsDir)).toBe('allow');
+        expect(getFileReadDefaultPermission(config, tempOutput)).toBe('allow');
+        expect(getSearchDefaultPermission(config, projectTemp)).toBe('allow');
+      } finally {
+        qwenSpy.mockRestore();
+        extSpy.mockRestore();
+        fs.rmSync(fakeHome, { recursive: true, force: true });
+        fs.rmSync(externalQwenTarget, { recursive: true, force: true });
+      }
     },
   );
 

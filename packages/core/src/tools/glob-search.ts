@@ -29,6 +29,12 @@ export interface GlobDirectorySearch {
   projectRoot: string;
   fileFilteringOptions: FileFilteringOptions;
   containmentRoot?: string;
+  /**
+   * Additional roots whose canonical paths are authorized for symlink targets
+   * when `containmentRoot` is set (for example, all workspace directories or
+   * non-protected literal symlink targets already vetted by permissions).
+   */
+  allowedContainmentRoots?: readonly string[];
 }
 
 export interface GlobDirectoryReply {
@@ -66,6 +72,17 @@ export async function searchGlobDirectory(
     containmentRoot === undefined
       ? undefined
       : (realpathOf(containmentRoot) ?? containmentRoot);
+  const allowedRoots =
+    root === undefined
+      ? undefined
+      : [
+          ...new Set([
+            root,
+            ...(options.allowedContainmentRoots ?? []).map(
+              (r) => realpathOf(r) ?? r,
+            ),
+          ]),
+        ];
   // Start below the real directory: `follow: false` cannot recursively walk
   // a search root that is itself a symlink. Keep the caller's output spelling.
   const searchDir =
@@ -135,7 +152,7 @@ export async function searchGlobDirectory(
   // directory has a parent whose realpath does. Pruning both keeps an
   // outside entry from being walked, reported or counted.
   const escapesRoot = (full: string, self: boolean): boolean => {
-    if (root === undefined) return false;
+    if (root === undefined || allowedRoots === undefined) return false;
     if (!isPathWithinRoot(full, root)) return true;
     // Judge a listed entry by its parent's realpath, so a merely listed
     // outward symlink (a venv's `bin/python`) stays visible; judge a
@@ -148,7 +165,16 @@ export async function searchGlobDirectory(
             ? null
             : path.join(parent, path.basename(full));
         })();
-    return real === null || !isPathWithinRoot(real, root);
+    if (real === null) return true;
+    if (allowedRoots.some((allowed) => isPathWithinRoot(real, allowed))) {
+      return false;
+    }
+    // Allow traversing a symlinked ancestor directory on the way to an
+    // explicitly authorized target root (`self === true`), while still
+    // refusing any matched file outside `allowedRoots` (`self === false`).
+    return (
+      !self || !allowedRoots.some((allowed) => isPathWithinRoot(allowed, real))
+    );
   };
 
   const isAllowedByFileFilters = (entry: GlobPath): boolean => {

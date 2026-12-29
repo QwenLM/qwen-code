@@ -27,6 +27,7 @@ import { ApprovalMode } from '../config/approval-mode.js';
 import { ToolNames } from '../tools/tool-names.js';
 import {
   getFileReadDefaultPermission,
+  getGlobLiteralExternalTargets,
   getSearchDefaultPermission,
   globPatternLeavesSearchRoots,
   isNetworkReadOutsideWorkspace,
@@ -257,6 +258,17 @@ export async function evaluatePermissionFlow(
       : undefined;
   // Check the canonical target even when the host supplies file IO or a tool
   // would allow the lexical path. No rule or approval mode can lift this block.
+  const blockReadPaths =
+    remoteWorkspaceRoot === undefined && globPattern !== undefined
+      ? [
+          ...readPaths,
+          ...getGlobLiteralExternalTargets(
+            config,
+            globPattern,
+            explicitGlobPath,
+          ).map((entry) => entry.targetPath),
+        ]
+      : readPaths;
   if (
     config.blockReadsOutsideWorkingDirectories &&
     ((globPattern !== undefined &&
@@ -266,7 +278,7 @@ export async function evaluatePermissionFlow(
         explicitGlobPath,
         remoteWorkspaceRoot,
       )) ||
-      readPaths.some((readPath) =>
+      blockReadPaths.some((readPath) =>
         remoteWorkspaceRoot !== undefined
           ? !isPathWithinPosixWorkspace(readPath, remoteWorkspaceRoot)
           : (searchTool
