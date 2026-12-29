@@ -200,6 +200,50 @@ function commit() {
   );
 }
 
+function rawTree(mode: string, path: string, oid: string) {
+  const tree = execFileSync(
+    '/usr/bin/git',
+    [
+      '-C',
+      'source',
+      'hash-object',
+      '-w',
+      '--literally',
+      '-t',
+      'tree',
+      '--stdin',
+    ],
+    {
+      cwd: dir,
+      input: Buffer.concat([
+        Buffer.from(`${mode} ${path}\0`),
+        Buffer.from(oid, 'hex'),
+      ]),
+    },
+  )
+    .toString()
+    .trim();
+  const commit = execFileSync(
+    '/usr/bin/git',
+    [
+      '-C',
+      'source',
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.invalid',
+      'commit-tree',
+      tree,
+      '-m',
+      'raw',
+    ],
+    { cwd: dir },
+  )
+    .toString()
+    .trim();
+  git('-C', 'source', 'update-ref', 'refs/heads/develop', commit);
+}
+
 afterEach(async () => {
   server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));
@@ -389,4 +433,30 @@ itPosix('rejects nested gitmodules before checkout', async () => {
   commit();
   await expect(run(ctx(), input)).rejects.toThrow('Clone failed');
   expect(progress).toHaveBeenLastCalledWith(75);
+});
+
+itPosix('rejects raw symlink modes before checkout', async () => {
+  rawTree(
+    '120644',
+    'link',
+    git('-C', 'source', 'rev-parse', 'HEAD:file').toString().trim(),
+  );
+  await expect(run(ctx(), input)).rejects.toThrow('Clone failed');
+  expect(progress).toHaveBeenLastCalledWith(75);
+  await expect(lstat(join(root, 'link'))).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
+});
+
+itPosix('rejects raw gitlink modes before checkout', async () => {
+  rawTree(
+    '160644',
+    'nested',
+    git('-C', 'source', 'rev-parse', 'HEAD').toString().trim(),
+  );
+  await expect(run(ctx(), input)).rejects.toThrow('Clone failed');
+  expect(progress).toHaveBeenLastCalledWith(75);
+  await expect(lstat(join(root, 'nested'))).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
 });

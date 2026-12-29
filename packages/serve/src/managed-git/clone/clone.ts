@@ -189,14 +189,14 @@ export async function run(ctx: Context, input: Input): Promise<Output> {
     if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) throw new Error();
     const tree = await command('ls-tree', '-rz', head);
     if (
-      tree
-        .split('\0')
-        .some(
-          (row) =>
-            row.startsWith('120000 ') ||
-            row.startsWith('160000 ') ||
-            /\t(?:.*\/)?\.gitmodules$/is.test(row),
-        )
+      tree.split('\0').some((row) => {
+        const mode = parseInt(row.slice(0, 6), 8);
+        return (
+          (mode & 0o170000) === 0o120000 ||
+          (mode & 0o170000) === 0o160000 ||
+          /\t(?:.*\/)?\.gitmodules$/is.test(row)
+        );
+      })
     )
       throw new Error();
     progress(90);
