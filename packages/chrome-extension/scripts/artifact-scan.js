@@ -10,10 +10,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import yauzl from 'yauzl';
 
-// Source-level signatures catch unbundled adapter code in the root dist/
-// bundle (which is not minified). The esbuild-metafile provenance scan catches
-// bundled adapters in dist/extension (which IS minified, so string signatures
-// would not survive). Both scans are needed.
+// Scan plain sources and surviving literals. Minification can rewrite class
+// declarations in both the CLI and extension, so also scan esbuild inputs.
 const DEFAULT_SIGNATURES = [
   'class McpContext',
   'class PageCollector',
