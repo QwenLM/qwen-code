@@ -330,7 +330,7 @@ assigned work. That gate is what covers the gap between the last idle probe and
 `docker rm -f` — a job assigned there would otherwise be killed by the removal.
 A refused retirement keeps the container draining and restarts the idle window:
 422 (GitHub still reports the runner busy) means a job may have just been
-assigned, 403/429 is an unknown answer subject to the same pool budget,
+assigned, 403/404/429 is an unknown answer subject to the same pool budget,
 and any other failure fails closed.
 The drain window is added to `shutdownGraceSeconds`, which remains the final
 forced-cleanup bound; keep the sum below the unit's `TimeoutStopSec` (the

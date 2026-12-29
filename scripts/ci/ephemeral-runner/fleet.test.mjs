@@ -917,7 +917,7 @@ test('shutdown interrupts sleep cleanly while unrelated wait errors propagate', 
   );
 });
 
-test('a successful report renews the lease but a stalled one cannot extend it', async (t) => {
+test('a stalled report times out before the lease and cannot extend it', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture();
   const pending = Promise.withResolvers();
