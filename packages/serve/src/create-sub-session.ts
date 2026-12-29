@@ -99,7 +99,13 @@ import {
   readsInheritedSubSessionPolicy,
   resolveConfirmedModelChannel,
 } from './session-model-policy.js';
-import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConstants';
+import type {
+  OutgoingSubSessionTaskState,
+  QuerySubSessionsParams,
+  SubSessionQueryResult,
+  SubSessionQueryTask,
+  SubSessionTaskOutcome,
+} from '@qwen-code/acp-protocol/child/families/sub-sessions.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   isSessionStartupConfigError,
@@ -309,9 +315,9 @@ export interface SubSessionLauncher {
    */
   listOutgoing(callerSessionId: string): OutgoingSubSessionTask[];
   queryOutgoing(
-    info: { callerSessionId: string } & SubSessionQuery,
+    info: Omit<QuerySubSessionsParams, 'requestId'>,
     signal: AbortSignal,
-  ): Promise<Record<string, unknown>>;
+  ): Promise<SubSessionQueryResult>;
   /** Stop accepting new sub-sessions (daemon shutdown). Idempotent. Aborts
    * synchronously; the returned promise settles once in-flight drains and
    * result persistence have finished. Graceful shutdown awaits it. */
@@ -754,17 +760,26 @@ function delegatedApprovalMode(
   return ApprovalMode.DEFAULT;
 }
 
-async function readApprovalMode(bridge: AcpSessionBridge, sessionId: string) {
-  const assertCurrent = bridge.captureSessionApprovalModeGuard(sessionId);
+async function readApprovalMode(
+  bridge: AcpSessionBridge,
+  sessionId: string,
+  opts?: { allowIdleEviction?: boolean },
+) {
+  const assertCurrent = bridge.captureSessionApprovalModeGuard(sessionId, opts);
   const status = await bridge.getSessionContextStatus(sessionId);
-  assertCurrent();
-  const { modes } = status.state;
-  const modeId =
-    typeof modes === 'object' && modes && 'currentModeId' in modes
-      ? modes.currentModeId
+  const modes = status.state.modes as
+    | { currentModeId?: unknown; _meta?: Record<string, unknown> }
+    | undefined;
+  const mode = APPROVAL_MODES.find((id) => id === modes?.currentModeId);
+  const selected = modes?._meta?.['planExecutionMode'];
+  const planExecutionMode =
+    mode === ApprovalMode.PLAN
+      ? APPROVAL_MODES.find((id) => id !== ApprovalMode.PLAN && id === selected)
       : undefined;
+  // An unrecognized currentModeId skips observed validation; callers reject undefined mode.
+  assertCurrent(mode && { mode, planExecutionMode });
   return {
-    mode: APPROVAL_MODES.find((mode) => mode === modeId),
+    mode,
     assertCurrent,
     canAcceptBackgroundNotifications:
       status.canAcceptBackgroundNotifications === true,
@@ -2187,7 +2202,9 @@ export function createSubSessionLauncher(
       (reusing || byPerson) && !remote && info.completion === 'sent';
     const localCallerApproval =
       localToolFollowUp || reportsLocalCompletion
-        ? await readApprovalMode(bridge, info.callerSessionId)
+        ? await readApprovalMode(bridge, info.callerSessionId, {
+            allowIdleEviction: true,
+          })
         : undefined;
     if (
       reportsLocalCompletion &&
@@ -3853,7 +3870,7 @@ export function createSubSessionLauncher(
     task: OutgoingSubSessionTask,
     parentSessionId: string,
     memoryResult: string | undefined,
-  ): Promise<Record<string, unknown>> => {
+  ): Promise<SubSessionTaskOutcome> => {
     const pendingFinalization = finalizations.get(task);
     let delivery = deliverySummaries.get(task);
     if (pendingFinalization) {
@@ -3934,10 +3951,14 @@ export function createSubSessionLauncher(
         isVisibleOutgoing(task, trusted),
       );
       const ids = taskIds ?? [...new Set(visible.map((task) => task.id))];
-      const tasks: Array<Record<string, unknown>> = [];
+      const tasks: SubSessionQueryTask[] = [];
       const pending = new Map<
         number,
-        { task: OutgoingSubSessionTask; memoryResult: string | undefined }
+        {
+          task: OutgoingSubSessionTask;
+          state: { taskId: string } & OutgoingSubSessionTaskState;
+          memoryResult: string | undefined;
+        }
       >();
       let running = 0;
       let settleable = 0;
@@ -3955,9 +3976,10 @@ export function createSubSessionLauncher(
         const { id, byPerson: _byPerson, ...metadata } = task;
         settleable += 1;
         if (task.status === 'running') running += 1;
-        tasks.push({ taskId: id, ...metadata });
+        const state = { taskId: id, ...metadata };
+        tasks.push(state);
         if (taskIds && task.status !== 'running') {
-          pending.set(index, { task, memoryResult: results.get(task) });
+          pending.set(index, { task, state, memoryResult: results.get(task) });
         }
       });
       // An unavailable id is terminal but never settles, so `any` counts only
@@ -3969,10 +3991,7 @@ export function createSubSessionLauncher(
     };
     const resolveSnapshot = async (
       base: ReturnType<typeof snapshotBase>,
-    ): Promise<{
-      tasks: Array<Record<string, unknown>>;
-      timedOut: boolean;
-    }> => {
+    ): Promise<SubSessionQueryResult> => {
       const { tasks, timedOut, pending } = base;
       if (pending.size === 0) return { tasks, timedOut };
       const resolved = [...tasks];
@@ -3983,7 +4002,7 @@ export function createSubSessionLauncher(
             key,
             entry.memoryResult,
           );
-          resolved[index] = { ...tasks[index], ...fields };
+          resolved[index] = { ...entry.state, ...fields };
         }),
       );
       return { tasks: resolved, timedOut };
@@ -4006,10 +4025,7 @@ export function createSubSessionLauncher(
         heldVisible.filter((other) => other.id === task.id).length === 1,
     );
     for (const task of held) pinned.set(task, (pinned.get(task) ?? 0) + 1);
-    return new Promise<{
-      tasks: Array<Record<string, unknown>>;
-      timedOut: boolean;
-    }>((resolve, reject) => {
+    return new Promise<SubSessionQueryResult>((resolve, reject) => {
       const listeners = waiters.get(key) ?? new Set<() => void>();
       const cleanup = () => {
         clearTimeout(timer);
@@ -4301,7 +4317,9 @@ export function createSubSessionLauncher(
     const isLocal = target.launcher === launcher;
     const callerApproval =
       !isLocal || requiresYolo || requiresAutoMode
-        ? await readApprovalMode(bridge, info.callerSessionId)
+        ? await readApprovalMode(bridge, info.callerSessionId, {
+            allowIdleEviction: true,
+          })
         : undefined;
     if (requiresYolo && callerApproval?.mode !== ApprovalMode.YOLO) {
       throw new Error('A named workspace requires one-time approval.');
