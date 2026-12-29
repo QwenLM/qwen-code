@@ -48,18 +48,18 @@ export function InboxSettingsNavigation({
       value={section}
       onValueChange={onChange}
       dir={language === 'ar' ? 'rtl' : 'ltr'}
-      className="min-w-0"
+      className="@container min-w-0"
     >
       <TabsList
         variant="line"
         aria-label={t('eventInbox.scheduler.settings')}
-        className="w-full flex-wrap justify-start gap-y-2 group-data-horizontal/tabs:h-auto"
+        className="w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto"
       >
         {sections.map((key) => (
           <TabsTrigger
             key={key}
             value={key}
-            className="h-auto min-h-11 max-w-full flex-none whitespace-normal data-active:bg-muted"
+            className="h-auto min-h-9 max-w-full flex-none px-1 text-xs whitespace-normal [overflow-wrap:anywhere] data-active:bg-muted pointer-coarse:min-h-11"
           >
             {names[key]}
           </TabsTrigger>

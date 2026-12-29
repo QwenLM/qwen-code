@@ -58,6 +58,18 @@ describe('InboxModelSummary', () => {
     expect(screen.getByText(title).nextElementSibling?.textContent).toBe(off);
   });
 
+  it('isolates the full model identifier in an RTL summary', () => {
+    const id = 'provider/' + 'long-model-name-'.repeat(12);
+    render(
+      <I18nProvider language="ar">
+        <InboxModelSummary
+          view={{ ...view, settings: { ...view.settings, modelServiceId: id } }}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByText(id, { selector: 'bdi' })).toBeTruthy();
+  });
+
   it('does not infer a default from the available models', () => {
     render(
       <I18nProvider language="en">
@@ -66,7 +78,7 @@ describe('InboxModelSummary', () => {
     );
     expect(
       screen.getAllByRole('definition').map((el) => el.textContent),
-    ).toEqual(['Off', 'Not selected', 'Default', '0 · Configuration only']);
+    ).toEqual(['Off', 'Not selected', 'Default', '0']);
   });
 
   it.each([
@@ -108,7 +120,7 @@ describe('InboxModelSummary', () => {
       'Automatic within grants',
       'North (HTTP)',
       'worker · Not applied: no new sessions',
-      '1 · Configuration only',
+      '1',
     ]);
   });
 
@@ -134,7 +146,7 @@ describe('InboxModelSummary', () => {
       'Require confirmation · Paused: model unavailable',
       'lost · Unavailable',
       'removed · Unavailable',
-      '0 · Configuration only',
+      '0',
     ]);
     rerender(summary('off'));
     expect(screen.getByText('Off')).toBeTruthy();

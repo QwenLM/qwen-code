@@ -32,7 +32,7 @@ export function InboxModelSummary({ view, models }: Props) {
     !session.allowCreate || session.strategy === 'existing_only';
 
   return (
-    <dl className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-x-3 gap-y-1 text-xs [overflow-wrap:anywhere]">
+    <dl className="grid min-w-0 grid-cols-2 gap-x-3 gap-y-1 text-xs [overflow-wrap:anywhere] @2xl:grid-cols-4">
       <div>
         <dt className="text-muted-foreground">{copy.savedMode}</dt>
         <dd>
@@ -66,9 +66,7 @@ export function InboxModelSummary({ view, models }: Props) {
       </div>
       <div>
         <dt className="text-muted-foreground">{label('pools')}</dt>
-        <dd className="tabular-nums">
-          {settings.modelPools?.length ?? 0} · {copy.configOnly}
-        </dd>
+        <dd className="tabular-nums">{settings.modelPools?.length ?? 0}</dd>
       </div>
     </dl>
   );

@@ -55,7 +55,10 @@ const view: Props['view'] = {
     knowledge: [],
   },
 };
-function setup(draftPolicy?: Props['draftPolicy']) {
+function setup(
+  draftPolicy?: Props['draftPolicy'],
+  language: 'en' | 'ar' = 'en',
+) {
   const props = {
     view,
     draftPolicy,
@@ -66,7 +69,7 @@ function setup(draftPolicy?: Props['draftPolicy']) {
     onPreview: vi.fn(),
   };
   const editor = (revision: number) => (
-    <I18nProvider language="en">
+    <I18nProvider language={language}>
       <InboxSchedulerSettings {...props} view={{ ...view, revision }} />
     </I18nProvider>
   );
@@ -118,6 +121,21 @@ it('keeps a single draft and preview across keyboard and pointer navigation', as
   );
   click('Save settings');
   expect(onSave).toHaveBeenCalledWith(onPreview.mock.calls[0][0]);
+});
+
+it('moves to the next tab with ArrowLeft in Arabic', async () => {
+  setup(undefined, 'ar');
+  const models = screen.getByRole('tab', { name: 'النماذج', selected: true });
+  act(() => models.focus());
+  fireEvent.keyDown(models, { key: 'ArrowLeft' });
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole('tab', {
+        name: 'أذونات المشاريع والتعليمات',
+        selected: true,
+      }),
+    ),
+  );
 });
 
 it('opens a hidden learning error, then locates the next section and discards both edits', () => {
