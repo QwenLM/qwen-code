@@ -42,6 +42,19 @@ export interface ComputeNodesMessages {
   workspacesTitle: (count: number) => string;
   workspaceIsolationSession: string;
   workspaceIsolationWorkspace: string;
+  effectiveModeFilesAndShell: string;
+  effectiveModeFilesOnly: string;
+  effectiveModeFilesAndShellHint: string;
+  effectiveModeServerDisabledHint: string;
+  effectiveModeServerDisabledInline: string;
+  effectiveModeNodeDisabledHint: string;
+  effectiveModeWorkspaceIsolationHint: string;
+  sessionModeExternalFiles: string;
+  sessionModeExternalFilesTooltip: string;
+  sessionModeExternalShell: string;
+  sessionModeExternalShellTooltip: string;
+  sessionModeExternalShellDisabled: string;
+  sessionModeExternalShellDisabledReason: string;
   // Placement preview
   placementTitle: string;
   placementDescription: string;
@@ -80,6 +93,10 @@ export interface ComputeNodesMessages {
   registrationSteps: readonly [string, string, string];
   gatewayAddress: string;
   gatewayHint: string;
+  loopbackTunnelTitle: string;
+  loopbackTunnelDescription: (port: number) => string;
+  loopbackTunnelCopyCommand: string;
+  invalidEnrollmentToken: string;
   invalidSettings: string;
   waitingForWorker: string;
   waitingForConnection: string;
@@ -95,11 +112,19 @@ export interface ComputeNodesMessages {
   workspaceBindTitle: (nodeName: string) => string;
   workspaceBindDescription: string;
   workspaceAllowedRootsHint: string;
+  workspacePathHint: string;
   workspacePathLabel: string;
   workspacePathPlaceholder: string;
   workspaceDisplayNameLabel: string;
   workspaceDisplayNamePlaceholder: string;
   workspaceIsolationLabel: string;
+  workspaceIsolationSessionHint: string;
+  workspaceIsolationWorkspaceHint: string;
+  workspaceCreateSummary: (
+    nodeName: string,
+    path: string,
+    isolationLabel: string,
+  ) => string;
   workspaceProbe: string;
   workspaceProbing: string;
   workspaceCreate: string;
@@ -107,6 +132,25 @@ export interface ComputeNodesMessages {
   workspaceProbeAllowed: (canonicalPath?: string) => string;
   workspaceProbeBlocked: (reason: string) => string;
   workspaceCreatedFeedback: (workspaceId: string, mountRoot: string) => string;
+  // Main workspace creation dialog personal-worker browser
+  locationLabel: string;
+  locationManagedHost: string;
+  locationNodeLabel: (
+    displayName: string,
+    platform: string,
+    status: string,
+  ) => string;
+  remoteDirectoryBrowseLoading: string;
+  remoteDirectoryBrowseEmpty: string;
+  remoteDirectoryBrowseTruncated: string;
+  remoteDirectoryBrowseUnsupported: string;
+  remoteDirectoryUp: string;
+  remoteDirectoryCurrent: string;
+  remoteDirectoryNodeOffline: string;
+  remoteDirectoryNoRoots: string;
+  remoteDirectoryWorkspaceUnavailable: string;
+  personalWorkerNodesRetryLabel: string;
+  existingWorkspaceDifferentIsolation: (existingLabel: string) => string;
   // Friendly error messages
   errDevicePairingDisabled: string;
   errInvalidPairingCode: string;
@@ -161,6 +205,27 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   workspacesTitle: (count) => `Bound external workspaces (${count})`,
   workspaceIsolationSession: 'session',
   workspaceIsolationWorkspace: 'workspace',
+  effectiveModeFilesAndShell: 'Files + Shell (approval required)',
+  effectiveModeFilesOnly: 'Files only',
+  effectiveModeFilesAndShellHint:
+    'Bound external workspaces can edit files and run foreground Shell commands on this node. Every remote Shell command requires approval (default or auto-edit; never yolo).',
+  effectiveModeServerDisabledHint:
+    'This node supports Shell (fg-shell/1), but External Workspace Shell is off on this server. Bound workspaces run in Files only mode until QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true is enabled.',
+  effectiveModeServerDisabledInline:
+    'Server External Workspace Shell is off — bound workspaces run in Files only mode (set QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true to enable).',
+  effectiveModeNodeDisabledHint:
+    'This node does not advertise Shell (fg-shell/1). Bound external workspaces run in Files only mode.',
+  effectiveModeWorkspaceIsolationHint:
+    'Workspace isolation allows file operations only. Foreground Shell requires session isolation.',
+  sessionModeExternalFiles: 'External · Files only',
+  sessionModeExternalFilesTooltip:
+    'This external workspace session runs in Files only mode (remote Shell is not enabled).',
+  sessionModeExternalShell: 'External · Files + Shell',
+  sessionModeExternalShellTooltip:
+    'This external workspace session supports files and foreground Shell commands (approval required).',
+  sessionModeExternalShellDisabled: 'External · Shell unavailable',
+  sessionModeExternalShellDisabledReason:
+    'This session cannot start a new turn while Shell is unavailable. Check the worker’s Shell capability and the server policy.',
   placementTitle: 'Placement preview',
   placementDescription:
     'Inspect how the gateway scores eligible nodes before scheduling a session.',
@@ -202,7 +267,13 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   registrationSteps: ['Set up', 'Run command', 'Bind workspace'],
   gatewayAddress: 'Worker gateway URL',
   gatewayHint:
-    'Use an HTTPS gateway reachable from the worker. Localhost only works on the same machine.',
+    'Use an HTTPS gateway reachable from the worker, or bridge a loopback gateway via an SSH reverse tunnel.',
+  loopbackTunnelTitle: 'Connecting a remote machine?',
+  loopbackTunnelDescription: (port) =>
+    `This gateway uses a loopback address (port ${port}). Replace user@remote-host with the worker’s SSH login and run this command on the gateway host. Keep the tunnel open.`,
+  loopbackTunnelCopyCommand: 'Copy SSH command',
+  invalidEnrollmentToken:
+    'The gateway returned an invalid enrollment token. Generate a new token and try again.',
   invalidSettings:
     'Enter a gateway URL (HTTPS or loopback HTTP) and an absolute project directory. Windows enrollment arguments (path or URL) cannot contain quotes, $, % or backticks.',
   waitingForWorker: 'Waiting for registration…',
@@ -220,13 +291,21 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   enrollmentCopyCommand: 'Copy command',
   workspaceBindTitle: (nodeName) => `Bind workspace on ${nodeName}`,
   workspaceBindDescription:
-    'Probe a host directory on the remote worker, then materialize it as an external workspace.',
+    'Create a workspace from an existing directory on the remote worker.',
   workspaceAllowedRootsHint: 'Allowed roots (tap to fill):',
+  workspacePathHint:
+    'Enter a path under an allowed root. Probe to verify it; Create re-checks the directory before materializing.',
   workspacePathLabel: 'Remote directory path',
   workspacePathPlaceholder: '/path/to/repository',
   workspaceDisplayNameLabel: 'Workspace display name (optional)',
   workspaceDisplayNamePlaceholder: 'my-project',
   workspaceIsolationLabel: 'Isolation class',
+  workspaceIsolationSessionHint:
+    'Session isolation allows file operations. Foreground Shell requires worker support, server enablement and approval.',
+  workspaceIsolationWorkspaceHint:
+    'Workspace isolation supports file operations only, without foreground Shell.',
+  workspaceCreateSummary: (nodeName, path, isolationLabel) =>
+    `Will create on ${nodeName}: ${path} (${isolationLabel})`,
   workspaceProbe: 'Probe directory',
   workspaceProbing: 'Probing…',
   workspaceCreate: 'Create workspace',
@@ -235,9 +314,57 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
     canonicalPath
       ? `Directory verified and allowed: ${canonicalPath}`
       : 'Directory verified and allowed.',
-  workspaceProbeBlocked: (reason) => `Directory unavailable: ${reason}`,
+  workspaceProbeBlocked: (reason) => {
+    switch (reason) {
+      case 'outside_allowed_roots':
+        return 'This path is outside the worker’s allowed roots. Choose an allowed root or one of its subdirectories.';
+      case 'not_found':
+      case 'path_not_found':
+        return 'Directory not found. Check the path and try again.';
+      case 'not_a_directory':
+        return 'This path is not a directory. Choose a folder.';
+      case 'invalid_path':
+        return 'Enter an absolute path to a directory on this worker.';
+      case 'path_unreadable':
+      case 'directory_unreadable':
+        return 'The worker cannot read this path. Check its permissions.';
+      case 'no_allowed_roots_configured':
+        return 'This worker has no allowed roots configured.';
+      case 'path_unsupported':
+        return 'This path type is not supported, or the directory path exceeds 1024 characters.';
+      case 'local_policy_denied':
+        return 'The worker’s local policy does not allow access to this directory.';
+      case 'path_too_long':
+      case 'path_exceeds_1024_characters':
+        return 'The directory path must be 1024 characters or fewer.';
+      default:
+        return `Directory unavailable: ${reason}`;
+    }
+  },
   workspaceCreatedFeedback: (workspaceId, mountRoot) =>
     `Workspace created: ${workspaceId} (${mountRoot})`,
+  locationLabel: 'Location',
+  locationManagedHost: 'Managed host (this computer)',
+  locationNodeLabel: (displayName, platform, status) =>
+    platform
+      ? `${displayName} (${platform} · ${status})`
+      : `${displayName} (${status})`,
+  remoteDirectoryBrowseLoading: 'Loading remote directories…',
+  remoteDirectoryBrowseEmpty: 'No subdirectories in this folder.',
+  remoteDirectoryBrowseTruncated:
+    'Only part of the subdirectories are shown. Enter a path manually and probe to select it.',
+  remoteDirectoryBrowseUnsupported:
+    'Directory browsing is not supported by this worker or gateway. Enter a path and probe it instead.',
+  remoteDirectoryUp: 'Up',
+  remoteDirectoryCurrent: 'Current directory',
+  remoteDirectoryNodeOffline:
+    'This device is offline. Reconnect it before browsing or creating a workspace.',
+  remoteDirectoryNoRoots: 'This device has no allowed roots configured.',
+  remoteDirectoryWorkspaceUnavailable:
+    'Workspace was registered, but it is not yet ready for sessions.',
+  personalWorkerNodesRetryLabel: 'Retry',
+  existingWorkspaceDifferentIsolation: (existingLabel) =>
+    `This directory is already bound to a workspace using isolation "${existingLabel}". Select "${existingLabel}" to reuse it or choose another directory.`,
   errDevicePairingDisabled:
     'Device code pairing is disabled on this gateway. Use an enrollment token instead.',
   errInvalidPairingCode: 'Pairing code must contain 8 valid characters.',
@@ -292,6 +419,27 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   workspacesTitle: (count) => `已绑定外部工作区（${count}）`,
   workspaceIsolationSession: '会话隔离',
   workspaceIsolationWorkspace: '工作区隔离',
+  effectiveModeFilesAndShell: '文件 + Shell（需审批）',
+  effectiveModeFilesOnly: '仅文件',
+  effectiveModeFilesAndShellHint:
+    '绑定后的外部工作区可在此节点编辑文件并运行前台 Shell 命令。每条远程 Shell 命令均需审批（default 或 auto-edit，不支持 yolo）。',
+  effectiveModeServerDisabledHint:
+    '该节点支持 Shell（fg-shell/1），但当前服务端未开启外部工作区 Shell。绑定工作区将以「仅文件」模式运行，需设置 QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true 后才可启用。',
+  effectiveModeServerDisabledInline:
+    '服务端未开启外部工作区 Shell，绑定工作区当前仅支持文件操作（设置 QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true 后可启用）。',
+  effectiveModeNodeDisabledHint:
+    '该节点未上报 Shell（fg-shell/1）能力，绑定后的外部工作区将以「仅文件」模式运行。',
+  effectiveModeWorkspaceIsolationHint:
+    '工作区隔离（workspace）仅支持文件操作。使用前台 Shell 需要会话隔离（session）。',
+  sessionModeExternalFiles: '外部工作区 · 仅文件',
+  sessionModeExternalFilesTooltip:
+    '此外部工作区会话运行于仅文件模式（未启用远程 Shell）。',
+  sessionModeExternalShell: '外部工作区 · 文件 + Shell',
+  sessionModeExternalShellTooltip:
+    '此外部工作区会话支持文件操作与前台 Shell 命令（需审批）。',
+  sessionModeExternalShellDisabled: '外部工作区 · Shell 不可用',
+  sessionModeExternalShellDisabledReason:
+    '当前会话无法使用 Shell，暂时无法提交新回合。请检查节点的 Shell 能力和服务端策略。',
   placementTitle: '容量选机预览',
   placementDescription:
     '在实际调度会话前预览网关对各候选节点的打分与过滤结果。',
@@ -331,7 +479,12 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   registrationSteps: ['设置节点', '执行命令', '绑定工作区'],
   gatewayAddress: 'Worker 网关地址',
   gatewayHint:
-    '请使用远端可访问的 HTTPS 网关地址。localhost 仅适用于同一台机器。',
+    '请使用远端可访问的 HTTPS 网关地址，或通过 SSH 反向隧道转发本机回环地址。',
+  loopbackTunnelTitle: '需要连接远端机器？',
+  loopbackTunnelDescription: (port) =>
+    `网关使用回环地址（端口 ${port}）。请将 user@remote-host 替换为远端 Worker 的 SSH 用户名和主机地址，在网关所在机器上执行命令，并保持隧道连接。`,
+  loopbackTunnelCopyCommand: '复制 SSH 命令',
+  invalidEnrollmentToken: '网关返回的注册令牌无效，请重新生成后再试。',
   invalidSettings:
     '请填写 HTTPS 或本机回环 HTTP 网关地址，以及项目目录的绝对路径。Windows 注册参数（路径或 URL）不能包含引号、$、% 或反引号。',
   waitingForWorker: '等待设备注册…',
@@ -347,14 +500,21 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   enrollmentCopyToken: '复制令牌',
   enrollmentCopyCommand: '复制命令',
   workspaceBindTitle: (nodeName) => `在 ${nodeName} 上绑定工作区`,
-  workspaceBindDescription:
-    '先探测远端主机目录是否可用，再将其物化为外部托管工作区。',
+  workspaceBindDescription: '使用远程 Worker 上已有的目录创建工作区。',
   workspaceAllowedRootsHint: '允许的根目录（点击填入）：',
+  workspacePathHint:
+    '请输入允许根目录下的路径。可先探测校验；创建时会再次校验目录。',
   workspacePathLabel: '远端目录路径',
   workspacePathPlaceholder: '/path/to/repository',
   workspaceDisplayNameLabel: '工作区名称（可选）',
   workspaceDisplayNamePlaceholder: 'my-project',
   workspaceIsolationLabel: '隔离级别',
+  workspaceIsolationSessionHint:
+    '会话隔离支持文件操作。前台 Shell 需节点支持、服务端开启，并逐条审批命令。',
+  workspaceIsolationWorkspaceHint:
+    '工作区隔离仅支持文件操作，不支持前台 Shell。',
+  workspaceCreateSummary: (nodeName, path, isolationLabel) =>
+    `将在 ${nodeName} 的 ${path} 创建工作区（${isolationLabel}）`,
   workspaceProbe: '探测目录',
   workspaceProbing: '探测中…',
   workspaceCreate: '创建外部工作区',
@@ -363,9 +523,56 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
     canonicalPath
       ? `目录校验通过且策略允许：${canonicalPath}`
       : '目录校验通过且策略允许。',
-  workspaceProbeBlocked: (reason) => `目录不可用：${reason}`,
+  workspaceProbeBlocked: (reason) => {
+    switch (reason) {
+      case 'outside_allowed_roots':
+        return '该目录超出 Worker 允许的范围，请选择允许的根目录或其子目录。';
+      case 'not_found':
+      case 'path_not_found':
+        return '目录不存在，请检查路径。';
+      case 'not_a_directory':
+        return '该路径不是目录，请选择文件夹。';
+      case 'invalid_path':
+        return '请输入该 Worker 上的绝对目录路径。';
+      case 'path_unreadable':
+      case 'directory_unreadable':
+        return 'Worker 无法读取该路径，请检查权限。';
+      case 'no_allowed_roots_configured':
+        return '该 Worker 未配置允许的根目录。';
+      case 'path_unsupported':
+        return '暂不支持该路径类型，或目录路径超过 1024 个字符。';
+      case 'local_policy_denied':
+        return 'Worker 的本地策略不允许访问该目录。';
+      case 'path_too_long':
+      case 'path_exceeds_1024_characters':
+        return '目录路径不能超过 1024 个字符。';
+      default:
+        return `目录不可用：${reason}`;
+    }
+  },
   workspaceCreatedFeedback: (workspaceId, mountRoot) =>
     `外部工作区已创建：${workspaceId}（${mountRoot}）`,
+  locationLabel: '执行位置',
+  locationManagedHost: '本机托管主机（当前电脑）',
+  locationNodeLabel: (displayName, platform, status) =>
+    platform
+      ? `${displayName}（${platform} · ${status}）`
+      : `${displayName}（${status}）`,
+  remoteDirectoryBrowseLoading: '正在加载远端目录…',
+  remoteDirectoryBrowseEmpty: '该目录下没有子目录。',
+  remoteDirectoryBrowseTruncated:
+    '仅显示部分子目录，可手动输入路径并探测以选中目录。',
+  remoteDirectoryBrowseUnsupported:
+    '当前 Worker 或网关暂不支持目录浏览，可手动输入路径并探测。',
+  remoteDirectoryUp: '上一级',
+  remoteDirectoryCurrent: '当前目录',
+  remoteDirectoryNodeOffline:
+    '该设备当前离线，请重新连接后再浏览目录或创建工作区。',
+  remoteDirectoryNoRoots: '该设备未配置允许访问的根目录。',
+  remoteDirectoryWorkspaceUnavailable: '工作区已注册，但尚未就绪以创建会话。',
+  personalWorkerNodesRetryLabel: '重试',
+  existingWorkspaceDifferentIsolation: (existingLabel) =>
+    `此目录已有工作区。请选择“${existingLabel}”复用该工作区，或选择其他目录。`,
   errDevicePairingDisabled: '当前网关已关闭设备码配对，请改用一次性注册令牌。',
   errInvalidPairingCode: '配对码必须包含 8 位有效字符。',
   errPairingNotFound: '未找到该配对码或已过期。',

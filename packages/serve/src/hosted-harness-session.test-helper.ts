@@ -179,6 +179,7 @@ const state = vi.hoisted(() => ({
   ownershipReleases: [] as Array<Record<string, unknown>>,
   ownershipTransitions: [] as string[],
   ingestRequests: [] as Array<Record<string, unknown>>,
+  ingestFault: undefined as (() => Error | undefined) | undefined,
   ownershipReleaseFault: undefined as
     | ((
         request: Record<string, unknown>,
@@ -500,6 +501,8 @@ vi.mock(
           request: Record<string, unknown> & { throughSequence: number },
         ) => {
           state.ingestRequests.push(request);
+          const fault = state.ingestFault?.();
+          if (fault) throw fault;
           if (request['end'] !== undefined)
             state.ownershipTransitions.push(`ingest:${String(request['end'])}`);
           return {
@@ -1201,6 +1204,7 @@ async function setupHostedTextSession() {
   state.ownershipReleases.length = 0;
   state.ownershipTransitions.length = 0;
   state.ingestRequests.length = 0;
+  state.ingestFault = undefined;
   state.ownershipReleaseFault = undefined;
   state.wakeStamps.length = 0;
   state.assertWritable.mockReset();

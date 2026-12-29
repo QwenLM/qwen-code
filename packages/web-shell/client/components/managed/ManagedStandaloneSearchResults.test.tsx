@@ -71,6 +71,34 @@ describe('computeManagedStandaloneSearchItems', () => {
     expect(items[0]?.workspaceLabel).toBe('Frontend App');
   });
 
+  it('matches node name and remote path via workspaceSearchLabels without changing displayed workspaceLabel', () => {
+    const remote = makeSession('remote', {
+      title: 'Build fix',
+      workspace: { workspaceId: 'ws-1', cwdRelative: '.' },
+    });
+    const local = makeSession('local', {
+      title: 'Local build',
+      workspace: { workspaceId: 'ws-2', cwdRelative: '.' },
+    });
+    const labels = new Map([
+      ['ws-1', 'Frontend App · MacBook Pro · /Users/wenshao/git/frontend'],
+      ['ws-2', 'Payments API'],
+    ]);
+    for (const query of ['macbook', '/Users/wenshao/git']) {
+      const items = computeManagedStandaloneSearchItems({
+        query,
+        sessions: [],
+        unfilteredSessions: [remote, local],
+        settledQuery: query,
+        workspaceLabelMap: wsMap,
+        workspaceSearchLabels: labels,
+        archiveState: 'unarchived',
+      });
+      expect(items.map((i) => i.session.sessionId)).toEqual(['remote']);
+      expect(items[0]?.workspaceLabel).toBe('Frontend App');
+    }
+  });
+
   it('trusts settled server hits even when title does not literally contain the query', () => {
     const serverMatch = makeSession('srv-body', {
       title: 'Weekly triage',

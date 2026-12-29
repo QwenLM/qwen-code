@@ -8,6 +8,32 @@ import type {
   HookLifecycleEvent as CoreHookLifecycleEvent,
   HookTurnPage as CoreHookTurnPage,
 } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
+import type {
+  GitHubPrDiscussionReviewDecision as CoreGitHubPrDiscussionReviewDecision,
+  GitHubPrDiscussionState as CoreGitHubPrDiscussionState,
+  GitHubPrRecentComment as CoreGitHubPrRecentComment,
+  GitHubPrRecentCommentKind as CoreGitHubPrRecentCommentKind,
+  GitHubPrThreadComment as CoreGitHubPrThreadComment,
+  GitHubPrThreadSeverity as CoreGitHubPrThreadSeverity,
+  GitHubPrUnresolvedThread as CoreGitHubPrUnresolvedThread,
+  GitHubPrVerificationReason as CoreGitHubPrVerificationReason,
+  GitHubPrVerificationReport as CoreGitHubPrVerificationReport,
+  GitHubPrVerificationStatus as CoreGitHubPrVerificationStatus,
+  GitHubPullRequestDiscussionSummary as CoreGitHubPullRequestDiscussionSummary,
+} from '@qwen-code/qwen-code-core/utils/github-pr-discussion-summary.js';
+import type {
+  DaemonGitHubPrDiscussionReviewDecision,
+  DaemonGitHubPrDiscussionState,
+  DaemonGitHubPrSummaryRecentComment,
+  DaemonGitHubPrRecentCommentKind,
+  DaemonGitHubPrThreadComment,
+  DaemonGitHubPrThreadSeverity,
+  DaemonGitHubPrUnresolvedThread,
+  DaemonGitHubPrVerificationReason,
+  DaemonGitHubPrVerificationReport,
+  DaemonGitHubPrVerificationStatus,
+  DaemonGitHubPullRequestDiscussion,
+} from './github-pr-discussion-summary.js';
 import type { HookLifecycleEvent, HookTurnPage } from './ui/hook-lifecycle.js';
 
 import type {
@@ -196,3 +222,34 @@ type McpServerStatusObservabilityInSync = Assert<
 export const mcpServerStatusWireTypesInSync: [
   McpServerStatusObservabilityInSync,
 ] = [true];
+
+/** Compile-time assertion pinning SDK PR discussion wire types and closed enums to Core. */
+export const githubPrDiscussionWireTypesInSync: [
+  Assert<
+    Equal<CoreGitHubPrVerificationStatus, DaemonGitHubPrVerificationStatus>
+  >,
+  Assert<
+    Equal<CoreGitHubPrVerificationReason, DaemonGitHubPrVerificationReason>
+  >,
+  Assert<Equal<CoreGitHubPrThreadSeverity, DaemonGitHubPrThreadSeverity>>,
+  Assert<Equal<CoreGitHubPrRecentCommentKind, DaemonGitHubPrRecentCommentKind>>,
+  Assert<Equal<CoreGitHubPrDiscussionState, DaemonGitHubPrDiscussionState>>,
+  Assert<
+    Equal<
+      CoreGitHubPrDiscussionReviewDecision,
+      DaemonGitHubPrDiscussionReviewDecision
+    >
+  >,
+  Assert<
+    Equal<CoreGitHubPrVerificationReport, DaemonGitHubPrVerificationReport>
+  >,
+  Assert<Equal<CoreGitHubPrThreadComment, DaemonGitHubPrThreadComment>>,
+  Assert<Equal<CoreGitHubPrUnresolvedThread, DaemonGitHubPrUnresolvedThread>>,
+  Assert<Equal<CoreGitHubPrRecentComment, DaemonGitHubPrSummaryRecentComment>>,
+  Assert<
+    Equal<
+      CoreGitHubPullRequestDiscussionSummary,
+      DaemonGitHubPullRequestDiscussion
+    >
+  >,
+] = [true, true, true, true, true, true, true, true, true, true, true];

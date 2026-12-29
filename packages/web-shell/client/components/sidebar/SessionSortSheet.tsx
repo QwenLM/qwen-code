@@ -28,6 +28,7 @@ import {
   MANAGED_WORKSPACE_FILTER_PREFIX,
   type ManagedSidebarWorkspaceOption,
 } from '../managed/managed-sidebar-bridge';
+import { WorkspaceExecutionPill } from '../managed/compute-nodes/PersonalWorkerWorkspaceBadge';
 
 const SHEET_Z_CLASS =
   'z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+2)] data-[state=closed]:z-[calc(var(--web-shell-dialog-backdrop-z-index,50)-1)] data-[state=closed]:pointer-events-none';
@@ -525,18 +526,30 @@ export function SessionSortSheet({
                       type="button"
                       role="menuitemradio"
                       aria-checked={checked}
+                      title={workspace.title ?? workspace.label}
+                      data-workspace-execution={
+                        workspace.remoteWorker
+                          ? 'remote-worker'
+                          : workspace.executionLabel
+                            ? 'local'
+                            : undefined
+                      }
                       className={OPTION_ROW_CLASS}
                       onClick={() => {
                         onWorkspaceChange(filterValue);
                         handleOpenChange(false);
                       }}
                     >
-                      <span
-                        className="min-w-0 flex-1 truncate"
-                        title={workspace.label}
-                      >
+                      <span className="min-w-0 flex-1 truncate">
                         {workspace.label}
                       </span>
+                      {workspace.executionLabel && (
+                        <WorkspaceExecutionPill
+                          remote={Boolean(workspace.remoteWorker)}
+                        >
+                          {workspace.executionLabel}
+                        </WorkspaceExecutionPill>
+                      )}
                       {checked && (
                         <CheckIcon
                           className="size-4 shrink-0 text-primary"

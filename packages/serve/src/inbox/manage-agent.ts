@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash, randomUUID } from 'node:crypto';
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+} from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
   inboxAgentActionSchema,
@@ -20,6 +26,7 @@ import {
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { z } from 'zod';
 import {
+  configuredInboxAgentSettings,
   InboxAgentSettingsError,
   type InboxAgentSettingsService,
   type SettingsView,
@@ -45,6 +52,14 @@ import {
   type InboxExperienceEntry,
   type InboxExperienceStore,
 } from './experience-store.js';
+import {
+  captureInboxKnowledge,
+  knowledgePreviewSchema,
+} from './knowledge-capture.js';
+import {
+  knowledgePreferenceSchema,
+  type InboxKnowledgePreferenceStore,
+} from './knowledge-preference-store.js';
 import {
   InboxProposalError,
   SUPPORTED_PROPOSAL_BASE_ACTIONS,
@@ -181,6 +196,7 @@ export type InboxManageModelCompleter = (input: {
 }) => Promise<string>;
 
 export interface InboxManageAgentDeps {
+  knowledgeStore?: InboxKnowledgePreferenceStore;
   isWorkspaceVisible: (workspaceId: string) => boolean;
   settingsService: Pick<InboxAgentSettingsService, 'current' | 'update'>;
   caseStore: Pick<InboxCaseStore, 'list'>;
@@ -409,9 +425,17 @@ function assertEnableReady(
   authSet: ReadonlySet<string>,
 ): void {
   const { settings: cur } = view;
+  const models = new Set(view.modelServiceIds);
+  deny(!view.unavailableModels, 'Repair unavailable models before enabling');
   deny(
-    cur.modelServiceId && view.modelServiceIds.includes(cur.modelServiceId),
+    cur.modelServiceId && models.has(cur.modelServiceId),
     'Registered modelServiceId is required to enable Inbox Agent',
+  );
+  deny(
+    (cur.modelPools ?? []).every((pool) =>
+      pool.members.every((member) => models.has(member.modelServiceId)),
+    ),
+    'Repair unavailable models before enabling',
   );
   deny(
     cur.workspaceIds.length > 0 &&
@@ -739,9 +763,12 @@ function buildManagePrompt(
     b.humanActions[ep.humanAction] = (b.humanActions[ep.humanAction] ?? 0) + 1;
   }
   const settings = {
-    mode: ctx.view.settings.mode,
+    mode: ctx.view.unavailableModels?.mode ?? ctx.view.settings.mode,
     workspaceIds: ctx.scopedWorkspaces,
     modelServiceId: ctx.view.settings.modelServiceId ?? null,
+    ...(ctx.view.unavailableModels
+      ? { unavailableModels: ctx.view.unavailableModels }
+      : {}),
     session: ctx.view.settings.session,
     limits: ctx.view.settings.limits,
     learning: resolveInboxAgentLearningSettings(ctx.view.settings),
@@ -1051,7 +1078,8 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
     signal: AbortSignal,
   ): Promise<string> {
     const modelId =
-      view.settings.modelServiceId ?? deps.resolveDefaultModelId?.();
+      configuredInboxAgentSettings(view).modelServiceId ??
+      deps.resolveDefaultModelId?.();
     unavail(
       modelId && view.modelServiceIds.includes(modelId),
       'Inbox management model unavailable',
@@ -1342,7 +1370,8 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
     const authWs = authorizedWorkspacesFor(commitView);
     const authSet = new Set(authWs);
     deny(reqWs === undefined || authSet.has(reqWs), 'Workspace not authorized');
-    const cur = commitView.settings;
+    const cur = configuredInboxAgentSettings(commitView);
+    const replayBase = commitView.settings;
     const episodeCache = new Map<string, InboxEpisode[]>();
     let plan: StoredPlan;
     let diffPreview: string;
@@ -1359,7 +1388,8 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
         );
         const m = inboxAgentModeSchema.safeParse(rawPayload['mode']);
         bad(m.success, 'Invalid mode in patch_mode');
-        bad(m.data !== cur.mode, 'Mode is already set to the requested value');
+        const savedMode = commitView.unavailableModels?.mode ?? cur.mode;
+        bad(m.data !== savedMode, 'Mode is already set to the requested value');
         deny(
           cur.workspaceIds.every(
             (w) => authSet.has(w) && (reqWs === undefined || reqWs === w),
@@ -1373,7 +1403,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           'Proposed mode violates settings constraints',
         );
         replayReport = runReplay(
-          cur,
+          replayBase,
           candidate,
           authWs,
           reqWs !== undefined ? [reqWs] : authWs,
@@ -1382,7 +1412,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
         );
         replayWorkspaces = reqWs !== undefined ? [reqWs] : authWs;
         diffPreview = sanitizeManageMultilineText(
-          `~ global.mode: ${cur.mode} -> ${m.data}\n  workspaces: ${authWs.join(', ') || '(none)'}`,
+          `~ global.mode: ${savedMode} -> ${m.data}\n  workspaces: ${authWs.join(', ') || '(none)'}`,
           MAX_MANAGE_DIFF_PREVIEW_BYTES,
         );
         plan = {
@@ -1432,7 +1462,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           'Proposed policy violates settings constraints',
         );
         replayReport = runReplay(
-          cur,
+          replayBase,
           candidate,
           authWs,
           nextPolicy.workspaceIds,
@@ -1468,7 +1498,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           assertDisableNoEscalation(target, cur, ws);
         const disabled: InboxAgentPolicy = { ...target, enabled: false };
         replayReport = runReplay(
-          cur,
+          replayBase,
           replacePolicies(cur, disabled, target.id),
           authWs,
           target.workspaceIds,
@@ -1506,7 +1536,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
             };
         const targetWs = [targetProp.workspaceId];
         replayReport = runReplay(
-          cur,
+          replayBase,
           candidate,
           authWs,
           targetWs,
@@ -1729,7 +1759,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
             : targetProp.targetPolicyId,
         );
         replayReport = runReplay(
-          cur,
+          replayBase,
           candidate,
           authWs,
           [targetProp.workspaceId],
@@ -1817,7 +1847,107 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
     };
   }
 
+  const previewKey = randomBytes(32);
+  function knowledgeAccess(workspaceId: string) {
+    const view = readLiveView();
+    deny(
+      resolveInboxAgentLearningSettings(view.settings).enabled,
+      'Learning disabled',
+    );
+    deny(
+      authorizedWorkspacesFor(view).includes(workspaceId),
+      'Workspace not authorized',
+    );
+    unavail(deps.knowledgeStore);
+    return { store: deps.knowledgeStore, settingsRevision: view.revision };
+  }
+
+  function prepareKnowledge(input: z.infer<typeof knowledgePreviewSchema>) {
+    const { store, settingsRevision } = knowledgeAccess(input.workspaceId);
+    // Episodes record action/session choices, not explicit model preferences.
+    const drafts = captureInboxKnowledge({ ...input, evidence: [] });
+    const { revision } = store.list(input.workspaceId);
+    const choices = drafts.flatMap(
+      ({
+        workspaceId,
+        eventKind,
+        prSignal,
+        routine,
+        preference,
+        reviewReason,
+        confidence,
+      }) =>
+        routine && preference && !reviewReason && confidence === 'explicit'
+          ? [{ workspaceId, eventKind, prSignal, routine, preference }]
+          : [],
+    );
+    const token =
+      choices.length && choices.length === drafts.length
+        ? createHmac('sha256', previewKey)
+            .update(JSON.stringify([input, drafts, settingsRevision, revision]))
+            .digest('hex')
+        : undefined;
+    return { drafts, token, choices, store, revision };
+  }
+
   return {
+    previewKnowledge(input: unknown) {
+      const parsed = knowledgePreviewSchema.safeParse(input);
+      bad(parsed.success, 'Invalid knowledge preview request');
+      const { drafts, token } = prepareKnowledge(parsed.data);
+      return { drafts, token };
+    },
+    saveKnowledge(input: unknown) {
+      const parsed = z
+        .strictObject({
+          preview: knowledgePreviewSchema,
+          token: z.string().regex(/^[a-f0-9]{64}$/),
+          confirmed: z.literal(true),
+        })
+        .safeParse(input);
+      bad(parsed.success, 'Invalid knowledge confirmation');
+      const { preview, token } = parsed.data;
+      const current = prepareKnowledge(preview);
+      conflict(
+        current.token &&
+          timingSafeEqual(Buffer.from(token), Buffer.from(current.token)),
+        'Refresh knowledge preview',
+      );
+      conflict(
+        current.store.save(
+          preview.workspaceId,
+          current.choices,
+          current.revision,
+        ),
+        'Conflicting knowledge preference',
+      );
+      return { saved: true };
+    },
+    listKnowledge(input: unknown) {
+      const parsed = z
+        .strictObject({ workspaceId: knowledgePreviewSchema.shape.workspaceId })
+        .safeParse(input);
+      bad(parsed.success, 'Invalid knowledge list request');
+      const { workspaceId } = parsed.data;
+      return knowledgeAccess(workspaceId).store.list(workspaceId);
+    },
+    revokeKnowledge(input: unknown) {
+      const parsed = z
+        .strictObject({
+          item: knowledgePreferenceSchema,
+          revision: z.uuid(),
+          confirmed: z.literal(true),
+        })
+        .safeParse(input);
+      bad(parsed.success, 'Invalid knowledge revocation');
+      const { item, revision } = parsed.data;
+      conflict(
+        knowledgeAccess(item.workspaceId).store.revoke(item, revision),
+        'Refresh knowledge preferences',
+      );
+      return { revoked: true };
+    },
+
     async manage(
       rawRequest: unknown,
       signal?: AbortSignal,
@@ -1986,7 +2116,8 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
       const liveView = readLiveView();
       const authWs = authorizedWorkspacesFor(liveView);
       const authSet = new Set(authWs);
-      const cur = liveView.settings;
+      const cur = configuredInboxAgentSettings(liveView);
+      const replayBase = liveView.settings;
       const { plan } = record;
       const episodeCache = new Map<string, InboxEpisode[]>();
 
@@ -2021,16 +2152,23 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           ...(proposal ? { proposal } : {}),
         };
       };
-      const commitSettings = (settings: InboxAgentSettings) =>
+      const commitSettings = (
+        change:
+          | Pick<InboxAgentSettings, 'mode'>
+          | Pick<InboxAgentSettings, 'policies'>,
+      ) =>
         applied(
-          deps.settingsService.update({ revision: settingsRevision, settings }),
+          deps.settingsService.update({
+            revision: settingsRevision,
+            settings: { ...configuredInboxAgentSettings(liveView), ...change },
+          }),
         );
       const verifyReplay = (
         candidate: InboxAgentSettings,
       ): InboxReplayReport | undefined => {
         if (!record.replay) return undefined;
         const fresh = runReplay(
-          cur,
+          replayBase,
           candidate,
           authWs,
           record.replay.workspaceIds,
@@ -2054,7 +2192,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
             if (plan.mode !== 'off') assertEnableReady(liveView, authSet);
             const next = { ...cur, mode: plan.mode };
             verifyReplay(next);
-            return commitSettings(next);
+            return commitSettings({ mode: plan.mode });
           }
           case 'upsert_policy': {
             const policy = structuredClone(plan.policy);
@@ -2075,7 +2213,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
               loadAllEpisodes(policy.workspaceIds, episodeCache),
               existing !== undefined,
             );
-            return commitSettings(next);
+            return commitSettings({ policies: next.policies });
           }
           case 'disable_policy': {
             const target = cur.policies.find((p) => p.id === plan.policyId);
@@ -2093,7 +2231,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
               target.id,
             );
             verifyReplay(next);
-            return commitSettings(next);
+            return commitSettings({ policies: next.policies });
           }
           case 'rollback_policy': {
             const targetProp = getAuthProposal(plan.targetProposalId, authSet);

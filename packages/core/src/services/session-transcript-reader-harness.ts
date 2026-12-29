@@ -26,11 +26,11 @@ import {
   SessionTranscriptTooLargeError,
 } from './session-transcript-reader.js';
 import {
-  getHarnessProjectDir,
+  getHarnessDirForState,
   inspectHarnessTranscriptSnapshotAsync,
   isLegacyChatsDirPath,
   readHarnessTranscriptFullAsync,
-  resolveActiveTranscriptPathSync,
+  resolveTranscriptPathForStateSync,
   sniffTranscriptFileFormatAsync,
 } from './harness-transcript-io.js';
 
@@ -44,18 +44,19 @@ export function resolveReaderSessionFilePath(
   sessionId: string,
   archiveState: 'active' | 'archived',
 ): string {
-  const chatsDir = path.join(storage.getProjectDir(), 'chats');
-  if (archiveState === 'active') {
-    return resolveActiveTranscriptPathSync(
-      chatsDir,
-      getHarnessProjectDir(
-        storage.getRuntimeBaseDir(),
-        storage.getProjectRoot(),
-      ),
-      sessionId,
-    ).filePath;
-  }
-  return path.join(chatsDir, 'archive', `${sessionId}.jsonl`);
+  const chatsDir =
+    archiveState === 'archived'
+      ? path.join(storage.getProjectDir(), 'chats', 'archive')
+      : path.join(storage.getProjectDir(), 'chats');
+  return resolveTranscriptPathForStateSync(
+    chatsDir,
+    getHarnessDirForState(
+      storage.getRuntimeBaseDir(),
+      storage.getProjectRoot(),
+      archiveState,
+    ),
+    sessionId,
+  ).filePath;
 }
 
 export function readPersistedTitleSync(

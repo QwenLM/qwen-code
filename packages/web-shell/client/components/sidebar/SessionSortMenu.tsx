@@ -22,6 +22,7 @@ import {
   toManagedWorkspaceFilterValue,
   type ManagedSidebarWorkspaceOption,
 } from '../managed/managed-sidebar-bridge';
+import { WorkspaceExecutionPill } from '../managed/compute-nodes/PersonalWorkerWorkspaceBadge';
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -406,9 +407,24 @@ export function SessionSortMenu({
                 <DropdownMenuRadioItem
                   key={`managed:${workspace.workspaceId}`}
                   value={toManagedWorkspaceFilterValue(workspace.workspaceId)}
+                  title={workspace.title ?? workspace.label}
+                  data-workspace-execution={
+                    workspace.remoteWorker
+                      ? 'remote-worker'
+                      : workspace.executionLabel
+                        ? 'local'
+                        : undefined
+                  }
                 >
-                  <span className="min-w-0 truncate" title={workspace.label}>
-                    {workspace.label}
+                  <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
+                    <span className="min-w-0 truncate">{workspace.label}</span>
+                    {workspace.executionLabel && (
+                      <WorkspaceExecutionPill
+                        remote={Boolean(workspace.remoteWorker)}
+                      >
+                        {workspace.executionLabel}
+                      </WorkspaceExecutionPill>
+                    )}
                   </span>
                 </DropdownMenuRadioItem>
               ))}

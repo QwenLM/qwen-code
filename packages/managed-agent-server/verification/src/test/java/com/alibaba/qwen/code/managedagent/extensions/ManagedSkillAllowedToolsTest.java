@@ -26,6 +26,7 @@ import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.managedagent.repository.ExtensionPackageRepository;
 import com.alibaba.qwen.code.managedagent.repository.ExtensionPackageRepository.PackagePermissions;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
@@ -468,7 +469,8 @@ class ManagedSkillAllowedToolsTest {
         when(oldHarness.supportsSessionExtensions()).thenReturn(true);
         when(oldHarness.supportsSkillAllowedTools()).thenReturn(false);
         var management = new ManagedExtensionManagementService(
-                sessionStore, sessions, recordStore, packageService, json, oldHarness);
+                sessionStore, sessions, recordStore, packageService, json, oldHarness,
+                mock(ManagedSessionSkills.class, call -> null));
         var applyCommand = json.createObjectNode().put("expectedConfigRevision", 0);
         applyCommand.putArray("extensions").addObject()
                 .put("extensionId", pin.extensionId())

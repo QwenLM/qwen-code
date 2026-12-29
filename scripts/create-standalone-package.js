@@ -111,6 +111,7 @@ const DIST_REQUIRED_PATHS = [
   'codeModeHost.js',
   'mod-worker.js',
   'execution-worker.js',
+  'managed-workspace-github-identity.mjs',
   'sandboxBwrapRelay.js',
   'sandboxLandlockRelay.js',
   'sandboxFileWorker.js',
@@ -124,6 +125,7 @@ const DIST_ALLOWED_ENTRIES = new Set([
   'generated-ui',
   'cli.js',
   'execution-worker.js',
+  'managed-workspace-github-identity.mjs',
   // bin wrapper emitted by prepare-package.js. Standalone shims use it for
   // `qwen serve` so daemon startup gets the same fast path as npm installs.
   'cli-entry.js',
@@ -168,7 +170,7 @@ const MACOS_SANDBOX_PROFILE_RE =
   /^sandbox-macos-(permissive|restrictive)-(open|closed|proxied)\.sb$/;
 const DIST_ALLOWED_ENTRY_PATTERNS = [MACOS_SANDBOX_PROFILE_RE];
 // Mirrors OPENTUI_COMMON_ASSETS in scripts/opentui-package-assets.js and
-// requiredOpenTuiAssetKeys() in packages/cli/src/ui/opentui/opentui-assets.ts.
+// requiredOpenTuiAssetKeys() in packages/cli/src/utils/opentui-assets.ts.
 // Kept inline so create-standalone-package.js stays zero-dependency; pinned by
 // scripts/tests/bun-aot-archive.test.js.
 const OPENTUI_COMMON_ASSETS = [
@@ -999,7 +1001,7 @@ function copyOpenTuiAddon(
   }
 
   // When lib/opentui-assets/ satisfies every key checked by
-  // configureOpenTuiAssetRoot(), the runtime points OTUI_ASSET_ROOT at it
+  // resolveOpenTuiAssetRoot(), the runtime points OTUI_ASSET_ROOT at it
   // before @opentui/core evaluates and loads libopentui.* directly from there.
   // Skipping the duplicate lib/node_modules/@opentui/core-* copy avoids
   // shipping two identical ~6 MiB native libraries while preserving third-party

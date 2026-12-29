@@ -44,6 +44,14 @@ import { ManagedSessionStoreTransportError } from '@qwen-code/qwen-code-core/man
 import { type ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { ManagedSessionRecordSink } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-record-sink.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import {
+  LoopReason,
+  LoopType,
+} from '@qwen-code/qwen-code-core/telemetry/types.js';
+import {
+  consumedHostedToolCalls,
+  HostedLoopDetectedError,
+} from './hosted-turn-tool-call-cap.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 import { HostedWorkspaceToolTurn } from './hosted-workspace-tool-turn.js';
 
@@ -180,6 +188,81 @@ describe('Hosted Harness Runtime turn takeover', () => {
       .flatMap((event) => event.data?.record?.message?.parts ?? [])
       .find((part) => part.functionResponse?.id === 'call-0');
   }
+
+  it('retains the saved allowance and reports a typed cap stop after takeover', async () => {
+    domainEnablement.childRun = true;
+    domainEnablement.teams = true;
+    try {
+      await parkCrashedTeamTurn();
+      const { server, loaded } = await loadReplacement(
+        false,
+        'hosted-workspace-shell/1',
+      );
+      expect(loaded.status).toBe(200);
+      const clientId = loaded.body.clientId as string;
+      const recovery = loaded.body._meta?.[
+        'qwen.daemon.managedRuntimeRecovery'
+      ] as {
+        checkpointId: string;
+        activationId: string;
+      };
+      const loopStop = {
+        loopType: LoopType.TURN_TOOL_CALL_CAP,
+        loopReason: LoopReason.EXPLICIT_CAP,
+        toolCallCount: 4,
+        toolCallLimit: 3,
+      } as const;
+      let restoredCalls: number | undefined;
+      type HostedInput = Parameters<
+        typeof import('./hosted-harness-model.js').runHostedHarnessTextTurn
+      >[0];
+      state.model.mockImplementationOnce(async (rawInput) => {
+        const input = rawInput as HostedInput;
+        restoredCalls = consumedHostedToolCalls(input.history, input.promptId, {
+          messageSequence: input.committedMessageSequence,
+        });
+        throw new HostedLoopDetectedError(loopStop);
+      });
+
+      await replacementHeaders(
+        supertest(server).post(
+          `/session/${SESSION_ID}/managed-runtime/continue`,
+        ),
+      )
+        .set('X-Qwen-Client-Id', clientId)
+        .send({
+          promptId: PROMPT_ID,
+          checkpointId: recovery.checkpointId,
+          activationId: recovery.activationId,
+        })
+        .expect(200);
+      await vi.waitFor(
+        async () => {
+          const transcript = await replacementHeaders(
+            supertest(server).get(`/session/${SESSION_ID}/transcript`),
+          ).set('X-Qwen-Client-Id', clientId);
+          expect(transcript.body.events).toContainEqual(
+            expect.objectContaining({
+              type: 'turn_error',
+              promptId: PROMPT_ID,
+              data: expect.objectContaining({
+                code: 'loop_detected',
+                ...loopStop,
+              }),
+            }),
+          );
+        },
+        { timeout: settleTimeoutMs() },
+      );
+      expect(restoredCalls).toBe(3);
+      await replacementHeaders(
+        supertest(server).delete(`/session/${SESSION_ID}`),
+      );
+    } finally {
+      domainEnablement.teams = false;
+      domainEnablement.childRun = false;
+    }
+  }, 30_000);
 
   it('answers the committed sibling when the continue drive compensates a lost resume', async () => {
     // R13-1: the continue route's compensating settle owes the same

@@ -30,6 +30,7 @@ import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_RU } from './components/artifacts/w
 import { CONTEXT_COMPRESSION_UX_MESSAGES_RU } from './components/context-compression-ux-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_RU } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_RU } from './components/sidebar/pr-attention-messages.js';
+import { PR_DISCUSSION_MESSAGES_RU } from './components/pr/pr-discussion-messages.js';
 import { SESSION_STACK_MESSAGES_RU } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { BACKGROUND_STATUS_MESSAGES_RU } from './components/background-status-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_RU } from './components/sidebar/workspace-pagination-messages.js';
@@ -37,6 +38,7 @@ import { WORKING_FOLD_MESSAGES_RU } from './components/sidebar/working-fold-mess
 import { DAEMON_STATUS_CONTROLS_MESSAGES_RU } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_RU } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_RU } from './components/dialogs/daemon-cleanup-messages.js';
+import { DAEMON_LOGS_MESSAGES_RU } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_RU } from './typography/font-scale-messages.js';
 import { CHAT_NOISE_MODE_MESSAGES_RU } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { CARE_MODE_MESSAGES_RU } from './care-mode/care-mode-messages.js';
@@ -114,6 +116,7 @@ export const RU: Messages = {
   ...TRAJECTORY_WINDOW_MESSAGES_RU,
   ...ARCHIVED_SESSIONS_MESSAGES_RU,
   ...PR_ATTENTION_MESSAGES_RU,
+  ...PR_DISCUSSION_MESSAGES_RU,
   ...SESSION_STACK_MESSAGES_RU,
   ...(import.meta.env.MODE === 'transcript'
     ? {}
@@ -123,6 +126,7 @@ export const RU: Messages = {
   ...DAEMON_STATUS_CONTROLS_MESSAGES_RU,
   ...DAEMON_STATUS_MESSAGES_RU,
   ...DAEMON_CLEANUP_MESSAGES_RU,
+  ...DAEMON_LOGS_MESSAGES_RU,
   ...FONT_SCALE_MESSAGES_RU,
   ...CHAT_NOISE_MODE_MESSAGES_RU,
   ...CARE_MODE_MESSAGES_RU,

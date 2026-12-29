@@ -32,6 +32,9 @@ test('keeps the phone welcome composer compact until editing @smoke', async ({
   );
   expect((await composer.boundingBox())!.height).toBeLessThanOrEqual(128);
   const send = composer.locator('[data-web-shell-composer-submit]');
+  await expect(send).toBeHidden();
+  await input.fill('草稿');
+  await input.blur();
   await expect(send).toHaveCSS('border-radius', '50%');
   await expect(send).toHaveCSS('border-top-width', '4px');
   await expect(send).toHaveCSS('width', '44px');
@@ -84,6 +87,10 @@ test('shares the medium welcome row without clipping the workspace or moving Sen
   expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
     true,
   );
+  await expect(caret).toBeHidden();
+  await expect(send).toBeHidden();
+  await composer.locator('textarea').fill('Draft');
+  await composer.locator('textarea').blur();
   await expect(caret).toBeHidden();
   const idleHeight = (await composer.boundingBox())!.height;
   const sendY = (await send.boundingBox())!.y;

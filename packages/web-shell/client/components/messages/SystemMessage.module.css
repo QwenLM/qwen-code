@@ -290,3 +290,55 @@
   line-height: 1.3;
   color: var(--muted-foreground);
 }
+
+.timelineDividerGroup {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 6px 0;
+  margin: 4px 0;
+}
+
+.timelineDivider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  color: var(--muted-foreground);
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.timelineDivider::before,
+.timelineDivider::after {
+  content: '';
+  flex: 1 1 20px;
+  height: 1px;
+  background: color-mix(in srgb, var(--border) 72%, transparent);
+}
+
+/* Dim the hairlines only — an opacity on the divider itself drops the pending
+   label under WCAG AA contrast on the light theme. */
+.timelineDividerPending::before,
+.timelineDividerPending::after {
+  opacity: 0.78;
+}
+
+.timelineDividerLabel {
+  flex: 0 1 auto;
+  min-width: 0;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.timelineDividerWarning {
+  max-width: 100%;
+  color: var(--muted-foreground);
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.4;
+  text-align: center;
+  overflow-wrap: anywhere;
+}

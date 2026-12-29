@@ -33,6 +33,8 @@ export interface ShardBroadcastContext<T extends ShardBroadcastTarget> {
   readonly withWorkspaceControl: <R>(
     channel: HarnessChannel,
     fn: () => Promise<R>,
+    recordUse?: boolean,
+    retireOnTimeout?: boolean,
   ) => Promise<R>;
   readonly invokeChannel: (
     target: T,
@@ -53,6 +55,7 @@ const DIRECT_FANOUT_METHODS = new Set<string>([
   SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
   SERVE_CONTROL_EXT_METHODS.projectHooksApprove,
   SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
+  SERVE_CONTROL_EXT_METHODS.compiledIndexReload,
 ]);
 
 /**
@@ -76,28 +79,43 @@ async function throwIfUnacknowledged<T extends ShardBroadcastTarget>(
   siblings: readonly T[],
   kind: string,
   result: unknown,
+  validateFulfilled?: (value: Record<string, unknown>) => string | undefined,
 ): Promise<void> {
-  const failed = siblings.filter(
-    (_, index) => settled[index]?.status === 'rejected',
-  );
-  if (failed.length > 0) {
+  const failures: Array<{ sibling: T; reason: string }> = [];
+  siblings.forEach((sibling, index) => {
+    const outcome = settled[index];
+    if (!outcome) return;
+    if (outcome.status === 'rejected') {
+      failures.push({
+        sibling,
+        reason:
+          outcome.reason instanceof Error
+            ? outcome.reason.message
+            : String(outcome.reason),
+      });
+      return;
+    }
+    const invalidReason = validateFulfilled?.(outcome.value);
+    if (invalidReason) {
+      failures.push({ sibling, reason: invalidReason });
+    }
+  });
+  if (failures.length > 0) {
     // Log each reason before retiring: the thrown error carries only channel
     // ids, so without this an operator cannot tell a disk-reload refusal from
     // a transport timeout.
-    siblings.forEach((sibling, index) => {
-      const outcome = settled[index];
-      if (outcome?.status !== 'rejected') return;
+    for (const { sibling, reason } of failures) {
       ctx.onWarning(
-        `qwen serve: ${kind} fan-out failed on ACP shard ${sibling.id}: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}`,
+        `qwen serve: ${kind} fan-out failed on ACP shard ${sibling.id}: ${reason}`,
       );
-    });
+    }
     await Promise.allSettled(
-      failed.map((sibling) => ctx.retireUnacknowledged?.(sibling)),
+      failures.map(({ sibling }) => ctx.retireUnacknowledged?.(sibling)),
     );
     throw new WorkspaceChangePartiallyAppliedError(
       0,
       kind,
-      failed.map((sibling) => sibling.id),
+      failures.map(({ sibling }) => sibling.id),
       result,
     );
   }
@@ -224,23 +242,53 @@ export async function fanOutWorkspaceCommandToShards<
         } satisfies WorkspaceChangeParams)
       : (params ?? {});
 
+  const isModelPreferencesReload =
+    method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
+    params?.['modelPreferencesOnly'] === true;
   const settled = await Promise.allSettled(
     siblings.map((sibling) =>
-      ctx.withWorkspaceControl(sibling.harness, () =>
-        ctx.invokeChannel(sibling, fanoutMethod, fanoutParams, timeoutMs),
+      ctx.withWorkspaceControl(
+        sibling.harness,
+        () => ctx.invokeChannel(sibling, fanoutMethod, fanoutParams, timeoutMs),
+        true,
+        !isModelPreferencesReload,
       ),
     ),
   );
 
   const isSettingsReload =
     method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
-    params?.['generatedUiOnly'] !== true;
+    params?.['generatedUiOnly'] !== true &&
+    params?.['modelPreferencesOnly'] !== true;
+  const validateCompiledIndexAck =
+    method === SERVE_CONTROL_EXT_METHODS.compiledIndexReload
+      ? (value: Record<string, unknown>): string | undefined => {
+          if (!isObjectRecord(value) || value['accepted'] !== true) {
+            return 'did not accept compiled index reload';
+          }
+          if (
+            !isObjectRecord(primaryResult) ||
+            primaryResult['accepted'] !== true
+          ) {
+            return 'accepted compiled index reload while primary shard did not';
+          }
+          if (
+            params?.['restorePrevious'] !== true &&
+            typeof primaryResult['rev'] === 'string' &&
+            value['rev'] !== primaryResult['rev']
+          ) {
+            return `loaded compiled index rev ${String(value['rev'])} instead of ${primaryResult['rev']}`;
+          }
+          return undefined;
+        }
+      : undefined;
   if (
     isPermissions ||
     isDirectories ||
     isSettingsReload ||
     method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove ||
-    method === SERVE_CONTROL_EXT_METHODS.workspaceHooksReload
+    method === SERVE_CONTROL_EXT_METHODS.workspaceHooksReload ||
+    method === SERVE_CONTROL_EXT_METHODS.compiledIndexReload
   ) {
     await throwIfUnacknowledged(
       ctx,
@@ -254,9 +302,32 @@ export async function fanOutWorkspaceCommandToShards<
             ? 'settings'
             : method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove
               ? 'projectHooksApprove'
-              : 'workspaceHooksReload',
+              : method === SERVE_CONTROL_EXT_METHODS.compiledIndexReload
+                ? 'compiledIndexReload'
+                : 'workspaceHooksReload',
       primaryResult,
+      validateCompiledIndexAck,
     );
+  }
+  if (isModelPreferencesReload) {
+    const failed = siblings.filter(
+      (_, index) => settled[index]?.status === 'rejected',
+    );
+    if (failed.length > 0) {
+      siblings.forEach((sibling, index) => {
+        const outcome = settled[index];
+        if (outcome?.status !== 'rejected') return;
+        ctx.onWarning(
+          `qwen serve: modelPreferences fan-out failed on ACP shard ${sibling.id}: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}`,
+        );
+      });
+      throw new WorkspaceChangePartiallyAppliedError(
+        0,
+        'settings',
+        failed.map((sibling) => sibling.id),
+        primaryResult,
+      );
+    }
   }
 
   settled.forEach((outcome, idx) => {
@@ -384,7 +455,8 @@ export function createShardBroadcastContext<
       );
       return await withTimeout(
         method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
-          params['generatedUiOnly'] !== true
+          params['generatedUiOnly'] !== true &&
+          params['modelPreferencesOnly'] !== true
           ? deps.trackReload(target, pending)
           : pending,
         timeoutMs,

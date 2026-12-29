@@ -56,6 +56,10 @@ import {
   isValidCronTaskRoutingId,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
 } from '../services/cronTasksFile.js';
+import {
+  isSessionReasoningEffort,
+  REASONING_EFFORT_TIERS,
+} from '../core/reasoning-effort.js';
 
 export { MAX_SUB_SESSION_PROMPT_CHARS } from './sub-session-constants.js';
 
@@ -67,6 +71,14 @@ export interface CreateSubSessionParams {
   baseRef?: string;
   dependsOnSessionIds?: string[];
   model?: string;
+  reasoningEffort?:
+    | 'none'
+    | 'default'
+    | 'low'
+    | 'medium'
+    | 'high'
+    | 'xhigh'
+    | 'max';
   name?: string;
   workspace?: string;
   daemon?: string;
@@ -483,6 +495,9 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
                   ? { dependsOnSessionIds: this.params.dependsOnSessionIds }
                   : {}),
                 ...(this.params.model ? { model: this.params.model } : {}),
+                ...(this.params.reasoningEffort
+                  ? { reasoningEffort: this.params.reasoningEffort }
+                  : {}),
                 ...(this.params.name ? { name: this.params.name } : {}),
                 ...(this.params.workspace !== undefined
                   ? {
@@ -706,6 +721,16 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
               `${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control ` +
               'characters; the daemon rejects the call otherwise.',
           },
+          reasoningEffort: {
+            type: 'string',
+            enum: ['none', 'default', ...REASONING_EFFORT_TIERS],
+            description:
+              'Optional reasoning effort for a new sub-session: none, default, ' +
+              'low, medium, high, xhigh, or max. Omit to inherit or follow the ' +
+              'target workspace sub-session effort policy (same rules as `model`). ' +
+              'Cannot be combined with `sessionId`. The target model must support ' +
+              'the selection; otherwise the launch is refused.',
+          },
           name: {
             type: 'string',
             description:
@@ -750,7 +775,7 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
             description:
               'Optional id of an existing session to send this prompt to ' +
               'instead of creating a new one. Cannot be combined ' +
-              'with `model` or `name`.',
+              'with `model`, `name` or `reasoningEffort`.',
           },
         },
         required: ['prompt'],
@@ -790,6 +815,12 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
     // here, with the limit, instead of as an opaque spawn failure.
     if (params.model !== undefined && !isValidCronTaskRoutingId(params.model)) {
       return `Parameter "model" must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters.`;
+    }
+    if (
+      params.reasoningEffort !== undefined &&
+      !isSessionReasoningEffort(params.reasoningEffort)
+    ) {
+      return 'Parameter "reasoningEffort" must be "none", "default", "low", "medium", "high", "xhigh" or "max".';
     }
     if (
       params.isolation !== undefined &&
@@ -859,9 +890,11 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
     }
     if (
       params.sessionId !== undefined &&
-      (params.model !== undefined || params.name !== undefined)
+      (params.model !== undefined ||
+        params.name !== undefined ||
+        params.reasoningEffort !== undefined)
     ) {
-      return 'Parameters "model" and "name" apply to a new sub-session and cannot be combined with "sessionId".';
+      return 'Parameters "model", "name" and "reasoningEffort" apply to a new sub-session and cannot be combined with "sessionId".';
     }
     return null;
   }
@@ -879,6 +912,9 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
       prompt: params.prompt,
       completion: params.completion ?? 'first-turn',
       ...(params.model ? { model: params.model } : {}),
+      ...(params.reasoningEffort
+        ? { reasoningEffort: params.reasoningEffort }
+        : {}),
       ...(params.isolation ? { isolation: params.isolation } : {}),
       ...(params.baseSessionId ? { baseSessionId: params.baseSessionId } : {}),
       ...(params.baseRef ? { baseRef: params.baseRef } : {}),

@@ -171,6 +171,7 @@ class SessionListPlacementTest {
             assertThat(page.data().getFirst().capabilities().terminal()).isTrue();
             for (var row : page.data()) {
                 assertThat(row.capabilities().workspaceTurns()).isTrue();
+                assertThat(json.valueToTree(row).at("/capabilities/actionQueryBatch").asBoolean()).isTrue();
                 assertThat(row.capabilities().sessionClose()).isTrue();
                 assertThat(row.capabilities().sessionDelete()).isTrue();
                 assertThat(row.capabilities().userShell()).isEqualTo(row.sessionId().equals(ready));

@@ -186,7 +186,7 @@ class ManagedExtensionConfigurationAdmissionTest {
         assertRefused("session_config_recovery_required", () -> changed.admit("first"));
         assertThat(changed.turns()).isZero();
 
-        // Settling accepts one Turn row, so a second one must wait for the activation.
+        // Only the first Turn may arrive during the activation, so a second one must wait for it.
         var cancelled = new InitialInstall();
         cancelled.commit("preparing", "prepared");
         cancelled.admit("first");
@@ -195,6 +195,31 @@ class ManagedExtensionConfigurationAdmissionTest {
         assertRefused("session_config_recovery_required", () -> cancelled.admit("second"));
         cancelled.commit("active");
         assertThat(cancelled.admit("second").replayed()).isFalse();
+    }
+
+    // #22639: no Harness ever opened the Session for the first Turn, so the
+    // one that serves the next Turn still has to run the initial install.
+    @ParameterizedTest
+    @ValueSource(strings = {"FAILED", "CANCELLED"})
+    void initialInstallSettlesForTheTurnAfterAnUnsubmittedOne(String ended) throws Exception {
+        var install = new InitialInstall();
+        String first = install.admit("first").turnId();
+        jdbc.update("UPDATE ma_turn SET status = ? WHERE tenant_id = 'tenant' AND turn_id = ?", ended, first);
+        String second = install.admit("second").turnId();
+        install.commit("preparing", "prepared", "committed", "active");
+        assertThat(sessions.claimTurn("tenant", install.session, second, "owner", Duration.ofMinutes(1))).isPresent();
+        sessions.markSubmissionAttempted("tenant", install.session, second, "owner");
+        assertThat(sessions.findTurn("tenant", install.session, second).orElseThrow().submissionAttempted()).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"is_submission_attempted = TRUE", "harness_event_epoch = 'epoch'"})
+    void initialInstallIsRefusedAfterAPossiblySubmittedTurn(String marker) throws Exception {
+        var install = new InitialInstall();
+        String first = install.admit("first").turnId();
+        jdbc.update("UPDATE ma_turn SET status = 'FAILED', " + marker + " WHERE tenant_id = 'tenant' AND turn_id = ?", first);
+        install.admit("second");
+        assertRefused("extension_initialization_conflict", () -> install.commit("preparing"));
     }
 
     @ParameterizedTest

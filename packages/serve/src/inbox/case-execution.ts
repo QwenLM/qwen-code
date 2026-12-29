@@ -24,7 +24,10 @@ import {
   type InboxPrSnapshot,
 } from './case-result.js';
 import type { InboxCase, InboxCaseStore } from './case-store.js';
-import type { InboxCaseOutcomeCapture } from './daemon-agent-learning.js';
+import type {
+  InboxCaseOutcomeCapture,
+  InboxObservationInput,
+} from './daemon-agent-learning.js';
 import type {
   InboxAgentExecutor,
   InboxArchiveAdmissionPhase,
@@ -136,9 +139,11 @@ export interface InboxExecutionDeps
       sessionId: string,
     ): string;
   };
+  readPreferences?: InboxCasePlanInput['readPreferences'];
   readActiveExperience?: (
     workspaceId: string,
   ) => readonly InboxExperienceEntry[];
+  onObservation?: (event: InboxObservationInput) => void;
   onCaseOutcome?: (event: InboxCaseOutcomeCapture) => void;
 }
 
@@ -493,6 +498,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
         verifiedComplete: result.passed,
         archiveEligible: selected.kind === 'archive_eligible',
         learningEnabled,
+        readPreferences: result.actionable ? deps.readPreferences : undefined,
         experienceEntries,
         target:
           'sessionId' in selected
@@ -515,8 +521,28 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       });
       signal.throwIfAborted();
       authorized(c, revision);
-      if (!('decision' in decision) || decision.mode === 'observe')
+      if (!('decision' in decision)) return hold(c, decision.state);
+      if (decision.mode === 'observe') {
+        if (learningEnabled && store.get(c.id).case.revision === c.revision) {
+          const d = decision.decision;
+          try {
+            deps.onObservation?.({
+              workspaceId: c.workspaceId,
+              caseId: c.id,
+              caseRevision: c.revision,
+              action: d.action,
+              ...(d.action === 'dispatch_playbook'
+                ? { playbookId: d.playbookId }
+                : {}),
+              prSignals: [...result.evidence.signals],
+              ...(decision.usage ? { usage: decision.usage } : {}),
+            });
+          } catch {
+            // Observation failure must not change the simulated hold.
+          }
+        }
         return hold(c, decision.state);
+      }
       store.propose(
         c.id,
         c.revision,

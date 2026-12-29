@@ -56,6 +56,13 @@ describe('QwenSettingsService', () => {
     ) as SettingsSchemaType;
 
     expect(schema.privacy.properties.usageStatisticsEnabled.default).toBe(true);
+    expect(
+      (
+        schema.permissions.properties.additionalDirectories as {
+          mergeStrategy?: string;
+        }
+      ).mergeStrategy,
+    ).toBe('concat');
   });
 
   it('adapts user and project settings in memory and leaves the files alone', () => {
@@ -123,6 +130,60 @@ describe('QwenSettingsService', () => {
 
       // Project settings file on disk remains byte-for-byte untouched
       expect(readFileSync(projectSettingsPath, 'utf8')).toBe(projectOriginal);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('concatenates additionalDirectories across user, trusted project/local, and flag layers and excludes untrusted layers', () => {
+    const root = mkdtempSync(join(tmpdir(), 'qwen-settings-concat-dirs-'));
+    try {
+      const userDir = join(root, 'home', '.qwen');
+      const projectDir = join(root, 'repo');
+      const projectConfigDir = join(projectDir, '.qwen');
+      mkdirSync(userDir, { recursive: true });
+      mkdirSync(projectConfigDir, { recursive: true });
+
+      writeFileSync(
+        join(userDir, 'settings.json'),
+        JSON.stringify({ context: { includeDirectories: ['/u'] } }),
+      );
+      writeFileSync(
+        join(projectConfigDir, 'settings.json'),
+        JSON.stringify({ context: { includeDirectories: ['/w'] } }),
+      );
+      writeFileSync(
+        join(projectConfigDir, 'settings.local.json'),
+        JSON.stringify({ context: { includeDirectories: ['/l'] } }),
+      );
+
+      const resolveWithTrust = (trusted: boolean) => {
+        const service = new QwenSettingsService();
+        service.configureDefaults(
+          {
+            schema: {},
+            validation: {
+              safeParse: (data: unknown) => ({ success: true, data }),
+            },
+          } as unknown as Parameters<SettingsService['configureDefaults']>[0],
+          { resolveTrust: () => trusted, recomputeTrust: false },
+        );
+        service.initialize({
+          userConfigDir: userDir,
+          projectConfigDirName: '.qwen',
+        });
+        return service.resolve({
+          projectPath: projectDir,
+          flagSettings: { permissions: { additionalDirectories: ['/f'] } },
+        });
+      };
+
+      expect(
+        resolveWithTrust(true).merged.permissions?.additionalDirectories,
+      ).toEqual(['/u', '/w', '/l', '/f']);
+      expect(
+        resolveWithTrust(false).merged.permissions?.additionalDirectories,
+      ).toEqual(['/u', '/f']);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

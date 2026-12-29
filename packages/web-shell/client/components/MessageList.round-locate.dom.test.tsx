@@ -52,6 +52,7 @@ vi.mock('@tanstack/react-virtual', () => ({
 }));
 
 const { MessageList } = await import('./MessageList');
+const { AcpResultShelf } = await import('./messages/AcpResultShelf');
 const { CompactModeContext } = await import('../WebShellContexts');
 type MessageListHandle = import('./MessageList').MessageListHandle;
 
@@ -99,6 +100,11 @@ function mount(
                 ref={ref}
                 messages={messages}
                 pendingApproval={null}
+              />
+              <AcpResultShelf
+                sessionId="session"
+                messages={messages}
+                list={ref}
               />
             </TranscriptRenderModeProvider>
           </CompactModeContext.Provider>
@@ -181,6 +187,30 @@ function repeatedCallIdMessages(): Message[] {
     ...makeRound(4),
   ];
 }
+
+it('reveals a folded result from history without opening later rounds', () => {
+  const ref = createRef<MessageListHandle>();
+  const messages = repeatedCallIdMessages();
+  const group = messages[1];
+  if (group.role !== 'tool_group') throw new Error('missing fixture');
+  group.tools[0].callId = 'query-1';
+  group.tools[0].content = [
+    {
+      type: 'content',
+      content: {
+        type: 'text',
+        text: 'data-result/v1 {"columns":[{"name":"n","type":"int"}],"rows":[],"truncated":false}',
+      },
+    },
+  ];
+  const c = mount(messages, ref);
+  expect(has(c, 'g-b')).toBe(false);
+  act(() => c.querySelector('summary')!.click());
+  act(() => c.querySelector<HTMLButtonElement>('details li button')!.click());
+  expect(has(c, 'g-b')).toBe(true);
+  expect(roundSummary(c)?.getAttribute('aria-expanded')).toBe('false');
+  expect(c.querySelector('details')?.open).toBe(false);
+});
 
 describe('scrollToMessage across a repeated call id', () => {
   it('expands the collapsed turn when the folded round hides another occurrence', () => {

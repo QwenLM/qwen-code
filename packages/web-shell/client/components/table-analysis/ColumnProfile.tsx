@@ -15,12 +15,19 @@ import {
 } from '../ui/collapsible';
 import type { ChartSample } from './chart-data';
 import { columnProfile } from './column-profile';
+import { DatasetOverview } from './DatasetOverview';
 import { profileMessages } from './profile-messages';
 
-export function ColumnProfile({ sample }: { sample: ChartSample }) {
+export function ColumnProfile({
+  sample,
+  defaultOpen = false,
+}: {
+  sample: ChartSample;
+  defaultOpen?: boolean;
+}) {
   const { language, t } = useI18n();
   const m = profileMessages[language];
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [selected, setSelected] = useState<number>();
   const { rows, columns } = sample;
   const column = columns.find((c) => c.index === selected) ?? columns[0];
@@ -69,16 +76,9 @@ export function ColumnProfile({ sample }: { sample: ChartSample }) {
             data-web-shell-column-profile=""
             className="grid min-w-0 grid-cols-1 gap-2 px-1 py-1"
           >
+            <DatasetOverview sample={sample} />
             <label className="grid min-w-0 gap-1">
-              <span className="flex flex-wrap justify-between gap-x-1 text-muted-foreground">
-                {m.column}
-                <span>
-                  {m.sample}{' '}
-                  <bdi dir="ltr">
-                    {rows.length} × {columns.length}
-                  </bdi>
-                </span>
-              </span>
+              <span className="text-muted-foreground">{m.column}</span>
               <select
                 aria-label={m.column}
                 className="h-9 w-full min-w-0 rounded-lg border border-input bg-background px-2 text-sm text-foreground"
@@ -93,6 +93,8 @@ export function ColumnProfile({ sample }: { sample: ChartSample }) {
               </select>
             </label>
             <dl aria-live="polite" aria-atomic="true" className="grid gap-1.5">
+              {profile.nulls > 0 &&
+                metric('NULL', ratio(profile.nulls, rows.length))}
               {metric(m.blank, ratio(profile.blank, rows.length))}
               {metric(m.distinct, profile.distinct)}
               {metric(m.repeats, profile.repeats)}

@@ -64,8 +64,22 @@ const mocks = vi.hoisted(() => ({
   runReply: vi.fn<(args: unknown) => ReplyOutcome>(),
   resolveWatchRoot: vi.fn<(pr: number) => string>(),
   stdout: vi.fn<(line: string) => void>(),
+  throwOnBriefWrite: false,
 }));
 
+vi.mock('./brief.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./brief.js')>();
+  return {
+    ...actual,
+    generateRoundBrief: (
+      input: Parameters<typeof actual.generateRoundBrief>[0],
+    ) => {
+      if (mocks.throwOnBriefWrite)
+        throw new Error('simulated brief write failure');
+      return actual.generateRoundBrief(input);
+    },
+  };
+});
 vi.mock('./sync.js', () => ({ runSync: mocks.runSync }));
 vi.mock('./snapshot.js', () => ({ takeSnapshot: mocks.takeSnapshot }));
 vi.mock('./ci-log.js', async (importOriginal) => ({
@@ -185,6 +199,7 @@ describe('autofix-pr round deterministic orchestration (S3)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.throwOnBriefWrite = false;
     vi.stubEnv('QWEN_CODE_SESSION_ID', 'session-a');
     vi.stubEnv('AUTOFIX_PR_RETRY_DELAY_MS', '0');
     root = mkdtempSync(join(tmpdir(), 'autofix-round-s3-'));
@@ -309,6 +324,59 @@ describe('autofix-pr round deterministic orchestration (S3)', () => {
     expect(
       existsSync(join(root, '.qwen', 'tmp', 'autofix-pr-12-brief.md')),
     ).toBe(false);
+  });
+
+  it('removes a stale brief on wait or non-agent fix rounds while respecting noBrief: true', async () => {
+    const staleBrief = join(root, '.qwen', 'tmp', 'autofix-pr-12-brief.md');
+    writeFileSync(staleBrief, '# Stale brief from earlier round\n');
+
+    // noBrief: true leaves the existing file untouched.
+    mocks.takeSnapshot.mockReturnValue(
+      makeTakeResult(root, { action: 'wait', events: [] }),
+    );
+    await runRoundBegin({ pr: 12, task: 'aaaaaaaaaaaa', noBrief: true });
+    expect(existsSync(staleBrief)).toBe(true);
+
+    // Default wait round removes the stale brief.
+    const waitOutcome = await runRoundBegin({ pr: 12, task: 'aaaaaaaaaaaa' });
+    expect(waitOutcome.briefPath).toBeUndefined();
+    expect(existsSync(staleBrief)).toBe(false);
+
+    // A fix round with only round-own items also removes a stale brief.
+    writeFileSync(staleBrief, '# Stale brief again\n');
+    mocks.takeSnapshot.mockReturnValue(
+      makeTakeResult(root, {
+        action: 'fix',
+        events: [
+          {
+            type: 'ci_failed',
+            check: 'wf',
+            key: `wf@${HEAD}`,
+            runId: 601,
+            url: 'https://github.com/o/r/actions/runs/601',
+            startupFailure: true,
+          },
+        ],
+      }),
+    );
+    const ownOnlyOutcome = await runRoundBegin({
+      pr: 12,
+      task: 'aaaaaaaaaaaa',
+    });
+    expect(ownOnlyOutcome.briefPath).toBeUndefined();
+    expect(existsSync(staleBrief)).toBe(false);
+  });
+
+  it('clears a stale brief even when fix-round brief generation throws', async () => {
+    const staleBrief = join(root, '.qwen', 'tmp', 'autofix-pr-12-brief.md');
+    writeFileSync(staleBrief, '# Stale brief from earlier round\n');
+    mocks.takeSnapshot.mockReturnValue(
+      makeTakeResult(root, { action: 'fix', events: [{ type: 'conflict' }] }),
+    );
+    mocks.throwOnBriefWrite = true;
+    const outcome = await runRoundBegin({ pr: 12, task: 'aaaaaaaaaaaa' });
+    expect(outcome.briefPath).toBeUndefined();
+    expect(existsSync(staleBrief)).toBe(false);
   });
 
   it('writes in-place brief under <worktreePath>/.qwen/tmp and returns briefPath', async () => {

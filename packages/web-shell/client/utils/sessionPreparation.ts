@@ -48,6 +48,7 @@ type PromptSessionActions = {
     sessionContext?: DaemonProductSessionContext;
     modelServiceId?: string;
     startupConfig?: SessionStartupConfig;
+    persistReasoningPreference?: boolean;
     approvalMode?: DaemonApprovalMode;
     planMode?: boolean;
     sourceType?: string;
@@ -92,6 +93,7 @@ export async function createAndAttachSessionForPrompt({
   startupConfig,
   supportsSessionStartupConfig,
   reasoningEffort,
+  persistWelcomeReasoning,
   modeId,
   planMode = false,
   workspaceCwd,
@@ -116,6 +118,12 @@ export async function createAndAttachSessionForPrompt({
   startupConfig?: SessionStartupConfig;
   supportsSessionStartupConfig?: boolean;
   reasoningEffort?: ReasoningSelection;
+  /**
+   * True only when `reasoningEffort` came from the user's pending Welcome
+   * selection, never from a resolved policy. Controls both create-time and
+   * fallback reasoning persistence.
+   */
+  persistWelcomeReasoning?: boolean;
   modeId?: string;
   planMode?: boolean;
   workspaceCwd?: string;
@@ -223,6 +231,11 @@ export async function createAndAttachSessionForPrompt({
     planMode &&
     approvalMode !== undefined &&
     approvalMode !== 'plan';
+  const persistEffortPreference =
+    !isStandalone && persistWelcomeReasoning === true;
+  const persistReasoningPreferenceAtCreate =
+    persistEffortPreference &&
+    resolvedStartupConfig?.reasoningEffort !== undefined;
   const createDisplayName = !isStandalone
     ? sanitizeCreateDisplayName(displayName)
     : undefined;
@@ -256,6 +269,9 @@ export async function createAndAttachSessionForPrompt({
             : sendWorkspaceModelAtCreate
               ? { modelServiceId: normalizedModelId }
               : {}),
+          ...(persistReasoningPreferenceAtCreate
+            ? { persistReasoningPreference: true }
+            : {}),
           ...(approvalMode ? { approvalMode } : {}),
           ...(sendPlanModeAtCreate ? { planMode: true } : {}),
           ...(worktree ? { worktree } : {}),
@@ -409,7 +425,7 @@ export async function createAndAttachSessionForPrompt({
       preparationStep = 'set reasoning effort';
       const detachedSession = getDetachedSession();
       const reasoningOptions = {
-        persistIfUnset: sessionContext?.kind !== 'standalone',
+        persistModelPreference: persistEffortPreference,
       };
       if (detachedSession) {
         await detachedSession.setConfigOption(

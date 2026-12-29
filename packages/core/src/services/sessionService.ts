@@ -7,6 +7,11 @@
 import { createSessionArchiveMetaHelper } from './session-archive-metadata.js';
 import { cleanupWorktreeSidecarsAfterPublish } from './session-move-sidecars.js';
 import {
+  removeTransferredTranscript,
+  runTransferredSessionRemoval,
+  type TransferTranscriptRemoval,
+} from './session-transfer-cleanup.js';
+import {
   finalizeSessionRecencyFallback,
   stageTranscriptRecency,
   captureTranscriptIdentity,
@@ -18,6 +23,7 @@ import {
 } from './session-recency.js';
 
 import * as harnessSvc from './session-service-harness.js';
+import * as harnessWrite from './session-service-harness-write.js';
 import {
   createBorrowedHandleReadStream,
   openRegularTranscriptFileWithStat,
@@ -101,6 +107,7 @@ import {
   cleanupRemovedSessionFiles,
   createSessionDeleteBatchContext,
   PROMPT_LEDGER_SUFFIX,
+  unlinkFileIfPresent,
   type SessionDeleteBatchContext,
 } from './session-delete-cleanup.js';
 import {
@@ -247,6 +254,7 @@ import {
   readSessionTitleSidecar,
   readSessionTitleSidecarAsync,
   removeSessionTitleSidecar,
+  SESSION_TITLE_MAX_LENGTH,
   sessionTitleSidecarPath,
   truncateTitleForList,
   writeSessionTitleSidecar,
@@ -304,7 +312,6 @@ import {
   SessionWriterError,
   SessionWriterLease,
   SessionTranscriptChangedError,
-  SessionTranscriptIdentityUnavailableError,
   SessionWriterUnavailableError,
   type SealedManagedMaintenanceLease,
   type SessionWriterProcessKind,
@@ -437,20 +444,9 @@ export type SessionArchiveState = 'active' | 'archived';
 
 export type SessionLocation = SessionArchiveState | 'conflict' | undefined;
 
-interface MaintainableSessionFileIdentity {
-  state: SessionArchiveState;
-  filePath: string;
-  dev: number;
-  ino: number;
-  size: number;
-  mtimeMs: number;
-  ctimeMs: number;
-}
+type MaintainableSessionFileIdentity = harnessWrite.MaintainableFileIdentity;
 
-interface MaintainableSessionSnapshot {
-  location: SessionLocation;
-  identities: MaintainableSessionFileIdentity[];
-}
+type MaintainableSessionSnapshot = harnessWrite.MaintainableSnapshot;
 
 export interface SessionTranscriptParentIdentity {
   device: number;
@@ -679,11 +675,7 @@ export interface ResumedSessionData
 const MAX_FILES_TO_PROCESS = 10000;
 const SESSION_LIST_STAT_CONCURRENCY = 16;
 
-/**
- * Maximum character length for a session custom title.
- * Shared across CLI, browser, VS Code, and ACP clients.
- */
-export const SESSION_TITLE_MAX_LENGTH = 200;
+export { SESSION_TITLE_MAX_LENGTH };
 
 /**
  * Pattern for validating session file names.
@@ -1103,10 +1095,14 @@ export class SessionService {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
       throw new SessionWriterUnavailableError();
     }
+    const transcriptPath = this.resolveReadSessionFilePath(
+      sessionId,
+      'active',
+    ).filePath;
     return SessionWriterLease.acquire({
       runtimeBaseDir: this.storage.getRuntimeBaseDir(),
       sessionId,
-      transcriptPath: this.getSessionFilePath(sessionId, 'active'),
+      transcriptPath,
       ...options,
     });
   }
@@ -1172,6 +1168,24 @@ export class SessionService {
     return harnessSvc.getHarnessProjectDir(
       this.storage.getRuntimeBaseDir(),
       this.projectRoot,
+    );
+  }
+
+  getHarnessDirForArchiveState(state: SessionArchiveState): string {
+    return harnessSvc.getHarnessDirForState(
+      this.storage.getRuntimeBaseDir(),
+      this.projectRoot,
+      state,
+    );
+  }
+
+  private getHarnessSessionFilePath(
+    sessionId: string,
+    state: SessionArchiveState,
+  ): string {
+    return path.join(
+      this.getHarnessDirForArchiveState(state),
+      `${sessionId}.jsonl`,
     );
   }
 
@@ -1729,7 +1743,20 @@ export class SessionService {
 
   async readSessionReferenceSource(sessionId: string, signal: AbortSignal) {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
-    const filePath = this.getSessionFilePath(sessionId, 'active');
+    const { filePath, isHarnessLocation } = this.resolveReadSessionFilePath(
+      sessionId,
+      'active',
+    );
+    if (isHarnessLocation) {
+      return (await harnessWrite.checkHarnessSessionExists(
+        this.harnessHost(),
+        filePath,
+        sessionId,
+        signal,
+      ))
+        ? {}
+        : undefined;
+    }
     const head = await readSessionReferenceHead(
       filePath,
       MAX_PROMPT_SCAN_LINES,
@@ -1863,18 +1890,21 @@ export class SessionService {
       return undefined;
     }
 
-    const [activeHarness, activeLegacy, archived] = await Promise.all([
-      harnessSvc.readActiveHarnessHead(this.harnessHost(), sessionId),
-      this.readProjectSessionHead(
-        sessionId,
-        this.getSessionFilePath(sessionId, 'active'),
-      ),
-      this.readProjectSessionHead(
-        sessionId,
-        this.getSessionFilePath(sessionId, 'archived'),
-      ),
-    ]);
+    const [activeHarness, activeLegacy, archivedHarness, archivedLegacy] =
+      await Promise.all([
+        harnessSvc.readHarnessHead(this.harnessHost(), sessionId, 'active'),
+        this.readProjectSessionHead(
+          sessionId,
+          this.getSessionFilePath(sessionId, 'active'),
+        ),
+        harnessSvc.readHarnessHead(this.harnessHost(), sessionId, 'archived'),
+        this.readProjectSessionHead(
+          sessionId,
+          this.getSessionFilePath(sessionId, 'archived'),
+        ),
+      ]);
     const active = activeHarness ?? activeLegacy;
+    const archived = archivedHarness ?? archivedLegacy;
 
     if (active && archived) return 'conflict';
     if (active) return 'active';
@@ -1924,23 +1954,37 @@ export class SessionService {
     const identities: MaintainableSessionFileIdentity[] = [];
     let hasForeignState = false;
     for (const state of ['active', 'archived'] as const) {
-      try {
-        const identity = await this.readMaintainableSessionIdentity(
-          sessionId,
-          state,
-          captureIdentity,
-          requireVerifiedProjectOwnership,
-        );
-        if (identity) identities.push(identity);
-      } catch (error) {
-        if (
-          error instanceof SessionStorageEntryError &&
-          error.reason === 'foreign_project'
-        ) {
-          hasForeignState = true;
-          continue;
+      const candidates: Array<{ filePath: string; isHarness: boolean }> = [
+        {
+          filePath: this.getSessionFilePath(sessionId, state),
+          isHarness: false,
+        },
+        {
+          filePath: this.getHarnessSessionFilePath(sessionId, state),
+          isHarness: true,
+        },
+      ];
+      for (const { filePath, isHarness } of candidates) {
+        try {
+          const identity = await this.readMaintainableSessionIdentity(
+            sessionId,
+            state,
+            filePath,
+            isHarness,
+            captureIdentity,
+            requireVerifiedProjectOwnership,
+          );
+          if (identity) identities.push(identity);
+        } catch (error) {
+          if (
+            error instanceof SessionStorageEntryError &&
+            error.reason === 'foreign_project'
+          ) {
+            hasForeignState = true;
+            continue;
+          }
+          throw error;
         }
-        throw error;
       }
     }
     if (hasForeignState) {
@@ -1969,10 +2013,11 @@ export class SessionService {
   private async readMaintainableSessionIdentity(
     sessionId: string,
     state: SessionArchiveState,
+    filePath: string,
+    isHarness: boolean,
     captureIdentity: boolean,
     requireVerifiedProjectOwnership = false,
   ): Promise<MaintainableSessionFileIdentity | undefined> {
-    const filePath = this.getSessionFilePath(sessionId, state);
     let fileHandle: fs.promises.FileHandle;
     try {
       fileHandle = await fs.promises.open(
@@ -1984,7 +2029,7 @@ export class SessionService {
       );
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT') return undefined;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
       if (code === 'ELOOP') {
         throw new SessionStorageEntryError(sessionId, 'non_regular');
       }
@@ -1992,54 +2037,42 @@ export class SessionService {
     }
 
     try {
-      const opened = this.maintainableSessionIdentity(
+      const opened = harnessWrite.buildMaintainableIdentity(
         sessionId,
         state,
         filePath,
         await fileHandle.stat(),
+        isHarness,
       );
-      const firstRecord = (
-        await findFirstMaintainableRecord(fileHandle, filePath)
-      )?.record;
-      if (!firstRecord) {
-        if (requireVerifiedProjectOwnership) {
-          throw new SessionStorageEntryError(sessionId, 'unknown_project');
-        }
-      } else {
-        if (
-          typeof firstRecord.sessionId !== 'string' ||
-          typeof firstRecord.cwd !== 'string'
-        ) {
-          throw new SessionStorageEntryError(sessionId, 'unknown_project');
-        }
-        if (firstRecord.sessionId.toLowerCase() !== sessionId.toLowerCase()) {
-          throw new SessionStorageEntryError(sessionId, 'foreign_project');
-        }
-        if (
-          !(await this.sessionBelongsToCurrentProject(
-            firstRecord.sessionId,
-            firstRecord.cwd,
-          ))
-        ) {
-          throw new SessionStorageEntryError(sessionId, 'foreign_project');
-        }
-      }
+      await harnessWrite.verifyMaintainableOwnership({
+        sessionId,
+        filePath,
+        size: opened.size,
+        isHarness,
+        requireVerifiedProjectOwnership,
+        belongsToProject: (sid, cwd) =>
+          this.sessionBelongsToCurrentProject(sid, cwd),
+        readFirstLegacyRecord: async () =>
+          (await findFirstMaintainableRecord(fileHandle, filePath))?.record,
+      });
 
-      const current = this.maintainableSessionIdentity(
+      const current = harnessWrite.buildMaintainableIdentity(
         sessionId,
         state,
         filePath,
         await fs.promises.lstat(filePath),
+        isHarness,
       );
-      const stillOpened = this.maintainableSessionIdentity(
+      const stillOpened = harnessWrite.buildMaintainableIdentity(
         sessionId,
         state,
         filePath,
         await fileHandle.stat(),
+        isHarness,
       );
       if (
-        !this.sameMaintainableSessionIdentity(opened, current) ||
-        !this.sameMaintainableSessionIdentity(opened, stillOpened)
+        !harnessWrite.sameMaintainableIdentity(opened, current) ||
+        !harnessWrite.sameMaintainableIdentity(opened, stillOpened)
       ) {
         throw new SessionTranscriptChangedError();
       }
@@ -2049,74 +2082,16 @@ export class SessionService {
     }
   }
 
-  private maintainableSessionIdentity(
-    sessionId: string,
-    state: SessionArchiveState,
-    filePath: string,
-    stats: fs.Stats,
-  ): MaintainableSessionFileIdentity {
-    if (!stats.isFile()) {
-      throw new SessionStorageEntryError(sessionId, 'non_regular');
-    }
-    if (!hasVerifiableInode(stats.ino)) {
-      throw new SessionTranscriptIdentityUnavailableError();
-    }
-    return {
-      state,
-      filePath,
-      dev: stats.dev,
-      ino: stats.ino,
-      size: stats.size,
-      mtimeMs: stats.mtimeMs,
-      ctimeMs: stats.ctimeMs,
-    };
-  }
-
-  private sameMaintainableSessionIdentity(
-    expected: MaintainableSessionFileIdentity,
-    actual: MaintainableSessionFileIdentity,
-  ): boolean {
-    return (
-      expected.state === actual.state &&
-      expected.filePath === actual.filePath &&
-      expected.dev === actual.dev &&
-      expected.ino === actual.ino &&
-      expected.size === actual.size &&
-      expected.mtimeMs === actual.mtimeMs &&
-      expected.ctimeMs === actual.ctimeMs
-    );
-  }
-
   private assertMaintainableSessionUnchanged(
     sessionId: string,
     snapshot: MaintainableSessionSnapshot,
   ): void {
-    for (const state of ['active', 'archived'] as const) {
-      const expected = snapshot.identities.find(
-        (identity) => identity.state === state,
-      );
-      const filePath = this.getSessionFilePath(sessionId, state);
-      let stats: fs.Stats;
-      try {
-        stats = fs.lstatSync(filePath);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-          if (!expected) continue;
-          throw new SessionTranscriptChangedError();
-        }
-        throw error;
-      }
-      if (!expected) throw new SessionTranscriptChangedError();
-      const actual = this.maintainableSessionIdentity(
-        sessionId,
-        state,
-        filePath,
-        stats,
-      );
-      if (!this.sameMaintainableSessionIdentity(expected, actual)) {
-        throw new SessionTranscriptChangedError();
-      }
-    }
+    harnessWrite.assertMaintainableIdentitiesUnchanged(
+      sessionId,
+      snapshot,
+      (state) => this.getSessionFilePath(sessionId, state),
+      (state) => this.getHarnessSessionFilePath(sessionId, state),
+    );
   }
 
   /**
@@ -2132,7 +2107,8 @@ export class SessionService {
       sessionId,
       activeChatsDir: this.getChatsDirForState('active'),
       archivedChatsDir: this.getChatsDirForState('archived'),
-      harnessDir: this.getHarnessProjectDir(),
+      harnessDir: this.getHarnessDirForArchiveState('active'),
+      harnessArchiveDir: this.getHarnessDirForArchiveState('archived'),
       pattern: SESSION_FILE_PATTERN,
       locate,
       resolveAliased: (readable, candidates) =>
@@ -2186,16 +2162,6 @@ export class SessionService {
       }
     }
     return owners.length === 1 ? owners[0] : undefined;
-  }
-
-  private removeFileIfExists(filePath: string): void {
-    try {
-      fs.unlinkSync(filePath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        throw error;
-      }
-    }
   }
 
   private async removeSessionOrganization(
@@ -2728,8 +2694,7 @@ export class SessionService {
       'active',
     );
     if (isHarnessLocation) {
-      const res = harnessSvc.getTitleInfo(filePath);
-      if (res.handled) return res.info;
+      return harnessSvc.getTitleInfo(filePath).info;
     }
     return this.readSessionTitleInfoWithSidecar(sessionId, filePath, 'active');
   }
@@ -2939,6 +2904,7 @@ export class SessionService {
   ): Promise<SessionContentSearchResult> {
     return searchSessionContentInDir({
       chatsDir: this.getChatsDirForState('active'),
+      harnessDir: this.getHarnessDirForArchiveState('active'),
       query,
       searchOptions: options,
       belongsToProject: (sessionId, cwd, signal) =>
@@ -3170,8 +3136,7 @@ export class SessionService {
       forCatalog,
     } = options;
     const chatsDir = this.getChatsDirForState(archiveState);
-    const harnessDir =
-      archiveState === 'active' ? this.getHarnessProjectDir() : undefined;
+    const harnessDir = this.getHarnessDirForArchiveState(archiveState);
     const isArchived = archiveState === 'archived';
     signal?.throwIfAborted();
 
@@ -3274,7 +3239,7 @@ export class SessionService {
           this.harnessHost(),
           filePath,
           file.mtime,
-          { signal, scratchBuffer: catalogBuffer ?? tailBuffer },
+          { signal, scratchBuffer: catalogBuffer ?? tailBuffer, isArchived },
         );
         signal?.throwIfAborted();
         if (harnessItem) {
@@ -3511,13 +3476,21 @@ export class SessionService {
         ? scratchBuffer
         : Buffer.alloc(CATALOG_HEAD_WINDOW_BUF_SIZE);
     if (isHarnessLocation) {
-      return harnessSvc.readCatalogItem(
+      const harnessItem = await harnessSvc.readCatalogItem(
         this.harnessHost(),
         filePath,
         mtime,
         isMissingErr,
         signal,
         catalogBuffer,
+        archiveState === 'archived',
+      );
+      if (!harnessItem) return harnessItem;
+      return this.archiveMeta.one(
+        harnessItem,
+        archiveState,
+        options.archiveMetadata,
+        signal,
       );
     }
     const tailBuffer = catalogBuffer.subarray(0, LITE_READ_BUF_SIZE);
@@ -3940,7 +3913,16 @@ export class SessionService {
       archiveState,
     );
     if (isHarnessLocation) {
-      return harnessSvc.getListItem(this.harnessHost(), filePath, sessionId);
+      const item = await harnessSvc.getListItem(
+        this.harnessHost(),
+        filePath,
+        sessionId,
+        archiveState === 'archived',
+      );
+      if (!item) return undefined;
+      return includeArchiveMeta
+        ? this.archiveMeta.one(item, archiveState)
+        : item;
     }
     let handle: FileHandle | undefined;
     try {
@@ -4070,69 +4052,17 @@ export class SessionService {
     archiveState: SessionArchiveState,
     excludeSourceTypes?: readonly string[],
   ): Promise<{ count: number; truncated: boolean }> {
-    const chatsDir = this.getChatsDirForState(archiveState);
-    let fileNames: string[];
-    try {
-      fileNames = fs.readdirSync(chatsDir);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return { count: 0, truncated: false };
-      }
-      throw error;
-    }
-
-    let count = 0;
-    let filesProcessed = 0;
-    let truncated = false;
-    const tailBuffer =
-      excludeSourceTypes === undefined
-        ? undefined
-        : Buffer.alloc(LITE_READ_BUF_SIZE);
-
-    for (const name of fileNames) {
-      if (!SESSION_FILE_PATTERN.test(name)) continue;
-      if (filesProcessed >= MAX_FILES_TO_PROCESS) {
-        truncated = true;
-        break;
-      }
-      filesProcessed++;
-
-      const filePath = path.join(chatsDir, name);
-      // Project filter only — same first-record membership check as
-      // findSessionTitlesByPrefix, without the title tail-read (every file
-      // is a candidate when counting).
-      try {
-        const records = await jsonl.readLines<ChatRecord>(filePath, 1);
-        if (records.length === 0) {
-          truncated = true;
-          continue;
-        }
-        const firstRecord = records[0]!;
-        if (
-          !(await this.sessionBelongsToCurrentProject(
-            firstRecord.sessionId,
-            firstRecord.cwd,
-          ))
-        ) {
-          continue;
-        }
-        if (
-          excludeSourceTypes !== undefined &&
-          excludeSourceTypes.includes(
-            this.extractCreationMetadataFromFile(filePath, records, tailBuffer)
-              .sourceType ?? '',
-          )
-        ) {
-          continue;
-        }
-        count++;
-      } catch {
-        truncated = true;
-        continue;
-      }
-    }
-
-    return { count, truncated };
+    return harnessWrite.countSessionsInStateWithHarness({
+      host: this.harnessHost(),
+      chatsDir: this.getChatsDirForState(archiveState),
+      harnessDir: this.getHarnessDirForArchiveState(archiveState),
+      pattern: SESSION_FILE_PATTERN,
+      maxFiles: MAX_FILES_TO_PROCESS,
+      excludeSourceTypes,
+      extractSourceType: (filePath, records, tailBuffer) =>
+        this.extractCreationMetadataFromFile(filePath, records, tailBuffer)
+          .sourceType,
+    });
   }
 
   /**
@@ -4148,7 +4078,7 @@ export class SessionService {
     return harnessSvc.listAllProjectSessionIdsWithHarness(
       this.harnessHost(),
       this.getChatsDirForState(archiveState),
-      archiveState === 'active' ? this.getHarnessProjectDir() : undefined,
+      this.getHarnessDirForArchiveState(archiveState),
       SESSION_FILE_PATTERN,
       MAX_FILES_TO_PROCESS,
     );
@@ -4200,10 +4130,11 @@ export class SessionService {
     if (!physical.location || (forMove && physical.location !== 'active')) {
       return undefined;
     }
-    if (physical.location === 'conflict' || physical.identities.length !== 1) {
+    if (physical.location === 'conflict') {
       throw new SessionTranscriptChangedError();
     }
-    const identity = physical.identities[0];
+    const identity = harnessWrite.selectLegacyMaintainableIdentity(physical);
+    if (!identity) return undefined;
     const maxBytes = SESSION_TRANSCRIPT_MAX_INDEX_BYTES;
     if (identity.size > maxBytes) {
       throw new SessionTranscriptTooLargeError(
@@ -4319,14 +4250,10 @@ export class SessionService {
     } catch {
       return undefined;
     }
-    if (
-      !physical.location ||
-      physical.location === 'conflict' ||
-      physical.identities.length !== 1
-    ) {
+    const identity = harnessWrite.selectLegacyMaintainableIdentity(physical);
+    if (!identity) {
       return undefined;
     }
-    const identity = physical.identities[0]!;
     if (
       identity.size <= 0 ||
       identity.size > SESSION_TRANSCRIPT_MAX_INDEX_BYTES
@@ -4772,6 +4699,15 @@ export class SessionService {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
       return undefined;
     }
+    const harnessRes = await harnessSvc.loadSession(
+      this.harnessHost(),
+      sessionId,
+      options.maxBytes,
+      'archived',
+    );
+    if (harnessRes.handled) {
+      return harnessRes.data;
+    }
     const filePath = this.getSessionFilePath(sessionId, 'archived');
     let stats: fs.Stats;
     try {
@@ -5013,6 +4949,21 @@ export class SessionService {
     return removed;
   }
 
+  removeTransferredSession(
+    sessionId: string,
+    assertCurrent: () => void,
+    transfer: TransferTranscriptRemoval = {},
+  ): Promise<boolean> {
+    return runTransferredSessionRemoval({
+      service: this,
+      storage: this.storage,
+      sessionId,
+      assertCurrent,
+      transfer,
+      remove: this.removeSessionTranscripts.bind(this, sessionId),
+    });
+  }
+
   async removeUnusedSubSession(
     sessionId: string,
     assertStillClosed: () => void,
@@ -5160,6 +5111,7 @@ export class SessionService {
     options: RemoveSessionOptions = {},
     expectedLocation?: SessionArchiveState,
     expectedParentIdentity?: SessionTranscriptParentIdentity,
+    transfer?: TransferTranscriptRemoval,
   ): Promise<boolean> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
       return false;
@@ -5168,8 +5120,11 @@ export class SessionService {
     let durableParent: DurableDirectoryHandle | undefined;
     let transcriptRemoved = false;
     try {
-      const physicalSnapshot =
-        await this.resolveMaintainableSessionSnapshot(sessionId);
+      const physicalSnapshot = await this.resolveMaintainableSessionSnapshot(
+        sessionId,
+        true,
+        Boolean(transfer),
+      );
       if (physicalSnapshot.location === undefined) return false;
       if (options.onlyIfSubSessionStartup) {
         const [identity] = physicalSnapshot.identities;
@@ -5177,6 +5132,8 @@ export class SessionService {
         // history we cannot prove consists entirely of those records.
         if (
           physicalSnapshot.location !== 'active' ||
+          physicalSnapshot.identities.length !== 1 ||
+          identity.isHarness ||
           identity.size > 64 * 1024
         ) {
           return false;
@@ -5256,13 +5213,15 @@ export class SessionService {
       const preparedSessionIds = new Set<string>();
       const artifactSnapshots: PersistedSessionArtifact[] = [];
       for (const identity of physicalSnapshot.identities) {
-        artifactSnapshots.push(
-          ...(await collectSessionArtifactSnapshotsForDeletion(
-            identity.filePath,
-            sessionId,
-            this.storage.getRuntimeBaseDir(),
-          )),
-        );
+        if (!transfer) {
+          artifactSnapshots.push(
+            ...(await collectSessionArtifactSnapshotsForDeletion(
+              identity.filePath,
+              sessionId,
+              this.storage.getRuntimeBaseDir(),
+            )),
+          );
+        }
         const prepared = await this.prepareUsageSalvageBestEffort(
           identity.filePath,
         );
@@ -5288,18 +5247,29 @@ export class SessionService {
         }
       }
       await options.assertStorageUnchanged?.();
+      if (durableParent) await assertDurableDirectoryHandle(durableParent);
       options.assertCanMutate?.();
       this.assertMaintainableSessionUnchanged(sessionId, physicalSnapshot);
-      if (durableParent) {
-        await assertDurableDirectoryHandle(durableParent);
-      }
       for (const identity of physicalSnapshot.identities) {
-        this.removeFileIfExists(identity.filePath);
+        const saveUsage = () =>
+          this.commitUsageSalvageBestEffort(
+            preparedUsage.get(identity.filePath) ?? null,
+          );
+        if (transfer) {
+          const commit = removeTransferredTranscript(
+            identity.filePath,
+            transfer,
+            options,
+            () => syncDurableDirectory(durableParent!),
+            saveUsage,
+          );
+          if (commit) await commit;
+        } else {
+          unlinkFileIfPresent(identity.filePath);
+        }
         this.transcriptReader.invalidateLastUserPromptAt(sessionId);
         transcriptRemoved = true;
-        this.commitUsageSalvageBestEffort(
-          preparedUsage.get(identity.filePath) ?? null,
-        );
+        if (!transfer?.commit) saveUsage();
       }
       if (durableParent) {
         await syncDurableDirectory(durableParent);
@@ -5367,6 +5337,7 @@ export class SessionService {
         active: this.getChatsDirForState('active'),
         archived: this.getChatsDirForState('archived'),
       },
+      harnessDir: this.getHarnessDirForArchiveState('active'),
       projectDir: this.storage.getProjectDir(),
       runtimeBaseDir: this.storage.getRuntimeBaseDir(),
       warn: (message) => this.warn(message),
@@ -5389,6 +5360,7 @@ export class SessionService {
   private readonly archiveMeta = createSessionArchiveMetaHelper(
     () => this.getArchiveChatsDir(),
     (m) => this.warn(m),
+    () => [this.getHarnessDirForArchiveState('archived')],
   );
 
   private async acquireArchiveWriteLock(activePath: string) {
@@ -5397,9 +5369,34 @@ export class SessionService {
     } catch (error) {
       // The lock is a sibling of the transcript: if its directory has not
       // been created, there is no active or archived session to mutate.
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
       throw error;
     }
+  }
+
+  private planStateTransition(
+    sessionId: string,
+    snapshot: MaintainableSessionSnapshot,
+    direction: 'archive' | 'unarchive',
+  ) {
+    return harnessWrite.planStateTransition(
+      snapshot.identities,
+      direction,
+      (id, targetState) =>
+        id.isHarness
+          ? this.getHarnessSessionFilePath(sessionId, targetState)
+          : this.getSessionFilePath(sessionId, targetState),
+    );
+  }
+
+  private acquireArchiveWriteLocksForSession(sessionId: string) {
+    return harnessWrite.acquireSessionArchiveWriteLocks(
+      this.getSessionFilePath(sessionId, 'active'),
+      this.getHarnessSessionFilePath(sessionId, 'active'),
+      (activePath) => this.acquireArchiveWriteLock(activePath),
+      (activePath) => advanceSessionArchiveGeneration(activePath),
+    );
   }
 
   async archiveSessions(
@@ -5414,15 +5411,16 @@ export class SessionService {
 
     for (const sessionId of [...new Set(sessionIds)]) {
       let lock:
-        | Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>>
+        | Awaited<
+            ReturnType<SessionService['acquireArchiveWriteLocksForSession']>
+          >
         | undefined;
       try {
         if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
           notFound.push(sessionId);
           continue;
         }
-        const activePath = this.getSessionFilePath(sessionId, 'active');
-        lock = await this.acquireArchiveWriteLock(activePath);
+        lock = await this.acquireArchiveWriteLocksForSession(sessionId);
         if (!lock) {
           notFound.push(sessionId);
           continue;
@@ -5448,15 +5446,16 @@ export class SessionService {
           if (!options.resolveConflicts) {
             throw new Error(`Session archive conflict: ${sessionId}`);
           }
-          const active = snapshot.identities.find(
-            (identity) => identity.state === 'active',
-          )!;
+          const plan = this.planStateTransition(sessionId, snapshot, 'archive');
           await options.assertStorageUnchanged?.();
           options.assertCanMutate?.();
           this.assertMaintainableSessionUnchanged(sessionId, snapshot);
           lock.assertHeld();
-          advanceSessionArchiveGeneration(activePath);
-          this.removeFileIfExists(active.filePath);
+          lock.advanceGeneration(plan.sourceIdentities);
+          harnessWrite.applyConflictIdentityResolution(
+            plan,
+            unlinkFileIfPresent,
+          );
           this.transcriptReader.invalidateLastUserPromptAt(sessionId);
           try {
             options.assertCleanupOwned?.();
@@ -5484,11 +5483,11 @@ export class SessionService {
             );
           }
           options.assertCleanupOwned?.();
-          this.removeFileIfExists(
+          unlinkFileIfPresent(
             this.getWorktreeSessionPathForState(sessionId, 'active'),
           );
           options.assertCleanupOwned?.();
-          this.removeFileIfExists(
+          unlinkFileIfPresent(
             this.getPromptLedgerPathForState(sessionId, 'active'),
           );
           try {
@@ -5519,16 +5518,14 @@ export class SessionService {
           continue;
         }
 
-        const sourcePath = this.getSessionFilePath(sessionId, 'active');
-        const targetPath = this.getSessionFilePath(sessionId, 'archived');
-        fs.mkdirSync(this.getArchiveChatsDir(), { recursive: true });
+        const plan = this.planStateTransition(sessionId, snapshot, 'archive');
         await options.assertStorageUnchanged?.();
         options.assertCanMutate?.();
         this.assertMaintainableSessionUnchanged(sessionId, snapshot);
         lock.assertHeld();
-        advanceSessionArchiveGeneration(activePath);
+        lock.advanceGeneration(plan.sourceIdentities);
         try {
-          fs.renameSync(sourcePath, targetPath);
+          harnessWrite.renameFilesWithRollback(plan.moves);
           this.transcriptReader.invalidateLastUserPromptAt(sessionId);
         } catch (error) {
           throw this.sessionFileMoveError('archive', error);
@@ -5848,7 +5845,7 @@ export class SessionService {
         } catch (error) {
           for (const stagedPath of stagedSidecars) {
             try {
-              this.removeFileIfExists(stagedPath);
+              unlinkFileIfPresent(stagedPath);
             } catch (cleanupError) {
               this.warn(
                 `Failed to remove staged worktree sidecar ${stagedPath}: ${cleanupError}`,
@@ -5885,16 +5882,24 @@ export class SessionService {
           moves,
           async () => {
             // Sync every new directory entry before removing any durable source.
-            const existingParent = createdDirectory
-              ? path.dirname(createdDirectory)
-              : targetDirectory;
+            // On Windows mkdir returns a `\\?\` path, so compare in that form.
+            const existingParent = path.toNamespacedPath(
+              createdDirectory
+                ? path.dirname(createdDirectory)
+                : targetDirectory,
+            );
             for (
               let directory = targetDirectory;
               ;
               directory = path.dirname(directory)
             ) {
               await fsyncDirectoryBestEffort(directory);
-              if (directory === existingParent) break;
+              if (
+                path.toNamespacedPath(directory) === existingParent ||
+                directory === path.dirname(directory)
+              ) {
+                break;
+              }
             }
             await options.assertStorageUnchanged?.();
             assertReady();
@@ -5919,7 +5924,7 @@ export class SessionService {
           if (move.targetPublished) continue;
           try {
             assertCleanupOwned();
-            this.removeFileIfExists(worktreePath);
+            unlinkFileIfPresent(worktreePath);
           } catch (cleanupError) {
             this.warn(
               `Failed to remove moved worktree sidecar ${worktreePath}: ${cleanupError}`,
@@ -5973,7 +5978,7 @@ export class SessionService {
           hasRelocation: relocation !== undefined,
           relocationHasWorktree: Boolean(relocation?.worktreeSession),
           assertCleanupOwned,
-          removeFileIfExists: (file) => this.removeFileIfExists(file),
+          removeFileIfExists: unlinkFileIfPresent,
           warn: (message) => this.warn(message),
         });
         // Subagent transcripts live in `<projectDir>/subagents/<sessionId>/`
@@ -6011,7 +6016,7 @@ export class SessionService {
       }
     } finally {
       try {
-        for (const { tempPath } of moves) this.removeFileIfExists(tempPath);
+        for (const { tempPath } of moves) unlinkFileIfPresent(tempPath);
       } finally {
         // Releasing a writer opens its directory. Bound descriptor use even
         // for large trees and attempt every release if one fails.
@@ -6038,19 +6043,21 @@ export class SessionService {
   private async prepareUnarchiveTitle(
     sessionId: string,
     archivedFilePath: string,
+    isHarness = false,
   ): Promise<(() => void) | undefined> {
-    // The archived row can be named only by its sidecar after a transcript
-    // rebuild; the collision check must see that name too, or unarchiving
-    // leaves two rows reading the same.
-    const currentTitle =
-      this.readSessionTitleInfoWithSidecar(
-        sessionId,
-        archivedFilePath,
-        'archived',
-      ).title ??
-      (await this.readSessionDisplayNameFromFile(archivedFilePath).catch(
-        () => undefined,
-      ));
+    const currentTitle = isHarness
+      ? await harnessWrite.readHarnessUnarchiveTitle(
+          this.harnessHost(),
+          archivedFilePath,
+        )
+      : (this.readSessionTitleInfoWithSidecar(
+          sessionId,
+          archivedFilePath,
+          'archived',
+        ).title ??
+        (await this.readSessionDisplayNameFromFile(archivedFilePath).catch(
+          () => undefined,
+        )));
     if (!currentTitle) return;
     const normalizedTitle = currentTitle.toLowerCase().trim();
     const activeTitles = new Set(
@@ -6066,6 +6073,7 @@ export class SessionService {
       sessionId,
       uniqueTitle,
       'auto',
+      isHarness,
     );
   }
 
@@ -6081,15 +6089,16 @@ export class SessionService {
 
     for (const sessionId of [...new Set(sessionIds)]) {
       let lock:
-        | Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>>
+        | Awaited<
+            ReturnType<SessionService['acquireArchiveWriteLocksForSession']>
+          >
         | undefined;
       try {
         if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
           notFound.push(sessionId);
           continue;
         }
-        const activePath = this.getSessionFilePath(sessionId, 'active');
-        lock = await this.acquireArchiveWriteLock(activePath);
+        lock = await this.acquireArchiveWriteLocksForSession(sessionId);
         if (!lock) {
           notFound.push(sessionId);
           continue;
@@ -6115,15 +6124,20 @@ export class SessionService {
           if (!options.resolveConflicts) {
             throw new Error(`Session archive conflict: ${sessionId}`);
           }
-          const archived = snapshot.identities.find(
-            (identity) => identity.state === 'archived',
-          )!;
+          const plan = this.planStateTransition(
+            sessionId,
+            snapshot,
+            'unarchive',
+          );
           await options.assertStorageUnchanged?.();
           options.assertCanMutate?.();
           this.assertMaintainableSessionUnchanged(sessionId, snapshot);
           lock.assertHeld();
-          advanceSessionArchiveGeneration(activePath);
-          this.removeFileIfExists(archived.filePath);
+          lock.advanceGeneration(plan.sourceIdentities);
+          harnessWrite.applyConflictIdentityResolution(
+            plan,
+            unlinkFileIfPresent,
+          );
           this.transcriptReader.invalidateLastUserPromptAt(sessionId);
           try {
             options.assertCleanupOwned?.();
@@ -6151,11 +6165,11 @@ export class SessionService {
             );
           }
           options.assertCleanupOwned?.();
-          this.removeFileIfExists(
+          unlinkFileIfPresent(
             this.getWorktreeSessionPathForState(sessionId, 'archived'),
           );
           options.assertCleanupOwned?.();
-          this.removeFileIfExists(
+          unlinkFileIfPresent(
             this.getPromptLedgerPathForState(sessionId, 'archived'),
           );
           try {
@@ -6186,14 +6200,17 @@ export class SessionService {
           continue;
         }
 
-        const sourcePath = this.getSessionFilePath(sessionId, 'archived');
-        const targetPath = this.getSessionFilePath(sessionId, 'active');
-        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        const plan = this.planStateTransition(sessionId, snapshot, 'unarchive');
+        const primaryArchived = harnessWrite.selectPrimaryMaintainableIdentity(
+          snapshot,
+          (state) => this.resolveReadSessionFilePath(sessionId, state).filePath,
+        )!;
         // Resolve the title before the final validation. From here through
         // rename the only permitted transcript change is our own title append.
         const writeTitle = await this.prepareUnarchiveTitle(
           sessionId,
-          sourcePath,
+          primaryArchived.filePath,
+          primaryArchived.isHarness,
         );
         await options.assertStorageUnchanged?.();
         options.assertCanMutate?.();
@@ -6204,9 +6221,9 @@ export class SessionService {
           options.assertCanMutate?.();
           lock.assertHeld();
         }
-        advanceSessionArchiveGeneration(activePath);
+        lock.advanceGeneration(plan.sourceIdentities);
         try {
-          fs.renameSync(sourcePath, targetPath);
+          harnessWrite.renameFilesWithRollback(plan.moves);
           this.transcriptReader.invalidateLastUserPromptAt(sessionId);
         } catch (error) {
           throw this.sessionFileMoveError('unarchive', error);
@@ -6362,8 +6379,7 @@ export class SessionService {
     },
   ): Promise<boolean> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return false;
-    const activePath = this.getSessionFilePath(sessionId, 'active');
-    const lock = await this.acquireArchiveWriteLock(activePath);
+    const lock = await this.acquireArchiveWriteLocksForSession(sessionId);
     if (!lock) return false;
     try {
       return await this.renameSessionInternal(
@@ -6384,7 +6400,18 @@ export class SessionService {
     sessionId: string,
     title: string,
     titleSource: TitleSource,
+    isHarness = false,
   ): Promise<(() => void) | undefined> {
+    if (isHarness || !harnessSvc.isLegacyChatsDirPath(filePath)) {
+      return harnessWrite.prepareHarnessTitleWrite(
+        this.harnessHost(),
+        filePath,
+        sessionId,
+        title,
+        titleSource,
+      );
+    }
+
     // Verify the file exists and belongs to this project
     const records = await jsonl.readLines<ChatRecord>(filePath, 1);
     if (records.length === 0) {
@@ -6463,16 +6490,21 @@ export class SessionService {
     if (physicalSnapshot && physicalSnapshot.location === undefined) {
       return false;
     }
-    if (
-      physicalSnapshot &&
-      (physicalSnapshot.location !== archiveState ||
-        physicalSnapshot.identities.length !== 1)
-    ) {
+    if (physicalSnapshot && physicalSnapshot.location !== archiveState) {
       throw new SessionTranscriptChangedError();
     }
+    const resolved = this.resolveReadSessionFilePath(sessionId, archiveState);
+    const matchingIdentity = physicalSnapshot?.identities.find(
+      (identity) => identity.filePath === resolved.filePath,
+    );
     const filePath =
+      matchingIdentity?.filePath ??
       physicalSnapshot?.identities[0]?.filePath ??
-      this.getSessionFilePath(sessionId, archiveState);
+      resolved.filePath;
+    const isHarness =
+      matchingIdentity?.isHarness ??
+      physicalSnapshot?.identities[0]?.isHarness ??
+      resolved.isHarnessLocation;
 
     try {
       const writeTitle = await this.prepareSessionTitleWrite(
@@ -6480,6 +6512,7 @@ export class SessionService {
         sessionId,
         title,
         titleSource,
+        isHarness,
       );
       if (!writeTitle) return false;
       await lifecycleOptions?.assertStorageUnchanged?.();
@@ -6995,8 +7028,13 @@ export class SessionService {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
       return undefined;
     }
-    const chatsDir = this.getChatsDir();
-    const filePath = path.join(chatsDir, `${sessionId}.jsonl`);
+    const { filePath, isHarnessLocation } = this.resolveReadSessionFilePath(
+      sessionId,
+      'active',
+    );
+    if (isHarnessLocation) {
+      return harnessSvc.getTitleInfo(filePath).info.title;
+    }
     const fromTranscript = this.readSessionTitleFromFile(filePath);
     if (fromTranscript) return fromTranscript;
     const sidecar = this.readSessionTitleSidecarForSession(sessionId, 'active');
@@ -7046,7 +7084,19 @@ export class SessionService {
 
   async getSessionDisplayName(sessionId: string): Promise<string | undefined> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
-    const filePath = path.join(this.getChatsDir(), `${sessionId}.jsonl`);
+    const { filePath, isHarnessLocation } = this.resolveReadSessionFilePath(
+      sessionId,
+      'active',
+    );
+    if (isHarnessLocation) {
+      return (
+        await harnessWrite.readHarnessDisplayName(
+          this.harnessHost(),
+          filePath,
+          sessionId,
+        )
+      ).name;
+    }
     let outcome:
       | { status: 'name'; name: string }
       | { status: 'no-name' }
@@ -7079,7 +7129,17 @@ export class SessionService {
     reference?: { signal: AbortSignal },
   ): Promise<SessionListItem[]> {
     const normalizedTitle = title.toLowerCase().trim();
-    const matches: SessionListItem[] = [];
+    const seenHarnessLowerIds = new Set<string>();
+    const harnessResult = await harnessSvc.findHarnessSessionsByTitle(
+      this.harnessHost(),
+      this.getHarnessDirForArchiveState('active'),
+      normalizedTitle,
+      SESSION_FILE_PATTERN,
+      MAX_FILES_TO_PROCESS,
+      seenHarnessLowerIds,
+      reference?.signal,
+    );
+    const matches: SessionListItem[] = [...harnessResult.matches];
     const chatsDir = this.getChatsDir();
 
     // Scan all session files directly rather than paging through
@@ -7098,6 +7158,10 @@ export class SessionService {
     const files: Array<{ name: string; mtime: number }> = [];
     for (const name of fileNames) {
       if (!SESSION_FILE_PATTERN.test(name)) continue;
+      if (
+        seenHarnessLowerIds.has(name.slice(0, -'.jsonl'.length).toLowerCase())
+      )
+        continue;
       const filePath = path.join(chatsDir, name);
       try {
         const stats = fs.statSync(filePath);
@@ -7176,6 +7240,14 @@ export class SessionService {
       });
     }
 
+    if (harnessResult.matches.length > 0 && matches.length > 1) {
+      matches.sort(
+        (a, b) =>
+          b.mtime - a.mtime ||
+          path.basename(a.filePath).localeCompare(path.basename(b.filePath)),
+      );
+    }
+
     return matches;
   }
 
@@ -7210,60 +7282,18 @@ export class SessionService {
     normalizedPrefix: string,
     archiveState: SessionArchiveState,
   ): Promise<string[]> {
-    const titles: string[] = [];
-    const chatsDir = this.getChatsDirForState(archiveState);
-
-    let fileNames: string[];
-    try {
-      fileNames = fs.readdirSync(chatsDir);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return titles;
-      }
-      throw error;
-    }
-
-    let filesProcessed = 0;
-    for (const name of fileNames) {
-      if (!SESSION_FILE_PATTERN.test(name)) continue;
-      if (filesProcessed >= MAX_FILES_TO_PROCESS) break;
-      filesProcessed++;
-
-      const filePath = path.join(chatsDir, name);
-      const titleInfo = this.readSessionTitleInfoWithSidecar(
-        name.slice(0, -'.jsonl'.length),
-        filePath,
-        archiveState,
-      );
-      if (
-        titleInfo.title &&
-        !titleInfo.title.toLowerCase().trim().startsWith(normalizedPrefix)
-      ) {
-        continue;
-      }
-
-      try {
-        const outcome = await this.readSessionDisplayNameOutcome(
-          filePath,
-          titleInfo,
-        );
-        // A sidecar-only name still has to belong to this project; the
-        // transcript's own refusal is the membership signal.
-        if (outcome.status === 'not-member') continue;
-        const displayName =
-          titleInfo.title ??
-          (outcome.status === 'name' ? outcome.name : undefined);
-        if (!displayName) continue;
-        if (!displayName.toLowerCase().trim().startsWith(normalizedPrefix)) {
-          continue;
-        }
-        titles.push(displayName);
-      } catch {
-        continue;
-      }
-    }
-
-    return titles;
+    return harnessWrite.findTitlesByPrefixInStateWithHarness({
+      host: this.harnessHost(),
+      chatsDir: this.getChatsDirForState(archiveState),
+      harnessDir: this.getHarnessDirForArchiveState(archiveState),
+      normalizedPrefix,
+      pattern: SESSION_FILE_PATTERN,
+      maxFiles: MAX_FILES_TO_PROCESS,
+      readLegacyTitle: (sessionId, filePath) =>
+        this.readSessionTitleInfoWithSidecar(sessionId, filePath, archiveState),
+      readLegacyDisplayNameOutcome: (filePath, titleInfo) =>
+        this.readSessionDisplayNameOutcome(filePath, titleInfo),
+    });
   }
 
   /**
@@ -7298,8 +7328,18 @@ export class SessionService {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
       return false;
     }
-    const chatsDir = this.getChatsDir();
-    const filePath = path.join(chatsDir, `${sessionId}.jsonl`);
+    const { filePath, isHarnessLocation } = this.resolveReadSessionFilePath(
+      sessionId,
+      'active',
+    );
+    if (isHarnessLocation) {
+      return harnessWrite.checkHarnessSessionExists(
+        this.harnessHost(),
+        filePath,
+        sessionId,
+        options.signal,
+      );
+    }
 
     try {
       const records = options.signal

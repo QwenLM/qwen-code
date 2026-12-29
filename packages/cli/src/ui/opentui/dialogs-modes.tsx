@@ -36,6 +36,7 @@ import {
 } from '../commands/output-style-utils.js';
 import {
   formatEffortChangeMessage,
+  formatEffortPolicyLockedMessage,
   getEffortDisplay,
 } from '../commands/effort-utils.js';
 import { buildEffortPicker } from '../components/EffortDialog.js';
@@ -655,10 +656,20 @@ export function OpenTuiEffortDialog(props: {
     maxItemsToShow: tierWindow.maxItemsToShow,
     onSelect: (effort) => {
       try {
-        applyModelReasoningEffort(config, settings, effort);
+        const { policyLocked, applied } = applyModelReasoningEffort(
+          config,
+          settings,
+          effort,
+        );
         // Read back after the apply: the message names what the provider
         // actually clamped the tier to, not what the row asked for.
-        if (config) notify?.(formatEffortChangeMessage(config, effort));
+        if (config) {
+          notify?.(
+            policyLocked
+              ? formatEffortPolicyLockedMessage(effort, applied)
+              : formatEffortChangeMessage(config, effort),
+          );
+        }
       } catch (error) {
         notify?.(getErrorMessage(error), 'error');
       }

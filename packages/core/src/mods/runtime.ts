@@ -42,6 +42,7 @@ import type {
 import {
   MOD_END_TIMEOUT_MS,
   MOD_MAX_BYTES,
+  MOD_MAX_SOURCE_BYTES,
   type ModCommand,
   type ModCommandPresentation,
   type ModHostReads,
@@ -60,6 +61,9 @@ import {
   type ModOptions,
   type ModPlugin,
 } from './types.js';
+
+const MAX_MOD_PLUGINS = 32;
+const MAX_LOAD_BYTES = MAX_MOD_PLUGINS * MOD_MAX_SOURCE_BYTES + 8192;
 
 type ModToolResolver = (
   name: string,
@@ -163,6 +167,8 @@ export class ModRuntime {
   private pending?: (reply: ModReply) => void;
   private commands: Array<ModCommand & { plugin: string }> = [];
   private tools = false;
+  /** Why each Mod that did not load was left out, by plugin id. */
+  failed: ReadonlyMap<string, string> = new Map();
   private turns: { start: boolean; complete: string[] } = {
     start: false,
     complete: [],
@@ -297,12 +303,16 @@ export class ModRuntime {
     signal: AbortSignal,
     options: ModOptions = {},
   ): Promise<ModRuntime> {
-    return ModRuntime.createGroup(
+    const runtime = await ModRuntime.createGroup(
       [{ id: 'mod', name: 'mod', source, options }],
       cwd,
       log,
       signal,
     );
+    const reason = runtime.failed.get('mod');
+    if (reason === undefined) return runtime;
+    await runtime.dispose();
+    throw new Error(`Mod mod: ${reason}`);
   }
 
   static async createGroup(
@@ -333,7 +343,7 @@ export class ModRuntime {
     isDebugLogEnabled?: () => boolean,
   ): Promise<ModRuntime> {
     if (
-      plugins.length > 32 ||
+      plugins.length > MAX_MOD_PLUGINS ||
       new Set(plugins.map((p) => p.id)).size !== plugins.length
     )
       throw new Error('Invalid Mod plugin group.');
@@ -405,6 +415,7 @@ export class ModRuntime {
         )
       )
         throw new Error('Invalid Mod declarations.');
+      runtime.failed = new Map(result['failed'] as Array<[string, string]>);
       const commands = result['commands'];
       if (
         !Array.isArray(commands) ||
@@ -1054,25 +1065,48 @@ export class ModRuntime {
       facts: this.facts(),
       debugLogEnabled: this.isDebugLogEnabled(),
     };
-    const json = JSON.stringify(message);
+    // The worker gets the source strings through postMessage. Count their UTF-8
+    // bytes separately so JSON escaping does not consume their budget.
     if (
-      Buffer.byteLength(json) >
-      (request.type === 'load' ? 32 : 1) * MOD_MAX_BYTES + 8192
+      request.type === 'load' &&
+      request.plugins.reduce(
+        (bytes, plugin) => bytes + Buffer.byteLength(plugin.source.source),
+        0,
+      ) > MAX_LOAD_BYTES
     )
+      throw new Error('Mod request is too large.');
+    const json = JSON.stringify(
+      request.type === 'load'
+        ? {
+            ...message,
+            plugins: request.plugins.map((plugin) => ({
+              ...plugin,
+              source: { ...plugin.source, source: '' },
+            })),
+          }
+        : message,
+    );
+    const maxBytes =
+      request.type === 'load' ? MAX_LOAD_BYTES : MOD_MAX_BYTES + 8192;
+    if (Buffer.byteLength(json) > maxBytes)
       throw new Error('Mod request is too large.');
     assertModDepth(json, 'Mod request');
     let timer: ReturnType<typeof setTimeout> | undefined;
     let cancelTimer: ReturnType<typeof setTimeout> | undefined;
     let aborted = false;
     const budget = new ModBudget(timeoutMs + 250);
-    const stop = () => {
-      this.fail(
-        new Error(
-          aborted ? 'Mod dispatch cancelled.' : 'Mod dispatch timed out.',
-        ),
-      );
-      void this.worker.terminate();
-    };
+    // A busy host can reach this timer before it reads an answer the worker
+    // already sent, so let the event loop deliver that answer first.
+    const stop = () =>
+      setImmediate(() => {
+        if (this.root !== root) return;
+        this.fail(
+          new Error(
+            aborted ? 'Mod dispatch cancelled.' : 'Mod dispatch timed out.',
+          ),
+        );
+        void this.worker.terminate();
+      });
     const root: NonNullable<ModRuntime['root']> = {
       id: ++this.sequence,
       revision: 0,

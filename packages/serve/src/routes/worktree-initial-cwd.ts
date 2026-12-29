@@ -11,6 +11,11 @@ import type {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import type { DaemonLogger } from '../daemon-logger.js';
+import {
+  acpMethodNotFoundPayload,
+  errorMessage,
+  isAcpMethodNotFoundError,
+} from '../server/acp-method-not-found.js';
 import { realpathAsync } from '../workspace-route-runtime.js';
 
 const WORKTREE_INITIAL_CWD_REJECTION_KINDS = new Set([
@@ -397,7 +402,7 @@ export async function finalizeWorktreeEntryAfterSpawn<
   } catch (cdErr) {
     daemonLog?.warn('worktree cd failed, rolling back', {
       sessionId: session.sessionId,
-      error: cdErr instanceof Error ? cdErr.message : String(cdErr),
+      error: errorMessage(cdErr),
     });
     const removedSession = await deleteOrphanSession().catch(() => false);
     if (removedSession) {
@@ -414,6 +419,10 @@ export async function finalizeWorktreeEntryAfterSpawn<
         'preserving worktree after relocation failure because session cleanup was inconclusive',
         { ...worktreeMeta, sessionId: session.sessionId },
       );
+    }
+    if (isAcpMethodNotFoundError(cdErr)) {
+      res.status(501).json(acpMethodNotFoundPayload(cdErr));
+      return undefined;
     }
     res.status(500).json({
       error: 'Failed to relocate session into worktree',

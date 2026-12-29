@@ -2,6 +2,8 @@ package com.alibaba.qwen.code.managedagent.github;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AuthorizeLifecycleRequest;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor.ListOptions;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionPr;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -24,6 +26,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -46,6 +49,11 @@ public class ManagedGitHubPrService {
     private final ManagedSessionStore internalSessions;
     private final ManagedAgentSettings settings;
     private final ObjectMapper json;
+    private final boolean listCache;
+
+    public boolean listCacheAvailable() {
+        return listCache && executor != null && executor.supportsListCache();
+    }
 
     public ManagedGitHubPrService(
             ManagedAgentService sessions,
@@ -55,7 +63,8 @@ public class ManagedGitHubPrService {
             WorkspaceGitHubExecutor executor,
             ManagedSessionStore internalSessions,
             ManagedAgentSettings settings,
-            ObjectMapper json) {
+            ObjectMapper json, boolean listCache) {
+        this.listCache = listCache;
         this.sessions = sessions;
         this.workspaces = workspaces;
         this.prStore = prStore;
@@ -339,6 +348,70 @@ public class ManagedGitHubPrService {
         return new SessionPrsResponse(sessionId, updated);
     }
 
+    public Map<String, Object> listWorkspacePrs(String tenant, String actor, Map<String, Object> input) {
+        boolean negotiated = input.containsKey("cacheMode") || input.containsKey("refresh") || input.containsKey("ifEntryId");
+        if (!negotiated) {
+            LegacyList legacy;
+            try {
+                legacy = json.convertValue(input, LegacyList.class);
+            } catch (IllegalArgumentException invalid) {
+                throw invalidList();
+            }
+            return listWorkspacePrs(tenant, actor, legacy.workspaceId(), legacy.cwdRelative(), legacy.state(),
+                    legacy.author(), legacy.search(), legacy.limit());
+        }
+        Object mode = input.get("cacheMode");
+        boolean automatic = "revalidate".equals(mode);
+        boolean manual = Boolean.TRUE.equals(input.get("refresh"));
+        Object limitInput = input.get("limit");
+        Object cwdInput = input.get("cwdRelative");
+        Object stateInput = input.get("state");
+        Object authorInput = input.get("author");
+        Object searchInput = input.get("search");
+        Integer limit = limitInput == null ? 30 : limitInput instanceof Integer n ? n : -1;
+        String cwd = cwdInput == null ? "." : cwdInput instanceof String s ? s : null;
+        String state = stateInput == null ? "open" : stateInput instanceof String s ? s : null;
+        String author = authorInput instanceof String s ? s : null;
+        String search = searchInput instanceof String s ? s : null;
+        boolean authorInvalid = authorInput != null && (author == null || !author.matches("@me|[A-Za-z0-9][A-Za-z0-9-]{0,38}"));
+        boolean searchInvalid = searchInput != null && (search == null || search.length() > 256 || search.isBlank()
+                || search.stripLeading().startsWith("-") || search.chars().anyMatch(c -> c <= 31 || c == 127));
+        if (!listCache || executor == null || !(input.get("workspaceId") instanceof String workspace)
+                || workspace.length() > 128 || workspace.isBlank()
+                || (!automatic && !"prefer".equals(mode)) || (automatic && manual)
+                || !(input.getOrDefault("refresh", false) instanceof Boolean)
+                || automatic && !input.containsKey("ifEntryId")
+                || input.containsKey("ifEntryId") && (!(automatic || manual)
+                || !(input.get("ifEntryId") instanceof String id) || id.isBlank()
+                // ifEntryId caps code points at 128; the 256 UTF-16 unit check is an O(1)
+                // short-circuit before the O(n) scan, while workspace/search/cwd bound
+                // UTF-16 lengths to match the Worker validators.
+                || id.length() > 256 || id.codePointCount(0, id.length()) > 128)
+                || limit < 1 || limit > 100 || cwd == null || cwd.length() > 1024 || cwd.isBlank() || state == null
+                || !state.matches("open|closed|merged|all") || authorInvalid || searchInvalid
+                || !Set.of("workspaceId", "cwdRelative", "state", "author", "search", "limit", "cacheMode",
+                        "refresh", "ifEntryId").containsAll(input.keySet())) {
+            throw invalidList();
+        }
+        var selection = new WorkspaceSelection(workspace, cwd);
+        try {
+            requireReadableWorkspace(tenant, actor, workspace);
+        } catch (RuntimeException denied) {
+            executor.revokeLists(tenant, actor, workspace);
+            throw denied;
+        }
+        boolean defaults = "open".equals(state) && limit == 30 && author == null && search == null;
+        return executor.list(tenant, actor, selection, new ListOptions(automatic, manual, (String) input.get("ifEntryId")),
+                defaults, limit, () -> credentialStore.workspaceToken(tenant, workspace),
+                () -> listWorkspacePrs(tenant, actor, workspace, selection.cwdRelative(), state, author, search, limit));
+    }
+
+    private record LegacyList(String workspaceId, String cwdRelative, String state, String author, String search, Integer limit) { }
+
+    private static ManagedAgentException invalidList() {
+        return new ManagedAgentException(400, "invalid_request", "Invalid GitHub list request.");
+    }
+
     public Map<String, Object> listWorkspacePrs(String tenantId, String actorId,
             String workspaceId, String cwdRelative, String state, String author, String search, Integer limit) {
         requireReadableWorkspace(tenantId, actorId, workspaceId);
@@ -398,6 +471,9 @@ public class ManagedGitHubPrService {
         CredentialStatus updated = clear
                 ? credentialStore.clearWorkspaceCredential(tenantId, workspaceId, localEnabled)
                 : credentialStore.setWorkspaceCredential(tenantId, workspaceId, token, host, localEnabled);
+        if (listCache && executor != null) {
+            executor.revokeLists(tenantId, null, workspaceId);
+        }
         return CredentialStatusResponse.from(workspaceId, updated);
     }
 
@@ -466,7 +542,7 @@ public class ManagedGitHubPrService {
         return session;
     }
 
-    private void requireReadableWorkspace(String tenantId, String actorId, String workspaceId) {
+    public void requireReadableWorkspace(String tenantId, String actorId, String workspaceId) {
         if (isBlank(workspaceId) || !workspaces.canRead(tenantId, actorId, workspaceId)) {
             throw new ManagedAgentException(404, "workspace_not_found", "The Workspace was not found.");
         }

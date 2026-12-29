@@ -13,6 +13,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStor
 import com.alibaba.qwen.code.managedagent.persistence.ManagedExtensionCommandVerifier;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
@@ -116,6 +117,7 @@ public class RuntimeBrokerConfiguration {
             ObjectProvider<ExternalRuntimeClient> externalRuntime,
             ObjectProvider<WorkspacePhysicalTransport> externalRuntimeTransport,
             ManagedExtensionPackageService extensions,
+            ObjectProvider<ManagedSessionSkills> sessionSkills,
             ManagedExtensionCommandVerifier extensionCommands,
             ObjectProvider<ManagedTracer> tracer,
             ObjectProvider<ActionParkingMetrics> actionParkingMetrics,
@@ -125,7 +127,7 @@ public class RuntimeBrokerConfiguration {
                 workspaceExecutionStore, publications.getIfAvailable(),
                 publicationData.getIfAvailable(), jdbc, manager, ssh, externalRuntime.getIfAvailable(),
                 externalRuntimeTransport.getIfAvailable());
-        broker.configureExtensions(extensions);
+        broker.configureExtensions(extensions, sessionSkills.getIfAvailable());
         broker.service().configureExtensionCommandVerifier(extensionCommands);
         broker.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
         broker.configureActionParkingMetrics(

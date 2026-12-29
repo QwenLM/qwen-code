@@ -175,7 +175,9 @@ public interface SessionLifecycleStore {
     public default void recordContextCompacted(String tenantId, String sessionId,
             long compactionRevision, Map<String, Object> contextCompression) {}
 
-    public default void retryContextCompressionPreparation(OperationRecord operation, String owner, long retryAt) {}
+    public default boolean retryContextCompressionPreparation(OperationRecord operation, String owner, long retryAt) {
+        return false;
+    }
 
     public default void awaitContextCompression(OperationRecord operation, String owner,
             boolean acceptanceKnown, String failureCode, long retryAt) {}

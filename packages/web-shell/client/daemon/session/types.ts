@@ -124,6 +124,26 @@ export type DaemonWorkflowModeStatus =
   | 'ready'
   | 'unsupported';
 
+export type DaemonPendingTimelineChange =
+  | {
+      readonly kind: 'model';
+      readonly sessionId: string;
+      readonly token: number;
+      readonly startedAt?: number;
+      readonly previousModelId?: string;
+      readonly previousModelLabel?: string;
+      readonly modelId: string;
+      readonly modelLabel?: string;
+    }
+  | {
+      readonly kind: 'reasoning_effort';
+      readonly sessionId: string;
+      readonly token: number;
+      readonly startedAt?: number;
+      readonly previous?: string;
+      readonly next: string;
+    };
+
 export interface DaemonConnectionState {
   status: DaemonConnectionStatus;
   followupScope?: string;
@@ -164,6 +184,7 @@ export interface DaemonConnectionState {
   models?: DaemonModelInfo[];
   currentModel?: string;
   reasoning?: DaemonReasoningControls;
+  pendingTimelineChange?: DaemonPendingTimelineChange;
   workflowMode?: DaemonWorkflowMode;
   workflowModeStatus?: DaemonWorkflowModeStatus;
   workflowModePending?: boolean;
@@ -175,6 +196,8 @@ export interface DaemonConnectionState {
   tokenUsage?: DaemonTokenUsage;
   /** Authoritative Goal v2 state for the current session. */
   goalState?: GoalSnapshotV2;
+  /** True when `goalState` came from persisted disk state on a `-32601` engine. */
+  goalReadOnly?: boolean;
   backgroundTurn?: DaemonBackgroundTurn;
   /** Live model-retry backoff state; `null` records an SSE clear that supersedes a snapshot. */
   retryStatus?: DaemonConnectionRetryStatus;
@@ -714,7 +737,7 @@ export interface DaemonSessionActions {
       workspaceCwd: string;
       sessionId?: string;
     }) => void | Promise<void>,
-    options?: { reloadProviders?: boolean },
+    options?: { reloadProviders?: boolean; observeConfig?: boolean },
   ): Promise<void>;
 
   setWorkflowMode(requested: boolean): Promise<void>;
@@ -819,6 +842,7 @@ export interface DaemonSessionActions {
     sessionContext?: DaemonProductSessionContext;
     modelServiceId?: string;
     startupConfig?: CreateSessionRequest['startupConfig'];
+    persistReasoningPreference?: boolean;
     approvalMode?: DaemonApprovalMode;
     planMode?: boolean;
     sourceType?: string;
@@ -1088,6 +1112,7 @@ export interface DaemonWorkspaceEventSignals {
   toolsVersion: number;
   settingsVersion: number;
   voiceSettingsVersion?: number;
+  modelPreferencesVersion?: number;
   skillsVersion: number;
   lastSkillMutation?: DaemonSkillToggleMutation;
   skillMutationsByCwd?: Record<string, DaemonSkillToggleMutation[]>;

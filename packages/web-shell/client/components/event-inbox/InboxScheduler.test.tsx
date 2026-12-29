@@ -165,6 +165,49 @@ function deferred<T>() {
 }
 
 describe('InboxScheduler', () => {
+  it('loads direct model settings without rendering the case list or fetching cases', async () => {
+    const { client, getInboxAgentSettings, listInboxCases } = makeClient([]);
+    const pending = deferred<Sdk.DaemonInboxAgentSettingsView>();
+    getInboxAgentSettings.mockReturnValueOnce(pending.promise);
+    const onOpen = vi.fn();
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler client={client} open start="settings" onOpen={onOpen} />
+      </I18nProvider>,
+    );
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith(true));
+    expect(screen.queryByTestId('event-inbox-scheduler-list')).toBeNull();
+    expect(listInboxCases).not.toHaveBeenCalled();
+    await act(async () => pending.resolve(view));
+    expect(
+      await screen.findByTestId('inbox-scheduler-settings-panel'),
+    ).toBeTruthy();
+    expect(screen.queryByTestId('event-inbox-scheduler-list')).toBeNull();
+    expect(listInboxCases).not.toHaveBeenCalled();
+  });
+
+  it('keeps a direct settings request failure out of the case list', async () => {
+    const { client, getInboxAgentSettings, listInboxCases } = makeClient([]);
+    getInboxAgentSettings.mockRejectedValueOnce(new Error('offline'));
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open
+          start="settings"
+          onOpen={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    expect(
+      await screen.findByText(
+        'Request failed. Refresh to check the current state.',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByTestId('event-inbox-scheduler-list')).toBeNull();
+    expect(listInboxCases).not.toHaveBeenCalled();
+  });
+
   it('does not show another bucket page after the decision snapshot becomes unavailable', async () => {
     const awaiting = makeCase({ id: 'awaiting', title: 'Awaiting case' });
     const deferredCase = makeCase({
@@ -585,6 +628,62 @@ describe('InboxScheduler', () => {
     expect(button('Pause').disabled).toBe(true);
     fireEvent.click(button('Needs my decision'));
     expect(button('Pause').disabled).toBe(false);
+  });
+
+  it('pauses with unavailable models and saved pools intact', async () => {
+    const unavailableModels = {
+      mode: 'automatic' as const,
+      executionModelServiceId: 'removed-session',
+    };
+    const pools = [
+      {
+        id: 'pool',
+        name: 'Pool',
+        purpose: 'maintenance',
+        costTier: 'flash' as const,
+        members: [
+          {
+            modelServiceId: 'model1',
+            reasoningEffort: 'high' as const,
+            enabled: true,
+          },
+        ],
+      },
+    ];
+    const assist = {
+      ...view,
+      settings: {
+        ...settings,
+        mode: 'assist' as const,
+        modelServiceId: 'model1',
+        modelPools: pools,
+      },
+      unavailableModels,
+    };
+    const { client, getInboxAgentSettings, updateInboxAgentSettings } =
+      makeClient([], {});
+    getInboxAgentSettings.mockResolvedValue(assist);
+    updateInboxAgentSettings.mockResolvedValue({ ...assist, revision: 2 });
+    renderScheduler(client);
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    expect(button('Pause').disabled).toBe(false);
+    fireEvent.click(button('Pause'));
+    await waitFor(() =>
+      expect(updateInboxAgentSettings).toHaveBeenCalledTimes(1),
+    );
+    expect(updateInboxAgentSettings).toHaveBeenCalledWith(
+      {
+        revision: 1,
+        settings: {
+          ...settings,
+          mode: 'off',
+          modelServiceId: 'model1',
+          modelPools: pools,
+          executionModelServiceId: 'removed-session',
+        },
+      },
+      expect.any(AbortSignal),
+    );
   });
 
   it('keeps the open case detail after saving settings', async () => {

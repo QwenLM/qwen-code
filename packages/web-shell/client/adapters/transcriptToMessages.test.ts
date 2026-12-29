@@ -4450,38 +4450,42 @@ describe('transcriptBlocksToDaemonMessages', () => {
     });
   });
 
-  it('treats compound allow permission resolutions as approved', () => {
-    const messages = transcriptBlocksToDaemonMessages([
-      {
-        id: 'perm-1',
-        kind: 'permission',
-        requestId: 'req-1',
-        sessionId: 'sess-1',
-        title: 'Fetch page',
-        options: [{ optionId: 'allow_once', label: 'Allow', raw: {} }],
-        toolCall: {
-          toolCallId: 'webfetch-1',
-          kind: 'fetch',
-          rawInput: {
-            url: 'https://example.com',
-            prompt: 'read',
+  it.each(['allow_once', 'allow_session_workspace', 'allow_session_directory'])(
+    'keeps a tool in progress after selecting %s',
+    (optionId) => {
+      const messages = transcriptBlocksToDaemonMessages([
+        {
+          id: 'perm-1',
+          kind: 'permission',
+          requestId: 'req-1',
+          sessionId: 'sess-1',
+          title: 'Fetch page',
+          options: [{ optionId, label: 'Allow', raw: {} }],
+          toolCall: {
+            toolCallId: 'webfetch-1',
+            kind: 'fetch',
+            rawInput: {
+              url: 'https://example.com',
+              prompt: 'read',
+            },
           },
+          preview: { kind: 'generic' as const },
+          resolved: `selected:${optionId}`,
+          clientReceivedAt: 1,
+          createdAt: 1,
+          updatedAt: 2,
         },
-        preview: { kind: 'generic' as const },
-        resolved: 'selected:allow_once',
-        clientReceivedAt: 1,
-        createdAt: 1,
-        updatedAt: 2,
-      },
-    ]);
+      ]);
 
-    const tool =
-      messages[0].role === 'tool_group' ? messages[0].tools[0] : undefined;
-    expect(tool).toMatchObject({
-      callId: 'webfetch-1',
-      status: 'in_progress',
-    });
-  });
+      const tool =
+        messages[0].role === 'tool_group' ? messages[0].tools[0] : undefined;
+      expect(tool).toMatchObject({
+        callId: 'webfetch-1',
+        status: 'in_progress',
+      });
+      expect(tool?.endTime).toBeUndefined();
+    },
+  );
 
   it('treats switch-to-default permission resolutions as approved', () => {
     const messages = transcriptBlocksToDaemonMessages([
