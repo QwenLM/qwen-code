@@ -421,7 +421,16 @@ test('creates and deletes a typed Channel configuration @smoke', async ({
   await expect(
     page.getByRole('heading', { name: 'Configure DingTalk' }),
   ).toHaveCount(0);
-  await expect(page.getByText('release-bot', { exact: true })).toBeVisible();
+  const check = page.getByRole('status').filter({ hasText: 'release-bot' });
+  await expect(check).toContainText('Saved');
+  const closeCheck = check.getByRole('button', { name: 'Close' });
+  await expect(closeCheck).toBeFocused();
+  await expect(closeCheck).toBeInViewport();
+  await expect(
+    page
+      .getByRole('region', { name: 'Configured channels' })
+      .getByText('release-bot', { exact: true }),
+  ).toBeVisible();
   await expect
     .poll(() =>
       daemon.requests.filter(
