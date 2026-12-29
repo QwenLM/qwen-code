@@ -401,6 +401,26 @@ describe('ModRuntime with the real QuickJS worker', () => {
     expect(await runtime.runCommand('hello', '', signal())).toBe('still works');
   });
 
+  it('names the skipped hooks whose event it does not know', async () => {
+    const runtime = await create(`export function register(on) {
+      on('tool.calls', () => ({ deny: 'never' }));
+      on('ui.key', ($, e, next) => next(e));
+      on('ui.scroll', ($, e, next) => next(e));
+      on('session.start', async ($, e, next) => {
+        await $.command.register({name:'hello',description:'Hello'});
+        return next(e);
+      });
+      on('command.run', {command:'hello'}, () => ({text:'still works'}));
+    }`);
+    expect(logs).toEqual([
+      {
+        to: 'transcript',
+        text: 'Hooks for unsupported events will not run: tool.calls (unknown name), ui.key (unknown name), ui.scroll',
+      },
+    ]);
+    expect(await runtime.runCommand('hello', '', signal())).toBe('still works');
+  });
+
   it('leaves out a plugin with skipped hooks when it opts in', async () => {
     const runtime = await ModRuntime.createGroup(
       [
@@ -414,6 +434,7 @@ describe('ModRuntime with the real QuickJS worker', () => {
             entry: '/fixture/mod.js',
             source: `export function register(on) {
                 on('turn.step', ($, e, next) => next(e));
+                on('ui.key', ($, e, next) => next(e));
                 on('prompt.submit', ($, e, next) => next(e));
                 on('session.start', ($, e, next) => next(e));
               }`,
@@ -427,7 +448,10 @@ describe('ModRuntime with the real QuickJS worker', () => {
     runtimes.push(runtime);
     expect(runtime.failed).toEqual(
       new Map([
-        ['strict', 'Error: Mod events not supported: prompt.submit, turn.step'],
+        [
+          'strict',
+          'Error: Mod events not supported: prompt.submit, turn.step, ui.key (unknown name)',
+        ],
       ]),
     );
     expect(logs).toEqual([]);
