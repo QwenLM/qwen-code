@@ -778,6 +778,52 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     );
   });
 
+  it('shows activity when a legacy report omits remainingMs', () => {
+    const fleet: NonNullable<WorkerGatewayNode['fleet']> = {
+      enabled: true,
+      report: {
+        resources: {
+          cpuCount: 1,
+          memoryBytes: 1024,
+          freeDiskBytes: 0,
+          slots: 1,
+          slotUsage: { busy: 1, idle: 0, failed: 0, unknown: 0, draining: 0 },
+          busyRunners: [
+            {
+              slot: 1,
+              runnerId: 987,
+              validMs: 12_000,
+              job: {
+                id: 78,
+                runId: 42,
+                name: 'Linux legacy',
+                branch: 'fix/one',
+                elapsedMs: 60_000,
+                validMs: 20_000,
+              },
+            },
+          ],
+          budget: { remaining: 10, windowMs: 60_000, reset: true },
+        },
+        runner: {
+          repo: 'team/code',
+          poolId: 'ci',
+          labels: ['x'],
+          state: 'running',
+        },
+      },
+    };
+    const { container } = render(
+      <I18nProvider language="en">
+        <FleetActivity fleet={fleet} deadline={Date.now() + 30_000} />
+      </I18nProvider>,
+    );
+    expect(container.textContent).toContain('Slot 1 · Runner #987 busy');
+    expect(container.textContent).toContain('Linux legacy');
+    expect(container.textContent).toContain('GitHub logs');
+    expect(container.textContent).toContain('Estimated remaining: 10');
+  });
+
   it('rejects oversized fleet slots and busy-runner lists at the client boundary', async () => {
     const runner = {
       repo: 'org/repo',
