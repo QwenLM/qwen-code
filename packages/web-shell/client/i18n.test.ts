@@ -1630,6 +1630,9 @@ describe('web-shell zh-TW locale', () => {
     expect(tw('sidebar.removeWorkspaceMemoryTasks', { count: 2 })).toBe(
       '記憶任務：2',
     );
+    expect(
+      tw('channels.editor.field.genericWebhook.bearerToken.description'),
+    ).toBe('可選，於 Authorization 標頭中傳送。接收服務不需要認證時可留空。');
   });
 
   it('covers every Simplified Chinese catalog key in Traditional Chinese', () => {

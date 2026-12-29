@@ -8369,7 +8369,7 @@ ${v?.facts ?? ''}`,
     '允許此端點使用本機或私網地址，包括 HTTP。localhost 指 Qwen Code daemon 所在的主機或容器。公網端點仍需使用 HTTPS。',
   'channels.editor.field.genericWebhook.bearerToken': 'Bearer 令牌',
   'channels.editor.field.genericWebhook.bearerToken.description':
-    '可選，透過 Authorization 請求頭髮送。接收服務不需要認證時可留空。',
+    '可選，於 Authorization 標頭中傳送。接收服務不需要認證時可留空。',
   'channels.editor.field.genericWebhook.networkDescription':
     '此端點的網路訪問設定。',
   'channels.editor.field.genericWebhook.webhookUrl': 'Webhook 地址',

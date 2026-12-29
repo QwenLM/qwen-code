@@ -602,7 +602,7 @@ export const COMPUTE_NODES_MESSAGES_ZH_TW: ComputeNodesMessages = {
   statusOnline: '線上',
   statusDraining: '排空中',
   statusOffline: '離線',
-  statusRevoked: '已吊銷',
+  statusRevoked: '已撤銷',
   capacitySessions: (active, max) => `${active ?? 0}/${max} 會話`,
   capacityTurns: (active, max) => `${active ?? 0}/${max} 輪次`,
   capacityWeight: (weight) => `權重 ${weight}`,
@@ -666,7 +666,7 @@ export const COMPUTE_NODES_MESSAGES_ZH_TW: ComputeNodesMessages = {
   pairingTabDeviceCode: '裝置碼配對',
   pairingTabEnrollmentToken: '註冊令牌',
   pairingDeviceCodeHint:
-    '請在遠端裝置執行 qwen worker connect --server <閘道地址>（使用遠端裝置可訪問的閘道地址）發起配對，然後在下方填入並批准終端顯示的配對碼。裝置憑據由 CLI 完成認領並儲存。',
+    '請在遠端裝置執行 qwen worker connect --server <閘道地址>（使用遠端裝置可訪問的閘道地址）發起配對，然後在下方填入並批准終端顯示的配對碼。裝置憑證由 CLI 完成認領並儲存。',
   pairingApproveSectionTitle: '批准或拒絕裝置配對碼',
   pairingUserCodeLabel: '裝置配對碼',
   pairingUserCodePlaceholder: 'ABCD-EFGH',
@@ -742,7 +742,7 @@ export const COMPUTE_NODES_MESSAGES_ZH_TW: ComputeNodesMessages = {
         return '請輸入該 Worker 上的絕對目錄路徑。';
       case 'path_unreadable':
       case 'directory_unreadable':
-        return 'Worker 無法讀取該路徑，請檢查許可權。';
+        return 'Worker 無法讀取該路徑，請檢查權限。';
       case 'no_allowed_roots_configured':
         return '該 Worker 未配置允許的根目錄。';
       case 'path_unsupported':
@@ -787,8 +787,8 @@ export const COMPUTE_NODES_MESSAGES_ZH_TW: ComputeNodesMessages = {
   errPairingRateLimited: '配對請求過於頻繁，請稍後重試。',
   errWorkerOffline: '目標 Worker 裝置當前離線。',
   errLocalPolicyDenied: '遠端裝置本機安全策略拒絕訪問該目錄。',
-  errManagementUnauthorized: '訪問 Worker 閘道管理介面需要有效的管理憑據。',
-  errActorRequired: '缺少租戶或操作者身份請求頭。',
+  errManagementUnauthorized: '訪問 Worker 閘道管理介面需要有效的管理憑證。',
+  errActorRequired: '缺少租戶或操作者身份標頭。',
   errNetwork: '無法連線到 Worker 閘道。',
 };
 

@@ -13,6 +13,7 @@ import {
   formatWorkerGatewayError,
   getComputeNodesMessages,
 } from './compute-nodes-messages';
+import { getWorkerWorkspaceMessages } from './worker-workspace-messages';
 import {
   WorkerGatewayClientError,
   buildLoopbackReverseTunnelCommand,
@@ -444,11 +445,15 @@ describe('worker-gateway-client', () => {
     );
     expect(getComputeNodesMessages('zh-CN').title).toBe('远端计算节点');
     expect(getComputeNodesMessages('zh-TW').title).toBe('遠端計算節點');
+    expect(COMPUTE_NODES_MESSAGES_ZH_TW.statusRevoked).toBe('已撤銷');
+    expect(COMPUTE_NODES_MESSAGES_ZH_TW.statusRevoked).toBe(
+      getWorkerWorkspaceMessages('zh-TW').statusRevoked,
+    );
     expect(getComputeNodesMessages('en').title).toBe(
       COMPUTE_NODES_MESSAGES_EN.title,
     );
     const samples: Record<string, unknown[]> = {
-      summaryCounts: [1, 2, 0],
+      summaryCounts: [1, 2, 1],
       capacitySessions: [1, 2],
       capacityTurns: [1, 2],
       capacityWeight: [1],
@@ -477,6 +482,24 @@ describe('worker-gateway-client', () => {
             ? value.join('')
             : String(value);
       expect(`${key}: ${text}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+    }
+    for (const reason of [
+      'outside_allowed_roots',
+      'not_found',
+      'path_not_found',
+      'not_a_directory',
+      'invalid_path',
+      'path_unreadable',
+      'directory_unreadable',
+      'no_allowed_roots_configured',
+      'path_unsupported',
+      'local_policy_denied',
+      'path_too_long',
+      'path_exceeds_1024_characters',
+    ]) {
+      expect(
+        `${reason}: ${COMPUTE_NODES_MESSAGES_ZH_TW.workspaceProbeBlocked(reason)}`,
+      ).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
     }
     expect(formatCapacityBytes(16 * 1024 * 1024 * 1024)).toBe('16.0 GiB');
     expect(formatCapacityBytes(512 * 1024 * 1024)).toBe('512 MiB');
