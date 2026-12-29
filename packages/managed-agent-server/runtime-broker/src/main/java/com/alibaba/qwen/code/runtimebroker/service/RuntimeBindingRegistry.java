@@ -27,6 +27,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.mapFailure;
@@ -361,6 +362,26 @@ final class RuntimeBindingRegistry {
                 releaseOperationQuietly(claimed.getBindingId(), claimed.getOperationGeneration());
             }
         }
+    }
+
+    <T> CompletionStage<T> dispatchControl(RuntimeBindingRecord binding,
+            Supplier<CompletionStage<T>> dispatch) {
+        Runnable release = bindingRepository.beginControlDispatch(binding);
+        CompletionStage<T> stage;
+        try {
+            stage = dispatch.get();
+            if (stage == null) {
+                throw new IllegalStateException("operation returned no CompletionStage");
+            }
+        } catch (RuntimeException | Error failure) {
+            release.run();
+            return CompletableFuture.failedFuture(failure);
+        }
+        // A failed exchange (including timeout or cancellation) cannot prove the Worker stopped.
+        return stage.thenApply(result -> {
+            release.run();
+            return result;
+        });
     }
 
     void requireUsableLease(SessionContext context) {
