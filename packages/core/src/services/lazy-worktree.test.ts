@@ -14,6 +14,7 @@ import { HookEventName, HookType } from '../hooks/types.js';
 import { loadServerHierarchicalMemory } from '../memory/memoryDiscovery.js';
 import { FileDiscoveryService } from './fileDiscoveryService.js';
 import { GitWorktreeService, worktreeHasWork } from './gitWorktreeService.js';
+import { lazyWorktreePendingPath } from '../utils/lazy-worktree-paths.js';
 import {
   hasDeferredLazyPath,
   initializeLazyCheckout,
@@ -680,6 +681,16 @@ exec "${real}" "$@"\n`,
     expect(await fs.readFile(path.join(root, 'src/a'), 'utf8')).toBe(
       'main changed',
     );
+  });
+  it('aborts while waiting for a live lazy lock', async () => {
+    const cwd = await create();
+    const lockDir = `${lazyWorktreePendingPath(cwd)!}.lock`;
+    await fs.mkdir(lockDir);
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 20);
+    await expect(
+      materializeLazyWorktree(cwd, controller.signal),
+    ).rejects.toMatchObject({ name: 'AbortError' });
   });
   it('refuses a collision without replacing the user file', async () => {
     const cwd = await create();

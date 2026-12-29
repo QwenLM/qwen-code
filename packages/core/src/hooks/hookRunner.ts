@@ -924,7 +924,14 @@ export class HookRunner {
           const { materializeLazyWorktree } = await import(
             '../services/lazy-worktree.js'
           );
-          await materializeLazyWorktree(input.cwd);
+          try {
+            await materializeLazyWorktree(input.cwd, signal);
+          } catch (error) {
+            if (signal?.aborted) {
+              return this.cancelledResult(hookConfig, eventName);
+            }
+            throw error;
+          }
           if (signal?.aborted) {
             return this.cancelledResult(hookConfig, eventName);
           }

@@ -10,6 +10,7 @@ import { once } from 'node:events';
 import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import lockfile from 'proper-lockfile';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
@@ -403,6 +404,7 @@ interface LazyWorktreeLock {
 
 async function acquireLazyWorktreeLock(
   pending: string,
+  signal?: AbortSignal,
 ): Promise<LazyWorktreeLock> {
   let compromised: Error | undefined;
   let released = false;
@@ -423,7 +425,7 @@ async function acquireLazyWorktreeLock(
         });
       } catch (error) {
         if (!isNodeError(error) || error.code !== 'ELOCKED') throw error;
-        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+        await delay(retryDelayMs, undefined, { signal });
         retryDelayMs = Math.min(retryDelayMs * 2, 1_000);
       }
     }
@@ -844,11 +846,14 @@ export async function matchesLazyIndex(cwd: string, listing: string) {
   return !(await exists(`${pending}.lock`));
 }
 
-export async function materializeLazyWorktree(cwd: string) {
+export async function materializeLazyWorktree(
+  cwd: string,
+  signal?: AbortSignal,
+) {
   const root = findLazyWorktreeRoot(cwd);
   const pending = root ? pendingPath(root) : undefined;
   if (!root || !pending || !(await exists(pending))) return;
-  const lock = await acquireLazyWorktreeLock(pending);
+  const lock = await acquireLazyWorktreeLock(pending, signal);
   try {
     lock.assertHealthy();
     if (!(await exists(pending))) return;

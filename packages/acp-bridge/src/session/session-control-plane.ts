@@ -20,7 +20,7 @@ import {
   shouldUpgradePendingInitialTitle,
   type PendingInitialTitle,
 } from './session-initial-title.js';
-import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
+import { materializeShellCwd } from './session-shell-materialization.js';
 import {
   clearLiveSessionPromptTime,
   prefetchRestorePromptTime,
@@ -17622,8 +17622,7 @@ export function createSessionControlPlane(
         if (byId.get(sessionId) !== entry)
           throw new SessionNotFoundError(sessionId);
         const cwd = entry.effectiveCwd;
-        await materializeLazyWorktree(cwd);
-        if (signal?.aborted) {
+        if (!(await materializeShellCwd(cwd, signal)) || signal?.aborted) {
           return { exitCode: null, output: '', aborted: true, timedOut: false };
         }
         assertSessionAdmitsSideRequest(entry);
