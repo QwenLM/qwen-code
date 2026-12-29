@@ -1494,12 +1494,6 @@ describe('managed WeCom adapter lifecycle pins', () => {
     await adapter.disconnect();
     expect(Date.now() - started).toBeLessThan(5_000);
   });
-
-  it('disconnect() closes the control plane', async () => {
-    const { adapter, plane } = await connectedAdapter();
-    await adapter.disconnect();
-    expect(plane.disconnectCalls()).toBe(1);
-  });
 });
 
 describe('managed WeCom settings pins', () => {

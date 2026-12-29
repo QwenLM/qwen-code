@@ -15,11 +15,9 @@
  * stay with the Batch 6 entry wiring that owns the real terminal.
  */
 
-import {
-  createDebugLogger,
-  writeRuntimeStatus,
-  type Config,
-} from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { writeRuntimeStatus } from '@qwen-code/qwen-code-core/utils/runtimeStatus.js';
 import { DualOutputBridge } from '../../dualOutput/DualOutputBridge.js';
 import { RemoteInputWatcher } from '../../remoteInput/RemoteInputWatcher.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';

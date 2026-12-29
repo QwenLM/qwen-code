@@ -45,6 +45,36 @@ export const TRAJECTORY_FILTER_MESSAGES_EN: Record<string, FilterMessage> = {
     `Some recorded text is excluded from search (${v?.count ?? 0} ${recordNoun(v?.count)}).`,
   'trajectory.filter.hidden': 'This record does not match the current filters.',
 };
+export const TRAJECTORY_FILTER_MESSAGES_JA: Record<string, FilterMessage> = {
+  'trajectory.filter.search': '読み込み済みのレコードを検索…',
+  'trajectory.filter.type': 'レコードの種類',
+  'trajectory.filter.type.all': 'すべての種類',
+  'trajectory.filter.type.request': 'リクエスト',
+  'trajectory.filter.type.tool': 'ツール',
+  'trajectory.filter.type.user': 'ユーザー入力',
+  'trajectory.filter.type.message': 'メッセージ',
+  'trajectory.filter.type.other': 'その他',
+  'trajectory.filter.status': '実行ステータス',
+  'trajectory.filter.status.all': 'すべてのステータス',
+  'trajectory.filter.status.success': '成功',
+  'trajectory.filter.status.error': '失敗',
+  'trajectory.filter.status.cancelled': 'キャンセル済み',
+  'trajectory.filter.status.running': '進行中',
+  'trajectory.filter.status.unknown': '不明',
+  'trajectory.filter.count': (v) => `${v?.count ?? 0} 件一致`,
+  'trajectory.filter.position': (v) => `${v?.position ?? 0} / ${v?.count ?? 0}`,
+  'trajectory.filter.button': 'フィルター',
+  'trajectory.filter.active': (v) => `${v?.count ?? 0} アクティブ`,
+  'trajectory.filter.clearSearch': '検索をクリア',
+  'trajectory.filter.previous': '前へ',
+  'trajectory.filter.next': '次へ',
+  'trajectory.filter.clear': 'フィルターをクリア',
+  'trajectory.filter.empty': '現在の検索範囲に一致するものはありません。',
+  'trajectory.filter.truncated': (v) =>
+    `一部の記録されたテキストは検索対象から除外されています (${v?.count ?? 0} 件)。`,
+  'trajectory.filter.hidden':
+    'このレコードは現在のフィルター条件に一致しません。',
+};
 
 export const TRAJECTORY_FILTER_MESSAGES_ZH: Record<string, FilterMessage> = {
   'trajectory.filter.search': '搜索已加载记录…',
@@ -106,4 +136,35 @@ export const TRAJECTORY_FILTER_MESSAGES_RU: Record<string, FilterMessage> = {
   'trajectory.filter.truncated': (v) =>
     `Часть записанного текста исключена из поиска (${v?.count ?? 0} ${ruPlural(v?.count, 'запись', 'записи', 'записей')}).`,
   'trajectory.filter.hidden': 'Эта запись не соответствует текущим фильтрам.',
+};
+
+export const TRAJECTORY_FILTER_MESSAGES_AR: Record<string, FilterMessage> = {
+  'trajectory.filter.search': 'البحث في السجلات المحمّلة…',
+  'trajectory.filter.type': 'نوع السجل',
+  'trajectory.filter.type.all': 'كل الأنواع',
+  'trajectory.filter.type.request': 'الطلبات',
+  'trajectory.filter.type.tool': 'الأدوات',
+  'trajectory.filter.type.user': 'إدخال المستخدم',
+  'trajectory.filter.type.message': 'الرسائل',
+  'trajectory.filter.type.other': 'أخرى',
+  'trajectory.filter.status': 'حالة التنفيذ',
+  'trajectory.filter.status.all': 'كل الحالات',
+  'trajectory.filter.status.success': 'نجح',
+  'trajectory.filter.status.error': 'فشل',
+  'trajectory.filter.status.cancelled': 'ملغى',
+  'trajectory.filter.status.running': 'قيد التنفيذ',
+  'trajectory.filter.status.unknown': 'غير معروف',
+  'trajectory.filter.count': (v) => `${v?.count ?? 0} تطابق`,
+  'trajectory.filter.position': (v) =>
+    `${v?.position ?? 0} من ${v?.count ?? 0}`,
+  'trajectory.filter.button': 'تصفية',
+  'trajectory.filter.active': (v) => `${v?.count ?? 0} نشط`,
+  'trajectory.filter.clearSearch': 'مسح البحث',
+  'trajectory.filter.previous': 'السابق',
+  'trajectory.filter.next': 'التالي',
+  'trajectory.filter.clear': 'مسح الفلاتر',
+  'trajectory.filter.empty': 'لا توجد تطابقات في نطاق البحث الحالي.',
+  'trajectory.filter.truncated': (v) =>
+    `بعض النصوص المسجلة مستبعدة من البحث (${v?.count ?? 0} سجل).`,
+  'trajectory.filter.hidden': 'لا يطابق هذا السجل الفلاتر الحالية.',
 };

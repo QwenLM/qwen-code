@@ -43,7 +43,7 @@ async function handleFatalStartupError(
       sessionLogger,
       writeToStderr,
     },
-    { gracefulExit },
+    { exitAfterConfirmedCliCrash, gracefulExit },
   ] = await Promise.all([
     import('@qwen-code/core'),
     import('../utils/cleanup.js'),
@@ -103,7 +103,14 @@ async function handleFatalStartupError(
     error_name: error instanceof Error ? error.name : undefined,
     error_stack: error instanceof Error ? error.stack : undefined,
   });
-  return gracefulExit(1, { exitReason: 'error' });
+  return exitAfterConfirmedCliCrash({
+    fallbackCrashType: 'uncaught_exception',
+    error,
+    errorOrigin: 'cli',
+    errorLocation: 'workerRuntime.main.catch',
+    exitCode: 1,
+    exitReason: 'error',
+  });
 }
 
 async function run(

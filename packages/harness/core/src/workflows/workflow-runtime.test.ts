@@ -826,6 +826,10 @@ return await agent({
     );
     expect(result.failures[0]).toContain('agent[1] structured-worker failed');
     expect(result.agentCount).toBe(1);
+    expect(result.errorTelemetry).toMatchObject({
+      errorCode: 'structured_output_invalid',
+      errorOrigin: 'workflow_agent',
+    });
   });
 
   it('retries failed agents before succeeding', async () => {
@@ -1235,6 +1239,7 @@ return await agent({
           await new Promise((resolve) => setTimeout(resolve, 1));
           onQueryEvent?.({
             type: 'assistant_block',
+            uuid: 'streaming-tool-block',
             index: 0,
             message: {
               messageId: 'streaming-message',
@@ -1337,6 +1342,7 @@ return await agent({
           for (const id of ['tool-a', 'tool-b']) {
             onQueryEvent?.({
               type: 'assistant_block',
+              uuid: `parallel-block-${id}`,
               index: 0,
               message: {
                 messageId: `parallel-message-${id}`,
@@ -1591,6 +1597,7 @@ return await agent({ prompt: 'second' });
 
     expect(result.error).toContain('Workflow agent limit exceeded (1)');
     expect(result.agentCount).toBe(1);
+    expect(result.errorTelemetry?.errorCode).toBe('agent_limit_exceeded');
   });
 
   it('does not start new agents after budget is exhausted', async () => {
@@ -1606,6 +1613,7 @@ return await agent({ prompt: 'over budget' });
 
     expect(result.error).toContain('Workflow budget exceeded');
     expect(result.agentCount).toBe(0);
+    expect(result.errorTelemetry?.errorCode).toBe('budget_exceeded');
     expect(invokeAgent).not.toHaveBeenCalled();
   });
 
@@ -1793,7 +1801,7 @@ return await agent({ name: 'skip-worker', prompt: 'skip', skip: true });
     );
   });
 
-  it('returns aggregate workflow usage from latest agent progress stats', async () => {
+  it('returns aggregate workflow usage from latest agent progress metrics', async () => {
     const result = await runWorkflowScript({
       config,
       scriptBody: `
@@ -1941,5 +1949,6 @@ return await agent({ name: 'child-worker', prompt: 'fail in child' });
     expect(result.error).toContain(
       'workflow() nesting is limited to one child level',
     );
+    expect(result.errorTelemetry?.errorCode).toBe('nested_workflow_invalid');
   });
 });

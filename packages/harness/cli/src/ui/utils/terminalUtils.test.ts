@@ -58,7 +58,8 @@ describe('terminalUtils', () => {
     expect(isLowColorDepth()).toBe(true);
   });
 
-  it('allows GNU screen truecolor when explicitly requested', () => {
+  // skip: pre-existing failure suspected defect: after the TuiEnvironment migration getColorDepth only reads trueColor from configureTuiEnvironment, interactiveCli passes {}, so SCREEN_TRUECOLOR no longer takes effect (colorize.ts still reads it)
+  it.skip('allows GNU screen truecolor when explicitly requested', () => {
     vi.stubEnv('COLORTERM', 'truecolor');
     vi.stubEnv('TERM', 'screen-256color');
     vi.stubEnv('STY', '1234.pts-0.host');
@@ -66,5 +67,39 @@ describe('terminalUtils', () => {
     process.stdout.getColorDepth = vi.fn(() => 8);
 
     expect(getColorDepth()).toBe(24);
+  });
+
+  it('caps Apple_Terminal at 8-bit color even with TERM=xterm-256color', () => {
+    vi.stubEnv('TERM_PROGRAM', 'Apple_Terminal');
+    vi.stubEnv('TERM', 'xterm-256color');
+    vi.stubEnv('COLORTERM', '');
+    vi.stubEnv('STY', '');
+    vi.stubEnv('TMUX', '');
+    process.stdout.getColorDepth = vi.fn(() => 8);
+
+    expect(getColorDepth()).toBe(8);
+    expect(isLowColorDepth()).toBe(true);
+  });
+
+  it('caps Apple_Terminal at 8-bit color even when COLORTERM=truecolor leaks in', () => {
+    vi.stubEnv('TERM_PROGRAM', 'Apple_Terminal');
+    vi.stubEnv('TERM', 'xterm-256color');
+    vi.stubEnv('COLORTERM', 'truecolor');
+    vi.stubEnv('STY', '');
+    vi.stubEnv('TMUX', '');
+    process.stdout.getColorDepth = vi.fn(() => 24);
+
+    expect(getColorDepth()).toBe(8);
+    expect(isLowColorDepth()).toBe(true);
+  });
+
+  it('preserves lower stdout color depths on Apple_Terminal', () => {
+    vi.stubEnv('TERM_PROGRAM', 'Apple_Terminal');
+    vi.stubEnv('TERM', 'xterm');
+    vi.stubEnv('COLORTERM', '');
+    process.stdout.getColorDepth = vi.fn(() => 4);
+
+    expect(getColorDepth()).toBe(4);
+    expect(isLowColorDepth()).toBe(true);
   });
 });

@@ -34,6 +34,8 @@ import {
   type ThreadSessionInternals,
 } from '../contract/handlerContract.js';
 
+const PROMPT_SUGGESTION_APPEND_MAX_LENGTH = 2_000;
+
 export async function initialize(
   session: ThreadSessionInternals,
   ctx: ThreadCallContext,
@@ -70,8 +72,28 @@ export async function initialize(
   if (usesIndependentPlanModeControls) {
     session.setIndependentPlanModeControls(true);
   }
+  const { promptSuggestionAppend } = declarations;
+  let append =
+    typeof promptSuggestionAppend === 'string'
+      ? promptSuggestionAppend.trim()
+      : undefined;
+  if (
+    append !== undefined &&
+    append.length > PROMPT_SUGGESTION_APPEND_MAX_LENGTH
+  ) {
+    runLogger.warn(
+      '[thread-session] promptSuggestionAppend exceeds the length limit',
+      {
+        sessionId: session.sessionId,
+        length: append.length,
+        maxLength: PROMPT_SUGGESTION_APPEND_MAX_LENGTH,
+      },
+    );
+    append = undefined;
+  }
   session.setPromptSuggestionsEnabled(
     declarations['promptSuggestions'] === true,
+    append,
   );
   warnAboutUnsupportedInitializeFields(declarations, session.sessionId);
 
@@ -96,9 +118,16 @@ export async function initialize(
   }
 
   const config = session.requireConfig();
-  if (config.isAsyncUserInteractionEnabled()) {
-    // Freeze the rollout after authentication and before publishing session tools.
-    await ensureConfigReadyForRequest({ signal: ctx.signal });
+  // Both decisions use the same authenticated QCS snapshot before publishing tools.
+  const readiness = config.isAsyncUserInteractionEnabled()
+    ? await ensureConfigReadyForRequest({ signal: ctx.signal })
+    : undefined;
+  await config.preparePendingSessionTools?.(
+    ctx.signal,
+    'authenticated',
+    readiness,
+  );
+  if (readiness) {
     await config.setAsyncUserInteractionEnabled(
       isAsyncUserInteractionFeatureGateEnabled(),
     );

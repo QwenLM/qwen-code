@@ -52,7 +52,7 @@ export function ensureCompactModelSelected(
     try {
       input.onCompactModelSelected?.(selected, result.source);
     } catch {
-      // A selection observer must not affect model selection or execution.
+      // A telemetry observer must not affect model selection or execution.
     }
     return selected;
   })());

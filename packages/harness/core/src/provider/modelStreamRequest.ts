@@ -32,6 +32,8 @@ export interface ModelImageBlock {
         readonly type: 'base64';
         readonly mediaType: string;
         readonly data: string;
+        /** Internal path relative to the current session's image directory. */
+        readonly sourcePath?: string;
       }
     | {
         readonly type: 'url';
@@ -68,6 +70,8 @@ export type ModelStreamToolResultContent =
  */
 export interface ModelStreamToolCall {
   readonly id: string;
+  /** 上游调用关联键可与消息项 id 不同，历史回放需原样保留。 */
+  readonly callId?: string;
   readonly name: string;
   readonly arguments: string;
   /** Opaque provider data (Gemini thought signature) replayed with the call. */

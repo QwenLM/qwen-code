@@ -23,6 +23,34 @@ import { wrapSpawn } from './ShellCommand.js';
 import { killProcessGroup } from './process-utils.js';
 import { execFileNoThrow } from './execFileNoThrow.js';
 
+it.skipIf(process.platform !== 'linux')('confirms exit while a stopped parent retains a zombie process group', async () => {
+  // Freeze the reaper before terminating its child, independent of the host's PID 1.
+  const parent = spawn(process.execPath, ['-e', `
+    const { spawn } = require('node:child_process');
+    const child = spawn('sleep', ['30'], { detached: true, stdio: 'ignore' });
+    process.stdout.write(String(child.pid), () => process.kill(process.pid, 'SIGSTOP'));
+  `], { stdio: ['ignore', 'pipe', 'ignore'] });
+  const exited = once(parent, 'exit');
+  let pid: number | undefined;
+  try {
+    const [line] = await once(parent.stdout!, 'data');
+    pid = Number(String(line).trim());
+    expect(pid).toBeGreaterThan(1);
+    const state = (id: number) => readFileSync(`/proc/${id}/status`, 'utf8').match(/^State:\s+(\w)/m)?.[1];
+    const deadline = Date.now() + 3000;
+    while (state(parent.pid!) !== 'T' && Date.now() < deadline) await delay(10);
+    expect(state(parent.pid!)).toBe('T');
+    await killProcessGroup({ pid, escalate: true });
+    expect(state(pid)).toBe('Z');
+  } finally {
+    if (pid && pid > 1) {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* already reaped */ }
+    }
+    parent.kill('SIGCONT');
+    await exited;
+  }
+}, 10_000);
+
 // Real process fan-out deliberately widens Darwin's child-before-parent group
 // signal delivery window. No signal traps or replacement sleep/touch binaries.
 it.skipIf(process.platform !== 'darwin').each(['/bin/zsh', '/bin/bash'])(

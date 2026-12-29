@@ -3,10 +3,12 @@ package com.alibaba.qwen.code.managedagent;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.config.ToolPublicationConfiguration;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationStore;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 
@@ -14,7 +16,9 @@ import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class ToolPublicationConfigurationTest {
     @Test
@@ -64,6 +68,24 @@ class ToolPublicationConfigurationTest {
     }
 
     @Test
+    void directStoreConstructorRejectsBaseTimeoutExceedingVerificationMaximum() {
+        var budget = new ToolPublicationDataStore.VerificationBudget(1024, Duration.ofSeconds(9));
+        assertThatThrownBy(() -> new ToolPublicationDataStore(mock(JdbcTemplate.class),
+                mock(PlatformTransactionManager.class), mock(ToolPublicationStore.class),
+                mock(JdbcManagedSessionStore.class), mock(ToolPublicationObjectStore.class),
+                Duration.ofSeconds(10), Duration.ofSeconds(5), budget))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("exceeds its configured budget");
+        var exact = new ToolPublicationDataStore.VerificationBudget(1024, Duration.ofSeconds(10));
+        assertThat(new ToolPublicationDataStore(mock(JdbcTemplate.class),
+                mock(PlatformTransactionManager.class), mock(ToolPublicationStore.class),
+                mock(JdbcManagedSessionStore.class), mock(ToolPublicationObjectStore.class),
+                Duration.ofSeconds(10), Duration.ofSeconds(5), exact)).isNotNull();
+        assertThat(ToolPublicationDataStore.MAX_VERIFICATION_TIMEOUT)
+                .isLessThan(ToolPublicationDataStore.OBSERVATION_TIMEOUT);
+    }
+
+    @Test
     void sharedOssFactoryPreservesEndpointSigningAndRetryPolicy() {
         var properties = new ManagedAgentProperties();
         var settings = properties.getToolPublication();
@@ -95,8 +117,11 @@ class ToolPublicationConfigurationTest {
     }
 
     private ToolPublicationDataStore data(ManagedAgentProperties properties) {
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ManagedTracer> tracer = mock(ObjectProvider.class);
+        when(tracer.getIfAvailable(any())).thenReturn(ManagedTracer.NOOP);
         return new ToolPublicationConfiguration().toolPublicationDataStore(mock(JdbcTemplate.class),
                 mock(PlatformTransactionManager.class), mock(ToolPublicationStore.class),
-                mock(JdbcManagedSessionStore.class), mock(ToolPublicationObjectStore.class), properties);
+                mock(JdbcManagedSessionStore.class), mock(ToolPublicationObjectStore.class), properties, tracer);
     }
 }

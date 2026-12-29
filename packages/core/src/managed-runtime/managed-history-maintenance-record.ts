@@ -36,6 +36,11 @@ export type HistoryMaintenance = {
       readonly schemaVersion: 2;
       readonly modelStatsRef: ManagedSessionDurableRef | null;
     }
+  | {
+      readonly schemaVersion: 3;
+      readonly modelStatsRef: ManagedSessionDurableRef | null;
+      readonly apiErrorDetail: string | null;
+    }
 );
 
 const KEYS = [
@@ -70,7 +75,11 @@ export function parseHistoryMaintenance(value: unknown): HistoryMaintenance {
       ? (value as Record<string, unknown>)['schemaVersion']
       : undefined;
   const keys: readonly string[] =
-    version === 2 ? [...KEYS, 'modelStatsRef'] : KEYS;
+    version === 3
+      ? [...KEYS, 'modelStatsRef', 'apiErrorDetail']
+      : version === 2
+        ? [...KEYS, 'modelStatsRef']
+        : KEYS;
   if (
     !value ||
     typeof value !== 'object' ||
@@ -81,12 +90,12 @@ export function parseHistoryMaintenance(value: unknown): HistoryMaintenance {
     fail(`must have exactly the keys ${KEYS.join(', ')}.`);
   const body = value as Record<string, ManagedSessionJsonValue>;
   if (
-    (version !== 1 && version !== 2) ||
+    (version !== 1 && version !== 2 && version !== 3) ||
     body['kind'] !== 'context_compression'
   )
     fail('must be a supported context_compression.');
   const modelStatsRef =
-    version === 2 && body['modelStatsRef'] !== null
+    (version === 2 || version === 3) && body['modelStatsRef'] !== null
       ? assertManagedSessionDurableRef(body['modelStatsRef'], 'modelStatsRef')
       : null;
   if (
@@ -132,6 +141,10 @@ export function parseHistoryMaintenance(value: unknown): HistoryMaintenance {
     body['failureCode'] === null
       ? null
       : assertManagedSessionStableId(body['failureCode'], 'failureCode');
+  const apiErrorDetail =
+    version === 3 && body['apiErrorDetail'] !== null
+      ? assertManagedSessionStableId(body['apiErrorDetail'], 'apiErrorDetail')
+      : null;
   const attempt = sequence(body['attempt'], 'attempt');
   const expectedCompactionRevision = sequence(
     body['expectedCompactionRevision'],
@@ -162,7 +175,10 @@ export function parseHistoryMaintenance(value: unknown): HistoryMaintenance {
     fail('candidate phase requires its durable candidate.');
   if (
     phase !== 'settled' &&
-    (outcome !== null || failureCode !== null || compactionRevision !== null)
+    (outcome !== null ||
+      failureCode !== null ||
+      compactionRevision !== null ||
+      apiErrorDetail !== null)
   )
     fail('an active operation must not have an outcome.');
   if (phase === 'settled') {
@@ -173,6 +189,8 @@ export function parseHistoryMaintenance(value: unknown): HistoryMaintenance {
       fail('a settled phase requires its terminal outcome.');
     if ((outcome === 'failed') !== (failureCode !== null))
       fail('only a failed outcome carries a failure code.');
+    if (outcome !== 'failed' && apiErrorDetail !== null)
+      fail('only a failed outcome carries an API error detail.');
     if (
       outcome === 'compressed'
         ? candidateRef === null ||
@@ -183,9 +201,11 @@ export function parseHistoryMaintenance(value: unknown): HistoryMaintenance {
       fail('only a compressed outcome carries its new compaction revision.');
   }
   return Object.freeze({
-    ...(version === 2
-      ? { schemaVersion: 2 as const, modelStatsRef }
-      : { schemaVersion: 1 as const }),
+    ...(version === 3
+      ? { schemaVersion: 3 as const, modelStatsRef, apiErrorDetail }
+      : version === 2
+        ? { schemaVersion: 2 as const, modelStatsRef }
+        : { schemaVersion: 1 as const }),
     kind: 'context_compression',
     operationId: assertManagedSessionStableId(
       body['operationId'],

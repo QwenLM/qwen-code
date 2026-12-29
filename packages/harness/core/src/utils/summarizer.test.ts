@@ -59,11 +59,17 @@ describe('summarizeToolOutput', () => {
 
     const result = await summarizeToolOutput(config, longText, abortSignal);
 
-    expect(select).toHaveBeenCalledWith({ purpose: 'summary' });
+    expect(select).toHaveBeenNthCalledWith(1, { purpose: 'summary' });
+    expect(select).toHaveBeenNthCalledWith(2, {
+      purpose: 'summary',
+      overrideSelection: {
+        model,
+        config: { context: { maxOutputTokens: 2000 } },
+      },
+    });
     const request = inference.mock.calls[0][0];
-    expect(request.model).toBe(model);
-    expect(request.maxTokens).toBe(2000);
-    expect(request.messages[0].content).toContain(`"${longText}"`);
+    expect(request.resolution.model).toBe(model);
+    expect(request.prompt.messages[0].content).toContain(`"${longText}"`);
     expect(result).toBe('This is a summary.');
   });
 

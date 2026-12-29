@@ -36,27 +36,24 @@
 - 修复 Hosted 门禁的间歇性失败（#14361），它单独跟踪。
 - 另做一个独立的 Java 编译门禁。#14385 曾按同样的路径提出一个独立 workflow，本门禁
   取代它：编译覆盖搭 fast 层级的 Linux Java 21 leg——它先 install SDK，再对
-  `managed-agent-server` 做 test-compile 并跑测试，该 leg 同时也带 Managed Agent
-  Server 的 checkstyle 步骤。Java SDK 的 checkstyle 步骤钉在 Java 11 leg 上，因此
-  只有 full 层级会跑它。
+  `managed-agent-server` 做 test-compile 并跑测试，也执行 Managed Agent Server
+  和 Java SDK 的 Checkstyle。
 
 ## 设计
 
 ### 分层
 
-| 触发                  | 条件                                                        | 层级 | 检查项                                      |
-| --------------------- | ----------------------------------------------------------- | ---- | ------------------------------------------- |
-| `pull_request` push   | 改到 Managed Agent 路径                                     | fast | flyway 检查、真实 daemon E2E、Linux Java 21 |
-| `pull_request_review` | 当前 head 的首个维护者 approve（PR 仍打开），且改到这些路径 | full | 全部 11 项                                  |
-| `push` 到 main        | 改到这些路径                                                | fast | 同上                                        |
-| `merge_group`         | 改到这些路径                                                | fast | 同上                                        |
-| 夜间、手动、发布      | 不变（直接调用 `sdk-java.yml`）                             | full | 全部 11 项                                  |
+| 触发                       | 条件                              | 层级 | 检查项                     |
+| -------------------------- | --------------------------------- | ---- | -------------------------- |
+| PR push、main、merge group | Java 或共享范围                   | fast | Flyway 检查和 Linux JDK 21 |
+| PR push、main、merge group | 仅 daemon、后台或范围外           | none | 路径判定和必需状态检查     |
+| `pull_request_review`      | 范围内 PR 首次获得维护者批准      | full | 完整 SDK 检查              |
+| 夜间、手动、发布           | 直接或在发布中调用 `sdk-java.yml` | full | 完整 SDK 检查              |
 
-`managed-agent-gate.yml` 选择层级，并通过 `workflow_call` 调用 `sdk-java.yml`，
-传入新增的 `tier` 输入。`tier: fast` 把 `test` 矩阵收窄到 Linux Java 21 一条，并跳过
-`mysql-integration`、`hosted-harness-mysql`、`event-transport-broker` 和
-`event-transport-multi-node`。其他取值（包括不传）都运行全部检查项，因此发布与夜间
-路径不变。
+门禁把选定提交和层级传给 `sdk-java.yml`。full 矩阵在 Linux、macOS 和 Windows 上都使用
+JDK 21。fast 层保留 Linux 检查和 Flyway 检查。两个层级均在 Linux 检查中运行 Java SDK
+Checkstyle，发布制品打包留在 full 层。EventTransport 的 broker 检查使用 workflow
+安装的 JDK 21 启动 RocketMQ。
 
 跳过 `mysql-integration` 也会跳过 Managed Agent Server 的 H2 单元测试，完整的这套
 测试只在该检查项里跑。fast 层中，Java 21 一条改为运行整个模块的单元测试，代替原来的
@@ -184,8 +181,8 @@ issue 交给人工分诊而不是 autofix：一条过期的临时报告只需关
 
 ## 成本
 
-- 改到路径的一次 push：约 55 机器分钟——Java 21 leg 25，加上上文全量模块套件带来的
-  约 16，daemon E2E 13，flyway 不到 1。
+- fast 层原先的 55 机器分钟测量包含已退役的 Java 11 daemon E2E，约占 13 分钟。
+  现在的 JDK 21 层应单独测量任务从开始到结束的耗时，并与排队时间分开。
 - 改到路径且获得维护者 approve 的 head：一次全量，约 330 机器分钟。这个数字量于
   `setup-java` 还在 ECS 池上跑 post-job Maven 缓存保存（每个 job 14 到 37 分钟）的
   时期；#14396 之后自托管 runner 上已抑制该保存，且已合入本分支，所以一次全量应当
@@ -194,8 +191,7 @@ issue 交给人工分诊而不是 autofix：一条过期的临时报告只需关
   ECS 池，`scope` 在那里会删掉 `.git` 再以 `fetch-depth: 2` 重新 checkout，所以一次
   事件的成本是一次冷克隆加几秒钟的实际工作；fork 的运行留在托管 runner 上。
 
-本次不包含的进一步手段：CLI 只构建一次并以 artifact 共享；把 `hosted-harness-mysql`
-（97 分钟墙上时间）拆成并行 job；Java 17 只在夜间跑。
+CLI 只构建一次并共享构建产物，还可以进一步降低 full 层的机器耗时。
 
 ## 风险
 

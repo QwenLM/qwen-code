@@ -26,6 +26,7 @@ import {
 } from './contract-version-utils.js';
 import {
   LOCATIONS,
+  compareMigrationVersions,
   migrationFiles,
   migrationVersion,
 } from './flyway-migration-utils.js';
@@ -136,16 +137,6 @@ async function pomVersion(file, artifactId) {
     ),
     `${artifactId} version`,
   );
-}
-
-function compareMigrationVersions(left, right) {
-  const a = left.split('.').map(Number);
-  const b = right.split('.').map(Number);
-  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
-    const difference = (a[index] ?? 0) - (b[index] ?? 0);
-    if (difference !== 0) return difference;
-  }
-  return 0;
 }
 
 function migrationRange(root) {
@@ -418,7 +409,7 @@ export async function createReferenceDistribution({
     'utf8',
   );
   const brokerClient = await readFile(
-    path.join(root, 'packages/cli/src/serve/managed-runtime-broker-client.ts'),
+    path.join(root, 'packages/serve/src/managed-runtime-broker-client.ts'),
     'utf8',
   );
   const applicationConfiguration = await readFile(
@@ -429,7 +420,7 @@ export async function createReferenceDistribution({
     'utf8',
   );
   const hostedHarnessContract = await readFile(
-    path.join(root, 'packages/cli/src/serve/hosted-harness-contract.ts'),
+    path.join(root, 'packages/serve/src/hosted-harness-contract.ts'),
     'utf8',
   );
   const serverPomText = await readFile(serverPom, 'utf8');
@@ -449,14 +440,14 @@ export async function createReferenceDistribution({
     /^[ \t]*process\.env\[HOSTED_LIFECYCLE_V2_PROFILES_ENV\][ \t]*\?\?[ \t]*\r?\n?[ \t]*'([^'\r\n]*)'[ \t]*$/gm,
     'Hosted lifecycle v2 profile default',
   );
-  // D3: ordinary files closes on v2 too, so the reference distribution advertises
-  // files alongside canonical Shell by default; external-files keeps v1.
+  // External files stay on v1. Confined Shell advertises lifecycle v2 so saved
+  // confined Sessions can be recovered even when new admission is disabled.
   if (
     lifecycleV2ProfilesDefault !==
-    'hosted-workspace-files/1,hosted-workspace-shell/1'
+    'hosted-workspace-files/1,hosted-workspace-shell/1,hosted-workspace-confined-shell/1'
   ) {
     throw new Error(
-      'Hosted lifecycle v2 profiles must default to canonical files and Shell.',
+      'Hosted lifecycle v2 profiles must default to canonical files, Shell, and confined Shell.',
     );
   }
 
@@ -483,6 +474,8 @@ export async function createReferenceDistribution({
   const systemdFiles = [
     'qwen-hosted-harness.service',
     'qwen-managed-agent-server.service',
+    'qwen-managed-upgrade.socket',
+    'qwen-managed-upgrade.service',
     'harness.env.example',
     'server.env.example',
     'README.md',
@@ -501,6 +494,8 @@ export async function createReferenceDistribution({
     'qwen-managed-agent-bootstrap.mjs',
     'qwen-managed-agent-upgrade',
     'qwen-managed-agent-upgrade.mjs',
+    'managed-web-upgrade.mjs',
+    'managed-upgrade-runner.mjs',
   ]) {
     await copy(
       root,
@@ -626,6 +621,8 @@ export async function createReferenceDistribution({
     `${rootName}/bin/qwen-managed-agent-bootstrap.mjs`,
     `${rootName}/bin/qwen-managed-agent-upgrade`,
     `${rootName}/bin/qwen-managed-agent-upgrade.mjs`,
+    `${rootName}/bin/managed-web-upgrade.mjs`,
+    `${rootName}/bin/managed-upgrade-runner.mjs`,
     `${rootName}/config/application.example.yml`,
     ...systemdFiles.map((file) => `${rootName}/systemd/${file}`),
   ]) {

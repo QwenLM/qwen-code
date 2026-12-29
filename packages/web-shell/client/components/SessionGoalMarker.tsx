@@ -7,7 +7,8 @@
 import type { DaemonSessionGoalInfo } from '@qwen-code/sdk/daemon';
 import { Target } from 'lucide-react';
 import { useI18n } from '../i18n';
-import { goalStatusTone, hasVisibleGoal } from './GoalStatusStrip';
+import { goalStatusTone } from './GoalStatusStrip';
+import { hasVisibleGoal } from '../utils/goalGate';
 import styles from './SessionGoalMarker.module.css';
 
 interface SessionGoalMarkerProps {

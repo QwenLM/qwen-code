@@ -39,6 +39,7 @@ export type BackgroundNotificationKind =
   | 'shell'
   | 'monitor'
   | 'workflow'
+  | 'video'
   | 'cron'
   /** A message from another session, accepted by this one's inbound gate. */
   | 'peer';
@@ -72,7 +73,7 @@ export interface NotificationAdmissionOptions<T> {
   /**
    * Items the rule may never evict, by queue index. Defaults to "nothing is
    * protected". The index lets a caller consult state that lives outside the
-   * queued item itself (the ACP session's todo-stop-guard work chain, say).
+   * queued item itself.
    */
   isProtected?: (item: T, index: number) => boolean;
 }
@@ -136,13 +137,15 @@ function droppedNoun(
         ? 'shell result'
         : kind === 'workflow'
           ? 'workflow result'
-          : kind === 'cron'
-            ? 'scheduled prompt'
-            : kind === 'peer'
-              ? 'cross-session message'
-              : interim
-                ? 'monitor pulse'
-                : 'monitor result';
+          : kind === 'video'
+            ? 'video result'
+            : kind === 'cron'
+              ? 'scheduled prompt'
+              : kind === 'peer'
+                ? 'cross-session message'
+                : interim
+                  ? 'monitor pulse'
+                  : 'monitor result';
   return count === 1 ? singular : `${singular}s`;
 }
 
@@ -152,6 +155,7 @@ const GROUP_ORDER = {
   workflow: [false],
   shell: [false],
   monitor: [false, true],
+  video: [false],
   cron: [false],
   peer: [false],
 } as const satisfies Record<BackgroundNotificationKind, readonly boolean[]>;

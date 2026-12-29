@@ -19,13 +19,13 @@
 
 import type { ToolCheckContext } from '../../../permissions/manager/decision/index.js';
 import { PermissionModes } from '../../../permissions/manager/decision/index.js';
-import { checkShellPermission } from '../../shell-permissions/shellPermissions.js';
+import { checkShellPermissionAsync } from '../../shell-permissions/shellPermissions.js';
 import type { ToolPermissionReason } from '../checker-reasons.js';
 import {
   type HostToolChecker,
   type ToolPermissionResult,
 } from '../rule-precedence.js';
-import { SHELL_TOOL_NAME } from '../../tool-names.js';
+import { MONITOR_TOOL_NAME, SHELL_TOOL_NAME } from '../../tool-names.js';
 import type { ShellReadOnlyContext } from '../../shell-permissions/gitReadOnlySafety.js';
 import { initializeShellParsers } from '../../../utils/shell-utils.js';
 import {
@@ -47,6 +47,30 @@ export function createShellToolChecker(
       input: Record<string, unknown>,
       context: ToolCheckContext<ToolPermissionReason>,
     ): Promise<ToolPermissionResult> {
+      const socket = input['ws'];
+      if (
+        toolName === MONITOR_TOOL_NAME &&
+        socket &&
+        typeof socket === 'object' &&
+        'url' in socket
+      ) {
+        const protocols =
+          'protocols' in socket && Array.isArray(socket.protocols)
+            ? socket.protocols.join(', ')
+            : '';
+        return {
+          kind: 'ask',
+          reason: {
+            message: `Open a WebSocket to ${String(socket.url)}${protocols ? ` (subprotocols: ${protocols})` : ''}?`,
+            attribution: {
+              type: 'other',
+              reason: 'Monitor WebSocket connection',
+            },
+            decisionPoint: 'monitor.websocket.ask',
+          },
+          extra: { fillableByAllow: true },
+        };
+      }
       const ctx = {
         ...context,
         internalPaths:
@@ -81,7 +105,7 @@ export function createShellToolChecker(
       const executionCwd = readOnlyContext?.cwd ?? permissionCwd;
 
       const autoReview = ctx.mode === PermissionModes.Auto && !!ctx.resolveAsk;
-      const result = checkShellPermission(
+      const result = await checkShellPermissionAsync(
         { ...input, command, executionCwd, permissionCwd },
         ctx,
         toolName,

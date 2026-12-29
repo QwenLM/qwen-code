@@ -429,7 +429,7 @@ describe('executeConversationRewind', () => {
         writer,
         adapter,
         onOutcome: () => {
-          throw new Error('outcome failed');
+          throw new Error('telemetry failed');
         },
       }),
     ).resolves.toBeDefined();

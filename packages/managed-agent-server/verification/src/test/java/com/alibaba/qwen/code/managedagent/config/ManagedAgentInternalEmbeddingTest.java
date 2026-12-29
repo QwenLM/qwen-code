@@ -93,6 +93,28 @@ class ManagedAgentInternalEmbeddingTest {
         });
     }
 
+    @Test
+    void mountsTheInternalPrRecordRouteWithControllerValidation() {
+        runner().withPropertyValues("qwen.managed-agent.session-store.binding-key=" + "k".repeat(32)).run(context -> {
+            assertThat(context).hasNotFailed();
+            var mvc = MockMvcBuilders.webAppContextSetup(context)
+                    .addFilters(context.getBean(TenantContextFilter.class)).build();
+            String token = context.getBean(WriterCredentialPolicy.class).issue("tenant", "workspace", "session");
+            String endpoint = "/internal/managed-session-store/v1/sessions/session/prs:record";
+            String body = "{\"workspaceId\":\"workspace\",\"writerId\":\"writer\","
+                    + "\"writerGeneration\":1,\"prs\":[]}";
+            mvc.perform(post(endpoint).header("X-Qwen-Tenant-Id", "tenant")
+                            .header("X-Qwen-Managed-Writer-Token", "forged")
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().is4xxClientError());
+            mvc.perform(post(endpoint).header("X-Qwen-Tenant-Id", "tenant")
+                            .header("X-Qwen-Managed-Writer-Token", token)
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"writerGeneration\":1,\"prs\":[]}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.code").value("invalid_request"));
+        });
+    }
+
     record HostResponse(String hostValue) { }
 
     @Configuration(proxyBeanMethods = false)

@@ -73,7 +73,7 @@ export function getAutoMemoryFeatureGateConfig(): Readonly<AutoMemoryGateConfig>
 
 /**
  * Returns the raw QCS rollout state without applying the environment override.
- * Used to distinguish gray rollout from a manual opt-in.
+ * Used by telemetry to distinguish gray rollout from a manual opt-in.
  */
 export function isAutoMemoryFeatureGateEnabled(): boolean {
   const config = getAutoMemoryFeatureGateConfig();

@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonUpdateStatus } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 import { cleanupReact, flushReact, mountReact } from '../../test/reactHarness';
-import { UpdateControl } from './UpdateControl';
+import {
+  MANAGED_LOCAL_RESTART_UNREACHABLE_CAP_MS,
+  UpdateControl,
+} from './UpdateControl';
 
 const available: DaemonUpdateStatus = {
   state: 'available',
@@ -533,5 +536,292 @@ describe('UpdateControl', () => {
     await act(async () => vi.advanceTimersByTimeAsync(120_000));
     expect(client.prepareDaemonUpdate).not.toHaveBeenCalled();
     expect(client.daemonUpdateStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('notifies once per new daemon version observed during idle polling, but not during an active restart', async () => {
+    const onDaemonVersionChanged = vi.fn();
+    client.daemonUpdateStatus.mockResolvedValue({
+      state: 'up-to-date',
+      currentVersion: '0.24.4',
+      canInstall: false,
+    });
+    mountReact(
+      <I18nProvider language="en">
+        <UpdateControl
+          client={client}
+          collapsed={false}
+          currentVersion="0.24.4"
+          onError={onError}
+          onRestarted={onRestarted}
+          onDaemonVersionChanged={onDaemonVersionChanged}
+        />
+      </I18nProvider>,
+    );
+    await flushReact();
+    expect(onDaemonVersionChanged).not.toHaveBeenCalled();
+
+    client.daemonUpdateStatus.mockResolvedValue({
+      state: 'up-to-date',
+      currentVersion: '0.24.6',
+      canInstall: false,
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(onDaemonVersionChanged).toHaveBeenCalledExactlyOnceWith('0.24.6');
+
+    // Subsequent polls reporting the same upgraded version do not re-fire.
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(onDaemonVersionChanged).toHaveBeenCalledTimes(1);
+
+    // A later upgrade to a still newer version fires again.
+    client.daemonUpdateStatus.mockResolvedValue({
+      state: 'up-to-date',
+      currentVersion: '0.24.7',
+      canInstall: false,
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(onDaemonVersionChanged).toHaveBeenCalledTimes(2);
+    expect(onDaemonVersionChanged).toHaveBeenLastCalledWith('0.24.7');
+  });
+
+  it('does not invoke onDaemonVersionChanged while this tab is actively restarting the daemon', async () => {
+    const onDaemonVersionChanged = vi.fn();
+    client.daemonUpdateStatus.mockResolvedValue(ready);
+    const container = mountReact(
+      <I18nProvider language="en">
+        <UpdateControl
+          client={client}
+          collapsed={false}
+          currentVersion="0.24.4"
+          onError={onError}
+          onRestarted={onRestarted}
+          onDaemonVersionChanged={onDaemonVersionChanged}
+        />
+      </I18nProvider>,
+    );
+    await flushReact();
+    client.daemonUpdateStatus.mockResolvedValue(restarting);
+    await act(async () =>
+      getByRole(container, 'button', { name: 'Update' }).click(),
+    );
+    client.daemonUpdateStatus.mockResolvedValue({
+      state: 'up-to-date',
+      currentVersion: '0.24.6',
+      canInstall: false,
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(onRestarted).toHaveBeenCalledTimes(1);
+    expect(onDaemonVersionChanged).not.toHaveBeenCalled();
+  });
+
+  it('does not notify idle version changes while restarting even when the polled version differs from the rendered prop', async () => {
+    const onDaemonVersionChanged = vi.fn();
+    client.daemonUpdateStatus.mockResolvedValue({
+      ...ready,
+      currentVersion: '0.24.6',
+      latestVersion: '0.24.6',
+    });
+    let setVersion: (version: string) => void = () => {};
+    function Harness() {
+      const [version, updateVersion] = useState('0.24.4');
+      setVersion = updateVersion;
+      return (
+        <I18nProvider language="en">
+          <UpdateControl
+            client={client}
+            collapsed={false}
+            currentVersion={version}
+            onError={onError}
+            onRestarted={onRestarted}
+            onDaemonVersionChanged={onDaemonVersionChanged}
+          />
+        </I18nProvider>
+      );
+    }
+    const container = mountReact(<Harness />);
+    await flushReact();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    // Clear the dedupe slot through the out-of-band catch-up reset, then move
+    // the rendered prop back so it differs again at click time.
+    await act(async () => setVersion('0.24.6'));
+    await act(async () => setVersion('0.24.4'));
+    onDaemonVersionChanged.mockClear();
+    client.daemonUpdateStatus.mockResolvedValue({
+      ...restarting,
+      currentVersion: '0.24.6',
+    });
+    await act(async () =>
+      getByRole(container, 'button', { name: 'Update' }).click(),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(onRestarted).not.toHaveBeenCalled();
+    expect(onDaemonVersionChanged).not.toHaveBeenCalled();
+  });
+
+  it('resets idle-version dedupe once currentVersion catches up and then changes again', async () => {
+    const onDaemonVersionChanged = vi.fn();
+    client.daemonUpdateStatus.mockResolvedValue({
+      state: 'up-to-date',
+      currentVersion: '0.24.6',
+      canInstall: false,
+    });
+    let setVersion: (version: string) => void = () => {};
+    function Harness() {
+      const [version, updateVersion] = useState('0.24.4');
+      setVersion = updateVersion;
+      return (
+        <I18nProvider language="en">
+          <UpdateControl
+            client={client}
+            collapsed={false}
+            currentVersion={version}
+            onError={onError}
+            onRestarted={onRestarted}
+            onDaemonVersionChanged={onDaemonVersionChanged}
+          />
+        </I18nProvider>
+      );
+    }
+    mountReact(<Harness />);
+    await flushReact();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(onDaemonVersionChanged).toHaveBeenCalledExactlyOnceWith('0.24.6');
+
+    await act(async () => setVersion('0.24.6'));
+    await act(async () => setVersion('0.24.5'));
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(onDaemonVersionChanged).toHaveBeenCalledTimes(2);
+    expect(onDaemonVersionChanged).toHaveBeenLastCalledWith('0.24.6');
+  });
+
+  it('honors custom restartUnreachableCapMs beyond the 60s default for slow Managed restarts', async () => {
+    expect(MANAGED_LOCAL_RESTART_UNREACHABLE_CAP_MS).toBe(180_000);
+    client.daemonUpdateStatus.mockResolvedValue(ready);
+    client.restartDaemonForUpdate.mockResolvedValue(restarting);
+    const container = mountReact(
+      <I18nProvider language="en">
+        <UpdateControl
+          client={client}
+          collapsed={false}
+          currentVersion="0.24.5"
+          onError={onError}
+          onRestarted={onRestarted}
+          restartUnreachableCapMs={MANAGED_LOCAL_RESTART_UNREACHABLE_CAP_MS}
+        />
+      </I18nProvider>,
+    );
+    await flushReact();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    client.daemonUpdateStatus.mockRejectedValue(new Error('offline'));
+    await act(async () => {
+      getByRole(container, 'button', { name: 'Update' }).click();
+    });
+    // Still restarting past the 60s default cap without firing an error.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(90_000);
+    });
+    expect(onError).not.toHaveBeenCalled();
+    expect(onRestarted).not.toHaveBeenCalled();
+
+    // Server comes back on the new version at 92s -> reloads cleanly.
+    client.daemonUpdateStatus.mockResolvedValue({
+      state: 'up-to-date',
+      currentVersion: '0.24.6',
+      canInstall: false,
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(onRestarted).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('triggers an immediate poll when refreshTrigger increments while idle', async () => {
+    client.daemonUpdateStatus.mockResolvedValueOnce({
+      state: 'up-to-date',
+      currentVersion: '0.24.5',
+      canInstall: false,
+    });
+    let bump: () => void = () => {};
+    function Harness() {
+      const [tick, setTick] = useState(0);
+      bump = () => setTick((n) => n + 1);
+      return (
+        <I18nProvider language="en">
+          <UpdateControl
+            client={client}
+            collapsed={false}
+            currentVersion="0.24.5"
+            onError={onError}
+            onRestarted={onRestarted}
+            refreshTrigger={tick}
+          />
+        </I18nProvider>
+      );
+    }
+    const container = mountReact(<Harness />);
+    await flushReact();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(queryByRole(container, 'button', { name: 'Update' })).toBeNull();
+
+    client.daemonUpdateStatus.mockResolvedValue(ready);
+    await act(async () => bump());
+    await flushReact();
+    expect(getByRole(container, 'button', { name: 'Update' })).toBeTruthy();
+  });
+
+  it('serializes refreshTrigger polls behind an in-flight poll and runs the pending check after it settles', async () => {
+    let resolveFirst: (value: DaemonUpdateStatus) => void = () => {};
+    client.daemonUpdateStatus
+      .mockReturnValueOnce(
+        new Promise<DaemonUpdateStatus>((resolve) => {
+          resolveFirst = resolve;
+        }),
+      )
+      .mockResolvedValueOnce(ready);
+    let bump: () => void = () => {};
+    function Harness() {
+      const [tick, setTick] = useState(0);
+      bump = () => setTick((n) => n + 1);
+      return (
+        <I18nProvider language="en">
+          <UpdateControl
+            client={client}
+            collapsed={false}
+            currentVersion="0.24.4"
+            onError={onError}
+            onRestarted={onRestarted}
+            refreshTrigger={tick}
+          />
+        </I18nProvider>
+      );
+    }
+    const container = mountReact(<Harness />);
+    await flushReact();
+    expect(client.daemonUpdateStatus).toHaveBeenCalledTimes(1);
+
+    await act(async () => bump());
+    await flushReact();
+    // The in-flight poll still owns the check loop; no concurrent request.
+    expect(client.daemonUpdateStatus).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveFirst({
+        state: 'up-to-date',
+        currentVersion: '0.24.4',
+        canInstall: false,
+      });
+    });
+    await flushReact();
+    expect(client.daemonUpdateStatus).toHaveBeenCalledTimes(2);
+    expect(getByRole(container, 'button', { name: 'Update' })).toBeTruthy();
   });
 });

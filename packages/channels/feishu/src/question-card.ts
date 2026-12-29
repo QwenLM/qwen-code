@@ -1,6 +1,7 @@
-import type {
-  ChannelUserInputRequestContext,
-  ChannelUserQuestion,
+import {
+  formatChannelRecommendedLabel,
+  type ChannelUserInputRequestContext,
+  type ChannelUserQuestion,
 } from '@qwen-code/channel-base';
 
 export type FeishuQuestionTerminalState =
@@ -51,7 +52,10 @@ export function buildQuestionCard(
 
   for (const question of context.questions) {
     const descriptions = question.options
-      .map((option) => `> **${option.label}**: ${option.description}`)
+      .map(
+        (option) =>
+          `> **${formatFeishuOptionLabel(option.label, option.recommended)}**: ${option.description}`,
+      )
       .join('\n');
     elements.push({
       tag: 'markdown',
@@ -62,7 +66,10 @@ export function buildQuestionCard(
       tag: question.multiSelect ? 'multi_select_static' : 'select_static',
       name: question.answerKey,
       options: question.options.map((option) => ({
-        text: { tag: 'plain_text', content: option.label },
+        text: {
+          tag: 'plain_text',
+          content: formatFeishuOptionLabel(option.label, option.recommended),
+        },
         value: option.label,
       })),
     });
@@ -123,6 +130,13 @@ export function buildQuestionTerminalCard(
       ],
     },
   };
+}
+
+export function formatFeishuOptionLabel(
+  label: string,
+  recommended?: boolean,
+): string {
+  return formatChannelRecommendedLabel(label, recommended, '（推荐）', '');
 }
 
 function escapeQuestionMarkdown(value: string): string {

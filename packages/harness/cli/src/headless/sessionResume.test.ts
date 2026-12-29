@@ -5,6 +5,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   afterEach,
   beforeEach,
@@ -22,7 +25,11 @@ import {
   TranscriptSessionError,
 } from '@qwen-code/core';
 import type { CliArgs } from '../config/config.js';
-import { resolveHeadlessResume } from './sessionResume.js';
+import {
+  assertResumeTranscriptWritable,
+  buildHeadlessOpenRequest,
+  resolveHeadlessResume,
+} from './sessionResume.js';
 import { buildResumedSessionData } from '../utils/resumeSessionData.js';
 import { runExitCleanupWithTimeout } from '../utils/cleanup.js';
 
@@ -152,7 +159,11 @@ describe('resolveHeadlessResume', () => {
     vi.mocked(buildResumedSessionData).mockResolvedValue(resumed as never);
 
     const result = await resolveHeadlessResume({
-      cliArgs: args({ continue: true, sessionId: 'current-id', forkSession: true }),
+      cliArgs: args({
+        continue: true,
+        sessionId: 'current-id',
+        forkSession: true,
+      }),
       workspaceRoot: WORKSPACE,
     });
 
@@ -207,6 +218,46 @@ describe('resolveHeadlessResume', () => {
     );
   });
 
+  it.each(['continue', 'resume'])(
+    'releases the read before cleanup if %s projection fails',
+    async (mode) => {
+      const finish = vi.fn();
+      const resolved = { resumeAttempt: { finish } };
+      const latest = mode === 'continue';
+      vi.mocked(
+        latest
+          ? resolveLatestSameRepoTranscriptSession
+          : resolveSameRepoTranscriptSession,
+      ).mockResolvedValue(resolved as never);
+      vi.mocked(buildResumedSessionData).mockRejectedValue(
+        new Error('stale snapshot'),
+      );
+
+      await expect(
+        resolveHeadlessResume({
+          cliArgs: args(latest ? { continue: true } : { resume: 'source' }),
+          workspaceRoot: WORKSPACE,
+        }),
+      ).rejects.toMatchObject({ code: ExitCodes.FATAL_INPUT_ERROR });
+      expect(finish).toHaveBeenCalledBefore(
+        vi.mocked(runExitCleanupWithTimeout),
+      );
+    },
+  );
+
+  it('keeps --continue on the original session without inventing a resume argument', () => {
+    const cliArgs = args({ continue: true });
+    const request = buildHeadlessOpenRequest(
+      { cliArgs, workspaceRoot: WORKSPACE },
+      { sessionId: 'source', sessionPath: '/existing.jsonl', messages: [] },
+      { waitCeilingMs: 100 },
+    );
+    expect(request.cliArgs).toBe(cliArgs);
+    expect(request.sessionId).toBe('source');
+    expect(request.resumeTranscriptPath).toBe('/existing.jsonl');
+    expect(request.resumeData).toBeUndefined();
+  });
+
   it('returns undefined when no resume flag is present', async () => {
     await expect(
       resolveHeadlessResume({ cliArgs: args(), workspaceRoot: WORKSPACE }),
@@ -214,4 +265,21 @@ describe('resolveHeadlessResume', () => {
     expect(resolveSameRepoTranscriptSession).not.toHaveBeenCalled();
     expect(resolveLatestSameRepoTranscriptSession).not.toHaveBeenCalled();
   });
+});
+
+it('checks append access without modifying or recreating the transcript', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'turn-resume-'));
+  const file = join(root, 'history.jsonl');
+  try {
+    await writeFile(file, 'previous turn');
+    await assertResumeTranscriptWritable(file);
+    expect(await readFile(file, 'utf8')).toBe('previous turn');
+    await rm(file);
+    await expect(assertResumeTranscriptWritable(file)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

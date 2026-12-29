@@ -6,7 +6,6 @@
  */
 
 import { CLI_VERSION as GENERATED_CLI_VERSION } from '../generated/git-commit.js';
-import { getPackageJson } from './package.js';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -50,6 +49,7 @@ export function getVersion(): Promise<string> {
   versionPromise = (async () => {
     const sync = getVersionSync();
     if (sync) return sync;
+    const { getPackageJson } = await import('./package.js');
     const pkgJson = await getPackageJson(__dirname);
     return pkgJson?.version || 'unknown';
   })();

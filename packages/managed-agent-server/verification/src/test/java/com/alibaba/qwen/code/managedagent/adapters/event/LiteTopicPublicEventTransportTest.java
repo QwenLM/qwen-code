@@ -12,6 +12,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +21,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -196,5 +198,43 @@ class LiteTopicPublicEventTransportTest {
         queued.forEach(Runnable::run);
 
         verify(producer, times(1)).sendAsync(any());
+    }
+
+    @Test
+    void publishDropsWhileDegradedAndSendsOnceProducerAttaches() {
+        Producer producer = acceptingProducer();
+        AtomicReference<Producer> holder = new AtomicReference<>();
+        LiteTopicPublicEventTransport transport = new LiteTopicPublicEventTransport(
+                holder::get, ClientServiceProvider.loadService(), TOPIC, JSON,
+                (tenant, session) -> Optional.of("w1"), DIRECT);
+
+        // Degraded (no producer yet): drops cleanly without throwing.
+        transport.publish(List.of(event("s1", 1, "turn.started")));
+        verify(producer, never()).sendAsync(any());
+
+        // Once background reconnect attaches a producer, subsequent events flow normally.
+        holder.set(producer);
+        transport.publish(List.of(event("s1", 2, "turn.completed")));
+        verify(producer, times(1)).sendAsync(any());
+    }
+
+    @Test
+    void publishBuffersWhileDegradedAndFlushesWhenRetryBufferEnabled() {
+        Producer producer = acceptingProducer();
+        AtomicReference<Producer> holder = new AtomicReference<>();
+        ProducerRetryBuffer retryBuffer = new ProducerRetryBuffer(
+                holder::get, ClientServiceProvider.loadService(), TOPIC, 16,
+                System::nanoTime, Duration.ofSeconds(1), Duration.ofSeconds(15));
+        LiteTopicPublicEventTransport transport = new LiteTopicPublicEventTransport(
+                retryBuffer, JSON, (tenant, session) -> Optional.of("w1"), DIRECT);
+
+        transport.publish(List.of(event("s1", 1, "turn.started"), event("s1", 2, "turn.completed")));
+        verify(producer, never()).sendAsync(any());
+        assertEquals(2, retryBuffer.bufferedCount());
+
+        holder.set(producer);
+        retryBuffer.onProducerConnected();
+        verify(producer, times(2)).sendAsync(any());
+        assertEquals(0, retryBuffer.bufferedCount());
     }
 }

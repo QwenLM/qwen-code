@@ -30,11 +30,9 @@ vi.mock('../../shared/RadioButtonSelect.js', () => ({
   RadioButtonSelect: vi.fn((_props: unknown) => null),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return { ...actual, parseInstallSource: mockParseInstallSource };
-});
+vi.mock('@qwen-code/qwen-code-core/extension/marketplace.js', () => ({
+  parseInstallSource: mockParseInstallSource,
+}));
 
 interface TextInputProps {
   onChange: (value: string) => void;

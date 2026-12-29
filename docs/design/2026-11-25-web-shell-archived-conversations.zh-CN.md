@@ -177,8 +177,8 @@
   4. `unarchiveSessions`（正常恢复与保留活跃的冲突修复）：移动/清理成功后追加 `op: "clear"`，避免未来文件被外部重新移入 `archive/` 时复用旧时间。
   5. `cleanupRemovedSessionStateInternal` / `removeSessionFiles`（永久删除）：仅当 `archive-meta.jsonl` 存在且当前包含该 `sessionId` 时追加 `op: "clear"`（删除活跃会话零额外 I/O）。
 - **Best-effort 与所有权围栏：** 每次写入遵守 `assertCleanupOwned?.()` 租约围栏，采用 best-effort 策略（写失败仅 `this.warn(...)`，不回滚已提交的转录文件移动）。
-- **并发锁与惰性压缩：** 写操作复用 [session-pr-service.ts](../../packages/core/src/services/session-pr-service.ts) 的两级锁模式（进程内按路径排队 + 跨进程 `proper-lockfile`）。在写锁内当总行数 > `256` 且总行数 > `有效条目数 * 3`（或体积 > `256 KiB`）时触发压缩：剔除已 `clear` 及 `chats/archive/` 下已不存在 `.jsonl` 的孤儿条目，通过 `atomicWriteFileSync(..., { mode: 0o600 })` 原子替换。
-- **无锁读取与历史兼容：** 单次读取上限 `4 MiB`，`ENOENT` 返回空 `Map`，按行容错解析并校验 `Number.isFinite(Date.parse(archivedAt))`。升级前已归档的会话无账本记录，`archivedAt` 保持 `undefined`（严禁用 `mtime` 或 `ctime` 伪造）。
+- **并发锁与非破坏性代际压缩：** 写操作复用 [session-pr-service.ts](../../packages/core/src/services/session-pr-service.ts) 的两级锁模式（进程内按路径排队 + 跨进程 `proper-lockfile`）。在写锁内当总行数 > `256` 且总行数 > `有效条目数 * 3`（或体积 > `256 KiB` 且至少有 `256` 行过期/已覆盖记录）时，基于有效条目生成带 `{"v":1,"op":"snapshot"}` / `{"v":1,"op":"snapshot-end"}` 边界帧的快照，通过 `O_EXCL` 硬链接（不支持硬链接的文件系统回退到 `wx`）发布为新代际文件（`archive-meta.gen-<10位序号>.jsonl`），发布后再复核会话写入权和账本锁，确认无误后才清理旧代际文件。接管过期锁时，新写入方先移除过期锁目录，拿到新锁之后才封存下一代际号：移除目录才是让旧持有者锁身份校验失效的动作，提前封存会让尚未读取账本的旧持有者越过它观察不到的围栏，发布出丢掉同伴写入的快照。卡在发布系统调用中的旧持有者恢复时仍会命中 `EEXIST`，在移除之前恢复的旧持有者则由锁身份校验拦下。
+- **无锁读取与历史兼容：** 读取按代际号升序扫描 `archive-meta.jsonl` 及所有 `archive-meta.gen-*.jsonl` 文件，每块最多 `4 MiB`（遇到并发轮转 `ENOENT` 时自动重试），无账本时返回空 `Map`，按行容错解析并忽略缺少 `snapshot-end` 的未完整快照，校验 `Number.isFinite(Date.parse(archivedAt))`。升级前已归档的会话无账本记录，`archivedAt` 保持 `undefined`（严禁用 `mtime` 或 `ctime` 伪造）。
 
 #### 协议透传、排序、分页游标与能力协商
 

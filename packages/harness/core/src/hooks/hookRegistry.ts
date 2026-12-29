@@ -30,6 +30,7 @@ import { buildPluginId } from '../plugins/pluginIdentifier.js';
 import { getGoalHooksConfiguration } from '../goal/registerGoalHooks.js';
 import { runLogger } from '../utils/runLogger.js';
 import { coreEvents } from '../utils/events.js';
+import { invalidateSkillHook } from './skillHookGuard.js';
 import {
   emitLoadErrorSummary,
   type ConfigLoadError,
@@ -339,6 +340,8 @@ export class HookRegistry {
    * Remove all session hooks registered for the given agent.
    */
   clearSessionHooks(agentId: string): void {
+    for (const entry of this.sessionHooks.get(agentId) ?? [])
+      invalidateSkillHook(entry.config);
     const count = this.sessionHooks.get(agentId)?.length ?? 0;
     this.sessionHooks.delete(agentId);
     if (count > 0) {

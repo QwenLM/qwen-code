@@ -8,10 +8,8 @@ import { useMemo, useState } from 'react';
 import { Box, Text } from 'ink';
 import { theme } from '../../../semantic-colors.js';
 import { RadioButtonSelect } from '../../shared/RadioButtonSelect.js';
-import {
-  redactUrlCredentials,
-  type Extension,
-} from '@qwen-code/qwen-code-core';
+import type { Extension } from '@qwen-code/qwen-code-core';
+import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
 import { t } from '../../../../i18n/index.js';
 import { extensionComponentsSummary } from '../../../../services/extension-components-summary.js';
 import { stripUnsafeCharacters } from '../../../utils/textUtils.js';

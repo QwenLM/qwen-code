@@ -219,7 +219,7 @@ describe('discoverSkillDirsForPaths', () => {
   it('should skip gitignored skill directories', async () => {
     const { isPathGitignored } = await import('../utils/gitignore.js');
     const mockIsPathGitignored = vi.mocked(isPathGitignored);
-    mockIsPathGitignored.mockResolvedValue(true);
+    mockIsPathGitignored.mockResolvedValueOnce(true);
 
     const skillsDir = path.join(
       testRootDir,

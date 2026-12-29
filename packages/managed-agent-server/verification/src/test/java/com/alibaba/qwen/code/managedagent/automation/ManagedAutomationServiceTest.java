@@ -71,6 +71,32 @@ class ManagedAutomationServiceTest {
         assertThat(conflict.getCode()).isEqualTo("automation_operation_failed");
     }
 
+    // The holder channel refuses before delivery when the placement moved or
+    // lapsed, as when a crashed Harness's last poll won the claim: the
+    // operation never ran, so the same key is retryable.
+    @ParameterizedTest
+    @ValueSource(strings = {"harness_placement_changed",
+            "harness_placement_released"})
+    void crossesAnUndeliveredOperationAsRetryable(String code) {
+        RuntimeException answer = ManagedAutomationService.unobtained(
+                new ManagedAgentException(409, code, "refused"));
+        assertThat(answer).isInstanceOfSatisfying(ManagedAgentException.class,
+                retryable -> {
+                    assertThat(retryable.getStatus()).isEqualTo(503);
+                    assertThat(retryable.getCode())
+                            .isEqualTo("automation_operation_unknown");
+                });
+    }
+
+    // Any other refusal raised on this side keeps its class.
+    @Test
+    void keepsAnotherControlPlaneRefusal() {
+        ManagedAgentException refused = new ManagedAgentException(409,
+                "harness_placement_not_admitted", "refused");
+        assertThat(ManagedAutomationService.unobtained(refused))
+                .isSameAs(refused);
+    }
+
     private static HarnessHttpFailure refusal(int status, String code) {
         HarnessHttpFailure error = mock(HarnessHttpFailure.class);
         when(error.getStatusCode()).thenReturn(status);

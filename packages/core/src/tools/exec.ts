@@ -179,6 +179,11 @@ class ExecInvocation extends BaseToolInvocation<ExecParams, ToolResult> {
         plan,
         contextRuntime,
         signal,
+        {
+          session: runtime.allowedToolNames
+            ? undefined
+            : this.config.getCodeModeSession?.(),
+        },
       );
     } catch (error) {
       if (signal.aborted) throw error;

@@ -10,7 +10,7 @@ import {
   HookEventName,
   HooksConfigSource,
   HookType,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/hooks/types.js';
 import { HookMatcherDetailStep } from './HookMatcherDetailStep.js';
 import type {
   HookConfigDisplayInfo,
@@ -18,7 +18,7 @@ import type {
   HookMatcherDisplayInfo,
 } from './types.js';
 
-vi.mock('../../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: vi.fn((key: string) => key),
 }));
 

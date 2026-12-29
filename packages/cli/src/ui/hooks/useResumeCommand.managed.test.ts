@@ -10,11 +10,9 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { act, renderHook } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import {
-  Storage,
-  SessionService,
-  type Config,
-} from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { useResumeCommand } from './useResumeCommand.js';
 import type { LoadedSettings } from '../../config/settings.js';

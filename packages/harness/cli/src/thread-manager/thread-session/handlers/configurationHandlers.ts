@@ -7,7 +7,7 @@
 
 /**
  * 配置类能力：`get_settings` / `apply_flag_settings` / `reload_plugins` /
- * `reload_skills` / `set_proxy`。
+ * `reload_skills` / `set_proxy` / `set_language`。
  *
  * 只产产品语义：入参已由宿主解析，结果用返回值交回，失败抛 `ThreadCapabilityError`，不读帧、不装帧。
  */
@@ -26,12 +26,18 @@ import { requireSettingsDefinition } from '../../../config/settings-validation.j
 import {
   buildSdkCommandSnapshot,
   buildSdkSkillSnapshot,
+  buildSkillManagementSnapshot,
+  readStableSkillCatalog,
+  withSkillCatalogDeadline,
 } from '../../../sdkCommandCatalog.js';
 import { normalizeProtocolError } from '../../support/protocolError.js';
 import type { ThreadCallContext } from '../contract/hostContext.js';
 import type {
   ThreadAppliedFlagSettings,
+  ThreadReloadSkillsResult,
+  ThreadSkillsDialog,
   ThreadProxyResult,
+  ThreadLanguageResult,
 } from '../contract/threadSessionTypes.js';
 import {
   ThreadCapabilityError,
@@ -138,7 +144,7 @@ export async function applyFlagSettings(
       loadedSettings.setFlagSettings(refreshed.flag, refreshed.errors);
       const reloadResults = await Promise.allSettled([
         config.reloadHooks('settings-event'),
-        config.reloadSkills(),
+        config.reloadSkills('settings-event'),
       ]);
       const reloadLabels = ['hooks', 'skills'];
       for (const [index, result] of reloadResults.entries()) {
@@ -151,6 +157,10 @@ export async function applyFlagSettings(
             }`,
           );
         }
+      }
+      const skillsReload = reloadResults[1];
+      if (skillsReload.status === 'rejected') {
+        throw skillsReload.reason;
       }
     }
 
@@ -285,12 +295,40 @@ export async function reloadPlugins(
  */
 export async function reloadSkills(
   session: ThreadSessionInternals,
-  _ctx: ThreadCallContext,
-): Promise<Record<string, unknown>> {
+  ctx: ThreadCallContext,
+): Promise<ThreadReloadSkillsResult> {
   const config = session.requireConfig();
   try {
-    await config.reloadSkills();
-    return { skills: buildSdkSkillSnapshot(config) };
+    return await withSkillCatalogDeadline(ctx.signal, async (signal) => {
+      await config.reloadSkills();
+      return readStableSkillCatalog(signal, async () => {
+        await config.waitForSkillState();
+        signal.throwIfAborted();
+        const revision = config.getSkillStateRevision();
+        await session.flushCommandCatalog(signal);
+        signal.throwIfAborted();
+        await config.waitForSkillState();
+        if (config.getSkillStateRevision() !== revision) return undefined;
+        return { skills: buildSdkSkillSnapshot(config) };
+      });
+    });
+  } catch (err) {
+    const normalized = normalizeProtocolError(err);
+    throw new ThreadCapabilityError(normalized.error, normalized.code);
+  }
+}
+
+export async function getSkillsDialog(
+  session: ThreadSessionInternals,
+  ctx: ThreadCallContext,
+): Promise<ThreadSkillsDialog> {
+  try {
+    return {
+      skills: await buildSkillManagementSnapshot(
+        session.requireConfig(),
+        ctx.signal,
+      ),
+    };
   } catch (err) {
     const normalized = normalizeProtocolError(err);
     throw new ThreadCapabilityError(normalized.error, normalized.code);
@@ -338,4 +376,36 @@ export async function setProxy(
       err instanceof Error ? err.message : 'set_proxy failed',
     );
   }
+}
+
+/**
+ * `set_language`: changes this session's reply language; null or a missing
+ * value clears it. In-memory only; settings are not written.
+ */
+export async function setLanguage(
+  session: ThreadSessionInternals,
+  _ctx: ThreadCallContext,
+  language: string | null | undefined,
+): Promise<ThreadLanguageResult> {
+  return applyLanguage(session, language);
+}
+
+/**
+ * The reply language reaches the model as a reminder attachment, not through
+ * the system prompt, so nothing cached needs invalidating. Attachments are
+ * collected before every model request, so the change applies from the next
+ * request, including the next one within a turn that is in progress. Side
+ * questions and prompt suggestions are built from history and keep the old
+ * language until that request has added the new reminder.
+ */
+export function applyLanguage(
+  session: ThreadSessionInternals,
+  language: string | null | undefined,
+): ThreadLanguageResult {
+  if (language != null && typeof language !== 'string') {
+    throw new ThreadCapabilityError('invalid language');
+  }
+  const config = session.requireConfig();
+  config.setLanguage(language ?? undefined);
+  return { language: config.getLanguage() ?? null };
 }

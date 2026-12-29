@@ -8,6 +8,7 @@
 import type { Attachment, AttachmentData } from './types.js';
 import { BaseAttachment } from './models/base-attachment.js';
 import { EnvironmentAttachment } from './models/environment-attachment.js';
+import { ModelAttachment } from './models/model-attachment.js';
 import { SessionContextAttachment } from './models/session-context-attachment.js';
 import { isWellFormedAttachmentPayload } from '../protocol/transcript/message-utils.js';
 import {
@@ -15,6 +16,7 @@ import {
   PeerMentionAttachment,
   AgentListingDeltaAttachment,
   TeamContextAttachment,
+  TeammateMailboxAttachment,
 } from './models/agent-attachments.js';
 import {
   AutoModeAttachment,
@@ -34,6 +36,7 @@ import {
   DirectoryAttachment,
 } from './models/file-attachments.js';
 import { GoalStateAttachment } from './models/goal-attachments.js';
+import { LanguageAttachment } from './models/language-attachment.js';
 import {
   TurnBudgetGuidanceAttachment,
   TurnBudgetExhaustedAttachment,
@@ -50,6 +53,7 @@ import {
   HookStoppedContinuationAttachment,
   HookSystemMessageAttachment,
   HookPermissionDecisionAttachment,
+  AsyncHookResponseAttachment,
 } from './models/hook-attachments.js';
 import {
   McpInstructionsDeltaAttachment,
@@ -76,10 +80,12 @@ import {
   DateChangeAttachment,
   CriticalSystemReminderAttachment,
   StreamInterruptionAttachment,
+  CodeModeReceiptAttachment,
   TokenUsageAttachment,
   CompactionReminderAttachment,
 } from './models/system-attachments.js';
 import {
+  BackgroundTaskStatusAttachment,
   TaskReminderAttachment,
   TodoReminderAttachment,
 } from './models/task-attachments.js';
@@ -100,6 +106,7 @@ type AttachmentClasses = {
 /** Complete class map used only when restoring plain attachment data. */
 const attachmentClasses: AttachmentClasses = {
   environment: EnvironmentAttachment,
+  model: ModelAttachment,
   session_context: SessionContextAttachment,
   file: FileAttachment,
   image_file: ImageFileAttachment,
@@ -123,6 +130,7 @@ const attachmentClasses: AttachmentClasses = {
   auto_mode: AutoModeAttachment,
   auto_mode_exit: AutoModeExitAttachment,
   goal_state: GoalStateAttachment,
+  language: LanguageAttachment,
   turn_budget_guidance: TurnBudgetGuidanceAttachment,
   turn_budget_exhausted: TurnBudgetExhaustedAttachment,
   remaining_turns: RemainingTurnsAttachment,
@@ -130,18 +138,21 @@ const attachmentClasses: AttachmentClasses = {
   date_change: DateChangeAttachment,
   critical_system_reminder: CriticalSystemReminderAttachment,
   stream_interruption: StreamInterruptionAttachment,
+  code_mode_receipt: CodeModeReceiptAttachment,
   token_usage: TokenUsageAttachment,
   compaction_reminder: CompactionReminderAttachment,
   workflow_keyword_request: WorkflowKeywordRequestAttachment,
   ultra_effort_enter: UltraEffortEnterAttachment,
   ultra_effort_exit: UltraEffortExitAttachment,
   queued_command: QueuedCommandAttachment,
+  background_task_status: BackgroundTaskStatusAttachment,
   task_reminder: TaskReminderAttachment,
   todo_reminder: TodoReminderAttachment,
   agent_mention: AgentMentionAttachment,
   peer_mention: PeerMentionAttachment,
   agent_listing_delta: AgentListingDeltaAttachment,
   team_context: TeamContextAttachment,
+  teammate_mailbox: TeammateMailboxAttachment,
   hook_output: HookOutputAttachment,
   hook_blocking_error: HookBlockingErrorAttachment,
   hook_non_blocking_error: HookNonBlockingErrorAttachment,
@@ -151,6 +162,7 @@ const attachmentClasses: AttachmentClasses = {
   hook_stopped_continuation: HookStoppedContinuationAttachment,
   hook_system_message: HookSystemMessageAttachment,
   hook_permission_decision: HookPermissionDecisionAttachment,
+  async_hook_response: AsyncHookResponseAttachment,
   mcp_instructions_delta: McpInstructionsDeltaAttachment,
   mcp_lazy_tools_delta: McpLazyToolsDeltaAttachment,
   mcp_resource: McpResourceAttachment,

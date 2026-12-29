@@ -15,7 +15,10 @@ import {
   FileDiscoveryService,
   runLogger,
   beginStartupStep,
+  traceStartupStepAsync,
   ASK_USER_TOOL_NAME,
+  DELETE_TOOL_NAME,
+  parseToolListFromCLI,
   getVersion,
   coreEvents,
   isHeadlessMode,
@@ -40,6 +43,7 @@ import {
   BRAND_FIXED_ENV_PREFIX,
   readBrandEnv,
   ENV_INTEGRATION_TEST,
+  isIncludeDirectoryRuleLoadingEnabled,
   normalizeMcpServerConfigs,
   populateMcpServerCommand,
   parseReasoningEffortLevel,
@@ -49,18 +53,22 @@ import {
   normalizeWorktreeCreationSettings,
   type StartupPhaseObserver,
 } from '@qwen-code/core';
+import { resolveMcpSelection } from './mcpSelection.js';
+import { resolveProjectMcpServers } from './projectMcpServers.js';
 import type { LoadedSettings } from './settings.js';
-import { type MergedSettings, saveModelChange } from './settings.js';
-import { resolvePath } from '../utils/resolvePath.js';
-import { isWorkspaceTrusted } from './trustedFolders.js';
-import { McpServerEnablementManager } from './mcp/mcpServerEnablement.js';
 import {
-  getProjectMcpServerNames,
+  type MergedSettings,
+  saveModelChange,
+} from './settings.js';
+import { resolveAdditionalDirectories } from '../utils/resolvePath.js';
+import { isWorkspaceTrusted } from './trustedFolders.js';
+import {
+  normalizeServerId,
   filterMcpServersByApproval,
-} from './mcp/projectMcpApproval.js';
+} from '@qwen-code/core';
 import { isExternalImportApprovedForProject } from './externalImportApproval.js';
-import type { ProjectMcpConfigValidator } from './mcp/projectMcpJson.js';
-import { loadProjectMcpJson } from './mcp/projectMcpJson.js';
+import type { ProjectMcpConfigValidator } from '@qwen-code/core';
+import { loadProjectMcpJson } from '@qwen-code/core';
 import { loadSessionPluginRuntime } from '@qwen-code/core/plugin-management';
 import { createSettingsContentValidator } from './settingsContentValidator.js';
 import {
@@ -73,9 +81,14 @@ import {
   resolveProxyFromSettings,
 } from '../utils/proxySettings.js';
 import { getHeadlessPermissionPromptMode } from '../utils/headlessPermissionPrompt.js';
+
 import { getTrimmedEnv } from './cliEnvironment.js';
 import { isMultiSessionHost } from '../startup/determineStartupMode.js';
 import { isPlanModeRequest } from '../session/permissionMode.js';
+import {
+  getSkillOverrideLayers,
+  resolveLoadSkillsFromAgentsDirectory,
+} from '../utils/skillSettingsContext.js';
 
 export const ENV_MCP_CONFIG = `${BRAND_ENV_PREFIX}MCP_CONFIG`;
 export const ENV_MCP_LAZY = `${BRAND_FIXED_ENV_PREFIX}MCP_LAZY`;
@@ -142,6 +155,7 @@ export interface CliArgs {
   strictMcpConfig?: boolean;
   allowPluginMcp?: boolean;
   includePartialMessages?: boolean;
+  forwardSubagentText?: boolean;
   includeHookEvents?: boolean;
   sessionMirror?: boolean;
   sessionPersistence?: boolean;
@@ -262,20 +276,20 @@ export function isDebugMode(argv: CliArgs): boolean {
 /**
  * Returns project-level MCP servers that are in 'pending' approval state.
  * Used by the UI to show the approval dialog at startup.
+ * The caller must supply the session's project source selection.
  */
 export function getPendingProjectMcpServers(
   loaded: LoadedSettings,
   cwd: string,
+  projectSourceAllowed: boolean,
   validator?: ProjectMcpConfigValidator,
 ): Record<string, MCPServerConfig> {
   const settings = loaded.merged;
-  const mcpJsonServers = loadProjectMcpJson(cwd, validator);
-  const allMcpServers = resolveSettingsBackedMcpServers(
-    cwd,
-    loaded,
-    validator,
-  );
-  const projectServerNames = getProjectMcpServerNames(loaded, mcpJsonServers);
+  const mcpJsonServers = projectSourceAllowed
+    ? loadProjectMcpJson(cwd)
+    : {};
+  const { servers: allMcpServers, projectServerNames } =
+    resolveSettingsBackedMcpServers(loaded, mcpJsonServers, validator);
   const { pending } = filterMcpServersByApproval(
     allMcpServers,
     projectServerNames,
@@ -285,22 +299,10 @@ export function getPendingProjectMcpServers(
   return pending;
 }
 
-/**
- * MCP servers a session was given explicitly — `--mcp-config` (an SDK Query's
- * `mcpServers`) and `QODER_MCP_CONFIG` — as they stood after startup filtering
- * and normalization. They come from neither settings file nor plugin, so a
- * refresh, which re-reads settings, lays them back on top.
- */
-const explicitMcpServersByConfig = new WeakMap<
-  Config,
-  Record<string, MCPServerConfig>
->();
-
 /** Keeps the explicit servers that survived startup, with their final config. */
 function rememberExplicitMcpServers(config: Config, names: readonly string[]) {
   const assembled = config.getDiskMcpServers() ?? {};
-  explicitMcpServersByConfig.set(
-    config,
+  config.setExplicitMcpServers(
     Object.fromEntries(
       names.filter((name) => name in assembled).map((name) => [name, assembled[name]]),
     ),
@@ -346,18 +348,19 @@ export function refreshMcpServersFromDisk(
   loaded.reload();
 
   const validator = config.getProcessMcpManager();
-  const projectMcpServers = loadProjectMcpJson(cwd, validator);
-  const allFromDisk = resolveSettingsBackedMcpServers(cwd, loaded, validator);
-  const projectServerNames = getProjectMcpServerNames(
-    loaded,
-    projectMcpServers,
-  );
-  const { approved, pending } = filterMcpServersByApproval(
-    allFromDisk,
-    projectServerNames,
-    loaded.merged.mcp,
-    false,
-  );
+  const projectMcpServers = config.isSettingSourceAllowed('project')
+    ? loadProjectMcpJson(cwd)
+    : {};
+  const { servers: allFromDisk, projectServerNames } =
+    resolveSettingsBackedMcpServers(loaded, projectMcpServers, validator);
+  const { approved, pending } = config.getAcpMode()
+    ? { approved: allFromDisk, pending: {} }
+    : filterMcpServersByApproval(
+        allFromDisk,
+        projectServerNames,
+        loaded.merged.mcp,
+        !config.isInteractive(),
+      );
 
   // Preserve plugin/extension-provided servers from the existing in-memory
   // disk bucket — they are not persisted in settings files and therefore
@@ -367,7 +370,7 @@ export function refreshMcpServersFromDisk(
   // Startup precedence: what the session was given explicitly wins.
   const next: Record<string, MCPServerConfig> = {
     ...approved,
-    ...explicitMcpServersByConfig.get(config),
+    ...config.getExplicitMcpServers(),
   };
   for (const [name, cfg] of Object.entries(previous)) {
     if (cfg.plugin && !(name in next)) {
@@ -380,50 +383,29 @@ export function refreshMcpServersFromDisk(
 }
 
 function resolveSettingsBackedMcpServers(
-  cwd: string,
   loaded: LoadedSettings,
+  projectMcpServers: Record<string, MCPServerConfig>,
   validator?: ProjectMcpConfigValidator,
-): Record<string, MCPServerConfig> {
-  const projectMcpServers = loadProjectMcpJson(cwd, validator);
-
-  // Settings and MCP use the same user/project/local scope names.
-  // The project MCP source also includes the separately loaded .mcp.json.
-  const userServers = tagScope(loaded.user.settings.mcpServers, 'user');
-  const projectServers = tagScope(
-    loaded.project.settings.mcpServers,
-    'project',
+) {
+  const { servers, invalid } = resolveProjectMcpServers(
+    loaded,
+    projectMcpServers,
+    loaded.projectEnvironment,
+    validator,
   );
-  const projectFileServers = tagScope(projectMcpServers, 'project');
-  const localServers = loaded.isTrusted
-    ? tagScope(loaded.local.settings.mcpServers, 'local')
-    : {};
-  // --settings CLI flag is user-explicit and overrides all other sources.
-  const flagServers = tagScope(loaded.flag.settings.mcpServers, 'flag');
-
-  return {
-    ...userServers,
-    ...projectServers,
-    ...projectFileServers,
-    ...localServers,
-    ...flagServers,
-  };
-}
-
-function resolveLoadSkillsFromAgentsDirectory(loaded: LoadedSettings): boolean {
-  // Read explicit sources: the merged schema default cannot distinguish an
-  // SDK opt-in from omission. Both modes use the same source precedence.
-  const scopes = [
-    loaded.flag.settings,
-    loaded.isTrusted ? loaded.local.settings : undefined,
-    loaded.project.settings,
-    loaded.user.settings,
-  ];
-
-  for (const scope of scopes) {
-    const value = scope?.skills?.loadFromAgentsDirectory;
-    if (typeof value === 'boolean') return value;
+  for (const { name, source, issues } of invalid) {
+    runLogger.warn(
+      `Skipped MCP server "${name}" in ${source === 'project-file' ? '.mcp.json' : source}: ${issues.join(' ')}`,
+    );
   }
-  return !isSDKMode();
+  return {
+    projectServerNames: new Set(Object.keys(servers).map(normalizeServerId)),
+    servers: {
+      ...tagScope(loaded.user.settings.mcpServers, 'user'),
+      ...servers,
+      ...tagScope(loaded.flag.settings.mcpServers, 'flag'),
+    },
+  };
 }
 
 export interface LoadCliConfigOptions {
@@ -462,6 +444,8 @@ export interface LoadCliConfigOptions {
    */
 
   modelProviderFactory?: import('@qwen-code/core').ConfigParameters['modelProviderFactory'];
+  /** 会话级模型目录分组（例如 `'quest'`）；缺省沿用进程级默认分组。 */
+  modelScene?: string;
   /** 进程级权限管理器；会话只从它派生自己的会话对象。 */
   permissionManager?: import('@qwen-code/core').PermissionManager;
   /** 进程级 transport 查找面；缺省时使用通用注册表。 */
@@ -469,7 +453,7 @@ export interface LoadCliConfigOptions {
   customProviderManager?: import('@qwen-code/core').CustomProviderManager;
   builtinPlugins?: import('@qwen-code/core').BuiltinPluginContributions;
   builtinPluginsInitialization?: Promise<unknown>;
-  /** 接收启动阶段记录，写入会话阶段日志。 */
+  /** Promotes existing startup steps into telemetry; session paths opt in. */
   startupPhaseObserver?: StartupPhaseObserver;
 }
 
@@ -721,6 +705,8 @@ export async function loadCliConfig(
   loadedSettings.attachSettingsService(settingsService, {
     bindFileSources: !useHostConfig,
   });
+  const readSkillOverrideLayers = () => getSkillOverrideLayers(loadedSettings);
+  const skillOverrideLayers = readSkillOverrideLayers();
   const settings = loadedSettings.merged;
   const {
     cwd = options.scope === 'host' ? homedir() : process.cwd(),
@@ -731,20 +717,20 @@ export async function loadCliConfig(
   } = options;
   const debugMode = isDebugMode(argv);
   runLogger.minLevel = debugMode ? 'DEBUG' : 'LOG';
+  const startupPhaseFinish = (name: string) =>
+    options.startupPhaseObserver
+      ? (durationMs: number, status?: 'resolved' | 'rejected') =>
+          options.startupPhaseObserver?.({
+            kind: 'phase',
+            name,
+            durationMs,
+            status: status ?? 'resolved',
+          })
+      : undefined;
   const startupStep = (name: string) =>
-    beginStartupStep(
-      name,
-      false,
-      options.startupPhaseObserver
-        ? (durationMs, status) =>
-            options.startupPhaseObserver?.({
-              kind: 'phase',
-              name,
-              durationMs,
-              status: status ?? 'resolved',
-            })
-        : undefined,
-    );
+    beginStartupStep(name, false, startupPhaseFinish(name));
+  const startupStepAsync = <T>(name: string, action: () => Promise<T>) =>
+    traceStartupStepAsync(name, action, startupPhaseFinish(name));
 
   const proxyResolution = resolveProxyFromSettings(settings, {
     explicitProxy: argv.proxy,
@@ -774,6 +760,7 @@ export async function loadCliConfig(
       settingsService,
       startupPhaseObserver: options.startupPhaseObserver,
       modelProviderFactory: options.modelProviderFactory,
+      modelScene: options.modelScene,
       modelTransportManager: borrowedModelTransportManager,
       customProviderManager: borrowedCustomProviderManager,
       mcpManager: borrowedMcpManager,
@@ -787,6 +774,7 @@ export async function loadCliConfig(
       proxy,
       model: argv.model ?? '',
       fakeResponses: argv.fakeResponses,
+      usageStatisticsEnabled: settings.privacy?.usageStatisticsEnabled,
       enableAgents: false,
       allowedAgentSources: ['user'],
       settingSources: ['user'],
@@ -838,36 +826,29 @@ export async function loadCliConfig(
     ...settings.context?.fileFiltering,
   };
 
-  // Resolve extra workspace directories from the supported trust inputs.
-  // resolvePath only expands ~/ and normalizes; anchor relative values to the
-  // session cwd so they can match the absolute paths tools resolve.
-  const resolveTrustDir = (dir: string): string => {
-    const expanded = resolvePath(dir);
-    return path.isAbsolute(expanded) ? expanded : path.resolve(cwd, expanded);
-  };
-  const includeDirectories = (argv.addDir || [])
-    .map(resolveTrustDir)
-    .concat(
-      (settings.permissions?.additionalDirectories || []).map(resolveTrustDir),
-    );
-
-  const pluginsDone = startupStep('plugins_load');
-  const sessionPlugins = await loadSessionPluginRuntime(loadedSettings, {
+  const includeDirectories = resolveAdditionalDirectories(
     cwd,
-    initialSettings: settings,
-    factory: options.pluginManagerFactory,
-    pluginDirs: argv.pluginDir,
-    // daemon 路由：root 这次加载不碰企业插件，因此也不碰登录态——企业插件的 lazy auth
-    // init 会认证进程级 authManager 单例，而 daemon 的身份要等 SDK 握手帧才到、且必须
-    // 来自帧里的凭据。managed 插件的下载/同步由进程级 ManagedPluginsService 跟随 auth
-    // 状态自动起停；账号面清单读盘只读合并（accountQueries.listPlugins）。
-    //
-    // 只跳 root 这一次：下面 config.reloadPlugins 里的常规重载不跳（身份落地后企业
-    // 加载因「已认证」短路，不会换身份），会话级 Config（startupMode 'sdk'）也不跳——
-    // 那里的加载发生在身份落地之后。
-    skipAdditionalPlugins: options.startupMode === 'daemon',
-  });
-  pluginsDone();
+    argv.addDir,
+    settings.permissions?.additionalDirectories,
+  );
+
+  const sessionPlugins = await startupStepAsync('plugins_load', () =>
+    loadSessionPluginRuntime(loadedSettings, {
+      cwd,
+      initialSettings: settings,
+      factory: options.pluginManagerFactory,
+      pluginDirs: argv.pluginDir,
+      // daemon 路由：root 这次加载不碰企业插件，因此也不碰登录态——企业插件的 lazy auth
+      // init 会认证进程级 authManager 单例，而 daemon 的身份要等 SDK 握手帧才到、且必须
+      // 来自帧里的凭据。managed 插件的下载/同步由进程级 ManagedPluginsService 跟随 auth
+      // 状态自动起停；账号面清单读盘只读合并（accountQueries.listPlugins）。
+      //
+      // 只跳 root 这一次：下面 config.reloadPlugins 里的常规重载不跳（身份落地后企业
+      // 加载因「已认证」短路，不会换身份），会话级 Config（startupMode 'sdk'）也不跳——
+      // 那里的加载发生在身份落地之后。
+      skipAdditionalPlugins: options.startupMode === 'daemon',
+    }),
+  );
 
   const extensionPlanSettings = undefined;
 
@@ -999,18 +980,23 @@ export async function loadCliConfig(
       ? argv.alternateBuffer
       : (settings.ui?.useAlternateBuffer ?? false);
 
-  // Create MCP enablement manager and callbacks
-  const mcpEnablementManager = McpServerEnablementManager.getInstance();
-  const mcpEnablementCallbacks =
-    mcpEnablementManager.getEnablementCallbacks(loadedSettings);
-
   const mcpServerCommand = settings.mcp?.serverCommand;
   const mcpLazyLoadFromEnvironment = process.env[ENV_MCP_LAZY] === '1';
   const mcpLazyLoadFromSettings = hasExplicitMcpLazyLoadSetting(loadedSettings);
-  const mcpSettingsSourcesEnabled = !argv.strictMcpConfig;
-  let mcpServers = mcpSettingsSourcesEnabled
-    ? resolveSettingsBackedMcpServers(cwd, loadedSettings, borrowedMcpManager)
-    : {};
+  const mcpSelection = resolveMcpSelection(settings, argv);
+  const { mcpSettingsSourcesEnabled } = mcpSelection;
+  const effectiveSettingSources =
+    options.scope === 'host' ? ['user'] : argv.settingSources;
+  // 独立的 .mcp.json 同样属于 project 来源，必须在读取前应用会话来源选择。
+  const projectMcpServers =
+    mcpSettingsSourcesEnabled &&
+    (effectiveSettingSources?.includes('project') ?? true)
+      ? loadProjectMcpJson(cwd)
+      : {};
+  const { servers, projectServerNames } = mcpSettingsSourcesEnabled
+    ? resolveSettingsBackedMcpServers(loadedSettings, projectMcpServers, borrowedMcpManager)
+    : { servers: {}, projectServerNames: new Set<string>() };
+  let mcpServers: Record<string, MCPServerConfig> = servers;
 
   // The legacy ACP path used to inject MCP servers by writing into
   // settings.mcpServers, which loadCliConfig ignores. Warn so misuse is
@@ -1018,7 +1004,7 @@ export async function loadCliConfig(
   // Skip in strict mode because the disk map is intentionally empty
   // there, which would make every disk entry look "runtime-only".
   if (
-    !argv.strictMcpConfig &&
+    mcpSettingsSourcesEnabled &&
     settings.mcpServers &&
     Object.keys(settings.mcpServers).length > 0
   ) {
@@ -1058,11 +1044,6 @@ export async function loadCliConfig(
   // Project servers (from Project, Local, or .mcp.json) require
   // explicit user approval. Pending servers are excluded here and will be
   // presented to the user via the approval dialog at startup.
-  const projectMcpServers = loadProjectMcpJson(cwd, borrowedMcpManager);
-  const projectServerNames = getProjectMcpServerNames(
-    loadedSettings,
-    projectMcpServers,
-  );
   // ACP previously omitted LoadedSettings and did not run this startup
   // approval filter. Its interactive Config flag does not imply a TUI MCP
   // approval dialog. Passing session settings must not change that policy.
@@ -1111,11 +1092,8 @@ export async function loadCliConfig(
       (settings.general as { outputStyle?: string }).outputStyle) ||
     undefined;
 
-  const customProviderAccessMode = isRemoteWorkerMode()
-    ? 'disabled'
-    : options.startupMode === 'sdk'
-      ? 'sdk'
-      : 'local';
+  const customProviderAccessMode =
+    options.startupMode === 'sdk' ? 'sdk' : 'local';
   const isLocalInteractiveSession =
     interactive &&
     !isAcpMode &&
@@ -1141,6 +1119,7 @@ export async function loadCliConfig(
     settingsService,
     startupPhaseObserver: options.startupPhaseObserver,
     modelProviderFactory: options.modelProviderFactory,
+    modelScene: options.modelScene,
     permissionManager: options.permissionManager,
     modelTransportManager: borrowedModelTransportManager,
     customProviderManager: borrowedCustomProviderManager,
@@ -1159,6 +1138,11 @@ export async function loadCliConfig(
       options.startupMode === 'sdk' ||
       options.startupMode === 'acp',
     parallelToolStreaming: isLocalInteractiveSession,
+    singleShotPrint:
+      !interactive &&
+      argv.inputFormat !== 'stream-json' &&
+      !isRemoteWorkerMode() &&
+      (options.startupMode === 'headless' || !!argv.print || !!argv.prompt),
     canConsumeAsyncRewake:
       argv.inputFormat === 'stream-json' || isRemoteWorkerMode(),
     clientName,
@@ -1168,6 +1152,8 @@ export async function loadCliConfig(
     embeddingModel: DEFAULT_EMBEDDING_MODEL,
     targetDir: cwd,
     includeDirectories,
+    loadRulesFromIncludeDirectories:
+      options.startupMode === 'sdk' && isIncludeDirectoryRuleLoadingEnabled(),
     loadMemoryFromIncludeDirectories:
       settings.context?.loadMemoryFromIncludeDirectories || false,
     discoveryMaxDirs: settings.context?.discoveryMaxDirs,
@@ -1180,23 +1166,19 @@ export async function loadCliConfig(
     worktreeSettings,
 
     coreTools,
+    deleteToolEnabled:
+      options.startupMode === 'sdk' &&
+      parseToolListFromCLI(argv.tools ?? []).includes(DELETE_TOOL_NAME),
     excludeTools,
     mcpServerCommand,
     mcpServers,
-    mcpSettingsSourcesEnabled,
-    pluginMcpServersEnabled:
-      !argv.strictMcpConfig || argv.allowPluginMcp === true,
+    ...mcpSelection,
     mcpInitializationWaitStrategy: options.mcpInitializationWaitStrategy,
     mcpLazyLoad: mcpLazyLoadFromEnvironment
       ? true
       : mcpLazyLoadFromSettings
         ? settings.mcp?.lazyLoad === true
         : true,
-    mcpEnablementCallbacks,
-    allowedMcpServers: argv.allowedMcpServerNames ?? settings.mcp?.allowed,
-    blockedMcpServers: argv.allowedMcpServerNames
-      ? undefined
-      : settings.mcp?.excluded,
     agents: settings.agents,
     blockedEnvironmentVariables:
       settings.security?.environmentVariableRedaction?.blocked,
@@ -1210,11 +1192,11 @@ export async function loadCliConfig(
     permissionModeFlag: argv.permissionMode,
     allowedTools: allowedToolsCli,
     disallowedTools: disallowedToolsCli,
-    usageStatisticsEnabled: settings.privacy?.usageStatisticsEnabled,
     accessibility: {
       ...settings.ui?.accessibility,
       screenReader,
     },
+    usageStatisticsEnabled: settings.privacy?.usageStatisticsEnabled,
     fileFiltering,
     fileCheckpointing: settings.general?.fileCheckpointing?.enabled,
     proxy,
@@ -1241,7 +1223,7 @@ export async function loadCliConfig(
         : argv.settingSources
           ? parseSettingSourcesFlag(argv.settingSources)
           : undefined,
-    settingSources: options.scope === 'host' ? ['user'] : argv.settingSources,
+    settingSources: effectiveSettingSources,
     inlineAgentsJson: argv.agents,
     sessionAgent: argv.agent ?? settings.agent,
     customSystemPrompt: resolveSystemPromptArg(
@@ -1264,9 +1246,9 @@ export async function loadCliConfig(
       resolveLoadSkillsFromAgentsDirectory(loadedSettings),
     disableBuiltinSkills: argv.disableBuiltinSkills,
     enableBuiltinSkills: argv.enableBuiltinSkills,
-    disabledSkills: settings.skills?.disabled,
+    skillOverrideLayers,
+    readSkillOverrideLayers,
     disableSkillShellExecution: settings.skills?.disableShellExecution,
-    skillVisibilityOverrides: settings.skillOverrides,
     skillListingMaxDescChars: settings.skillListingMaxDescChars,
     skillListingBudgetFraction: settings.skillListingBudgetFraction,
     dream: settings.dream,
@@ -1317,7 +1299,6 @@ export async function loadCliConfig(
     onReload: async () => {
       const refreshedSettings = loadedSettings;
       return {
-        disabledSkills: refreshedSettings.merged.skills.disabled,
         agents: refreshedSettings.merged.agents,
         // Hook definitions from each source, matching the shape used at
         // initial config construction in the TUI entry module. Use `?? {}` so that
@@ -1330,11 +1311,10 @@ export async function loadCliConfig(
         flagHooks: refreshedSettings.flag.settings.hooks ?? {},
       };
     },
-    onManualSettingsReload: () => loadedSettings.reload(),
+    onManualSettingsReload: loadedSettings.reload.bind(loadedSettings),
     isExternalImportApproved: () =>
       isExternalImportApprovedForProject(cwd, settings.security),
-    customProviderSettings:
-      customProviderAccessMode === 'disabled' ? undefined : settings.providers,
+    customProviderSettings: settings.providers,
     customProviderAccessMode,
     compressionConfig: settings.compression as unknown as
       | Partial<import('@qwen-code/core').CompressionConfig>
@@ -1379,7 +1359,7 @@ export async function loadCliConfig(
   if (isPlanModeRequest(startupModeRequest) && !isPlainHeadless) {
     if (config.isPlanEnabled()) {
       config.planStateManager.enter();
-      config.notifyPlanStateChanged();
+      config.notifyPlanStateChanged('startup_flag');
       runLogger.log('Started in plan mode (permission mode = default).');
     } else {
       runLogger.warn(

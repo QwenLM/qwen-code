@@ -6,7 +6,7 @@
  */
 
 /**
- * `QueryEvent` → `SDKMessage` 的纯投影：只吃事件、会话 id 与 includePartialMessages，
+ * `QueryEvent` → `SDKMessage` 的纯投影：只吃事件、会话 id 与输出选项，
  * 不碰会话状态。映射结果必须与 core 的 SDK 投影逐字段一致。
  * 例外：请求与 result 的 credits 取自按 sessionId 分区的进程级计量。
  */
@@ -26,6 +26,10 @@ import {
   projectTaskSystemEventForSdk,
   splitAssistantForSdk,
   splitUserForSdk,
+  normalizeAttachmentsForAPI,
+  projectInputBlockForSdk,
+  REFERENCE_CONTENT_START,
+  REFERENCE_CONTENT_END,
   getResultErrorCode,
   getResultErrorCodeFromMessages,
   getRequestUsageBilling,
@@ -35,6 +39,7 @@ import {
   type NonNullableUsage,
   type QueryEvent,
   type QueuedCommandAttachment,
+  type MessageOrigin,
   type SDKMessage,
   type SDKMessageOrigin,
   type SDKPermissionDenial,
@@ -42,10 +47,13 @@ import {
   type Terminal,
 } from '@qwen-code/core';
 
-/** 投影只需要两样会话事实：帧上的 `session_id`，以及要不要发流式增量。 */
+/** 投影所需的会话身份与输出选项。 */
 export interface QueryProjectionContext {
   readonly sessionId: string;
   readonly includePartialMessages: boolean;
+  /** 子 Agent 的 text / thinking 块是否外发。 */
+  readonly forwardSubagentText?: boolean;
+  readonly emitReferenceContent?: boolean;
 }
 
 /**
@@ -250,30 +258,80 @@ export function* projectQueryEvent(
       break;
 
     case 'assistant':
-      yield* splitAssistantForSdk(event, ctx.sessionId);
+      for (const frame of splitAssistantForSdk(
+        event,
+        ctx.sessionId,
+        ctx.forwardSubagentText,
+      )) {
+        // Fork history retains its source IDs. Root output belongs to the
+        // current session; explicitly scoped subagent output keeps its route.
+        yield event.parent_tool_use_id
+          ? frame
+          : { ...frame, session_id: ctx.sessionId };
+      }
       break;
 
     case 'user':
-      yield* splitUserForSdk(event, ctx.sessionId);
+      for (const frame of splitUserForSdk(event, ctx.sessionId)) {
+        yield event.parent_tool_use_id
+          ? frame
+          : { ...frame, session_id: ctx.sessionId };
+      }
       break;
 
     case 'attachment': {
+      const attachmentType = event.attachment.type;
+      if (
+        ctx.emitReferenceContent &&
+        (attachmentType === 'file' ||
+          attachmentType === 'pdf_file' ||
+          attachmentType === 'image_file' ||
+          attachmentType === 'directory' ||
+          attachmentType === 'pdf_reference')
+      ) {
+        const content = normalizeAttachmentsForAPI([event]).flatMap(
+          (message) =>
+            typeof message.content === 'string'
+              ? [{ type: 'text' as const, text: message.content }]
+              : message.content.map(projectInputBlockForSdk),
+        );
+        if (content.length > 0) {
+          // 正文与图片同帧，宿主才能按引用回显开关一起放行；不标记 replay/synthetic。
+          yield {
+            type: 'user',
+            message: {
+              role: 'user',
+              content: [
+                { type: 'text', text: REFERENCE_CONTENT_START },
+                ...content,
+                { type: 'text', text: REFERENCE_CONTENT_END },
+              ],
+            },
+            parent_tool_use_id: null,
+            uuid: event.uuid,
+            session_id: ctx.sessionId,
+            timestamp: event.timestamp,
+          };
+        }
+        break;
+      }
       // queued_command 附件要投成 SDK user 帧，宿主才看得见 turn 中途插入的指令。
       const att = event.attachment;
       const queuedCommand =
         att?.type === 'queued_command'
           ? (att as unknown as QueuedCommandAttachment)
           : undefined;
-      const isTaskNotification =
-        queuedCommand !== undefined &&
-        deriveOrigin(queuedCommand)?.kind === 'task-notification';
+      const origin = queuedCommand && deriveOrigin(queuedCommand);
+      const isTaskNotification = origin?.kind === 'task-notification';
       if (queuedCommand && (!queuedCommand.isMeta || isTaskNotification)) {
         const text = extractQueuedCommandText(queuedCommand.prompt);
         if (text) {
           if (isTaskNotification) {
+            yield* drainPendingTaskSystemEvents(ctx.sessionId);
             const notification = projectQueuedTaskNotification(
               text,
               ctx.sessionId,
+              origin,
             );
             if (notification) yield notification;
           }
@@ -381,7 +439,11 @@ function buildPartialAssistant(
   ctx: QueryProjectionContext,
 ): SDKMessage {
   const sessionId = event.session_id ?? ctx.sessionId;
-  const projected = projectModelStreamEventForSdk(event.event, event.requestId);
+  const projected = projectModelStreamEventForSdk(
+    event.event,
+    event.requestId,
+    event.contextWindow,
+  );
   // 分块 Assistant 早于计量结算，完整 Assistant 又可能被去重；在最终 usage 补回计费字段。
   if (projected.type === 'message_delta' && event.requestId) {
     projected.usage = {
@@ -413,7 +475,7 @@ function buildAssistantBlock(
       event.mcpToolIdentities,
     ),
     parent_tool_use_id: null,
-    uuid: randomUUID(),
+    uuid: event.uuid,
     session_id: ctx.sessionId,
   } as SDKMessage;
 }
@@ -444,7 +506,16 @@ export function* drainPendingTaskSystemEvents(
 export function projectQueuedTaskNotification(
   promptText: string,
   sessionId: string,
+  origin?: MessageOrigin,
 ): SDKMessage | null {
+  // Session-managed Bash and background Agent tasks publish the SDK event at settlement, before the model reads the notice.
+  if (
+    origin?.kind === 'task-notification' &&
+    (origin.taskType === 'local_bash' || origin.taskType === 'local_agent') &&
+    origin.producer === 'session-task'
+  ) {
+    return null;
+  }
   const parsed = parseTaskNotificationXml(promptText);
   if (!parsed || !parsed.status) return null;
   return {

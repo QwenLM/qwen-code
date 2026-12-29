@@ -343,7 +343,10 @@ describe('headless tool failure logs', () => {
       );
       expect(stderr.read()).toBeNull();
       if (format === OutputFormat.STREAM_JSON) {
-        const frames = String(stdout.read())
+        // Each frame is a separate write; drain every buffered chunk.
+        let output = '';
+        for (let chunk; (chunk = stdout.read()) !== null; ) output += chunk;
+        const frames = output
           .trim()
           .split('\n')
           .map((line) => JSON.parse(line));

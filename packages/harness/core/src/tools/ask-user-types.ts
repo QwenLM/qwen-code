@@ -14,6 +14,8 @@ export interface QuestionOption {
   description: string;
   /** Optional preview content rendered when this option is focused. */
   preview?: string;
+  /** True when this option is the model's recommended default. */
+  recommended?: boolean;
 }
 
 export interface QuestionAnnotation {

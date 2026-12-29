@@ -17,18 +17,37 @@ import {
   resolveQoderAccountRegion,
   resolveQoderClientId,
   resolveQoderRegionEndpoints,
+  resolveQoderRegionHeaders,
 } from './regions.js';
 
 describe('Qoder account regions', () => {
+  it.each([
+    ['global', 'https://api.qoder.sh', '2'],
+    ['global', 'https://api.qoder.sh/qsvr', '2'],
+    ['global', 'https://API.QODER.SH:443/qsvr/', '2'],
+    ['cn', 'https://gateway.qoder.com.cn/qsvr', undefined],
+    ['cn', 'https://api.qoder.sh/qsvr', undefined],
+    ['global', 'https://gateway.example.com/qsvr', undefined],
+    ['global', 'https://api.qoder.sh.example.com', undefined],
+    ['global', 'https://qoder.com', undefined],
+    ['global', 'invalid-url', undefined],
+  ] as const)(
+    '按账号区域和 API 入口生成地域头：%s %s',
+    (region, baseUrl, value) => {
+      expect(resolveQoderRegionHeaders(region, baseUrl)).toEqual(
+        value === undefined ? {} : { 'X-Qoder-Region': value },
+      );
+    },
+  );
   it('exposes global and cn endpoints', () => {
     expect(QODER_REGION_ENDPOINTS.global).toEqual({
       websiteBaseUrl: 'https://qoder.com',
-      openApiBaseUrl: 'https://openapi.qoder.sh',
-      gatewayBaseUrl: 'https://api2.qoder.sh/qsvr',
+      openApiBaseUrl: 'https://api.qoder.sh',
+      gatewayBaseUrl: 'https://api.qoder.sh/qsvr',
     });
     expect(QODER_REGION_ENDPOINTS.cn).toEqual({
       websiteBaseUrl: 'https://qoder.cn',
-      openApiBaseUrl: 'https://openapi.qoder.com.cn',
+      openApiBaseUrl: 'https://gateway.qoder.com.cn',
       gatewayBaseUrl: 'https://gateway.qoder.com.cn/qsvr',
     });
   });
@@ -42,9 +61,9 @@ describe('Qoder account regions', () => {
   it('defaults to the build region and honors the env override', () => {
     const buildRegion = BRAND_ENV_PREFIX === 'QODERCN_' ? 'cn' : 'global';
     expect(resolveQoderAccountRegion({})).toBe(buildRegion);
-    expect(resolveQoderAccountRegion({ [QODER_ENV_ACCOUNT_REGION]: 'cn' })).toBe(
-      'cn',
-    );
+    expect(
+      resolveQoderAccountRegion({ [QODER_ENV_ACCOUNT_REGION]: 'cn' }),
+    ).toBe('cn');
     expect(
       resolveQoderAccountRegion({ [QODER_ENV_ACCOUNT_REGION]: 'bogus' }),
     ).toBe(buildRegion);

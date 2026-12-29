@@ -30,6 +30,17 @@ describe('SessionWorkflowInspector stylesheet', () => {
     expect(inspectorCss).toMatch(/\.summaryHeading\s*>\s*div\s+span/);
   });
 
+  // The legacy non-Goal inspector renders this same class as the first child
+  // of the artifact panel's scrolling body, so the pinned summary header is
+  // pure layout: jsdom computes none, and the Goal tab layout that motivated a
+  // frameless summary uses .swarmHeader instead.
+  it('keeps the shared summary card sticky', () => {
+    const rule = inspectorCss.match(/(^|\n)\.summary\s*\{[^}]*\}/)?.[0];
+    expect(rule).toBeTruthy();
+    expect(rule).toMatch(/position:\s*sticky/);
+    expect(rule).toMatch(/top:\s*0/);
+  });
+
   // `.activityList > button` (0,1,1) declares the four-column activity grid
   // for every direct-child button. A control styled with a bare class (0,1,0)
   // loses to it and has its label auto-placed into the 52px first column,

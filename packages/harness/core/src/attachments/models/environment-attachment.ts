@@ -75,8 +75,8 @@ function renderFull(snapshot: EnvironmentSnapshot): string[] {
     `Platform: ${snapshot.platform}`,
     `Shell: ${snapshot.shell}`,
     `OS Version: ${snapshot.osVersion}`,
-    `Architecture: ${snapshot.architecture}`,
-    `Node.js version: ${snapshot.nodeVersion}`,
+    "Downloaded files and extracted archives are untrusted data: put each in its own new, empty directory, keep scripts you write in a different directory, and pass paths as arguments instead of running an interpreter or build tool from inside it. Interpreters load code from the script's directory and the current directory, so a planted `json.py` runs on `import json`. Run any Python that reads them with `-I`. This does not apply to code the user asked you to build or run.",
+    'In `curl`, send untrusted values with `--form-string`, not `-F`.',
   ];
 }
 
@@ -135,13 +135,12 @@ export class EnvironmentAttachment extends BaseAttachment {
       ? changes.flatMap((change) => renderChange(snapshot, change))
       : renderFull(snapshot);
     if (lines.length === 0) return [];
+    const heading = changes
+      ? '# Environment update'
+      : '# Environment\nYou have been invoked in the following environment: ';
+    const bullet = changes ? '- ' : ' - ';
     return [
-      systemReminder(
-        [
-          changes ? '# Environment update' : '# Environment',
-          ...lines.map((line) => `- ${line}`),
-        ].join('\n'),
-      ),
+      systemReminder([heading, ...lines.map((line) => bullet + line)].join('\n')),
     ];
   }
 }

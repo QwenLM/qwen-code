@@ -17,10 +17,13 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.UserPrincipal;
 import java.nio.file.attribute.UserPrincipalNotFoundException;
+import java.util.Base64;
 import java.util.List;
+import java.util.stream.Stream;
 import java.util.Set;
 
 public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory {
+    private static final String CGROUP_ROOT = "cgroup-root";
     @Override
     public Set<String> kinds() {
         return Set.of(LocalProcessRuntimeProvisioner.KIND);
@@ -34,6 +37,29 @@ public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory
         require(broker.getWorkerEntry(), "Runtime worker entry");
         if (!broker.getEnvironment().isEmpty()) {
             throw new IllegalStateException("Merged local Runtime provisioner does not accept extra environment");
+        }
+        int warmPoolSize = broker.getLocalWarmPoolSize();
+        if (warmPoolSize < 0 || warmPoolSize > LocalWarmWorkerPool.MAX_POOL_SIZE) {
+            throw new IllegalStateException("Runtime Broker local-warm-pool-size must be between 0 and "
+                    + LocalWarmWorkerPool.MAX_POOL_SIZE);
+        }
+        String cgroupRoot = broker.getProviderOptions().get(CGROUP_ROOT);
+        if (StringUtils.isNotBlank(cgroupRoot)
+                && (!broker.isDurableLocalProcess() || !"Linux".equals(System.getProperty("os.name"))
+                    || !Path.of(cgroupRoot).isAbsolute() || settings.getManagedExtensions().isEnabled())) {
+            throw new IllegalStateException("Local provider-options.cgroup-root requires durable Linux local-process"
+                    + " and no Managed extension profile.");
+        }
+        if (broker.privateRootfs() != null
+                && (StringUtils.isBlank(cgroupRoot) || !Path.of(broker.privateRootfs()).isAbsolute()
+                    || !broker.isVerifiedWorkspaceRecoveryEnabled()
+                    || !"session".equals(broker.getBoundSessionIsolationClass())
+                    || broker.isChildWorkspacesEnabled() || broker.isSessionWorktreesEnabled()
+                    || settings.getHarness().isWorkspaceChildAgentsEnabled() || broker.isToolMeasurements()
+                    || broker.isWebTerminal() || settings.getToolPublication().isEnabled()
+                    || !broker.getSsh().getNodes().isEmpty())) {
+            throw new IllegalStateException("Private-root confinement requires an absolute image, verified"
+                    + " Session-exclusive local cgroups, and no optional executable profile.");
         }
         if (settings.getManagedExtensions().isEnabled()) {
             String directory = settings.getManagedExtensions().getCacheDirectory();
@@ -60,14 +86,28 @@ public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory
             throw new IllegalStateException(
                     "Runtime Broker state directory is unavailable: " + stateDirectory);
         }
+        String cgroupRoot = broker.getProviderOptions().get(CGROUP_ROOT);
         LocalProcessRuntimeProvisioner provider = broker.isDurableLocalProcess()
                 ? LocalProcessRuntimeProvisioner.durable(command, stateDirectory, http(transport),
-                        broker.isTrustedLocalRebootRecovery())
+                        broker.isTrustedLocalRebootRecovery(), StringUtils.isBlank(cgroupRoot) ? null : Path.of(cgroupRoot),
+                        broker.privateRootfs() == null ? null : Path.of(broker.privateRootfs()))
                 : new LocalProcessRuntimeProvisioner(command, stateDirectory, http(transport));
         try {
+            provider.withDefaultNodeHeapLimit(true);
             if (settings.getManagedExtensions().isEnabled()) {
                 provider.withManagedExtensionCacheDirectory(settings.getManagedExtensions().getCacheDirectory(),
                         settings.getManagedExtensions().getCgroupRoot());
+            }
+            if (broker.isDurableLocalProcess() && StringUtils.isNotBlank(broker.getCredentialKey())) {
+                // Also allow draining bindings created before pooling was disabled.
+                provider.withPoolRecoveryKeys(Stream.concat(Stream.of(broker.getCredentialKey()),
+                        broker.getPreviousCredentialKeys().values().stream()).map(Base64.getDecoder()::decode).toList());
+            }
+            if (broker.isPhysicalWorkerPoolEnabled()) {
+                provider.withPhysicalWorkerPool(true);
+            }
+            if (!broker.isDurableLocalProcess() && broker.getLocalWarmPoolSize() > 0) {
+                provider.withWarmPoolSize(broker.getLocalWarmPoolSize());
             }
             return provider;
         } catch (RuntimeException | Error error) {

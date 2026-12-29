@@ -11,6 +11,13 @@ export interface ManagedPermissionRules {
 }
 
 const RULE_KINDS = ['allow', 'ask', 'deny'] as const;
+const MAX_RULES_BY_KIND: Record<(typeof RULE_KINDS)[number], number> = {
+  allow: 64,
+  ask: 32,
+  deny: 32,
+};
+const MAX_TOTAL_RULES = 64;
+const MAX_JSON_BYTES = 8192;
 const SHELL = new Set([
   'Bash',
   'Shell',
@@ -26,7 +33,7 @@ const MCP = /^mcp__[A-Za-z0-9_.:-]+(?:__[A-Za-z0-9_.:-]+)?\*?$/u;
 const DOMAIN = /^domain:(?:\*\.)?[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/u;
 const encoder = new TextEncoder();
 
-function validRule(rule: string): boolean {
+export function isValidManagedPermissionRule(rule: string): boolean {
   if (
     !rule ||
     rule !== rule.trim() ||
@@ -47,6 +54,8 @@ function validRule(rule: string): boolean {
   );
 }
 
+const validRule = isValidManagedPermissionRule;
+
 export function parseManagedPermissionRules(
   value: unknown,
 ): ManagedPermissionRules {
@@ -65,7 +74,7 @@ export function parseManagedPermissionRules(
     const rules = fields[kind];
     if (
       !Array.isArray(rules) ||
-      rules.length > 32 ||
+      rules.length > MAX_RULES_BY_KIND[kind] ||
       rules.some((rule) => typeof rule !== 'string' || !validRule(rule)) ||
       new Set(rules).size !== rules.length
     )
@@ -73,7 +82,10 @@ export function parseManagedPermissionRules(
     total += rules.length;
     result[kind] = [...rules] as string[];
   }
-  if (total > 64 || encoder.encode(JSON.stringify(result)).length > 8192)
+  if (
+    total > MAX_TOTAL_RULES ||
+    encoder.encode(JSON.stringify(result)).length > MAX_JSON_BYTES
+  )
     throw invalid();
   return result;
 }

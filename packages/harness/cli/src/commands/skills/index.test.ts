@@ -27,8 +27,10 @@ describe('skillsCommand', () => {
     expect(commandNames).toContain('list');
     expect(commandNames).toContain('enable');
     expect(commandNames).toContain('disable');
+    expect(commandNames).toContain('inherit');
     expect(commandNames).toContain('install');
     expect(commandNames).toContain('link');
     expect(commandNames).toContain('uninstall');
+    expect(commandNames).not.toContain('migrate-state');
   });
 });

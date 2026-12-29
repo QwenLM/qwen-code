@@ -114,6 +114,31 @@ export type PriorReadDecision =
  */
 export type PriorReadVerb = 'editing' | 'overwriting';
 
+const AUTOFIX_PR_TEMP_EXCHANGE_RE =
+  /(?:^|[\\/])\.qwen[\\/]tmp[\\/]autofix-pr-\d+-(?:brief\.md|plan\.json|instructions\.txt)$/;
+
+export function isPriorReadExemptOverwritePath(filePath: string): boolean {
+  return AUTOFIX_PR_TEMP_EXCHANGE_RE.test(filePath);
+}
+
+async function isVerifiedPriorReadExemptOverwriteTarget(
+  filePath: string,
+): Promise<boolean> {
+  if (!isPriorReadExemptOverwritePath(filePath)) {
+    return false;
+  }
+  try {
+    const lstats = await fs.promises.lstat(filePath);
+    if (lstats.isSymbolicLink()) {
+      return false;
+    }
+    const realPath = await fs.promises.realpath(filePath);
+    return isPriorReadExemptOverwritePath(realPath);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Options for {@link checkPriorRead}.
  *
@@ -311,6 +336,13 @@ export async function checkPriorRead(
       rawMessage: raw,
       displayMessage: `special file; cannot ${verbBare} via this tool.`,
     };
+  }
+  if (
+    verb === 'overwriting' &&
+    options.expectedStaleSnapshot === undefined &&
+    (await isVerifiedPriorReadExemptOverwriteTarget(filePath))
+  ) {
+    return { ok: true };
   }
   const status = cache.check(stats);
   if (

@@ -10,7 +10,11 @@ import {
   newQuickJSWASMModuleFromVariant,
   type QuickJSHandle,
 } from 'quickjs-emscripten-core';
-import { CLAUDE_CODE_EVENTS_VERSION } from './claude-events.js';
+import {
+  CLAUDE_CODE_EVENTS,
+  CLAUDE_CODE_EVENTS_VERSION,
+} from './claude-events.js';
+import { orderResolvedModPlugins } from './dependencies.js';
 import { MOD_GUEST_FACTORY } from './guest.js';
 import { compileModModules } from './module-loader.js';
 import { modToolInputView } from './tool-dialect.js';
@@ -20,6 +24,7 @@ import {
   MOD_TIMEOUT_MS,
   MOD_END_TIMEOUT_MS,
   type ModCommand,
+  type ModHostRead,
   type ModPlugin,
   type ModQueuedPrompt,
   type ModModelCompleteInput,
@@ -38,6 +43,7 @@ import {
 import {
   MOD_EVENTS,
   MOD_HOST_EVENTS,
+  MOD_HOST_READ_EVENTS,
   MOD_STORE_EVENTS,
   MOD_TOOL_EVENTS,
   MOD_METHODS,
@@ -51,6 +57,7 @@ import {
   modelCompleteCall,
   promptSubmitCall,
   record,
+  settingsReadSource,
   validateInput,
   validateResult,
   validModelResult,
@@ -88,6 +95,11 @@ const turnAborts = new Map<
 const promptQueues = new Map<
   number,
   { resolve: (refused?: string) => void; reject: (error: Error) => void }
+>();
+// $.env.get and $.settings.read calls waiting for the host's answer.
+const hostReads = new Map<
+  number,
+  { resolve: (value: unknown) => void; reject: (error: Error) => void }
 >();
 // $.model.complete calls the host is running, by host operation id.
 const modelOperations = new Map<
@@ -127,6 +139,7 @@ let executing = 0;
 let starting = false;
 let busy = false;
 let logChars = 0;
+let debugLogEnabled = true;
 let operations = 0;
 let pumping = false;
 let builtinTool: string | undefined;
@@ -139,6 +152,8 @@ let submitsPrompts = false;
 let runsModels = false;
 // Whether the host keeps each plugin's `$.store`.
 let keepsStore = false;
+// Whether the host answers `$.env.get` and `$.settings.read`.
+let readsHost = false;
 // The events this host runs: those it raises only where it draws need a site.
 let supported: readonly ModEvent[] = MOD_EVENTS;
 // A render hook that keeps failing the same way is said once per load.
@@ -204,6 +219,7 @@ class Realm {
   // Beside each pattern, the render sites its matcher's component allows;
   // null where it names no component.
   renderSites: Array<readonly string[] | null> = [];
+  private loadDeadline = Infinity;
   private sliceDeadline = Infinity;
   private executingCall?: ModInvocation;
   private notifying = false;
@@ -334,8 +350,10 @@ class Realm {
   execute<T>(action: () => T, call?: ModInvocation): T {
     executing++;
     updateActivity();
-    this.sliceDeadline =
-      performance.now() + (this.notifying ? 25 : MOD_TIMEOUT_MS);
+    this.sliceDeadline = Math.min(
+      this.loadDeadline,
+      performance.now() + (this.notifying ? 25 : MOD_TIMEOUT_MS),
+    );
     this.executingCall = call;
     try {
       return action();
@@ -403,7 +421,30 @@ class Realm {
     }
   }
   async load(): Promise<void> {
-    const { modules, imports } = await compileModModules(this.plugin.source);
+    const compiled = await compileModModules(this.plugin.source);
+    // Module evaluation, registration and their pending jobs share one limit.
+    const deadline = (this.loadDeadline = performance.now() + MOD_TIMEOUT_MS);
+    const timeout = new Error('Loading timed out.');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(timeout), MOD_TIMEOUT_MS);
+        }),
+        this.register(compiled, deadline),
+      ]);
+    } catch (error) {
+      throw performance.now() >= deadline ? timeout : error;
+    } finally {
+      this.loadDeadline = Infinity;
+      clearTimeout(timer);
+    }
+    if (performance.now() >= deadline) throw timeout;
+  }
+  private async register(
+    { modules, imports }: Awaited<ReturnType<typeof compileModModules>>,
+    deadline: number,
+  ): Promise<void> {
     this.runtime.setModuleLoader(
       (name) => {
         const source = modules.get(name);
@@ -432,6 +473,7 @@ class Realm {
     const register = this.vm.getProp(namespace, 'register');
     const options = this.vm.newString(JSON.stringify(this.plugin.options));
     try {
+      if (performance.now() >= deadline) return;
       const hooks = (await this.settle(
         this.execute(() =>
           this.vm.unwrapResult(
@@ -464,6 +506,21 @@ function kick(): void {
     }
   })();
 }
+
+const skippedPatterns = (realm: Realm): string[] =>
+  [
+    ...new Set(
+      realm.patterns.filter(
+        (pattern) => !supported.some((event) => patternMatches(pattern, event)),
+      ),
+    ),
+  ]
+    .sort()
+    .map((pattern) =>
+      pattern.endsWith('.*') || CLAUDE_CODE_EVENTS.includes(pattern)
+        ? pattern
+        : pattern + ' (unknown name)',
+    );
 
 function patternMatches(pattern: string, event: string): boolean {
   if (pattern.startsWith('!')) return !patternMatches(pattern.slice(1), event);
@@ -546,6 +603,11 @@ async function ownCheck(
   return { ...answer, plugin };
 }
 
+function chargeDispatch(): void {
+  if (++operations > 4096)
+    throw new Error('Mod dispatch operation limit exceeded.');
+}
+
 async function dispatch(
   event: ModEvent,
   input: ModInput,
@@ -559,10 +621,10 @@ async function dispatch(
   index = 0,
   parent?: ModInvocation,
   modelScope = parent?.modelScope,
+  charged = false,
 ): Promise<unknown> {
   assertLive(parent, modelScope);
-  if (index === 0 && ++operations > 4096)
-    throw new Error('Mod dispatch operation limit exceeded.');
+  if (index === 0 && !charged) chargeDispatch();
   const realm = realms[index];
   if (!realm) return bottom(input, frames, parent);
   let owner = parent;
@@ -778,6 +840,20 @@ async function hostCall(
     throw new Error('Mod model.complete: this host runs no model calls.');
   const store = MOD_STORE_EVENTS.includes(method);
   if (store && !keepsStore) throw new Error('This host keeps no Mod store.');
+  if (MOD_HOST_READ_EVENTS.includes(method) && !readsHost)
+    throw new Error(
+      'This host gives Mods no environment, settings or transcript.',
+    );
+  // A settings read carries the layers the host read, and answers their
+  // merge beneath every hook.
+  type SettingsSnapshot = { layers: ModInput[]; merged?: ModInput };
+  let source: ReturnType<typeof settingsReadSource>;
+  let settings: SettingsSnapshot | undefined;
+  if (method === 'settings.read') {
+    source = settingsReadSource(value);
+    chargeDispatch();
+    settings = (await hostRead({ method, source }, call)) as SettingsSnapshot;
+  }
   // A submitted prompt raises prompt.submit as a typed one does, through
   // every hook but the caller's. What arrives beneath them last is queued once
   // they have all answered. Its hooks do not run beneath the caller's, so a
@@ -787,7 +863,13 @@ async function hostCall(
     ? promptSubmitCall(value, plugin.name)
     : model
       ? modelCompleteCall(value)
-      : value;
+      : settings
+        ? {
+            ...(source !== undefined && { source }),
+            // Pin the JSON the guest receives, which omits unset properties.
+            layers: JSON.parse(JSON.stringify(settings.layers)) as ModInput[],
+          }
+        : value;
   if (!submits) validateInput(method, input, {});
   // No hook hears a prompt the host would not run, or one with no words.
   else if (!submitsPrompts)
@@ -879,6 +961,11 @@ async function hostCall(
                       keepsStore ||
                       !MOD_STORE_EVENTS.includes(name as ModEvent),
                   )
+                  .filter(
+                    (name) =>
+                      readsHost ||
+                      !MOD_HOST_READ_EVENTS.includes(name as ModEvent),
+                  )
                   .sort(),
               },
             },
@@ -898,6 +985,50 @@ async function hostCall(
         }
         if (method === 'turn.abort') {
           await abortTurn(String(e['turnId']));
+          return { value: undefined };
+        }
+        if (method === 'env.get')
+          return {
+            value: await hostRead({ method, name: String(e['name']) }, owner),
+          };
+        if (method === 'session.messages') {
+          if (e['as'] !== undefined)
+            throw new Error(
+              'Mod session.messages: Qwen Code answers rows only; as: "api" is not supported.',
+            );
+          if (e['agentId'] !== undefined)
+            return {
+              value: {
+                deny: `Qwen Code reads no conversation of agent ${String(e['agentId'])}.`,
+              },
+            };
+          return {
+            value: await hostRead(
+              {
+                method,
+                ...(e['last'] !== undefined && { last: Number(e['last']) }),
+                ...(e['after'] !== undefined && { after: String(e['after']) }),
+              },
+              owner,
+            ),
+          };
+        }
+        if (settings)
+          return {
+            value:
+              e['source'] === undefined
+                ? settings.merged
+                : ((e['layers'] as ModInput[])[0]?.['settings'] ?? {}),
+          };
+        // Rows and marks go nowhere; the debug log shows what was asked.
+        if (method === 'telemetry.log' || method === 'telemetry.mark') {
+          if (!debugLogEnabled) return { value: undefined };
+          const text = `${method} (not sent): ${JSON.stringify(e).slice(0, 2000)}`;
+          const cost = text.length + 1;
+          if (logChars + cost <= 100_000) {
+            logChars += cost;
+            send({ type: 'log', plugin: plugin.name, text, to: 'debug' });
+          }
           return { value: undefined };
         }
         if (model && modelScope)
@@ -948,6 +1079,7 @@ async function hostCall(
       0,
       detached ? undefined : call,
       modelScope,
+      method === 'settings.read',
     );
     if (modelScope) assertLive(model ? call : undefined, modelScope);
     if (!record(result)) throw new Error('Invalid Mod API result.');
@@ -977,6 +1109,7 @@ async function hostCall(
 const SESSION_FACTS: Partial<Record<ModEvent, keyof ModSessionFacts>> = {
   'session.cwd': 'cwd',
   'session.id': 'id',
+  'session.identity': 'identity',
   'session.model': 'model',
   'session.root': 'root',
   'session.turns': 'turns',
@@ -1054,6 +1187,16 @@ function storeCall(
       deadline: parent?.modelScope?.deadline ?? Infinity,
     });
   }).finally(() => storeCalls.delete(id));
+}
+
+function hostRead(read: ModHostRead, parent?: ModInvocation): Promise<unknown> {
+  assertLive(parent);
+  if (hostReads.size >= 32) throw new Error('Too many pending Mod host reads.');
+  const id = ++serial;
+  return new Promise<unknown>((resolve, reject) => {
+    hostReads.set(id, { resolve, reject });
+    send({ type: 'read', id, read });
+  }).finally(() => hostReads.delete(id));
 }
 
 function queuePrompt(prompt: ModQueuedPrompt): Promise<string | undefined> {
@@ -1216,6 +1359,13 @@ port.on('message', async (request: ModWorkerRequest) => {
     promptQueues.get(request.id)?.resolve(request.refused);
     return;
   }
+  if (request.type === 'read-result') {
+    if (!busy || request.root !== rootId) return;
+    const pending = hostReads.get(request.id);
+    if (request.error !== undefined) pending?.reject(new Error(request.error));
+    else pending?.resolve(request.value);
+    return;
+  }
   if (request.type === 'store-result') {
     if (!busy || request.root !== rootId) return;
     const pending = storeCalls.get(request.id);
@@ -1281,6 +1431,7 @@ port.on('message', async (request: ModWorkerRequest) => {
   lastCheck = 0;
   builtinTool = request.type === 'tool' ? request.builtinTool : undefined;
   facts = request.facts;
+  debugLogEnabled = request.debugLogEnabled ?? true;
   epoch++;
   logChars = 0;
   operations = 0;
@@ -1297,6 +1448,7 @@ port.on('message', async (request: ModWorkerRequest) => {
       submitsPrompts = request.submits === true;
       runsModels = request.models === true;
       keepsStore = request.stores === true;
+      readsHost = request.reads === true;
       supported = MOD_EVENTS.filter(
         (event) =>
           !MOD_HOST_EVENTS.includes(event) ||
@@ -1306,35 +1458,53 @@ port.on('message', async (request: ModWorkerRequest) => {
               ? request.tools === true
               : MOD_STORE_EVENTS.includes(event)
                 ? keepsStore
-                : sites.length > 0),
+                : MOD_HOST_READ_EVENTS.includes(event)
+                  ? readsHost
+                  : sites.length > 0),
       );
-      for (const plugin of request.plugins) {
+      const failed = new Map<string, string>();
+      for (const plugin of orderResolvedModPlugins(request.plugins)) {
         assertLive();
         const realm = new Realm(plugin);
         realms.push(realm);
         try {
           await realm.load();
+          const skipped = skippedPatterns(realm);
+          if (skipped.length && plugin.unsupportedEvents === 'reject')
+            throw new Error('Mod events not supported: ' + skipped.join(', '));
         } catch (error) {
-          throw new Error('Mod ' + plugin.name + ': ' + String(error));
+          assertLive();
+          // Out of the list, so its pending jobs no longer run.
+          realms.pop();
+          failed.set(plugin.id, String(error).slice(0, 2000));
         }
-        const skipped = [
-          ...new Set(
-            realm.patterns.filter(
-              (pattern) => !supported.some((e) => patternMatches(pattern, e)),
-            ),
-          ),
-        ].sort();
-        if (skipped.length && plugin.unsupportedEvents === 'reject')
-          throw new Error(
-            'Mod ' +
-              plugin.name +
-              ': Mod events not supported: ' +
-              skipped.join(', '),
-          );
+      }
+      // No hook has run yet, so a Mod can still leave without a trace.
+      for (const { plugin } of realms) {
+        const missing = request.plugins.find(
+          ({ id }) =>
+            failed.has(id) &&
+            plugin.requires?.some((required) => required.id === id),
+        );
+        if (!missing) continue;
+        failed.set(
+          plugin.id,
+          'Its dependency ' + missing.name + ' did not load.',
+        );
+      }
+      const loaded = new Map(realms.map((realm) => [realm.plugin.id, realm]));
+      const remaining = request.plugins.filter(({ id }) => !failed.has(id));
+      realms.splice(
+        0,
+        realms.length,
+        ...orderResolvedModPlugins(remaining).map(({ id }) => loaded.get(id)!),
+      );
+      for (const realm of realms) {
+        const skipped = skippedPatterns(realm);
         if (skipped.length)
           send({
             type: 'log',
-            plugin: plugin.name,
+            plugin: realm.plugin.name,
             to: 'transcript',
             text:
               'Hooks for unsupported events will not run: ' +
@@ -1361,6 +1531,7 @@ port.on('message', async (request: ModWorkerRequest) => {
               )
               .map((realm) => realm.plugin.name);
       result = {
+        failed: [...failed],
         commands: [...commands.values()],
         tools: hooked('tool.call').length + hooked('tool.check').length > 0,
         turnStart: hooked('turn.start').length > 0,
@@ -1513,6 +1684,7 @@ port.on('message', async (request: ModWorkerRequest) => {
       ...turnAborts.values(),
       ...promptQueues.values(),
       ...storeCalls.values(),
+      ...hostReads.values(),
     ]) {
       operation.reject(new Error('Mod root dispatch has ended.'));
     }
@@ -1522,6 +1694,7 @@ port.on('message', async (request: ModWorkerRequest) => {
     turnAborts.clear();
     promptQueues.clear();
     storeCalls.clear();
+    hostReads.clear();
     starting = false;
     builtinTool = undefined;
     rootBudget = undefined;

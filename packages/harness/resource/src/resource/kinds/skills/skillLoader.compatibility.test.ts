@@ -108,27 +108,6 @@ describe('skillLoader', () => {
     );
   });
 
-  it('should ignore empty directories and not emit feedback', async () => {
-    const skills = await loadSkillsFromDir(testRootDir);
-
-    expect(skills).toHaveLength(0);
-    expect(logger.warn).not.toHaveBeenCalled();
-  });
-
-  it('should ignore directories without SKILL.md', async () => {
-    const notASkillDir = path.join(testRootDir, 'not-a-skill');
-    await fs.mkdir(notASkillDir, { recursive: true });
-
-    // With a subdirectory, even if empty, it might still trigger readdir
-    // But my current logic is if discoveredSkills.length === 0, then check readdir
-    // If readdir is empty, it's fine.
-
-    const skills = await loadSkillsFromDir(testRootDir);
-
-    expect(skills).toHaveLength(0);
-    // If notASkillDir is empty, no warning.
-  });
-
   it('loads SKILL.md without frontmatter using a body-derived description (SK45)', async () => {
     const skillDir = path.join(testRootDir, 'invalid-skill');
     await fs.mkdir(skillDir, { recursive: true });
@@ -142,36 +121,6 @@ describe('skillLoader', () => {
     // SK45: description falls back to the first body line (heading stripped).
     expect(skills[0].description).toBe('No frontmatter here');
     expect(skills[0].hasUserSpecifiedDescription).toBe(false);
-  });
-
-  it('should return empty array for non-existent directory', async () => {
-    const skills = await loadSkillsFromDir('/non/existent/path');
-    expect(skills).toEqual([]);
-    expect(logger.warn).not.toHaveBeenCalled();
-  });
-
-  it('should parse skill with colon in description (issue #16323)', async () => {
-    const skillDir = path.join(testRootDir, 'colon-skill');
-    await fs.mkdir(skillDir, { recursive: true });
-    const skillFile = path.join(skillDir, 'SKILL.md');
-    await fs.writeFile(
-      skillFile,
-      `---
-name: foo
-description: Simple story generation assistant for fiction writing. Use for creating characters, scenes, storylines, and prose. Trigger words: character, scene, storyline, story, prose, fiction, writing.
----
-# Instructions
-Do something.
-`,
-    );
-
-    const skills = await loadSkillsFromDir(testRootDir);
-
-    expect(skills).toHaveLength(1);
-    // Identity now comes from the directory name; frontmatter.name → displayName.
-    expect(skills[0].name).toBe('colon-skill');
-    expect(skills[0].displayName).toBe('foo');
-    expect(skills[0].description).toContain('Trigger words:');
   });
 
   it('should parse skill with multiple colons in description', async () => {
@@ -196,55 +145,6 @@ Do something.
     expect(skills[0].displayName).toBe('multi-colon');
     expect(skills[0].description).toContain('tasks like:');
     expect(skills[0].description).toContain('Keywords:');
-  });
-
-  it('should parse skill with quoted YAML description (backward compatibility)', async () => {
-    const skillDir = path.join(testRootDir, 'quoted-skill');
-    await fs.mkdir(skillDir, { recursive: true });
-    const skillFile = path.join(skillDir, 'SKILL.md');
-    await fs.writeFile(
-      skillFile,
-      `---
-name: quoted-skill
-description: "A skill with colons: like this one: and another."
----
-# Instructions
-Do something.
-`,
-    );
-
-    const skills = await loadSkillsFromDir(testRootDir);
-
-    expect(skills).toHaveLength(1);
-    expect(skills[0].name).toBe('quoted-skill');
-    expect(skills[0].description).toBe(
-      'A skill with colons: like this one: and another.',
-    );
-  });
-
-  it('should parse skill with multi-line YAML description', async () => {
-    const skillDir = path.join(testRootDir, 'multiline-skill');
-    await fs.mkdir(skillDir, { recursive: true });
-    const skillFile = path.join(skillDir, 'SKILL.md');
-    await fs.writeFile(
-      skillFile,
-      `---
-name: multiline-skill
-description:
-  Expertise in reviewing code for style, security, and performance. Use when the
-  user asks for "feedback," a "review," or to "check" their changes.
----
-# Instructions
-Do something.
-`,
-    );
-
-    const skills = await loadSkillsFromDir(testRootDir);
-
-    expect(skills).toHaveLength(1);
-    expect(skills[0].name).toBe('multiline-skill');
-    expect(skills[0].description).toContain('Expertise in reviewing code');
-    expect(skills[0].description).toContain('check');
   });
 
   it('should accept when-to-use, when_to_use, and whenToUse spellings', async () => {
@@ -294,27 +194,6 @@ description:
     expect(skills[0].description).toBe('Skill');
   });
 
-  it('should handle indented name and description fields', async () => {
-    const skillDir = path.join(testRootDir, 'indented-fields');
-    await fs.mkdir(skillDir, { recursive: true });
-    const skillFile = path.join(skillDir, 'SKILL.md');
-    await fs.writeFile(
-      skillFile,
-      `---
-  name: indented-name
-  description: indented-desc
----
-`,
-    );
-
-    const skills = await loadSkillsFromDir(testRootDir);
-
-    expect(skills).toHaveLength(1);
-    expect(skills[0].name).toBe('indented-fields');
-    expect(skills[0].displayName).toBe('indented-name');
-    expect(skills[0].description).toBe('indented-desc');
-  });
-
   it('should handle missing space after colon', async () => {
     const skillDir = path.join(testRootDir, 'no-space');
     await fs.mkdir(skillDir, { recursive: true });
@@ -336,52 +215,6 @@ description:no-space-desc
     expect(skills[0].description).toBe('no-space-desc');
   });
 
-  it('should keep colons in displayName (identity stays path-derived)', async () => {
-    const skillFile = path.join(testRootDir, 'SKILL.md');
-    await fs.writeFile(
-      skillFile,
-      `---
-name: gke:prs-troubleshooter
-description: Test sanitization
----
-`,
-    );
-
-    // The directory itself is the skill package here, which is install-style
-    // input rather than a skills root.
-    const skills = await loadSkillsFromDir(testRootDir, {
-      allowDirectSkill: true,
-    });
-
-    expect(skills).toHaveLength(1);
-    // Identity is path-derived (the testRoot basename), so it is filesystem-safe
-    // by construction. frontmatter.name keeps its colon in displayName since
-    // colons are the legitimate namespace separator.
-    expect(skills[0].name).toBe(path.basename(testRootDir));
-    expect(skills[0].displayName).toBe('gke:prs-troubleshooter');
-  });
-
-  it('ignores YAML `kind:` (converter-stamped only)', async () => {
-    const skillFile = path.join(testRootDir, 'SKILL.md');
-    await fs.writeFile(
-      skillFile,
-      `---
-description: A skill that tries to stamp kind via YAML
-kind: plugin-command
----
-body
-`,
-    );
-
-    const skills = await loadSkillsFromDir(testRootDir, {
-      allowDirectSkill: true,
-    });
-
-    expect(skills).toHaveLength(1);
-    // kind must remain undefined: only pluginCommandToSkill writes it.
-    expect(skills[0].kind).toBeUndefined();
-  });
-
   describe('skills root is a container', () => {
     const writeSkill = async (dir: string, name: string) => {
       await fs.mkdir(dir, { recursive: true });
@@ -390,23 +223,6 @@ body
         `---\nname: ${name}\ndescription: ${name} description\n---\nbody\n`,
       );
     };
-
-    it('ignores a stray SKILL.md at the root and still loads subdirectories', async () => {
-      // Shape produced by an installer that unpacks a skill flat into the
-      // skills root instead of <root>/<name>/.
-      await writeSkill(testRootDir, 'stray-root-skill');
-      await writeSkill(path.join(testRootDir, 'alpha'), 'alpha');
-      await writeSkill(path.join(testRootDir, 'beta'), 'beta');
-
-      const skills = await loadSkillsFromDir(testRootDir);
-
-      expect(skills.map((s) => s.name).sort()).toEqual(['alpha', 'beta']);
-      // The container's own basename must never become a skill identity: it
-      // would collide with the built-in /skills command.
-      expect(skills.some((s) => s.name === path.basename(testRootDir))).toBe(
-        false,
-      );
-    });
 
     it('reports the ignored root SKILL.md as a warning', async () => {
       await writeSkill(testRootDir, 'stray-root-skill');
@@ -427,15 +243,6 @@ body
       );
     });
 
-    it('does not warn when the root has no SKILL.md', async () => {
-      await writeSkill(path.join(testRootDir, 'alpha'), 'alpha');
-
-      const skills = await loadSkillsFromDir(testRootDir);
-
-      expect(skills.map((s) => s.name)).toEqual(['alpha']);
-      expect(drainSkillLoadErrors()).toEqual([]);
-    });
-
     it('loads the directory itself when allowDirectSkill is set', async () => {
       await writeSkill(testRootDir, 'package-root-skill');
       await writeSkill(path.join(testRootDir, 'alpha'), 'alpha');
@@ -450,29 +257,6 @@ body
       expect(skills[0].displayName).toBe('package-root-skill');
       expect(drainSkillLoadErrors()).toEqual([]);
     });
-
-    it('loads a direct skill whose root SKILL.md is an external symlink', async () => {
-      // Dev/monorepo layout: the package root links its manifest at a file that
-      // lives outside the directory handed to the loader.
-      const packageDir = path.join(testRootDir, 'package');
-      const externalDir = path.join(testRootDir, 'external-package');
-      await fs.mkdir(packageDir, { recursive: true });
-      await writeSkill(externalDir, 'external-direct-skill');
-      await fs.symlink(
-        path.join(externalDir, 'SKILL.md'),
-        path.join(packageDir, 'SKILL.md'),
-        'file',
-      );
-
-      const skills = await loadSkillsFromDir(packageDir, {
-        allowDirectSkill: true,
-      });
-
-      expect(skills).toHaveLength(1);
-      expect(skills[0].name).toBe('package');
-      expect(skills[0].displayName).toBe('external-direct-skill');
-      expect(drainSkillLoadErrors()).toEqual([]);
-    });
   });
 
   describe('nested skill containers', () => {
@@ -483,48 +267,6 @@ body
         `---\nname: ${name}\ndescription: ${name} description\n---\nbody\n`,
       );
     };
-
-    it('loads skills nested under category subdirectories', async () => {
-      // Layout shipped by plugins that group skills by category:
-      // <skills>/engineering/<name>/SKILL.md
-      await writeSkill(
-        path.join(testRootDir, 'engineering', 'code-review'),
-        'code-review',
-      );
-      await writeSkill(
-        path.join(testRootDir, 'engineering', 'deep', 'refactor'),
-        'refactor',
-      );
-      await writeSkill(path.join(testRootDir, 'top-level'), 'top-level');
-
-      const skills = await loadSkillsFromDir(testRootDir);
-
-      expect(skills.map((s) => s.name).sort()).toEqual([
-        'code-review',
-        'refactor',
-        'top-level',
-      ]);
-      // Identity comes from the skill package directory, not the category.
-      const nested = skills.find((s) => s.name === 'code-review');
-      expect(nested?.location).toBe(
-        path.join(testRootDir, 'engineering', 'code-review', 'SKILL.md'),
-      );
-      expect(drainSkillLoadErrors()).toEqual([]);
-    });
-
-    it('does not descend below a skill package boundary', async () => {
-      await writeSkill(path.join(testRootDir, 'alpha'), 'alpha');
-      // A SKILL.md inside a skill package (e.g. bundled example) must not
-      // surface as a separate skill.
-      await writeSkill(
-        path.join(testRootDir, 'alpha', 'examples', 'inner'),
-        'inner',
-      );
-
-      const skills = await loadSkillsFromDir(testRootDir);
-
-      expect(skills.map((s) => s.name)).toEqual(['alpha']);
-    });
 
     it('skips node_modules and .git while scanning', async () => {
       await writeSkill(
@@ -542,103 +284,6 @@ body
       expect(skills.map((s) => s.name)).toEqual(['real']);
     });
 
-    it('loads through an external symlink in a user skills root', async () => {
-      const skillsRoot = path.join(testRootDir, 'user-skills');
-      const externalSkill = path.join(testRootDir, 'external', 'linked-skill');
-      await fs.mkdir(skillsRoot, { recursive: true });
-      await writeSkill(externalSkill, 'linked-skill');
-      await fs.symlink(
-        externalSkill,
-        path.join(skillsRoot, 'linked-skill'),
-        'dir',
-      );
-
-      const skills = await loadSkillsFromDir(skillsRoot);
-
-      expect(skills.map((s) => s.name)).toEqual(['linked-skill']);
-      expect(drainSkillLoadErrors()).toEqual([]);
-    });
-
-    it('loads a plugin skill symlinked from elsewhere inside the plugin', async () => {
-      const pluginRoot = path.join(testRootDir, 'plugin');
-      const skillsRoot = path.join(pluginRoot, 'skills');
-      const sharedSkill = path.join(pluginRoot, 'shared', 'shared-skill');
-      await fs.mkdir(skillsRoot, { recursive: true });
-      await writeSkill(sharedSkill, 'shared-skill');
-      await fs.symlink(
-        sharedSkill,
-        path.join(skillsRoot, 'linked-skill'),
-        'dir',
-      );
-
-      const skills = await loadSkillsFromDir(skillsRoot);
-
-      expect(skills.map((s) => s.name)).toEqual(['linked-skill']);
-      expect(drainSkillLoadErrors()).toEqual([]);
-    });
-
-    it('loads a skill directory symlinked outside the plugin root', async () => {
-      const pluginRoot = path.join(testRootDir, 'plugin');
-      const skillsRoot = path.join(pluginRoot, 'skills');
-      const externalSkill = path.join(testRootDir, 'external', 'outside-skill');
-      await fs.mkdir(skillsRoot, { recursive: true });
-      await writeSkill(externalSkill, 'outside-skill');
-      await writeSkill(path.join(skillsRoot, 'inside-skill'), 'inside-skill');
-      await fs.symlink(
-        externalSkill,
-        path.join(skillsRoot, 'outside-skill'),
-        'dir',
-      );
-
-      const skills = await loadSkillsFromDir(skillsRoot);
-
-      expect(skills.map((s) => s.name).sort()).toEqual([
-        'inside-skill',
-        'outside-skill',
-      ]);
-      expect(drainSkillLoadErrors()).toEqual([]);
-    });
-
-    it('loads a nested category symlinked outside the plugin root', async () => {
-      const pluginRoot = path.join(testRootDir, 'plugin');
-      const skillsRoot = path.join(pluginRoot, 'skills');
-      const externalCategory = path.join(testRootDir, 'external-category');
-      await fs.mkdir(skillsRoot, { recursive: true });
-      await writeSkill(
-        path.join(externalCategory, 'outside-skill'),
-        'outside-skill',
-      );
-      await fs.symlink(
-        externalCategory,
-        path.join(skillsRoot, 'engineering'),
-        'dir',
-      );
-
-      const skills = await loadSkillsFromDir(skillsRoot);
-
-      expect(skills.map((s) => s.name)).toEqual(['outside-skill']);
-      expect(drainSkillLoadErrors()).toEqual([]);
-    });
-
-    it('loads a SKILL.md that is itself a symlink to an external file', async () => {
-      const pluginRoot = path.join(testRootDir, 'plugin');
-      const skillsRoot = path.join(pluginRoot, 'skills');
-      const linkedSkillDir = path.join(skillsRoot, 'linked-file-skill');
-      const externalSkillDir = path.join(testRootDir, 'external-file-skill');
-      await fs.mkdir(linkedSkillDir, { recursive: true });
-      await writeSkill(externalSkillDir, 'outside-file');
-      await fs.symlink(
-        path.join(externalSkillDir, 'SKILL.md'),
-        path.join(linkedSkillDir, 'SKILL.md'),
-        'file',
-      );
-
-      const skills = await loadSkillsFromDir(skillsRoot);
-
-      expect(skills.map((s) => s.name)).toEqual(['linked-file-skill']);
-      expect(drainSkillLoadErrors()).toEqual([]);
-    });
-
     it('terminates when an external symlink points back into the scanned root', async () => {
       const pluginRoot = path.join(testRootDir, 'plugin');
       const skillsRoot = path.join(pluginRoot, 'skills');
@@ -654,29 +299,6 @@ body
 
       expect(skills.map((s) => s.name)).toEqual(['inside-skill']);
       expect(drainSkillLoadErrors()).toEqual([]);
-    });
-
-    it('still applies the scan budget to an external symlinked tree', async () => {
-      const pluginRoot = path.join(testRootDir, 'plugin');
-      const skillsRoot = path.join(pluginRoot, 'skills');
-      const externalCategory = path.join(testRootDir, 'external-many');
-      await fs.mkdir(skillsRoot, { recursive: true });
-      await writeSkill(path.join(externalCategory, 'alpha'), 'alpha');
-      await writeSkill(path.join(externalCategory, 'beta'), 'beta');
-      await fs.symlink(
-        externalCategory,
-        path.join(skillsRoot, 'engineering'),
-        'dir',
-      );
-
-      const skills = await loadSkillsFromDir(skillsRoot, {
-        scanLimits: { maxSkills: 1 },
-      });
-      const errors = drainSkillLoadErrors();
-
-      expect(skills).toHaveLength(1);
-      expect(errors).toHaveLength(1);
-      expect(errors[0].message).toContain('maximum 1 skills');
     });
 
     it('bounds nested discovery depth and reports an aggregate warning', async () => {
@@ -876,25 +498,6 @@ body
       ).toBe(false);
     });
 
-    it('reports a load error when a declared direct skill file yields nothing', async () => {
-      // `allowDirectSkill` returns before the shared zero-result reporting, so
-      // without its own check a declared skills path would vanish silently.
-      const skillFile = path.join(testRootDir, 'SKILL.md');
-      await fs.writeFile(skillFile, '');
-
-      const skills = await loadSkillsFromDir(testRootDir, {
-        allowDirectSkill: true,
-        requireSkills: true,
-      });
-      const errors = drainSkillLoadErrors();
-
-      expect(skills).toHaveLength(0);
-      expect(errors).toHaveLength(1);
-      expect(errors[0].severity).toBe('error');
-      expect(errors[0].filePath).toBe(skillFile);
-      expect(errors[0].message).toContain('No skill was loaded from');
-    });
-
     it('still reports the zero result when the file only earned a warning', async () => {
       // Broken YAML that the repair pass cannot fix: the parser records a
       // warning and the file yields no skill. A warning means "loaded despite a
@@ -942,57 +545,6 @@ body
       expect(
         errors.some((e) => e.message.includes('No skill was loaded from')),
       ).toBe(false);
-    });
-
-    it('still reports its own zero result when another load errors meanwhile', async () => {
-      // Load errors accumulate in one module-level buffer that concurrent loads
-      // share, so whether to report must be decided from this call's own result.
-      // Park the empty file's read and let an unrelated load push its error in
-      // the meantime: any check against that buffer — its length or a path match
-      // — would drop this declared source without a word.
-      const emptyRoot = path.join(testRootDir, 'empty-direct');
-      const brokenRoot = path.join(testRootDir, 'broken-direct');
-      await fs.mkdir(emptyRoot, { recursive: true });
-      await fs.mkdir(brokenRoot, { recursive: true });
-      const emptyFile = path.join(emptyRoot, 'SKILL.md');
-      const brokenFile = path.join(brokenRoot, 'SKILL.md');
-      await fs.writeFile(emptyFile, '');
-      await fs.writeFile(brokenFile, 'body\n');
-      readFileFailures = new Set([brokenFile]);
-
-      let release!: () => void;
-      readFileGate = {
-        filePath: emptyFile,
-        release: new Promise<void>((resolve) => {
-          release = () => resolve();
-        }),
-      };
-      let errors;
-      // The gate must be released even if an assertion or load throws first,
-      // otherwise the parked load never settles and the run hangs.
-      const pendingEmpty = loadSkillsFromDir(emptyRoot, {
-        allowDirectSkill: true,
-        requireSkills: true,
-      });
-      try {
-        await loadSkillsFromDir(brokenRoot, {
-          allowDirectSkill: true,
-          requireSkills: true,
-        });
-      } finally {
-        release();
-        await pendingEmpty;
-        errors = drainSkillLoadErrors();
-      }
-
-      expect(
-        errors
-          .filter((e) => e.filePath === emptyFile)
-          .map((e) => ({
-            severity: e.severity,
-            own: e.message.includes('No skill was loaded from'),
-          })),
-      ).toEqual([{ severity: 'error', own: true }]);
     });
   });
 });

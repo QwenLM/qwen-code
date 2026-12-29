@@ -27,7 +27,8 @@ class ManagedSessionStoreCredentialTest {
     private static final String KEY = "0123456789abcdef0123456789abcdef";
 
     @ParameterizedTest
-    @CsvSource({"ordinary", "lifecycle", "acquire", "renew", "seal", "commit"})
+    @CsvSource({"ordinary", "ordinary-read-only", "approval", "lifecycle", "acquire", "renew", "seal", "commit",
+            "commit-batch"})
     void lifecycleWriterPathsRefuseForeignCredentialsBeforeStateLookup(String route) {
         JdbcTemplate jdbc = mock(JdbcTemplate.class);
         when(jdbc.getDataSource()).thenReturn(new JdbcDataSource());
@@ -50,10 +51,41 @@ class ManagedSessionStoreCredentialTest {
         }
     }
 
+    @Test
+    void commitBatchRefusesForeignWorkspaceEntryBeforeStateLookup() {
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        when(jdbc.getDataSource()).thenReturn(new JdbcDataSource());
+        ManagedAgentProperties properties = new ManagedAgentProperties();
+        properties.getSessionStore().setBindingKey(KEY);
+        WriterCredentialPolicy policy = new WriterCredentialPolicy(properties);
+        JdbcManagedSessionStore store = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(
+                jdbc, policy);
+        reset(jdbc);
+
+        String token = policy.issue("tenant", "workspace", "session");
+        var valid = new ManagedSessionStoreModels.CommitTransactionRequest("workspace", "writer", 1, 0, 0,
+                "transaction-1", "commitMessage", "command-1", "0".repeat(64), 0, 0, 0, null, null, null,
+                0, null, 1, "", "0".repeat(64), java.util.List.of());
+        var foreign = new ManagedSessionStoreModels.CommitTransactionRequest("foreign-workspace", "writer", 1, 0, 0,
+                "transaction-2", "commitMessage", "command-2", "0".repeat(64), 0, 0, 0, null, null, null,
+                0, null, 1, "", "0".repeat(64), java.util.List.of());
+
+        assertThatThrownBy(() -> store.commitBatch("tenant", "session", token, java.util.List.of(valid, foreign)))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(403);
+                    assertThat(error.getCode()).isEqualTo("writer_credential_invalid");
+                });
+        verifyNoInteractions(jdbc);
+    }
+
     private static void invokeWriterPath(JdbcManagedSessionStore store, String route, String token) {
         var authority = new com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority("operation", 1);
         switch (route) {
             case "ordinary" -> store.authorizeOrdinary("tenant", "session", token,
+                    new ManagedSessionStoreModels.AuthorizeLifecycleRequest("workspace", "writer", 1));
+            case "ordinary-read-only" -> store.authorizeOrdinaryReadOnly("tenant", "session", token,
+                    new ManagedSessionStoreModels.AuthorizeLifecycleRequest("workspace", "writer", 1));
+            case "approval" -> store.approvalSelection("tenant", "session", token,
                     new ManagedSessionStoreModels.AuthorizeLifecycleRequest("workspace", "writer", 1));
             case "lifecycle" -> store.authorizeLifecycle("tenant", "session", token,
                     new ManagedSessionStoreModels.AuthorizeLifecycleRequest("workspace", "writer", 1), authority);
@@ -67,6 +99,10 @@ class ManagedSessionStoreCredentialTest {
                     new ManagedSessionStoreModels.CommitTransactionRequest("workspace", "writer", 1, 0, 0,
                             "transaction", "operation", "command", "0".repeat(64), 0, 0, 0, null, null, null,
                             0, null, 1, "", "0".repeat(64), java.util.List.of()), authority);
+            case "commit-batch" -> store.commitBatch("tenant", "session", token,
+                    java.util.List.of(new ManagedSessionStoreModels.CommitTransactionRequest("workspace", "writer", 1,
+                            0, 0, "transaction", "commitMessage", "command", "0".repeat(64), 0, 0, 0, null, null, null,
+                            0, null, 1, "", "0".repeat(64), java.util.List.of())));
             default -> throw new IllegalArgumentException(route);
         }
     }

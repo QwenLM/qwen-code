@@ -55,7 +55,9 @@ const model = await startFakeOpenAIServer(({ body }) => {
       fakeToolCall(
         'run_shell_command',
         {
-          command: `printf x >> once.txt; ${escaped}cd . && sleep 20 >/dev/null 2>&1 & echo ok`,
+          // The Shell stops a holder of its output inside the command's process
+          // group, so only one outside it leaves the result uncertain.
+          command: `printf x >> once.txt; ${escaped}setsid sleep 20 & echo ok`,
         },
         'partial-shell',
       ),

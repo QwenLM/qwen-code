@@ -65,6 +65,7 @@
 import { EventEmitter, errorMonitor } from 'node:events';
 import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
+import { aotBundleDir } from './bundlePaths.js';
 import * as path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { getErrorMessage } from './errors.js';
@@ -299,7 +300,9 @@ function loadNativeAddon(): LoadedNative {
       'the Bun PTY backend is POSIX-only; Windows is not supported yet',
     );
   }
-  const require = createRequire(import.meta.url);
+  const require = createRequire(
+    aotBundleDir() ? process.execPath : import.meta.url,
+  );
   const platformPackage = `@lydell/node-pty-${process.platform}-${process.arch}`;
   const platformIndex = require.resolve(platformPackage);
   const platformDir = path.dirname(path.dirname(platformIndex));

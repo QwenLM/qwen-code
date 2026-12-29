@@ -10,27 +10,16 @@ import type { QueuedCommand } from '../input/types.js';
 import { coreEvents } from '../utils/events.js';
 import { peerHandle } from './peer-address.js';
 import { summarizeHeldMessage } from './peer-message-preview.js';
-import {
-  HOLD_SETTLEMENT_BUDGET_MS,
-  MAX_HELD_MESSAGES,
-  UNREGISTERED_NOTICE_WINDOW_MS,
-  _resetInboundPolicyForTest,
-  applyInboundPolicy,
-  decideInboundPolicy,
-  describeEffectiveInboundPolicy,
-  listHeldMessages,
-  modeClassOf,
-  reevaluateHeldMessages,
-  resolveHeldMessage,
-  setCrossSessionInboundResolver,
-  setHeldMessageListener,
-  setPeerReceiptSink,
-  setPermissionModeGetter,
-  setReviewSurfaceAvailable,
-  settleHeldMessagesOnShutdown,
-  type HeldApprovalRequest,
-  type PeerMessageStatus,
-} from './inbound-policy.js';
+import { HOLD_SETTLEMENT_BUDGET_MS, MAX_HELD_MESSAGES, UNREGISTERED_NOTICE_WINDOW_MS, _resetInboundPolicyForTest, applyInboundPolicy, decideInboundPolicy, describeEffectiveInboundPolicy, listHeldMessages, modeClassOf, reevaluateHeldMessages, resolveHeldMessage, setCrossSessionInboundResolver, setHeldMessageListener, setPeerReceiptSink, setPermissionModeGetter, setReviewSurfaceAvailable, settleHeldMessagesOnShutdown, type HeldApprovalRequest, type PeerMessageStatus } from './inbound-policy.js';
+import { _resetOutboundTrackingForTest } from './outbound-tracking.js';
+
+/**
+ * The characters `sanitizeForDisplay` exists to remove.
+ *
+ * Checked by inclusion rather than by regex: a character class holding a control
+ * character is itself the thing lint objects to, and the list reads better as a
+ * list.
+ */
 
 /**
  * The characters `sanitizeForDisplay` exists to remove.
@@ -251,6 +240,41 @@ describe('inbound policy', () => {
       expect(receipts).toEqual([
         { from: 'uds:/tmp/peer.sock', status: 'delivered' },
       ]);
+    });
+
+    // What makes a later send to this peer a reply rather than unprompted.
+    describe('records which peer reached the model', () => {
+      const peerCommand = (): QueuedCommand => ({
+        ...command('hi'),
+        origin: {
+          kind: 'peer',
+          transport: 'uds',
+          from: 'uds:/tmp/peer.sock',
+        },
+      });
+      beforeEach(() => _resetOutboundTrackingForTest());
+
+      it('on delivery', () => {
+        applyInboundPolicy({ ...message('hi'), command: peerCommand() });
+      });
+
+      it('not while held, but once approved', () => {
+        setCrossSessionInboundResolver(() => ({
+          policy: 'hold',
+          source: 'user',
+        }));
+        applyInboundPolicy({ ...message('hi'), command: peerCommand() });
+
+        resolveHeldMessage(listHeldMessages()[0]!.id, 'approve');
+      });
+
+      it('not when refused', () => {
+        setCrossSessionInboundResolver(() => ({
+          policy: 'refuse',
+          source: 'user',
+        }));
+        applyInboundPolicy({ ...message('hi'), command: peerCommand() });
+      });
     });
 
     it('drops a refused message without enqueuing', () => {
@@ -1053,4 +1077,5 @@ describe('inbound policy', () => {
       expect(requests[0]?.summary.attachmentCount).toBe(2);
     });
   });
+
 });

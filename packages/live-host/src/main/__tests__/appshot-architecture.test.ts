@@ -47,7 +47,7 @@ describe('built-in Appshot architecture', () => {
     };
     const builderConfig = await readFile(BUILDER_CONFIG, 'utf8');
 
-    assert.deepEqual(packageJson.dependencies, { ws: '^8.19.0' });
+    assert.deepEqual(packageJson.dependencies, { ws: '^8.23.0' });
     assert.match(source, /#import <ScreenCaptureKit\/ScreenCaptureKit\.h>/u);
     assert.match(source, /AXUIElementCreateApplication/u);
     assert.match(source, /napi_create_async_work/u);

@@ -8,9 +8,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   collectPreservedReadFilePathsFromHistory,
-  collectRecentReadFileCandidates,
   finalizePostCompact,
 } from './post-compact-finalize.js';
+import { createCompactBoundaryMessage } from './boundary.js';
 import { READ_FILE_TOOL_NAME } from '../tools/tool-names.js';
 import type {
   AssistantMessage,
@@ -19,10 +19,23 @@ import type {
   ToolResultBlockParam,
 } from '../protocol/transcript/message.js';
 import { cloneUsage } from '../protocol/provider/empty-usage.js';
+import { createUserMessage } from '../protocol/transcript/conversions.js';
 import { createAttachmentContext } from '../attachments/get-attachments.js';
+import { createAttachmentMessage } from '../attachments/factory.js';
+import { getSkillListingAttachments } from '../attachments/generators/skill-generators.js';
 import { SkillManager } from '../skills/skillManager.js';
 import type { Config } from '../config/config.js';
 import { emptySnapshotSource } from '../test-utils/listed-model.js';
+import { makeFakeConfig } from '../test-utils/config.js';
+import { TaskRegistry } from '../tasks/task-registry.js';
+import type {
+  AgentUnifiedTask,
+  BashUnifiedTask,
+} from '../tasks/unified-task.js';
+import { normalizeMessagesForAPI } from '../protocol/provider/request-converter.js';
+import { applyPostCompact } from './apply-post-compact.js';
+import { drainPendingPostCompactDeltaAttachments } from '../attachments/generators/restore-generators.js';
+import { LanguageAttachment } from '../attachments/models/language-attachment.js';
 
 // ---------------------------------------------------------------------------
 // CTX64: Post-compact file restoration candidate collection
@@ -98,29 +111,163 @@ function userText(text: string): UserMessage {
   };
 }
 
-function assistantText(text: string): AssistantMessage {
-  return {
-    type: 'assistant',
-    uuid: nextUuid(),
-    timestamp: '2026-04-20T00:00:00.000Z',
-    message: {
-      type: 'message',
-      role: 'assistant',
-      stop_sequence: null,
-      container: null,
-      context_management: null,
-      id: 'msg_test',
-
-      model: 'claude-test',
-      stop_reason: 'end_turn',
-
-      usage: cloneUsage(),
-      content: [{ type: 'text', text }],
-    },
-  };
-}
-
 describe('finalizePostCompact attachment state', () => {
+  it.each([
+    { language: 'French', isMainAgent: true },
+    { language: 'French', isMainAgent: false },
+    { language: undefined, isMainAgent: false },
+  ])(
+    'restores historical reply language ($language, isMainAgent=$isMainAgent) with or without a new compact boundary',
+    async ({ language, isMainAgent }) => {
+      const priorLanguage = new LanguageAttachment({
+        type: 'language',
+        language: 'Chinese',
+      });
+      const workingHistory = [createAttachmentMessage(priorLanguage)];
+      const config = makeFakeConfig({ language });
+      const ctx = createAttachmentContext('/tmp/proj', 'session', {
+        config,
+        isMainAgent,
+      });
+      const boundary = createCompactBoundaryMessage({
+        trigger: 'manual',
+        preTokens: 10000,
+      });
+      const args = { workingHistory, config, ctx, targetDir: ctx.cwd };
+
+      for (const newHistory of [[boundary, userText('Summary')], workingHistory]) {
+        const { attachmentMessages } = await finalizePostCompact({
+          ...args,
+          newHistory,
+        });
+        expect(
+          attachmentMessages
+            .map(({ attachment }) => attachment)
+            .filter(({ type }) => type === 'language'),
+        ).toEqual([{ type: 'language', language: 'Chinese' }]);
+      }
+    },
+  );
+
+  it('restores background task status across compactions and refreshes deferred snapshots on drain', async () => {
+    const registry = new TaskRegistry();
+    const config = {
+      taskRegistry: registry,
+      getSessionId: () => 'session',
+      getApprovedPlanPath: () => null,
+      isPlanMode: () => false,
+      getToolRegistry: () => ({ hasToolEnabled: () => false }),
+      getModelProviderManager: emptySnapshotSource.getModelProviderManager,
+    } as unknown as Config;
+    const toolRegistry = { hasToolEnabled: () => true };
+    const ctx = createAttachmentContext('/tmp/proj', 'session', {
+      config,
+      isMainAgent: true,
+    });
+    const compact = (next: Message[], prior: readonly Message[] = []) =>
+      applyPostCompact(prior, next, {
+        config,
+        attachmentCtx: ctx,
+        externalContext: { toolRegistry },
+        replaceMessages: () => {},
+        pushAttachments: () => {},
+        transcriptParentUuid: () => null,
+        setTranscriptParentUuid: () => {},
+      });
+
+    const agent: AgentUnifiedTask = {
+      type: 'local_agent',
+      id: 'a-worker',
+      agentId: 'worker',
+      taskId: 'run-1',
+      agentName: 'reviewer',
+      agentType: 'reviewer',
+      sessionId: 'session',
+      description: 'Review login',
+      status: 'running',
+      isBackgrounded: true,
+      startTime: Date.now(),
+      executionId: 1,
+      notified: false,
+      completionBehavior: 'notify',
+      prompt: 'private prompt',
+      outputPath: '/tmp/worker.jsonl',
+    };
+    const shell: BashUnifiedTask = {
+      type: 'local_bash',
+      id: 'b-shell',
+      publicId: 'shell-public',
+      sessionId: 'session',
+      command: 'npm run targeted',
+      description: 'unit tests',
+      status: 'running',
+      startTime: Date.now(),
+      executionId: 2,
+      notified: false,
+      completionBehavior: 'notify',
+      isBackgrounded: true,
+      toolUseId: 'tu-shell',
+      output: 'private output',
+    };
+    registry.register(agent);
+    registry.register(shell);
+
+    const summary = userText('Summary omits all background tasks');
+    const first = await compact([summary]);
+    const second = await compact([summary], first);
+    for (const messages of [first, second]) {
+      const statuses = messages.filter(
+        (m) =>
+          m.type === 'attachment' &&
+          m.attachment.type === 'background_task_status',
+      );
+      expect(statuses).toHaveLength(2);
+      const payload = JSON.stringify(normalizeMessagesForAPI([...messages]));
+      expect(payload).toContain('worker');
+      expect(payload).toContain('shell-public');
+      expect(payload).not.toContain('private prompt');
+      expect(payload).not.toContain('private output');
+    }
+
+    // Mid-tool compaction defers the attachment; draining re-snapshots live state.
+    const pendingTool = assistantToolUse('tu-pending', { file_path: 'a.ts' });
+    const deferred = await compact([summary, pendingTool], second);
+    expect(
+      deferred.some(
+        (m) =>
+          m.type === 'attachment' &&
+          m.attachment.type === 'background_task_status',
+      ),
+    ).toBe(false);
+
+    registry.update(agent.id, {
+      status: 'completed',
+      endTime: Date.now(),
+      notified: false,
+      result: 'completed body not inlined',
+    });
+    registry.update(shell.id, {
+      status: 'completed',
+      endTime: Date.now(),
+      notified: true,
+    });
+
+    const drained = drainPendingPostCompactDeltaAttachments(ctx, toolRegistry);
+    const drainedStatuses = drained.filter(
+      (a) => a.type === 'background_task_status',
+    );
+    expect(drainedStatuses).toHaveLength(1);
+    expect(drainedStatuses[0]).toMatchObject({
+      kind: 'agent',
+      taskId: 'worker',
+      status: 'completed',
+      outputPath: '/tmp/worker.jsonl',
+    });
+    expect(JSON.stringify(drainedStatuses[0].toUserMessages())).not.toContain(
+      'completed body not inlined',
+    );
+  });
+
   it.each([true, false])(
     'deduplicates a truncated skill across compactions in the executing agent cache (main=%s)',
     async (isMainAgent) => {
@@ -189,8 +336,14 @@ describe('finalizePostCompact attachment state', () => {
     'uses interactive discovery after resetting only the compacted scope: %s',
     async (state) => {
       const ctx = createAttachmentContext('/tmp/proj');
-      ctx.sentSkillNames.set('main', new Set(['example:inspect']));
-      ctx.sentSkillNames.set('child', new Set(['child-skill']));
+      ctx.sentSkillFingerprints.set(
+        'main',
+        new Map([['example:inspect', 'old-digest']]),
+      );
+      ctx.sentSkillFingerprints.set(
+        'child',
+        new Map([['child-skill', 'child-digest']]),
+      );
       const skill = {
         name: 'example:inspect',
         description: 'x'.repeat(400),
@@ -232,7 +385,7 @@ describe('finalizePostCompact attachment state', () => {
           ? [
               expect.objectContaining({
                 attachment: expect.objectContaining({
-                  content: `- ${skill.name}: ${skill.description}`,
+                  content: `- ${skill.name}: ${'x'.repeat(299)}…`,
                   names: [skill.name],
                   isInitial: true,
                 }),
@@ -240,22 +393,29 @@ describe('finalizePostCompact attachment state', () => {
             ]
           : [],
       );
-      expect([...(ctx.sentSkillNames.get('main') ?? [])]).toEqual(
-        state === 'available' ? [skill.name] : [],
-      );
-      expect([...ctx.sentSkillNames.get('child')!]).toEqual(['child-skill']);
+      expect([
+        ...(ctx.sentSkillFingerprints.get('main')?.keys() ?? []),
+      ]).toEqual(state === 'available' ? [skill.name] : []);
+      expect([...ctx.sentSkillFingerprints.get('child')!]).toEqual([
+        ['child-skill', 'child-digest'],
+      ]);
     },
   );
 
   it('re-emits the complete model-visible skill listing after compaction', async () => {
     const ctx = createAttachmentContext('/tmp/proj', 'session');
-    ctx.sentSkillNames.set('session', new Set(['inspect']));
     const skill = {
       name: 'inspect',
       description: 'Inspect a repository',
       location: '/tmp/skills/inspect',
+      skillRoot: '/tmp/skills/inspect',
       body: 'Inspect carefully.',
     };
+    const skills = [
+      skill,
+      { ...skill, name: 'review', description: 'Review a repository' },
+    ];
+    const [beforeCompact] = await getSkillListingAttachments(ctx, skills, true);
     const config = {
       isWorkflowsEnabled: () => false,
       getModel: () => 'test-model',
@@ -264,7 +424,7 @@ describe('finalizePostCompact attachment state', () => {
       getToolRegistry: () => ({ hasToolEnabled: () => true }),
       getSkillManager: () => ({
         getActiveSkillsWithTimestamp: () => [],
-        getModelVisibleSkills: () => [skill],
+        getModelVisibleSkills: () => skills,
         getRenderedBody: () => skill.body,
         isAdminEnabled: () => true,
         getUsageScore: () => 0,
@@ -290,269 +450,84 @@ describe('finalizePostCompact attachment state', () => {
       )?.attachment,
     ).toMatchObject({
       type: 'skill_listing',
-      names: ['inspect'],
+      names: ['inspect', 'review'],
+      fingerprints: beforeCompact.fingerprints,
       isInitial: true,
     });
+    expect(await getSkillListingAttachments(ctx, skills)).toEqual([]);
   });
 });
 
-describe('collectRecentReadFileCandidates [CTX64]', () => {
-  it('returns empty array for empty history', () => {
-    const result = collectRecentReadFileCandidates([], '/tmp/proj', new Set());
-    expect(result).toEqual([]);
-  });
+describe('finalizePostCompact approved plan reference', () => {
+  const targetDir = '/tmp/proj';
+  const planPath = `${targetDir}/plans/approved plan.md`;
+  const planBody = 'Body of the approved plan from an earlier Read.';
 
-  it('returns empty when no read_file tool_use exists', () => {
-    const history: Message[] = [userText('hello'), assistantText('hi there')];
-    expect(
-      collectRecentReadFileCandidates(history, '/tmp/proj', new Set()),
-    ).toEqual([]);
-  });
-
-  it('returns a single candidate for one matched tool_use + tool_result pair', () => {
-    const history: Message[] = [
-      assistantToolUse('r1', { file_path: 'src/alpha.ts' }),
-      userToolResult('r1', 'alpha content'),
+  function compactedSummary(text: string): Message[] {
+    return [
+      createCompactBoundaryMessage({
+        trigger: 'manual',
+        preTokens: 100,
+        postTokens: 20,
+        messagesSummarized: 2,
+      }),
+      createUserMessage(text, { isCompactSummary: true }),
     ];
-    const result = collectRecentReadFileCandidates(
-      history,
-      '/tmp/proj',
-      new Set(),
-    );
-    expect(result).toHaveLength(1);
-    expect(result[0]).toEqual({
-      filePath: '/tmp/proj/src/alpha.ts',
-      content: 'alpha content',
-      truncated: false,
+  }
+
+  function finalize(workingHistory: Message[], newHistory: Message[]) {
+    return finalizePostCompact({
+      workingHistory,
+      newHistory,
+      targetDir,
+      ctx: createAttachmentContext(targetDir),
+      config: {
+        getApprovedPlanPath: () => planPath,
+        isPlanMode: () => false,
+      } as Config,
     });
-  });
+  }
 
-  it('resolves relative file_path against targetDir', () => {
-    const history: Message[] = [
-      assistantToolUse('r1', { file_path: './src/rel.ts' }),
-      userToolResult('r1', 'rel content'),
-    ];
-    const [candidate] = collectRecentReadFileCandidates(
-      history,
-      '/tmp/proj',
-      new Set(),
+  it('does not repeat a plan path that is in the new summary', async () => {
+    const { attachmentMessages } = await finalize(
+      [userText('Continue the implementation.')],
+      compactedSummary(`Continue from \`${planPath}\`. The first step is done.`),
     );
-    expect(candidate.filePath).toBe('/tmp/proj/src/rel.ts');
-  });
 
-  it('accepts input.path as an alias for file_path', () => {
-    const history: Message[] = [
-      assistantToolUse('r1', { path: 'src/alias.ts' }),
-      userToolResult('r1', 'alias content'),
-    ];
-    const [candidate] = collectRecentReadFileCandidates(
-      history,
-      '/tmp/proj',
-      new Set(),
-    );
-    expect(candidate.filePath).toBe('/tmp/proj/src/alias.ts');
-  });
-
-  it('ignores read_file calls with no path input', () => {
-    const history: Message[] = [
-      assistantToolUse('r1', {}),
-      userToolResult('r1', 'should not appear'),
-    ];
     expect(
-      collectRecentReadFileCandidates(history, '/tmp/proj', new Set()),
-    ).toEqual([]);
+      attachmentMessages.some(
+        (message) => message.attachment.type === 'plan_file_reference',
+      ),
+    ).toBe(false);
   });
 
-  it('sorts candidates most-recent-first across multiple files', () => {
-    const history: Message[] = [
-      assistantToolUse('r1', { file_path: 'src/a.ts' }),
-      userToolResult('r1', 'A'),
-      assistantToolUse('r2', { file_path: 'src/b.ts' }),
-      userToolResult('r2', 'B'),
-      assistantToolUse('r3', { file_path: 'src/c.ts' }),
-      userToolResult('r3', 'C'),
+  it('emits one path-only Read hint when only retained messages or a similar filename mention it', async () => {
+    const retained = [
+      ...compactedSummary(`Old summary of ${planPath}`),
+      userText(`Earlier request mentions ${planPath}`),
     ];
-    const result = collectRecentReadFileCandidates(
-      history,
-      '/tmp/proj',
-      new Set(),
-    );
-    expect(result.map((c) => c.filePath)).toEqual([
-      '/tmp/proj/src/c.ts',
-      '/tmp/proj/src/b.ts',
-      '/tmp/proj/src/a.ts',
-    ]);
-  });
-
-  it('deduplicates by path, keeping the most recent read', () => {
-    const history: Message[] = [
-      assistantToolUse('r1', { file_path: 'src/dup.ts' }),
-      userToolResult('r1', 'OLD'),
-      assistantToolUse('r2', { file_path: 'src/other.ts' }),
-      userToolResult('r2', 'other'),
-      assistantToolUse('r3', { file_path: 'src/dup.ts' }),
-      userToolResult('r3', 'NEW'),
-    ];
-    const result = collectRecentReadFileCandidates(
-      history,
-      '/tmp/proj',
-      new Set(),
-    );
-    expect(result.map((c) => c.filePath)).toEqual([
-      '/tmp/proj/src/dup.ts',
-      '/tmp/proj/src/other.ts',
-    ]);
-    expect(result[0].content).toBe('NEW');
-  });
-
-  it('caps returned candidates at POST_COMPACT_MAX_FILES_TO_RESTORE (5)', () => {
-    const history: Message[] = [];
-    for (let i = 0; i < 8; i++) {
-      history.push(assistantToolUse(`r${i}`, { file_path: `src/f${i}.ts` }));
-      history.push(userToolResult(`r${i}`, `content-${i}`));
-    }
-    const result = collectRecentReadFileCandidates(
-      history,
-      '/tmp/proj',
-      new Set(),
-    );
-    expect(result).toHaveLength(5);
-    expect(result.map((c) => c.filePath)).toEqual([
-      '/tmp/proj/src/f7.ts',
-      '/tmp/proj/src/f6.ts',
-      '/tmp/proj/src/f5.ts',
-      '/tmp/proj/src/f4.ts',
-      '/tmp/proj/src/f3.ts',
-    ]);
-  });
-
-  it('skips candidates already in skippedPaths (already preserved in the new tail)', () => {
-    const history: Message[] = [
-      assistantToolUse('r1', { file_path: 'src/a.ts' }),
-      userToolResult('r1', 'A'),
-      assistantToolUse('r2', { file_path: 'src/b.ts' }),
-      userToolResult('r2', 'B'),
-    ];
-    const skipped = new Set(['/tmp/proj/src/a.ts']);
-    const result = collectRecentReadFileCandidates(
-      history,
-      '/tmp/proj',
-      skipped,
-    );
-    expect(result.map((c) => c.filePath)).toEqual(['/tmp/proj/src/b.ts']);
-  });
-
-  it('truncates file content that exceeds the per-file token budget', () => {
-    const hugeContent = 'x'.repeat(100_000);
-    const history: Message[] = [
-      assistantToolUse('r1', { file_path: 'src/big.ts' }),
-      userToolResult('r1', hugeContent),
-    ];
-    const [candidate] = collectRecentReadFileCandidates(
-      history,
-      '/tmp/proj',
-      new Set(),
-    );
-    expect(candidate.truncated).toBe(true);
-    expect(
-      candidate.content.endsWith('[Truncated for post-compact restore]'),
-    ).toBe(true);
-    expect(candidate.content.length).toBeLessThan(hugeContent.length);
-  });
-
-  it('reserves the truncation notice inside a mixed-language file budget and preserves surrogate pairs', () => {
-    const notice = '\n[Truncated for post-compact restore]';
-    const prefix = '中'.repeat(4_900) + 'a'.repeat(400 - notice.length - 4);
-    const file = 'src/mixed.txt';
-    const [candidate] = collectRecentReadFileCandidates(
+    const { attachmentMessages } = await finalize(
       [
-        assistantToolUse('r1', { file_path: file }),
-        userToolResult('r1', prefix + '😀'.repeat(100)),
+        ...retained,
+        assistantToolUse('read-plan', { file_path: planPath }),
+        userToolResult('read-plan', planBody),
       ],
-      '/tmp/proj',
-      new Set(),
+      [
+        ...retained,
+        ...compactedSummary(`A backup exists at \`${planPath}.bak\`.`),
+      ],
     );
-    expect(candidate.truncated).toBe(true);
-    expect(candidate.content).toBe(prefix + notice);
-  });
 
-  it('matches response to call by tool_use_id (interleaved pairs)', () => {
-    const history: Message[] = [
-      assistantToolUse('r1', { file_path: 'src/a.ts' }),
-      assistantToolUse('r2', { file_path: 'src/b.ts' }),
-      userToolResult('r2', 'B'),
-      userToolResult('r1', 'A'),
-    ];
-    const result = collectRecentReadFileCandidates(
-      history,
-      '/tmp/proj',
-      new Set(),
+    const references = attachmentMessages.filter(
+      (message) => message.attachment.type === 'plan_file_reference',
     );
-    const byPath = new Map(result.map((c) => [c.filePath, c.content]));
-    expect(byPath.get('/tmp/proj/src/a.ts')).toBe('A');
-    expect(byPath.get('/tmp/proj/src/b.ts')).toBe('B');
-  });
-
-  it('falls back to FIFO matching when blocks lack tool_use_id', () => {
-    const history: Message[] = [
-      assistantToolUse('', { file_path: 'src/a.ts' }),
-      userToolResult('', 'A'),
-      assistantToolUse('', { file_path: 'src/b.ts' }),
-      userToolResult('', 'B'),
-    ];
-    const result = collectRecentReadFileCandidates(
-      history,
-      '/tmp/proj',
-      new Set(),
-    );
-    const byPath = new Map(result.map((c) => [c.filePath, c.content]));
-    expect(byPath.get('/tmp/proj/src/a.ts')).toBe('A');
-    expect(byPath.get('/tmp/proj/src/b.ts')).toBe('B');
-  });
-
-  it('ignores non-read_file tool_use blocks', () => {
-    const history: Message[] = [
-      assistantToolUse('r1', { file_path: 'src/a.ts' }, 'some_other_tool'),
-      userToolResult('r1', 'ignored'),
-    ];
-    expect(
-      collectRecentReadFileCandidates(history, '/tmp/proj', new Set()),
-    ).toEqual([]);
-  });
-
-  it('joins text parts when tool_result.content is an array', () => {
-    const history: Message[] = [
-      assistantToolUse('r1', { file_path: 'src/a.ts' }),
-      userToolResult('r1', [
-        { type: 'text', text: 'line one' },
-        { type: 'text', text: 'line two' },
-      ]),
-    ];
-    const [candidate] = collectRecentReadFileCandidates(
-      history,
-      '/tmp/proj',
-      new Set(),
-    );
-    expect(candidate.content).toBe('line one\nline two');
-  });
-
-  it('skips image parts within tool_result content arrays', () => {
-    const history: Message[] = [
-      assistantToolUse('r1', { file_path: 'src/a.ts' }),
-      userToolResult('r1', [
-        { type: 'text', text: 'visible' },
-        {
-          type: 'image',
-          source: { type: 'base64', media_type: 'image/png', data: 'xxx' },
-        },
-      ]),
-    ];
-    const [candidate] = collectRecentReadFileCandidates(
-      history,
-      '/tmp/proj',
-      new Set(),
-    );
-    expect(candidate.content).toBe('visible');
+    expect(references).toHaveLength(1);
+    expect(references[0]?.attachment).toMatchObject({ planFilePath: planPath });
+    expect(references[0]?.attachment).not.toHaveProperty('planContent');
+    const projected = JSON.stringify(normalizeMessagesForAPI(references));
+    expect(projected).toContain(planPath);
+    expect(projected).toContain(READ_FILE_TOOL_NAME);
+    expect(projected).not.toContain(planBody);
   });
 });
 
@@ -573,6 +548,22 @@ describe('collectPreservedReadFilePathsFromHistory [CTX64]', () => {
       '/tmp/proj',
     );
     expect(result).toEqual(new Set(['/tmp/proj/src/preserved.ts']));
+  });
+
+  it('pairs interleaved Read results and supports legacy path aliases', () => {
+    const history: Message[] = [
+      assistantToolUse('r1', { path: 'src/legacy.ts' }),
+      assistantToolUse('r2', { file_path: './src/second.ts' }),
+      userToolResult('r2', 'second'),
+      userToolResult('r1', 'first'),
+      assistantToolUse('', { file_path: 'src/no-id.ts' }),
+      userToolResult('', 'legacy no id'),
+    ];
+    expect(
+      collectPreservedReadFilePathsFromHistory(history, '/tmp/proj'),
+    ).toEqual(
+      new Set(['/tmp/proj/src/second.ts', '/tmp/proj/src/legacy.ts', '/tmp/proj/src/no-id.ts']),
+    );
   });
 
   it('collects paths from <restored_files> text lines ("Path: xxx")', () => {

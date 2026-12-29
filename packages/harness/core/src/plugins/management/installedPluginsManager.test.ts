@@ -88,6 +88,15 @@ afterEach(() => {
 });
 
 describe('installedPluginsManager — V2 file split protocol', () => {
+  it('can query legacy installations without writing or suppressing startup migration', () => {
+    const plugins = { 'demo@mp': [{ scope: 'user', installPath: '/demo' }] };
+    seedLegacy(plugins);
+    expect(loadInstalledPluginsFromDisk({ readOnly: true }).plugins).toEqual(plugins);
+    expect(existsSync(v2Path())).toBe(false);
+    loadInstalledPluginsFromDisk();
+    expect(existsSync(v2Path())).toBe(true);
+  });
+
   it('migrates only array-shaped entries from legacy installed_plugins.json; leaves object entries alone', () => {
     // Legacy file with mixed shapes (sibling IDE writes V1 objects; an
     // older CLI build wrote V2 arrays).

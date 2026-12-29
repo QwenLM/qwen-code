@@ -8,6 +8,7 @@ import {
   type ActivityViewProps,
 } from './ActivityView';
 import { ACTIVITY_MESSAGES_EN } from './activity-messages';
+import { ActivityPreviewTooLargeError } from './activity-preview';
 import type { ActivityEntry } from './activity-model';
 import { installSidebarDomShims } from '../../test/sidebarHarness';
 
@@ -125,6 +126,25 @@ afterEach(() => {
 });
 
 describe('ActivityView', () => {
+  it('refreshes preview on transcript changes without moving turn recency', async () => {
+    const entry = makeEntry('a');
+    entry.session.recencyAt = stamp;
+    props.entries = [entry];
+    await render();
+    await settle();
+    expect(props.loadPreview).toHaveBeenCalledTimes(1);
+    props.entries = [
+      {
+        ...entry,
+        session: { ...entry.session, updatedAt: '2026-10-31T12:01:00.000Z' },
+      },
+    ];
+    await render();
+    await settle();
+    expect(props.loadPreview).toHaveBeenCalledTimes(2);
+    expect(props.loadPreview).toHaveBeenLastCalledWith(props.entries[0]);
+  });
+
   it.each([false, true])(
     'retains archive progress and undo across closing the view (reopen before completion: %s)',
     async (reopenBeforeCompletion) => {
@@ -565,6 +585,18 @@ describe('ActivityView', () => {
     await click('Archive');
     expect(container.textContent).toContain('The action failed.');
     expect(container.querySelectorAll('[data-activity-key]')).toHaveLength(2);
+  });
+
+  it('shows a non-retryable state when the transcript is too large to preview', async () => {
+    props.loadPreview = vi
+      .fn()
+      .mockRejectedValue(new ActivityPreviewTooLargeError());
+    await render();
+    expect(container.textContent).toContain(
+      'Preview unavailable: transcript too large',
+    );
+    expect(container.textContent).not.toContain('Retry preview');
+    expect(container.querySelector('button[class*="retry"]')).toBeNull();
   });
 
   it('distinguishes partial failure and loading from an empty queue', async () => {

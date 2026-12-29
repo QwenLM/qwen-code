@@ -10,29 +10,40 @@ import {
   ShellTerminationError,
   type ProcessExecutionTiming,
 } from '../utils/ShellCommand.js';
+import {
+  drainPendingKillBackstops,
+  trackKillBackstop,
+} from '../utils/process-utils.js';
 import type { ShellType } from '../utils/shell/shellProvider.js';
+import { randomUUID } from 'node:crypto';
 import { runLogger } from '../utils/runLogger.js';
 import {
   evictTaskOutput,
   MAX_TASK_OUTPUT_BYTES_DISPLAY,
 } from '../utils/task/diskOutput.js';
+import {
+  interpretBackgroundBashExitOne,
+  isPosixBackgroundShell,
+} from '../tools/shell-exit-status.js';
 import { sanitizeOutput } from '../utils/textUtils.js';
 import {
   enqueuePendingNotification,
   removeByFilter,
 } from './messageQueueManager.js';
 import {
+  BACKGROUND_BASH_DEADLINE_NOTE,
   buildTaskNotificationXml,
   buildCompletionSummary,
   buildMonitorCompletionSummary,
   type TaskNotificationStatus,
 } from './taskNotification.js';
 import {
+  createTaskNotificationEvent,
   createTaskUpdatedEvent,
   enqueueSubagentSdkEvent,
 } from '../agents/subagent-sdk-events.js';
 
-export type ExecutionMethod = 'child_process' | 'none';
+export type ExecutionMethod = 'child_process' | 'websocket' | 'none';
 
 export interface ExecutionResult {
   processTiming?: ProcessExecutionTiming;
@@ -42,16 +53,22 @@ export interface ExecutionResult {
   stdout?: string;
   /** Captured stderr when the caller requests stream-preserving execution. */
   stderr?: string;
+  /** True when a piped Monitor command emitted any stdout bytes before exiting. */
+  hasStdout?: boolean;
   exitCode: number | null;
   signal: number | null;
   error: Error | null;
   aborted: boolean;
+  /** The process tree could not be confirmed stopped, even if its leader exited. */
+  terminationError?: string;
   timedOut?: boolean;
   timeoutMs?: number;
   /** The command was terminated after its task output file exceeded the hard cap. */
   outputLimitExceeded?: boolean;
   pid: number | undefined;
   executionMethod: ExecutionMethod;
+  /** Stable UUID used to correlate telemetry across one execution lifecycle. */
+  telemetryExecutionId?: string;
   backgrounded?: boolean;
   backgroundReason?: BackgroundReason;
   /** Path to the raw .output file when it was too large to read fully into memory. */
@@ -98,7 +115,11 @@ export interface ExecutionCompletionOptions {
   aborted?: boolean;
 }
 
+/** Flush buffered Monitor output, returning the last batch for a natural shell exit. */
+export type FinishMonitor = (attachToStatus: boolean) => string | undefined;
+
 export interface ExternalExecutionRegistration {
+  finishMonitor?: FinishMonitor;
   shellType?: ShellType;
   executionMethod: ExecutionMethod;
   /** Stable task identifier exposed to model tools and SDK consumers. */
@@ -121,19 +142,23 @@ export interface ExternalExecutionRegistration {
   command?: string;
   /** Output file path for the background task (used in XML notification). */
   outputPath?: string;
+  /** Epoch timestamp (ms) when a background Bash execution reaches its time limit. */
+  deadlineAt?: number;
   initialOutput?: string;
   getBackgroundOutput?: () => string;
   getSubscriptionSnapshot?: () => string | undefined;
   writeInput?: (input: string) => void;
   /** Transition the underlying execution before releasing the foreground caller. */
   background?: (taskId?: string) => boolean;
-  kill?: () => void | Promise<void>;
+  kill?: (reason?: string) => void | Promise<void>;
   isActive?: () => boolean;
   formatInjection?: FormatInjectionFn;
   completionBehavior?: CompletionBehavior;
+  descendantsExited?: Promise<boolean>;
 }
 
 export interface ExecutionTaskMetadata {
+  finishMonitor?: FinishMonitor;
   shellType?: ShellType;
   taskId?: string;
   sessionId?: string;
@@ -145,6 +170,7 @@ export interface ExecutionTaskMetadata {
   /** Makes this execution eligible for SDK foreground-to-background control. */
   backgroundControlType?: 'local_bash' | 'local_agent';
   outputPath?: string;
+  deadlineAt?: number;
 }
 
 /**
@@ -173,9 +199,11 @@ export type FormatInjectionFn = (
 export type CompletionBehavior = 'inject' | 'notify' | 'silent';
 
 interface ManagedExecutionBase {
+  finishMonitor?: FinishMonitor;
   backgroundReason?: BackgroundReason;
   shellType?: ShellType;
   startedAt: number;
+  telemetryExecutionId: string;
   executionMethod: ExecutionMethod;
   taskId?: string;
   sessionId?: string;
@@ -189,10 +217,17 @@ interface ManagedExecutionBase {
   command?: string;
   output: string;
   backgrounded?: boolean;
+  /** Present while a stop is in flight, including when the process exit settles first. */
+  killReason?: string;
+  /** True when the print-mode wait ceiling initiated termination of this execution. */
+  printWaitCeilingReached?: boolean;
+  stopToolUseId?: string;
+  shellStopNotice?: 'owner';
   /** Atomic dedup flag — once set, no duplicate notification is enqueued. */
   notified?: boolean;
   /** Output file path for the background task (used in XML notification). */
   outputPath?: string;
+  deadlineAt?: number;
   formatInjection?: FormatInjectionFn;
   completionBehavior?: CompletionBehavior;
   getBackgroundOutput?: () => string;
@@ -205,6 +240,7 @@ interface ManagedExecutionBase {
 export interface BackgroundStartInfo {
   shellType?: ShellType;
   executionId: number;
+  telemetryExecutionId: string;
   executionMethod: ExecutionMethod;
   taskId?: string;
   sessionId?: string;
@@ -214,6 +250,7 @@ export interface BackgroundStartInfo {
   /** Per-turn identity snapshot captured when the execution was created. */
   customContext?: Readonly<Record<string, string>>;
   outputPath?: string;
+  deadlineAt?: number;
   command?: string;
   label: string;
   output: string;
@@ -227,13 +264,16 @@ export type BackgroundStartListener = (info: BackgroundStartInfo) => void;
  * Payload emitted when a previously-backgrounded execution settles.
  */
 export interface BackgroundCompletionInfo {
+  status: 'completed' | 'failed' | 'killed';
   shellType?: ShellType;
   taskKind?: 'bash' | 'monitor';
   backgroundReason?: BackgroundReason;
   processTiming?: ProcessExecutionTiming;
   aborted: boolean;
+  terminationError?: string;
   timedOut?: boolean;
   executionId: number;
+  telemetryExecutionId: string;
   executionMethod: ExecutionMethod;
   taskId?: string;
   sessionId?: string;
@@ -262,8 +302,9 @@ interface ExternalExecutionState extends ManagedExecutionBase {
   kind: 'external';
   writeInput?: (input: string) => void;
   background?: (taskId?: string) => boolean;
-  kill?: () => void | Promise<void>;
+  kill?: (reason?: string) => void | Promise<void>;
   isActive?: () => boolean;
+  descendantsExited?: Promise<boolean>;
 }
 
 type ManagedExecutionState = VirtualExecutionState | ExternalExecutionState;
@@ -281,6 +322,17 @@ function resolveCompletionBehavior(
 const NON_PROCESS_EXECUTION_ID_START = 2_000_000_000;
 
 /**
+ * 停止原因白名单：这些停止语义本身不需要再发一条终态 `<task-notification>`
+ * 唤醒模型（例如用户手动停止，或 Monitor 已经发过结构化到期/过载通知）。
+ */
+const SUPPRESSED_TERMINAL_NOTIFICATION_KILL_REASONS = new Set<string>([
+  'user_shell_stop',
+  'monitor_timeout',
+  'monitor_overload',
+  'task_stop',
+]);
+
+/**
  * Central owner for execution backgrounding lifecycle across shell and tools.
  */
 export class ExecutionLifecycleService {
@@ -296,13 +348,26 @@ export class ExecutionLifecycleService {
     number,
     Set<(event: ExecutionOutputEvent) => void>
   >();
-  private static pendingKills = new Map<number, Promise<void>>();
+  private static pendingKills = new Map<string, Promise<void>>();
   private static exitedExecutionInfo = new Map<
     number,
-    { exitCode: number; signal?: number }
+    {
+      telemetryExecutionId: string;
+      sessionId?: string;
+      exitCode: number;
+      signal?: number;
+      killReason?: string;
+    }
   >();
   private static backgroundCompletionListeners =
     new Set<BackgroundCompletionListener>();
+
+  private static foregroundBashListeners = new Set<BackgroundStartListener>();
+
+  static onForegroundBash(listener: BackgroundStartListener): () => void {
+    this.foregroundBashListeners.add(listener);
+    return () => this.foregroundBashListeners.delete(listener);
+  }
 
   private static backgroundStartListeners = new Set<BackgroundStartListener>();
 
@@ -336,17 +401,31 @@ export class ExecutionLifecycleService {
     this.backgroundCompletionListeners.delete(listener);
   }
 
+  /** Returns the telemetry UUID for an active execution. */
+  static getTelemetryExecutionId(executionId: number): string | undefined {
+    return this.activeExecutions.get(executionId)?.telemetryExecutionId;
+  }
+
   private static storeExitInfo(
     executionId: number,
+    telemetryExecutionId: string,
     exitCode: number,
     signal?: number,
+    killReason?: string,
+    sessionId?: string,
   ): void {
-    this.exitedExecutionInfo.set(executionId, {
+    const exit = {
+      telemetryExecutionId,
+      sessionId,
       exitCode,
       signal,
-    });
+      killReason,
+    };
+    this.exitedExecutionInfo.set(executionId, exit);
     setTimeout(() => {
-      this.exitedExecutionInfo.delete(executionId);
+      if (this.exitedExecutionInfo.get(executionId) === exit) {
+        this.exitedExecutionInfo.delete(executionId);
+      }
     }, this.EXIT_INFO_TTL_MS).unref();
   }
 
@@ -380,6 +459,7 @@ export class ExecutionLifecycleService {
       aborted: true,
       pid: executionId,
       executionMethod: execution.executionMethod,
+      telemetryExecutionId: execution.telemetryExecutionId,
     };
   }
 
@@ -394,7 +474,15 @@ export class ExecutionLifecycleService {
     this.exitedExecutionInfo.clear();
     this.backgroundCompletionListeners.clear();
     this.backgroundStartListeners.clear();
+    this.foregroundBashListeners.clear();
     this.nextExecutionId = NON_PROCESS_EXECUTION_ID_START;
+  }
+
+  /** An exited child may still own its lifecycle slot while its output is flushing. */
+  static attachShellExecution(pid: number, registration: ExternalExecutionRegistration): ExecutionHandle {
+    const occupied = this.activeExecutions.has(pid) || this.activeResolvers.has(pid);
+    const id = occupied ? this.allocateExecutionId() : pid;
+    return this.attachExecution(id, registration);
   }
 
   static attachExecution(
@@ -416,10 +504,12 @@ export class ExecutionLifecycleService {
 
     this.activeExecutions.set(executionId, {
       startedAt: Date.now(),
+      telemetryExecutionId: randomUUID(),
       executionMethod: registration.executionMethod,
       taskId: registration.taskId,
       sessionId: registration.sessionId,
       ownerAgentId: registration.ownerAgentId,
+      finishMonitor: registration.finishMonitor,
       taskKind: registration.taskKind,
       shellType: registration.shellType,
       toolUseId: registration.toolUseId,
@@ -430,6 +520,7 @@ export class ExecutionLifecycleService {
       output: registration.initialOutput ?? '',
       kind: 'external',
       outputPath: registration.outputPath,
+      deadlineAt: registration.deadlineAt,
       getBackgroundOutput: registration.getBackgroundOutput,
       getSubscriptionSnapshot: registration.getSubscriptionSnapshot,
       writeInput: registration.writeInput,
@@ -438,6 +529,7 @@ export class ExecutionLifecycleService {
       isActive: registration.isActive,
       formatInjection: registration.formatInjection,
       completionBehavior: registration.completionBehavior,
+      descendantsExited: registration.descendantsExited,
     });
 
     return {
@@ -459,16 +551,19 @@ export class ExecutionLifecycleService {
 
     this.activeExecutions.set(executionId, {
       startedAt: Date.now(),
+      telemetryExecutionId: randomUUID(),
       executionMethod,
       taskId: metadata?.taskId,
       sessionId: metadata?.sessionId,
       ownerAgentId: metadata?.ownerAgentId,
+      finishMonitor: metadata?.finishMonitor,
       taskKind: metadata?.taskKind,
       shellType: metadata?.shellType,
       toolUseId: metadata?.toolUseId,
       customContext: metadata?.customContext,
       backgroundControlType: metadata?.backgroundControlType,
       outputPath: metadata?.outputPath,
+      deadlineAt: metadata?.deadlineAt,
       label,
       output: initialOutput,
       kind: 'virtual',
@@ -540,20 +635,55 @@ export class ExecutionLifecycleService {
   }
 
   private static enqueueBackgroundNotification(
-    executionId: number,
-    execution: ManagedExecutionState,
+    fallbackTaskId: number | string,
+    execution: Pick<
+      ManagedExecutionBase,
+      | 'taskId'
+      | 'outputPath'
+      | 'toolUseId'
+      | 'taskKind'
+      | 'executionMethod'
+      | 'shellType'
+      | 'sessionId'
+      | 'ownerAgentId'
+      | 'customContext'
+    >,
     summary: string,
     status?: TaskNotificationStatus,
+    note?: string,
+    event?: string,
   ): void {
+    const taskType =
+      execution.taskKind === 'monitor'
+        ? execution.executionMethod === 'websocket'
+          ? ('monitor_ws' as const)
+          : ('monitor' as const)
+        : isPosixBackgroundShell(execution.taskKind, execution.shellType)
+          ? ('local_bash' as const)
+          : undefined;
     enqueuePendingNotification({
       prompt: buildTaskNotificationXml({
-        taskId: execution.taskId ?? executionId,
+        taskId: execution.taskId ?? fallbackTaskId,
         outputPath: execution.outputPath ?? '',
         status,
         summary,
+        note,
+        event,
         toolUseId: execution.toolUseId,
       }),
       commandMode: 'task-notification',
+      ...(taskType !== undefined
+        ? {
+            origin: {
+              kind: 'task-notification' as const,
+              taskType,
+              ...(taskType === 'local_bash' &&
+                status &&
+                execution.sessionId &&
+                execution.taskId && { producer: 'session-task' as const }),
+            },
+          }
+        : {}),
       priority: status && !execution.taskKind ? 'later' : 'next',
       sessionId: execution.sessionId,
       targetAgentId: execution.ownerAgentId,
@@ -597,10 +727,123 @@ export class ExecutionLifecycleService {
         `notified=${execution.notified}, exitCode=${result.exitCode}`,
     );
 
+    const isBash = isPosixBackgroundShell(
+      execution.taskKind,
+      execution.shellType,
+    );
+    const bashDeadline =
+      (result.timedOut === true || execution.printWaitCeilingReached === true) &&
+      isBash;
+    const exitNote =
+      isBash && execution.command && result.exitCode === 1
+        ? interpretBackgroundBashExitOne(execution.command, result.signal)
+        : undefined;
+    const unconfirmedStopError =
+      result.terminationError ??
+      (result.error instanceof ShellTerminationError
+        ? result.error.message
+        : undefined);
+    const wasStopped =
+      bashDeadline ||
+      result.aborted === true ||
+      Boolean(result.signal) ||
+      (execution.killReason !== undefined &&
+        unconfirmedStopError !== undefined);
+    if (wasStopped && unconfirmedStopError !== undefined) {
+      runLogger.warn(
+        `[Lifecycle] execution settled as stopped with unconfirmed descendant cleanup: id=${executionId}, reason=${execution.killReason ?? 'signal'}, error=${unconfirmedStopError}`,
+      );
+    }
+    const effectiveTerminationError = wasStopped
+      ? undefined
+      : result.terminationError;
+    const status: BackgroundCompletionInfo['status'] =
+      effectiveTerminationError !== undefined ||
+      (!wasStopped && result.error instanceof ShellTerminationError) ||
+      (result.timedOut && !bashDeadline)
+        ? 'failed'
+        : wasStopped
+          ? 'killed'
+          : result.error ||
+              (result.exitCode !== null && result.exitCode !== 0 && !exitNote)
+            ? 'failed'
+            : 'completed';
+    const stoppedMonitor =
+      execution.taskKind === 'monitor' &&
+      status === 'killed' &&
+      result.aborted &&
+      !result.outputLimitExceeded;
+    const finalEvent = execution.finishMonitor?.(!stoppedMonitor);
+    result.telemetryExecutionId ??= execution.telemetryExecutionId;
+
+    if (
+      isBash &&
+      !execution.backgrounded &&
+      execution.backgroundControlType === 'local_bash' &&
+      execution.sessionId &&
+      execution.taskId
+    ) {
+      enqueueSubagentSdkEvent(
+        execution.sessionId,
+        createTaskNotificationEvent({
+          sessionId: execution.sessionId,
+          taskId: execution.taskId,
+          toolUseId: execution.toolUseId,
+          status: status === 'killed' ? 'stopped' : status,
+          outputFile: '',
+          summary: execution.label ?? '',
+        }),
+      );
+      if (
+        execution.shellStopNotice === 'owner' &&
+        status === 'killed' &&
+        result.aborted
+      ) {
+        this.enqueueExplicitOwnerShellStop(executionId, execution);
+      }
+    }
+
+    if (
+      execution.kind === 'external' &&
+      execution.descendantsExited &&
+      !execution.killReason &&
+      !result.aborted &&
+      !result.timedOut &&
+      !result.outputLimitExceeded &&
+      resolveCompletionBehavior(execution) !== 'silent'
+    ) {
+      // Descendants have no registered session task. The queued notice must
+      // produce its own SDK event, independently of the shell's completion.
+      const noticeId = `bash-descendants-${execution.telemetryExecutionId}`;
+      const route = {
+        taskKind: execution.taskKind,
+        executionMethod: execution.executionMethod,
+        shellType: execution.shellType,
+        sessionId: execution.sessionId,
+        ownerAgentId: execution.ownerAgentId,
+        toolUseId: execution.toolUseId,
+        customContext: execution.customContext,
+      };
+      void execution.descendantsExited
+        .then((exited) => {
+          if (exited) {
+            this.enqueueBackgroundNotification(
+              noticeId,
+              route,
+              'Processes that outlived this Bash command appear to have exited. Their exit status is unavailable.',
+              'stopped',
+            );
+          }
+        })
+        .catch((err: unknown) => {
+          runLogger.warn('Could not deliver Bash descendant exit notification', err);
+        });
+    }
+
     // Fire background completion listeners if this was a backgrounded execution.
     if (
       execution.backgrounded &&
-      (!result.aborted || execution.taskKind !== undefined)
+      (!result.aborted || execution.taskKind !== undefined || result.terminationError !== undefined)
     ) {
       const behavior = resolveCompletionBehavior(execution);
 
@@ -619,18 +862,11 @@ export class ExecutionLifecycleService {
       if (!execution.notified && behavior !== 'silent') {
         execution.notified = true;
 
-        const status: 'completed' | 'failed' | 'killed' =
-          result.timedOut || result.error instanceof ShellTerminationError
-            ? 'failed'
-            : result.aborted || result.signal
-              ? 'killed'
-              : result.error ||
-                  (result.exitCode !== null && result.exitCode !== 0)
-                ? 'failed'
-                : 'completed';
         const description = execution.label ?? `PID ${executionId}`;
         let summary: string;
-        if (result.timedOut) {
+        if (bashDeadline && status === 'killed') {
+          summary = `Background command "${description}" was stopped after reaching its background time limit`;
+        } else if (result.timedOut) {
           const timeLimit =
             result.timeoutMs !== undefined ? ` after ${result.timeoutMs} ms` : '';
           const outcome =
@@ -638,18 +874,27 @@ export class ExecutionLifecycleService {
               ? 'Process tree termination could not be confirmed.'
               : 'The command was stopped.';
           summary = `Background command "${description}" timed out${timeLimit}. ${outcome}`;
+        } else if (effectiveTerminationError !== undefined) {
+          summary = `Could not confirm termination of background command "${description}": ${effectiveTerminationError}`;
         } else if (result.outputLimitExceeded) {
           summary = `Background command "${description}" was stopped: output file exceeded ${MAX_TASK_OUTPUT_BYTES_DISPLAY}`;
         } else {
-          const buildSummary =
+          summary =
             execution.taskKind === 'monitor'
-              ? buildMonitorCompletionSummary
-              : buildCompletionSummary;
-          summary = buildSummary(
-            description,
-            status,
-            result.exitCode ?? undefined,
-          );
+              ? buildMonitorCompletionSummary(
+                  description,
+                  status,
+                  result.exitCode ?? undefined,
+                  result.hasStdout !== undefined
+                    ? result.hasStdout || finalEvent !== undefined
+                    : undefined,
+                )
+              : buildCompletionSummary(
+                  description,
+                  status,
+                  result.exitCode ?? undefined,
+                  exitNote,
+                );
         }
         const outputPath = execution.outputPath ?? '';
 
@@ -662,16 +907,67 @@ export class ExecutionLifecycleService {
               status,
               endTime: Date.now(),
             }),
+            execution.stopToolUseId,
           );
         }
 
-        this.enqueueBackgroundNotification(executionId, execution, summary, status);
+        const stoppedByCaller =
+          (execution.killReason === 'user_shell_stop' ||
+            (isBash && execution.killReason === 'subagent_exit')) &&
+          status === 'killed' &&
+          result.aborted &&
+          !result.timedOut &&
+          !result.outputLimitExceeded;
+        if (
+          (isBash || stoppedMonitor) &&
+          execution.sessionId &&
+          execution.taskId
+        ) {
+          enqueueSubagentSdkEvent(
+            execution.sessionId,
+            createTaskNotificationEvent({
+              sessionId: execution.sessionId,
+              taskId: execution.taskId,
+              toolUseId: execution.toolUseId,
+              status: status === 'killed' ? 'stopped' : status,
+              outputFile: outputPath,
+              summary:
+                stoppedByCaller || stoppedMonitor ? description : summary,
+            }),
+            execution.stopToolUseId,
+          );
+        }
 
-        runLogger.debug(
-          `[Lifecycle] enqueued task-notification: id=${executionId}, status=${status}`,
-        );
+        const suppressTerminalNotification =
+          stoppedByCaller ||
+          stoppedMonitor ||
+          (execution.killReason !== undefined &&
+            SUPPRESSED_TERMINAL_NOTIFICATION_KILL_REASONS.has(
+              execution.killReason,
+            ) &&
+            status === 'killed' &&
+            result.aborted &&
+            !result.timedOut &&
+            !result.outputLimitExceeded);
+        if (stoppedByCaller && execution.shellStopNotice === 'owner') {
+          this.enqueueExplicitOwnerShellStop(executionId, execution);
+        } else if (!suppressTerminalNotification) {
+          this.enqueueBackgroundNotification(
+            executionId,
+            execution,
+            summary,
+            status,
+            bashDeadline && status === 'killed'
+              ? BACKGROUND_BASH_DEADLINE_NOTE
+              : undefined,
+            finalEvent,
+          );
+          runLogger.debug(
+            `[Lifecycle] enqueued task-notification: id=${executionId}, status=${status}`,
+          );
+        }
 
-        // Evict DiskTaskOutput from memory now that the notification is queued.
+        // Release the in-memory output after the task settles.
         if (outputPath) {
           const taskId = path.basename(outputPath, '.output');
           if (taskId) {
@@ -683,13 +979,18 @@ export class ExecutionLifecycleService {
       }
 
       const info: BackgroundCompletionInfo = {
+        status,
         shellType: execution.shellType,
         taskKind: execution.taskKind,
         backgroundReason: execution.backgroundReason,
         processTiming: result.processTiming,
         aborted: result.aborted,
+        ...(effectiveTerminationError !== undefined && {
+          terminationError: effectiveTerminationError,
+        }),
         ...(result.timedOut ? { timedOut: true } : {}),
         executionId,
+        telemetryExecutionId: execution.telemetryExecutionId,
         executionMethod: execution.executionMethod,
         taskId: execution.taskId,
         sessionId: execution.sessionId,
@@ -724,8 +1025,11 @@ export class ExecutionLifecycleService {
     this.activeExecutions.delete(executionId);
     this.storeExitInfo(
       executionId,
+      execution.telemetryExecutionId,
       result.exitCode ?? 0,
       result.signal ?? undefined,
+      execution.killReason,
+      execution.sessionId,
     );
   }
 
@@ -802,6 +1106,7 @@ export class ExecutionLifecycleService {
       aborted: false,
       pid: executionId,
       executionMethod: execution.executionMethod,
+      telemetryExecutionId: execution.telemetryExecutionId,
       backgrounded: true,
       backgroundReason: reason,
     });
@@ -810,9 +1115,35 @@ export class ExecutionLifecycleService {
     execution.backgrounded = true;
     execution.backgroundReason = reason;
 
-    // Notify listeners that an execution was moved to the background.
-    const info: BackgroundStartInfo = {
+    const info = this.taskRegistrationInfo(executionId, execution, output, reason);
+    for (const listener of this.backgroundStartListeners) {
+      listener(info);
+    }
+    return info;
+  }
+
+  static registerForegroundBash(executionId: number): void {
+    const execution = this.activeExecutions.get(executionId);
+    if (!execution || execution.backgrounded || execution.backgroundControlType)
+      return;
+    execution.backgroundControlType = 'local_bash';
+    const info = this.taskRegistrationInfo(
       executionId,
+      execution,
+      execution.getBackgroundOutput?.() ?? execution.output,
+    );
+    for (const listener of this.foregroundBashListeners) listener(info);
+  }
+
+  private static taskRegistrationInfo(
+    executionId: number,
+    execution: ManagedExecutionState,
+    output: string,
+    reason?: BackgroundReason,
+  ): BackgroundStartInfo {
+    return {
+      executionId,
+      telemetryExecutionId: execution.telemetryExecutionId,
       executionMethod: execution.executionMethod,
       taskId: execution.taskId,
       sessionId: execution.sessionId,
@@ -822,6 +1153,7 @@ export class ExecutionLifecycleService {
       toolUseId: execution.toolUseId,
       customContext: execution.customContext,
       outputPath: execution.outputPath,
+      deadlineAt: execution.deadlineAt,
       command: execution.command,
       label:
         execution.label ?? `${execution.executionMethod} (ID: ${executionId})`,
@@ -829,10 +1161,30 @@ export class ExecutionLifecycleService {
       reason,
       completionBehavior: resolveCompletionBehavior(execution),
     };
-    for (const listener of this.backgroundStartListeners) {
-      listener(info);
-    }
-    return info;
+  }
+
+  private static enqueueExplicitOwnerShellStop(
+    executionId: number,
+    execution: ManagedExecutionState,
+  ): void {
+    enqueuePendingNotification({
+      prompt: buildTaskNotificationXml({
+        taskId: execution.taskId ?? executionId,
+        toolUseId: execution.toolUseId,
+        outputPath: '',
+        status: 'stopped',
+        summary: `Task "${execution.label ?? `PID ${executionId}`}" was stopped by main session`,
+      }),
+      commandMode: 'task-notification',
+      origin: {
+        kind: 'task-notification',
+        taskType: 'local_bash',
+      },
+      priority: 'next',
+      sessionId: execution.sessionId,
+      targetAgentId: execution.ownerAgentId,
+      customContext: execution.customContext,
+    });
   }
 
   /**
@@ -925,7 +1277,7 @@ export class ExecutionLifecycleService {
     const ids: number[] = [];
     for (const [id, execution] of this.activeExecutions) {
       if (
-        execution.kind === 'external' &&
+        (execution.kind === 'external' || execution.taskKind === 'monitor') &&
         execution.sessionId === sessionId &&
         execution.ownerAgentId === agentId
       ) {
@@ -935,15 +1287,75 @@ export class ExecutionLifecycleService {
     return ids;
   }
 
+  static backgroundShellIdsForSession(sessionId: string): number[] {
+    const ids: number[] = [];
+    for (const [id, task] of this.activeExecutions) {
+      if (
+        task.sessionId === sessionId &&
+        task.backgrounded &&
+        task.taskKind === 'bash' &&
+        (task.kind !== 'external' || !task.isActive || this.isActive(id))
+      ) {
+        ids.push(id);
+      }
+    }
+    return ids;
+  }
+
+  /**
+   * 判断该 Monitor 的停止是否需要丢弃尚未刷出的尾部 stdout 残余缓冲，
+   * 避免用户手动停止或到期/过载停止后再漏发一次模型唤醒通知。
+   */
+  static shouldSuppressMonitorFlush(executionId: number): boolean {
+    const killReason =
+      this.activeExecutions.get(executionId)?.killReason ??
+      this.exitedExecutionInfo.get(executionId)?.killReason;
+    return (
+      killReason !== undefined &&
+      SUPPRESSED_TERMINAL_NOTIFICATION_KILL_REASONS.has(killReason)
+    );
+  }
+
+  /**
+   * 判断该执行是否已在停止进行中（含用户手动停止、TaskStop、过载停止）或已退出。
+   * 用于防止停止窗口期内到期的 Monitor 定时器重复发送到期通知与二次触发 kill。
+   */
+  static isStoppingOrExited(executionId: number): boolean {
+    const execution = this.activeExecutions.get(executionId);
+    if (!execution) {
+      return this.exitedExecutionInfo.has(executionId);
+    }
+    return (
+      execution.killReason !== undefined ||
+      this.pendingKills.has(execution.telemetryExecutionId)
+    );
+  }
+
+  static stopShellForUser(
+    executionId: number,
+    toolUseId?: string,
+    notice?: ManagedExecutionBase['shellStopNotice'],
+  ): Promise<void> {
+    const task = this.activeExecutions.get(executionId);
+    // An external exit may still be flushing output. Joining it must preserve its cause.
+    if (task?.kind === 'external' && task.isActive?.() === false) {
+      return this.kill(executionId);
+    }
+    return this.kill(executionId, 'user_shell_stop', toolUseId, notice);
+  }
+
   static async stopShellsForAgent(
     sessionId: string,
     agentId: string,
+    parentToolUseId?: string,
   ): Promise<boolean> {
     const ids = this.shellIdsForAgent(sessionId, agentId);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       if (ids.length === 0) return true;
-      const stops = ids.map((id) => this.kill(id, 'subagent_exit'));
+      const stops = ids.map((id) =>
+        this.kill(id, 'subagent_exit', parentToolUseId),
+      );
       return await Promise.race([
         Promise.allSettled(stops).then((results) =>
           results.every((r) => r.status === 'fulfilled'),
@@ -977,20 +1389,94 @@ export class ExecutionLifecycleService {
     }
   }
 
-  static kill(executionId: number, reason?: string): Promise<void> {
+  /**
+   * Marks an active execution as being stopped due to the non-interactive print
+   * background wait ceiling so its completion notice explains why it stopped.
+   */
+  static notePrintWaitCeiling(executionId: number): void {
+    const execution = this.activeExecutions.get(executionId);
+    if (execution) {
+      execution.printWaitCeilingReached = true;
+    }
+  }
+
+  /**
+   * Immediately settles an active background execution as stopped (`killed`)
+   * while running OS process-tree cleanup asynchronously in the background.
+   */
+  static stopBackgroundExecution(
+    executionId: number,
+    reason?: string,
+    toolUseId?: string,
+  ): void {
+    runLogger.debug(
+      `[Lifecycle] stopBackgroundExecution: id=${executionId}, reason=${reason ?? 'unknown'}`,
+    );
+    const execution = this.activeExecutions.get(executionId);
+    if (!execution) {
+      return;
+    }
+
+    execution.killReason = reason;
+    execution.stopToolUseId = toolUseId;
+    const identity = execution.telemetryExecutionId;
+    if (!this.pendingKills.has(identity)) {
+      const killPromise = trackKillBackstop(
+        (async () => {
+          try {
+            if (execution.kind === 'virtual') {
+              await execution.onKill?.(reason);
+            }
+
+            if (execution.kind === 'external') {
+              await execution.kill?.(reason);
+            }
+          } catch (error) {
+            runLogger.warn(
+              `[Lifecycle] async stop cleanup failed: id=${executionId}, reason=${reason ?? 'unknown'}, error=${String(error)}`,
+            );
+          }
+        })(),
+      );
+      this.pendingKills.set(identity, killPromise);
+      const removePendingKill = () => {
+        this.pendingKills.delete(identity);
+      };
+      void killPromise.then(removePendingKill, removePendingKill);
+    }
+
+    if (this.activeExecutions.get(executionId) === execution) {
+      this.completeWithResult(
+        executionId,
+        this.createAbortedResult(executionId, execution),
+      );
+    }
+  }
+
+  static kill(
+    executionId: number,
+    reason?: string,
+    toolUseId?: string,
+    shellStopNotice?: ManagedExecutionBase['shellStopNotice'],
+  ): Promise<void> {
     runLogger.debug(
       `[Lifecycle] kill: id=${executionId}, reason=${reason ?? 'unknown'}`,
     );
-    const pendingKill = this.pendingKills.get(executionId);
+    const execution = this.activeExecutions.get(executionId);
+    // A previous process using this PID may still have a stop callback in flight.
+    const identity = execution?.telemetryExecutionId
+      ?? this.exitedExecutionInfo.get(executionId)?.telemetryExecutionId;
+    const pendingKill = identity && this.pendingKills.get(identity);
     if (pendingKill) {
       return pendingKill;
     }
-
-    const execution = this.activeExecutions.get(executionId);
     if (!execution) {
       return Promise.resolve();
     }
 
+    execution.killReason = reason;
+    execution.stopToolUseId = toolUseId;
+    execution.shellStopNotice = shellStopNotice;
     const killPromise = (async () => {
       try {
         if (execution.kind === 'virtual') {
@@ -998,7 +1484,7 @@ export class ExecutionLifecycleService {
         }
 
         if (execution.kind === 'external') {
-          await execution.kill?.();
+          await execution.kill?.(reason);
         }
       } catch (error) {
         runLogger.warn(
@@ -1007,6 +1493,9 @@ export class ExecutionLifecycleService {
         if (execution.kind === 'external') {
           // Keep ownership and the task's running state so a failed OS-level
           // stop can be surfaced to the caller and retried during shutdown.
+          execution.killReason = undefined;
+          execution.stopToolUseId = undefined;
+          execution.shellStopNotice = undefined;
           throw error;
         }
       }
@@ -1022,11 +1511,9 @@ export class ExecutionLifecycleService {
       }
     })();
 
-    this.pendingKills.set(executionId, killPromise);
+    this.pendingKills.set(execution.telemetryExecutionId, killPromise);
     const removePendingKill = () => {
-      if (this.pendingKills.get(executionId) === killPromise) {
-        this.pendingKills.delete(executionId);
-      }
+      this.pendingKills.delete(execution.telemetryExecutionId);
     };
     void killPromise.then(removePendingKill, removePendingKill);
     return killPromise;
@@ -1051,6 +1538,79 @@ export class ExecutionLifecycleService {
       pending.add(this.kill(executionId, reason));
     }
     await Promise.allSettled(pending);
+    await drainPendingKillBackstops();
+  }
+
+  /**
+   * Terminates every active execution and drains in-flight kills scoped strictly
+   * to `sessionId`, leaving sibling sessions in multi-session daemon processes untouched.
+   */
+  static async terminateSession(
+    sessionId: string,
+    reason = 'session_shutdown',
+    timeoutMs = 5_000,
+  ): Promise<void> {
+    if (!sessionId) {
+      return;
+    }
+
+    const executionIds: number[] = [];
+    const pending = new Set<Promise<void>>();
+
+    for (const [executionId, execution] of this.activeExecutions.entries()) {
+      if (execution.sessionId !== sessionId) continue;
+      executionIds.push(executionId);
+      const inFlight = this.pendingKills.get(execution.telemetryExecutionId);
+      if (inFlight) pending.add(inFlight);
+    }
+
+    for (const info of this.exitedExecutionInfo.values()) {
+      if (info.sessionId !== sessionId) continue;
+      const inFlight = this.pendingKills.get(info.telemetryExecutionId);
+      if (inFlight) pending.add(inFlight);
+    }
+
+    if (executionIds.length > 0 || pending.size > 0) {
+      runLogger.debug(
+        `[Lifecycle] terminateSession: sessionId=${sessionId}, activeExecutions=${executionIds.length}, pendingKills=${pending.size}`,
+      );
+    }
+
+    for (const executionId of executionIds) {
+      pending.add(this.kill(executionId, reason));
+    }
+
+    if (pending.size === 0) {
+      return;
+    }
+
+    const drainPromise = Promise.allSettled(pending).then(() => undefined);
+
+    if (timeoutMs <= 0) {
+      await drainPromise;
+      return;
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        drainPromise,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            runLogger.warn(
+              '[Lifecycle] timed out draining session executions',
+              { sessionId, timeoutMs },
+            );
+            resolve();
+          }, timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
   }
 
   static isActive(executionId: number): boolean {
@@ -1083,6 +1643,35 @@ export class ExecutionLifecycleService {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * 校验持久化任务记录是否仍对应当前进程内同一会话与同一任务的活跃执行。
+   * 与 `isActive(executionId)` 不同，这里同时核对 `(sessionId, taskId)` 归属，
+   * 避免常驻 daemon 重启后虚拟 `executionId`（从 2_000_000_000 起自增）跨会话撞号。
+   */
+  static isTaskExecutionActive(
+    executionId: number | undefined,
+    owner: { sessionId: string; taskId: string },
+  ): boolean {
+    const matchesOwner = (execution: ManagedExecutionState): boolean =>
+      execution.sessionId === owner.sessionId &&
+      execution.taskId === owner.taskId;
+
+    if (executionId !== undefined) {
+      const execution = this.activeExecutions.get(executionId);
+      if (!execution || !matchesOwner(execution)) {
+        return false;
+      }
+      return this.isActive(executionId);
+    }
+
+    for (const [id, execution] of this.activeExecutions.entries()) {
+      if (matchesOwner(execution) && this.isActive(id)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   static writeInput(executionId: number, input: string): void {

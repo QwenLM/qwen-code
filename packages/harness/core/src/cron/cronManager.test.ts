@@ -55,10 +55,7 @@ vi.mock('../utils/events.js', async (importOriginal) => ({
 }));
 
 import { CronManager } from './cronManager.js';
-import {
-  registerUserActivityClock,
-  resetUserActivityClockForTest,
-} from './user-activity-clock.js';
+import { registerUserActivityClock } from './user-activity-clock.js';
 
 /**
  * A manager over a session id the test can rotate, which is how /resume, /clear
@@ -137,8 +134,9 @@ describe('CronManager — per-session scheduler', () => {
   it('follows a session rotation without restarting the scheduler', () => {
     const { manager, state } = makeManager('ses-A');
     manager.ensureStarted();
-    const { filter } = optionsFor(0);
+    const { filter, fireContext } = optionsFor(0);
 
+    expect(fireContext?.getSessionId?.()).toBe('ses-A');
     expect(filter!(makeTask({ createdBySessionId: 'ses-A' }), false)).toBe(true);
 
     // /resume, /clear and fork change the session id under a live Config. The
@@ -147,6 +145,7 @@ describe('CronManager — per-session scheduler', () => {
     // silently never fire.
     state.sessionId = 'ses-B';
 
+    expect(fireContext?.getSessionId?.()).toBe('ses-B');
     expect(filter!(makeTask({ createdBySessionId: 'ses-A' }), false)).toBe(false);
     expect(filter!(makeTask({ createdBySessionId: 'ses-B' }), false)).toBe(true);
     expect(schedulerSpy).toHaveBeenCalledTimes(1);
@@ -471,12 +470,37 @@ describe('CronManager — notification ownership', () => {
   });
 });
 
+describe('CronManager — fire sequence', () => {
+  it('counts per task from one', () => {
+    const { manager } = makeManager('ses-A');
+
+    expect(manager.nextCronFireSeq('task-a')).toBe(1);
+    expect(manager.nextCronFireSeq('task-a')).toBe(2);
+    expect(manager.nextCronFireSeq('task-b')).toBe(1);
+    expect(manager.nextCronFireSeq('task-a')).toBe(3);
+  });
+
+  it("keeps one session's counter out of another's", () => {
+    const a = makeManager('ses-A').manager;
+    const b = makeManager('ses-B').manager;
+
+    a.nextCronFireSeq('task-shared');
+    a.nextCronFireSeq('task-shared');
+
+    // A task id is only unique within a workspace, so two sessions can legitimately
+    // hold the same one. A process-wide map let each advance the other's
+    // cron_fire_seq, which is the field an analyst orders a task's fires by.
+    expect(b.nextCronFireSeq('task-shared')).toBe(1);
+    expect(a.nextCronFireSeq('task-shared')).toBe(3);
+  });
+});
+
 describe('CronManager — user presence clock', () => {
   // The injected host clock is process-level by design — one keyboard per process,
   // not per conversation — so a test that registers one must clear it, or every
   // later test reads that host's presence.
   afterEach(() => {
-    resetUserActivityClockForTest();
+    registerUserActivityClock(undefined);
   });
 
   it('reports nothing before the first user prompt', () => {
@@ -550,6 +574,19 @@ describe('CronManager — user presence clock', () => {
     registerUserActivityClock(undefined);
 
     expect(manager.getUserIdleDurationMs(60_000)).toBe(59_000);
+  });
+
+  it('does not count a model request as presence', () => {
+    const { manager } = makeManager('ses-A');
+
+    // Requests must not count as presence: a task firing every five minutes would
+    // otherwise report itself as a user forever. This is the defect that made the
+    // original gate wrong, asserted so it cannot come back through this field.
+    // Driven through the manager because it owns both clocks — the request one it
+    // delegates to its registry, the presence one it keeps itself.
+    manager.markModelRequest(true);
+
+    expect(manager.getUserIdleDurationMs(20_000)).toBeUndefined();
   });
 
   /**
