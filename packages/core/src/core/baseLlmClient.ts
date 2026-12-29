@@ -754,13 +754,11 @@ export class BaseLlmClient {
       model: requestModel,
       contextWindowSize: resolvedContextWindowSize,
     } = await this.resolveForModel(model);
+    // Keep signatures in the payload: converters use them for route-specific
+    // replay/demotion; budgetOutputTokensForWindow prices only wire-sent ones.
     const requestContents = slimCompactionInput(
       contents,
       contentGeneratorConfig.modalities,
-      {
-        targetAuthType: contentGeneratorConfig.authType,
-        targetBaseUrl: contentGeneratorConfig.baseUrl,
-      },
     ).slimmedHistory;
     const { config: budgetedConfig, contents: budgetedContents } =
       budgetOutputTokensForWindow(
@@ -917,10 +915,6 @@ export class BaseLlmClient {
     const requestContents = slimCompactionInput(
       contents,
       contentGeneratorConfig.modalities,
-      {
-        targetAuthType: contentGeneratorConfig.authType,
-        targetBaseUrl: contentGeneratorConfig.baseUrl,
-      },
     ).slimmedHistory;
     const { config: budgetedConfig, contents: budgetedContents } =
       budgetOutputTokensForWindow(

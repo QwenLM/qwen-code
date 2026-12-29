@@ -311,6 +311,11 @@ export function estimatePartChars(
   authType?: AuthType,
   baseUrl?: string,
 ): number {
+  // A thought's signature is replayed beside its payload when the target wire
+  // protocol forwards it, so count it only when sent on the wire (#9455).
+  const sigChars = isThoughtSignatureSentOnWire(part, authType, baseUrl)
+    ? (part.thoughtSignature?.length ?? 0)
+    : 0;
   if (part.inlineData || part.fileData) {
     let tokens = estimateInlineImageTokens(part, imageTokenEstimate);
     // The transport guard prices kept images at no less than the resolved
@@ -322,14 +327,9 @@ export function estimatePartChars(
     if (imageTokenFloor !== undefined) {
       tokens = Math.max(tokens, imageTokenFloor);
     }
-    return tokens * TOKEN_TO_CHAR_RATIO;
+    return tokens * TOKEN_TO_CHAR_RATIO + sigChars;
   }
   if (typeof part.text === 'string') {
-    // A thought's signature is replayed beside its text when the target wire
-    // protocol forwards it, so count it only when sent on the wire (#9455).
-    const sigChars = isThoughtSignatureSentOnWire(part, authType, baseUrl)
-      ? (part.thoughtSignature?.length ?? 0)
-      : 0;
     return part.text.length + sigChars;
   }
   // Tool results in qwen-code carry media on `functionResponse.parts`
@@ -360,7 +360,7 @@ export function estimatePartChars(
     }
     // Add a small fixed floor for the wrapper metadata (id, name) so a
     // pure media-only response isn't reported as just the image budget.
-    return total + 64;
+    return total + 64 + sigChars;
   }
   if (
     typeof part.thoughtSignature === 'string' &&

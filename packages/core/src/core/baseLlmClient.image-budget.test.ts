@@ -645,7 +645,7 @@ describe('BaseLlmClient output budget for a kept image (#17321 F2)', () => {
 
     expect(sentBudget()).toBeGreaterThan(0);
     expect(
-      sentParts().every((part) => part.thoughtSignature === undefined),
+      sentParts().some((part) => part.thoughtSignature === 'g'.repeat(400_000)),
     ).toBe(true);
   });
 
