@@ -9,11 +9,25 @@ import type { SessionSourceService } from '../services/session-sources.js';
 import type { GeneratedUiStateService } from '../services/generated-ui-state.js';
 import type { RequestLifecycleEvent } from '../telemetry/request-lifecycle.js';
 import { getInvocationContext } from '../utils/invocation-context.js';
+import { isDerivedConfig, validateMaxSessionTurns } from './config-derive.js';
 import {
-  deriveConfig,
-  isDerivedConfig,
-  validateMaxSessionTurns,
-} from './config-derive.js';
+  SESSION_AGENT_APPROVAL_MODE_ERROR,
+  getConfigApprovalMode,
+  getConfigManualPlanExitNoticeEventState,
+  getConfigPlanExecutionMode,
+  getOwnConfigManualPlanExitNoticeCursorState,
+  setConfigApprovalMode,
+  updateConfigAutoModePermissionRules,
+  type ManualPlanExitNoticeCursorState,
+  type ManualPlanExitNoticeEventState,
+  type SetApprovalModeOptions,
+} from './config-approval-mode.js';
+export {
+  deriveApprovalModeConfig,
+  type DerivedApprovalModeConfigHooks,
+  type DerivedApprovalModeConfigOptions,
+  type DerivedApprovalModeConfigHandle,
+} from './config-approval-mode.js';
 export {
   validateMaxSessionTurns,
   deriveAgentConfig,
@@ -208,7 +222,6 @@ import type { InstructionLoadReason } from '../hooks/types.js';
 import { resolveStreamingToolDispatch } from './agent-loop-rollout.js';
 import {
   ApprovalMode,
-  getTrustedDerivedApprovalMode,
   TrustGateError,
   type AutoModeSettings,
   type PermissionRuleSettings,
@@ -686,25 +699,6 @@ export {
   type ApprovalModeValue,
   type AutoModeSettings,
 } from './approval-mode.js';
-
-/**
- * Why `Config.setApprovalMode` refuses a privileged mode in a session-agents
- * session: every write or command an agent runs there asks the person in the
- * chat session (see `Config.markSessionAgentSession`).
- */
-const SESSION_AGENT_APPROVAL_MODE_ERROR =
-  'A session agent always asks before writing or running commands; its approval mode stays "default".';
-
-type ManualPlanExitNoticeEventKind = 'clear' | 'manual-exit';
-
-interface ManualPlanExitNoticeEventState {
-  version: number;
-  kind: ManualPlanExitNoticeEventKind;
-}
-
-interface ManualPlanExitNoticeCursorState {
-  seenVersion: number;
-}
 
 export interface ManualPlanExitNotice {
   version: number;
@@ -2363,137 +2357,6 @@ function containsErrorByIdentity(error: unknown, candidate: unknown): boolean {
   );
 }
 
-export interface DerivedApprovalModeConfigHooks {
-  acquireAutoApprovalOverride(): boolean;
-  releaseAutoApprovalOverride(): void;
-}
-
-export interface DerivedApprovalModeConfigOptions {
-  hooks?: DerivedApprovalModeConfigHooks;
-}
-
-export interface DerivedApprovalModeConfigHandle {
-  config: Config;
-  cleanup: () => void;
-}
-
-/**
- * Derives a Config with child-local approval state while preserving the
- * canonical PermissionManager's AUTO strip/restore lifecycle.
- */
-export function deriveApprovalModeConfig(
-  base: Config,
-  mode: ApprovalMode,
-  options: DerivedApprovalModeConfigOptions = {},
-): DerivedApprovalModeConfigHandle {
-  const baseApprovalMode = base.getApprovalMode();
-  const initialMode = getTrustedDerivedApprovalMode(base, mode);
-  let autoOverrideAcquired = false;
-  const autoOverrideOwner = {};
-  const acquireAutoOverride = () => {
-    if (autoOverrideAcquired) {
-      return;
-    }
-    if (options.hooks) {
-      autoOverrideAcquired = options.hooks.acquireAutoApprovalOverride();
-      return;
-    }
-    base
-      .getPermissionManager?.()
-      ?.stripDangerousRulesForAutoMode(autoOverrideOwner);
-    autoOverrideAcquired = true;
-  };
-  const releaseAutoOverride = () => {
-    if (!autoOverrideAcquired) return;
-    if (options.hooks) {
-      options.hooks.releaseAutoApprovalOverride();
-    } else {
-      base.getPermissionManager?.()?.restoreDangerousRules(autoOverrideOwner);
-    }
-    autoOverrideAcquired = false;
-  };
-
-  const derived = deriveConfig(base, {
-    getApprovalMode: Config.prototype.getApprovalMode,
-    getPlanExecutionMode: Config.prototype.getPlanExecutionMode,
-  });
-  const state = derived as unknown as {
-    approvalMode: ApprovalMode;
-    prePlanMode?: ApprovalMode;
-    planExecutionMode?: ApprovalMode;
-    approvalModeRevision: number;
-    manualPlanExitNoticeEventState: ManualPlanExitNoticeEventState;
-    autoModeDenialState: AutoModeDenialState;
-    permissionManager: PermissionManager | null;
-  };
-  state.approvalMode = initialMode;
-  state.planExecutionMode =
-    initialMode === ApprovalMode.PLAN
-      ? getToolApprovalMode(base, ToolNames.SHELL)
-      : undefined;
-  state.prePlanMode =
-    initialMode === ApprovalMode.PLAN
-      ? baseApprovalMode === ApprovalMode.PLAN
-        ? base.getPrePlanMode()
-        : baseApprovalMode
-      : undefined;
-  state.approvalModeRevision = 0;
-  state.manualPlanExitNoticeEventState = {
-    ...((
-      base as unknown as {
-        manualPlanExitNoticeEventState?: ManualPlanExitNoticeEventState;
-      }
-    ).manualPlanExitNoticeEventState ?? { version: 0, kind: 'clear' }),
-  };
-  state.autoModeDenialState = createDenialState();
-
-  Object.defineProperty(derived, 'setApprovalMode', {
-    value: (
-      nextMode: ApprovalMode,
-      setOptions?: Parameters<Config['setApprovalMode']>[1],
-    ): void => {
-      const beforePolicy = getToolApprovalMode(derived, ToolNames.SHELL);
-      const hadOwnPermissionManager = Object.hasOwn(
-        derived,
-        'permissionManager',
-      );
-      const ownPermissionManager = state.permissionManager;
-      state.permissionManager = null;
-      try {
-        Config.prototype.setApprovalMode.call(derived, nextMode, setOptions);
-      } finally {
-        if (hadOwnPermissionManager) {
-          state.permissionManager = ownPermissionManager;
-        } else {
-          delete (state as Partial<typeof state>).permissionManager;
-        }
-      }
-
-      const afterPolicy = getToolApprovalMode(derived, ToolNames.SHELL);
-      if (
-        beforePolicy !== ApprovalMode.AUTO &&
-        afterPolicy === ApprovalMode.AUTO
-      ) {
-        acquireAutoOverride();
-      } else if (
-        beforePolicy === ApprovalMode.AUTO &&
-        afterPolicy !== ApprovalMode.AUTO
-      ) {
-        releaseAutoOverride();
-      }
-    },
-    writable: true,
-    configurable: true,
-    enumerable: true,
-  });
-
-  if (getToolApprovalMode(derived, ToolNames.SHELL) === ApprovalMode.AUTO) {
-    acquireAutoOverride();
-  }
-
-  return { config: derived, cleanup: releaseAutoOverride };
-}
-
 const AUTOFIX_PR_PROMPT_TRIGGER =
   /(?:^|[\s"'`([])\/autofix-pr(?=$|[\s"'`)\],.:;!?])/;
 
@@ -2799,11 +2662,14 @@ export class Config {
   private prePlanMode?: ApprovalMode;
   private planExecutionMode?: ApprovalMode;
   private approvalModeRevision = 0;
-  private manualPlanExitNoticeEventState: ManualPlanExitNoticeEventState = {
+  // Storage for ./config-approval-mode.js, which reads and writes these off the
+  // instance, so they cannot be private. The initializers keep those reflective
+  // reads total: a derived Config (Object.create(base)) inherits them.
+  manualPlanExitNoticeEventState: ManualPlanExitNoticeEventState = {
     version: 0,
     kind: 'clear',
   };
-  private manualPlanExitNoticeCursorState: ManualPlanExitNoticeCursorState = {
+  manualPlanExitNoticeCursorState: ManualPlanExitNoticeCursorState = {
     seenVersion: 0,
   };
   private autoModeDenialState: AutoModeDenialState = createDenialState();
@@ -10105,7 +9971,7 @@ export class Config {
   }
 
   getApprovalMode(): ApprovalMode {
-    return this.approvalMode;
+    return getConfigApprovalMode.call(this);
   }
 
   getSessionApprovalMode(): ApprovalMode {
@@ -10150,9 +10016,7 @@ export class Config {
   }
 
   getPlanExecutionMode(): ApprovalMode | undefined {
-    return Object.hasOwn(this, 'planExecutionMode')
-      ? this.planExecutionMode
-      : undefined;
+    return getConfigPlanExecutionMode.call(this);
   }
 
   setPlanMode(enabled: boolean, executionMode: ApprovalMode): void {
@@ -10209,147 +10073,24 @@ export class Config {
     previous: ApprovalMode,
     next: ApprovalMode,
   ): void {
-    if (next === ApprovalMode.AUTO && previous !== ApprovalMode.AUTO) {
-      this.permissionManager?.stripDangerousRulesForAutoMode();
-    } else if (previous === ApprovalMode.AUTO && next !== ApprovalMode.AUTO) {
-      this.permissionManager?.restoreDangerousRules();
-    }
+    updateConfigAutoModePermissionRules(this, previous, next);
   }
 
   private getManualPlanExitNoticeEventState(): ManualPlanExitNoticeEventState {
-    if (
-      !Object.prototype.hasOwnProperty.call(
-        this,
-        'manualPlanExitNoticeEventState',
-      ) &&
-      Object.prototype.hasOwnProperty.call(this, 'approvalMode')
-    ) {
-      const inheritedEvent = this.manualPlanExitNoticeEventState;
-      this.manualPlanExitNoticeEventState = inheritedEvent
-        ? { ...inheritedEvent }
-        : { version: 0, kind: 'clear' };
-    }
-    return this.manualPlanExitNoticeEventState;
+    return getConfigManualPlanExitNoticeEventState(this);
   }
 
   private getOwnManualPlanExitNoticeCursorState(): ManualPlanExitNoticeCursorState {
-    if (
-      !Object.prototype.hasOwnProperty.call(
-        this,
-        'manualPlanExitNoticeCursorState',
-      )
-    ) {
-      this.manualPlanExitNoticeCursorState = { seenVersion: 0 };
-    }
-    return this.manualPlanExitNoticeCursorState;
+    return getOwnConfigManualPlanExitNoticeCursorState(this);
   }
 
-  setApprovalMode(
-    mode: ApprovalMode,
-    options?: {
-      /** @deprecated Model origin no longer changes plan-exit approval. */
-      enteredByModel?: boolean;
-      /**
-       * Set by ExitPlanModeTool for user/leader-approved plan exits. Only the
-       * root Session Config may stamp the session-global workflow revision;
-       * derived agent configs still clear their local plan-exit notice.
-       * Every other PLAN → non-PLAN transition (Shift+Tab, /approval-mode,
-       * /plan, ACP setSessionMode, confirm-and-switch) is a manual exit the
-       * model was never told about, and queues a one-shot system reminder.
-       */
-      fromApprovedPlanExit?: boolean;
-      /** Suppress a synthetic restore exit notice without approving the plan. */
-      fromSessionRestore?: boolean;
-    },
-  ): void {
-    // Specialized execution overlays install an own method that owns
-    // child-local approval state; a bare derived Config must stay immutable.
-    if (
-      isDerivedConfig(this) &&
-      !Object.prototype.hasOwnProperty.call(this, 'setApprovalMode')
-    ) {
-      throw new Error('Derived Configs cannot change approval mode');
-    }
-    if (
-      // Optional call: per-agent configs built over a partial parent (e.g.
-      // InProcessBackend's) may not carry the method.
-      this.isSessionAgentSession?.() === true &&
-      mode !== ApprovalMode.DEFAULT &&
-      mode !== ApprovalMode.PLAN
-    ) {
-      throw new Error(SESSION_AGENT_APPROVAL_MODE_ERROR);
-    }
-    if (
-      !this.isTrustedFolder() &&
-      mode !== ApprovalMode.DEFAULT &&
-      mode !== ApprovalMode.PLAN
-    ) {
-      throw new TrustGateError(
-        'Cannot enable privileged approval modes in an untrusted folder.',
-      );
-    }
-    // Strip over-broad allow rules (Bash interpreter wildcards, any Agent /
-    // Skill allow) on AUTO entry; restore them on AUTO exit. Settings on
-    // disk are NEVER touched — this is a runtime-only adjustment of the
-    // active PermissionManager rule set. The PermissionManager is `null`
-    // until initialize() is called, so skip the hook on early-startup
-    // mode changes (the strip will happen via initialize for AUTO-default
-    // sessions).
-    const fromMode = this.approvalMode;
-    const previousPolicy = getToolApprovalMode(this, ToolNames.SHELL);
-    const nextPolicy =
-      mode === ApprovalMode.PLAN
-        ? (this.getPlanExecutionMode?.() ??
-          (fromMode === ApprovalMode.PLAN
-            ? (this.getPrePlanMode?.() ?? ApprovalMode.DEFAULT)
-            : fromMode))
-        : mode;
-    Config.prototype.updateAutoModePermissionRules.call(
+  setApprovalMode(mode: ApprovalMode, options?: SetApprovalModeOptions): void {
+    setConfigApprovalMode(
       this,
-      previousPolicy,
-      nextPolicy,
+      mode,
+      options,
+      Object.getPrototypeOf(this) === Config.prototype,
     );
-    // Update all mode bookkeeping only after fallible transition work has
-    // succeeded, so callers never observe a partially applied mode change.
-    let noticeEvent =
-      Config.prototype.getManualPlanExitNoticeEventState.call(this);
-    if (!Object.prototype.hasOwnProperty.call(this, 'approvalMode')) {
-      noticeEvent = { ...noticeEvent };
-      this.manualPlanExitNoticeEventState = noticeEvent;
-    }
-    if (mode === ApprovalMode.PLAN && fromMode !== ApprovalMode.PLAN) {
-      if (!isDerivedConfig(this)) {
-        this.goalProposalApprovalController?.abort();
-      }
-      this.prePlanMode = fromMode;
-      noticeEvent.version++;
-      noticeEvent.kind = 'clear';
-    } else if (mode !== ApprovalMode.PLAN && fromMode === ApprovalMode.PLAN) {
-      this.prePlanMode = undefined;
-      noticeEvent.version++;
-      noticeEvent.kind =
-        options?.fromApprovedPlanExit || options?.fromSessionRestore
-          ? 'clear'
-          : 'manual-exit';
-      if (
-        options?.fromApprovedPlanExit &&
-        Object.getPrototypeOf(this) === Config.prototype
-      ) {
-        this.approveSessionWorkflowPlanRevision();
-      }
-    }
-    // Any deliberate mode change invalidates the AUTO denialTracking signal.
-    if (fromMode !== mode) {
-      this.autoModeDenialState = resetDenialState();
-    }
-    this.approvalMode = mode;
-    if (mode !== ApprovalMode.PLAN) this.planExecutionMode = undefined;
-    if (fromMode !== mode) {
-      this.approvalModeRevision++;
-      if (!isDerivedConfig(this)) {
-        this.notifyApprovalModeChangeListeners();
-      }
-    }
   }
 
   /**

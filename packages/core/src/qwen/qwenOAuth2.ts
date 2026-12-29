@@ -20,6 +20,7 @@ import {
   SharedTokenManager,
   TokenManagerError,
   TokenError,
+  cachedCredentialErrorMessage,
   withQwenCredentialWriteLock,
 } from './sharedTokenManager.js';
 import { Storage } from '../config/storage.js';
@@ -95,11 +96,12 @@ function createTokenRefreshNetworkError(
   timedOut: boolean,
 ): Error {
   const prefix = timedOut ? 'Token refresh timeout' : 'Token refresh failed';
-  return new Error(
+  return new TokenManagerError(
+    TokenError.NETWORK_ERROR,
     `${prefix}: ${formatFetchErrorForUser(error, {
       url: QWEN_OAUTH_TOKEN_ENDPOINT,
     })}`,
-    { cause: error },
+    error,
   );
 }
 
@@ -638,10 +640,7 @@ export async function getQwenOAuthClient(
     return client;
   } catch (error: unknown) {
     if (options?.requireCachedCredentials !== false) {
-      throw new Error(
-        'Qwen OAuth credentials expired. Please use /auth to re-authenticate with qwen-oauth.',
-        { cause: error },
-      );
+      throw new Error(cachedCredentialErrorMessage(error), { cause: error });
     }
 
     // Handle specific token manager errors

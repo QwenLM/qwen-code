@@ -2457,6 +2457,15 @@ export default {
   'Claude plugin marketplace': 'Mercat de connectors de Claude',
   Commands: 'Ordres',
   'Components:': 'Components:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': "no s'executa: {{reason}}",
+  'Skipped:': 'Omesos:',
+  'hooks for {{events}}': 'hooks de {{events}}',
+  'Failures:': 'Errors:',
+  '{{count}} in this session, last: {{failure}}':
+    "{{count}} en aquesta sessió, l'últim: {{failure}}",
+  'another Mod was disabled or removed; restart to run the rest':
+    "s'ha desactivat o eliminat un altre Mod; reinicia per executar la resta",
   'Could not load this marketplace.': "No s'ha pogut carregar aquest mercat.",
   'Current: {{scope}}': 'Actual: {{scope}}',
   Disabled: 'Desactivat',

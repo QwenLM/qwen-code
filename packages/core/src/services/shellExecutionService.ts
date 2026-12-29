@@ -311,6 +311,7 @@ function createPreSpawnAbortedHandle(): ShellExecutionHandle {
 }
 
 export interface ShellExecutionConfig {
+  observeShell?: (pid: number) => (() => void) | undefined;
   /** Emit buffered output snapshots while a non-PTY command is running. */
   streamBufferedOutput?: boolean;
   terminalWidth?: number;
@@ -985,6 +986,7 @@ export class ShellExecutionService {
       options.postPromote,
       shellExecutionConfig.streamBufferedOutput,
       options.rawCapture,
+      shellExecutionConfig.observeShell,
     );
   }
 
@@ -1000,6 +1002,7 @@ export class ShellExecutionService {
     postPromote?: ShellPostPromoteHandlers,
     streamBufferedOutput = false,
     rawCapture?: ShellRawCaptureSink,
+    observeShell?: ShellExecutionConfig['observeShell'],
   ): ShellExecutionHandle {
     try {
       const isWindows = os.platform() === 'win32';
@@ -1959,6 +1962,8 @@ export class ShellExecutionService {
 
         if (child.pid) {
           this.activeChildProcesses.add(child.pid);
+          const release = observeShell?.(child.pid);
+          if (release) child.once('exit', release);
         }
 
         child.on('exit', exitHandler);
@@ -2143,6 +2148,8 @@ export class ShellExecutionService {
           : null;
 
         this.activePtys.set(ptyProcess.pid, { ptyProcess, headlessTerminal });
+        const release = shellExecutionConfig.observeShell?.(ptyProcess.pid);
+        if (release) ptyProcess.onExit(release);
 
         let processingChain = Promise.resolve();
         let decoder: TextDecoder | null = null;

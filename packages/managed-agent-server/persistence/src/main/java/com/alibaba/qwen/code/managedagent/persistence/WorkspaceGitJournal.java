@@ -344,7 +344,7 @@ public final class WorkspaceGitJournal {
                 for (Object item : (List<?>) intent.get("files")) {
                     var file = object(item);
                     require(file.size() == 2);
-                    if (!WorkspaceGitProtocol.path(file.get("path"))) {
+                    if (!WorkspaceGitProtocol.indexPath(file.get("path"))) {
                         throw new IllegalArgumentException();
                     }
                     field(file, "version", HASH);

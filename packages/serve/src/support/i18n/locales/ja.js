@@ -2551,6 +2551,15 @@ export default {
   'Claude plugin marketplace': 'Claude プラグインマーケットプレイス',
   Commands: 'コマンド',
   'Components:': 'コンポーネント:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': '実行されていません: {{reason}}',
+  'Skipped:': 'スキップ:',
+  'hooks for {{events}}': '{{events}} のフック',
+  'Failures:': '失敗:',
+  '{{count}} in this session, last: {{failure}}':
+    'このセッションで {{count}} 件、直近: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    '別の Mod が無効化または削除されました。残りを実行するには再起動してください',
   'Could not load this marketplace.':
     'このマーケットプレイスを読み込めませんでした。',
   'Current: {{scope}}': '現在: {{scope}}',

@@ -252,6 +252,15 @@ export default {
   'Claude plugin marketplace': 'Marketplace de plugins de Claude',
   Commands: 'Comandos',
   'Components:': 'Componentes:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': 'no se ejecuta: {{reason}}',
+  'Skipped:': 'Omitidos:',
+  'hooks for {{events}}': 'hooks de {{events}}',
+  'Failures:': 'Fallos:',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} en esta sesión, el último: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'se desactivó o eliminó otro Mod; reinicia para ejecutar los demás',
   'Could not load this marketplace.': 'No se pudo cargar este marketplace.',
   'Current: {{scope}}': 'Actual: {{scope}}',
   Disabled: 'Desactivado',

@@ -712,7 +712,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'gitWorktrees.unavailable': 'Git غير متوفر لمساحة العمل هذه',
   'gitWorktrees.empty': 'لا توجد أشجار عمل',
   'gitWorktrees.noMatches': 'لا توجد أشجار عمل مطابقة',
-  'gitWorktrees.filter': 'تصفية حسب المسار أو الفرع',
   'gitWorktrees.newSession': 'جلسة شجرة عمل جديدة…',
   'gitWorktrees.main': 'رئيسي',
   'gitWorktrees.current': 'مساحة العمل هذه',
@@ -5633,6 +5632,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'تجاهل المسودة؛ الإبقاء على الإصدارات المحفوظة',
   'managed.install.discarded':
     'تم تجاهل المسودة. تبقى أي مراجعات محفوظة للحزم أو الإعدادات متاحة في مساحة العمل هذه.',
+  'restartRecovery.interrupted': 'تمت المقاطعة',
   'restartRecovery.dismiss': 'تجاهل',
   'restartRecovery.circuitBroken':
     'توقف الاستئناف التلقائي بعد تكرار الأعطال. راجع المهمة قبل المتابعة أو التجاهل.',

@@ -16,9 +16,12 @@ import {
 } from '@qwen-code/acp-protocol/child/sub-session-limits.js';
 
 export { MAX_SUB_SESSION_PROMPT_CHARS, MAX_SUB_SESSION_WORKSPACE_CHARS };
-
-/** Ceiling on the read-only dependency list a stacked sub-session declares. */
-export const MAX_SUB_SESSION_DEPENDENCIES = 16;
+export {
+  MAX_SUB_SESSION_DEPENDENCIES,
+  MAX_SUB_SESSION_QUERY_TASK_IDS,
+  MAX_SUB_SESSION_QUERY_TIMEOUT_MS,
+  MAX_SUB_SESSION_TASK_ID_CHARS,
+} from '@qwen-code/acp-protocol/child/sub-session-limits.js';
 
 /**
  * A `baseRef` is handed to `git rev-parse`, so it must be a single ref name
@@ -59,15 +62,6 @@ export function mergeSubSessionDependencies(
   const unique = [...new Set(merged)].filter((id) => id !== selfSessionId);
   return unique.length > 0 ? unique : undefined;
 }
-
-/** Most task IDs one wait may name. */
-export const MAX_SUB_SESSION_QUERY_TASK_IDS = 20;
-
-/** Ceiling on a task ID, and on a query's cancellation request ID. */
-export const MAX_SUB_SESSION_TASK_ID_CHARS = 256;
-
-/** Longest a single wait may park before returning its snapshot. */
-export const MAX_SUB_SESSION_QUERY_TIMEOUT_MS = 300_000;
 
 /** Default wait budget when the caller names no timeout. */
 export const DEFAULT_SUB_SESSION_QUERY_TIMEOUT_MS = 30_000;

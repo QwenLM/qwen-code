@@ -76,6 +76,15 @@ export type {
   DaemonInboxManagementProposal,
   DaemonInboxMineProposalsRequest,
   DaemonInboxMineProposalsResult,
+  DaemonInboxObservation,
+  DaemonInboxObservationModelSummary,
+  DaemonInboxObservationPage,
+  DaemonInboxObservationPlaybook,
+  DaemonInboxObservationPrSignal,
+  DaemonInboxObservationsQuery,
+  DaemonInboxObservationSummary,
+  DaemonInboxObservationTokenTotals,
+  DaemonInboxObservationUsage,
   DaemonInboxPolicyProposal,
   DaemonInboxProposalDecideRequest,
   DaemonInboxProposalDecideResult,
@@ -117,6 +126,14 @@ export type {
   DaemonCleanupSnapshot,
   DaemonCleanupStatusResponse,
 } from './cleanup-types.js';
+export type {
+  DaemonLogEntry,
+  DaemonLogEntryLevel,
+  DaemonLogLevelFilter,
+  DaemonLogsQuery,
+  DaemonLogsResponse,
+  DaemonLogsUnavailableReason,
+} from './logs-types.js';
 export type {
   DaemonModelHealthResponse,
   DaemonModelRouteHealth,
