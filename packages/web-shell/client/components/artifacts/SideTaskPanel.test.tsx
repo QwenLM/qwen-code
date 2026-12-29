@@ -842,6 +842,12 @@ it.each([
     'استدعِ أداة record_artifact',
     'أخيرًا ردّ بمساره',
   ],
+  [
+    'ja',
+    '.qwen/tmp/ 配下のファイルは自動的にセッション成果物として登録されないため',
+    'record_artifact ツールを呼び出してください（title は短い見出し、kind は html、workspacePath は保存したファイル）',
+    '最後にファイルパスと 1 文の要約を返信してください',
+  ],
 ] as const)(
   'details prompt tells the child to record the saved file as an artifact (%s)',
   async (language, autoRecordNote, recordStep, replyStep) => {
