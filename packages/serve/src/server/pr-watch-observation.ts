@@ -635,6 +635,12 @@ export function detectPrTransitions(
    * keeps every existing caller byte-identical.
    */
   language?: BoundPromptLanguage,
+  /**
+   * When the view response returned this observation. Defaults to `detectedAt`
+   * for direct callers; production passes the response time so a new head's
+   * baseline is not backdated to the request start.
+   */
+  viewObservedAt?: string,
 ): PrWatchDetection {
   const summaryCopy = PR_WATCH_SUMMARY_COPY[language ?? 'en'];
   const transitions: DetectedPrTransition[] = [];
@@ -1100,8 +1106,8 @@ export function detectPrTransitions(
 
   const headObservedAt =
     previous?.headSha !== undefined && previous.headSha === observation.headSha
-      ? (previous.headObservedAt ?? previous.observedAt ?? detectedAt)
-      : detectedAt;
+      ? (previous.headObservedAt ?? viewObservedAt ?? detectedAt)
+      : (viewObservedAt ?? detectedAt);
   const state: PrWatchState = {
     pr: {
       host: identity.host,
@@ -2208,6 +2214,7 @@ export async function observeWorkspacePrBindings(
     commentActivity: ObservedCommentActivity | undefined,
     startedAt: number,
     detectedAt: string,
+    viewObservedAt: string,
     fingerprint?: GitHubPullRequestWatchFingerprint,
     commentsSkipped?: boolean,
   ): Promise<void> => {
@@ -2289,6 +2296,7 @@ export async function observeWorkspacePrBindings(
           detectedAt,
           suppressed ? new Set() : target.events,
           deps.language,
+          viewObservedAt,
         );
         if (
           (previous?.pending?.length ?? 0) + detection.transitions.length >
@@ -2305,7 +2313,9 @@ export async function observeWorkspacePrBindings(
             options.intervalMs,
             commentActivity?.attentionReview,
             verifiedCiFailure?.headSha === observation.headSha
-              ? `ci:${verifiedCiFailure.runId}:${verifiedCiFailure.runAttempt}`
+              ? viewData.singleActionsFailure
+                ? `ci:${verifiedCiFailure.runId}:job:${viewData.singleActionsFailure.jobId}`
+                : `ci:${verifiedCiFailure.runId}:${verifiedCiFailure.runAttempt}`
               : undefined,
             commentsSkipped === true,
             viewData.singleActionsFailure?.headSha === observation.headSha
@@ -2680,7 +2690,7 @@ export async function observeWorkspacePrBindings(
           observedAt: detectedAt,
           headObservedAt:
             previous.headSha === fingerprint.headSha
-              ? (previous.headObservedAt ?? previous.observedAt ?? detectedAt)
+              ? (previous.headObservedAt ?? detectedAt)
               : detectedAt,
           ...(normalizedThreads !== undefined
             ? { commentsObservedAt: detectedAt }
@@ -3214,6 +3224,7 @@ export async function observeWorkspacePrBindings(
     }
     if (options.signal?.aborted) break;
 
+    const viewObservedAt = new Date(now()).toISOString();
     const accepted: Array<{
       target: ViewTarget;
       scopeKey: string;
@@ -3319,6 +3330,7 @@ export async function observeWorkspacePrBindings(
         commentsByKey.get(entry.target.key),
         startedAt,
         detectedAt,
+        viewObservedAt,
         fingerprintsByKey.get(entry.target.key),
         skipCommentsForKey.has(entry.target.key),
       );

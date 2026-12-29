@@ -412,9 +412,9 @@ it('rotates CI identity for a replacement Actions run while keeping repeats stab
     failedState,
     interval,
     review,
-    'ci:9001:1',
+    'ci:9001:job:202',
   )!;
-  expect(ciKeyOf(first)).toBe('ci:9001:1');
+  expect(ciKeyOf(first)).toBe('ci:9001:job:202');
   const repeatState: PrWatchState = {
     ...failedState,
     observedAt: '2026-12-28T04:45:00.000Z',
@@ -430,7 +430,7 @@ it('rotates CI identity for a replacement Actions run while keeping repeats stab
     false,
     { runId: 9001, jobId: 202 },
   )!;
-  expect(ciKeyOf(repeat)).toBe('ci:9001:1');
+  expect(ciKeyOf(repeat)).toBe('ci:9001:job:202');
   const replacedState: PrWatchState = {
     ...repeatState,
     observedAt: '2026-12-28T04:50:00.000Z',

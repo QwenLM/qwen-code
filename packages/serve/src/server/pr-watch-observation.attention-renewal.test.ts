@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -245,6 +245,7 @@ describe('pr-watch attention wiring and quiet renewal', () => {
       state: 'open',
       headSha: HEAD,
       observedAt: T0,
+      headObservedAt: T0,
       detailObservedAt: T0,
       commentsObservedAt: T0,
       checks: 'passing',
@@ -335,6 +336,156 @@ describe('pr-watch attention wiring and quiet renewal', () => {
         },
       ],
     });
+  });
+
+  it('bounds re-review confirmation by the view-response baseline for a new head', async () => {
+    const headA = 'a'.repeat(40);
+    const headB = 'b'.repeat(40);
+    const dateAt = (time: string) => `2026-12-28T${time}.000Z`;
+    const runScenario = async (
+      name: string,
+      requestAt: string,
+    ): Promise<PrWatchState> => {
+      const dir = path.join(watchDir, name);
+      mkdirSync(dir, { recursive: true });
+      await writePrWatchState(dir, IDENTITY, {
+        pr: IDENTITY,
+        state: 'open',
+        headSha: headA,
+        observedAt: dateAt('04:30:00'),
+        headObservedAt: dateAt('04:30:00'),
+        detailObservedAt: dateAt('04:30:00'),
+        commentsObservedAt: dateAt('04:30:00'),
+        checks: 'pending',
+        mergeableObserved: 'mergeable',
+        mergeStateStatus: 'blocked',
+        reviewDecision: 'changes_requested',
+        inboxAttention: {
+          headSha: headA,
+          observedAt: dateAt('04:30:00'),
+          validUntil: dateAt('04:40:00'),
+          complete: true,
+          reasons: [
+            {
+              kind: 'review',
+              key: 'r1',
+              state: 'action',
+              evidence: 'changes_requested',
+            },
+          ],
+        },
+      });
+      let nowMs = Date.parse(dateAt('04:35:00'));
+      let viewCalls = 0;
+      let commentCalls = 0;
+      const deps = {
+        watchDir: dir,
+        locks,
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: async (url: string) => {
+          viewCalls += 1;
+          if (viewCalls === 1) nowMs = Date.parse(dateAt('04:35:03'));
+          return {
+            kind: 'ok' as const,
+            view: {
+              url,
+              title: 'PR',
+              headSha: headB,
+              state: 'open' as const,
+              mergeable: 'mergeable' as const,
+              mergeStateStatus: 'blocked' as const,
+              checks: 'pending' as const,
+              reviewDecision: 'changes_requested' as const,
+              failingChecks: [],
+              pendingChecks: ['re-review'],
+            },
+          };
+        },
+        viewCommentActivity:
+          async (): Promise<FetchGitHubPullRequestCommentActivityResult> => {
+            commentCalls += 1;
+            return {
+              kind: 'ok',
+              unresolvedReviewThreads: 0,
+              reviewDecision: 'changes_requested',
+              attentionReview: {
+                headSha: headB,
+                requestKey: 'r1',
+                targetsCurrentHead: false,
+                noThreads: true,
+                ...(commentCalls > 1
+                  ? {
+                      rerequestedAt: Date.parse(dateAt(requestAt)),
+                      reviewerRerequests: [Date.parse(dateAt(requestAt))],
+                    }
+                  : {}),
+              },
+            };
+          },
+        now: () => nowMs,
+      };
+      await observeWorkspacePrBindings([BINDING], deps, {
+        intervalMs: INTERVAL,
+      });
+      const firstRead = await readPrWatchState(dir, IDENTITY);
+      if (firstRead.kind !== 'state') throw new Error('expected state');
+      expect(firstRead.state.observedAt).toBe(dateAt('04:35:00'));
+      expect(firstRead.state.headObservedAt).toBe(dateAt('04:35:03'));
+      expect(firstRead.state.inboxAttention).toMatchObject({
+        complete: false,
+        reasons: [{ state: 'unknown', evidence: 'head_updated' }],
+      });
+      nowMs = Date.parse(dateAt('04:40:00'));
+      await observeWorkspacePrBindings([BINDING], deps, {
+        intervalMs: INTERVAL,
+      });
+      const secondRead = await readPrWatchState(dir, IDENTITY);
+      if (secondRead.kind !== 'state') throw new Error('expected state');
+      return secondRead.state;
+    };
+
+    const beforeRequest = await runScenario('before', '04:35:01');
+    expect(beforeRequest.inboxAttention).toMatchObject({
+      complete: false,
+      reasons: [{ state: 'unknown', evidence: 'head_updated' }],
+    });
+    const afterRequest = await runScenario('after', '04:35:06');
+    expect(afterRequest.inboxAttention).toMatchObject({
+      complete: true,
+      reasons: [{ state: 'waiting', evidence: 'rerequested' }],
+    });
+
+    const nowSpy = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(Date.parse(dateAt('04:40:00')));
+    try {
+      const visible = new Set(['a']);
+      const rowFor = (state: PrWatchState) => {
+        const events = new InboxEvents();
+        const info: SessionPrInfo = {
+          url: URL,
+          number: 42,
+          state: 'open',
+          activity: {
+            observedAt: state.observedAt ?? dateAt('04:40:00'),
+            commentsObservedAt: state.commentsObservedAt,
+            headSha: state.headSha,
+            checks: state.checks,
+            mergeStateStatus: state.mergeStateStatus,
+            reviewDecision: state.reviewDecision,
+            inboxAttention: state.inboxAttention,
+          },
+        };
+        events.prs('a', 's', [info]);
+        return events.current(visible, events.highWater);
+      };
+      expect(rowFor(beforeRequest).map((row) => row.kind)).toEqual([
+        'pr_attention',
+      ]);
+      expect(rowFor(afterRequest)).toEqual([]);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   it('preserves the first observation time of each head across polls and resets on head change', async () => {
@@ -503,28 +654,45 @@ describe('pr-watch attention wiring and quiet renewal', () => {
       intervalMs: INTERVAL,
     });
     expect(actionsLookup).toHaveBeenCalledTimes(1);
-    expect(await storedCiKey()).toBe('ci:9001:1');
+    expect(await storedCiKey()).toBe('ci:9001:job:202');
     const firstFailure = await feedEvents();
     nowMs = T0_MS + 120_000;
     await observeWorkspacePrBindings([BINDING], deps, {
       intervalMs: INTERVAL,
     });
     expect(actionsLookup).toHaveBeenCalledTimes(1);
-    expect(await storedCiKey()).toBe('ci:9001:1');
+    expect(await storedCiKey()).toBe('ci:9001:job:202');
     const repeatedFailure = await feedEvents();
     expect(repeatedFailure.version).toBe(firstFailure.version);
     expect(events.fingerprintOf(repeatedFailure.id)).toBe(
       events.fingerprintOf(firstFailure.id),
     );
-    nextView = viewFor(9002, 303, 'FAILURE');
+    nextView = viewFor(9001, 303, 'FAILURE');
     nowMs = T0_MS + 180_000;
+    await observeWorkspacePrBindings([BINDING], deps, {
+      intervalMs: INTERVAL,
+    });
+    expect(actionsLookup).toHaveBeenCalledTimes(1);
+    expect(await storedCiKey()).toBe('ci:9001:job:303');
+    const jobChangedFailure = await feedEvents();
+    expect(jobChangedFailure.version).not.toBe(repeatedFailure.version);
+    nowMs = T0_MS + 240_000;
+    await observeWorkspacePrBindings([BINDING], deps, {
+      intervalMs: INTERVAL,
+    });
+    expect(actionsLookup).toHaveBeenCalledTimes(1);
+    expect(await storedCiKey()).toBe('ci:9001:job:303');
+    const repeatedJobChange = await feedEvents();
+    expect(repeatedJobChange.version).toBe(jobChangedFailure.version);
+    nextView = viewFor(9002, 303, 'FAILURE');
+    nowMs = T0_MS + 300_000;
     await observeWorkspacePrBindings([BINDING], deps, {
       intervalMs: INTERVAL,
     });
     expect(actionsLookup).toHaveBeenCalledTimes(1);
     expect(await storedCiKey()).toBe('ci:9002:job:303');
     const replacedFailure = await feedEvents();
-    expect(replacedFailure.version).not.toBe(repeatedFailure.version);
+    expect(replacedFailure.version).not.toBe(jobChangedFailure.version);
   });
 
   it('renews a complete waiting summary on a fingerprint-matched quiet tick without queries', async () => {

@@ -184,9 +184,7 @@ export function derivePrAttention(
           ? /^ci:(\d+):(.+)$/.exec(previousCiKey)
           : null;
         if (!match || Number(match[1]) !== ciFailure.runId) return false;
-        return match[2].startsWith('job:')
-          ? match[2] === `job:${ciFailure.jobId}`
-          : true;
+        return match[2] === `job:${ciFailure.jobId}`;
       })();
     let key = ciKey;
     if (!key) {
