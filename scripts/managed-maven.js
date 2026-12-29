@@ -66,6 +66,11 @@ function splitShellArgs(input) {
  * Resolves the effective local Maven repository matching `mvn`'s precedence:
  * `-Dmaven.repo.local` from `MAVEN_ARGS` > `MAVEN_OPTS` > `<localRepository>`
  * in Maven settings (`-s`/`--settings` or `~/.m2/settings.xml`) > `~/.m2/repository`.
+ *
+ * Callers pass the returned path explicitly via `-Dmaven.repo.local`, so
+ * settings this resolver does not parse (global settings, `.mvn/maven.config`,
+ * unresolved property expressions) cannot make the checked SDK JAR path
+ * diverge from where Maven installs.
  */
 export function resolveMavenLocalRepository({
   env = process.env,

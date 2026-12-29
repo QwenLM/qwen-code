@@ -435,6 +435,9 @@ describe.skipIf(process.platform === 'win32')(
         writeStdout: () => {},
       });
       expect(runCommand).toHaveBeenCalledTimes(2);
+      for (const [, args] of runCommand.mock.calls) {
+        expect(args).toContain(`-Dmaven.repo.local=${customRepo}`);
+      }
       expect(runCommand.mock.calls[1][1]).toContain('-Pmanaged-local-aot');
       const serverBuildEnv = runCommand.mock.calls[1][2].env;
       expect(

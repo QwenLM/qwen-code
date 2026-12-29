@@ -54,14 +54,14 @@
   3. **按需刷新 Bundle**（未传 `--no-bundle` 时）：仅当上游摘要、bundle 脚本、`external-context`、`worker-gateway` 或 `docs/users` 变更、真实的 `packages/web-shell/dist` 载荷摘要（在 web 与 `--no-web` 两种模式下均计算）变化、`dist/cli.js` 缺失/被外部改动、或非 `--no-web` 下缺少 `dist/web-shell/index.html` 时运行 `npm run bundle`；纯 Java 修改或无改动重跑直接跳过。
   4. **Java 控制面构建**（未传 `--no-java` 时）：
      - 校验 Java 21（`JAVA_HOME` 包含可执行 `java` 时优先使用，否则回退 `PATH`）、Maven `>= 3.8.9` 及 Maven 自身运行在 Java 21 上；`--verify-java` 与 `--no-java` 互斥不可同时传入。
-     - 安装 `packages/sdk-java/qwencode` 和打包服务时，`QWEN_MANAGED_MAVEN_REPO_LOCAL` 显式指定的路径优先。否则与本地启动器共用仓库解析逻辑，依次检查 `MAVEN_ARGS`、`MAVEN_OPTS` 中的 `-Dmaven.repo.local`、Maven 设置中的 `localRepository` 和默认目录 `~/.m2/repository`。SDK 生产源码（不含 `src/test`）、全局输入或仓库路径变化，以及所选仓库的 JAR 缺失或 SHA-256 不匹配，都会触发重新安装。
+     - 安装 `packages/sdk-java/qwencode` 和打包服务时，`QWEN_MANAGED_MAVEN_REPO_LOCAL` 显式指定的路径优先。否则与本地启动器共用仓库解析逻辑，依次检查 `MAVEN_ARGS`、`MAVEN_OPTS` 中的 `-Dmaven.repo.local`、Maven 设置中的 `localRepository` 和默认目录 `~/.m2/repository`。两次 Maven 调用都会通过 `-Dmaven.repo.local` 显式传入该路径，确保解析逻辑未覆盖的配置（全局 settings、`.mvn/maven.config`、未解析属性表达式）不会让校验的 JAR 路径与实际安装位置分叉。SDK 生产源码（不含 `src/test`）、全局输入或仓库路径变化，以及所选仓库的 JAR 缺失或 SHA-256 不匹配，都会触发重新安装。
      - 在单次 Maven reactor 调用中同时打包 `server` 与 `server-local` 可执行 JAR（`mvn ... -pl server,server-local -am -DskipTests -Dcheckstyle.skip=true -Dspotbugs.skip=true package`），执行前剥离宿主机 `SPRING_*` / `QWEN_MANAGED_AGENT_*` / `JAVA_TOOL_OPTIONS` 等环境变量，并将共享契约目录 `packages/core/src/managed-runtime/contracts` 纳入 Java 源码摘要。`--verify-java` 对 SDK 执行 `install`，对上述服务模块及其上游依赖执行 `verify`。独立的下游 `verification` 模块及其中的服务端测试不在本次构建范围内。
 - **`npm run build:managed:runtime`（`--managed --no-java --no-web`）**：面向 Managed TS（`core` / `serve` / `cli`）与 `dist/cli.js` 的极速高频内循环。
 - **`npm run build:managed:host`（`--managed-host`）**：执行 `npm run generate`、OpenAPI 同步，并按最小依赖链构建嵌入式 Managed Host（`browser-use`、`network-policy`、`acp-protocol`、`core`、`acp-bridge`、`sdk-protocol`、`sdk`，最后执行 `web-shell:build:managed-host`）。
 
 ### 3. `dev:managed-local` 联动与源码入口早期护栏
 
-- **`scripts/managed-local-dev.mjs`**：将原有的 `npm run build -- --cli-only` + `npm run bundle` 替换为单条 `npm run build -- --managed --no-java`，在本地 Managed serve 开发中直接复用增量编译与前端/SDK 缓存；其监听路径闭包移除 `--managed` 不构建的 `--cli-only` 额外项（`packages/node-repl` 与 `packages/channels/plugin-example`），避免编辑它们时启动器陷入重复重建循环，同时根 `package.json` 仍在监听范围内并由全局构建输入摘要兜底。委托构建成功后在 `.qwen/managed-local-dev/js-build-stamp.json` 记录最新监听源文件 mtime，后续判定以该基线替代 `dist/cli.js` mtime，使内容未变的 touch 即使跳过 bundle 也能收敛而不会每次启动重复构建。复用前还会检查 `dist/web-shell` 或 `packages/web-shell/dist` 中是否同时存在 `index.html` 和 `assets/`。若两个目录均不完整，启动器会委托构建补齐 UI，即使运行时刚刷新了 CLI。 如果构建记录显示当前 CLI 由 `--no-web` 生成，即使已有完整 UI，也会委托构建检查 Web Shell 的输入，防止较新的 CLI 时间戳掩盖界面改动。
+- **`scripts/managed-local-dev.mjs`**：将原有的 `npm run build -- --cli-only` + `npm run bundle` 替换为单条 `npm run build -- --managed --no-java`，在本地 Managed serve 开发中直接复用增量编译与前端/SDK 缓存；其监听路径闭包移除 `--managed` 不构建的 `--cli-only` 额外项（`packages/node-repl` 与 `packages/channels/plugin-example`），避免编辑它们时启动器陷入重复重建循环，同时根 `package.json` 仍在监听范围内并由全局构建输入摘要兜底。委托构建成功后在 `.qwen/managed-local-dev/js-build-stamp.json` 记录最新监听源文件 mtime，后续判定以该基线替代 `dist/cli.js` mtime，使内容未变的 touch 即使跳过 bundle 也能收敛而不会每次启动重复构建。复用前还会检查 `dist/web-shell` 或 `packages/web-shell/dist` 中是否同时存在 `index.html` 和 `assets/`。若两个目录均不完整，启动器会委托构建补齐 UI，即使运行时刚刷新了 CLI。 如果构建记录显示当前 CLI 由 `--no-web` 生成，即使已有完整 UI，也会委托构建检查 Web Shell 的输入，防止较新的 CLI 时间戳掩盖界面改动。构建记录写入失败时，启动器仅记录告警，不会中止已完成的构建：缺少 JS 记录时回退到 `dist/cli.js` 的 mtime 比较，缺少 SDK 记录时下次启动会重新安装 SDK。
 - **`packages/serve/src/managed-local-runtime.ts`**：在 `resolveManagedLocalRuntime` 完成 `realpath` 解析后立即拒绝 `.ts`/`.tsx`/`.mts`/`.cts` 源码入口，指引开发者改用 `npm run dev:managed-local`（或 `npm run dev:managed-agent`）。
 
 ## 设计决策与依据
@@ -73,7 +73,7 @@
 ## 约束与风险
 
 - **中途失败保留已完成缓存**：`runManagedBuild` 在后置阶段失败时仍落盘已完成阶段的摘要，避免重试时重复执行前置重型构建。
-- **外部手动重建**：传入 `--force` 可绕过缓存摘要并强制全量非增量重建所有选定阶段。
+- **外部手动重建**：传入 `--force` 可绕过缓存摘要；由 `scripts/build_package.js` 构建的摘要缓存包（`acp-protocol`、`core`、`settings`、`acp-bridge`、`serve`、`cli`）随后执行不带增量元数据的干净重建，而直接运行 `tsc --build` 的快速工作区仍复用各自的 `tsconfig.tsbuildinfo`。
 
 ## 验证计划与验收标准
 

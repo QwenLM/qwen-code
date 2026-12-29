@@ -997,10 +997,22 @@ export function needsJsBuild({
   return { rebuild: false, reason: 'up to date' };
 }
 
+function writeJsonFileSafely(filePath, value, log, label) {
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`);
+  } catch (error) {
+    log(
+      `[dev:managed-local] Warning: failed to write ${label} (${error instanceof Error ? error.message : String(error)}).`,
+    );
+  }
+}
+
 export function recordJsBuildStamp({
   repoRoot,
   cliEntry,
   stampPath = defaultJsBuildStampPath(repoRoot),
+  log = (line) => console.warn(line),
 }) {
   if (!fs.existsSync(cliEntry)) return;
   const stamp = {
@@ -1009,8 +1021,7 @@ export function recordJsBuildStamp({
     cliMtimeMs: fs.statSync(cliEntry).mtimeMs,
     newestSourceMtimeMs: newestCliSourceMtimeMs(repoRoot),
   };
-  fs.mkdirSync(path.dirname(stampPath), { recursive: true });
-  fs.writeFileSync(stampPath, `${JSON.stringify(stamp, null, 2)}\n`);
+  writeJsonFileSafely(stampPath, stamp, log, 'JS build stamp');
 }
 
 function sha256File(filePath) {
@@ -1315,6 +1326,7 @@ export async function runManagedLocalDev(
           '--no-transfer-progress',
           '-f',
           path.join(sdkDir, 'pom.xml'),
+          `-Dmaven.repo.local=${m2RepoDir}`,
           'install',
           '-DskipTests',
           '-Dgpg.skip=true',
@@ -1325,23 +1337,20 @@ export async function runManagedLocalDev(
       const installedMtime = fs.existsSync(sdkCheck.m2Jar)
         ? fs.statSync(sdkCheck.m2Jar).mtimeMs
         : Date.now();
-      fs.mkdirSync(devStateDir, { recursive: true });
-      fs.writeFileSync(
+      writeJsonFileSafely(
         stampPath,
-        `${JSON.stringify(
-          {
-            repoRoot,
-            sdkVersion,
-            m2RepoDir,
-            m2JarMtimeMs: installedMtime,
-            newestSourceMtimeMs: newestMtimeMs([
-              path.join(sdkDir, 'pom.xml'),
-              path.join(sdkDir, 'src'),
-            ]),
-          },
-          null,
-          2,
-        )}\n`,
+        {
+          repoRoot,
+          sdkVersion,
+          m2RepoDir,
+          m2JarMtimeMs: installedMtime,
+          newestSourceMtimeMs: newestMtimeMs([
+            path.join(sdkDir, 'pom.xml'),
+            path.join(sdkDir, 'src'),
+          ]),
+        },
+        log,
+        'SDK build stamp',
       );
       sdkRebuilt = true;
     } else {
@@ -1382,6 +1391,7 @@ export async function runManagedLocalDev(
           '--no-transfer-progress',
           '-f',
           path.join(serverDir, 'pom.xml'),
+          `-Dmaven.repo.local=${m2RepoDir}`,
           '-pl',
           'server-local',
           '-am',
@@ -1434,6 +1444,7 @@ export async function runManagedLocalDev(
         repoRoot,
         cliEntry,
         stampPath: jsStampPath,
+        log,
       });
     } else {
       log(`[dev:managed-local] Reusing up-to-date CLI bundle: ${cliEntry}`);

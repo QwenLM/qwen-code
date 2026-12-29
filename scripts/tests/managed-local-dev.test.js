@@ -764,6 +764,32 @@ describe.skipIf(process.platform === 'win32')(
       );
     });
 
+    it('warns instead of aborting when the JS build stamp cannot be written', () => {
+      const repoRoot = path.join(root, 'repo');
+      const cliEntry = path.join(repoRoot, 'dist', 'cli.js');
+      const stampPath = path.join(
+        repoRoot,
+        '.qwen',
+        'managed-local-dev',
+        'js-build-stamp.json',
+      );
+      fs.mkdirSync(path.dirname(cliEntry), { recursive: true });
+      fs.writeFileSync(cliEntry, 'cli');
+      fs.mkdirSync(stampPath, { recursive: true });
+
+      const warnings = [];
+      expect(() =>
+        recordJsBuildStamp({
+          repoRoot,
+          cliEntry,
+          stampPath,
+          log: (line) => warnings.push(line),
+        }),
+      ).not.toThrow();
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatch(/failed to write JS build stamp/);
+    });
+
     it('orchestrates incremental builds, runtime staging, and launches serve --managed with passthrough flags', async () => {
       const repoRoot = path.join(root, 'repo');
       const homeDir = path.join(root, 'user-home');
@@ -859,6 +885,14 @@ describe.skipIf(process.platform === 'win32')(
         return child;
       });
 
+      const devStateDir = path.join(repoRoot, '.qwen', 'managed-local-dev');
+      fs.mkdirSync(path.join(devStateDir, 'sdk-java-stamp.json'), {
+        recursive: true,
+      });
+      fs.mkdirSync(path.join(devStateDir, 'js-build-stamp.json'), {
+        recursive: true,
+      });
+      const stampLogs = [];
       const env = makeEnv();
       const res = await runManagedLocalDev(
         ['--port', '4180', '--managed-data-dir', '/tmp/managed-dev', '--open'],
@@ -872,12 +906,22 @@ describe.skipIf(process.platform === 'win32')(
           isBun: false,
           runCommand,
           spawnServer,
-          log: () => {},
+          log: (line) => stampLogs.push(line),
           writeStdout: () => {},
         },
       );
 
       expect(res.exitCode).toBe(0);
+      expect(
+        stampLogs.filter((line) =>
+          line.includes('failed to write SDK build stamp'),
+        ),
+      ).toHaveLength(1);
+      expect(
+        stampLogs.filter((line) =>
+          line.includes('failed to write JS build stamp'),
+        ),
+      ).toHaveLength(1);
       expect(
         commands.map((c) => `${c.cmd} ${c.args[c.args.length - 1]}`),
       ).toEqual([

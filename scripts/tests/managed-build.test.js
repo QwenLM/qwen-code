@@ -33,8 +33,10 @@ import {
   parseManagedBuildArgs,
   parseMavenProjectVersion,
   parseMavenVersion,
+  quoteWindowsShellArg,
   resolveCoreDistImports,
   resolveJavaExecutable,
+  resolveSpawnInvocation,
   runManagedBuild,
   scrubManagedMavenEnv,
   verifyJavaToolchain,
@@ -661,6 +663,46 @@ describe('version, env, and toolchain helpers', () => {
         OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:4318',
       }),
     ).toEqual({ PATH: '/usr/bin', JAVA_HOME: '/jdk21' });
+  });
+
+  it('quotes Windows shell arguments and exposes the shell invocation decision', () => {
+    expect(
+      quoteWindowsShellArg(
+        '-Dmaven.repo.local=C:\\Users\\Ada Lovelace\\.m2\\repository',
+      ),
+    ).toBe('"-Dmaven.repo.local=C:\\Users\\Ada Lovelace\\.m2\\repository"');
+    expect(quoteWindowsShellArg('--batch-mode')).toBe('--batch-mode');
+    expect(quoteWindowsShellArg('')).toBe('""');
+    expect(quoteWindowsShellArg('a&b')).toBe('"a&b"');
+    expect(quoteWindowsShellArg('say "hi"')).toBe('"say \\"hi\\""');
+    expect(quoteWindowsShellArg('C:\\dir with space\\')).toBe(
+      '"C:\\dir with space\\\\"',
+    );
+
+    expect(
+      resolveSpawnInvocation(
+        'mvn',
+        ['-Dmaven.repo.local=C:\\Program Files\\m2', 'install'],
+        'win32',
+      ),
+    ).toEqual({
+      shell: true,
+      args: ['"-Dmaven.repo.local=C:\\Program Files\\m2"', 'install'],
+    });
+    expect(
+      resolveSpawnInvocation(
+        'mvn',
+        ['-Dmaven.repo.local=C:\\Program Files\\m2'],
+        'darwin',
+      ),
+    ).toEqual({
+      shell: false,
+      args: ['-Dmaven.repo.local=C:\\Program Files\\m2'],
+    });
+    expect(resolveSpawnInvocation('node', ['-e', '1'], 'win32')).toEqual({
+      shell: false,
+      args: ['-e', '1'],
+    });
   });
 });
 
@@ -1767,7 +1809,11 @@ describe('runManagedBuild orchestration and caching', () => {
     delete env.QWEN_MANAGED_MAVEN_REPO_LOCAL;
     writeText(override, jar, 'different SDK');
     const sdkJar = path.join(m2Repo, jar);
-    expect(build(m2Repo)).toHaveLength(2);
+    const withoutOverride = build(m2Repo);
+    expect(withoutOverride).toHaveLength(2);
+    for (const call of withoutOverride) {
+      expect(call.args).toContain(`-Dmaven.repo.local=${m2Repo}`);
+    }
     expect(build(m2Repo)).toHaveLength(0);
     rmSync(sdkJar);
     expect(build(m2Repo)).toHaveLength(2);

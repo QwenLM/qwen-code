@@ -678,14 +678,39 @@ export function scrubManagedMavenEnv(env = process.env) {
   );
 }
 
+const WINDOWS_SHELL_COMMANDS = new Set(['corepack', 'npm', 'npx', 'mvn']);
+
+export function quoteWindowsShellArg(arg) {
+  const value = String(arg);
+  if (!value) return '""';
+  if (!/[\s"&|<>^()%!]/u.test(value)) return value;
+  const escaped = value
+    .replace(/(\\*)"/g, '$1$1\\"')
+    .replace(/(\\+)$/u, '$1$1');
+  return `"${escaped}"`;
+}
+
+export function resolveSpawnInvocation(
+  command,
+  args,
+  platform = process.platform,
+) {
+  if (platform !== 'win32' || !WINDOWS_SHELL_COMMANDS.has(command)) {
+    return { args, shell: false };
+  }
+  return { args: args.map(quoteWindowsShellArg), shell: true };
+}
+
 export function defaultRunCommand(command, args, options = {}) {
-  const isWin = process.platform === 'win32';
-  const needsShell =
-    isWin && ['corepack', 'npm', 'npx', 'mvn'].includes(command);
-  const result = spawnSync(command, args, {
+  const invocation = resolveSpawnInvocation(
+    command,
+    args,
+    options.platform ?? process.platform,
+  );
+  const result = spawnSync(command, invocation.args, {
     stdio: options.capture ? 'pipe' : 'inherit',
     encoding: options.capture ? 'utf8' : undefined,
-    shell: needsShell,
+    shell: invocation.shell,
     cwd: options.cwd,
     env: options.env ?? process.env,
   });
@@ -949,7 +974,9 @@ function buildJavaArtifacts({
   const m2Repo = override
     ? path.resolve(root, override)
     : resolveMavenLocalRepository({ env, cwd: root });
-  const repoArgs = override ? [`-Dmaven.repo.local=${m2Repo}`] : [];
+  // Pin both invocations so settings the resolver cannot read (global
+  // settings, .mvn/maven.config, property expressions) cannot install elsewhere.
+  const repoArgs = [`-Dmaven.repo.local=${m2Repo}`];
   const sdkInstalledJar = path.join(
     m2Repo,
     'com',
