@@ -10,12 +10,17 @@ import { configDefaults, defineConfig } from 'vitest/config';
 export default defineConfig({
   resolve: {
     alias: [
-      // As in packages/cli/vitest.config.ts: serve is read from source. The
-      // CI lane for a Java-only change runs a suite that loads serve modules
-      // and builds no package.
+      // The Java-only CI lane loads serve and its core dependencies without
+      // building either package.
       {
         find: /^@qwen-code\/serve\/(.*)$/,
         replacement: `${path.resolve(__dirname, '../../packages/serve/src')}/$1`,
+      },
+      // Resolve core's .js subpaths from source. Leave named exports and
+      // explicit src/ and dist/ imports to the package's own export map.
+      {
+        find: /^@qwen-code\/qwen-code-core\/(?!src\/|dist\/)(.+\.js)$/,
+        replacement: `${path.resolve(__dirname, '../../packages/core/src')}/$1`,
       },
     ],
   },
