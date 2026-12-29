@@ -689,12 +689,16 @@ export class EventBus {
     return this.subs.size;
   }
 
-  isOnlySubscriber(clientId: string | undefined): boolean {
-    return (
-      clientId !== undefined &&
-      this.subs.size === 1 &&
-      this.subs.values().next().value?.clientId === clientId
-    );
+  isOnlySubscriber(clientIds: ReadonlySet<string> | undefined): boolean {
+    if (
+      clientIds === undefined ||
+      clientIds.size === 0 ||
+      this.subs.size !== 1
+    ) {
+      return false;
+    }
+    const clientId = this.subs.values().next().value?.clientId;
+    return clientId !== undefined && clientIds.has(clientId);
   }
 
   retentionSnapshot(): {

@@ -72,11 +72,15 @@ Detach keeps the original guard against closing a session with subscribers.
 
 At `maxSessions`, the [capacity LRU](2026-12-10-daemon-housekeeping-and-idle-eviction.md)
 uses a shorter grace period and permits only a single worker stream. On
-create or resume the worker sends `qwen-channel-worker:<pid>` as its client
-ID hint. The bridge remembers the ID it issues for that registration until
-the client detaches. Only a sole subscription with that issued ID qualifies.
-An anonymous stream, an unrecognized ID or a second subscription protects
-the session. The hint grants no permissions.
+create, resume, or worktree reset the worker sends `qwen-channel-worker:<pid>`
+as its client ID hint (the reset replacement spawn carries the same hint).
+The bridge records the worker role on the entry and tracks every issued ID
+minted for that role; each detaching registration removes only its own ID.
+When the role is present and no issued worker ID remains registered, a
+hint-less re-registration (SDK client-id heal re-attach) re-arms the role on
+the fresh ID. Only a sole subscription whose client ID belongs to the
+recorded worker IDs qualifies. An anonymous stream, an unrecognized ID or a
+second subscription protects the session. The hint grants no permissions.
 
 All other guards remain unchanged:
 

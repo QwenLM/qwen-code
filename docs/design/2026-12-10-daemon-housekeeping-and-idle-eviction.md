@@ -75,7 +75,7 @@ Before throwing `SessionLimitExceededError`, the bridge searches live sessions i
    - `!entryHasLocalWork(entry)` (no `mcpAppCalls`, `pendingPromptCount === 0`, `pendingAgentNotificationCount === 0`, `sideRequestCount === 0`, `!backgroundTurn`);
    - Not pending restore;
    - Negotiated child active-work hold categories are complete;
-   - **Zero active subscribers**, except for a `channel` session with exactly one stream matching the [worker's registered client ID](channel-session-idle-reclaim.md). A viewer, an anonymous stream, or any additional subscriber blocks capacity eviction.
+   - **Zero active subscribers**, except for a `channel` session with exactly one stream matching one of the [worker role's issued client IDs](channel-session-idle-reclaim.md). A viewer, an anonymous stream, or any additional subscriber blocks capacity eviction.
    - No active-work retry backoff or `sessionPromptSettledCloseGraceMs` hold;
    - Child does not report any fresh held work (`!childReportsHeldWork(entry)`).
 3. Additional explicit local-state guards:

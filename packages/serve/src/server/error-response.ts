@@ -1453,11 +1453,9 @@ export function sendBridgeError(
       ) {
         // ACP messages can quote the supplied record id. Keep it on the wire only.
         recordExpectedBridgeError(
-          new Error(
-            kind === 'invalid_transcript_cursor'
-              ? 'Invalid transcript cursor'
-              : 'Invalid transcript turn anchor',
-          ),
+          kind === 'invalid_transcript_cursor'
+            ? new InvalidSessionTranscriptCursorError()
+            : new InvalidSessionTranscriptTurnAnchorError(),
           { ...ctx, errorCode: kind },
           daemonLog,
         );

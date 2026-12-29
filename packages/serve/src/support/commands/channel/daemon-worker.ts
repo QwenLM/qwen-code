@@ -1,5 +1,6 @@
 import type { CommandModule } from 'yargs';
 import { canonicalizeWorkspace } from '@qwen-code/acp-bridge/workspacePaths';
+import { buildChannelWorkerClientId } from '@qwen-code/acp-bridge/channelWorkerClientId';
 import {
   CHANNEL_WORKER_KILL_GRACE_MS,
   CHANNEL_WORKER_STOP_GRACE_MS,
@@ -202,8 +203,8 @@ interface DaemonSessionClientStaticLike {
     },
     clientId?: string,
   ): Promise<DaemonChannelSessionClient>;
-  // The reset route registers no client for the caller, so unlike `create`
-  // and `resume` this takes no client id.
+  // The reset route mints an owner registration for the replacement; the
+  // worker hint keeps that registration armed with the channel-worker role.
   resetWorktree(
     client: DaemonClientLike,
     sessionId: string,
@@ -215,6 +216,7 @@ interface DaemonSessionClientStaticLike {
       sourceType?: string;
       sourceId?: string;
     },
+    clientId?: string,
   ): Promise<DaemonChannelSessionClient>;
 }
 
@@ -288,6 +290,7 @@ export function createDaemonSessionFactory({
         client,
         req.worktreeReset.sessionId,
         daemonReq,
+        clientId,
       );
     }
     if (req.sessionId) {
@@ -1076,7 +1079,7 @@ export async function runChannelDaemonWorker(
     sessionFactory: createDaemonSessionFactory({
       client,
       DaemonSessionClient: sdk.DaemonSessionClient,
-      clientId: `qwen-channel-worker:${process.pid}`,
+      clientId: buildChannelWorkerClientId(process.pid),
     }),
     sessionAttachments: capabilityFeatures.includes(
       SESSION_ATTACHMENTS_FEATURE,
@@ -1146,7 +1149,7 @@ export async function runChannelDaemonWorker(
             client,
             sessionId,
             { workspaceCwd, sessionScope: 'thread' },
-            `qwen-channel-worker:${process.pid}`,
+            buildChannelWorkerClientId(process.pid),
           );
           return restored.detach?.bind(restored);
         } catch (err) {

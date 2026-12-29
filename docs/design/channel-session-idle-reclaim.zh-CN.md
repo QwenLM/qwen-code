@@ -67,9 +67,12 @@ if (
 detach 保留原有保护，仍有订阅者时不会关闭会话。
 
 触及 `maxSessions` 时，[容量 LRU](2026-12-10-daemon-housekeeping-and-idle-eviction.zh-CN.md)
-使用较短的宽限期，只允许跳过一条 worker 事件流。worker 在创建或恢复会话时
-发送客户端 ID 提示 `qwen-channel-worker:<pid>`。bridge 记录本次注册实际下发的 ID，
-直至客户端注销。只有唯一订阅与该 ID 匹配时，才允许容量淘汰。
+使用较短的宽限期，只允许跳过一条 worker 事件流。worker 在创建、恢复或工作树重置时
+发送客户端 ID 提示 `qwen-channel-worker:<pid>`（reset 替换的 spawn 也携带同一提示）。
+bridge 在 entry 上记录 worker 角色，并维护该角色下发的所有 ID 集合；每次注销仅移除
+自己的 ID。当角色存在且没有已注册的 worker ID 时，无提示的重新注册（SDK 在 client-id
+heal 后的 re-attach）会在新下发 ID 上重新激活该角色。只有唯一订阅的客户端 ID 属于
+该角色记录的 worker ID 集合时，才允许容量淘汰。
 匿名订阅、未知 ID 或任何额外订阅都会保护会话。该提示不授予任何权限。
 
 其他保护全部不变：

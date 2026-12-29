@@ -66,6 +66,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import * as desktopProject from '../desktop-project-permission.js';
 import { forwardPrompt } from '../channel/channel-connection.js';
+import { isChannelWorkerClientIdHint } from '../channel/channel-worker-client-id.js';
 import { requestChild } from '../channel/request-child.js';
 import * as modelSwitch from './model-switch-guard.js';
 import * as path from 'node:path';
@@ -1103,7 +1104,13 @@ interface SessionEntry {
    * it as trusted originator metadata if it appears in this set.
    */
   clientIds: Map<string, number>;
-  channelWorkerClientId?: string;
+  /**
+   * Worker role armed by a `qwen-channel-worker:<pid>` registration hint.
+   * `clientIds` tracks every daemon-issued id minted for that role so capacity
+   * LRU eviction can recognize the worker's sole SSE pump across concurrent
+   * worker registrations and hint-less re-attaches.
+   */
+  channelWorker?: { clientIds: Set<string> };
   suspendedWorkflowApprovalRefs?: Map<string, Set<symbol>>;
   /**
    * Admitted id for the prompt currently running on this session. ACP enforces
@@ -4587,7 +4594,7 @@ export function createSessionControlPlane(
       entryIsAutoCloseCandidate(entry, {
         allowChannelSubscribers:
           channelSubscribers === 'all' ||
-          entry.events.isOnlySubscriber(entry.channelWorkerClientId),
+          entry.events.isOnlySubscriber(entry.channelWorker?.clientIds),
       }),
     hasLocalBlocker: (entry, ignoreParkedDeferredRestore) =>
       hasLocalIdleEvictionBlocker(entry, retiringSessions, {
@@ -5019,13 +5026,18 @@ export function createSessionControlPlane(
     }
     const clientId = createClientId();
     entry.clientIds.set(clientId, 1);
-    // The worker hints on create/resume and subscribes with the issued id.
-    // This only opts its own stream out of capacity protection.
-    if (
-      requestedClientId &&
-      /^qwen-channel-worker:\d+$/.test(requestedClientId)
+    if (requestedClientId && isChannelWorkerClientIdHint(requestedClientId)) {
+      (entry.channelWorker ??= { clientIds: new Set<string>() }).clientIds.add(
+        clientId,
+      );
+    } else if (
+      requestedClientId === undefined &&
+      entry.channelWorker &&
+      entry.channelWorker.clientIds.size === 0
     ) {
-      entry.channelWorkerClientId = clientId;
+      // Re-attach after a client-id heal cannot resend the stale issued id;
+      // re-arm the worker role on the fresh registration.
+      entry.channelWorker.clientIds.add(clientId);
     }
     return clientId;
   };
@@ -5052,9 +5064,7 @@ export function createSessionControlPlane(
     if (count === undefined) return;
     if (count <= 1) {
       entry.clientIds.delete(clientId);
-      if (entry.channelWorkerClientId === clientId) {
-        delete entry.channelWorkerClientId;
-      }
+      entry.channelWorker?.clientIds.delete(clientId);
       entry.suspendedWorkflowApprovalRefs?.delete(clientId);
       cancelUnavailableWorkflowApprovals(entry, clientId);
       entry.attachments.cancelClientUploads(clientId);

@@ -992,11 +992,19 @@ describe('sendBridgeError session writer errors', () => {
   });
 
   it.each([
-    ['invalid_turn_anchor', 'Invalid transcript turn anchor'],
-    ['invalid_transcript_cursor', 'Invalid transcript cursor'],
+    [
+      'invalid_turn_anchor',
+      'Invalid transcript turn anchor',
+      'InvalidSessionTranscriptTurnAnchorError',
+    ],
+    [
+      'invalid_transcript_cursor',
+      'Invalid transcript cursor',
+      'InvalidSessionTranscriptCursorError',
+    ],
   ])(
     'keeps raw %s details out of warnings and traces',
-    (errorKind, safeMessage) => {
+    (errorKind, safeMessage, errorType) => {
       const { response, status, json } = responseMock();
       const daemonLog = {
         warn: vi.fn(),
@@ -1027,11 +1035,11 @@ describe('sendBridgeError session writer errors', () => {
           });
           expect(daemonLog.warn).toHaveBeenLastCalledWith(safeMessage, {
             ...ctx,
-            errorType: 'Error',
+            errorType,
             errorCode: errorKind,
           });
           expect(recordException).toHaveBeenLastCalledWith(
-            new Error(safeMessage),
+            expect.objectContaining({ name: errorType, message: safeMessage }),
           );
         }
         expect(json).toHaveBeenCalledTimes(2);

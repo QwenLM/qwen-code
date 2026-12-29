@@ -5,74 +5,27 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
-import type {
-  InitializeResponse,
-  PromptResponse,
-} from '@agentclientprotocol/sdk';
+import type { PromptResponse } from '@agentclientprotocol/sdk';
 import { SessionLimitExceededError } from '../bridgeErrors.js';
 import { SERVE_CONTROL_EXT_METHODS } from '../status.js';
 import type { BridgeEvent } from '../eventBus.js';
 import {
   ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM,
-  ACTIVE_WORK_HEARTBEAT_INTERVAL_MS,
-  ACTIVE_WORK_HEARTBEAT_META_KEY,
-  ACTIVE_WORK_HEARTBEAT_VERSION,
-  ACTIVE_WORK_HOLD_CATEGORIES,
-  ACTIVE_WORK_NOTIFICATION_METHOD,
   type AcpSessionBridge,
 } from '../bridgeTypes.js';
 import { DEFAULT_IDLE_EVICTION_MIN_IDLE_MS } from './idle-session-eviction.js';
 import { makeBridge, makeChannel, WS_A } from '../internal/testUtils.js';
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
-function activeWorkInitializeResponse(): InitializeResponse {
-  return {
-    protocolVersion: PROTOCOL_VERSION,
-    agentInfo: { name: 'active-work-agent', version: '0' },
-    authMethods: [],
-    agentCapabilities: {},
-    _meta: {
-      [ACTIVE_WORK_HEARTBEAT_META_KEY]: {
-        v: ACTIVE_WORK_HEARTBEAT_VERSION,
-        intervalMs: ACTIVE_WORK_HEARTBEAT_INTERVAL_MS,
-        categories: [...ACTIVE_WORK_HOLD_CATEGORIES],
-      },
-    },
-  };
-}
-
-async function sendActiveWorkSnapshot(
-  handle: ReturnType<typeof makeChannel>,
-  seq: number,
-  sessions: Array<{
-    sessionId: string;
-    holds: Array<{ id: string; category: string }>;
-  }>,
-): Promise<void> {
-  await handle.agentConnection.extNotification(
-    ACTIVE_WORK_NOTIFICATION_METHOD,
-    {
-      v: ACTIVE_WORK_HEARTBEAT_VERSION,
-      seq,
-      sessions,
-    },
-  );
-}
+import {
+  activeWorkInitializeResponse,
+  deferred,
+  sendActiveWorkSnapshot,
+} from '../internal/bridge-test-helpers.js';
+import { buildChannelWorkerClientId } from '../channel/channel-worker-client-id.js';
 
 const workerRequest = {
   workspaceCwd: WS_A,
   sourceType: 'channel',
-  clientId: 'qwen-channel-worker:1234',
+  clientId: buildChannelWorkerClientId(1234),
 } as const;
 
 function openSseCollector(
@@ -266,6 +219,240 @@ describe('maxSessions LRU eviction for channel sessions', () => {
       }
     },
   );
+
+  it('keeps the worker role armed across multiple worker registrations when one registration detaches', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-28T06:00:00.000Z'));
+    const handle = makeChannel({
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: (method) =>
+        method === SERVE_CONTROL_EXT_METHODS.sessionSource
+          ? { persisted: true }
+          : method === SERVE_CONTROL_EXT_METHODS.sessionClose
+            ? { closed: true, holds: [] }
+            : {},
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 2,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const first = await bridge.spawnOrAttach(workerRequest);
+      const second = await bridge.loadSession({
+        sessionId: first.sessionId,
+        workspaceCwd: WS_A,
+        clientId: workerRequest.clientId,
+      });
+      expect(second.clientId).toBeDefined();
+      expect(second.clientId).not.toBe(first.clientId);
+
+      const pump = openSseCollector(bridge, first);
+      await vi.waitFor(() =>
+        expect(
+          bridge.getDaemonStatusSnapshot().sessions[0]?.subscriberCount,
+        ).toBe(1),
+      );
+      await vi.advanceTimersByTimeAsync(5_000);
+      const anchor = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.detachClient(first.sessionId, second.clientId);
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+
+      const admitted = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(admitted.sessionId).not.toBe(first.sessionId);
+      expect(
+        bridge.getDaemonStatusSnapshot().sessions.map((s) => s.sessionId),
+      ).toEqual(expect.arrayContaining([anchor.sessionId, admitted.sessionId]));
+      expect(
+        bridge.getDaemonStatusSnapshot().sessions.map((s) => s.sessionId),
+      ).not.toContain(first.sessionId);
+      expect(pump.events).toContainEqual(
+        expect.objectContaining({
+          type: 'session_closed',
+          data: {
+            sessionId: first.sessionId,
+            reason: 'max_sessions_eviction',
+          },
+        }),
+      );
+      await pump.close();
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('re-arms the worker role on a hint-less re-attach after the issued registration detaches', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-28T06:00:00.000Z'));
+    const handle = makeChannel({
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: (method) =>
+        method === SERVE_CONTROL_EXT_METHODS.sessionSource
+          ? { persisted: true }
+          : method === SERVE_CONTROL_EXT_METHODS.sessionClose
+            ? { closed: true, holds: [] }
+            : {},
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 2,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const older = await bridge.spawnOrAttach(workerRequest);
+      // A separate registration keeps the entry alive while the worker's
+      // issued id detaches before an SDK client-id-heal re-attach.
+      await bridge.loadSession({
+        sessionId: older.sessionId,
+        workspaceCwd: WS_A,
+      });
+      await bridge.detachClient(older.sessionId, older.clientId);
+
+      const reattached = await bridge.loadSession({
+        sessionId: older.sessionId,
+        workspaceCwd: WS_A,
+      });
+      expect(reattached.clientId).toBeDefined();
+      expect(reattached.clientId).not.toBe(older.clientId);
+      const pump = openSseCollector(bridge, reattached);
+      await vi.waitFor(() =>
+        expect(
+          bridge.getDaemonStatusSnapshot().sessions[0]?.subscriberCount,
+        ).toBe(1),
+      );
+      await vi.advanceTimersByTimeAsync(5_000);
+      const anchor = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+
+      const admitted = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(admitted.sessionId).not.toBe(older.sessionId);
+      expect(
+        bridge.getDaemonStatusSnapshot().sessions.map((s) => s.sessionId),
+      ).toEqual(expect.arrayContaining([anchor.sessionId, admitted.sessionId]));
+      expect(
+        bridge.getDaemonStatusSnapshot().sessions.map((s) => s.sessionId),
+      ).not.toContain(older.sessionId);
+      expect(pump.events).toContainEqual(
+        expect.objectContaining({
+          type: 'session_closed',
+          data: {
+            sessionId: older.sessionId,
+            reason: 'max_sessions_eviction',
+          },
+        }),
+      );
+      await pump.close();
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('evicts an idle worktree-reset replacement channel session carrying the worker hint', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-28T06:00:00.000Z'));
+    const handle = makeChannel({
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: (method) =>
+        method === SERVE_CONTROL_EXT_METHODS.sessionSource
+          ? { persisted: true }
+          : method === SERVE_CONTROL_EXT_METHODS.sessionClose
+            ? { closed: true, holds: [] }
+            : {},
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 2,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const replacement = await bridge.spawnOrAttach(workerRequest);
+      const pump = openSseCollector(bridge, replacement);
+      await vi.waitFor(() =>
+        expect(
+          bridge.getDaemonStatusSnapshot().sessions[0]?.subscriberCount,
+        ).toBe(1),
+      );
+      await vi.advanceTimersByTimeAsync(5_000);
+      const anchor = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+
+      const admitted = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(admitted.sessionId).not.toBe(replacement.sessionId);
+      expect(
+        bridge.getDaemonStatusSnapshot().sessions.map((s) => s.sessionId),
+      ).toEqual(expect.arrayContaining([anchor.sessionId, admitted.sessionId]));
+      expect(
+        bridge.getDaemonStatusSnapshot().sessions.map((s) => s.sessionId),
+      ).not.toContain(replacement.sessionId);
+      expect(pump.events).toContainEqual(
+        expect.objectContaining({
+          type: 'session_closed',
+          data: {
+            sessionId: replacement.sessionId,
+            reason: 'max_sessions_eviction',
+          },
+        }),
+      );
+      await pump.close();
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('keeps a non-channel session with a worker-hint subscriber protected from capacity eviction', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-28T06:00:00.000Z'));
+    const handle = makeChannel({
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: (method) =>
+        method === SERVE_CONTROL_EXT_METHODS.sessionSource
+          ? { persisted: true }
+          : method === SERVE_CONTROL_EXT_METHODS.sessionClose
+            ? { closed: true, holds: [] }
+            : {},
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 1,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const nonChannel = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        clientId: workerRequest.clientId,
+      });
+      const pump = openSseCollector(bridge, nonChannel);
+      await vi.waitFor(() =>
+        expect(
+          bridge.getDaemonStatusSnapshot().sessions[0]?.subscriberCount,
+        ).toBe(1),
+      );
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+
+      await expect(
+        bridge.spawnOrAttach({ workspaceCwd: WS_A }),
+      ).rejects.toBeInstanceOf(SessionLimitExceededError);
+      expect(
+        bridge.getDaemonStatusSnapshot().sessions.map((s) => s.sessionId),
+      ).toEqual([nonChannel.sessionId]);
+      await pump.close();
+    } finally {
+      await bridge.shutdown();
+    }
+  });
 
   it('still protects subscribed non-channel sessions while evicting an idle subscribed channel sibling', async () => {
     vi.useFakeTimers();

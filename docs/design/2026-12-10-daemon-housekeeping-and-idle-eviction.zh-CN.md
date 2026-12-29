@@ -75,7 +75,7 @@
    - `!entryHasLocalWork(entry)`（无 `mcpAppCalls`、`pendingPromptCount === 0`、`pendingAgentNotificationCount === 0`、`sideRequestCount === 0`、`!backgroundTurn`）；
    - 不在 pending restore 中；
    - 子进程协商的 active-work hold 类别完整；
-   - **零活跃订阅**。唯一例外是 `channel` 会话仅有一条事件流，且与 [worker 注册的客户端 ID](channel-session-idle-reclaim.zh-CN.md) 匹配。前台、匿名或任何额外订阅都会阻止容量淘汰。
+   - **零活跃订阅**。唯一例外是 `channel` 会话仅有一条事件流，且与 [worker 角色下发的客户端 ID](channel-session-idle-reclaim.zh-CN.md) 之一匹配。前台、匿名或任何额外订阅都会阻止容量淘汰。
    - 不在 active-work 重试退避期或 `sessionPromptSettledCloseGraceMs` 宽限窗内；
    - 子进程未上报有效活跃 hold（`!childReportsHeldWork(entry)`）。
 3. 显式本地状态守卫：

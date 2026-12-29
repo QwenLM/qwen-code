@@ -482,6 +482,26 @@ describe('POST /session/:id/worktree-reset', () => {
     expect(archiveMocks.deleteDaemonSessionIfOrphan).not.toHaveBeenCalled();
   });
 
+  it('forwards a worker client-id hint to the replacement spawn (R1-1)', async () => {
+    const fixture = makeFixture();
+    const oldId = randomUUID();
+    fixture.writeTranscript(oldId);
+    await fixture.writeSidecar(oldId);
+    await fixture.createMarker(oldId);
+
+    const res = await request(fixture.app)
+      .post(`/session/${oldId}/worktree-reset`)
+      .set('x-qwen-client-id', 'qwen-channel-worker:4242')
+      .send({});
+
+    expect(res.status).toBe(200);
+    expect(fixture.fake.spawnOrAttach).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientId: 'qwen-channel-worker:4242',
+      }),
+    );
+  });
+
   it('carries the superseded session start onto the replacement (R9-13)', async () => {
     // The superseded plain session recorded start S; the worktree was created
     // at a later tip T (sidecar worktreeBase 'abc123'). The replacement must

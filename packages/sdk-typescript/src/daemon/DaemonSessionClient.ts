@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isChannelWorkerClientIdHint } from '@qwen-code/acp-bridge/channelWorkerClientId';
 import type { DaemonClient } from './DaemonClient.js';
 import { DaemonHttpError } from './DaemonHttpError.js';
 import {
@@ -181,6 +182,8 @@ export interface DaemonSessionClientOptions {
    * the local guard. Server-side admission still applies.
    */
   maxPendingPromptsPerSession?: number | null;
+  /** Worker role hint retained so a client-id heal re-arms the same role. */
+  registrationHint?: string;
 }
 
 export type DaemonSessionRestoreStrategy =
@@ -363,6 +366,7 @@ export class DaemonSessionClient {
     number
   >();
   private nextAttachmentCacheSignalId = 0;
+  private readonly registrationHint?: string;
   private readonly _pendingPrompts = new Map<
     string,
     {
@@ -407,6 +411,7 @@ export class DaemonSessionClient {
       opts.maxPendingPromptsPerSession === undefined
         ? opts.client.maxPendingPromptsPerSession
         : normalizePendingPromptLimit(opts.maxPendingPromptsPerSession);
+    this.registrationHint = opts.registrationHint;
   }
 
   /** Replays the latest confirmed denial so late subscribers cannot miss it. */
@@ -476,6 +481,7 @@ export class DaemonSessionClient {
       // response; older ones don't — the first subscription then learns it
       // from the `X-Qwen-Event-Epoch` response header.
       eventEpoch: session.eventEpoch,
+      registrationHint: workerRegistrationHint(clientId),
     });
   }
 
@@ -491,7 +497,12 @@ export class DaemonSessionClient {
     clientId?: string,
   ): Promise<DaemonSessionClient> {
     const restored = await client.loadSession(sessionId, req, clientId);
-    return this.fromRestoredSession(client, restored, req.signal);
+    return this.fromRestoredSession(
+      client,
+      restored,
+      req.signal,
+      workerRegistrationHint(clientId),
+    );
   }
 
   /**
@@ -522,6 +533,7 @@ export class DaemonSessionClient {
       lastEventId: serverLastEventId ?? 0,
       eventEpoch,
       restoredArtifacts: artifacts,
+      registrationHint: workerRegistrationHint(clientId),
     });
   }
 
@@ -547,8 +559,9 @@ export class DaemonSessionClient {
     client: DaemonClient,
     sessionId: string,
     req: WorktreeResetSessionRequest = {},
+    clientId?: string,
   ): Promise<DaemonSessionClient> {
-    const session = await client.resetWorktreeSession(sessionId, req);
+    const session = await client.resetWorktreeSession(sessionId, req, clientId);
     return new DaemonSessionClient({
       client,
       session,
@@ -557,6 +570,7 @@ export class DaemonSessionClient {
       // so events fired during the transfer window are not skipped.
       lastEventId: 0,
       eventEpoch: session.eventEpoch,
+      registrationHint: workerRegistrationHint(clientId),
     });
   }
 
@@ -576,13 +590,19 @@ export class DaemonSessionClient {
       req,
       clientId,
     );
-    return this.fromRestoredSession(client, restored, req.signal);
+    return this.fromRestoredSession(
+      client,
+      restored,
+      req.signal,
+      workerRegistrationHint(clientId),
+    );
   }
 
   private static async fromRestoredSession(
     client: DaemonClient,
     restored: DaemonRestoredSession,
     signal?: AbortSignal,
+    registrationHint?: string,
   ): Promise<DaemonSessionClient> {
     const replaySnapshotComplete =
       Array.isArray(restored.compactedReplay) &&
@@ -630,6 +650,7 @@ export class DaemonSessionClient {
       historyAnchorRecordId,
       replayProjectionWatermark,
       replayDegraded,
+      ...(registrationHint !== undefined ? { registrationHint } : {}),
     });
     await result.hydrateReplaySnapshot(signal);
     return result;
@@ -1053,16 +1074,21 @@ export class DaemonSessionClient {
   private async reattach(): Promise<void> {
     if (this.reattaching) return this.reattaching;
     const generatedUiGeneration = ++this.generatedUiReadGeneration;
-    // Send no clientId so the bridge issues a fresh registration rather than
-    // validating the stale one. Keep the original context explicit: workspace
-    // restore resolves by cwd, while standalone restore must use its dedicated
-    // route and never fall back to the primary runtime.
+    // Send no stale issued clientId so the bridge issues a fresh registration;
+    // a retained worker role hint keeps the channel-worker role armed. Keep
+    // the original context explicit: workspace restore resolves by cwd, while
+    // standalone restore must use its dedicated route and never fall back to
+    // the primary runtime.
     const resume =
       this.restoreStrategy.kind === 'standalone'
         ? this.client.resumeStandaloneSession(this.sessionId)
-        : this.client.resumeSession(this.sessionId, {
-            workspaceCwd: this.restoreStrategy.workspaceCwd,
-          });
+        : this.client.resumeSession(
+            this.sessionId,
+            {
+              workspaceCwd: this.restoreStrategy.workspaceCwd,
+            },
+            this.registrationHint,
+          );
     this.reattaching = resume.then(async (session) => {
       if (this.session.worktreeState === 'persisted-v1') {
         if (!session.worktree) {
@@ -2145,6 +2171,12 @@ export class DaemonSessionClient {
     }
     this._pendingPrompts.clear();
   }
+}
+
+function workerRegistrationHint(
+  clientId: string | undefined,
+): string | undefined {
+  return isChannelWorkerClientIdHint(clientId) ? clientId : undefined;
 }
 
 function validateLastEventId(lastEventId: number): number;

@@ -4631,12 +4631,13 @@ export class DaemonClient {
   async resetWorktreeSession(
     sessionId: string,
     req: WorktreeResetSessionRequest = {},
+    clientId?: string,
   ): Promise<DaemonSession> {
     return await this.fetchWithTimeout(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/worktree-reset`,
       {
         method: 'POST',
-        headers: this.headers({ 'Content-Type': 'application/json' }),
+        headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
         body: JSON.stringify({
           ...(req.workspaceCwd !== undefined ? { cwd: req.workspaceCwd } : {}),
           ...(req.modelServiceId !== undefined
