@@ -626,24 +626,24 @@ describe('evaluateAutoMode', () => {
           p.startsWith(`${extraWorkspace}/`),
       }),
     } as unknown as Config;
-    expect(
-      await evaluate(onFile(ToolNames.GLOB, PROJECT), {
-        config: multiWorkspaceConfig,
-        toolParams: { pattern: `${extraWorkspace}/**/*.ts` },
-      }),
-    ).toEqual({ via: 'fast-path:non-shell' });
-    expect(
-      await evaluate(onFile(ToolNames.GLOB, PROJECT), {
-        config: multiWorkspaceConfig,
-        toolParams: { path: PROJECT, pattern: `${extraWorkspace}/**/*.ts` },
-      }),
-    ).toEqual({ via: 'fallback', reason: 'external_read' });
-    expect(
-      await evaluate(onFile(ToolNames.GLOB, PROJECT), {
-        config: multiWorkspaceConfig,
-        toolParams: { pattern: '/etc/host*' },
-      }),
-    ).toEqual({ via: 'fallback', reason: 'external_read' });
+    for (const [toolParams, expected] of [
+      [
+        { pattern: `${extraWorkspace}/**/*.ts` },
+        { via: 'fast-path:non-shell' },
+      ],
+      [
+        { path: PROJECT, pattern: `${extraWorkspace}/**/*.ts` },
+        { via: 'fallback', reason: 'external_read' },
+      ],
+      [{ pattern: '/etc/host*' }, { via: 'fallback', reason: 'external_read' }],
+    ] as const) {
+      expect(
+        await evaluate(onFile(ToolNames.GLOB, PROJECT), {
+          config: multiWorkspaceConfig,
+          toolParams,
+        }),
+      ).toEqual(expected);
+    }
     expect(classifyAction).not.toHaveBeenCalled();
   });
 
@@ -668,79 +668,48 @@ describe('evaluateAutoMode', () => {
     },
   );
 
-  it('keeps implicit headless AUTO inside its original read boundary', async () => {
-    const config = Object.assign(makeConfig([PROJECT]), {
-      requireExternalReadApprovalInAuto: true,
-    });
-    expect(
-      await evaluate(onFile(ToolNames.READ_FILE, '/other/report.txt'), {
-        config,
-      }),
-    ).toEqual({ via: 'fallback', reason: 'external_read' });
-    expect(classifyAction).not.toHaveBeenCalled();
-  });
-
   it('asks for protected external reads, writes, and external shell directories', async () => {
+    const home = (rel = '') =>
+      rel ? path.join(os.homedir(), rel) : os.homedir();
+    const homeReadTargets = [
+      '.ssh/id_ed25519',
+      '.qwen/settings.json',
+      '.qwen/.env',
+      '.env.production',
+      '.pgpass',
+      '.my.cnf',
+      '.cargo/credentials.toml',
+      '.terraform.d/credentials.tfrc.json',
+      '.m2/settings.xml',
+      '.aliyun/config.json',
+      '.python_history',
+      '.zsh_history',
+      '.config/git/credentials',
+      '.config/gcloud/credentials.db',
+      '.config/github-copilot/hosts.json',
+      '.local/share/keyrings/login.keyring',
+      '.claude/.credentials.json',
+      '.codex/auth.json',
+    ].map((rel) => onFile(ToolNames.READ_FILE, home(rel)));
+    const homeGrepTargets = [
+      '.aws',
+      '',
+      '.config',
+      '.config/gh',
+      '.cargo',
+      '.docker',
+    ].map((rel) => onFile(ToolNames.GREP, home(rel)));
     for (const ctx of [
-      onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.ssh/id_ed25519')),
-      onFile(
-        ToolNames.READ_FILE,
-        path.join(os.homedir(), '.qwen/settings.json'),
-      ),
-      onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.qwen/.env')),
-      onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.env.production')),
-      onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.pgpass')),
-      onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.my.cnf')),
-      onFile(
-        ToolNames.READ_FILE,
-        path.join(os.homedir(), '.cargo/credentials.toml'),
-      ),
-      onFile(
-        ToolNames.READ_FILE,
-        path.join(os.homedir(), '.terraform.d/credentials.tfrc.json'),
-      ),
-      onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.m2/settings.xml')),
-      onFile(
-        ToolNames.READ_FILE,
-        path.join(os.homedir(), '.aliyun/config.json'),
-      ),
-      onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.python_history')),
-      onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.zsh_history')),
-      onFile(
-        ToolNames.READ_FILE,
-        path.join(os.homedir(), '.config/git/credentials'),
-      ),
-      onFile(
-        ToolNames.READ_FILE,
-        path.join(os.homedir(), '.config/gcloud/credentials.db'),
-      ),
-      onFile(
-        ToolNames.READ_FILE,
-        path.join(os.homedir(), '.config/github-copilot/hosts.json'),
-      ),
-      onFile(
-        ToolNames.READ_FILE,
-        path.join(os.homedir(), '.local/share/keyrings/login.keyring'),
-      ),
-      onFile(
-        ToolNames.READ_FILE,
-        path.join(os.homedir(), '.claude/.credentials.json'),
-      ),
-      onFile(ToolNames.READ_FILE, path.join(os.homedir(), '.codex/auth.json')),
+      ...homeReadTargets,
+      ...homeGrepTargets,
       ...(process.platform === 'win32'
         ? []
         : [
             onFile(ToolNames.READ_FILE, '/run/secrets/db_password'),
             onFile(ToolNames.GREP, '/run'),
           ]),
-      onFile(ToolNames.ZOOM_IMAGE, path.join(os.homedir(), '.ssh/image.png')),
-      onFile(ToolNames.GREP, path.join(os.homedir(), '.aws')),
-      onFile(ToolNames.GREP, os.homedir()),
-      onFile(ToolNames.GREP, path.join(os.homedir(), '.config')),
-      onFile(ToolNames.GREP, path.join(os.homedir(), '.config/gh')),
-      onFile(ToolNames.GREP, path.join(os.homedir(), '.cargo')),
-      onFile(ToolNames.GREP, path.join(os.homedir(), '.docker')),
-      onFile(ToolNames.GLOB, path.join(os.homedir(), '.ssh')),
+      onFile(ToolNames.ZOOM_IMAGE, home('.ssh/image.png')),
+      onFile(ToolNames.GLOB, home('.ssh')),
       onFile(ToolNames.LS, path.parse(os.homedir()).root),
     ]) {
       expect(await evaluate(ctx)).toEqual({
@@ -773,18 +742,20 @@ describe('evaluateAutoMode', () => {
     expect(classifyAction).not.toHaveBeenCalled();
   });
 
-  it('keeps every external boundary when session access resolves false', async () => {
+  it('keeps every external boundary in implicit headless AUTO and when session access resolves false', async () => {
     const access = { hasSessionAccess: vi.fn(async () => false) };
     const implicitHeadless = Object.assign(makeConfig([PROJECT]), {
       requireExternalReadApprovalInAuto: true,
     });
-    const shell = { toolName: ToolNames.SHELL, cwd: '/other' };
+    const extRead = onFile(ToolNames.READ_FILE, '/other/report.txt');
+    expect(await evaluate(extRead, { config: implicitHeadless })).toEqual({
+      via: 'fallback',
+      reason: 'external_read',
+    });
     expect(
-      await evaluate(onFile(ToolNames.READ_FILE, '/other/report.txt'), {
-        ...access,
-        config: implicitHeadless,
-      }),
+      await evaluate(extRead, { ...access, config: implicitHeadless }),
     ).toEqual({ via: 'fallback', reason: 'external_read' });
+    const shell = { toolName: ToolNames.SHELL, cwd: '/other' };
     for (const [ctx, reason] of [
       [onFile(ToolNames.WRITE_FILE, '/other/a'), 'external_write'],
       [shell, 'external_directory'],

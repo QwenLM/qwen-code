@@ -1109,26 +1109,34 @@ describe('GlobTool', () => {
     });
 
     it.each([
-      '../.ssh/*',
-      '{**/*.ts,../web/*}',
-      '[.][.]/web/secret.txt',
-      '{,}../*.txt',
-      '{.,.}./*.txt',
-    ])(
-      'should return ask for escaping pattern without path: %s',
-      async (pattern) => {
-        const permission = await globTool
-          .build({ pattern })
-          .getDefaultPermission();
-        expect(permission).toBe('ask');
+      ['../.ssh/*', 'ask'],
+      ['{**/*.ts,../web/*}', 'ask'],
+      ['[.][.]/web/secret.txt', 'ask'],
+      ['{,}../*.txt', 'ask'],
+      ['{.,.}./*.txt', 'ask'],
+      ['.', 'allow'],
+      ['./src/*.ts', 'allow'],
+    ] as const)(
+      'classifies path-less pattern %s as %s',
+      async (pattern, expected) => {
+        expect(await globTool.build({ pattern }).getDefaultPermission()).toBe(
+          expected,
+        );
       },
     );
 
-    it('should return allow for an absolute pattern inside the workspace', async () => {
-      const permission = await globTool
-        .build({ pattern: path.join(tempRootDir, 'src/**/*.ts') })
-        .getDefaultPermission();
-      expect(permission).toBe('allow');
+    it('allows in-workspace absolute patterns and asks when braces hide ..', async () => {
+      const root = tempRootDir.split(path.sep).join('/');
+      expect(
+        await globTool
+          .build({ pattern: path.join(tempRootDir, 'src/**/*.ts') })
+          .getDefaultPermission(),
+      ).toBe('allow');
+      expect(
+        await globTool
+          .build({ pattern: `${root}/{..,src}/outside/*.ts` })
+          .getDefaultPermission(),
+      ).toBe('ask');
     });
 
     it('should allow a path-less absolute pattern under an additional workspace directory', async () => {
@@ -1160,24 +1168,6 @@ describe('GlobTool', () => {
         await fs.rm(extraDir, { recursive: true, force: true });
       }
     });
-
-    it('should return ask for an absolute pattern hiding .. in braces', async () => {
-      const root = tempRootDir.split(path.sep).join('/');
-      const permission = await globTool
-        .build({ pattern: `${root}/{..,src}/outside/*.ts` })
-        .getDefaultPermission();
-      expect(permission).toBe('ask');
-    });
-
-    it.each(['.', './src/*.ts'])(
-      'should return allow for a contained dot pattern: %s',
-      async (pattern) => {
-        const permission = await globTool
-          .build({ pattern })
-          .getDefaultPermission();
-        expect(permission).toBe('allow');
-      },
-    );
   });
 });
 

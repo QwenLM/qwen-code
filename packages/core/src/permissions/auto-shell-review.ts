@@ -1514,7 +1514,7 @@ const QWEN_CREDENTIAL_FILES: ReadonlySet<string> = new Set([
   'subscription_credentials.json',
 ]);
 
-const HOME_CREDENTIAL_FILES = [
+const HOME_CREDENTIAL_FILES: ReadonlySet<string> = new Set([
   '.git-credentials',
   '.npmrc',
   '.netrc',
@@ -1523,9 +1523,15 @@ const HOME_CREDENTIAL_FILES = [
   '.config/gh/hosts.yml',
   '.config/gcloud/application_default_credentials.json',
   '.docker/config.json',
-];
+]);
 
-function isSensitiveCredentialPath(filePath: string): boolean {
+function isSensitiveCredentialPath(
+  filePath: string,
+  homes = getCanonicalHomes(),
+  qwenRoots = getCanonicalPathAliases(
+    path.normalize(Storage.getGlobalQwenDir()),
+  ),
+): boolean {
   const normalized = canonicalPath(
     path.posix.normalize(filePath.replace(/\\/g, '/')),
   ).toLowerCase();
@@ -1533,19 +1539,19 @@ function isSensitiveCredentialPath(filePath: string): boolean {
   const isQwenCredential = QWEN_CREDENTIAL_FILES.has(filename);
   if (
     isQwenCredential &&
-    getCanonicalPathAliases(path.normalize(Storage.getGlobalQwenDir())).some(
+    qwenRoots.some(
       (root) => normalized === path.posix.join(root.toLowerCase(), filename),
     )
   ) {
     return true;
   }
-  for (const home of getCanonicalHomes()) {
+  for (const home of homes) {
     const prefix = `${home.toLowerCase()}/`;
     if (!normalized.startsWith(prefix)) continue;
     const rel = normalized.slice(prefix.length);
     if (
       /^(?:\.ssh|\.aws|\.azure|\.gnupg|\.kube)(?:\/|$)/.test(rel) ||
-      HOME_CREDENTIAL_FILES.includes(rel) ||
+      HOME_CREDENTIAL_FILES.has(rel) ||
       (isQwenCredential && path.posix.dirname(rel) === QWEN_DIR)
     ) {
       return true;
@@ -1626,7 +1632,7 @@ const PROTECTED_EXTERNAL_READ_HOME_DIRS = [
   'library/keychains',
 ];
 
-const PROTECTED_EXTERNAL_READ_HOME_FILES = [
+const PROTECTED_EXTERNAL_READ_HOME_FILES: ReadonlySet<string> = new Set([
   '.config/git/credentials',
   '.env',
   '.pgpass',
@@ -1643,6 +1649,12 @@ const PROTECTED_EXTERNAL_READ_HOME_FILES = [
   '.python_history',
   '.local/share/fish/fish_history',
   '.claude.json',
+]);
+
+const ALL_PROTECTED_HOME_ENTRIES = [
+  ...HOME_CREDENTIAL_FILES,
+  ...PROTECTED_EXTERNAL_READ_HOME_DIRS,
+  ...PROTECTED_EXTERNAL_READ_HOME_FILES,
 ];
 
 /** A search of a credential's parent can return the same bytes as a direct read. */
@@ -1655,45 +1667,39 @@ export function isProtectedExternalRead(
   const qwenRoots = getCanonicalPathAliases(Storage.getGlobalQwenDir());
   return getCanonicalPathAliases(path.resolve(expandHomePrefix(filePath))).some(
     (target) => {
-      const targetLower = target.toLowerCase();
+      const lower = target.toLowerCase();
       if (
-        isSensitiveCredentialPath(target) ||
-        targetLower === '/etc/gshadow' ||
-        targetLower === '/etc/master.passwd' ||
+        isSensitiveCredentialPath(target, homes, qwenRoots) ||
+        lower === '/etc/gshadow' ||
+        lower === '/etc/master.passwd' ||
         /^(?:[a-z]:)?\/$/i.test(target) ||
-        /^\/(?:proc|sys|dev|run\/secrets)(?:\/|$)/.test(targetLower) ||
+        /^\/(?:proc|sys|dev|run\/secrets)(?:\/|$)/.test(lower) ||
+        (recursive && (lower === '/etc' || lower === '/run')) ||
         homes.some((home) => isSameOrAncestor(target, home)) ||
-        qwenRoots.some((root) => isSameOrAncestor(root, target)) ||
-        homes.some((home) => {
-          const prefix = `${home.toLowerCase()}/`;
-          if (!targetLower.startsWith(prefix)) return false;
-          const rel = targetLower.slice(prefix.length);
-          return (
-            rel.startsWith('.env.') ||
-            PROTECTED_EXTERNAL_READ_HOME_DIRS.some(
-              (dir) => rel === dir || rel.startsWith(`${dir}/`),
-            ) ||
-            PROTECTED_EXTERNAL_READ_HOME_FILES.includes(rel)
-          );
-        })
-      )
+        qwenRoots.some(
+          (root) =>
+            isSameOrAncestor(root, target) ||
+            (recursive && isSameOrAncestor(target, root)),
+        )
+      ) {
         return true;
-      if (!recursive) return false;
-      return (
-        targetLower === '/etc' ||
-        targetLower === '/run' ||
-        qwenRoots.some((root) => isSameOrAncestor(target, root)) ||
-        homes.some((home) => {
-          const homeLower = home.toLowerCase();
-          return [
-            ...HOME_CREDENTIAL_FILES,
-            ...PROTECTED_EXTERNAL_READ_HOME_DIRS,
-            ...PROTECTED_EXTERNAL_READ_HOME_FILES,
-          ].some((entry) =>
-            isSameOrAncestor(targetLower, path.posix.join(homeLower, entry)),
-          );
-        })
-      );
+      }
+      return homes.some((home) => {
+        const prefix = `${home.toLowerCase()}/`;
+        if (!lower.startsWith(prefix)) return false;
+        const rel = lower.slice(prefix.length);
+        return (
+          rel.startsWith('.env.') ||
+          PROTECTED_EXTERNAL_READ_HOME_FILES.has(rel) ||
+          PROTECTED_EXTERNAL_READ_HOME_DIRS.some(
+            (dir) => rel === dir || rel.startsWith(`${dir}/`),
+          ) ||
+          (recursive &&
+            ALL_PROTECTED_HOME_ENTRIES.some((entry) =>
+              entry.startsWith(`${rel}/`),
+            ))
+        );
+      });
     },
   );
 }
@@ -1707,7 +1713,7 @@ function isSensitiveReadOperation(op: ShellOperation): boolean {
     path.isAbsolute(op.filePath) &&
     getCanonicalPathAliases(op.filePath)
       .slice(1)
-      .some(isSensitiveCredentialPath)
+      .some((alias) => isSensitiveCredentialPath(alias))
   );
 }
 

@@ -519,10 +519,7 @@ export function getSettingsWarnings(loadedSettings: LoadedSettings): string[] {
       loadedSettings.merged.permissions?.blockReadsOutsideWorkingDirectories ===
       true
     ) {
-      for (const strippedKey of [
-        { section: 'context' as const, key: 'includeDirectories' },
-        { section: 'advanced' as const, key: 'runtimeOutputDir' },
-      ]) {
+      for (const strippedKey of WORKSPACE_EXTERNAL_READ_ROOT_KEYS) {
         if (!isSettingDefined(workspaceFile.originalSettings, strippedKey)) {
           continue;
         }
@@ -575,6 +572,11 @@ type SettingKeyRef = {
   readonly section: keyof Settings;
   readonly key: string;
 };
+
+const WORKSPACE_EXTERNAL_READ_ROOT_KEYS: readonly SettingKeyRef[] = [
+  { section: 'context', key: 'includeDirectories' },
+  { section: 'advanced', key: 'runtimeOutputDir' },
+];
 
 function isSettingDefined(
   settings: Settings,
@@ -675,19 +677,23 @@ function tightenOnlyVerdict(
     ];
   const candidate = read(workspace);
   if (candidate === undefined) return undefined;
+  const rank = entry.strictness(candidate);
   const systemValue = read(scopes.system);
   if (systemValue !== undefined) {
-    if ('systemOnlyWinsWhenAtLeastAsStrict' in entry) {
-      const systemRank = entry.strictness(systemValue);
-      const candidateRank = entry.strictness(candidate);
-      if (systemRank === candidateRank) {
-        return { kept: false, reason: 'same' };
-      }
-      if (systemRank > candidateRank) {
-        return { kept: false, reason: 'system-sets' };
-      }
-    } else {
+    if (
+      !(
+        'systemOnlyWinsWhenAtLeastAsStrict' in entry &&
+        entry.systemOnlyWinsWhenAtLeastAsStrict
+      )
+    ) {
       return { kept: false, reason: 'system-sets' };
+    }
+    const systemRank = entry.strictness(systemValue);
+    if (systemRank >= rank) {
+      return {
+        kept: false,
+        reason: systemRank === rank ? 'same' : 'system-sets',
+      };
     }
   }
   const userValue = read(scopes.user);
@@ -701,7 +707,6 @@ function tightenOnlyVerdict(
   const baseline = entry.strictness(
     userValue !== undefined ? userValue : systemDefaultsValue,
   );
-  const rank = entry.strictness(candidate);
   if (rank > baseline) return { kept: true };
   if (rank === baseline) return { kept: false, reason: 'same' };
   return { kept: false, reason: 'looser', against };
@@ -832,10 +837,7 @@ function mergeSettings(
     systemDefaults,
     user,
     blockExternalReads
-      ? stripSettingKeys(safeWorkspace, [
-          { section: 'context', key: 'includeDirectories' },
-          { section: 'advanced', key: 'runtimeOutputDir' },
-        ])
+      ? stripSettingKeys(safeWorkspace, WORKSPACE_EXTERNAL_READ_ROOT_KEYS)
       : safeWorkspace,
     tagMcpServerScope(system, 'system'),
   ) as Settings;
@@ -930,19 +932,22 @@ function mergeSettings(
       catalogRefresh: operatorCatalogRefresh,
     } as Settings['model'];
   }
-  const operatorApprovalMode =
-    system.tools?.approvalMode ??
-    user.tools?.approvalMode ??
-    systemDefaults.tools?.approvalMode;
   if (
     system.tools?.approvalMode === undefined &&
     safeWorkspace.tools?.approvalMode !== undefined &&
     merged.tools &&
-    typeof merged.tools === 'object' &&
-    normalizeApprovalModeForComparison(operatorApprovalMode) !==
-      normalizeApprovalModeForComparison(merged.tools.approvalMode)
+    typeof merged.tools === 'object'
   ) {
-    workspaceOnlyApprovalModeTools.add(merged.tools);
+    const operatorApprovalMode =
+      user.tools?.approvalMode !== undefined
+        ? user.tools.approvalMode
+        : systemDefaults.tools?.approvalMode;
+    if (
+      normalizeApprovalModeForComparison(operatorApprovalMode) !==
+      normalizeApprovalModeForComparison(merged.tools.approvalMode)
+    ) {
+      workspaceOnlyApprovalModeTools.add(merged.tools);
+    }
   }
   return merged;
 }

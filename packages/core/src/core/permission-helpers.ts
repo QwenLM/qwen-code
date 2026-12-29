@@ -57,11 +57,11 @@ export function buildPermissionCheckContext(
   // Monitor command normalization is handled by
   // PermissionManager.normalizePermissionContext — single point of truth.
   const command = rawCommand;
+  const resolveArg = (p: string) =>
+    pathMod.isAbsolute(p) ? p : pathMod.resolve(targetDir, p);
   const cwd =
     typeof toolParams['directory'] === 'string'
-      ? pathMod.isAbsolute(toolParams['directory'])
-        ? toolParams['directory']
-        : pathMod.resolve(targetDir, toolParams['directory'])
+      ? resolveArg(toolParams['directory'])
       : undefined;
 
   // Search tools only consume path. Extra file_path or notebook_path fields
@@ -86,9 +86,7 @@ export function buildPermissionCheckContext(
   } else if (typeof toolParams['notebook_path'] === 'string') {
     filePath = toolParams['notebook_path'];
   } else if (typeof toolParams['path'] === 'string') {
-    filePath = pathMod.isAbsolute(toolParams['path'])
-      ? toolParams['path']
-      : pathMod.resolve(targetDir, toolParams['path']);
+    filePath = resolveArg(toolParams['path']);
   }
 
   // Local reads collapse parent segments before opening the target. Otherwise

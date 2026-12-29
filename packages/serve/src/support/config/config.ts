@@ -1615,10 +1615,7 @@ export async function loadCliConfig(
   // workspace settings.
   const operatorApprovalModeRequested =
     Boolean(argv.approvalMode || argv.yolo) ||
-    (!bareMode &&
-      !safeMode &&
-      Boolean(settings.tools?.approvalMode) &&
-      !isWorkspaceOnlyApprovalMode(settings));
+    (approvalModeRequested && !isWorkspaceOnlyApprovalMode(settings));
 
   // Force approval mode to default if the folder is not trusted.
   if (

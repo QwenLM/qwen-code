@@ -396,7 +396,7 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
   private async executeDocumentSymbols(client: LspClient): Promise<ToolResult> {
     const workspaceRoot = this.config.getProjectRoot();
     const filePath = this.params.filePath ?? '';
-    const uri = this.resolveUri(filePath, workspaceRoot);
+    const uri = resolveLspUri(filePath, workspaceRoot);
     if (!uri) {
       const message = 'A valid filePath is required for document symbols.';
       return { llmContent: message, returnDisplay: message };
@@ -743,7 +743,7 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
   private async executeDiagnostics(client: LspClient): Promise<ToolResult> {
     const workspaceRoot = this.config.getProjectRoot();
     const filePath = this.params.filePath ?? '';
-    const uri = this.resolveUri(filePath, workspaceRoot);
+    const uri = resolveLspUri(filePath, workspaceRoot);
     if (!uri) {
       const message = 'A valid filePath is required for diagnostics.';
       return { llmContent: message, returnDisplay: message };
@@ -874,7 +874,7 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
   private async executeCodeActions(client: LspClient): Promise<ToolResult> {
     const workspaceRoot = this.config.getProjectRoot();
     const filePath = this.params.filePath ?? '';
-    const uri = this.resolveUri(filePath, workspaceRoot);
+    const uri = resolveLspUri(filePath, workspaceRoot);
     if (!uri) {
       const message = 'A valid filePath is required for code actions.';
       return { llmContent: message, returnDisplay: message };
@@ -968,7 +968,7 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
     }
 
     const workspaceRoot = this.config.getProjectRoot();
-    const uri = this.resolveUri(filePath, workspaceRoot);
+    const uri = resolveLspUri(filePath, workspaceRoot);
     if (!uri) {
       return {
         error: 'A valid filePath is required when specifying a line/character.',
@@ -991,10 +991,6 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
       location,
       description,
     };
-  }
-
-  private resolveUri(filePath: string, workspaceRoot: string): string | null {
-    return resolveLspUri(filePath, workspaceRoot);
   }
 
   private formatLocationWithServer(

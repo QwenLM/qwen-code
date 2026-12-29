@@ -634,16 +634,10 @@ class GrepToolInvocation extends BaseToolInvocation<
           scopedGlob = false;
         } else if (path.isAbsolute(glob)) {
           const rel = path.relative(absolutePath, glob);
-          if (
-            !rel ||
-            rel === '..' ||
-            rel.startsWith(`..${path.sep}`) ||
-            path.isAbsolute(rel) ||
-            rel.startsWith(':')
-          ) {
+          if (!rel || !isSubpath(absolutePath, glob) || rel.startsWith(':')) {
             scopedGlob = false;
           } else {
-            glob = rel.split(path.sep).join('/');
+            glob = rel.replaceAll(path.sep, '/');
           }
         }
       }

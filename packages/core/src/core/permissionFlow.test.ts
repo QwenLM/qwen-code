@@ -293,125 +293,107 @@ describe('evaluatePermissionFlow', () => {
     );
   });
 
-  it.each([
-    [ApprovalMode.DEFAULT, '/net/host/share/file'],
-    [ApprovalMode.AUTO_EDIT, '/net/host/share/file'],
-    [ApprovalMode.PLAN, '/net/host/share/file'],
-    [ApprovalMode.AUTO, '/net/host/share/file'],
-    [ApprovalMode.DEFAULT, String.raw`\\server\share\file`],
-    [ApprovalMode.AUTO, String.raw`\\server\share\file`],
-    [ApprovalMode.AUTO, String.raw`\??\UNC\server\share\file`],
-  ])(
-    'requires human confirmation for network reads in %s even with an allow rule: %s',
-    async (mode, filePath) => {
-      const config = mockConfig({
+  const evalNetFlow = (
+    mode: ApprovalMode,
+    toolName: string,
+    params: Record<string, unknown>,
+    configOverrides: Partial<Config> = {},
+    defaultPermission: 'allow' | 'ask' = 'ask',
+  ) =>
+    evaluatePermissionFlow(
+      mockConfig({
         getApprovalMode: () => mode,
         getPermissionManager: vi.fn().mockReturnValue(mockPm('allow')),
+        ...configOverrides,
+      }),
+      mockInvocation({
+        getDefaultPermission: vi.fn().mockResolvedValue(defaultPermission),
+      }),
+      toolName,
+      params,
+    );
+
+  it.each([
+    [ApprovalMode.DEFAULT, '/net/host/share/file', 'ask', true],
+    [ApprovalMode.AUTO_EDIT, '/net/host/share/file', 'ask', true],
+    [ApprovalMode.PLAN, '/net/host/share/file', 'ask', true],
+    [ApprovalMode.AUTO, '/net/host/share/file', 'ask', true],
+    [ApprovalMode.AUTO, String.raw`\\server\share\file`, 'ask', true],
+    [ApprovalMode.AUTO, String.raw`\??\UNC\server\share\file`, 'ask', true],
+    [ApprovalMode.YOLO, String.raw`\\server\share\file`, 'allow', false],
+  ] as const)(
+    'evaluates network read in %s for %s -> %s',
+    async (mode, filePath, expectedPerm, expectedInteraction) => {
+      const result = await evalNetFlow(mode, ToolNames.READ_FILE, {
+        file_path: filePath,
       });
-      const result = await evaluatePermissionFlow(
-        config,
-        mockInvocation(),
-        ToolNames.READ_FILE,
-        {
-          file_path: filePath,
-        },
-      );
-      expect(result.finalPermission).toBe('ask');
-      expect(result.requiresUserInteraction).toBe(true);
+      expect(result.finalPermission).toBe(expectedPerm);
+      expect(result.requiresUserInteraction).toBe(expectedInteraction);
     },
   );
-
-  it('allows network reads in YOLO without forcing user interaction', async () => {
-    const config = mockConfig({
-      getApprovalMode: () => ApprovalMode.YOLO,
-      getPermissionManager: vi.fn().mockReturnValue(mockPm('allow')),
-    });
-    const result = await evaluatePermissionFlow(
-      config,
-      mockInvocation(),
-      ToolNames.READ_FILE,
-      { file_path: String.raw`\\server\share\file` },
-    );
-    expect(result.finalPermission).toBe('allow');
-    expect(result.requiresUserInteraction).toBe(false);
-  });
 
   it('reads a workspace on a network path without forcing interaction', async () => {
     const workspace = '/net/host/share/repo';
-    const config = mockConfig({
-      getApprovalMode: () => ApprovalMode.AUTO,
-      getPermissionManager: vi.fn().mockReturnValue(mockPm('allow')),
+    const overrides = {
       getWorkspaceContext: vi.fn().mockReturnValue({
         isPathWithinWorkspace: (p: string) => p.startsWith(`${workspace}/`),
       }),
-    });
-    const read = (filePath: string) =>
-      evaluatePermissionFlow(
-        config,
-        mockInvocation({
-          getDefaultPermission: vi.fn().mockResolvedValue('allow'),
-        }),
+    } as Partial<Config>;
+    await expect(
+      evalNetFlow(
+        ApprovalMode.AUTO,
         ToolNames.READ_FILE,
-        { file_path: filePath },
-      );
-    const inside = await read(`${workspace}/src/a.ts`);
-    expect(inside.finalPermission).toBe('allow');
-    expect(inside.requiresUserInteraction).toBe(false);
-    // The same share outside the workspace still needs a human.
-    const outside = await read('/net/host/other/secret.txt');
-    expect(outside.finalPermission).toBe('ask');
-    expect(outside.requiresUserInteraction).toBe(true);
+        { file_path: `${workspace}/src/a.ts` },
+        overrides,
+        'allow',
+      ),
+    ).resolves.toMatchObject({
+      finalPermission: 'allow',
+      requiresUserInteraction: false,
+    });
+    await expect(
+      evalNetFlow(
+        ApprovalMode.AUTO,
+        ToolNames.READ_FILE,
+        { file_path: '/net/host/other/secret.txt' },
+        overrides,
+        'allow',
+      ),
+    ).resolves.toMatchObject({
+      finalPermission: 'ask',
+      requiresUserInteraction: true,
+    });
   });
 
   it.skipIf(process.platform === 'win32')(
-    'does not treat POSIX double-slash local paths as network reads',
+    'distinguishes POSIX //tmp local paths from //net, /tmp/../net, and LSP network URIs',
     async () => {
-      const config = mockConfig({
-        getApprovalMode: () => ApprovalMode.AUTO,
-        getPermissionManager: vi.fn().mockReturnValue(mockPm('allow')),
+      await expect(
+        evalNetFlow(ApprovalMode.AUTO, ToolNames.READ_FILE, {
+          file_path: '//tmp/local-report.md',
+        }),
+      ).resolves.toMatchObject({
+        finalPermission: 'allow',
+        requiresUserInteraction: false,
       });
-      const result = await evaluatePermissionFlow(
-        config,
-        mockInvocation(),
-        ToolNames.READ_FILE,
-        { file_path: '//tmp/local-report.md' },
-      );
-      expect(result.finalPermission).toBe('allow');
-      expect(result.requiresUserInteraction).toBe(false);
-    },
-  );
-
-  it.skipIf(process.platform === 'win32')(
-    'prompts for resolved /net spellings and LSP item targets',
-    async () => {
-      const config = mockConfig({
-        getApprovalMode: () => ApprovalMode.AUTO,
-        getPermissionManager: vi.fn().mockReturnValue(mockPm('allow')),
-      });
-      for (const filePath of [
-        '//net/host/share/file',
-        '/tmp/../net/host/share/file',
-      ]) {
-        const result = await evaluatePermissionFlow(
-          config,
-          mockInvocation(),
-          ToolNames.READ_FILE,
-          { file_path: filePath },
-        );
-        expect(result.finalPermission).toBe('ask');
-        expect(result.requiresUserInteraction).toBe(true);
+      for (const [tool, params] of [
+        [ToolNames.READ_FILE, { file_path: '//net/host/share/file' }],
+        [ToolNames.READ_FILE, { file_path: '/tmp/../net/host/share/file' }],
+        [
+          ToolNames.LSP,
+          {
+            filePath: '/tmp/workspace/src.ts',
+            callHierarchyItem: { uri: 'file:///net/host/share/file' },
+          },
+        ],
+      ] as const) {
+        await expect(
+          evalNetFlow(ApprovalMode.AUTO, tool, params),
+        ).resolves.toMatchObject({
+          finalPermission: 'ask',
+          requiresUserInteraction: true,
+        });
       }
-      const lsp = await evaluatePermissionFlow(
-        config,
-        mockInvocation(),
-        ToolNames.LSP,
-        {
-          filePath: '/tmp/workspace/src.ts',
-          callHierarchyItem: { uri: 'file:///net/host/share/file' },
-        },
-      );
-      expect(lsp.finalPermission).toBe('ask');
-      expect(lsp.requiresUserInteraction).toBe(true);
     },
   );
 

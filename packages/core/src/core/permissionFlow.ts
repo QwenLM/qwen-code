@@ -29,7 +29,6 @@ import {
   getFileReadDefaultPermission,
   getSearchDefaultPermission,
   globPatternLeavesSearchRoots,
-  isNetworkReadOutsidePosixWorkspace,
   isNetworkReadOutsideWorkspace,
   isPathWithinPosixWorkspace,
 } from '../tools/file-read-permission.js';
@@ -175,19 +174,6 @@ export interface PermissionFlowResult {
   needsRuleOrHook?: boolean;
 }
 
-function resolveRemoteReadPaths(
-  searchTool: boolean,
-  matchParams: Record<string, unknown>,
-  remoteWorkspaceRoot: string,
-): string[] {
-  const field = searchTool ? 'path' : 'file_path';
-  const raw = matchParams[field];
-  if (typeof raw === 'string' && raw.length > 0) {
-    return [raw];
-  }
-  return searchTool ? [remoteWorkspaceRoot] : [];
-}
-
 /**
  * Execute the L3→L4 permission flow.
  *
@@ -241,48 +227,51 @@ export async function evaluatePermissionFlow(
     invocation.mcpIdentity,
     { remoteWorkspaceRoot },
   );
-  const readPaths =
-    readTool && !invocation.mcpIdentity
-      ? remoteWorkspaceRoot !== undefined
-        ? resolveRemoteReadPaths(searchTool, matchParams, remoteWorkspaceRoot)
-        : pmCtx.filePath
-          ? [pmCtx.filePath]
-          : []
-      : toolName === ToolNames.LSP && !invocation.mcpIdentity
-        ? resolveLspReadPaths(
-            matchParams,
-            remoteWorkspaceRoot ?? config.getProjectRoot?.() ?? targetDir,
-          )
-        : [];
-  const globPattern =
-    canonicalTool === ToolNames.GLOB &&
-    !invocation.mcpIdentity &&
-    typeof matchParams['pattern'] === 'string'
-      ? matchParams['pattern']
-      : undefined;
+  let readPaths: string[] = [];
+  let globPattern: string | undefined;
+  if (!invocation.mcpIdentity) {
+    if (readTool) {
+      if (remoteWorkspaceRoot !== undefined) {
+        const raw = matchParams[searchTool ? 'path' : 'file_path'];
+        if (typeof raw === 'string' && raw) readPaths = [raw];
+        else if (searchTool) readPaths = [remoteWorkspaceRoot];
+      } else if (pmCtx.filePath) {
+        readPaths = [pmCtx.filePath];
+      }
+    } else if (toolName === ToolNames.LSP) {
+      readPaths = resolveLspReadPaths(
+        matchParams,
+        remoteWorkspaceRoot ?? config.getProjectRoot?.() ?? targetDir,
+      );
+    }
+    if (
+      canonicalTool === ToolNames.GLOB &&
+      typeof matchParams['pattern'] === 'string'
+    ) {
+      globPattern = matchParams['pattern'];
+    }
+  }
   const explicitGlobPath =
     typeof matchParams['path'] === 'string' && matchParams['path'].trim() !== ''
       ? (readPaths[0] ?? matchParams['path'])
       : undefined;
-  const globLeavesBlockedRoots =
-    globPattern !== undefined &&
-    globPatternLeavesSearchRoots(
-      config,
-      globPattern,
-      explicitGlobPath,
-      remoteWorkspaceRoot,
-    );
   // Check the canonical target even when the host supplies file IO or a tool
   // would allow the lexical path. No rule or approval mode can lift this block.
   if (
     config.blockReadsOutsideWorkingDirectories &&
-    (globLeavesBlockedRoots ||
+    ((globPattern !== undefined &&
+      globPatternLeavesSearchRoots(
+        config,
+        globPattern,
+        explicitGlobPath,
+        remoteWorkspaceRoot,
+      )) ||
       readPaths.some((readPath) =>
         remoteWorkspaceRoot !== undefined
           ? !isPathWithinPosixWorkspace(readPath, remoteWorkspaceRoot)
-          : searchTool
-            ? getSearchDefaultPermission(config, readPath) !== 'allow'
-            : getFileReadDefaultPermission(config, readPath) !== 'allow',
+          : (searchTool
+              ? getSearchDefaultPermission(config, readPath)
+              : getFileReadDefaultPermission(config, readPath)) !== 'allow',
       ))
   ) {
     return {
@@ -295,15 +284,38 @@ export async function evaluatePermissionFlow(
       requiresUserInteraction: false,
     };
   }
-  const {
+  const baseDefault = allowPlanRead ? 'allow' : defaultPermission;
+  let {
     finalPermission: ruled,
     pmForcedAsk,
     pmExplicitAllow,
-  } = await evaluatePermissionRules(
-    pm,
-    allowPlanRead ? 'allow' : defaultPermission,
-    pmCtx,
-  );
+  } = await evaluatePermissionRules(pm, baseDefault, pmCtx);
+  const globTargets =
+    globPattern !== undefined
+      ? getGlobPatternConcreteTargets(
+          globPattern,
+          readPaths[0] ?? targetDir,
+          remoteWorkspaceRoot !== undefined,
+        )
+      : [];
+  if (pm && !explicitGlobPath && ruled !== 'deny') {
+    for (const target of globTargets) {
+      if (target === pmCtx.filePath) continue;
+      const targetEval = await evaluatePermissionRules(pm, baseDefault, {
+        ...pmCtx,
+        filePath: target,
+      });
+      if (targetEval.finalPermission === 'deny') {
+        ruled = 'deny';
+        break;
+      }
+      if (targetEval.finalPermission === 'ask') {
+        ruled = 'ask';
+        pmForcedAsk ||= targetEval.pmForcedAsk;
+        pmExplicitAllow = false;
+      }
+    }
+  }
   // The manager answers `deny` for a write inside a command, for callers that
   // cannot ask a hook. Here a hook still can approve it.
   const isUnattendedCommandWrite =
@@ -315,23 +327,12 @@ export async function evaluatePermissionFlow(
     hookMayApproveWrite(config);
   const finalPermission = isUnattendedCommandWrite ? 'ask' : ruled;
   const networkCandidates =
-    globPattern !== undefined
-      ? [
-          ...readPaths,
-          ...getGlobPatternConcreteTargets(
-            globPattern,
-            readPaths[0] ?? targetDir,
-            remoteWorkspaceRoot !== undefined,
-          ),
-        ]
-      : readPaths;
+    globPattern !== undefined ? [...readPaths, ...globTargets] : readPaths;
   const requiresUserInteraction =
     invocation.requiresUserInteraction?.() === true ||
     (config.getApprovalMode?.() !== ApprovalMode.YOLO &&
       networkCandidates.some((readPath) =>
-        remoteWorkspaceRoot !== undefined
-          ? isNetworkReadOutsidePosixWorkspace(readPath, remoteWorkspaceRoot)
-          : isNetworkReadOutsideWorkspace(config, readPath),
+        isNetworkReadOutsideWorkspace(config, readPath, remoteWorkspaceRoot),
       ));
   const effectivePermission =
     requiresUserInteraction && finalPermission !== 'deny'

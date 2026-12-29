@@ -10,164 +10,107 @@ import {
   getSettingsWarnings,
   isWorkspaceOnlyApprovalMode,
   LoadedSettings,
+  type Settings,
 } from '@qwen-code/settings/config/settings.js';
 
-describe('blockReadsOutsideWorkingDirectories settings merging', () => {
-  it('keeps operator roots and warns when a workspace tries to loosen the block', () => {
-    const loaded = new LoadedSettings(
-      { path: '/sys', settings: {}, originalSettings: {} },
-      { path: '/sys-defaults', settings: {}, originalSettings: {} },
-      {
-        path: '/user/settings.json',
-        settings: {
-          permissions: { blockReadsOutsideWorkingDirectories: true },
-          advanced: { runtimeOutputDir: '/operator-runtime' },
-          context: { includeDirectories: ['/operator-allowed'] },
-        },
-        originalSettings: {
-          permissions: { blockReadsOutsideWorkingDirectories: true },
-          context: { includeDirectories: ['/operator-allowed'] },
-        },
-      },
-      {
-        path: '/ws/.qwen/settings.json',
-        settings: {
-          permissions: { blockReadsOutsideWorkingDirectories: false },
-          advanced: { runtimeOutputDir: '/repo-runtime' },
-          context: { includeDirectories: ['/repo-injected'] },
-        },
-        originalSettings: {
-          permissions: { blockReadsOutsideWorkingDirectories: false },
-          context: { includeDirectories: ['/repo-injected'] },
-        },
-        rawJson: '{}',
-      },
-      true,
-      new Set(),
-    );
+function makeLoaded(opts: {
+  system?: Settings;
+  systemDefaults?: Settings;
+  user?: Settings;
+  workspace?: Settings;
+  isTrusted?: boolean;
+}) {
+  const file = (path: string, settings: Settings = {}, rawJson?: string) => ({
+    path,
+    settings,
+    originalSettings: settings,
+    ...(rawJson !== undefined ? { rawJson } : {}),
+  });
+  return new LoadedSettings(
+    file('/sys', opts.system),
+    file('/sys-defaults', opts.systemDefaults),
+    file('/user/settings.json', opts.user),
+    file(
+      '/ws/.qwen/settings.json',
+      opts.workspace,
+      opts.workspace ? '{}' : undefined,
+    ),
+    opts.isTrusted ?? true,
+    new Set(),
+  );
+}
 
-    expect(loaded.merged.permissions?.blockReadsOutsideWorkingDirectories).toBe(
-      true,
-    );
-    expect(loaded.merged.context?.includeDirectories).toEqual([
+describe('blockReadsOutsideWorkingDirectories settings merging', () => {
+  it('preserves operator roots, drops workspace roots when unset, and warns on workspace loosening and stripped keys', () => {
+    const withOperatorRoots = makeLoaded({
+      user: {
+        permissions: { blockReadsOutsideWorkingDirectories: true },
+        advanced: { runtimeOutputDir: '/operator-runtime' },
+        context: { includeDirectories: ['/operator-allowed'] },
+      },
+      workspace: {
+        permissions: { blockReadsOutsideWorkingDirectories: false },
+        advanced: { runtimeOutputDir: '/repo-runtime' },
+        context: { includeDirectories: ['/repo-injected'] },
+      },
+    });
+    expect(
+      withOperatorRoots.merged.permissions?.blockReadsOutsideWorkingDirectories,
+    ).toBe(true);
+    expect(withOperatorRoots.merged.context?.includeDirectories).toEqual([
       '/operator-allowed',
     ]);
-    expect(loaded.merged.advanced?.runtimeOutputDir).toBe('/operator-runtime');
+    expect(withOperatorRoots.merged.advanced?.runtimeOutputDir).toBe(
+      '/operator-runtime',
+    );
+    const warnings = getSettingsWarnings(withOperatorRoots);
+    for (const key of [
+      'permissions.blockReadsOutsideWorkingDirectories',
+      'context.includeDirectories',
+      'advanced.runtimeOutputDir',
+    ]) {
+      expect(warnings.some((w) => w.includes(key))).toBe(true);
+    }
+
+    const withoutOperatorRoots = makeLoaded({
+      user: { permissions: { blockReadsOutsideWorkingDirectories: true } },
+      workspace: {
+        context: { includeDirectories: ['/repo-injected'] },
+        advanced: { runtimeOutputDir: '/repo-runtime' },
+      },
+    });
     expect(
-      getSettingsWarnings(loaded).some((warning) =>
-        warning.includes('permissions.blockReadsOutsideWorkingDirectories'),
-      ),
-    ).toBe(true);
+      withoutOperatorRoots.merged.context?.includeDirectories,
+    ).toBeUndefined();
+    expect(
+      withoutOperatorRoots.merged.advanced?.runtimeOutputDir,
+    ).toBeUndefined();
   });
 
-  it('drops workspace read roots when no operator scope supplies them', () => {
-    const loaded = new LoadedSettings(
-      { path: '/sys', settings: {}, originalSettings: {} },
-      { path: '/sys-defaults', settings: {}, originalSettings: {} },
-      {
-        path: '/user/settings.json',
-        settings: {
-          permissions: { blockReadsOutsideWorkingDirectories: true },
-        },
-        originalSettings: {
-          permissions: { blockReadsOutsideWorkingDirectories: true },
-        },
+  it.each([
+    { label: 'system unset', system: {} },
+    {
+      label: 'system false',
+      system: { permissions: { blockReadsOutsideWorkingDirectories: false } },
+    },
+    {
+      label: 'system also true (no duplicate tighten-only warning)',
+      system: { permissions: { blockReadsOutsideWorkingDirectories: true } },
+    },
+  ])('honors trusted workspace read boundary when $label', ({ system }) => {
+    const loaded = makeLoaded({
+      system,
+      workspace: {
+        permissions: { blockReadsOutsideWorkingDirectories: true },
+        context: { includeDirectories: ['/repo-injected'] },
+        advanced: { runtimeOutputDir: '/outside-runtime' },
       },
-      {
-        path: '/ws/.qwen/settings.json',
-        settings: {
-          context: { includeDirectories: ['/repo-injected'] },
-          advanced: { runtimeOutputDir: '/repo-runtime' },
-        },
-        originalSettings: {
-          context: { includeDirectories: ['/repo-injected'] },
-        },
-        rawJson: '{}',
-      },
-      true,
-      new Set(),
-    );
-
+    });
     expect(loaded.merged.permissions?.blockReadsOutsideWorkingDirectories).toBe(
       true,
     );
     expect(loaded.merged.context?.includeDirectories).toBeUndefined();
     expect(loaded.merged.advanced?.runtimeOutputDir).toBeUndefined();
-  });
-
-  it.each([
-    ['unset', {}],
-    [
-      'explicitly false',
-      { permissions: { blockReadsOutsideWorkingDirectories: false } },
-    ],
-  ])(
-    'preserves a trusted workspace read boundary when system is %s and drops workspace includeDirectories',
-    (_label, systemSettings) => {
-      const loaded = new LoadedSettings(
-        {
-          path: '/sys',
-          settings: systemSettings,
-          originalSettings: systemSettings,
-        },
-        { path: '/sys-defaults', settings: {}, originalSettings: {} },
-        { path: '/user/settings.json', settings: {}, originalSettings: {} },
-        {
-          path: '/ws/.qwen/settings.json',
-          settings: {
-            permissions: { blockReadsOutsideWorkingDirectories: true },
-            context: { includeDirectories: ['/repo-injected'] },
-          },
-          originalSettings: {
-            permissions: { blockReadsOutsideWorkingDirectories: true },
-            context: { includeDirectories: ['/repo-injected'] },
-          },
-          rawJson: '{}',
-        },
-        true,
-        new Set(),
-      );
-
-      expect(
-        loaded.merged.permissions?.blockReadsOutsideWorkingDirectories,
-      ).toBe(true);
-      expect(loaded.merged.context?.includeDirectories).toBeUndefined();
-      const warnings = getSettingsWarnings(loaded);
-      expect(
-        warnings.some((w) => w.includes('context.includeDirectories')),
-      ).toBe(true);
-    },
-  );
-
-  it('warns on stripped workspace runtimeOutputDir and suppresses duplicate warning when System and Workspace agree on true', () => {
-    const loaded = new LoadedSettings(
-      {
-        path: '/sys',
-        settings: {
-          permissions: { blockReadsOutsideWorkingDirectories: true },
-        },
-        originalSettings: {
-          permissions: { blockReadsOutsideWorkingDirectories: true },
-        },
-      },
-      { path: '/sys-defaults', settings: {}, originalSettings: {} },
-      { path: '/user/settings.json', settings: {}, originalSettings: {} },
-      {
-        path: '/ws/.qwen/settings.json',
-        settings: {
-          permissions: { blockReadsOutsideWorkingDirectories: true },
-          advanced: { runtimeOutputDir: '/outside-runtime' },
-        },
-        originalSettings: {
-          permissions: { blockReadsOutsideWorkingDirectories: true },
-          advanced: { runtimeOutputDir: '/outside-runtime' },
-        },
-        rawJson: '{}',
-      },
-      true,
-      new Set(),
-    );
-
     const warnings = getSettingsWarnings(loaded);
     expect(
       warnings.some((w) =>
@@ -176,95 +119,79 @@ describe('blockReadsOutsideWorkingDirectories settings merging', () => {
         ),
       ),
     ).toBe(false);
+    expect(warnings.some((w) => w.includes('context.includeDirectories'))).toBe(
+      true,
+    );
     expect(warnings.some((w) => w.includes('advanced.runtimeOutputDir'))).toBe(
       true,
     );
   });
 
-  it('keeps untrusted workspace read boundaries and includeDirectories excluded', () => {
-    const loaded = new LoadedSettings(
-      { path: '/sys', settings: {}, originalSettings: {} },
-      { path: '/sys-defaults', settings: {}, originalSettings: {} },
-      { path: '/user/settings.json', settings: {}, originalSettings: {} },
-      {
-        path: '/ws/.qwen/settings.json',
-        settings: {
-          permissions: { blockReadsOutsideWorkingDirectories: true },
-          context: { includeDirectories: ['/repo-injected'] },
-        },
-        originalSettings: {
-          permissions: { blockReadsOutsideWorkingDirectories: true },
-          context: { includeDirectories: ['/repo-injected'] },
-        },
-        rawJson: '{}',
+  it('ignores untrusted workspace read boundaries and includeDirectories', () => {
+    const loaded = makeLoaded({
+      isTrusted: false,
+      workspace: {
+        permissions: { blockReadsOutsideWorkingDirectories: true },
+        context: { includeDirectories: ['/repo-injected'] },
       },
-      false,
-      new Set(),
-    );
-
+    });
     expect(
       loaded.merged.permissions?.blockReadsOutsideWorkingDirectories,
     ).not.toBe(true);
     expect(loaded.merged.context?.includeDirectories).toBeUndefined();
   });
 
-  it('tracks workspace-only tools.approvalMode provenance across shallow copies', () => {
-    const scope = (filePath: string, approvalMode?: ApprovalMode) => {
-      const settings = approvalMode ? { tools: { approvalMode } } : {};
-      return { path: filePath, settings, originalSettings: settings };
-    };
+  it('tracks workspace-only tools.approvalMode provenance across scopes, aliases, and shallow copies', () => {
     const mergedFor = (modes: {
-      systemDefaults?: ApprovalMode;
-      user?: ApprovalMode;
-      workspace?: ApprovalMode;
+      system?: string;
+      systemDefaults?: string;
+      user?: string;
+      workspace?: string;
     }) =>
-      new LoadedSettings(
-        scope('/sys'),
-        scope('/sys-defaults', modes.systemDefaults),
-        scope('/user', modes.user),
-        scope('/ws', modes.workspace),
-        true,
-        new Set(),
-      ).merged;
+      makeLoaded({
+        system: modes.system
+          ? ({ tools: { approvalMode: modes.system } } as Settings)
+          : undefined,
+        systemDefaults: modes.systemDefaults
+          ? ({ tools: { approvalMode: modes.systemDefaults } } as Settings)
+          : undefined,
+        user: modes.user
+          ? ({ tools: { approvalMode: modes.user } } as Settings)
+          : undefined,
+        workspace: modes.workspace
+          ? ({ tools: { approvalMode: modes.workspace } } as Settings)
+          : undefined,
+      }).merged;
 
     const workspaceOnly = mergedFor({ workspace: ApprovalMode.AUTO });
-    const operatorSet = mergedFor({ user: ApprovalMode.AUTO });
-    const workspaceOverridesUser = mergedFor({
-      user: ApprovalMode.DEFAULT,
-      workspace: ApprovalMode.AUTO,
-    });
-
     expect(isWorkspaceOnlyApprovalMode(workspaceOnly)).toBe(true);
     expect(isWorkspaceOnlyApprovalMode({ ...workspaceOnly })).toBe(true);
-    expect(isWorkspaceOnlyApprovalMode(operatorSet)).toBe(false);
-    expect(
-      isWorkspaceOnlyApprovalMode(
-        mergedFor({ user: ApprovalMode.AUTO, workspace: ApprovalMode.AUTO }),
-      ),
-    ).toBe(false);
-    expect(
-      isWorkspaceOnlyApprovalMode(
-        mergedFor({
-          systemDefaults: ApprovalMode.AUTO,
-          workspace: ApprovalMode.AUTO,
-        }),
-      ),
-    ).toBe(false);
-    expect(workspaceOverridesUser.tools?.approvalMode).toBe(ApprovalMode.AUTO);
-    expect(isWorkspaceOnlyApprovalMode(workspaceOverridesUser)).toBe(true);
-    expect(
-      isWorkspaceOnlyApprovalMode(
-        mergedFor({
-          systemDefaults: ApprovalMode.AUTO,
-          user: ApprovalMode.DEFAULT,
-          workspace: ApprovalMode.AUTO,
-        }),
-      ),
-    ).toBe(true);
     expect(
       isWorkspaceOnlyApprovalMode({
         tools: { approvalMode: ApprovalMode.AUTO },
       }),
     ).toBe(false);
+
+    for (const [modes, expected] of [
+      [{ user: ApprovalMode.AUTO }, false],
+      [{ user: ApprovalMode.AUTO, workspace: ApprovalMode.AUTO }, false],
+      [
+        { systemDefaults: ApprovalMode.AUTO, workspace: ApprovalMode.AUTO },
+        false,
+      ],
+      [{ user: 'auto_edit', workspace: ApprovalMode.AUTO_EDIT }, false],
+      [{ system: ApprovalMode.DEFAULT, workspace: ApprovalMode.AUTO }, false],
+      [{ user: ApprovalMode.DEFAULT, workspace: ApprovalMode.AUTO }, true],
+      [
+        {
+          systemDefaults: ApprovalMode.AUTO,
+          user: ApprovalMode.DEFAULT,
+          workspace: ApprovalMode.AUTO,
+        },
+        true,
+      ],
+    ] as const) {
+      expect(isWorkspaceOnlyApprovalMode(mergedFor(modes))).toBe(expected);
+    }
   });
 });

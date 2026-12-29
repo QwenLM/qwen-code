@@ -658,20 +658,12 @@ describe('GrepTool', () => {
       expectDashGuard('grep'),
     );
 
-    // A git pathspec picks its own root, so a filter that climbs out of the
-    // approved search directory must never reach git grep.
-    it('keeps a root-escaping pathspec away from git grep', async () => {
-      await grepTool
-        .build({ path: 'sub', pattern: 'world', glob: '../fileA.txt' })
-        .execute(abortSignal);
-
-      for (const args of argsFor('git').filter((a) => a[4] === 'grep')) {
-        expect(args).not.toContain('../fileA.txt');
-      }
-    });
-
-    it('relativizes an absolute glob inside the search directory for git grep and skips escaping or magic ones', async () => {
+    // A git pathspec picks its own root, so only in-root filters may reach
+    // git grep while escaping or git-magic filters must stay off it.
+    it('relativizes an in-root absolute glob for git grep and skips escaping or magic globs', async () => {
       const subDir = path.join(tempRootDir, 'sub');
+      const gitGrepArgs = () => argsFor('git').filter((a) => a[4] === 'grep');
+
       await grepTool
         .build({
           path: 'sub',
@@ -679,32 +671,22 @@ describe('GrepTool', () => {
           glob: path.join(subDir, '*.js'),
         })
         .execute(abortSignal);
-
-      const insideGitArgs = argsFor('git').filter((a) => a[4] === 'grep');
-      expect(insideGitArgs.length).toBeGreaterThan(0);
+      expect(gitGrepArgs().length).toBeGreaterThan(0);
       expect(
-        insideGitArgs.every((args) => hasAdjacent(args, '--', '*.js')),
+        gitGrepArgs().every((args) => hasAdjacent(args, '--', '*.js')),
       ).toBe(true);
 
-      vi.mocked(spawn).mockClear();
-      await grepTool
-        .build({
-          path: 'sub',
-          pattern: 'world',
-          glob: path.join(tempRootDir, 'other', '*.js'),
-        })
-        .execute(abortSignal);
-      expect(argsFor('git').filter((a) => a[4] === 'grep')).toHaveLength(0);
-
-      vi.mocked(spawn).mockClear();
-      await grepTool
-        .build({
-          path: 'sub',
-          pattern: 'world',
-          glob: path.join(subDir, ':(top)secret.txt'),
-        })
-        .execute(abortSignal);
-      expect(argsFor('git').filter((a) => a[4] === 'grep')).toHaveLength(0);
+      for (const badGlob of [
+        '../fileA.txt',
+        path.join(tempRootDir, 'other', '*.js'),
+        path.join(subDir, ':(top)secret.txt'),
+      ]) {
+        vi.mocked(spawn).mockClear();
+        await grepTool
+          .build({ path: 'sub', pattern: 'world', glob: badGlob })
+          .execute(abortSignal);
+        expect(gitGrepArgs()).toHaveLength(0);
+      }
     });
 
     // Guards against over-correcting: the surrounding argv has to keep its

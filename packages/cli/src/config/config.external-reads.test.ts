@@ -6,7 +6,10 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
-import { LoadedSettings } from '@qwen-code/settings/config/settings.js';
+import {
+  LoadedSettings,
+  type Settings,
+} from '@qwen-code/settings/config/settings.js';
 import { loadCliConfig } from './config.js';
 import { parseArguments } from './parse-arguments.js';
 
@@ -17,81 +20,81 @@ vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
 
 describe('loadCliConfig AUTO external read approval policy', () => {
   const originalArgv = process.argv;
+  const originalStdinIsTTY = process.stdin.isTTY;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    process.stdin.isTTY = false;
   });
 
   afterEach(() => {
     process.argv = originalArgv;
+    process.stdin.isTTY = originalStdinIsTTY;
   });
 
-  it('keeps requireExternalReadApprovalInAuto when AUTO came only from workspace settings', async () => {
-    const workspaceLoaded = new LoadedSettings(
-      { path: '/sys', settings: {}, originalSettings: {} },
-      { path: '/sys-defaults', settings: {}, originalSettings: {} },
-      { path: '/user', settings: {}, originalSettings: {} },
-      {
-        path: '/ws',
-        settings: { tools: { approvalMode: ApprovalMode.AUTO } },
-        originalSettings: { tools: { approvalMode: ApprovalMode.AUTO } },
-      },
-      true,
-      new Set(),
-    );
-    const userLoaded = new LoadedSettings(
-      { path: '/sys', settings: {}, originalSettings: {} },
-      { path: '/sys-defaults', settings: {}, originalSettings: {} },
-      {
-        path: '/user',
-        settings: { tools: { approvalMode: ApprovalMode.AUTO } },
-        originalSettings: { tools: { approvalMode: ApprovalMode.AUTO } },
-      },
-      { path: '/ws', settings: {}, originalSettings: {} },
-      true,
-      new Set(),
-    );
-    const userAndWorkspaceLoaded = new LoadedSettings(
-      { path: '/sys', settings: {}, originalSettings: {} },
-      { path: '/sys-defaults', settings: {}, originalSettings: {} },
-      {
-        path: '/user',
-        settings: { tools: { approvalMode: ApprovalMode.AUTO } },
-        originalSettings: { tools: { approvalMode: ApprovalMode.AUTO } },
-      },
-      {
-        path: '/ws',
-        settings: { tools: { approvalMode: ApprovalMode.AUTO } },
-        originalSettings: { tools: { approvalMode: ApprovalMode.AUTO } },
-      },
-      true,
-      new Set(),
-    );
-
-    process.argv = ['node', 'script.js', '-p', 'read'];
-    const argv = await parseArguments();
-    const workspaceConfig = await loadCliConfig(
-      workspaceLoaded.merged,
-      argv,
-      undefined,
-      [],
-    );
-    const userConfig = await loadCliConfig(
-      userLoaded.merged,
-      argv,
-      undefined,
-      [],
-    );
-    const userAndWorkspaceConfig = await loadCliConfig(
-      userAndWorkspaceLoaded.merged,
-      argv,
-      undefined,
-      [],
-    );
-    expect(workspaceConfig.requireExternalReadApprovalInAuto).toBe(true);
-    expect(userConfig.requireExternalReadApprovalInAuto).toBe(false);
-    expect(userAndWorkspaceConfig.requireExternalReadApprovalInAuto).toBe(
-      false,
-    );
-  });
+  it.each([
+    { label: 'headless default AUTO', args: ['-p', 'read'], expected: true },
+    {
+      label: 'interactive default AUTO (-i)',
+      args: ['-i', 'read'],
+      expected: false,
+    },
+    { label: 'ACP default AUTO (non-TTY)', args: ['--acp'], expected: false },
+    {
+      label: 'headless CLI --approval-mode auto',
+      args: ['-p', 'read', '--approval-mode', 'auto'],
+      expected: false,
+    },
+    {
+      label: 'headless workspace-only AUTO',
+      args: ['-p', 'read'],
+      workspaceMode: ApprovalMode.AUTO,
+      expected: true,
+    },
+    {
+      label: 'headless user AUTO',
+      args: ['-p', 'read'],
+      userMode: ApprovalMode.AUTO,
+      expected: false,
+    },
+    {
+      label: 'headless user + workspace AUTO',
+      args: ['-p', 'read'],
+      userMode: ApprovalMode.AUTO,
+      workspaceMode: ApprovalMode.AUTO,
+      expected: false,
+    },
+  ])(
+    'computes requireExternalReadApprovalInAuto=$expected for $label',
+    async ({ args, userMode, workspaceMode, expected }) => {
+      const scope = (filePath: string, settings: Settings = {}) => ({
+        path: filePath,
+        settings,
+        originalSettings: settings,
+      });
+      const loaded = new LoadedSettings(
+        scope('/sys'),
+        scope('/sys-defaults'),
+        scope('/user', {
+          permissions: { blockReadsOutsideWorkingDirectories: true },
+          ...(userMode ? { tools: { approvalMode: userMode } } : {}),
+        }),
+        scope(
+          '/ws',
+          workspaceMode ? { tools: { approvalMode: workspaceMode } } : {},
+        ),
+        true,
+        new Set(),
+      );
+      process.argv = ['node', 'script.js', ...args];
+      const config = await loadCliConfig(
+        loaded.merged,
+        await parseArguments(),
+        undefined,
+        [],
+      );
+      expect(config.requireExternalReadApprovalInAuto).toBe(expected);
+      expect(config.blockReadsOutsideWorkingDirectories).toBe(true);
+    },
+  );
 });

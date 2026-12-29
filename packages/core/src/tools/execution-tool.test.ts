@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -532,17 +532,26 @@ describe('execution tool facade', () => {
     },
   );
 
-  it('propagates blockReadsOutsideWorkingDirectories into execution worker config', () => {
+  it('contains glob searches inside execution workers when external reads are blocked', async () => {
+    const subDir = path.join(workspace, 'sub');
+    await mkdir(subDir, { recursive: true });
+    await writeFile(path.join(workspace, 'outside.txt'), 'secret');
     const worker = createExecutionWorkerEnvironment({
-      workspace,
+      workspace: subDir,
       sessionId: 'worker-block-reads',
       truncateToolOutputLines: 100,
       fileReadCacheDisabled: false,
       blockReadsOutsideWorkingDirectories: true,
     });
-    expect(
-      (worker as unknown as { config: Config }).config
-        .blockReadsOutsideWorkingDirectories,
-    ).toBe(true);
+    try {
+      await worker.prepare(
+        { id: 'g1', toolName: ToolNames.GLOB, params: { pattern: '../*' } },
+        signal,
+      );
+      const result = await worker.execute('g1', signal);
+      expect(String(result.llmContent)).not.toContain('outside.txt');
+    } finally {
+      await worker.dispose();
+    }
   });
 });

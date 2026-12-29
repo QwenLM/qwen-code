@@ -18,20 +18,12 @@ import type { PermissionManager } from '../permissions/permission-manager.js';
 
 describe('buildPermissionCheckContext', () => {
   it.each(['grep_search', 'glob'])(
-    'checks the expanded search root for %s',
+    'resolves expanded and empty search roots for %s',
     (tool) => {
-      const ctx = buildPermissionCheckContext(
-        tool,
-        { path: '~/reports' },
-        '/repo',
-      );
-      expect(ctx.filePath).toBe(path.join(os.homedir(), 'reports'));
-    },
-  );
-
-  it.each(['grep_search', 'glob'])(
-    'names the workspace root for an empty %s path',
-    (tool) => {
+      expect(
+        buildPermissionCheckContext(tool, { path: '~/reports' }, '/repo')
+          .filePath,
+      ).toBe(path.join(os.homedir(), 'reports'));
       for (const params of [{ path: '' }, {}]) {
         expect(
           buildPermissionCheckContext(tool, params, '/repo').filePath,

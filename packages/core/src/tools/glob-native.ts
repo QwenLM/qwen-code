@@ -76,25 +76,13 @@ function getAbortReason(signal: AbortSignal): unknown {
   );
 }
 
-function segmentMatchesDotOrDotDot(segment: ParseReturnFiltered): boolean {
-  if (typeof segment === 'string') {
-    return segment === '.' || segment === '..';
-  }
-  if (segment === GLOBSTAR) {
-    return false;
-  }
-  return segment.test('.') || segment.test('..');
-}
-
-// Containment only needs the parent reading: a `.` segment stays put.
-function segmentCanMatchParent(segment: ParseReturnFiltered): boolean {
-  if (typeof segment === 'string') {
-    return segment === '..';
-  }
-  if (segment === GLOBSTAR) {
-    return false;
-  }
-  return segment.test('..');
+function segmentCanMatch(
+  segment: ParseReturnFiltered,
+  literal: string,
+): boolean {
+  return typeof segment === 'string'
+    ? segment === literal
+    : segment !== GLOBSTAR && segment.test(literal);
 }
 
 const NATIVE_MINIMATCH_OPTIONS: MinimatchOptions = {
@@ -159,7 +147,10 @@ export function prepareNativeGlobPattern(
       if (segment === GLOBSTAR) {
         rowHasGlobstar = true;
         hasGlobstar = true;
-      } else if (segmentMatchesDotOrDotDot(segment)) {
+      } else if (
+        segmentCanMatch(segment, '.') ||
+        segmentCanMatch(segment, '..')
+      ) {
         return null;
       }
     }
@@ -217,7 +208,7 @@ export function globPatternLeavesRoots(
   } catch {
     return true;
   }
-  if (matcher.set.some((row) => row.some(segmentCanMatchParent))) {
+  if (matcher.set.some((row) => row.some((s) => segmentCanMatch(s, '..')))) {
     return true;
   }
   return matcher.globSet.some((expanded) =>
@@ -247,7 +238,7 @@ export function getGlobPatternConcreteTargets(
   }
   const targets = new Set<string>();
   for (const branch of branches) {
-    if (/^\\\\/.test(branch) || /^\\\?\?\\/.test(branch)) {
+    if (/^\\(?:\\|\?\?\\)/.test(branch)) {
       targets.add(branch);
       continue;
     }
@@ -257,6 +248,33 @@ export function getGlobPatternConcreteTargets(
     );
   }
   return [...targets];
+}
+
+export function splitPathlessGlobBranches(pattern: string): {
+  relativeBranches: string[];
+  absoluteBranches: Array<{ pattern: string; prefix: string }>;
+} | null {
+  let branches: readonly string[];
+  try {
+    branches = new Minimatch(pattern, NATIVE_MINIMATCH_OPTIONS).globSet;
+  } catch {
+    return null;
+  }
+  const relativeBranches: string[] = [];
+  const absoluteBranches: Array<{ pattern: string; prefix: string }> = [];
+  for (const branch of branches) {
+    if (path.isAbsolute(branch)) {
+      absoluteBranches.push({
+        pattern: branch,
+        prefix: extractConcreteGlobPrefix(branch),
+      });
+    } else {
+      relativeBranches.push(branch);
+    }
+  }
+  return absoluteBranches.length > 0
+    ? { relativeBranches, absoluteBranches }
+    : null;
 }
 
 function hasSymlinkAncestorBetween(

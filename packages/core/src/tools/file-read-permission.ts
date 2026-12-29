@@ -8,7 +8,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
-import { isAnyAutoMemPath } from '../memory/paths.js';
+import {
+  getAutoMemoryRoot,
+  getUserAutoMemoryRoot,
+  isAnyAutoMemPath,
+} from '../memory/paths.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import {
   isSubpath,
@@ -18,133 +22,81 @@ import {
 } from '../utils/paths.js';
 import { globPatternLeavesRoots } from './glob-native.js';
 
-function isLocalWin32ExtendedDrivePath(filePath: string): boolean {
-  // Narrow allowlist: only explicit local drive-letter extended-length/device
-  // paths (`\\?\C:\...`, `\\.\C:\...`, and slash variants on win32) are local.
-  // Every other `\\...` or `\??\...` namespace (`\\?\UNC\`, `\\?\Global\UNC\`,
-  // `\\?\GLOBALROOT\Device\Mup\`, etc.) stays fail-closed as a network path.
-  return process.platform === 'win32'
-    ? /^[\\/]{2}[?.][\\/][A-Za-z]:[\\/]/.test(filePath)
-    : /^\\{2}[?.]\\[A-Za-z]:[\\/]/.test(filePath);
-}
+const IS_WIN32 = process.platform === 'win32';
+const IS_CASE_INSENSITIVE_FS = IS_WIN32 || process.platform === 'darwin';
+// Narrow allowlist: only local drive-letter device paths (`\\?\C:\`, `\\.\C:\`)
+// are local; all other `\\...` / `\??\...` namespaces fail closed as network.
+const LOCAL_EXTENDED_DRIVE_RE = IS_WIN32
+  ? /^[\\/]{2}[?.][\\/][A-Za-z]:[\\/]/
+  : /^\\\\[?.]\\[A-Za-z]:[\\/]/;
+const WIN_NET_PREFIX_RE = IS_WIN32
+  ? /^(?:[\\/]{2}|[\\/]\?\?[\\/])/
+  : /^\\(?:\\|\?\?\\)/;
+const RAW_DEVICE_PREFIX_RE = IS_WIN32
+  ? /^(?:[\\/]{2}[?.]|[\\/]\?\?)[\\/]/
+  : /^(?:[\\/]{2}[?.]|\\\?\?)[\\/]/;
+const UNC_DEVICE_PREFIX_RE = IS_WIN32
+  ? /^(?:[\\/]{2}[?.]|[\\/]\?\?)[\\/]UNC[\\/]/i
+  : /^(?:[\\/]{2}[?.]|\\\?\?)[\\/]UNC[\\/]/i;
+const POSIX_NET_RE =
+  process.platform === 'darwin' ? /^\/+net(?:\/|$)/i : /^\/+net(?:\/|$)/;
+const DOT_DOT_SEGMENT_RE = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
+
+const stripExtendedDrive = (p: string): string =>
+  LOCAL_EXTENDED_DRIVE_RE.test(p) ? p.slice(4) : p;
 
 function isNetworkPathSpelling(filePath: string): boolean {
-  // Windows UNC & Win32/NT non-drive device namespaces (`\\server\share`,
-  // `\\?\UNC\...`, `\\?\GLOBALROOT\...`, `\??\...`, or mixed-slash forms on
-  // win32) and POSIX `/net` automount paths.
-  if (isLocalWin32ExtendedDrivePath(filePath)) {
-    return false;
-  }
-  if (process.platform === 'win32') {
-    if (/^[\\/]{2}/.test(filePath) || /^[\\/]\?\?[\\/]/.test(filePath)) {
-      return true;
-    }
-  } else if (/^\\\\/.test(filePath) || /^\\\?\?\\/.test(filePath)) {
-    return true;
-  }
-  return process.platform === 'darwin'
-    ? /^\/+net(?:\/|$)/i.test(filePath)
-    : /^\/+net(?:\/|$)/.test(filePath);
-}
-
-function hasRawWin32DevicePrefix(filePath: string): boolean {
-  return process.platform === 'win32'
-    ? /^[\\/]{2}[?.][\\/]|^[\\/]\?\?[\\/]/.test(filePath)
-    : /^[\\/]{2}[?.][\\/]|^\\\?\?[\\/]/.test(filePath);
-}
-
-function hasDotDotSegment(filePath: string): boolean {
-  return /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(filePath);
-}
-
-function canonicalizeUncPrefix(filePath: string): string {
-  return filePath
-    .replace(/^[\\/]{2}[?.][\\/]UNC[\\/]/i, '\\\\')
-    .replace(
-      process.platform === 'win32'
-        ? /^[\\/]\?\?[\\/]UNC[\\/]/i
-        : /^\\\?\?[\\/]UNC[\\/]/i,
-      '\\\\',
-    );
-}
-
-function normalizeForSubpath(filePath: string): string {
-  const canonical = canonicalizeUncPrefix(filePath);
-  const normalized = canonical.startsWith('\\')
-    ? path.win32.normalize(canonical)
-    : path.normalize(canonical);
-  return process.platform === 'win32' || process.platform === 'darwin'
-    ? normalized.toLowerCase()
-    : normalized;
+  return (
+    !LOCAL_EXTENDED_DRIVE_RE.test(filePath) &&
+    (WIN_NET_PREFIX_RE.test(filePath) || POSIX_NET_RE.test(filePath))
+  );
 }
 
 function isSubpathCaseAware(parent: string, child: string): boolean {
-  const normParent = normalizeForSubpath(parent);
-  const normChild = normalizeForSubpath(child);
-  if (normParent.startsWith('\\') || normChild.startsWith('\\')) {
-    const rel = path.win32.relative(normParent, normChild);
-    return (
-      rel === '' ||
-      (rel !== '..' &&
-        !rel.startsWith('..\\') &&
-        !path.win32.isAbsolute(rel) &&
-        !rel.startsWith('\\'))
-    );
+  const norm = (p: string) => {
+    const c = p.replace(UNC_DEVICE_PREFIX_RE, '\\\\');
+    const n = (c.startsWith('\\') ? path.win32 : path).normalize(c);
+    return IS_CASE_INSENSITIVE_FS ? n.toLowerCase() : n;
+  };
+  const normParent = norm(parent);
+  const normChild = norm(child);
+  if (!normParent.startsWith('\\') && !normChild.startsWith('\\')) {
+    return isSubpath(normParent, normChild);
   }
-  return isSubpath(normParent, normChild);
+  const rel = path.win32.relative(normParent, normChild);
+  return rel !== '..' && !rel.startsWith('..\\') && !path.win32.isAbsolute(rel);
 }
 
 function getWorkspaceDirs(config: Config): string[] {
-  const dirs = new Set<string>();
-  for (const dir of config.getWorkspaceContext?.()?.getDirectories?.() ?? []) {
-    if (typeof dir === 'string' && dir.length > 0) dirs.add(dir);
-  }
-  const projectRoot = config.getProjectRoot?.();
-  if (typeof projectRoot === 'string' && projectRoot.length > 0) {
-    dirs.add(projectRoot);
-  }
-  const targetDir = config.getTargetDir?.();
-  if (typeof targetDir === 'string' && targetDir.length > 0) {
-    dirs.add(targetDir);
-  }
-  return [...dirs];
-}
-
-function getTrustedNetworkWorkspaceDirs(config: Config): string[] {
-  return getWorkspaceDirs(config).filter(isNetworkPathSpelling);
+  return [
+    ...new Set(
+      [
+        ...(config.getWorkspaceContext?.()?.getDirectories?.() ?? []),
+        config.getProjectRoot?.(),
+        config.getTargetDir?.(),
+      ].filter(
+        (dir): dir is string => typeof dir === 'string' && dir.length > 0,
+      ),
+    ),
+  ];
 }
 
 function isWithinTrustedNetworkDirs(
   trustedNetworkDirs: readonly string[],
   candidate: string,
 ): boolean {
-  if (hasRawWin32DevicePrefix(candidate) && hasDotDotSegment(candidate)) {
-    return false;
-  }
-  return trustedNetworkDirs.some((dir) => isSubpathCaseAware(dir, candidate));
+  return (
+    !(
+      RAW_DEVICE_PREFIX_RE.test(candidate) && DOT_DOT_SEGMENT_RE.test(candidate)
+    ) && trustedNetworkDirs.some((dir) => isSubpathCaseAware(dir, candidate))
+  );
 }
 
-function isAncestorOfTrustedNetworkDirs(
-  trustedNetworkDirs: readonly string[],
-  candidate: string,
-): boolean {
-  return trustedNetworkDirs.some((dir) => isSubpathCaseAware(candidate, dir));
-}
-
-function splitPathPreservingDotDot(filePath: string): {
-  root: string;
-  segments: string[];
-  win32: boolean;
-} {
-  const stripped = isLocalWin32ExtendedDrivePath(filePath)
-    ? filePath.replace(/^[\\/]{2}[?.][\\/]/, '')
-    : filePath;
+function splitPathPreservingDotDot(filePath: string) {
+  const stripped = stripExtendedDrive(filePath);
   const win32 =
-    stripped.startsWith('\\') ||
-    /^[A-Za-z]:[\\/]/.test(stripped) ||
-    process.platform === 'win32';
-  const mod = win32 ? path.win32 : path.posix;
-  const { root } = mod.parse(stripped);
+    IS_WIN32 || stripped.startsWith('\\') || /^[A-Za-z]:[\\/]/.test(stripped);
+  const { root } = (win32 ? path.win32 : path.posix).parse(stripped);
   const segments = stripped
     .slice(root.length)
     .split(win32 ? /[\\/]+/ : /\/+/)
@@ -157,9 +109,7 @@ function joinWalkStack(
   stack: readonly string[],
   win32: boolean,
 ): string {
-  if (stack.length === 0) {
-    return root || (win32 ? '\\' : '/');
-  }
+  if (stack.length === 0) return root || (win32 ? '\\' : '/');
   const sep = win32 ? '\\' : '/';
   const base = root.endsWith('/') || root.endsWith('\\') ? root : root + sep;
   return base + stack.join(sep);
@@ -172,56 +122,42 @@ interface SafePathWalkResult {
   tooManySymlinks: boolean;
 }
 
-/**
- * Walks a path left-to-right in kernel (`namei`) order so symlinks are always
- * expanded before any following `..` segment applies, while aborting before
- * `lstatSync` ever probes an untrusted remote share or `/net` automount.
- */
+// Walks left-to-right in kernel (`namei`) order so symlinks expand before
+// trailing `..`, aborting before `lstatSync` ever probes an untrusted share.
 function walkPathSafely(
   requestedPath: string,
   trustedNetworkDirs: readonly string[] = [],
 ): SafePathWalkResult {
-  // Raw Win32/NT device prefixes (`\\?\`, `\\.\`, `\??\`) do not collapse `..`
-  // like standard paths; fail closed before resolving or probing.
+  const untrusted = (resolvedPath: string): SafePathWalkResult => ({
+    resolvedPath,
+    touchedNetwork: true,
+    untrustedNetwork: true,
+    tooManySymlinks: false,
+  });
+
   if (
     isNetworkPathSpelling(requestedPath) &&
-    hasRawWin32DevicePrefix(requestedPath) &&
-    hasDotDotSegment(requestedPath)
+    RAW_DEVICE_PREFIX_RE.test(requestedPath) &&
+    DOT_DOT_SEGMENT_RE.test(requestedPath)
   ) {
-    return {
-      resolvedPath: requestedPath,
-      touchedNetwork: true,
-      untrustedNetwork: true,
-      tooManySymlinks: false,
-    };
+    return untrusted(requestedPath);
   }
 
-  // Match how the read tools resolve the caller-supplied path before opening:
-  // collapse `..` on the initial input (never on symlink targets expanded below).
-  const initialIsNetwork = isNetworkPathSpelling(requestedPath);
-  const initialNormalized = initialIsNetwork
-    ? (() => {
-        const canonical = canonicalizeUncPrefix(requestedPath);
-        return canonical.startsWith('\\')
-          ? path.win32.resolve(canonical)
-          : path.resolve(canonical);
-      })()
-    : isLocalWin32ExtendedDrivePath(requestedPath)
-      ? requestedPath.replace(/^[\\/]{2}[?.][\\/]/, '')
-      : path.resolve(requestedPath);
+  const canonicalInput = requestedPath.replace(UNC_DEVICE_PREFIX_RE, '\\\\');
+  const initialNormalized = LOCAL_EXTENDED_DRIVE_RE.test(requestedPath)
+    ? requestedPath.slice(4)
+    : (canonicalInput.startsWith('\\') ? path.win32 : path).resolve(
+        canonicalInput,
+      );
 
   let touchedNetwork =
-    initialIsNetwork || isNetworkPathSpelling(initialNormalized);
+    isNetworkPathSpelling(requestedPath) ||
+    isNetworkPathSpelling(initialNormalized);
   if (
     touchedNetwork &&
     !isWithinTrustedNetworkDirs(trustedNetworkDirs, initialNormalized)
   ) {
-    return {
-      resolvedPath: initialNormalized,
-      touchedNetwork: true,
-      untrustedNetwork: true,
-      tooManySymlinks: false,
-    };
+    return untrusted(initialNormalized);
   }
 
   let {
@@ -235,15 +171,11 @@ function walkPathSafely(
 
   while (pending.length > 0) {
     const segment = pending.shift()!;
-    if (segment === '.') {
-      continue;
-    }
+    if (segment === '.') continue;
     if (segment === '..') {
       if (stack.length > 0) {
         stack.pop();
-        if (missingDepth > 0) {
-          missingDepth--;
-        }
+        if (missingDepth > 0) missingDepth--;
       }
       continue;
     }
@@ -253,23 +185,11 @@ function walkPathSafely(
 
     if (isNetworkPathSpelling(candidate)) {
       touchedNetwork = true;
-      const inTrusted = isWithinTrustedNetworkDirs(
-        trustedNetworkDirs,
-        candidate,
-      );
-      if (!inTrusted) {
-        // Strict ancestors of a trusted network workspace (e.g. `/net`,
-        // `/net/fileserver`, `/net/fileserver/share`) are traversed without
-        // probing; stepping into any sibling host/share aborts immediately.
-        if (isAncestorOfTrustedNetworkDirs(trustedNetworkDirs, candidate)) {
+      if (!isWithinTrustedNetworkDirs(trustedNetworkDirs, candidate)) {
+        if (trustedNetworkDirs.some((d) => isSubpathCaseAware(candidate, d))) {
           continue;
         }
-        return {
-          resolvedPath: candidate,
-          touchedNetwork: true,
-          untrustedNetwork: true,
-          tooManySymlinks: false,
-        };
+        return untrusted(candidate);
       }
     }
 
@@ -285,10 +205,7 @@ function walkPathSafely(
       missingDepth = 1;
       continue;
     }
-
-    if (!stat.isSymbolicLink()) {
-      continue;
-    }
+    if (!stat.isSymbolicLink()) continue;
 
     if (symlinkHops++ >= 40) {
       return {
@@ -307,63 +224,45 @@ function walkPathSafely(
       continue;
     }
 
-    // Pop the symlink entry itself so relative targets resolve against its parent.
     stack.pop();
-
-    if (isNetworkPathSpelling(target)) {
+    const isNetworkTarget = isNetworkPathSpelling(target);
+    if (isNetworkTarget) {
       touchedNetwork = true;
-      // Fail closed if a symlink target names a network path with `..` (e.g.
-      // `/net/evil/share/../../trusted` or `\\?\UNC\evil\share\..\..\trusted`)
-      // or points outside the trusted network workspace.
       if (
-        hasDotDotSegment(target) ||
+        DOT_DOT_SEGMENT_RE.test(target) ||
         !isWithinTrustedNetworkDirs(trustedNetworkDirs, target)
       ) {
-        return {
-          resolvedPath: target,
-          touchedNetwork: true,
-          untrustedNetwork: true,
-          tooManySymlinks: false,
-        };
+        return untrusted(target);
       }
-      const canonicalTarget = canonicalizeUncPrefix(target);
-      const parsedTarget = splitPathPreservingDotDot(canonicalTarget);
-      root = parsedTarget.root;
-      win32 = parsedTarget.win32;
-      stack.length = 0;
-      pending = [...parsedTarget.segments, ...pending];
-      continue;
     }
 
-    const strippedTarget = isLocalWin32ExtendedDrivePath(target)
-      ? target.replace(/^[\\/]{2}[?.][\\/]/, '')
-      : target;
-    const isAbsTarget = win32
-      ? path.win32.isAbsolute(strippedTarget)
-      : path.posix.isAbsolute(strippedTarget) ||
-        isLocalWin32ExtendedDrivePath(target);
-    if (isAbsTarget) {
-      const parsedTarget = splitPathPreservingDotDot(strippedTarget);
-      root = parsedTarget.root;
-      win32 = parsedTarget.win32;
+    const cleanTarget = stripExtendedDrive(
+      target.replace(UNC_DEVICE_PREFIX_RE, '\\\\'),
+    );
+    if (
+      isNetworkTarget ||
+      LOCAL_EXTENDED_DRIVE_RE.test(target) ||
+      (win32 ? path.win32 : path.posix).isAbsolute(cleanTarget)
+    ) {
+      const parsed = splitPathPreservingDotDot(cleanTarget);
+      root = parsed.root;
+      win32 = parsed.win32;
       stack.length = 0;
-      pending = [...parsedTarget.segments, ...pending];
+      pending.unshift(...parsed.segments);
     } else {
-      const rawTargetSegments = strippedTarget
-        .split(win32 ? /[\\/]+/ : /\/+/)
-        .filter(Boolean);
-      pending = [...rawTargetSegments, ...pending];
+      pending.unshift(
+        ...cleanTarget.split(win32 ? /[\\/]+/ : /\/+/).filter(Boolean),
+      );
     }
   }
 
   const resolvedPath = joinWalkStack(root, stack, win32);
-  const untrustedNetwork =
-    touchedNetwork &&
-    !isWithinTrustedNetworkDirs(trustedNetworkDirs, resolvedPath);
   return {
     resolvedPath,
     touchedNetwork,
-    untrustedNetwork,
+    untrustedNetwork:
+      touchedNetwork &&
+      !isWithinTrustedNetworkDirs(trustedNetworkDirs, resolvedPath),
     tooManySymlinks: false,
   };
 }
@@ -372,61 +271,42 @@ export function isNetworkReadPath(filePath: string): boolean {
   return walkPathSafely(filePath).touchedNetwork;
 }
 
-/**
- * Checks whether a network/automount path stays inside a configured network
- * workspace without probing any untrusted remote share or automount.
- */
 function isPathWithinTrustedNetworkWorkspace(
   config: Config,
   requestedPath: string,
-): { touchedNetwork: boolean; allowed: boolean } {
+): { touchedNetwork: boolean; allowed: boolean; resolvedPath: string } {
   const workspaceContext = config.getWorkspaceContext?.();
-  const hasWorkspaceDirs =
-    typeof workspaceContext?.getDirectories === 'function';
-  if (!hasWorkspaceDirs) {
-    const walk = walkPathSafely(requestedPath);
-    if (!walk.touchedNetwork) {
-      return { touchedNetwork: false, allowed: false };
-    }
-    return {
-      touchedNetwork: true,
-      allowed:
-        !walk.tooManySymlinks &&
-        workspaceContext?.isPathWithinWorkspace(walk.resolvedPath) === true,
-    };
-  }
-  const trustedNetworkDirs = getTrustedNetworkWorkspaceDirs(config);
-  const walk = walkPathSafely(requestedPath, trustedNetworkDirs);
-  if (!walk.touchedNetwork) {
-    return { touchedNetwork: false, allowed: false };
-  }
-  if (walk.untrustedNetwork || walk.tooManySymlinks) {
-    return { touchedNetwork: true, allowed: false };
-  }
+  const hasDirs = typeof workspaceContext?.getDirectories === 'function';
+  const walk = walkPathSafely(
+    requestedPath,
+    hasDirs ? getWorkspaceDirs(config).filter(isNetworkPathSpelling) : [],
+  );
   return {
-    touchedNetwork: true,
-    allowed: workspaceContext.isPathWithinWorkspace(walk.resolvedPath),
+    touchedNetwork: walk.touchedNetwork,
+    resolvedPath: walk.resolvedPath,
+    allowed:
+      walk.touchedNetwork &&
+      !walk.tooManySymlinks &&
+      (!hasDirs || !walk.untrustedNetwork) &&
+      workspaceContext?.isPathWithinWorkspace(walk.resolvedPath) === true,
   };
 }
 
-/**
- * Returns true when `requestedPath` targets a network/UNC share or POSIX `/net`
- * automount outside the user's configured workspace, without probing untrusted
- * remote hosts.
- */
 export function isNetworkReadOutsideWorkspace(
   config: Config,
   requestedPath: string,
+  remoteWorkspaceRoot?: string,
 ): boolean {
+  if (remoteWorkspaceRoot !== undefined) {
+    return (
+      !isPathWithinPosixWorkspace(requestedPath, remoteWorkspaceRoot) &&
+      isNetworkPathSpelling(requestedPath)
+    );
+  }
   const result = isPathWithinTrustedNetworkWorkspace(config, requestedPath);
   return result.touchedNetwork && !result.allowed;
 }
 
-/**
- * Pure POSIX containment check for remote execution environments (such as SSH)
- * whose prepared paths belong to a validated remote Linux workspace rather than
- * the local filesystem. Never probes local files.
- */
 export function isPathWithinPosixWorkspace(
   candidatePath: string,
   remoteRoot: string,
@@ -441,97 +321,27 @@ export function isPathWithinPosixWorkspace(
     return false;
   }
   const normalizedRoot = path.posix.resolve(remoteRoot);
-  const resolvedCandidate = path.posix.resolve(normalizedRoot, candidatePath);
-  const rel = path.posix.relative(normalizedRoot, resolvedCandidate);
-  return (
-    rel === '' ||
-    (!path.posix.isAbsolute(rel) && rel !== '..' && !rel.startsWith('../'))
+  const rel = path.posix.relative(
+    normalizedRoot,
+    path.posix.resolve(normalizedRoot, candidatePath),
   );
+  return rel !== '..' && !rel.startsWith('../') && !path.posix.isAbsolute(rel);
 }
 
-/**
- * Lexical network-path check for a remote POSIX workspace. A path inside the
- * validated remote workspace (for example `/net/storage/project/src/a.ts`) is
- * allowed without forcing local network interaction, and local symlinks are
- * never consulted for remote paths.
- */
-export function isNetworkReadOutsidePosixWorkspace(
-  candidatePath: string,
-  remoteRoot: string,
-): boolean {
-  if (isPathWithinPosixWorkspace(candidatePath, remoteRoot)) {
-    return false;
-  }
-  return isNetworkPathSpelling(candidatePath);
-}
-
-function getWorkspaceAnchors(
-  config: Config,
-): Array<{ resolved: string; canonical: string }> {
-  const resolvedDirs = new Set(
-    getWorkspaceDirs(config).map((dir) => path.resolve(dir)),
+function getWorkspaceAnchors(config: Config) {
+  return [...new Set(getWorkspaceDirs(config).map((d) => path.resolve(d)))].map(
+    (resolved) => ({
+      resolved,
+      canonical: realpathNearestExisting(resolved),
+    }),
   );
-  return [...resolvedDirs].map((resolved) => ({
-    resolved,
-    canonical: realpathNearestExisting(resolved),
-  }));
-}
-
-function getManagedReadRoots(
-  config: Config,
-  options: { includeCrossProjectReadRoots?: boolean } = {},
-): string[] {
-  // SYNC: Keep these base roots (with includeCrossProjectReadRoots: true) and
-  // the auto-memory check below aligned with AcpAgent.buildAcpLocalReadRoots'
-  // mirrored ReadFileTool group. ACP may append fallback-only roots after that
-  // group.
-  //
-  // Roots are canonicalized too: resolving only the candidate would cost an
-  // extra prompt whenever a root sits behind a symlink (macOS /var). Any root
-  // whose lexical path sits inside a workspace directory (such as a workspace-
-  // configured plansDirectory or workspace-relative runtimeOutputDir) is
-  // dropped if canonicalization escapes that workspace anchor, preventing a
-  // workspace symlink from promoting external directories to L3 'allow'.
-  const storage = config.storage;
-  const projectDir = storage?.getProjectDir?.();
-  const candidates = [
-    storage?.getProjectTempDir?.(),
-    // Background subagent transcripts live under <projectDir>/subagents/ and
-    // are advertised to the model as polling targets via read_file.
-    projectDir ? path.join(projectDir, 'subagents') : undefined,
-    ...(storage?.getUserSkillsDirs?.() ?? []),
-    Storage.getUserExtensionsDir(),
-    // User-scope saved workflows are also named in resume instructions.
-    Storage.getUserWorkflowsDir(),
-    // Workflow run artifacts: the resume journal the model is told to read before
-    // diagnosing a result, the terminal snapshots, and the persisted copy of
-    // a script the model wrote itself. Nothing else is written there, and
-    // run-artifact paths are named in workflow results and notifications.
-    storage?.getWorkflowRunsDir?.(),
-    // Cross-project directories (global temp + default ~/.qwen/plans) are only
-    // granted to single-file reads where the caller already names a specific
-    // artifact path — never to directory search or listing tools.
-    ...(options.includeCrossProjectReadRoots
-      ? [Storage.getGlobalTempDir(), config.getPlansDir?.()]
-      : []),
-  ].filter(
-    (root): root is string => typeof root === 'string' && root.length > 0,
-  );
-
-  const workspaceAnchors = getWorkspaceAnchors(config);
-  return candidates.flatMap((root) => {
-    const safe = resolveSafeLocalReadRoot(workspaceAnchors, root);
-    return safe ? [safe.canonical] : [];
-  });
 }
 
 function resolveSafeLocalReadRoot(
   workspaceAnchors: ReadonlyArray<{ resolved: string; canonical: string }>,
   root: string,
-): { original: string; canonical: string } | undefined {
-  if (!root || isNetworkReadPath(root)) {
-    return undefined;
-  }
+): string | undefined {
+  if (!root || isNetworkReadPath(root)) return undefined;
   const resolved = path.resolve(root);
   const canonical = realpathNearestExisting(resolved);
   const escapesWorkspace = workspaceAnchors.some(
@@ -540,23 +350,129 @@ function resolveSafeLocalReadRoot(
         isSubpathCaseAware(anchor.canonical, resolved)) &&
       !isSubpathCaseAware(anchor.canonical, canonical),
   );
-  return escapesWorkspace ? undefined : { original: root, canonical };
+  return escapesWorkspace ? undefined : canonical;
 }
 
-/**
- * Drops network-spelled roots and roots lexically inside a workspace directory
- * whose realpath escapes that workspace anchor, keeping the caller's original
- * root strings otherwise (for `AcpAgent.buildAcpLocalReadRoots` SYNC parity).
- */
+function getManagedReadRoots(
+  config: Config,
+  options: { includeCrossProjectReadRoots?: boolean } = {},
+): string[] {
+  // SYNC: Keep base roots (includeCrossProjectReadRoots: true) and auto-memory
+  // aligned with AcpAgent.buildAcpLocalReadRoots' mirrored ReadFileTool group.
+  const storage = config.storage;
+  const projectDir = storage?.getProjectDir?.();
+  const anchors = getWorkspaceAnchors(config);
+  return [
+    storage?.getProjectTempDir?.(),
+    projectDir ? path.join(projectDir, 'subagents') : undefined,
+    ...(storage?.getUserSkillsDirs?.() ?? []),
+    Storage.getUserExtensionsDir(),
+    Storage.getUserWorkflowsDir(),
+    storage?.getWorkflowRunsDir?.(),
+    // Global temp and default ~/.qwen/plans stay single-file read-only, never search/list.
+    ...(options.includeCrossProjectReadRoots
+      ? [Storage.getGlobalTempDir(), config.getPlansDir?.()]
+      : []),
+  ]
+    .map((root) => (root ? resolveSafeLocalReadRoot(anchors, root) : undefined))
+    .filter((root): root is string => root !== undefined);
+}
+
 export function filterSafeLocalReadRoots(
   config: Config,
   roots: readonly string[],
 ): string[] {
-  const workspaceAnchors = getWorkspaceAnchors(config);
-  return roots.flatMap((root) => {
-    const safe = resolveSafeLocalReadRoot(workspaceAnchors, root);
-    return safe ? [safe.original] : [];
-  });
+  const anchors = getWorkspaceAnchors(config);
+  return roots.filter(
+    (root) => resolveSafeLocalReadRoot(anchors, root) !== undefined,
+  );
+}
+
+function checkWorkspaceContainment(
+  config: Config,
+  candidate: string,
+): { allowed: boolean; localCanonical?: string } {
+  const networkCheck = isPathWithinTrustedNetworkWorkspace(config, candidate);
+  if (networkCheck.touchedNetwork) return { allowed: networkCheck.allowed };
+  const localCanonical = realpathNearestExisting(path.resolve(candidate));
+  return {
+    allowed:
+      config.getWorkspaceContext?.()?.isPathWithinWorkspace?.(localCanonical) ??
+      false,
+    localCanonical,
+  };
+}
+
+function isAllowedManagedReadPath(
+  config: Config,
+  requestedPath: string,
+  options: { includeCrossProjectReadRoots?: boolean } = {},
+): boolean {
+  const ws = checkWorkspaceContainment(config, requestedPath);
+  if (ws.allowed || ws.localCanonical === undefined) return ws.allowed;
+  const targetDir = config.getTargetDir?.() ?? config.getCwd?.() ?? '';
+  return (
+    isSubpaths(getManagedReadRoots(config, options), ws.localCanonical) ||
+    // Auto-memory roots stay lexical on purpose so a repo-tracked `.qwen -> /outside`
+    // symlink in local-memory mode cannot relocate the allowed boundary.
+    (Boolean(targetDir) &&
+      isAnyAutoMemPath(
+        ws.localCanonical,
+        targetDir,
+        config.getProjectMemoryOwner?.(),
+      ))
+  );
+}
+
+/**
+ * Resolves the nearest existing directory inside the workspace or managed
+ * search root authorizing `candidatePath` (preserving the caller's spelling),
+ * so path-less absolute globs execute inside and stay contained to that root.
+ */
+export function resolveAuthorizedGlobSearchDir(
+  config: Config,
+  candidatePath: string,
+): string | undefined {
+  const networkCheck = isPathWithinTrustedNetworkWorkspace(
+    config,
+    candidatePath,
+  );
+  if (networkCheck.touchedNetwork) {
+    return networkCheck.allowed
+      ? getWorkspaceDirs(config).find((dir) =>
+          isSubpathCaseAware(dir, networkCheck.resolvedPath),
+        )
+      : undefined;
+  }
+  const resolved = path.resolve(candidatePath);
+  const canonical = realpathNearestExisting(resolved);
+  const wsAnchor = getWorkspaceAnchors(config).find((anchor) =>
+    isSubpathCaseAware(anchor.canonical, canonical),
+  )?.canonical;
+  const targetDir = config.getTargetDir?.() ?? config.getCwd?.() ?? '';
+  const owner = config.getProjectMemoryOwner?.();
+  const memRoots =
+    targetDir && isAnyAutoMemPath(canonical, targetDir, owner)
+      ? [getAutoMemoryRoot(targetDir, owner), getUserAutoMemoryRoot()]
+      : [];
+  const authRoot =
+    wsAnchor ??
+    getManagedReadRoots(config).find((r) => isSubpath(r, canonical)) ??
+    memRoots.find((r) => isSubpath(r, canonical));
+  if (!authRoot) return undefined;
+
+  let dir = resolved;
+  while (isSubpathCaseAware(authRoot, realpathNearestExisting(dir))) {
+    try {
+      if (fs.statSync(dir).isDirectory()) return dir;
+    } catch {
+      // Missing leaf or file — climb toward authRoot.
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return authRoot;
 }
 
 export function globPatternLeavesSearchRoots(
@@ -567,10 +483,9 @@ export function globPatternLeavesSearchRoots(
 ): boolean {
   const trimmedPath = explicitPath?.trim();
   if (remoteWorkspaceRoot !== undefined) {
-    const root = trimmedPath
-      ? path.posix.resolve(remoteWorkspaceRoot, trimmedPath)
-      : path.posix.resolve(remoteWorkspaceRoot);
-    return globPatternLeavesRoots(pattern, [root]);
+    return globPatternLeavesRoots(pattern, [
+      path.posix.resolve(remoteWorkspaceRoot, trimmedPath || '.'),
+    ]);
   }
   const baseDir = config.getTargetDir?.() ?? config.getCwd?.() ?? '';
   if (trimmedPath) {
@@ -578,75 +493,17 @@ export function globPatternLeavesSearchRoots(
       path.resolve(resolvePath(baseDir, trimmedPath)),
     ]);
   }
-  const workspaceContext = config.getWorkspaceContext?.();
-  const roots = [baseDir, ...(workspaceContext?.getDirectories?.() ?? [])]
+  const roots = [
+    baseDir,
+    ...(config.getWorkspaceContext?.()?.getDirectories?.() ?? []),
+  ]
     .filter((dir): dir is string => Boolean(dir))
     .map((dir) => path.resolve(dir));
-  return globPatternLeavesRoots(pattern, roots, (concretePrefix) => {
-    const networkCheck = isPathWithinTrustedNetworkWorkspace(
-      config,
-      concretePrefix,
-    );
-    if (networkCheck.touchedNetwork) {
-      return networkCheck.allowed;
-    }
-    const canonicalPrefix = realpathNearestExisting(
-      path.resolve(concretePrefix),
-    );
-    return workspaceContext?.isPathWithinWorkspace?.(canonicalPrefix) ?? false;
-  });
-}
-
-function isAllowedManagedReadPath(
-  config: Config,
-  requestedPath: string,
-  options: { includeCrossProjectReadRoots?: boolean } = {},
-): boolean {
-  // Reject untrusted network/UNC targets before resolving symlinks so Windows
-  // never probes a remote share over SMB during L3 checks. A checkout on a
-  // share or automount is still allowed through workspace containment alone.
-  const networkCheck = isPathWithinTrustedNetworkWorkspace(
-    config,
-    requestedPath,
-  );
-  if (networkCheck.touchedNetwork) {
-    return networkCheck.allowed;
-  }
-  // Every allowed root below is agent-writable, so a lexical check classifies
-  // a planted `link -> ~/.aws/credentials` by where it sits and grants 'allow'
-  // with no prompt. Keep the leading path.resolve: it collapses `..` before any
-  // link is followed, matching how the read tools resolve before opening, so
-  // the decision and the open agree on which bytes are meant.
-  const filePath = realpathNearestExisting(path.resolve(requestedPath));
-  if (config.getWorkspaceContext().isPathWithinWorkspace(filePath)) {
-    return true;
-  }
-  const allowedRoots = getManagedReadRoots(config, options);
-  return (
-    isSubpaths(allowedRoots, filePath) ||
-    // isAnyAutoMemPath narrows to the managed auto-memory roots
-    // (per-project + user-level under ~/.qwen/memories/) — never the
-    // broad getMemoryBaseDir() — to avoid exposing sensitive ~/.qwen
-    // files such as settings.json or OAuth credentials.
-    //
-    // Asymmetric with allowedRoots on purpose: the candidate is canonicalized
-    // but the memory roots stay lexical. In local-memory mode that root sits
-    // under a repo-tracked `.qwen/`, so canonicalizing it would let a checked-in
-    // `.qwen -> /outside` relocate the allowed root — see
-    // getAutoMemoryTrustedAnchor. Candidate-only is fail-closed and still
-    // refuses a link planted inside the root.
-    isAnyAutoMemPath(
-      filePath,
-      config.getTargetDir(),
-      config.getProjectMemoryOwner?.(),
-    )
+  return globPatternLeavesRoots(pattern, roots, (prefix) =>
+    isAllowedManagedReadPath(config, prefix),
   );
 }
 
-// Searching or listing a directory grants access to more than a single file,
-// so keep cross-project global temp and plans directories out of default search
-// grants while allowing Qwen's managed read roots (skills, extensions, project
-// temp outputs, workflows, subagents, workflow runs, and auto-memory).
 export function getSearchDefaultPermission(
   config: Config,
   requestedPath: string,

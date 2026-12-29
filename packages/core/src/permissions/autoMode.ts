@@ -359,12 +359,20 @@ export function shouldForceAutoModeReviewForAllow(
 
 // LSP is allowed by default and can name a second file in a hierarchy item.
 // Evaluate both targets without treating LSP as a Read rule alias.
-function externalLspPaths(config: Config, params: Record<string, unknown>) {
-  return resolveLspReadPaths(
-    params,
-    config.getProjectRoot?.() ?? config.getTargetDir?.() ?? config.getCwd(),
-  ).filter(
-    (target) => getFileReadDefaultPermission(config, target) !== 'allow',
+function externalLspPaths(
+  config: Config,
+  params: Record<string, unknown>,
+  remoteWorkspaceRoot?: string,
+) {
+  const root =
+    remoteWorkspaceRoot ??
+    config.getProjectRoot?.() ??
+    config.getTargetDir?.() ??
+    config.getCwd();
+  return resolveLspReadPaths(params, root).filter((target) =>
+    remoteWorkspaceRoot !== undefined
+      ? !isPathWithinPosixWorkspace(target, remoteWorkspaceRoot)
+      : getFileReadDefaultPermission(config, target) !== 'allow',
   );
 }
 
@@ -380,7 +388,10 @@ export async function shouldRequireAutoModeReviewForAllow(
   }
 
   if (toolName === ToolNames.LSP && !pmExplicitAllow && !isMcpToolCall(ctx)) {
-    return externalLspPaths(config, ctx.toolParams ?? {}).length > 0;
+    return (
+      externalLspPaths(config, ctx.toolParams ?? {}, ctx.remoteWorkspaceRoot)
+        .length > 0
+    );
   }
 
   if (!SHELL_LIKE_TOOL_NAMES.has(toolName)) {
@@ -782,13 +793,7 @@ function externalReadPaths({
 }: EvaluateAutoModeInput): string[] {
   if (isMcpToolCall(ctx)) return [];
   if (ctx.toolName === ToolNames.LSP) {
-    if (ctx.remoteWorkspaceRoot !== undefined) {
-      return resolveLspReadPaths(toolParams, ctx.remoteWorkspaceRoot).filter(
-        (target) =>
-          !isPathWithinPosixWorkspace(target, ctx.remoteWorkspaceRoot!),
-      );
-    }
-    return externalLspPaths(config, toolParams);
+    return externalLspPaths(config, toolParams, ctx.remoteWorkspaceRoot);
   }
   if (
     ctx.filePath &&
@@ -891,33 +896,28 @@ export async function evaluateAutoMode(
       input.ctx.toolName === ToolNames.GLOB &&
       typeof globPattern === 'string'
     ) {
+      const remoteRoot = input.ctx.remoteWorkspaceRoot;
+      const pathMod = remoteRoot !== undefined ? path.posix : path;
       const effectiveTargetDir =
-        input.ctx.remoteWorkspaceRoot ??
-        input.config.getTargetDir?.() ??
-        input.config.getCwd();
+        remoteRoot ?? input.config.getTargetDir?.() ?? input.config.getCwd();
       const rawPath =
         typeof input.toolParams['path'] === 'string'
           ? input.toolParams['path'].trim()
           : '';
-      const explicitGlobPath =
-        rawPath !== ''
-          ? (input.ctx.filePath ?? rawPath)
-          : input.ctx.filePath &&
-              (!effectiveTargetDir ||
-                (input.ctx.remoteWorkspaceRoot !== undefined
-                  ? path.posix.resolve(input.ctx.filePath) !==
-                    path.posix.resolve(effectiveTargetDir)
-                  : path.resolve(input.ctx.filePath) !==
-                    path.resolve(effectiveTargetDir)))
-            ? input.ctx.filePath
-            : undefined;
+      const explicitGlobPath = rawPath
+        ? (input.ctx.filePath ?? rawPath)
+        : input.ctx.filePath &&
+            (!effectiveTargetDir ||
+              pathMod.resolve(input.ctx.filePath) !==
+                pathMod.resolve(effectiveTargetDir))
+          ? input.ctx.filePath
+          : undefined;
       if (
-        (!effectiveTargetDir && !explicitGlobPath) ||
         globPatternLeavesSearchRoots(
           input.config,
           globPattern,
           explicitGlobPath,
-          input.ctx.remoteWorkspaceRoot,
+          remoteRoot,
         )
       ) {
         return { via: 'fallback', reason: 'external_read' };
