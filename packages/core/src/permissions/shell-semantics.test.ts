@@ -6,7 +6,9 @@
 
 import { describe, it, expect } from 'vitest';
 import os from 'node:os';
+import { normalizeMonitorCommand } from '../utils/shell-utils.js';
 import {
+  extractMonitorShellOperations,
   extractShellOperations,
   extractShellOperationsAcrossCommand,
 } from './shell-semantics.js';
@@ -801,6 +803,52 @@ describe('extractShellOperations', () => {
 });
 
 // Shared compound shell analysis for permission rules and AUTO review.
+describe('extractMonitorShellOperations', () => {
+  it.each([
+    "bash -c 'cd draft && cat chapter.txt' > session.log",
+    "bash -c 'cd draft && cat chapter.txt'>session.log",
+    `bash -c "sh -c 'cd draft && cat chapter.txt'> session.log"`,
+  ])('keeps launcher redirects outside the script in %s', (launcher) => {
+    const command = normalizeMonitorCommand(
+      launcher + ' && cd archive && cat index.txt',
+      'bash',
+    );
+
+    expect(extractMonitorShellOperations(command, '/repo')).toEqual([
+      { virtualTool: 'write_file', filePath: '/repo/session.log' },
+      { virtualTool: 'read_file', filePath: '/repo/draft/chapter.txt' },
+      { virtualTool: 'read_file', filePath: '/repo/archive/index.txt' },
+    ]);
+  });
+
+  it.each([
+    ['&&', ['/repo/draft/chapter.txt']],
+    ['||', ['/repo/chapter.txt']],
+    [';', ['/repo/draft/chapter.txt', '/repo/chapter.txt']],
+  ])('follows the directories reachable across %s', (separator, files) => {
+    const command = normalizeMonitorCommand(
+      `bash -c 'cd draft ${separator} cat chapter.txt'`,
+      'bash',
+    );
+
+    expect(extractMonitorShellOperations(command, '/repo')).toEqual(
+      files.map((filePath) => ({ virtualTool: 'read_file', filePath })),
+    );
+  });
+
+  it('keeps additional PowerShell command operands in the script scope', () => {
+    const command = normalizeMonitorCommand(
+      "pwsh -Command 'cat' notes.txt && cd archive && cat index.txt",
+      'bash',
+    );
+
+    expect(extractMonitorShellOperations(command, '/repo')).toEqual([
+      { virtualTool: 'read_file', filePath: '/repo/notes.txt' },
+      { virtualTool: 'read_file', filePath: '/repo/archive/index.txt' },
+    ]);
+  });
+});
+
 describe('extractShellOperationsAcrossCommand', () => {
   it.each<Row>([
     [

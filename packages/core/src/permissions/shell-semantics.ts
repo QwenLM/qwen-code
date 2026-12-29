@@ -36,7 +36,8 @@ import os from 'node:os';
 import {
   decodeAnsiCBytes,
   decodeAnsiCEscape,
-  stripShellWrapper,
+  splitShellWrapperForFileRules,
+  type NormalizedMonitorCommand,
 } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
@@ -2421,6 +2422,7 @@ function extractOperationsFromTokens(
   cwd: string,
   depth: number,
   cwdUnknown: boolean,
+  trackDirectoryBranches: boolean,
 ): { ops: ShellOperation[]; unwrapped: boolean; opsCwdUnknown: boolean } {
   let idx = 0;
   while (idx < rawTokens.length && isEnvAssignmentToken(rawTokens[idx]!)) {
@@ -2494,6 +2496,7 @@ function extractOperationsFromTokens(
               nextCwd,
               depth + 1,
               nextCwdUnknown,
+              trackDirectoryBranches,
             );
           }
         }
@@ -2553,6 +2556,7 @@ function extractOperationsFromTokens(
         nextCwd,
         depth,
         nextCwdUnknown,
+        trackDirectoryBranches,
       );
     }
     return { ops: [], unwrapped: false, opsCwdUnknown: nextCwdUnknown };
@@ -2563,7 +2567,13 @@ function extractOperationsFromTokens(
   if (interpreterScript !== null) {
     if (depth < MAX_SHELL_UNWRAP_DEPTH) {
       return {
-        ops: walkCompoundCommand(interpreterScript, cwd, depth + 1, cwdUnknown),
+        ops: walkCompoundCommand(
+          interpreterScript,
+          cwd,
+          depth + 1,
+          cwdUnknown,
+          trackDirectoryBranches,
+        ),
         unwrapped: true,
         opsCwdUnknown: cwdUnknown,
       };
@@ -2599,6 +2609,7 @@ function extractShellOperationsWithDepth(
   cwd: string,
   depth: number,
   cwdUnknown: boolean,
+  trackDirectoryBranches = false,
 ): ShellOperation[] {
   if (!simpleCommand.trim()) return [];
 
@@ -2620,6 +2631,7 @@ function extractShellOperationsWithDepth(
     cwd,
     depth,
     cwdUnknown,
+    trackDirectoryBranches,
   );
   const redirectOps = toRedirectOperations({
     readFiles: redirectReads,
@@ -2701,7 +2713,7 @@ const MAX_SHELL_UNWRAP_DEPTH = 4;
  * `<cwd>/.qwen/settings.json`.
  */
 type CdResolution =
-  | { kind: 'not-cd' }
+  | { kind: 'not-cd'; redirects: RedirectResult }
   | { kind: 'dynamic'; redirects: RedirectResult }
   | {
       kind: 'static';
@@ -2728,7 +2740,9 @@ function resolveCdTargetCwd(
   const redirects = extractRedirects(words, cwd, fdRedirects, fdCloses, bares);
 
   if (words[0] === 'popd') return { kind: 'dynamic', redirects };
-  if (words[0] !== 'cd' && words[0] !== 'pushd') return { kind: 'not-cd' };
+  if (words[0] !== 'cd' && words[0] !== 'pushd') {
+    return { kind: 'not-cd', redirects };
+  }
 
   if (words[0] === 'pushd') {
     if (words.length === 1) return { kind: 'dynamic', redirects };
@@ -2834,6 +2848,18 @@ export function extractShellOperationsAcrossCommand(
   cwd: string,
 ): ShellOperation[] {
   return walkCompoundCommand(command, cwd, 0, false);
+}
+
+/** File rules use the launcher text. The flat rule spelling loses child cwd. */
+export function extractMonitorShellOperations(
+  { spawnCommand, alternateScript }: NormalizedMonitorCommand,
+  cwd: string,
+): ShellOperation[] {
+  const ops = walkCompoundCommand(spawnCommand, cwd, 0, false, true);
+  if (alternateScript) {
+    ops.push(...walkCompoundCommand(alternateScript, cwd, 0, false, true));
+  }
+  return ops;
 }
 
 function extractFindExecOps(args: string[], cwd: string): ShellOperation[] {
@@ -2950,65 +2976,105 @@ function getHeredocDelimiters(line: string): string[] {
   return delimiters;
 }
 
+interface ShellDirectory {
+  cwd: string;
+  cwdUnknown: boolean;
+}
+
+function distinctDirectories(directories: ShellDirectory[]): ShellDirectory[] {
+  if (directories.length < 2) return directories;
+  const distinct = new Map<string, ShellDirectory>();
+  for (const directory of directories) {
+    distinct.set(`${directory.cwdUnknown}:${directory.cwd}`, directory);
+  }
+  // Long chains of fallible directory changes can have exponentially many
+  // outcomes. Relative paths then need the existing unknown-cwd treatment.
+  return distinct.size <= 8
+    ? [...distinct.values()]
+    : [{ cwd: directories[0]!.cwd, cwdUnknown: true }];
+}
+
+const PIPE_OPERATORS = new Set(['|', '|&']);
+
 function walkCompoundCommand(
   command: string,
   cwd: string,
   depth: number,
   initialCwdUnknown: boolean,
+  trackDirectoryBranches = false,
 ): ShellOperation[] {
   const subCommands = splitCompoundCommandSegments(stripHeredocBodies(command));
 
   const ops: ShellOperation[] = [];
-  let effectiveCwd = cwd;
-  let cwdUnknown = initialCwdUnknown;
+  let succeeded: ShellDirectory[] = [{ cwd, cwdUnknown: initialCwdUnknown }];
+  let failed: ShellDirectory[] = [];
+  let previous = '';
 
   for (const { command: sub, terminator } of subCommands) {
-    // `cd x & …` runs the `cd` in a background subshell, so it does not move
-    // the cwd the following segments run in. Treating it as a foreground `cd`
-    // would attribute their relative writes to the wrong directory — for
-    // `cd /tmp & echo {} > settings.json` the write lands in the *original*
-    // cwd, which is exactly where a protected settings file would be.
-    const backgrounded = terminator === '&';
+    const afterSuccess = trackDirectoryBranches && previous === '&&';
+    const afterFailure = trackDirectoryBranches && previous === '||';
+    const running = afterSuccess
+      ? succeeded
+      : afterFailure
+        ? failed
+        : distinctDirectories([...succeeded, ...failed]);
+    const nextSuccess = afterFailure ? [...succeeded] : [];
+    const nextFailure = afterSuccess ? [...failed] : [];
+    // Background jobs and pipeline stages cannot change the launcher's cwd.
+    const isolated =
+      terminator === '&' ||
+      (trackDirectoryBranches &&
+        (PIPE_OPERATORS.has(previous) || PIPE_OPERATORS.has(terminator)));
+    const { launcher, script } =
+      depth < MAX_SHELL_UNWRAP_DEPTH
+        ? splitShellWrapperForFileRules(sub)
+        : { launcher: sub };
 
-    const cdTarget = resolveCdTargetCwd(sub, effectiveCwd, cwdUnknown);
-    if (cdTarget.kind !== 'not-cd') {
-      const redirectOps = toRedirectOperations(cdTarget.redirects);
-      ops.push(
-        ...(cwdUnknown
-          ? markCwdUnknownOps(redirectOps, sub, effectiveCwd)
-          : redirectOps),
-      );
-      if (!backgrounded) {
-        if (cdTarget.kind === 'static') {
-          effectiveCwd = cdTarget.cwd;
-          cwdUnknown = cdTarget.cwdUnknown;
-        } else {
-          cwdUnknown = true;
-        }
-      }
-      continue;
-    }
-
-    // Unwrap per segment, after the outer split, so wrapper suffixes like
-    // `bash -lc 'safe' && echo > file` are not discarded.
-    if (depth < MAX_SHELL_UNWRAP_DEPTH) {
-      const subUnwrapped = stripShellWrapper(sub);
-      if (subUnwrapped !== sub) {
+    for (const directory of running) {
+      const { cwd: effectiveCwd, cwdUnknown } = directory;
+      const cdTarget = resolveCdTargetCwd(launcher, effectiveCwd, cwdUnknown);
+      if (trackDirectoryBranches) nextFailure.push(directory);
+      if (cdTarget.kind !== 'not-cd' || script !== undefined) {
+        // Redirects are opened before a directory change or child launch.
+        const redirectOps = toRedirectOperations(cdTarget.redirects);
         ops.push(
-          ...walkCompoundCommand(
-            subUnwrapped,
-            effectiveCwd,
-            depth + 1,
-            cwdUnknown,
-          ),
+          ...(cwdUnknown
+            ? markCwdUnknownOps(redirectOps, launcher, effectiveCwd)
+            : redirectOps),
+        );
+      }
+      if (cdTarget.kind !== 'not-cd') {
+        nextSuccess.push(
+          isolated
+            ? directory
+            : cdTarget.kind === 'static'
+              ? { cwd: cdTarget.cwd, cwdUnknown: cdTarget.cwdUnknown }
+              : { cwd: effectiveCwd, cwdUnknown: true },
         );
         continue;
       }
+      nextSuccess.push(directory);
+      ops.push(
+        ...(script !== undefined
+          ? walkCompoundCommand(
+              script,
+              effectiveCwd,
+              depth + 1,
+              cwdUnknown,
+              trackDirectoryBranches,
+            )
+          : extractShellOperationsWithDepth(
+              launcher,
+              effectiveCwd,
+              depth,
+              cwdUnknown,
+              trackDirectoryBranches,
+            )),
+      );
     }
-
-    ops.push(
-      ...extractShellOperationsWithDepth(sub, effectiveCwd, depth, cwdUnknown),
-    );
+    succeeded = distinctDirectories(nextSuccess);
+    failed = distinctDirectories(nextFailure);
+    previous = terminator;
   }
 
   return ops;

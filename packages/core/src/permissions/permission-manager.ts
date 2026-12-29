@@ -24,7 +24,10 @@ import {
 } from './rule-parser.js';
 import type { McpToolIdentity, PathMatchContext } from './rule-parser.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
-import { extractShellOperationsAcrossCommand } from './shell-semantics.js';
+import {
+  extractMonitorShellOperations,
+  extractShellOperationsAcrossCommand,
+} from './shell-semantics.js';
 import type { ShellOperation } from './shell-semantics.js';
 import { isUnpromptedShellRead } from './shell-read-scope.js';
 import {
@@ -41,7 +44,6 @@ import {
   getShellConfiguration,
   normalizeMonitorCommand,
   type MonitorScript,
-  type NormalizedMonitorCommand,
 } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
@@ -112,6 +114,7 @@ const MAX_HEREDOC_PARTITION_CACHE_ENTRIES = 2;
 const MAX_BODY_SPLIT_DEPTH = 16;
 
 interface RuleCheckContext extends PermissionCheckContext {
+  monitor?: MonitorDefaultContext;
   monitorScript?: MonitorScript;
 }
 
@@ -470,22 +473,11 @@ export class PermissionManager {
    * @returns A PermissionDecision indicating how to handle this tool call.
    */
   async evaluate(
-    ctx: PermissionCheckContext,
+    context: PermissionCheckContext,
     shellReadCheck?: ShellReadCheck | null,
   ): Promise<PermissionDecision> {
-    let monitor: MonitorDefaultContext | undefined;
-    if (ctx.toolName === 'monitor' && ctx.command !== undefined) {
-      const launcher =
-        ctx.shellType === undefined
-          ? getShellConfiguration().shell
-          : ctx.shellType;
-      monitor = {
-        command: normalizeMonitorCommand(ctx.command, launcher),
-        launcher,
-      };
-    }
-    ctx = this.normalizePermissionContext(ctx, monitor?.command);
-    const { command, toolName } = ctx;
+    const ctx = this.normalizePermissionContext(context);
+    const { command, toolName, monitor } = ctx;
     const resolveDefault: ResolveShellDefault = async (part, covered) =>
       (await this.resolveDefaultPermission(
         part,
@@ -531,10 +523,12 @@ export class PermissionManager {
     // need to consult Bash rules below.
     let virtualDecision: PermissionDecision = 'default';
     if (isShellTool && this.hasVirtualOpRules()) {
-      const ops =
-        partition && heredocEntry
-          ? this.getOuterVirtualOps(heredocEntry, cwdForOps)
-          : extractShellOperationsAcrossCommand(command, cwdForOps);
+      const ops = this.getContextVirtualOps(
+        ctx,
+        command,
+        cwdForOps,
+        heredocEntry,
+      );
       virtualDecision = this.evaluateShellVirtualOps(ops, pathCtx);
       // deny short-circuits — most restrictive verdict possible.
       if (virtualDecision === 'deny') return 'deny';
@@ -721,14 +715,10 @@ export class PermissionManager {
       this.hasVirtualOpRules()
     ) {
       const cwd = pathCtx?.cwd ?? process.cwd();
-      // Use the compound-aware extractor here too so a single
-      // `evaluateSingle` call on a segment like
-      // `bash -lc 'echo > .qwen/settings.json'` still surfaces the inner
-      // write to virtual-op rules. The cross-command cd-tracking pass at
-      // the top of `evaluate()` handles `cd && wrapper` patterns —
-      // per-segment unwrapping handles wrappers in isolation.
+      // Monitor file rules use the original execution scopes. Split command
+      // contexts only match command patterns.
       const virtualDecision = this.evaluateShellVirtualOps(
-        extractShellOperationsAcrossCommand(command, cwd),
+        this.getContextVirtualOps(ctx, command, cwd),
         pathCtx,
       );
       if (
@@ -1242,25 +1232,42 @@ export class PermissionManager {
     return 'ask';
   }
 
-  private normalizePermissionContext(
+  private getContextVirtualOps(
     ctx: RuleCheckContext,
-    normalized?: NormalizedMonitorCommand,
-  ): RuleCheckContext {
+    command: string,
+    cwd: string,
+    heredoc?: HeredocPartitionCacheEntry,
+  ): ShellOperation[] {
+    if (heredoc?.partition) return this.getOuterVirtualOps(heredoc, cwd);
+    const normalized = ctx.monitor?.command;
+    if (normalized) {
+      return command === normalized.safetyCommand
+        ? extractMonitorShellOperations(normalized, cwd)
+        : [];
+    }
+    return extractShellOperationsAcrossCommand(command, cwd);
+  }
+
+  private normalizePermissionContext(ctx: RuleCheckContext): RuleCheckContext {
     if (
       ctx.toolName !== 'monitor' ||
       ctx.command === undefined ||
-      ctx.monitorScript
+      ctx.monitor
     ) {
       return ctx;
     }
 
-    // Keep the invocation cwd so relative path rules use the Monitor directory.
-    const { safetyCommand, script } =
-      normalized ?? normalizeMonitorCommand(ctx.command, ctx.shellType);
+    const launcher =
+      ctx.shellType === undefined
+        ? getShellConfiguration().shell
+        : ctx.shellType;
+    const command = normalizeMonitorCommand(ctx.command, launcher);
     return {
       ...ctx,
-      command: safetyCommand,
-      monitorScript: script?.shell !== 'bash' ? script : undefined,
+      monitor: { command, launcher },
+      command: command.safetyCommand,
+      monitorScript:
+        command.script?.shell !== 'bash' ? command.script : undefined,
     };
   }
 
@@ -1541,8 +1548,8 @@ export class PermissionManager {
    *
    * Useful for providing user-visible feedback about which rule caused a denial.
    */
-  findMatchingDenyRule(ctx: PermissionCheckContext): string | undefined {
-    ctx = this.normalizePermissionContext(ctx);
+  findMatchingDenyRule(context: PermissionCheckContext): string | undefined {
+    const ctx = this.normalizePermissionContext(context);
     const { toolName, command, cwd } = ctx;
 
     const pathCtx: PathMatchContext | undefined =
@@ -1574,10 +1581,12 @@ export class PermissionManager {
     // though the deny rule's toolName (e.g. `read_file`) never matches the
     // shell tool name. Without this pass the citation silently drops.
     if (isShellTool && this.hasVirtualOpRules('deny')) {
-      const ops =
-        partition && heredocEntry
-          ? this.getOuterVirtualOps(heredocEntry, cwdForOps)
-          : extractShellOperationsAcrossCommand(command, cwdForOps);
+      const ops = this.getContextVirtualOps(
+        ctx,
+        command,
+        cwdForOps,
+        heredocEntry,
+      );
       for (const op of ops) {
         const opMatchArgs = [
           op.virtualTool,
@@ -1756,8 +1765,8 @@ export class PermissionManager {
    * @param ctx - Permission check context.
    * @returns true if at least one rule matches.
    */
-  hasRelevantRules(ctx: PermissionCheckContext): boolean {
-    ctx = this.normalizePermissionContext(ctx);
+  hasRelevantRules(context: PermissionCheckContext): boolean {
+    const ctx = this.normalizePermissionContext(context);
     const { toolName, mcpIdentity, command, cwd } = ctx;
 
     const pathCtx: PathMatchContext | undefined =
@@ -1807,7 +1816,7 @@ export class PermissionManager {
     // rules like `Write(.qwen/settings.json)` are recognised as relevant
     // for `cd .qwen && bash -lc 'echo > settings.json'`.
     if (isShellTool && this.hasVirtualOpRules()) {
-      const ops = extractShellOperationsAcrossCommand(command, cwdForOps);
+      const ops = this.getContextVirtualOps(ctx, command, cwdForOps);
       if (
         ops.some((op) => {
           if (
@@ -1863,8 +1872,8 @@ export class PermissionManager {
    * create new allow rules, so callers must only hide "Always allow" when a
    * real ask rule matched.
    */
-  hasMatchingAskRule(ctx: PermissionCheckContext): boolean {
-    ctx = this.normalizePermissionContext(ctx);
+  hasMatchingAskRule(context: PermissionCheckContext): boolean {
+    const ctx = this.normalizePermissionContext(context);
     const { toolName, command, cwd } = ctx;
 
     const pathCtx: PathMatchContext | undefined =
@@ -1894,10 +1903,12 @@ export class PermissionManager {
     // See `hasRelevantRules` for the rationale; same cd-tracking and
     // wrapper-unwrapping requirement applies to ask rules.
     if (isShellTool && this.hasVirtualOpRules('ask')) {
-      const ops =
-        partition && heredocEntry
-          ? this.getOuterVirtualOps(heredocEntry, cwdForOps)
-          : extractShellOperationsAcrossCommand(command, cwdForOps);
+      const ops = this.getContextVirtualOps(
+        ctx,
+        command,
+        cwdForOps,
+        heredocEntry,
+      );
       if (
         ops.some((op) => {
           if (
@@ -2012,8 +2023,10 @@ export class PermissionManager {
    * rule (`hasMatchingToolWideAllowRule`), matching `evaluate()`'s prefix-allow
    * floor so partial outer-segment allow rules do not skip AUTO review.
    */
-  async hasMatchingAllowRule(ctx: PermissionCheckContext): Promise<boolean> {
-    ctx = this.normalizePermissionContext(ctx);
+  async hasMatchingAllowRule(
+    context: PermissionCheckContext,
+  ): Promise<boolean> {
+    const ctx = this.normalizePermissionContext(context);
     const { toolName, command, cwd } = ctx;
     const isShellTool = SHELL_TOOL_NAMES.has(toolName) && command !== undefined;
 
@@ -2036,6 +2049,15 @@ export class PermissionManager {
       );
       if (heredocEntry.partition) {
         return this.hasMatchingToolWideAllowRule(toolName, ctx.mcpIdentity);
+      }
+
+      if (ctx.monitor && this.hasVirtualOpRules('restrictive')) {
+        const virtualDecision = this.evaluateShellVirtualOps(
+          this.getContextVirtualOps(ctx, command, cwdForOps),
+          pathCtx,
+        );
+        if (virtualDecision === 'ask' || virtualDecision === 'deny')
+          return false;
       }
 
       const subContexts = splitRuleContexts(ctx, command);

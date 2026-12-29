@@ -1028,6 +1028,29 @@ export function unwrapPlainShell(command: string): string {
 
 export function stripShellWrapper(command: string): string {
   const trimmed = trimBashEdgeSeparators(command);
+  return readInlineShellScript(trimmed, false)?.script || trimmed;
+}
+
+export function splitShellWrapperForFileRules(command: string): {
+  launcher: string;
+  script?: string;
+} {
+  const trimmed = trimBashEdgeSeparators(command);
+  const wrapper = readInlineShellScript(trimmed, true);
+  if (!wrapper) return { launcher: command };
+  const { script, shell, suffix } = wrapper;
+  const launcher =
+    /^[<>&]/.test(suffix) && trimmed.endsWith(suffix)
+      ? trimmed.slice(0, trimmed.length - suffix.length) + ' ' + suffix
+      : command;
+  // Native interpreters can consume more than one argument as their script.
+  return shell === 'bash' && script ? { launcher, script } : { launcher };
+}
+
+function readInlineShellScript(
+  trimmed: string,
+  bashWordBoundaries: boolean,
+): { script: string; shell: ShellType; suffix: string } | undefined {
   let rest = trimmed;
 
   // Skip leading env assignments (e.g. `FOO=bar bash -c '...'`)
@@ -1042,7 +1065,7 @@ export function stripShellWrapper(command: string): string {
   const wrapperToken = takeLeadingToken(rest);
   const wrapperShell = wrapperToken && getShellWrapperType(wrapperToken.token);
   if (!wrapperToken || !wrapperShell) {
-    return trimmed;
+    return undefined;
   }
   rest = wrapperToken.rest;
 
@@ -1050,7 +1073,7 @@ export function stripShellWrapper(command: string): string {
   // hit the -c / /c command marker.
   while (true) {
     const token = takeLeadingToken(rest);
-    if (!token) return trimmed;
+    if (!token) return undefined;
 
     if (isMonitorCommandMarker(wrapperShell, token.token)) {
       // `sh -c -- '…'` puts an option terminator before the command string;
@@ -1064,30 +1087,37 @@ export function stripShellWrapper(command: string): string {
           markerRest = afterTerminator;
         }
       }
-      const commandToken = takeLeadingToken(markerRest);
-      if (!commandToken) return trimmed;
+      const commandToken = takeWrapperPayloadToken(
+        markerRest,
+        bashWordBoundaries,
+      );
+      if (!commandToken) return undefined;
       const { value, quote } = stripSymmetricQuotes(commandToken.token);
       // The resolved word, not its spelling: an ANSI-C or locale payload
       // (`$'cat > /etc/motd'`, `$"…"`) is the script bash runs, so the
       // operators and paths inside it stay visible to the callers.
       const innerCommand =
         wrapperShell !== 'bash' ? value : resolveShellWord(commandToken.token);
-      if (!quote && wrapperShell !== 'bash') {
-        return markerRest.trimStart() || trimmed;
-      }
-      return innerCommand || trimmed;
+      return {
+        script:
+          !quote && wrapperShell !== 'bash'
+            ? markerRest.trimStart()
+            : innerCommand,
+        shell: wrapperShell,
+        suffix: commandToken.rest,
+      };
     }
 
     // Non-wrapper-option token — not a wrapper.
     const normalized = getNormalizedShellToken(token.token);
     if (!isShellWrapperFlagToken(normalized)) {
-      return trimmed;
+      return undefined;
     }
 
     rest = token.rest;
     if (shellWrapperFlagConsumesOperand(token.token)) {
       const operandToken = takeLeadingToken(rest);
-      if (!operandToken) return trimmed;
+      if (!operandToken) return undefined;
       rest = operandToken.rest;
     }
   }
@@ -1811,6 +1841,8 @@ export interface MonitorScript {
 export interface NormalizedMonitorCommand {
   /** The script's range in safetyCommand, before the launcher's arguments. */
   script?: MonitorScript;
+  /** Another script the launcher could run when the payload is unresolved. */
+  alternateScript?: string;
   analysisCommand: string;
   safetyCommand: string;
   spawnCommand: string;
@@ -1929,6 +1961,21 @@ function takeLeadingToken(
     token: trimmed.slice(0, idx),
     rest: trimmed.slice(idx),
   };
+}
+
+function takeWrapperPayloadToken(
+  input: string,
+  bashWordBoundaries: boolean,
+): ReturnType<typeof takeLeadingToken> {
+  // A literal word can end at a control operator or redirect without a space.
+  const literal = bashWordBoundaries
+    ? /^[ \t]*('[^']*'|\$'(?:\\[\s\S]|[^'\\])*'|"(?:\\[^\r]|[^"\\$`\r])*"|[\w./+-]+)(?=[;&|]|[<>](?!\())/.exec(
+        input,
+      )
+    : null;
+  return literal
+    ? { token: literal[1]!, rest: input.slice(literal[0].length) }
+    : takeLeadingToken(input);
 }
 
 function stripSymmetricQuotes(command: string): {
@@ -2064,20 +2111,10 @@ function parseMonitorShellWrapper(
         payloadInTerminator = braceAlternatives(terminatorToken) !== null;
         markerRest = afterTerminator;
       }
-      // A control operator can follow a literal script with no intervening
-      // whitespace. Only use Bash word boundaries for a known Bash launcher.
-      const adjacentScript =
-        launcher === 'bash'
-          ? /^[ \t]*('[^']*'|"(?:\\[^\r]|[^"\\$`\r])*")(?=[;&|])/.exec(
-              markerRest,
-            )
-          : null;
-      const commandToken = adjacentScript
-        ? {
-            token: adjacentScript[1]!,
-            rest: markerRest.slice(adjacentScript[0].length),
-          }
-        : takeLeadingToken(markerRest);
+      const commandToken = takeWrapperPayloadToken(
+        markerRest,
+        launcher === 'bash',
+      );
       if (!commandToken) {
         return {
           innerCommand: trimmed,
@@ -2226,6 +2263,9 @@ export function normalizeMonitorCommand(
 
   return {
     script,
+    ...(payloadUnresolved && alternatePayload
+      ? { alternateScript: alternatePayload }
+      : {}),
     analysisCommand,
     safetyCommand,
     spawnCommand,

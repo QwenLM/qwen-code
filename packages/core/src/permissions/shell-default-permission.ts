@@ -108,6 +108,7 @@ const OWN_VARIABLE = /^(?:\w{1,2}|\w*[a-z]\w*)$/;
 const LAUNCH_SEPARATORS = new Set(['&&', '||', ';', '|', '|&']);
 const LAUNCH_PARENTS = new Set(['program', 'list', 'pipeline']);
 const SEQUENTIAL_END = new Set(['&&', '||', ';', '\n']);
+const DIRECTORY_VARIABLES = new Set(['CDPATH', 'HOME', 'OLDPWD', 'PWD']);
 const LAUNCH_EXPANSIONS = new Set([
   ...SHELL_EXPANSION_TYPES,
   'command_substitution',
@@ -120,7 +121,11 @@ function shellStatements(node: Parser.SyntaxNode): Parser.SyntaxNode[] {
     : [node];
 }
 
-type ScopeEvaluation = 'independent' | 'whole' | 'sequenced';
+type ScopedStep = 'assignment' | 'directory-assignment' | 'directory-command';
+
+type ScopeEvaluation =
+  | { kind: 'independent' | 'whole' }
+  | { kind: 'sequenced'; steps: ReadonlyMap<number, ScopedStep> };
 
 async function scopeEvaluation(
   command: string,
@@ -131,7 +136,7 @@ async function scopeEvaluation(
     const tree = await parseShellCommand(command);
     try {
       const root = tree.rootNode;
-      if (root.hasError) return 'whole';
+      if (root.hasError) return { kind: 'whole' };
       const changesEnvironment = collectDescendants(
         root,
         new Set(['variable_assignment']),
@@ -143,15 +148,14 @@ async function scopeEvaluation(
           (!OWN_VARIABLE.test(variable) || variable in process.env)
         );
       });
-      if (changesEnvironment) return 'whole';
-
       const changesDirectory =
         segments.some(({ command }) => /^(?:cd|pushd)(?:\s|$)/.test(command)) ||
         collectDescendants(root, new Set(['command'])).some((node) => {
           const name = getCommandName(node);
           return name === 'cd' || name === 'pushd';
         });
-      if (!changesDirectory && !verifyBoundaries) return 'independent';
+      const changesState = changesDirectory || changesEnvironment;
+      if (!changesState && !verifyBoundaries) return { kind: 'independent' };
 
       const statements = shellStatements(root);
       if (
@@ -163,21 +167,59 @@ async function scopeEvaluation(
             statements[index]?.endIndex === startIndex + command.length,
         )
       ) {
-        return 'whole';
+        return { kind: 'whole' };
       }
-      if (!changesDirectory) return 'independent';
+      if (!changesState) return { kind: 'independent' };
 
       // Native Windows shells can expand the entire line before executing it.
       // Only shorten a sequence when both readings agree on the syntax.
-      return getShellConfiguration().shell === 'bash' ||
-        /^[\w \t./"*?=|&~+-]*$/.test(command)
-        ? 'sequenced'
-        : 'whole';
+      const bash = getShellConfiguration().shell === 'bash';
+      if (
+        !bash &&
+        (changesEnvironment || !/^[\w \t./"*?=|&~+-]*$/.test(command))
+      ) {
+        return { kind: 'whole' };
+      }
+      const steps = new Map<number, ScopedStep>();
+      if (bash) {
+        for (const [index, node] of statements.entries()) {
+          const before = segments[index - 1]?.terminator;
+          const after = segments[index]!.terminator;
+          if (
+            (before && !SEQUENTIAL_END.has(before)) ||
+            (after && !SEQUENTIAL_END.has(after))
+          ) {
+            continue;
+          }
+          if (
+            node.type === 'variable_assignment' ||
+            node.type === 'variable_assignments'
+          ) {
+            const affectsDirectory = collectDescendants(
+              node,
+              new Set(['variable_assignment']),
+            ).some((assignment) => {
+              const name = assignment.childForFieldName('name')?.text;
+              return !name || DIRECTORY_VARIABLES.has(name);
+            });
+            steps.set(
+              node.startIndex,
+              affectsDirectory ? 'directory-assignment' : 'assignment',
+            );
+          } else if (node.type === 'command') {
+            const name = node.childForFieldName('name')?.text;
+            if (name === 'cd' || name === 'pwd') {
+              steps.set(node.startIndex, 'directory-command');
+            }
+          }
+        }
+      }
+      return { kind: 'sequenced', steps };
     } finally {
       tree.delete();
     }
   } catch {
-    return 'whole';
+    return { kind: 'whole' };
   }
 }
 
@@ -237,6 +279,30 @@ async function monitorReadRanges({
   }
 }
 
+async function checkDirectoryPrefix(
+  segments: readonly CompoundCommandSegment[],
+  steps: ReadonlyMap<number, ScopedStep>,
+  covered: readonly CompoundCommandSegment[],
+  resolveDefault: ResolveShellDefault,
+): Promise<boolean> {
+  let directoryCommands = '';
+  const coveredDirectories: CompoundCommandSegment[] = [];
+  for (const segment of segments) {
+    if (steps.get(segment.startIndex) === 'assignment') {
+      if (!(await resolveDefault(segment.command))) return false;
+      continue;
+    }
+    if (covered.includes(segment)) {
+      coveredDirectories.push({
+        ...segment,
+        startIndex: directoryCommands.length,
+      });
+    }
+    directoryCommands += segment.command + '\n';
+  }
+  return resolveDefault(directoryCommands, coveredDirectories);
+}
+
 /**
  * Check defaults for unmatched parts in their execution scope. Covered parts
  * still contribute directory changes when that scope is checked as a whole.
@@ -281,10 +347,23 @@ export async function planShellDefaults(
         segments,
         !wholeInput,
       ));
-      if (shape !== 'independent') {
-        const last = pending.at(-1)!;
+      if (shape.kind !== 'independent') {
+        let lastDependent = pending.length - 1;
+        if (shape.kind === 'sequenced') {
+          // A standalone assignment at the end of the unmatched steps has
+          // no later default operation relying on its effect on the shell.
+          while (lastDependent >= 0) {
+            const part = pending[lastDependent]!;
+            const step = shape.steps.get((part.startIndex ?? -1) - start);
+            if (step !== 'assignment' && step !== 'directory-assignment') break;
+            if (!(await resolveDefault(part.command))) return 0;
+            lastDependent--;
+          }
+          if (lastDependent < 0) return pending.length;
+        }
+        const last = pending[lastDependent]!;
         const lastSegment =
-          shape === 'sequenced' && last.startIndex !== undefined
+          shape.kind === 'sequenced' && last.startIndex !== undefined
             ? segments.find(
                 (segment) =>
                   start + segment.startIndex === last.startIndex &&
@@ -308,12 +387,35 @@ export async function planShellDefaults(
             approvedPositions.set(part.startIndex, part.command);
           }
         }
-        const approvedSegments = segments.filter(
-          ({ command, startIndex }) =>
-            startIndex < checkedEnd &&
-            (approvedPositions.get(start + startIndex) === command ||
-              approvedWithoutPositions.has(command)),
+        const checkedSegments = segments.filter(
+          (segment) => segment.startIndex < checkedEnd,
         );
+        const approvedSegments = checkedSegments.filter(
+          ({ command, startIndex }) =>
+            approvedPositions.get(start + startIndex) === command ||
+            approvedWithoutPositions.has(command),
+        );
+        if (
+          shape.kind === 'sequenced' &&
+          checkedSegments.some(
+            ({ startIndex }) => shape.steps.get(startIndex) === 'assignment',
+          ) &&
+          checkedSegments.every(({ startIndex }) => {
+            const step = shape.steps.get(startIndex);
+            return step === 'assignment' || step === 'directory-command';
+          })
+        ) {
+          // Literal assignments to other names do not affect cd or pwd.
+          // Keep directory changes together so later paths use their cwd.
+          return (await checkDirectoryPrefix(
+            checkedSegments,
+            shape.steps,
+            approvedSegments,
+            resolveDefault,
+          ))
+            ? pending.length
+            : 0;
+        }
         return (await resolveDefault(
           source.slice(0, checkedEnd),
           approvedSegments.length ? approvedSegments : undefined,

@@ -221,8 +221,6 @@ vi.mock('@opentui/react', () => ({
 vi.mock('@opentui/react/jsx-runtime', () => mocks.buildJsxRuntime());
 vi.mock('@opentui/react/jsx-dev-runtime', () => mocks.buildJsxRuntime());
 
-// Only the warm-up entry point is replaced: the real one pulls in the
-// tree-sitter WASM runtime, which this contract test has no use for.
 vi.mock(
   '@qwen-code/qwen-code-core/services/session-registry.js',
   async (importOriginal) => ({
@@ -232,14 +230,19 @@ vi.mock(
     registerSession: mocks.state.registerSession,
   }),
 );
-vi.mock('@qwen-code/qwen-code-core/utils/shellAstParser.js', () => ({
-  initParser: () => {
-    mocks.state.bootOrder.push('warmup');
-    return mocks.state.warmupRejects
-      ? Promise.reject(new Error('wasm unavailable'))
-      : Promise.resolve();
-  },
-}));
+// Mock the WASM warm-up while keeping parser exports used during startup.
+vi.mock(
+  import('@qwen-code/qwen-code-core/utils/shellAstParser.js'),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    initParser: () => {
+      mocks.state.bootOrder.push('warmup');
+      return mocks.state.warmupRejects
+        ? Promise.reject(new Error('wasm unavailable'))
+        : Promise.resolve();
+    },
+  }),
+);
 vi.mock('./opentui-runtime.js', () => ({
   OpenTuiRuntime: {
     create: vi.fn(() => mocks.state.runtime),

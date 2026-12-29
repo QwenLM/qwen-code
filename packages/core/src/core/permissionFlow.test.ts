@@ -955,6 +955,32 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
         { command: 'cd ./src && npm test', rules: ['npm test'] },
         { command: 'cd ./src && pwd && npm test', rules: ['npm test'] },
         {
+          command: 'TEST_SUITE=smoke; npm test -- "$TEST_SUITE"',
+          rules: ['npm test *'],
+        },
+        {
+          command:
+            'TEST_SUITE=smoke; TEST_TARGET=local; npm test -- "$TEST_SUITE"',
+          rules: ['npm test *'],
+        },
+        {
+          command: 'cd ./src && TEST_SUITE=smoke; npm test',
+          rules: ['npm test'],
+        },
+        {
+          command: 'TEST_SUITE=smoke; cd ./src && npm test',
+          rules: ['npm test'],
+        },
+        {
+          command: 'TEST_SUITE=smoke; cd ./src && pwd && npm test',
+          rules: ['npm test'],
+        },
+        {
+          command: 'cd ./src && suite=smoke; npm test -- "$suite"',
+          rules: ['npm test *'],
+        },
+        { command: 'npm test && TEST_SUITE=smoke', rules: ['npm test'] },
+        {
           command: 'cd ./src && cat package.json | npm test',
           rules: ['cat *', 'npm test'],
         },
@@ -981,6 +1007,11 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       }
 
       allow = [ruleName + '(npm test)'];
+      expect(await decide('TEST_SUITE="$ACTIVE_SUITE"; npm test')).toBe('ask');
+      expect(
+        await decide('TEST_SUITE="$ACTIVE_SUITE"; cd ./src && npm test'),
+      ).toBe('ask');
+      expect(await decide('HOME=./src; cd && npm test')).toBe('ask');
       expect(await decide('cd ./src && npm test && cat package.json')).toBe(
         'ask',
       );
