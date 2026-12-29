@@ -180,7 +180,17 @@ function Repository({
     focusAfterRecheck.current = null;
     const tab = scope === 'index' ? indexTabRef.current : refsTabRef.current;
     const targetEl = tab ?? diffTabRef.current ?? statusResultRef.current;
-    if (targetEl && isFocusUnclaimed(targetEl.getRootNode())) targetEl.focus();
+    if (!targetEl) return;
+    const root = targetEl.getRootNode();
+    const active =
+      root instanceof Document || root instanceof ShadowRoot
+        ? root.activeElement
+        : null;
+    if (
+      isFocusUnclaimed(root) ||
+      (active?.getAttribute('role') === 'dialog' && active.contains(targetEl))
+    )
+      targetEl.focus();
   }, [revokedScopes]);
   useEffect(() => {
     if (rechecking !== null) return;
@@ -188,7 +198,17 @@ function Repository({
     if (!scope) return;
     focusFailedRecheck.current = null;
     const button = recheckButtons.current[scope];
-    if (button && isFocusUnclaimed(button.getRootNode())) button.focus();
+    if (!button) return;
+    const root = button.getRootNode();
+    const active =
+      root instanceof Document || root instanceof ShadowRoot
+        ? root.activeElement
+        : null;
+    if (
+      isFocusUnclaimed(root) ||
+      (active?.getAttribute('role') === 'dialog' && active.contains(button))
+    )
+      button.focus();
   }, [rechecking]);
   useEffect(
     () => () => {

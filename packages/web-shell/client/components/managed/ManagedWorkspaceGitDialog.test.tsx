@@ -836,6 +836,7 @@ describe('Managed workspace Git', () => {
     await act(async () => {
       recheckBtn.focus();
       recheckBtn.click();
+      (portal.querySelector('[role="dialog"]') as HTMLElement).focus();
     });
     await vi.waitFor(() => expect(button('Stage and commit')).toBeDefined());
     await vi.waitFor(() =>
