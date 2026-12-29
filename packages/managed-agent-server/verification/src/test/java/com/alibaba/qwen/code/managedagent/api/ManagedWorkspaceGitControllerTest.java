@@ -339,6 +339,11 @@ class ManagedWorkspaceGitControllerTest {
         assertThatThrownBy(() -> WorkspaceGitHttp.result("refs", null, Map.of("operation", "refs", "data",
                 withField(refsData, "branches", List.of(Map.of("name", " ", "oid", HEAD, "current", false, "occupied", false))))))
                 .isInstanceOf(ManagedAgentException.class);
+        for (String ws : List.of("\u00a0", "\u3000", "\uFEFF")) {
+            assertThatThrownBy(() -> WorkspaceGitHttp.result("refs", null, Map.of("operation", "refs", "data",
+                    withField(refsData, "branches", List.of(Map.of("name", ws, "oid", HEAD, "current", false, "occupied", false))))))
+                    .isInstanceOf(ManagedAgentException.class);
+        }
         when(commands.handle(eq("t"), eq("a"), anyMap())).thenReturn(Map.of("operation", "preview", "data",
                 withField(previewData, "stagedPatch", "x".repeat(2097152))));
         send("inspect", PREVIEW, 409).andExpect(jsonPath("$.error.code").value("workspace_git_too_large"));

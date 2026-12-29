@@ -18,7 +18,7 @@ D23 仅增加 HTTP 准入。父版提供 `read`（含 `capabilities`）与 G6 `i
 
 ## 契约与验收
 
-`mutate` 和 `clone` 标为 `partial`（仍有实现工作）而非 `implemented`；Web Shell 生成器只剔除 `planned`，因此标为 `partial` 而非 `implemented` 不会把这些路由从生成的客户端类型中剔除。`inspect` 因 `changes`/`patch` 已有实现而保持 `implemented`，其描述明确写明未部署命令支持时 `preview`/`refs` 返回 409 `workspace_git_unsupported`。OpenAPI、`SurfaceRegistry`、准入探针、托管路由摘要、`capability-parity.ts` 和 Web Shell 生成类型须一起交付。在 [D27 布局](managed-openapi-layout.zh-CN.md) 上从 `1.183.1` 升至 `1.183.4`。UTF-8 字节数须小于 1,048,576。拒绝重复键，将整篇契约与父版加预期 Git 增量比较。不改共享响应及原有读取结构。分支写 `name`、`cloneStart` 的 `url` 与 `name` 在 schema 与 Java 中共享同一正则；规范 `cwdRelative`（每个 `cwdRelative` 描述均已写明）与非空白 commit 消息仍由服务端拒绝 400 兜底。`refs` 的分支名与 upstream 在结果校验中拒绝控制/双向格式字符（`UNSAFE`，命中整包返回 503 而不静默剔除）并在 schema 中拒绝纯空白，但不收窄普通 git 分支字符集。
+`mutate` 和 `clone` 标为 `partial`（仍有实现工作）而非 `implemented`；Web Shell 生成器只剔除 `planned`，因此标为 `partial` 而非 `implemented` 不会把这些路由从生成的客户端类型中剔除。`inspect` 因 `changes`/`patch` 已有实现而保持 `implemented`，其描述明确写明未部署命令支持时 `preview`/`refs` 返回 409 `workspace_git_unsupported`。OpenAPI、`SurfaceRegistry`、准入探针、托管路由摘要、`capability-parity.ts` 和 Web Shell 生成类型须一起交付。在 [D27 布局](managed-openapi-layout.zh-CN.md) 上从 `1.183.1` 升至 `1.183.5`。UTF-8 字节数须小于 1,048,576。拒绝重复键，将整篇契约与父版加预期 Git 增量比较。不改共享响应及原有读取结构。分支写 `name`、`cloneStart` 的 `url` 与 `name` 在 schema 与 Java 中共享同一正则；规范 `cwdRelative`（每个 `cwdRelative` 描述均已写明）与非空白 commit 消息仍由服务端拒绝 400 兜底。`refs` 的分支名与 upstream 在结果校验中拒绝控制/双向格式字符（`UNSAFE`，命中整包返回 503 而不静默剔除）并在 schema 中拒绝纯空白，但不收窄普通 git 分支字符集。
 
 序列化前校验操作、版本及封闭的结果字段。状态和取消必须匹配请求的作业，重试可返回后继作业。仅成功时可披露 Workspace ID。结果不合法时返回 503，不转发原始内容。
 

@@ -145,12 +145,12 @@ final class WorkspaceGitHttp {
         for (Object item : (List<?>) data.get("branches")) {
             var row = object(item);
             String branch = text(row, "name");
-            require(!branch.isBlank() && !UNSAFE.matcher(branch).find() && text(row, "oid").matches(OID)
+            require(nonBlankWs(branch) && !UNSAFE.matcher(branch).find() && text(row, "oid").matches(OID)
                     && row.get("current") instanceof Boolean && row.get("occupied") instanceof Boolean);
             int size = 4;
             if (row.containsKey("upstream")) {
                 String upstream = text(row, "upstream");
-                require(!upstream.isBlank() && !UNSAFE.matcher(upstream).find());
+                require(nonBlankWs(upstream) && !UNSAFE.matcher(upstream).find());
                 size++;
             }
             for (String key : List.of("ahead", "behind")) {
@@ -185,6 +185,11 @@ final class WorkspaceGitHttp {
                 && !name.contains("<") && !name.contains(">")
                 && !edge(name.codePointAt(0)) && !edge(name.codePointBefore(name.length()))
                 && email.length() <= 254 && email.matches("(?i)[a-z0-9_+%-]+(?:\\.[a-z0-9_+%-]+)*@[a-z0-9-]+(?:\\.[a-z0-9-]+)*"));
+    }
+
+    private static boolean nonBlankWs(String value) {
+        return value.codePoints().anyMatch(c -> !Character.isWhitespace(c)
+                && Character.getType(c) != Character.SPACE_SEPARATOR && c != 0xFEFF);
     }
 
     private static boolean edge(int c) {
