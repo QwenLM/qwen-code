@@ -23,7 +23,10 @@ import type {
 } from './chatRecordingService.js';
 import type { PersistedTranscriptIndex } from './session-transcript-index-cache.js';
 import { restoreUserPromptSubmitContextReceipt } from '../hooks/user-prompt-submit-context.js';
-import { isInternalCodeModeToolResult } from '../utils/transcript-records.js';
+import {
+  getFunctionResponseParts,
+  isInternalCodeModeToolResult,
+} from '../utils/transcript-records.js';
 import {
   appendAutoMemorySnapshot,
   AUTO_MEMORY_SNAPSHOT_METADATA,
@@ -50,7 +53,6 @@ import {
 } from '../utils/api-history-metadata.js';
 import { replayMicrocompactionEdits } from './microcompaction/microcompact.js';
 import { withoutCompactionTranscriptHint } from './compaction-transcript-hint.js';
-import { getFunctionResponseParts } from './compactionInputSlimming.js';
 import {
   getToolOutputRecovery,
   setToolOutputRecovery,
