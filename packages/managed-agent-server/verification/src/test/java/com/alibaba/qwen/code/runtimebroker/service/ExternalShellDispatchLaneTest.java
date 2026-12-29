@@ -39,6 +39,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -161,6 +162,66 @@ class ExternalShellDispatchLaneTest {
 
     @Test
     @Timeout(15)
+    void revocationDoesNotWaitForResultPollingPausedInPublicationVerifier() throws Exception {
+        var fixture = new Fixture();
+        var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
+        var evidence = new DeploymentEvidence(target, Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        evidence.replace(1, new DeploymentEvidence.Snapshot(target, Instant.MAX, Instant.MAX));
+        when(fixture.registry.deploymentEvidence()).thenReturn(evidence);
+        fixture.finished = true;
+        var queryEntered = new CountDownLatch(1);
+        var releaseQuery = new CountDownLatch(1);
+        fixture.onFinished = () -> {
+            queryEntered.countDown();
+            try {
+                releaseQuery.await();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        fixture.answer.complete(Map.of("state", "executing"));
+        var failure = new AtomicReference<Throwable>();
+        var dispatched = new Thread(() -> {
+            try {
+                fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, Fixture.PAYLOAD, fixture.grant);
+            } catch (Throwable throwable) {
+                failure.set(throwable);
+            }
+        });
+        Thread revoker = null;
+        try {
+            dispatched.start();
+            assertTrue(queryEntered.await(2, TimeUnit.SECONDS));
+            var revokeFailure = new AtomicReference<Throwable>();
+            revoker = new Thread(() -> {
+                try {
+                    evidence.replace(2, null);
+                } catch (Throwable throwable) {
+                    revokeFailure.set(throwable);
+                }
+            });
+            revoker.start();
+            revoker.join(1_000);
+            assertFalse(revoker.isAlive(), "Revocation must not wait for the result query");
+            assertNull(revokeFailure.get());
+            releaseQuery.countDown();
+            dispatched.join(2_000);
+            assertFalse(dispatched.isAlive());
+            assertNull(failure.get());
+            fixture.awaitOutcome();
+            assertEquals(fixture.publishedEnvelope(), fixture.settled.get());
+            assertNull(fixture.unknown.get());
+        } finally {
+            releaseQuery.countDown();
+            dispatched.join(2_000);
+            if (revoker != null) {
+                revoker.join(2_000);
+            }
+        }
+    }
+
+    @Test
+    @Timeout(15)
     void failedDrainLeavesTheCallUnknownAndTheChannelUnacknowledged() {
         var fixture = new Fixture();
         fixture.failDrain = true;
@@ -234,6 +295,11 @@ class ExternalShellDispatchLaneTest {
     @Timeout(15)
     void resumedShellMovesItsCaptureWithoutStartingTheCommandAgain() {
         var fixture = new Fixture();
+        var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
+        var evidence = new DeploymentEvidence(target, Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        evidence.replace(1, new DeploymentEvidence.Snapshot(target, Instant.MAX, Instant.MAX));
+        evidence.replace(2, null);
+        when(fixture.registry.deploymentEvidence()).thenReturn(evidence);
         fixture.statusAnswers.add(CompletableFuture.completedFuture(Map.of("state", "executing")));
         fixture.statusAnswers.add(CompletableFuture.completedFuture(Map.of(
                 "state", "settled", "result", fixture.workerEnvelope())));
@@ -245,6 +311,7 @@ class ExternalShellDispatchLaneTest {
         assertEquals(List.of("begin", "status", "status", "drain", "published"), fixture.events);
         assertEquals(fixture.publishedEnvelope(), fixture.settled.get());
         assertNull(fixture.unknown.get());
+        verify(fixture.registry, never()).deploymentEvidence();
     }
 
     @Test
@@ -404,6 +471,7 @@ class ExternalShellDispatchLaneTest {
         private boolean failDrain;
         private boolean failBegin;
         private boolean holdExecute;
+        private volatile Runnable onFinished = () -> { };
         private Runnable onRenew = () -> { };
         private final CountDownLatch shellStarted = new CountDownLatch(1);
         private final AtomicReference<RuntimePublicationGrant> renewedGrant = new AtomicReference<>();
@@ -578,6 +646,7 @@ class ExternalShellDispatchLaneTest {
                     if (!finished) {
                         return null;
                     }
+                    onFinished.run();
                     events.add("published");
                     return publishedEnvelope();
                 }

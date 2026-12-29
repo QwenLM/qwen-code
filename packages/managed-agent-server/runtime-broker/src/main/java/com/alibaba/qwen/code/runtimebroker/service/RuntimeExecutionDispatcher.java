@@ -347,13 +347,25 @@ final class RuntimeExecutionDispatcher {
         AtomicReference<Long> asyncInitialRpcMs = new AtomicReference<>();
         AtomicLong invokeStartNanos = new AtomicLong(-1L);
         AtomicLong invokeDoneNanos = new AtomicLong(-1L);
+        AtomicLong rpcStartNanos = new AtomicLong(-1L);
         AtomicBoolean settledSuccessfully = new AtomicBoolean(false);
         AtomicBoolean refused = new AtomicBoolean();
+        AtomicBoolean activationSkipped = new AtomicBoolean();
         AtomicReference<DispatchRenewal> renewalRef = new AtomicReference<>();
         AtomicReference<CompletionStage<String>> channelRef = new AtomicReference<>();
         CompletionStage<Map<String, Object>> invocation;
+        var renewalChannel = new CompletableFuture<String>();
         try {
+            DispatchRenewal renewal = new DispatchRenewal(executing, context, grant, renewalChannel);
+            renewalRef.set(renewal);
+            renewal.start();
+            boolean checkOwner = !started && evidence != null;
             Supplier<CompletionStage<Map<String, Object>>> activate = () -> {
+                if (checkOwner && !ownsCurrentDispatch(executing)) {
+                    activationSkipped.set(true);
+                    channelRef.set(CompletableFuture.completedFuture(null));
+                    return CompletableFuture.<Map<String, Object>>completedFuture(null);
+                }
                 // A dispatch this process did not start (the recovery arm) arrives
                 // without a channel. `begin` is idempotent per execution, so opening it
                 // here gets the same channel the original dispatch used. It runs on the
@@ -364,9 +376,13 @@ final class RuntimeExecutionDispatcher {
                         ? CompletableFuture.completedFuture(externalChannelId)
                         : externalShellLane.channel(context, executing, grant);
                 channelRef.set(channel);
-                DispatchRenewal renewal = new DispatchRenewal(executing, context, grant, channel);
-                renewal.start();
-                renewalRef.set(renewal);
+                channel.whenComplete((id, error) -> {
+                    if (error != null) {
+                        renewalChannel.completeExceptionally(error);
+                    } else {
+                        renewalChannel.complete(id);
+                    }
+                });
                 invocations.add(executing.getExecutionCallId());
                 externalShellLane.entered(context, executing);
                 return channel.thenCompose(id -> {
@@ -374,12 +390,16 @@ final class RuntimeExecutionDispatcher {
                             phaseTimings.consumeRuntimeWaitMs(executing.getExecutionCallId()));
                     invokeStartNanos.set(System.nanoTime());
                     return started ? awaitV3Result(context, executing, clock.instant().plus(v3ResultWindow))
-                            : invoke(context, executing, payload, grant, asyncInitialRpcMs);
+                            : invokeRaw(context, executing, payload, grant, rpcStartNanos);
                 });
             };
             invocation = evidence == null ? activate.get() : evidence.handoff(activate);
         } catch (RuntimeBrokerException denied) {
             refused.set(true);
+            DispatchRenewal renewal = renewalRef.get();
+            if (renewal != null) {
+                renewal.close();
+            }
             channelRef.set(CompletableFuture.completedFuture(null));
             invocation = CompletableFuture.completedFuture(RuntimeBrokerSupport.notStarted(executing, denied));
         } catch (RuntimeException | Error exception) {
@@ -391,6 +411,10 @@ final class RuntimeExecutionDispatcher {
             externalShellLane.left(executing);
             markUnknown(context, executing);
             throw exception;
+        }
+        if (!started && !refused.get() && !activationSkipped.get()) {
+            invocation = handleResponse(context, executing, grant, invocation,
+                    rpcStartNanos, asyncInitialRpcMs);
         }
         return invocation
                 .thenCompose(result -> {
@@ -480,11 +504,21 @@ final class RuntimeExecutionDispatcher {
                 });
     }
 
-    private CompletionStage<Map<String, Object>> invoke(SessionContext context,
+    private boolean ownsCurrentDispatch(ToolExecutionRecord executing) {
+        ToolExecutionRecord current = executionRepository.findByExecutionCallId(
+                executing.getExecutionCallId());
+        return current != null
+                && current.getState() == ToolExecutionRecord.State.EXECUTING
+                && current.sameIdentity(executing)
+                && current.sameAuthorization(executing)
+                && ownsDispatch(current, executing);
+    }
+
+    private CompletionStage<Map<String, Object>> invokeRaw(SessionContext context,
             ToolExecutionRecord executing, Map<String, Object> payload,
-            RuntimePublicationGrant grant, AtomicReference<Long> asyncInitialRpcMs) {
-        boolean externalShell = RuntimeExecutionExternalShell.lane(context, executing);
-        long rpcStartNanos = System.nanoTime();
+            RuntimePublicationGrant grant, AtomicLong rpcStartNanos) {
+        long rpcStart = System.nanoTime();
+        rpcStartNanos.set(rpcStart);
         boolean measured = RuntimeToolMeasurements.selected(executing.getReference());
         var reference = measured || grant == null && payload != null
                 ? dispatchReference(executing) : executing.getReference();
@@ -497,7 +531,16 @@ final class RuntimeExecutionDispatcher {
                 ? () -> transport.execute(context.lease(), context.session(), reference)
                 : () -> transport.execute(context.lease(), context.session(), reference, payload);
         // Keep transport failures inside the stage: only the local check proves no handoff.
-        CompletionStage<Map<String, Object>> response = safeStage(send);
+        return safeStage(send);
+    }
+
+    private CompletionStage<Map<String, Object>> handleResponse(SessionContext context,
+            ToolExecutionRecord executing, RuntimePublicationGrant grant,
+            CompletionStage<Map<String, Object>> response, AtomicLong rpcStartNanos,
+            AtomicReference<Long> asyncInitialRpcMs) {
+        boolean externalShell = RuntimeExecutionExternalShell.lane(context, executing);
+        boolean measured = RuntimeToolMeasurements.selected(executing.getReference());
+        long rpcStart = rpcStartNanos.get();
         return measured
                 ? response
                         .thenCompose(answer -> {
@@ -509,7 +552,7 @@ final class RuntimeExecutionDispatcher {
                             }
                             asyncInitialRpcMs.compareAndSet(null,
                                     RuntimeExecutionPhaseTimings.toMillis(
-                                            System.nanoTime() - rpcStartNanos));
+                                            System.nanoTime() - rpcStart));
                             return awaitV3Result(context, executing, clock.instant().plus(v3ResultWindow));
                         })
                 : grant == null
@@ -531,7 +574,7 @@ final class RuntimeExecutionDispatcher {
                             if (error == null) {
                                 asyncInitialRpcMs.compareAndSet(null,
                                         RuntimeExecutionPhaseTimings.toMillis(
-                                                System.nanoTime() - rpcStartNanos));
+                                                System.nanoTime() - rpcStart));
                             }
                             return null;
                         })

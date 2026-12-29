@@ -712,6 +712,55 @@ class RuntimeExecutionDispatcherTest {
         verify(executions, never()).settlePrepared(any(), any(), any());
     }
 
+    @Test
+    @Timeout(15)
+    void dispatchWaitingForDeploymentGateStopsAfterAnotherBrokerFencesIt() throws Exception {
+        var fixture = new Fixture();
+        var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
+        var evidence = org.mockito.Mockito.spy(new DeploymentEvidence(target,
+                Clock.fixed(Instant.EPOCH, ZoneOffset.UTC)));
+        evidence.replace(1, new DeploymentEvidence.Snapshot(target, Instant.MAX, Instant.MAX));
+        when(fixture.registry.deploymentEvidence()).thenReturn(evidence);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        doAnswer(call -> {
+            entered.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return call.callRealMethod();
+        }).when(evidence).handoff(any());
+        var fenced = mock(ToolExecutionRecord.class);
+        when(fenced.getExecutionCallId()).thenReturn("execution");
+        when(fenced.getState()).thenReturn(ToolExecutionRecord.State.UNKNOWN);
+        var failure = new AtomicReference<Throwable>();
+        var dispatched = new Thread(() -> {
+            try {
+                fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared);
+            } catch (Throwable throwable) {
+                failure.set(throwable);
+            }
+        });
+        try {
+            dispatched.start();
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            verify(fixture.renewalScheduler).scheduleWithFixedDelay(any(Runnable.class),
+                    anyLong(), anyLong(), eq(TimeUnit.MILLISECONDS));
+            when(fixture.executions.findByExecutionCallId("execution")).thenReturn(fenced);
+            release.countDown();
+            dispatched.join(2_000);
+            assertFalse(dispatched.isAlive());
+            assertNull(failure.get());
+        } finally {
+            release.countDown();
+            dispatched.join(2_000);
+        }
+        verify(fixture.transport, never()).execute(fixture.lease, fixture.session, Fixture.REFERENCE);
+        verify(fixture.state, never()).settleExecution(any(), any());
+    }
+
     // R5-2: a claim this wait committed, whose dispatch then failed retryably
     // before the row reached EXECUTING, leaves a DISPATCHING row owned by this
     // broker. The next tick must re-drive it: completing the wait there would
@@ -769,9 +818,11 @@ class RuntimeExecutionDispatcherTest {
         when(executing.getDispatchOwner()).thenReturn("broker");
         when(executing.getDispatchGeneration()).thenReturn(7L);
         when(executing.getReference()).thenReturn(Map.of("sessionId", "runtime"));
+        when(executing.sameIdentity(any())).thenReturn(true);
+        when(executing.sameAuthorization(any())).thenReturn(true);
         // First the slot is occupied; the first tick takes it and its dispatch
         // fails retryably; the next tick re-reads the DISPATCHING row.
-        when(executions.findByExecutionCallId("execution")).thenReturn(prepared, claimed);
+        when(executions.findByExecutionCallId("execution")).thenReturn(prepared, claimed, executing, claimed);
         when(executions.claimValidatedDispatch(eq("execution"), eq("broker"), any(Duration.class), any()))
                 .thenReturn(null, claimed);
         when(bindings.authorizeDispatch(sessions, executions, claimed, "broker", 7L))
