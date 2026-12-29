@@ -17,7 +17,7 @@ export interface OptimisticInitialTitleEntry {
 
 export interface OptimisticInitialTitleHooks {
   isCurrent: () => boolean;
-  persist: (displayName: string) => Promise<unknown>;
+  persist: (displayName: string) => Promise<{ persisted: boolean }>;
   onPublished: () => void;
   publishAuto: (displayName: string) => void;
   onError: (error: unknown) => void;
@@ -63,8 +63,7 @@ export function applyOptimisticInitialTitle(
   void hooks
     .persist(displayName)
     .then((result) => {
-      const outcome = result as { persisted?: boolean } | undefined;
-      if (outcome?.persisted !== true) {
+      if (result?.persisted !== true) {
         revertOptimistic();
         clearPending();
         return;

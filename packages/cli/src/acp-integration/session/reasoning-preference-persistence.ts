@@ -26,6 +26,7 @@ import {
   type LoadedSettings,
 } from '@qwen-code/settings/config/settings.js';
 import {
+  parseReasoningSelection,
   PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
   PERSIST_REASONING_SELECTION_META_KEY,
   REASONING_SELECTION_PERSISTED_KEY_META_KEY,
@@ -35,6 +36,42 @@ import {
   type ReasoningSelection,
   type ReasoningSelectionPersistedKey,
 } from '../model-configuration.js';
+
+export function buildReasoningEffortTransition(
+  previousValue: unknown,
+  nextValue: unknown,
+):
+  | {
+      previousReasoningEffort?: ReasoningSelection;
+      nextReasoningEffort: ReasoningSelection;
+    }
+  | undefined {
+  const previous = parseReasoningSelection(previousValue);
+  const next = parseReasoningSelection(nextValue);
+  if (!next || previous === next) return undefined;
+  return {
+    ...(previous ? { previousReasoningEffort: previous } : {}),
+    nextReasoningEffort: next,
+  };
+}
+
+export function withReasoningEffortChangeMeta(
+  meta: Record<string, unknown> | undefined,
+  previousValue: unknown,
+  nextValue: unknown,
+): Record<string, unknown> | undefined {
+  const transition = buildReasoningEffortTransition(previousValue, nextValue);
+  if (!transition) return meta;
+  return {
+    ...(meta ?? {}),
+    qwenReasoningEffortChange: {
+      ...(transition.previousReasoningEffort
+        ? { previous: transition.previousReasoningEffort }
+        : {}),
+      next: transition.nextReasoningEffort,
+    },
+  };
+}
 
 export { persistLegacyGlobalReasoningSelection };
 export type { PersistedReasoningScope };
@@ -218,6 +255,10 @@ export interface ReasoningPersistenceSession {
   ): PersistedReasoningScope | undefined;
   setSessionReasoningSelection(
     selection: ReasoningSelection | undefined,
+    transition?: {
+      previousReasoningEffort?: ReasoningSelection;
+      nextReasoningEffort?: ReasoningSelection;
+    },
   ): void | Promise<void>;
 }
 
@@ -226,8 +267,12 @@ export async function commitSessionReasoningPersistence(options: {
   selected: ReasoningSelection;
   meta: Record<string, unknown> | undefined;
   tierSelected: boolean;
+  transition?: {
+    previousReasoningEffort?: ReasoningSelection;
+    nextReasoningEffort?: ReasoningSelection;
+  };
 }): Promise<{ persisted: boolean; _meta?: Record<string, unknown> }> {
-  const { session, selected, meta, tierSelected } = options;
+  const { session, selected, meta, tierSelected, transition } = options;
   const persist = meta?.[PERSIST_REASONING_SELECTION_META_KEY] === true;
   let persistedScope: PersistedReasoningScope | undefined;
   let settingsKey: ReasoningSelectionPersistedKey | undefined;
@@ -238,7 +283,11 @@ export async function commitSessionReasoningPersistence(options: {
     settingsKey = saved?.settingsKey;
     persisted = saved?.persisted !== false;
   }
-  await session.setSessionReasoningSelection(selected);
+  if (transition) {
+    await session.setSessionReasoningSelection(selected, transition);
+  } else {
+    await session.setSessionReasoningSelection(selected);
+  }
   if (
     !persisted &&
     meta?.[PERSIST_MODEL_REASONING_PREFERENCE_META_KEY] === true

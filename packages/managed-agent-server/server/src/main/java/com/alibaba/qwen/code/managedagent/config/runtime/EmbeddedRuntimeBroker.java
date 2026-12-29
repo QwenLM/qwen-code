@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.config.runtime;
 
 import com.alibaba.qwen.code.managedagent.adapters.workspace.ChildWorktreeGit;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
@@ -17,6 +18,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcRuntimeStageStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.ManagedRuntimeCoordinator;
@@ -26,6 +28,7 @@ import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeProv
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
@@ -69,6 +72,7 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -462,11 +466,33 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer, SessionListPlacemen
         coordinator.configureExtensions(packages);
     }
 
+    public void configureExtensions(ManagedExtensionPackageService packages, ManagedSessionSkills sessionSkills) {
+        coordinator.configureExtensions(packages, sessionSkills);
+    }
+
     @Override
     public void recordPrewarmedDigests(
-            com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord binding,
-            java.util.Collection<String> digests) {
+            RuntimeBindingRecord binding,
+            Collection<String> digests) {
         coordinator.recordPrewarmedDigests(binding, digests);
+    }
+
+    @Override
+    public CompletionStage<Set<String>> prewarmExtensionPackages(
+            RuntimeBindingRecord binding,
+            Collection<ManagedExtensionPackages.Pin> pins) {
+        return coordinator.prewarmExtensionPackages(binding, pins);
+    }
+
+    @Override
+    public void prewarmReadyWorkspaceExtensions(
+            String tenantId, String sessionId, Collection<ManagedExtensionPackages.Pin> pins) {
+        coordinator.prewarmReadyWorkspaceExtensions(tenantId, sessionId, pins);
+    }
+
+    @Override
+    public void invalidateConfirmedDigests(String leaseId) {
+        coordinator.invalidateConfirmedDigests(leaseId);
     }
 
     public void configureTracer(ManagedTracer tracer) {
