@@ -11,6 +11,7 @@ import {
   type InboxAgentAdapters,
 } from '../inbox/daemon-agent.js';
 import { inboxRoutes } from '../inbox/conversation-model.js';
+import type { InboxKnowledgePreferenceList } from '../inbox/model-pool-runtime.js';
 import {
   DEFAULT_INBOX_AGENT_SETTINGS,
   inboxAgentSettingsSchema,
@@ -30,6 +31,46 @@ type BootLayers = {
     };
   };
 };
+
+export function createInboxExecutorModelPoolBindings(args: {
+  modelRouteHealthTracker: NonNullable<AgentDeps['modelRouteHealthTracker']>;
+  getRoutesConfig: AgentDeps['config'];
+  loadDaemonSettings: () => {
+    user?: { originalSettings?: { serve?: { inboxAgent?: unknown } } };
+  };
+}) {
+  let readConfirmedPreferences:
+    | ((workspaceId: string) => InboxKnowledgePreferenceList)
+    | undefined;
+  return {
+    executorDeps: {
+      modelRouteHealthTracker: args.modelRouteHealthTracker,
+      listModelRoutes: () => inboxRoutes(args.getRoutesConfig()),
+      readInboxAgentSettings: () => {
+        try {
+          const { user } = args.loadDaemonSettings();
+          const parsed = inboxAgentSettingsSchema.safeParse(
+            user?.originalSettings?.serve?.inboxAgent ??
+              DEFAULT_INBOX_AGENT_SETTINGS,
+          );
+          return parsed.success ? parsed.data : undefined;
+        } catch {
+          return undefined;
+        }
+      },
+      readConfirmedPreferences: (workspaceId: string) =>
+        readConfirmedPreferences?.(workspaceId) ?? [],
+    },
+    mountDeps: {
+      modelRouteHealthTracker: args.modelRouteHealthTracker,
+      onConfirmedPreferencesReady: (
+        reader: (workspaceId: string) => InboxKnowledgePreferenceList,
+      ) => {
+        readConfirmedPreferences = reader;
+      },
+    },
+  };
+}
 
 export function mountDaemonInboxAgent(args: {
   app: Application;

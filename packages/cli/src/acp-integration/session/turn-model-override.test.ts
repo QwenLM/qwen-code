@@ -7,14 +7,19 @@
 import { randomUUID } from 'node:crypto';
 import type { SessionConfigOption } from '@agentclientprotocol/sdk';
 import type { Config, ContentGeneratorConfig } from '@qwen-code/qwen-code-core';
+import { DAEMON_TURN_MODEL_OVERRIDE_META_KEY } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { describe, expect, it, vi } from 'vitest';
 import { runRestrictedTurn } from './tool-ceiling.js';
 import {
   classifyRestrictedTurnFailure,
+  createTurnModelFailFastGuard,
+  extractTrustedTurnModelOverride,
   parseTurnModelOverride,
+  runWithOptionalTurnModelOverride,
   withSessionTurnModelOverride,
   type TurnModelOverrideDeps,
 } from './turn-model-override.js';
@@ -481,5 +486,95 @@ describe('classifyRestrictedTurnFailure & runRestrictedTurn modelOverride', () =
     expect(postDelivery.terminal).toBe('error');
     expect(postDelivery.sideEffectFree).toBeUndefined();
     expect(postDelivery.failureCode).toBeUndefined();
+  });
+
+  it('enforces trust gate, optional wrapper, and fail-fast guard without aborting parent signal', async () => {
+    const untrustedMeta: Record<string, unknown> = {
+      [DAEMON_TURN_MODEL_OVERRIDE_META_KEY]: {
+        modelServiceId: 'qwen-flash(openai)',
+      },
+    };
+    expect(
+      extractTrustedTurnModelOverride('untrusted', untrustedMeta, undefined),
+    ).toBeUndefined();
+    expect(untrustedMeta).not.toHaveProperty(
+      DAEMON_TURN_MODEL_OVERRIDE_META_KEY,
+    );
+
+    const invalidMeta: Record<string, unknown> = {
+      [DAEMON_TURN_MODEL_OVERRIDE_META_KEY]: { modelServiceId: '' },
+    };
+    expect(() =>
+      extractTrustedTurnModelOverride('trusted', invalidMeta, undefined),
+    ).toThrow(/Invalid trusted ACP turn model override/);
+    expect(invalidMeta).not.toHaveProperty(DAEMON_TURN_MODEL_OVERRIDE_META_KEY);
+
+    const trustedMeta: Record<string, unknown> = {
+      [DAEMON_TURN_MODEL_OVERRIDE_META_KEY]: {
+        modelServiceId: 'qwen-flash(openai)',
+        reasoningEffort: 'low',
+      },
+    };
+    expect(
+      extractTrustedTurnModelOverride('trusted', trustedMeta, undefined),
+    ).toEqual({ modelServiceId: 'qwen-flash(openai)', reasoningEffort: 'low' });
+    expect(trustedMeta).not.toHaveProperty(DAEMON_TURN_MODEL_OVERRIDE_META_KEY);
+
+    const { config, deps } = createFakeConfig();
+    const failFastSpy = vi.fn();
+    const wrapped = await runWithOptionalTurnModelOverride(
+      { modelServiceId: 'qwen-flash(openai)', reasoningEffort: 'low' },
+      {
+        getConfig: () => config as unknown as Config,
+        getDefaultReasoningConfig: deps.getDefaultReasoningConfig,
+        runWithTurnModelOverrideFailFast: (run) => {
+          failFastSpy();
+          return run();
+        },
+      },
+      {
+        buildConfigOptions: deps.buildConfigOptions,
+        getModelReasoningConfiguration: deps.getModelReasoningConfiguration,
+        resolveReasoningForModel: deps.resolveReasoningForModel,
+      },
+      async () => config.getModel(),
+    );
+    expect(wrapped).toBe('qwen-flash');
+    expect(failFastSpy).toHaveBeenCalledTimes(1);
+    expect(config.getModel()).toBe('claude-opus');
+
+    const parent = new AbortController();
+    const guard = createTurnModelFailFastGuard(true, parent.signal);
+    expect(
+      guard.observeEvent({
+        type: LlmEventType.Retry,
+        retryInfo: {
+          statusCode: 429,
+          message: 'You exceeded your current quota',
+        },
+      }),
+    ).toBe(true);
+    expect(guard.signal.aborted).toBe(true);
+    expect(parent.signal.aborted).toBe(false);
+    expect(guard.error).toMatchObject({
+      code: 429,
+      data: { errorKind: 'quota' },
+    });
+
+    const guardAfterOutput = createTurnModelFailFastGuard(true, parent.signal);
+    expect(
+      guardAfterOutput.observeEvent({
+        type: LlmEventType.Content,
+        value: 'hello',
+      }),
+    ).toBe(false);
+    expect(
+      guardAfterOutput.observeEvent({
+        type: LlmEventType.Retry,
+        retryInfo: { statusCode: 429, message: 'Too Many Requests' },
+      }),
+    ).toBe(false);
+    expect(guardAfterOutput.signal.aborted).toBe(false);
+    expect(guardAfterOutput.error).toBeUndefined();
   });
 });

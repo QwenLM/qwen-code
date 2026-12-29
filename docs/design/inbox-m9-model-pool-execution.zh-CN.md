@@ -47,6 +47,7 @@ M1–M5 已完成 `modelPools` 设置契约、确定性同池回退解析器（`
   - 若目标模型非法/未注册/被认证策略拒绝，抛出 `RequestError.invalidParams({ errorKind: 'model_config_invalid' })`。
   - 若目标模型不支持指定的 `reasoningEffort`，立刻恢复原状态并抛出 `RequestError.invalidParams({ errorKind: 'model_context_incompatible' })`，绝不静默假装设置成功。
   - 在 `finally` 中无条件精确恢复用户原有模型与推理状态，transcript `session_model` 与持久化设置保持零改动。
+  - 在单轮覆盖生效期间，经由 `createTurnModelFailFastGuard` 在产生任何输出/工具调用前的首次 `LlmEventType.Retry` 上立即 fail-fast 中止持久退避（不中止父会话信号），并在 HTTP 429 `RequestError.data` 中保留 `{ errorKind }`，避免限额耗尽被抹平为普通限流。
 
 ### 2. 模型池运行时、健康映射与失败分类
 
@@ -54,6 +55,7 @@ M1–M5 已完成 `modelPools` 设置契约、确定性同池回退解析器（`
 
 - **健康状态映射（`buildInboxModelPoolModelStates`）**：
   - 严格遵循 M5 契约：按每条授权路由的 `registryRouteKey` 从 `ModelRouteHealthTracker.snapshot()` 提取状态，并映射到以完整授权 `modelServiceId` 为键的 `modelStates`（排除 `inbox-http:` 路由，绝不使用裸模型名或模型+Effort 组合键）。
+  - 同时解析 `unhealthy` 路由的 `lastError`：硬性鉴权/权限故障（`401`/`403`、`authentication_failed`、`permission_denied`、`model_not_found`）映射为 `config-invalid` 立即停机，欠费/限额故障（`402`、`quota_exceeded`、`payment_required`）映射为 `quota`，`429`/`rate_limited` 映射为 `rate-limit`。
   - 合并本次尝试链中的显式失败（`quota`、`rate-limit`、`service-unavailable`、`config-invalid`、`context-incompatible`）及按服务记录的 `incompatibleReasoningEfforts`，使服务级限额/限流跳过该服务的全部 Effort 组合，而仅某个 Effort 不兼容时可尝试同服务的兼容 Effort。
 - **目标池选择（`selectAuthorizedInboxModelPool`）**：
   - 未配置 `modelPools` 或没有匹配 `taskCategory` 的池时返回 `{ mode: 'legacy' }`（100% 沿用既有行为，绝不跨用途选用 `pr_creation` 池）。
@@ -77,8 +79,8 @@ M1–M5 已完成 `modelPools` 设置契约、确定性同池回退解析器（`
 - **Executor 与 Runtime Adapter（`executor.ts`、`runtime-adapter.ts`）**：
   - 将 `modelRouteHealthTracker`、`readInboxAgentSettings`、`readConfirmedPreferences` 与 `listModelRoutes` 接入 `createInboxRuntimeExecutorDeps`。
   - 在 `dispatchPlaybookWithModelPool` 中订阅会话实时事件流并按 `promptId` 精确关联：
-    - 收到首个 `agent_message_chunk`、`agent_thought_chunk`、`tool_call` 或 `turn_complete` 立即标记 `delivered = true` 并返回成功，不阻塞等待长 turn 完成。
-    - 在 `delivered === false` 前收到明确错误即确认 `sideEffectFree = true`，交由同池回退循环处理。
+    - 收到首个非空 `agent_message_chunk`、`agent_thought_chunk`、`tool_call`、`tool_call_update` 或 `turn_complete` 立即标记 `delivered = true` 并返回成功，不阻塞等待长 turn 完成（忽略 `_meta.executionLifecycle` 等空文本元数据载体，防止发请求前误判已送达）。
+    - 在 `delivered === false` 前收到明确错误时，排空事件流至 `endEventId` 以证明零副作用，随后调用 `releaseIdempotencyKey` 释放本次尝试幂等键（避免耗尽暂停后重试命中幽灵去重），再交由同池回退循环处理（同池回退 `attemptIndex > 0` 时放行本次内部失败产生的 `hasTurnError`，`attemptIndex === 0` 仍严格拦阻会话既有错误）。
     - 若超过 `initialDeliveryWaitMs` 仍无首包也无错误，视为已送达/不确定状态，绝不重复派发。
   - 在 `InboxAuditEntry` 与 `InboxExecutionResult` 中写入脱敏 `modelRouting`（`outcome`、`poolId`、`modelServiceId`、`reasoningEffort`、`fallbackReason`、`pauseReason`、`skipped`）。
 - **自主 Case Execution（`case-execution.ts`、`case-store.ts`、`session-lifecycle.ts`、`restricted-runtime.ts`、`restricted-thread.ts`、`restricted-turn.ts`、`daemon-agent.ts`）**：
@@ -97,11 +99,12 @@ M1–M5 已完成 `modelPools` 设置契约、确定性同池回退解析器（`
 ## 验证计划与验收标准
 
 1. 在独立 sibling 测试文件中补齐单测（单文件均 `<1000` 行）：
+   - `packages/acp-protocol/src/child/meta-keys.test.ts`
+   - `packages/acp-bridge/src/session/turn-model-override.test.ts`
    - `packages/cli/src/acp-integration/session/turn-model-override.test.ts`
    - `packages/serve/src/inbox/model-pool-execution.test.ts`
    - `packages/serve/src/inbox/case-execution.model-pool.test.ts`
-   - `packages/acp-protocol/src/child/meta-keys.test.ts`
-2. 运行全仓 `npm run build && npm run typecheck`，以及变更文件的 Prettier、Oxlint、ESLint 与 `node .github/scripts/check-test-file-size.mjs`。
+2. 运行全仓 `npm run build && npm run typecheck`，以及变更文件的 Prettier、Oxlint、ESLint、`node scripts/ts-file-size-ratchet.mjs` 与 `node .github/scripts/check-test-file-size.mjs`。
 3. 本地隔离真实环境验证（临时 `HOME`/`QWEN_HOME` + 本地回环模拟 OpenAI HTTP provider 对成员 1 返回 HTTP 429 / `insufficient_quota`、对成员 2 返回 200）：
    - 验证成员 1 限额失败后自动在同池切换至成员 2，实际透传选中 `reasoningEffort`，并在审计日志中完整记录脱敏路由与跳过原因。
    - 验证复用会话的原手动模型与 Effort（含 transcript `session_model` 记录）在维护派发结束后保持零篡改。

@@ -92,6 +92,13 @@ introduce a trusted per-turn override channel:
   - Always restore the developer's exact prior model and reasoning state in
     `finally`, leaving transcript `session_model` records and settings
     untouched.
+  - While a per-turn override is active, `createTurnModelFailFastGuard` aborts
+    persistent backoff immediately on the first pre-output `LlmEventType.Retry`
+    carrying a retriable/config failure (`quota`, `rate_limit`,
+    `service_unavailable`, `config_invalid`, `context_incompatible`) without
+    aborting the parent session signal, and preserves `{ errorKind }` on HTTP
+    429 `RequestError`s so quota exhaustion is never flattened into a generic
+    rate limit.
 
 ### 2. Model Pool Runtime, Health Mapping, and Failure Classification
 
@@ -102,6 +109,11 @@ Add `packages/serve/src/inbox/model-pool-runtime.ts`:
     route's `registryRouteKey` into `modelStates` keyed strictly by full
     authorized `modelServiceId` (excluding `inbox-http:` routes, never bare
     model names or model+effort pairs), per M5.
+  - Inspects `lastError` on `unhealthy` routes so hard local auth/permission
+    failures (`401`/`403`, `authentication_failed`, `permission_denied`,
+    `model_not_found`) map to `config-invalid` (stopping fallback immediately),
+    billing/quota faults (`402`, `quota_exceeded`, `payment_required`) map to
+    `quota`, and `429`/`rate_limited` map to `rate-limit`.
   - Merges per-attempt runtime failures (`quota`, `rate-limit`,
     `service-unavailable`, `config-invalid`, `context-incompatible`) and
     per-service `incompatibleReasoningEfforts` so a service-level quota or rate
@@ -154,11 +166,18 @@ Add `packages/serve/src/inbox/model-pool-runtime.ts`:
     `createInboxRuntimeExecutorDeps`.
   - During `dispatchPlaybookWithModelPool`, subscribe to the session's live
     bridge event stream for the admitted `promptId`:
-    - First `agent_message_chunk`, `agent_thought_chunk`, `tool_call`, or
-      `turn_complete` marks `delivered = true` and resolves immediately without
-      waiting for long tool execution.
-    - Rejection before any output/tool call (`delivered === false`) confirms
-      `sideEffectFree = true` and feeds the same-pool fallback loop.
+    - First non-empty `agent_message_chunk`, `agent_thought_chunk`, `tool_call`,
+      `tool_call_update`, or `turn_complete` marks `delivered = true` and
+      resolves immediately without waiting for long tool execution (synthetic
+      empty-text metadata carriers such as `_meta.executionLifecycle` are
+      ignored so pre-LLM lifecycle markers never mask a 429/quota failure).
+    - Rejection before any output/tool call (`delivered === false`) drains up
+      to `endEventId` to prove zero side effects, releases the attempt
+      idempotency key (`releaseIdempotencyKey`) so post-exhaustion retries do
+      not hit phantom deduplication, and feeds the same-pool fallback loop
+      (allowing the internal `hasTurnError` produced by the failed attempt on
+      `attemptIndex > 0` while still blocking pre-existing errors on
+      `attemptIndex === 0`).
     - If `initialDeliveryWaitMs` elapses while still in flight with neither
       output nor error, treat as in-flight/delivered (never duplicate-dispatch).
   - Record redacted `modelRouting` (`outcome`, `poolId`, `modelServiceId`,
@@ -194,11 +213,13 @@ Add `packages/serve/src/inbox/model-pool-runtime.ts`:
 ## Verification Plan & Acceptance Criteria
 
 1. Unit tests in dedicated sibling files (`<1000` lines each):
+   - `packages/acp-protocol/src/child/meta-keys.test.ts`
+   - `packages/acp-bridge/src/session/turn-model-override.test.ts`
    - `packages/cli/src/acp-integration/session/turn-model-override.test.ts`
    - `packages/serve/src/inbox/model-pool-execution.test.ts`
    - `packages/serve/src/inbox/case-execution.model-pool.test.ts`
-   - `packages/acp-protocol/src/child/meta-keys.test.ts`
-2. Full `npm run build && npm run typecheck`, Prettier, Oxlint, ESLint, and
+2. Full `npm run build && npm run typecheck`, Prettier, Oxlint, ESLint,
+   `node scripts/ts-file-size-ratchet.mjs`, and
    `node .github/scripts/check-test-file-size.mjs`.
 3. Local real-environment verification using an isolated temporary
    `HOME`/`QWEN_HOME` and local loopback mock OpenAI provider returning HTTP

@@ -12,11 +12,13 @@ import type {
   RestrictedTurnFailureCode,
   TurnModelOverride,
 } from '@qwen-code/acp-protocol/child/families/turn-control.js';
+import { DAEMON_TURN_MODEL_OVERRIDE_META_KEY } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type { Config, ContentGeneratorConfig } from '@qwen-code/qwen-code-core';
 import {
   REASONING_EFFORT_TIERS,
   type ReasoningEffort,
 } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { RUNTIME_SNAPSHOT_PREFIX } from '@qwen-code/qwen-code-core/utils/runtimeModelPrefix.js';
@@ -495,6 +497,130 @@ const CONTEXT_INCOMPATIBLE_RE =
   /reasoning effort cannot be applied|reasoning is not supported|reasoning selection was not applied|unknown reasoning effort|unsupported reasoning effort|context[_ ]length[_ ]exceeded|maximum context length/i;
 const SERVICE_UNAVAILABLE_RE =
   /\bhttp\s*(500|502|503|504|529)\b|\bstatus(?:\s+code)?\s*[:=]?\s*(500|502|503|504|529)\b|service[_ ]?unavailable|overloaded|temporarily unavailable|bad gateway|gateway timeout|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN/i;
+
+export function extractTrustedTurnModelOverride(
+  privateParentState: unknown,
+  meta: Record<string, unknown>,
+  restrictedOverride: TurnModelOverride | undefined,
+): TurnModelOverride | undefined {
+  const supplied = meta[DAEMON_TURN_MODEL_OVERRIDE_META_KEY];
+  delete meta[DAEMON_TURN_MODEL_OVERRIDE_META_KEY];
+  const trusted =
+    privateParentState === 'trusted' && supplied !== undefined
+      ? parseTurnModelOverride(supplied)
+      : undefined;
+  if (
+    privateParentState === 'trusted' &&
+    supplied !== undefined &&
+    trusted === undefined
+  ) {
+    throwConfigInvalid('Invalid trusted ACP turn model override');
+  }
+  return restrictedOverride ?? trusted;
+}
+
+export interface TurnModelOverrideSessionLike {
+  getConfig(): Config;
+  getSettings?: () => LoadedSettings;
+  getDefaultReasoningConfig(): ContentGeneratorConfig['reasoning'];
+  runWithTurnModelOverrideFailFast?: <T>(run: () => Promise<T>) => Promise<T>;
+}
+
+export function runWithOptionalTurnModelOverride<T>(
+  override: TurnModelOverride | undefined,
+  session: TurnModelOverrideSessionLike,
+  callbacks: Pick<
+    TurnModelOverrideDeps,
+    | 'buildConfigOptions'
+    | 'getModelReasoningConfiguration'
+    | 'resolveReasoningForModel'
+  >,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (!override) return fn();
+  return withSessionTurnModelOverride(
+    {
+      config: session.getConfig(),
+      settings: session.getSettings?.(),
+      getDefaultReasoningConfig: () => session.getDefaultReasoningConfig(),
+      ...callbacks,
+    },
+    override,
+    () =>
+      typeof session.runWithTurnModelOverrideFailFast === 'function'
+        ? session.runWithTurnModelOverrideFailFast(fn)
+        : fn(),
+  );
+}
+
+export interface TurnModelFailFastGuard {
+  readonly signal: AbortSignal;
+  readonly error: RequestError | undefined;
+  observeEvent(event: {
+    type?: unknown;
+    value?: unknown;
+    text?: unknown;
+    functionCall?: unknown;
+    retryInfo?: { statusCode?: number; message?: string };
+  }): boolean;
+}
+
+export function createTurnModelFailFastGuard(
+  active: boolean,
+  parentSignal: AbortSignal,
+): TurnModelFailFastGuard {
+  if (!active) {
+    return {
+      signal: parentSignal,
+      error: undefined,
+      observeEvent: () => false,
+    };
+  }
+  const controller = new AbortController();
+  const signal = AbortSignal.any([parentSignal, controller.signal]);
+  let producedOutput = false;
+  let failFastError: RequestError | undefined;
+  return {
+    signal,
+    get error() {
+      return failFastError;
+    },
+    observeEvent(event) {
+      const type = event.type;
+      if (
+        (type === LlmEventType.Content && Boolean(event.value)) ||
+        (type === LlmEventType.Thought && Boolean(event.text)) ||
+        type === LlmEventType.ToolCallPreparation ||
+        (type === LlmEventType.ToolCallRequest && Boolean(event.functionCall))
+      ) {
+        producedOutput = true;
+        return false;
+      }
+      if (
+        type === LlmEventType.Retry &&
+        !producedOutput &&
+        !failFastError &&
+        event.retryInfo
+      ) {
+        const retryMessage = event.retryInfo.message ?? 'Model request failed';
+        const failureCode = classifyRestrictedTurnFailure({
+          status: event.retryInfo.statusCode,
+          message: retryMessage,
+        });
+        if (failureCode !== undefined) {
+          failFastError = new RequestError(
+            event.retryInfo.statusCode ?? -32603,
+            retryMessage,
+            { errorKind: failureCode },
+          );
+          controller.abort();
+          return true;
+        }
+      }
+      return false;
+    },
+  };
+}
 
 export function classifyRestrictedTurnFailure(
   error: unknown,

@@ -521,8 +521,8 @@ import {
 } from './model-configuration.js';
 import { commitSessionReasoningPersistence } from './session/reasoning-preference-persistence.js';
 import {
-  parseTurnModelOverride,
-  withSessionTurnModelOverride,
+  extractTrustedTurnModelOverride,
+  runWithOptionalTurnModelOverride,
 } from './session/turn-model-override.js';
 import {
   deleteManagedSkill,
@@ -695,7 +695,6 @@ import {
   TURN_SKILL_LEASE_METHOD,
   SESSION_RETIREMENT_RECEIPT_META_KEY,
   DAEMON_MODEL_PROMPT_META_KEY,
-  DAEMON_TURN_MODEL_OVERRIDE_META_KEY,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   DAEMON_SUBMITTED_PROMPT_META_KEY,
   DAEMON_USER_PROMPT_META_KEY,
@@ -8170,7 +8169,6 @@ class QwenAgent implements Agent {
         : undefined;
     delete meta[TURN_SKILL_LEASE_META_KEY];
     const suppliedModelPrompt = meta[DAEMON_MODEL_PROMPT_META_KEY];
-    const suppliedTurnModelOverride = meta[DAEMON_TURN_MODEL_OVERRIDE_META_KEY];
     const suppliedApprovalMode = meta[DAEMON_EXPECTED_APPROVAL_MODE_META_KEY];
     const suppliedModeBeforeStart =
       meta[DAEMON_APPROVAL_MODE_BEFORE_START_META_KEY];
@@ -8190,7 +8188,11 @@ class QwenAgent implements Agent {
     const suppliedChannelDelivery = meta[DAEMON_CHANNEL_DELIVERY_META_KEY];
     delete meta[INVOCATION_CONTEXT_META_KEY];
     delete meta[DAEMON_MODEL_PROMPT_META_KEY];
-    delete meta[DAEMON_TURN_MODEL_OVERRIDE_META_KEY];
+    const effectiveTurnModelOverride = extractTrustedTurnModelOverride(
+      this.privateParentState,
+      meta,
+      restricted?.modelOverride,
+    );
     delete meta[DAEMON_EXPECTED_APPROVAL_MODE_META_KEY];
     delete meta[DAEMON_APPROVAL_MODE_BEFORE_START_META_KEY];
     delete meta[PRIVATE_PARENT_CAPABILITY_META_KEY];
@@ -8320,23 +8322,6 @@ class QwenAgent implements Agent {
         'Invalid trusted ACP model prompt',
       );
     }
-    const trustedTurnModelOverride =
-      this.privateParentState === 'trusted' &&
-      suppliedTurnModelOverride !== undefined
-        ? parseTurnModelOverride(suppliedTurnModelOverride)
-        : undefined;
-    if (
-      this.privateParentState === 'trusted' &&
-      suppliedTurnModelOverride !== undefined &&
-      trustedTurnModelOverride === undefined
-    ) {
-      throw RequestError.invalidParams(
-        { errorKind: 'model_config_invalid' },
-        'Invalid trusted ACP turn model override',
-      );
-    }
-    const effectiveTurnModelOverride =
-      restricted?.modelOverride ?? trustedTurnModelOverride;
     let settleCall = () => {};
     const call: ActivePromptCall = {
       controller: new AbortController(),
@@ -8350,30 +8335,21 @@ class QwenAgent implements Agent {
       this.activePromptCalls.set(sessionId, calls);
     }
     calls.add(call);
-    const runWithOptionalOverride = <T>(fn: () => Promise<T>): Promise<T> => {
-      if (!effectiveTurnModelOverride) return fn();
-      return withSessionTurnModelOverride(
+    const runWithOverride = <T>(fn: () => Promise<T>): Promise<T> =>
+      runWithOptionalTurnModelOverride(
+        effectiveTurnModelOverride,
+        session,
         {
-          config: session.getConfig(),
-          settings: session.getSettings?.(),
-          getDefaultReasoningConfig: () => session.getDefaultReasoningConfig(),
-          buildConfigOptions: (cfg, defaultReasoning) =>
-            this.buildConfigOptions(cfg, defaultReasoning),
+          buildConfigOptions: (cfg, def) => this.buildConfigOptions(cfg, def),
           getModelReasoningConfiguration: (cfg) =>
             this.getModelReasoningConfiguration(cfg),
-          resolveReasoningForModel: (cfg, generation) =>
-            resolveReasoningForModel(cfg, generation),
+          resolveReasoningForModel,
         },
-        effectiveTurnModelOverride,
-        () =>
-          typeof session.runWithTurnModelOverrideFailFast === 'function'
-            ? session.runWithTurnModelOverrideFailFast(fn)
-            : fn(),
+        fn,
       );
-    };
     try {
       if (restricted) {
-        return await runWithOptionalOverride(() =>
+        return await runWithOverride(() =>
           session.prompt(
             sanitizedParams,
             undefined,
@@ -8385,7 +8361,7 @@ class QwenAgent implements Agent {
         );
       }
       const execute = () =>
-        runWithOptionalOverride(() =>
+        runWithOverride(() =>
           session.prompt(
             sanitizedParams,
             invocationContext,
