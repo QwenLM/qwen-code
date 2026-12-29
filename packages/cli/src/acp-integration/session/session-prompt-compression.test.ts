@@ -53,6 +53,22 @@ describe('Session', () => {
 
   describe('prompt', () => {
     describe('auto-compress', () => {
+      const expectedCompressionMeta = (
+        originalTokenCount: number,
+        newTokenCount: number,
+        originalTokenCountIsEstimated = false,
+      ) => ({
+        qwenDiscreteMessage: true,
+        source: 'chat_compression',
+        contextCompression: {
+          phase: 'done',
+          originalTokenCount,
+          newTokenCount,
+          originalTokenCountIsEstimated,
+          newTokenCountIsEstimated: false,
+        },
+      });
+
       it('emits an ACP-visible update when automatic compression succeeds', async () => {
         compressInSend({
           originalTokenCount: 1200,
@@ -75,6 +91,7 @@ describe('Session', () => {
                 'IMPORTANT: This conversation approached the input token limit for qwen3-code-plus. ' +
                 'A compressed context will be sent for future messages (compressed from: 1200 to 450 tokens).',
             },
+            _meta: expectedCompressionMeta(1200, 450),
           },
         });
       });
@@ -102,6 +119,7 @@ describe('Session', () => {
                 'IMPORTANT: This conversation accumulated enough tool screenshots to trigger compaction for qwen3-code-plus. ' +
                 'A compressed context will be sent for future messages (compressed from: 1200 to 450 tokens).',
             },
+            _meta: expectedCompressionMeta(1200, 450),
           },
         });
       });
@@ -130,6 +148,7 @@ describe('Session', () => {
                 'IMPORTANT: This conversation approached the input token limit for qwen3-code-plus. ' +
                 'A compressed context will be sent for future messages (compressed from: ~26600 to 14500 tokens).',
             },
+            _meta: expectedCompressionMeta(26600, 14500, true),
           },
         });
       });

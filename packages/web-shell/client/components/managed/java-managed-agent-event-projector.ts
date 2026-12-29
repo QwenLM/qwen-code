@@ -169,6 +169,7 @@ function eventType(
     case 'session.context.changed':
     case 'session.approval.changed':
     case 'session.updated':
+    case 'turn.recovery_blocked':
       return 'context_changed';
     default:
       return undefined;

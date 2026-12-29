@@ -31,6 +31,7 @@ import type {
   ChannelBaseOptions,
   ChannelAgentBridge,
   ChannelOutputSegmentContext,
+  ChannelResponseOutcome,
   Envelope,
   ToolCallEvent,
   SessionTarget,
@@ -95,7 +96,11 @@ import {
   buildFileTools,
   type QQMediaKind,
 } from './file-tools.js';
-import { QQ_OPENID_RE } from './qq-protocol.js';
+import {
+  nextQQTextBoundary,
+  QQ_MESSAGE_CHUNK_LIMIT,
+  QQ_OPENID_RE,
+} from './qq-protocol.js';
 
 /**
  * Marks a forwarded bot's message as machine-authored: `[bot] ` goes into the
@@ -531,7 +536,7 @@ export class QQChannel extends ChannelBase {
    */
   private static readonly FINAL_SEGMENT_ROUTE_ATTEMPTS = 3;
   /** Max buffer length before forcing an immediate flush. */
-  private static readonly MAX_BUFFER_LENGTH = 4096;
+  private static readonly MAX_BUFFER_LENGTH = QQ_MESSAGE_CHUNK_LIMIT;
   /** Purge records kept in the rescue file, oldest dropped first. */
   private static readonly MAX_PURGE_RECORDS = 20;
 
@@ -2610,8 +2615,15 @@ export class QQChannel extends ChannelBase {
       state.timer.unref?.();
       return;
     }
-    const buffer = state.buffer;
-    state.buffer = '';
+    const end = this.pendingStreamDelete.has(sessionId)
+      ? nextQQTextBoundary(
+          state.buffer,
+          0,
+          this.replyTextLimit(state.sourceLabel),
+        )
+      : state.buffer.length;
+    const buffer = state.buffer.slice(0, end);
+    state.buffer = state.buffer.slice(end);
     state.timer = null; // Clear expired one-shot timer reference
     this.flushAndTrack(sessionId, buffer, state, 'idleFlush');
   }
@@ -2633,6 +2645,7 @@ export class QQChannel extends ChannelBase {
     // seal describes the residual, not this payload — read it once here so the
     // success path below clears only what this send actually delivered.
     const carriedSeal = state.sealedPre;
+    const sealTail = carriedSeal?.slice(buffer.length) ?? '';
     // Scoped to this flight: the boundary hooks set this if a boundary clears
     // the bridge's collection before this send settles. A stale value from an
     // earlier flight would re-seal text this payload never carried.
@@ -2651,14 +2664,18 @@ export class QQChannel extends ChannelBase {
     // sendMessage throws DeliveryError for delivery failures.
     // RETRY_EXHAUSTED, ACTIVE_MSG_DISABLED, and FALLBACK_FAILED are
     // permanent. RATE_LIMITED is transient and falls through to re-buffer/retry.
-    this.sendMessageWithReplyContext(
-      state.chatId,
-      buffer,
-      state.replyContext,
-      state.sourceLabel,
-      state.msgId,
-      state.msgIdTimestamp,
-    )
+    const sending =
+      this.pendingStreamDelete.has(sessionId) && !buffer.trim()
+        ? Promise.resolve(undefined)
+        : this.sendMessageWithReplyContext(
+            state.chatId,
+            buffer,
+            state.replyContext,
+            state.sourceLabel,
+            state.msgId,
+            state.msgIdTimestamp,
+          );
+    sending
       .then((blocked) => {
         // A route-blocked send resolves without throwing and never reached the
         // wire (resolveRoute classifies a failed token refresh as 'transient'),
@@ -2680,8 +2697,8 @@ export class QQChannel extends ChannelBase {
         // This send carried the sealed pre-boundary head (the drain folded it
         // into this buffer), so it must not be re-stashed by a later permanent
         // failure — onResponseComplete would prepend it and deliver a second
-        // standalone copy. Clear it on both success paths (state current and
-        // session died) because the head is out either way. Guarded on identity
+        // standalone copy. Keep only the unsent seal on both success paths.
+        // Guarded on identity
         // and on the per-flight marker: a boundary that re-sealed the live
         // turn's residual during the flight wrote a seal that was never in this
         // payload and is that residual's only copy, so clearing it here would
@@ -2694,7 +2711,7 @@ export class QQChannel extends ChannelBase {
           state.sealedPre === carriedSeal &&
           state.boundaryClearedInFlight !== 'residual'
         ) {
-          state.sealedPre = undefined;
+          state.sealedPre = sealTail || undefined;
         } else if (
           state.sealWidenedInFlight === true &&
           state.boundaryClearedInFlight !== 'residual' &&
@@ -2702,9 +2719,8 @@ export class QQChannel extends ChannelBase {
           (state.sealedPre?.length ?? 0) >= carriedSeal.length
         ) {
           // onPromptEnd's stash merge prepended the older stash head in front
-          // of the seal this send captured, so the delivered head is the
-          // widened value's suffix: strip exactly the delivered length and keep
-          // the prepended head, which is the merged stash's only copy. The gate
+          // of the seal this send captured. Keep that prepended head and any
+          // suffix of the captured seal that this chunk has yet to deliver. The gate
           // is the per-flight flag, not a comparison of seal text (see
           // sealClearedPayload): the prepended head may repeat the delivered
           // head byte for byte, and a 'residual' marker still means the seal is
@@ -2713,11 +2729,11 @@ export class QQChannel extends ChannelBase {
           // carried one from being chopped at all.
           // Non-null: the length test above proved the seal exists and is at
           // least as long as the carried seal.
-          state.sealedPre =
-            state.sealedPre!.slice(
-              0,
-              state.sealedPre!.length - carriedSeal.length,
-            ) || undefined;
+          const widenedHead = state.sealedPre!.slice(
+            0,
+            state.sealedPre!.length - carriedSeal.length,
+          );
+          state.sealedPre = widenedHead + sealTail || undefined;
         }
         // #3: Guard — if session died during in-flight send, touch nothing
         // of the entry's, but do release the anchor: no later settle can run
@@ -3391,6 +3407,7 @@ export class QQChannel extends ChannelBase {
     fullText: string,
     sessionId: string,
     segment?: ChannelOutputSegmentContext,
+    outcome?: ChannelResponseOutcome,
   ): Promise<void> {
     const state = this.streamState.get(sessionId);
     const currentTurn = this.turnCounter.get(sessionId) ?? 0;
@@ -3430,51 +3447,17 @@ export class QQChannel extends ChannelBase {
       // second time as a loss the delivery never caused.
       const carried =
         held !== undefined && held.turn === currentTurn ? held : undefined;
-      const { entry: capturedEntry, msgId: captured } =
-        this.resolveSessionReplyAnchor(sessionId);
+      const anchor = this.resolveSessionReplyAnchor(sessionId);
+      const { entry: capturedEntry, msgId: captured } = anchor;
       try {
-        if (captured) {
-          // Keep the [sender · task] attribution: sendMessage hardcodes an
-          // undefined sourceLabel, so the anchored send goes through the
-          // reply-context helper. The stale entry's own sourceLabel belongs to
-          // the old turn, so only this turn's label is used.
-          // Mark the send in flight for the release guard: the surviving
-          // streamState entry carries the OLD turn's msgId, so the
-          // streamState/flushingSessions check cannot see this send.
-          this.beginMsgSeqSend(captured);
-          try {
-            await this.sendFinalSegmentChecked(sessionId, carried, () =>
-              this.sendMessageWithReplyContext(
-                chatId,
-                replyText,
-                undefined,
-                segment?.sourceLabel ?? this.getResponseSourceLabel(sessionId),
-                captured,
-                capturedEntry?.timestamp,
-              ),
-            );
-          } finally {
-            this.endMsgSeqSend(captured);
-          }
-        } else {
-          // super.onResponseComplete types as void and dispatches to the QQ
-          // sendResponseMessage override, which drops the SendBlock — an
-          // anchorless stale completion (this turn's own reply anchor absent or
-          // past REPLY_MSG_ID_TTL_MS) would look delivered to the catch below,
-          // which only sees throws. Send what the base path sends and route the
-          // block through the checked helper.
-          await this.sendFinalSegmentChecked(sessionId, carried, () =>
-            this.sendMessageWithReplyContext(
-              chatId,
-              replyText,
-              this.resolveResponseReplyContext(sessionId),
-              segment?.sourceLabel ?? this.getResponseSourceLabel(sessionId),
-            ),
-          );
-        }
-      } catch (e: unknown) {
-        this.logLostSealedHead(carried?.pre, sessionId, e);
-        throw e;
+        await this.sendFinalResponse(
+          chatId,
+          sessionId,
+          replyText,
+          segment?.sourceLabel ?? this.getResponseSourceLabel(sessionId),
+          anchor,
+          carried?.pre,
+        );
       } finally {
         // Release for both outcomes. onPromptEnd cannot cover this branch: the
         // predecessor's park flag makes it early-return, and on a throw the
@@ -3498,6 +3481,10 @@ export class QQChannel extends ChannelBase {
       clearTimeout(state.timer);
       state.timer = null;
     }
+    const notice = outcome?.type === 'failed' ? outcome.error.message : '';
+    if (state && notice) {
+      state.buffer = [state.buffer, notice].filter(Boolean).join('\n\n');
+    }
     if (state && this.flushingSessions.has(sessionId)) {
       this.pendingStreamDelete.add(sessionId);
       process.stderr.write(
@@ -3511,7 +3498,7 @@ export class QQChannel extends ChannelBase {
     // fullText is only the fallback for a turn that never created an entry and
     // never flushed, so a buffered residual shadows the daemon task output the
     // bridge picks.
-    let remaining = state?.buffer ?? (wasFlushed ? '' : fullText);
+    let remaining = state?.buffer ?? (wasFlushed ? notice : fullText);
     // A live turn's stashed pre-boundary text must go out with the final text
     // only when a boundary cleared the bridge's collection since it was taken —
     // state.buffer and fullText both miss it then. Without a boundary, fullText
@@ -3542,8 +3529,8 @@ export class QQChannel extends ChannelBase {
     // TTL-check the anchor like onResponseChunk does: a final segment sent
     // after the anchor expired must go out as an active message instead of
     // with a stale msg_id.
-    const { entry: anchorEntry, msgId: capturedMsgId } =
-      this.resolveSessionReplyAnchor(sessionId);
+    const anchor = this.resolveSessionReplyAnchor(sessionId);
+    const { entry: anchorEntry, msgId: capturedMsgId } = anchor;
     this.streamState.delete(sessionId);
     this.flushedSessions.delete(sessionId);
     // This path just took over a parked deferred flush and delivered the
@@ -3553,55 +3540,19 @@ export class QQChannel extends ChannelBase {
     // flushedSessions and makes onResponseComplete re-send that turn's text.
     this.pendingStreamDelete.delete(sessionId);
     if (remaining) {
-      try {
-        if (capturedMsgId) {
-          // Final segment keeps this session's reply anchor (per-session msgId),
-          // consistent with how idleFlush/flushAndTrack send mid-stream chunks,
-          // and keeps the [sender · task] attribution: sendMessage hardcodes an
-          // undefined sourceLabel, so the anchored send goes through the
-          // reply-context helper instead (msgIdOverride still wins over the
-          // reply context, so the anchor is unchanged).
-          // Mark the send in flight for the release guard: the streamState
-          // entry was deleted above, so nothing else can tell the guard that
-          // this msgId's counter is still being used.
-          this.beginMsgSeqSend(capturedMsgId);
-          try {
-            await this.sendFinalSegmentChecked(sessionId, carried, () =>
-              this.sendMessageWithReplyContext(
-                chatId,
-                remaining,
-                undefined,
-                sourceLabel,
-                capturedMsgId,
-                anchorEntry?.timestamp,
-              ),
-            );
-          } finally {
-            this.endMsgSeqSend(capturedMsgId);
-          }
-        } else {
-          if (anchorEntry) {
-            // The anchor existed but outlived its TTL — a long turn whose final
-            // segment arrived late. Fall back to the session-aware base path
-            // (active send) and say so: a silent fallback here is what made the
-            // final segment race the chat-level entry in the first place.
-            process.stderr.write(
-              `[QQ:${this.name}] per-session reply anchor expired for final segment of ${sanitizeLogText(sessionId, 64)}\n`,
-            );
-          }
-          await this.sendFinalSegmentChecked(sessionId, carried, () =>
-            this.sendMessageWithReplyContext(
-              chatId,
-              remaining,
-              this.resolveResponseReplyContext(sessionId),
-              sourceLabel,
-            ),
-          );
-        }
-      } catch (e: unknown) {
-        this.logLostSealedHead(carried?.pre, sessionId, e);
-        throw e;
+      if (!capturedMsgId && anchorEntry) {
+        process.stderr.write(
+          `[QQ:${this.name}] per-session reply anchor expired for final segment of ${sanitizeLogText(sessionId, 64)}\n`,
+        );
       }
+      await this.sendFinalResponse(
+        chatId,
+        sessionId,
+        remaining,
+        sourceLabel,
+        anchor,
+        carried?.pre,
+      );
     }
     // Release the anchor only AFTER the final segment went out. Releasing
     // first would drop the msgSeqMap counter for capturedMsgId (when no other
@@ -3640,37 +3591,79 @@ export class QQChannel extends ChannelBase {
     );
   }
 
-  /**
-   * Act on the route class a completion-path send reports. A blocked send never
-   * reached the wire but throws nothing, so without this the final segment is
-   * indistinguishable from a delivered one: the sealed head's loss log is
-   * bypassed and the turn is reported delivered. A transient block (token
-   * refresh failure) can clear on a later attempt, so it is re-attempted; a
-   * permanent block, or exhaustion, reports the sealed head this path consumed
-   * instead of dropping it silently. Exhaustion is bounded by maxFlushRetries
-   * when that is positive, and by FINAL_SEGMENT_ROUTE_ATTEMPTS when
-   * maxFlushRetries is the documented "unlimited" (<= 0): this send is awaited
-   * inside the turn, so unlike the fire-and-forget flush paths it cannot be
-   * allowed to retry forever — the turn's finally (and with it the session's
-   * turn lock) would never run. The caller holds the msg_seq counter across the
-   * whole call and releases the anchor only after it returns, so a re-attempt
-   * cannot restart at seq 1 (QQ dedupes on msg_id + msg_seq).
-   */
-  private async sendFinalSegmentChecked(
+  private async sendFinalResponse(
+    chatId: string,
     sessionId: string,
-    held: QQOrphanStash | undefined,
-    send: () => Promise<SendBlock | undefined>,
+    text: string,
+    sourceLabel: string | undefined,
+    anchor: ReturnType<QQChannel['resolveSessionReplyAnchor']>,
+    sealedHead: string | undefined,
   ): Promise<void> {
+    const { entry, msgId } = anchor;
+    const replyContext = msgId
+      ? undefined
+      : this.resolveResponseReplyContext(sessionId);
+    const limit = this.replyTextLimit(sourceLabel);
+    let start = 0;
+    // Hold the reply anchor across every chunk and its retries.
+    if (msgId) this.beginMsgSeqSend(msgId);
+    try {
+      while (start < text.length) {
+        const end = nextQQTextBoundary(text, start, limit);
+        const chunk = text.slice(start, end);
+        if (!chunk.trim()) {
+          start = end;
+          continue;
+        }
+        const sent = await this.sendFinalChunk(
+          sessionId,
+          sealedHead?.slice(start),
+          () =>
+            this.sendMessageWithReplyContext(
+              chatId,
+              chunk,
+              replyContext,
+              sourceLabel,
+              msgId,
+              entry?.timestamp,
+            ),
+        );
+        if (!sent) return;
+        start = end;
+      }
+    } catch (cause) {
+      this.logLostSealedHead(sealedHead?.slice(start), sessionId, cause);
+      throw cause;
+    } finally {
+      if (msgId) this.endMsgSeqSend(msgId);
+    }
+  }
+
+  /** Retry this chunk without replaying chunks the platform has accepted. */
+  private async sendFinalChunk(
+    sessionId: string,
+    sealedHead: string | undefined,
+    send: () => Promise<SendBlock | undefined>,
+  ): Promise<boolean> {
     const bound =
       this.maxFlushRetries > 0
         ? this.maxFlushRetries
         : QQChannel.FINAL_SEGMENT_ROUTE_ATTEMPTS;
     for (let attempt = 1; ; attempt++) {
-      const blocked = await send();
-      if (blocked === undefined) return;
+      const blocked = await send().catch((cause: unknown) => {
+        if (
+          cause instanceof DeliveryError &&
+          cause.code === 'RATE_LIMITED' &&
+          attempt < bound
+        ) {
+          return 'rate_limited' as const;
+        }
+        throw cause;
+      });
+      if (blocked === undefined) return true;
       if (blocked === 'permanent' || attempt >= bound) {
         this.logLostSealedHead(
-          held?.pre,
+          sealedHead,
           sessionId,
           new Error(
             blocked === 'permanent'
@@ -3678,12 +3671,14 @@ export class QQChannel extends ChannelBase {
               : 'outgoing route blocked, retries exhausted',
           ),
         );
-        return;
+        return false;
       }
       const delay =
         attempt > 1 ? QQChannel.IDLE_FLUSH_BACKOFF_MS : QQChannel.IDLE_FLUSH_MS;
+      const reason =
+        blocked === 'rate_limited' ? 'rate limit' : 'unresolved route';
       process.stderr.write(
-        `[QQ:${this.name}] final segment blocked by unresolved route (attempt ${attempt}), retrying in ${delay}ms for ${sanitizeLogText(sessionId, 64)}\n`,
+        `[QQ:${this.name}] final segment blocked by ${reason} (attempt ${attempt}), retrying in ${delay}ms for ${sanitizeLogText(sessionId, 64)}\n`,
       );
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, delay);
@@ -3692,15 +3687,20 @@ export class QQChannel extends ChannelBase {
     }
   }
 
+  private replyTextLimit(
+    sourceLabel: string | undefined,
+    limit = QQ_MESSAGE_CHUNK_LIMIT,
+  ): number {
+    if (!sourceLabel) return limit;
+    const attributed = this.formatMarkdownAttributedText('x', sourceLabel);
+    return Math.max(1, limit - (attributed.length - 1));
+  }
+
   private streamBufferLimit(state: QQStreamState): number {
-    const configured =
-      this.qqConfig.bufferFlushLength ?? QQChannel.MAX_BUFFER_LENGTH;
-    if (!state.sourceLabel) return configured;
-    const attributed = this.formatMarkdownAttributedText(
-      'x',
+    return this.replyTextLimit(
       state.sourceLabel,
+      this.qqConfig.bufferFlushLength,
     );
-    return Math.max(1, configured - (attributed.length - 1));
   }
 
   /**

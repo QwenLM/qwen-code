@@ -48,6 +48,7 @@ import {
 } from './daemon-agent-learning.js';
 import { resolveInboxFastModelId } from './runtime-adapter.js';
 import type { InboxEvent } from './events.js';
+import { inboxEpisodeUndoCorrelationKey } from './episode-store.js';
 import type { DaemonInbox } from './collector.js';
 import type { InboxFact } from './policy.js';
 import { createInboxPrEvidence } from './pr-evidence.js';
@@ -87,7 +88,8 @@ interface DaemonAgentDeps
   runtimeToken?: string;
   strictGate: RequestHandler;
   config(): InboxModelConfig;
-  inbox: InboxRunnerOptions['inbox'] & Pick<DaemonInbox, 'prBinding'>;
+  inbox: InboxRunnerOptions['inbox'] &
+    Pick<DaemonInbox, 'prBinding' | 'lookup'>;
   auditFilePath: string;
   isClosing(): boolean;
   requestedSessionIdAdmission?: RequestedSessionIdAdmission;
@@ -121,6 +123,12 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
   const gates = {
     runtimeToken: deps.runtimeToken,
     strictGate: deps.strictGate,
+  };
+  const parseEventNumber = (raw: string) => {
+    const eventNumber = Number(raw);
+    return /^[1-9]\d*$/.test(raw) && Number.isSafeInteger(eventNumber)
+      ? eventNumber
+      : undefined;
   };
   const shutdown = new AbortController();
   const closing = () => shutdown.signal.aborted || deps.isClosing();
@@ -256,6 +264,14 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     app.use('/daemon/inbox/agent/cases', gate, (_req, res) =>
       res.status(503).json({ error: 'Inbox cases unavailable' }),
     );
+    app.get(
+      '/daemon/inbox/agent/events/:eventNumber/trace',
+      gate,
+      (req, res) =>
+        parseEventNumber(req.params['eventNumber']) === undefined
+          ? res.status(400).json({ error: 'Invalid event number' })
+          : res.status(503).json({ error: 'Inbox trace unavailable' }),
+    );
     mountUnavailableLearningRoutes(app, gate);
     return { stop: async () => {} };
   }
@@ -334,6 +350,78 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       if (runner) wake();
     },
   });
+  app.get('/daemon/inbox/agent/events/:eventNumber/trace', gate, (req, res) => {
+    const eventNumber = parseEventNumber(req.params['eventNumber']);
+    if (eventNumber === undefined)
+      return res.status(400).json({ error: 'Invalid event number' });
+    try {
+      const event = inbox.lookup(eventNumber);
+      const workspaceId = event?.workspaceId;
+      if (
+        event?.eventNumber !== eventNumber ||
+        !workspaceId ||
+        !trusted(workspaceId) ||
+        !readUserInboxAgentSettings().workspaceIds.includes(workspaceId)
+      )
+        return res.status(404).json({ error: 'Inbox event not found' });
+      const cases = store.trace(workspaceId, event);
+      const audit = executor
+        .listAudit()
+        .filter(
+          (entry) =>
+            entry.workspaceId === workspaceId &&
+            [entry, ...(entry.mergedEvents ?? [])].some(
+              (r) => r.eventId === event.id && r.eventVersion === event.version,
+            ),
+        )
+        .map((a) => ({
+          executionId: a.executionId,
+          actionId: a.actionId,
+          sessionId: a.sessionId,
+          kind: a.kind,
+          status: a.status,
+          executedAt: a.executedAt,
+          undoneAt: a.undoneAt,
+        }));
+      const undoKeys = new Set(
+        audit.map((a) =>
+          inboxEpisodeUndoCorrelationKey(workspaceId, a.executionId),
+        ),
+      );
+      const episodes = learning
+        .listVisibleEpisodes(workspaceId)
+        .filter(
+          (e) =>
+            e.workspaceId === workspaceId &&
+            (cases.some(
+              (c) =>
+                c.caseId === e.caseId &&
+                c.decisions.some((d) => d.id === e.decisionId),
+            ) ||
+              (e.humanAction === 'undo' && undoKeys.has(e.correlationKey))),
+        )
+        .map(
+          ({ id, caseId, decisionId, humanAction, outcome, recordedAt }) => ({
+            id,
+            caseId,
+            decisionId,
+            humanAction,
+            outcome,
+            recordedAt,
+          }),
+        );
+      return res.json({
+        eventNumber,
+        workspaceId,
+        sessionId: event.sessionId,
+        cases,
+        audit,
+        episodes,
+      });
+    } catch {
+      return res.status(503).json({ error: 'Inbox trace unavailable' });
+    }
+  });
   const unsubscribeUndo = executor.onUndo?.(learning.recordUndo);
   registerInboxAgentCaseRoutes(app, {
     ...gates,
@@ -385,6 +473,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       !closing() && adapters.targetCurrent?.(...args) === true,
     readPreferences: learning.readPreferences,
     readActiveExperience: learning.readActiveExperience,
+    onObservation: learning.recordObservation,
     onCaseOutcome: learning.recordOutcome,
   });
   function accept(event: InboxEvent) {
