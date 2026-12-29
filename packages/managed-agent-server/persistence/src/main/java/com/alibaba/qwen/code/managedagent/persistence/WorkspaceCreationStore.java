@@ -21,6 +21,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
@@ -29,6 +30,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
@@ -102,12 +104,7 @@ public class WorkspaceCreationStore {
             throw new ManagedAgentException(409, "workspace_creation_unavailable",
                     "Workspace creation is not enabled.");
         }
-        String name = displayName == null ? "" : displayName.strip();
-        if (name.isEmpty() || name.length() > 128
-                || name.codePoints().anyMatch(Character::isISOControl)) {
-            throw new ManagedAgentException(400, "invalid_workspace_name",
-                    "Workspace name must contain 1-128 characters without control characters.");
-        }
+        String name = workspaceName(displayName);
         if (key == null || !key.matches("[\\x21-\\x7e]{1,128}")) {
             throw new ManagedAgentException(400, "invalid_idempotency_key",
                     "Idempotency-Key must contain 1-128 visible characters.");
@@ -208,18 +205,90 @@ public class WorkspaceCreationStore {
                 }
                 localDirectories.project(root.resolve(completed.cwdRelative()).toString());
             }
-            jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation,"
-                            + " storage_id, display_name, config_ref, policy_ref, state, gmt_create, gmt_modified)"
-                            + " VALUES (?, ?, 1, ?, ?, ?, ?, 'ACTIVE', ?, ?)",
-                    tenant, completed.workspaceId(), completed.storageId(), completed.displayName(),
-                    source == null ? WorkspaceExecutionProfile.CONFIG_REF : source.configRef(),
-                    source == null ? WorkspaceExecutionProfile.POLICY_REF : source.policyRef(), now, now);
-            jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
-                            + " VALUES (?, ?, ?, 'OWNER')", tenant, completed.workspaceId(), actor);
-            jdbc.update("UPDATE ma_request_receipt SET state = 'COMPLETED', gmt_modified = ?"
-                    + " WHERE receipt_key = ?", now, receiptKey);
+            publish(tenant, actor, receiptKey, completed, source, now);
         });
         return replay(tenant, actor, details);
+    }
+
+    static String workspaceName(String displayName) {
+        String name = displayName == null ? "" : displayName.strip();
+        if (name.isEmpty() || name.length() > 128 || name.codePoints().anyMatch(Character::isISOControl)) {
+            throw new ManagedAgentException(400, "invalid_workspace_name",
+                    "Workspace name must contain 1-128 characters without control characters.");
+        }
+        return name;
+    }
+
+    private void publish(String tenant, String actor, String receiptKey, Details completed,
+            JdbcManagedWorkspaceRegistry.ResolvedBinding source, long now) {
+        jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation,"
+                        + " storage_id, display_name, config_ref, policy_ref, state, gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, 1, ?, ?, ?, ?, 'ACTIVE', ?, ?)",
+                tenant, completed.workspaceId(), completed.storageId(), completed.displayName(),
+                source == null ? WorkspaceExecutionProfile.CONFIG_REF : source.configRef(),
+                source == null ? WorkspaceExecutionProfile.POLICY_REF : source.policyRef(), now, now);
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                        + " VALUES (?, ?, ?, 'OWNER')", tenant, completed.workspaceId(), actor);
+        if (jdbc.update("UPDATE ma_request_receipt SET state = 'COMPLETED', gmt_modified = ?"
+                + " WHERE receipt_key = ? AND state = 'PENDING'", now, receiptKey) != 1) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+    }
+
+    Path cloneParent(String tenant, boolean prepare) {
+        return roots.cloneParent(tenant, prepare);
+    }
+
+    void requireCloneTransaction() {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()
+                || !TransactionSynchronizationManager.hasResource(Objects.requireNonNull(jdbc.getDataSource()))) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+    }
+
+    void reserveClone(String tenant, String actor, String key, String digest, Details details) {
+        byte[] owner = ManagedWorkspaceRegistry.actorKey(tenant, actor);
+        ManagedReceipts.insert(jdbc, ReceiptNamespace.WORKSPACE_CREATE, tenant, ReceiptScope.ACTOR,
+                ManagedReceipts.actorScope(owner), key, digest, "CLONE_WORKSPACE", owner, null, null,
+                "PENDING", null, null, encode(details), clock.millis());
+    }
+
+    void checkClone(String tenant, String actor, String key, String digest, Details details, boolean lock) {
+        byte[] owner = ManagedWorkspaceRegistry.actorKey(tenant, actor);
+        var receipt = find(tenant, ManagedReceipts.actorScope(owner), key, lock);
+        if (receipt == null || !"CLONE_WORKSPACE".equals(receipt.operation()) || !"PENDING".equals(receipt.state())
+                || !Arrays.equals(owner, receipt.actorKey()) || !digest.equals(receipt.requestDigest())
+                || !details.equals(WorkspaceCreationRoots.details(receipt.resultJson(),
+                        details.workspaceId().substring("workspace-".length())))) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+    }
+
+    void linkRetry(String receiptKey, String next) {
+        if (jdbc.update("UPDATE ma_request_receipt SET result_operation_ref = ?, gmt_modified = ?"
+                + " WHERE receipt_key = ? AND result_operation_ref IS NULL AND state = 'PENDING'",
+                ManagedSchemaKeys.identity(next), clock.millis(), receiptKey) != 1) {
+            throw new ManagedAgentException(409, "clone_retry_conflict", "Clone already retried.");
+        }
+    }
+
+    void publishClone(String tenant, String actor, String receiptKey, Details details, String physical) {
+        String storage = details.storageId();
+        WorkspaceStorageKindGuard.lockDomain(jdbc, tenant);
+        if (!physical.equals(LocalStorageOwners.key(jdbc, tenant, storage, true))
+                || jdbc.queryForList("SELECT storage_id FROM ma_storage WHERE physical_id = ? LIMIT 2 FOR UPDATE",
+                        String.class, physical).size() != 1
+                || jdbc.queryForList("SELECT 1 FROM ma_storage_owner WHERE physical_id = ? AND tenant_id = ?"
+                        + " AND storage_id = ? AND mount_completed_operation_id = ? AND mount_revision = 1"
+                        + " AND mount_state = 'READY' AND mount_operation_id IS NULL AND member_count = 0"
+                        + " AND holder_id IS NULL AND binding_id IS NULL AND runtime_generation IS NULL"
+                        + " AND runtime_session_id IS NULL AND maintenance_id IS NULL AND maintenance_generation IS NULL FOR UPDATE",
+                        Integer.class,
+                        physical, tenant, storage, details.registrationId()).size() != 1) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        publish(tenant, actor, receiptKey, details, null, clock.millis());
+        guard.verifyLocked(registry.resolveOwnedDirectory(tenant, actor, details.workspaceId(), ".").binding());
     }
 
     public DirectoryPage localDirectories(String localPath) {
@@ -392,7 +461,7 @@ public class WorkspaceCreationStore {
     }
 
     private static void requireDigest(ManagedReceipts.Receipt receipt, String digest) {
-        if (!digest.equals(receipt.requestDigest())) {
+        if ("CLONE_WORKSPACE".equals(receipt.operation()) || !digest.equals(receipt.requestDigest())) {
             throw new ManagedAgentException(409, "idempotency_conflict",
                     "Idempotency key was already used for another Workspace request.");
         }

@@ -674,7 +674,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     public boolean markTurnRecoveryBlocked(String tenantId,
             String sessionId, String turnId, String owner,
             String errorCode, String errorMessage) {
-        return turnExecution.markTurnRecoveryBlocked(tenantId, sessionId, turnId, owner, errorCode, errorMessage);
+        return turnHandOff.markTurnRecoveryBlocked(tenantId, sessionId, turnId, owner, errorCode, errorMessage);
     }
 
     @Override
@@ -693,7 +693,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     @Transactional
     public boolean parkTurnForRuntimeRecovery(String tenantId, String sessionId, String turnId,
             String owner, String message, long recheckDelayMillis) {
-        return turnExecution.parkTurnForRuntimeRecovery(tenantId, sessionId, turnId, owner, message,
+        return turnHandOff.parkTurnForRuntimeRecovery(tenantId, sessionId, turnId, owner, message,
                 recheckDelayMillis);
     }
 
