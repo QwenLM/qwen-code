@@ -925,6 +925,10 @@ export class EventBus {
     this.eventDetailMode = mode;
   }
 
+  get isPublishSuppressed(): boolean {
+    return this.publishSuppressed;
+  }
+
   setPublishSuppressed(suppressed: boolean): void {
     this.publishSuppressed = suppressed;
   }

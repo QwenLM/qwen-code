@@ -95,6 +95,7 @@ describe('parseBackgroundResponseContext', () => {
     expect(
       parseChannelWorkflowOrigin({
         ...origin,
+        automated: true,
         backgroundWorkflowBlocked: true,
         extra: 'ignored',
       }),

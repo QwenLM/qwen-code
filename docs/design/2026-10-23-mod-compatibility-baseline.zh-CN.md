@@ -31,16 +31,16 @@ Qwen Code 运行 Claude Code Mod API 的一个子集。插件的 hooks 模块导
 公开 API 即 Claude Code 的编写契约。Qwen Code 实现其中一个带版本的子集：
 
 - 每项文档化的行为都注明所依据的 Claude Code 版本。完成下文的改动后，可识别的事件名取自同一个版本 2.1.308：它的引擎事件、`$` API 事件与 `classic.*` settings hook 事件，共 144 个名字。
-- 有意的差异继续写在用户指南中：每个插件一个 QuickJS 环境；`tool.check` 只能收紧原生决定；PermissionRequest hook 不能批准 Mod 自己的 ask；工作区设置不能修改插件设置；依赖失败时拒绝启动；与内置命令冲突时，插件的命令会被改名。
+- 有意的差异继续写在用户指南中：每个插件一个 QuickJS 环境；`tool.check` 只能收紧原生决定；PermissionRequest hook 不能批准 Mod 自己的 ask；工作区设置不能修改插件设置；依赖失败时这个 Mod 不加载；与内置命令冲突时，插件的命令会被改名。
 - 迁移到新版本时：提取该版本的插件 API 声明，与当前基线对比事件、`$` 方法和变化的语义，更新事件列表和测试，并在用户指南中写明该版本。Claude Code 每加载一个 Mod，都会把这些声明写到 Mod 旁边的 `.claude-plugin/types/claude-code/index.d.ts`。它们的优先级高于 CHANGELOG，后者只是对声明的摘要。
 
 ## 改动方案
 
 ### 1. 跳过 Qwen Code 尚未运行的事件的 hook
 
-如果注册的名字是 Claude Code 定义的事件，或前缀（如 `prompt.*`）属于它的某个命名空间，那么即使它匹配不到任何已支持的事件，也照常加载，只是永远不会运行。重复注册、matcher 和容量规则对它仍然生效。Claude Code 没有定义的名字（例如 `tool.calls`）仍会导致初始化失败。
+如果注册的名字是 Claude Code 定义的事件，或前缀（如 `prompt.*`）属于它的某个命名空间，那么即使它匹配不到任何已支持的事件，也照常加载，只是永远不会运行。重复注册、matcher 和容量规则对它仍然生效。已知命名空间里不在这份清单上的名字（例如 `tool.calls`）按同样方式跳过：事件清单会随版本增加，一个新名字不应该让其余部分都正常的 Mod 停下。未知命名空间里的名字（例如 `tools.call`）仍会让这个 Mod 无法加载。取反的未知名字（例如 `!tool.calls`）也一样，因为它会听到所有事件，包括它本想排除的那个。
 
-启动时，每个插件只报告一次被跳过的 pattern，输出位置与 transcript 日志相同：终端里是一条提示信息，文本模式写到 stderr，JSON 模式输出 `system/ui_log`。内容为 `Hooks for unsupported events will not run: prompt.submit, ui.render`。
+启动时，每个插件只报告一次被跳过的 pattern，输出位置与 transcript 日志相同：终端里是一条提示信息，文本模式写到 stderr，JSON 模式输出 `system/ui_log`。内容为 `Hooks for unsupported events will not run: prompt.submit, ui.render`。不在清单上的名字会加标记，例如 `tool.calls (unknown name)`，让拼错的名字显眼。
 
 被跳过的守卫（包括它的 `.catch`）不会提供任何保护。插件的 `unsupportedEvents` 设置可以把它设为 `"reject"`，恢复原来的拒绝行为；该设置和 `toolDialect` 一样从用户或系统设置读取，默认值为 `"skip"`。
 
@@ -93,7 +93,7 @@ Claude Code 公开的示例作为里程碑：Token Weather 需要会话信息、
 
 - 用真实 QuickJS worker 测试以下内容：
   - 被跳过的注册，包括前缀、取反、matcher 和 `.catch`；
-  - 拼错的名字、未知命名空间和未知 classic 事件仍被拒绝；
+  - 已知命名空间里的未知名字会被跳过并标记；未知命名空间和取反的未知名字仍被拒绝；
   - `unsupportedEvents` 设置及其优先级；
   - `$.session.version()` 经过中间件链，包括其他插件代答和拒绝。
 - 调度器测试覆盖 Mod ask 在 default、AUTO_EDIT、AUTO、YOLO 和 PLAN 模式下的表现，分别在终端、headless 和 stream-json 中，检查对话框理由、隐藏"总是允许"、连带批准，以及无人回答时的拒绝。Mod 原样上传的 Qwen Code ask 保持原生行为。
