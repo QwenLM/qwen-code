@@ -66,9 +66,18 @@ export function bindPromptCollector(
   collector.pendingEvents = undefined;
   collector.promptId = promptId;
   for (const event of pending) {
-    if (event === null) interruptPromptCollector(collector);
-    else collectPromptEvent(collector, event);
+    if (event !== null) {
+      collectPromptEvent(collector, event);
+    } else if (!promptId && collector.resolved) {
+      // The blocking POST succeeded and we drained the reply before EOF.
+      completePromptCollector(collector);
+    } else {
+      interruptPromptCollector(collector);
+    }
   }
+  // Metadata alone can be intermediate. Latch only after replaying all
+  // available text with a successful blocking response in hand.
+  if (!promptId && collector.resolved) completePromptCollector(collector);
 }
 
 function collectPromptEvent(

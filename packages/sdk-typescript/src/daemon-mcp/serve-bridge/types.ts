@@ -63,6 +63,8 @@ export interface SessionEventStream {
   abortCtrl: AbortController;
   /** Settles when the REST subscription is accepted or the stream closes. */
   ready?: Promise<void>;
+  /** Cancel a prompt waiting for subscription headers, before any POST. */
+  cancelWaitingPrompt?: () => void;
   /** Current active prompt collector (null when idle). */
   activeCollector: PromptCollector | null;
   /** Timestamp of last activity (prompt sent or chunk received). */

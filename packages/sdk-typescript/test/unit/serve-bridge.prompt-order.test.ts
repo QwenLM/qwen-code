@@ -51,6 +51,7 @@ function terminal(promptId = 'own-prompt'): DaemonEvent {
 
 function start(
   options: {
+    blocking?: boolean;
     foreignTerminal?: boolean;
     acceptAfterTerminal?: boolean;
     endAfterTerminal?: boolean;
@@ -69,6 +70,9 @@ function start(
     if (options.acceptAfterTerminal) {
       await terminalEmitted.promise;
       await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    if (options.blocking) {
+      return Response.json({ stopReason: 'end_turn' });
     }
     return new Response(
       JSON.stringify({ promptId: 'own-prompt', lastEventId: 0 }),
@@ -96,6 +100,11 @@ function start(
       opts?.onSseStreamAccepted?.('stream');
       while (!state.eventStreams.get('session')?.activeCollector) {
         await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      if (options.blocking) {
+        yield textFrame('completed answer', { usage: { output: 2 } });
+        terminalEmitted.resolve();
+        return;
       }
       if (options.foreignTerminal) {
         yield terminal('other-prompt');
@@ -257,6 +266,38 @@ it('waits for the persistent subscription to be accepted before admitting a prom
     run.tail.resolve();
     await run.result;
     stopEventStream(run.state, 'session');
+  }
+});
+
+it('keeps a blocking reply when EOF follows its answer before HTTP returns', async () => {
+  const run = start({ blocking: true, acceptAfterTerminal: true });
+  try {
+    const result = await run.result;
+    expect(result.isError).not.toBe(true);
+    expect(JSON.parse(result.content[0]!.text)).toMatchObject({
+      response: 'completed answer',
+      stop_reason: 'end_turn',
+    });
+  } finally {
+    stopEventStream(run.state, 'session');
+  }
+});
+
+it('cancels before SSE acceptance without posting the prompt', async () => {
+  const run = start({ holdConnection: true });
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await agentTools(run.state)
+      .find((entry) => entry.name === 'prompt_cancel')!
+      .handler({}, undefined);
+    const result = await run.result;
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.content[0]!.text).stop_reason).toBe('interrupted');
+    expect(run.fetch).not.toHaveBeenCalled();
+  } finally {
+    stopEventStream(run.state, 'session');
+    run.connection.resolve();
+    run.tail.resolve();
   }
 });
 

@@ -42,19 +42,33 @@ export function agentTools(state: BridgeState): any[] {
         }
         // The daemon's subscription is live before its accepted SSE headers.
         // Wait for those headers so a fast prompt cannot finish before we listen.
-        await stream.ready;
+        if (stream.cancelWaitingPrompt || stream.activeCollector) {
+          throw new Error(
+            'Another prompt is already in progress for this session. Wait for it to complete or call prompt_cancel first.',
+          );
+        }
+        const cancelled = new Promise<boolean>((resolve) => {
+          stream.cancelWaitingPrompt = () => resolve(true);
+        });
+        try {
+          if (await Promise.race([stream.ready, cancelled])) {
+            return {
+              ...formatJsonResult({
+                session_id: sessionId,
+                stop_reason: 'interrupted',
+                response: '(no text received)',
+              }),
+              isError: true,
+            };
+          }
+        } finally {
+          delete stream.cancelWaitingPrompt;
+        }
         if (
           stream.abortCtrl.signal.aborted ||
           state.eventStreams.get(sessionId) !== stream
         ) {
           throw new Error('SSE stream closed before the prompt could start.');
-        }
-
-        // Guard against concurrent prompts on the same session
-        if (stream.activeCollector) {
-          throw new Error(
-            'Another prompt is already in progress for this session. Wait for it to complete or call prompt_cancel first.',
-          );
         }
 
         // Install a new collector to capture this prompt's response chunks.
@@ -184,6 +198,11 @@ export function agentTools(state: BridgeState): any[] {
       handler(async (args) => {
         const sessionId = resolveSessionId(state, args.session_id);
         const stream = state.eventStreams.get(sessionId);
+        if (stream?.cancelWaitingPrompt) {
+          stream.cancelWaitingPrompt();
+          return formatJsonResult({ ok: true, sessionId });
+        }
+        const collector = stream?.activeCollector;
         // Best-effort cancel — must not prevent collector resolution
         try {
           await state.client.cancel(sessionId);
@@ -191,7 +210,7 @@ export function agentTools(state: BridgeState): any[] {
           /* best-effort */
         }
         // Resolve active collector so the prompt handler returns immediately
-        interruptPromptCollector(stream?.activeCollector);
+        interruptPromptCollector(collector);
         return formatJsonResult({ ok: true, sessionId });
       }),
     ),
