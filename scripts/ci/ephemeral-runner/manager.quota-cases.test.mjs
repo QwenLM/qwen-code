@@ -746,7 +746,7 @@ test('implausible rate-limit headers fall back to bounded backoff', async (t) =>
   const started = Date.now();
   await assert.rejects(manager.cycle(1), (error) => error.status === 429);
   assert.equal(quota.left, 0);
-  assert.equal(quota.resetAt, started + 30000);
+  assert.equal(quota.resetAt, started + 15000);
   assert.equal(quota.until, started + 15000);
 });
 
@@ -933,7 +933,7 @@ test('a retry-after above two hours falls back to bounded backoff', async (t) =>
     return true;
   });
   assert.equal(quota.left, 0);
-  assert.equal(quota.resetAt, started + 30000);
+  assert.equal(quota.resetAt, started + 15000);
   assert.equal(quota.until, started + 15000);
 });
 

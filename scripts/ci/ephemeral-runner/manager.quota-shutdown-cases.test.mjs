@@ -5,7 +5,14 @@
  */
 
 import assert from 'node:assert/strict';
-import { chmod, readFile, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { managerFixture } from './manager-test-fixture.mjs';
@@ -650,6 +657,115 @@ test('multiple quota pauses and wrapped quota failure do not hide real errors', 
       return true;
     });
   }
+});
+
+test('normal stop surfaces paginated cleanup interruption', async (t) => {
+  const f = await managerFixture(t);
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  let manager;
+  manager = createManager(
+    { ...f.config, drainTimeoutSeconds: 0, shutdownGraceSeconds: 0 },
+    {
+      ...f,
+      async command(program, args, options) {
+        if (
+          program === 'gh' &&
+          args.some((arg) => arg.includes('/actions/runners?'))
+        ) {
+          const page = Number(/[?&]page=(\d+)/.exec(args.at(-1))?.[1] ?? 1);
+          const runners =
+            page === 1
+              ? f.runnerList()
+              : [{ id: 999, name: 'other', status: 'offline' }];
+          const link =
+            page === 1
+              ? 'Link: <https://example.invalid?page=2>; rel="next"\n'
+              : '';
+          return `HTTP/2 200 OK\n${link}\n${JSON.stringify({
+            total_count: f.runnerList().length + 1,
+            runners,
+          })}`;
+        }
+        const result = await f.command(program, args, options);
+        if (program === 'docker' && args[0] === 'start') manager.stop();
+        return result;
+      },
+    },
+  );
+  await assert.rejects(manager.start(), /shutdown deadline elapsed/);
+  assert.equal(f.runnerList().length, 1);
+  assert.equal(JSON.parse(await readFile(slot, 'utf8')).runnerId, 1);
+});
+
+test('short Retry-After with zero remaining is not stretched by reset fallback', async (t) => {
+  const f = await managerFixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const quota = {};
+  const manager = createManager(f.config, {
+    ...f,
+    quota,
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('/actions/runners?'))
+      )
+        return 'HTTP/2 429 Too Many Requests\nX-RateLimit-Remaining: 0\nRetry-After: 1\n\n{"runners":[],"total_count":0}';
+      return f.command(program, args, options);
+    },
+  });
+  await manager.cleanup(1, {
+    name: 'ecs-qwen-trial-1-66666666-6666-4666-8666-666666666666',
+    runnerName: 'slot1',
+    runnerId: 1,
+  });
+  assert.equal(quota.until, 1_001_000);
+  assert.equal(quota.resetAt, 1_001_000);
+});
+
+test('rejected cleanup ownership loss writes marker instead of shared state', async (t) => {
+  const f = await managerFixture(t);
+  const lock = join(f.config.stateDir, 'manager.lock');
+  const slot = join(f.config.stateDir, 'slot-1.json');
+  let renames = 0;
+  let jitDone = false;
+  const manager = createManager(f.config, {
+    ...f,
+    async rename(from, to) {
+      renames++;
+      if (renames === 2)
+        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+      return rename(from, to);
+    },
+    async command(program, args, options) {
+      if (
+        program === 'gh' &&
+        args.some((arg) => arg.includes('generate-jitconfig'))
+      ) {
+        jitDone = true;
+        throw Object.assign(new Error('gh failed (exit 1, HTTP 422)'), {
+          status: 422,
+        });
+      }
+      if (jitDone && program === 'docker' && args[0] === 'ps')
+        await writeFile(lock, '99999999:foreign\n');
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.start(), (error) => {
+    assert.equal(error.ownershipLost, true);
+    return true;
+  });
+  await rm(lock);
+  const pending = JSON.parse(await readFile(slot, 'utf8'));
+  assert.equal(pending.uncertain, true);
+  assert.equal(pending.rejected, undefined);
+  assert.ok(
+    (await readdir(f.config.stateDir)).some((name) =>
+      name.endsWith('.rejected.json'),
+    ),
+  );
+  await createManager(f.config, f).start({ cleanupOnly: true });
+  await assert.rejects(readFile(slot), { code: 'ENOENT' });
 });
 
 for (const [label, buildError, expected] of [

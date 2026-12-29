@@ -487,7 +487,10 @@ export function createManager(config, dependencies = {}) {
     ) {
       // Concurrent responses can arrive out of order. Never refund spent calls.
       quota.left = Math.min(quota.left ?? Infinity, remaining);
-      quota.resetAt = resetAt || quota.resetAt || now + 30000;
+      quota.resetAt =
+        resetAt ||
+        quota.resetAt ||
+        (remaining === 0 ? quota.until : now + 30000);
     }
     if (limited || remaining <= reserve)
       log(
@@ -1314,6 +1317,10 @@ export function createManager(config, dependencies = {}) {
         try {
           await cleanup(slot, { ...state, uncertain: false });
         } catch (cleanupError) {
+          if (cleanupError?.ownershipLost) {
+            if (!rejectedSaved) await markOwnershipLostRejected(slot, state);
+            throw cleanupError;
+          }
           if (!rejectedSaved) {
             try {
               if ((await ownedSlotName(slot)) === state.name)
@@ -1904,7 +1911,7 @@ export function createManager(config, dependencies = {}) {
             } catch (error) {
               // Ownership loss is fatal, not a retryable slot failure: let it
               // escape so start() rejects and the supervisor sees it.
-              if (error.ownershipLost) throw error;
+              if (error.ownershipLost || error.shutdownInterrupted) throw error;
               failures = error.message === lastMessage ? failures + 1 : 1;
               if (failures === 1) {
                 stalledSince = Date.now();
