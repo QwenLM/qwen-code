@@ -17,6 +17,7 @@
  */
 
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -567,10 +568,13 @@ function useTranscriptWindow(
     };
   }, [renderer, trackThinkingVisibility, screenReader]);
 
-  const thoughtVisibility: ThoughtVisibility = {
-    visible: visibleThoughts,
-    register: registerThought,
-  };
+  const thoughtVisibility = useMemo<ThoughtVisibility>(
+    () => ({
+      visible: visibleThoughts,
+      register: registerThought,
+    }),
+    [visibleThoughts, registerThought],
+  );
   return { rootRef, nodesRef, win, thoughtVisibility };
 }
 
@@ -694,13 +698,16 @@ export function OpenTuiTranscriptView({
     ],
   );
   const maxRows = maxHistoryItemRows(availableTerminalHeight);
-  const awaitingItem = visibleItems.findLast(
-    (item) =>
-      item.kind === 'tool' &&
-      item.confirm === 'pending' &&
-      !item.done &&
-      item.id === awaitingCallId,
-  );
+  const awaitingItem =
+    awaitingCallId === undefined
+      ? undefined
+      : visibleItems.findLast(
+          (item) =>
+            item.kind === 'tool' &&
+            item.confirm === 'pending' &&
+            !item.done &&
+            item.id === awaitingCallId,
+        );
   const helpText = t(
     'Shift+Up/Down or PageUp/Down to read history; Ctrl+Home/End for first/latest.',
   );
@@ -752,7 +759,7 @@ export function OpenTuiTranscriptView({
               fallback={renderNothing}
               onError={(error, info) => logItemFailure(error, item, info)}
             >
-              <TranscriptItem
+              <MemoTranscriptItem
                 item={item}
                 maxRows={maxRows}
                 terminalHeight={availableTerminalHeight}
@@ -795,6 +802,8 @@ export function OpenTuiTranscriptView({
     </box>
   );
 }
+
+const MemoTranscriptItem = memo(TranscriptItem);
 
 function TranscriptItem({
   item,

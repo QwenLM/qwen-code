@@ -97,8 +97,9 @@ import {
 import { buildWakeRepaint } from './utils/terminal-resize-reflow.js';
 import { loadLowlight } from './utils/lowlightLoader.js';
 import {
-  getStickyTodos,
+  getHistoryStickyTodos,
   getStickyTodosRenderKey,
+  hasPendingTodoSnapshot,
 } from './utils/todoSnapshot.js';
 import type { TodoItem } from './components/TodoDisplay.js';
 import { loadHierarchicalMemory } from '../config/config.js';
@@ -3821,9 +3822,14 @@ export const AppContainer = (props: AppContainerProps) => {
     () => [...pendingSlashCommandHistoryItems, ...pendingLlmHistoryItems],
     [pendingSlashCommandHistoryItems, pendingLlmHistoryItems],
   );
+  const historyStickyTodos = useMemo(
+    () => getHistoryStickyTodos(historyManager.history),
+    [historyManager.history],
+  );
   const rawStickyTodos = useMemo(
-    () => getStickyTodos(historyManager.history, pendingHistoryItems),
-    [historyManager.history, pendingHistoryItems],
+    () =>
+      hasPendingTodoSnapshot(pendingHistoryItems) ? null : historyStickyTodos,
+    [historyStickyTodos, pendingHistoryItems],
   );
   const stickyTodos = useStableStickyTodos(rawStickyTodos);
   const hasExecutingTool = isToolExecuting(pendingHistoryItems);

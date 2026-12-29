@@ -1508,8 +1508,12 @@ export async function loadCliConfig(
 
   // Custom style files are prompts: a project's are read only from a trusted
   // workspace, and none at all in --bare / --safe-mode, which keep built-ins.
+  // Skip scanning output-styles directories when no style is requested.
+  const hasRequestedOutputStyle =
+    argv.outputStyle !== undefined ||
+    (!bareMode && !safeMode && settings.general?.outputStyle !== undefined);
   const outputStyleCatalog =
-    bareMode || safeMode
+    bareMode || safeMode || !hasRequestedOutputStyle
       ? BUILT_IN_OUTPUT_STYLES
       : await loadOutputStyleCatalog({
           projectRoot: trustedFolder ? cwd : undefined,

@@ -54,7 +54,7 @@ import { dialogAreaWidth } from './dialogs-shared.js';
 import { clampDialogHeight } from '../utils/layoutUtils.js';
 import { OpenTuiTranscriptView } from './transcript-view.js';
 import { resumeEventsFromSession } from './resume-session.js';
-import { foldLiveEvent, type LiveHistoryItem } from './live-session-model.js';
+import { foldLiveEvents, type LiveHistoryItem } from './live-session-model.js';
 import { C } from './theme.js';
 
 export interface OpenTuiSessionPickerProps {
@@ -107,11 +107,7 @@ type PreviewLoad =
 function foldPreviewItems(
   data: ResumedSessionData,
 ): readonly LiveHistoryItem[] {
-  let items: readonly LiveHistoryItem[] = [];
-  for (const event of resumeEventsFromSession(data)) {
-    items = foldLiveEvent(items, event);
-  }
-  return items;
+  return foldLiveEvents([], resumeEventsFromSession(data));
 }
 
 /** `listSessions` omits the count, so ink counts the unique user/assistant

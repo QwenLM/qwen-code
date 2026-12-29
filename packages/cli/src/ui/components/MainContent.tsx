@@ -96,11 +96,35 @@ function cloneSourceCopyOffsets(
   };
 }
 
+const MAX_SOURCE_BLOCK_COUNT_CACHE_ENTRIES = 1000;
+const sourceBlockCountCache = new Map<
+  string,
+  ReturnType<typeof countMarkdownSourceBlocks>
+>();
+
+function getCachedMarkdownSourceBlockCounts(
+  text: string,
+): ReturnType<typeof countMarkdownSourceBlocks> {
+  const cached = sourceBlockCountCache.get(text);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const counts = countMarkdownSourceBlocks(text);
+  if (sourceBlockCountCache.size >= MAX_SOURCE_BLOCK_COUNT_CACHE_ENTRIES) {
+    const oldestKey = sourceBlockCountCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      sourceBlockCountCache.delete(oldestKey);
+    }
+  }
+  sourceBlockCountCache.set(text, counts);
+  return counts;
+}
+
 function addSourceBlockCounts(
   offsets: MarkdownSourceCopyIndexOffsets,
   text: string,
 ) {
-  const counts = countMarkdownSourceBlocks(text);
+  const counts = getCachedMarkdownSourceBlockCounts(text);
   for (const [lang, count] of counts.codeBlockLanguageCounts) {
     const current = offsets.codeBlockLanguageCounts.get(lang) ?? 0;
     offsets.codeBlockLanguageCounts.set(lang, current + count);
@@ -262,17 +286,21 @@ export const MainContent = ({
     let runningOffsets = cloneSourceCopyOffsets(pendingStartSourceCopyOffsets);
 
     return pendingHistoryItems.map((item) => {
+      // Stabilize the `id: 0` wrapper per pendingHistoryItems entry so memoized
+      // HistoryItemDisplay and escapeAnsiCtrlCodes don't invalidate on unrelated
+      // parent re-renders (e.g. typing or timer ticks).
+      const displayItem: HistoryItem = { ...item, id: 0 };
       if (item.type === 'gemini') {
         runningOffsets = createEmptySourceCopyOffsets();
         const offsets = cloneSourceCopyOffsets(runningOffsets);
         addSourceBlockCounts(runningOffsets, item.text);
-        return { item, sourceCopyIndexOffsets: offsets };
+        return { item: displayItem, sourceCopyIndexOffsets: offsets };
       }
 
       if (item.type === 'gemini_content') {
         const offsets = cloneSourceCopyOffsets(runningOffsets);
         addSourceBlockCounts(runningOffsets, item.text);
-        return { item, sourceCopyIndexOffsets: offsets };
+        return { item: displayItem, sourceCopyIndexOffsets: offsets };
       }
 
       // Steer items (sentToModel === false) are mid-turn injections, not turn
@@ -281,7 +309,7 @@ export const MainContent = ({
         runningOffsets = createEmptySourceCopyOffsets();
       }
 
-      return { item, sourceCopyIndexOffsets: undefined };
+      return { item: displayItem, sourceCopyIndexOffsets: undefined };
     });
   }, [pendingHistoryItems, pendingStartSourceCopyOffsets]);
 
@@ -901,7 +929,7 @@ export const MainContent = ({
                   }
                   terminalWidth={terminalWidth}
                   mainAreaWidth={mainAreaWidth}
-                  item={{ ...item, id: 0 }}
+                  item={item}
                   isPending={true}
                   isFocused={!uiState.isEditorDialogOpen}
                   activeShellPtyId={uiState.activePtyId}
