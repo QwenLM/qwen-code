@@ -126,6 +126,10 @@ import {
   maxTurnsExceededMessage,
   handleBudgetExceededError,
 } from './utils/errors.js';
+import {
+  limitStdoutFlush,
+  setStdoutWallTimeLimit,
+} from './utils/flush-stdout.js';
 import { RunBudgetEnforcer } from './utils/runBudget.js';
 import {
   settleChatRecording,
@@ -758,6 +762,7 @@ export async function runNonInteractive(
     let limitedTurnCount = 0;
     let totalApiDurationMs = 0;
     const startTime = Date.now();
+    const llmClient = config.getLlmClient();
     let activeInteractionPromptId = prompt_id;
     let activeInteractionOwner: ReturnType<typeof getActiveInteractionSpan>;
     let activeTurnTimingOwner: ReturnType<typeof getActiveTurnTiming>;
@@ -785,6 +790,7 @@ export async function runNonInteractive(
         errorType?: string;
       } = {},
     ) => {
+      llmClient.clearToolCallCap?.(activeInteractionPromptId);
       const owner = captureActiveInteractionOwner();
       if (activeTurnTimingOwner) {
         finishTurnTiming(activeInteractionPromptId, status, {
@@ -803,7 +809,6 @@ export async function runNonInteractive(
       });
     };
 
-    const llmClient = config.getLlmClient();
     const abortController = options.abortController ?? new AbortController();
     const references = new SessionReferenceScope(
       config,
@@ -1002,9 +1007,10 @@ export async function runNonInteractive(
     // SIGINT so the existing cancellation plumbing carries the abort;
     // `routeAbort` below interprets the reason so the user sees
     // "budget exceeded" instead of a generic "cancelled" envelope.
+    const maxWallTimeSeconds = config.getMaxWallTimeSeconds();
     const budgetEnforcer = new RunBudgetEnforcer(
       {
-        maxWallTimeSeconds: config.getMaxWallTimeSeconds(),
+        maxWallTimeSeconds,
         maxToolCalls: config.getMaxToolCalls(),
       },
       abortController,
@@ -1012,6 +1018,8 @@ export async function runNonInteractive(
     const stampBudgetAbort = () => {
       const exceeded = budgetEnforcer.getExceeded();
       if (!exceeded) return;
+      // A session goes on after a turn that has already sent its result.
+      if (!options.sessionTurn) limitStdoutFlush();
       endActiveInteraction('error', {
         errorMessage: exceeded.message,
         errorType: 'run_budget_exceeded',
@@ -1020,6 +1028,7 @@ export async function runNonInteractive(
     abortController.signal.addEventListener('abort', stampBudgetAbort, {
       once: true,
     });
+    if (!options.sessionTurn) setStdoutWallTimeLimit(maxWallTimeSeconds);
     budgetEnforcer.start();
 
     /**
@@ -1234,6 +1243,7 @@ export async function runNonInteractive(
     // Setup signal handlers for graceful shutdown
     const shutdownHandler = (signal: NodeJS.Signals) => {
       debugLogger.debug('[runNonInteractive] Shutdown signal received');
+      limitStdoutFlush();
       if (!abortController.signal.aborted) {
         receivedSigterm = signal === 'SIGTERM';
       }
@@ -2443,6 +2453,9 @@ export async function runNonInteractive(
           },
         };
         const ended = (result: AgentLoopResult): AgentLoopResult => {
+          if (result.reason !== 'next_round') {
+            llmClient.clearToolCallCap?.(first.promptId);
+          }
           // A continuation can hit the client's cap within an admitted turn.
           if (result.reason === 'max_session_turns' && !turnAdmitted) {
             turnCount--;
@@ -3735,6 +3748,7 @@ export async function runNonInteractive(
         outputFormat === OutputFormat.TEXT ? t : undefined,
       );
     } finally {
+      llmClient.clearToolCallCap?.(activeInteractionPromptId);
       await references.close();
       // A prompt a Mod submitted that this run did not start does not wait
       // for the next one, which a stream-json session runs on the same Mods.

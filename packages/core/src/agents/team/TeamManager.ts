@@ -21,7 +21,7 @@ import { createDebugLogger } from '../../utils/debugLogger.js';
 import { getErrorMessage } from '../../utils/errors.js';
 import { escapeJsonTagCharacters } from '../../utils/formatters.js';
 import { escapeXml } from '../../utils/xml.js';
-import { ApprovalMode } from '../../config/config.js';
+import { ApprovalMode } from '../../config/approval-mode.js';
 import type {
   Backend,
   AgentSpawnConfig,

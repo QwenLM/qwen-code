@@ -513,6 +513,7 @@ let mockBackgroundShellRegistry: {
   hasRunningEntries: ReturnType<typeof vi.fn>;
   getAll: ReturnType<typeof vi.fn>;
   get: ReturnType<typeof vi.fn>;
+  abortAll: ReturnType<typeof vi.fn>;
 };
 let mockToolRegistry: {
   getAllToolNames: ReturnType<typeof vi.fn>;
@@ -1148,6 +1149,7 @@ export function setupSessionTests() {
       clearStatusChangeCallback: vi.fn(),
       hasRunningEntries: vi.fn().mockReturnValue(false),
       getAll: vi.fn().mockReturnValue([]),
+      abortAll: vi.fn(),
       get: vi.fn().mockImplementation((shellId: string) =>
         (
           mockBackgroundShellRegistry.getAll() as Array<{
