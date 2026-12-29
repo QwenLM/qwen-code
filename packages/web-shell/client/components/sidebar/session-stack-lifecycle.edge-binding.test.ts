@@ -287,6 +287,99 @@ describe('explicit session dependency', () => {
     ).toEqual(['d']);
   });
 
+  it('traverses duplicate dependency records with different declared paths', () => {
+    const a = session('a', {
+      dependsOnSessionIds: ['x'],
+      prs: [
+        pr(11, {
+          activity: { observedAt: OBSERVED_AT, checks: 'failing' },
+        }),
+      ],
+    });
+    const x1 = session('x', { dependsOnSessionIds: ['d'] });
+    const x2 = session('x', { dependsOnSessionIds: ['y'] });
+    const d = session('d', {
+      dependsOnSessionIds: ['a'],
+      prs: [pr(21, { baseRefName: 'main' })],
+    });
+    const y = session('y', {
+      dependsOnSessionIds: ['a'],
+      prs: [pr(22, { baseRefName: 'main' })],
+    });
+    expect(collectStackDownstream([a, x2, x1, d, y], a)).toEqual([]);
+  });
+
+  it('does not treat a weaker-evidence upstream as a downstream', () => {
+    const a = session('a', {
+      hasTurnError: true,
+      worktree: {
+        slug: 'a',
+        path: '/wt/a',
+        branch: 'feat/a-work',
+        baseBranch: 'feat/u2',
+      },
+      prs: [pr(11, { headRefName: 'feat/a', baseRefName: 'feat/u1' })],
+    });
+    const u1 = session('u1', {
+      worktree: { slug: 'u1', path: '/wt/u1', branch: 'feat/u1' },
+      prs: [pr(12, { headRefName: 'feat/u1', baseRefName: 'main' })],
+    });
+    const u2 = session('u2', {
+      worktree: {
+        slug: 'u2',
+        path: '/wt/u2',
+        branch: 'feat/u2',
+        baseBranch: 'feat/a-work',
+      },
+    });
+    expect(
+      deriveSessionStacks([a, u1, u2]).get('a')?.upstreamSessionIds,
+    ).toContain('u2');
+    expect(collectStackDownstream([a, u1, u2], a)).toEqual([]);
+  });
+
+  it('normalizes whitespace around PR base refs across both derivations', () => {
+    const upstream = session('up', {
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+      prs: [
+        pr(11, {
+          headRefName: '  feat/up  ',
+          baseRefName: 'main',
+          activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+        }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'main',
+        baseCommit: OTHER_SHA,
+      },
+      prs: [
+        pr(21, {
+          state: 'closed',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+        }),
+        pr(22, { headRefName: 'feat/down', baseRefName: '   ' }),
+      ],
+    });
+    expect(deriveSessionStacks([upstream, target]).has('down')).toBe(true);
+    expect(
+      deriveStackLifecycle([upstream, target], target)?.upstream.sessionId,
+    ).toBe('up');
+
+    target.prs = [
+      pr(22, { headRefName: 'feat/down', baseRefName: '  feat/up  ' }),
+    ];
+    expect(deriveSessionStacks([upstream, target]).has('down')).toBe(true);
+    expect(
+      deriveStackLifecycle([upstream, target], target)?.upstream.sessionId,
+    ).toBe('up');
+  });
+
   it('stops PR base lookup when the latest delivery URL is unrecognized', () => {
     const upstream = session('up', {
       worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
@@ -671,6 +764,8 @@ describe('shared PR repository parsing', () => {
     'https://github.com/acme/widgets/pull/1junk',
     'https://github.com/acme/widgets/pull/1/bogus',
     'https://github.com/acme/widgets/pull/1/files/extra',
+    'https://github.com/acme/widgets/pull/1.diff',
+    'https://github.com/acme/widgets/pull/1.patch',
     'ftp://github.com/acme/widgets/pull/1',
     'not-a-url',
   ])('accepts the same repository URLs in both derivations: %s', (url) => {

@@ -133,6 +133,9 @@ describe('sync prompt ref honesty', () => {
     expect(step(prompt)).toBe(
       `3. Run git rev-parse --is-shallow-repository. Unless it returns false, stop and report. Run git merge-base --is-ancestor ${UPSTREAM_SHA} HEAD. On exit 0 (already included) or error, stop and report. Only on exit 1, rebase this branch to include ${UPSTREAM_SHA}.`,
     );
+    expect(prompt).toContain(
+      '2. Run git fetch origin. If it fails, stop and report.',
+    );
     expect(prompt).not.toContain('feat/moved');
   });
 
@@ -168,7 +171,43 @@ describe('sync prompt ref honesty', () => {
     expect(prompt).toContain(
       'If either fails or their commit ids differ, stop and report.',
     );
+    expect(prompt).toContain(
+      '2. Run git fetch origin feat/up. If it fails, stop and report.',
+    );
     expect(prompt).not.toContain('rebase this branch onto origin/feat/up');
+  });
+
+  it('strips origin/ from a PR head ref before verifying the fetched tip', () => {
+    const upstream = session('up', {
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+      prs: [
+        pr(11, {
+          headRefName: 'origin/feat/up',
+          baseRefName: 'main',
+          activity: {
+            observedAt: '2026-12-14T00:00:00Z',
+            headSha: UPSTREAM_SHA,
+          },
+        }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+        baseCommit: OTHER_SHA,
+      },
+      prs: [pr(12, { headRefName: 'feat/down', baseRefName: 'feat/up' })],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.state).toBe('upstream-updated-stale');
+    const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target)!;
+    expect(prompt).toContain(
+      'git rev-parse --verify refs/remotes/origin/feat/up^{commit}',
+    );
+    expect(prompt).not.toContain('origin/origin');
   });
 
   it('does not double the origin prefix when a merged binding has no base ref', () => {

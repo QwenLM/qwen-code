@@ -94,24 +94,26 @@ function shortBranchName(value: string): string {
  * Both spellings name the same thing, so one index covers every pairing.
  */
 function sessionBranchName(session: DaemonSessionSummary): string | undefined {
-  const worktree = session.worktree?.branch;
+  const worktree = session.worktree?.branch?.trim();
   if (isBranchName(worktree)) return worktree;
-  const branch = session.branch?.name;
+  const branch = session.branch?.name?.trim();
   return isBranchName(branch) ? branch : undefined;
 }
 
 /** The branch a session was cut from, worktree isolation or plain branch. */
 function sessionBaseBranch(session: DaemonSessionSummary): string | undefined {
-  const worktree = session.worktree?.baseBranch;
+  const worktree = session.worktree?.baseBranch?.trim();
   if (isBranchName(worktree)) return worktree;
-  const branch = session.branch?.baseBranch;
+  const branch = session.branch?.baseBranch?.trim();
   return isBranchName(branch) ? branch : undefined;
 }
 
 /**
  * The latest bound PR that names an upstream branch. The sidecar keeps
  * bindings in binding order (last = latest), and a session may hold several
- * unrelated PRs, so the newest one that actually carries a base wins.
+ * unrelated PRs, so the newest one that actually carries a base wins. If that
+ * base is published but its PR URL cannot be parsed, stop instead of reviving
+ * an older binding's base.
  */
 function latestPrBaseRef(
   session: DaemonSessionSummary,
@@ -121,10 +123,11 @@ function latestPrBaseRef(
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (pr.source === 'review') continue;
-    if (!isBranchName(pr.baseRefName)) continue;
+    const base = pr.baseRefName?.trim();
+    if (!isBranchName(base)) continue;
     const repo = prRepoKey(pr.url);
     if (repo === undefined) return undefined;
-    return { repo, base: pr.baseRefName };
+    return { repo, base };
   }
   return undefined;
 }
@@ -249,12 +252,13 @@ export function deriveSessionStacks(
     }
     for (const pr of session.prs ?? []) {
       if (pr.source === 'review') continue;
-      if (!isBranchName(pr.headRefName)) continue;
+      const head = pr.headRefName?.trim();
+      if (!isBranchName(head)) continue;
       const repo = prRepoKey(pr.url);
       if (repo === undefined) continue;
       index(
         headRefOwners,
-        `${repo}\u0000${shortBranchName(pr.headRefName)}`,
+        `${repo}\u0000${shortBranchName(head)}`,
         session.sessionId,
       );
     }

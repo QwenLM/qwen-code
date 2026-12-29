@@ -70,8 +70,8 @@ target 自身。按顺序应用三档证据：
    open PR，这条边仍归它所有，且生命周期按真正命名这条边的绑定来判定。
    两个 PR URL 必须解析到同一个仓库。仓库键取自 `/pull/<n>` URL 的
    `host/owner/repo`，HTTP 与 HTTPS 写法视为同一仓库，接受尾随的 `/files`、
-   `/commits` 子路径并拒绝畸形后缀。两条选取规则都与 `session-stack.ts` 一致，
-   因此标记与同步卡片对「是否存在栈」判断相同。两个仓库里同名的分支绝不会跨仓匹配。
+   `/commits` 子路径并拒绝畸形后缀。两条选取规则共用同一仓库键与 URL 写法规则，
+   因此同工作区的 PR 绑定解析一致。两个仓库里同名的分支绝不会跨仓匹配。
 2. **Git 基线。** target 的 `worktree.baseBranch` 或 `branch.baseBranch`
    等于候选的 `worktree.branch` 或 `branch.name`。
 3. **显式依赖。** `dependsOnSessionIds` 包含候选会话 id。去重并剔除自身后
@@ -139,7 +139,8 @@ Prompt 在所有界面语言下都是英文。命令、ref 与停止条件必须
 读起来一致。它会写明上游会话、PR 编号、分支与提交 id，然后给出五个有序步骤：
 
 1. 跑 `git status`。工作区脏就停下并汇报。
-2. 跑 `git fetch origin`。
+2. 跑 `git fetch origin`（stale prompt 给出安全分支名时带上该分支）。fetch 失败
+   即停下并汇报。
 3. 上游已合入时，rebase 到已合入的基线并 retarget PR；上游处于 stale 状态时，
    先确认不是浅克隆；prompt 给出分支时，核对 fetch 后的分支 tip 与观测到的上游
    提交解析为同一 commit id（失败或不一致即停止），再确认上游提交还不是 `HEAD`
@@ -227,7 +228,7 @@ ref 守卫加禁用按钮阻止发送过程中的重入。成功展示「同步�
 
 ## 本地化
 
-新文案放在 `session-stack-lifecycle-messages.ts`，覆盖 en、zh-CN、zh-TW、
+新文案放在 `session-stack-lifecycle-messages.ts`，覆盖 en、ja、zh-CN、zh-TW、
 ru、ar。导出渲染器构建用 transcript stub 替换该模块。阻塞项标签复用既有 key。
 
 stub 把全部新文案挡在文档 bundle 之外：`dist/transcript.js` 里没有任何语言的
@@ -271,7 +272,7 @@ stub 把全部新文案挡在文档 bundle 之外：`dist/transcript.js` 里没�
   与清洗。
 - 组件单测：可见性、确认门、重入、失败与重试、取消、紧凑模式、阻塞面板。
 - `SessionPrHeaderStatus` 回调门的接线测试。
-- 五个已发布 locale 的目录对齐，且 transcript stub 为空。
+- 六个已发布 locale 的目录对齐，且 transcript stub 为空。
 - 构建、类型检查、lint、格式与 TS 文件体积棘轮。
 - 真实 `qwen serve` 加两个 worktree 会话，用浏览器驱动，覆盖上游合入与
   head 前进两种场景。

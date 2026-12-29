@@ -8,7 +8,7 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import { prRepoKey } from './session-stack';
+import { deriveSessionStacks, prRepoKey } from './session-stack';
 
 /**
  * Stack lifecycle derivation for sibling sessions whose delivery units form a
@@ -505,28 +505,33 @@ export function collectStackDownstream(
     else sameWorkspaceById.set(session.sessionId, [session]);
   }
   const excluded = new Set<string>([anchor.sessionId]);
-  const visited = new Set<string>();
+  const visited = new Set<StackSession>();
   const queue: StackSession[] = [anchor];
   while (queue.length > 0) {
     const current = queue.pop()!;
-    if (visited.has(current.sessionId)) continue;
-    visited.add(current.sessionId);
+    if (visited.has(current)) continue;
+    visited.add(current);
     for (const id of declaredDependencyIds(current)) {
       excluded.add(id);
       for (const dependency of sameWorkspaceById.get(id) ?? []) {
-        if (!visited.has(dependency.sessionId)) queue.push(dependency);
+        if (!visited.has(dependency)) queue.push(dependency);
       }
     }
     const next = resolveStackUpstream(sessions, current);
     if (next) {
       excluded.add(next.sessionId);
-      if (!visited.has(next.sessionId)) queue.push(next);
+      if (!visited.has(next)) queue.push(next);
     }
   }
+  const anchorUpstreams = new Set(
+    deriveSessionStacks(sessions).get(anchor.sessionId)?.upstreamSessionIds ??
+      [],
+  );
 
   const items: StackDownstream[] = [];
   for (const target of sessions) {
     if (excluded.has(target.sessionId)) continue;
+    if (anchorUpstreams.has(target.sessionId)) continue;
     if (target.workspaceCwd !== anchor.workspaceCwd) continue;
     const lifecycle = deriveStackLifecycle(sessions, target);
     if (!lifecycle || lifecycle.upstream.sessionId !== anchor.sessionId) {
@@ -574,7 +579,8 @@ function refToken(value: string | undefined): string {
  * reads `origin/origin/main`.
  */
 function branchRefToken(value: string | undefined): string {
-  return value === undefined ? '' : refToken(shortBranchName(value));
+  const trimmed = value?.trim();
+  return trimmed ? refToken(shortBranchName(trimmed)) : '';
 }
 
 function shortId(sessionId: string): string {
@@ -610,9 +616,9 @@ export function buildStackSyncFollowUpPrompt(
   // A matched binding owns the instruction. When its head is unusable in a
   // command position, drop the branch clause instead of naming the upstream's
   // current checkout, which may have moved off the branch this edge depends on.
-  const upstreamRef =
-    refToken(upstreamPr?.headRefName) ||
-    (upstreamPr ? '' : branchRefToken(ownBranch(upstream)));
+  const upstreamRef = branchRefToken(
+    upstreamPr ? upstreamPr.headRefName : ownBranch(upstream),
+  );
   const upstreamPrLabel = upstreamPr ? `PR #${upstreamPr.number}` : 'no PR';
   const targetBase = refToken(baseBranch(target));
   const targetCommit = lifecycle.targetBaseCommit;
@@ -625,6 +631,10 @@ export function buildStackSyncFollowUpPrompt(
     }.`,
   ];
   let step: string;
+  const fetchStep =
+    state === 'upstream-updated-stale' && upstreamRef
+      ? `Run git fetch origin ${upstreamRef}. If it fails, stop and report.`
+      : 'Run git fetch origin. If it fails, stop and report.';
   if (state === 'upstream-merged-retarget') {
     const declaredBase = nonEmpty(upstreamPr?.baseRefName);
     const mergedBase = declaredBase
@@ -657,7 +667,7 @@ export function buildStackSyncFollowUpPrompt(
     '',
     'Do this in order:',
     '1. Run git status. If the worktree is dirty, stop and report; do not stash or discard changes.',
-    '2. Run git fetch origin.',
+    `2. ${fetchStep}`,
     `3. ${step}`,
     '4. Run the targeted checks for the files this branch changes.',
     '5. Report the result. Do not force-push without explicit human approval and do not skip conflict checks: if the rebase conflicts, stop and list the conflicting files.',

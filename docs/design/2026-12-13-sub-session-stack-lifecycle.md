@@ -79,9 +79,9 @@ workspace, excluding the target itself. It applies three tiers in order:
    repository key is `host/owner/repo` from a `/pull/<n>` URL, HTTP and HTTPS
    spellings name the same repository, and a trailing `/files` or `/commits`
    subpath is accepted while malformed suffixes are rejected. Both selection
-   rules match `session-stack.ts`, so the pill and the sync card agree on
-   whether a stack exists. A branch name that exists in two repositories never
-   matches across them.
+   rules share the same repository key and URL spelling rules, so same-workspace
+   PR bindings resolve consistently. A branch name that exists in two
+   repositories never matches across them.
 2. **Git base.** `worktree.baseBranch` or `branch.baseBranch` of the target
    equals `worktree.branch` or `branch.name` of the candidate.
 3. **Explicit dependency.** `dependsOnSessionIds` contains the candidate id.
@@ -166,7 +166,8 @@ must read the same way for every operator. It names the upstream session, the
 PR number, the branch, and the commit ids. It then gives five ordered steps:
 
 1. Run `git status`. Stop and report on a dirty worktree.
-2. Run `git fetch origin`.
+2. Run `git fetch origin` (with the safe branch name when a stale prompt names
+   one). Stop and report if fetch fails.
 3. For a merged upstream, rebase onto the merged base and retarget the PR. For
    a stale upstream, first check that the clone is not shallow. When the prompt
    names a branch, verify the fetched tip and the observed upstream commit
@@ -275,8 +276,8 @@ grows to 32px, the compact trigger to 36px, and the panel buttons to 36px.
 
 ## Localization
 
-New copy lives in `session-stack-lifecycle-messages.ts` for en, zh-CN, zh-TW,
-ru, and ar. A transcript stub replaces the module in the export renderer build.
+New copy lives in `session-stack-lifecycle-messages.ts` for en, ja, zh-CN,
+zh-TW, ru, and ar. A transcript stub replaces the module in the export renderer build.
 Blocker labels reuse existing keys.
 
 The stub keeps all new copy out of the document bundle: `dist/transcript.js`
@@ -330,7 +331,7 @@ moved to `export-transcript-document.css` measures 1,953,623 bytes.
 - Component tests for visibility, the confirmation gate, re-entry, failure and
   retry, cancel, compact mode, and the blocked panel.
 - A wiring test for the callback gate in `SessionPrHeaderStatus`.
-- Catalog parity across the five shipped locales, with an empty transcript stub.
+- Catalog parity across the six shipped locales, with an empty transcript stub.
 - Build, typecheck, lint, format, and the TS file-size ratchet.
 - A real `qwen serve` run with two worktree sessions, driven in a browser, for
   the merged and advanced-head scenarios.
