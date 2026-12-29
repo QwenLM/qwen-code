@@ -999,10 +999,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // transcript-inlined EN/ZH-CN/AR catalogs) measure 2,187,504 injected JS bytes
 // on Node 24 (component CSS 2,072,239), with the forbidden-input guard passing
 // and third-party inputs unchanged. Re-track with the same 713 / 1,713 margins.
-// The merged tree with PR #22528 (transcript-stubbed skill-editor message
-// modules) measures 2,188,628 injected JS bytes locally on Node 26.12.1
-// (component CSS 2,074,140), with the forbidden-input guard passing and
-// third-party inputs unchanged. Re-track with the same 713 / 1,713 margins.
+// Daemon log viewer copy reaches the eager EN/ZH-CN/AR catalogs; the transcript
+// build swaps the message module for an empty stub, so only the catalog
+// import/spread lands here. The merged tree with PR #22528 (transcript-stubbed
+// skill-editor message modules) measures 2,188,628 injected JS bytes locally
+// on Node 26.12.1 (component CSS 2,074,140), with the forbidden-input guard
+// passing and third-party inputs unchanged. Re-track with the same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_188_628;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
