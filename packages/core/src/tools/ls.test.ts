@@ -130,7 +130,7 @@ describe('LSTool', () => {
             isSkillEnabled: () => true,
             getSkillManager: () => ({
               getCachedSkills: (level?: string) =>
-                level === 'user'
+                level === undefined || level === 'user'
                   ? [
                       {
                         level: 'user',

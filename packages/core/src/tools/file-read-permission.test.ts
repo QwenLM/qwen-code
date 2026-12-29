@@ -31,6 +31,7 @@ import { WorkspaceContext } from '../utils/workspaceContext.js';
 import {
   getFileReadDefaultPermission,
   getSearchDefaultPermission,
+  resolveAuthorizedGlobSearchDir,
 } from './file-read-permission.js';
 import { GlobTool } from './glob.js';
 import { GrepTool } from './grep.js';
@@ -106,13 +107,22 @@ function makeConfig(
       }
       if (overrides.skillManager === 'null') return null;
       return {
-        // Honor the level argument the way SkillManager does, so a
-        // regression to getCachedSkills() (all levels, project first)
-        // is visible to these tests.
+        // Mirror SkillManager: a level argument returns that level
+        // untouched, while the no-level call applies the
+        // project > user > extension > bundled precedence dedupe, so a
+        // shadowed user skill is absent from the invocable set.
         getCachedSkills: (level?: string) => {
           overrides.onGetCachedSkills?.();
-          return cachedSkills.filter(
-            (skill) => level === undefined || skill.level === level,
+          if (level !== undefined) {
+            return cachedSkills.filter((skill) => skill.level === level);
+          }
+          const seen = new Set<string>();
+          return ['project', 'user', 'extension', 'bundled'].flatMap((lvl) =>
+            cachedSkills.filter((skill) => {
+              if (skill.level !== lvl || seen.has(skill.name)) return false;
+              seen.add(skill.name);
+              return true;
+            }),
           );
         },
       };
@@ -576,7 +586,11 @@ describe('getFileReadDefaultPermission', () => {
       });
     },
   );
-  describe.skipIf(skipOnWindows)('symlinked user skills', () => {
+  describe('symlinked user skills', () => {
+    // Only the cases that actually create a symlink skip Windows; the
+    // fixture-only manifest cases run everywhere, since Windows is the
+    // weaker no-follow path and needs the coverage most.
+    const itSymlink = it.skipIf(skipOnWindows);
     function makeSymlinkedSkill(name: string) {
       const realSkill = path.join(layout.base, 'dotfiles', name);
       fs.mkdirSync(path.join(realSkill, 'references'), { recursive: true });
@@ -592,26 +606,29 @@ describe('getFileReadDefaultPermission', () => {
       return { realSkill, guide, link };
     }
 
-    it('allows companion files of a discovery-validated symlinked skill', () => {
-      const { guide, link } = makeSymlinkedSkill('demo-skill');
-      const config = makeConfig({ validatedSkillRoots: [link] });
-      expect(
-        getFileReadDefaultPermission(
-          config,
-          path.join(link, 'references', 'guide.md'),
-        ),
-      ).toBe('allow');
-      expect(getFileReadDefaultPermission(config, guide)).toBe('allow');
-    });
+    itSymlink(
+      'allows companion files of a discovery-validated symlinked skill',
+      () => {
+        const { guide, link } = makeSymlinkedSkill('demo-skill');
+        const config = makeConfig({ validatedSkillRoots: [link] });
+        expect(
+          getFileReadDefaultPermission(
+            config,
+            path.join(link, 'references', 'guide.md'),
+          ),
+        ).toBe('allow');
+        expect(getFileReadDefaultPermission(config, guide)).toBe('allow');
+      },
+    );
 
-    it('asks for a symlinked skill discovery never validated', () => {
+    itSymlink('asks for a symlinked skill discovery never validated', () => {
       const { link } = makeSymlinkedSkill('unvalidated-skill');
       expect(permissionFor(path.join(link, 'references', 'guide.md'))).toBe(
         'ask',
       );
     });
 
-    it('asks for a planted link to a directory with no SKILL.md', () => {
+    itSymlink('asks for a planted link to a directory with no SKILL.md', () => {
       const link = path.join(layout.userSkillsDir, 'evil');
       fs.symlinkSync(layout.secretsDir, link, 'dir');
       const config = makeConfig({ validatedSkillRoots: [link] });
@@ -660,20 +677,23 @@ describe('getFileReadDefaultPermission', () => {
       expect(getFileReadDefaultPermission(config, guide)).toBe('ask');
     });
 
-    it('does not read manifests for a candidate outside every skill root', () => {
-      const { link } = makeSymlinkedSkill('unread-manifest-skill');
-      const config = makeConfig({ validatedSkillRoots: [link] });
-      const openSpy = vi.spyOn(fs, 'openSync');
-      expect(getFileReadDefaultPermission(config, layout.secretFile)).toBe(
-        'ask',
-      );
-      const manifestReads = openSpy.mock.calls.filter(([file]) =>
-        String(file).endsWith('SKILL.md'),
-      );
-      expect(manifestReads).toEqual([]);
-    });
+    itSymlink(
+      'does not read manifests for a candidate outside every skill root',
+      () => {
+        const { link } = makeSymlinkedSkill('unread-manifest-skill');
+        const config = makeConfig({ validatedSkillRoots: [link] });
+        const openSpy = vi.spyOn(fs, 'openSync');
+        expect(getFileReadDefaultPermission(config, layout.secretFile)).toBe(
+          'ask',
+        );
+        const manifestReads = openSpy.mock.calls.filter(([file]) =>
+          String(file).endsWith('SKILL.md'),
+        );
+        expect(manifestReads).toEqual([]);
+      },
+    );
 
-    it('asks when the manifest is a symlink', () => {
+    itSymlink('asks when the manifest is a symlink', () => {
       const { realSkill, link } = makeSymlinkedSkill('linked-manifest');
       const manifest = path.join(realSkill, 'SKILL.md');
       const elsewhere = path.join(layout.base, 'elsewhere-SKILL.md');
@@ -688,7 +708,7 @@ describe('getFileReadDefaultPermission', () => {
       ).toBe('ask');
     });
 
-    it('asks when the manifest exceeds the size bound', () => {
+    itSymlink('asks when the manifest exceeds the size bound', () => {
       const { realSkill, link } = makeSymlinkedSkill('oversized-manifest');
       // Valid frontmatter, padded past the 4 MiB ceiling the curator
       // applies to a managed SKILL.md: the re-check must refuse it
@@ -716,7 +736,7 @@ describe('getFileReadDefaultPermission', () => {
       ).toBe('ask');
     });
 
-    it('asks for a disabled validated skill', () => {
+    itSymlink('asks for a disabled validated skill', () => {
       const { guide, link } = makeSymlinkedSkill('disabled-skill');
       const config = makeConfig({
         validatedSkillRoots: [link],
@@ -725,7 +745,7 @@ describe('getFileReadDefaultPermission', () => {
       expect(getFileReadDefaultPermission(config, guide)).toBe('ask');
     });
 
-    it('asks when a project skill shadows the user skill', () => {
+    itSymlink('asks when a project skill shadows the user skill', () => {
       const { guide, link } = makeSymlinkedSkill('shadowed-skill');
       const config = makeConfig({
         cachedSkills: [
@@ -752,21 +772,24 @@ describe('getFileReadDefaultPermission', () => {
       expect(getFileReadDefaultPermission(config, guide)).toBe('ask');
     });
 
-    it('allows when skillRoot is omitted and only filePath is cached', () => {
-      const { guide, link } = makeSymlinkedSkill('rootless-skill');
-      const config = makeConfig({
-        cachedSkills: [
-          {
-            level: 'user',
-            name: 'rootless-skill',
-            filePath: path.join(link, 'SKILL.md'),
-          },
-        ],
-      });
-      expect(getFileReadDefaultPermission(config, guide)).toBe('allow');
-    });
+    itSymlink(
+      'allows when skillRoot is omitted and only filePath is cached',
+      () => {
+        const { guide, link } = makeSymlinkedSkill('rootless-skill');
+        const config = makeConfig({
+          cachedSkills: [
+            {
+              level: 'user',
+              name: 'rootless-skill',
+              filePath: path.join(link, 'SKILL.md'),
+            },
+          ],
+        });
+        expect(getFileReadDefaultPermission(config, guide)).toBe('allow');
+      },
+    );
 
-    it('asks when the skill manager throws or is absent', () => {
+    itSymlink('asks when the skill manager throws or is absent', () => {
       const { guide } = makeSymlinkedSkill('managerless-skill');
       for (const skillManager of ['throw', 'null'] as const) {
         const config = makeConfig({ skillManager });
@@ -774,7 +797,7 @@ describe('getFileReadDefaultPermission', () => {
       }
     });
 
-    it('does not consult the skill cache for in-workspace reads', () => {
+    itSymlink('does not consult the skill cache for in-workspace reads', () => {
       const { link } = makeSymlinkedSkill('lazy-skill');
       let calls = 0;
       const config = makeConfig({
@@ -789,45 +812,48 @@ describe('getFileReadDefaultPermission', () => {
       expect(calls).toBe(0);
     });
 
-    it('allows through a real SkillManager discovery cache', async () => {
-      const { guide, link } = makeSymlinkedSkill('real-manager-skill');
-      vi.stubEnv('HOME', path.join(layout.base, 'home'));
-      vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(
-        path.join(layout.base, 'home', '.qwen'),
-      );
-      const config = makeConfig({
-        cachedSkills: [],
-      }) as unknown as Record<string, unknown>;
-      Object.assign(config, {
-        getBareMode: () => false,
-        isSafeMode: () => false,
-        getDisabledSkillLevels: () =>
-          new Set(['project', 'extension', 'bundled']),
-        getProjectRoot: () => layout.workspace,
-        getActiveExtensions: () => [],
-        getCustomSkillDirs: () => [layout.userSkillsDir],
-        isSkillEnabled: () => true,
-      });
-      const manager = new SkillManager(config as unknown as Config);
-      config['getSkillManager'] = () => manager;
-      await manager.refreshCache();
-      expect(
-        manager
-          .getCachedSkills('user')
-          ?.some((skill) => skill.name === 'real-manager-skill'),
-      ).toBe(true);
-      expect(
-        getFileReadDefaultPermission(
-          config as unknown as Config,
-          path.join(link, 'references', 'guide.md'),
-        ),
-      ).toBe('allow');
-      expect(
-        getFileReadDefaultPermission(config as unknown as Config, guide),
-      ).toBe('allow');
-    });
+    itSymlink(
+      'allows through a real SkillManager discovery cache',
+      async () => {
+        const { guide, link } = makeSymlinkedSkill('real-manager-skill');
+        vi.stubEnv('HOME', path.join(layout.base, 'home'));
+        vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(
+          path.join(layout.base, 'home', '.qwen'),
+        );
+        const config = makeConfig({
+          cachedSkills: [],
+        }) as unknown as Record<string, unknown>;
+        Object.assign(config, {
+          getBareMode: () => false,
+          isSafeMode: () => false,
+          getDisabledSkillLevels: () =>
+            new Set(['project', 'extension', 'bundled']),
+          getProjectRoot: () => layout.workspace,
+          getActiveExtensions: () => [],
+          getCustomSkillDirs: () => [layout.userSkillsDir],
+          isSkillEnabled: () => true,
+        });
+        const manager = new SkillManager(config as unknown as Config);
+        config['getSkillManager'] = () => manager;
+        await manager.refreshCache();
+        expect(
+          manager
+            .getCachedSkills('user')
+            ?.some((skill) => skill.name === 'real-manager-skill'),
+        ).toBe(true);
+        expect(
+          getFileReadDefaultPermission(
+            config as unknown as Config,
+            path.join(link, 'references', 'guide.md'),
+          ),
+        ).toBe('allow');
+        expect(
+          getFileReadDefaultPermission(config as unknown as Config, guide),
+        ).toBe('allow');
+      },
+    );
 
-    it('asks when a nested symlink escapes the validated skill', () => {
+    itSymlink('asks when a nested symlink escapes the validated skill', () => {
       const { realSkill, link } = makeSymlinkedSkill('nested-escape');
       fs.symlinkSync(
         layout.secretFile,
@@ -841,5 +867,34 @@ describe('getFileReadDefaultPermission', () => {
         ),
       ).toBe('ask');
     });
+
+    itSymlink(
+      'searches a validated skill canonical root on a pathless glob',
+      async () => {
+        // Permission alone is not enough: resolveAuthorizedGlobSearchDir
+        // must also pick the canonical skill root as the search dir, or
+        // the pathless glob is allowed but searches the workspace and
+        // returns nothing. Target the canonical dir, not the link.
+        const { realSkill, guide, link } = makeSymlinkedSkill('globbed-skill');
+        const config = makeConfig({ validatedSkillRoots: [link] });
+        const pattern = `${realSkill.replaceAll(path.sep, '/')}/references/*.md`;
+        // The search-dir resolution itself is the discriminating pin:
+        // without the validated-root arm this returns undefined and the
+        // glob falls back to searching the workspace.
+        expect(
+          resolveAuthorizedGlobSearchDir(
+            config,
+            path.join(realSkill, 'references'),
+          ),
+        ).toBe(path.join(realSkill, 'references'));
+        expect(
+          resolveAuthorizedGlobSearchDir(config, layout.secretsDir),
+        ).toBeUndefined();
+        const inv = new GlobTool(config).build({ pattern });
+        expect(await inv.getDefaultPermission()).toBe('allow');
+        const res = await inv.execute(new AbortController().signal);
+        expect(res.collectedFilePaths).toContain(guide);
+      },
+    );
   });
 });

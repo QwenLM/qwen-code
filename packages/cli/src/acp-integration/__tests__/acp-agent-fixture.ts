@@ -412,7 +412,7 @@ async function expectAcpLocalReadRoots(
           isSkillEnabled: vi.fn().mockReturnValue(true),
           getSkillManager: vi.fn().mockReturnValue({
             getCachedSkills: (level?: string) =>
-              level === 'user'
+              level === undefined || level === 'user'
                 ? [
                     {
                       level: 'user',

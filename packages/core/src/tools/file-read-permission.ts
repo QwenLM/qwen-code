@@ -15,8 +15,12 @@ import {
 } from '../memory/paths.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import { parseSkillContent } from '../skills/skill-load.js';
-import { SKILL_FILE_NAME } from '../skills/skill-paths.js';
+import {
+  MAX_SKILL_MANIFEST_BYTES,
+  SKILL_FILE_NAME,
+} from '../skills/skill-paths.js';
 import type { SkillConfig } from '../skills/types.js';
+import { openSyncNoFollow } from '../utils/no-follow-open.js';
 import {
   isSubpath,
   isSubpaths,
@@ -24,26 +28,17 @@ import {
 } from '../utils/paths.js';
 import { globPatternLeavesRoots } from './glob-native.js';
 
-// Same ceiling the skill curator applies to a managed SKILL.md
-// (MAX_MANIFEST_BYTES in skills/skill-curator.ts): a real manifest is a
-// small frontmatter plus body, so anything larger is not one.
-const MAX_SKILL_MANIFEST_BYTES = 4 * 1024 * 1024;
-
 /**
- * Synchronous sibling of the curator's readRegularFileNoFollow: O_NOFOLLOW
- * refuses a symlink atomically at open, closing the lstat-to-read race, and
- * the size bound is taken from an fstat on the descriptor actually read.
- * O_NONBLOCK keeps a FIFO from hanging the open; the fstat then rejects it
- * as non-regular. Both flags are absent on Windows, where they reduce to
- * plain O_RDONLY and the caller's lstat check is the symlink guard.
- * Resolved lazily so node:fs constants are not touched at import time.
+ * Read a manifest without following a symlink: openSyncNoFollow refuses a
+ * symlinked final component atomically where O_NOFOLLOW exists and falls
+ * back to an lstat/open/fstat identity check where it does not (Windows),
+ * so there is no lstat-to-open swap window on either path. The size bound
+ * is taken from an fstat on the descriptor actually read; nonBlocking
+ * keeps a FIFO from hanging the open, and the fstat then rejects it as
+ * non-regular.
  */
 function readSkillManifest(manifest: string): string {
-  const flags =
-    (fs.constants.O_RDONLY ?? 0) |
-    (fs.constants.O_NOFOLLOW ?? 0) |
-    (fs.constants.O_NONBLOCK ?? 0);
-  const fd = fs.openSync(manifest, flags);
+  const fd = openSyncNoFollow(manifest, { nonBlocking: true });
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.size > MAX_SKILL_MANIFEST_BYTES) {
@@ -86,24 +81,19 @@ export function getValidatedUserSkillRoots(
   candidatePath?: string,
 ): string[] {
   let skills: SkillConfig[];
-  let projectSkillNames: Set<string>;
   try {
-    const skillManager = config.getSkillManager?.();
-    skills = skillManager?.getCachedSkills?.('user') ?? [];
-    // A same-named project skill shadows the user skill, so the user copy
-    // cannot be invoked and must not contribute a trusted root either.
-    projectSkillNames = new Set(
-      (skillManager?.getCachedSkills?.('project') ?? []).map(
-        (skill) => skill.name,
-      ),
-    );
+    // No level argument: collectCachedSkills already applies the
+    // project > user > extension > bundled precedence dedupe, so this is
+    // exactly the invocable set. A user skill shadowed by a same-named
+    // project skill is absent here and contributes no trusted root,
+    // without re-deriving that precedence rule in this file.
+    skills = config.getSkillManager?.()?.getCachedSkills?.() ?? [];
   } catch {
     return [];
   }
   const roots = new Set<string>();
   for (const skill of skills) {
     if (skill.level !== 'user') continue;
-    if (projectSkillNames.has(skill.name)) continue;
     if (config.isSkillEnabled && !config.isSkillEnabled(skill)) continue;
     const skillRoot = skill.skillRoot ?? path.dirname(skill.filePath);
     if (!skillRoot || !path.isAbsolute(skillRoot)) continue;
@@ -127,8 +117,6 @@ export function getValidatedUserSkillRoots(
       // file named SKILL.md (or a symlinked manifest) must not inherit the
       // cached skill's trust. The parsed name must still be this skill.
       const manifest = path.join(canonical, SKILL_FILE_NAME);
-      const manifestStat = fs.lstatSync(manifest);
-      if (!manifestStat.isFile() || manifestStat.isSymbolicLink()) continue;
       const parsed = parseSkillContent(readSkillManifest(manifest), manifest);
       if (parsed.name !== skill.name) continue;
     } catch {
