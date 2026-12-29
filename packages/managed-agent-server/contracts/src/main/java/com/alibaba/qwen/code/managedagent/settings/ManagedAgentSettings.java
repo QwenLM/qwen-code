@@ -88,6 +88,7 @@ public interface ManagedAgentSettings {
         public String getModelId();
         public String getLabel();
         public default List<String> getReasoningEfforts() { return List.of(); }
+        public default Long getContextWindowSize() { return null; }
     }
     public interface Harness {
         public Duration getApprovalTimeout();
@@ -111,8 +112,9 @@ public interface ManagedAgentSettings {
         public Duration getConnectTimeout();
         public Duration getRequestTimeout();
         public Duration getTurnDeadline();
+        public static final Duration DEFAULT_CLAIM_DEADLINE = Duration.ofSeconds(120);
         public default Duration getClaimDeadline() {
-            return Duration.ofSeconds(120);
+            return DEFAULT_CLAIM_DEADLINE;
         }
     }
     public interface SessionStore {
@@ -182,6 +184,7 @@ public interface ManagedAgentSettings {
         public default List<String> getSubagentApprovalModeAllowedActors() { return List.of(); }
         public default List<String> getSubagentApprovalModeAllowedSources() { return List.of(); }
         public default String getSubagentApprovalModeMax() { return "default"; }
+        public default String getPlatformPackagesFile() { return ""; }
         public String getArtifactDirectory();
         public List<String> getAllowedActors();
     }
@@ -304,6 +307,9 @@ public interface ManagedAgentSettings {
 
         public default int getLocalWarmPoolSize() {
             return 0;
+        }
+        public default boolean isPhysicalWorkerPoolEnabled() {
+            return false;
         }
         public boolean isTrustedLocalRebootRecovery();
         public boolean isOperatorRecoveryEnabled();

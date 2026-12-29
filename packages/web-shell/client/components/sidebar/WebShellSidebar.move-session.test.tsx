@@ -2,8 +2,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import type { DaemonSessionMoveResult } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionMoveResult,
+  DaemonSessionTransferResult,
+} from '@qwen-code/sdk/daemon';
 import { WebShellNavigationBoundary } from '../../navigation';
+import { updateTransfers } from '../dialogs/session-transfer';
 import {
   clickSidebarElement as click,
   createSidebarMocks,
@@ -72,6 +76,17 @@ const { WebShellSidebar } = await import('./WebShellSidebar');
 installSidebarDomShims();
 
 const OTHER_CWD = '/tmp/other';
+const transferFeature = 'workspace_session_transfer_v1';
+const moveFeatures = ['session_move_v1', transferFeature];
+const transferClient = {
+  listSessionTransferLinks: vi.fn().mockResolvedValue(['team']),
+  discoverSessionTransferTarget: vi.fn(),
+  getSessionTransferStatus: vi.fn(),
+  moveSessionToDaemon: vi.fn(),
+};
+const workspaceById = vi.fn(() => transferClient);
+Object.assign(workspace.client, { workspaceById });
+
 const capabilities = (features: string[]) => ({
   qwenCodeVersion: '1.2.3',
   features: [
@@ -80,7 +95,13 @@ const capabilities = (features: string[]) => ({
     ...features,
   ],
   workspaces: [
-    { id: 'p', cwd: '/tmp/project', primary: true, trusted: true },
+    {
+      id: 'p',
+      cwd: '/tmp/project',
+      primary: true,
+      trusted: true,
+      workspaceGeneration: 'source-generation',
+    },
     { id: 'o', cwd: OTHER_CWD, primary: false, trusted: true },
   ],
 });
@@ -144,6 +165,12 @@ function menuItem(menu: HTMLElement, label: string): HTMLElement | undefined {
   return Array.from(
     menu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
   ).find((item) => item.textContent?.trim() === label);
+}
+
+function pressKey(element: HTMLElement, key: string): void {
+  element.dispatchEvent(
+    new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+  );
 }
 
 function targetButton(label: string): HTMLButtonElement | undefined {
@@ -215,6 +242,7 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
   connection.sessionId = null;
+  Object.assign(connection, { status: 'connected' });
   connection.workspaceCwd = '/tmp/project';
   connection.capabilities = capabilities(['session_move_v1']);
   workspace.capabilities = connection.capabilities;
@@ -224,6 +252,10 @@ beforeEach(() => {
   useSessionCatalogQueries.mockReset();
   useSessionCatalogQueries.mockReturnValue([]);
   loadSession.mockReset();
+  workspaceById.mockClear();
+  transferClient.listSessionTransferLinks.mockClear();
+  transferClient.getSessionTransferStatus.mockReset();
+  transferClient.moveSessionToDaemon.mockReset();
   workspace.client.moveSession.mockReset();
   workspace.client.moveSession.mockResolvedValue({
     sessionId: 's1',
@@ -527,19 +559,48 @@ describe('WebShellSidebar move session', () => {
 
     const menu = await openSessionMenu();
     expect(menuItem(menu, 'Move to workspace…')).toBeUndefined();
+    expect(menu.textContent).not.toContain('Move to another instance');
   });
 
-  it('hides the action when the host locks the workspace', async () => {
-    renderSidebar({ lockedWorkspaceCwd: '/tmp/project' });
+  it('discovers transfer targets without another local workspace or local move support', async () => {
+    const options = capabilities([transferFeature]);
+    options.workspaces = options.workspaces.filter((entry) => entry.primary);
+    connection.capabilities = options;
+    workspace.capabilities = options;
+    renderSidebar({ sessionActions: { items: ['move'] } });
     await flushSidebar();
     expect(sessionRow().draggable).toBe(false);
 
     const menu = await openSessionMenu();
     expect(menuItem(menu, 'Move to workspace…')).toBeUndefined();
+    expect(transferClient.listSessionTransferLinks).not.toHaveBeenCalled();
+    const transfer = menuItem(menu, 'Move to another instance');
+    expect(transfer).toBeDefined();
+    act(() => click(transfer!));
+    await flushSidebar();
+    expect(workspaceById).toHaveBeenCalledWith('p');
+    expect(transferClient.listSessionTransferLinks).toHaveBeenCalledOnce();
+    expect(workspace.client.moveSession).not.toHaveBeenCalled();
+    expect(transferClient.moveSessionToDaemon).not.toHaveBeenCalled();
   });
 
-  it('hides the action for an SSH source workspace', async () => {
-    const options = capabilities(['session_move_v1']);
+  it.each([
+    ['omits move', { sessionActions: { items: ['rename'] } }],
+    ['locks the workspace', { lockedWorkspaceCwd: '/tmp/project' }],
+  ] as const)('hides both move actions when the host %s', async (_, props) => {
+    connection.capabilities = capabilities(moveFeatures);
+    workspace.capabilities = connection.capabilities;
+    renderSidebar(props);
+    await flushSidebar();
+    expect(sessionRow().draggable).toBe(false);
+
+    const menu = await openSessionMenu();
+    expect(menuItem(menu, 'Move to workspace…')).toBeUndefined();
+    expect(menu.textContent).not.toContain('Move to another instance');
+  });
+
+  it('hides both move actions for an SSH source workspace', async () => {
+    const options = capabilities(moveFeatures);
     connection.capabilities = {
       ...options,
       workspaces: options.workspaces.map((entry) =>
@@ -557,17 +618,23 @@ describe('WebShellSidebar move session', () => {
 
     const menu = await openSessionMenu();
     expect(menuItem(menu, 'Move to workspace…')).toBeUndefined();
+    expect(menu.textContent).not.toContain('Move to another instance');
   });
 
-  it('shows the desktop menu when move is the only configured action', async () => {
+  it('offers both moves in the desktop menu when move is the only configured action', async () => {
+    connection.capabilities = capabilities(moveFeatures);
+    workspace.capabilities = connection.capabilities;
     renderSidebar({ sessionActions: { items: ['move'] } });
     await flushSidebar();
 
     const menu = await openSessionMenu();
     expect(menuItem(menu, 'Move to workspace…')).toBeDefined();
+    expect(menuItem(menu, 'Move to another instance')).toBeDefined();
   });
 
-  it('shows the touch action sheet when move is the only configured action', async () => {
+  it('offers both moves in the touch sheet when move is the only configured action', async () => {
+    connection.capabilities = capabilities(moveFeatures);
+    workspace.capabilities = connection.capabilities;
     renderSidebar({ mobileOpen: true, sessionActions: { items: ['move'] } });
     await flushSidebar();
 
@@ -582,7 +649,115 @@ describe('WebShellSidebar move session', () => {
       '[data-web-shell-session-action-sheet]',
     );
     expect(sheet?.textContent).toContain('Move to workspace…');
+    expect(sheet?.textContent).toContain('Move to another instance');
   });
+
+  it.each(['keyboard', 'touch'] as const)(
+    'returns focus to the session action button when the %s transfer is cancelled',
+    async (input) => {
+      connection.capabilities = capabilities(moveFeatures);
+      workspace.capabilities = connection.capabilities;
+      renderSidebar({
+        mobileOpen: input === 'touch',
+        sessionActions: { items: ['move'] },
+      });
+      await flushSidebar();
+
+      const trigger = sessionRow().querySelector<HTMLButtonElement>(
+        'button[aria-label="More actions"]',
+      )!;
+      act(() => {
+        trigger.focus();
+        if (input === 'touch') click(trigger);
+        else pressKey(trigger, 'Enter');
+      });
+      await flushSidebar();
+      const menu = document.querySelector<HTMLElement>(
+        input === 'touch'
+          ? '[data-web-shell-session-action-sheet]'
+          : '[role="menu"]',
+      )!;
+      const item = Array.from(
+        menu.querySelectorAll<HTMLElement>('button, [role="menuitem"]'),
+      ).find(
+        (element) => element.textContent?.trim() === 'Move to another instance',
+      )!;
+      await act(async () => {
+        item.focus();
+        if (input === 'touch') item.click();
+        else pressKey(item, 'Enter');
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      const cancel = targetButton('cancel');
+      expect(cancel).toBeDefined();
+      act(() => {
+        if (input === 'touch') cancel!.click();
+        else pressKey(cancel!, 'Escape');
+      });
+      await flushSidebar();
+      expect(targetButton('cancel')).toBeUndefined();
+      expect(document.activeElement).toBe(trigger);
+    },
+  );
+
+  it.each(['closed source', 'another session', 'new draft'] as const)(
+    'handles a completed transfer after the connection changed to %s',
+    async (landing) => {
+      connection.sessionId = 's1';
+      connection.capabilities = capabilities(moveFeatures);
+      workspace.capabilities = connection.capabilities;
+      const onSessionArchived = vi.fn();
+      const transfer = {
+        operationId: 'original',
+        sessionId: 's1',
+        linkName: 'team',
+        receiverId: 'receiver',
+        targetWorkspaceId: 'remote-workspace',
+        targetWorkspaceGeneration: 'remote-generation',
+        includeArtifacts: false,
+      };
+      const receipt = {
+        ...transfer,
+        workspaceId: transfer.targetWorkspaceId,
+        sourceWorkspaceId: 'p',
+        artifacts: [],
+      };
+      updateTransfers(window.location.origin, 'p', transfer);
+      transferClient.getSessionTransferStatus.mockResolvedValue({
+        ...receipt,
+        status: 'cleanup_pending',
+      });
+      let resolveMove!: (receipt: DaemonSessionTransferResult) => void;
+      transferClient.moveSessionToDaemon.mockReturnValue(
+        new Promise<DaemonSessionTransferResult>((resolve) => {
+          resolveMove = resolve;
+        }),
+      );
+      renderSidebar({ onSessionArchived });
+      await flushSidebar();
+      expect(onSessionArchived).not.toHaveBeenCalled();
+      act(() => targetButton('Retry move')!.click());
+      expect(transferClient.moveSessionToDaemon).toHaveBeenCalledOnce();
+
+      connection.sessionId = landing === 'another session' ? 's2' : null;
+      Object.assign(connection, {
+        status: landing === 'closed source' ? 'disconnected' : 'idle',
+      });
+      renderSidebar({ onSessionArchived });
+      await act(async () => resolveMove({ ...receipt, status: 'completed' }));
+
+      expect(refreshWorkspace).toHaveBeenCalledWith('/tmp/project');
+      if (landing === 'closed source')
+        expect(onSessionArchived).toHaveBeenCalledExactlyOnceWith(
+          's1',
+          '/tmp/project',
+        );
+      else expect(onSessionArchived).not.toHaveBeenCalled();
+    },
+  );
 
   it('hides Move to workspace for worktree sessions when session_move_worktree_v1 is not advertised', async () => {
     active.sessions = [
@@ -618,7 +793,7 @@ describe('WebShellSidebar move session', () => {
       },
     ];
     connection.capabilities = capabilities([
-      'session_move_v1',
+      ...moveFeatures,
       'session_move_worktree_v1',
     ]);
     workspace.capabilities = connection.capabilities;
@@ -627,6 +802,7 @@ describe('WebShellSidebar move session', () => {
 
     const menu = await openSessionMenu();
     expect(menuItem(menu, 'Move to workspace…')).toBeDefined();
+    expect(menu.textContent).not.toContain('Move to another instance');
   });
 
   it('moves multiple selected sessions via the multi-select bulk move action', async () => {

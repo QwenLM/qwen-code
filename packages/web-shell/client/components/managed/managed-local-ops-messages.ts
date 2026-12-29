@@ -9,12 +9,63 @@ type MessageEntry =
   | ((vars?: Record<string, string | number>) => string);
 
 /**
- * Interactive-only strings for `ManagedLocalOpsCard` inside the fused
- * `qwen serve --managed` Daemon Status dialog. Replaced with
+ * Interactive-only strings for `ManagedLocalOpsCard` and the local Managed
+ * workspace PR preview. Replaced with
  * `managed-local-ops-messages.transcript-stub.ts` during `--mode transcript`
  * builds so exported HTML transcripts stay lean.
  */
 export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
+  'resources.title': 'Runtime resources',
+  'resources.description': 'Bulk actions apply across all pages.',
+  'resources.shared': 'Shared process',
+  'resources.processes': 'Identified processes',
+  'resources.reclaimable': 'Estimated reclaimable memory',
+  'resources.none': 'No runtime resources yet',
+  'resources.details': 'Details',
+  'resources.unavailable':
+    'Runtime inventory unavailable. Check access and service version; diagnostics remain available.',
+  'resources.search': 'Search runtimes',
+  'resources.sort': 'Sort runtimes',
+  'resources.memory': 'Highest memory first',
+  'resources.recent': 'Most recent first',
+  'resources.active': 'Last active:',
+  'resources.showRetired': 'Show retired',
+  'resources.empty': 'No matching runtimes',
+  'resources.idle': 'Idle',
+  'resources.busy': 'Busy',
+  'resources.unknown': 'Unknown',
+  'resources.retired': 'Retired',
+  'resources.release': 'Release',
+  'resources.workspace': 'Release idle in workspace',
+  'resources.all': 'Release all matching idle',
+  'resources.preview': (v) =>
+    `Release ${v?.['count']} runtimes? Estimated RSS: ${v?.['total']}`,
+  'resources.notice':
+    'Sessions and workspace files are preserved. Runtimes restart on demand. Busy runtimes will be skipped.',
+  'resources.pending': 'Releasing…',
+  'resources.confirm': 'Confirm release',
+  'resources.released': 'Released',
+  'resources.skipped': 'Not released',
+  'managed.prListExpired': 'This list has expired. Refresh to load it again.',
+  'managed.prListTimeout':
+    'Refresh timed out. Showing the last successful result.',
+  'managed.prPreview': 'PR quick preview',
+  'managed.prPreviewFull': 'Open full list',
+  'managed.prPreviewLoad': 'Load CI',
+  'managed.prPreviewRetry': 'Retry CI',
+  'managed.prPreviewCoverage': 'Confirmed CI',
+  'managed.prPreviewLimit':
+    'Only the latest 30 PRs are shown. Open the full list for all filters and actions.',
+  'managed.prPreviewNotice':
+    'Read-only preview. Open the full list for all filters and actions.',
+  'managed.prPreviewExpired': 'Preview expired. Refresh to try again.',
+  'managed.prPreviewError':
+    'Preview unavailable. A local workspace, a public github.com repository and a workspace token are required. Open the full list to check credentials.',
+  'managed.prPreviewAll': 'All',
+  'managed.prPreviewDraft': 'Draft',
+  'managed.prPreviewNone': 'No checks',
+  'managed.prPreviewUnavailable': 'CI temporarily unavailable',
+  'managed.prPreviewEmpty': 'No matching PRs',
   'managedLocalOps.title': 'Local Managed runtime',
   'managedLocalOps.subtitle':
     'Java control plane, Hosted Harness, H2 storage, and restart lease takeover',
@@ -22,7 +73,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
     'Java control plane, Hosted Harness, MySQL storage, and restart lease takeover',
   'managedLocalOps.openDialogButton': 'Local service status',
   'managedLocalOps.dialogDescription':
-    'Read-only status, storage, durable workers, and redacted logs for this Managed Local instance.',
+    'Check local service status and manage runtime resources.',
   'managedLocalOps.refresh': 'Refresh',
   'managedLocalOps.refreshing': 'Refreshing…',
   'managedLocalOps.loading': 'Loading local Managed diagnostics…',
@@ -210,6 +261,58 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managedLocalOps.worker.pair': 'Pair',
 };
 export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
+  'resources.title': 'ランタイムリソース',
+  'resources.description': '一括操作は全ページが対象です。',
+  'resources.shared': '共有プロセス',
+  'resources.processes': '識別済みプロセス',
+  'resources.reclaimable': '解放可能なメモリの推定量',
+  'resources.none': '現在、ランタイムリソースはありません',
+  'resources.details': '詳細',
+  'resources.unavailable':
+    'ランタイム一覧を取得できません。権限とサービスのバージョンを確認してください。診断情報は引き続き確認できます。',
+  'resources.search': 'ランタイムを検索',
+  'resources.sort': 'ランタイムの並べ替え',
+  'resources.memory': 'メモリ使用量の多い順',
+  'resources.recent': '最近のアクティビティ順',
+  'resources.active': '最終利用：',
+  'resources.showRetired': '終了済みを表示',
+  'resources.empty': '該当するランタイムはありません',
+  'resources.idle': 'アイドル',
+  'resources.busy': '使用中',
+  'resources.unknown': '不明',
+  'resources.retired': '終了済み',
+  'resources.release': '解放',
+  'resources.workspace': 'ワークスペースのアイドル分を解放',
+  'resources.all': '該当するアイドル分をすべて解放',
+  'resources.preview': (v) =>
+    `${v?.['count']} 件を解放しますか？推定 RSS：${v?.['total']}`,
+  'resources.notice':
+    'セッションとワークスペースのファイルは保持され、必要時に再起動します。使用中のランタイムはスキップします。',
+  'resources.pending': '解放中…',
+  'resources.confirm': '解放を確定',
+  'resources.released': '解放済み',
+  'resources.skipped': '未解放',
+  'managed.prListExpired': '一覧の有効期限が切れました。更新してください。',
+  'managed.prListTimeout':
+    '更新がタイムアウトしました。前回取得した結果を表示しています。',
+  'managed.prPreview': 'PR クイックプレビュー',
+  'managed.prPreviewFull': '全件表示',
+  'managed.prPreviewLoad': 'CI を読み込む',
+  'managed.prPreviewRetry': 'CI を再試行',
+  'managed.prPreviewCoverage': '確認済みの CI',
+  'managed.prPreviewLimit':
+    '最新の 30 件のみ表示しています。すべてのフィルターと操作を使うには全件表示に切り替えてください。',
+  'managed.prPreviewNotice':
+    '読み取り専用のプレビューです。すべてのフィルターと操作を使うには全件表示に切り替えてください。',
+  'managed.prPreviewExpired':
+    'プレビューの有効期限が切れました。更新してください。',
+  'managed.prPreviewError':
+    'プレビューを利用できません。ローカルワークスペース、github.com の公開リポジトリ、ワークスペーストークンが必要です。「全件表示」で認証情報を確認してください。',
+  'managed.prPreviewAll': 'すべて',
+  'managed.prPreviewDraft': '下書き',
+  'managed.prPreviewNone': 'チェックなし',
+  'managed.prPreviewUnavailable': 'CI は一時的に利用できません',
+  'managed.prPreviewEmpty': '一致する PR はありません',
   'managedLocalOps.title': 'ローカル Managed ランタイム',
   'managedLocalOps.subtitle':
     'Java コントロールプレーン、Hosted Harness、H2 ストレージ、再起動時のリース引き継ぎ',
@@ -217,7 +320,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
     'Java コントロールプレーン、Hosted Harness、MySQL ストレージ、再起動時のリース引き継ぎ',
   'managedLocalOps.openDialogButton': 'ローカルサービスの状態',
   'managedLocalOps.dialogDescription':
-    'この Managed Local インスタンスの読み取り専用のステータス、ストレージ、永続ワーカー、およびマスキング済みログです。',
+    'ローカルサービスの状態を確認し、ランタイムリソースを管理します。',
   'managedLocalOps.refresh': '更新',
   'managedLocalOps.refreshing': '更新中…',
   'managedLocalOps.loading': 'ローカルの Managed 診断情報を読み込み中…',
@@ -410,14 +513,61 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
+  'resources.title': '运行资源',
+  'resources.description': '批量操作适用于所有页面。',
+  'resources.shared': '共享进程',
+  'resources.processes': '已识别进程',
+  'resources.reclaimable': '预计可释放',
+  'resources.none': '暂无运行资源',
+  'resources.details': '详情',
+  'resources.unavailable':
+    '运行资源暂不可用。请检查访问权限和服务版本，诊断信息仍可查看。',
+  'resources.search': '搜索运行资源',
+  'resources.sort': '运行资源排序',
+  'resources.memory': '内存从高到低',
+  'resources.recent': '最近活动优先',
+  'resources.active': '最近活动：',
+  'resources.showRetired': '显示已退役进程',
+  'resources.empty': '没有符合条件的运行资源',
+  'resources.idle': '空闲',
+  'resources.busy': '忙碌',
+  'resources.unknown': '未知',
+  'resources.retired': '已退役',
+  'resources.release': '释放',
+  'resources.workspace': '释放本工作区空闲进程',
+  'resources.all': '释放全部匹配的空闲进程',
+  'resources.preview': (v) =>
+    `释放 ${v?.['count']} 个进程？预估 RSS：${v?.['total']}`,
+  'resources.notice':
+    '会话记录和工作区文件会保留，进程将在需要时重建。已转为忙碌的进程会跳过。',
+  'resources.pending': '正在释放…',
+  'resources.confirm': '确认释放',
+  'resources.released': '已释放',
+  'resources.skipped': '未释放',
+  'managed.prListExpired': '列表已过期，请刷新。',
+  'managed.prListTimeout': '刷新超时，正在显示上次成功获取的结果。',
+  'managed.prPreview': 'PR 快速预览',
+  'managed.prPreviewFull': '打开完整列表',
+  'managed.prPreviewLoad': '加载 CI',
+  'managed.prPreviewRetry': '重试 CI',
+  'managed.prPreviewCoverage': '已确认 CI',
+  'managed.prPreviewLimit': '仅显示最近 30 条，完整筛选和操作请打开完整列表',
+  'managed.prPreviewNotice': '只读预览，完整筛选和操作请打开完整列表',
+  'managed.prPreviewExpired': '预览已过期，请刷新',
+  'managed.prPreviewError':
+    '预览不可用。预览需要本地工作区、github.com 公开仓库和工作区令牌。请打开完整列表检查凭据。',
+  'managed.prPreviewAll': '全部',
+  'managed.prPreviewDraft': '草稿',
+  'managed.prPreviewNone': '无检查',
+  'managed.prPreviewUnavailable': 'CI 暂不可用',
+  'managed.prPreviewEmpty': '无匹配的 PR',
   'managedLocalOps.title': '本地 Managed 运行态运维',
   'managedLocalOps.subtitle':
     'Java 控制面、Hosted Harness、H2 存储与重启租约接管状态',
   'managedLocalOps.subtitleMysql':
     'Java 控制面、Hosted Harness、MySQL 存储与重启租约接管状态',
   'managedLocalOps.openDialogButton': '本地服务状态',
-  'managedLocalOps.dialogDescription':
-    '查看当前本地托管实例的只读状态、存储占用、持久 Worker 与脱敏日志。',
+  'managedLocalOps.dialogDescription': '查看本地服务状态，管理运行资源。',
   'managedLocalOps.refresh': '刷新',
   'managedLocalOps.refreshing': '刷新中…',
   'managedLocalOps.loading': '正在加载本地 Managed 诊断信息…',
@@ -601,14 +751,61 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  'resources.title': '執行資源',
+  'resources.description': '批次操作適用於所有頁面。',
+  'resources.shared': '共用程序',
+  'resources.processes': '已識別程序',
+  'resources.reclaimable': '預計可釋放',
+  'resources.none': '暫無執行資源',
+  'resources.details': '詳細資料',
+  'resources.unavailable':
+    '執行資源目前無法使用。請檢查存取權限與服務版本，診斷資訊仍可檢視。',
+  'resources.search': '搜尋執行資源',
+  'resources.sort': '執行資源排序',
+  'resources.memory': '記憶體由高到低',
+  'resources.recent': '最近活動優先',
+  'resources.active': '最近活動：',
+  'resources.showRetired': '顯示已退役程序',
+  'resources.empty': '沒有符合條件的執行資源',
+  'resources.idle': '閒置',
+  'resources.busy': '忙碌',
+  'resources.unknown': '未知',
+  'resources.retired': '已退役',
+  'resources.release': '釋放',
+  'resources.workspace': '釋放本工作區閒置程序',
+  'resources.all': '釋放所有符合條件的閒置程序',
+  'resources.preview': (v) =>
+    `釋放 ${v?.['count']} 個程序？預估 RSS：${v?.['total']}`,
+  'resources.notice':
+    '會保留工作階段記錄與工作區檔案，程序將在需要時重建。已轉為忙碌的程序會略過。',
+  'resources.pending': '正在釋放…',
+  'resources.confirm': '確認釋放',
+  'resources.released': '已釋放',
+  'resources.skipped': '未釋放',
+  'managed.prListExpired': '清單已過期，請重新整理。',
+  'managed.prListTimeout': '重新整理逾時，正在顯示上次成功取得的結果。',
+  'managed.prPreview': 'PR 快速預覽',
+  'managed.prPreviewFull': '開啟完整清單',
+  'managed.prPreviewLoad': '載入 CI',
+  'managed.prPreviewRetry': '重試 CI',
+  'managed.prPreviewCoverage': '已確認 CI',
+  'managed.prPreviewLimit': '僅顯示最近 30 筆，完整篩選和操作請開啟完整清單',
+  'managed.prPreviewNotice': '唯讀預覽，完整篩選和操作請開啟完整清單',
+  'managed.prPreviewExpired': '預覽已過期，請重新整理',
+  'managed.prPreviewError':
+    '無法使用預覽。預覽需要本機工作區、github.com 公開儲存庫和工作區權杖。請開啟完整清單檢查認證資訊。',
+  'managed.prPreviewAll': '全部',
+  'managed.prPreviewDraft': '草稿',
+  'managed.prPreviewNone': '無檢查',
+  'managed.prPreviewUnavailable': 'CI 暫時無法使用',
+  'managed.prPreviewEmpty': '沒有符合條件的 PR',
   'managedLocalOps.title': '本機 Managed 執行態維運',
   'managedLocalOps.subtitle':
     'Java 控制面、Hosted Harness、H2 儲存與重啟租約接管狀態',
   'managedLocalOps.subtitleMysql':
     'Java 控制面、Hosted Harness、MySQL 儲存與重啟租約接管狀態',
   'managedLocalOps.openDialogButton': '本機服務狀態',
-  'managedLocalOps.dialogDescription':
-    '檢視目前本機託管執行個體的唯讀狀態、儲存空間、持久 Worker 與脫敏日誌。',
+  'managedLocalOps.dialogDescription': '檢視本機服務狀態，管理執行資源。',
   'managedLocalOps.refresh': '重新整理',
   'managedLocalOps.refreshing': '重新整理中…',
   'managedLocalOps.loading': '正在載入本機 Managed 診斷資訊…',
@@ -793,6 +990,57 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
+  'resources.title': 'Ресурсы среды выполнения',
+  'resources.description': 'Групповые действия охватывают все страницы.',
+  'resources.shared': 'Общий процесс',
+  'resources.processes': 'Распознанные процессы',
+  'resources.reclaimable': 'Можно освободить (оценка)',
+  'resources.none': 'Пока нет ресурсов среды выполнения',
+  'resources.details': 'Подробнее',
+  'resources.unavailable':
+    'Список недоступен. Проверьте права доступа и версию службы; диагностика остаётся доступной.',
+  'resources.search': 'Поиск процессов',
+  'resources.sort': 'Порядок процессов',
+  'resources.memory': 'Сначала по объёму памяти',
+  'resources.recent': 'Сначала недавние',
+  'resources.active': 'Последняя активность:',
+  'resources.showRetired': 'Показать завершённые',
+  'resources.empty': 'Подходящих процессов нет',
+  'resources.idle': 'Простаивает',
+  'resources.busy': 'Занят',
+  'resources.unknown': 'Неизвестно',
+  'resources.retired': 'Завершён',
+  'resources.release': 'Освободить',
+  'resources.workspace': 'Освободить простаивающие в области',
+  'resources.all': 'Освободить все подходящие простаивающие',
+  'resources.preview': (v) =>
+    `Освободить процессы (${v?.['count']})? Оценка RSS: ${v?.['total']}`,
+  'resources.notice':
+    'Сеансы и файлы сохранятся. Процессы запустятся снова при необходимости. Занятые процессы будут пропущены.',
+  'resources.pending': 'Освобождение…',
+  'resources.confirm': 'Подтвердить освобождение',
+  'resources.released': 'Освобождён',
+  'resources.skipped': 'Не освобождён',
+  'managed.prListExpired': 'Срок действия списка истёк. Обновите его.',
+  'managed.prListTimeout':
+    'Время обновления истекло. Показан последний успешный результат.',
+  'managed.prPreview': 'Быстрый просмотр PR',
+  'managed.prPreviewFull': 'Открыть полный список',
+  'managed.prPreviewLoad': 'Загрузить CI',
+  'managed.prPreviewRetry': 'Повторить загрузку CI',
+  'managed.prPreviewCoverage': 'Подтверждённые результаты CI',
+  'managed.prPreviewLimit':
+    'Показаны только последние 30 PR. Откройте полный список для доступа ко всем фильтрам и действиям.',
+  'managed.prPreviewNotice':
+    'Только просмотр. Откройте полный список для доступа ко всем фильтрам и действиям.',
+  'managed.prPreviewExpired': 'Срок просмотра истёк. Обновите данные.',
+  'managed.prPreviewError':
+    'Предпросмотр недоступен. Требуются локальное рабочее пространство, публичный репозиторий на github.com и токен рабочего пространства. Откройте полный список, чтобы проверить учётные данные.',
+  'managed.prPreviewAll': 'Все',
+  'managed.prPreviewDraft': 'Черновики',
+  'managed.prPreviewNone': 'Нет проверок',
+  'managed.prPreviewUnavailable': 'CI временно недоступен',
+  'managed.prPreviewEmpty': 'Нет подходящих PR',
   'managedLocalOps.title': 'Локальная среда Managed',
   'managedLocalOps.subtitle':
     'Контрольная плоскость Java, Hosted Harness, хранилище H2 и перехват аренды при перезапуске',
@@ -800,7 +1048,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
     'Контрольная плоскость Java, Hosted Harness, хранилище MySQL и перехват аренды при перезапуске',
   'managedLocalOps.openDialogButton': 'Состояние локальной службы',
   'managedLocalOps.dialogDescription':
-    'Статус только для чтения, хранилище, постоянные воркеры и очищенные журналы этого локального управляемого экземпляра.',
+    'Проверяйте состояние локальной службы и управляйте ресурсами среды выполнения.',
   'managedLocalOps.refresh': 'Обновить',
   'managedLocalOps.refreshing': 'Обновление…',
   'managedLocalOps.loading': 'Загрузка локальной диагностики Managed…',
@@ -994,6 +1242,56 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
+  'resources.title': 'موارد التشغيل',
+  'resources.description': 'تشمل الإجراءات الجماعية جميع الصفحات.',
+  'resources.shared': 'عملية مشتركة',
+  'resources.processes': 'العمليات التي تم التعرف عليها',
+  'resources.reclaimable': 'الذاكرة المتوقع تحريرها',
+  'resources.none': 'لا توجد موارد تشغيل حاليًا',
+  'resources.details': 'التفاصيل',
+  'resources.unavailable':
+    'قائمة الموارد غير متاحة. تحقق من الصلاحيات وإصدار الخدمة؛ ما زالت التشخيصات متاحة.',
+  'resources.search': 'البحث في موارد التشغيل',
+  'resources.sort': 'ترتيب موارد التشغيل',
+  'resources.memory': 'الأكثر استهلاكًا للذاكرة أولًا',
+  'resources.recent': 'الأحدث نشاطًا أولًا',
+  'resources.active': 'آخر نشاط:',
+  'resources.showRetired': 'إظهار العمليات المنتهية',
+  'resources.empty': 'لا توجد موارد مطابقة',
+  'resources.idle': 'خاملة',
+  'resources.busy': 'مشغولة',
+  'resources.unknown': 'غير معروفة',
+  'resources.retired': 'منتهية',
+  'resources.release': 'تحرير',
+  'resources.workspace': 'تحرير العمليات الخاملة في مساحة العمل',
+  'resources.all': 'تحرير كل العمليات الخاملة المطابقة',
+  'resources.preview': (v) =>
+    `تحرير العمليات (${v?.['count']})؟ تقدير RSS: ${v?.['total']}`,
+  'resources.notice':
+    'ستبقى الجلسات والملفات محفوظة. ستبدأ العمليات مجددًا عند الحاجة وسيتم تخطي العمليات المشغولة.',
+  'resources.pending': 'جارٍ التحرير…',
+  'resources.confirm': 'تأكيد التحرير',
+  'resources.released': 'تم التحرير',
+  'resources.skipped': 'لم يتم التحرير',
+  'managed.prListExpired': 'انتهت صلاحية القائمة. حدّثها لتحميلها مجددًا.',
+  'managed.prListTimeout': 'انتهت مهلة التحديث. تُعرض آخر نتيجة ناجحة.',
+  'managed.prPreview': 'معاينة سريعة لطلبات السحب',
+  'managed.prPreviewFull': 'فتح القائمة الكاملة',
+  'managed.prPreviewLoad': 'تحميل نتائج CI',
+  'managed.prPreviewRetry': 'إعادة محاولة تحميل نتائج CI',
+  'managed.prPreviewCoverage': 'نتائج CI المؤكدة',
+  'managed.prPreviewLimit':
+    'تظهر أحدث 30 طلب سحب فقط. افتح القائمة الكاملة لاستخدام جميع عوامل التصفية والإجراءات.',
+  'managed.prPreviewNotice':
+    'معاينة للقراءة فقط. افتح القائمة الكاملة لاستخدام جميع عوامل التصفية والإجراءات.',
+  'managed.prPreviewExpired': 'انتهت صلاحية المعاينة. يرجى التحديث.',
+  'managed.prPreviewError':
+    'المعاينة غير متاحة. تتطلب المعاينة مساحة عمل محلية ومستودعًا عامًا على github.com ورمز وصول لمساحة العمل. افتح القائمة الكاملة للتحقق من بيانات الاعتماد.',
+  'managed.prPreviewAll': 'الكل',
+  'managed.prPreviewDraft': 'مسودات',
+  'managed.prPreviewNone': 'لا توجد فحوصات',
+  'managed.prPreviewUnavailable': 'نتائج CI غير متاحة مؤقتًا',
+  'managed.prPreviewEmpty': 'لا توجد طلبات سحب مطابقة',
   'managedLocalOps.title': 'تشغيل Managed المحلي',
   'managedLocalOps.subtitle':
     'مستوى تحكم Java وHosted Harness وتخزين H2 وتولي عقد الإيجار بعد إعادة التشغيل',
@@ -1001,7 +1299,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
     'مستوى تحكم Java وHosted Harness وتخزين MySQL وتولي عقد الإيجار بعد إعادة التشغيل',
   'managedLocalOps.openDialogButton': 'حالة الخدمة المحلية',
   'managedLocalOps.dialogDescription':
-    'حالة للقراءة فقط والتخزين والعمّال الدائمون والسجلات المنقّحة لهذا المثيل المحلي المُدار.',
+    'تحقق من حالة الخدمة المحلية وأدر موارد التشغيل.',
   'managedLocalOps.refresh': 'تحديث',
   'managedLocalOps.refreshing': 'جارٍ التحديث…',
   'managedLocalOps.loading': 'جارٍ تحميل تشخيصات Managed المحلية…',

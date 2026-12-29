@@ -10,7 +10,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { selectAffectedTests } from '../../../scripts/ci/select-affected-tests.mjs';
 import { classifyPrTestScope } from './pr-test-scope.mjs';
+import { resolveAffectedWorkspacesForShard } from './resolve-affected-shard.mjs';
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const mod = (filename) => ({ status: 'modified', filename });
@@ -122,6 +124,53 @@ function createFixtureRepo(t, overrides = {}) {
 }
 
 describe('classifyPrTestScope', () => {
+  it('skips only no-AK for script tests and CI metadata', (t) => {
+    const root = createFixtureRepo(t);
+    const suite = mod('scripts/tests/bench-transcript-index.test.js');
+    const files = [
+      suite,
+      mod('.github/workflows/tui-parity.yml'),
+      mod('.github/pull_request_template.md'),
+      mod('.github/dependabot.yml'),
+      mod('.github/ISSUE_TEMPLATE/feature_request.yml'),
+      mod('docs/guide.md'),
+    ];
+    for (const entries of [[suite], files]) {
+      assert.deepEqual(classifyPrTestScope(entries, root), {
+        run_ci_meta_tests: true,
+        affected_workspaces: [],
+        extra_tests: [],
+        skip_unit_tests: false,
+        skip_no_ak_integration: true,
+        unit_test_only: false,
+      });
+    }
+  });
+
+  it('keeps no-AK for core CI, product changes and moves across the boundary', (t) => {
+    const root = createFixtureRepo(t);
+    const suite = mod('scripts/tests/example.test.js');
+    for (const path of [
+      '.github/actions/setup/action.yml',
+      '.github/ci-base-images.json',
+      '.github/workflows/ci.yml',
+      '.github/workflows/e2e.yml',
+      '.github/scripts/ci/classify-comment-only.mjs',
+      'packages/cli/src/app.ts',
+      'packages/sdk-java/client/pom.xml',
+      'scripts/tests/../build.js',
+    ]) {
+      const rename = { ...suite, status: 'renamed', previous_filename: path };
+      for (const entries of [[suite, mod(path)], [rename]]) {
+        assert.equal(
+          classifyPrTestScope(entries, root).skip_no_ak_integration,
+          false,
+          path,
+        );
+      }
+    }
+  });
+
   it('fails closed on empty, malformed, or truncated file listings', (t) => {
     const root = createFixtureRepo(t);
     const expected = {
@@ -232,15 +281,80 @@ describe('classifyPrTestScope', () => {
     ]);
   });
 
-  it('keeps full unit suite for packages/core production edits while still skipping CI meta-tests', (t) => {
-    const root = createFixtureRepo(t);
-    const scope = classifyPrTestScope(
-      [mod('packages/core/src/tools/shell.ts')],
-      root,
-    );
+  it('routes Core changes through file selection across all testable workspaces and shards', (t) => {
+    const root = createFixtureRepo(t, { 'packages/no-tests': {} });
+    const changes = [mod('packages/core/src/leaf.ts')];
+    const scope = classifyPrTestScope(changes, root);
     assert.equal(scope.run_ci_meta_tests, false);
-    assert.deepEqual(scope.affected_workspaces, []);
+    assert.equal(scope.skip_unit_tests, false);
+    assert.equal(scope.unit_test_only, false);
     assert.equal(scope.skip_no_ak_integration, false);
+    assert.deepEqual(
+      scope.affected_workspaces,
+      Object.keys(DEFAULT_FIXTURE_WORKSPACES).sort(),
+    );
+
+    // Serve reads Core directly without declaring a manifest dependency.
+    for (const [dir, source] of [
+      ['packages/core', './leaf.js'],
+      ['packages/serve', '../../core/src/leaf.js'],
+    ]) {
+      const src = join(root, dir, 'src');
+      mkdirSync(src);
+      writeFileSync(join(src, 'hit.test.ts'), `import '${source}';`);
+      writeFileSync(join(src, 'other.test.ts'), '');
+    }
+    writeFileSync(
+      join(root, 'packages/core/src/leaf.ts'),
+      'export const n = 1;',
+    );
+    const contracts = join(root, 'packages/core/src/managed-runtime');
+    mkdirSync(contracts);
+    writeFileSync(join(contracts, 'managed-event-envelope.test.ts'), '');
+    writeFileSync(join(contracts, 'other.test.ts'), '');
+    const data = selectAffectedTests(changes, root, {
+      workspaces: scope.affected_workspaces,
+    });
+    const scheduled = [];
+    for (const shard of [1, 2, 3]) {
+      const plan = resolveAffectedWorkspacesForShard({
+        root,
+        data,
+        workspaceTokens: scope.affected_workspaces,
+        suiteArgs: [`--shard=${shard}/3`],
+      });
+      assert.deepEqual(plan.full, []);
+      for (const { dir, files } of plan.selected) {
+        scheduled.push(...files.map((file) => `${dir}/${file}`));
+      }
+    }
+    assert.deepEqual(scheduled.sort(), [
+      'packages/core/src/hit.test.ts',
+      'packages/core/src/managed-runtime/managed-event-envelope.test.ts',
+      'packages/serve/src/hit.test.ts',
+    ]);
+  });
+
+  it('keeps full coverage for unsafe or mixed Core changes', (t) => {
+    const root = createFixtureRepo(t);
+    const leaf = mod('packages/core/src/leaf.ts');
+    for (const entry of [
+      mod('packages/core/src/index.ts'),
+      mod('packages/core/src/types.d.ts'),
+      mod('packages/core/src/data.json'),
+      mod('packages/core/src/__mocks__/fs.ts'),
+      mod('packages/cli/src/app.ts'),
+      { ...leaf, status: 'removed' },
+      {
+        ...leaf,
+        status: 'renamed',
+        previous_filename: 'packages/core/src/x.ts',
+      },
+    ]) {
+      const scope = classifyPrTestScope([leaf, entry], root);
+      assert.deepEqual(scope.affected_workspaces, [], entry.filename);
+      assert.equal(scope.skip_no_ak_integration, false);
+    }
   });
 
   it('keeps CI meta-tests enabled for .github, scripts, manifests, and CI-referenced product files', (t) => {
@@ -572,7 +686,9 @@ describe('classifyPrTestScope', () => {
     );
     assert.equal(coreProd.run_ci_meta_tests, false);
     assert.equal(coreProd.skip_unit_tests, false);
-    assert.deepEqual(coreProd.affected_workspaces, []);
+    assert.ok(coreProd.affected_workspaces.includes('packages/core'));
+    assert.ok(coreProd.affected_workspaces.includes('packages/cli'));
+    assert.equal(coreProd.skip_no_ak_integration, false);
 
     const unitOnly = classifyPrTestScope(
       [

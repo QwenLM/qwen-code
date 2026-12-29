@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import { extractPendingPermission } from '../adapters/transcriptAdapter';
 import type { Message } from '../adapters/types';
@@ -20,6 +20,12 @@ export function useMockAppTranscriptSummary(
   messages: readonly Message[],
   opts: UseAppTranscriptSummaryOptions,
 ): AppTranscriptSummaryResult {
+  // Mirrors the real hook's stable getter identity: "Ask for details" re-checks
+  // the transcript after an await, so the getter captured at click time must
+  // still see the newest blocks.
+  const latestBlocksRef = useRef(blocks);
+  latestBlocksRef.current = blocks;
+  const getLatestBlocks = useCallback(() => latestBlocksRef.current, []);
   const trackAttachmentActivity = useMemo(createAttachmentActivityTracker, []);
   const { attachmentDeps } = collectAttachmentAndToolDeps(blocks);
   return {
@@ -46,7 +52,10 @@ export function useMockAppTranscriptSummary(
       toolActivityMessages: messages,
       compressionReconcileBlocks: blocks,
     },
+    // Not stabilized like the real hook: a stable identity stops App's deferred
+    // cancelled-retry drain from re-running on a transcript change, which fails
+    // four AppRetryAndScheduling expectations.
     getLatestMessages: () => messages as Message[],
-    getLatestBlocks: () => blocks,
+    getLatestBlocks,
   };
 }

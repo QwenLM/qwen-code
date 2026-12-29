@@ -356,7 +356,7 @@ it('gives the shared Linux test lane one ceiling on both pools', () => {
     expect(timeoutMinutesOn('test', runner)).toBe(75);
   }
   expect(ci.jobs.test.strategy['fail-fast']).toBe(false);
-  expect(ci.jobs.test.strategy.matrix.shard).toEqual([1, 2]);
+  expect(ci.jobs.test.strategy.matrix.shard).toEqual([1, 2, 3]);
 });
 
 it('prices the test step above the measured lane cost on either event', () => {
@@ -375,7 +375,7 @@ it('prices the test step above the measured lane cost on either event', () => {
   const step = ci.jobs.test.steps.find(
     (s) => s.name === 'Run tests and generate reports',
   );
-  expect(step['timeout-minutes']).toBe(55);
+  expect(step['timeout-minutes']).toBe(60);
   expect(typeof step['timeout-minutes']).toBe('number');
   // 41.1min measured honest cost, so the cap must leave real headroom over
   // it rather than the sub-four-minute margin that timed out.
@@ -390,7 +390,7 @@ it('prices the test step above the measured lane cost on either event', () => {
   // cap stays a numeric literal: check-ci-budget.mjs counts an
   // expression-valued one as unbounded.
   const jobCap = ci.jobs.test['timeout-minutes'];
-  expect(typeof jobCap).toBe('number');
+  expect(jobCap).toBe(75);
   expect(jobCap - step['timeout-minutes']).toBeGreaterThanOrEqual(15);
 });
 
@@ -751,6 +751,10 @@ const gateValue = (cond, event, results = {}) => {
     [/needs\.classify_pr\.outputs\.skip_ci/g, output('skip_ci', 'false')],
     [/needs\.classify_pr\.outputs\.ci_profile/g, output('ci_profile', 'full')],
     [
+      /needs\.classify_pr\.outputs\.comment_only/g,
+      output('comment_only', 'false'),
+    ],
+    [
       /needs\.classify_pr\.outputs\.web_shell_smoke/g,
       output('web_shell_smoke', 'true'),
     ],
@@ -787,6 +791,15 @@ it.each([
   ['github_ci_only', {}, false, 'skipped'],
   ['ci_meta_only', {}, false, 'skipped'],
   ['java_only', {}, false, 'skipped'],
+  ['full', { comment_only: 'true' }, false, 'skipped'],
+  ['full', { comment_only: 'unknown' }, true, 'success'],
+  [
+    'full',
+    { comment_only: 'true', lint_and_static: 'failure' },
+    false,
+    'success',
+  ],
+  ['full', { comment_only: 'true', classify_pr: 'failure' }, true, 'success'],
   ['docs_only', { lint_and_static: 'failure' }, false, 'success'],
   ['ci_meta_only', { lint_and_static: 'failure' }, false, 'success'],
   ['java_only', { lint_and_static: 'skipped' }, false, 'success'],
@@ -1345,7 +1358,7 @@ describe('post-merge push lane', () => {
       'Report npm cache usage (self-hosted)',
     ];
     for (const n of shared) {
-      if (n === profileStep) continue;
+      if (n === profileStep || n === 'Checkout') continue;
       if (PRELUDE_IF_DIVERGENCE.includes(n)) continue;
       expect(l.get(n), `step "${n}" drifted between the two jobs`).toBe(
         t.get(n),
@@ -1748,6 +1761,7 @@ describe('post-merge push lane', () => {
       [
         'check:desktop-isolation',
         'check:tui-dep-direction',
+        'check:core-scc',
         'check:serve-boundary',
       ],
     ],
@@ -2258,6 +2272,7 @@ describe('GitHub helper tests', () => {
     for (const suite of [
       '.github/scripts/pr-safety-precheck.test.mjs',
       '.github/scripts/pr-safety-precheck.workflow.test.mjs',
+      '.github/scripts/ci/comment-only-diff.test.mjs',
     ]) {
       expect(ci.env.HELPER_TESTS).toContain(suite);
       expect(ci.env.HELPER_TESTS_DEP_FREE).toContain(suite);

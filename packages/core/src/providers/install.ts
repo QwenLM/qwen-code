@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { getModelsForProviderProtocol } from './provider-config.js';
 import { parseVisionModelSetting } from '../config/config-constants.js';
 import { resolveModelId } from '../utils/modelId.js';
-import { AuthType } from '../core/contentGenerator.js';
+import { AuthType } from '../utils/auth-type.js';
 import { isImageGenerationCapable } from '../models/image-generation-capability.js';
 import {
   ModelRegistry,

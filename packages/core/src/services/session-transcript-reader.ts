@@ -104,6 +104,7 @@ import {
   mergeReplayTelemetry,
   readActiveTelemetry,
   readProjectedHookTurn,
+  resolveTelemetryBeforeRecordPosition,
 } from './session-transcript-telemetry.js';
 import {
   assertTranscriptSnapshotIndexable,
@@ -132,15 +133,17 @@ import {
   isValidSessionModelPayload,
   isTurnResultRecordPayload,
   normalizeSessionApprovalModePayload,
-  type AttributionSnapshotPayload,
-  type ChatRecord,
-  type ParentSessionRecordPayload,
   type SessionModelRecordPayload,
   type SessionApprovalModeRecordPayload,
   type SessionWorkflowModeRecordPayload,
-  type SessionSourceRecordPayload,
-  type TitleSource,
-  type UiTelemetryRecordPayload,
+} from './chat-record-validators.js';
+import type {
+  AttributionSnapshotPayload,
+  ChatRecord,
+  ParentSessionRecordPayload,
+  SessionSourceRecordPayload,
+  TitleSource,
+  UiTelemetryRecordPayload,
 } from './chatRecordingService.js';
 import {
   getBackgroundNotificationReplayTaskId,
@@ -7235,11 +7238,32 @@ export class SessionTranscriptReader {
     let position =
       cursor?.position ??
       (direction === 'backward' ? index.replayUuids.length : 0);
+    let activeTelemetry:
+      | Awaited<ReturnType<typeof readActiveTelemetry>>
+      | undefined;
+    const getActiveTelemetry = async () => {
+      if (activeTelemetry === undefined) {
+        activeTelemetry = await readActiveTelemetry(
+          this.storage,
+          sessionId,
+          index,
+        );
+        options.signal?.throwIfAborted();
+      }
+      return activeTelemetry;
+    };
     if (!cursor && options.beforeRecordId !== undefined) {
       if (options.beforeRecordId.length === 0) {
         throw new InvalidSessionTranscriptCursorError();
       }
       position = index.replayUuids.indexOf(options.beforeRecordId);
+      if (position < 0) {
+        position = resolveTelemetryBeforeRecordPosition(
+          (await getActiveTelemetry()).sidecar,
+          index,
+          options.beforeRecordId,
+        );
+      }
       if (position < 0) {
         throw new InvalidSessionTranscriptCursorError();
       }
@@ -7308,6 +7332,7 @@ export class SessionTranscriptReader {
       sessionId,
       index,
       restoredPage.records,
+      activeTelemetry,
     );
     options.signal?.throwIfAborted();
     const pageBranchPoints = branchPointsForRecords(index, records);

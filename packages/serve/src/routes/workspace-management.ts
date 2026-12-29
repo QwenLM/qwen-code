@@ -85,6 +85,12 @@ import {
   type TargetRejection,
   type WorkspaceGitCloner,
 } from '../workspace-git-clone.js';
+import {
+  createStandbyRuntimePublisher,
+  WorkspaceRegistrationRejectedError,
+} from '../standby/publish-standby-runtime.js';
+
+export { WorkspaceRegistrationRejectedError };
 
 // Upper bound on total registered workspaces (startup + dynamic). Each
 // registration allocates a full runtime (bridge, channel factory, sub-session
@@ -252,6 +258,7 @@ export interface WorkspaceManagementRouteDeps {
     options: { provenance: WorkspaceRuntimeProvenance },
   ) => Promise<WorkspaceRuntime>;
   managedScratchRoot?: ManagedScratchRoot;
+  isStandbyBoundWorkspace?: (workspaceCwd: string) => boolean;
   validateWorkspaceRuntimeForPublication?: (
     runtime: WorkspaceRuntime,
   ) => Promise<WorkspaceRuntime>;
@@ -332,10 +339,16 @@ export interface WorkspaceManagementHandle {
   flushPersistedForgetClaims?(): Promise<void>;
   publishOwnedRuntime(
     canonicalCwd: string,
-    provenance: Exclude<WorkspaceRuntimeProvenance, 'existing'>,
+    provenance: 'managed-scratch' | 'live-conversation',
     validateBeforePublication: (
       runtime: WorkspaceRuntime,
     ) => void | Promise<void>,
+  ): Promise<WorkspaceRuntime>;
+  publishStandbyBoundRuntime(
+    canonicalCwd: string,
+    prepare: () => Promise<WorkspaceRuntime>,
+    disposeUnpublished: (runtime: WorkspaceRuntime) => Promise<void>,
+    isClosing?: () => boolean,
   ): Promise<WorkspaceRuntime>;
   quarantineOwnedRuntime(runtime: WorkspaceRuntime): Promise<void>;
 }
@@ -579,7 +592,7 @@ export function registerWorkspaceManagementRoutes(
 
   const assertOwnedRuntimeAdmission = (
     canonical: string,
-    provenance: Exclude<WorkspaceRuntimeProvenance, 'existing'>,
+    provenance: 'managed-scratch' | 'live-conversation',
   ): void => {
     if (sealed) throw new Error('Daemon is shutting down');
     if (inFlight.has(canonical)) {
@@ -629,7 +642,7 @@ export function registerWorkspaceManagementRoutes(
 
   const publishOwnedRuntime = async (
     canonicalCwd: string,
-    provenance: Exclude<WorkspaceRuntimeProvenance, 'existing'>,
+    provenance: 'managed-scratch' | 'live-conversation',
     validateBeforePublication: (
       runtime: WorkspaceRuntime,
     ) => void | Promise<void>,
@@ -734,6 +747,25 @@ export function registerWorkspaceManagementRoutes(
       operationFinished();
     }
   };
+
+  const publishStandbyBoundRuntime = createStandbyRuntimePublisher({
+    isSealed: () => sealed,
+    isReservedWorkspacePath,
+    managedScratchRoot,
+    inFlight,
+    committedRemovalRuntimes,
+    canonicalizeIfPresent,
+    workspaceRegistry,
+    conflictsWithRegisteredWorkspace,
+    conflictsWithActiveClone,
+    projectedWorkspaceCount,
+    maxRegisteredWorkspaces,
+    operationStarted,
+    operationFinished,
+    retireForgottenWorkspaceClaims,
+    runtimeRemoval,
+    runWorkspaceTrustOperation,
+  });
 
   const disposedQuarantines = new WeakSet<WorkspaceRuntime>();
 
@@ -2057,6 +2089,32 @@ export function registerWorkspaceManagementRoutes(
               'The workspace moved after the project preview.',
             );
           }
+          if (
+            workspaceRegistry.getManagedByWorkspaceCwd(runtime.workspaceCwd)
+          ) {
+            throw new WorkspaceRegistrationRejectedError(
+              409,
+              'workspace_exists',
+              'Workspace already registered',
+            );
+          }
+          if (
+            conflictsWithRegisteredWorkspace(runtime.workspaceCwd) ||
+            conflictsWithActiveClone(runtime.workspaceCwd)
+          ) {
+            throw new WorkspaceRegistrationRejectedError(
+              409,
+              'workspace_nested',
+              'Workspace path nests with an existing workspace',
+            );
+          }
+          if (projectedWorkspaceCount() > maxRegisteredWorkspaces) {
+            throw new WorkspaceRegistrationRejectedError(
+              409,
+              'workspace_limit_reached',
+              'Workspace registration limit reached',
+            );
+          }
           await withWorkspaceRegistrationContainment(runtime.workspaceCwd, () =>
             withWorkspaceSnapshotConsumerMutation(
               workspaceRegistry,
@@ -2155,6 +2213,11 @@ export function registerWorkspaceManagementRoutes(
         res.status(409).json({
           error: err.message,
           code: 'workspace_memory_path_collision',
+        });
+      } else if (err instanceof WorkspaceRegistrationRejectedError) {
+        res.status(err.status).json({
+          error: err.message,
+          code: err.code,
         });
       } else if (err instanceof DesktopCommitError) {
         res.status(409).json({
@@ -2327,7 +2390,13 @@ export function registerWorkspaceManagementRoutes(
             : {}),
           primary: runtime.primary,
           trusted: runtime.trusted,
-          ...(runtimeRemoval ? { removable: runtime.removable === true } : {}),
+          ...(runtimeRemoval
+            ? {
+                removable:
+                  runtime.removable === true &&
+                  deps.isStandbyBoundWorkspace?.(runtime.workspaceCwd) !== true,
+              }
+            : {}),
         });
       } catch (err) {
         writeStderrLine(
@@ -2372,7 +2441,10 @@ export function registerWorkspaceManagementRoutes(
         });
         return;
       }
-      if (runtime.removable !== true) {
+      if (
+        runtime.removable !== true ||
+        deps.isStandbyBoundWorkspace?.(runtime.workspaceCwd) === true
+      ) {
         res.status(409).json({
           error:
             'This workspace runtime is pinned and cannot be removed at runtime',
@@ -3076,6 +3148,7 @@ export function registerWorkspaceManagementRoutes(
       };
     },
     publishOwnedRuntime,
+    publishStandbyBoundRuntime,
     quarantineOwnedRuntime,
     async finishDrain(options?: WorkspaceRetentionDrainOptions) {
       let errors: unknown[];

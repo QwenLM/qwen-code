@@ -422,6 +422,45 @@ class HarnessPoolConnectorTest {
     }
 
     @Test
+    void onlyARecoveryReadForAViewShortensItsWaitForTheHolder() {
+        var placements = placementStore();
+        var requests = mock(HarnessRequestStore.class);
+        var channelLeaf = leaf();
+        var channelClient = client("a");
+        String boot = channelClient.capabilities().getBootId();
+        var placement = new Placement("tenant", "session", "workspace", "a", boot, 1, "ACTIVE");
+        when(placements.holder("tenant", "session")).thenReturn(new Holder(placement, true, true));
+        when(placements.placementOf("a", boot, "session")).thenReturn(placement);
+        when(requests.find(eq("tenant"), anyString())).thenReturn(new HarnessRequestStore.Outcome(
+                HarnessRequestStore.State.ANSWERED, true, new HarnessRequestStore.Reply(200, Map.of(), null)));
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(channelClient);
+        var transport = ArgumentCaptor.forClass(HttpClient.class);
+        var status = HttpRequest.newBuilder(URI.create("http://holder-channel.invalid/session/session/status"))
+                .timeout(Duration.ofSeconds(30)).GET().build();
+        var evidence = new HarnessConnector.RecoveryStatus("ready", null, "prompt", true, true, true);
+        // The leaf reads the status through the holder's channel, as the SDK client does.
+        when(channelLeaf.inspectRecovery("tenant", "session", "prompt")).thenAnswer(call -> {
+            verify(builder, atLeastOnce()).httpClient(transport.capture());
+            transport.getValue().send(status, HttpResponse.BodyHandlers.discarding());
+            return evidence;
+        });
+        var waited = ArgumentCaptor.forClass(Long.class);
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = pool(placements, requests, () -> channelLeaf)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+
+            var connector = new SdkHarnessBoundary(pool);
+            assertThat(connector.inspectRecovery("tenant", "session", "prompt")).isEqualTo(evidence);
+            assertThat(connector.confirmRecovery("tenant", "session", "prompt")).isEqualTo(evidence);
+
+            verify(requests, times(2)).enqueue(eq(placement), anyString(), any(), waited.capture());
+            assertThat(waited.getAllValues().getFirst()).isBetween(1L, 2_000L);
+            assertThat(waited.getAllValues().getLast()).isEqualTo(30_000L);
+        }
+    }
+
+    @Test
     void unattachedRecoveryReadsOnlyTheActiveOwnerAndRejectsAChangedPlacement() {
         var placements = placementStore();
         var leafB = leaf();

@@ -709,6 +709,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_session_import_files_v1: NO_MANAGED_EQUIVALENT(
     'Managed sessions have no local transcript bundle transport',
   ),
+  workspace_session_transfer_v1: NO_MANAGED_EQUIVALENT(
+    'Moves require two linked local daemons',
+  ),
   workspace_archived_session_export: {
     standing: 'managed',
     evidence: 'surface:ITEM_LIST',
@@ -943,6 +946,11 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'OPS_UI_INDEX',
   'OPS_UI_SCRIPT',
   'OPS_UI_STYLES',
+  // Internal operator host model-catalog routes on the isolated internal
+  // listener (operator credential required), never a client capability.
+  'MODEL_CATALOG_GET',
+  'MODEL_CATALOG_PUT',
+  'MODEL_CATALOG_DELETE',
 ]);
 
 /**
@@ -1011,6 +1019,10 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'USER_MESSAGE_GET',
   'WORKSPACE_GITHUB_CREDENTIALS_SET',
   'WORKSPACE_GITHUB_CREDENTIALS_STATUS',
+  'WORKSPACE_GITHUB_PRS_PREVIEW',
+  'WORKSPACE_GITHUB_PRS_PREVIEW_CHECKS',
+  'WORKSPACE_GIT_INSPECT',
+  'WORKSPACE_GIT_READ',
   'WORKSPACE_INSTRUCTIONS_GET',
   'WORKSPACE_INSTRUCTIONS_SET',
 ];

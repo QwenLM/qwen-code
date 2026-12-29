@@ -150,8 +150,30 @@ describe('Managed Workspace upload bootstrap processes', () => {
         workspaceFiles: 1,
         workspaceFileUpload: 1,
         workspaceGitHub: 1,
+        workspaceGit: 1,
+        workspaceGitInspect: 1,
+        workspaceGitIndex: 1,
+        workspaceGitPlan: 1,
+        workspaceGitRefs: 1,
+        workspaceGitRefsPlan: 1,
+        workspaceGitHubCiPreview: 1,
         workspaceFileSave: 1,
       },
+    });
+  });
+
+  it('rejects duplicate nested Git fields before dispatch', async () => {
+    const input = JSON.stringify({
+      ...envelope,
+      nodeId: 'local-files',
+      gitPlan: { protocolVersion: 1, input: { operation: 'stage' } },
+    }).replace(
+      '"operation":"stage"',
+      '"operati\\u006fn":"commit","operation":"stage"',
+    );
+    expect(await launch(input, []).finished).toMatchObject({
+      ok: false,
+      error: { message: 'Duplicate Git request fields.' },
     });
   });
 
