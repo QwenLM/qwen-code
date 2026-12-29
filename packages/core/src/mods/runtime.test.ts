@@ -132,6 +132,7 @@ describe('ModRuntime with the real QuickJS worker', () => {
       ]);
       expect(logs).toContainEqual({
         to: 'debug',
+        hookFailed: true,
         text: expect.stringContaining('pinned event fields'),
       });
       expect(logs).toContainEqual({
@@ -167,6 +168,7 @@ describe('ModRuntime with the real QuickJS worker', () => {
     });
     expect(logs).toContainEqual({
       to: 'debug',
+      hookFailed: true,
       text: expect.stringContaining('pinned event fields'),
     });
   });
@@ -417,6 +419,9 @@ describe('ModRuntime with the real QuickJS worker', () => {
         to: 'transcript',
         text: 'Hooks for unsupported events will not run: tool.calls (unknown name), ui.key (unknown name), ui.scroll',
       },
+    ]);
+    expect([...runtime.skipped.values()]).toEqual([
+      ['tool.calls (unknown name)', 'ui.key (unknown name)', 'ui.scroll'],
     ]);
     expect(await runtime.runCommand('hello', '', signal())).toBe('still works');
   });
