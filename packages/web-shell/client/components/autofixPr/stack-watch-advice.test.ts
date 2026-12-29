@@ -9,6 +9,7 @@ import { deriveStackWatchAdvice } from './stack-watch-advice';
 
 describe('deriveStackWatchAdvice', () => {
   it.each([
+    ['none', 'none', false, 'none'],
     ['self', 'confirmed-inherited', true, 'none'],
     ['upstream', 'confirmed-inherited', true, 'wait-for-root'],
     ['upstream', 'independent', true, 'inspect'],
@@ -16,7 +17,6 @@ describe('deriveStackWatchAdvice', () => {
     ['upstream', 'none', true, 'none'],
     ['none', 'confirmed-inherited', false, 'inspect'],
     ['none', 'unattributed', false, 'inspect'],
-    ['none', 'none', false, 'none'],
   ] as const)(
     'root conflict: %s, member: %s',
     (
@@ -27,6 +27,7 @@ describe('deriveStackWatchAdvice', () => {
     ) => {
       for (const upstreamUpdated of [false, true]) {
         const facts = Object.freeze({
+          conflictEdge: { state: 'blocked', reason: 'open' } as const,
           confirmedRootConflict,
           memberConflict,
           upstreamUpdated,
@@ -39,4 +40,24 @@ describe('deriveStackWatchAdvice', () => {
       }
     },
   );
+
+  it.each([
+    undefined,
+    { state: 'unknown', reason: 'ambiguous-pr' },
+    { state: 'blocked', reason: 'closed' },
+    { state: 'satisfied', reason: 'merged' },
+  ] as const)('does not defer on an ineligible edge: %j', (conflictEdge) => {
+    expect(
+      deriveStackWatchAdvice({
+        conflictEdge,
+        confirmedRootConflict: 'upstream',
+        memberConflict: 'confirmed-inherited',
+        upstreamUpdated: true,
+      }),
+    ).toStrictEqual({
+      checkRootFirst: true,
+      memberConflictAdvice: 'inspect',
+      recheckInOriginalSession: true,
+    });
+  });
 });

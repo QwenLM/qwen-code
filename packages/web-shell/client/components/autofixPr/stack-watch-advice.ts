@@ -5,6 +5,11 @@
  */
 
 interface StackWatchFacts {
+  /** Exact A4 edge for the conflict evidence, not the aggregate verdict. */
+  readonly conflictEdge?: {
+    readonly state: 'blocked' | 'unknown' | 'satisfied';
+    readonly reason: string;
+  };
   readonly confirmedRootConflict: 'self' | 'upstream' | 'none';
   readonly memberConflict:
     | 'none'
@@ -18,6 +23,8 @@ export function deriveStackWatchAdvice(facts: StackWatchFacts) {
   const { confirmedRootConflict, memberConflict, upstreamUpdated } = facts;
   const inherited =
     confirmedRootConflict === 'upstream' &&
+    facts.conflictEdge?.state === 'blocked' &&
+    facts.conflictEdge.reason === 'open' &&
     memberConflict === 'confirmed-inherited';
 
   return {
