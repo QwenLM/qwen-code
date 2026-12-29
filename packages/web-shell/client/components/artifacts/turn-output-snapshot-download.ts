@@ -34,6 +34,96 @@ function canDownloadWorkspaceArtifact(
   );
 }
 
+function isSafeRelativeWorkspacePath(value: string): boolean {
+  if (
+    !value ||
+    value.startsWith('/') ||
+    value.endsWith('/') ||
+    value.includes('\\') ||
+    /^[A-Za-z]:/.test(value)
+  ) {
+    return false;
+  }
+  return !value
+    .split('/')
+    .some((segment) => segment === '' || segment === '.' || segment === '..');
+}
+
+function canDownloadLinkedWorkspaceSource(
+  linkedSource: NonNullable<WebShellSessionArtifact['linkedSource']>,
+  sourceArtifact: WebShellSessionArtifact | undefined,
+  workspaceActions: ArtifactWorkspaceActions | undefined,
+): boolean {
+  return Boolean(
+    workspaceActions &&
+      linkedSource.state !== 'missing' &&
+      isSafeRelativeWorkspacePath(linkedSource.workspacePath) &&
+      (!sourceArtifact || !isArtifactContentReadBlocked(sourceArtifact)),
+  );
+}
+
+async function readBlobBytes(blob: Blob): Promise<Uint8Array> {
+  if (typeof blob.arrayBuffer === 'function') {
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+  return await new Promise<Uint8Array>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
+    reader.onerror = () =>
+      reject(reader.error ?? new Error('Failed to read file'));
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
+export async function readBlobText(blob: Blob): Promise<string> {
+  if (typeof blob.text === 'function') return blob.text();
+  return new TextDecoder().decode(await readBlobBytes(blob));
+}
+
+export async function readVerifiedLinkedWorkspaceSource({
+  linkedSource,
+  workspacePath,
+  workspaceActions,
+  mimeType,
+  verifyHash,
+  isCancelled,
+}: {
+  linkedSource: NonNullable<WebShellSessionArtifact['linkedSource']>;
+  workspacePath: string;
+  workspaceActions: ArtifactWorkspaceActions;
+  mimeType?: string;
+  verifyHash: boolean;
+  isCancelled?: () => boolean;
+}): Promise<{ blob: Blob; state: 'current' | 'changed' }> {
+  const blob = await readWorkspaceFileAsBlob(
+    (file, opts) => workspaceActions.readFileBytes(file, opts),
+    workspacePath,
+    mimeType ?? 'text/html',
+    { statFile: (file) => workspaceActions.stat(file), isCancelled },
+  );
+  if (isCancelled?.()) return { blob, state: 'current' };
+  if (verifyHash) {
+    const bytes = await readBlobBytes(blob);
+    if (bytesToHex(sha256(bytes)) !== linkedSource.sourceSha256) {
+      return { blob, state: 'changed' };
+    }
+  }
+  return { blob, state: 'current' };
+}
+
+export async function downloadVerifiedLinkedWorkspaceSource(
+  options: Parameters<typeof readVerifiedLinkedWorkspaceSource>[0],
+): Promise<'downloaded' | 'changed'> {
+  const result = await readVerifiedLinkedWorkspaceSource(options);
+  if (result.state === 'changed') return result.state;
+  if (options.isCancelled?.()) return 'downloaded';
+  triggerBlobDownload(
+    result.blob,
+    workspaceFileName(options.workspacePath) ?? options.workspacePath,
+  );
+  return 'downloaded';
+}
+
 export function useArtifactCardDownload({
   artifact,
   sourceSessionId,
@@ -104,16 +194,23 @@ export function useArtifactCardDownload({
     Boolean(workspaceClient) &&
     typeof workspaceClient?.readSessionArtifactContent === 'function';
   const canCustomDownload =
+    !linkedSource &&
     Boolean(onDownloadArtifact) &&
     downloadTarget !== undefined &&
     downloadTarget.canReadContent === true &&
-    !isArtifactContentReadBlocked(downloadTarget) &&
-    linkedSource?.state !== 'missing';
+    !isArtifactContentReadBlocked(downloadTarget);
+  const canLinkedWorkspaceDownload =
+    linkedSource !== undefined &&
+    canDownloadLinkedWorkspaceSource(
+      linkedSource,
+      linkedSource.artifact,
+      workspaceActions,
+    );
   const canWorkspaceDownload =
+    !linkedSource &&
     downloadTarget !== undefined &&
     canDownloadWorkspaceArtifact(downloadTarget) &&
-    Boolean(workspaceActions) &&
-    linkedSource?.state !== 'missing';
+    Boolean(workspaceActions);
   const snapshotDownloadable =
     !linkedSource &&
     !isArtifactContentReadBlocked(artifact) &&
@@ -124,51 +221,43 @@ export function useArtifactCardDownload({
 
   const downloadable =
     sourceState !== 'unavailable' &&
-    (canCustomDownload || canWorkspaceDownload || snapshotDownloadable);
+    (canCustomDownload ||
+      canLinkedWorkspaceDownload ||
+      canWorkspaceDownload ||
+      snapshotDownloadable);
 
   const handleDownload = useCallback(async () => {
     const owner = ownerRef.current;
     if (!owner || downloadingRef.current || !downloadable) return;
     const isCancelled = () => ownerRef.current !== owner;
     if (
-      downloadTarget &&
-      (canCustomDownload ||
-        (workspaceActions && canDownloadWorkspaceArtifact(downloadTarget)))
+      linkedSource
+        ? canLinkedWorkspaceDownload && workspaceActions
+        : downloadTarget &&
+          (canCustomDownload || (canWorkspaceDownload && workspaceActions))
     ) {
       downloadingRef.current = true;
       setDownloading(true);
       try {
-        if (canCustomDownload && onDownloadArtifact) {
+        if (linkedSource && workspaceActions) {
+          const result = await downloadVerifiedLinkedWorkspaceSource({
+            linkedSource,
+            workspacePath: linkedSource.workspacePath,
+            workspaceActions,
+            mimeType: downloadTarget?.mimeType,
+            verifyHash: sourceState === 'current',
+            isCancelled,
+          });
+          if (result === 'changed') setObservedState('changed');
+        } else if (canCustomDownload && onDownloadArtifact && downloadTarget) {
           await onDownloadArtifact(downloadTarget);
-        } else if (
-          workspaceActions &&
-          canDownloadWorkspaceArtifact(downloadTarget)
-        ) {
-          const path = downloadTarget.workspacePath;
-          if (linkedSource && sourceState === 'current') {
-            const blob = await readWorkspaceFileAsBlob(
-              (file, opts) => workspaceActions.readFileBytes(file, opts),
-              path,
-              downloadTarget.mimeType ?? 'text/html',
-              { statFile: (file) => workspaceActions.stat(file), isCancelled },
-            );
-            // Verify the very bytes we are about to save. A changed file
-            // needs an explicit click on "Download current source".
-            const bytes = new Uint8Array(await blob.arrayBuffer());
-            if (isCancelled()) return;
-            if (bytesToHex(sha256(bytes)) !== linkedSource.sourceSha256) {
-              setObservedState('changed');
-              return;
-            }
-            triggerBlobDownload(blob, workspaceFileName(path) ?? path);
-          } else {
-            await downloadWorkspaceFile(
-              workspaceActions,
-              path,
-              downloadTarget.mimeType,
-              isCancelled,
-            );
-          }
+        } else if (canWorkspaceDownload && workspaceActions && downloadTarget) {
+          await downloadWorkspaceFile(
+            workspaceActions,
+            downloadTarget.workspacePath,
+            downloadTarget.mimeType,
+            isCancelled,
+          );
         }
       } catch (error) {
         if (isCancelled()) return;
@@ -243,6 +332,8 @@ export function useArtifactCardDownload({
   }, [
     artifact,
     canCustomDownload,
+    canLinkedWorkspaceDownload,
+    canWorkspaceDownload,
     downloadTarget,
     downloadable,
     linkedSource,

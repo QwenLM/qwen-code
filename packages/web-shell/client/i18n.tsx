@@ -3120,6 +3120,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     v?.path
       ? `File not found in the workspace · ${v.path}`
       : 'File not found in the workspace',
+  'turnOutputs.sourceCurrent': 'Current workspace file',
+  'turnOutputs.previewCurrentSource': 'View current source',
+  'turnOutputs.previewSavedSnapshot': 'View saved preview',
   'turnOutputs.sourceChanged': 'Source modified since published',
   'turnOutputs.sourceMissing': 'Source file missing',
   'turnOutputs.sourceUnavailable': 'Source file unavailable',

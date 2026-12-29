@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -7,6 +9,7 @@ import {
   type DaemonSessionArtifact,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import type { ArtifactWorkspaceActions } from '../artifacts/artifact-workspace-target';
 import { SavedWebPreview } from './SavedWebPreview';
 
 const { readContent, client } = vi.hoisted(() => {
@@ -41,6 +44,34 @@ function view(id: string, sourceSessionId = 'original-session') {
       <SavedWebPreview
         artifact={artifact(id)}
         sourceSessionId={sourceSessionId}
+      />
+    </I18nProvider>
+  );
+}
+
+function linkedSource(state: 'current' | 'changed' | 'missing') {
+  return {
+    workspacePath: 'reports/report.html',
+    sourceArtifactId: 'source-1',
+    sourceRevision: 1,
+    sourceSha256: bytesToHex(
+      sha256(new TextEncoder().encode('<h1>Current</h1>')),
+    ),
+    state,
+  } as const;
+}
+
+function sourceView(
+  state: 'current' | 'changed' | 'missing',
+  workspaceActions?: ArtifactWorkspaceActions,
+) {
+  return (
+    <I18nProvider language="en">
+      <SavedWebPreview
+        artifact={artifact('source')}
+        sourceSessionId="original-session"
+        linkedSource={linkedSource(state)}
+        workspaceActions={workspaceActions}
       />
     </I18nProvider>
   );
@@ -253,6 +284,161 @@ describe('SavedWebPreview', () => {
       } else {
         Reflect.deleteProperty(URL, 'revokeObjectURL');
       }
+    }
+  });
+
+  it('shows source state and keeps saved preview independent from current source', async () => {
+    readContent.mockResolvedValue('<h1>Saved</h1>');
+    const readWorkspaceFile = vi.fn().mockResolvedValue({
+      kind: 'file',
+      path: 'reports/report.html',
+      content: '<h1>Current</h1>',
+      encoding: 'utf-8',
+      bom: false,
+      lineEnding: 'lf',
+      sizeBytes: 16,
+      returnedBytes: 16,
+      truncated: false,
+      hash: `sha256:${bytesToHex(sha256(new TextEncoder().encode('<h1>Current</h1>')))}` as `sha256:${string}`,
+    });
+    const workspaceActions = {
+      readWorkspaceFile,
+      readFileBytes: vi.fn().mockResolvedValue({
+        contentBase64: btoa('<h1>Current</h1>'),
+        offset: 0,
+        returnedBytes: 16,
+        sizeBytes: 16,
+      }),
+      stat: vi.fn().mockResolvedValue({
+        type: 'file',
+        sizeBytes: 16,
+        modifiedMs: 1,
+      }),
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => root.render(sourceView('current', workspaceActions)));
+    expect(
+      container.querySelector('[data-source-state="current"]'),
+    ).not.toBeNull();
+    expect(container.textContent).toContain('Current workspace file');
+    expect(container.textContent).toContain('Saved version');
+    const preview = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.includes('View current source'),
+    );
+    await act(async () => {
+      preview?.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(readWorkspaceFile).not.toHaveBeenCalled();
+    expect(workspaceActions.readFileBytes).toHaveBeenCalled();
+    expect(container.querySelectorAll('iframe')).toHaveLength(1);
+    expect(container.querySelector('iframe')?.srcdoc).toContain('Current');
+    expect(container.querySelector('iframe')?.srcdoc).not.toContain('Saved');
+    const savedButton = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.includes('View saved preview'),
+    );
+    await act(async () => savedButton?.click());
+    expect(container.querySelectorAll('iframe')).toHaveLength(1);
+    expect(container.querySelector('iframe')?.srcdoc).toContain('Saved');
+  });
+
+  it('resets source preview when the linked snapshot changes', async () => {
+    readContent.mockResolvedValue('<h1>Saved one</h1>');
+    const workspaceActions = {
+      readFileBytes: vi.fn().mockResolvedValue({
+        contentBase64: btoa('<h1>Current one</h1>'),
+        offset: 0,
+        returnedBytes: 20,
+        sizeBytes: 20,
+      }),
+      stat: vi.fn().mockResolvedValue({
+        type: 'file',
+        sizeBytes: 20,
+        modifiedMs: 1,
+      }),
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => root.render(sourceView('current', workspaceActions)));
+    const preview = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.includes('View current source'),
+    );
+    await act(async () => {
+      preview?.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(container.querySelector('iframe')?.srcdoc).toContain('Current one');
+    readContent.mockResolvedValue('<h1>Saved two</h1>');
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <SavedWebPreview
+            artifact={artifact('source-two')}
+            sourceSessionId="original-session"
+            linkedSource={{
+              ...linkedSource('current'),
+              workspacePath: 'reports/two.html',
+            }}
+            workspaceActions={workspaceActions}
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(container.querySelector('iframe')?.srcdoc).toContain('Saved two');
+    expect(container.querySelector('iframe')?.srcdoc).not.toContain(
+      'Current one',
+    );
+  });
+
+  it('downgrades current to changed when source bytes no longer match', async () => {
+    readContent.mockResolvedValue('<h1>Saved</h1>');
+    const workspaceActions = {
+      readFileBytes: vi.fn().mockResolvedValue({
+        contentBase64: btoa('<h1>Different</h1>'),
+        offset: 0,
+        returnedBytes: 19,
+        sizeBytes: 19,
+      }),
+      stat: vi.fn().mockResolvedValue({
+        type: 'file',
+        sizeBytes: 19,
+        modifiedMs: 1,
+      }),
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => root.render(sourceView('current', workspaceActions)));
+    const download = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.includes('Download current source'),
+    );
+    await act(async () => {
+      download?.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(
+      container.querySelector('[data-source-state="changed"]'),
+    ).not.toBeNull();
+    expect(container.querySelectorAll('iframe')).toHaveLength(1);
+    expect(container.querySelector('iframe')?.srcdoc).toContain('Saved');
+  });
+
+  it('does not expose source actions for missing or unavailable states', async () => {
+    readContent.mockResolvedValue('<h1>Saved</h1>');
+    for (const state of ['missing', 'unavailable'] as const) {
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+      await act(async () => root.render(sourceView(state)));
+      expect(
+        container.querySelector(`[data-source-state="${state}"]`),
+      ).not.toBeNull();
+      expect(container.textContent).not.toContain('View current source');
+      act(() => root.unmount());
+      container.remove();
     }
   });
 

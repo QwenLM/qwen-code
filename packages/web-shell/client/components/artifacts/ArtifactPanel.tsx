@@ -166,6 +166,7 @@ import { CodeReviewArtifactDetail } from './CodeReviewArtifactDetail';
 import {
   getDeliverableDetailFields,
   isArtifactContentReadBlocked,
+  type WebShellLinkedSourceArtifact,
   type WebShellSessionArtifact,
 } from './session-artifact-contract';
 import { ArtifactIcon } from './ArtifactIcon';
@@ -351,6 +352,7 @@ export type ArtifactPanelTab =
       workspaceId?: string;
       sourceSessionId?: string;
       previewContent?: string;
+      linkedSource?: WebShellLinkedSourceArtifact;
     }
   | {
       id: string;
@@ -561,6 +563,10 @@ interface ArtifactPanelProps {
   artifactTurnId?: string;
   /** Open an artifact preview tab from the artifacts list tab. */
   onOpenArtifact?: (artifactId: string) => void;
+  linkedSourcesByArtifactId?: ReadonlyMap<
+    string,
+    WebShellLinkedSourceArtifact | undefined
+  >;
   tabs: readonly ArtifactPanelTab[];
   activeTabId: string | null;
   reviewChanges: readonly TurnOutputFileChange[];
@@ -866,6 +872,7 @@ export function ArtifactPanel({
   artifactTurnId,
   artifactEdit,
   onOpenArtifact,
+  linkedSourcesByArtifactId,
   tabs,
   activeTabId,
   reviewChanges,
@@ -1880,6 +1887,11 @@ export function ArtifactPanel({
               sourceSessionId={activeTab.sourceSessionId}
               workspaceActions={activeWorkspaceActions}
               previewContent={activeTab.previewContent}
+              linkedSource={
+                linkedSourcesByArtifactId?.has(activeTab.artifactId)
+                  ? linkedSourcesByArtifactId.get(activeTab.artifactId)
+                  : activeTab.linkedSource
+              }
               loading={loading}
               error={error}
             />
@@ -2188,6 +2200,7 @@ function ArtifactDetailTab({
   sourceSessionId,
   workspaceActions,
   previewContent,
+  linkedSource,
   loading,
   error,
 }: {
@@ -2196,6 +2209,7 @@ function ArtifactDetailTab({
   sourceSessionId?: string;
   workspaceActions?: ArtifactWorkspaceActions;
   previewContent?: string;
+  linkedSource?: WebShellLinkedSourceArtifact;
   loading?: boolean;
   error?: string | null;
 }) {
@@ -2208,6 +2222,7 @@ function ArtifactDetailTab({
         sourceSessionId={sourceSessionId}
         workspaceActions={workspaceActions}
         previewContent={previewContent}
+        linkedSource={linkedSource}
       />
     );
   }
@@ -4088,6 +4103,7 @@ export function ArtifactDetail({
   sourceSessionId,
   workspaceActions,
   previewContent,
+  linkedSource,
   onInsertContext,
   onSnapshotSessionNotFound,
 }: {
@@ -4095,6 +4111,7 @@ export function ArtifactDetail({
   sourceSessionId?: string;
   workspaceActions?: ArtifactWorkspaceActions;
   previewContent?: string;
+  linkedSource?: WebShellLinkedSourceArtifact;
   onInsertContext?: (text: string) => void;
   onSnapshotSessionNotFound?: () => void;
 }) {
@@ -4115,6 +4132,8 @@ export function ArtifactDetail({
       <SavedWebPreview
         artifact={artifact}
         sourceSessionId={sourceSessionId}
+        linkedSource={linkedSource}
+        workspaceActions={workspaceActions}
         onSessionNotFound={onSnapshotSessionNotFound}
       />
     );

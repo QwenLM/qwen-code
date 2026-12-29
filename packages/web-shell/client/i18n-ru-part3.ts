@@ -866,6 +866,9 @@ export const RU_PART3: Record<
     v?.path
       ? `Файл не найден в рабочей области · ${v.path}`
       : 'Файл не найден в рабочей области',
+  'turnOutputs.sourceCurrent': 'Текущий файл рабочей области',
+  'turnOutputs.previewCurrentSource': 'Просмотреть текущий исходный файл',
+  'turnOutputs.previewSavedSnapshot': 'Просмотреть сохранённый предпросмотр',
   'turnOutputs.sourceChanged': 'Исходный файл изменён после публикации',
   'turnOutputs.sourceMissing': 'Исходный файл отсутствует',
   'turnOutputs.sourceUnavailable': 'Исходный файл недоступен',

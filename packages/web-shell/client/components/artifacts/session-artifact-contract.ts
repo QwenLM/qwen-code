@@ -17,6 +17,9 @@ export type WebShellArtifactContentStatus =
 export type WebShellArtifactRole = 'deliverable' | 'reference';
 
 export type WebShellLinkedSourceState = 'current' | 'changed' | 'missing';
+export type WebShellLinkedSourceDisplayState =
+  | WebShellLinkedSourceState
+  | 'unavailable';
 
 export interface WebShellLinkedSourceArtifact {
   /** Registered workspace source artifact, when still present in the session list. */

@@ -5,6 +5,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import {
   isArtifactContentReadBlocked,
+  type WebShellLinkedSourceArtifact,
   type WebShellSessionArtifact,
 } from './session-artifact-contract';
 import { sanitizeInsertText } from '../../hooks/useAtMentionSources';
@@ -152,6 +153,7 @@ export type TurnOutputOpenRequest = (
       workspaceCwd?: string;
       workspaceId?: string;
       previewContent?: string;
+      linkedSource?: WebShellLinkedSourceArtifact;
     }
   | {
       id: string;
@@ -294,6 +296,9 @@ function TurnOutputsComponent({
           ...(workspaceCwd ? { workspaceCwd } : {}),
           ...(workspaceId ? { workspaceId } : {}),
           ...(previewContent !== undefined ? { previewContent } : {}),
+          ...(artifact.linkedSource
+            ? { linkedSource: artifact.linkedSource }
+            : {}),
         });
         return;
       }
@@ -704,7 +709,9 @@ const ArtifactCard = /* @__PURE__ */ memo(function ArtifactCard({
       ? t('turnOutputs.sourceMissing')
       : !downloadable
         ? t('turnOutputs.sourceUnavailable')
-        : sourceState === 'changed' && t('turnOutputs.sourceChanged'));
+        : sourceState === 'changed'
+          ? t('turnOutputs.sourceChanged')
+          : t('turnOutputs.sourceCurrent'));
   const missingDownloadReason =
     linkedSource && !downloadable
       ? sourceState === 'missing'

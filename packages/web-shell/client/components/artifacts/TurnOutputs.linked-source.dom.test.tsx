@@ -99,6 +99,7 @@ function renderOutputs(
   artifacts: readonly WebShellSessionArtifact[],
   options?: {
     onOpenRequest?: (req: TurnOutputOpenRequest) => void;
+    onDownloadArtifact?: (artifact: WebShellSessionArtifact) => Promise<void>;
     filterArtifact?: (artifact: WebShellSessionArtifact) => boolean;
     onEditArtifact?: (path: string) => void;
   },
@@ -123,6 +124,7 @@ function renderOutputs(
             onReviewChanges={() => {}}
             onEditArtifact={options?.onEditArtifact}
             onOpenRequest={options?.onOpenRequest ?? (() => {})}
+            onDownloadArtifact={options?.onDownloadArtifact}
             onOpenScheduledTask={() => {}}
           />
         </WebShellCustomizationProvider>
@@ -393,6 +395,37 @@ describe('TurnOutputs linked HTML source + saved preview card', () => {
         title: 'report.html',
       }),
     );
+    anchorClick.mockRestore();
+  });
+
+  it('never lets a linked source provider downloader bypass workspace hash verification', async () => {
+    mockWorkspaceHtmlDownload('<!doctype html><h1>Edited</h1>');
+    const providerDownload = vi.fn(async () => {});
+    const anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+    const container = renderOutputs(
+      [makeLinkedCard('current', sourceHtmlArtifact)],
+      { onDownloadArtifact: providerDownload },
+    );
+    const downloadBtn = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Download',
+    );
+    expect(downloadBtn?.disabled).toBe(false);
+    await act(async () => {
+      downloadBtn?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(providerDownload).not.toHaveBeenCalled();
+    expect(stat).toHaveBeenCalledWith('reports/report.html');
+    expect(readFileBytes).toHaveBeenCalledWith(
+      'reports/report.html',
+      expect.objectContaining({ offset: 0 }),
+    );
+    expect(anchorClick).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Source modified since published');
     anchorClick.mockRestore();
   });
 

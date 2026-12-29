@@ -145,6 +145,44 @@ describe('TurnOutputs artifact downloads', () => {
     act(() => root.unmount());
   });
 
+  it('keeps provider downloads for unlinked artifacts', async () => {
+    const providerDownload = vi.fn(async () => {});
+    const artifact = {
+      id: 'provider-artifact',
+      kind: 'file',
+      storage: 'published',
+      status: 'available',
+      title: 'provider.txt',
+      canReadContent: true,
+    } as DaemonSessionArtifact;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <TurnOutputs
+            turnId="turn-1"
+            workspaceCwd="/primary"
+            changes={[]}
+            artifacts={[artifact]}
+            scheduledTasks={[]}
+            onReviewChanges={vi.fn()}
+            onOpenArtifact={vi.fn()}
+            onDownloadArtifact={providerDownload}
+            onOpenScheduledTask={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    const download = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Download',
+    );
+    await act(async () => download?.click());
+    expect(providerDownload).toHaveBeenCalledWith(artifact);
+    act(() => root.unmount());
+  });
+
   it('shows Download for available and changed workspace artifact kinds', () => {
     const kinds = [
       'file',

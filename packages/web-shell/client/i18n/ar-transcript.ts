@@ -448,6 +448,9 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
     v?.path
       ? `الملف غير موجود في مساحة العمل · ${v.path}`
       : 'الملف غير موجود في مساحة العمل',
+  'turnOutputs.sourceCurrent': 'ملف مساحة العمل الحالي',
+  'turnOutputs.previewCurrentSource': 'عرض الملف المصدر الحالي',
+  'turnOutputs.previewSavedSnapshot': 'عرض المعاينة المحفوظة',
   'turnOutputs.sourceChanged': 'تم تعديل الملف المصدر بعد النشر',
   'turnOutputs.sourceMissing': 'الملف المصدر غير موجود',
   'turnOutputs.sourceUnavailable': 'الملف المصدر غير متاح',

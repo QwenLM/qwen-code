@@ -653,6 +653,7 @@ import {
   type PendingArtifactJumpOpenRequest,
 } from './components/artifacts/artifactUtils';
 import { WorkspaceArtifactLibraryPage } from './components/artifacts/WorkspaceArtifactLibraryPage';
+import type { WebShellLinkedSourceArtifact } from './components/artifacts/session-artifact-contract';
 import { WORKSPACE_ARTIFACT_LIBRARY_FEATURE } from './hooks/useWorkspaceArtifactLibrary';
 import { useIsLargeScreen } from './hooks/useIsLargeScreen';
 import { useTableAnalysis } from './hooks/use-table-analysis';
@@ -5705,6 +5706,19 @@ export function App({
     artifactsByTurn,
     onChange: onSessionArtifactsChange,
   });
+  const linkedSourcesByArtifactId = useMemo<
+    ReadonlyMap<string, WebShellLinkedSourceArtifact | undefined>
+  >(() => {
+    const next = new Map<string, WebShellLinkedSourceArtifact | undefined>(
+      artifacts.map((artifact) => [artifact.id, undefined]),
+    );
+    for (const turnArtifacts of artifactsByTurn.values()) {
+      for (const artifact of turnArtifacts) {
+        next.set(artifact.id, artifact.linkedSource);
+      }
+    }
+    return next;
+  }, [artifacts, artifactsByTurn]);
   const fileChangesByTurn = useWorkspaceFileChanges(
     toolActivityMessages,
     artifactsByTurn,
@@ -9431,6 +9445,9 @@ export function App({
           : {}),
         ...(request.previewContent !== undefined
           ? { previewContent: request.previewContent }
+          : {}),
+        ...(request.kind === 'artifact' && request.artifact.linkedSource
+          ? { linkedSource: request.artifact.linkedSource }
           : {}),
       };
       setArtifactPanelTabs((tabs) =>
@@ -28410,6 +28427,7 @@ export function App({
     artifacts: artifactPanelArtifacts,
     sessionArtifacts: artifacts,
     artifactTurnId,
+    linkedSourcesByArtifactId,
     onOpenArtifact: openArtifactPanel,
     tabs: lockedWorkspaceTabs(artifactPanelTabs, lockedWorkspaceCwd),
     contextUsageControls,

@@ -248,6 +248,7 @@
 }
 
 .sourceNotice {
+  color: var(--muted-foreground);
   font-size: var(
     --web-shell-text-sm,
     calc(13px * var(--web-shell-font-scale, 1))

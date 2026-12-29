@@ -3008,6 +3008,9 @@ export const ZH: Messages = {
   'turnOutputs.artifactContentUnavailable': '内容不可用',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path ? `工作区中未找到该文件 · ${v.path}` : '工作区中未找到该文件',
+  'turnOutputs.sourceCurrent': '当前工作区文件',
+  'turnOutputs.previewCurrentSource': '查看当前源文件',
+  'turnOutputs.previewSavedSnapshot': '查看保存的预览',
   'turnOutputs.sourceChanged': '源文件发布后已修改',
   'turnOutputs.sourceMissing': '源文件已不存在',
   'turnOutputs.sourceUnavailable': '源文件不可用',

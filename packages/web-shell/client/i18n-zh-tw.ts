@@ -2841,6 +2841,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'turnOutputs.artifactContentUnavailable': '內容不可用',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path ? `工作區中未找到該檔案 · ${v.path}` : '工作區中未找到該檔案',
+  'turnOutputs.sourceCurrent': '目前工作區檔案',
+  'turnOutputs.previewCurrentSource': '檢視目前原始檔案',
+  'turnOutputs.previewSavedSnapshot': '檢視已儲存的預覽',
   'turnOutputs.sourceChanged': '原始檔案發佈後已修改',
   'turnOutputs.sourceMissing': '原始檔案已不存在',
   'turnOutputs.sourceUnavailable': '原始檔案無法使用',

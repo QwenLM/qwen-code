@@ -3056,6 +3056,19 @@ ${v.url}`
     v?.path
       ? `ワークスペースにファイルが見つかりません · ${v.path}`
       : 'ワークスペースにファイルが見つかりません',
+  'turnOutputs.sourceCurrent': '現在のワークスペースファイル',
+  'turnOutputs.previewCurrentSource': '現在のソースを表示',
+  'turnOutputs.previewSavedSnapshot': '保存したプレビューを表示',
+  'turnOutputs.sourceChanged': '公開後にソースが変更されました',
+  'turnOutputs.sourceMissing': 'ソースファイルがありません',
+  'turnOutputs.sourceUnavailable': 'ソースファイルを利用できません',
+  'turnOutputs.downloadCurrentSource': '現在のソースをダウンロード',
+  'turnOutputs.downloadSourceChanged': (v) =>
+    `${v?.name ?? ''}をダウンロード（ワークスペースのファイルは公開後に変更されています）`,
+  'turnOutputs.downloadSourceMissing': (v) =>
+    v?.path
+      ? `ワークスペースにソースファイルが見つかりません: ${v.path}`
+      : 'ワークスペースにソースファイルが見つかりません',
   'sidebar.label': 'ワークスペースサイドバー',
   'sidebar.home': 'ホーム',
   'sidebar.channelSettings': '設定',
