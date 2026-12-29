@@ -161,4 +161,15 @@ export const AR: Messages = {
   'user.sentFromByPerson': 'أرسلها شخص',
   'sidebar.sessionPrOpenExternal': (v) =>
     `فتح طلب السحب #${v?.number ?? ''} على GitHub`,
+  'artifact.previewDesktop': 'سطح المكتب',
+  'artifact.previewTablet': 'جهاز لوحي',
+  'artifact.previewMobile': 'هاتف',
+  'artifact.previewCustom': 'مخصص',
+  'artifact.previewViewport': 'نافذة المعاينة',
+  'artifact.previewWidth': 'العرض (بكسل)',
+  'artifact.previewHeight': 'الارتفاع (بكسل)',
+  'artifact.previewScale': 'المقياس',
+  'artifact.previewFit': 'ملاءمة اللوحة',
+  'artifact.previewStatus': (v) =>
+    `${v?.viewport ?? ''} · ${v?.dimensions ?? ''} · ${v?.scale ?? 100}%`,
 };

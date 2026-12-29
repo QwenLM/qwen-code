@@ -143,6 +143,17 @@ export const RU_PART2: Record<
   'artifact.previewFailed': (v) =>
     `Не удалось загрузить предпросмотр: ${v?.message ?? ''}`,
   'artifact.showSource': 'Показать исходник',
+  'artifact.previewDesktop': 'Компьютер',
+  'artifact.previewTablet': 'Планшет',
+  'artifact.previewMobile': 'Телефон',
+  'artifact.previewCustom': 'Свободный',
+  'artifact.previewViewport': 'Область просмотра',
+  'artifact.previewWidth': 'Ширина (px)',
+  'artifact.previewHeight': 'Высота (px)',
+  'artifact.previewScale': 'Масштаб',
+  'artifact.previewFit': 'по размеру панели',
+  'artifact.previewStatus': (v) =>
+    `${v?.viewport ?? ''} · ${v?.dimensions ?? ''} · ${v?.scale ?? 100}%`,
   'artifact.field.turn': 'Ход',
   'artifact.field.revision': 'Версия',
   'artifact.field.content': 'Содержимое',

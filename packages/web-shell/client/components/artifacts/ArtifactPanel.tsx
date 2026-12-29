@@ -175,6 +175,7 @@ import {
   type WebShellSessionArtifact,
 } from './session-artifact-contract';
 import { ArtifactIcon } from './ArtifactIcon';
+import { HtmlArtifactPreviewWorkbench } from './HtmlArtifactPreviewWorkbench';
 import {
   useWorkspaceFileDownload,
   WorkspaceFileDownloadFrame,
@@ -847,6 +848,8 @@ function WorkspaceFilesPane({
               artifactVersion={String(version)}
               workspaceActions={actions}
               previewKind={source ? 'source' : undefined}
+              showWorkbenchRefreshControl={false}
+              showWorkbenchSourceControl={false}
               sourceRenderer={(content) => (
                 <ErrorBoundary
                   label="workspace file source"
@@ -4748,6 +4751,8 @@ function WorkspaceFilePreview({
   imageMimeType,
   previewKind,
   previewOnly,
+  showWorkbenchRefreshControl = true,
+  showWorkbenchSourceControl = true,
   showDownloadBar,
   onLoadError,
   sourceRenderer,
@@ -4765,6 +4770,8 @@ function WorkspaceFilePreview({
   imageMimeType?: string;
   previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
   previewOnly?: boolean;
+  showWorkbenchRefreshControl?: boolean;
+  showWorkbenchSourceControl?: boolean;
   showDownloadBar?: boolean;
   onLoadError?: (error: string) => void;
 }) {
@@ -4913,6 +4920,8 @@ function WorkspaceFilePreview({
     previewContent,
     previewOnly,
     onLoadError,
+    showWorkbenchRefreshControl,
+    showWorkbenchSourceControl,
   };
   const preview =
     resolvedPreviewKind === 'html' ? (
@@ -5301,6 +5310,8 @@ function HtmlArtifactPreview({
   previewContent,
   previewSizeBytes,
   previewOnly,
+  showWorkbenchRefreshControl,
+  showWorkbenchSourceControl,
   onLoadError,
 }: {
   workspacePath: string;
@@ -5309,6 +5320,8 @@ function HtmlArtifactPreview({
   previewContent?: string;
   previewSizeBytes?: number;
   previewOnly?: boolean;
+  showWorkbenchRefreshControl?: boolean;
+  showWorkbenchSourceControl?: boolean;
   onLoadError?: (error: string) => void;
 }) {
   const { content, error, sizeBytes } = useWorkspaceFileContent({
@@ -5335,9 +5348,26 @@ function HtmlArtifactPreview({
           workspaceActions={workspaceActions}
         >
           {() => (
-            <RenderedHtmlPreview
+            <HtmlArtifactPreviewWorkbench
               content={content}
               workspacePath={workspacePath}
+              renderPreview={(revision) => (
+                <RenderedHtmlPreview
+                  key={revision}
+                  content={content}
+                  workspacePath={workspacePath}
+                />
+              )}
+              showRefreshControl={showWorkbenchRefreshControl}
+              showSourceControl={showWorkbenchSourceControl}
+              renderSource={(source) => (
+                <FileArtifactPreview
+                  workspacePath={workspacePath}
+                  workspaceActions={workspaceActions}
+                  previewContent={source}
+                  previewOnly
+                />
+              )}
             />
           )}
         </LargeDocumentPreview>
@@ -5366,8 +5396,8 @@ function RenderedHtmlPreview({
       (body) => {
         if (!controller.signal.aborted) setPreviewBody(body);
       },
-      (error: unknown) => {
-        if (!controller.signal.aborted) setError(extractErrorDetail(error));
+      (loadError: unknown) => {
+        if (!controller.signal.aborted) setError(extractErrorDetail(loadError));
       },
     );
     return () => controller.abort();

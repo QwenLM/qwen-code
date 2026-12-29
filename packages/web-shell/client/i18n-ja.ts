@@ -1192,6 +1192,17 @@ ${v.url}`
   'artifact.previewFailed': (v) =>
     `プレビューを読み込めませんでした: ${v?.message ?? ''}`,
   'artifact.showSource': 'ソースを表示',
+  'artifact.previewDesktop': 'デスクトップ',
+  'artifact.previewTablet': 'タブレット',
+  'artifact.previewMobile': 'モバイル',
+  'artifact.previewCustom': 'カスタム',
+  'artifact.previewViewport': 'プレビューのビューポート',
+  'artifact.previewWidth': '幅 (px)',
+  'artifact.previewHeight': '高さ (px)',
+  'artifact.previewScale': '倍率',
+  'artifact.previewFit': 'パネルに合わせる',
+  'artifact.previewStatus': (v) =>
+    `${v?.viewport ?? ''} · ${v?.dimensions ?? ''} · ${v?.scale ?? 100}%`,
   'artifact.detailTitle': 'アーティファクト',
   'artifact.automationSnapshot': '自動化スナップショット',
   'artifact.field.type': '種類',

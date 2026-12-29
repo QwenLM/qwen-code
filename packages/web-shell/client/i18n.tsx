@@ -1262,6 +1262,17 @@ const EN: Messages = {
   'artifact.previewFailed': (v) =>
     `Could not load preview: ${v?.message ?? ''}`,
   'artifact.showSource': 'Show source',
+  'artifact.previewDesktop': 'Desktop',
+  'artifact.previewTablet': 'Tablet',
+  'artifact.previewMobile': 'Mobile',
+  'artifact.previewCustom': 'Custom',
+  'artifact.previewViewport': 'Preview viewport',
+  'artifact.previewWidth': 'Width (px)',
+  'artifact.previewHeight': 'Height (px)',
+  'artifact.previewScale': 'Scale',
+  'artifact.previewFit': 'fit to panel',
+  'artifact.previewStatus': (v) =>
+    `${v?.viewport ?? ''} · ${v?.dimensions ?? ''} · ${v?.scale ?? 100}%`,
   'artifact.detailTitle': 'Artifact',
   'artifact.automationSnapshot': 'Automation Snapshot',
   'artifact.field.type': 'Type',
