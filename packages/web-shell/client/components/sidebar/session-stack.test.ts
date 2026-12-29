@@ -96,7 +96,17 @@ describe('exact PR dependencies', () => {
       session('parent', { prs: [upstream] }),
       session('child', { prs: [downstream] }),
     ]);
-    expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
+    const childStack = stacks.get('child');
+    expect(childStack).toMatchObject({
+      upstreamSessionIds: ['parent'],
+      stackChain: ['parent', 'child'],
+      stackSize: 2,
+      stackPosition: 2,
+    });
+    expect(childStack?.stackMembers.map((member) => member.sessionId)).toEqual([
+      'parent',
+      'child',
+    ]);
   });
   it('counts duplicate bindings from the same owner once', () => {
     const stacks = deriveSessionStacks([

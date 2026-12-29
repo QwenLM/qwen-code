@@ -14631,7 +14631,10 @@ export function createSessionControlPlane(
         const latest = existing[existing.length - 1];
         if (
           latest?.number === bound.number &&
-          latest.url === bound.url &&
+          (canonicalDependencyBindingUrl(latest.url) ??
+            canonicalSessionPrUrl(latest.url)) ===
+            (canonicalDependencyBindingUrl(bound.url) ??
+              canonicalSessionPrUrl(bound.url)) &&
           // A re-bind carrying a new state is a change: the live entry,
           // the metadata event, and the catalog revision must all see it.
           (bound.state === undefined || bound.state === latest.state) &&

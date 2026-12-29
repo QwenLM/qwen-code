@@ -422,9 +422,13 @@ export function deriveSessionStacks(
     // Restore the page order so the tie-break inside the topological sort is
     // the sidebar's own, not the traversal's.
     const memberSet = new Set(members);
-    const ordered = sessions
-      .filter((s) => memberSet.has(s.sessionId))
-      .map((s) => s.sessionId);
+    const ordered: string[] = [];
+    const orderedIds = new Set<string>();
+    for (const s of sessions) {
+      if (!memberSet.has(s.sessionId) || orderedIds.has(s.sessionId)) continue;
+      orderedIds.add(s.sessionId);
+      ordered.push(s.sessionId);
+    }
     const chain = topologicalOrder(ordered, upstreamOf, downstreamOf);
     const stackMembers = chain.map((id) => byId.get(id)!);
     chain.forEach((id, position) => {

@@ -65,7 +65,7 @@ const SHA_PATTERN = /^[0-9a-f]{7,64}$/;
 // Prefix match, like `prRepoKey` in session-stack.ts: a binding may carry a
 // `/files` or `/commits` suffix, and both derivations must accept the same URLs
 // or the pill and the sync card disagree about whether a stack exists.
-const PR_PATH_PATTERN = /^\/[\w.-]+\/[\w.-]+\/pull\/\d+/;
+const PR_PATH_PATTERN = /^\/([\w.-]+)\/([\w.-]+)\/pull\/\d+/i;
 const TRUNK_BRANCH_NAMES = new Set([
   'main',
   'master',
@@ -124,7 +124,7 @@ function prRepository(url: string): string | undefined {
     const path = parsed.pathname.replace(/\/+$/, '');
     const match = PR_PATH_PATTERN.exec(path);
     if (!match) return undefined;
-    return `${parsed.origin}${match[0].slice(0, match[0].lastIndexOf('/pull/'))}`.toLowerCase();
+    return `${parsed.origin}/${match[1]}/${match[2]}`.toLowerCase();
   } catch {
     return undefined;
   }
