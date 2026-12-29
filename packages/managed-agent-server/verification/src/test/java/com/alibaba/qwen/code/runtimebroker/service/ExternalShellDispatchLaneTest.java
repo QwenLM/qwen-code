@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
+import com.alibaba.qwen.code.runtimebroker.StoreFailureException;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -52,6 +53,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -283,7 +285,7 @@ class ExternalShellDispatchLaneTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"closed", "cancelled", "fenced"})
+    @ValueSource(strings = {"closed", "cancelled", "fenced", "transient", "store"})
     @Timeout(15)
     void pendingChannelRechecksBeforeStartingTheShell(String reason) {
         var fixture = new Fixture();
@@ -299,16 +301,65 @@ class ExternalShellDispatchLaneTest {
             var cancelled = mock(ToolExecutionRecord.class);
             when(cancelled.getState()).thenReturn(ToolExecutionRecord.State.CANCEL_REQUESTED);
             when(fixture.executions.claimDispatch("execution", "broker", Fixture.LEASE)).thenReturn(cancelled);
+        } else if ("transient".equals(reason)) {
+            when(fixture.executions.claimDispatch("execution", "broker", Fixture.LEASE))
+                    .thenThrow(new RuntimeBrokerException(503, "runtime_store_unavailable",
+                            "Store unavailable", true));
+        } else if ("store".equals(reason)) {
+            when(fixture.executions.claimDispatch("execution", "broker", Fixture.LEASE))
+                    .thenThrow(new StoreFailureException("Store unavailable", new IllegalStateException("down")));
         } else {
             when(fixture.executions.claimDispatch("execution", "broker", Fixture.LEASE)).thenReturn(null);
         }
         fixture.channel.complete("channel");
+        boolean undecided = "transient".equals(reason) || "store".equals(reason);
+        if (undecided) {
+            assertEquals(List.of("begin"), fixture.events);
+            verify(fixture.state, never()).settleExecution(any(), any());
+            verify(fixture.state, never()).markUnknown(any());
+        } else {
+            verify(fixture.state, org.mockito.Mockito.timeout(2_000)).settleExecution(
+                    eq(fixture.executing), argThat(result -> "not_started".equals(result.get("executionStatus"))));
+            verify(fixture.executions, org.mockito.Mockito.times("closed".equals(reason) ? 1 : 2))
+                    .claimDispatch("execution", "broker", Fixture.LEASE);
+            assertNull(fixture.unknown.get());
+            assertEquals(List.of("begin", "discard"), fixture.events);
+        }
+        verify(fixture.registry, never()).workerFailed(any());
+        verify(fixture.transport, never()).executeV3(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @Timeout(15)
+    void failedDiscardIsSurfacedWithoutMarkingWorkerFailed() {
+        var fixture = new Fixture();
+        fixture.channel = new CompletableFuture<>();
+        fixture.failDiscard = true;
+        fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, Fixture.PAYLOAD, fixture.grant);
+        fixture.closed.set(true);
+        fixture.channel.complete("channel");
+
+        assertEquals(List.of("begin", "discard"), fixture.events);
+        verify(fixture.state, org.mockito.Mockito.after(200).never()).settleExecution(any(), any());
+        verify(fixture.state, never()).markUnknown(any());
+        verify(fixture.registry, never()).workerFailed(any());
+        verifyNoInteractions(fixture.transport);
+    }
+
+    @Test
+    @Timeout(15)
+    void closedBrokerSkipsAndDiscardsAnAlreadyOpenedChannel() {
+        var fixture = new Fixture();
+        fixture.closed.set(true);
+        fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, Fixture.PAYLOAD,
+                fixture.grant, null, "channel");
+
         verify(fixture.state, org.mockito.Mockito.timeout(2_000)).settleExecution(
-                eq(fixture.executing), argThat(result -> "not_started".equals(result.get("executionStatus"))));
-        verify(fixture.executions, org.mockito.Mockito.times("closed".equals(reason) ? 1 : 2))
-                .claimDispatch("execution", "broker", Fixture.LEASE);
+                eq(fixture.executing), argThat(result ->
+                        "not_started".equals(result.get("executionStatus"))));
         assertNull(fixture.unknown.get());
-        assertEquals(List.of("begin"), fixture.events);
+        assertEquals(List.of("discard"), fixture.events);
+        verify(fixture.registry, never()).workerFailed(any());
         verify(fixture.transport, never()).executeV3(any(), any(), any(), any(), any());
     }
 
@@ -535,6 +586,7 @@ class ExternalShellDispatchLaneTest {
         private boolean finished;
         private boolean failDrain;
         private boolean failBegin;
+        private boolean failDiscard;
         private boolean retryableBeginFailure;
         private boolean holdExecute;
         private volatile Runnable onFinished = () -> { };
@@ -704,6 +756,16 @@ class ExternalShellDispatchLaneTest {
                     }
                     finished = true;
                     return CompletableFuture.completedFuture(null);
+                }
+
+                public CompletableFuture<Void> discard(RuntimeLease lease, RuntimeBindingRecord binding,
+                        ToolExecutionRecord execution, RuntimePublicationGrant grant) {
+                    events.add("discard");
+                    return failDiscard
+                            ? CompletableFuture.failedFuture(new RuntimeBrokerException(
+                                    503, "external_shell_publication_unavailable",
+                                    "Discard unavailable", true))
+                            : CompletableFuture.completedFuture(null);
                 }
             };
             return new RuntimePublicationVerifier() {

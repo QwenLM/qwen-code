@@ -110,6 +110,18 @@ final class RuntimeExecutionExternalShell {
         return safeStage(() -> producer.begin(context.lease(), context.binding(), executing, grant));
     }
 
+    CompletionStage<Void> discard(SessionContext context, ToolExecutionRecord executing,
+            RuntimePublicationGrant grant) {
+        if (!lane(context, executing)) {
+            return CompletableFuture.completedFuture(null);
+        }
+        var producer = publicationVerifier == null ? null : publicationVerifier.externalShell();
+        if (producer == null || grant == null) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return safeStage(() -> producer.discard(context.lease(), context.binding(), executing, grant));
+    }
+
     /**
      * Moves the external worker's capture into the original publication before
      * the execution settles: the producer lane requires a live, non-draining

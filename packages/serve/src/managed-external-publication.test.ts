@@ -255,6 +255,38 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
     );
   });
 
+  it('discards a begun never-started channel so stop-drained proves drained', async () => {
+    const { worker, headers } = await startWorker();
+    const post = async (route: string, body: unknown) => {
+      const response = await fetch(`${worker.ready.publication!.url}${route}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const began = await post('/internal/managed-runtime/v2/publication:begin', {
+      ...request,
+      protocolVersion: 2,
+      expiresAt: Date.now() + 60_000,
+      captureId,
+    });
+    expect(typeof began.channelId).toBe('string');
+    expect(
+      await post('/internal/managed-runtime/v2/publication:discard', {
+        protocolVersion: 2,
+        executionCallId: request.capture.executionCallId,
+      }),
+    ).toEqual({ protocolVersion: 2, discarded: true });
+    expect(
+      await post('/internal/managed-runtime/v2/publication:stop-drained', {
+        protocolVersion: 2,
+        channel: 'all',
+      }),
+    ).toMatchObject({ state: 'drained', receipts: [] });
+  });
+
   it('rejects the reserved publication port before opening the external control listener', async () => {
     await descriptor();
     const parsed = await readManagedExternalBoot(
@@ -313,6 +345,7 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
       '/internal/managed-runtime/v2/publication:read',
       '/internal/managed-runtime/v2/publication:renew',
       '/internal/managed-runtime/v2/publication:ack',
+      '/internal/managed-runtime/v2/publication:discard',
       '/internal/managed-runtime/v2/publication:stop-drained',
     ]);
     expect(worker.ready.publication?.url).toBeDefined();
@@ -1377,6 +1410,32 @@ describe.skipIf(process.platform === 'win32')(
       });
     });
 
+    it('retires never-started channels during stopDrained', async () => {
+      const call = shellCall(0, '');
+      await publication!.begin(call, Date.now() + 60_000, captureId);
+      expect(await publication!.stopDrained(executor)).toMatchObject({
+        state: 'drained',
+        receipts: [],
+      });
+      expect(
+        (await fs.readdir(root)).filter((name) => name.startsWith('channel-')),
+      ).toHaveLength(0);
+    });
+
+    it('leaves a prepared channel intact on broker discard', async () => {
+      const call = shellCall(0, '');
+      const id = await publication!.begin(call, Date.now() + 60_000, captureId);
+      await publication!.prepare(call);
+      await publication!['discardBrokerChannel'](call.capture.executionCallId);
+      expect(
+        (await fs.readdir(root)).filter((name) => name.startsWith('channel-')),
+      ).toHaveLength(1);
+      expect(await publication!.stopDrained(executor)).toEqual({
+        state: 'undrained',
+        channels: [id],
+      });
+    });
+
     it('gates executor discardWorkerRun strictly on executionStatus === not_started', async () => {
       const discardWorkerRun = vi.fn();
       let nextStatus: 'error' | 'not_started' = 'error';
@@ -1644,11 +1703,11 @@ it.skipIf(process.platform === 'win32')(
     closers.push(() => undrainedPublication.close());
     vi.restoreAllMocks();
     const shortHorizon = Date.now() + 1_000;
-    await undrainedPublication.begin(
-      { ...request, reference },
-      shortHorizon,
-      captureId,
-    );
+    const undrainedCall = { ...request, reference };
+    await undrainedPublication.begin(undrainedCall, shortHorizon, captureId);
+    const { sink: undrainedSink } =
+      await undrainedPublication.prepare(undrainedCall);
+    undrainedSink.setStarted(1000);
     vi.spyOn(Date, 'now').mockReturnValue(shortHorizon + 60_000);
     await expect(
       undrainedPublication.stopDrained(undrainedExecutor),

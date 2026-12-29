@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimePublicationGrant;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 /**
@@ -13,7 +14,7 @@ import java.util.concurrent.CompletionStage;
  *
  * <p>The external worker keeps its own capture store and exposes it read-only
  * over {@code publication:begin} / {@code publication:read} /
- * {@code publication:stop-drained}; it holds no control-plane credential. The
+ * {@code publication:discard} / {@code publication:stop-drained}; it holds no control-plane credential. The
  * Broker therefore acts as the control plane's producer for that worker: it
  * opens the worker channel, moves the bytes across and acknowledges every
  * sequence, including each stream's empty EOF sequence, before the guarded
@@ -52,4 +53,14 @@ public interface ExternalShellPublication {
             RuntimeBindingRecord binding, ToolExecutionRecord execution,
             RuntimePublicationGrant grant, String channelId,
             Map<String, Object> result);
+
+    /**
+     * Retires a channel whose execution never started, freeing its worker slot
+     * and drained-stop state. A channel whose capture started is left intact.
+     */
+    default CompletionStage<Void> discard(RuntimeLease lease,
+            RuntimeBindingRecord binding, ToolExecutionRecord execution,
+            RuntimePublicationGrant grant) {
+        return CompletableFuture.completedFuture(null);
+    }
 }
