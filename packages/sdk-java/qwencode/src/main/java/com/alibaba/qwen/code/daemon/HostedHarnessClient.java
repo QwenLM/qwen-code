@@ -1619,6 +1619,40 @@ public final class HostedHarnessClient implements AutoCloseable {
         requireMutationStatus(response, 204, operation);
     }
 
+    public boolean sendUserMessagesNow(HarnessSessionRef session) {
+        HarnessSessionRef ref = requireSessionRef(session);
+        return doSendUserMessagesNow(ref.getHarnessSessionId(),
+                ref.getHarnessClientId());
+    }
+
+    public boolean sendUserMessagesNow(String harnessSessionId) {
+        ensureOpen();
+        return doSendUserMessagesNow(
+                requireUuid(harnessSessionId, "harnessSessionId"), null);
+    }
+
+    private boolean doSendUserMessagesNow(String sessionId, String clientId) {
+        if (!capabilities().getFeatures().contains("user-message-send-now/1")) {
+            throw new DaemonException(
+                    "Hosted mid-turn send-now is unavailable");
+        }
+        String operation = "POST /session/:id/user-messages:send-now";
+        HttpSupport.Response response = sendMutation(
+                sessionPath(sessionId) + "/user-messages:send-now",
+                Collections.emptyMap(), sessionId, clientId, operation);
+        DaemonClient.requireStatus(response, 200, operation);
+        Map<String, Object> json = JsonSupport.parseObject(
+                response.getBody(), "Hosted Harness send-now response");
+        String responseSessionId = parseWireUuid(
+                JsonSupport.requiredString(json, "sessionId", "sendNow"),
+                "sendNow.sessionId");
+        if (!sessionId.equals(responseSessionId)) {
+            throw new DaemonProtocolException(
+                    "Hosted Harness send-now response sessionId does not match");
+        }
+        return JsonSupport.requiredBoolean(json, "requested", "sendNow");
+    }
+
     public HarnessHeartbeat heartbeat(HarnessSessionRef session) {
         HarnessSessionRef ref = requireSessionRef(session);
         AttachmentState state = attachments.get(ref.getHarnessSessionId());
