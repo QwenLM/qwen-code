@@ -38,7 +38,7 @@ The public API is the Claude Code authoring contract. Qwen Code implements a ver
 
 ### 1. Skip hooks for events Qwen Code does not run
 
-A registration whose name Claude Code defines, or whose prefix such as `prompt.*` names one of its namespaces, loads even if it matches none of the supported events. It never runs. Duplicate, matcher and capacity rules still apply to it. A name Claude Code does not define, such as `tool.calls`, still rejects initialization.
+A registration whose name Claude Code defines, or whose prefix such as `prompt.*` names one of its namespaces, loads even if it matches none of the supported events. It never runs. Duplicate, matcher and capacity rules still apply to it. A name Claude Code does not define, such as `tool.calls`, still keeps that Mod from loading.
 
 At startup, each plugin reports its skipped patterns once, where transcript logs appear: an informational line in the terminals, stderr in text mode and `system/ui_log` in JSON modes. The line reads `Hooks for unsupported events will not run: prompt.submit, ui.render`.
 
