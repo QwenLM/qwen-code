@@ -336,7 +336,7 @@ describe('Windows process tree teardown', () => {
         .attach(child, { ownsProcessTree: true, reportUnverifiedWindowsTree });
 
       await expect(tracked.terminate()).rejects.toThrow(
-        'process-tree cleanup failed',
+        'process-tree cleanup failed: EACCES',
       );
       await tracked.registryReleased;
       await expect(tracked.terminate()).rejects.not.toBeInstanceOf(
