@@ -23,12 +23,14 @@ interface DaemonChannelEventsOptions extends DaemonResourceOptions {
   channel?: string;
   types?: readonly DaemonChannelEventEntry['type'][];
   limit?: number;
+  activityLimit?: number;
 }
 
 /** A loaded journal together with the query that produced it. */
 interface ChannelEventsSnapshot {
   queryKey: string;
   list: DaemonChannelEventList;
+  activity?: DaemonChannelEventList['events'];
 }
 
 /**
@@ -55,7 +57,7 @@ export function useDaemonChannelEvents(
   );
   const enabled =
     resourceOptions.enabled !== false && workspaceCwd !== undefined;
-  const { channel, limit } = resourceOptions;
+  const { channel, limit, activityLimit } = resourceOptions;
   // An array literal from props changes identity on every render, which would
   // restart the poll on each one; the joined key keeps it stable.
   const typesKey = (resourceOptions.types ?? []).join(',');
@@ -79,6 +81,7 @@ export function useDaemonChannelEvents(
     channel ?? '',
     typesKey,
     limit ?? '',
+    activityLimit ?? '',
   ].join('\u0000');
 
   const load = useCallback(async (): Promise<ChannelEventsSnapshot> => {
@@ -90,11 +93,37 @@ export function useDaemonChannelEvents(
       ...(channel ? { channels: [channel] } : {}),
       ...(types ? { types } : {}),
     };
-    const list = workspaceClient
-      ? await workspaceClient.workspaceChannelEvents(query)
-      : await actions.listChannelEvents(query);
+    const read = (request: DaemonChannelEventsQuery) =>
+      workspaceClient
+        ? workspaceClient.workspaceChannelEvents(request)
+        : actions.listChannelEvents(request);
+    const list = await read(query);
+    if (
+      activityLimit &&
+      list.truncated &&
+      types?.includes('task') &&
+      list.events.some((event) => event.type === 'task') &&
+      list.events.filter((event) => event.type !== 'task').length <
+        activityLimit
+    ) {
+      const activity = await read({
+        ...query,
+        types: types.filter((type) => type !== 'task'),
+        limit: activityLimit,
+      });
+      return { queryKey, list, activity: activity.events };
+    }
     return { queryKey, list };
-  }, [actions, channel, limit, queryKey, types, workspaceClient, workspaceCwd]);
+  }, [
+    actions,
+    activityLimit,
+    channel,
+    limit,
+    queryKey,
+    types,
+    workspaceClient,
+    workspaceCwd,
+  ]);
   const resource = useDaemonResource(load, {
     ...resourceOptions,
     autoLoad: false,
@@ -146,7 +175,7 @@ export function useDaemonChannelEvents(
     };
   }, [enabled, reload]);
 
-  const data =
-    resource.data?.queryKey === queryKey ? resource.data.list : undefined;
-  return { ...resource, data };
+  const snapshot =
+    resource.data?.queryKey === queryKey ? resource.data : undefined;
+  return { ...resource, data: snapshot?.list, activity: snapshot?.activity };
 }

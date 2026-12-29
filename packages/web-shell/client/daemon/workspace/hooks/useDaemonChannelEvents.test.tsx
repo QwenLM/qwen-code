@@ -80,6 +80,50 @@ describe('useDaemonChannelEvents', () => {
     container.remove();
   });
 
+  it('restores displaced activity once per workspace without reviving stale session links', async () => {
+    const read = qualifiedWorkspace.workspaceChannelEvents;
+    const quiet = journal('quiet').events[0]!;
+    const task = {
+      ...quiet,
+      channel: 'busy',
+      type: 'task',
+      outcome: 'delivered',
+    };
+    read
+      .mockResolvedValueOnce({ events: Array(500).fill(task), truncated: true })
+      .mockResolvedValueOnce({
+        events: [
+          {
+            ...quiet,
+            type: 'outbound',
+            outcome: 'posted',
+            sessionId: 'old',
+            sessionWorkspaceCwd: '/workspace-b',
+          },
+        ],
+        truncated: false,
+      });
+    let result: ReturnType<typeof useDaemonChannelEvents> | undefined;
+    function Probe() {
+      result = useDaemonChannelEvents({
+        workspaceCwd: '/workspace-b',
+        types: ['inbound', 'outbound', 'poll', 'task'],
+        limit: 500,
+        activityLimit: 200,
+      });
+      return null;
+    }
+    await act(async () => root.render(<Probe />));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenLastCalledWith({
+      types: ['inbound', 'outbound', 'poll'],
+      limit: 200,
+    });
+    expect(actions.listChannelEvents).not.toHaveBeenCalled();
+    expect(result?.data?.events).toHaveLength(500);
+    expect(result?.activity?.[0]?.channel).toBe('quiet');
+  });
+
   it('forwards bounded activity filters and does not refetch equal query values', async () => {
     actions.listChannelEvents.mockResolvedValue(journal('alpha-bot'));
     let result: ReturnType<typeof useDaemonChannelEvents> | undefined;

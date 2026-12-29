@@ -161,6 +161,7 @@ export function ChannelsHubPage({
                   setLogChannelFilter(undefined);
                 }}
                 initialChannel={logChannelFilter}
+                onChannelChange={setLogChannelFilter}
               />
             ) : null}
           </TabsContent>

@@ -601,6 +601,7 @@ export function ChannelsManagerPage({
     instances.length > 0;
   const {
     data: journal,
+    activity: restoredActivity,
     error: journalError,
     loading: journalLoading,
   } = useChannelEvents({
@@ -609,6 +610,7 @@ export function ChannelsManagerPage({
     types: [...ACTIVITY_TYPES, 'task'],
     // A bound delivery can occupy three rows. Use the daemon's full shared window.
     limit: 500,
+    activityLimit: 200,
   });
   const { activity, recentSessions } = useMemo(() => {
     const activity = new Map<string, Map<ActivityType, number>>();
@@ -616,21 +618,32 @@ export function ChannelsManagerPage({
       string,
       { time: number; event: DaemonChannelEvent }
     >();
-    for (const event of journal?.events ?? []) {
+    // Older activity can supply timestamps, not links: a more recent delivery
+    // might have fallen outside the shared window.
+    const events = journal?.events ?? [];
+    for (const event of restoredActivity ?? events) {
+      const { channel, type, at, outcome } = event;
+      if (!isActivityType(type) || !ACTIVITY_OUTCOMES[type].includes(outcome))
+        continue;
+      const time = activityTime(at);
+      if (time === undefined) continue;
+      const latest = activity.get(channel) ?? new Map<ActivityType, number>();
+      latest.set(type, Math.max(time, latest.get(type) ?? time));
+      activity.set(channel, latest);
+    }
+    for (const event of events) {
       const { channel, type, at, outcome } = event;
       const time = activityTime(at);
       if (time === undefined) continue;
       if (type === 'task') {
         // Bound deliveries are journaled as tasks, without a public reply.
         if (outcome !== 'delivered') continue;
-      } else {
-        if (!isActivityType(type) || !ACTIVITY_OUTCOMES[type].includes(outcome))
-          continue;
-        const latest = activity.get(channel) ?? new Map<ActivityType, number>();
-        latest.set(type, Math.max(time, latest.get(type) ?? time));
-        activity.set(channel, latest);
-        if (type === 'poll') continue;
-      }
+      } else if (
+        !isActivityType(type) ||
+        type === 'poll' ||
+        !ACTIVITY_OUTCOMES[type].includes(outcome)
+      )
+        continue;
       if (
         event.sessionId?.trim() &&
         event.sessionWorkspaceCwd &&
@@ -640,7 +653,7 @@ export function ChannelsManagerPage({
       }
     }
     return { activity, recentSessions };
-  }, [journal]);
+  }, [journal, restoredActivity]);
   const formatter = useMemo(
     () =>
       new Intl.DateTimeFormat(language, {

@@ -406,6 +406,7 @@ it('shares one bounded journal and displays only the newest qualifying times per
     workspaceCwd: '/a',
     types: ['inbound', 'outbound', 'poll', 'task'],
     limit: 500,
+    activityLimit: 200,
   });
   expect(host.textContent).toContain('Older events are not shown.');
   const card = (state: string) =>

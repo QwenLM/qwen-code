@@ -64,6 +64,7 @@ interface ChannelEventsPageProps {
   workspaceCwd?: string;
   onWorkspaceCwdChange?: (cwd: string) => void;
   initialChannel?: string;
+  onChannelChange?: (channel: string | undefined) => void;
 }
 
 const EVENT_TYPES = ['inbound', 'outbound', 'task', 'poll'] as const;
@@ -239,6 +240,7 @@ export function ChannelEventsPage({
   workspaceCwd: controlledWorkspaceCwd,
   onWorkspaceCwdChange,
   initialChannel,
+  onChannelChange,
 }: ChannelEventsPageProps) {
   const { t, language } = useI18n();
   const openExternalLink = useExternalLinkOpener();
@@ -459,15 +461,14 @@ export function ChannelEventsPage({
                 )}
                 <Select
                   value={channel ? CHANNEL_PREFIX + channel : 'all'}
-                  onValueChange={(value) =>
-                    setSelection({
-                      workspaceCwd,
-                      channel:
-                        value === 'all'
-                          ? undefined
-                          : value.slice(CHANNEL_PREFIX.length),
-                    })
-                  }
+                  onValueChange={(value) => {
+                    const next =
+                      value === 'all'
+                        ? undefined
+                        : value.slice(CHANNEL_PREFIX.length);
+                    setSelection({ workspaceCwd, channel: next });
+                    onChannelChange?.(next);
+                  }}
                 >
                   <SelectTrigger
                     className={styles.channelSelect}

@@ -185,6 +185,19 @@ describe('ChannelsHubPage', () => {
       });
     }
     render(['/a', '/b']);
+    const changeChannel = eventsPropsHistory[0]['onChannelChange'] as (
+      channel: string | undefined,
+    ) => void;
+    for (const channel of ['other', undefined]) {
+      act(() => changeChannel(channel));
+      render(['/b']);
+      render(['/a', '/b']);
+      expect(eventsPropsHistory.at(-1)).toMatchObject({
+        workspaceCwd: '/a',
+        initialChannel: channel,
+      });
+    }
+    act(() => changeChannel('bot'));
     const select = eventsPropsHistory[0]['onWorkspaceCwdChange'] as (
       cwd: string,
     ) => void;
