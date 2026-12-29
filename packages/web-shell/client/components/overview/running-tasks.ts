@@ -163,11 +163,11 @@ export async function loadRunningTasks(
       try {
         const session = await client.sessionStatus(sessionId);
         if (signal.aborted) return;
+        if (!isOwnerScope(session)) continue;
         if (!isSameOwner(session, owner)) {
           missing.add(workspaceCwd);
           continue;
         }
-        if (!isOwnerScope(session)) continue;
         const name = session.displayName?.trim() || sessionId;
         const scheduled =
           session.sourceType === 'scheduled_task'

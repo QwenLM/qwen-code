@@ -332,7 +332,7 @@ it('skips out-of-scope standalone and voice activity without flagging missing da
       if (sessionId !== 'a') return originalStatus!(sessionId);
       return {
         sessionId: 'a',
-        workspaceCwd: '/a',
+        workspaceCwd: sourceType === 'standalone' ? '' : '/a',
         sourceType,
         hasActivePrompt: true,
         hasRunningBackgroundTasks: true,
