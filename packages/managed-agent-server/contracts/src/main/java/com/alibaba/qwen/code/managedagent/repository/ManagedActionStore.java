@@ -24,14 +24,26 @@ public interface ManagedActionStore {
             JsonNode options,
             String decisionReceiptId,
             String decisionDigest,
-            String responseFailureCode) {
+            String responseFailureCode,
+            boolean decisionAdmitted) {
         public Action(
                 String id,
                 String state,
                 JsonNode options,
                 String decisionReceiptId,
                 String decisionDigest) {
-            this(id, state, options, decisionReceiptId, decisionDigest, null);
+            this(id, state, options, decisionReceiptId, decisionDigest, null, false);
+        }
+
+        public Action(
+                String id,
+                String state,
+                JsonNode options,
+                String decisionReceiptId,
+                String decisionDigest,
+                String responseFailureCode) {
+            this(id, state, options, decisionReceiptId, decisionDigest,
+                    responseFailureCode, false);
         }
     }
 

@@ -4,7 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { AgentsRequests } from './families/agents.js';
+import type {
+  ArtifactsNotifications,
+  ArtifactsRequests,
+} from './families/artifacts.js';
 import type { ContextStatusRequests } from './families/context-status.js';
+import type {
+  GenerationNotifications,
+  GenerationRequests,
+} from './families/generation.js';
+import type { GoalNotifications, GoalRequests } from './families/goal.js';
 import type {
   HistoryNotifications,
   HistoryRequests,
@@ -22,6 +32,14 @@ import type {
   ModeModelNotifications,
   ModeModelRequests,
 } from './families/mode-model.js';
+import type { SessionRecordsRequests } from './families/session-records.js';
+import type { SkillsRequests } from './families/skills.js';
+import type {
+  SourcesNotifications,
+  SourcesRequests,
+} from './families/sources.js';
+import type { SubSessionsRequestsToDaemon } from './families/sub-sessions.js';
+import type { TasksRequests, TasksRequestsToDaemon } from './families/tasks.js';
 import type {
   TurnControlNotifications,
   TurnControlRequests,
@@ -41,16 +59,30 @@ export interface DaemonToChildRequests
     ContextStatusRequests,
     ModeModelRequests,
     HistoryRequests,
-    McpRequests {}
+    McpRequests,
+    GenerationRequests,
+    TasksRequests,
+    GoalRequests,
+    AgentsRequests,
+    SourcesRequests,
+    ArtifactsRequests,
+    SessionRecordsRequests,
+    SkillsRequests {}
 export interface ChildToDaemonRequests
   extends TurnControlRequestsToDaemon,
-    McpRequestsToDaemon {}
+    McpRequestsToDaemon,
+    TasksRequestsToDaemon,
+    SubSessionsRequestsToDaemon {}
 export interface ChildToDaemonNotifications
   extends LifecycleNotifications,
     TurnControlNotifications,
     ModeModelNotifications,
     HistoryNotifications,
-    McpNotifications {}
+    McpNotifications,
+    GenerationNotifications,
+    GoalNotifications,
+    SourcesNotifications,
+    ArtifactsNotifications {}
 
 export type ParamsOf<Map, M extends keyof Map> = Map[M] extends {
   params: infer P;

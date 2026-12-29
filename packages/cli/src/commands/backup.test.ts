@@ -6,78 +6,32 @@
 
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
 import { DirectoryBackupStorage } from '@qwen-code/serve/backup/directory.js';
 import { BackupService } from '@qwen-code/serve/backup/engine.js';
 import { openManagedLocalState } from '@qwen-code/serve/managed-local-state.js';
 import { rebuildAutoMemoryIndexAtRoot } from '@qwen-code/qwen-code-core/memory/indexer.js';
 import { isManagedExecutionTranscriptSync } from '@qwen-code/qwen-code-core/utils/sessionStorageUtils.js';
+import {
+  repository,
+  runBackup,
+  setupBackup,
+} from '../test-utils/backup-fixture.js';
 import { backupCommand } from './backup.js';
 
-const repository = '1'.repeat(32);
 let root: string;
 let home: string;
 let runtime: string;
 let target: string;
 let key: string;
-let output: string;
 
 beforeEach(async () => {
-  root = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), 'backup-cli-')),
-  );
-  home = path.join(root, '.qwen');
-  runtime = path.join(root, 'runtime');
-  target = path.join(root, 'backups');
-  key = path.join(root, 'key');
-  vi.stubEnv('HOME', root);
-  vi.stubEnv('USERPROFILE', root);
-  vi.stubEnv('QWEN_HOME', home);
-  vi.stubEnv('QWEN_RUNTIME_DIR', runtime);
-  await fs.mkdir(home);
-  await fs.mkdir(path.join(runtime, 'memories'), { recursive: true });
-  await fs.mkdir(target);
-  await fs.writeFile(key, randomBytes(32), { mode: 0o600 });
-  await fs.writeFile(path.join(home, 'QWEN.md'), 'original');
-  await fs.writeFile(path.join(home, 'oauth_creds.json'), 'excluded');
-  await fs.writeFile(path.join(runtime, 'memories', 'topic.md'), 'memory');
-  output = '';
-  vi.spyOn(process.stdout, 'write').mockImplementation(
-    (chunk, _encoding, callback) => {
-      output += String(chunk);
-      callback?.();
-      return true;
-    },
-  );
+  ({ root, home, runtime, target, key } = await setupBackup());
 });
 
-afterEach(async () => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-  await fs.rm(root, { recursive: true, force: true });
-});
-
-async function run(...args: string[]) {
-  output = '';
-  await yargs([
-    'backup',
-    ...args,
-    '--repository-id',
-    repository,
-    '--key-file',
-    key,
-  ])
-    .command(backupCommand)
-    .exitProcess(false)
-    .fail((message, error) => {
-      throw error ?? new Error(message);
-    })
-    .parseAsync();
-  return JSON.parse(output);
-}
+const run = (...args: string[]) => runBackup(key, ...args);
 
 it('restores the selected version without local state or credentials', async () => {
   await run('init', '--to', target);
