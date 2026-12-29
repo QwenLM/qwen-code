@@ -593,7 +593,7 @@ describe('SelectionCopyMenu', () => {
 
   it('quotes selected assistant text on desktop, clears selection, and includes surrounding context', async () => {
     const onQuote = vi.fn();
-    mount(true, 'reply', 'en', {
+    mount(true, 'reply', 'en', undefined, undefined, {
       messageId: 'assistant-42',
       recordId: 'rec-9',
       onQuote,
@@ -622,7 +622,10 @@ describe('SelectionCopyMenu', () => {
 
   it('shows a single compact Quote button below the selection for touch and pen when quoting is enabled', async () => {
     const onQuote = vi.fn();
-    mount(true, 'reply', 'zh-CN', { messageId: 'assistant-7', onQuote });
+    mount(true, 'reply', 'zh-CN', undefined, undefined, {
+      messageId: 'assistant-7',
+      onQuote,
+    });
     await choose('touch');
     const popover = portal.querySelector('[data-slot="popover-content"]');
     expect(popover).not.toBeNull();
@@ -658,7 +661,10 @@ describe('SelectionCopyMenu', () => {
 
   it('supports touch long-press selection after pointercancel via selectionchange', async () => {
     const onQuote = vi.fn();
-    mount(true, 'reply', 'en', { messageId: 'assistant-8', onQuote });
+    mount(true, 'reply', 'en', undefined, undefined, {
+      messageId: 'assistant-8',
+      onQuote,
+    });
     const strong = container.querySelector('strong')!;
     const down = new MouseEvent('pointerdown', { bubbles: true, button: 0 });
     Object.defineProperty(down, 'pointerType', { value: 'touch' });

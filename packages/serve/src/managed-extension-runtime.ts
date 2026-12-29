@@ -54,6 +54,7 @@ export {
 const PACKAGE_DIGEST_PATTERN = /^[0-9a-f]{64}$/u;
 const MAX_PROBE_DIGESTS = 256;
 const PREPARE_CONCURRENCY = 6;
+const BACKGROUND_WARM_CONCURRENCY = 4;
 
 export type ManagedRuntimeExtensionPackage = ManagedExtensionPreparedPackage;
 
@@ -89,6 +90,7 @@ export interface ManagedExtensionRuntimeDependencies {
   readonly bindContext?: (
     sessionId: string,
     contextBinding: unknown,
+    options?: { readonly allowCreateDirectory?: boolean },
   ) => Promise<void>;
   readonly admitted: (sessionId: string) => Promise<boolean>;
   readonly idle: (sessionId: string) => boolean;
@@ -154,6 +156,11 @@ export class ManagedExtensionRuntime {
   >();
   private readonly sessionOwners = new Map<string, string>();
   private readonly ownerSessions = new Map<string, string>();
+  private closed = false;
+  private readonly pendingWarmDigests: string[] = [];
+  private readonly queuedOrActiveWarmDigests = new Set<string>();
+  private readonly activeWarmTasks = new Set<Promise<void>>();
+  private activeWarmWorkers = 0;
 
   constructor(
     private readonly dependencies: ManagedExtensionRuntimeDependencies,
@@ -185,7 +192,69 @@ export class ManagedExtensionRuntime {
   }
 
   async closeSkillSnapshots(): Promise<void> {
+    this.closed = true;
+    this.pendingWarmDigests.length = 0;
+    this.queuedOrActiveWarmDigests.clear();
+    await this.drainBackgroundWarmups();
     await this.skillSources?.close();
+  }
+
+  schedulePackageWarm(digest: string): void {
+    if (
+      this.closed ||
+      !PACKAGE_DIGEST_PATTERN.test(digest) ||
+      this.queuedOrActiveWarmDigests.has(digest)
+    ) {
+      return;
+    }
+    this.queuedOrActiveWarmDigests.add(digest);
+    this.pendingWarmDigests.push(digest);
+    this.pumpBackgroundWarms();
+  }
+
+  async drainBackgroundWarmups(): Promise<void> {
+    while (this.activeWarmTasks.size > 0) {
+      await Promise.allSettled([...this.activeWarmTasks]);
+    }
+  }
+
+  private pumpBackgroundWarms(): void {
+    while (
+      !this.closed &&
+      this.activeWarmWorkers < BACKGROUND_WARM_CONCURRENCY &&
+      this.pendingWarmDigests.length > 0
+    ) {
+      this.activeWarmWorkers++;
+      const task = (async () => {
+        try {
+          while (!this.closed && this.pendingWarmDigests.length > 0) {
+            const digest = this.pendingWarmDigests.shift()!;
+            try {
+              const templateDir = await this.cache.prematerialize(digest);
+              if (!this.closed) {
+                await this.warmCompiledPackages(
+                  [digest],
+                  new Map([[digest, templateDir]]),
+                );
+              }
+            } catch {
+              // Best-effort background warmup; prepare() extracts and compiles on demand.
+            } finally {
+              this.queuedOrActiveWarmDigests.delete(digest);
+            }
+          }
+        } finally {
+          this.activeWarmWorkers--;
+          if (!this.closed && this.pendingWarmDigests.length > 0) {
+            this.pumpBackgroundWarms();
+          }
+        }
+      })();
+      this.activeWarmTasks.add(task);
+      void task.finally(() => {
+        this.activeWarmTasks.delete(task);
+      });
+    }
   }
 
   async warmCompiledPackages(
@@ -363,27 +432,50 @@ export class ManagedExtensionRuntime {
           JSON.stringify(existing.base) !== JSON.stringify(publicBase)
         )
           throw new Error('Extension operation identity conflicts.');
-        for (const pkg of existing.packages) {
-          await this.cache.restoreMaterialized(
-            pkg.pin.packageDigest,
-            pkg.assetRoot,
-          );
-          const contributions = await this.dependencies.compile(
-            pkg.assetRoot,
-            pkg.pin,
-            base.settings?.[pkg.pin.extensionId] ?? {},
-            sessionId,
-            base.packageManifests?.[pkg.pin.extensionId],
-            publicBase.externalPackageChildMcpServers,
-          );
-          validateExtensionToolProfile(
-            this.admissionContributions(contributions, publicBase),
-            base.toolProfile,
-          );
-          if (
-            JSON.stringify(contributions) !== JSON.stringify(pkg.contributions)
-          )
-            throw new Error('Prepared extension package drifted.');
+        let nextExisting = 0;
+        const replayWorkers = Math.min(
+          PREPARE_CONCURRENCY,
+          Math.max(1, existing.packages.length),
+        );
+        const replayResults = await Promise.allSettled(
+          Array.from({ length: replayWorkers }, async () => {
+            while (true) {
+              const index = nextExisting++;
+              if (index >= existing.packages.length) return;
+              const pkg = existing.packages[index]!;
+              await this.cache.restoreMaterialized(
+                pkg.pin.packageDigest,
+                pkg.assetRoot,
+              );
+              const contributions = await this.dependencies.compile(
+                pkg.assetRoot,
+                pkg.pin,
+                base.settings?.[pkg.pin.extensionId] ?? {},
+                sessionId,
+                base.packageManifests?.[pkg.pin.extensionId],
+                publicBase.externalPackageChildMcpServers,
+              );
+              validateExtensionToolProfile(
+                this.admissionContributions(contributions, publicBase),
+                base.toolProfile,
+              );
+              if (
+                JSON.stringify(contributions) !==
+                JSON.stringify(pkg.contributions)
+              )
+                throw new Error('Prepared extension package drifted.');
+            }
+          }),
+        );
+        const replayFailure = replayResults.find(
+          (result): result is PromiseRejectedResult =>
+            result.status === 'rejected',
+        );
+        if (replayFailure) {
+          if (existing.packages.length > 0) {
+            this.dependencies.onSuperseded?.(sessionId, [], []);
+          }
+          throw replayFailure.reason;
         }
         const catalogs = this.dependencies.stage
           ? await this.dependencies.stage(
@@ -436,8 +528,10 @@ export class ManagedExtensionRuntime {
                 assetRoot,
               );
             } else {
-              assetRoot = await this.cache.materialize(pin.packageDigest);
-              newlyMaterialized.push(assetRoot);
+              assetRoot = await this.cache.acquireSnapshot(pin.packageDigest);
+              if (!this.cache.isAnySharedSnapshot(assetRoot)) {
+                newlyMaterialized.push(assetRoot);
+              }
             }
             const contributions = await this.dependencies.compile(
               assetRoot,
@@ -474,7 +568,11 @@ export class ManagedExtensionRuntime {
           ]);
         }
         const removedOps = stagedOp ? [command.operationId] : [];
-        if (removedOps.length > 0 || removedRoots.length > 0) {
+        if (
+          removedOps.length > 0 ||
+          removedRoots.length > 0 ||
+          command.extensions.length > 0
+        ) {
           this.dependencies.onSuperseded?.(sessionId, removedOps, removedRoots);
         }
       };
@@ -767,6 +865,7 @@ export class ManagedExtensionRuntime {
     const removedRoots: string[] = [];
     for (const assetRoot of candidateRoots) {
       if (referenced.has(assetRoot)) continue;
+      if (this.cache.isAnySharedSnapshot(assetRoot)) continue;
       removedRoots.push(assetRoot);
       this.cache.evictMaterialized(assetRoot);
       await Promise.all([
@@ -824,9 +923,10 @@ export class ManagedExtensionRuntime {
     sessionId: string,
     runtimeSessionId: string | undefined,
     contextBinding: unknown,
+    options?: { readonly allowCreateDirectory?: boolean },
   ): Promise<void> {
     if (this.dependencies.bindContext)
-      await this.dependencies.bindContext(sessionId, contextBinding);
+      await this.dependencies.bindContext(sessionId, contextBinding, options);
     if (runtimeSessionId === undefined) return;
     const existing = this.ownerSessions.get(runtimeSessionId);
     if (existing && existing !== sessionId)
@@ -1051,8 +1151,7 @@ export class ManagedExtensionRuntime {
       for (const pkg of value.packages) {
         if (
           typeof pkg.assetRoot !== 'string' ||
-          path.dirname(pkg.assetRoot) !== this.cache.directory ||
-          !path.basename(pkg.assetRoot).startsWith(`${pkg.pin.packageDigest}-`)
+          !this.cache.isMaterializedPath(pkg.pin.packageDigest, pkg.assetRoot)
         )
           throw new Error('Invalid prepared extension asset root.');
       }
@@ -1190,8 +1289,10 @@ export function registerManagedExtensionRuntimeRoutes(
       try {
         if (req.headers['content-type'] !== 'application/gzip')
           throw new Error('Invalid package content type.');
-        await runtime.cache.upload(String(req.params['digest']), req);
-        res.json({ protocolVersion: 1, packageDigest: req.params['digest'] });
+        const digest = String(req.params['digest']);
+        await runtime.cache.upload(digest, req);
+        runtime.schedulePackageWarm(digest);
+        res.json({ protocolVersion: 1, packageDigest: digest });
       } catch {
         res.status(400).json({ code: 'managed_extension_package_invalid' });
       }
@@ -1229,12 +1330,19 @@ export function registerManagedExtensionRuntimeRoutes(
         )
           throw new Error('Extension Session scope conflicts.');
         const sessionId = sessionKey['sessionId'];
+        const operation = body['operation'] as Record<string, unknown>;
+        const allowCreateDirectory =
+          operation !== null &&
+          typeof operation === 'object' &&
+          !Array.isArray(operation) &&
+          (operation['kind'] === 'prepare' ||
+            operation['kind'] === 'extension-prepare');
         await runtime.bindSession(
           sessionId,
           runtimeSessionId,
           body['contextBinding'],
+          allowCreateDirectory ? { allowCreateDirectory: true } : undefined,
         );
-        const operation = body['operation'] as Record<string, unknown>;
         let result: unknown;
         if (
           operation['kind'] === 'prepare' ||

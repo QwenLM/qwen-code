@@ -44,6 +44,7 @@ import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-
 import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_ZH } from './components/dialogs/daemon-cleanup-messages.js';
+import { DAEMON_LOGS_MESSAGES_ZH } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_ZH } from './typography/font-scale-messages.js';
 import { CHAT_NOISE_MODE_MESSAGES_ZH } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH } from './components/dialogs/workspace-hooks-messages.js';
@@ -4723,10 +4724,23 @@ export const ZH: Messages = {
   'contextUsage.compressUnavailable':
     '会话连接正常、空闲且有上下文压缩权限时可用。',
   'contextCompression.result': (v) =>
-    `上下文已压缩 ${v?.from ?? ''} → ${v?.to ?? ''}`,
+    `上下文已压缩 · ${v?.from ?? ''} → ${v?.to ?? ''} tokens`,
   'contextCompression.instructionsTruncated': (v) =>
     `压缩指令已截断为 ${v?.max ?? ''} 个字符。`,
   'contextCompression.noop': '无需压缩。',
+  'timelineDivider.model': (v) => `模型 · ${v?.to ?? ''}`,
+  'timelineDivider.modelTransition': (v) =>
+    `模型 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.modelPending': (v) => `正在切换模型 · ${v?.to ?? ''}…`,
+  'timelineDivider.modelPendingTransition': (v) =>
+    `正在切换模型 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffort': (v) => `思考强度 · ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortTransition': (v) =>
+    `思考强度 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortPending': (v) =>
+    `正在调整思考强度 · ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffortPendingTransition': (v) =>
+    `正在调整思考强度 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
   'contextUsage.retry': '重试',
   'contextUsage.loadError': '上下文使用情况加载失败。',
   'contextUsage.previousReading': '刷新失败，当前显示先前读数。',
@@ -6160,6 +6174,7 @@ export const ZH: Messages = {
   ...OAUTH_SESSION_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
   ...DAEMON_CLEANUP_MESSAGES_ZH,
+  ...DAEMON_LOGS_MESSAGES_ZH,
   ...FONT_SCALE_MESSAGES_ZH,
   ...CHAT_NOISE_MODE_MESSAGES_ZH,
   ...WORKSPACE_HOOKS_MESSAGES_ZH,

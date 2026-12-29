@@ -38,6 +38,7 @@ import { WORKING_FOLD_MESSAGES_EN } from './components/sidebar/working-fold-mess
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_EN } from './components/dialogs/daemon-cleanup-messages.js';
+import { DAEMON_LOGS_MESSAGES_EN } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_EN } from './typography/font-scale-messages.js';
 import { CHAT_NOISE_MODE_MESSAGES_EN } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_EN } from './components/dialogs/workspace-hooks-messages.js';
@@ -5016,10 +5017,23 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.compressUnavailable':
     'Requires an idle, connected session with permission to compress context.',
   'contextCompression.result': (v) =>
-    `Context compressed ${v?.from ?? ''} → ${v?.to ?? ''}`,
+    `Context compacted · ${v?.from ?? ''} → ${v?.to ?? ''} tokens`,
   'contextCompression.instructionsTruncated': (v) =>
     `Compression instructions were truncated to ${v?.max ?? ''} characters.`,
   'contextCompression.noop': 'No compression needed.',
+  'timelineDivider.model': (v) => `Model · ${v?.to ?? ''}`,
+  'timelineDivider.modelTransition': (v) =>
+    `Model · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.modelPending': (v) => `Switching model · ${v?.to ?? ''}…`,
+  'timelineDivider.modelPendingTransition': (v) =>
+    `Switching model · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffort': (v) => `Thinking Effort · ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortTransition': (v) =>
+    `Thinking Effort · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortPending': (v) =>
+    `Updating Thinking Effort · ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffortPendingTransition': (v) =>
+    `Updating Thinking Effort · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
   'contextUsage.retry': 'Retry',
   'contextUsage.loadError': 'Failed to load context usage.',
   'contextUsage.previousReading':
@@ -6532,6 +6546,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...OAUTH_SESSION_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
   ...DAEMON_CLEANUP_MESSAGES_EN,
+  ...DAEMON_LOGS_MESSAGES_EN,
   ...FONT_SCALE_MESSAGES_EN,
   ...CHAT_NOISE_MODE_MESSAGES_EN,
   ...WORKSPACE_HOOKS_MESSAGES_EN,

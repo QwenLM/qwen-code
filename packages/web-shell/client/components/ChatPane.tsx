@@ -208,6 +208,8 @@ import { DaemonStatusCardsContext } from './messages/daemon-status-cards-context
 import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
 import { AskInSideTaskContext } from './messages/askInSideTaskContext';
 import { QuoteToComposerContext } from './messages/quoteToComposerContext';
+import { registerAskInSideTaskInsert } from '../utils/askInSideTaskDelivery';
+import { insertQuoteIntoComposer } from '../utils/quoteReference';
 import { useSessionRecovery } from './SessionRecoveryBanner';
 import { buildRecoveryModels } from './recoveryModels';
 import { ComposerStatusStack } from './ComposerStatusStack';
@@ -485,7 +487,6 @@ export function ChatPane({
   const { t, language } = useI18n();
   const { isTouchActions } = useTouchSidebarActions();
   const parentSurfaceVisible = useContext(McpAppVisibilityContext);
-  const inheritedQuoteToComposer = useContext(QuoteToComposerContext);
   const {
     renderComposerFooter: CustomComposerFooter,
     askUserFreeTextLabel,
@@ -865,6 +866,22 @@ export function ChatPane({
       mountedRef.current = false;
     };
   }, []);
+  const handleQuoteSelection = useCallback((text: string) => {
+    insertQuoteIntoComposer(editorRef.current, text);
+  }, []);
+  // "Ask in side task" handoff: the side-task pane requests its quote once
+  // the child settles empty, this surface registers once the composer is
+  // mounted — the per-session registry settles the pair in either order.
+  useEffect(() => {
+    const sessionId = connection.sessionId;
+    if (!sessionId) return;
+    // The delivery is not a user gesture: it must not steal focus from
+    // wherever the user moved after clicking Ask in side task (the same
+    // rule the asynchronous upload completions follow).
+    registerAskInSideTaskInsert(sessionId, (text) =>
+      insertQuoteIntoComposer(editorRef.current, text, { focus: false }),
+    );
+  }, [connection.sessionId]);
   const transcriptViewportRef = useRef<MessageListHandle>(null);
   const {
     followupState,
@@ -3000,7 +3017,7 @@ export function ChatPane({
           exists. */}
       <AskInSideTaskContext.Provider value={null}>
         <QuoteToComposerContext.Provider
-          value={approvalActive ? null : inheritedQuoteToComposer}
+          value={approvalActive ? null : handleQuoteSelection}
         >
           {connection.error &&
             (!connection.transcriptTooLarge ||

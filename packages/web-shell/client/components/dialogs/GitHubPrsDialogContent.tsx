@@ -36,6 +36,7 @@ import type {
 import { useI18n } from '../../i18n';
 import { ManagedPrListTimeout } from '../managed/managed-pr-list-timeout';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
+import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
 import { timeAgo } from '../../utils/timeAgo';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
@@ -731,6 +732,8 @@ export function GitHubPrsContentInner({
   const [timedOut, setTimedOut] = useState(false);
   const [expired, setExpired] = useState(false);
   const restoreFocus = useRef(false);
+  const hasClearableViewRef = useRef(false);
+  const selectedPrRef = useRef(selectedPr);
   const searchPaused = useRef(false);
   useLayoutEffect(() => {
     if (searchPaused.current && !selectedPr && list?.available) {
@@ -739,7 +742,7 @@ export function GitHubPrsContentInner({
     }
   });
 
-  const clearView = useCallback((preserveSearch = false) => {
+  const clearView = useCallback((preserveSearch = false, willCommit = true) => {
     if (!preserveSearch) {
       searchPaused.current = false;
       if (debounceTimerRef.current !== null) {
@@ -747,8 +750,10 @@ export function GitHubPrsContentInner({
         debounceTimerRef.current = null;
       }
     }
-    const active = document.activeElement;
-    if (contentRef.current?.contains(active)) restoreFocus.current = true;
+    if (willCommit || hasClearableViewRef.current) {
+      const active = getShadowAwareActiveElement(contentRef.current);
+      if (contentRef.current?.contains(active)) restoreFocus.current = true;
+    }
     restoreRowNumberRef.current = null;
     setSelectedPr(null);
     setSelectedPrRepo(undefined);
@@ -763,15 +768,28 @@ export function GitHubPrsContentInner({
   }, []);
 
   useLayoutEffect(() => {
+    selectedPrRef.current = selectedPr;
+    hasClearableViewRef.current =
+      list !== null ||
+      entry !== undefined ||
+      selectedPr !== null ||
+      selectedPrRepo !== undefined ||
+      error !== null ||
+      expired ||
+      refreshError !== null ||
+      timedOut ||
+      background ||
+      refreshing ||
+      !loading;
     if (!restoreFocus.current) return;
     restoreFocus.current = false;
-    if (document.activeElement === document.body) {
-      const root = contentRef.current;
+    const root = contentRef.current;
+    if (root && isFocusUnclaimed(root.getRootNode())) {
       (
-        root?.querySelector<HTMLElement>(
+        root.querySelector<HTMLElement>(
           '[data-testid="github-prs-retry"], [data-testid="github-prs-refresh"]',
         ) ?? root
-      )?.focus();
+      ).focus();
     }
   });
 
@@ -781,6 +799,7 @@ export function GitHubPrsContentInner({
     clearView(
       searchScope.current.workspaceCwd === workspaceCwd &&
         searchScope.current.listPullRequests === listPullRequests,
+      false,
     );
     searchScope.current = { workspaceCwd, listPullRequests };
     setExpired(false);
@@ -882,12 +901,27 @@ export function GitHubPrsContentInner({
               clearView(result.available);
             } else {
               setTimedOut(false);
+              if (
+                contentRef.current?.contains(
+                  getShadowAwareActiveElement(contentRef.current),
+                )
+              ) {
+                restoreFocus.current = true;
+              }
               setSelectedPr((prev) =>
                 prev &&
                 result.pullRequests.some((p) => p.number === prev.number)
                   ? prev
                   : null,
               );
+              if (
+                selectedPrRef.current &&
+                !result.pullRequests.some(
+                  (p) => p.number === selectedPrRef.current?.number,
+                )
+              ) {
+                setSelectedPrRepo(undefined);
+              }
             }
             if (result.available && entryId && remainingMs !== undefined) {
               const next = {

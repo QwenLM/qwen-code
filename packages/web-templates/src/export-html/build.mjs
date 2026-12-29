@@ -1002,12 +1002,25 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Node 26.12.1 (component CSS 2,068,155), with the forbidden-input guard
 // passing and third-party inputs unchanged. Re-track with the same 713 /
 // 1,713 margins.
-// Merging main d7772022a42 (composer codex-draft split plus the
-// transcript-side parsing row above) onto the reply selection quote chips
-// measures 2,182,302 injected JS bytes on Node 26.13.0 (component CSS
-// 2,072,037), +1,784 over the 2,180,518 main row; the interactive composer
-// copy stays transcript-stubbed. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_182_302;
+// Chat timeline dividers (#22893: compaction, model switch, and Thinking Effort
+// dividers in SystemMessage, transcriptToMessages, timeline-dividers, and the
+// transcript-inlined EN/ZH-CN/AR catalogs) measure 2,187,504 injected JS bytes
+// on Node 24 (component CSS 2,072,239), with the forbidden-input guard passing
+// and third-party inputs unchanged. Re-track with the same 713 / 1,713 margins.
+// Daemon log viewer copy reaches the eager EN/ZH-CN/AR catalogs; the transcript
+// build swaps the message module for an empty stub, so only the catalog
+// import/spread lands here. On this workspace (Linux, Node 26.12.1) merged main
+// 3dd31cedeeb6b with the daemon log viewer measures 2,188,628 injected JS bytes
+// with component CSS at 2,073,163, the third-party input mix unchanged from
+// merged main, and the forbidden-input guard passing. Re-track with the same
+// 713 / 1,713 margins.
+// Merging main 0708bf27f7b (daemon log viewer, inbox observation replay, and
+// the managed-workspace git rows above) onto the reply selection quote chips
+// measures 2,189,483 injected JS bytes on Node 26.13.0 (component CSS
+// 2,074,430), +855 over the 2,188,628 merged-main row; the interactive
+// composer copy stays transcript-stubbed. Re-track with the same 713 / 1,713
+// margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_189_483;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
