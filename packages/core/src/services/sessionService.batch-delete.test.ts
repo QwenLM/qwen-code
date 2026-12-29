@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import lockfile from 'proper-lockfile';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  moveSessionPrSidecar,
   readSessionPrs,
   updateSessionPrStates,
   upsertSessionPr,
@@ -145,6 +146,107 @@ describe('SessionService batch delete I/O, bounded concurrency, and lease fences
     },
   );
 
+  it('holds both locks from transcript unlink through PR cleanup with no archive directory', async () => {
+    const id = makeUuid(805);
+    const active = service.getPrSessionPathForArchiveState(id, 'active');
+    const archived = service.getPrSessionPathForArchiveState(id, 'archived');
+    const transcript = path.join(path.dirname(active), `${id}.jsonl`);
+    writeMinimalTranscript(transcript, id, workspaceCwd);
+    await upsertSessionPr(active, binding);
+    expect(fsSync.existsSync(path.dirname(archived))).toBe(false);
+    const unlink = fsSync.unlinkSync;
+    const observed: string[] = [];
+    vi.spyOn(fsSync, 'unlinkSync').mockImplementation((target) => {
+      if (target === transcript || target === active) {
+        observed.push(target);
+        expect(fsSync.existsSync(`${active}.lock`)).toBe(true);
+        expect(fsSync.existsSync(`${archived}.lock`)).toBe(true);
+      }
+      unlink(target);
+    });
+    expect(await service.removeSession(id)).toBe(true);
+    expect(observed).toEqual([transcript, active]);
+    expect(fsSync.existsSync(archived)).toBe(false);
+  });
+
+  it('preserves a startup session if a binding lands during lock admission', async () => {
+    const id = makeUuid(807);
+    const active = service.getPrSessionPathForArchiveState(id, 'active');
+    const transcript = path.join(path.dirname(active), `${id}.jsonl`);
+    await fs.mkdir(path.dirname(active), { recursive: true });
+    await fs.writeFile(
+      transcript,
+      JSON.stringify({
+        type: 'system',
+        subtype: 'parent_session',
+        sessionId: id,
+        cwd: workspaceCwd,
+        uuid: makeUuid(808),
+        timestamp: new Date().toISOString(),
+      }) + '\n',
+    );
+    const lock = lockfile.lock;
+    let bound = false;
+    vi.spyOn(lockfile, 'lock').mockImplementation(async (target, options) => {
+      if (!bound && path.basename(target) === path.basename(active)) {
+        bound = true;
+        await withSessionPrSidecarLock(active, () =>
+          writeSessionPrs(active, [
+            { ...binding, createdAt: new Date().toISOString() },
+          ]),
+        );
+      }
+      return lock(target, options);
+    });
+    expect(
+      await service.removeSession(id, { onlyIfSubSessionStartup: true }),
+    ).toBe(false);
+    expect(bound).toBe(true);
+    expect(fsSync.existsSync(transcript)).toBe(true);
+    expect(await readSessionPrs(active)).toHaveLength(1);
+  });
+
+  it('reports lost cleanup ownership instead of a journal lock timeout', async () => {
+    const id = makeUuid(809);
+    const file = service.getPrSessionPathForArchiveState(id, 'active');
+    await upsertSessionPr(file, binding);
+    const lost = new SessionWriterLostError();
+    await withSessionPrSidecarLock(file, async () => {
+      const attempt = vi.spyOn(lockfile, 'lock');
+      await expect(
+        service.cleanupRemovedSessionState(id, {
+          assertCleanupOwned: () => {
+            if (attempt.mock.calls.length) throw lost;
+          },
+        }),
+      ).rejects.toBe(lost);
+      expect(await readSessionPrs(file)).toHaveLength(1);
+    });
+  });
+
+  it('serializes deletion with opposite PR moves without deadlock', async () => {
+    const id = makeUuid(806);
+    const active = service.getPrSessionPathForArchiveState(id, 'active');
+    const archived = service.getPrSessionPathForArchiveState(id, 'archived');
+    writeMinimalTranscript(
+      path.join(path.dirname(active), `${id}.jsonl`),
+      id,
+      workspaceCwd,
+    );
+    await upsertSessionPr(active, binding);
+    await upsertSessionPr(archived, binding);
+    const [removed] = await Promise.all([
+      service.removeSession(id),
+      moveSessionPrSidecar(active, archived),
+      moveSessionPrSidecar(archived, active),
+    ]);
+    expect(removed).toBe(true);
+    for (const file of [active, archived]) {
+      expect(fsSync.existsSync(file)).toBe(false);
+      expect(fsSync.existsSync(`${file}.lock`)).toBe(false);
+    }
+  });
+
   it('still cleans the active binding when archive is a regular file', async () => {
     const id = makeUuid(803);
     const active = service.getPrSessionPathForArchiveState(id, 'active');
@@ -161,28 +263,62 @@ describe('SessionService batch delete I/O, bounded concurrency, and lease fences
     expect(await fs.readFile(archive, 'utf8')).toBe('not a directory');
   });
 
-  it('leaves both PR files intact when the second lock is busy', async () => {
-    const id = makeUuid(802);
-    const active = service.getPrSessionPathForArchiveState(id, 'active');
-    const archived = service.getPrSessionPathForArchiveState(id, 'archived');
-    writeMinimalTranscript(
-      path.join(path.dirname(active), `${id}.jsonl`),
-      id,
-      workspaceCwd,
-    );
-    await upsertSessionPr(active, binding);
-    await upsertSessionPr(archived, binding);
-    const [first, second] = [active, archived].sort();
-    await withSessionPrSidecarLock(second, async () => {
-      await expect(service.removeSession(id)).rejects.toMatchObject({
-        code: 'ELOCKED',
+  it.each([
+    ['active', 'single', 0],
+    ['active', 'batch', 1],
+    ['archived', 'single', 1],
+    ['archived', 'batch', 0],
+  ] as const)(
+    'preserves %s data on %s lock timeout at index %i and allows retry',
+    async (state, mode, index) => {
+      const id = makeUuid(802);
+      const dir = service.getChatsDirForArchiveState(state);
+      const transcript = path.join(dir, `${id}.jsonl`);
+      const goal = path.join(dir, `${id}.goal.json`);
+      const active = service.getPrSessionPathForArchiveState(id, 'active');
+      const archived = service.getPrSessionPathForArchiveState(id, 'archived');
+      writeMinimalTranscript(transcript, id, workspaceCwd);
+      await fs.writeFile(goal, '{"objective":"keep"}');
+      await upsertSessionPr(active, binding);
+      await upsertSessionPr(archived, binding);
+      const files = [transcript, goal, active, archived];
+      const before = files.map((file) => fsSync.readFileSync(file));
+      const locks = [active, archived].sort();
+      const busy = locks[index];
+      await withSessionPrSidecarLock(busy, async () => {
+        const owner = await fs.stat(`${busy}.lock`);
+        if (mode === 'single') {
+          await expect(service.removeSession(id)).rejects.toMatchObject({
+            code: 'ELOCKED',
+          });
+        } else {
+          const other = makeUuid(804);
+          const sibling = path.join(dir, `${other}.jsonl`);
+          writeMinimalTranscript(sibling, other, workspaceCwd);
+          expect(await service.removeSessions([id, other])).toMatchObject({
+            removed: [other],
+            notFound: [],
+            errors: [{ sessionId: id, error: { code: 'ELOCKED' } }],
+          });
+          expect(fsSync.existsSync(sibling)).toBe(false);
+        }
+        expect(fsSync.existsSync(`${locks[1 - index]}.lock`)).toBe(false);
+        expect((await fs.stat(`${busy}.lock`)).ino).toBe(owner.ino);
+        expect(await readSessionPrs(active)).toHaveLength(1);
+        expect(await readSessionPrs(archived)).toHaveLength(1);
+        expect(files.map((file) => fsSync.readFileSync(file))).toEqual(before);
       });
-      expect(fsSync.existsSync(`${first}.lock`)).toBe(false);
-      expect(fsSync.existsSync(`${second}.lock`)).toBe(true);
-      expect(await readSessionPrs(first)).toHaveLength(1);
-      expect(await readSessionPrs(second)).toHaveLength(1);
-    });
-  });
+      if (mode === 'single') expect(await service.removeSession(id)).toBe(true);
+      else
+        expect(await service.removeSessions([id])).toEqual({
+          removed: [id],
+          notFound: [],
+          errors: [],
+        });
+      for (const file of [...files, ...locks.map((p) => `${p}.lock`)])
+        expect(fsSync.existsSync(file)).toBe(false);
+    },
+  );
 
   it('shares one snapshot-index scan per state, batches archiveMeta + organization clears, and cleans all sidecars asynchronously', async () => {
     const activeChatsDir = service.getChatsDirForArchiveState('active');

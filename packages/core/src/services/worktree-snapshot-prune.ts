@@ -232,6 +232,27 @@ export async function removeWorktreeSidecarsAndSnapshots(
     assertCleanupOwned?: () => void;
   },
 ): Promise<void> {
+  const prune = await removeWorktreeSidecars(
+    sidecarPaths,
+    sessionId,
+    warn,
+    snapshotIndex,
+    options,
+  );
+  await prune();
+}
+
+export async function removeWorktreeSidecars(
+  sidecarPaths: readonly string[],
+  sessionId: string,
+  warn: (message: string) => void,
+  snapshotIndex?: WorktreeSnapshotDirIndex,
+  options?: {
+    syncSidecarUnlink?: boolean;
+    assertCleanupOwned?: () => void;
+  },
+): Promise<() => Promise<void>> {
+  const directories = new Map<string, WorktreeSnapshotDirIndex | undefined>();
   for (const sidecar of sidecarPaths) {
     options?.assertCleanupOwned?.();
     let present = false;
@@ -278,18 +299,18 @@ export async function removeWorktreeSidecarsAndSnapshots(
         options?.assertCleanupOwned?.();
       }
     }
-    await removeWorktreeSnapshotsForSession(
-      path.dirname(sidecar),
-      sessionId,
-      present ? undefined : snapshotIndex,
-      {
+    directories.set(path.dirname(sidecar), present ? undefined : snapshotIndex);
+  }
+  return async () => {
+    for (const [dir, index] of directories) {
+      await removeWorktreeSnapshotsForSession(dir, sessionId, index, {
         ...(options?.syncSidecarUnlink ? { syncUnlink: true } : {}),
         ...(options?.assertCleanupOwned
           ? { assertCleanupOwned: options.assertCleanupOwned }
           : {}),
-      },
-    );
-  }
+      });
+    }
+  };
 }
 
 /**

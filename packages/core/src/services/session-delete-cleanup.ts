@@ -53,7 +53,7 @@ import {
 } from './session-title-sidecar.js';
 import {
   buildWorktreeSnapshotDirIndex,
-  removeWorktreeSidecarsAndSnapshots,
+  removeWorktreeSidecars,
   type WorktreeSnapshotDirIndex,
 } from './worktree-snapshot-prune.js';
 
@@ -165,19 +165,22 @@ export interface CleanupRemovedSessionFilesParams {
   batch?: SessionDeleteBatchContext;
 }
 
-export async function cleanupRemovedSessionFiles({
-  sessionId,
-  chatsDirs,
-  harnessDir,
-  projectDir,
-  runtimeBaseDir,
-  warn,
-  assertOwned,
-  batch,
-}: CleanupRemovedSessionFilesParams): Promise<void> {
-  const snapshotIndex = batch
-    ? (assertOwned?.(), await batch.getSnapshotIndex())
-    : undefined;
+export async function cleanupRemovedSessionFiles(
+  {
+    sessionId,
+    chatsDirs,
+    harnessDir,
+    projectDir,
+    runtimeBaseDir,
+    warn,
+    assertOwned,
+    batch,
+  }: CleanupRemovedSessionFilesParams,
+  deletion?: {
+    commitTranscripts: () => Promise<boolean>;
+    releaseArtifacts: () => Promise<void>;
+  },
+): Promise<void> {
   const states = ['active', 'archived'] as const;
   const unlinkFile = async (p: string) => {
     if (batch) {
@@ -210,34 +213,57 @@ export async function cleanupRemovedSessionFiles({
     batch
       ? fs.promises.rm(p, { recursive: true, force: true })
       : fs.rmSync(p, { recursive: true, force: true });
-  assertOwned?.();
-  await removeWorktreeSidecarsAndSnapshots(
-    states.map((s) => path.join(chatsDirs[s], `${sessionId}.worktree.json`)),
-    sessionId,
-    warn,
-    snapshotIndex,
-    {
-      ...(batch ? {} : { syncSidecarUnlink: true }),
-      ...(assertOwned ? { assertCleanupOwned: assertOwned } : {}),
-    },
-  );
+  if (batch && !deletion) assertOwned?.();
+  const snapshotIndex = batch ? await batch.getSnapshotIndex() : undefined;
   const prPath = (s: (typeof states)[number]) =>
     path.join(chatsDirs[s], `${sessionId}.pr.json`);
-  assertOwned?.();
   const [active, archived] = states.map(prPath);
   const [useActive, useArchived] = await Promise.all([
     canHostPr(active),
     canHostPr(archived),
   ]);
-  if (useActive && useArchived) {
-    await withSessionPrSidecarLocks(active, archived, () => unlinkBoth(prPath));
-  } else if (useActive || useArchived) {
-    const file = useActive ? active : archived;
-    await withSessionPrSidecarLock(file, async () => {
+  let committed = false;
+  let pruneSnapshots: (() => Promise<void>) | undefined;
+  const commit = async () => {
+    if (deletion && !(await deletion.commitTranscripts())) return;
+    committed = true;
+    assertOwned?.();
+    pruneSnapshots = await removeWorktreeSidecars(
+      states.map((s) => path.join(chatsDirs[s], `${sessionId}.worktree.json`)),
+      sessionId,
+      warn,
+      snapshotIndex,
+      {
+        ...(batch ? {} : { syncSidecarUnlink: true }),
+        ...(assertOwned ? { assertCleanupOwned: assertOwned } : {}),
+      },
+    );
+    if (useActive) {
       assertOwned?.();
-      await unlinkFile(file);
-    });
+      await unlinkFile(active);
+    }
+    if (useArchived) {
+      assertOwned?.();
+      await unlinkFile(archived);
+    }
+  };
+  try {
+    if (useActive && useArchived) {
+      await withSessionPrSidecarLocks(active, archived, commit);
+    } else if (useActive || useArchived) {
+      await withSessionPrSidecarLock(useActive ? active : archived, commit);
+    } else {
+      await commit();
+    }
+  } catch (error) {
+    // Journal recovery must distinguish lost ownership from a retryable lock failure.
+    if (!deletion && !committed) assertOwned?.();
+    throw error;
+  } finally {
+    if (committed) await deletion?.releaseArtifacts();
+    await pruneSnapshots?.();
   }
+  if (!committed) return;
   await unlinkBoth((s) => path.join(chatsDirs[s], `${sessionId}.goal.json`));
   // removeSessionTelemetrySidecar also clears its in-process cache, so it
   // stays on the synchronous helper while batch cleanup uses fs.promises.rm.
