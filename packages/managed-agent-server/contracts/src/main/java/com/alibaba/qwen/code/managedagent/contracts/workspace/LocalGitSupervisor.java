@@ -14,18 +14,23 @@ public interface LocalGitSupervisor {
     String hostId();
     String bootId();
     byte[] capabilities();
+
+    /** Requires a non-null checkout; failed dispatches close the internal domain before throwing. */
     byte[] read(Path checkout, byte[] request);
+
+    /** Requires a non-null checkout. Caller must close the returned Domain on success, failure or skip. */
     Domain reserve(Path checkout);
 
     interface Domain extends AutoCloseable {
         String id();
 
-        /** Preserves the calling thread's interrupt flag if dispatch is interrupted. */
+        /** First call consumes the domain even on validation failure, and preserves interrupt flag on exit. */
         byte[] dispatch(byte[] request);
 
         /** No I/O. True only after verified enrollment, tree exit and permanent sealing. */
         boolean sealed();
 
+        /** Best-effort cleanup of an unsealed empty domain; never seals it. */
         @Override
         void close();
     }

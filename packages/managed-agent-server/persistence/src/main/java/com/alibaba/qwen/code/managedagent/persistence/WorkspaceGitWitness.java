@@ -33,6 +33,7 @@ public final class WorkspaceGitWitness {
         return supervisor.capabilities();
     }
 
+    /** Pair with end() in an outer try/finally on this thread that immediately follows begin and covers the claim commit. */
     Attempt begin(String operationId, long generation, String host, String boot) {
         if (active.get() != null || !hostId().equals(host) || !bootId().equals(boot)
                 || operationId == null || generation <= 0 || generation > Integer.MAX_VALUE) {
