@@ -42,6 +42,7 @@ import type {
 import {
   MOD_END_TIMEOUT_MS,
   MOD_MAX_BYTES,
+  MOD_MAX_SOURCE_BYTES,
   type ModCommand,
   type ModCommandPresentation,
   type ModHostReads,
@@ -1064,7 +1065,8 @@ export class ModRuntime {
     const json = JSON.stringify(message);
     if (
       Buffer.byteLength(json) >
-      (request.type === 'load' ? 32 : 1) * MOD_MAX_BYTES + 8192
+      (request.type === 'load' ? 32 * MOD_MAX_SOURCE_BYTES : MOD_MAX_BYTES) +
+        8192
     )
       throw new Error('Mod request is too large.');
     assertModDepth(json, 'Mod request');

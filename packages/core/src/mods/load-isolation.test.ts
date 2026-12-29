@@ -53,7 +53,7 @@ describe('loading several Mods', () => {
       throws: { source: "throw new Error('at load');" },
       syntax: { source: 'export function register( {' },
       registers: {
-        source: "export function register(on) { on('tool.calls', () => {}); }",
+        source: "export function register(on) { on('tools.call', () => {}); }",
       },
       healthy: { source: command('healthy') },
     });
@@ -74,6 +74,19 @@ describe('loading several Mods', () => {
     expect(runtime.getCommands('needs')).toEqual([]);
     expect(logs.map(({ plugin }) => plugin)).toEqual(['healthy']);
   });
+
+  it('loads several Mods with large bundled entries', async () => {
+    const { runtime } = await load(
+      Object.fromEntries(
+        Array.from({ length: 9 }, (_, i) => [
+          `large${i}`,
+          { source: `${command(`large${i}`)}\n/*${' '.repeat(1_000_000)}*/` },
+        ]),
+      ),
+    );
+    expect(runtime.failed.size).toBe(0);
+    expect(await runtime.runCommand('large8', '', signal())).toBe('large8 ran');
+  }, 30_000);
 
   it('uses the remaining Mods to determine hook order', async () => {
     const source = `export function register(on) {
