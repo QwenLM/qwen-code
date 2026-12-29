@@ -19,6 +19,10 @@ import type {
   GoalStateCause,
   HistoryGap,
 } from '@qwen-code/qwen-code-core';
+import {
+  recordedSkillActivation,
+  toolSkillActivation,
+} from '@qwen-code/qwen-code-core/services/user-input-record-payloads.js';
 import { getToolResponseDisplayText } from '@qwen-code/qwen-code-core/utils/generateContentResponseUtilities.js';
 import { isGoalCheckpointBookkeepingRecord } from '@qwen-code/qwen-code-core/goals/goal-card.js';
 import { parseGoalStateRecordPayloadV2 } from '@qwen-code/qwen-code-core/goals/goal-reducer.js';
@@ -512,6 +516,7 @@ function convertToHistoryItems(
           items.push({
             type: 'user',
             text,
+            ...recordedSkillActivation(record.systemPayload),
             ...(promptId ? { promptId } : {}),
             ...(rewindId ? { rewindId } : {}),
           });
@@ -590,6 +595,7 @@ function convertToHistoryItems(
           // Add placeholder tool call to current group
           currentToolGroup.push({
             callId: fc.id,
+            ...toolSkillActivation(fc.name, fc.args),
             name: tool?.displayName || fc.name,
             description: tool ? formatToolDescription(tool, fc.args) : '',
             // Rendered inline only when `ui.showToolCallArgs` is on, so a

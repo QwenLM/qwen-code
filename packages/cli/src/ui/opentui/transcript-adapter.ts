@@ -14,6 +14,10 @@
  * [{ text?, thought?, functionCall?, functionResponse? }] } }.
  */
 
+import {
+  recordedSkillActivation,
+  toolSkillActivation,
+} from '@qwen-code/qwen-code-core/services/user-input-record-payloads.js';
 import { readFileSync } from 'node:fs';
 import { isInternalCodeModeToolResult } from '@qwen-code/qwen-code-core/transcriptRecords';
 import { restoreToolResultDisplayEnvelope } from '@qwen-code/qwen-code-core/utils/tool-result-display-envelope.js';
@@ -108,7 +112,15 @@ export function transcribeSession(
           ? '[User message with attachments]'
           : partsText);
       if (text) {
-        events.push({ type: 'user', text });
+        const activation = recordedSkillActivation(o.systemPayload);
+        events.push({
+          type: 'user',
+          text,
+          ...activation,
+          ...('skillActivation' in activation &&
+            'promptId' in o &&
+            typeof o.promptId === 'string' && { promptId: o.promptId }),
+        });
         prompts.push(text);
       }
       continue;
@@ -178,6 +190,7 @@ export function transcribeSession(
               type: 'tool-start',
               id,
               tool: name,
+              ...toolSkillActivation(name, p.functionCall.args),
               title: opts.toolTitle?.(name) ?? name,
             });
             const args = formatToolArgs(

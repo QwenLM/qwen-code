@@ -4083,7 +4083,24 @@ describe('useSlashCommandProcessor', () => {
       );
 
       await act(async () => {
-        await result.current.handleSlashCommand('/review-skill');
+        const outcome = await result.current.handleSlashCommand(
+          '/review-skill',
+          undefined,
+          undefined,
+          undefined,
+          'prompt-1',
+        );
+        expect(outcome).toMatchObject({
+          skillInvocation: {
+            displayText: '/review-skill',
+            skillActivation: { trigger: 'manual', source: 'project' },
+          },
+        });
+      });
+      expect(mockUpdateItem).toHaveBeenCalledWith(expect.any(Number), {
+        sentToModel: true,
+        promptId: 'prompt-1',
+        skillActivation: { trigger: 'manual', source: 'project' },
       });
 
       expect(recordSkillInvocation).toHaveBeenCalledWith(mockConfig, {
@@ -4444,6 +4461,10 @@ describe('useSlashCommandProcessor', () => {
 
       expect(actionResult).toEqual({
         type: 'submit_prompt',
+        skillInvocation: {
+          displayText: '/feat-dev /e2e-testing implement X',
+          skillActivation: { trigger: 'manual' },
+        },
         content: expect.arrayContaining([
           { text: 'SKILL_BODY:feat-dev:feature workflow' },
           { text: 'SKILL_BODY:e2e-testing:e2e workflow' },
@@ -4478,6 +4499,10 @@ describe('useSlashCommandProcessor', () => {
 
       expect(actionResult).toEqual({
         type: 'submit_prompt',
+        skillInvocation: {
+          displayText: '/remember-skill /e2e-testing implement X',
+          skillActivation: { trigger: 'manual' },
+        },
         content: expect.arrayContaining([
           { text: 'SKILL_BODY:remember-skill' },
           { text: 'SKILL_BODY:e2e-testing:e2e workflow' },
@@ -4742,6 +4767,10 @@ describe('useSlashCommandProcessor', () => {
 
       expect(actionResult).toEqual({
         type: 'submit_prompt',
+        skillInvocation: {
+          displayText: '/feat-dev /review do it',
+          skillActivation: { trigger: 'manual' },
+        },
         content: expect.anything(),
         modelOverride: 'gemini-2.5-pro',
       });
