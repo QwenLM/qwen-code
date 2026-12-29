@@ -203,7 +203,13 @@ it('requires exact successful cases unless resuming the verified historical chec
     expect(forged.stdout).toContain('Verified both Broker tenant cases');
     expect(forged.stdout).not.toContain('Historical Java SDK release');
     for (const { attrs, pass, write, fqcn, name } of cases) {
+      const canonical = join(reports, `TEST-${fqcn}.xml`);
       const copy = join(reports, `TEST-${fqcn}-copy.xml`);
+      rmSync(canonical);
+      writeFileSync(copy, `<testsuite>${pass}</testsuite>`);
+      expect(run().status).toBe(1);
+      rmSync(copy);
+      write(pass);
       writeFileSync(copy, `<testsuite>${pass}</testsuite>`);
       expect(run().status).toBe(1);
       rmSync(copy);
