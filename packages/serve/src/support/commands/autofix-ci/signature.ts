@@ -834,10 +834,10 @@ function stripCommentsAndMaskStrings(
 }
 
 const JS_SKIP_SHORTHAND_LINE_RE =
-  /=\s*\{\s*(?:[^{},]*,\s*)*(?:skip|todo|skipIf|runIf|fixme)\s*(?=\s*[,}])/;
+  /=\s*\{\s*(?:(?:\.\.\.[A-Za-z_$][\w$]*)\s*,\s*)*(?:skip|todo|skipIf|runIf|fixme)\s*(?=\s*[,}])/;
 
 const JS_SKIP_ALIAS_RE =
-  /(?:^|[;\s{(=!:,&?>)[\]}])(?:(?:const|let|var)\s*\{\s*(?:[^{}]*,\s*)?(?:skip|todo|fixme)\b[^{}]*\}\s*(?::\s*[A-Za-z_$][\w$]*)?\s*=\s*\(?\s*(?:it|test|describe|suite|t|ctx|context|this)\b|(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?(?:it|test|describe|suite|t|ctx|context|this)(?:\s+(?:as|satisfies)\s+(?:\([^()\n]*\)|[^;()\n])+)?\s*\)*\s*!*\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf|fixme)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\]))(?!\s*\(\s*[+-]?(?:\d|\.\d))/;
+  /(?:^|[;\s{(=!:,&?>)[\]}])(?:(?:const|let|var)\s*\{\s*(?:[^{}]*,\s*)?(?:skip|todo|fixme)\b[^{}]*\}\s*(?::\s*[A-Za-z_$][\w$]*)?\s*=\s*\(?\s*(?:it|test|describe|suite|t|ctx|context)\b|(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?(?:it|test|describe|suite|t|ctx|context)(?:\s+(?:as|satisfies)\s+(?:\([^()\n]*\)|[^;()\n])+)?\s*\)*\s*!*\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf|fixme)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\]))(?!\s*\(\s*[+-]?(?:\d|\.\d))/;
 
 const JS_SKIP_ASSIGN_RE =
   /(?:^|[;\s{])(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf|fixme)['"`]?\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!\{[^;{}]*\})(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|void\s+0\b|NaN\b|!\s*1|[+-]?(?:0(?:[xX]0[0_]*|[bB]0[0_]*|[oO]0[0_]*|[0_]*[0_])?(?:\.0[0_]*)?(?:[eE][+-]?0[0_]*)?n?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^&|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
@@ -3063,7 +3063,7 @@ const ADDED_SKIP_PATTERNS: ReadonlyArray<{
   },
   {
     label: 'js_ts_test_skip',
-    re: /(?:^|[;\s{(=!:,&?>)[\]}])(?:t|ctx|context|this)\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf|fixme)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\])(?:\s*\?\.\s*)?\s*(?:\((?!\s*[+-]?(?:\d|\.\d))|`|<)/,
+    re: /(?:^|[;\s{(=!:,&?>)[\]}])(?:t|ctx|context)\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf|fixme)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf|fixme)['"`]\s*\])(?:\s*\?\.\s*)?\s*(?:\((?!\s*[+-]?(?:\d|\.\d))|`|<)/,
     matchesFile: isJsTsTestFile,
   },
   {
