@@ -96,12 +96,22 @@ async function busy(
     now: Date.parse('2026-01-01T00:01:00Z'),
   });
   const advance = (ms) => {
-    t.mock.timers.tick(ms);
+    t.mock.timers.tick(Math.floor(ms));
     monotonicNow += ms;
   };
   const read = () => manager.slotUsage().busyRunners[0]?.job;
   return { calls, read, manager, onJobsReady, advance };
 }
+
+test('job validMs stays an integer after fractional monotonic elapsed time', async (t) => {
+  const { read, advance } = await busy(t);
+  read();
+  await flush();
+  advance(12000.5);
+  const projected = read();
+  assert.ok(Number.isSafeInteger(projected.validMs));
+  assert.equal(projected.validMs, 17999);
+});
 
 test('no metadata calls by default', async (t) => {
   const { read, calls } = await busy(t, { enabled: false });

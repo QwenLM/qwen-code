@@ -78,7 +78,7 @@ export function FleetActivity({
     ...runners.map(({ validMs, job }) =>
       Math.min(
         validMs - age,
-        validJob(job) ? Math.min(1000, job.validMs - age) : Infinity,
+        job && validJob(job) ? Math.min(1000, job.validMs - age) : Infinity,
       ),
     ),
     left !== undefined && budget?.reset === true

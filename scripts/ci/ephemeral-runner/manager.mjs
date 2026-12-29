@@ -553,7 +553,7 @@ export function createManager(config, dependencies = {}) {
         const { started, ...job } = match;
         runner.job = {
           ...job,
-          validMs: jobsExpireAt - now,
+          validMs: Math.floor(jobsExpireAt - now),
           ...(started >= 0 &&
             started <= wallNow && { elapsedMs: wallNow - started }),
         };
