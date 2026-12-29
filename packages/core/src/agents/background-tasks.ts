@@ -2040,7 +2040,10 @@ export class BackgroundTaskRegistry {
       }
 
       if (cancelOptions.notify === false) {
-        entry.notified = true;
+        // A paused entry is owed no notification, and the stamp would make
+        // the retention cap count it as finished while it can still be
+        // resumed.
+        if (entry.status !== 'paused') entry.notified = true;
         continue;
       }
 
