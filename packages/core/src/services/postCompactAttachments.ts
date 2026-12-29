@@ -20,7 +20,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { resolve as resolvePath, sep as pathSep } from 'node:path';
 import { CHARS_PER_TOKEN } from './tokenEstimation.js';
-import { getFunctionResponseParts } from './compactionInputSlimming.js';
+import { getFunctionResponseParts } from '../utils/transcript-records.js';
 import { escapeXml } from '../utils/xml.js';
 import { ToolNames } from '../tools/tool-names.js';
 import {

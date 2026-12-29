@@ -27,6 +27,8 @@ export interface Actions {
   /** Starts the shell command and ends the tool call while it still runs. */
   runInBackground: { command: string };
   generateVideo: { prompt: string };
+  /** Answers a request for a title, in a child that has a tool for that. */
+  giveTitle: { title: string };
 }
 
 export interface ToolCall {
