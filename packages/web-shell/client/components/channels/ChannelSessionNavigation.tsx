@@ -10,10 +10,24 @@ import {
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { ArrowLeftIcon, MessageSquareIcon } from 'lucide-react';
+import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import type { DaemonChannelEvent } from '@qwen-code/sdk/daemon';
 import { useDaemonAvailability } from '../../daemon/availability-context';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
+
+export function ambiguousJournalNames(channels: object) {
+  const names = new Set<string>();
+  // Match the journal writer, including channels the picker cannot manage.
+  for (const name of Object.keys(channels)) {
+    const label = sanitizeLogText(name, 255);
+    if (label !== name) {
+      names.add(name);
+      names.add(label);
+    }
+  }
+  return names;
+}
 
 interface ChannelSessionLink {
   channel: string;

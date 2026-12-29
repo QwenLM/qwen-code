@@ -77,7 +77,10 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   },
   useChannels: (options: unknown) => {
     useChannelsMock(options);
-    return { channels: channelsState.current };
+    return {
+      channels: channelsState.current,
+      snapshot: { instances: channelsState.current },
+    };
   },
   useWorkspace: () => workspaceState.current,
 }));
@@ -622,6 +625,28 @@ describe('ChannelEventsPage', () => {
       'Workspace unavailable or untrusted',
     );
     expect(container.textContent).not.toContain('No events yet');
+  });
+
+  it('does not route a sanitized journal label to a different channel', async () => {
+    channelsState.current = { 'team\u200Bbot': {}, 'team bot': {} };
+    eventsState.current.data = {
+      truncated: false,
+      events: [
+        {
+          at: '2026-11-02T02:00:00.000Z',
+          channel: 'team bot',
+          type: 'task',
+          outcome: 'delivered',
+          sessionId: 'session-bound',
+          sessionWorkspaceCwd: '/work/other',
+        },
+      ],
+    };
+    await renderPage();
+    expect(container.textContent).toContain('team bot');
+    expect(
+      container.querySelector('button[aria-label="Open session"]'),
+    ).toBeNull();
   });
 
   it('does not guess the owner for old records', async () => {

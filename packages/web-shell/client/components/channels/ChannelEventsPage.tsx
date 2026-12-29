@@ -54,7 +54,10 @@ import {
 } from '../ui/select';
 import { Spinner } from '../ui/spinner';
 import { githubEventNumber, githubEventWebUrl } from './channel-platform';
-import { ChannelSessionButton } from './ChannelSessionNavigation';
+import {
+  ambiguousJournalNames,
+  ChannelSessionButton,
+} from './ChannelSessionNavigation';
 import styles from './ChannelEventsPage.module.css';
 
 interface ChannelEventsPageProps {
@@ -347,7 +350,11 @@ export function ChannelEventsPage({
     ...(type === 'all' ? {} : { types: [type] }),
     limit: CHANNEL_EVENTS_LIMIT,
   });
-  const { channels } = useChannels({
+  const {
+    channels,
+    snapshot,
+    error: channelsError,
+  } = useChannels({
     autoLoad: supportsChannelEvents && Boolean(workspaceCwd),
     enabled: supportsChannelEvents && Boolean(workspaceCwd),
     workspaceCwd,
@@ -368,6 +375,10 @@ export function ChannelEventsPage({
   const truncatedEmptyWindow = events.length === 0 && data?.truncated === true;
   const noMatches =
     data !== undefined && events.length > 0 && visibleEvents.length === 0;
+  const ambiguousNames = useMemo(
+    () => ambiguousJournalNames(channels),
+    [channels],
+  );
   const channelOptions = useMemo(() => {
     const names = new Set(Object.keys(channels));
     for (const event of events) names.add(event.channel);
@@ -800,7 +811,11 @@ export function ChannelEventsPage({
                               ) : null}
                             </>
                           ) : null}
-                          {event.sessionId && !error ? (
+                          {event.sessionId &&
+                          !error &&
+                          snapshot &&
+                          !channelsError &&
+                          !ambiguousNames.has(event.channel) ? (
                             <ChannelSessionButton
                               event={event}
                               loading={loading}

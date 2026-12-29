@@ -26,7 +26,6 @@ import {
   RotateCwIcon,
   Trash2Icon,
 } from 'lucide-react';
-import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import type {
   DaemonChannelEvent,
   DaemonChannelInstanceSnapshot,
@@ -58,7 +57,10 @@ import {
 } from '../ui/alert-dialog';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
-import { ChannelSessionButton } from './ChannelSessionNavigation';
+import {
+  ambiguousJournalNames,
+  ChannelSessionButton,
+} from './ChannelSessionNavigation';
 import {
   Dialog,
   DialogContent,
@@ -618,18 +620,10 @@ export function ChannelsManagerPage({
     limit: 500,
     activityLimit: 200,
   });
-  const ambiguousNames = useMemo(() => {
-    const names = new Set<string>();
-    // Match the journal writer, including channels the picker cannot manage.
-    for (const name of Object.keys(channels)) {
-      const label = sanitizeLogText(name, 255);
-      if (label !== name) {
-        names.add(name);
-        names.add(label);
-      }
-    }
-    return names;
-  }, [channels]);
+  const ambiguousNames = useMemo(
+    () => ambiguousJournalNames(channels),
+    [channels],
+  );
   const activityJournal = useMemo(() => {
     if (restoredActivity === null) return undefined;
     return journal && restoredActivity
