@@ -996,4 +996,59 @@ describe('Unified Local vs Remote Worker Workspace UX', () => {
       unsub();
     }
   });
+
+  it.each([true, false])(
+    'forwards navigation canCreateWorkspace=%s into the sidebar snapshot',
+    async (flag) => {
+      const ws = makePersonalWorkspace();
+      const base = makeProvider([ws]);
+      const provider: ManagedAgentProvider = {
+        ...base,
+        workspaceBinding: {
+          ...base.workspaceBinding,
+          list: vi.fn(async () => ({
+            data: [ws],
+            supported: true,
+            canCreateWorkspace: flag,
+          })),
+        },
+      };
+      const request: WorkerGatewayRequester = async (path) =>
+        jsonResponse(
+          path.includes('/nodes') ? { nodes: [] } : { workspaces: [ws] },
+        );
+      const onSnapshot = vi.fn();
+      const nav = document.createElement('aside');
+      document.body.append(nav);
+      try {
+        await act(async () => {
+          root.render(
+            <WebShellPortalRootContext.Provider value={portal}>
+              <I18nProvider language="en">
+                <PersonalWorkerCatalogProvider enabled request={request}>
+                  <ManagedGatewayContext.Provider value={false}>
+                    <ManagedSessionsPage
+                      managedAgentProvider={provider}
+                      navigationTarget={nav}
+                      navigationActive
+                      interactive
+                      onSidebarSnapshotChange={onSnapshot}
+                    />
+                  </ManagedGatewayContext.Provider>
+                </PersonalWorkerCatalogProvider>
+              </I18nProvider>
+            </WebShellPortalRootContext.Provider>,
+          );
+          await flushMicrotasks();
+          await flushMicrotasks();
+        });
+        const last = onSnapshot.mock.lastCall?.[0] as
+          | ManagedSidebarSnapshot
+          | undefined;
+        expect(last?.canCreateWorkspace).toBe(flag);
+      } finally {
+        nav.remove();
+      }
+    },
+  );
 });

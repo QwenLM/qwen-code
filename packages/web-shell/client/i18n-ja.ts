@@ -813,7 +813,6 @@ ${v.url}`
   'gitWorktrees.unavailable': 'このワークスペースではGitを利用できません',
   'gitWorktrees.empty': 'ワークツリーなし',
   'gitWorktrees.noMatches': '一致するワークツリーがありません',
-  'gitWorktrees.filter': 'パスまたはブランチでフィルター',
   'gitWorktrees.newSession': '新しいワークツリーセッション…',
   'gitWorktrees.main': 'メイン',
   'gitWorktrees.current': 'このワークスペース',
