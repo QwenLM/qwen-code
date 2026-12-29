@@ -623,16 +623,15 @@ function stripPreviewSpans(
   // Parse the original text and remove all overlapping ranges together.
   const ranges = knownPreviewFragmentRanges(text, knownPreviews, removed);
   if (!possible) return removeRanges(text, ranges);
+  let knownSamples: Set<string> | undefined;
   for (const tail of tableValuesTails(text)) {
     const gap = /^\r?\n[ \t]*\r?\n/.exec(text.slice(tail.end));
     if (gap && /\n[ \t]*\r?\n$/.test(text.slice(0, tail.start))) {
       const samples = tablePreviewSamples(text.slice(tail.start, tail.end));
-      if (
-        !samples.some((sample) =>
-          knownPreviews.some((preview) => preview.includes(sample)),
-        )
-      )
-        continue;
+      const known = (knownSamples ??= new Set(
+        knownPreviews.flatMap(tablePreviewSamples),
+      ));
+      if (!samples.some((sample) => known.has(sample))) continue;
       ranges.push({ start: tail.start, end: tail.end + gap[0].length });
     } else {
       ranges.push(tail);

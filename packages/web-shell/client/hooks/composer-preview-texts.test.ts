@@ -37,11 +37,12 @@ it('remembers restored table previews with bounded deduplication', () => {
 
 it('restores only the matching values line when an example shares the draft', () => {
   const example = '"values":["Bob",27]}]}';
+  const nested = '"values":[{"values":["Alice"],"name":"Bob"}]}]}';
   const sample = '"values":["Alice"]}]}';
-  const text = [example, sample].join('\n\n');
+  const text = [example, nested, sample].join('\n\n');
   const known = new Set(['{"rows":[{"values":["Alice"]},{"values":[5]}]}']);
   const indices = previewValueIndices(text, known);
-  expect(indices).toEqual([1]);
+  expect(indices).toEqual([2]);
   const restored = new Set<string>();
   rememberPreviewTexts(restored, [], {
     text,
@@ -51,6 +52,7 @@ it('restores only the matching values line when an example shares the draft', ()
   });
   expect([...restored]).toEqual(['"values":["Alice"]']);
   expect(previewValueIndices(example, restored)).toBeUndefined();
+  expect(previewValueIndices(nested, restored)).toBeUndefined();
   expect(previewValueIndices([...known][0]!, restored)).toEqual([0]);
 });
 

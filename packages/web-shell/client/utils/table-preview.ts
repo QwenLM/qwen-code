@@ -62,28 +62,28 @@ function valuesSampleEnd(
 // A prefix cut can leave just a quoted cell above the closing delimiters.
 // Ignore spacing around JSON tokens, preserving it inside cell strings.
 export function tablePreviewSamples(text: string): string[] {
-  const found: Array<{ index: number; sample: string }> = [];
-  for (const match of text.matchAll(/"values"\s*:\s*\[/g)) {
-    const index = match.index!;
-    const end = valuesSampleEnd(text, index, index + match[0].length);
-    if (end > 0) {
-      found.push({
-        index,
-        sample: compactPreviewSample(text.slice(index, end)),
-      });
+  const samples: string[] = [];
+  const pattern =
+    /"values"\s*:\s*\[|^"(?:[^"\\\r\n]|\\.)*"(?=\s*]\s*}\s*]\s*,)/gm;
+  let match;
+  while ((match = pattern.exec(text))) {
+    if (match[0].endsWith('[')) {
+      const end = valuesSampleEnd(text, match.index, pattern.lastIndex);
+      if (end < 0) continue;
+      // A stray opener can borrow the closing bracket of a later row.
+      try {
+        JSON.parse(text.slice(pattern.lastIndex - 1, end));
+      } catch {
+        continue;
+      }
+      // Nested fields and quoted cells belong to the same draft sample.
+      pattern.lastIndex = end;
     }
+    samples.push(
+      compactPreviewSample(text.slice(match.index, pattern.lastIndex)),
+    );
   }
-  for (const match of text.matchAll(
-    /^"(?:[^"\\\r\n]|\\.)*"(?=\s*]\s*}\s*]\s*,)/gm,
-  )) {
-    found.push({
-      index: match.index!,
-      sample: compactPreviewSample(match[0]),
-    });
-  }
-  return found
-    .sort((left, right) => left.index - right.index)
-    .map(({ sample }) => sample);
+  return samples;
 }
 
 // A bare values field with the closing row, rows array and preview delimiters

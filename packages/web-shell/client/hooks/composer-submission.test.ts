@@ -634,6 +634,20 @@ it('keeps an isolated example between paragraphs unless it matches a sample', ()
   ).toBe('before\n\nafter');
 });
 
+it('matches only complete values arrays in examples', () => {
+  const row = '"values":[{"values":["sample"],"label":"example"}]';
+  const example = `before\n\n${row}}]}\n\nafter`;
+  const preview = `{"rows":[{${row}}]}`;
+  const plain = 'before\n\n"values":["sample"]}]}\n\nafter';
+  expect(
+    withoutRestoredSnapshots(example, [], [previewTag().serialized!]),
+  ).toBe(example);
+  expect(withoutRestoredSnapshots(plain, [], [preview])).toBe(plain);
+  expect(withoutRestoredSnapshots(example, [], [preview])).toBe(
+    'before\n\nafter',
+  );
+});
+
 it('skips structural parsing for unrelated rows after restoring a preview', () => {
   const preview = previewTag().serialized!;
   const text = '{"rows":[1,2,3]}'.repeat(3);
