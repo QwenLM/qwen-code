@@ -192,6 +192,52 @@ describe('session list explicit PR dependencies', () => {
     },
   );
 
+  it('lets a stronger persisted source upgrade a stale review live entry and retain dependencies', async () => {
+    const live = summary(0);
+    await persist(live);
+    await writePrSidecar(
+      live,
+      JSON.stringify({
+        prs: [
+          {
+            number: 42,
+            url,
+            createdAt: live.createdAt,
+            source: 'create',
+            dependsOnPrs: [upstream],
+          },
+        ],
+      }),
+    );
+    const { bridge } = bridgeFor([
+      {
+        ...live,
+        prs: [
+          {
+            number: 42,
+            url,
+            source: 'review',
+          },
+        ],
+      },
+    ]);
+
+    const result = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      {},
+      { runtimeBaseDir },
+    );
+
+    expect(result.sessions[0]?.prs).toEqual([
+      expect.objectContaining({
+        source: 'create',
+        url,
+        dependsOnPrs: [upstream],
+      }),
+    ]);
+  });
+
   it('clears persisted dependencies over a stale live entry', async () => {
     const live = summary(0);
     await persist(live);

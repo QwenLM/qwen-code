@@ -75,6 +75,7 @@ import {
   SESSION_PR_LIST_LIMIT,
   canonicalSessionPrUrl,
   readSessionPrsDetailed,
+  sessionPrSourceAuthority,
   toSessionPrInfo,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { readWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
@@ -1453,7 +1454,12 @@ function mergeSummaryPrs(
     if (samePr) {
       const liveBase = { ...liveEntry };
       delete liveBase.dependsOnPrs;
-      const effectiveSource = liveEntry.source ?? p.source;
+      const effectiveSource =
+        p.source !== undefined &&
+        sessionPrSourceAuthority(p.source) >
+          sessionPrSourceAuthority(liveEntry.source)
+          ? p.source
+          : liveEntry.source;
       const includeDependencies =
         p.dependsOnPrs !== undefined &&
         (effectiveSource === 'create' || effectiveSource === 'worktree') &&
@@ -1465,7 +1471,7 @@ function mergeSummaryPrs(
           ? {
               dependsOnPrs: p.dependsOnPrs,
               url: p.url,
-              ...(liveEntry.source ? {} : { source: effectiveSource }),
+              source: effectiveSource,
             }
           : {}),
         ...(p.state ? { state: p.state } : {}),
