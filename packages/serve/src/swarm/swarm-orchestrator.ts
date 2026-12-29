@@ -65,7 +65,16 @@ interface ActiveSwarmSession {
   readonly pendingWakeMembers: Set<string>;
   stallTimer: ReturnType<typeof setTimeout> | null;
   lastStallWakeHead: number;
+  goalBatchEpoch: number;
+  inFlightGoalSubmissions: number;
+  goalBatchAccepted: boolean;
+  goalBatchPriorState: SwarmMemberRecord['state'] | undefined;
   disposed: boolean;
+}
+
+function bumpCoordinatorStateEpoch(active: ActiveSwarmSession): void {
+  active.goalBatchEpoch += 1;
+  active.inFlightGoalSubmissions = 0;
 }
 
 export interface SwarmOrchestratorOptions {
@@ -450,6 +459,33 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       return;
     }
 
+    if (kind === 'pending_prompt_started') {
+      let updated = false;
+      await active.store.updateRoster((members) => {
+        const m = members.find((x) => x.name === memberName);
+        if (m && m.state !== 'killed' && m.state !== 'stopped') {
+          m.state = 'working';
+          m.updatedAt = Date.now();
+          if (memberName === SWARM_COORDINATOR_NAME) {
+            bumpCoordinatorStateEpoch(active);
+          }
+          updated = true;
+        }
+      });
+      if (!updated || active.disposed) return;
+      if (active.stallTimer) {
+        clearTimeout(active.stallTimer);
+        active.stallTimer = null;
+      }
+      const posts = await active.store.readBoard();
+      this.emitUpdated(
+        active,
+        posts.length > 0 ? posts[posts.length - 1]!.seq : 0,
+        'member_working',
+      );
+      return;
+    }
+
     if (
       kind === 'turn_complete' ||
       kind === 'turn_error' ||
@@ -463,6 +499,9 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
           m.state = nextState;
           m.awaitingApproval = false;
           m.updatedAt = Date.now();
+          if (memberName === SWARM_COORDINATOR_NAME) {
+            bumpCoordinatorStateEpoch(active);
+          }
         }
       });
       const posts = await active.store.readBoard();
@@ -560,6 +599,9 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
         m.state = 'working';
         m.lastDeliveredSeq = latestSeq;
         m.updatedAt = Date.now();
+        if (memberName === SWARM_COORDINATOR_NAME) {
+          bumpCoordinatorStateEpoch(active);
+        }
       }
     });
     const head = posts.length > 0 ? posts[posts.length - 1]!.seq : 0;
@@ -583,6 +625,9 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
         m.state = member.state;
         m.lastDeliveredSeq = member.lastDeliveredSeq;
         m.updatedAt = Date.now();
+        if (memberName === SWARM_COORDINATOR_NAME) {
+          bumpCoordinatorStateEpoch(active);
+        }
       });
       throw error;
     }
@@ -636,6 +681,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       if (c) {
         c.state = 'working';
         c.updatedAt = Date.now();
+        bumpCoordinatorStateEpoch(active);
       }
     });
     if (active.disposed) return;
@@ -655,6 +701,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
         if (c?.state !== 'working') return;
         c.state = priorState;
         c.updatedAt = Date.now();
+        bumpCoordinatorStateEpoch(active);
       });
       throw error;
     }
@@ -671,16 +718,31 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
         throw new Error('Another Swarm is active in this session.');
       }
       if (params.goal?.trim()) {
-        const priorState = (await existing.store.readRoster()).find(
-          (x) => x.name === SWARM_COORDINATOR_NAME,
-        )?.state;
+        let batchEpoch = 0;
+        let transitionedToWorking = false;
         await existing.store.updateRoster((members) => {
+          if (existing.disposed) throw new Error('Swarm is stopping.');
           const c = members.find((x) => x.name === SWARM_COORDINATOR_NAME);
-          if (c) {
-            c.state = 'working';
-            c.updatedAt = Date.now();
+          if (!c) return;
+          if (existing.inFlightGoalSubmissions === 0) {
+            existing.goalBatchPriorState = c.state;
+            existing.goalBatchAccepted = false;
+            existing.goalBatchEpoch += 1;
           }
+          batchEpoch = existing.goalBatchEpoch;
+          existing.inFlightGoalSubmissions += 1;
+          if (c.state !== 'working') transitionedToWorking = true;
+          c.state = 'working';
+          c.updatedAt = Date.now();
         });
+        if (transitionedToWorking && !existing.disposed) {
+          const posts = await existing.store.readBoard();
+          this.emitUpdated(
+            existing,
+            posts.length > 0 ? posts[posts.length - 1]!.seq : 0,
+            'member_working',
+          );
+        }
         try {
           await this.sendSessionPrompt(
             coordinatorSessionId,
@@ -688,15 +750,50 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
             buildCoordinatorActivationPrompt(params.goal),
             existing.swarmId,
           );
+          if (existing.goalBatchEpoch === batchEpoch) {
+            existing.goalBatchAccepted = true;
+            existing.inFlightGoalSubmissions = Math.max(
+              0,
+              existing.inFlightGoalSubmissions - 1,
+            );
+          }
         } catch (error) {
-          // A rejected goal must not pin the coordinator 'working': that
-          // masks the stall watchdog and parks its board wakes.
+          // Only roll back when this rejection ends an unaccepted batch and no
+          // newer turn or accepted goal has taken ownership of coordinator state.
+          let restoredState: SwarmMemberRecord['state'] | undefined;
           await existing.store.updateRoster((members) => {
+            if (existing.goalBatchEpoch === batchEpoch) {
+              existing.inFlightGoalSubmissions = Math.max(
+                0,
+                existing.inFlightGoalSubmissions - 1,
+              );
+            }
             const c = members.find((x) => x.name === SWARM_COORDINATOR_NAME);
-            if (!c || c.state !== 'working' || priorState === undefined) return;
-            c.state = priorState;
-            c.updatedAt = Date.now();
+            if (
+              existing.disposed ||
+              !c ||
+              c.state !== 'working' ||
+              existing.goalBatchEpoch !== batchEpoch ||
+              existing.inFlightGoalSubmissions > 0 ||
+              existing.goalBatchAccepted ||
+              existing.goalBatchPriorState === undefined
+            ) {
+              return;
+            }
+            if (existing.goalBatchPriorState !== 'working') {
+              c.state = existing.goalBatchPriorState;
+              c.updatedAt = Date.now();
+              restoredState = c.state;
+            }
           });
+          if (restoredState && !existing.disposed) {
+            const posts = await existing.store.readBoard();
+            this.emitUpdated(
+              existing,
+              posts.length > 0 ? posts[posts.length - 1]!.seq : 0,
+              `member_${restoredState}`,
+            );
+          }
           throw error;
         }
       }
@@ -787,6 +884,10 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       pendingWakeMembers: new Set(),
       stallTimer: null,
       lastStallWakeHead: -1,
+      goalBatchEpoch: 0,
+      inFlightGoalSubmissions: 0,
+      goalBatchAccepted: false,
+      goalBatchPriorState: undefined,
       disposed: false,
     };
 

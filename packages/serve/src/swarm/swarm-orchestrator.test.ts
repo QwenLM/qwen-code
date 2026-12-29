@@ -993,6 +993,8 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
   it('pins the coordinator only while an activation goal is in flight', async () => {
     const fake = createFakeRuntime(tmpDir, workspaceCwd);
     const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 0 });
+    const events: string[] = [];
+    const unsubscribe = swarm.subscribe((ev) => events.push(ev.reason));
     await swarm.activateSwarm('coord', { swarmId: 'demo' });
     const coordinator = async () =>
       (await swarm.getActiveSwarmForSession('coord')!.store.readRoster()).find(
@@ -1000,9 +1002,21 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
       )!;
     expect(await coordinator()).toMatchObject({ state: 'waiting' });
 
+    // A rejected goal from 'waiting' must roll back to 'waiting'.
+    vi.mocked(fake.runtime.bridge.sendPrompt).mockRejectedValueOnce(
+      new Error('queue full'),
+    );
+    await expect(
+      swarm.activateSwarm('coord', { goal: 'rejected from waiting' }),
+    ).rejects.toThrow('queue full');
+    expect(await coordinator()).toMatchObject({ state: 'waiting' });
+
     await swarm.activateSwarm('coord', { goal: 'second goal' });
     expect(await coordinator()).toMatchObject({ state: 'working' });
+    expect(events).toContain('member_working');
+    expect(events).toContain('member_waiting');
 
+    // A rejected goal while already 'working' must preserve 'working'.
     vi.mocked(fake.runtime.bridge.sendPrompt).mockRejectedValueOnce(
       new Error('queue full'),
     );
@@ -1010,6 +1024,131 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
       swarm.activateSwarm('coord', { goal: 'rejected goal' }),
     ).rejects.toThrow('queue full');
     expect(await coordinator()).toMatchObject({ state: 'working' });
+    unsubscribe();
+    await swarm.stopSwarm('coord');
+  });
+
+  it('keeps coordinator working when a queued goal starts via pending_prompt_started', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 40 });
+    const events: string[] = [];
+    const unsubscribe = swarm.subscribe((ev) => events.push(ev.reason));
+    await swarm.activateSwarm('coord', { swarmId: 'demo', goal: 'first goal' });
+    await swarm.updatePlan('demo', 'coordinator', {
+      upsertWorkItems: [
+        { id: 'w1', title: 'Ship', owners: ['coordinator'], status: 'running' },
+      ],
+    });
+    await swarm.postMessage('demo', 'coordinator', { text: 'kickoff' });
+    await swarm.activateSwarm('coord', { goal: 'queued goal' });
+
+    const coordPrompts = () =>
+      vi
+        .mocked(fake.runtime.bridge.sendPrompt)
+        .mock.calls.filter(([sessionId]) => sessionId === 'coord').length;
+    const coordinator = async () =>
+      (await swarm.getActiveSwarmForSession('coord')!.store.readRoster()).find(
+        (m) => m.name === 'coordinator',
+      )!;
+    expect(coordPrompts()).toBe(2);
+
+    fake.ensureStream('coord').push({
+      type: 'turn_complete',
+    } as unknown as BridgeEvent);
+    await vi.waitFor(() => expect(events).toContain('member_waiting'), {
+      interval: 5,
+    });
+
+    fake.ensureStream('coord').push({
+      type: 'pending_prompt_started',
+    } as unknown as BridgeEvent);
+    await vi.waitFor(
+      async () => expect((await coordinator()).state).toBe('working'),
+      { interval: 5 },
+    );
+
+    await new Promise((r) => setTimeout(r, 100));
+    expect(events).toContain('member_working');
+    expect(coordPrompts()).toBe(2);
+    expect(swarm.getActiveSwarmForSession('coord')!.lastStallWakeHead).toBe(-1);
+    unsubscribe();
+    await swarm.stopSwarm('coord');
+  });
+
+  it('prevents a stale concurrent goal rejection from clobbering an accepted goal', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime, { stallWatchdogMs: 0 });
+    await swarm.activateSwarm('coord', { swarmId: 'demo' });
+    const coordinator = async () =>
+      (await swarm.getActiveSwarmForSession('coord')!.store.readRoster()).find(
+        (m) => m.name === 'coordinator',
+      )!;
+
+    let rejectFirst!: (err: Error) => void;
+    let resolveFirstStarted!: () => void;
+    const firstStarted = new Promise<void>((r) => {
+      resolveFirstStarted = r;
+    });
+    vi.mocked(fake.runtime.bridge.sendPrompt).mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectFirst = reject;
+          resolveFirstStarted();
+        }),
+    );
+
+    const firstPromise = swarm.activateSwarm('coord', { goal: 'stale reject' });
+    await firstStarted;
+    await swarm.activateSwarm('coord', { goal: 'accepted goal' });
+    expect(await coordinator()).toMatchObject({ state: 'working' });
+
+    rejectFirst(new Error('queue full'));
+    await expect(firstPromise).rejects.toThrow('queue full');
+    expect(await coordinator()).toMatchObject({ state: 'working' });
+
+    // If two concurrent goals BOTH reject from waiting, roll back cleanly.
+    fake.ensureStream('coord').push({
+      type: 'turn_complete',
+    } as unknown as BridgeEvent);
+    await vi.waitFor(async () =>
+      expect((await coordinator()).state).toBe('waiting'),
+    );
+    let rejectA!: (err: Error) => void;
+    let rejectB!: (err: Error) => void;
+    let startedA!: () => void;
+    let startedB!: () => void;
+    const waitA = new Promise<void>((r) => {
+      startedA = r;
+    });
+    const waitB = new Promise<void>((r) => {
+      startedB = r;
+    });
+    vi.mocked(fake.runtime.bridge.sendPrompt)
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectA = reject;
+            startedA();
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectB = reject;
+            startedB();
+          }),
+      );
+    const pA = swarm.activateSwarm('coord', { goal: 'reject A' });
+    await waitA;
+    const pB = swarm.activateSwarm('coord', { goal: 'reject B' });
+    await waitB;
+    rejectA(new Error('fail A'));
+    await expect(pA).rejects.toThrow('fail A');
+    expect(await coordinator()).toMatchObject({ state: 'working' });
+    rejectB(new Error('fail B'));
+    await expect(pB).rejects.toThrow('fail B');
+    expect(await coordinator()).toMatchObject({ state: 'waiting' });
+
     await swarm.stopSwarm('coord');
   });
 

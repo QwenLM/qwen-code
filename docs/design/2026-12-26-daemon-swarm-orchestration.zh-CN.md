@@ -60,7 +60,7 @@ Swarm 状态严格持久化在所属工作区运行时的 `sessionRuntimeBaseDir
 ### 关键不变量
 
 - **规范成员名**：匹配 `/^[a-z0-9][a-z0-9-_]{0,23}$/`；禁止 `'all'`、`'coordinator'`、`'coordinator-*'` 及 `Object.prototype` 保留键（如 `toString`、`constructor`、`__proto__`）。
-- **Sub-Session 父子谱系与初始显示名称**：每个 Worker 会话在创建时均写入 `parentSessionId`（由 Coordinator 派生时为 `coordinatorSessionId`，由 Worker 派生助手时为调用方 Worker 的 `sessionId`，缺失时回退到 `coordinatorSessionId`）、`sourceType: 'sub_session'` 与 `sourceId: swarmId`。在完成成员名册注册后，Daemon 通过 `updateSessionMetadata` 尽力（best-effort）设置初始显示名 `@<memberName>`（`titleSource: 'auto'`），使 Worker 在 Web Shell 侧边栏与会话目录中归属并嵌套于其派生父会话之下，同时在元数据更新不可用或抛错时不影响 Worker 正常启动。
+- **Sub-Session 父子谱系与初始显示名称**：每个 Worker 会话在创建时均写入 `parentSessionId`（由 Coordinator 派生时为 `coordinatorSessionId`，由 Worker 派生助手时为调用方 Worker 的 `sessionId`，缺失时回退到 `coordinatorSessionId`）、`sourceType: 'sub_session'` 与 `sourceId: swarmId`。在完成成员名册注册后，Daemon 通过 `updateSessionMetadata` 尽力（best-effort）设置初始显示名 `@<memberName>`（`titleSource: 'auto'`），且在元数据更新不可用或抛错时不影响 Worker 正常启动。由 Coordinator 直接派生的 Worker 会在 Web Shell 侧边栏中作为 1 级子会话嵌套在 Coordinator 之下；由 Worker 派生的子助手则在会话目录、详情提示与级联删除中保留真实 `parentSessionId` 谱系，但在侧边栏因既有的 1 层树形上限平级展示（`depth: 0`）。
 - **活跃 Worker 上限**：每个 Swarm 默认最多 `8` 个非 `killed` Worker（不含 `coordinator`）。
 - **工作区隔离模式**：
   - `inherit`（默认）：共享工作区根目录（`runtime.workspaceCwd`），适合只读调研与验证角色。
