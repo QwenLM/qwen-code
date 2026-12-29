@@ -295,7 +295,7 @@ export function collectStackCandidates(
 
   const candidates = new Map<string, StackEdge>();
   const offer = (edge: StackEdge): void => {
-    if (!byId.get(edge.upstream) || !byId.get(edge.downstream)) return;
+    if (!byId.has(edge.upstream) || !byId.has(edge.downstream)) return;
     const key = `${edge.downstream}\u0000${edge.upstream}`;
     const known = candidates.get(key);
     if (
@@ -345,7 +345,8 @@ export function collectStackCandidates(
       // A declared dependency is only a stack edge inside one workspace, the
       // same scope `resolveStackUpstream` applies. Without this the pill shows
       // a cross-workspace stack the sync card cannot act on.
-      if (byId.get(upstream)?.workspaceCwd !== session.workspaceCwd) continue;
+      const owner = byId.get(upstream);
+      if (owner && owner.workspaceCwd !== session.workspaceCwd) continue;
       offer({ upstream, downstream, source: 'explicit' });
     }
   }
@@ -386,6 +387,9 @@ export function deriveSessionStacks(
       (a.upstream < b.upstream ? -1 : a.upstream > b.upstream ? 1 : 0),
   );
   for (const edge of orderedEdges) {
+    // Only the display graph needs a unique row per ID. Lifecycle cycle
+    // detection must traverse every path through duplicate session records.
+    if (!byId.get(edge.upstream) || !byId.get(edge.downstream)) continue;
     // Adding downstream → upstream closes a cycle exactly when the upstream
     // already reaches the downstream. `reachesUpstream` also answers true for
     // a self-pair, so this one guard rejects self-edges too. Dropping the later

@@ -92,7 +92,7 @@ function resolveLayer(
   if (pr.state !== 'open' && pr.state !== 'draft') return;
   const deliveries = sessions.map((s) => ({
     ...s,
-    prs: s.prs?.filter(isDelivery),
+    prs: s.prs?.filter(isDelivery).map((bound) => ({ ...bound })),
   }));
   const bindings = deliveries.flatMap((session) =>
     (session.prs ?? []).map((bound) => {
@@ -155,6 +155,11 @@ function resolveLayer(
         exactBase !== exactCreatedBase,
     );
   } else {
+    // The shared stack parser expects PR URLs. Normalize legacy .diff and
+    // .patch bindings only on the copies used for branch inference.
+    for (const { bound, key } of bindings) {
+      if (key) bound.url = key;
+    }
     // A reused branch can have older bindings on either side of the edge.
     const isActive = (p: typeof down) =>
       p.state !== 'merged' && p.state !== 'closed';

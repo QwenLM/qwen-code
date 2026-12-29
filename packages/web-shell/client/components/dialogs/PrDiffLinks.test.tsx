@@ -255,6 +255,7 @@ describe('PR layer diff', () => {
       };
       const view = detail([legacyUp, down]);
       expect(view?.querySelectorAll('a')).toHaveLength(3);
+      expect(legacyUp.prs![0]!.url).toBe(upstreamUrl);
       expect(view?.querySelector(`a[href$="${base}...${head}"]`)).toBeTruthy();
       expect(
         detail([legacyUp, { ...down, prs: [delivery] }])?.querySelectorAll('a'),
@@ -265,6 +266,10 @@ describe('PR layer diff', () => {
       prs: [{ ...down.prs![0]!, url: `${repo}/pull/2.diff` }],
     };
     expect(detail([up, legacyTarget])?.querySelectorAll('a')).toHaveLength(3);
+    const exact = { ...delivery, url: `${repo}/pull/2.diff` };
+    expect(
+      detail([up, { ...down, prs: [exact] }])?.querySelectorAll('a'),
+    ).toHaveLength(1);
   });
 
   it('uses the open sibling for both the comparison and the stale warning', () => {
