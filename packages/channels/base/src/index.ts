@@ -69,6 +69,7 @@ export type {
   DaemonPermissionResolvedEvent,
 } from './DaemonChannelBridge.js';
 export { ChannelBase, CLEAR_CANCEL_TIMEOUT_MS } from './ChannelBase.js';
+export { CHANNEL_TOOL_CALL_CAP_CODE } from './channel-tool-call-cap.js';
 export {
   CHANNEL_PROACTIVE_DELIVERY_ERROR_CODE,
   ChannelProactiveDeliveryError,
@@ -213,6 +214,7 @@ export type {
   ChannelProactiveTarget,
   ChannelQrLoginDescriptor,
   ChannelQrLoginHandlers,
+  ChannelResponseOutcome,
   ChannelRuntimeIdentity,
   ChannelRuntimeMemoryScope,
   ChannelTaskCancellationReason,
