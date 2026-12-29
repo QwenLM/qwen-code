@@ -4931,12 +4931,13 @@ export class Config {
    *   synchronously inside {@link initialize}), or
    * - no MCP servers are configured.
    */
-  getFirstTurnYieldGate = (): FirstTurnYieldGate => this.firstTurnYieldGate;
   async waitForMcpReady(): Promise<void> {
     if (this.mcpDiscoveryPromise) {
       await this.mcpDiscoveryPromise;
     }
   }
+
+  getFirstTurnYieldGate = (): FirstTurnYieldGate => this.firstTurnYieldGate;
 
   /**
    * Returns the names of configured (non-disabled) MCP servers whose

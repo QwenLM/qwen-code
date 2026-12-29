@@ -344,15 +344,16 @@ function pickProviderBaseUrl(
           unknown
         >)
       : undefined;
+  const specProvider = modelSpec?.provider;
+  const specModel = modelSpec?.model;
   const wantedProvider =
-    modelSpec?.provider ||
+    specProvider ||
     (typeof authObj?.['selectedType'] === 'string'
       ? authObj['selectedType']
       : undefined);
   const wantedModel =
-    modelSpec?.model ||
+    specModel ||
     (typeof modelObj?.['name'] === 'string' ? modelObj['name'] : undefined);
-  const hasExplicitSpec = Boolean(modelSpec?.provider || modelSpec?.model);
 
   if (
     typeof providers === 'object' &&
@@ -367,10 +368,12 @@ function pickProviderBaseUrl(
         ]
       : Object.keys(providerMap);
     let firstFallback: string | undefined;
-    let firstFallbackFromSpecProvider = false;
+    let specProviderFallback: string | undefined;
+    let settingsModelFallback: string | undefined;
     for (const key of candidateKeys) {
       const entries = providerMap[key];
       if (!Array.isArray(entries)) continue;
+      const inSpecProvider = !specProvider || key === specProvider;
       for (const entry of entries) {
         if (typeof entry !== 'object' || entry === null || Array.isArray(entry))
           continue;
@@ -378,22 +381,27 @@ function pickProviderBaseUrl(
         const url = resolveRawUrl(rec['baseUrl'], env);
         if (!url) continue;
         const id = typeof rec['id'] === 'string' ? rec['id'] : undefined;
-        if (wantedModel && id === wantedModel) {
-          return { matchedSpec: hasExplicitSpec, baseUrl: url };
+        if (specModel) {
+          if (inSpecProvider && id === specModel) {
+            return { matchedSpec: true, baseUrl: url };
+          }
+        } else if (specProvider && key === specProvider) {
+          if (wantedModel && id === wantedModel) {
+            return { matchedSpec: true, baseUrl: url };
+          }
+          specProviderFallback ??= url;
+        } else if (wantedModel && id === wantedModel) {
+          settingsModelFallback ??= url;
         }
-        if (!firstFallback) {
-          firstFallback = url;
-          firstFallbackFromSpecProvider = Boolean(
-            modelSpec?.provider && key === modelSpec.provider,
-          );
-        }
+        firstFallback ??= url;
       }
     }
-    if (firstFallback) {
-      return {
-        matchedSpec: firstFallbackFromSpecProvider,
-        baseUrl: firstFallback,
-      };
+    if (specProviderFallback) {
+      return { matchedSpec: true, baseUrl: specProviderFallback };
+    }
+    const fallback = settingsModelFallback ?? firstFallback;
+    if (fallback) {
+      return { matchedSpec: false, baseUrl: fallback };
     }
   }
 
