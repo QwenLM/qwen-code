@@ -102,10 +102,6 @@ export class QwenContentGenerator extends OpenAIContentGenerator {
         endpoint: this.getCurrentEndpoint(credentials.resource_url),
       };
     } catch (error) {
-      // Propagate auth errors as-is for retry logic
-      if (this.isAuthError(error)) {
-        throw error;
-      }
       this.debugLogger.warn('Failed to get token from shared manager:', error);
       throw new Error(cachedCredentialErrorMessage(error), { cause: error });
     }
