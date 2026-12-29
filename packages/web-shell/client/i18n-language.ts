@@ -4,6 +4,7 @@ export const WEB_SHELL_LANGUAGES = [
   'zh-TW',
   'ru',
   'ar',
+  'ja',
 ] as const;
 
 export type WebShellLanguage = (typeof WEB_SHELL_LANGUAGES)[number];

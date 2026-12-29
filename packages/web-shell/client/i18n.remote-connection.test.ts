@@ -27,7 +27,33 @@ describe('remote connection diagnostics i18n', () => {
     expect(zh('remoteAccess.rejectedOriginCount', { count: 3 })).toBe(
       '已拦截 3 次',
     );
-    expect(getTranslator('ru')('remoteAccess.allowOrigin')).toBe('Allow');
+    expect(en('remoteAccess.dismissOrigin')).toBe('Dismiss');
+    expect(zh('remoteAccess.dismissOrigin')).toBe('忽略');
+    expect(en('remoteAccess.staticOrigins')).toContain('startup flags');
+    expect(zh('remoteAccess.staticOrigins')).toContain('启动参数');
+    expect(en('remoteAccess.rejectedOriginsExternalHint')).toContain(
+      'without restarting',
+    );
+    expect(zh('remoteAccess.rejectedOriginsExternalHint')).toContain(
+      '用户配置',
+    );
+    expect(en('remoteAccess.externalOriginsHint')).toContain(
+      'serve.allowedOrigins',
+    );
+    expect(zh('remoteAccess.externalOriginsHint')).toContain(
+      'serve.allowedOrigins',
+    );
+    expect(en('remoteAccess.externalFallbackHint')).toContain('--allow-origin');
+    expect(zh('remoteAccess.externalFallbackHint')).toContain('--allow-origin');
+    const ru = getTranslator('ru');
+    expect(ru('remoteAccess.allowOrigin')).toBe('Разрешить');
+    expect(ru('remoteAccess.dismissOrigin')).toBe('Скрыть');
+    const zhTw = getTranslator('zh-TW');
+    expect(zhTw('remoteAccess.allowOrigin')).toBe('允許');
+    expect(zhTw('remoteAccess.dismissOrigin')).toBe('忽略');
+    const ar = getTranslator('ar');
+    expect(ar('remoteAccess.allowOrigin')).toBe('سماح');
+    expect(ar('remoteAccess.dismissOrigin')).toBe('تجاهل');
   });
 
   it('keeps the TLS certificate metadata and trust guidance in both locales', () => {

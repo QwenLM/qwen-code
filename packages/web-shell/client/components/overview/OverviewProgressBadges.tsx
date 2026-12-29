@@ -47,6 +47,8 @@ export function formatPrSummaryLabel(
       return t('sessionsOverview.progress.prFailingCi', {
         count: summary.count ?? 1,
       });
+    case 'failingVerification':
+      return t('sessionsOverview.progress.prFailingVerification');
     case 'changesRequested':
       return t('sessionsOverview.progress.prChangesRequested');
     case 'unresolvedThreads':
@@ -70,6 +72,7 @@ function prSummaryToneClass(summary: OverviewPrSummary): string {
   switch (summary.kind) {
     case 'conflict':
     case 'failingCi':
+    case 'failingVerification':
     case 'changesRequested':
       return styles.progressPillError;
     case 'unresolvedThreads':

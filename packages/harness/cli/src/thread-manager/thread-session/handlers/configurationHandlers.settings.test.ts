@@ -369,7 +369,7 @@ it('updates flag settings on the existing manager and reloads dependent resource
   }
 });
 
-it('keeps flag settings isolated between sessions in one process', async () => {
+it('keeps flag settings and reply language isolated between sessions in one process', async () => {
   const workspace = mkdtempSync(join(tmpdir(), 'session-flag-settings-'));
   const file = (settings: Settings): SettingsFile => ({
     path: '',
@@ -397,18 +397,25 @@ it('keeps flag settings isolated between sessions in one process', async () => {
       getCurrentSettings: () => settings,
     } as unknown as ThreadSessionInternals;
   };
-  const settingsA = createLoadedSettings(file({}), file({}), file({}), true);
-  const settingsB = createLoadedSettings(file({}), file({}), file({}), true);
+  const settingsA = createLoadedSettings(file({ language: 'Chinese' }), file({}), file({}), true);
+  const settingsB = createLoadedSettings(file({ language: 'Japanese' }), file({}), file({}), true);
   const sessionA = makeSession(settingsA);
 
   try {
     await applyFlagSettings(sessionA, {} as ThreadCallContext, {
       context: { fileName: 'only-a.md' },
+      language: 'French',
     });
 
     expect(settingsA.merged.context.fileName).toBe('only-a.md');
     expect(settingsB.merged.context.fileName).not.toBe('only-a.md');
     expect(settingsB.flag.path).toBe('');
+    expect(settingsA.merged.language).toBe('French');
+    expect(settingsB.merged.language).toBe('Japanese');
+    await applyFlagSettings(sessionA, {} as ThreadCallContext, {
+      context: { fileName: 'next.md' },
+    });
+    expect(settingsA.merged.language).toBe('Chinese');
     // A fresh process-wide load must not inherit A's flag layer either.
     expect(getFlagSettingsInput()).toBeUndefined();
     expect(loadSettings(workspace).flag.settings).toEqual({});

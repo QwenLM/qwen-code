@@ -54,7 +54,7 @@ test('Managed tool results open in the shared docked right panel @smoke', async 
   expect(errors).toEqual([]);
 });
 
-test('floating-to-docked hand-over keeps focus on the task toggle (StrictMode root) @smoke', async ({
+test('floating-to-docked hand-over keeps focus on the task toggle (StrictMode root)', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1400, height: 900 });

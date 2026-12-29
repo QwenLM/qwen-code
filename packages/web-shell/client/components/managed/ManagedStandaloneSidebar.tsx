@@ -1,6 +1,7 @@
 import {
   createContext,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -9,6 +10,7 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  ActivityIcon,
   MenuIcon,
   RefreshCwIcon,
   SearchIcon,
@@ -31,8 +33,20 @@ import {
 import { useTouchSidebarActions } from '../sidebar/use-touch-sidebar-actions';
 import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
 import { Button } from '../ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '../ui/dialog';
 import { FontSizeQuickSwitcher } from '../../typography/FontSizeQuickSwitcher';
-import type { ManagedAgentSessionSummary } from './managed-agent-provider';
+import type {
+  ManagedAgentProvider,
+  ManagedAgentSessionSummary,
+  ManagedSessionSearchMatch,
+} from './managed-agent-provider';
+import { useManagedStatusLauncher } from './status/ManagedStatusLauncher';
 import {
   computeManagedStandaloneSearchItems,
   ManagedStandaloneSearchResults,
@@ -42,9 +56,16 @@ import {
 
 export const ManagedGatewayContext = createContext(false);
 export const ManagedSheetContext = createContext(false);
+export const ManagedLocalOpsContext = createContext<
+  (() => ReactNode) | undefined
+>(undefined);
+export const ManagedLocalUpdateContext = createContext<
+  ((props: { collapsed: boolean }) => ReactNode) | undefined
+>(undefined);
 
 export function ManagedStandaloneSidebar({
   navigation,
+  pendingInbox,
   children,
   busy,
   onNew,
@@ -54,10 +75,15 @@ export function ManagedStandaloneSidebar({
   loading,
   open,
   onOpenChange,
+  statusContext,
   searchSessions,
   unfilteredSessions,
   settledSearchQuery,
+  searchMatches,
+  searchTruncated = false,
+  contentSearch = false,
   workspaceLabelMap,
+  workspaceSearchLabels,
   archiveState,
   onArchiveStateChange,
   searchError,
@@ -65,6 +91,7 @@ export function ManagedStandaloneSidebar({
   onSelectSession,
 }: {
   navigation: ReactNode;
+  pendingInbox?: ReactNode;
   children: ReactNode;
   busy: boolean;
   onNew: () => void;
@@ -74,10 +101,19 @@ export function ManagedStandaloneSidebar({
   loading: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  statusContext?: {
+    provider: ManagedAgentProvider;
+    clientId: string;
+    onSelectSession?: (sessionId: string) => void;
+  };
   searchSessions?: readonly ManagedAgentSessionSummary[];
   unfilteredSessions?: readonly ManagedAgentSessionSummary[];
   settledSearchQuery?: string;
+  searchMatches?: ReadonlyMap<string, ManagedSessionSearchMatch>;
+  searchTruncated?: boolean;
+  contentSearch?: boolean;
   workspaceLabelMap?: ReadonlyMap<string, string>;
+  workspaceSearchLabels?: ReadonlyMap<string, string>;
   archiveState?: 'unarchived' | 'archived';
   onArchiveStateChange?: (state: 'unarchived' | 'archived') => void;
   searchError?: ManagedStandaloneSearchError;
@@ -86,6 +122,14 @@ export function ManagedStandaloneSidebar({
 }) {
   const { t } = useI18n();
   const theme = useTheme();
+  const renderLocalOps = useContext(ManagedLocalOpsContext);
+  const statusSlot = useManagedStatusLauncher({
+    enabled: Boolean(statusContext?.provider.status) && !renderLocalOps,
+    provider: statusContext?.provider,
+    clientId: statusContext?.clientId ?? '',
+    onSelectSession: statusContext?.onSelectSession,
+  });
+  const renderLocalUpdate = useContext(ManagedLocalUpdateContext);
   const id = useId();
   const searchListId = useId();
   const sidebarRef = useRef<HTMLElement>(null);
@@ -94,10 +138,15 @@ export function ManagedStandaloneSidebar({
   const search = useRef<HTMLButtonElement>(null);
   const [width, setWidth] = useState(window.innerWidth);
   const [collapsed, setCollapsed] = useState(false);
+  const [localOpsOpen, setLocalOpsOpen] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const compact = width <= 760;
   const mobileOpen = compact && open;
   const folded = !compact && collapsed;
+  const openLocalOps = () => {
+    if (mobileOpen) onOpenChange(false);
+    setLocalOpsOpen(true);
+  };
   const searchOpen = query !== undefined && onSearch !== undefined;
   const trimmedQuery = (query ?? '').trim();
   const effectiveSearchLoading =
@@ -124,7 +173,9 @@ export function ManagedStandaloneSidebar({
             unfilteredSessions: unfilteredSessions ?? [],
             settledQuery: settledSearchQuery,
             workspaceLabelMap,
+            workspaceSearchLabels,
             archiveState,
+            searchMatches,
           })
         : [],
     [
@@ -134,7 +185,9 @@ export function ManagedStandaloneSidebar({
       unfilteredSessions,
       settledSearchQuery,
       workspaceLabelMap,
+      workspaceSearchLabels,
       archiveState,
+      searchMatches,
     ],
   );
   useEffect(() => {
@@ -280,8 +333,16 @@ export function ManagedStandaloneSidebar({
                 <Button
                   size="icon"
                   variant="ghost"
-                  aria-label={t('managed.titleSearch')}
-                  title={t('managed.titleSearch')}
+                  aria-label={
+                    contentSearch
+                      ? t('sidebar.search')
+                      : t('managed.titleSearch')
+                  }
+                  title={
+                    contentSearch
+                      ? t('sidebar.search')
+                      : t('managed.titleSearch')
+                  }
                   ref={search}
                   onClick={() => onSearch('')}
                 >
@@ -297,7 +358,19 @@ export function ManagedStandaloneSidebar({
               >
                 <RefreshCwIcon />
               </Button>
+              {renderLocalOps && (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  aria-label={t('managedLocalOps.openDialogButton')}
+                  title={t('managedLocalOps.openDialogButton')}
+                  onClick={openLocalOps}
+                >
+                  <ActivityIcon />
+                </Button>
+              )}
             </div>
+            {pendingInbox}
             {list}
             {searchOpen && (
               <SearchDialogShell
@@ -322,6 +395,7 @@ export function ManagedStandaloneSidebar({
                   keyboardMode={keyboardMode}
                   loading={effectiveSearchLoading}
                   error={searchError}
+                  truncated={searchTruncated}
                   archiveState={archiveState}
                   onArchiveStateChange={onArchiveStateChange}
                   onActiveIndexChange={setSelectedIndex}
@@ -331,16 +405,48 @@ export function ManagedStandaloneSidebar({
               </SearchDialogShell>
             )}
           </div>
+          {!folded && statusSlot?.footer}
           {folded && (
-            <div className="mt-auto flex justify-center pt-2">
+            <div className="mt-auto flex flex-col items-center gap-1 pt-2">
+              {statusSlot?.collapsed}
+              {renderLocalOps && (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className={sidebarStyles.collapseButton}
+                  aria-label={t('managedLocalOps.openDialogButton')}
+                  title={t('managedLocalOps.openDialogButton')}
+                  onClick={openLocalOps}
+                >
+                  <ActivityIcon />
+                </Button>
+              )}
               <FontSizeQuickSwitcher
                 compact
                 buttonClassName={sidebarStyles.collapseButton}
               />
             </div>
           )}
+          {renderLocalUpdate?.({ collapsed: folded })}
         </SidebarShell>
       </div>
+      {renderLocalOps && (
+        // The primitive caps width at sm:max-w-sm, so the wider dialog has to
+        // override it at the same breakpoint. Keep the primitive's side gutter
+        // inside that override: a bare 48rem cap wins over the base
+        // max-w-[calc(100%-2rem)] and goes edge-to-edge between 640 and 800px.
+        <Dialog open={localOpsOpen} onOpenChange={setLocalOpsOpen}>
+          <DialogContent className="max-h-[85vh] sm:max-w-[min(48rem,calc(100%-2rem))] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>{t('managedLocalOps.title')}</DialogTitle>
+              <DialogDescription>
+                {t('managedLocalOps.dialogDescription')}
+              </DialogDescription>
+            </DialogHeader>
+            {localOpsOpen ? renderLocalOps() : null}
+          </DialogContent>
+        </Dialog>
+      )}
       <div
         className={shellStyles.contextShell}
         ref={(node) => {
@@ -361,8 +467,10 @@ export function ManagedStandaloneSidebar({
             <MenuIcon />
           </Button>
         )}
+        {compact && statusSlot?.mobileAlert}
         {children}
       </div>
+      {statusSlot?.dialog}
     </div>
   );
 }

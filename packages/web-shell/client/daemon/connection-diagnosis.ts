@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 export type RemoteConnectionFailure =
   | 'origin-denied'
   | 'cross-origin-blocked'
@@ -30,7 +36,7 @@ function createStepSignal(abortSignal?: AbortSignal) {
   };
 }
 
-function isCorsOriginDenied(body: unknown): boolean {
+export function isCorsOriginDenied(body: unknown): boolean {
   return (
     typeof body === 'object' &&
     body !== null &&
@@ -59,10 +65,12 @@ export async function diagnoseRemoteConnection(
       response = undefined;
     }
     if (signal?.aborted) throw abortError(signal.reason);
+    if (simple.signal.aborted) return 'network-or-cert';
     if (response) {
       if (response.status === 403) {
         const body: unknown = await response.json().catch(() => undefined);
         if (signal?.aborted) throw abortError(signal.reason);
+        if (simple.signal.aborted) return 'network-or-cert';
         if (isCorsOriginDenied(body)) return 'origin-denied';
       }
       return 'allowed-probe-failed';

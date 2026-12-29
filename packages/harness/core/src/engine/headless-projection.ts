@@ -452,12 +452,22 @@ export function deriveSdkProjectionUuid(
 export function shouldEmitChildAssistantBlock(
   block: SDKAssistantMessage['message']['content'][number],
   parentToolUseId: string | null | undefined,
+  forwardSubagentText: boolean,
 ): boolean {
   if (!parentToolUseId) {
     return true;
   }
 
-  return block.type === 'tool_use';
+  if (block.type === 'tool_use') {
+    return true;
+  }
+
+  return (
+    forwardSubagentText &&
+    (block.type === 'text' ||
+      block.type === 'thinking' ||
+      block.type === 'redacted_thinking')
+  );
 }
 
 /** 标准完成消息只在 SDK 出口生成协议外壳及块默认值。 */
@@ -551,9 +561,11 @@ export function projectAssistantPayloadForSdk(
   };
 }
 
+/** 子 Agent 的 text / thinking 块默认不外发；`forwardSubagentText` 开启后与 tool_use 一样按块投影。 */
 export function splitAssistantForSdk(
   event: AssistantMessage,
   sessionId: string,
+  forwardSubagentText = false,
 ): SDKAssistantMessage[] {
   const requestId =
     normalizeAssistantRequestId(event.requestId) ??
@@ -584,7 +596,9 @@ export function splitAssistantForSdk(
   const shouldDeriveUuid = content.length > 1;
 
   return content
-    .filter((block) => shouldEmitChildAssistantBlock(block, parentToolUseId))
+    .filter((block) =>
+      shouldEmitChildAssistantBlock(block, parentToolUseId, forwardSubagentText),
+    )
     .map(
       (block, index) =>
         ({

@@ -58,6 +58,12 @@
   min-width: 0;
 }
 
+.headerNarrow .metaRow {
+  max-height: 44px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .metaPill {
   display: inline-flex;
   align-items: center;
@@ -140,6 +146,35 @@
   flex-shrink: 0;
 }
 
+.headerNarrow .contextBar {
+  flex-direction: column;
+  align-items: stretch;
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
+.headerNarrow .contextLeft {
+  flex-wrap: nowrap;
+  width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.headerNarrow .contextLeft > * {
+  flex-shrink: 0;
+}
+
+.headerNarrow .contextOps {
+  flex-wrap: nowrap;
+  width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.headerNarrow .contextOps > * {
+  flex-shrink: 0;
+}
+
 .actionError {
   margin-top: 2px;
   padding: 6px 10px;
@@ -158,6 +193,11 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.bodyNarrow [data-testid='chat-pane'] {
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .fallbackCard {

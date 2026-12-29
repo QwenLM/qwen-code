@@ -13,6 +13,7 @@ import type {
 } from '../types.js';
 import { SKILL_TOOL_NAME } from '../../tools/definitions/base-declarations.js';
 import { systemReminder } from '../message-helpers.js';
+import { normalizeSkillMetadataText } from '../../skills/skill-presentation.js';
 
 export interface SkillListingFingerprint {
   digest: string;
@@ -71,13 +72,16 @@ export class SkillListingAttachment extends BaseAttachment {
     const sections: string[] = [];
     if (this.content || removedNames.length === 0) {
       const intro = `The following skills are available for use with the ${SKILL_TOOL_NAME} tool`;
-      const suffix = this.fingerprints
-        ? '. For a skill listed again, use its latest description.'
-        : ':';
+      const suffix =
+        this.fingerprints && !this.isInitial
+          ? '. For a skill listed again, use its latest description.'
+          : ':';
       sections.push(`${intro}${suffix}\n\n${this.content}`);
     }
     if (removedNames.length > 0) {
-      const items = removedNames.map((name) => `- ${name}`).join('\n');
+      const items = removedNames
+        .map((name) => `- ${normalizeSkillMetadataText(name)}`)
+        .join('\n');
       sections.push(
         `The following skills are no longer available for use with the ${SKILL_TOOL_NAME} tool. Follow the latest availability update for each skill.\n\n${items}`,
       );
@@ -102,7 +106,7 @@ export class InvokedSkillsAttachment extends BaseAttachment {
     const sections = this.skills
       .map(
         (s) =>
-          `### Historical skill: ${s.name}\nPath: ${s.path}\n\n${s.content}`,
+          `### Historical skill: ${normalizeSkillMetadataText(s.name)}\nPath: ${normalizeSkillMetadataText(s.path)}\n\n${s.content}`,
       )
       .join('\n\n---\n\n');
     return [

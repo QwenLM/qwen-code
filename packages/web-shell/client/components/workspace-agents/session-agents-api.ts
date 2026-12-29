@@ -39,6 +39,11 @@ export interface SessionAgentsApi {
     sessionId: string,
     input: { text: string; clientMessageId: string },
   ): Promise<SessionMentionResult>;
+  codexAvailable?(sessionId: string): Promise<{ available: boolean }>;
+  mentionCodex?(
+    sessionId: string,
+    input: { text: string; clientMessageId: string; codexOffset?: number },
+  ): Promise<SessionMentionResult>;
   cancelRun(sessionId: string, runId: string): Promise<unknown>;
   /** Runs a failed run marked `retryable` again. */
   retryRun(sessionId: string, runId: string): Promise<unknown>;
@@ -54,6 +59,16 @@ export interface SessionAgentsApi {
     onEvent: (event: SessionAgentEventFrame) => void,
     onState: (state: AgentStreamState) => void,
   ): () => void;
+}
+
+export function sessionAgentErrorMessage(
+  error: unknown,
+  codexUnavailable: string,
+): string {
+  if ((error as { code?: unknown } | null)?.code === 'codex_unavailable') {
+    return codexUnavailable;
+  }
+  return error instanceof Error ? error.message : String(error);
 }
 
 export function createSessionAgentsHttpApi(
@@ -80,10 +95,16 @@ export function createSessionAgentsHttpApi(
       message?: string;
     };
     if (!response.ok) {
-      throw new Error(
-        body.message ||
-          body.error ||
-          `Agent request failed (${response.status})`,
+      throw Object.assign(
+        new Error(
+          body.message ||
+            body.error ||
+            `Agent request failed (${response.status})`,
+        ),
+        {
+          status: response.status,
+          ...(body.error ? { code: body.error } : {}),
+        },
       );
     }
     return body;
@@ -92,6 +113,9 @@ export function createSessionAgentsHttpApi(
     request<T>(path, { method: 'POST', body: JSON.stringify(body) });
 
   return {
+    codexAvailable: (sessionId) => request(`${session(sessionId)}/codex`),
+    mentionCodex: (sessionId, input) =>
+      post(`${session(sessionId)}/codex`, input),
     listRuns: (sessionId) => request(`${session(sessionId)}/runs`),
     mention: (sessionId, input) =>
       post(`${session(sessionId)}/mentions`, input),

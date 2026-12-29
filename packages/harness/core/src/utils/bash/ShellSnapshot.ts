@@ -13,8 +13,7 @@
  * instead of running as a login shell, avoiding repeated `.bashrc`/`.zshrc`
  * initialization overhead.
  *
- * Also injects tool integrations (ripgrep alias/function) so that the user's
- * shell commands can transparently use the bundled/vendor tools.
+ * Also injects shell search integrations using the CLI's ripgrep resolver.
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -29,6 +28,7 @@ import { getConfigHomeDir } from '../paths.js';
 import { getPlatform } from '../platform.js';
 import { killProcessGroup } from '../process-utils.js';
 import { ripgrepCommand } from '../ripgrep.js';
+import { SEARCH_SHELL_FUNCTIONS } from './searchCommands.js';
 import { windowsPathToPosixPath } from '../windowsPaths.js';
 import { ShellErrorDiagnostics } from '../shell/shellDiagnostics.js';
 
@@ -310,6 +310,27 @@ RIPGREP_FUNC_END
 export PATH=${quotedPath}
 ${delimiter}
   `;
+
+    const rgCommand = ripgrepCommand();
+    const searchRg = rgCommand.argv0
+      ? createArgv0ShellFunction(
+          '__qoder_search_rg',
+          rgCommand.argv0,
+          rgCommand.rgPath,
+        )
+      : `function __qoder_search_rg { command ${rgIntegration.snippet} "$@"; }`;
+    const rgAvailable =
+      rgCommand.rgPath === 'rg'
+        ? 'if [[ -n "${ZSH_VERSION:-}" ]]; then whence -p rg; else type -P rg; fi'
+        : `[[ -x ${quote([rgCommand.rgPath])} ]]`;
+    content += `
+      cat >> "$SNAPSHOT_FILE" << 'QODER_SEARCH_END'
+if { ${rgAvailable}; } >/dev/null 2>&1; then
+${searchRg}
+${SEARCH_SHELL_FUNCTIONS}
+fi
+QODER_SEARCH_END
+    `;
   }
 
   content += `

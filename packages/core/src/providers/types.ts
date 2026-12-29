@@ -162,7 +162,8 @@ export interface ProviderSetupInputs {
   advancedConfig?: {
     /** Replace all advanced form controls; omitted fields otherwise stay unchanged. */
     replaceExisting?: boolean;
-    purpose?: 'image' | 'voice';
+    purpose?: 'image' | 'voice' | 'video' | 'auxiliary';
+    videoProtocol?: 'dashscope-video' | 'openai-videos';
     enableThinking?: boolean;
     multimodal?: InputModalities;
     contextWindowSize?: number;
@@ -201,6 +202,7 @@ export interface ProviderInstallPlan {
     apiKey?: string;
     baseUrl?: string;
   };
+  preserveSelection?: boolean;
   modelSelection?: {
     modelId: string;
     baseUrl?: string;

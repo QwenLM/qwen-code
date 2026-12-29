@@ -8,7 +8,7 @@
  * Normalize a raw `tools.disabled` settings array into the canonical
  * deduplicated list the agent / restart paths share.
  *
- * Boot path (`cli/src/config/config.ts`'s `disabledTools` array
+ * Boot path (`config.ts`'s `disabledTools` array
  * construction) and MCP restart refresh path
  * (`cli/src/acp-integration/acpAgent.ts` post-`restartMcpServer`
  * settings refresh) must agree byte-for-byte on what counts as

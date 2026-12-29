@@ -25,6 +25,8 @@ import type { Config } from '../config/config.js';
 import { createDebugLogger } from './debugLogger.js';
 import { getErrorMessage, isAbortError, isNodeError } from './errors.js';
 import type { InputModalities } from '../core/contentGenerator.js';
+import type * as OmniModule from '../omni/index.js';
+import type { OmniTokenEstimate } from '../omni/estimation.js';
 import { detectEncodingFromBuffer } from './systemEncoding.js';
 import {
   base64ByteLength,
@@ -1090,7 +1092,7 @@ export interface ProcessedFileReadResult {
    * missing. No consumer reads it yet — surfaces (context accounting,
    * telemetry) land with the S4 limits slice.
    */
-  tokenEstimate?: import('../omni/estimation.js').OmniTokenEstimate;
+  tokenEstimate?: OmniTokenEstimate;
 }
 
 export interface PDFVisionBridgeFallback {
@@ -1186,6 +1188,18 @@ function unsupportedModalityMessage(
 ): string {
   const hint = `This model does not support ${modality} input. The read_file tool cannot process this type of file either. To handle this file, try using skills if applicable, or any tools installed at system wide, or let the user know you cannot process this type of file.`;
   return `[Unsupported ${modality} file: "${displayName}". ${hint}]`;
+}
+
+/**
+ * The sandbox-mode PDF refusal owned by the read path. `read_file` refuses
+ * PDFs whenever a tool execution sandbox is configured; surfaces that guide
+ * the model about persisted PDFs (web_fetch's binary note and declaration)
+ * derive their wording from here so guidance cannot drift from the refusal.
+ */
+export function pdfSandboxRefusalMessage(config: Config): string | undefined {
+  return config.getShellExecutionSandbox?.()
+    ? 'PDF processing is unavailable in this sandbox mode. Use a PDF utility through the sandboxed Shell tool.'
+    : undefined;
 }
 
 /**
@@ -1335,15 +1349,16 @@ export async function processSingleFileContent(
         (bridgePreservesImage
           ? 'image'
           : await detectFileType(filePath, source, signal)));
-    if (fileType === 'pdf' && config.getShellExecutionSandbox?.()) {
-      const message =
-        'PDF processing is unavailable in this sandbox mode. Use a PDF utility through the sandboxed Shell tool.';
-      return {
-        llmContent: message,
-        returnDisplay: message,
-        error: message,
-        errorType: ToolErrorType.READ_CONTENT_FAILURE,
-      };
+    if (fileType === 'pdf') {
+      const message = pdfSandboxRefusalMessage(config);
+      if (message) {
+        return {
+          llmContent: message,
+          returnDisplay: message,
+          error: message,
+          errorType: ToolErrorType.READ_CONTENT_FAILURE,
+        };
+      }
     }
     const shouldRenderImageOverview =
       fileType === 'image' && CANONICAL_IMAGE_MIME_TYPES.has(mediaMimeType);
@@ -1495,7 +1510,7 @@ export async function processSingleFileContent(
     // `modalities` config the converter uses, so the omni path never
     // swallows a file the vision bridge would otherwise transcribe
     // (bridge only activates when modalities.image is false).
-    let omniModule: typeof import('../omni/index.js') | undefined;
+    let omniModule: typeof OmniModule | undefined;
     if (
       ((fileType === 'video' && modalities.video) ||
         (fileType === 'audio' && modalities.audio) ||

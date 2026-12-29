@@ -1381,6 +1381,7 @@ export function mergeStreamResponses(
     .reverse()
     .find((c) => c.candidates?.[0]?.finishReason);
   const finishReason = finishChunk?.candidates?.[0]?.finishReason;
+  const providerChunk = [...chunks].reverse().find((c) => c.providerCompletion);
 
   const merged = new GenerateContentResponse();
   merged.responseId = chunks.find((c) => c.responseId)?.responseId;
@@ -1388,6 +1389,9 @@ export function mergeStreamResponses(
   merged.createTime = chunks[0]?.createTime;
   if (usageChunk?.usageMetadata) {
     merged.usageMetadata = usageChunk.usageMetadata;
+  }
+  if (providerChunk?.providerCompletion) {
+    merged.providerCompletion = { ...providerChunk.providerCompletion };
   }
 
   merged.candidates = [

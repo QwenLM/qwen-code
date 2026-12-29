@@ -7,19 +7,14 @@
 
 // Process-level MCP helpers shared by AppFramework and its product subclass.
 
-import { realpathSync } from 'node:fs';
-import { dirname } from 'node:path';
 import {
-  applyPluginConfigsToPlugins,
   createDefaultMcpConnectorMap,
-  fileMcpSourceId,
+  createMcpRegistration,
+  createPluginMcpRegistrations,
   getVersionSync,
-  mcpServerKey,
   McpManager,
-  pluginMcpRegistrations,
+  McpSettingsGate,
   runLogger,
-  Storage,
-  toMcpPluginOwner,
   type EnvironmentSanitizationConfig,
   type MCPServerConfig,
   type McpServerKey,
@@ -28,20 +23,14 @@ import {
   type PluginManagerFactory,
 } from '@qwen-code/core';
 import type { ResourceService } from '@qwen-code/resource';
+import {
+  resolveMcpSelection,
+  type McpSelectionFlags,
+} from '../config/mcpSelection.js';
 import type { LoadedSettings } from '../config/settings.js';
 import { createCorePluginManager } from '@qwen-code/core/plugin-management';
 
-function realpathOrSelf(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
-  }
-}
-
-export function createMcpManagerSettings(
-  settings: LoadedSettings,
-): {
+export function createMcpManagerSettings(settings: LoadedSettings): {
   readonly clientVersion: string;
   readonly sanitizationConfig: EnvironmentSanitizationConfig;
 } {
@@ -58,41 +47,67 @@ export function createMcpManagerSettings(
 
 /** Pool key for a user-level server: the realpath'd user settings file + name. */
 export function userMcpServerKey(name: string): McpServerKey {
-  const settingsPath = realpathOrSelf(Storage.getGlobalSettingsPath());
-  return mcpServerKey(fileMcpSourceId(settingsPath), name);
+  return createMcpRegistration(name, {} as MCPServerConfig, {
+    cwd: process.cwd(),
+    defaultScope: 'user',
+  }).key;
 }
 
-/**
- * User-level servers the pool keeps warm for the process. Entries marked
- * `disabled` are skipped: no session uses them, so connecting them only costs
- * a process or socket. A server enabled later is picked up by the session that
- * registers it.
- */
+const settingsGate = new McpSettingsGate();
+
+// A session may register additional servers later. Only the process selection
+// applies here, before a prewarm can start a subprocess or open a socket.
+function canPrewarm(
+  serverName: string,
+  config: MCPServerConfig,
+  selection: ReturnType<typeof resolveMcpSelection>,
+): boolean {
+  return (
+    config.disabled !== true &&
+    settingsGate.evaluate({
+      serverName,
+      config,
+      allowList: selection.allowedMcpServers ?? [],
+      excludeList: selection.blockedMcpServers ?? [],
+    }).allowed
+  );
+}
+
 export function collectUserMcpRegistrations(
   settings: LoadedSettings,
+  flags: McpSelectionFlags = {},
 ): McpServerRegistration[] {
-  const userServers = settings.user.settings.mcpServers as
+  const selection = resolveMcpSelection(settings.merged, flags);
+  if (!selection.mcpSettingsSourcesEnabled) return [];
+  const rawUserServers = settings.user.settings.mcpServers as
     | Record<string, MCPServerConfig>
     | undefined;
-  if (!userServers) return [];
-  const rootsDir = dirname(realpathOrSelf(Storage.getGlobalSettingsPath()));
-  return Object.entries(userServers)
-    .filter(([, config]) => config.disabled !== true)
-    .map(([name, config]) => ({
-      key: userMcpServerKey(name),
-      config,
-      rootsDir,
-    }));
+  if (!rawUserServers) return [];
+  // Single registration factory: same key / rootsDir / canonical config as the
+  // session pipeline, so prewarm and session share one pooled connection and
+  // one park state instead of re-dialing on first session use.
+  return Object.entries(rawUserServers)
+    .filter(
+      ([name, config]) =>
+        settings.merged.mcpServers?.[name]?.disabled !== true &&
+        canPrewarm(name, config, selection),
+    )
+    .map(([name, config]) =>
+      createMcpRegistration(name, config, {
+        cwd: process.cwd(),
+        defaultScope: 'user',
+      }),
+    );
 }
 
 /**
  * MCP servers of the plugins enabled at user level, built by the same
- * `pluginMcpRegistrations` as `SessionMcpManager.startPlugins`, so a session
+ * `createPluginMcpRegistrations` as `SessionMcpManager.startPlugins`, so a session
  * that later loads the same plugin with the same config shares the pooled
  * connection (and one with a different config gets its own).
  *
  * `userSettings` must hold the user scope only: project-scope plugins and
- * installs are not user-level and stay with the sessions that load them.
+ * installs are managed separately by their workspace.
  * Product (enterprise) plugins are included unless
  * `skipAdditionalPlugins` says this process has no identity yet; loading never
  * starts sign-in. `factory` is the product's plugin manager factory, which is
@@ -100,6 +115,7 @@ export function collectUserMcpRegistrations(
  * loaded.
  */
 export interface UserPluginLoadOptions {
+  readonly selection?: McpSelectionFlags;
   readonly factory?: PluginManagerFactory;
   readonly skipAdditionalPlugins?: boolean;
 }
@@ -108,21 +124,46 @@ export async function collectUserPluginMcpRegistrations(
   userSettings: LoadedSettings,
   options: UserPluginLoadOptions = {},
 ): Promise<McpServerRegistration[]> {
-  const { plugins } = await createCorePluginManager(userSettings, {
-    mergedSettings: userSettings.merged,
-    ...(options.factory ? { factory: options.factory } : {}),
-  }).loadUserPlugins({
-    skipAdditionalPlugins: options.skipAdditionalPlugins,
-  });
-  applyPluginConfigsToPlugins(
-    plugins,
-    (userSettings.merged as { pluginConfigs?: PluginConfigsRoot })
-      .pluginConfigs,
+  const selection = resolveMcpSelection(
+    userSettings.merged,
+    options.selection ?? {},
   );
+  if (!selection.pluginMcpServersEnabled) return [];
+  const registrations = await collectPluginMcpRegistrations(
+    userSettings,
+    options,
+  );
+  return registrations.filter(({ key, config }) =>
+    canPrewarm(key.name, config, selection),
+  );
+}
+
+export async function collectPluginMcpRegistrations(
+  settings: LoadedSettings,
+  options: UserPluginLoadOptions & { projectDirectory?: string },
+): Promise<McpServerRegistration[]> {
+  const manager = createCorePluginManager(settings, {
+    cwd: options.projectDirectory,
+    mergedSettings: settings.merged,
+    ...(options.factory ? { factory: options.factory } : {}),
+  });
+  const { plugins } = options.projectDirectory
+    ? await manager.loadProjectPlugins()
+    : await manager.loadUserPlugins({
+        skipAdditionalPlugins: options.skipAdditionalPlugins,
+      });
   return plugins
     .filter((plugin) => plugin.enabled !== false && plugin.mcpServers)
     .flatMap((plugin) =>
-      pluginMcpRegistrations(toMcpPluginOwner(plugin), plugin.path),
+      // Same substitution parameters as the session runtime, so prewarm and
+      // session resolve one plugin to one pool key and share the connection.
+      createPluginMcpRegistrations(plugin, {
+        pluginConfigs: (
+          settings.merged as { pluginConfigs?: PluginConfigsRoot }
+        ).pluginConfigs,
+        stringFields: manager.getMcpConfigStringFields(),
+        defaultRootsDir: plugin.path,
+      }),
     );
 }
 
@@ -138,7 +179,7 @@ export async function collectDaemonUserMcpRegistrations(
 ): Promise<McpServerRegistration[] | undefined> {
   try {
     return [
-      ...collectUserMcpRegistrations(userSettings),
+      ...collectUserMcpRegistrations(userSettings, options.selection),
       ...(await collectUserPluginMcpRegistrations(userSettings, options)),
     ];
   } catch (error) {

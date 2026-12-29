@@ -16,11 +16,17 @@ import type {
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type { LoadedSettings } from '../config/settings.js';
 
-export type DisplayTranslationTarget = 'zh-CN' | 'en';
+export type DisplayTranslationTarget = 'zh-CN' | 'en' | 'ru' | 'ja' | 'ko';
 
 const logger = createDebugLogger('MODS');
 const SITES: readonly ModRenderSite[] = ['AssistantMessage', 'Thinking'];
-const LANGUAGES = { 'zh-CN': 'Simplified Chinese', en: 'English' };
+const LANGUAGES = {
+  'zh-CN': 'Simplified Chinese',
+  en: 'English',
+  ru: 'Russian',
+  ja: 'Japanese',
+  ko: 'Korean',
+};
 const END = '\n[QWEN_DISPLAY_END]';
 const TRUNCATED = '\n[... truncated for Mods ...]\n';
 let simplifiedChineseConverter: Promise<(text: string) => string> | undefined;
@@ -30,7 +36,13 @@ export function displayTranslationTarget(
   settings: LoadedSettings,
 ): DisplayTranslationTarget | undefined {
   const value = settings.merged.general?.displayLanguage;
-  return value === 'zh-CN' || value === 'en' ? value : undefined;
+  return value === 'zh-CN' ||
+    value === 'en' ||
+    value === 'ru' ||
+    value === 'ja' ||
+    value === 'ko'
+    ? value
+    : undefined;
 }
 
 /** Whether a host drawing `sites` draws a row the translation rewrites. */
@@ -209,9 +221,32 @@ async function needsTranslation(
   target: DisplayTranslationTarget,
 ): Promise<boolean> {
   if (!/\p{Letter}/u.test(prose)) return false;
-  if (/[^\p{Script=Han}\p{Script=Latin}\P{Letter}]/u.test(prose)) return true;
   const han = prose.match(/\p{Script=Han}/gu)?.length ?? 0;
   const latinWords = prose.match(/\p{Script=Latin}+/gu)?.length ?? 0;
+  if (target === 'ru') {
+    if (
+      /[^\p{Script=Han}\p{Script=Latin}\p{Script=Cyrillic}\P{Letter}]/u.test(
+        prose,
+      )
+    )
+      return true;
+    const cyrillic = prose.match(/\p{Script=Cyrillic}/gu)?.length ?? 0;
+    return !(cyrillic >= latinWords && cyrillic >= han && cyrillic > 0);
+  }
+  if (target === 'ja') {
+    return !/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(prose);
+  }
+  if (target === 'ko') {
+    if (
+      /[^\p{Script=Han}\p{Script=Latin}\p{Script=Hangul}\P{Letter}]/u.test(
+        prose,
+      )
+    )
+      return true;
+    const hangul = prose.match(/\p{Script=Hangul}/gu)?.length ?? 0;
+    return !(hangul >= latinWords && hangul >= han && hangul > 0);
+  }
+  if (/[^\p{Script=Han}\p{Script=Latin}\P{Letter}]/u.test(prose)) return true;
   const chinese = han >= latinWords;
   if (target === 'en') return chinese;
   if (!chinese) return true;

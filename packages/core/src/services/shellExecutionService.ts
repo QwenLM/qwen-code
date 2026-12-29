@@ -28,6 +28,7 @@ import {
 } from '../utils/terminalSerializer.js';
 import { normalizePathEnvForWindows } from '../utils/windowsPath.js';
 import { sanitizeChildEnv } from '../utils/sanitize-child-env.js';
+import { stopLeftovers } from '../utils/stop-leftovers.js';
 import { formatMemoryUsage } from '../utils/formatters.js';
 import { getShellContextEnvVars } from './shellContextEnv.js';
 import { noteConPtyHostReleased, releaseConPtyHost } from './conpty-host.js';
@@ -278,6 +279,11 @@ export interface ShellExecutionResult {
    * A held stderr alone does not set it.
    */
   stdoutHeldAfterExit?: boolean;
+  /**
+   * Set when a raw capture's command left processes that still held its output,
+   * and its process group was stopped.
+   */
+  leftoversStopped?: boolean;
 }
 
 /** A handle for an ongoing shell execution. */
@@ -1079,6 +1085,7 @@ export class ShellExecutionService {
             : POST_EXIT_BUFFERED_DRAIN_MS;
         let drainStartedAt = 0;
         let stdoutHeld = false;
+        let leftoversStopped = false;
         let pendingCaptureWrites = 0;
         let stdoutEnded = false;
         let stderrEnded = false;
@@ -1096,18 +1103,34 @@ export class ShellExecutionService {
             return;
           }
           if (remainingDrainMs <= 0) {
-            stdoutHeld = !stdoutEnded;
-            void handleExit(recordedExit.code, recordedExit.signal);
+            endDrain(recordedExit);
             return;
           }
+          const recorded = recordedExit;
           drainStartedAt = performance.now();
           drainTimer = setTimeout(() => {
             drainTimer = null;
-            stdoutHeld = !stdoutEnded;
-            const recorded = recordedExit;
-            if (recorded) void handleExit(recorded.code, recorded.signal);
+            endDrain(recorded);
           }, remainingDrainMs);
           drainTimer.unref?.();
+        };
+        const endDrain = (recorded: NonNullable<typeof recordedExit>) => {
+          // A raw capture is only usable whole, so what still holds a pipe is
+          // stopped once and the rest of the output is drained.
+          if (
+            rawCapture &&
+            !leftoversStopped &&
+            !(stdoutEnded && stderrEnded) &&
+            child.pid !== undefined &&
+            stopLeftovers(child.pid)
+          ) {
+            leftoversStopped = true;
+            remainingDrainMs = POST_EXIT_STREAM_DRAIN_MS;
+            resumeDrain();
+            return;
+          }
+          stdoutHeld = !stdoutEnded;
+          void handleExit(recorded.code, recorded.signal);
         };
 
         let isStreamingRawContent = true;
@@ -1450,6 +1473,7 @@ export class ShellExecutionService {
             pid: undefined,
             executionMethod: 'child_process',
             ...(stdoutHeld ? { stdoutHeldAfterExit: true } : {}),
+            ...(leftoversStopped ? { leftoversStopped: true } : {}),
           });
         };
 

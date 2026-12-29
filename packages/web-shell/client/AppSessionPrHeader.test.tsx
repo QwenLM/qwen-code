@@ -344,14 +344,18 @@ describe('App conversation header PR entry', () => {
     return { refreshSessionPr };
   }
 
+  // A plain click on the desktop summary opens the in-app PR decision console,
+  // so the details popover (and its refresh affordance) is reached by hovering.
   async function openDetailsFromSummary(container: HTMLElement) {
     const summary = container.querySelector<HTMLButtonElement>(
       '[data-web-shell-session-pr-summary]',
     );
     expect(summary).not.toBeNull();
     await act(async () => {
-      summary!.click();
-      await Promise.resolve();
+      summary!.dispatchEvent(
+        new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 350));
     });
     await flush();
     const details = document.querySelector<HTMLElement>(
@@ -587,19 +591,33 @@ describe('App conversation header PR entry', () => {
         resize([], {} as ResizeObserver);
       });
       await flush();
-      const chips = () => [
-        ...view.container.querySelectorAll<HTMLButtonElement>(
-          '[data-web-shell-followup-chip]',
-        ),
-      ];
+      const prBar = () =>
+        view.container.querySelector<HTMLElement>(
+          '[data-web-shell-pr-suggestion-bar]',
+        );
       await vi.waitFor(() => {
-        expect(chips()).toHaveLength(3);
+        expect(prBar()).not.toBeNull();
       });
       expect(
         view.container.querySelector('[data-web-shell-session-pr-summary]'),
       ).toBeNull();
-      expect(view.container.textContent).not.toContain('Run tests');
-      expect(chips()[0]!.textContent).toContain('#314');
+      expect(prBar()!.textContent).toContain('#314');
+      expect(
+        prBar()!.querySelector('[data-web-shell-pr-suggestion-action="all"]'),
+      ).not.toBeNull();
+      expect(
+        prBar()!.querySelector(
+          '[data-web-shell-pr-suggestion-action="analyze"]',
+        ),
+      ).not.toBeNull();
+      expect(
+        prBar()!.querySelector('[data-web-shell-pr-suggestion-more]'),
+      ).not.toBeNull();
+      expect(
+        prBar()!.querySelector('[data-web-shell-pr-suggestion-dismiss]'),
+      ).not.toBeNull();
+      // Model follow-ups beneath the reply coexist with the compact PR bar above the composer.
+      expect(view.container.textContent).toContain('Run tests');
     } finally {
       view.unmount();
       globalThis.ResizeObserver = originalResizeObserver;
@@ -676,20 +694,8 @@ describe('App conversation header PR entry', () => {
     resolveNextSummary(nextSummaryValue);
     await flush();
     await flush();
-    const summary = view.container.querySelector<HTMLButtonElement>(
-      '[data-web-shell-session-pr-summary]',
-    );
-    expect(summary).not.toBeNull();
-    await act(async () => {
-      summary!.click();
-      await Promise.resolve();
-    });
-    await flush();
-    const details = document.querySelector<HTMLElement>(
-      '[data-web-shell-session-details-content]',
-    );
-    expect(details).not.toBeNull();
-    const refreshButton = details!.querySelector<HTMLButtonElement>(
+    const details = await openDetailsFromSummary(view.container);
+    const refreshButton = details.querySelector<HTMLButtonElement>(
       '[data-web-shell-session-pr-refresh]',
     );
     expect(refreshButton).not.toBeNull();

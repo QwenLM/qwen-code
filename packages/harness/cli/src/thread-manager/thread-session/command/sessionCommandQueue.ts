@@ -14,6 +14,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import {
   dequeue,
   enqueue,
@@ -24,6 +25,7 @@ import {
   peek,
   removeByFilter,
   someInFlightDrainCommand,
+  updateQueuedCommandById,
   type InboundUserMessage,
   type QueuedCommand,
 } from '@qwen-code/core';
@@ -54,6 +56,7 @@ export class SessionCommandQueue {
       priority: msg.priority ?? 'next',
       shouldQuery: msg.shouldQuery,
       uuid: msg.uuid,
+      source_uuid: msg.source_uuid,
       queueId: randomUUID(),
       isMeta: msg.isMeta ?? msg.isSynthetic,
       // A stream-json connection is bound to exactly one session. The wire field
@@ -121,6 +124,44 @@ export class SessionCommandQueue {
     if (!this.isOwnMainThreadCommand(command)) return false;
     if (command.commandMode === 'task-notification') return true;
     return command.commandMode === 'prompt' && command.origin?.kind === 'peer';
+  }
+
+  /** Collect adjacent Bash completions for the same main-session model request. */
+  batchShellNotifications(first: QueuedCommand): QueuedCommand {
+    if (
+      first.origin?.kind !== 'task-notification' ||
+      first.origin.taskType !== 'local_bash' ||
+      typeof first.prompt !== 'string' ||
+      first.continuationId !== undefined
+    ) {
+      return first;
+    }
+    const prompts = [first.prompt];
+    for (;;) {
+      const next = peek(
+        (cmd) => this.isOwnCommand(cmd) || this.isOwnContinuation(cmd),
+      );
+      if (
+        next?.origin?.kind !== 'task-notification' ||
+        next.origin.taskType !== 'local_bash' ||
+        // A batch shares one origin, which determines whether SDK events are already published.
+        next.origin.producer !== first.origin.producer ||
+        typeof next.prompt !== 'string' ||
+        next.continuationId !== undefined ||
+        next.priority !== first.priority ||
+        !isDeepStrictEqual(next.customContext, first.customContext)
+      ) {
+        break;
+      }
+      dequeue((cmd) => cmd === next);
+      prompts.push(next.prompt);
+    }
+    return prompts.length === 1
+      ? first
+      : {
+          ...first,
+          prompt: prompts.map((text) => ({ type: 'text', text })),
+        };
   }
 
   dequeueNext(): QueuedCommand | undefined {
@@ -200,6 +241,50 @@ export class SessionCommandQueue {
     );
     for (const command of removed) this.forgetQueueId(command);
     return { cancelled: removed.length > 0 };
+  }
+
+  /**
+   * 按 queueId 原位更新一条仍在排队的本会话命令正文：
+   * 同步更新底层 `core` 队列的 `prompt` 与内部 `messageByQueueId` 缓存，
+   * 确保忙时中途吸收与闲时出队执行使用一致的内容。
+   */
+  updateByQueueId(
+    queueId: string,
+    nextContent: InboundUserMessage['message']['content'],
+  ): boolean {
+    const original = this.messageByQueueId.get(queueId);
+    if (!original) return false;
+    const updated = updateQueuedCommandById(queueId, (command) =>
+      this.isOwnCommand(command) ? { ...command, prompt: nextContent } : command,
+    );
+    if (!updated) return false;
+    this.messageByQueueId.set(queueId, {
+      ...original,
+      message: {
+        ...original.message,
+        content: nextContent,
+      },
+    });
+    return true;
+  }
+
+  /**
+   * 按 queueId 移除一条仍在排队的本会话命令并释放原始帧缓存。
+   * 仅作用于队列中条目，不触碰在途执行批次。
+   */
+  cancelByQueueId(
+    queueId: string,
+  ): { cancelled: boolean; commandUuid?: string } {
+    const removed = removeByFilter(
+      (command) => this.isOwnCommand(command) && command.queueId === queueId,
+    );
+    for (const command of removed) this.forgetQueueId(command);
+    if (removed.length === 0) return { cancelled: false };
+    const commandUuid = removed[0]?.uuid;
+    return {
+      cancelled: true,
+      ...(commandUuid !== undefined ? { commandUuid } : {}),
+    };
   }
 
   /** teardown：把仍属于本会话的排队命令全部取出，调用方发 `discarded` 终态。 */

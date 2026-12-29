@@ -266,6 +266,31 @@ describe('Mod middleware through real isolated realms', () => {
     expect(await runtime.runCommand('hello', 'ok', signal())).toBe('1:ok');
   });
 
+  it('keeps later commands working when the host is busy past the cancel grace', async () => {
+    const runtime = await group(
+      wrapper(
+        `if(e.args==='cancel') await new Promise(()=>{}); return next(e);`,
+      ),
+      provider,
+    );
+    const cancel = new AbortController();
+    const cancelled = runtime.runCommand('hello', 'cancel', cancel.signal);
+    // Busy outside the timers phase, so the grace timer is due before the
+    // worker's answer is read.
+    await new Promise<void>((done) => {
+      setTimeout(() => {
+        setImmediate(() => {
+          cancel.abort();
+          const busyUntil = performance.now() + 1000;
+          while (performance.now() < busyUntil);
+          done();
+        });
+      }, 50);
+    });
+    await expect(cancelled).rejects.toThrow(/cancelled/);
+    expect(await runtime.runCommand('hello', 'ok', signal())).toBe('1:ok');
+  });
+
   it('falls back once when catch exceeds its grace after calling next', async () => {
     const runtime = await group(
       wrapper(

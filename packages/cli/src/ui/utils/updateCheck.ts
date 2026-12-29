@@ -6,6 +6,8 @@
 
 import semver from 'semver';
 import { execFile } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { getPackageJson } from '../../utils/package.js';
 import {
@@ -13,6 +15,13 @@ import {
   isAotPreview,
   getNpmCliPath,
 } from '../../utils/installationInfo.js';
+import {
+  AOT_PREVIEW_RELEASES_API_URL,
+  AOT_PREVIEW_TARGETS,
+  type ParsedAotPreviewTag,
+  parseNextReleasesPageUrl,
+  selectLatestAotPreviewRelease,
+} from '@qwen-code/serve/support/utils/aot-preview-release.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { isBunRuntime } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { t } from '../../i18n/index.js';
@@ -31,6 +40,7 @@ export interface UpdateInfo {
   current: string;
   type: string;
   name: string;
+  releaseTag?: string;
 }
 
 // 5s matches comparable CLIs (e.g. Claude Code's autoUpdater uses
@@ -301,22 +311,177 @@ function getBestAvailableUpdate(
   return semver.gt(stableVer, nightlyVer) ? stable : nightly;
 }
 
+const AOT_FEED_MAX_PAGES = 3;
+const AOT_FEED_MAX_REDIRECTS = 5;
+
+function readInstalledAotManifest(
+  standaloneDir: string,
+): { target: string; version?: string } | null {
+  try {
+    const parsed: unknown = JSON.parse(
+      fs.readFileSync(path.join(standaloneDir, 'manifest.json'), 'utf8'),
+    );
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      Array.isArray(parsed)
+    ) {
+      return null;
+    }
+    const target = Reflect.get(parsed, 'target');
+    const runtime = Reflect.get(parsed, 'runtime');
+    const flavor = Reflect.get(parsed, 'flavor');
+    const version = Reflect.get(parsed, 'version');
+    if (
+      runtime !== 'bun' ||
+      flavor !== 'bun-aot-preview' ||
+      typeof target !== 'string' ||
+      !AOT_PREVIEW_TARGETS.has(target)
+    ) {
+      return null;
+    }
+    return {
+      target,
+      version: typeof version === 'string' ? version : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchAotFeedPage(
+  initialUrl: URL,
+  signal: AbortSignal,
+): Promise<Response> {
+  let url = initialUrl;
+  let response: Response;
+  for (let redirects = 0; ; redirects++) {
+    response = await fetch(url, {
+      signal,
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'qwen-code',
+        'X-GitHub-Api-Version': '2022-11-28',
+      },
+      redirect: 'manual',
+    });
+    if (![301, 302, 303, 307, 308].includes(response.status)) break;
+    const location = response.headers.get('location');
+    await response.body?.cancel();
+    if (!location || redirects === AOT_FEED_MAX_REDIRECTS) {
+      throw new Error('Invalid GitHub releases redirect');
+    }
+    let next: URL;
+    try {
+      next = new URL(location, url);
+    } catch {
+      throw new Error('Invalid GitHub releases redirect');
+    }
+    if (
+      next.protocol !== 'https:' ||
+      next.origin !== initialUrl.origin ||
+      next.username ||
+      next.password
+    ) {
+      throw new Error('Invalid GitHub releases redirect');
+    }
+    url = next;
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`GitHub releases API returned HTTP ${response.status}`);
+  }
+  return response;
+}
+
+export async function fetchAotPreviewUpdateInfo(
+  packageName: string,
+  currentVersion: string,
+  target: string,
+): Promise<UpdateInfo> {
+  const initialUrl = new URL(AOT_PREVIEW_RELEASES_API_URL);
+  const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  let url: URL | null = initialUrl;
+  let best: ParsedAotPreviewTag | null = null;
+
+  for (let page = 0; page < AOT_FEED_MAX_PAGES && url; page++) {
+    const response = await fetchAotFeedPage(url, signal);
+    const payload: unknown = await response.json();
+    best = selectLatestAotPreviewRelease(payload, target, best);
+    url = parseNextReleasesPageUrl(
+      response.headers.get('link'),
+      initialUrl.origin,
+      initialUrl.pathname,
+    );
+  }
+
+  return {
+    latest: best?.version ?? currentVersion,
+    ...(best && { releaseTag: best.tag }),
+    current: currentVersion,
+    type: 'latest',
+    name: packageName,
+  };
+}
+
 export async function checkForUpdatesDetailed(
   fetchGlobalNpm = fetchGlobalNpmUpdateInfo,
+  fetchAotPreview = fetchAotPreviewUpdateInfo,
 ): Promise<UpdateCheckResult> {
   let currentVersion: string | undefined;
   try {
-    // npm dist-tags do not indicate that a matching AOT archive exists.
-    if (isAotPreview()) {
-      return {
-        status: 'skipped',
-        reason:
-          'AOT preview needs a matching archive. Use the preview bin/qwen update --target-version <version>.',
-      };
-    }
     // Skip update check when running from source (development mode)
     if (process.env['DEV'] === 'true') {
       return { status: 'skipped', reason: 'development mode' };
+    }
+    // Isolated bun-aot-preview release feed: never consult npm dist-tags.
+    if (isAotPreview()) {
+      const installation = getInstallationInfo(process.cwd(), false);
+      const installed =
+        installation.isStandalone && installation.standaloneDir
+          ? readInstalledAotManifest(installation.standaloneDir)
+          : null;
+      if (!installed) {
+        return {
+          status: 'skipped',
+          reason:
+            'AOT preview installation metadata is unavailable. Use the preview bin/qwen update --target-version <version>.',
+        };
+      }
+      const packageJson = await getPackageJson();
+      const name = packageJson?.name ?? '@qwen-code/qwen-code';
+      const version = installed.version ?? packageJson?.version;
+      if (!version || !semver.valid(version)) {
+        return {
+          status: 'skipped',
+          reason:
+            'AOT preview installation metadata is unavailable. Use the preview bin/qwen update --target-version <version>.',
+        };
+      }
+      currentVersion = version;
+      const updateInfo = await fetchInfoWithTimeout(
+        {
+          fetchInfo: () => fetchAotPreview(name, version, installed.target),
+        },
+        FETCH_TIMEOUT_MS,
+        'bun-aot-preview',
+      );
+      debugLogger.debug(
+        `fetchAotPreview returned ${JSON.stringify(updateInfo)} for current=${version} target=${installed.target}`,
+      );
+      if (semver.gt(updateInfo.latest, version)) {
+        return {
+          status: 'update',
+          info: {
+            message: t('Qwen Code update available! {{current}} → {{latest}}', {
+              current: version,
+              latest: updateInfo.latest,
+            }),
+            update: { ...updateInfo, current: version },
+          },
+        };
+      }
+      return { status: 'up-to-date', currentVersion: version };
     }
     const packageJson = await getPackageJson();
     if (!packageJson || !packageJson.name || !packageJson.version) {
@@ -402,7 +567,8 @@ export async function checkForUpdatesDetailed(
 
 export async function checkForUpdates(
   fetchGlobalNpm = fetchGlobalNpmUpdateInfo,
+  fetchAotPreview = fetchAotPreviewUpdateInfo,
 ): Promise<UpdateObject | null> {
-  const result = await checkForUpdatesDetailed(fetchGlobalNpm);
+  const result = await checkForUpdatesDetailed(fetchGlobalNpm, fetchAotPreview);
   return result.status === 'update' ? result.info : null;
 }

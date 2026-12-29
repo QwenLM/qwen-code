@@ -555,6 +555,14 @@ export function StatsMessage({
   view: StatsView;
   status: DaemonSessionStatsStatus;
 }) {
+  const { t } = useI18n();
+  if (status.unavailable) {
+    return (
+      <div className={styles.panel}>
+        <div className={styles.secondary}>{t('stats.unavailable')}</div>
+      </div>
+    );
+  }
   switch (view) {
     case 'model':
       return <ModelStatsCard status={status} />;

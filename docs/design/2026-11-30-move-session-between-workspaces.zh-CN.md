@@ -38,7 +38,8 @@ workspace 里开始了对话，或者工作转移到了另一个仓库时，没�
 - 用户可以把空闲会话从 workspace A 移动到 workspace B。移动后，会话只在 B 中
   列出和恢复，工具在 B 的根目录运行，历史、标题、目标、PR 绑定和其他 sidecar
   一并迁移。
-- Web Shell 在会话操作菜单中提供「移动到 workspace…」。
+- Web Shell 在会话操作菜单中提供「移动到 workspace…」，也支持将侧栏会话拖到
+  workspace 标题上。
 - daemon 以一个任何客户端都能调用的路由提供该操作。
 - TUI 继续使用已能移动会话的 `/cd`，不新增 TUI 命令。
 
@@ -73,8 +74,9 @@ workspace 里开始了对话，或者工作转移到了另一个仓库时，没�
   到主 workspace。
 - 活跃的 Live Voice 会话以 `409 live_session_active` 拒绝，与删除和归档的拒绝
   方式一致。
-- 响应 `200 { sessionId, workspaceCwd }`，其中 `workspaceCwd` 是目标。路由不在
-  B 中打开会话；客户端用现有的 `POST /session/:id/load` 加载。
+- 成功时返回所选的 `sessionId` 和目标 `workspaceCwd`。移动多条会话时，
+  `movedSessionIds` 列出包含所选会话在内的所有已移动 ID。客户端可以用
+  `POST /session/:id/load` 在 B 中重新打开之前选中的子会话。
 
 归属分类：该路由跨越两个 persisted-workspace 作用域。它修改源归属方的存储和
 目标 workspace 的存储，持有两个 runtime 的 generation guard，并在每个文件系统
@@ -85,16 +87,18 @@ workspace 里开始了对话，或者工作转移到了另一个仓库时，没�
 1. 解析源 runtime S，并将目标路径精确匹配到受信任的已注册 runtime T。虚拟
    subagent、内部和 SSH 情况返回 `400 unsupported_action`。移动请求不会启动内部
    runtime。目标与源相同则返回 `400 invalid_target`。
-2. 获取归档协调器对该会话 id 的独占锁，使 load、归档、删除或 handoff 都无法
+2. 按 `parentSessionId` 遍历源工作区未归档的会话列表和在线会话，找出所选会话
+   及其所有下级。上级、同级、已归档及其他工作区的会话保持原位。
+   通过归档协调器独占锁定整组 ID，使 load、归档、删除或 handoff 都无法
    交错执行。解析旧会话 id 的实际文件名。关闭 live 会话前，检查会话类型、定时任务、
    Channel 来源、不同 runtime 根目录间的已保存网页版本、源工作区上传的附件、
    跨文件系统存储以及目标端冲突。
-3. 如果会话在 S 中是 live 的，用 `{ requireAgentClose: true, requireIdle: true }`
-   关闭它。忙碌会话以现有 busy 错误失败，且不做任何更改。已连接的客户端收到
-   正常的会话关闭事件。
-4. 在 S 的 daemon writer lease 下，取得定时任务存储的写锁后再次检查，
-   等待已开始的绑定完成。再次检查附件，然后调用
-   `SessionService.moveSessionToProject(sessionId, targetService)`。
+3. 用 `{ requireAgentClose: true, requireIdle: true }` 逐个关闭在线会话。
+   任一成员忙碌就取消整组移动。即使后续关闭失败，先前关闭的会话仍会向
+   客户端发送正常的会话关闭事件。
+4. 按固定的 ID 顺序取得 S 的写租约。若下级会话集合发生变化则拒绝移动。
+   在定时任务存储的写锁下再次检查绑定，复查附件后只调用一次
+   `SessionService.moveSessionsToProject`。
    - 在归档写锁下复查源会话是否可移动及目标端是否冲突。如果目标已有 transcript
      或该会话的 subagent 目录，则在发布前返回
      `409 session_move_conflict`。如果 T 使用独立的 writer lock 目录，则先获取
@@ -103,9 +107,9 @@ workspace 里开始了对话，或者工作转移到了另一个仓库时，没�
      T 的根目录，原样复制其余字节，保留源文件的修改时间。用归档和移动共用的身份
      扫描器验证改写后的记录可读。同步文件并检查 lease 和源文件身份后，发布文件且
      保留已存在的目标文件。
-   - 同步 T 的目录项后，推进 S 的归档 generation 并 unlink S 的 transcript。
-     源端任一步失败时，在 T 的写锁下推进 T 的归档 generation，然后删除 T 的
-     副本并保留 S 的 transcript。
+   - 发布并同步全部目标记录后再删除源记录，直到最后一条删除成功前，保留
+     已删除源文件的临时硬链接。失败时先恢复源文件，再清理对应的目标副本。
+     进程崩溃可能留下需要手动处理的重复记录。
    - 之后与归档一样以尽力而为、失败告警的方式，移动归档路径已知的所有 active
      sidecar（PR、goal、prompt ledger、title、branch、artifact summary、
      prompt-time）以及 subagent transcript 目录，丢弃 runtime status 文件，并
@@ -123,7 +127,27 @@ transcript 是身份文件：它在从 S 消失之前先写入 T，因此崩溃�
 lease）会对一次已经发生的移动返回错误。客户端无论成败都会刷新两个列表，因此会话
 显示在它实际所在的位置。
 
+### 工作区共用会话目录
+
+同级的「星河」和「月海」等目录名经过字符替换后，可能对应同一个项目目录。
+沿用该目录即可读取旧会话，无需迁移。两个不同的工作区共用目录时，目标冲突检查
+只放行文件名完全匹配的活跃源会话及其子代理目录。已归档的副本和额外的大小写
+变体仍会阻止移动。
+
+每个会话只获取一次归档写锁。整组归属、写租约和文件身份校验通过后，逐个推进
+归档代次，原子替换会话记录并清除旧运行状态。用临时硬链接保留可能需要恢复的
+原文件。任一替换或状态清理失败时，按相反顺序恢复此前的改动，包括旧会话依赖的
+运行状态。整组成功后再更新工作目录标记，清除源工作区的分组和置顶记录。其余附属
+文件和子代理会话记录留在原处。若进程在两次替换之间崩溃，同组会话可能分散在两个
+工作区。
+
+按工作区读取会话时，复用缓存页、游标或快照前都要检查当前归属。移动后只有目标
+工作区能读取和继续该会话。移回时，两个工作区的其他会话都应保持原样。
+
 ### 恢复中断的移动
+
+以下步骤仅适用于存在两份独立会话记录的情况。如果两个工作区共用会话目录，
+请将唯一的活跃会话文件留在原处。
 
 停止 daemon 和所有可能写入这两个 workspace 的 CLI 进程。在各 workspace 的
 `<runtime storage>/projects/<project-id>/chats/` 目录中找到 active
@@ -158,6 +182,11 @@ transcript 只有首条可读记录的 `cwd` 不同。如果有任何一项无�
 - 会话操作菜单（侧栏行菜单和触屏操作面板）新增「移动到 workspace…」，仅当
   注册了不止一个符合条件的 workspace 时显示。它打开其他受信任、活跃 workspace
   的选择器。
+- 用户可以直接把允许移动的侧栏会话拖到另一个 workspace 的标题上。只有有效目标
+  会高亮，松开后执行与在选择器中点击目标相同的移动操作。松开在其他会话行上或
+  取消拖动时，会话留在原处。移动被拒绝时，选择器会打开并显示错误，用户可以重试。
+- 移动和引用的权限互相独立。拖到输入框仍然插入引用，拖动 workspace 标题仍然
+  用于排序。两种操作都沿用各自的可用条件。
 - 成功后会话从 A 的列表消失并出现在 B 中。如果它是当前打开的会话，Web Shell
   切换到 B 并通过现有的打开会话路径在那里加载它。
 - 错误在选择器内显示；忙碌会话显示本地化的「请等它结束」提示，其他拒绝显示
@@ -167,8 +196,8 @@ transcript 只有首条可读记录的 `cwd` 不同。如果有任何一项无�
 ### SDK
 
 `DaemonClient.moveSession(sessionId, { targetCwd, workspaceCwd? })`，其中
-`workspaceCwd` 以 `cwd` 发送，返回 `{ sessionId, workspaceCwd }`，与
-`handoffWorktreeSession` 对应。会话使用 ACP 时，该方法仍通过 daemon REST 调用。
+`workspaceCwd` 以 `cwd` 发送，返回 `{ sessionId, workspaceCwd, movedSessionIds? }`。
+会话使用 ACP 时，该方法仍通过 daemon REST 调用。
 
 ## 交付
 
@@ -208,7 +237,10 @@ transcript 只有首条可读记录的 `cwd` 不同。如果有任何一项无�
 - 移动后会话只在 B 中列出和加载，工具调用在 B 的根目录运行。
 - 标题、目标、PR 绑定和 prompt 历史在移动后保留。
 - 每种拒绝情况都不改变两个 workspace 的存储。
-- Web Shell 可以从操作菜单移动会话；若该会话正打开，则跟随切换到 B。
+- 拖动折叠的父会话，两个子会话在 B 中仍嵌套显示。已打开的子会话跟随切换。
+  任一下级会话忙碌时，整组保留在源工作区。
+- Web Shell 可以从操作菜单移动会话，也可以将会话拖到 B 的标题上。若该会话正
+  打开，则跟随切换到 B。验证拖到 A 或不符合条件的 workspace 时不发送移动请求。
 
 ## 待定问题
 

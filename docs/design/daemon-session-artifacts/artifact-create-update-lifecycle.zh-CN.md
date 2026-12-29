@@ -96,7 +96,7 @@
 
 非目标：
 
-- 不新增扩展名配置项；内置集合只追加 4.2 列出的四个扩展名。白名单之外的源码（如 `.ts`）被修改时不新建 artifact。
+- 不新增扩展名配置项；内置集合只追加 4.2 列出的四个扩展名。修改白名单之外的源码（如 `.ts`）时，默认不新建 artifact。
 - 不做 revision 轨迹、内容快照、shell 产物检测（拆为独立 issue，见第 6 节）。
 - 不覆盖远程 execution worker 内的文件。
 
@@ -106,16 +106,17 @@
 
 | 事件                                                   | Store 行为                                                    | status    | 事件              |
 | ------------------------------------------------------ | ------------------------------------------------------------- | --------- | ----------------- |
-| Agent 写入匹配策略且未登记的文件                       | 新建，建立基线                                                | available | created           |
+| 未登记文件满足条件，`record_as_artifact=true`          | 任意扩展名均可新建，建立基线                                  | available | created           |
+| 未登记文件，省略参数，扩展名在默认范围内               | 新建，建立基线                                                | available | created           |
 | Agent 写入**已登记**的文件（任意扩展名、任意登记来源） | 更新，同步内容基线，`toolCallId` 推进到本次调用               | available | updated           |
-| Agent 写入未登记且不匹配策略的文件                     | 忽略（不 stat、不 hash）                                      | –         | –                 |
+| 未登记文件，省略参数，扩展名在默认范围外               | 忽略（不 stat、不 hash）                                      | –         | –                 |
 | Agent 写入**被用户删除过**的路径                       | 按 `updateOnly` 处理，不复活；显式 `record_artifact` 仍可重建 | –         | –                 |
 | 写入后、登记前文件又被改动                             | 与今天一致，被吸收为基线（见 4.3）                            | available | created / updated |
 | `write_file` 写入与原内容相同的内容                    | 与普通写入相同处理（不比较内容）                              | available | created / updated |
 | 真正的 no-op edit / 写入失败                           | 不产生候选                                                    | –         | –                 |
 | 用户或其他方式修改（包括 agent 的 shell 命令）         | 懒刷新时发现                                                  | changed   | 无（不变）        |
 | 文件被删除                                             | 自动登记的产物被遗忘；显式登记的标为 missing                  | missing   | removed / 无      |
-| `write_file` 设置 `record_as_artifact=false`           | 只阻止新建；已登记的产物仍同步                                | –         | –                 |
+| 文件工具写入时设置 `record_as_artifact=false`          | 只阻止新建；已登记的产物仍同步                                | –         | –                 |
 
 语义：`changed` 只表示"偏离了最近一次 agent 文件工具写入的内容"。
 
@@ -124,10 +125,10 @@
 把 `write-file.ts` 中的扩展名映射、工作区路径解析、跳过目录、展示安全检查、MIME/kind 推断抽到 `packages/core/src/tools/artifact/workspace-auto-record.ts`。`write_file`、`edit`（含新建）、`notebook_edit` 在**写入成功提交之后**调用：
 
 - 返回 `null`：artifact 功能关闭、不在工作区、位于跳过目录、路径或标题不安全。
-- 匹配内置扩展名：返回普通候选。
-- 不匹配，或 `record_as_artifact=false`：返回 `updateOnly: true` 的候选。
+- 省略 `record_as_artifact` 时沿用扩展名策略。匹配内置扩展名则返回普通候选，否则只刷新已有条目。
+- 显式传 `true` 时，用户要求交付的文件可直接登记，未知扩展名使用 `kind: file`。传 `false` 时只刷新已有条目（`updateOnly: true`）。两者均保留路径限制和用户删除保护。
 
-内置扩展名集合在现有基础上追加 `.sql`、`.py`、`.md`、`.json`，kind 均为 `file`。它们是数据与分析场景最常见的交付物；不做成配置项，是为了不引入新的 settings 面。现有的跳过规则（点目录、`node_modules`、`dist` 等）继续生效。`write_file`、`edit`、`notebook_edit` 上的 `record_as_artifact=false` 不新建产物；该路径上会话里已经有的产物仍会刷新。artifact 登记出错不得让一次成功的文件写入变成失败的工具调用：构造候选只做路径解析（realpath 失败时退回字面路径），store 在工具结果返回之后才登记。只有内置扩展名的候选在 `llmContent` 追加提示，`updateOnly` 候选不追加。
+内置扩展名集合在现有基础上追加 `.sql`、`.py`、`.md`、`.json`，kind 均为 `file`。它们是数据与分析场景最常见的交付物；不做成配置项，是为了不引入新的 settings 面。现有的跳过规则（点目录、`node_modules`、`dist` 等）继续生效。`write_file`、`edit`、`notebook_edit` 上的 `record_as_artifact=false` 不新建产物；该路径上会话里已经有的产物仍会刷新。artifact 登记出错不得让一次成功的文件写入变成失败的工具调用：构造候选只做路径解析（realpath 失败时退回字面路径），store 在工具结果返回之后才登记。只有未标记 `updateOnly` 的候选在 `llmContent` 提示已申请登记。最终是否入库由 store 决定。
 
 ### 4.3 入站字段：`updateOnly`
 
@@ -165,8 +166,8 @@ interface ToolArtifact {
 
 ### 4.6 上传文件
 
-- 上传到工作区后被 agent 修改的文件：匹配内置扩展名（含新增的 `.sql`、`.py`、`.md`、`.json`）时，第一次修改即由 4.2 新建，宿主无需在上传时额外登记。
-- 内置集合之外的类型：agent 修改它们不会新建 artifact；只有在已经以其他方式登记过时，才会经 `updateOnly` 同步。
+- 上传到工作区后被 agent 修改的文件默认按 4.2 的内置扩展名策略处理，宿主无需在上传时额外登记。
+- 内置集合之外的类型默认只刷新已有条目。明确交付时可在修改时传 `record_as_artifact=true`。
 - 只上传、未被修改的文件是输入，qwen-code 不主动登记。
 
 ### 4.7 对已有 artifact 的兼容性
@@ -221,7 +222,7 @@ interface ToolArtifact {
 
 ## 7. 风险
 
-- **把每次写入都当成新产物**：由"内置策略之外一律 `updateOnly`"约束，并有测试覆盖。
+- **把每次写入都当成新产物**：内置策略之外仅在显式传 `true` 时新建。中间文件及无需交付的项目代码或配置应传 `false`。
 - **编码场景噪音与驱逐**：新增的 `.md`、`.json`、`.py` 在普通编码会话里很常见（README、`package.json`、源码），被 agent 修改后都会成为 artifact。200 条上限不是缓解而是风险本身：超限后最老的非 `clientRetained` 条目被淘汰；如果剩下的全都是 `clientRetained`，其中最老的一条也会被淘汰。缓解：跳过目录规则不变；`write_file`、`edit`、`notebook_edit` 上的 `record_as_artifact=false` 可以不新建；删除后不复活。这是放宽默认值而非新增配置的代价，评审时需确认可接受。
 - **含凭据的文件**：新增扩展名也会命中 `certs/service-account.json`、`config/credentials.json` 这类文件（包括被 gitignore 的），现有跳过规则都不排除它们。登记只在会话内列出路径、标题、大小和指纹；这条路径不复制也不上传内容，预览与下载走会话本来就能读取的工作区文件路由。不增加按文件名的跳过规则；`record_as_artifact=false` 可逐次关闭。
 - **权限边界**：跨归属内容同步绕过了 `denyCrossClientMutation`。范围限定为生产者集合的 tool 输入和内容字段，并有测试固定不改标题、retention、归属。

@@ -44,6 +44,7 @@ import {
 import { readFileSync } from 'node:fs';
 import { ShellExecutionService } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { recordMcpEventAttendance } from '@qwen-code/qwen-code-core/mcp/events/attendance.js';
 import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
 import { LoopReason } from '@qwen-code/qwen-code-core/telemetry/types.js';
 import {
@@ -180,6 +181,7 @@ export interface OpenTuiSubmitOptions {
    * returns before adding a USER history item for it.
    */
   invocationEchoed?: boolean;
+  recordedVideoTaskId?: string;
   /**
    * What the Mods' `prompt.submit` hooks attached to a `?`-form command that
    * starts this turn; it rides the turn's first send.
@@ -577,7 +579,7 @@ export function useOpenTuiLiveTurn(
       // The Mods hear the turn from its admission to its end below.
       const mods = getInteractiveModSession(config);
       const modPrompt = retry ? undefined : turnOptions?.modPrompt;
-      if (!turnOptions?.modPrompt) {
+      if (!turnOptions?.modPrompt && !turnOptions?.recordedVideoTaskId) {
         modPromptHeldRef.current = false;
         // The person's own turn, a command's prompt too, lets the Mods'
         // prompts start turns again. As in ink's submitQuery, a queued prompt
@@ -776,6 +778,7 @@ export function useOpenTuiLiveTurn(
           humanInput: turnOptions?.humanInput,
           promptContext,
           modPrompt: turnOptions?.modPrompt,
+          recordedVideoTaskId: turnOptions?.recordedVideoTaskId,
           workflowModeEligible: editablePrompt !== undefined,
           refreshContextFilesOnWrite: turnOptions?.refreshContextFilesOnWrite,
           isCurrentTurn: () => seq === turnSeqRef.current,
@@ -1156,6 +1159,7 @@ export function useOpenTuiLiveTurn(
         options?.refreshContextFilesOnWrite !== undefined ||
         options?.onComplete !== undefined ||
         (typeof content !== 'string' && options?.submittedPrompt === undefined);
+      if (!generated) recordMcpEventAttendance(config);
       const resolvedSubmittedPrompt = generated
         ? options?.submittedPrompt
         : options !== undefined &&

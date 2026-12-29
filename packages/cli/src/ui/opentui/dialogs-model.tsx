@@ -106,7 +106,8 @@ export type ModelDialogMode =
   | 'voice'
   | 'vision'
   | 'compaction'
-  | 'image';
+  | 'image'
+  | 'video';
 
 /** Parity of `formatModalities` in ModelDialog.tsx. */
 export function formatModalities(modalities?: InputModalities): string {
@@ -137,67 +138,12 @@ export function formatContextWindow(size?: number): string {
   return `${size.toLocaleString('en-US')} tokens`;
 }
 
-/**
- * Parity of `buildModelSelectionKey` / `parseModelSelectionKey`: the \0
- * separator keeps same-id models on different baseUrls distinct.
- */
-export function buildModelSelectionKey(
-  authType: string,
-  modelId: string,
-  baseUrl?: string,
-): string {
-  const base = `${authType}::${modelId}`;
-  return baseUrl ? `${base}\0${baseUrl}` : base;
-}
-
-export function parseModelSelectionKey(key: string): {
-  authType: string;
-  modelId: string;
-  baseUrl?: string;
-} {
-  const sep = '::';
-  const idx = key.indexOf(sep);
-  if (idx < 0) return { authType: '', modelId: key };
-
-  const authType = key.slice(0, idx);
-  const rest = key.slice(idx + sep.length);
-  const nullIdx = rest.indexOf('\0');
-  if (nullIdx >= 0) {
-    return {
-      authType,
-      modelId: rest.slice(0, nullIdx),
-      baseUrl: rest.slice(nullIdx + 1),
-    };
-  }
-  return { authType, modelId: rest };
-}
-
-/**
- * Parity of `encodeAuxModelSelector` in ModelDialog.tsx: encode a selection
- * key into the `authType:modelId[\0baseUrl]` form persisted for the
- * fast/vision auxiliary models, keeping the baseUrl endpoint disambiguator
- * when the row carries one (#12760). Handles the three selection-key shapes.
- */
-export function encodeAuxModelSelector(selected: string): string {
-  if (selected.includes('::')) {
-    const parsed = parseModelSelectionKey(selected);
-    const selector = `${parsed.authType}:${parsed.modelId}`;
-    // Parity of the ink dialog: the suffix is persisted registry-exact because
-    // it is the routing key consumers compare with `===`. Egress surfaces scrub
-    // it through `aux-model-selector.ts`.
-    return parsed.baseUrl ? `${selector}\0${parsed.baseUrl}` : selector;
-  }
-  if (selected.startsWith('$runtime|')) {
-    const parts = selected.split('|');
-    return parts[1] && parts[2] ? `${parts[1]}:${parts[2]}` : selected;
-  }
-  return selected;
-}
-
-/** Keep the existing vision/image export while sharing aux-selector encoding. */
-export function encodeVisionModelSelector(selected: string): string {
-  return encodeAuxModelSelector(selected);
-}
+export {
+  buildModelSelectionKey,
+  parseModelSelectionKey,
+  encodeAuxModelSelector,
+  encodeAuxModelSelector as encodeVisionModelSelector,
+} from '../models/model-selection.js';
 
 /** Parity of the ModelDialog title line. */
 export function modelDialogTitle(
@@ -211,13 +157,15 @@ export function modelDialogTitle(
         ? t('Select Vision Model')
         : mode === 'compaction'
           ? t('Select Compaction Model')
-          : mode === 'image'
-            ? t('Select Image Model')
-            : mode === 'advisor'
-              ? t('Select Advisor Model')
-              : mode === 'fast'
-                ? t('Select Fast Model')
-                : t('Select Model');
+          : mode === 'video'
+            ? t('Select Video Model')
+            : mode === 'image'
+              ? t('Select Image Model')
+              : mode === 'advisor'
+                ? t('Select Advisor Model')
+                : mode === 'fast'
+                  ? t('Select Fast Model')
+                  : t('Select Model');
   const suffix =
     persistScope === 'workspace'
       ? t(' (this project)')
@@ -418,14 +366,25 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
                 </text>
               </box>
             )}
-            <DetailRow
-              label={t('Modality')}
-              value={formatModalities(highlightedEntry.modalities)}
-            />
-            <DetailRow
-              label={t('Context Window')}
-              value={formatContextWindow(highlightedEntry.contextWindowSize)}
-            />
+            {mode === 'video' ? (
+              <DetailRow
+                label={t('Video API')}
+                value={highlightedEntry.model?.videoProtocol ?? t('(not set)')}
+              />
+            ) : (
+              <>
+                <DetailRow
+                  label={t('Modality')}
+                  value={formatModalities(highlightedEntry.modalities)}
+                />
+                <DetailRow
+                  label={t('Context Window')}
+                  value={formatContextWindow(
+                    highlightedEntry.contextWindowSize,
+                  )}
+                />
+              </>
+            )}
             {!highlightedEntry.isQwenOAuth &&
               highlightedEntry.authType !== 'qwen-subscription' && (
                 <box flexDirection="column">

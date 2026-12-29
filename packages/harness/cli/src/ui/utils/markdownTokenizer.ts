@@ -15,24 +15,100 @@
  * Architecture: markdown text → marked.lexer() → Token[] → formatToken() → ANSI string
  */
 
+import { createHash } from 'node:crypto';
 import chalk from 'chalk';
-import { marked, type Token, type Tokens } from 'marked';
+import { marked, Tokenizer, type Token, type Tokens } from 'marked';
+import { LRUCache } from 'mnemonist';
 import stripAnsi from 'strip-ansi';
 import { theme } from '../semantic-colors.js';
 import { resolveColor, INK_SUPPORTED_NAMES } from '../themes/color-utils.js';
+import {
+  createPlainParagraphToken,
+  EXPANDED_WINDOW_LEX_LINES,
+  FULL_LHEADING_RE,
+  isWindowedLexActive,
+  lexMarkdownBounded,
+  MAX_OVERSIZED_LINE_CHARS,
+  MAX_SINGLE_LEX_LINES,
+  WINDOWED_LHEADING_RE,
+} from './markdownWindowedLexer.js';
+
+export {
+  EXPANDED_WINDOW_LEX_LINES,
+  MAX_OVERSIZED_LINE_CHARS,
+  MAX_SINGLE_LEX_LINES,
+};
 
 const EOL = '\n';
 const BLOCKQUOTE_BAR = '│';
+
+// ---------------------------------------------------------------------------
+// Lexer bounds & token cache (aligned with CC markdown safeguards)
+// ---------------------------------------------------------------------------
+
+/** Max cached tokenized markdown entries (keyed by content hash, not raw text). */
+export const MARKDOWN_TOKEN_CACHE_SIZE = 500;
+
+/** Maximum recursive nesting depth for blockquotes, lists, and emphasis (CC: 100). */
+const MAX_MARKDOWN_NESTING = 100;
+
+const CR_RE = /\r\n?/g;
+const NESTED_PREFIX_RE = /^[ \t>]+/gm;
+const HORIZONTAL_WS_RE = /[ \t]+/g;
+const MULTI_BLANK_RE = /\n{3,}/g;
+
+const MARKDOWN_TOKEN_CACHE = new LRUCache<string, Token[]>(
+  MARKDOWN_TOKEN_CACHE_SIZE,
+);
+
+const lexerNestingDepth = new WeakMap<object, number>();
+
+function isAtMaxNesting(lexer: object): boolean {
+  return (lexerNestingDepth.get(lexer) ?? 0) >= MAX_MARKDOWN_NESTING;
+}
+
+function withNestingLevel<T>(lexer: object, fn: () => T): T | undefined {
+  if (isAtMaxNesting(lexer)) return undefined;
+  const depth = lexerNestingDepth.get(lexer) ?? 0;
+  lexerNestingDepth.set(lexer, depth + 1);
+  try {
+    return fn();
+  } finally {
+    lexerNestingDepth.set(lexer, depth);
+  }
+}
+
+function flattenDeepNesting(src: string): string {
+  return src
+    .replace(NESTED_PREFIX_RE, (prefix) =>
+      prefix.replace(HORIZONTAL_WS_RE, ' ').trimStart(),
+    )
+    .replace(MULTI_BLANK_RE, '\n\n')
+    .trimEnd();
+}
+
+export function clearMarkdownTokenCache(): void {
+  MARKDOWN_TOKEN_CACHE.clear();
+}
+
+function buildTokenCacheKey(content: string): string {
+  return `${content.length}:${createHash('sha256').update(content).digest('base64url')}`;
+}
 
 // ---------------------------------------------------------------------------
 // Marked configuration
 // ---------------------------------------------------------------------------
 
 let markedConfigured = false;
+const origBlockquote = Tokenizer.prototype.blockquote;
+const origList = Tokenizer.prototype.list;
+const origEmStrong = Tokenizer.prototype.emStrong;
 
 /**
- * Configure GFM with strikethrough restricted to double tildes, so range
- * separators such as `3~5` and `90~94` remain literal text.
+ * Configure GFM with:
+ * - double-tilde strikethrough only (preserving `3~5`, `90~94°C`, etc.) with O(L) fast-fail
+ * - CC-aligned nesting depth guard (max 100 levels for blockquotes, lists, emphasis)
+ * - CC-aligned bounded setext lheading lookahead (100 lines) during windowed lexing
  */
 export function configureMarked(): void {
   if (markedConfigured) return;
@@ -41,6 +117,25 @@ export function configureMarked(): void {
   marked.use({
     tokenizer: {
       del(src: string): Tokens.Del | undefined {
+        if (!src.startsWith('~~')) return undefined;
+        // Fast-fail in O(L) if no closing double-tilde exists ahead so an
+        // unclosed `~~` never triggers quadratic regex backtracking.
+        let searchFrom = 2;
+        let hasClosing = false;
+        while (searchFrom < src.length) {
+          const idx = src.indexOf('~~', searchFrom);
+          if (idx === -1) break;
+          if (src[idx + 2] !== '~') {
+            hasClosing = true;
+            break;
+          }
+          searchFrom = idx + 3;
+          while (searchFrom < src.length && src[searchFrom] === '~') {
+            searchFrom++;
+          }
+        }
+        if (!hasClosing) return undefined;
+
         // Keep marked's content/escape rules, but require a double delimiter.
         const match =
           /^~~(?=[^\s~])((?:\\.|[^\\])*?(?:\\.|[^\s~\\]))~~(?=[^~]|$)/.exec(
@@ -56,6 +151,68 @@ export function configureMarked(): void {
           tokens: this.lexer.inlineTokens(text),
         };
       },
+      blockquote(src: string): Tokens.Blockquote | undefined {
+        if (!this.rules.other.blockquoteStart.test(src)) return undefined;
+        return withNestingLevel(this.lexer, () =>
+          origBlockquote.call(this, src),
+        );
+      },
+      list(src: string): Tokens.List | undefined {
+        if (!this.rules.block.list.test(src)) return undefined;
+        return withNestingLevel(this.lexer, () => origList.call(this, src));
+      },
+      emStrong(
+        src: string,
+        maskedSrc: string,
+        prevChar = '',
+      ): Tokens.Em | Tokens.Strong | undefined {
+        if (!this.rules.inline.emStrongLDelim.test(src)) return undefined;
+        return withNestingLevel(this.lexer, () =>
+          origEmStrong.call(this, src, maskedSrc, prevChar),
+        );
+      },
+      paragraph(src: string): Tokens.Paragraph | false | undefined {
+        if (
+          !isAtMaxNesting(this.lexer) ||
+          !(
+            this.rules.block.list.test(src) ||
+            this.rules.other.blockquoteStart.test(src)
+          )
+        ) {
+          return false;
+        }
+        const flattened = flattenDeepNesting(src);
+        return {
+          type: 'paragraph',
+          raw: src,
+          text: flattened,
+          tokens: this.lexer.inline(flattened),
+        };
+      },
+      text(src: string): Tokens.Text | false | undefined {
+        if (
+          !isAtMaxNesting(this.lexer) ||
+          !(
+            this.rules.block.list.test(src) ||
+            this.rules.other.blockquoteStart.test(src)
+          )
+        ) {
+          return false;
+        }
+        const flattened = flattenDeepNesting(src);
+        return {
+          type: 'text',
+          raw: src,
+          text: flattened,
+          tokens: this.lexer.inline(flattened),
+        };
+      },
+      lheading(src: string): false | undefined {
+        const re = isWindowedLexActive()
+          ? WINDOWED_LHEADING_RE
+          : FULL_LHEADING_RE;
+        return re.test(src) ? false : undefined;
+      },
     },
   });
 }
@@ -68,7 +225,8 @@ export function configureMarked(): void {
  * Quick regex that matches any character that *could* start a markdown
  * construct. If this test fails we can skip parsing entirely.
  */
-const MD_SYNTAX_RE = /[#*`|[>\-_~]|\n\n|^\d+\. |\n\d+\. /;
+const MD_SYNTAX_RE =
+  /[#*`|[><\\&_~-]|\r\n?[ \t]*\r?\n|\n[ \t]*\n|(?:^|\n) {0,3}(?:\d+[.)]|\+) |(?:^|\n) {0,3}=+ *(?:\n|$)|(?:^|\n)(?: {4}|\t)|https?:\/\/|www\./;
 
 export function hasMarkdownSyntax(content: string): boolean {
   return MD_SYNTAX_RE.test(content);
@@ -79,11 +237,39 @@ export function hasMarkdownSyntax(content: string): boolean {
 // ---------------------------------------------------------------------------
 
 /**
- * Tokenize markdown content into a `marked` AST.
+ * Tokenize markdown content into a `marked` AST, with plain-text fast path,
+ * CC-aligned windowed lexing (cross-window tables, list splitting, paragraph
+ * scanning, nesting depth cap), overflow fallback, and hash-keyed LRU caching.
  */
 export function lexMarkdown(content: string): Token[] {
+  if (!content) return [];
+  if (!content.trim()) {
+    return [{ type: 'space', raw: content } as Tokens.Space];
+  }
+  if (!hasMarkdownSyntax(content)) {
+    return [createPlainParagraphToken(content)];
+  }
+
+  const cacheKey = buildTokenCacheKey(content);
+  const cached = MARKDOWN_TOKEN_CACHE.get(cacheKey);
+  if (cached !== undefined) {
+    return cached.slice();
+  }
+
   configureMarked();
-  return marked.lexer(content);
+  const normalized = content.includes('\r')
+    ? content.replace(CR_RE, '\n')
+    : content;
+  let tokens: Token[];
+  try {
+    tokens = lexMarkdownBounded(normalized);
+  } catch {
+    // Guard against RangeError / stack overflow on pathological inputs
+    tokens = [createPlainParagraphToken(content)];
+  }
+
+  MARKDOWN_TOKEN_CACHE.set(cacheKey, tokens);
+  return tokens.slice();
 }
 
 /**

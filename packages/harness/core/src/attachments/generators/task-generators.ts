@@ -10,6 +10,7 @@ import type { ModelToolUseBlock } from '../../provider/event/modelCompleteEvent.
 import type { Config } from '../../config/config.js';
 import { EVICT_GRACE_MS } from '../../tasks/task-registry.js';
 import type { TaskStore } from '../../tasks/task-store.js';
+import type { UnifiedTask } from '../../tasks/unified-task.js';
 import {
   POWERSHELL_TOOL_NAME,
   READ_FILE_TOOL_NAME,
@@ -59,7 +60,9 @@ export function getBackgroundTaskStatusAttachments(
 
   for (const task of registry.all()) {
     if (
-      (task.type !== 'local_agent' && task.type !== 'local_bash') ||
+      (task.type !== 'local_agent' &&
+        task.type !== 'local_bash' &&
+        task.type !== 'monitor_ws') ||
       task.sessionId !== sessionId ||
       !task.isBackgrounded ||
       task.completionBehavior === 'silent'
@@ -67,7 +70,7 @@ export function getBackgroundTaskStatusAttachments(
       continue;
     }
 
-    if (task.type === 'local_bash') {
+    if (task.type === 'local_bash' || task.type === 'monitor_ws') {
       if (
         task.status !== 'running' ||
         !task.toolUseId ||
@@ -78,11 +81,15 @@ export function getBackgroundTaskStatusAttachments(
       statuses.push(
         new BackgroundTaskStatusAttachment({
           type: 'background_task_status',
-          kind: task.kind === 'monitor' ? 'monitor' : 'shell',
+          kind:
+            task.type === 'monitor_ws' || task.kind === 'monitor'
+              ? 'monitor'
+              : 'shell',
           taskId: task.publicId ?? task.id,
           description: clipTaskText(task.description),
           status: 'running',
-          command: clipTaskText(task.command),
+          command:
+            task.type === 'local_bash' ? clipTaskText(task.command) : undefined,
           outputPath: canRead ? task.outputPath : undefined,
           canStop,
         }),
@@ -145,6 +152,85 @@ export function getBackgroundTaskStatusAttachments(
 
 function clipTaskText(text: string): string {
   return text.length > 512 ? `${text.slice(0, 511)}…` : text;
+}
+
+/**
+ * 为外部手动停止（如 TUI `dismissTask` 或 SDK `stop_task`）的主会话后台任务构造 `killed` 状态附件。
+ *
+ * 只覆盖主会话拥有且对模型可见的后台子 Agent / 队友 / Shell / Monitor / Workflow；
+ * 前台任务、静默任务、子 Agent 自有任务以及缺少 `toolUseId` 的非工具后台进程返回 `null`。
+ */
+export function createStoppedBackgroundTaskAttachment(
+  task: UnifiedTask | undefined,
+  stoppedBy?: 'user' | 'sdk',
+): BackgroundTaskStatusAttachment | null {
+  if (
+    !task ||
+    task.status !== 'killed' ||
+    task.completionBehavior === 'silent' ||
+    task.ownerAgentId !== undefined
+  ) {
+    return null;
+  }
+
+  if (task.type === 'local_workflow') {
+    return new BackgroundTaskStatusAttachment({
+      type: 'background_task_status',
+      kind: 'workflow',
+      taskId: task.publicId ?? task.id,
+      description: clipTaskText(task.description),
+      status: 'killed',
+      ...(stoppedBy ? { stoppedBy } : {}),
+    });
+  }
+
+  if (
+    task.type !== 'local_agent' &&
+    task.type !== 'in_process_teammate' &&
+    task.type !== 'local_bash' &&
+    task.type !== 'monitor_ws'
+  ) {
+    return null;
+  }
+
+  if (!task.isBackgrounded) {
+    return null;
+  }
+
+  if (task.type === 'local_bash' || task.type === 'monitor_ws') {
+    if (!task.toolUseId) return null;
+    return new BackgroundTaskStatusAttachment({
+      type: 'background_task_status',
+      kind:
+        task.type === 'monitor_ws' || task.kind === 'monitor'
+          ? 'monitor'
+          : 'shell',
+      taskId: task.publicId ?? task.id,
+      description: clipTaskText(task.description),
+      status: 'killed',
+      ...(stoppedBy ? { stoppedBy } : {}),
+    });
+  }
+
+  return new BackgroundTaskStatusAttachment({
+    type: 'background_task_status',
+    kind: 'agent',
+    taskId: task.agentId,
+    description: clipTaskText(task.description),
+    status: 'killed',
+    ...(stoppedBy ? { stoppedBy } : {}),
+  });
+}
+
+/**
+ * 排空轮次在途期间暂存的后台任务状态附件。
+ */
+export function drainPendingBackgroundTaskStatusAttachments(
+  ctx: AttachmentToolUseContext,
+): BackgroundTaskStatusAttachment[] {
+  const pending = ctx.pendingBackgroundTaskStatusAttachments;
+  if (!pending || pending.length === 0) return [];
+  return pending.splice(0);
 }
 
 export const TASK_REMINDER_CONFIG = {

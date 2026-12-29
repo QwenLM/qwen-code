@@ -35,6 +35,8 @@ interface FakeClient {
   status: MCPServerStatus;
   lastError?: unknown;
   tools?: unknown[];
+  resources?: unknown[];
+  prompts?: unknown[];
   discoveryError?: unknown;
   initializeResult?: Record<string, unknown>;
   callTool?: ReturnType<typeof vi.fn>;
@@ -108,6 +110,8 @@ function setup(options: {
     },
     getLastConnectError: () => fake.lastError,
     getDiscoveredTools: () => fake.tools ?? [],
+    getDiscoveredResources: () => fake.resources ?? [],
+    getDiscoveredPrompts: () => fake.prompts ?? [],
     getToolDiscoveryError: () => fake.discoveryError,
     callMcpTool: fake.callTool ?? vi.fn(async () => ({ content: [] })),
     listResourcesPage:
@@ -165,7 +169,11 @@ describe('listMcpServers', () => {
           status: MCPServerStatus.AUTH_REQUIRED,
           lastError: new Error('401 Unauthorized'),
         },
-        local: { status: MCPServerStatus.CONNECTED },
+        local: {
+          status: MCPServerStatus.CONNECTED,
+          tools: [{}, {}],
+          resources: [{}],
+        },
         off: { status: MCPServerStatus.CONNECTED },
       },
       withCredentials: ['github'],
@@ -173,7 +181,14 @@ describe('listMcpServers', () => {
 
     const list = await listMcpServers(context);
 
-    expect(list.configPath).toBe(Storage.getGlobalSettingsPath());
+    expect(list.configs).toEqual([
+      {
+        configPath: Storage.getGlobalSettingsPath(),
+        configVersion: expect.stringMatching(/^[a-f0-9]{64}$/),
+      },
+    ]);
+    expect(list.configPath).toBe(list.configs[0]!.configPath);
+    expect(list.configVersion).toBe(list.configs[0]!.configVersion);
     expect(list.invalidEntries).toEqual([]);
     expect(
       list.servers.map(
@@ -221,6 +236,19 @@ describe('listMcpServers', () => {
         error: undefined,
         hasCredentials: false,
       },
+    ]);
+    // Counts only for a connected server.
+    expect(
+      list.servers.map(({ toolCount, resourceCount, promptCount }) => ({
+        toolCount,
+        resourceCount,
+        promptCount,
+      })),
+    ).toEqual([
+      { toolCount: undefined, resourceCount: undefined, promptCount: undefined },
+      { toolCount: 2, resourceCount: 1, promptCount: 0 },
+      { toolCount: undefined, resourceCount: undefined, promptCount: undefined },
+      { toolCount: undefined, resourceCount: undefined, promptCount: undefined },
     ]);
   });
 

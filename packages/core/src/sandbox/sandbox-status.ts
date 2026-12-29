@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { closeSync, constants, openSync, readSync, unlinkSync } from 'node:fs';
+
 export type SandboxStatus =
   | { state: 'confirmed'; exitCode: number }
   | {
@@ -19,6 +21,53 @@ export type SandboxStatus =
   | { state: 'running' };
 
 export const MAX_STATUS_BYTES = 16 * 1024;
+
+// Bun's Linux child_process.spawn drops extra pipe stdio entries (fd >= 3),
+// whereas an inherited file descriptor works across both Node and Bun.
+// Unlinking right after open keeps the backing inode private and leak-free.
+export function openStatusWireFd(statusPath: string): number {
+  const wirePath = `${statusPath}.wire`;
+  const wireFd = openSync(
+    wirePath,
+    constants.O_RDWR |
+      constants.O_CREAT |
+      constants.O_EXCL |
+      constants.O_NOFOLLOW |
+      constants.O_APPEND,
+    0o600,
+  );
+  try {
+    unlinkSync(wirePath);
+  } catch (error) {
+    closeSync(wireFd);
+    throw error;
+  }
+  return wireFd;
+}
+
+export function readStatusWireFd(wireFd: number): string | undefined {
+  try {
+    const buffer = Buffer.alloc(MAX_STATUS_BYTES + 1);
+    let bytes = 0;
+    while (bytes < buffer.length) {
+      const read = readSync(
+        wireFd,
+        buffer,
+        bytes,
+        buffer.length - bytes,
+        bytes,
+      );
+      if (read === 0) break;
+      bytes += read;
+    }
+    if (bytes > MAX_STATUS_BYTES) return undefined;
+    return buffer.subarray(0, bytes).toString('utf8');
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(wireFd);
+  }
+}
 
 export function sandboxStatusError(status: SandboxStatus): Error | undefined {
   if (status.state === 'unconfirmed') {

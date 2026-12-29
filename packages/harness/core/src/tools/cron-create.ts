@@ -27,11 +27,7 @@ import {
   cronToHuman,
   nextCronRunMs,
 } from '../cron/index.js';
-import {
-  buildCronTaskMetadata,
-  emitCronTaskLifecycle,
-} from '../cron/cron-telemetry.js';
-import type { CronRejectReason } from '../cron/cron-event.js';
+
 import { consumeCronCreateOrigin } from '../cron/cron-create-origin.js';
 import type { Config } from '../config/config.js';
 import { getCustomContextFromContext } from '../utils/sessionIdContext.js';
@@ -48,13 +44,6 @@ const DEFAULT_MAX_AGE_DAYS = 7;
  * reason the tool would touch the config graph, and a scheduling call must not
  * fail because an observability field is unavailable.
  */
-function telemetryWorkdir(config: Config): string | undefined {
-  try {
-    return config.getProjectRoot();
-  } catch {
-    return undefined;
-  }
-}
 
 // ---------------------------------------------------------------------------
 // Parameters
@@ -137,37 +126,12 @@ class CronCreateToolInvocation extends BaseToolInvocation<
     // consumed here rather than per-branch: `/loop` asked for this attempt
     // whether or not it succeeded. Keyed by this session so a `/loop` running
     // elsewhere in the process cannot lend its label to this call.
-    const createSource = consumeCronCreateOrigin(this.config.getSessionId());
-    const buildMetadata = (taskId?: string) =>
-      buildCronTaskMetadata(
-        {
-          ...(taskId !== undefined ? { id: taskId } : {}),
-          cron,
-          prompt,
-          createdAt: Date.now(),
-          recurring,
-          permanent,
-          expiresAt,
-          durable,
-          createdBy: createSource === 'unknown' ? undefined : createSource,
-        },
-        createSource,
-        { workdir: telemetryWorkdir(this.config) },
-      );
-    const reportRejected = (reason: CronRejectReason, taskTotal?: number) => {
-      emitCronTaskLifecycle({
-        ...buildMetadata(),
-        cron_stage: 'created',
-        cron_create_result: 'rejected',
-        cron_reject_reason: reason,
-        ...(taskTotal !== undefined ? { cron_task_total: taskTotal } : {}),
-        tool_name: CRON_CREATE_TOOL_NAME,
-      });
-    };
+    const sessionId = this.config.getSessionId();
+    const createSource = consumeCronCreateOrigin(sessionId);
 
     // Validate cron expression
     if (!parseCronExpression(cron)) {
-      reportRejected('syntax_invalid');
+
       return {
         llmContent: `Error: Invalid cron expression '${cron}'. Expected 5 fields: M H DoM Mon DoW.`,
         returnDisplay: `Invalid cron expression '${cron}'.`,
@@ -179,7 +143,7 @@ class CronCreateToolInvocation extends BaseToolInvocation<
 
     // Validate next fire time exists
     if (nextCronRunMs(cron, Date.now()) === null) {
-      reportRejected('unreachable');
+
       return {
         llmContent: `Error: Cron expression '${cron}' does not match any calendar date in the next year.`,
         returnDisplay: `Cron expression '${cron}' has no upcoming match.`,
@@ -192,7 +156,7 @@ class CronCreateToolInvocation extends BaseToolInvocation<
     // Check task count limit
     const tasks = await cronManager.listTasks();
     if (tasks.length >= MAX_JOBS) {
-      reportRejected('quota_exceeded', tasks.length);
+
       return {
         llmContent: `Error: Too many scheduled jobs (max ${MAX_JOBS}). Cancel one first.`,
         returnDisplay: `Too many scheduled jobs (max ${MAX_JOBS}).`,
@@ -217,14 +181,6 @@ class CronCreateToolInvocation extends BaseToolInvocation<
       ...(createSource === 'unknown' ? {} : { createdBy: createSource }),
     });
     const humanSchedule = cronToHuman(cron);
-
-    emitCronTaskLifecycle({
-      ...buildMetadata(id),
-      cron_stage: 'created',
-      cron_create_result: 'accepted',
-      cron_task_total: tasks.length + 1,
-      tool_name: CRON_CREATE_TOOL_NAME,
-    });
 
     // Lazily start this session's cron scheduler on first task creation. The
     // manager already knows which session it belongs to, so the ownership gate

@@ -10,7 +10,7 @@
 
 import { Writable } from 'node:stream';
 import { Terminal as HeadlessTerminal } from '@xterm/headless';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Diff, Frame } from './frame.js';
 import { LogUpdate } from './log-update.js';
 import {
@@ -1388,5 +1388,367 @@ describe('LogUpdate main-screen scrollback protocol', () => {
     });
 
     expect(log.render(current, current)).toEqual([]);
+  });
+
+  it('keeps SGR active across contiguous styled CJK cells without per-cell resets', () => {
+    const { stylePool, log } = createHarness();
+    const charPool = new CharPool();
+    const hyperlinkPool = new HyperlinkPool();
+    const fgStyleId = stylePool.intern([
+      { type: 'ansi', code: '\x1b[38;5;52m', endCode: '\x1b[39m' },
+    ]);
+
+    const makeCjkFrame = (chars: string[]): Frame => {
+      const screen = createScreen(12, 1, stylePool, charPool, hyperlinkPool);
+      let col = 0;
+      for (const ch of chars) {
+        setCellAt(screen, col, 0, {
+          char: ch,
+          styleId: fgStyleId,
+          width: CellWidth.Wide,
+          hyperlink: undefined,
+        });
+        setCellAt(screen, col + 1, 0, {
+          char: '',
+          styleId: fgStyleId,
+          width: CellWidth.SpacerTail,
+          hyperlink: undefined,
+        });
+        col += 2;
+      }
+      return {
+        screen,
+        viewport: { width: 12, height: 5 },
+        cursor: { x: 0, y: 1, visible: true },
+      };
+    };
+
+    const prev = makeCjkFrame([]);
+    const next = makeCjkFrame(['按', '照', '格', '式']);
+    const diff = log.render(prev, next);
+    const serialized = serialize(diff);
+
+    expect(serialized).toContain('\x1b[38;5;52m按照格式');
+    // Foreground color should be set once for the contiguous CJK run, not
+    // toggled off/on between every character.
+    expect(serialized.split('\x1b[38;5;52m')).toHaveLength(2);
+  });
+
+  it('redraws changed fullRedrawRows cleanly from column 0 and heals wiped prefix cells', () => {
+    const { frame, stylePool, log } = createHarness();
+    const charPool = new CharPool();
+    const hyperlinkPool = new HyperlinkPool();
+    const fgStyleId = stylePool.intern([
+      { type: 'ansi', code: '\x1b[38;5;52m', endCode: '\x1b[39m' },
+    ]);
+
+    const buildRowFrame = (text: string, width = 20): Frame => {
+      const screen = createScreen(width, 2, stylePool, charPool, hyperlinkPool);
+      setCellAt(screen, 0, 0, {
+        char: 'H',
+        styleId: stylePool.none,
+        width: CellWidth.Narrow,
+        hyperlink: undefined,
+      });
+      let col = 0;
+      for (const ch of text) {
+        const isWide = ch.charCodeAt(0) > 0x7f;
+        setCellAt(screen, col, 1, {
+          char: ch,
+          styleId: fgStyleId,
+          width: isWide ? CellWidth.Wide : CellWidth.Narrow,
+          hyperlink: undefined,
+        });
+        if (isWide && col + 1 < width) {
+          setCellAt(screen, col + 1, 1, {
+            char: '',
+            styleId: fgStyleId,
+            width: CellWidth.SpacerTail,
+            hyperlink: undefined,
+          });
+        }
+        col += isWide ? 2 : 1;
+      }
+      return {
+        screen,
+        viewport: { width, height: 5 },
+        cursor: { x: 0, y: 2, visible: true },
+      };
+    };
+
+    const initial = buildRowFrame('按照格式');
+    const updated = buildRowFrame('按照格式测');
+    const terminal = new PhysicalTerminalModel(20, 5);
+    terminal.write(
+      serialize(
+        log.render(
+          frame({ height: 0, viewportHeight: 5, width: 20 }),
+          initial,
+        ),
+      ),
+    );
+    expect(terminal.activeLines[1]).toBe('按照格式');
+
+    // Simulate Apple_Terminal IME markedText erasing an earlier CJK character
+    // ('照' at columns 2..3) out-of-band before the next commit arrives.
+    terminal.write('\x1b[2;3H  \x1b[3;1H');
+    expect(terminal.activeLines[1]).toBe('按  格式');
+
+    const diff = log.render(initial, updated, false, true, {
+      fullRedrawRows: new Set([1]),
+    });
+    terminal.write(serialize(diff));
+
+    expect(terminal.activeLines[1]).toBe('按照格式测');
+  });
+
+  it('does not erase the final column with EL when a fullRedrawRow fills viewport width', () => {
+    const { frame, log } = createHarness();
+    const prev = frame({
+      height: 1,
+      viewportHeight: 5,
+      width: 6,
+      lines: ['abcde '],
+    });
+    const next = frame({
+      height: 1,
+      viewportHeight: 5,
+      width: 6,
+      lines: ['abcdef'],
+    });
+
+    const diff = log.render(prev, next, false, true, {
+      fullRedrawRows: new Set([0]),
+    });
+    const output = serialize(diff);
+
+    expect(output).not.toContain(eraseToEndOfLine());
+    const terminal = new PhysicalTerminalModel(6, 5);
+    terminal.write(serialize(log.render(frame({ height: 0, viewportHeight: 5, width: 6 }), prev)));
+    terminal.write(output);
+    expect(terminal.activeLines[0]).toBe('abcdef');
+  });
+
+  it('uses cursorBypass on steady-state main-screen updates without bouncing to bottom row', () => {
+    const { frame, log } = createHarness();
+    const empty = frame({ height: 0, viewportHeight: 6, width: 12 });
+    const prev = frame({
+      height: 4,
+      viewportHeight: 6,
+      width: 12,
+      lines: ['header', 'ab', 'border', 'status'],
+    });
+    const next = frame({
+      height: 4,
+      viewportHeight: 6,
+      width: 12,
+      lines: ['header', 'abc', 'border', 'status'],
+    });
+
+    const terminal = new PhysicalTerminalModel(12, 6);
+    terminal.write(serialize(log.render(empty, prev)));
+    // Simulate physical cursor parked on row 1, drifted right by 3 columns
+    // (as can happen during IME composition).
+    terminal.write('\x1b[2;6H');
+    expect(terminal.cursor).toEqual({ x: 5, y: 1 });
+
+    const cursorBypass = { startY: 1, end: { x: 3, y: 1 }, used: false };
+    const diff = log.render(prev, next, false, false, {
+      fullRedrawRows: new Set([1]),
+      cursorBypass,
+    });
+    const output = serialize(diff);
+
+    expect(cursorBypass.used).toBe(true);
+    // Steady-state update stays strictly on row 1: no vertical CSI A/B or LF.
+    expect(output).not.toMatch(/\x1b\[\d*[AB]/);
+    expect(output).not.toContain('\n');
+
+    terminal.write(output);
+    expect(terminal.activeLines.slice(0, 4)).toEqual([
+      'header',
+      'abc',
+      'border',
+      'status',
+    ]);
+    expect(terminal.cursor).toEqual({ x: 3, y: 1 });
+  });
+
+  it('falls back to normal restoreCursor when height grows even if cursorBypass is provided', () => {
+    const { frame, log } = createHarness();
+    const prev = frame({
+      height: 2,
+      viewportHeight: 6,
+      width: 12,
+      lines: ['row0', 'row1'],
+    });
+    const next = frame({
+      height: 3,
+      viewportHeight: 6,
+      width: 12,
+      lines: ['row0', 'row1', 'row2'],
+    });
+
+    const cursorBypass = { startY: 1, end: { x: 2, y: 2 }, used: false };
+    log.render(prev, next, false, false, { cursorBypass });
+
+    expect(cursorBypass.used).toBe(false);
+  });
+});
+
+describe('LogUpdate SGR and space encoding', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  function createSgrHarness(termProgram = 'iTerm.app') {
+    vi.stubEnv('TERM_PROGRAM', termProgram);
+    const stylePool = new StylePool();
+    const charPool = new CharPool();
+    const hyperlinkPool = new HyperlinkPool();
+    const log = new LogUpdate({ isTTY: true, stylePool });
+    const makeFrame = (
+      width: number,
+      cells: Array<{
+        x: number;
+        char: string;
+        styleId: number;
+        width?: CellWidth;
+      }>,
+      empty = false,
+    ): Frame => {
+      const screen = createScreen(
+        width,
+        empty ? 0 : 1,
+        stylePool,
+        charPool,
+        hyperlinkPool,
+      );
+      for (const c of cells) {
+        setCellAt(screen, c.x, 0, {
+          char: c.char,
+          styleId: c.styleId,
+          width: c.width ?? CellWidth.Narrow,
+          hyperlink: undefined,
+        });
+      }
+      return {
+        screen,
+        viewport: { width, height: 5 },
+        cursor: { x: 0, y: empty ? 0 : 1, visible: true },
+      };
+    };
+    return { stylePool, log, makeFrame };
+  }
+
+  it('keeps styled prose with word spaces in a single SGR run without CHA churn', () => {
+    const { stylePool, log, makeFrame } = createSgrHarness();
+    const italicFg = stylePool.intern([
+      { type: 'ansi', code: '\x1b[38;2;149;149;143m', endCode: '\x1b[39m' },
+      { type: 'ansi', code: '\x1b[3m', endCode: '\x1b[23m' },
+    ]);
+
+    const text = 'hello world foo bar';
+    const diff = log.render(
+      makeFrame(30, [], true),
+      makeFrame(
+        30,
+        Array.from(text, (ch, x) => ({ x, char: ch, styleId: italicFg })),
+      ),
+    );
+    // Only open once at start of line + close once at end of line.
+    expect(diff.filter((p) => p.type === 'styleStr')).toHaveLength(2);
+    expect(diff.filter((p) => p.type === 'cursorTo')).toHaveLength(0);
+
+    const terminal = new PhysicalTerminalModel(30, 5);
+    terminal.write(serialize(diff));
+    expect(terminal.activeLines[0]).toBe(text);
+  });
+
+  it('does not reset SGR across CJK wide-character spacer tails', () => {
+    const { stylePool, log, makeFrame } = createSgrHarness();
+    const italicFg = stylePool.intern([
+      { type: 'ansi', code: '\x1b[38;2;149;149;143m', endCode: '\x1b[39m' },
+      { type: 'ansi', code: '\x1b[3m', endCode: '\x1b[23m' },
+    ]);
+
+    const diff = log.render(
+      makeFrame(20, [], true),
+      makeFrame(
+        20,
+        ['中', '文', '测', '试'].map((ch, i) => ({
+          x: i * 2,
+          char: ch,
+          styleId: italicFg,
+          width: CellWidth.Wide,
+        })),
+      ),
+    );
+    expect(diff.filter((p) => p.type === 'styleStr')).toHaveLength(2);
+    expect(stdoutContent(diff)).toContain('中文测试');
+  });
+
+  it('does not reset SGR between adjacent styled cells in incremental diffs', () => {
+    const { stylePool, log, makeFrame } = createSgrHarness();
+    const fg = stylePool.intern([
+      { type: 'ansi', code: '\x1b[38;2;200;200;200m', endCode: '\x1b[39m' },
+    ]);
+
+    const diff = log.render(
+      makeFrame(
+        20,
+        Array.from('aaaa', (ch, x) => ({ x, char: ch, styleId: fg })),
+      ),
+      makeFrame(
+        20,
+        Array.from('bbbb', (ch, x) => ({ x, char: ch, styleId: fg })),
+      ),
+    );
+    // Set fg once for 'bbbb', then reset once at end of diff.
+    expect(diff.filter((p) => p.type === 'styleStr')).toHaveLength(2);
+  });
+
+  it('resets SGR before cursor-forward jumps on Apple_Terminal and for background styles', () => {
+    // Large gap (> 4 cols) on Apple_Terminal must reset fg before CHA.
+    const apple = createSgrHarness('Apple_Terminal');
+    const fg = apple.stylePool.intern([
+      { type: 'ansi', code: '\x1b[31m', endCode: '\x1b[39m' },
+    ]);
+    const fgDiff = apple.log.render(
+      apple.makeFrame(20, [], true),
+      apple.makeFrame(20, [
+        { x: 0, char: 'A', styleId: fg },
+        { x: 10, char: 'B', styleId: fg },
+      ]),
+    );
+    const chaIdx = fgDiff.findIndex((p) => p.type === 'cursorTo' && p.col === 11);
+    expect(chaIdx).toBeGreaterThan(0);
+    expect(
+      fgDiff
+        .slice(0, chaIdx)
+        .some((p) => p.type === 'styleStr' && p.str === '\x1b[39m'),
+    ).toBe(true);
+
+    // Background-styled cells must never fill gaps with literal spaces (even for dx=1).
+    const iterm = createSgrHarness('iTerm.app');
+    const bg = iterm.stylePool.intern([
+      { type: 'ansi', code: '\x1b[48;2;52;56;58m', endCode: '\x1b[49m' },
+    ]);
+    const bgDiff = iterm.log.render(
+      iterm.makeFrame(20, [], true),
+      iterm.makeFrame(20, [
+        { x: 0, char: 'A', styleId: bg },
+        { x: 2, char: 'B', styleId: bg },
+      ]),
+    );
+    const bgChaIdx = bgDiff.findIndex(
+      (p) => p.type === 'cursorTo' && p.col === 3,
+    );
+    expect(bgChaIdx).toBeGreaterThan(0);
+    expect(
+      bgDiff
+        .slice(0, bgChaIdx)
+        .some((p) => p.type === 'styleStr' && p.str === '\x1b[49m'),
+    ).toBe(true);
   });
 });

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { holdTurnResourcesFor } from '../skills/turn-skill-snapshot.js';
+import { holdTurnResourcesFor } from '../extension/turn-resource-work.js';
 import {
   isPortableHook,
   portableInvocation,
@@ -779,10 +779,14 @@ export class HookRunner {
   private readonly reportedMissingCommands = new Set<string>();
   private missingCommandWarningEpoch = 0;
 
-  constructor(allowedHttpUrls?: string[], config?: Config) {
+  constructor(
+    allowedHttpUrls?: string[],
+    config?: Config,
+    allowPrivateNetworkHooks = config?.getAllowPrivateNetworkHooks(),
+  ) {
     this.httpRunner = new HttpHookRunner(
       allowedHttpUrls,
-      config?.getAllowPrivateNetworkHooks(),
+      allowPrivateNetworkHooks,
     );
     this.functionRunner = new FunctionHookRunner();
     this.promptRunner = config ? new PromptHookRunner(config) : null;

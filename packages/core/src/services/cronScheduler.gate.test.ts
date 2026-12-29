@@ -331,16 +331,18 @@ describe('CronScheduler gate', () => {
     scheduler.start((job) => fired.push(job));
     const skipped = vi.fn();
     scheduler.setGateSkippedListener(skipped);
-    createGated();
+    createGated().createdByWorkChainId = 'chain-1';
     expect(scheduler.sessionSize).toBe(1);
     scheduler.tick(at(10, 30, 59)); // past expiresAt (10:29 + 60 s): final fire
     expect(scheduler.list()).toHaveLength(0);
     expect(scheduler.sessionSize).toBe(1);
+    expect(scheduler.hasWorkFromChain('chain-1')).toBe(true);
     expect(skipped).not.toHaveBeenCalled();
     await script.release(quiet);
     expect(fired).toHaveLength(0);
     expect(skipped).toHaveBeenCalledTimes(1);
     expect(scheduler.sessionSize).toBe(0);
+    expect(scheduler.hasWorkFromChain('chain-1')).toBe(false);
   });
 
   it('tells the listener about a counted failure but not a delivered fire', async () => {

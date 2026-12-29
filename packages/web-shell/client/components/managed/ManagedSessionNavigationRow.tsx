@@ -6,6 +6,7 @@ import { SessionDetailsTooltip } from '../sidebar/SessionDetailsTooltip';
 import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
 import { SessionRow, SessionTitle } from '../../sidebar-core/SessionRow';
 import { SessionActionsSlot } from '../../sidebar-core/SessionActions';
+import { SessionPrBadge } from '../SessionPrBadge';
 import styles from '../sidebar/WebShellSidebar.module.css';
 import { ManagedWorktreeStatus } from './ManagedSessionWorktrees';
 import {
@@ -35,6 +36,17 @@ export function ManagedSessionNavigationRow({
   );
   const running = isManagedSessionRunning(session.phase);
   const label = session.title || session.sessionId;
+  const attention = [
+    !active &&
+      session.pendingApproval === true &&
+      t('sidebar.waitingForApproval'),
+    !active && session.pendingQuestion === true && t('sidebar.userInputNeeded'),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const title = (
+    <SessionTitle label={label} snippet={touch ? statusLabel : undefined} />
+  );
   const folder = session.workspace
     ? `${workspaceLabel || session.workspace.workspaceId}${session.workspace.cwdRelative === '.' ? '' : ` / ${session.workspace.cwdRelative}`}`
     : t('sidebar.noWorkspace');
@@ -64,6 +76,7 @@ export function ManagedSessionNavigationRow({
       <SessionRow
         active={active}
         running={running}
+        className={attention ? styles.sessionRowTwoLine : undefined}
         data-managed-session-id={session.sessionId}
         status={
           running && (
@@ -83,7 +96,19 @@ export function ManagedSessionNavigationRow({
           }
         }}
       >
-        <SessionTitle label={label} snippet={touch ? statusLabel : undefined} />
+        {attention ? (
+          <span className="flex min-w-0 flex-1 flex-col">
+            {title}
+            <span className="text-xs font-medium text-foreground [overflow-wrap:anywhere]">
+              {attention}
+            </span>
+          </span>
+        ) : (
+          title
+        )}
+        {session.prs && session.prs.length > 0 && (
+          <SessionPrBadge prs={session.prs} />
+        )}
         <div
           className={styles.sessionMetaSlot}
           style={

@@ -29,7 +29,7 @@ import {
   BUSINESS_ENV_CLI_VERSION_FIELD,
   applyBusinessSubTask,
 } from '../qoder/business-info.js';
-import { getClientMetadata } from '../config/brand.js';
+import { getClientMetadata } from '../config/clientIdentity.js';
 import type { Terminal } from './query-event.js';
 import { getVersion } from '../utils/version.js';
 import {

@@ -112,6 +112,7 @@ export type SDKControlInitializeRequest = {
     sdkMcpServers?: string[];
     jsonSchema?: Record<string, unknown>;
     promptSuggestions?: boolean;
+    promptSuggestionAppend?: string;
     agentProgressSummaries?: boolean;
     hooks?: Partial<Record<HookEvent, Array<{
         hookCallbackIds: string[];

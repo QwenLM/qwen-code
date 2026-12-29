@@ -13,6 +13,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStor
 import com.alibaba.qwen.code.managedagent.persistence.ManagedExtensionCommandVerifier;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
@@ -26,6 +27,7 @@ import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionReposit
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalOwnerLossDeclarer;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.ObjectProvider;
@@ -91,9 +93,11 @@ public class RuntimeBrokerConfiguration {
     @ConditionalOnProperty(prefix = "qwen.managed-agent.runtime-broker",
             name = "enabled", havingValue = "true")
     public ToolExecutionRepository toolExecutionRepository(
-            @Qualifier("managedAgentDataSource") DataSource dataSource, RuntimeBindingRepository bindings) {
+            @Qualifier("managedAgentDataSource") DataSource dataSource, RuntimeBindingRepository bindings,
+            ManagedAgentProperties properties) {
         return new JdbcToolExecutionRepository(dataSource,
-                bindings instanceof JdbcRuntimeBindingRepository original ? original : null);
+                bindings instanceof JdbcRuntimeBindingRepository original ? original : null,
+                properties.getDiagnostics().isPhaseTimingsPersistenceEnabled());
     }
 
     @Bean(destroyMethod = "close")
@@ -113,6 +117,7 @@ public class RuntimeBrokerConfiguration {
             ObjectProvider<ExternalRuntimeClient> externalRuntime,
             ObjectProvider<WorkspacePhysicalTransport> externalRuntimeTransport,
             ManagedExtensionPackageService extensions,
+            ObjectProvider<ManagedSessionSkills> sessionSkills,
             ManagedExtensionCommandVerifier extensionCommands,
             ObjectProvider<ManagedTracer> tracer,
             ObjectProvider<ActionParkingMetrics> actionParkingMetrics,
@@ -122,7 +127,7 @@ public class RuntimeBrokerConfiguration {
                 workspaceExecutionStore, publications.getIfAvailable(),
                 publicationData.getIfAvailable(), jdbc, manager, ssh, externalRuntime.getIfAvailable(),
                 externalRuntimeTransport.getIfAvailable());
-        broker.configureExtensions(extensions);
+        broker.configureExtensions(extensions, sessionSkills.getIfAvailable());
         broker.service().configureExtensionCommandVerifier(extensionCommands);
         broker.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
         broker.configureActionParkingMetrics(
@@ -154,6 +159,14 @@ public class RuntimeBrokerConfiguration {
     public WorkspaceRuntimeResolver workspaceRuntimeResolver(
             EmbeddedRuntimeBroker broker) {
         return broker.workspaceRuntimeResolver();
+    }
+
+    @Bean
+    @ConditionalOnProperty(prefix = "qwen.managed-agent.runtime-broker",
+            name = "enabled", havingValue = "true")
+    public ExternalOwnerLossDeclarer externalOwnerLossDeclarer(
+            EmbeddedRuntimeBroker broker) {
+        return broker.externalOwnerLossDeclarer();
     }
 
     @Bean
