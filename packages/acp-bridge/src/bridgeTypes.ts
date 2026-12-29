@@ -1484,6 +1484,8 @@ export interface SessionPrActivityInfo {
 
 export interface SessionPrInfo {
   dependsOnPrs?: ReadonlyArray<{ number: number; url: string }>;
+  /** Last explicit dependency set/clear write; orders stale snapshot merges. */
+  dependsOnPrsUpdatedAt?: string;
   number: number;
   url: string;
   /** Snapshot of the PR's state at last bind/refresh; optional. */

@@ -1216,13 +1216,12 @@ export function toSessionPrInfo({
   activity,
   role,
   dependsOnPrs,
+  dependsOnPrsUpdatedAt,
   issues,
   headRefName,
   baseRefName,
-}: Omit<SessionPr, 'createdAt' | 'dependsOnPrsUpdatedAt'>): Omit<
-  SessionPr,
-  'createdAt' | 'dependsOnPrsUpdatedAt'
-> {
+}: Omit<SessionPr, 'createdAt'>): Omit<SessionPr, 'createdAt'> {
+  const delivery = isDelivery({ source, role });
   return {
     number,
     url,
@@ -1230,7 +1229,8 @@ export function toSessionPrInfo({
     ...(source ? { source } : {}),
     ...(activity ? { activity } : {}),
     ...(role ? { role } : {}),
-    ...(dependsOnPrs && isDelivery({ source, role }) ? { dependsOnPrs } : {}),
+    ...(dependsOnPrs && delivery ? { dependsOnPrs } : {}),
+    ...(dependsOnPrsUpdatedAt && delivery ? { dependsOnPrsUpdatedAt } : {}),
     ...(issues ? { issues } : {}),
     ...(headRefName ? { headRefName } : {}),
     ...(baseRefName ? { baseRefName } : {}),

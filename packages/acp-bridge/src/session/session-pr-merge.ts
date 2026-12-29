@@ -252,6 +252,7 @@ function mergeSingleSessionPr(
     number: live.number,
     url: sidecar.dependsOnPrs ? sidecar.url : live.url,
     dependsOnPrs: sidecar.dependsOnPrs,
+    dependsOnPrsUpdatedAt: sidecar.dependsOnPrsUpdatedAt,
     ...(state !== undefined ? { state } : {}),
     ...(source !== undefined ? { source } : {}),
     ...(activity !== undefined ? { activity } : {}),

@@ -103,6 +103,7 @@ describe('session list explicit PR dependencies', () => {
   const upstream = { number: 3, url: 'https://github.com/a/b/pull/3' };
 
   it('publishes persisted explicit dependencies over stale live metadata', async () => {
+    const dependencyUpdatedAt = '2026-12-29T00:00:00.000Z';
     const live = summary(0);
     await persist(live);
     await writePrSidecar(
@@ -115,6 +116,7 @@ describe('session list explicit PR dependencies', () => {
             createdAt: live.createdAt,
             source: 'create',
             dependsOnPrs: [upstream],
+            dependsOnPrsUpdatedAt: dependencyUpdatedAt,
           },
         ],
       }),
@@ -141,7 +143,11 @@ describe('session list explicit PR dependencies', () => {
     );
 
     expect(result.sessions[0]?.prs).toEqual([
-      expect.objectContaining({ url, dependsOnPrs: [upstream] }),
+      expect.objectContaining({
+        url,
+        dependsOnPrs: [upstream],
+        dependsOnPrsUpdatedAt: dependencyUpdatedAt,
+      }),
     ]);
   });
 
@@ -239,6 +245,7 @@ describe('session list explicit PR dependencies', () => {
   });
 
   it('clears persisted dependencies over a stale live entry', async () => {
+    const clearedAt = '2026-12-29T01:00:00.000Z';
     const live = summary(0);
     await persist(live);
     await writePrSidecar(
@@ -250,6 +257,7 @@ describe('session list explicit PR dependencies', () => {
             url,
             createdAt: live.createdAt,
             source: 'create',
+            dependsOnPrsUpdatedAt: clearedAt,
           },
         ],
       }),
@@ -276,5 +284,8 @@ describe('session list explicit PR dependencies', () => {
     );
 
     expect(result.sessions[0]?.prs?.[0]).not.toHaveProperty('dependsOnPrs');
+    expect(result.sessions[0]?.prs?.[0]).toMatchObject({
+      dependsOnPrsUpdatedAt: clearedAt,
+    });
   });
 });

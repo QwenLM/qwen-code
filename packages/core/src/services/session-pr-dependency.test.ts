@@ -65,7 +65,9 @@ describe('PR dependency sidecar', () => {
     expect(bound.dependsOnPrsUpdatedAt).toBeDefined();
     expect(await readSessionPrs(path)).toEqual([bound, sibling]);
     expect(toSessionPrInfo(bound).dependsOnPrs).toEqual([upstream]);
-    expect(toSessionPrInfo(bound)).not.toHaveProperty('dependsOnPrsUpdatedAt');
+    expect(toSessionPrInfo(bound).dependsOnPrsUpdatedAt).toBe(
+      bound.dependsOnPrsUpdatedAt,
+    );
 
     const cleared = await expectOk(
       await setSessionPrDependency(path, delivery.url, null),
@@ -78,16 +80,23 @@ describe('PR dependency sidecar', () => {
     expect(await readSessionPrs(path)).toEqual([cleared, sibling]);
   });
   it('omits explicit dependencies from non-delivery projections', () => {
-    const bound = { ...delivery, dependsOnPrs: [upstream] };
+    const bound = {
+      ...delivery,
+      dependsOnPrs: [upstream],
+      dependsOnPrsUpdatedAt: '2026-12-29T00:00:00.000Z',
+    };
     expect(toSessionPrInfo(bound).dependsOnPrs).toEqual([upstream]);
+    expect(toSessionPrInfo(bound).dependsOnPrsUpdatedAt).toBe(
+      bound.dependsOnPrsUpdatedAt,
+    );
     for (const patch of [
       { source: 'review' as const },
       { role: 'review' as const },
       { role: 'verify' as const },
     ]) {
-      expect(
-        toSessionPrInfo({ ...bound, ...patch }).dependsOnPrs,
-      ).toBeUndefined();
+      const projected = toSessionPrInfo({ ...bound, ...patch });
+      expect(projected.dependsOnPrs).toBeUndefined();
+      expect(projected).not.toHaveProperty('dependsOnPrsUpdatedAt');
     }
   });
 

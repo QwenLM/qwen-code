@@ -238,17 +238,41 @@ function mergeSingleStatusPr(
   const issues = usedPrevBase
     ? (prev.issues ?? next.issues)
     : (next.issues ?? prev.issues);
-  const role = next.role ?? prev.role;
   const statusSnapshotIsStale =
     hasPrevObs && (!hasNextObs || prevObsMs > nextObsMs);
-  const dependsOnPrs =
+  const role = statusSnapshotIsStale ? prev.role : next.role;
+  const prevDependencyTime = parseTimestampMs(prev.dependsOnPrsUpdatedAt);
+  const nextDependencyTime = parseTimestampMs(next.dependsOnPrsUpdatedAt);
+  let dependencySource: DaemonSessionPrInfo;
+  if (
+    Number.isFinite(prevDependencyTime) ||
+    Number.isFinite(nextDependencyTime)
+  ) {
+    if (prevDependencyTime > nextDependencyTime) {
+      dependencySource = prev;
+    } else if (nextDependencyTime > prevDependencyTime) {
+      dependencySource = next;
+    } else if (prev.dependsOnPrs && next.dependsOnPrs) {
+      dependencySource =
+        JSON.stringify(prev.dependsOnPrs) <= JSON.stringify(next.dependsOnPrs)
+          ? prev
+          : next;
+    } else if (!prev.dependsOnPrs && !next.dependsOnPrs) {
+      dependencySource = prev;
+    } else {
+      dependencySource = prev.dependsOnPrs ? prev : next;
+    }
+  } else {
+    dependencySource = statusSnapshotIsStale ? prev : next;
+  }
+  const delivery =
     (source === 'create' || source === 'worktree') &&
     role !== 'review' &&
-    role !== 'verify'
-      ? statusSnapshotIsStale
-        ? prev.dependsOnPrs
-        : next.dependsOnPrs
-      : undefined;
+    role !== 'verify';
+  const dependsOnPrs = delivery ? dependencySource.dependsOnPrs : undefined;
+  const dependsOnPrsUpdatedAt = delivery
+    ? dependencySource.dependsOnPrsUpdatedAt
+    : undefined;
   const merged: DaemonSessionPrInfo = {
     ...prev,
     ...next,
@@ -257,8 +281,12 @@ function mergeSingleStatusPr(
     ...(source !== undefined ? { source } : {}),
     ...(issues !== undefined ? { issues } : {}),
   };
+  delete merged.role;
+  if (role !== undefined) merged.role = role;
   if (dependsOnPrs === undefined) delete merged.dependsOnPrs;
   else merged.dependsOnPrs = dependsOnPrs;
+  if (dependsOnPrsUpdatedAt === undefined) delete merged.dependsOnPrsUpdatedAt;
+  else merged.dependsOnPrsUpdatedAt = dependsOnPrsUpdatedAt;
   return merged;
 }
 

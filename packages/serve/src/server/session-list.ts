@@ -1456,17 +1456,19 @@ function mergeSummaryPrs(
     if (samePr) {
       const liveBase = { ...liveEntry };
       delete liveBase.dependsOnPrs;
+      delete liveBase.dependsOnPrsUpdatedAt;
       const effectiveSource =
         p.source !== undefined &&
         sessionPrSourceAuthority(p.source) >
           sessionPrSourceAuthority(liveEntry.source)
           ? p.source
           : liveEntry.source;
-      const includeDependencies =
-        p.dependsOnPrs !== undefined &&
+      const deliveryEligible =
         (effectiveSource === 'create' || effectiveSource === 'worktree') &&
         liveEntry.role !== 'review' &&
         liveEntry.role !== 'verify';
+      const includeDependencies =
+        p.dependsOnPrs !== undefined && deliveryEligible;
       ordered.push({
         ...liveBase,
         ...(includeDependencies
@@ -1477,6 +1479,9 @@ function mergeSummaryPrs(
               url: p.url,
               source: effectiveSource,
             }
+          : {}),
+        ...(deliveryEligible && p.dependsOnPrsUpdatedAt
+          ? { dependsOnPrsUpdatedAt: p.dependsOnPrsUpdatedAt }
           : {}),
         ...(p.state ? { state: p.state } : {}),
         ...(p.activity ? { activity: p.activity } : {}),
