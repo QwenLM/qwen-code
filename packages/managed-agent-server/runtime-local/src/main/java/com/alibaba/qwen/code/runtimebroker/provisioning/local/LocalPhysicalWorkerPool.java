@@ -290,6 +290,20 @@ final class LocalPhysicalWorkerPool {
         }
     }
 
+    void trimIdleWorker(URI endpoint) {
+        lock.lock();
+        try {
+            for (ActiveWorker worker : workers) {
+                if (worker.reservedSlots == 0 && worker.url().equals(endpoint) && workers.remove(worker)) {
+                    worker.process.destroy();
+                    return;
+                }
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
     void unregisterContext(RuntimeLease lease, RuntimeProvisionSeed seed) {
         unregisterContext(lease.getEndpoint(), seed);
     }
