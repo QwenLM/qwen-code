@@ -356,22 +356,23 @@ itPosix.each(['private', 'redirect', 'tls'] as const)(
   },
 );
 
-itPosix('rejects symlinks before checkout', async () => {
-  await symlink('../outside', join(dir, 'source/link'));
-  git('-C', 'source', 'add', 'link');
+itPosix('rejects nested symlinks before checkout', async () => {
+  await mkdir(join(dir, 'source/sub'));
+  await symlink('../outside', join(dir, 'source/sub/link'));
+  git('-C', 'source', 'add', 'sub/link');
   commit();
   await expect(run(ctx(), input)).rejects.toThrow('Clone failed');
   expect(progress).toHaveBeenLastCalledWith(75);
 });
 
-itPosix('rejects gitlinks before checkout', async () => {
+itPosix('rejects nested gitlinks before checkout', async () => {
   git(
     '-C',
     'source',
     'update-index',
     '--add',
     '--cacheinfo',
-    `160000,${git('-C', 'source', 'rev-parse', 'HEAD').toString().trim()},nested`,
+    `160000,${git('-C', 'source', 'rev-parse', 'HEAD').toString().trim()},sub/nested`,
   );
   commit();
   await expect(run(ctx(), input)).rejects.toThrow('Clone failed');
@@ -379,4 +380,13 @@ itPosix('rejects gitlinks before checkout', async () => {
   await expect(readFile(join(root, 'file'))).rejects.toMatchObject({
     code: 'ENOENT',
   });
+});
+
+itPosix('rejects nested gitmodules before checkout', async () => {
+  await mkdir(join(dir, 'source/sub'));
+  await writeFile(join(dir, 'source/sub/.gitmodules'), '');
+  git('-C', 'source', 'add', 'sub/.gitmodules');
+  commit();
+  await expect(run(ctx(), input)).rejects.toThrow('Clone failed');
+  expect(progress).toHaveBeenLastCalledWith(75);
 });
