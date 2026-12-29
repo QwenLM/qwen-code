@@ -19,8 +19,10 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
@@ -393,6 +395,37 @@ class WorkspaceGitAccessTest extends WorkspaceFileStoreFixture {
             assertThat(store.complete(claim, "owner", "READY", git.prepare(plan), null)).isTrue();
         }
         return cwd;
+    }
+
+    @Test
+    void transientIdentityReadIsRetryable() {
+        var failing = new WorkspaceStorageGuard(jdbc, manager, properties, new StorageIdentityReader() {
+            @Override
+            public StorageIdentityReader.Identity read(Path root) throws IOException {
+                throw new IOException("transient identity read");
+            }
+        });
+        var retryable = new WorkspaceGitAccess(files, registry, failing, jdbc, manager, (binding, physical) -> true);
+        assertThatThrownBy(() -> retryable.resolve("tenant", "actor", main, "preview"))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getCode()).isEqualTo("workspace_unavailable");
+                    assertThat(error.isRetryable()).isTrue();
+                });
+    }
+
+    @Test
+    void unreadableCheckoutIsRetryable() throws Exception {
+        Path blocked = Files.createDirectory(repo.resolve("blocked"));
+        try {
+            Files.setPosixFilePermissions(blocked, PosixFilePermissions.fromString("---------"));
+            assertThatThrownBy(() -> resolve(main, "preview"))
+                    .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                        assertThat(error.getCode()).isEqualTo("workspace_unavailable");
+                        assertThat(error.isRetryable()).isTrue();
+                    });
+        } finally {
+            Files.setPosixFilePermissions(blocked, PosixFilePermissions.fromString("rwx------"));
+        }
     }
 
     private Locator session(String cwd) {

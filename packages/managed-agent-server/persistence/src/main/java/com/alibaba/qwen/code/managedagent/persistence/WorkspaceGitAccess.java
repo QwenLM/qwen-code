@@ -6,11 +6,14 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceRecoveryP
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.Locator;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.Scope;
+import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -25,6 +28,8 @@ import java.util.Objects;
 import java.util.function.BiPredicate;
 
 public final class WorkspaceGitAccess {
+    private static final Logger LOG = LoggerFactory.getLogger(WorkspaceGitAccess.class);
+
     public record Target(ContextBinding binding, Path root, String physicalId, String commonId,
             String worktreeId, String target) { }
 
@@ -111,16 +116,32 @@ public final class WorkspaceGitAccess {
                         throw WorkspaceGitProtocol.invalidScope();
                     }
                     return current;
-                } catch (IOException | UncheckedIOException | IllegalArgumentException error) {
+                } catch (IOException | UncheckedIOException error) {
+                    LOG.warn("Git checkout verification failed for {}/{}", binding.getStorageId(),
+                            binding.getCwdRelative(), error);
+                    throw WorkspaceExecutionStore.unavailableTransient(error);
+                } catch (IllegalArgumentException error) {
                     throw invalidScope(error);
                 }
             });
         } catch (RuntimeBrokerException | RecoveryFailure | ContractViolationException error) {
-            if (error instanceof RuntimeBrokerException broker && broker.isRetryable()) {
-                throw broker;
+            if (error instanceof RuntimeBrokerException broker) {
+                if (broker.isRetryable() || transientCause(broker)) {
+                    throw broker.isRetryable() ? broker : WorkspaceExecutionStore.unavailableTransient(broker);
+                }
             }
             throw invalidScope(error);
         }
+    }
+
+    private static boolean transientCause(Throwable error) {
+        for (Throwable current = error.getCause(); current != null && current != current.getCause();
+                current = current.getCause()) {
+            if (current instanceof IOException || current instanceof UncheckedIOException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static ManagedAgentException invalidScope(Throwable cause) {
