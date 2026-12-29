@@ -322,6 +322,57 @@ describe('managed read root alignment across search and list tools', () => {
       ).toBe('allow');
     },
   );
+
+  it.skipIf(skipOnWindows)(
+    'gates a pathless glob reaching a repo-derived symlink that escapes the workspace',
+    async () => {
+      const linkRoot = path.join(layout.workspace, 'linked-skills');
+      fs.symlinkSync(layout.secretsDir, linkRoot, 'dir');
+      const cfg = Object.assign(Object.create(makeConfig()), {
+        storage: {
+          ...makeConfig().storage,
+          getUserSkillsDirs: () => [linkRoot],
+        },
+      }) as Config;
+      expect(getSearchDefaultPermission(cfg, linkRoot)).toBe('ask');
+
+      const glob = new GlobTool(cfg);
+      for (const pattern of [
+        `${linkRoot.replaceAll(path.sep, '/')}/*`,
+        'linked-skills/*',
+      ]) {
+        expect(await glob.build({ pattern }).getDefaultPermission()).toBe(
+          'ask',
+        );
+      }
+    },
+  );
+
+  it('enforces path-scoped rules on a pathless glob across every workspace directory', async () => {
+    const secondary = path.join(layout.base, 'secondary-ws');
+    fs.mkdirSync(path.join(secondary, 'private'), { recursive: true });
+    const cfg = Object.assign(Object.create(makeConfig()), {
+      getWorkspaceContext: () =>
+        new WorkspaceContext(layout.workspace, [secondary]),
+      getPermissionsAllow: () => [] as string[],
+      getPermissionsAsk: () => [] as string[],
+      getPermissionsDeny: () => [
+        `Read(/${secondary.replaceAll(path.sep, '/')}/private/**)`,
+      ],
+      getProjectRoot: () => layout.workspace,
+      getCwd: () => layout.workspace,
+    }) as Config;
+    const pm = new PermissionManager(cfg);
+    pm.initialize();
+    cfg.getPermissionManager = () => pm;
+
+    const pattern = 'private/**';
+    const inv = new GlobTool(cfg).build({ pattern });
+    const res = await evaluatePermissionFlow(cfg, inv, ToolNames.GLOB, {
+      pattern,
+    });
+    expect(res.finalPermission).toBe('deny');
+  });
 });
 
 describe('getFileReadDefaultPermission', () => {

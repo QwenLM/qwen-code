@@ -228,9 +228,12 @@ export async function evaluatePermissionFlow(
     typeof matchParams['pattern'] === 'string' &&
     ruled !== 'deny'
   ) {
+    // GlobTool searches a pathless pattern in every workspace directory, so
+    // the rules have to be resolved against all of them, not just targetDir.
+    const searchDirs = config.getWorkspaceContext?.()?.getDirectories?.() ?? [];
     for (const target of getGlobPatternConcreteTargets(
       matchParams['pattern'],
-      targetDir,
+      searchDirs.length > 0 ? searchDirs : [targetDir],
     )) {
       if (target === pmCtx.filePath) continue;
       const targetEval = await evaluatePermissionRules(pm, baseDefault, {

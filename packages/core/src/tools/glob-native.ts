@@ -182,10 +182,10 @@ function extractConcreteGlobPrefix(branch: string): string {
 
 export function globPatternLeavesRoots(
   pattern: string,
-  roots: readonly string[],
-  isContainedPrefix?: (concretePrefix: string) => boolean,
+  baseDirs: readonly string[],
+  isAllowedTarget: (concreteTarget: string) => boolean,
 ): boolean {
-  if (roots.length === 0) return true;
+  if (baseDirs.length === 0) return true;
   let matcher: Minimatch;
   try {
     matcher = new Minimatch(pattern, NATIVE_MINIMATCH_OPTIONS);
@@ -195,18 +195,29 @@ export function globPatternLeavesRoots(
   if (matcher.set.some((row) => row.some((s) => segmentCanMatch(s, '..')))) {
     return true;
   }
-  return matcher.globSet.some((expanded) =>
-    path.isAbsolute(expanded)
-      ? LITERAL_DOT_SEGMENT_RE.test(expanded) ||
-        (!roots.some((root) => isPathWithinRoot(expanded, root)) &&
-          !isContainedPrefix?.(extractConcreteGlobPrefix(expanded)))
-      : process.platform === 'win32' && WINDOWS_DRIVE_PREFIX_RE.test(expanded),
-  );
+  return matcher.globSet.some((expanded) => {
+    if (path.isAbsolute(expanded)) {
+      if (LITERAL_DOT_SEGMENT_RE.test(expanded)) return true;
+    } else if (
+      process.platform === 'win32' &&
+      WINDOWS_DRIVE_PREFIX_RE.test(expanded)
+    ) {
+      return true;
+    }
+    // Every branch is judged by its resolved target, never by lexical
+    // containment: a workspace-relative spelling can be a symlink out of it.
+    const prefix = extractConcreteGlobPrefix(expanded);
+    return (
+      path.isAbsolute(prefix)
+        ? [prefix]
+        : baseDirs.map((dir) => path.resolve(dir, prefix))
+    ).some((target) => !isAllowedTarget(target));
+  });
 }
 
 export function getGlobPatternConcreteTargets(
   pattern: string,
-  baseDir: string,
+  baseDirs: readonly string[],
 ): string[] {
   let branches: readonly string[];
   try {
@@ -221,9 +232,13 @@ export function getGlobPatternConcreteTargets(
       continue;
     }
     const prefix = extractConcreteGlobPrefix(branch);
-    targets.add(
-      path.isAbsolute(prefix) ? prefix : path.resolve(baseDir, prefix),
-    );
+    if (path.isAbsolute(prefix)) {
+      targets.add(prefix);
+      continue;
+    }
+    for (const baseDir of baseDirs) {
+      targets.add(path.resolve(baseDir, prefix));
+    }
   }
   return [...targets];
 }

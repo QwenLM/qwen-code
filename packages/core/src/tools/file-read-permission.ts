@@ -128,14 +128,14 @@ export function pathlessGlobLeavesManagedRoots(
   pattern: string,
 ): boolean {
   const baseDir = config.getTargetDir?.() ?? config.getCwd?.() ?? '';
-  const roots = [
+  const baseDirs = [
     baseDir,
     ...(config.getWorkspaceContext?.()?.getDirectories?.() ?? []),
   ]
     .filter((dir): dir is string => Boolean(dir))
     .map((dir) => path.resolve(dir));
-  return globPatternLeavesRoots(pattern, roots, (prefix) =>
-    isAllowedManagedReadPath(config, prefix),
+  return globPatternLeavesRoots(pattern, baseDirs, (target) =>
+    isAllowedManagedReadPath(config, target),
   );
 }
 
