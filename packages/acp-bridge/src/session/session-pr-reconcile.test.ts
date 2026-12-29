@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import type { BridgeEvent } from '../eventBus.js';
 import { WS_A, makeBridge, makeChannel } from '../internal/testUtils.js';
 
 describe('AcpSessionBridge.reconcileSessionPrs', () => {
@@ -216,12 +217,22 @@ describe('AcpSessionBridge.reconcileSessionPrs', () => {
       },
     ]);
     const revision = bridge.getSessionCatalogVersion().revision;
+    const events: BridgeEvent[] = [];
+    const subscription = bridge.subscribeEvents(session.sessionId);
+    const drain = (async () => {
+      for await (const event of subscription) events.push(event);
+    })();
+    await new Promise((resolve) => setImmediate(resolve));
 
     bridge.updateSessionMetadata(session.sessionId, {
       pr: { number: 3003, url: `${url}/files`, state: 'open' },
     });
+    await new Promise((resolve) => setImmediate(resolve));
 
     expect(bridge.getSessionCatalogVersion().revision).toBe(revision);
+    expect(
+      events.filter((event) => event.type === 'session_metadata_updated'),
+    ).toEqual([]);
     expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([
       expect.objectContaining({
         number: 3003,
@@ -233,6 +244,7 @@ describe('AcpSessionBridge.reconcileSessionPrs', () => {
       }),
     ]);
     await bridge.closeSession(session.sessionId);
+    await drain;
     await bridge.shutdown();
   });
 
