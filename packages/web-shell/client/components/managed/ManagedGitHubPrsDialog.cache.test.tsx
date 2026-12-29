@@ -5,6 +5,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
+import {
+  GitHubPrsContent,
+  type GitHubPrsAdapter,
+} from '../dialogs/GitHubPrsDialogContent';
 import { ManagedGitHubPrsDialog } from './ManagedGitHubPrsDialog';
 import { ManagedPrListTimeout } from './managed-pr-list-timeout';
 
@@ -705,4 +709,92 @@ it('resets on directory and credential changes, ignoring late responses', async 
   );
   expect(list.mock.calls[3]![1]).not.toHaveProperty('ifEntryId');
   expect(button('github-prs-retry')).not.toBeNull();
+});
+
+const renderContent = async (
+  overrides: Partial<Parameters<typeof GitHubPrsContent>[0]> = {},
+) => {
+  const adapter: GitHubPrsAdapter = {
+    githubPrListCache: true,
+    supportsRefresh: true,
+    readOnly: true,
+    listPullRequests: list,
+    listPullRequestFiles: files,
+  };
+  await act(async () =>
+    root.render(
+      <I18nProvider initialLanguage="en">
+        <WebShellPortalRootContext.Provider value={container}>
+          <GitHubPrsContent workspaceCwd="w" adapter={adapter} {...overrides} />
+        </WebShellPortalRootContext.Provider>
+      </I18nProvider>,
+    ),
+  );
+};
+
+it('restores focus inside the dialog when a scope reset unmounts a focused detail view', async () => {
+  files.mockResolvedValue({ available: false });
+  const next = Promise.withResolvers<unknown>();
+  list.mockResolvedValueOnce(fresh).mockReturnValueOnce(next.promise);
+  await renderContent();
+  await click('pr-row-2');
+  const back = button('pr-detail-back')!;
+  expect(back).not.toBeNull();
+  await act(async () => back.focus());
+  expect(document.activeElement).toBe(back);
+
+  await renderContent({ workspaceCwd: 'other' });
+  expect(button('pr-detail-back')).toBeNull();
+  expect(document.activeElement).not.toBe(document.body);
+  expect(container.contains(document.activeElement)).toBe(true);
+
+  await act(async () => next.resolve(fresh));
+  expect(button('pr-row-2')).not.toBeNull();
+  expect(document.activeElement).not.toBe(document.body);
+  expect(container.contains(document.activeElement)).toBe(true);
+});
+
+it('does not pull focus to refresh after SWR drops a deep-linked PR and the user moves focus outside', async () => {
+  files.mockResolvedValue({ available: false });
+  const swrDrop = Promise.withResolvers<unknown>();
+  const firstReload = Promise.withResolvers<unknown>();
+  const secondReload = Promise.withResolvers<unknown>();
+  list
+    .mockResolvedValueOnce(fresh)
+    .mockReturnValueOnce(swrDrop.promise)
+    .mockReturnValueOnce(firstReload.promise)
+    .mockReturnValueOnce(secondReload.promise);
+  const target = {
+    initialPrNumber: 2,
+    initialPrUrl: 'https://github.com/a/b/pull/2',
+  };
+  await renderContent();
+  await renderContent(target);
+  expect(button('pr-detail-back')).not.toBeNull();
+
+  await renderContent({ ...target, reloadNonce: 1 });
+  expect(list.mock.calls[1]![0]).toMatchObject({ refresh: true });
+  await act(async () => (document.activeElement as HTMLElement).blur());
+  await act(async () =>
+    swrDrop.resolve({ ...fresh, entryId: 'b', pullRequests: [] }),
+  );
+  expect(button('pr-detail-back')).toBeNull();
+  expect(document.activeElement).toBe(document.body);
+
+  await renderContent({ ...target, workspaceCwd: 'w2', reloadNonce: 1 });
+  const searchInput = container.querySelector<HTMLInputElement>(
+    '[data-testid="github-prs-search"]',
+  )!;
+  expect(searchInput).not.toBeNull();
+  await act(async () => searchInput.focus());
+  expect(document.activeElement).toBe(searchInput);
+
+  await renderContent({ ...target, workspaceCwd: 'w3', reloadNonce: 1 });
+  expect(document.activeElement).toBe(searchInput);
+  await act(async () => (document.activeElement as HTMLElement).blur());
+  expect(document.activeElement).toBe(document.body);
+  await act(async () => secondReload.resolve(fresh));
+  expect(button('github-prs-refresh')).not.toBeNull();
+  expect(document.activeElement).not.toBe(button('github-prs-refresh'));
+  expect(document.activeElement).toBe(document.body);
 });
