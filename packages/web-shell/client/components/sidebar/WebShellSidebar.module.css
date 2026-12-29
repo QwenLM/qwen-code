@@ -962,10 +962,11 @@ button.livePendingSession:hover {
 
 .projectsHeaderNewWorkspace {
   display: inline-flex;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   height: 24px;
+  max-width: 100%;
   min-width: 0;
   gap: 4px;
   margin-inline-start: 2px;
