@@ -24,6 +24,8 @@ import {
   runWithAgentContext,
   runWithAgentLaunchPromptId,
 } from '../agents/runtime/agent-context.js';
+import { goalTurnContext } from '../goals/goal-turn-context.js';
+import type { GoalTurnPermit } from '../goals/goal-protocol.js';
 import { BackgroundShellRegistry } from '../services/backgroundShellRegistry.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { ShellTool } from './shell.js';
@@ -327,6 +329,31 @@ describe('background shell status sidecar (integration, real spawn)', () => {
         }),
       ).toBeNull();
     });
+  });
+  it.each([
+    ['a one-shot run', false, true],
+    ['an ACP session', true, false],
+  ])('guides %s', async (_, isAcp, isOneShot) => {
+    Object.assign(mockConfig, { getExperimentalZedIntegration: () => isAcp });
+    registry.setNotificationCallback(vi.fn());
+    const launch = () =>
+      shellTool
+        .build({ command: 'exit 0', is_background: true })
+        .execute(new AbortController().signal)
+        .then(({ llmContent }) => String(llmContent));
+    const waits = 'it waits up to 10 minutes for the command';
+
+    const inTurn = await launch();
+    expect(inTurn).toContain('<task-notification>');
+    expect(inTurn.includes(waits)).toBe(isOneShot);
+    expect(inTurn.includes('tell the user what is running')).toBe(!isOneShot);
+    const inAgent = await runWithAgentContext('child', launch);
+    expect(inAgent.includes(waits)).toBe(isOneShot);
+    // In a one-shot run a Goal cannot end its turn to wait for the notice.
+    const inGoal = await goalTurnContext.run({} as GoalTurnPermit, launch);
+    expect(inGoal.includes('<task-notification>')).toBe(!isOneShot);
+    expect(inGoal.includes(waits)).toBe(isOneShot);
+    expect(inGoal).toContain('task_stop');
   });
   it('does not spawn when cancelled while owner identity is resolved', async () => {
     const sessionId = mockConfig.getSessionId();

@@ -282,6 +282,17 @@ In a reusable stream-JSON session, truncation emits one error result for the
 affected user request or resumed turn. The session can still process the next
 input message.
 
+### Background Work
+
+A one-shot run does not end while work that it started is still going on. When such work ends after the model has answered, the model gets a notice and one more turn. In text output its reply is printed after the earlier ones; in JSON and stream-JSON output the last reply is the `result`.
+
+- **Background agents and workflows** are waited for until they are done.
+- **Background shell commands** are waited for until they exit, for at most 10 minutes each. The time starts when the run has nothing else left to do. A command that is still running then is stopped, stderr names it, and the exit code does not change. The model is told to stop servers and watchers before it answers.
+
+In JSON and stream-JSON output, each background agent and command has a `task_started` and a `task_notification` system message. A command that the model stops itself starts no further turn.
+
+To limit the whole run, use `--max-wall-time`. When the run is cancelled, reaches a limit or gets its `structured_output` call, it stops its background work at once.
+
 ### Managed Memory Completion
 
 Pending managed memory work does not delay the terminal `result` message in JSON or stream-JSON output. After writing its terminal output (a result message in JSON formats, or the last reply or error in text output), the CLI normally waits for tracked extraction, dreaming, and scheduled skill-review tasks before finishing the invocation. A one-shot process may therefore remain running after its output is written. In a reusable stream-JSON session, the next serialized turn can also wait for those tasks while stdin remains open.

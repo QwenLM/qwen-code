@@ -177,8 +177,9 @@ After the model's answer, a one-shot run already waits for background agents, wo
 
 Rules:
 
-- The 10 minutes are counted per task, from the moment the run has nothing left to do but wait. A reply by the model does not restart them. Time a task spent running before that does not count.
+- The 10 minutes are counted per task, from the moment the run has nothing left to do but wait. A reply by the model does not restart them. Time a task spent running before that does not count, and neither does time in which a background agent or workflow still works, because it may need the task.
 - At the limit the task is cancelled and sends exactly one final notice. The notice goes to the model, which gets one more turn, and that reply becomes the result. The stop tool cancels a Monitor without a notice, because the model asked for it, so the limit must use the cancellation that reports. The run also prints one line on stderr that names the stopped task, because its exit code does not show that work was cut short.
+- When the model itself stops a background Shell command, the JSON output reports the end, but the model gets no turn about it. Otherwise its reply to that notice would take the place of the answer as the result.
 - A task started during such a turn has its own 10 minutes, so a run can take longer in total. `--max-wall-time` and `--max-session-turns` still apply, and these extra turns count towards the second.
 - Cancelling the run stops the tasks at once, and so does a `structured_output` call under `--json-schema`. Both are as today.
 - Shell commands started by subagents are waited for as well. Their notices go where they go today; #18024 may change that. A Monitor started by a subagent belongs to that agent, which already waits for it and stops it on ending; this does not change.
@@ -189,10 +190,12 @@ Rules:
 Implementation notes:
 
 - The one-shot path has no listener for background Shell notices yet. It needs one, and JSON output needs a start and an end message for each command, as for agents and Monitors.
+- If a background Shell command exits while the model still works, the notice goes to it with the next tool results. Afterwards, its reply to the notice would take the place of the answer as the result.
+- A Goal goes on with its next turn at once, so its model cannot end a turn to wait for a notice. A background command that a Goal turn starts therefore does not promise one; the model is told to check the status file.
 - The final loop currently stops passing Monitor events to the model and cancels Monitors. Both must move to after the wait.
 - YOLO removes Monitor because runs did not wait for it. That reason is gone, so the removal goes too.
 
-Cost: a run that starts a server in the background and leaves it running ends up to 10 minutes later than today. The Shell tool description will tell the model, in one-shot runs only, to stop such commands before it answers.
+Cost: a run that starts a server in the background and leaves it running ends up to 10 minutes later than today. In one-shot runs, the result of starting a background command tells the model that the run cannot leave it running, and to stop such a command before it answers. Without the first part, models left a server running because they took that for the user's wish.
 
 ### Which replies are printed
 
