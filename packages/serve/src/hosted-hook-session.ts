@@ -718,14 +718,6 @@ export class HostedHookSession {
     );
   }
 
-  get hasOnlyPromptHooks(): boolean {
-    return (
-      this.catalog?.hooks.every(
-        (hook) => hook.config.type === HookType.Prompt,
-      ) === true
-    );
-  }
-
   private admitCatalog(catalog: ManagedHookCatalog): ManagedHookCatalog {
     if (
       this.requirePromptHooks &&

@@ -331,7 +331,7 @@ export function setupManagedExtensionContext(
             }),
           );
           return {
-            skills: [],
+            skills: contributions.skills,
             commands: [],
             agents: [],
             context: [],
