@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -12,6 +12,19 @@ import { createWorkerGateway } from './gateway-server.js';
 import { actorHeaders, postJson } from './test-helpers.js';
 
 it('binds runner grants to a fresh, owned configuration without claiming workspace presence', async () => {
+  const measurements: {
+    valid: { slotUsage: object };
+    invalidCapacity: object[];
+    invalidMeasurements: object[];
+  } = JSON.parse(
+    await readFile(
+      new URL(
+        '../../../scripts/tests/fixtures/runner-resources.json',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+  );
   const dir = await mkdtemp(join(tmpdir(), 'runner-fleet-'));
   let now = Date.now();
   const open = () =>
@@ -34,15 +47,21 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       );
       expect(status).toBe(200);
       const url = () => `${base()}/nodes/${json['nodeId']}`;
+      const deviceHeaders = {
+        Authorization: `Bearer ${json['deviceToken']}`,
+      };
       return {
         url,
+        headers: deviceHeaders,
         report: (body: unknown) =>
-          postJson(gateway.publicUrl + '/v1/worker/v1/runner-report', body, {
-            Authorization: `Bearer ${json['deviceToken']}`,
-          }),
+          postJson(
+            gateway.publicUrl + '/v1/worker/v1/runner-report',
+            body,
+            deviceHeaders,
+          ),
         read: async () =>
           (await fetch(url(), { headers })).json() as Promise<{
-            fleet?: { revision: string };
+            fleet?: { revision: string; remainingMs?: number };
           }>,
       };
     };
@@ -67,10 +86,42 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       (await postJson(gateway.publicUrl + '/v1/worker/v1/runner-report', body))
         .status,
     ).toBe(401);
-    expect(
-      (await a.report({ ...body, resources: { ...body.resources, slots: 65 } }))
-        .status,
-    ).toBe(400);
+    const malformed = await fetch(
+      gateway.publicUrl + '/v1/worker/v1/runner-report',
+      {
+        method: 'POST',
+        body: '{',
+      },
+    );
+    expect(malformed.status).toBe(401);
+    const malformedAuthenticated = await fetch(
+      gateway.publicUrl + '/v1/worker/v1/runner-report',
+      {
+        method: 'POST',
+        headers: { ...a.headers, 'content-type': 'application/json' },
+        body: '{',
+      },
+    );
+    expect(malformedAuthenticated.status).toBe(400);
+    const oversizedAuthenticated = await fetch(
+      gateway.publicUrl + '/v1/worker/v1/runner-report',
+      {
+        method: 'POST',
+        headers: { ...a.headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ ...body, padding: 'x'.repeat(8192) }),
+      },
+    );
+    expect(oversizedAuthenticated.status).toBe(413);
+    for (const invalid of measurements.invalidCapacity) {
+      expect(
+        (
+          await a.report({
+            ...body,
+            resources: { ...body.resources, ...invalid },
+          })
+        ).status,
+      ).toBe(400);
+    }
     const labels = Array.from({ length: 100 }, (_, i) => `label-${i}`);
     const reportRunner = (runner: Record<string, unknown>) =>
       a.report({ ...body, runner: { ...body.runner, ...runner } });
@@ -88,11 +139,48 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect((await reportRunner({ labels })).status).toBe(200);
     expect((await a.report(body)).json).toEqual({ enabled: false });
     const node = await a.read();
+    const resources = measurements.valid;
+    const sample = { resources, runner: { ...body.runner, state: 'draining' } };
+    for (const state of ['running', 'stopped']) {
+      const draining = state === 'running' ? 2 : 0;
+      expect(
+        (
+          await a.report({
+            runner: { ...body.runner, state },
+            resources: {
+              ...resources,
+              slotUsage: { ...resources.slotUsage, draining },
+            },
+          })
+        ).status,
+      ).toBe(400);
+    }
+    for (const invalid of measurements.invalidMeasurements) {
+      expect(
+        (await a.report({ ...sample, resources: { ...resources, ...invalid } }))
+          .status,
+      ).toBe(400);
+    }
+    const sampleAt = now;
+    expect((await a.report(sample)).status).toBe(200);
+    now = sampleAt + 29_999;
+    expect((await a.read()).fleet?.remainingMs).toBe(1);
+    now = sampleAt - 1_000;
+    expect((await a.read()).fleet?.remainingMs).toBe(1);
+    now = sampleAt + 30_000;
+    expect(await a.read()).not.toHaveProperty('fleet');
+    now = sampleAt + 2500;
+    expect(await a.read()).not.toHaveProperty('fleet');
+    expect((await a.report(sample)).status).toBe(200);
+    const refreshed = await a.read();
+    expect(refreshed).toMatchObject({
+      fleet: { remainingMs: 30_000, report: sample },
+    });
     expect(node).toMatchObject({
       online: false,
       fleet: { enabled: false, report: body },
     });
-    const enable = { enabled: true, revision: node.fleet?.revision };
+    const enable = { enabled: true, revision: refreshed.fleet?.revision };
     now += 10_000;
     vi.advanceTimersByTime(10_000);
     expect((await a.read()).fleet?.revision).toBe(enable.revision);
@@ -159,14 +247,20 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     expect(await c.read()).not.toHaveProperty('fleet');
     await b.report(body);
     expect(
-      (
-        await postJson(
-          b.url() + '/runner',
-          { enabled: true, revision: (await b.read()).fleet?.revision },
-          owner,
-        )
-      ).status,
-    ).toBe(409);
+      await postJson(
+        b.url() + '/runner',
+        { enabled: true, revision: (await b.read()).fleet?.revision },
+        owner,
+      ),
+    ).toMatchObject({
+      status: 409,
+      json: {
+        error: {
+          code: 'runner_pool_unavailable',
+          message: expect.stringMatching(/permanently binds.*new pool ID/s),
+        },
+      },
+    });
     expect((await a.report(body)).json).toEqual({ enabled: true });
     const other = { ...body, runner: { ...body.runner, poolId: 'host-c' } };
     await c.report(other);

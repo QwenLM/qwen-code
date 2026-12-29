@@ -5,12 +5,21 @@
  */
 
 import * as React from 'react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import { getDaemonToken } from '../../../config/daemon';
 import { createDaemonRestRequest } from '../../../daemon/rest-request.js';
+import { withActionTimeout } from '../../../utils/action-timeout';
+import { composeSignals } from '../../../utils/compose-signals';
 import { Badge } from '../../ui/badge';
 import { Button } from '../../ui/button';
 import {
@@ -45,6 +54,7 @@ import {
   type WorkerGatewayNode,
   type WorkerGatewayRequester,
 } from './worker-gateway-client';
+import { FleetResources } from './FleetResources';
 import { WorkerPairingDialog } from './WorkerPairingDialog';
 import { WorkerWorkspaceBindDialog } from './WorkerWorkspaceBindDialog';
 import { notifyPersonalWorkerCatalogRefresh } from './personal-worker-workspace-meta';
@@ -55,9 +65,9 @@ export interface RemoteComputeNodesCardProps {
   readonly baseUrl?: string;
   readonly gatewayOrigin?: string;
   readonly refreshKey?: number;
-  readonly pollKey?: number;
   readonly alwaysVisible?: boolean;
   readonly fleetOnly?: boolean;
+  readonly pollingPaused?: boolean;
   readonly onWorkspaceCreated?: (workspace: PersonalWorkspaceRecord) => void;
 }
 
@@ -206,9 +216,9 @@ const RemoteComputeNodesDirectCard = React.forwardRef<
     baseUrl,
     gatewayOrigin,
     refreshKey = 0,
-    pollKey,
     alwaysVisible = false,
     fleetOnly,
+    pollingPaused = false,
     onWorkspaceCreated,
   },
   ref,
@@ -232,9 +242,9 @@ const RemoteComputeNodesDirectCard = React.forwardRef<
       client={client}
       gatewayOrigin={resolvedOrigin}
       refreshKey={refreshKey}
-      pollKey={pollKey}
       alwaysVisible={alwaysVisible}
       fleetOnly={fleetOnly}
+      pollingPaused={pollingPaused}
       onWorkspaceCreated={onWorkspaceCreated}
     />
   );
@@ -247,9 +257,9 @@ const RemoteComputeNodesDaemonCard = React.forwardRef<
   {
     gatewayOrigin,
     refreshKey = 0,
-    pollKey,
     alwaysVisible = false,
     fleetOnly,
+    pollingPaused = false,
     onWorkspaceCreated,
   },
   ref,
@@ -280,9 +290,9 @@ const RemoteComputeNodesDaemonCard = React.forwardRef<
       client={client}
       gatewayOrigin={resolvedOrigin}
       refreshKey={refreshKey}
-      pollKey={pollKey}
       alwaysVisible={alwaysVisible}
       fleetOnly={fleetOnly}
+      pollingPaused={pollingPaused}
       onWorkspaceCreated={onWorkspaceCreated}
     />
   );
@@ -292,9 +302,9 @@ interface RemoteComputeNodesCardBodyProps {
   readonly client: WorkerGatewayClient;
   readonly gatewayOrigin?: string;
   readonly refreshKey: number;
-  readonly pollKey?: number;
   readonly alwaysVisible: boolean;
   readonly fleetOnly?: boolean;
+  readonly pollingPaused: boolean;
   readonly onWorkspaceCreated?: (workspace: PersonalWorkspaceRecord) => void;
 }
 
@@ -306,14 +316,15 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     client,
     gatewayOrigin,
     refreshKey,
-    pollKey,
     alwaysVisible,
     fleetOnly,
+    pollingPaused,
     onWorkspaceCreated,
   },
   ref,
 ) {
   const copy = useComputeNodesMessages();
+  const fleetHostId = useId();
   const [supported, setSupported] = useState<boolean | null>(
     alwaysVisible || fleetOnly ? true : null,
   );
@@ -326,11 +337,20 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   >(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState<{
-    nodeId: string;
-    kind: 'probe' | 'drain' | 'enable' | 'remove';
-  } | null>(null);
+  type NodeAction = 'probe' | 'drain' | 'enable' | 'remove';
+  const [busyActions, setBusyActions] = useState(
+    () => new Map<string, NodeAction>(),
+  );
+  function markAction(nodeId: string, kind?: NodeAction) {
+    setBusyActions((prev) => {
+      const next = new Map(prev);
+      if (kind) next.set(nodeId, kind);
+      else next.delete(nodeId);
+      return next;
+    });
+  }
   const [runnerActions, setRunnerActions] = useState(
     () => new Map<string, { pending?: 'enable' | 'drain'; error?: string }>(),
   );
@@ -352,83 +372,177 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     useState<PlacementPreviewResponse | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const supportedRef = useRef(supported);
   supportedRef.current = supported;
+  const mutationVersionRef = useRef(0);
+  const diagnosticsLoadedRef = useRef(false);
+  const reportExpiriesRef = useRef(new Map<string, number>());
+  const pruneExpiredReports = useCallback(
+    (list: readonly WorkerGatewayNode[]) => {
+      const now = Date.now();
+      let updated: WorkerGatewayNode[] | undefined;
+      list.forEach((node, index) => {
+        if (!node.fleet?.report) return;
+        const deadline = reportExpiriesRef.current.get(node.nodeId);
+        if (deadline !== undefined && deadline > now) return;
+        updated ??= [...list];
+        updated[index] = { ...node, fleet: { enabled: node.fleet.enabled } };
+      });
+      return updated ?? list;
+    },
+    [],
+  );
 
-  const loadData = useCallback(async () => {
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    if (!fleetOnly) setLoading(true);
-    try {
-      const nodeResult = await client.listNodes({ signal: controller.signal });
-      if (controller.signal.aborted) return;
-      setError(null);
-      if (!nodeResult.supported) {
-        setSupported(false);
-        setNodes([]);
-        setWorkspaces([]);
-        setExternalShellEnabled(null);
-        return;
+  const timedRequest = useCallback(
+    async <T,>(
+      request: (signal: AbortSignal) => Promise<T>,
+      parent?: AbortSignal,
+    ) => {
+      const deadline = new AbortController();
+      const signal = parent
+        ? composeSignals([parent, deadline.signal])
+        : deadline.signal;
+      try {
+        return await withActionTimeout(request(signal), copy.errTimeout);
+      } catch (failure) {
+        deadline.abort();
+        if (
+          failure instanceof Error &&
+          failure.message.startsWith(`${copy.errTimeout} after `)
+        ) {
+          throw new Error(copy.errTimeout);
+        }
+        throw failure;
       }
-      setSupported(true);
-      setNodes(nodeResult.nodes);
-      if (fleetOnly) return;
+    },
+    [copy.errTimeout],
+  );
 
-      // Optional diagnostics can take longer than workspace discovery. Keep the
-      // previous policy visible until the new one resolves so an unchanged
-      // policy does not flicker the badge to unknown on reload.
-      void client.getOpsPolicy?.().then(
-        (policy) => {
-          if (!controller.signal.aborted) {
-            setExternalShellEnabled(policy?.externalShellEnabled ?? null);
+  const loadData = useCallback(
+    async (background?: AbortController) => {
+      const started = Date.now();
+      const mutationVersion = mutationVersionRef.current;
+      const controller = background ?? new AbortController();
+      if (!background) {
+        abortRef.current?.abort();
+        abortRef.current = controller;
+        setLoading(true);
+        setError(null);
+        setLoadError(null);
+      }
+      try {
+        const nodeResult = await timedRequest(
+          (signal) => client.listNodes({ signal }),
+          controller.signal,
+        );
+        if (
+          controller.signal.aborted ||
+          mutationVersionRef.current !== mutationVersion
+        )
+          return;
+        if (!nodeResult.supported) {
+          if (background) {
+            setError(null);
+            setLoadError(copy.loadFailed);
+            return;
           }
-        },
-        (error) => {
-          // Expected failures resolve to null inside getOpsPolicy; anything
-          // reaching here is unexpected and worth surfacing.
-          console.warn('Failed to load worker gateway ops policy', error);
-        },
-      );
-      const result = await client
-        .listWorkspaces(controller.signal)
-        .catch(() => null);
-      if (!controller.signal.aborted && result?.supported) {
-        setWorkspaces(result.workspaces);
-      }
-    } catch (failure) {
-      if (controller.signal.aborted) return;
-      if (isWorkerGatewayClientError(failure) && failure.isUnsupported) {
-        setSupported(false);
-        setNodes([]);
-        return;
-      }
-      const knownGatewayError =
-        isWorkerGatewayClientError(failure) &&
-        failure.code !== 'network_error' &&
-        !failure.code.startsWith('http_');
-      if (
-        fleetOnly ||
-        alwaysVisible ||
-        supportedRef.current === true ||
-        knownGatewayError
-      ) {
+          setSupported(false);
+          setNodes([]);
+          setWorkspaces([]);
+          setExternalShellEnabled(null);
+          diagnosticsLoadedRef.current = false;
+          reportExpiriesRef.current = new Map();
+          return;
+        }
         setSupported(true);
-        setError(formatWorkerGatewayError(failure, copy, copy.loadFailed));
-      } else {
-        setSupported(false);
+        const expiries = new Map<string, number>();
+        for (const node of nodeResult.nodes) {
+          if (node.fleet?.report) {
+            expiries.set(
+              node.nodeId,
+              started + (node.fleet.remainingMs ?? 30_000),
+            );
+          }
+        }
+        reportExpiriesRef.current = expiries;
+        setLoadError(null);
+        setNodes(pruneExpiredReports(nodeResult.nodes));
+        if (fleetOnly || (background && diagnosticsLoadedRef.current)) return;
+
+        // Optional diagnostics can take longer than workspace discovery. Keep the
+        // previous policy visible until the new one resolves so an unchanged
+        // policy does not flicker the badge to unknown on reload.
+        void client.getOpsPolicy?.().then(
+          (policy) => {
+            if (!controller.signal.aborted) {
+              setExternalShellEnabled(policy?.externalShellEnabled ?? null);
+            }
+          },
+          (error) => {
+            // Expected failures resolve to null inside getOpsPolicy; anything
+            // reaching here is unexpected and worth surfacing.
+            console.warn('Failed to load worker gateway ops policy', error);
+          },
+        );
+        const result = await timedRequest(
+          (signal) => client.listWorkspaces(signal),
+          controller.signal,
+        ).catch(() => null);
+        if (!controller.signal.aborted && result?.supported) {
+          setWorkspaces(result.workspaces);
+        }
+        if (!controller.signal.aborted && result !== null) {
+          diagnosticsLoadedRef.current = true;
+        }
+      } catch (failure) {
+        if (
+          controller.signal.aborted ||
+          mutationVersionRef.current !== mutationVersion
+        )
+          return;
+        const formatted = formatWorkerGatewayError(
+          failure,
+          copy,
+          copy.loadFailed,
+        );
+        if (background) {
+          setError(null);
+          setLoadError(formatted);
+          return;
+        }
+        if (isWorkerGatewayClientError(failure) && failure.isUnsupported) {
+          setSupported(false);
+          setNodes([]);
+          diagnosticsLoadedRef.current = false;
+          reportExpiriesRef.current = new Map();
+          return;
+        }
+        const knownGatewayError =
+          isWorkerGatewayClientError(failure) &&
+          failure.code !== 'network_error' &&
+          !failure.code.startsWith('http_');
+        const transientFailure = !isWorkerGatewayClientError(failure);
+        if (
+          fleetOnly ||
+          alwaysVisible ||
+          supportedRef.current === true ||
+          knownGatewayError ||
+          transientFailure
+        ) {
+          setSupported(true);
+          setLoadError(formatted);
+        } else {
+          setSupported(false);
+        }
+      } finally {
+        if (!background && !controller.signal.aborted) setLoading(false);
       }
-    } finally {
-      if (!controller.signal.aborted) {
-        if (fleetOnly) abortRef.current = null;
-        setLoading(false);
-      }
-    }
-  }, [client, copy, alwaysVisible, fleetOnly]);
+    },
+    [client, copy, alwaysVisible, fleetOnly, pruneExpiredReports, timedRequest],
+  );
 
   const refresh = useCallback(() => {
-    setLoading(true);
-    setError(null);
     setRunnerActions(
       (prev) => new Map([...prev].filter(([, action]) => action.pending)),
     );
@@ -441,10 +555,62 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   }, [refresh, refreshKey]);
 
   useEffect(() => {
-    if (fleetOnly && pollKey && supportedRef.current && !abortRef.current) {
-      void loadData();
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const resumePending = useRef(false);
+  const paused =
+    loading ||
+    busyActions.size > 0 ||
+    [...runnerActions.values()].some((action) => action.pending);
+  useEffect(() => {
+    if (pollingPaused) {
+      resumePending.current = true;
+      return;
     }
-  }, [fleetOnly, loadData, pollKey]);
+    if (paused || supported !== true) return;
+    let active: AbortController | null = null;
+    const poll = () => {
+      if (document.hidden || active) return;
+      active = new AbortController();
+      void loadData(active).finally(() => {
+        active = null;
+      });
+    };
+    if (resumePending.current) {
+      resumePending.current = false;
+      poll();
+    }
+    const timer = window.setInterval(poll, 10_000);
+    document.addEventListener('visibilitychange', poll);
+    return () => {
+      active?.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', poll);
+    };
+  }, [pollingPaused, paused, supported, loadData]);
+
+  useEffect(() => {
+    let next = Infinity;
+    for (const node of nodes) {
+      if (node.fleet?.report) {
+        next = Math.min(next, reportExpiriesRef.current.get(node.nodeId) ?? 0);
+      }
+    }
+    if (!Number.isFinite(next)) return;
+    const expire = () => {
+      setNodes((current) => pruneExpiredReports(current));
+    };
+    const timer = window.setTimeout(expire, Math.max(0, next - Date.now()));
+    document.addEventListener('visibilitychange', expire);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', expire);
+    };
+  }, [nodes, pruneExpiredReports]);
 
   const handleConnected = useCallback(
     (node: WorkerGatewayNode) => {
@@ -457,20 +623,37 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     [loadData],
   );
 
-  const updateSingleNode = useCallback((updated: WorkerGatewayNode) => {
-    setNodes((prev) =>
-      prev.map((item) => (item.nodeId === updated.nodeId ? updated : item)),
-    );
-    notifyPersonalWorkerCatalogRefresh();
-  }, []);
+  const updateSingleNode = useCallback(
+    (updated: WorkerGatewayNode, observedAt = Date.now()) => {
+      if (updated.fleet?.report) {
+        reportExpiriesRef.current.set(
+          updated.nodeId,
+          observedAt + (updated.fleet.remainingMs ?? 30_000),
+        );
+      } else {
+        reportExpiriesRef.current.delete(updated.nodeId);
+      }
+      setNodes((prev) =>
+        pruneExpiredReports(
+          prev.map((item) => (item.nodeId === updated.nodeId ? updated : item)),
+        ),
+      );
+      notifyPersonalWorkerCatalogRefresh();
+    },
+    [pruneExpiredReports],
+  );
 
   const handleProbe = async (nodeId: string) => {
-    setBusyAction({ nodeId, kind: 'probe' });
+    const started = Date.now();
+    markAction(nodeId, 'probe');
     setError(null);
     setNotice(null);
     try {
-      const updated = await client.probeNode(nodeId);
-      updateSingleNode(updated);
+      const updated = await timedRequest((signal) =>
+        client.probeNode(nodeId, signal),
+      );
+      mutationVersionRef.current += 1;
+      updateSingleNode(updated, started);
     } catch (failure) {
       if (isWorkerGatewayClientError(failure) && failure.isUnsupported) {
         setNotice(copy.nodeActionUnsupported(copy.probe));
@@ -478,21 +661,25 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         setError(formatWorkerGatewayError(failure, copy));
       }
     } finally {
-      setBusyAction(null);
+      markAction(nodeId);
     }
   };
 
   const handleToggleDrain = async (node: WorkerGatewayNode) => {
+    const started = Date.now();
     const isDraining = node.draining === true;
     const actionKind = isDraining ? 'enable' : 'drain';
-    setBusyAction({ nodeId: node.nodeId, kind: actionKind });
+    markAction(node.nodeId, actionKind);
     setError(null);
     setNotice(null);
     try {
-      const updated = isDraining
-        ? await client.enableNode(node.nodeId)
-        : await client.drainNode(node.nodeId);
-      updateSingleNode(updated);
+      const updated = await timedRequest((signal) =>
+        isDraining
+          ? client.enableNode(node.nodeId, signal)
+          : client.drainNode(node.nodeId, signal),
+      );
+      mutationVersionRef.current += 1;
+      updateSingleNode(updated, started);
     } catch (failure) {
       if (isWorkerGatewayClientError(failure) && failure.isUnsupported) {
         setNotice(
@@ -502,12 +689,18 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         setError(formatWorkerGatewayError(failure, copy));
       }
     } finally {
-      setBusyAction(null);
+      markAction(node.nodeId);
     }
   };
 
   const handleToggleRunner = async ({ nodeId, fleet }: WorkerGatewayNode) => {
     if (!fleet) return;
+    const change = fleet.enabled
+      ? ({ enabled: false } as const)
+      : fleet.report && fleet.revision
+        ? ({ enabled: true, revision: fleet.revision } as const)
+        : null;
+    if (!change) return;
     setRunnerActions((prev) =>
       new Map(prev).set(nodeId, {
         pending: fleet.enabled ? 'drain' : 'enable',
@@ -517,18 +710,11 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     setNotice(null);
     let actionError: string | undefined;
     try {
-      let result;
-      if (fleet.enabled) {
-        result = await client.setRunnerEnabled(nodeId, { enabled: false });
-      } else if (fleet.report && fleet.revision) {
-        result = await client.setRunnerEnabled(nodeId, {
-          enabled: true,
-          revision: fleet.revision,
-        });
-      } else {
-        return;
-      }
-      const { enabled } = result;
+      const { enabled } = await timedRequest((signal) =>
+        client.setRunnerEnabled(nodeId, change, signal),
+      );
+      if (!mountedRef.current) return;
+      mutationVersionRef.current += 1;
       setNodes((prev) =>
         prev.map((node) =>
           node.nodeId === nodeId && node.fleet
@@ -538,7 +724,12 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       );
       await loadData();
     } catch (failure) {
-      actionError = formatWorkerGatewayError(failure, copy);
+      actionError =
+        isWorkerGatewayClientError(failure) && failure.isUnsupported
+          ? copy.nodeActionUnsupported(
+              fleet.enabled ? copy.drainRunner : copy.enableRunner,
+            )
+          : formatWorkerGatewayError(failure, copy);
     } finally {
       setRunnerActions((prev) => {
         const next = new Map(prev);
@@ -550,18 +741,20 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   };
 
   const handleRemove = async (nodeId: string) => {
-    setBusyAction({ nodeId, kind: 'remove' });
+    markAction(nodeId, 'remove');
     setError(null);
     setNotice(null);
     try {
-      await client.removeNode(nodeId);
+      await timedRequest((signal) => client.removeNode(nodeId, signal));
+      mutationVersionRef.current += 1;
+      reportExpiriesRef.current.delete(nodeId);
       setNodes((prev) => prev.filter((item) => item.nodeId !== nodeId));
       setConfirmRemoveId((current) => (current === nodeId ? null : current));
       notifyPersonalWorkerCatalogRefresh();
     } catch (failure) {
       setError(formatWorkerGatewayError(failure, copy));
     } finally {
-      setBusyAction(null);
+      markAction(nodeId);
     }
   };
 
@@ -603,6 +796,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     const { pending, error: runnerError } =
       runnerActions.get(node.nodeId) ?? {};
     const { resources, runner } = fleet.report ?? {};
+    const hostLabelId = `${fleetHostId}-${node.nodeId}`;
     return (
       <div className="space-y-1 border-t border-border pt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center gap-2">
@@ -614,9 +808,10 @@ const RemoteComputeNodesCardBody = React.forwardRef<
             type="button"
             size="sm"
             variant="outline"
+            aria-describedby={hostLabelId}
             disabled={
               !!pending ||
-              busyAction?.nodeId === node.nodeId ||
+              busyActions.has(node.nodeId) ||
               (!fleet.enabled && (!runner || !fleet.revision))
             }
             onClick={() => void handleToggleRunner(node)}
@@ -634,51 +829,50 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         {runner && resources && (
           <>
             <p>{[runner.repo, runner.poolId, ...runner.labels].join(' · ')}</p>
-            <p className="tabular-nums">
-              {copy.runnerCapacity(
-                resources.cpuCount,
-                formatCapacityBytes(resources.memoryBytes) ?? '—',
-                formatCapacityBytes(resources.freeDiskBytes) ?? '—',
-                resources.slots,
-              )}
-            </p>
+            <FleetResources hosts={[node]} />
           </>
         )}
       </div>
     );
   }
 
+  const hosts = nodes.filter((node) => node.fleet && node.status !== 'REVOKED');
+  const alert = error ?? loadError;
+  const summary = hosts.length > 0 && <FleetResources hosts={hosts} summary />;
   if (fleetOnly) {
-    const hosts = nodes.filter(
-      (node) => node.fleet && node.status !== 'REVOKED',
-    );
-    if (!hosts.length && !error && !loading) return null;
+    if (!hosts.length && !error && !loadError && !loading) return null;
     return (
-      <Card ref={ref} size="sm">
-        <CardHeader className="flex items-center justify-between">
-          <CardTitle>GitHub Actions</CardTitle>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={loading}
-            onClick={refresh}
-          >
-            {loading ? copy.refreshing : copy.refresh}
-          </Button>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {error && <CardAlert>{error}</CardAlert>}
-          {hosts.map((node) => (
-            <div key={node.nodeId}>
-              <p className="text-sm break-all">
-                {node.displayName} · {node.nodeId}
-              </p>
-              {renderFleet(node)}
-            </div>
-          ))}
-        </CardContent>
-      </Card>
+      <div ref={ref}>
+        <Card size="sm">
+          <CardHeader className="flex items-center justify-between">
+            <CardTitle>GitHub Actions</CardTitle>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={loading}
+              onClick={refresh}
+            >
+              {loading ? copy.refreshing : copy.refresh}
+            </Button>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {alert && <CardAlert>{alert}</CardAlert>}
+            {summary}
+            {hosts.map((node) => (
+              <div key={node.nodeId}>
+                <p
+                  id={`${fleetHostId}-${node.nodeId}`}
+                  className="text-sm break-all"
+                >
+                  {node.displayName} · {node.nodeId}
+                </p>
+                {renderFleet(node)}
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      </div>
     );
   }
 
@@ -734,7 +928,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         </CardHeader>
 
         <CardContent className="space-y-3 pt-0">
-          {error && <CardAlert>{error}</CardAlert>}
+          {alert && <CardAlert>{alert}</CardAlert>}
 
           {notice && (
             <p
@@ -746,6 +940,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
             </p>
           )}
 
+          {summary}
           {loading && nodes.length === 0 ? (
             <p className="text-xs text-muted-foreground">{copy.loading}</p>
           ) : nodes.length === 0 ? (
@@ -754,8 +949,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
             <div className="divide-y divide-border rounded-md border border-border">
               {nodes.map((node) => {
                 const state = resolveNodeDisplayState(node);
-                const action =
-                  busyAction?.nodeId === node.nodeId ? busyAction.kind : null;
+                const action = busyActions.get(node.nodeId);
                 const isBusy =
                   !!action || !!runnerActions.get(node.nodeId)?.pending;
                 const isRevoked = state === 'REVOKED';
@@ -778,7 +972,10 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                     className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-start sm:justify-between"
                   >
                     <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div
+                        id={`${fleetHostId}-${node.nodeId}`}
+                        className="flex flex-wrap items-center gap-1.5"
+                      >
                         <span className="max-w-full truncate text-xs font-medium text-foreground">
                           {node.displayName}
                         </span>
@@ -815,7 +1012,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                         <p className="break-all text-xs text-muted-foreground">
                           {copy.allowedRootsLabel(node.allowedRoots)}
                         </p>
-                      ) : (
+                      ) : !isRevoked && node.fleet?.report ? null : (
                         <p className="text-xs text-muted-foreground">
                           {copy.noCapacityReported}
                         </p>

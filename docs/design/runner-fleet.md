@@ -13,6 +13,12 @@ Personal Workers bind workspaces to nodes. CI needs replaceable capacity, not re
 - R5: reuse Web Shell compute nodes and the serve management proxy. Distinguish desired and reported state; do not change workspace admission.
 - R6: a manually dispatched Linux smoke job uses a dedicated label. No PR checkout or secrets. Real registration requires operator approval and a restricted runner group.
 
+## R9.1–R9.3: observing capacity
+
+Static limits cannot explain utilization. `fleet.mjs` adds optional host CPU busy percent between samples (unknown initially), memory used and available (Linux MemAvailable), and total bytes on the state filesystem to `resources`. `manager.mjs` observes local process names only: Runner.Worker means busy, Runner.Listener alone means locally idle, not schedulable. No GitHub queue or assignment claim. Provisioning, unreadable probes and cleanup are unknown; retry backoff is failed. After verified stop all slots are idle. `slotUsage` partitions configured slots into busy, idle, failed and unknown; draining overlaps these counts during shutdown. No job data, quota UI, additional GitHub calls or distribution files.
+
+`runner-fleet.ts` validates optional measurements without changing owner checks or policy, and clamps returned remaining TTL to the 30-second window. The compute nodes card and managed-only view refresh node lists every 10 seconds while visible, respecting the parent Pause refresh control. A transient background failure keeps the last view with an alert; per-node expiry follows each list or node-action response. Use remaining Gateway TTL (30 seconds for old servers) to expire reports even on refresh failure. Bound list requests and actions to 30 seconds so a stalled request cannot block subsequent polls. Background node refreshes leave pending Shell policy reads intact. Sum only current, non-revoked reports and weight CPU usage by the processor count sampled on each host. Mark incomplete measurements unknown. With one current report, show the measurements once on the host and retain the fleet count and legend. Verify mixed generations, stable revisions, delayed responses, drain access after expiry and narrow layouts with isolated fixtures. Coordinate manager retry-loop edits with R7.3.
+
 ## Operational constraints
 
 Within each Gateway tenant the first enable permanently pairs one node with one repository/pool ID. Drain and revocation retain this binding because a disconnected manager may still be cleaning up. Use a new ID and a new pairing for replacements. Never clone a device configuration. Reports expire after 30 seconds. Enabling requires the current revision. Token rotation and changes to labels, repository, pool or slots invalidate approval. Label order and repository or pool ID casing do not affect the revision or approval. A manager reporting `running` does not guarantee an idle GitHub runner.
@@ -21,7 +27,7 @@ Different tenants can use the same repository and pool ID. GitHub has no Gateway
 
 Recovery checks all existing slots in the pool, including those above a reduced limit. Only provisioning uses the new limit. Hosts can report up to 100 labels.
 
-For the smoke job configure `self-hosted`, `Linux`, `qwen-managed` labels on dedicated hosts with Node.js 22 or newer in the runner image. See [operator instructions](../../scripts/ci/ephemeral-runner/README.md#optional-managed-fleet-local-execution-host). Open Local service status in managed-only mode. The host list follows the five-second refresh cycle and Pause/Resume controls. Manual refresh also discovers hosts after an empty or failed first load. If the node endpoint is unsupported, automatic polling of that endpoint stops until a manual refresh finds it available.
+For the smoke job configure `self-hosted`, `Linux`, `qwen-managed` labels on dedicated hosts with Node.js 22 or newer in the runner image. See [operator instructions](../../scripts/ci/ephemeral-runner/README.md#optional-managed-fleet-local-execution-host). Open Local service status in managed-only mode. The host list refreshes every ten seconds and catches up immediately on resume. Manual refresh also discovers hosts after an empty or failed first load. If the initial or manual request reports an unsupported node endpoint, automatic polling stops until a manual refresh finds it available.
 
 ## Acceptance
 

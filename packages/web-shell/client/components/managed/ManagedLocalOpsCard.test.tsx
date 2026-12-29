@@ -472,6 +472,28 @@ describe('ManagedLocalOpsCard', () => {
     ).toBeNull();
   });
 
+  it('keeps a standalone runner reachable if ops status is unsupported', async () => {
+    const request = vi.fn(async (path: string) =>
+      path === '/v1/personal-workers/nodes'
+        ? Response.json({ nodes: [{ nodeId: 'ci', fleet: { enabled: true } }] })
+        : new Response(null, { status: 404 }),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={request} standalone />
+        </I18nProvider>,
+      );
+    });
+    expect(request.mock.calls.map(([path]) => path)).toContain(
+      '/managed/local/ops/status',
+    );
+    expect(
+      container.querySelector('[data-managed-local-ops="true"]'),
+    ).toBeNull();
+    expect(container.textContent).toContain('Drain runner');
+  });
+
   it('renders localized Simplified Chinese copy cleanly', async () => {
     const request = vi.fn(
       async () =>
@@ -825,8 +847,7 @@ describe('ManagedLocalOpsCard', () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
       expect(fetchCalls).toBe(2);
-      expect(nodeReads).toBe(2);
-      expect(container.textContent).toContain('Report expired');
+      expect(nodeReads).toBe(1);
 
       // Hidden document suppresses timer polls; returning to visible triggers a catch-up poll.
       docHidden = true;
@@ -840,6 +861,7 @@ describe('ManagedLocalOpsCard', () => {
         document.dispatchEvent(new Event('visibilitychange'));
       });
       expect(fetchCalls).toBe(3);
+      expect(container.textContent).toContain('Report expired');
 
       // Pause refresh stops polling; Resume refresh re-enables it.
       const pauseBtn = container.querySelector<HTMLButtonElement>(
@@ -854,18 +876,24 @@ describe('ManagedLocalOpsCard', () => {
         await vi.advanceTimersByTimeAsync(15_000);
       });
       expect(fetchCalls).toBe(3);
-      expect(nodeReads).toBe(3);
+      expect(nodeReads).toBe(2);
 
       // Resuming immediately catches up and restarts the 5s timer.
       await act(async () => {
         pauseBtn.click();
       });
       expect(fetchCalls).toBe(4);
-      expect(nodeReads).toBe(4);
+      expect(nodeReads).toBe(3);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
       expect(fetchCalls).toBe(5);
+      expect(nodeReads).toBe(3);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(fetchCalls).toBe(6);
+      expect(nodeReads).toBe(4);
     } finally {
       if (originalHidden) {
         Object.defineProperty(document, 'hidden', originalHidden);
@@ -901,10 +929,12 @@ describe('ManagedLocalOpsCard', () => {
         </I18nProvider>,
       );
     });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(5_000);
-    });
-    expect(status).toBe(2);
+    for (let tick = 0; tick < 3; tick++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+    }
+    expect(status).toBe(4);
     expect(nodes).toBe(1);
     expect(container.textContent).not.toContain('GitHub Actions');
     await act(async () =>

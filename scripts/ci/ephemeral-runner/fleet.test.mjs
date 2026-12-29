@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import './fleet.lifecycle.test.mjs';
+import './fleet.r9.test.mjs';
 import { runFleet } from './fleet.mjs';
 import { createManager } from './manager.mjs';
 import { managerFixture } from './manager-test-fixture.mjs';
@@ -47,21 +48,24 @@ function fixture(cleanup = async () => {}) {
         assert.equal(fleetNodeId, worker.nodeId);
         const { promise, resolve, reject } = Promise.withResolvers();
         let retired = false;
+        let running = false;
         return {
           start(options) {
-            if (retired) events.push('reused retired manager');
             if (options?.cleanupOnly)
               return cleanup().catch((error) => {
                 retired = true;
                 throw error;
               });
+            if (retired) events.push('reused retired manager');
             managers.push({ resolve, reject });
+            running = true;
             events.push('start');
             return promise;
           },
           stop() {
             retired = true;
-            events.push('stop');
+            if (running) events.push('stop');
+            running = false;
             if (shutdown.signal.aborted) resolve();
           },
         };

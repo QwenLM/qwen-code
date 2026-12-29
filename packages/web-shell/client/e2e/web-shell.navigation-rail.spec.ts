@@ -1,4 +1,3 @@
-import { openSidebarSettings } from './utils/sidebar';
 import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
@@ -184,7 +183,7 @@ test('click opens Home and functional pages while collapse retains the draft @sm
   await home.click();
   await page.keyboard.press('ControlOrMeta+b');
   await expect(page.locator(homeColumn)).toBeHidden();
-  await openSidebarSettings(page);
+  await page.locator('[data-web-shell-settings-shortcut]').click();
   await expect(page.getByTestId('inline-panel')).toHaveAttribute(
     'aria-label',
     'Settings',

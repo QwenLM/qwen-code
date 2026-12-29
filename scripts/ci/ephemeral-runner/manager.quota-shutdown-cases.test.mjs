@@ -856,3 +856,42 @@ for (const ownershipSlot of [1, 2])
       /Manager lock ownership lost/,
     );
   });
+
+test('a rejected deletion keeps rate-limit metadata through the rewrap', async (t) => {
+  const f = await managerFixture(t);
+  const pool = { 'qwen.pool': 'trial', 'qwen.slot': '1' };
+  f.addOrphanContainer({
+    ...pool,
+    'qwen.instance': 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+  });
+  f.addOrphanContainer({
+    ...pool,
+    'qwen.instance': 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
+  });
+  f.setRunner({ id: 77, name: 'ecs-qwen-trial-01-deadbeef' });
+  const retryAt = Date.now() + 60_000;
+  const command = (program, args, options) => {
+    if (program === 'gh' && args.includes('DELETE')) {
+      return Promise.reject(
+        Object.assign(new Error('gh failed (exit 1, HTTP 403)'), {
+          status: 403,
+          limitMessage: true,
+          remaining: 0,
+          retryAt,
+        }),
+      );
+    }
+    return f.command(program, args, options);
+  };
+  await assert.rejects(
+    createManager(f.config, { command }).cycle(1),
+    (error) => {
+      assert.equal(error.status, 403);
+      assert.equal(error.limitMessage, true);
+      assert.equal(error.remaining, 0);
+      assert.ok(error.retryAt > Date.now());
+      assert.match(error.message, /deletion was rejected/);
+      return true;
+    },
+  );
+});

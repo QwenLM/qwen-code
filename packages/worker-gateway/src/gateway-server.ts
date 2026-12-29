@@ -612,8 +612,22 @@ export async function createWorkerGateway(
     }
 
     if (method === 'POST' && pathname === '/v1/worker/v1/runner-report') {
+      const worker = requireWorkerAuth(req);
       const body = await readJsonObjectBody(req, 8192);
-      writeJson(res, 200, fleet.report(requireWorkerAuth(req), body));
+      if (
+        !workerService.isActiveTokenGeneration(
+          worker.tenantId,
+          worker.nodeId,
+          worker.tokenGeneration,
+        )
+      ) {
+        throw new GatewayError(
+          401,
+          'worker_token_revoked',
+          'Worker credential is no longer active.',
+        );
+      }
+      writeJson(res, 200, fleet.report(worker, body));
       return;
     }
 

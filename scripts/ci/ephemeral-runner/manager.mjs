@@ -390,12 +390,18 @@ export function createManager(config, dependencies = {}) {
   // sleep short once stop() sets the stopping flag. The flag alone bounds
   // the overshoot to one 1 s slice; a stopAt term here would also make the
   // loop skip every slice when shutdownGraceSeconds is 0.
-  const interruptibleWait = async (ms) => {
+  const observations = new Map();
+  const interruptibleWait = async (slot, ms) => {
+    observations.set(slot, { kind: 'failed', until: Infinity });
     let remaining = ms;
-    while (!stopping && remaining > 0) {
-      const chunk = Math.min(1000, remaining);
-      await wait(chunk);
-      remaining -= chunk;
+    try {
+      while (!stopping && remaining > 0) {
+        const chunk = Math.min(1000, remaining);
+        await wait(chunk);
+        remaining -= chunk;
+      }
+    } finally {
+      observations.delete(slot);
     }
   };
   // Draining is a shutdown-only cost, so a five-second poll per slot is
@@ -403,6 +409,41 @@ export function createManager(config, dependencies = {}) {
   // receive a queued job from being killed in the gap between the check and
   // the stop.
   const drainPollMs = 5000;
+  function slotUsage() {
+    const counts = {
+      busy: 0,
+      idle: 0,
+      failed: 0,
+      unknown: config.slots,
+      draining: stopping ? config.slots : 0,
+    };
+    if (!lostOwnership) {
+      for (const sample of observations.values()) {
+        if (!sample.kind || performance.now() >= sample.until) continue;
+        counts[sample.kind]++;
+        counts.unknown--;
+      }
+    }
+    return counts;
+  }
+  async function observeSlot(slot, id, signal) {
+    const sample = { until: performance.now() + 12_000 };
+    observations.set(slot, sample);
+    try {
+      const names = (
+        await run('docker', ['top', id, '-eo', 'pid,comm'], {
+          timeout: 2000,
+          signal,
+        })
+      )
+        .split('\n')
+        .map((line) => line.trim().match(/^\d+\s+(\S+)$/)?.[1]);
+      if (names.includes('Runner.Worker')) sample.kind = 'busy';
+      else if (names.includes('Runner.Listener')) sample.kind = 'idle';
+    } catch {
+      // Process visibility is advisory and must never delay shutdown or renewal.
+    }
+  }
   const containerHasWorker = async (id) => {
     try {
       return /\bRunner\.Worker\b/.test(await run('docker', ['top', id]));
@@ -432,6 +473,7 @@ export function createManager(config, dependencies = {}) {
     if (quota.resetAt !== undefined && quota.resetAt <= now) {
       quota.left = undefined;
       quota.resetAt = undefined;
+      quota.resetSynthetic = false;
       quota.generation = (quota.generation ?? 0) + 1;
     }
   }
@@ -467,11 +509,22 @@ export function createManager(config, dependencies = {}) {
       requestStartedAt < rawResetAt
     )
       return;
+    const replacesReset =
+      resetAt > 0 &&
+      (quota.resetAt === undefined ||
+        quota.resetSynthetic === true ||
+        resetAt > quota.resetAt);
+    const staleReset =
+      resetAt > 0 &&
+      quota.resetAt !== undefined &&
+      !replacesReset &&
+      resetAt < quota.resetAt;
+    const knownResetAt = replacesReset ? resetAt : quota.resetAt || resetAt;
     const retryDelayMs =
       retryHonored && retry * 1000 <= MAX_RATE_LIMIT_WAIT_MS ? retry * 1000 : 0;
-    if (limited || exhausted) {
+    if (limited || (exhausted && !staleReset)) {
       const deadline = Math.max(
-        exhausted ? resetAt || quota.resetAt || 0 : 0,
+        exhausted && !staleReset ? knownResetAt : 0,
         retryDelayMs ? now + retryDelayMs : 0,
       );
       quota.failures = (quota.failures ?? 0) + 1;
@@ -481,16 +534,36 @@ export function createManager(config, dependencies = {}) {
       );
       response.retryAt = quota.until;
     } else if (status >= 200 && status < 300) quota.failures = 0;
-    if (
+    if (replacesReset) {
+      quota.left =
+        remaining !== undefined
+          ? remaining
+          : quota.resetSynthetic === true
+            ? undefined
+            : quota.left;
+      quota.resetAt = resetAt;
+      quota.resetSynthetic = false;
+    } else if (
+      !staleReset &&
       remaining !== undefined &&
       (remaining === 0 || resetAt || (remaining > 0 && remaining <= reserve))
     ) {
       // Concurrent responses can arrive out of order. Never refund spent calls.
-      quota.left = Math.min(quota.left ?? Infinity, remaining);
-      quota.resetAt =
-        resetAt ||
-        quota.resetAt ||
-        (remaining === 0 ? quota.until : now + 30000);
+      if (quota.resetAt === undefined) {
+        quota.left = remaining;
+        quota.resetAt =
+          resetAt || (remaining === 0 ? quota.until : now + 30000);
+        quota.resetSynthetic = !resetAt;
+      } else {
+        quota.left = Math.min(quota.left ?? Infinity, remaining);
+        if (
+          remaining === 0 &&
+          quota.resetSynthetic === true &&
+          quota.until !== undefined &&
+          quota.until < quota.resetAt
+        )
+          quota.resetAt = quota.until;
+      }
     }
     if (limited || remaining <= reserve)
       log(
@@ -944,6 +1017,10 @@ export function createManager(config, dependencies = {}) {
               { cause: error },
             );
             rejected.status = error.status;
+            if (error.limitMessage) rejected.limitMessage = true;
+            if (error.remaining !== undefined)
+              rejected.remaining = error.remaining;
+            if (error.retryAt !== undefined) rejected.retryAt = error.retryAt;
             throw rejected;
           }
         }
@@ -1034,6 +1111,10 @@ export function createManager(config, dependencies = {}) {
             { cause: error },
           );
           rejected.status = error.status;
+          if (error.limitMessage) rejected.limitMessage = true;
+          if (error.remaining !== undefined)
+            rejected.remaining = error.remaining;
+          if (error.retryAt !== undefined) rejected.retryAt = error.retryAt;
           throw rejected;
         }
       }
@@ -1501,9 +1582,18 @@ export function createManager(config, dependencies = {}) {
           );
         let watching = remoteSsh ? null : watch();
         let nextStateCheck = 0;
+        let nextObservation = 0;
         try {
           while (Date.now() < stopAt) {
             await assertStillOwner();
+            if (
+              dependencies.observeSlots &&
+              !remoteSsh &&
+              Date.now() >= nextObservation
+            ) {
+              nextObservation = Date.now() + 5000;
+              void observeSlot(slot, id, controller.signal);
+            }
             if (remoteSsh) {
               if (Date.now() >= nextStateCheck) {
                 nextStateCheck = Date.now() + remotePollMs;
@@ -1613,6 +1703,7 @@ export function createManager(config, dependencies = {}) {
             }
           }
         } finally {
+          observations.delete(slot);
           controller.abort();
         }
         if (
@@ -1906,7 +1997,7 @@ export function createManager(config, dependencies = {}) {
               stallAlerted = false;
               if (result?.earlyExit && !stopping) {
                 log(`slot ${slot}: backing off 60 s before replenishing`);
-                await interruptibleWait(60000);
+                await interruptibleWait(slot, 60000);
               }
             } catch (error) {
               // Ownership loss is fatal, not a retryable slot failure: let it
@@ -1956,7 +2047,7 @@ export function createManager(config, dependencies = {}) {
                 log(
                   `slot ${slot}: ${error.message}; retrying in ${Math.round(delay / 1000)}s without replenishing`,
                 );
-              await interruptibleWait(delay);
+              await interruptibleWait(slot, delay);
               if (rateLimitWait) {
                 // The cooldown itself must not count toward a later stall.
                 stalledSince = Date.now();
@@ -2025,7 +2116,7 @@ export function createManager(config, dependencies = {}) {
       );
     stopAt = Math.min(stopAt, Date.now() + drainMs + graceMs);
   }
-  return { start, stop, cycle, cleanup };
+  return { start, stop, cycle, cleanup, slotUsage };
 }
 
 if (

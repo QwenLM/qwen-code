@@ -918,4 +918,77 @@ describe('WebShellSidebar overload strip', () => {
       'Daemon Status\nLoad 0.7x · MEM 50% · DSK 180G',
     );
   });
+
+  it('keeps one resource status dot on the rail trigger including overload pause', async () => {
+    const healthyMemory = {
+      enabled: true,
+      level: 'ok' as const,
+      source: 'meminfo' as const,
+      scope: 'host' as const,
+      usedBytes: 32 * 1024 ** 3,
+      availableBytes: 32 * 1024 ** 3,
+      totalBytes: 64 * 1024 ** 3,
+      usedRatio: 0.5,
+      sampledAtMs: 5_000,
+    };
+    const healthyLoad = {
+      enabled: true,
+      overloaded: false,
+      reason: null,
+      loadRatio: 0.7,
+      eventLoopLagP99Ms: 12,
+      sampledAtMs: 5_000,
+    };
+    renderSidebar({
+      collapsed: true,
+      layout: 'rail',
+      showResourceStrip: true,
+      loadAdmission: healthyLoad,
+      hostMemory: healthyMemory,
+    });
+    await flushSidebar();
+    let dots = container.querySelectorAll('[data-web-shell-status-ring]');
+    expect(dots).toHaveLength(1);
+    expect(dots[0].getAttribute('data-level')).toBe('normal');
+    expect(dots[0].closest('[data-web-shell-resource-trigger]')).toBeNull();
+
+    renderSidebar({
+      collapsed: true,
+      layout: 'rail',
+      showResourceStrip: true,
+      loadAdmission: { ...healthyLoad, loadRatio: 1.8 },
+      hostMemory: healthyMemory,
+    });
+    await flushSidebar();
+    dots = container.querySelectorAll('[data-web-shell-status-ring]');
+    expect(dots).toHaveLength(1);
+    expect(dots[0].getAttribute('data-level')).toBe('elevated');
+    const elevatedTrigger = dots[0].closest(
+      '[data-web-shell-resource-trigger]',
+    );
+    expect(elevatedTrigger).not.toBeNull();
+    expect(elevatedTrigger?.getAttribute('aria-label')).toContain(
+      'Resources elevated',
+    );
+
+    renderSidebar({
+      collapsed: true,
+      layout: 'rail',
+      showResourceStrip: true,
+      overloadPaused: true,
+      loadAdmission: healthyLoad,
+      hostMemory: healthyMemory,
+    });
+    await flushSidebar();
+    dots = container.querySelectorAll('[data-web-shell-status-ring]');
+    expect(dots).toHaveLength(1);
+    expect(dots[0].getAttribute('data-level')).toBe('critical');
+    const overloadTrigger = dots[0].closest(
+      '[data-web-shell-resource-trigger]',
+    );
+    expect(overloadTrigger).not.toBeNull();
+    expect(overloadTrigger?.getAttribute('aria-label')).toContain(
+      'System overloaded — new tasks paused',
+    );
+  });
 });

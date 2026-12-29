@@ -14,6 +14,17 @@ interface WorkerResources {
   memoryBytes: number;
   freeDiskBytes: number;
   slots: number;
+  cpuUsagePercent?: number;
+  availableMemoryBytes?: number;
+  usedMemoryBytes?: number;
+  diskBytes?: number;
+  slotUsage?: {
+    busy: number;
+    idle: number;
+    failed: number;
+    unknown: number;
+    draining: number;
+  };
 }
 
 function parseReport(body: Record<string, unknown>) {
@@ -50,8 +61,59 @@ function parseReport(body: Record<string, unknown>) {
     );
   }
   const { cpuCount, memoryBytes, freeDiskBytes, slots } = r;
+  const {
+    cpuUsagePercent,
+    usedMemoryBytes,
+    availableMemoryBytes,
+    diskBytes,
+    slotUsage: usage,
+  } = r;
+  if (
+    (cpuUsagePercent !== undefined &&
+      (!Number.isFinite(cpuUsagePercent) ||
+        cpuUsagePercent < 0 ||
+        cpuUsagePercent > 100)) ||
+    (diskBytes !== undefined &&
+      (!integer(diskBytes) || diskBytes < freeDiskBytes)) ||
+    (usedMemoryBytes !== undefined &&
+      (!integer(usedMemoryBytes, 0) || usedMemoryBytes > memoryBytes)) ||
+    (availableMemoryBytes !== undefined &&
+      (!integer(availableMemoryBytes, 0) ||
+        availableMemoryBytes > memoryBytes)) ||
+    (usedMemoryBytes !== undefined &&
+      availableMemoryBytes !== undefined &&
+      usedMemoryBytes + availableMemoryBytes !== memoryBytes) ||
+    (usage !== undefined &&
+      (!usage ||
+        !integer(usage.busy, 0) ||
+        !integer(usage.idle, 0) ||
+        !integer(usage.failed, 0) ||
+        !integer(usage.unknown, 0) ||
+        usage.busy + usage.idle + usage.failed + usage.unknown !== slots ||
+        usage.draining !== (state === 'draining' ? slots : 0) ||
+        (state === 'stopped' && usage.idle !== slots)))
+  )
+    throw new GatewayError(
+      400,
+      'invalid_runner_report',
+      'Invalid resource measurements.',
+    );
+  const resources: WorkerResources = {
+    cpuCount,
+    memoryBytes,
+    freeDiskBytes,
+    slots,
+    cpuUsagePercent,
+    usedMemoryBytes,
+    availableMemoryBytes,
+    diskBytes,
+  };
+  if (usage) {
+    const { busy, idle, failed, unknown, draining } = usage;
+    resources.slotUsage = { busy, idle, failed, unknown, draining };
+  }
   return {
-    resources: { cpuCount, memoryBytes, freeDiskBytes, slots },
+    resources,
     runner: { repo, poolId, labels: labels as string[], state },
   };
 }
@@ -74,21 +136,32 @@ function key(node: AuthenticatedWorkerNode) {
 
 export class RunnerFleet {
   readonly #reports = new Map<string, Snapshot>();
+  #lastNow: number | undefined;
   constructor(
     private readonly store: SqliteGatewayStore,
     private readonly now: () => number,
   ) {}
 
-  sweep() {
+  #clock() {
     const now = this.now();
+    if (this.#lastNow !== undefined && now < this.#lastNow) {
+      const rollback = this.#lastNow - now;
+      for (const report of this.#reports.values()) report.expiresAt -= rollback;
+    }
+    this.#lastNow = now;
+    return now;
+  }
+
+  sweep() {
+    const now = this.#clock();
     for (const [id, report] of this.#reports) {
       if (report.expiresAt <= now) this.#reports.delete(id);
     }
   }
 
-  #current(node: AuthenticatedWorkerNode) {
+  #current(node: AuthenticatedWorkerNode, now = this.#clock()) {
     const current = this.#reports.get(key(node));
-    return current && current.expiresAt > this.now() ? current : undefined;
+    return current && current.expiresAt > now ? current : undefined;
   }
 
   report(node: AuthenticatedWorkerNode, body: Record<string, unknown>) {
@@ -101,7 +174,8 @@ export class RunnerFleet {
       [...labels].sort(),
       report.resources.slots,
     ]);
-    const previous = this.#current(node);
+    const now = this.#clock();
+    const previous = this.#current(node, now);
     const revision =
       previous?.policy === policy ? previous.revision : randomUUID();
     const grant = this.store.runnerGrant(node.tenantId, node.nodeId);
@@ -111,16 +185,22 @@ export class RunnerFleet {
       report,
       revision,
       policy,
-      expiresAt: this.now() + 30_000,
+      expiresAt: now + 30_000,
     });
     return { enabled: grant === policy };
   }
 
   describe(node: AuthenticatedWorkerNode) {
-    const current = this.#current(node);
+    const now = this.#clock();
+    const current = this.#current(node, now);
     const enabled = !!this.store.runnerGrant(node.tenantId, node.nodeId);
     if (!current) return enabled ? { enabled } : undefined;
-    return { enabled, revision: current.revision, report: current.report };
+    return {
+      enabled,
+      revision: current.revision,
+      report: current.report,
+      remainingMs: Math.min(30_000, current.expiresAt - now),
+    };
   }
 
   update(node: AuthenticatedWorkerNode, body: Record<string, unknown>) {
@@ -150,7 +230,7 @@ export class RunnerFleet {
         throw new GatewayError(
           409,
           'runner_pool_unavailable',
-          'Runner pool unavailable.',
+          'Runner pool unavailable. First enable permanently binds this node to its repository/pool ID, even after revocation; to replace it or switch pools, use a new pairing and a new pool ID.',
         );
       }
     } else {
