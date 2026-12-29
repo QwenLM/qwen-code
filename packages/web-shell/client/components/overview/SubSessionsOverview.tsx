@@ -78,8 +78,10 @@ import {
   filterSubSessionRowsBySearch,
   filteredSubSessionRows,
   getSubSessionFollowUpAvailability,
+  getSubSessionParentTaskKey,
   groupSubSessionRows,
   SUB_SESSIONS_FILTERS,
+  type SubSessionTaskSnapshots,
   type SubSessionFollowUpBlockedReason,
   type SubSessionFollowUpPolicy,
   type SubSessionRow,
@@ -100,7 +102,18 @@ export interface SubSessionOpenTarget {
   workspaceGeneration?: string;
 }
 
+export interface SubSessionOpenOptions {
+  onOpened?: () => void;
+  isCurrent?: () => boolean;
+}
+
 export interface SubSessionsOverviewProps {
+  parentScope?: {
+    workspaceCwd: string;
+    sessionId: string;
+    tasks: readonly DaemonSessionSubSessionTaskStatus[];
+    refresh: () => void;
+  };
   cards: readonly SessionCard[];
   excludedWorkspaceCwds: ReadonlySet<string>;
   workspaceOptions: readonly { cwd: string; label: string }[];
@@ -108,14 +121,19 @@ export interface SubSessionsOverviewProps {
   workspaceCwd?: string;
   catalogLoading?: boolean;
   catalogError?: string;
+  catalogUnsettledWorkspaces?: readonly string[];
   canCancelCard: (card: SessionCard) => boolean;
   isCurrentCard: (card: SessionCard) => boolean;
   onOpenLocalSession: (card: SessionCard) => void;
   onOpenInPanel?: (target: SubSessionOpenTarget) => void;
+  onRestoreWorktree?: (card: SessionCard) => void;
+  restoringIds?: ReadonlySet<string>;
   onRefreshCatalog?: () => Promise<unknown> | unknown;
   onRefreshWorkspace?: (workspaceCwd: string) => void;
   refreshVersion?: number;
 }
+
+const NO_CARDS: readonly SessionCard[] = [];
 
 interface BatchResultItem {
   key: string;
@@ -218,6 +236,7 @@ function taskToneClass(task: SubSessionTaskState): string {
 }
 
 export function SubSessionsOverview({
+  parentScope,
   cards,
   excludedWorkspaceCwds,
   workspaceOptions,
@@ -225,10 +244,13 @@ export function SubSessionsOverview({
   workspaceCwd,
   catalogLoading = false,
   catalogError,
+  catalogUnsettledWorkspaces,
   canCancelCard,
   isCurrentCard,
   onOpenLocalSession,
   onOpenInPanel,
+  onRestoreWorktree,
+  restoringIds,
   onRefreshCatalog,
   onRefreshWorkspace,
   refreshVersion = 0,
@@ -265,30 +287,31 @@ export function SubSessionsOverview({
   const batchBarRef = useRef<HTMLDivElement>(null);
   const resultsPanelRef = useRef<HTMLDivElement>(null);
 
+  const discoveryCards = parentScope ? NO_CARDS : cards;
   const plan = useMemo(
     () =>
       collectSubSessionTaskLookupPlan(
-        cards,
+        discoveryCards,
         excludedWorkspaceCwds,
         undefined,
         workspaceCwd,
       ),
-    [cards, excludedWorkspaceCwds, workspaceCwd],
+    [discoveryCards, excludedWorkspaceCwds, workspaceCwd],
   );
   const activeParentKeys = useMemo(
     () =>
       collectActiveSubSessionParentKeys(
-        cards,
+        discoveryCards,
         excludedWorkspaceCwds,
         workspaceCwd,
       ),
-    [cards, excludedWorkspaceCwds, workspaceCwd],
+    [discoveryCards, excludedWorkspaceCwds, workspaceCwd],
   );
   const client = workspace.client;
   const {
-    snapshots,
+    snapshots: discovered,
     unsupported,
-    refresh: refreshParentTasks,
+    refresh,
   } = useSubSessionParentTasks({
     client,
     parents: plan.parents,
@@ -296,20 +319,41 @@ export function SubSessionsOverview({
     refreshVersion,
   });
 
-  const rows = useMemo(
+  const refreshParentTasks = parentScope?.refresh ?? refresh;
+  const parentKey =
+    parentScope &&
+    getSubSessionParentTaskKey(parentScope.workspaceCwd, parentScope.sessionId);
+  const tasks = parentScope?.tasks;
+  const snapshots = useMemo<SubSessionTaskSnapshots>(
     () =>
-      buildSubSessionRows({
-        cards,
-        excludedWorkspaceCwds,
-        ...(workspaceCwd !== undefined
-          ? { lockedWorkspaceCwd: workspaceCwd }
-          : {}),
-        snapshots,
-        unsupported,
-        plan,
-      }),
-    [cards, excludedWorkspaceCwds, plan, snapshots, unsupported, workspaceCwd],
+      parentKey
+        ? new Map([[parentKey, { state: 'ready', tasks }]])
+        : discovered,
+    [discovered, parentKey, tasks],
   );
+  const rows = useMemo(() => {
+    const all = buildSubSessionRows({
+      cards,
+      excludedWorkspaceCwds,
+      ...(workspaceCwd !== undefined
+        ? { lockedWorkspaceCwd: workspaceCwd }
+        : {}),
+      snapshots,
+      unsupported,
+      plan,
+    });
+    return parentKey
+      ? all.filter((row) => row.task.task && row.parent.key === parentKey)
+      : all;
+  }, [
+    cards,
+    excludedWorkspaceCwds,
+    parentKey,
+    plan,
+    snapshots,
+    unsupported,
+    workspaceCwd,
+  ]);
   const searchedRows = useMemo(
     () => filterSubSessionRowsBySearch(rows, searchQuery),
     [rows, searchQuery],
@@ -484,14 +528,30 @@ export function SubSessionsOverview({
   );
 
   const canOpenRow = useCallback(
-    (row: SubSessionRow) =>
-      Boolean(row.card && !row.daemonLink) || Boolean(onOpenInPanel),
-    [onOpenInPanel],
+    (row: SubSessionRow) => {
+      if (row.daemonLink && workspaceCwd) return false;
+      if (parentScope && !row.daemonLink && !row.card) {
+        const workspaceUnsettled = catalogUnsettledWorkspaces
+          ? catalogUnsettledWorkspaces.includes(row.workspaceCwd)
+          : catalogLoading || Boolean(catalogError);
+        return Boolean(onOpenInPanel) && !workspaceUnsettled;
+      }
+      return Boolean(row.card && !row.daemonLink) || Boolean(onOpenInPanel);
+    },
+    [
+      catalogError,
+      catalogLoading,
+      catalogUnsettledWorkspaces,
+      onOpenInPanel,
+      parentScope,
+      workspaceCwd,
+    ],
   );
 
   const openRow = useCallback(
     (row: SubSessionRow) => {
-      if (row.card && !row.daemonLink) {
+      if (row.daemonLink && workspaceCwd) return;
+      if (row.card && !row.daemonLink && (!parentScope || !onOpenInPanel)) {
         onOpenLocalSession(row.card);
         return;
       }
@@ -508,7 +568,7 @@ export function SubSessionsOverview({
         });
       }
     },
-    [onOpenInPanel, onOpenLocalSession],
+    [onOpenInPanel, onOpenLocalSession, parentScope, workspaceCwd],
   );
 
   const toggleRowSelection = useCallback((rowKey: string, checked: boolean) => {
@@ -784,11 +844,11 @@ export function SubSessionsOverview({
       : undefined;
 
   const emptyMessage: string | undefined = (() => {
-    if (catalogLoading && cards.length === 0) {
+    if (!parentScope && catalogLoading && cards.length === 0) {
       return t('sessionsOverview.subSessions.loading');
     }
     if (rows.length === 0 && searchedRows.length === 0) {
-      return catalogError && cards.length === 0
+      return !parentScope && catalogError && cards.length === 0
         ? `${t('sessionsOverview.loadFailed')}: ${catalogError}`
         : t('sessionsOverview.subSessions.empty');
     }
@@ -1181,7 +1241,15 @@ export function SubSessionsOverview({
                       const relativeTime = row.updatedAt
                         ? formatRelativeTime(row.updatedAt, t)
                         : '';
-                      const rowCanOpen = canOpenRow(row);
+                      const removedCard =
+                        parentScope &&
+                        row.card?.worktree?.worktreeRemoved !== undefined
+                          ? row.card
+                          : undefined;
+                      const restoring =
+                        removedCard &&
+                        restoringIds?.has(getSessionIdentity(removedCard));
+                      const rowCanOpen = !removedCard && canOpenRow(row);
                       const rowCanStop = canStopRow(row);
                       const selected = selection.has(row.key);
                       const taskLabel = taskLabelFor(row.task);
@@ -1306,22 +1374,49 @@ export function SubSessionsOverview({
                                 </span>
                               )}
                             </div>
+                            {removedCard &&
+                              (onRestoreWorktree &&
+                              removedCard.worktree?.canRestore ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-auto max-w-full self-start py-1 whitespace-normal pointer-coarse:min-h-[44px]"
+                                  disabled={restoring || batchBusy}
+                                  aria-busy={restoring}
+                                  onClick={() => onRestoreWorktree(removedCard)}
+                                >
+                                  {restoring
+                                    ? t('sessionsOverview.restoringWorktree')
+                                    : t(
+                                        'sessionsOverview.subSessions.restoreAndSwitch',
+                                      )}
+                                </Button>
+                              ) : (
+                                <span className="text-xs text-muted-foreground">
+                                  {t(
+                                    'sessionsOverview.restoreWorktreeUnavailable',
+                                  )}
+                                </span>
+                              ))}
                           </div>
                           <div className={styles.rowActions}>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              disabled={!rowCanOpen}
-                              aria-label={openTitle}
-                              title={openTitle}
-                              data-web-shell-subsession-open-panel={
-                                row.sessionId
-                              }
-                              onClick={() => openRow(row)}
-                            >
-                              <PanelRightIcon aria-hidden="true" />
-                            </Button>
+                            {!removedCard && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                disabled={!rowCanOpen}
+                                aria-label={openTitle}
+                                title={openTitle}
+                                data-web-shell-subsession-open-panel={
+                                  row.sessionId
+                                }
+                                onClick={() => openRow(row)}
+                              >
+                                <PanelRightIcon aria-hidden="true" />
+                              </Button>
+                            )}
                             {rowCanStop && (
                               <Button
                                 type="button"

@@ -162,7 +162,15 @@ function defaultCards(): SessionCard[] {
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
-function renderOverview(language: WebShellLanguage = 'en'): void {
+function renderOverview(
+  language: WebShellLanguage = 'en',
+  parentScope?: React.ComponentProps<typeof SubSessionsOverview>['parentScope'],
+  catalog?: {
+    loading?: boolean;
+    error?: string;
+    unsettled?: readonly string[];
+  },
+): void {
   if (!root) {
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -172,6 +180,7 @@ function renderOverview(language: WebShellLanguage = 'en'): void {
     root!.render(
       <I18nProvider language={language}>
         <SubSessionsOverview
+          parentScope={parentScope}
           cards={cardsState}
           excludedWorkspaceCwds={excludedState}
           workspaceOptions={[
@@ -180,6 +189,9 @@ function renderOverview(language: WebShellLanguage = 'en'): void {
           ]}
           searchQuery={searchQueryState}
           workspaceCwd={workspaceCwdState}
+          catalogLoading={catalog?.loading}
+          catalogError={catalog?.error}
+          catalogUnsettledWorkspaces={catalog?.unsettled}
           canCancelCard={canCancelCard}
           isCurrentCard={isCurrentCard}
           onOpenLocalSession={onOpenLocalSession}
@@ -332,6 +344,142 @@ afterEach(() => {
 });
 
 describe('SubSessionsOverview', () => {
+  it('renders parent-scoped rows while the catalog is still loading', () => {
+    cardsState = [];
+    renderOverview(
+      'en',
+      {
+        workspaceCwd: '/ws/a',
+        sessionId: 'parent-a',
+        tasks: [makeTask({ sessionId: 'child-a1', workspaceCwd: '/ws/a' })],
+        refresh: vi.fn(),
+      },
+      { loading: true },
+    );
+    expect(rows()).toHaveLength(1);
+    expect(
+      container!.querySelector('[data-web-shell-subsession-empty]'),
+    ).toBeNull();
+    expect(
+      container!
+        .querySelector('[data-web-shell-subsession-open-title="child-a1"]')
+        ?.hasAttribute('disabled'),
+    ).toBe(true);
+  });
+  it('allows a task-only local row once the catalog has settled', () => {
+    cardsState = [];
+    onOpenInPanel.mockClear();
+    renderOverview('en', {
+      workspaceCwd: '/ws/a',
+      sessionId: 'parent-a',
+      tasks: [makeTask({ sessionId: 'child-a1', workspaceCwd: '/ws/a' })],
+      refresh: vi.fn(),
+    });
+    const title = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-subsession-open-title="child-a1"]',
+    )!;
+    expect(title.disabled).toBe(false);
+    click(title);
+    expect(onOpenInPanel).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'child-a1' }),
+    );
+  });
+  it('disables only rows whose own workspace catalog is unsettled', () => {
+    cardsState = [];
+    renderOverview(
+      'en',
+      {
+        workspaceCwd: '/ws/a',
+        sessionId: 'parent-a',
+        tasks: [
+          makeTask({ sessionId: 'child-a1', workspaceCwd: '/ws/a' }),
+          makeTask({ sessionId: 'child-b1', workspaceCwd: '/ws/b' }),
+        ],
+        refresh: vi.fn(),
+      },
+      { unsettled: ['/ws/b'] },
+    );
+    expect(
+      container!
+        .querySelector('[data-web-shell-subsession-open-title="child-a1"]')
+        ?.hasAttribute('disabled'),
+    ).toBe(false);
+    expect(
+      container!
+        .querySelector('[data-web-shell-subsession-open-title="child-b1"]')
+        ?.hasAttribute('disabled'),
+    ).toBe(true);
+  });
+  it('blocks remote rows while the workspace is locked', () => {
+    cardsState = [];
+    workspaceCwdState = '/ws/a';
+    onOpenInPanel.mockClear();
+    renderOverview('en', {
+      workspaceCwd: '/ws/a',
+      sessionId: 'parent-a',
+      tasks: [
+        makeTask({
+          sessionId: 'remote-1',
+          workspaceCwd: '/ws/a',
+          daemonLink: 'devbox',
+        }),
+      ],
+      refresh: vi.fn(),
+    });
+    expect(
+      container!
+        .querySelector('[data-web-shell-subsession-open-title="remote-1"]')
+        ?.hasAttribute('disabled'),
+    ).toBe(true);
+    expect(
+      container!
+        .querySelector('[data-web-shell-subsession-open-panel="remote-1"]')
+        ?.hasAttribute('disabled'),
+    ).toBe(true);
+  });
+  it('disables task-only local rows while the catalog request failed', () => {
+    cardsState = [];
+    renderOverview(
+      'en',
+      {
+        workspaceCwd: '/ws/a',
+        sessionId: 'parent-a',
+        tasks: [makeTask({ sessionId: 'child-a1', workspaceCwd: '/ws/a' })],
+        refresh: vi.fn(),
+      },
+      { error: 'offline' },
+    );
+    expect(
+      container!
+        .querySelector('[data-web-shell-subsession-open-title="child-a1"]')
+        ?.hasAttribute('disabled'),
+    ).toBe(true);
+  });
+  it('uses only the exact connected parent snapshot even with duplicate IDs', () => {
+    cardsState.unshift(
+      makeCard({
+        sessionId: 'parent-a',
+        workspaceCwd: '/ws/b',
+        label: 'Wrong parent',
+      }),
+    );
+    connectionState.sessionId = 'parent-a';
+    const scope = {
+      workspaceCwd: '/ws/a',
+      sessionId: 'parent-a',
+      tasks: [makeTask({ sessionId: 'foreign', workspaceCwd: '/ws/b' })],
+      refresh: vi.fn(),
+    };
+    renderOverview('en', scope);
+    expect(workspaceClient.sessionTasks).not.toHaveBeenCalled();
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]?.textContent).toContain('foreign');
+    expect(container!.textContent).toContain('Parent A');
+    workspaceCwdState = '/ws/a';
+    renderOverview('en', scope);
+    expect(rows()).toHaveLength(0);
+  });
+
   it('groups multiple parents and workspaces, shows dual status, and opens rows in the side panel', async () => {
     tasksByParent.set('parent-a', [
       makeTask({
