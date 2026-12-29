@@ -2366,9 +2366,6 @@ export class DwsChannel extends PollingChannelBase<DwsCursor> {
     }
 
     const envelope = this.createImEnvelope(source, message, text);
-    if (this.cursor.inboundFailures?.some((failure) => failure.key === key)) {
-      envelope.inputSource = 'automated';
-    }
     this.rememberInboundReactionTarget(
       message.conversationId,
       message.messageId,
@@ -2675,11 +2672,7 @@ export class DwsChannel extends PollingChannelBase<DwsCursor> {
         messageId: message.messageId,
         text: truncateCodePoints(notification.request, MAX_COMMENT_CHARS),
         bypassMessageRoutes: true,
-        ...(this.cursor.inboundFailures?.some(
-          (failure) => failure.key === notificationKey,
-        )
-          ? { inputSource: 'automated' }
-          : {}),
+        attendanceEventId: notificationKey,
         isGroup: true,
         isMentioned: true,
         isReplyToBot: false,

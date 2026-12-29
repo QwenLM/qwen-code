@@ -642,6 +642,10 @@ import {
   SESSION_LOAD_UPDATES_METHOD,
   SESSION_SOURCES_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
+import {
+  isChannelAttendanceKeys,
+  readChannelAttendance,
+} from '@qwen-code/acp-protocol/child/channel-attendance.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type {
   SessionContextResult,
@@ -8232,9 +8236,8 @@ class QwenAgent implements Agent {
       suppliedChannelPrompt === true
     ) {
       meta[CHANNEL_PROMPT_META_KEY] = true;
-      if (suppliedChannelAttendance === 'human') {
-        meta[CHANNEL_ATTENDANCE_META_KEY] = suppliedChannelAttendance;
-      }
+      const attendance = readChannelAttendance(suppliedChannelAttendance);
+      if (attendance) meta[CHANNEL_ATTENDANCE_META_KEY] = attendance;
       if (suppliedChannelOutputMode === 'per_task') {
         meta[CHANNEL_OUTPUT_MODE_META_KEY] = suppliedChannelOutputMode;
       }
@@ -11255,7 +11258,11 @@ class QwenAgent implements Agent {
             `Unknown session ${sessionId}`,
           );
         }
-        recordMcpEventAttendance(session.getConfig());
+        const keys = params['attendanceKeys'];
+        if (keys !== undefined && !isChannelAttendanceKeys(keys)) {
+          throw RequestError.invalidParams(undefined, 'Invalid event IDs');
+        }
+        recordMcpEventAttendance(session.getConfig(), keys);
         return childResult(method, {});
       }
       case 'qwen/providers/list': {

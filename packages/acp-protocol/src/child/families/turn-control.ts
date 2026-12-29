@@ -52,7 +52,7 @@ export interface TurnControlRequests {
     result: Record<string, never>;
   };
   [SERVE_CONTROL_EXT_METHODS.sessionUserMessageAccepted]: {
-    params: { sessionId: string };
+    params: { sessionId: string; attendanceKeys?: readonly string[] };
     result: Record<string, never>;
   };
   [SERVE_CONTROL_EXT_METHODS.sessionContinue]: {

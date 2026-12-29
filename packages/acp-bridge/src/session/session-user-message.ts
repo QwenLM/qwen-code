@@ -5,11 +5,12 @@
  */
 
 import type { ClientSideConnection } from '@agentclientprotocol/sdk';
+import type { ChannelAttendance } from '@qwen-code/acp-protocol/child/channel-attendance.js';
 import type { BridgeClientRequestContext } from '../bridgeTypes.js';
 import { requestChild } from '../channel/request-child.js';
 import { SERVE_CONTROL_EXT_METHODS } from '../status.js';
 
-export function isUnreportedHumanPrompt(
+export function isHumanPrompt(
   context: BridgeClientRequestContext | undefined,
 ): boolean {
   if (
@@ -21,19 +22,25 @@ export function isUnreportedHumanPrompt(
     return false;
   }
   return context.channelPrompt
-    ? context.channelAttendance === 'human'
+    ? context.channelAttendance !== undefined
     : context.userPrompt === true;
 }
 
 export async function reportUserMessageAccepted(
   connection: Pick<ClientSideConnection, 'extMethod'>,
   sessionId: string,
+  attendance?: ChannelAttendance,
 ): Promise<boolean> {
   try {
     await requestChild(
       connection,
       SERVE_CONTROL_EXT_METHODS.sessionUserMessageAccepted,
-      { sessionId },
+      {
+        sessionId,
+        ...(attendance && attendance !== 'human'
+          ? { attendanceKeys: attendance }
+          : {}),
+      },
     );
     return true;
   } catch {

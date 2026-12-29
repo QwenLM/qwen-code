@@ -423,10 +423,12 @@ describe('MCP event tools', () => {
       expect(tracker.stream.cancel).toHaveBeenCalled();
     });
 
-    it('resumes paused notices when the host records attendance', async () => {
+    it('resumes paused notices only for a newly accepted channel message', async () => {
       await (await approved()).execute(never);
       const notified = vi.fn();
       session.monitors.setNotificationCallback(notified);
+      const acceptedMessage = ['accepted-message'];
+      recordMcpEventAttendance(session.config, acceptedMessage);
       const read = new McpEventsTool(session.config).build({ action: 'read' });
       for (let n = 0; n < MAX_UNATTENDED_NOTICES; n++) {
         tracker.push({ n });
@@ -438,9 +440,10 @@ describe('MCP event tools', () => {
       notified.mockClear();
 
       await runUserPromptSubmit(session.config, 'hi', 'hi', never);
+      recordMcpEventAttendance(session.config, acceptedMessage);
       expect(notified).not.toHaveBeenCalled();
 
-      recordMcpEventAttendance(session.config);
+      recordMcpEventAttendance(session.config, ['new-message']);
       expect(notified).toHaveBeenCalledExactlyOnceWith(
         expect.stringContaining('1 unread'),
         expect.stringContaining('1 unread'),

@@ -17,6 +17,10 @@ import {
   SUBMITTED_PROMPT_META_KEY,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
+  readChannelAttendance,
+  type ChannelAttendance,
+} from '@qwen-code/acp-protocol/child/channel-attendance.js';
+import {
   parseChannelWorkflowOrigin,
   type ChannelWorkflowOrigin,
 } from '@qwen-code/channel-base/channel-agent-bridge';
@@ -163,7 +167,7 @@ export interface SessionPromptClassification {
    */
   channelPrompt: boolean;
   channelWorkflowOrigin?: ChannelWorkflowOrigin;
-  channelAttendance?: 'human';
+  channelAttendance?: ChannelAttendance;
   /** The display projection, accepted only from an authorized channel worker. */
   promptDisplayText?: string;
   /** The submitted prompt source, accepted only from a plain client. */
@@ -210,7 +214,9 @@ export function classifyPromptRequest(
     forwardedMeta?.[DAEMON_PROMPT_DISPLAY_TEXT_META_KEY];
   const channelPrompt = forwardedMeta?.[CHANNEL_PROMPT_META_KEY];
   const workflowOrigin = forwardedMeta?.[CHANNEL_WORKFLOW_ORIGIN_META_KEY];
-  const channelAttendance = forwardedMeta?.[CHANNEL_ATTENDANCE_META_KEY];
+  const channelAttendance = readChannelAttendance(
+    forwardedMeta?.[CHANNEL_ATTENDANCE_META_KEY],
+  );
   const boundRelay = forwardedMeta?.[CHANNEL_BOUND_RELAY_META_KEY];
   if (forwardedMeta) {
     delete forwardedMeta[CHANNEL_WORKER_PROMPT_AUTHORIZATION_META_KEY];
@@ -259,7 +265,7 @@ export function classifyPromptRequest(
     classification: {
       channelPrompt: authenticatedChannelPrompt,
       ...(channelWorkflowOrigin ? { channelWorkflowOrigin } : {}),
-      ...(authenticatedChannelPrompt && channelAttendance === 'human'
+      ...(authenticatedChannelPrompt && channelAttendance
         ? { channelAttendance }
         : {}),
       ...(typeof promptDisplayText === 'string' && channelWorkerAuthorized

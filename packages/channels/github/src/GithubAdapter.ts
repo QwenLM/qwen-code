@@ -4416,9 +4416,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       } else if (task.privateOnly === true) {
         boundResult = this.retirePrivateOnly(task, envelope);
       } else {
-        await this.handleInbound(
-          attempts > 1 ? { ...envelope, inputSource: 'automated' } : envelope,
-        );
+        await this.handleInbound(envelope);
       }
       cancelled = this.cancelledInboundTaskIds.has(task.id);
     } catch (err) {

@@ -23,41 +23,58 @@ function message(inputSource?: Envelope['inputSource']): Envelope {
 }
 
 describe('ChannelMessageAttendance', () => {
-  it.each([
-    { accepted: true, expected: 'reported' },
-    { accepted: false, expected: 'human' },
-  ])(
-    'keeps one report across replay ($accepted)',
-    async ({ accepted, expected }) => {
-      const attendance = new ChannelMessageAttendance();
-      const bridge = {
-        reportUserMessageAccepted: vi.fn().mockResolvedValue(accepted),
-      };
-      const human = message('human-mention');
-      const automated = message('automated');
-      attendance.record(bridge, 'session', human);
-      attendance.record(bridge, 'session', automated);
-
-      const replay = message('automated');
-      attendance.coalesce(replay, [human, automated]);
-      attendance.record(bridge, 'session', replay);
-      expect(bridge.reportUserMessageAccepted).toHaveBeenCalledExactlyOnceWith(
-        'session',
-      );
-      expect(await attendance.forEnvelope(replay)).toBe(expected);
-    },
-  );
-
-  it('still counts a human item in a batch when only other items were reported', async () => {
-    const attendance = new ChannelMessageAttendance();
-    const reported = message('human');
-    attendance.record(
-      { reportUserMessageAccepted: vi.fn().mockResolvedValue(true) },
-      'session',
-      reported,
+  it('keeps the same key when the worker reconstructs a message', () => {
+    const first = { ...message('human-mention'), messageId: 'one' };
+    const keys = new ChannelMessageAttendance().forEnvelope(first);
+    const restarted = new ChannelMessageAttendance();
+    expect(keys).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/)]);
+    expect(restarted.forEnvelope({ ...first })).toEqual(keys);
+    expect(restarted.forEnvelope({ ...first, messageId: 'two' })).not.toEqual(
+      keys,
     );
-    const replay = message('automated');
-    attendance.coalesce(replay, [reported, message(), message('automated')]);
-    expect(await attendance.forEnvelope(replay)).toBe('human');
+    expect(restarted.forEnvelope({ ...first, chatId: 'another' })).not.toEqual(
+      keys,
+    );
+  });
+
+  it('uses the source event identity across distinct document deliveries', () => {
+    const first = {
+      ...message(),
+      attendanceEventId: 'document-comment',
+      messageId: 'first-delivery',
+    };
+    expect(
+      new ChannelMessageAttendance().forEnvelope({
+        ...first,
+        messageId: 'another-delivery',
+      }),
+    ).toEqual(new ChannelMessageAttendance().forEnvelope(first));
+  });
+
+  it('carries each human key into replay regardless of the early report result', () => {
+    const attendance = new ChannelMessageAttendance();
+    const bridge = {
+      reportUserMessageAccepted: vi.fn().mockRejectedValue(new Error('closed')),
+    };
+    const human = message('human-mention');
+    const second = message();
+    const automated = message('automated');
+    const peer = { ...message(), senderTag: 'bot' };
+    attendance.record(bridge, 'session', human);
+    attendance.record(bridge, 'session', automated);
+    attendance.record(bridge, 'session', peer);
+    expect(bridge.reportUserMessageAccepted).toHaveBeenCalledExactlyOnceWith(
+      'session',
+      attendance.forEnvelope(human),
+    );
+
+    const replay = message();
+    attendance.coalesce(replay, [human, second, automated, peer]);
+    const keys = attendance.forEnvelope(replay);
+    expect(keys).toEqual([
+      ...attendance.forEnvelope(human),
+      ...attendance.forEnvelope(second),
+    ]);
+    expect(new Set(keys).size).toBe(2);
   });
 });

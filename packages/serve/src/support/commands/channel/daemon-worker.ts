@@ -259,6 +259,7 @@ export interface RunChannelDaemonWorkerOptions {
   reportUserMessageAccepted?: (
     sessionId: string,
     clientId: string,
+    attendanceKeys: readonly string[],
   ) => Promise<boolean>;
   promptAuthorization?: string;
 }

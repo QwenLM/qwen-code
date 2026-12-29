@@ -260,6 +260,7 @@ export interface CreateChannelWorkerSupervisorOptions {
   reportUserMessageAccepted?: (
     sessionId: string,
     clientId: string,
+    attendanceKeys: readonly string[],
   ) => Promise<boolean>;
   registerChannelLoopMcp?: (request: {
     sessionId: string;
@@ -1481,6 +1482,7 @@ export function createChannelWorkerSupervisor(
                   return opts.reportUserMessageAccepted?.(
                     message.sessionId,
                     message.clientId,
+                    message.attendanceKeys,
                   );
                 })
                 .then((accepted) => {

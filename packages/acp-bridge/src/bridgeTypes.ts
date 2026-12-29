@@ -10,6 +10,7 @@ import type {
   SessionAutomaticMemoryPolicy,
 } from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
 import type { ChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
+import type { ChannelAttendance } from '@qwen-code/acp-protocol/child/channel-attendance.js';
 import type {
   ApprovalMode,
   ManagedToolV2Client,
@@ -1663,8 +1664,8 @@ export interface BridgeClientRequestContext {
    */
   channelPrompt?: boolean;
   channelWorkflowOrigin?: ChannelWorkflowOrigin;
-  /** Fresh human input established by an authenticated channel worker. */
-  channelAttendance?: 'human';
+  /** Human input established by an authenticated channel worker. */
+  channelAttendance?: ChannelAttendance;
   /** Trusted Channel delivery correlation injected by the daemon prompt
    * route. Never populated from caller-controlled ACP metadata. */
   channelDelivery?: {
@@ -3401,6 +3402,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   reportChannelUserMessageAccepted?(
     sessionId: string,
     clientId: string,
+    attendanceKeys: readonly string[],
   ): Promise<boolean>;
 
   /**

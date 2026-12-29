@@ -435,7 +435,7 @@ describe('Session', () => {
           metaRetry?: boolean;
           channel?: boolean;
           channelUserInitiated?: boolean;
-          attendance?: 'human' | 'automated' | 'reported';
+          attendance?: 'human' | 'automated' | 'reported' | readonly string[];
           dispatchedByDaemon?: boolean;
           internal?: boolean;
         }>([
@@ -512,19 +512,19 @@ describe('Session', () => {
             prompt: [{ type: 'text', text: 'Run this scheduled task now' }],
             internal: true,
           },
-          ...(['human', 'automated', 'reported'] as const).map(
-            (attendance) => ({
-              name: `${attendance} channel task retains prompt hook eligibility`,
-              prompt: [
-                { type: 'text' as const, text: 'Process this DingTalk todo' },
-              ],
-              channel: true,
-              channelUserInitiated: true,
-              attendance,
-              declared:
-                attendance === 'human' ? 'human channel message' : undefined,
-            }),
-          ),
+          ...(
+            ['human', 'automated', 'reported', ['a'.repeat(64)]] as const
+          ).map((attendance) => ({
+            name: `${attendance} channel task retains prompt hook eligibility`,
+            prompt: [
+              { type: 'text' as const, text: 'Process this DingTalk todo' },
+            ],
+            channel: true,
+            channelUserInitiated: true,
+            attendance,
+            declared:
+              attendance === 'human' ? 'human channel message' : undefined,
+          })),
           {
             name: 'daemon dispatched user input is already counted',
             prompt: [{ type: 'text', text: 'queued in Web Shell' }],
@@ -625,10 +625,10 @@ describe('Session', () => {
               expect(messageBus.request).not.toHaveBeenCalled();
               return;
             }
-            const freshInput = !dispatchedByDaemon && modelPrompt === undefined;
-            expect(attended).toHaveBeenCalledTimes(
-              freshInput && (!channel || attendance === 'human') ? 1 : 0,
-            );
+            const fresh = !dispatchedByDaemon && modelPrompt === undefined;
+            const human =
+              !channel || attendance === 'human' || Array.isArray(attendance);
+            expect(attended).toHaveBeenCalledTimes(fresh && human ? 1 : 0);
             expect(messageBus.request).toHaveBeenCalledWith(
               expect.objectContaining({
                 eventName: 'UserPromptSubmit',

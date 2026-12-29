@@ -638,13 +638,16 @@ describe('AcpBridge', () => {
     });
     bridge.queueMidTurnMessage('s-1', 'second');
     bridge.queueMidTurnMessage('s-2', 'other');
-    await expect(bridge.reportUserMessageAccepted('s-unknown')).resolves.toBe(
-      false,
-    );
-    await expect(bridge.reportUserMessageAccepted('s-1')).resolves.toBe(true);
+    const attendanceKeys = ['a'.repeat(64)];
+    await expect(
+      bridge.reportUserMessageAccepted('s-unknown', attendanceKeys),
+    ).resolves.toBe(false);
+    await expect(
+      bridge.reportUserMessageAccepted('s-1', attendanceKeys),
+    ).resolves.toBe(true);
     expect(extMethod).toHaveBeenCalledExactlyOnceWith(
       'qwen/control/session/user_message_accepted',
-      { sessionId: 's-1' },
+      { sessionId: 's-1', attendanceKeys },
     );
 
     await expect(
@@ -1454,7 +1457,7 @@ describe('AcpBridge', () => {
         threadId: 'launch-thread',
         userInitiated: true as const,
       };
-      const attendance = outputMode ? 'automated' : 'human';
+      const attendance = outputMode ? undefined : ['a'.repeat(64)];
       const bridge = new AcpBridge({
         cliEntryPath: '/tmp/qwen',
         cwd: '/tmp',
@@ -1502,7 +1505,9 @@ describe('AcpBridge', () => {
         expect.objectContaining({
           _meta: {
             [CHANNEL_PROMPT_META_KEY]: true,
-            [CHANNEL_ATTENDANCE_META_KEY]: attendance,
+            ...(attendance
+              ? { [CHANNEL_ATTENDANCE_META_KEY]: attendance }
+              : {}),
             [CHANNEL_WORKFLOW_ORIGIN_META_KEY]: workflowOrigin,
             ...(outputMode
               ? { [CHANNEL_OUTPUT_MODE_META_KEY]: outputMode }

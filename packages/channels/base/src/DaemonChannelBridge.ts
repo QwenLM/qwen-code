@@ -137,6 +137,7 @@ export interface DaemonChannelBridgeOptions {
   reportUserMessageAccepted?: (
     sessionId: string,
     clientId: string,
+    attendanceKeys: readonly string[],
   ) => Promise<boolean>;
   deleteSessionData?: (sessionId: string) => Promise<void>;
   promptAuthorization?: string;
@@ -454,12 +455,16 @@ export class DaemonChannelBridge
     this.connected = true;
   }
 
-  async reportUserMessageAccepted(sessionId: string): Promise<boolean> {
+  async reportUserMessageAccepted(
+    sessionId: string,
+    attendanceKeys: readonly string[],
+  ): Promise<boolean> {
     const clientId = this.sessions.get(sessionId)?.clientId;
     return clientId
       ? ((await this.options.reportUserMessageAccepted?.(
           sessionId,
           clientId,
+          attendanceKeys,
         )) ?? false)
       : false;
   }

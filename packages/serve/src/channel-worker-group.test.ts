@@ -325,12 +325,16 @@ describe('createChannelWorkerGroup', () => {
       shared,
     });
     const report = recorded[0]!.opts.reportUserMessageAccepted!;
-    await expect(report('primary', 'worker-id')).resolves.toBe(false);
-    await expect(report('draining', 'worker-id')).resolves.toBe(false);
-    await expect(report('secondary', 'registered-id')).resolves.toBe(true);
+    const keys = ['a'.repeat(64)];
+    await expect(report('primary', 'worker-id', keys)).resolves.toBe(false);
+    await expect(report('draining', 'worker-id', keys)).resolves.toBe(false);
+    await expect(report('secondary', 'registered-id', keys)).resolves.toBe(
+      true,
+    );
     expect(reportChannelUserMessageAccepted).toHaveBeenCalledExactlyOnceWith(
       'secondary',
       'registered-id',
+      keys,
     );
   });
 

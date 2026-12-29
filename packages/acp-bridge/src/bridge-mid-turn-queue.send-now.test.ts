@@ -82,11 +82,12 @@ describe('createAcpSessionBridge — mid-turn message queue (send-now and closin
           channelWorkflowOrigin,
         }),
       );
+      const attendanceKeys = ['a'.repeat(64)];
       pending.push(
         send('channel message', {
           channelPrompt: true,
           channelWorkflowOrigin,
-          channelAttendance: 'human',
+          channelAttendance: attendanceKeys,
         }),
         send('explicit mention via bound relay', {
           channelPrompt: true,
@@ -94,13 +95,21 @@ describe('createAcpSessionBridge — mid-turn message queue (send-now and closin
         }),
       );
       await expect(
-        bridge.reportChannelUserMessageAccepted?.(sessionId, 'unknown'),
+        bridge.reportChannelUserMessageAccepted?.(
+          sessionId,
+          'unknown',
+          attendanceKeys,
+        ),
       ).rejects.toBeInstanceOf(InvalidClientIdError);
       await expect(
-        bridge.reportChannelUserMessageAccepted?.(sessionId, clientId),
+        bridge.reportChannelUserMessageAccepted?.(
+          sessionId,
+          clientId,
+          attendanceKeys,
+        ),
       ).resolves.toBe(true);
       pending.push(
-        send('already reported', {
+        send('automated channel work', {
           channelPrompt: true,
           channelWorkflowOrigin,
         }),
@@ -138,9 +147,9 @@ describe('createAcpSessionBridge — mid-turn message queue (send-now and closin
           'steer-1',
         ),
       ).toMatchObject({ duplicate: true });
-      const expected = Array.from({ length: 5 }, () => ({
+      const expected = [false, true, false, true, false].map((keyed) => ({
         method: SERVE_CONTROL_EXT_METHODS.sessionUserMessageAccepted,
-        params: { sessionId },
+        params: { sessionId, ...(keyed ? { attendanceKeys } : {}) },
       }));
       await vi.waitFor(() => expect(reports()).toEqual(expected));
       expect(handle.agent.promptCalls).toHaveLength(1);

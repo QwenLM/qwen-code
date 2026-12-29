@@ -424,6 +424,7 @@ import {
   CHILD_NOTIFICATIONS,
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
+import { readChannelAttendance } from '@qwen-code/acp-protocol/child/channel-attendance.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type { BridgeMcpAppToolCall } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type { SessionContinueResult } from '@qwen-code/acp-protocol/child/families/turn-control.js';
@@ -7220,17 +7221,24 @@ export class Session implements SessionContext {
                 ? getChannelWorkflowOrigin()?.userInitiated === true
                 : promptMetadata?.[DAEMON_USER_PROMPT_META_KEY] !== false &&
                   (!delegatedPromptSource || checkDelegatedPrompt));
+            const channelAttendance = channelTurn
+              ? readChannelAttendance(
+                  promptMetadata?.[CHANNEL_ATTENDANCE_META_KEY],
+                )
+              : undefined;
             // The daemon reports acceptance before its queue dispatches.
             if (
               !getInvocationContext() &&
               !delegatedPromptSource &&
               modelPrompt === undefined &&
               (channelTurn
-                ? isFreshUserTurn &&
-                  promptMetadata?.[CHANNEL_ATTENDANCE_META_KEY] === 'human'
+                ? isFreshUserTurn && channelAttendance !== undefined
                 : isNewUserPrompt)
             ) {
-              recordMcpEventAttendance(this.config);
+              recordMcpEventAttendance(
+                this.config,
+                channelAttendance === 'human' ? undefined : channelAttendance,
+              );
             }
             const hookSubmittedPrompt =
               isUserSubmissionTurn && submittedPrompt.trim().length > 0

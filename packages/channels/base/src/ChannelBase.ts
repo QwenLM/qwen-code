@@ -8089,7 +8089,7 @@ export abstract class ChannelBase {
       ) {
         this.messageAttendance.record(this.bridge, sessionId, envelope);
       }
-      const attendanceState = this.messageAttendance.forEnvelope(envelope);
+      const attendanceKeys = this.messageAttendance.forEnvelope(envelope);
       // Fresh turns snapshot the generation at enqueue time. A collected re-entry
       // keeps the generation captured when its buffer drained, so /clear cannot
       // resurrect it while preprocessing runs before this queue.
@@ -8105,10 +8105,6 @@ export abstract class ChannelBase {
         // chained turn is no longer wedged behind it. No-op when unarmed (the timer is
         // only set on the steer path).
         clearTimeout(steerWatchdog);
-        const attendance =
-          typeof attendanceState === 'string'
-            ? attendanceState
-            : await attendanceState;
         // A /clear (or reset/new) while we were queued bumps the generation; the
         // captured session is cleared, so don't run the prompt against it.
         if (this.dropQueuedTurnIfStale(sessionId, generation, envelope)) {
@@ -8330,7 +8326,9 @@ export abstract class ChannelBase {
             messageRoute: envelope.messageRoute,
           };
           const reply = promptBridge.prompt(sessionId, promptToSend, {
-            attendance,
+            ...(attendanceKeys.length > 0
+              ? { attendance: attendanceKeys }
+              : {}),
             workflowOrigin: {
               ...workflowTarget,
               userInitiated: true,

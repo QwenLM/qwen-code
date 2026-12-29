@@ -4895,7 +4895,7 @@ describe('DaemonChannelBridge', () => {
         threadId: 'launch-thread',
         userInitiated: true as const,
       };
-      const attendance = outputMode ? 'reported' : 'human';
+      const attendance = outputMode ? undefined : ['a'.repeat(64)];
       const events = new EventQueue();
       const session = createFakeSession(events);
       session.prompt.mockImplementation(async () => {
@@ -4971,7 +4971,7 @@ describe('DaemonChannelBridge', () => {
       ).toEqual(workflowOrigin);
       expect(
         session.prompt.mock.calls[0]?.[0]?._meta?.[CHANNEL_ATTENDANCE_META_KEY],
-      ).toBe(attendance);
+      ).toEqual(attendance);
       expect(backgroundResponse).toHaveBeenCalledOnce();
       expect(backgroundResponse).toHaveBeenCalledWith(
         'session-1',

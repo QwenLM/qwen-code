@@ -435,7 +435,10 @@ export interface ChannelAgentBridge {
    * directly.
    */
   queueMidTurnMessage?(sessionId: string, text: string): MidTurnQueueReceipt;
-  reportUserMessageAccepted?(sessionId: string): Promise<boolean>;
+  reportUserMessageAccepted?(
+    sessionId: string,
+    attendanceKeys: readonly string[],
+  ): Promise<boolean>;
   /**
    * Take back accepted mid-turn messages the owning turn never drained, at its
    * turn boundary, so the channel can replay them as a new turn instead of

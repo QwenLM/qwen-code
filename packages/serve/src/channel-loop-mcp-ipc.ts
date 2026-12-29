@@ -5,6 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { isChannelAttendanceKeys } from '@qwen-code/acp-protocol/child/channel-attendance.js';
 import type { DaemonChannelLoopMcpHost } from '@qwen-code/channel-base';
 
 export const CHANNEL_LOOP_MCP_IPC_TIMEOUT_MS = 30_000;
@@ -32,6 +33,7 @@ type ChannelUserMessageAccepted = {
   id: string;
   sessionId: string;
   clientId: string;
+  attendanceKeys: readonly string[];
 };
 
 export interface ChannelLoopMcpControlResultMessage {
@@ -97,7 +99,8 @@ export function isChannelLoopMcpControlMessage(
     (value['type'] === 'channel_loop_mcp_register' ||
       value['type'] === 'channel_loop_mcp_unregister' ||
       (value['type'] === 'channel_user_message_accepted' &&
-        isBoundedString(value['clientId'], MAX_IPC_ID_LENGTH)))
+        isBoundedString(value['clientId'], MAX_IPC_ID_LENGTH) &&
+        isChannelAttendanceKeys(value['attendanceKeys'])))
   );
 }
 
@@ -195,12 +198,14 @@ export class ChannelLoopMcpWorkerHost implements DaemonChannelLoopMcpHost {
   async reportUserMessageAccepted(
     sessionId: string,
     clientId: string,
+    attendanceKeys: readonly string[],
   ): Promise<boolean> {
     try {
       await this.sendControl({
         type: 'channel_user_message_accepted',
         sessionId,
         clientId,
+        attendanceKeys,
       });
       return true;
     } catch {

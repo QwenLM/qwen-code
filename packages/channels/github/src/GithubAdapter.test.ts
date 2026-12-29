@@ -8986,8 +8986,10 @@ describe('GithubChannel', () => {
       }
 
       expect(inbound).toHaveBeenCalledTimes(2);
-      expect(inbound.mock.calls[0]?.[0].inputSource).toBe('human-mention');
-      expect(inbound.mock.calls[1]?.[0].inputSource).toBe('automated');
+      const [first, retry] = inbound.mock.calls.map(([message]) => message);
+      expect(first?.inputSource).toBe('human-mention');
+      expect(retry?.inputSource).toBe(first?.inputSource);
+      expect(retry?.messageId).toBe(first?.messageId);
       expect(mockOctokit.rest.issues.createComment).not.toHaveBeenCalled();
       expect(
         readChannelEvents()

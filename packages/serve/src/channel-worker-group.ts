@@ -259,7 +259,11 @@ export function createChannelWorkerGroup(
       ...(opts.shared.heartbeatTimeoutMs !== undefined
         ? { heartbeatTimeoutMs: opts.shared.heartbeatTimeoutMs }
         : {}),
-      reportUserMessageAccepted: async (sessionId, clientId) => {
+      reportUserMessageAccepted: async (
+        sessionId,
+        clientId,
+        attendanceKeys,
+      ) => {
         const owner = opts.registry.resolveLiveSessionOwner(sessionId);
         if (
           owner.kind !== 'found' ||
@@ -271,6 +275,7 @@ export function createChannelWorkerGroup(
           (await runtime.bridge.reportChannelUserMessageAccepted?.(
             sessionId,
             clientId,
+            attendanceKeys,
           )) ?? false
         );
       },

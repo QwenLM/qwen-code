@@ -250,9 +250,18 @@ describe('classifyPromptRequest', () => {
     },
   );
 
-  it.each(['human', 'reported', 'automated', undefined, true])(
-    'classifies channel attendance from a worker (%s)',
-    (attendance) => {
+  it.each([
+    { attendance: 'human', accepted: true },
+    { attendance: ['a'.repeat(64)], accepted: true },
+    { attendance: [], accepted: false },
+    { attendance: ['invalid'], accepted: false },
+    { attendance: 'reported', accepted: false },
+    { attendance: 'automated', accepted: false },
+    { attendance: undefined, accepted: false },
+    { attendance: true, accepted: false },
+  ])(
+    'classifies channel attendance from a worker ($attendance)',
+    ({ attendance, accepted }) => {
       registerChannelWorkerPromptAuthorization('worker-token', '/ws');
       const { classification } = classifyPromptRequest(
         {
@@ -267,10 +276,25 @@ describe('classifyPromptRequest', () => {
       expect(classification).toEqual({
         channelPrompt: true,
         requestedChannelPrompt: true,
-        ...(attendance === 'human' ? { channelAttendance: 'human' } : {}),
+        ...(accepted ? { channelAttendance: attendance } : {}),
       });
     },
   );
+
+  it('discards untrusted channel attendance keys', () => {
+    const { classification, forwardedBody } = classifyPromptRequest(
+      {
+        _meta: {
+          [CHANNEL_PROMPT_META_KEY]: true,
+          [CHANNEL_ATTENDANCE_META_KEY]: ['a'.repeat(64)],
+        },
+      },
+      runtime,
+    );
+    expect(classification.channelPrompt).toBe(false);
+    expect(classification.channelAttendance).toBeUndefined();
+    expect(forwardedBody['_meta']).toBeUndefined();
+  });
 
   it.each([
     { marker: undefined, channelPrompt: false, requested: false },

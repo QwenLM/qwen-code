@@ -67,7 +67,7 @@ import * as desktopProject from '../desktop-project-permission.js';
 import { forwardPrompt } from '../channel/channel-connection.js';
 import { requestChild } from '../channel/request-child.js';
 import {
-  isUnreportedHumanPrompt,
+  isHumanPrompt,
   reportUserMessageAccepted,
 } from './session-user-message.js';
 import * as modelSwitch from './model-switch-guard.js';
@@ -12227,9 +12227,13 @@ export function createSessionControlPlane(
         !requestedRetry &&
         modelPrompt === undefined &&
         req.prompt.length > 0 &&
-        isUnreportedHumanPrompt(context)
+        isHumanPrompt(context)
       ) {
-        void reportUserMessageAccepted(entry.connection, entry.sessionId);
+        void reportUserMessageAccepted(
+          entry.connection,
+          entry.sessionId,
+          context?.channelAttendance,
+        );
       }
       if (context?.restoreAskUserQuestion === true) {
         unansweredRestorePrompts.add(pendingEntry);
@@ -16812,10 +16816,10 @@ export function createSessionControlPlane(
       return { removed: true };
     },
 
-    async reportChannelUserMessageAccepted(sessionId, clientId) {
+    async reportChannelUserMessageAccepted(sessionId, clientId, keys) {
       const entry = byId.get(sessionId);
       return entry && resolveTrustedClientId(entry, clientId)
-        ? reportUserMessageAccepted(entry.connection, sessionId)
+        ? reportUserMessageAccepted(entry.connection, sessionId, keys)
         : false;
     },
 

@@ -161,6 +161,8 @@ export interface Envelope {
   threadId?: string;
   /** Platform-specific message ID for response correlation. */
   messageId?: string;
+  /** Stable source event ID when the platform message ID identifies a delivery. */
+  attendanceEventId?: string;
   isGroup: boolean;
   isMentioned: boolean;
   /**

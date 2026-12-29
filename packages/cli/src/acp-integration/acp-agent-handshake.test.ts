@@ -415,7 +415,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       prompt: [{ type: 'text', text: 'hello' }],
       _meta: {
         keep: true,
-        'qwen.channel.attendance': 'human',
+        'qwen.channel.attendance': ['a'.repeat(64)],
         'qwen.channel.prompt': true,
         'qwen.channel.outputMode': 'per_task',
         'qwen.channel.workflowOrigin': {
@@ -451,6 +451,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
   it.each([true, false])(
     'accepts attendance, output mode and workflow origin only for a trusted channel prompt: %s',
     async (channelPrompt) => {
+      const attendanceKeys = ['a'.repeat(64)];
       const workflowOrigin = {
         channelName: 'telegram',
         chatId: 'launch-chat',
@@ -468,7 +469,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         prompt: [{ type: 'text', text: 'hello' }],
         _meta: {
           keep: true,
-          'qwen.channel.attendance': 'human',
+          'qwen.channel.attendance': attendanceKeys,
           'qwen.channel.prompt': channelPrompt,
           'qwen.channel.outputMode': 'per_task',
           'qwen.channel.workflowOrigin': workflowOrigin,
@@ -482,7 +483,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
             keep: true,
             ...(channelPrompt
               ? {
-                  'qwen.channel.attendance': 'human',
+                  'qwen.channel.attendance': attendanceKeys,
                   'qwen.channel.prompt': true,
                   'qwen.channel.outputMode': 'per_task',
                   'qwen.channel.workflowOrigin': workflowOrigin,

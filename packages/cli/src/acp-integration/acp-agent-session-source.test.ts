@@ -1093,19 +1093,27 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         const attended = vi.fn();
         onMcpEventAttendance(lastSessionMock!.getConfig(), attended);
         const method = SERVE_CONTROL_EXT_METHODS.sessionUserMessageAccepted;
+        const attendanceKeys = ['a'.repeat(64)];
         if (trusted) {
           await expect(
             agent.extMethod(method, { sessionId: 'other' }),
           ).rejects.toThrow(/Unknown session/);
           expect(attended).not.toHaveBeenCalled();
-          await expect(agent.extMethod(method, { sessionId })).resolves.toEqual(
-            {},
-          );
+          await expect(
+            agent.extMethod(method, { sessionId, attendanceKeys: ['invalid'] }),
+          ).rejects.toThrow(/Invalid event IDs/);
+          expect(attended).not.toHaveBeenCalled();
+          await expect(
+            agent.extMethod(method, { sessionId, attendanceKeys }),
+          ).resolves.toEqual({});
+          await expect(
+            agent.extMethod(method, { sessionId, attendanceKeys }),
+          ).resolves.toEqual({});
           expect(attended).toHaveBeenCalledOnce();
         } else {
-          await expect(agent.extMethod(method, { sessionId })).rejects.toThrow(
-            /trusted private ACP parent/,
-          );
+          await expect(
+            agent.extMethod(method, { sessionId, attendanceKeys }),
+          ).rejects.toThrow(/trusted private ACP parent/);
           expect(attended).not.toHaveBeenCalled();
         }
         expect(lastSessionMock!.prompt).not.toHaveBeenCalled();

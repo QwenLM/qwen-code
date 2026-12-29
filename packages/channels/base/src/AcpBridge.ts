@@ -698,11 +698,15 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     return { accepted: true };
   }
 
-  async reportUserMessageAccepted(sessionId: string): Promise<boolean> {
+  async reportUserMessageAccepted(
+    sessionId: string,
+    attendanceKeys: readonly string[],
+  ): Promise<boolean> {
     if (!this.connection || !this.knownSessionIds.has(sessionId)) return false;
     try {
       await this.connection.extMethod(USER_MESSAGE_ACCEPTED_METHOD, {
         sessionId,
+        attendanceKeys,
       });
       return true;
     } catch {

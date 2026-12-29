@@ -233,6 +233,7 @@ describe('createChannelWorkerSupervisor', () => {
       id: 'message',
       sessionId: 'session-early',
       clientId: 'worker-id',
+      attendanceKeys: ['a'.repeat(64)],
     });
     await vi.waitFor(() =>
       expect(child.send).toHaveBeenCalledWith({
@@ -244,6 +245,7 @@ describe('createChannelWorkerSupervisor', () => {
     expect(reportUserMessageAccepted).toHaveBeenCalledExactlyOnceWith(
       'session-early',
       'worker-id',
+      ['a'.repeat(64)],
     );
     await supervisor.stop();
   });
