@@ -2,8 +2,8 @@
 
 [English](2026-12-11-managed-event-ingest-wake.md) | [简体中文](2026-12-11-managed-event-ingest-wake.zh-CN.md)
 
-**状态：** 已实现（PR 待 CI 验收）  
-**日期：** 2026-12-11  
+**状态：** 已实现（PR 待 CI 验收）
+**日期：** 2026-12-11
 **跟踪议题：** `#19188`、`#19734` 以及 [Hosted Harness 文本增量合并](2026-12-06-managed-harness-text-delta-coalescing.zh-CN.md) 第 9 节的后续工作
 
 ## 问题背景

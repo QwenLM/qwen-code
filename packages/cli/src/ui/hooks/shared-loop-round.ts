@@ -30,8 +30,6 @@ export interface SharedLoopRoundOptions {
   toolSignal?: AbortSignal;
   /** Leave each result for the turn to record when it sends it. */
   deferRecording: boolean;
-  /** Run the round on the event-bus kernel. */
-  useEventBus: boolean;
   /** Allow speculative streaming dispatch for eligible read-only tools. */
   streamingToolDispatch?: boolean;
   /** Let a cancelled round's active batch settle past the kernel's cap. */
@@ -59,9 +57,8 @@ export interface SharedLoopBatch {
 export type SharedLoopRound = ReturnType<typeof startSharedLoopRound>;
 
 /**
- * A round on the shared agent loop (`experimental.unifiedAgentLoop`), its
- * model request and its tool batch in one `runAgentLoop` call, on the
- * event-bus kernel under `experimental.eventBusAgentLoop`.
+ * A round on the shared agent loop, its model request and its tool batch in
+ * one `runAgentLoop` call on the event-bus kernel.
  *
  * `model` settles once the model round ended, with its calls and stop. The
  * batch waits for the turn to hand it its scheduler with `runBatch` before
@@ -114,7 +111,6 @@ export function startSharedLoopRound(
     // A cancelled batch keeps its results, which the turn pairs into history.
     keepCancelledResults: true,
     deferRecording: options.deferRecording,
-    useEventBus: options.useEventBus,
     ...(options.streamingToolDispatch !== undefined && {
       streamingToolDispatch: options.streamingToolDispatch,
     }),
@@ -175,8 +171,8 @@ export function startSharedLoopRound(
 }
 
 /**
- * Start a shared-loop model round for the Ink TUI, wiring event-bus kernel
- * opt-in, streaming read-only tool dispatch, and Mod tool hook opt-out.
+ * Start a shared-loop model round for the Ink TUI, wiring streaming
+ * read-only tool dispatch and Mod tool hook opt-out.
  */
 export function startInkSharedLoopRound(options: {
   client: LlmClient;
@@ -193,7 +189,6 @@ export function startInkSharedLoopRound(options: {
     toolSignal: options.toolSignal,
     // The TUI records only the results it sends, in its own session.
     deferRecording: true,
-    useEventBus: options.config.isEventBusAgentLoopEnabled?.('ink') === true,
     streamingToolDispatch: !getInteractiveModSession(options.config)
       ?.hasToolHooks,
     onModelEvent: options.onModelEvent,

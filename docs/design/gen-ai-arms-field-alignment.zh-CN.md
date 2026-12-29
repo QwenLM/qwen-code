@@ -19,8 +19,9 @@ OpenTelemetry GenAI 约定仍处于 Development 状态。本变更锁定到提�
 中的 Agent Span 和错误记录文档。
 
 流式属性是一项范围有限的补充，锁定到
-[OpenTelemetry Semantic Conventions v1.41.0](https://github.com/open-telemetry/semantic-conventions/blob/v1.41.0/docs/gen-ai/gen-ai-spans.md)。
-此补充仅采纳 `gen_ai.request.stream` 和 `gen_ai.response.time_to_first_chunk`，并非整体升级上述基线。
+[OpenTelemetry Semantic Conventions v1.41.0](https://github.com/open-telemetry/semantic-conventions/blob/v1.41.0/docs/gen-ai/gen-ai-spans.md)，其中 `gen_ai.response.time_to_first_chunk` 的首块判定对齐
+[OpenTelemetry GenAI v0.1.0](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/registry/attributes/gen-ai.md#gen-ai-response-time-to-first-chunk)
+脚注 [31]。此补充仅采纳 `gen_ai.request.stream` 和 `gen_ai.response.time_to_first_chunk`，并非整体升级上述基线。
 
 `gen_ai.request.reasoning.level` 是一项范围有限、仅依据 OTel 的补充，来自上述锁定的 GenAI 注册表。它将 OpenAI 兼容请求中已有的推理强度暴露到遥测中，不引入私有别名或 ARMS 专属仪表盘映射。
 
@@ -33,7 +34,7 @@ ARMS 基线为 [LLM Trace 字段定义](https://help.aliyun.com/zh/arms/applicat
 | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | LLM      | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.conversation.id`, `gen_ai.request.model`                                                                                                                                                          | 在创建 Span 时写入。会话 ID 使用现有 session ID。                                                                                       |
 | LLM 请求 | `gen_ai.request.choice.count`, `gen_ai.request.max_tokens`, `gen_ai.request.temperature`, `gen_ai.request.top_p`, `gen_ai.request.frequency_penalty`, `gen_ai.request.presence_penalty`, `gen_ai.request.stop_sequences`, `gen_ai.request.reasoning.level` | 从经过提供方适配后的首个最终 SDK 请求对象读取。无效或不可用的值省略；不推断 SDK 或服务端默认值。                                        |
-| LLM 流式 | `gen_ai.request.stream`, `gen_ai.response.time_to_first_chunk`                                                                                                                                                                                             | 流式请求发出 `true`；非流式请求省略标准流式标记。收到首个归一化响应后，以秒为单位发出首块时间。                                         |
+| LLM 流式 | `gen_ai.request.stream`, `gen_ai.response.time_to_first_chunk`                                                                                                                                                                                             | 流式请求发出 `true`；非流式请求省略标准流式标记。收到首个携带输出的归一化块后，以秒为单位发出首块时间；流中无输出时省略。               |
 | LLM 输入 | `gen_ai.input.messages`, `gen_ai.system_instructions`, `gen_ai.tool.definitions`                                                                                                                                                                           | 来自同一个首个最终请求的敏感紧凑 JSON。每个完整值在无效或超限时独立省略。                                                               |
 | LLM 响应 | `gen_ai.response.id`, `gen_ai.response.model`, `gen_ai.response.finish_reasons`                                                                                                                                                                            | 仅使用提供方响应数据。缺失响应模型时省略，不以请求模型替代。所有候选的结束原因按候选索引排序。                                          |
 | LLM 输出 | `gen_ai.output.type`, `gen_ai.output.messages`                                                                                                                                                                                                             | 对支持的 Gemini/Vertex 请求设置发出输出类型。敏感输出消息来自最后一次物理请求尝试，保留每个候选。                                       |
@@ -65,11 +66,11 @@ ARMS 基线为 [LLM Trace 字段定义](https://help.aliyun.com/zh/arms/applicat
 
 `gen_ai.response.finish_reasons` 现在为所有候选保留提供方原始字符串，不再使用之前归一化到 Gemini 的值。过滤 `STOP` 或 `MAX_TOKENS` 等值的现有查询必须迁移到提供方值，例如 `stop`、`length`、`tool_calls` 或 `end_turn`。
 
-`gen_ai.response.time_to_first_chunk` 使用单调计时器，从调用被包装的提供方之前开始计时，直到 `LoggingContentGenerator` 观察到首个归一化的 `GenerateContentResponse`。提供方适配器可能在原始协议帧到达日志包装器前对其过滤或合并，因此适配器丢弃的帧（例如 OpenAI 管道的空响应过滤）不计入此测量，记录值可能晚于真正的首个网络帧。通过适配器过滤的仅元数据和仅用量归一化响应也算作块。流随后失败、被中止或超时时仍保留此属性；没有块到达时省略。
+`gen_ai.response.time_to_first_chunk` 使用单调计时器，从最近一次提供方请求发出时刻（提供方未上报发出时回退到调用被包装提供方之前）开始计时，直到 `LoggingContentGenerator` 观察到首个携带新非空输出（文本、拒答、推理、内联媒体、可执行代码或工具调用准备/调用）的归一化 `GenerateContentResponse`。提供方适配器可能在原始协议帧到达日志包装器前对其过滤或合并，因此适配器丢弃的帧（例如 OpenAI 管道的空响应过滤）不计入此测量，记录值可能晚于真正的首个网络帧。仅元数据、仅用量、仅角色、仅结束原因和空归一化响应不计作块。收到输出块后流再失败、被中止或超时时仍保留此属性；没有输出块到达时省略。
 
-内部 `ttftMs` 计时器仍表示首次用户可见输出的延迟，并继续驱动 `ApiResponseEvent.ttft_ms`、`sampling_ms`、`output_tokens_per_second` 和 API 请求耗时分解指标。因此，`duration_ms - gen_ai.response.time_to_first_chunk * 1000` 并不等于 `sampling_ms`。
+内部 `ttftMs` 计时器在同一个首个输出块触发（使用墙钟毫秒），并继续驱动 `ApiResponseEvent.ttft_ms`、`sampling_ms`、`output_tokens_per_second` 和 API 请求耗时分解指标。由于 `duration_ms` 包含请求构建时间并使用墙钟，而 `sampling_ms` 会减去请求构建时间和 `ttft_ms`，`duration_ms - gen_ai.response.time_to_first_chunk * 1000` 仍不等于 `sampling_ms`。
 
-现有流式 Span 查询应将 `llm_request.stream=true` 替换为 `gen_ai.request.stream=true`；非流式 Span 通过缺少 `gen_ai.request.stream` 识别（旧的 `llm_request.stream=false` 过滤器现在匹配零行）。Span 的 `ttft_ms` 仍可用于首次用户可见输出的延迟；`gen_ai.response.time_to_first_chunk` 是独立的标准属性，以秒为单位测量首个归一化块的延迟。
+现有流式 Span 查询应将 `llm_request.stream=true` 替换为 `gen_ai.request.stream=true`；非流式 Span 通过缺少 `gen_ai.request.stream` 识别（旧的 `llm_request.stream=false` 过滤器现在匹配零行）。Span 的 `ttft_ms` 仍用于内部毫秒级首次输出延迟；`gen_ai.response.time_to_first_chunk` 是标准 OpenTelemetry 属性，以单调时钟按秒测量首次输出延迟。
 
 ## 提供方与操作解析
 

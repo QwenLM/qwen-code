@@ -17,8 +17,9 @@ import java.util.List;
 
 /**
  * Sole CommittedEventPublisher bean: the local hub fan-out first (unchanged
- * semantics), then each EventTransport. A transport failure must never block
- * or break local post-commit SSE, so transport calls are isolated.
+ * semantics), then this replica's materialization trigger, then each
+ * EventTransport. A transport failure must never block or break local
+ * post-commit SSE, so transport calls are isolated.
  */
 @Component
 public class CompositeCommittedEventPublisher implements CommittedEventPublisher {
@@ -39,11 +40,14 @@ public class CompositeCommittedEventPublisher implements CommittedEventPublisher
     }
 
     private final SessionEventHub hub;
+    private final MaterializePassTrigger materialization;
     private final List<EventTransport> transports;
 
     public CompositeCommittedEventPublisher(SessionEventHub hub,
+            MaterializePassTrigger materialization,
             List<EventTransport> transports) {
         this.hub = hub;
+        this.materialization = materialization;
         this.transports = List.copyOf(transports);
     }
 
@@ -68,6 +72,7 @@ public class CompositeCommittedEventPublisher implements CommittedEventPublisher
             if (timing != null) {
                 hubCompleted = System.nanoTime();
             }
+            materialization.committed();
             for (EventTransport transport : transports) {
                 try {
                     transport.publish(events);

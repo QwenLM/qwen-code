@@ -30,6 +30,11 @@ public interface ManagedSessionStore {
     public void authorizeOrdinary(String tenantId, String sessionId, String writerToken,
             ManagedSessionStoreModels.AuthorizeLifecycleRequest request);
 
+    public default void authorizeOrdinaryReadOnly(String tenantId, String sessionId, String writerToken,
+            ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
+        authorizeOrdinary(tenantId, sessionId, writerToken, request);
+    }
+
     /** The Session's creator actor; empty when it has no creator key. */
     public String creatorActor(String tenantId, String sessionId);
 

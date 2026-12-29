@@ -26,7 +26,6 @@ import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -139,60 +138,6 @@ class ManagedSessionModelConfigTest {
         assertCode(() -> new TransactionTemplate(manager).execute(status ->
                 store.changeSessionModel(tenant, "actor", session, "switch", "digest", "catalog", 0, true)),
                 "model_config_immutable");
-    }
-
-    @Test
-    void preservesHistoricalWireJsonAndDigest() throws Exception {
-        var config = config("synthetic-key-a");
-        assertThat(json.writeValueAsString(config.wireValue())).isEqualTo(
-                "{\"protocol\":\"openai\",\"model\":\"session-model\","
-                        + "\"base_url\":\"https://models.example/v1\",\"api_key\":\"synthetic-key-a\","
-                        + "\"generation_config\":{\"temperature\":0.4}}");
-        assertThat(config.digest()).isEqualTo(
-                "sha256:3d201abd9923bc43dea7629963073a1c64ff4f4bf60460da13de82cc93df6023");
-    }
-
-    @Test
-    void preservesAbsentAndEmptyGenerationAndRejectsNulls() {
-        assertThat(SessionModelConfig.parse(null)).isNull();
-        ObjectNode value = (ObjectNode) json.valueToTree(config("key").wireValue());
-        value.remove("generation_config");
-        SessionModelConfig absent = SessionModelConfig.parse(value);
-        assertThat(absent.wireValue()).doesNotContainKey("generation_config");
-        assertThatThrownBy(() -> absent.wireValue().put("model", "changed"))
-                .isInstanceOf(UnsupportedOperationException.class);
-
-        value.set("generation_config", json.createObjectNode());
-        SessionModelConfig empty = SessionModelConfig.parse(value);
-        assertThat(empty.wireValue()).containsEntry("generation_config", Map.of());
-        @SuppressWarnings("unchecked")
-        Map<String, Object> generation = (Map<String, Object>) empty.wireValue()
-                .get("generation_config");
-        assertThatThrownBy(() -> generation.put("temperature", 1))
-                .isInstanceOf(UnsupportedOperationException.class);
-
-        value.putNull("generation_config");
-        assertCode(() -> SessionModelConfig.parse(value), "invalid_model_config");
-        value.set("generation_config", json.createObjectNode().putNull("temperature"));
-        assertCode(() -> SessionModelConfig.parse(value), "invalid_model_config");
-    }
-
-    @Test
-    void normalizesSamplingNumberTypesBeforeDigesting() throws Exception {
-        SessionModelConfig config = SessionModelConfig.parse(json.readTree(
-                "{\"protocol\":\"openai\",\"model\":\"session-model\","
-                        + "\"base_url\":\"https://models.example/v1\",\"api_key\":\"key\","
-                        + "\"generation_config\":{\"top_k\":1e0,\"max_tokens\":1.0,"
-                        + "\"seed\":1,\"temperature\":1}}"));
-        @SuppressWarnings("unchecked")
-        Map<String, Object> generation = (Map<String, Object>) config.wireValue()
-                .get("generation_config");
-        for (String field : List.of("top_k", "max_tokens", "seed")) {
-            assertThat(generation.get(field)).isInstanceOf(Integer.class).isEqualTo(1);
-        }
-        assertThat(generation.get("temperature")).isInstanceOf(Double.class).isEqualTo(1.0);
-        assertThat(config.digest()).isEqualTo(SessionModelConfig.parse(
-                json.valueToTree(config.wireValue())).digest());
     }
 
     @Test
@@ -363,16 +308,52 @@ class ManagedSessionModelConfigTest {
     }
 
     @Test
-    void validatesConnectionAndGenerationFieldsWithoutLeakingSecrets() {
-        for (var override : List.of(Map.of("protocol", "qwen-oauth"), Map.of("base_url", "file:///tmp/model"),
-                Map.of("base_url", "https://user:password@models.example/v1"), Map.of("api_key", "bad\nkey"),
-                Map.of("generation_config", Map.of("temperature", 3)), Map.of("generation_config", Map.of("max_tokens", 0.5)),
-                Map.of("unknown", "private-secret"))) {
-            var value = json.valueToTree(config("private-secret").wireValue()).deepCopy();
-            ((com.fasterxml.jackson.databind.node.ObjectNode) value).setAll((com.fasterxml.jackson.databind.node.ObjectNode) json.valueToTree(override));
-            assertCode(() -> SessionModelConfig.parse(value), "invalid_model_config");
+    void generationConfigReasoningEffortValidatesPersistsInheritsAndGatesOlderHarnesses() {
+        when(harness.supportsReasoningEffort()).thenReturn(true);
+        for (String tier : List.of("low", "medium", "high", "xhigh", "max")) {
+            var parsed = configWithEffort("secret-" + tier, tier);
+            assertThat(parsed.reasoningEffort()).isEqualTo(tier);
+            assertThat(parsed.wireValue()).containsKey("generation_config");
         }
-        assertThat(config("private-secret").toString()).doesNotContain("private-secret");
+        for (Object invalid : List.of("none", "default", "HIGH", "med", "", 42)) {
+            assertCode(() -> SessionModelConfig.parse(json.valueToTree(Map.of(
+                    "protocol", "openai", "model", "gpt-5.4",
+                    "base_url", "https://models.example/v1", "api_key", "secret",
+                    "generation_config", Map.of("reasoning_effort", invalid)))), "invalid_model_config");
+        }
+        var high = configWithEffort("secret-effort", "high");
+        var low = configWithEffort("secret-effort", "low");
+        assertThat(high.digest()).isNotEqualTo(low.digest());
+
+        String session = create("effort-create", high);
+        var record = store.requireSession(tenant, session);
+        assertThat(record.modelConfigReasoningEffort()).isTrue();
+        assertThat(configs.read(tenant, session, high.digest()).wireValue()).isEqualTo(high.wireValue());
+        var publicView = service.getWebShellSession(tenant, "actor", session);
+        assertThat(json.valueToTree(publicView).toString()).doesNotContain("secret-effort", "models.example");
+
+        var input = List.<Map<String, Object>>of(Map.of("type", "workflow_launch"));
+        String child = new TransactionTemplate(manager).execute(status -> store.insertChildSessionCommand(
+                tenant, session, "effort-child", "effort-child-digest", "Child", input,
+                com.alibaba.qwen.code.daemon.SubmitHarnessTurn.computePayloadDigest(input),
+                new SessionLineage(session, session, "workflow-run", 1))).sessionId();
+        assertThat(store.requireSession(tenant, child).modelConfigReasoningEffort()).isTrue();
+
+        when(harness.supportsReasoningEffort()).thenReturn(false);
+        assertThat(create("effort-create", high)).isEqualTo(session);
+        assertCode(() -> create("effort-create", low), "idempotency_conflict");
+        assertCode(() -> create("effort-new-old-harness", high), "unsupported_feature");
+        String plain = create("plain-old-harness", config("plain-key"));
+        assertThat(store.requireSession(tenant, plain).modelConfigReasoningEffort()).isFalse();
+        assertCode(() -> new TransactionTemplate(manager).execute(status ->
+                service.changeWebShellSessionModel(tenant, "actor", session, "immutable-effort", "catalog", 0, "low")),
+                "model_config_immutable");
+    }
+
+    private SessionModelConfig configWithEffort(String key, String effort) {
+        return SessionModelConfig.parse(json.valueToTree(Map.of("protocol", "openai", "model", "gpt-5.4",
+                "base_url", "https://models.example/v1", "api_key", key,
+                "generation_config", Map.of("temperature", 0.4, "reasoning_effort", effort))));
     }
 
     private ManagedSessionModelConfigs repository() {

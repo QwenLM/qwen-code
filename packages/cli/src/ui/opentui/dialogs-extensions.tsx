@@ -38,6 +38,7 @@ import {
   stripUnsafeCharacters,
   truncateToWidth,
 } from '../utils/textUtils.js';
+import type { ExtensionModRow } from '../../services/extension-mod-rows.js';
 import type { ExtensionUpdateCheckState } from './dialog-data.js';
 import { OpenTuiExtensionDiscoverTab } from './ExtensionDiscoverTab.js';
 import { OpenTuiExtensionSourcesTab } from './ExtensionSourcesTab.js';
@@ -125,6 +126,7 @@ export interface ExtensionRow {
   source?: string;
   origin?: string;
   components?: string;
+  modRows?: readonly ExtensionModRow[];
 }
 
 /** Detail-view actions (parity of PluginDetailAction). */
@@ -552,6 +554,15 @@ export function OpenTuiExtensionsDialog(props: OpenTuiExtensionsDialogProps) {
               </box>
               <text fg={C.text}>{currentRow.components ?? t('None')}</text>
             </box>
+            {enabled &&
+              currentRow.modRows?.map(({ label, text, isProblem }) => (
+                <box key={label} flexDirection="row">
+                  <box width={10} flexShrink={0}>
+                    <text fg={C.text}>{label}</text>
+                  </box>
+                  <text fg={isProblem ? C.yellow : C.text}>{text}</text>
+                </box>
+              ))}
           </box>
           <box marginTop={1} flexDirection="column">
             <text fg={C.dim}>{t('Actions')}</text>
@@ -726,7 +737,7 @@ export function OpenTuiExtensionsDialog(props: OpenTuiExtensionsDialogProps) {
             return (
               <box key={tab} marginRight={2}>
                 <text
-                  fg={isActive ? '#000000' : C.dim}
+                  fg={isActive ? C.hover : C.dim}
                   bg={isActive ? C.accent : undefined}
                   attributes={isActive ? 1 : undefined}
                 >
@@ -735,7 +746,7 @@ export function OpenTuiExtensionsDialog(props: OpenTuiExtensionsDialogProps) {
               </box>
             );
           })}
-          <text fg={tabLocked || view !== 'list' ? '#555555' : C.dim}>
+          <text fg={tabLocked || view !== 'list' ? C.borderDefault : C.dim}>
             {
               // The chrome charges the tab bar one row, so the hint gets the
               // columns the tabs leave rather than wrapping onto a second.

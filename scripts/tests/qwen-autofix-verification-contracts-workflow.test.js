@@ -835,12 +835,13 @@ describe('qwen-autofix workflow', () => {
       const launchIdx = argStart;
       expect(execIdx).toBeGreaterThan(launchIdx);
     }
-    // Five clean children: the two deferred-findings upserts, the two
+    // Six clean children: the two deferred-findings upserts, the two
     // verification-gate launches (the gate runs after the agent step's
-    // branch code, so its bash must inherit nothing at all), and the
-    // finalize step's PAT-touching body (R9-1: BASH_FUNC imports close
-    // only inside an env -i child).
-    expect(workflowWithScripts.split('/usr/bin/env -i \\').length - 1).toBe(5);
+    // branch code, so its bash must inherit nothing at all), the post-gate
+    // repair step (which carries UPSTREAM_OPENAI_API_KEY), and the finalize
+    // step's PAT-touching body (R9-1: BASH_FUNC imports close only inside an
+    // env -i child).
+    expect(workflowWithScripts.split('/usr/bin/env -i \\').length - 1).toBe(6);
     // R5-6: the failure-path child is near-verbatim of run_deferred_upsert's
     // child — tie their shared security scaffold together so drift in one is
     // caught. Compare the allow-list + prelude (everything up to where the
@@ -2838,6 +2839,9 @@ describe('qwen-autofix workflow', () => {
     const coreRebuild = reviewVerificationRunner.indexOf(
       "run_check 'core rebuild failed on the agent-committed fix'",
     );
+    const settingsBuild = reviewVerificationRunner.indexOf(
+      "run_check 'settings build failed on the agent-committed fix'",
+    );
     const noOpCheck = reviewVerificationRunner.indexOf(
       'if git diff --quiet "origin/${BRANCH}...${BRANCH}"; then',
     );
@@ -2868,6 +2872,17 @@ describe('qwen-autofix workflow', () => {
     );
     expect(reviewVerificationRunner).toContain(
       "grep -Eq '^packages/core/(src/|index\\.ts$)'",
+    );
+    // The restored bundle carries no settings package dist, which the
+    // generator also imports, so it is built from branch sources, after core
+    // and before the schema check — unless the branch predates the package.
+    expect(settingsBuild).toBeGreaterThan(coreRebuild);
+    expect(schemaCheck).toBeGreaterThan(settingsBuild);
+    expect(reviewVerificationRunner).toContain(
+      'npm run build --workspace packages/settings',
+    );
+    expect(reviewVerificationRunner).toContain(
+      'if [[ -f packages/settings/package.json ]]; then',
     );
     expect(assertions).toHaveLength(2);
     expect(assertions[0]).toBeGreaterThan(contractCheck);
@@ -5948,6 +5963,7 @@ describe('qwen-autofix workflow', () => {
     // is captured for the retry.
     for (const check of [
       "run_check 'core rebuild failed on the agent-committed fix'",
+      "run_check 'settings build failed on the agent-committed fix'",
       "run_check_no_ab 'settings schema is stale on the agent-committed fix'",
       "run_check_no_ab 'cross-package contract verification failed'",
       "run_check 'build failed on the agent-committed fix' npm run build",

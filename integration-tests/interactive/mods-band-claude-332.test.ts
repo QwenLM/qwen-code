@@ -72,6 +72,7 @@ describe(`A Claude Code 2.1.332 Mod in the ${renderer} terminal`, () => {
       QWEN_CODE_DISABLE_CRON: '1',
       QWEN_CODE_DISABLE_UPDATE_CHECK: '1',
       QWEN_SANDBOX: 'false',
+      QWEN_USAGE_STATISTICS_ENABLED: 'false',
     };
     for (const directory of [
       workspace,
@@ -86,6 +87,7 @@ describe(`A Claude Code 2.1.332 Mod in the ${renderer} terminal`, () => {
       general: { enableAutoUpdate: false, showSessionRecap: false },
       ui: { enableFollowupSuggestions: false },
       memory: E2E_MEMORY_SETTINGS_DEFAULTS,
+      privacy: { usageStatisticsEnabled: false },
       security: {
         folderTrust: { enabled: false },
         auth: { selectedType: 'openai' },

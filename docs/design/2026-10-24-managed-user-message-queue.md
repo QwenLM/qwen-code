@@ -14,6 +14,8 @@ Accept text and existing file references, at most 32 outstanding messages per Se
 
 The Java control plane persists queue admission and dispatch. The original fenced Harness writes consumed user history through the Managed journal. Admission is not consumption. Reconcile uncertain delivery against original durable evidence, never replay on another Runtime. Queue consumption and user history evidence must be atomic. Recovered requests use their original snapshots before newer guidance. Context and file references retain their admission binding. Closing terminates queued work.
 
+Each Java replica starts at most 32 ready Sessions a second. When more are ready, half of that page takes tenants in turn: every tenant's longest untried Session first, then every tenant's second. One tenant's backlog therefore cannot keep another tenant waiting. The other half takes the Sessions tried longest ago, whatever their tenant. Without it, Sessions whose dispatch keeps failing would come first as their tenants' only Session and could fill every page. Ties go to the queue created first. Every tenant counts the same (#21906).
+
 ## Interfaces
 
 Public routes use `/v1/agents/sessions/{sessionId}/user-messages`; the WebShell adapter uses `/user-messages/query` and `/user-messages/command` under its existing prefix. The command action is submit, edit, withdraw or resume. Writes persist an actor-scoped idempotency receipt and return its outcome snapshot; clients query the current snapshot after mutations. Queue admission/edit/withdraw and pause state refresh through a non-overlapping one-second poll. Consumed inputs also appear in the existing durable Session event stream and transcript.

@@ -15,6 +15,7 @@ import {
   TranscriptRenderModeProvider,
   type TranscriptRenderMode,
 } from '../../transcriptRenderMode';
+import coreStyles from '../../tasks-core/tasks-core.module.css';
 
 type DaemonSessionTasksStatus = DaemonSessionWorkflowTasksStatus;
 
@@ -31,9 +32,11 @@ const {
   cancelTaskMock: vi.fn(),
   controlWorkflowTaskMock: vi.fn(),
 }));
+const retryVideoDownload = vi.fn();
 let retryHistorical: boolean | undefined = true;
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useActions: () => ({
+    retryVideoDownload,
     getTasks: getTasksMock,
     getWorkflowTasks: getWorkflowTasksMock,
     cancelTask: cancelTaskMock,
@@ -60,6 +63,7 @@ afterEach(() => {
     container.remove();
   }
   mounted.length = 0;
+  retryVideoDownload.mockReset();
   getTasksMock.mockReset();
   getWorkflowTasksMock.mockReset();
   cancelTaskMock.mockReset();
@@ -158,6 +162,7 @@ function renderPanel(
     syncSnapshot?: boolean;
     includeWorkflows?: boolean;
     taskView?: 'all' | 'workflow-active' | 'workflow-history';
+    videoTasks?: DaemonSessionWorkflowTasksStatus['videoTasks'];
     sessionId?: string;
     onTasksChange?: (snapshot: DaemonSessionWorkflowTasksStatus) => void;
     onWorkflowRunStarted?: () => void;
@@ -171,6 +176,7 @@ function renderPanel(
 ): HTMLElement {
   const snapshot: DaemonSessionWorkflowTasksStatus = {
     v: 1,
+    videoTasks: options.videoTasks,
     sessionId: options.sessionId ?? 'session-1',
     now: 10_000,
     tasks,
@@ -206,6 +212,57 @@ function renderPanel(
   });
   return container;
 }
+
+it('retries only the owned video download with no regular tasks', async () => {
+  retryVideoDownload.mockResolvedValue({ retried: true });
+  const task = {
+    sessionId: 'session-1',
+    taskId: 'vid_1',
+    toolCallId: 't1',
+    operation: 'text',
+    phase: 'download_failed' as const,
+    createdAt: 1,
+    outputs: [],
+    active: false,
+    canRetry: true,
+  };
+  const panel = renderPanel([], {
+    videoTasks: [
+      {
+        ...task,
+        phase: 'partial',
+        outputs: [
+          {
+            role: 'video',
+            state: 'registered',
+            workspacePath: 'generated-videos/exact.mp4',
+          },
+          { role: 'lastFrame', state: 'download_failed' },
+        ],
+      },
+      { ...task, sessionId: 'other', taskId: 'foreign' },
+    ],
+  });
+  const buttons = Array.from(panel.querySelectorAll('button')).filter(
+    (button) => button.textContent === 'Retry download',
+  );
+  expect(panel.textContent).toContain('Partial');
+  expect(panel.textContent).toContain('generated-videos/exact.mp4');
+  expect(buttons).toHaveLength(1);
+  await act(async () => buttons[0]!.click());
+  expect(retryVideoDownload).toHaveBeenCalledWith('session-1', 'vid_1');
+  const translated = renderPanel([], {
+    language: 'zh-CN',
+    renderMode: 'document',
+    videoTasks: [
+      { ...task, outputs: [{ role: 'lastFrame', state: 'unavailable' }] },
+    ],
+  });
+  expect(translated.textContent).toContain('下载失败');
+  expect(translated.textContent).toContain('尾帧 · 不可用');
+  expect(translated.textContent).not.toContain('重试下载');
+  expect(cancelTaskMock).not.toHaveBeenCalled();
+});
 
 it('keeps polling workflow tasks when an enabled panel opens empty', async () => {
   vi.useFakeTimers();
@@ -355,6 +412,29 @@ describe('TasksStatusMessage monitor details', () => {
     expect(onOpenMonitor).toHaveBeenCalledOnce();
     expect(onOpenMonitor).toHaveBeenCalledWith(task);
     expect(container.textContent).not.toContain('tail -f server.log');
+  });
+
+  it('labels an MCP event subscription by its source', () => {
+    const container = renderPanel(
+      [
+        monitorTask({
+          description: 'new issues',
+          source: { type: 'mcp_events', server: 'tracker', event: 'created' },
+        }),
+      ],
+      { embedded: false },
+    );
+    const row = Array.from(
+      container.querySelectorAll<HTMLElement>('[role="button"]'),
+    ).find((candidate) =>
+      candidate.textContent?.includes('[mcp events] new issues'),
+    );
+    expect(row).toBeDefined();
+
+    act(() => row!.click());
+
+    expect(container.textContent).toContain('MCP events › new issues');
+    expect(container.textContent).not.toContain('Monitor ›');
   });
 
   it('keeps the existing inline detail when no panel callback is provided', () => {
@@ -1655,4 +1735,51 @@ it('uses the shell task description in both the list row and detail dialog title
   expect(container.textContent).toContain(
     'Shell › Capture review-pr completion (stage 20)',
   );
+});
+
+describe('tasks-core detail field migration', () => {
+  it('keeps tone-composed detail labels on the shared class alone (foreground), toning only the value', () => {
+    const container = renderPanel(
+      [
+        agentTask('agent-blocked', {
+          status: 'paused',
+          resumeBlockedReason: 'Waiting for approval',
+        }),
+        monitorTask({ status: 'cancelled', error: 'Stopped by operator' }),
+      ],
+      { renderMode: 'document' },
+    );
+
+    const blockedValue = Array.from(
+      container.querySelectorAll<HTMLElement>('[class*="error"]'),
+    ).find((node) => node.textContent === 'Waiting for approval');
+    expect(blockedValue).toBeDefined();
+    const blockedLabel = blockedValue!.previousElementSibling as HTMLElement;
+    // Single shared class: the label colour can never be swung by the local
+    // .error/.warning rules nor by cross-module CSS import order.
+    expect(blockedLabel.className).toBe(coreStyles.detailFieldLabel);
+    expect(blockedValue!.className).not.toBe(coreStyles.detailFieldLabel);
+
+    const stoppedValue = Array.from(
+      container.querySelectorAll<HTMLElement>('[class*="warning"]'),
+    ).find((node) => node.textContent === 'Stopped by operator');
+    expect(stoppedValue).toBeDefined();
+    const stoppedLabel = stoppedValue!.previousElementSibling as HTMLElement;
+    expect(stoppedLabel.className).toBe(coreStyles.detailFieldLabel);
+  });
+
+  it('renders the agent prompt value with the shared detailContent class', () => {
+    const container = renderPanel(
+      [agentTask('agent-prompt', { prompt: 'Review the patch carefully' })],
+      { renderMode: 'document' },
+    );
+    const promptValue = Array.from(
+      container.querySelectorAll<HTMLElement>('[class*="detailContent"]'),
+    ).find((node) => node.textContent?.includes('Review the patch carefully'));
+    expect(promptValue).toBeDefined();
+    expect(promptValue!.classList.contains(coreStyles.detailContent)).toBe(
+      true,
+    );
+    expect(container.querySelector('[class*="promptContent"]')).toBeNull();
+  });
 });

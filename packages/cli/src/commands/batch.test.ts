@@ -38,8 +38,10 @@ const mockRunPlan = vi.hoisted(() => vi.fn());
 const mockCollectTask = vi.hoisted(() => vi.fn());
 const mockCancelTask = vi.hoisted(() => vi.fn());
 
-vi.mock('../config/settings.js', () => ({ loadSettings: mockLoadSettings }));
-vi.mock('../utils/modelConfigUtils.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
+  loadSettings: mockLoadSettings,
+}));
+vi.mock('@qwen-code/serve/support/utils/modelConfigUtils.js', () => ({
   getAuthTypeFromEnv: mockGetAuthTypeFromEnv,
   resolveCliGenerationConfig: mockResolve,
   collectProviderModelsForProtocol: mockCollectProviderModels,
@@ -53,8 +55,10 @@ vi.mock('./batch-workflow.js', async (importOriginal) => {
     cancelTask: mockCancelTask,
   };
 });
-vi.mock('./channel/proxy.js', () => ({ resolveProxy: mockResolveProxy }));
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/proxy.js', () => ({
+  resolveProxy: mockResolveProxy,
+}));
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   ignoreBrokenPipe: mockIgnoreBrokenPipe,
   writeStderrLine: mockWriteStderrLine,
   writeStdoutLine: vi.fn(),

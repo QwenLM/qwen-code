@@ -18,7 +18,7 @@
  * 5. Defaults - Built-in default values
  */
 
-import { AuthType } from '../core/contentGenerator.js';
+import { AuthType } from '../utils/auth-type.js';
 import type { ContentGeneratorConfig } from '../core/contentGenerator.js';
 import { FatalConfigError } from '../utils/errors.js';
 import { getDialedProtocolDefaultBaseUrl } from '../providers/provider-config.js';
@@ -355,6 +355,7 @@ export function resolveModelConfig(
     authType,
     modelProvider?.id ?? modelResult.value,
     sources,
+    baseUrlResult?.value,
   );
 
   // ---- Env override: QWEN_CODE_API_TIMEOUT_MS ----
@@ -563,6 +564,7 @@ function resolveGenerationConfig(
   authType: AuthType | undefined,
   modelId: string | undefined,
   sources: ConfigSources,
+  baseUrl?: string,
 ): Partial<ContentGeneratorConfig> {
   const result: Partial<ContentGeneratorConfig> = {};
 
@@ -589,7 +591,7 @@ function resolveGenerationConfig(
   // consumers apply the generic default without a misleading
   // 'auto-detected' source label.
   if (result.contextWindowSize === undefined && modelId) {
-    const knownLimit = knownTokenLimit(modelId, 'input');
+    const knownLimit = knownTokenLimit(modelId, 'input', { baseUrl });
     if (knownLimit !== undefined) {
       result.contextWindowSize = knownLimit;
       sources['contextWindowSize'] = computedSource('auto-detected from model');

@@ -4,16 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { TurnSkillSnapshotLease } from '@qwen-code/qwen-code-core';
-
+interface ResourceLease {
+  dispose(): Promise<void>;
+}
 interface Reservation {
   sessionId: string;
-  lease?: TurnSkillSnapshotLease;
+  lease?: ResourceLease;
   drained?: () => boolean;
   state: 'preparing' | 'queued' | 'running' | 'settled';
 }
 
-/** The child owns the files. A lost bridge response cannot dispose a running turn. */
+/** The child owns the lease. A lost bridge response cannot dispose a running turn. */
 export class TurnSkillLeases {
   private readonly entries = new Map<string, Reservation>();
   private readonly sweeps = new Map<string, ReturnType<typeof setTimeout>>();
@@ -33,10 +34,10 @@ export class TurnSkillLeases {
   async prepare(
     sessionId: string,
     key: string,
-    capture: () => Promise<TurnSkillSnapshotLease>,
-  ): Promise<string> {
+    capture: () => Promise<ResourceLease>,
+  ): Promise<void> {
     if (this.entries.has(key) || this.entries.size >= 128) {
-      throw new Error('Skill snapshot reservation unavailable');
+      throw new Error('Extension lease reservation unavailable');
     }
     const entry: Reservation = { sessionId, state: 'preparing' };
     this.entries.set(key, entry);
@@ -44,25 +45,26 @@ export class TurnSkillLeases {
       const lease = await capture();
       if (this.entries.get(key) !== entry) {
         await lease.dispose();
-        throw new Error('Skill snapshot reservation closed during preparation');
+        throw new Error(
+          'Extension lease reservation closed during preparation',
+        );
       }
       entry.lease = lease;
       entry.state = 'queued';
-      return lease.snapshot.digest;
     } catch (error) {
       if (this.entries.get(key) === entry) this.entries.delete(key);
       throw error;
     }
   }
 
-  claim(sessionId: string, key: string): TurnSkillSnapshotLease {
+  claim(sessionId: string, key: string): ResourceLease {
     const entry = this.entries.get(key);
     if (
       entry?.sessionId !== sessionId ||
       entry.state !== 'queued' ||
       !entry.lease
     ) {
-      throw new Error('Prepared skill snapshot unavailable for this prompt');
+      throw new Error('Prepared extension lease unavailable for this prompt');
     }
     entry.state = 'running';
     return entry.lease;

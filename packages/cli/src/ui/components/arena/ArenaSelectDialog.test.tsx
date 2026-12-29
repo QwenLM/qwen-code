@@ -7,13 +7,13 @@
 
 import { waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import {
-  AgentStatus,
-  ArenaSessionStatus,
-  type ArenaManager,
-  type ArenaAgentResult,
-  type Config,
+import type {
+  ArenaManager,
+  ArenaAgentResult,
+  Config,
 } from '@qwen-code/qwen-code-core';
+import { ArenaSessionStatus } from '@qwen-code/qwen-code-core/agents/arena/types.js';
+import { AgentStatus } from '@qwen-code/qwen-code-core/agents/runtime/agent-types.js';
 import { renderWithProviders } from '../../../test-utils/render.js';
 import { ArenaSelectDialog } from './ArenaSelectDialog.js';
 

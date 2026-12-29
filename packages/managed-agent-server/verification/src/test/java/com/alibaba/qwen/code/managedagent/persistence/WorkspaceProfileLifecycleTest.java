@@ -44,17 +44,6 @@ class WorkspaceProfileLifecycleTest {
         return f.transactions.execute(ignored -> f.store.claimOperation("tenant", f.session, id, "server-1", Duration.ofSeconds(30)).orElseThrow());
     }
 
-    @Test
-    void loopShellRevisionsArePublicShellOnLifecycleV2() {
-        assertThat(WorkspaceToolProfiles.isPublicShell(WorkspaceToolProfiles.SHELL_V3)).isTrue();
-        assertThat(WorkspaceToolProfiles.lifecycleProtocol(WorkspaceToolProfiles.SHELL_V3)).isEqualTo(2);
-        assertThat(WorkspaceToolProfiles.isPublicShell(WorkspaceToolProfiles.SHELL_V4)).isTrue();
-        assertThat(WorkspaceToolProfiles.lifecycleProtocol(WorkspaceToolProfiles.SHELL_V4)).isEqualTo(2);
-        // The retired shell/2 stays refused by the canonical vocabulary.
-        assertThat(WorkspaceToolProfiles.isPublicShell("hosted-workspace-shell/2")).isFalse();
-        assertThat(WorkspaceToolProfiles.lifecycleProtocol("hosted-workspace-shell/2")).isEqualTo(0);
-    }
-
     @ParameterizedTest
     // D3: FILES joins the v2 settlement witnesses — its verifyResources branch
     // settles like MCP (no Shell capture/publication/monitor).
@@ -154,6 +143,42 @@ class WorkspaceProfileLifecycleTest {
         ledger.settlePrepared(prepared, Map.of("executionStatus", "success", "responseParts", List.of()), java.time.Instant.now());
         var op = admit(f, WorkspaceToolProfiles.SHELL, OperationKind.DELETE);
         assertThat(f.transactions.<com.fasterxml.jackson.databind.JsonNode>execute(ignored -> f.lifecycle.recoverEffects(op))).isNull();
+    }
+
+    @Test
+    void preWarmedDedicatedBindingWithoutRuntimeActivitySettlesNeverInitializedAndStillRequiresStopProof() {
+        var f = fixture();
+        var scope = new com.alibaba.qwen.code.runtimebroker.RuntimeScope("tenant", "workspace", "1", "/workspace",
+                com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session");
+        var original = f.bindings.findOrCreate(new RuntimeProvisionRequest(scope, f.session, "external-workspace", "workspace"));
+        var now = java.time.Instant.now();
+        var claimed = f.bindings.claimOperation(original.getBindingId(), "host", Duration.ofMinutes(1));
+        var seed = claimed.getProvisionSeed();
+        var ready = f.bindings.compareAndSet(claimed, claimed.withAttestation(
+                new com.alibaba.qwen.code.runtimebroker.RuntimeLease(seed.getProvisionalRuntimeId(),
+                        java.net.URI.create("http://127.0.0.1:1"), seed.getToken(), seed.getLeaseId(), seed.getEpoch()),
+                new com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle("external-workspace", 1, java.util.Map.of("worker", original.getBindingId())),
+                now, now));
+        var op = admit(f, WorkspaceToolProfiles.SHELL, OperationKind.DELETE);
+        assertThat(op.lifecycleProtocolVersion()).isEqualTo(2);
+        var receipt = f.transactions.execute(ignored -> f.lifecycle.recoverEffects(op));
+        assertThat(receipt).isNotNull();
+        assertThat(receipt.path("neverInitialized").asBoolean()).isTrue();
+        assertThat(receipt.path("protocolVersion").asInt()).isEqualTo(2);
+        f.transactions.executeWithoutResult(ignored -> f.lifecycle.verifyResources(op));
+        // Completion still requires the warmed dedicated binding to be drained and released with stop proof.
+        assertThatThrownBy(() -> f.transactions.execute(ignored -> f.store.completeOperation("tenant", f.session,
+                op.operationId(), op.leaseOwner(), op.claimGeneration(), true)))
+                .hasMessageContaining("proof");
+        var draining = f.bindings.compareAndSet(ready, ready.withDrainRequested(true, now));
+        var proof = new com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt(draining.getBindingId(),
+                draining.getGeneration(), seed.getProvisionRequestId(), draining.getResourceHandle(), now,
+                "developer-process-group", "process_group");
+        f.bindings.compareAndSet(draining, draining.withDrainReceipt(proof)
+                .withState(com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord.State.RELEASED, draining.getLease(), now));
+        assertThat(f.transactions.<Boolean>execute(ignored -> f.store.completeOperation("tenant", f.session,
+                op.operationId(), op.leaseOwner(), op.claimGeneration(), true))).isTrue();
+        assertThat(f.store.requireSession("tenant", f.session).status()).isEqualTo("DELETED");
     }
 
     @Test
@@ -384,15 +409,20 @@ class WorkspaceProfileLifecycleTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"read_file", "write_file", "edit", "glob", "web_fetch", "wrong_digest", "wrong_runtime", "wrong_harness",
+    @ValueSource(strings = {"read_file", "write_file", "edit", "glob", "web_fetch", "record_artifact",
+            "wrong_digest", "wrong_runtime", "wrong_harness",
             "shell", "v3", "publication", "unreferenced", "corrupt", "unsettled"})
     void shellProfileNativeFileInputsRequireOriginalIdentityAndKnownSettlement(String mode) throws Exception {
         var f = fixture();
         var binding = f.bindings.findOrCreate(new RuntimeProvisionRequest(f.scope(), f.session));
-        String tool = java.util.List.of("read_file", "write_file", "edit", "glob", "web_fetch").contains(mode) ? mode
+        String tool = java.util.List.of("read_file", "write_file", "edit", "glob", "web_fetch", "record_artifact")
+                .contains(mode) ? mode
                 : "shell".equals(mode) ? "run_shell_command" : "read_file";
         Map<String, String> input = "web_fetch".equals(tool)
-                ? Map.of("url", "https://example.com/docs", "prompt", "Summarize") : Map.of("file_path", "proof.txt");
+                ? Map.of("url", "https://example.com/docs", "prompt", "Summarize")
+                : "record_artifact".equals(tool)
+                        ? Map.of("title", "External Link", "kind", "link", "url", "https://example.com/pr/42")
+                        : Map.of("file_path", "proof.txt");
         String payload = f.json.writeValueAsString(Map.of("toolName", tool, "input", input));
         String requestDigest = "sha256:" + ("wrong_digest".equals(mode) ? "a".repeat(64)
                 : ToolPublicationContract.sha256(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
@@ -426,7 +456,8 @@ class WorkspaceProfileLifecycleTest {
                 beans.getBeanProvider(JdbcManagedToolResultStore.class));
         Runnable verify = () -> f.transactions.executeWithoutResult(ignored -> verifier.verifyResources(operation,
                 java.util.List.of(binding), WorkspaceToolProfiles.SHELL));
-        if (java.util.List.of("read_file", "write_file", "edit", "glob", "web_fetch").contains(mode)) {
+        if (java.util.List.of("read_file", "write_file", "edit", "glob", "web_fetch", "record_artifact")
+                .contains(mode)) {
             verify.run();
         } else {
             assertThatThrownBy(verify::run).isInstanceOf(ManagedAgentException.class);

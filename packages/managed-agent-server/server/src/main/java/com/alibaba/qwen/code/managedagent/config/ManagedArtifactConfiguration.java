@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ManagedArtifactPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy;
+import com.alibaba.qwen.code.managedagent.event.MaterializePassTrigger;
 import com.alibaba.qwen.code.managedagent.event.MessageMaterializer;
 import com.alibaba.qwen.code.managedagent.extensions.DefaultManagedExtensionPermissionPolicy;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
@@ -15,8 +16,6 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
-import java.util.concurrent.ScheduledFuture;
-
 @Configuration
 public class ManagedArtifactConfiguration {
     private static ThreadPoolTaskScheduler singleThreadScheduler(
@@ -26,7 +25,7 @@ public class ManagedArtifactConfiguration {
 
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler managedAgentScheduler(ThreadPoolTaskSchedulerBuilder builder) {
-        return builder.threadNamePrefix("managed-agent-").build();
+        return builder.poolSize(4).threadNamePrefix("managed-agent-").build();
     }
 
     @Bean(defaultCandidate = false)
@@ -87,21 +86,44 @@ public class ManagedArtifactConfiguration {
     }
 
     /**
-     * The child result relay's own tick: the shared default taskScheduler
-     * also runs every sibling recovery, and this page's sequential
-     * harness calls would stall all of theirs behind one slow Session.
-     * Unconditional — the @Scheduled wiring binds by name at context
-     * refresh whether or not the broker lane is on.
+     * The child result relay's own tick, apart from the shared default
+     * taskScheduler that also runs every sibling recovery. Unconditional —
+     * the @Scheduled wiring binds by name at context refresh whether or not
+     * the broker lane is on.
      */
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler childRelayScheduler(ThreadPoolTaskSchedulerBuilder builder) {
         return singleThreadScheduler(builder, "child-relay-");
     }
 
+    /** The child result relay's work, one task per parent Session. */
+    @Bean(defaultCandidate = false)
+    public ThreadPoolTaskExecutor childRelayExecutor() {
+        return relayExecutor("child-relay-work-");
+    }
+
+    /** The session message relay's work, one task per Session tree. */
+    @Bean(defaultCandidate = false)
+    public ThreadPoolTaskExecutor messageRelayExecutor() {
+        return relayExecutor("message-relay-work-");
+    }
+
+    // One pool per relay, so neither stalls the other. Each task may load a
+    // Session, and one Harness process opens eight at once: four threads each
+    // keep this instance's two relays within that. Platform threads, because
+    // a virtual one would wait inside each call for a Harness to claim the
+    // Session instead of retrying on a later scan.
+    private static ThreadPoolTaskExecutor relayExecutor(String threadNamePrefix) {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(4);
+        executor.setMaxPoolSize(4);
+        executor.setThreadNamePrefix(threadNamePrefix);
+        return executor;
+    }
+
     /**
-     * The session message relay's own tick (H4d-b): like the child result
-     * relay, its page runs sequential harness calls on two Sessions per
-     * message, which must stall neither that relay nor the recoveries.
+     * The session message relay's own tick (H4d-b), apart from the child
+     * result relay's and from the recoveries.
      */
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler messageRelayScheduler(ThreadPoolTaskSchedulerBuilder builder) {
@@ -142,28 +164,34 @@ public class ManagedArtifactConfiguration {
     }
 
     /**
-     * The 100 ms materialize pass runs sequential JDBC transactions; sharing
-     * the one-thread default scheduler would delay turn recovery by a whole
-     * pass whenever a materialization stalls.
+     * The materialize pass runs sequential JDBC transactions; sharing the
+     * one-thread default scheduler would delay turn recovery by a whole pass
+     * whenever a materialization stalls.
      */
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler messageMaterializerScheduler(ThreadPoolTaskSchedulerBuilder builder) {
         return singleThreadScheduler(builder, "message-materialize-");
     }
 
-    // The cadence is the typed Events.materializeInterval field, bound from
+    // The spacing is the typed Events.materializeInterval field, bound from
     // qwen.managed-agent.events.materialize-interval (application.yml ships
     // '100ms') with a 100 ms field default for property-less boots — one
     // driving source, no annotation placeholder to drift from.
-    @Bean(destroyMethod = "cancel")
-    public ScheduledFuture<?> messageMaterializerTask(
+    @Bean
+    public MaterializePassTrigger messageMaterializerTrigger(
             @Qualifier("messageMaterializerScheduler")
                     ThreadPoolTaskScheduler messageMaterializerScheduler,
-            MessageMaterializer materializer,
             ManagedAgentProperties properties) {
-        return messageMaterializerScheduler.scheduleWithFixedDelay(
-                materializer::materialize,
-                properties.getEvents().getMaterializeInterval());
+        return new MaterializePassTrigger(messageMaterializerScheduler,
+                properties.getEvents().getMaterializeInterval(),
+                properties.getEvents().getDeltaMaterializeDelay());
+    }
+
+    @Bean(destroyMethod = "close")
+    public AutoCloseable messageMaterializerTask(
+            MaterializePassTrigger messageMaterializerTrigger,
+            MessageMaterializer materializer) {
+        return messageMaterializerTrigger.start(materializer::materialize);
     }
 
     /**

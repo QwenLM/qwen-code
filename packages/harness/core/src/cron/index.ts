@@ -89,14 +89,4 @@ export {
   buildOwnerFingerprint,
 } from './cronManager.js';
 
-export {
-  type CronTaskLike,
-  buildCronTaskMetadata,
-  buildWakeupMetadata,
-  classifyCronInterval,
-  cronIntervalSeconds,
-  cronLifetimeHours,
-  cronTtlDays,
-  detectPromptSentinel,
-  reportUserRemovedCronTask,
-} from './cron-telemetry.js';
+export { type CronTaskLike, buildCronTaskMetadata, buildWakeupMetadata, classifyCronInterval, cronIntervalSeconds, cronLifetimeHours, cronTtlDays, detectPromptSentinel } from './cron-telemetry.js';

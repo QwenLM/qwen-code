@@ -7,7 +7,7 @@
 import { act } from '@testing-library/react';
 import { render } from 'ink-testing-library';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { FileHistoryService } from '@qwen-code/qwen-code-core';
+import { FileHistoryService } from '@qwen-code/qwen-code-core/services/fileHistoryService.js';
 import type { HistoryItem } from '../types.js';
 import type { KeypressHandler, Key } from '../contexts/KeypressContext.js';
 import { useKeypress } from '../hooks/useKeypress.js';
@@ -145,6 +145,32 @@ describe('RewindSelector', () => {
 
     pressKey({ name: 'escape' });
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('warns about conflicting files without defaulting to conversation deletion', async () => {
+    vi.spyOn(fileHistoryService, 'getDiffStats').mockResolvedValue({
+      filesChanged: [],
+      conflicts: ['index.ts'],
+      insertions: 0,
+      deletions: 0,
+    });
+    const onRewind = vi.fn();
+    const { lastFrame } = render(
+      <RewindSelector
+        history={[userTurn(1, 'first prompt', 'prompt-1')]}
+        onRewind={onRewind}
+        onCancel={vi.fn()}
+        fileCheckpointingEnabled={true}
+        fileHistoryService={fileHistoryService}
+      />,
+    );
+    pressKey({ name: 'return' });
+    await flush();
+    expect(lastFrame()).toContain('Cannot safely restore index.ts');
+    expect(lastFrame()).toContain('Restore conversation only');
+    expect(lastFrame()).not.toContain('Restore code');
+    pressKey({ name: 'return' });
+    expect(onRewind).not.toHaveBeenCalled();
   });
 
   it('renders restore options with diff stats for the selected turn', async () => {

@@ -26,6 +26,7 @@ export interface ManagedWorkspaceArtifactReader {
 
 export interface ManagedToolResultReader {
   readonly canDownload: boolean;
+  readonly maxDownloadBytes?: number;
   getResult(
     sessionId: string,
     itemId: string,

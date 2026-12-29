@@ -6,13 +6,20 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import { X509Certificate } from 'node:crypto';
 import { rootCertificates } from 'node:tls';
 import {
   resolveCertificateTrust,
   selectSystemRoots,
 } from './certificate-store.js';
 
-const systemRoot = rootCertificates[0];
+// The bundled store can lead with a root whose validity window has closed,
+// which selectSystemRoots correctly omits, so anchor on live roots.
+const liveRoots = rootCertificates.filter(
+  (pem) => Date.parse(new X509Certificate(pem).validTo) > Date.now(),
+);
+const systemRoot = liveRoots[0];
+const secondRoot = liveRoots[1];
 
 describe('resolveCertificateTrust', () => {
   it('merges a verified system root with default and extra certificates', () => {
@@ -134,16 +141,117 @@ describe('resolveCertificateTrust', () => {
     expect(configuration.reason).toBe('certificate-store-read-failed');
   });
 
-  it('leaves Bun certificate selection to its compiled runtime flags', () => {
-    const getCACertificates = vi.fn();
+  it('merges verified system roots with default and extra certificates under Bun', () => {
+    const setDefaultCACertificates = vi.fn();
     const configuration = resolveCertificateTrust(
-      { getCACertificates },
+      {
+        getCACertificates: (source) => {
+          if (source === 'default') return ['bundled-ca'];
+          if (source === 'system') return [systemRoot];
+          if (source === 'extra') return ['extra-ca'];
+          return [];
+        },
+        setDefaultCACertificates,
+      },
       true,
+      {},
+    );
+
+    expect(configuration.authorities).toEqual([
+      'bundled-ca',
+      systemRoot,
+      'extra-ca',
+    ]);
+    expect(configuration.defaultStoreUpdated).toBe(true);
+    expect(configuration.reason).toBe('explicit-system-trust');
+    expect(setDefaultCACertificates).toHaveBeenCalledWith([
+      'bundled-ca',
+      systemRoot,
+      'extra-ca',
+    ]);
+  });
+
+  it('deduplicates identical X.509 certificates formatted differently across sources', () => {
+    const crlfSystemRoot = `${systemRoot.replace(/\n/g, '\r\n')}\r\n`;
+    const configuration = resolveCertificateTrust(
+      {
+        getCACertificates: (source) => {
+          if (source === 'default') return [secondRoot, systemRoot];
+          if (source === 'system') return [crlfSystemRoot];
+          if (source === 'extra') return [crlfSystemRoot, 'extra-ca'];
+          return [];
+        },
+      },
+      true,
+      {},
+    );
+
+    expect(configuration.authorities).toEqual([
+      secondRoot,
+      systemRoot,
+      'extra-ca',
+    ]);
+    expect(configuration.mergedCertificateCount).toBe(3);
+  });
+
+  it('skips explicit override on Bun when default already includes all OS and extra roots', () => {
+    const setDefaultCACertificates = vi.fn();
+    const crlfSystemRoot = `${systemRoot.replace(/\n/g, '\r\n')}\r\n`;
+    const configuration = resolveCertificateTrust(
+      {
+        getCACertificates: (source) => {
+          if (source === 'default') return [secondRoot, systemRoot];
+          if (source === 'system') return [crlfSystemRoot];
+          if (source === 'extra') return [];
+          return [];
+        },
+        setDefaultCACertificates,
+      },
+      true,
+      {},
     );
 
     expect(configuration.authorities).toBeUndefined();
+    expect(configuration.defaultStoreUpdated).toBe(false);
+    expect(configuration.systemRootCertificateCount).toBe(1);
     expect(configuration.reason).toBe('bun-runtime-default');
-    expect(getCACertificates).not.toHaveBeenCalled();
+    expect(setDefaultCACertificates).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['SSL_CERT_FILE', { SSL_CERT_FILE: '/etc/ssl/corp-ca.pem' }],
+    ['SSL_CERT_DIR', { SSL_CERT_DIR: '/etc/ssl/corp-certs' }],
+  ])(
+    'preserves Bun runtime TLS defaults when %s is set',
+    (_name, env) => {
+      const getCACertificates = vi.fn();
+      const configuration = resolveCertificateTrust(
+        { getCACertificates },
+        true,
+        env,
+      );
+
+      expect(configuration.authorities).toBeUndefined();
+      expect(configuration.reason).toBe('bun-runtime-default');
+      expect(getCACertificates).not.toHaveBeenCalled();
+    },
+  );
+
+  it('ignores SSL_CERT_FILE on Node so system roots are still merged', () => {
+    const configuration = resolveCertificateTrust(
+      {
+        getCACertificates: (source) => {
+          if (source === 'default') return ['bundled-ca'];
+          if (source === 'system') return [systemRoot];
+          return [];
+        },
+      },
+      false,
+      { SSL_CERT_FILE: '/etc/ssl/corp-ca.pem' },
+    );
+
+    expect(configuration.authorities).toEqual(['bundled-ca', systemRoot]);
+    expect(configuration.reason).toBe('explicit-system-trust');
   });
 });
 

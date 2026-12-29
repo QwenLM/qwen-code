@@ -5,7 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { AuthType } from '../core/contentGenerator.js';
+import { AuthType } from '../utils/auth-type.js';
 import { normalizeOpenAiWireBaseUrl } from '../core/openaiContentGenerator/constants.js';
 import {
   resolveModelProtocol,
@@ -13,6 +13,7 @@ import {
 } from '../models/modelRegistry.js';
 import type { ProviderProtocolConfig } from '../models/types.js';
 import { ProviderInstallError } from './install.js';
+import { matchesCustomEnvKey } from './presets/custom-provider.js';
 import type {
   ModelSpec,
   ProviderConfig,
@@ -237,9 +238,11 @@ function buildModelConfigs(
         envKey,
         ...(advCfg?.purpose === 'image'
           ? { supportsImageGeneration: true, imageOnly: true }
-          : advCfg?.purpose === 'voice'
-            ? { voiceOnly: true }
-            : {}),
+          : advCfg?.purpose === 'video'
+            ? { videoOnly: true, videoProtocol: advCfg.videoProtocol }
+            : advCfg?.purpose === 'voice'
+              ? { voiceOnly: true }
+              : {}),
         ...(genConfig ? { generationConfig: genConfig } : {}),
       };
     });
@@ -383,7 +386,10 @@ export function buildInstallPlan(
     existingModels?.some(
       (entry) =>
         providerOwns?.(entry) &&
-        (entry.imageOnly || entry.voiceOnly || entry.realtimeOnly) &&
+        (entry.videoOnly ||
+          entry.imageOnly ||
+          entry.voiceOnly ||
+          entry.realtimeOnly) &&
         models.some((model) => model.id === entry.id) &&
         typeof entry.baseUrl === 'string' &&
         entry.baseUrl !== inputs.baseUrl &&
@@ -484,6 +490,9 @@ export function buildInstallPlan(
         ...(existing?.supportsImageGeneration
           ? { supportsImageGeneration: true }
           : {}),
+        ...(existing?.videoOnly
+          ? { videoOnly: true, videoProtocol: existing.videoProtocol }
+          : {}),
         ...(existing?.imageOnly ? { imageOnly: true } : {}),
         ...(existing?.voiceOnly ? { voiceOnly: true } : {}),
         // Hand-written Live Voice routes must survive a provider reconnect
@@ -495,7 +504,11 @@ export function buildInstallPlan(
   }
   if (models.length > 0) {
     const conversation = models.filter(
-      (model) => !model.imageOnly && !model.voiceOnly && !model.realtimeOnly,
+      (model) =>
+        !model.videoOnly &&
+        !model.imageOnly &&
+        !model.voiceOnly &&
+        !model.realtimeOnly,
     );
     const credentialModels = conversation.length ? conversation : models;
     const keys = new Set(credentialModels.map((model) => model.envKey));
@@ -523,6 +536,7 @@ export function buildInstallPlan(
     preserveSavedApis && selection?.id
       ? models.filter(
           (model) =>
+            !model.videoOnly &&
             !model.imageOnly &&
             !model.voiceOnly &&
             !model.realtimeOnly &&
@@ -537,7 +551,11 @@ export function buildInstallPlan(
     ) ??
     selectedModels[0] ??
     models.find(
-      (model) => !model.imageOnly && !model.voiceOnly && !model.realtimeOnly,
+      (model) =>
+        !model.videoOnly &&
+        !model.imageOnly &&
+        !model.voiceOnly &&
+        !model.realtimeOnly,
     );
   if (models.length === 0) {
     throw new Error(
@@ -561,7 +579,11 @@ export function buildInstallPlan(
       ? resolveModelProtocol(savedProtocol, firstModel)!
       : savedProtocol,
     env: { [envKey]: inputs.apiKey },
-    ...(modelSelection ? { modelSelection } : {}),
+    ...(inputs.advancedConfig?.purpose === 'auxiliary'
+      ? { preserveSelection: true }
+      : modelSelection
+        ? { modelSelection }
+        : {}),
     modelProviders: [
       {
         authType: savedProtocol,
@@ -842,8 +864,9 @@ export function providerMatchesCredentials(
         const derived = config.envKey(proto, baseUrl);
         if (
           derived === envKey ||
-          (config.id === 'custom-openai-compatible' &&
-            (envKey === `${derived}_IMAGE` || envKey === `${derived}_VOICE`))
+          (envKey &&
+            config.id === 'custom-openai-compatible' &&
+            matchesCustomEnvKey(proto, baseUrl, derived, envKey))
         ) {
           configEnvKey = envKey;
           break;

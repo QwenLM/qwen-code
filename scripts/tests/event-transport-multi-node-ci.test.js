@@ -246,7 +246,9 @@ describe('EventTransport multi-node gates CI', () => {
     const start = step('Start MySQL without native AIO').run;
     expect(start).toContain("--publish '127.0.0.1::3306'");
     expect(start).toContain('--mount type=tmpfs,destination=/var/lib/mysql');
-    expect(start).toMatch(/mysql:8\.4\.6 --innodb-use-native-aio=0\n/);
+    expect(start).toMatch(
+      /mysql:8\.4\.6 --innodb-use-native-aio=0 --transaction-isolation=READ-COMMITTED\n/,
+    );
     // qwen-code-* is the host reaper's name filter for anything leaked.
     expect(job.env.MYSQL_CONTAINER).toBe(
       'qwen-code-mq3-mysql-${{ github.run_id }}-${{ github.run_attempt }}',

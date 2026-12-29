@@ -97,12 +97,27 @@ function clampChalkLevelForGnuScreen(): boolean {
   return false;
 }
 
+/**
+ * macOS Terminal.app only supports 256 colors (8-bit SGR). Even if a user's
+ * shell profile exports COLORTERM=truecolor, keep chalk at level 2 so colors
+ * downgrade cleanly instead of emitting unrecognized 24-bit sequences.
+ */
+function clampChalkLevelForAppleTerminal(): boolean {
+  if (process.env['TERM_PROGRAM'] === 'Apple_Terminal' && chalk.level > 2) {
+    chalk.level = 2;
+    return true;
+  }
+  return false;
+}
+
 // Computed once at module load — terminal/tmux environment doesn't change mid-session.
-// Order matters: boost first so terminal multiplexers can re-clamp afterwards.
+// Order matters: boost first so terminal multiplexers / Apple Terminal can re-clamp afterwards.
 // Exported for debugging — tree-shaken if unused.
 export const CHALK_BOOSTED_FOR_XTERMJS = boostChalkLevelForXtermJs();
 export const CHALK_CLAMPED_FOR_TMUX = clampChalkLevelForTmux();
 export const CHALK_CLAMPED_FOR_GNU_SCREEN = clampChalkLevelForGnuScreen();
+export const CHALK_CLAMPED_FOR_APPLE_TERMINAL =
+  clampChalkLevelForAppleTerminal();
 
 export type ColorType = 'foreground' | 'background';
 

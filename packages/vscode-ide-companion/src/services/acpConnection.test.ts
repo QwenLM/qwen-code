@@ -4,8 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RequestError } from '@agentclientprotocol/sdk';
+import {
+  ClientSideConnection,
+  PROTOCOL_VERSION,
+  RequestError,
+} from '@agentclientprotocol/sdk';
 import type {
   ContentBlock,
   LoadSessionResponse,
@@ -30,6 +35,7 @@ vi.mock('../utils/nodeRuntime.js', () => ({
   getCliNodeExecutable: getCliNodeExecutableMock,
 }));
 
+import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import { AcpConnection } from './acpConnection.js';
 import { ACP_ERROR_CODES } from '../constants/acpSchema.js';
 
@@ -91,6 +97,32 @@ describe('AcpConnection process spawning', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('advertises structured questions and file access during initialize', async () => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    spawnMock.mockReturnValue(createMockChild({ stdin, stdout, on: vi.fn() }));
+    const initialize = vi
+      .spyOn(ClientSideConnection.prototype, 'initialize')
+      .mockResolvedValue({
+        protocolVersion: PROTOCOL_VERSION,
+        agentCapabilities: {},
+      });
+    vi.useFakeTimers();
+    try {
+      const connecting = new AcpConnection().connect(process.execPath);
+      await vi.advanceTimersByTimeAsync(1000);
+      await connecting;
+      expect(initialize.mock.calls[0][0].clientCapabilities).toMatchObject({
+        _meta: { 'qwen.structuredQuestions': true },
+        fs: { readTextFile: true, writeTextFile: true },
+      });
+    } finally {
+      vi.useRealTimers();
+      stdout.end();
+      stdin.end();
+    }
   });
 
   it('runs the managed ACP child in Electron Node mode', async () => {
@@ -639,6 +671,27 @@ describe('AcpConnection onDisconnected callback', () => {
 
     acpConn.onDisconnected(1, null);
     expect(spy).toHaveBeenCalledWith(1, null);
+  });
+});
+
+describe('AcpConnection.setModel', () => {
+  it('explicitly opts into persisting the default model via _meta', async () => {
+    const unstable_setSessionModel = vi.fn().mockResolvedValue({});
+    const connection = createConnection({
+      child: createMockChild(),
+      sdkConnection: { unstable_setSessionModel },
+      sessionId: 'session-1',
+    }) as unknown as AcpConnection;
+
+    await connection.setModel('qwen3-coder(openai)');
+
+    expect(unstable_setSessionModel).toHaveBeenCalledWith({
+      sessionId: 'session-1',
+      modelId: 'qwen3-coder(openai)',
+      _meta: {
+        [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: true,
+      },
+    });
   });
 });
 

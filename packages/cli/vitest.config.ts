@@ -7,6 +7,7 @@
 /// <reference types="vitest" />
 import { defineConfig } from 'vitest/config';
 import path from 'node:path';
+import { linuxUnitSequence } from '../../scripts/ci/linux-unit-sequencer.js';
 
 const CORE_SRC = path.resolve(__dirname, '../core/src');
 
@@ -118,6 +119,11 @@ export default defineConfig({
         find: /^@qwen-code\/serve\/(.*)$/,
         replacement: `${path.resolve(__dirname, '../serve/src')}/$1`,
       },
+      // The same for `"@qwen-code/acp-protocol/*": ["../acp-protocol/src/*"]`.
+      {
+        find: /^@qwen-code\/acp-protocol\/(.*)$/,
+        replacement: `${path.resolve(__dirname, '../acp-protocol/src')}/$1`,
+      },
       // The same for `"@qwen-code/settings/*": ["../settings/src/*"]`.
       {
         find: /^@qwen-code\/settings\/(.*)$/,
@@ -151,23 +157,23 @@ export default defineConfig({
         ),
         '@qwen-code/acp-bridge/spawnChannel': path.resolve(
           __dirname,
-          '../acp-bridge/src/spawnChannel.ts',
+          '../acp-bridge/src/channel/spawnChannel.ts',
         ),
         '@qwen-code/acp-bridge/processRegistry': path.resolve(
           __dirname,
-          '../acp-bridge/src/process-registry.ts',
+          '../acp-bridge/src/channel/process-registry.ts',
         ),
         '@qwen-code/acp-bridge/daemonMemoryBudget': path.resolve(
           __dirname,
-          '../acp-bridge/src/daemon-memory-budget.ts',
+          '../acp-bridge/src/channel/daemon-memory-budget.ts',
         ),
         '@qwen-code/acp-bridge/ndJsonStream': path.resolve(
           __dirname,
-          '../acp-bridge/src/ndJsonStream.ts',
+          '../acp-bridge/src/channel/ndJsonStream.ts',
         ),
         '@qwen-code/acp-bridge/logRedaction': path.resolve(
           __dirname,
-          '../acp-bridge/src/logRedaction.ts',
+          '../acp-bridge/src/utils/logRedaction.ts',
         ),
         '@qwen-code/acp-bridge/bridgeClient': path.resolve(
           __dirname,
@@ -179,7 +185,7 @@ export default defineConfig({
         ),
         '@qwen-code/acp-bridge/promptLedger': path.resolve(
           __dirname,
-          '../acp-bridge/src/prompt-ledger.ts',
+          '../acp-bridge/src/replay/prompt-ledger.ts',
         ),
         '@qwen-code/acp-bridge/bridgeTypes': path.resolve(
           __dirname,
@@ -191,7 +197,7 @@ export default defineConfig({
         ),
         '@qwen-code/acp-bridge/sessionArtifacts': path.resolve(
           __dirname,
-          '../acp-bridge/src/sessionArtifacts.ts',
+          '../acp-bridge/src/session/sessionArtifacts.ts',
         ),
         '@qwen-code/acp-bridge/eventBus': path.resolve(
           __dirname,
@@ -199,23 +205,31 @@ export default defineConfig({
         ),
         '@qwen-code/acp-bridge/replayWindowLimits': path.resolve(
           __dirname,
-          '../acp-bridge/src/replayWindowLimits.ts',
+          '../acp-bridge/src/replay/replayWindowLimits.ts',
         ),
         '@qwen-code/acp-bridge/transcriptReplay': path.resolve(
           __dirname,
-          '../acp-bridge/src/transcript-replay.ts',
+          '../acp-bridge/src/replay/transcript-replay.ts',
         ),
         '@qwen-code/acp-bridge/workspacePaths': path.resolve(
           __dirname,
-          '../acp-bridge/src/workspacePaths.ts',
+          '../acp-bridge/src/utils/workspacePaths.ts',
         ),
         '@qwen-code/acp-bridge/externalToolGuard': path.resolve(
           __dirname,
-          '../acp-bridge/src/externalToolGuard.ts',
+          '../acp-bridge/src/permission/externalToolGuard.ts',
         ),
         '@qwen-code/audio-capture': path.resolve(
           __dirname,
           '../audio-capture/src/index.ts',
+        ),
+        '@qwen-code/sdk/daemon/capabilities': path.resolve(
+          __dirname,
+          '../sdk-typescript/src/daemon/capabilities.ts',
+        ),
+        '@qwen-code/sdk/daemon/pwa-assets': path.resolve(
+          __dirname,
+          '../sdk-typescript/src/daemon/pwa-assets.ts',
         ),
         '@qwen-code/sdk/daemon/transcript': path.resolve(
           __dirname,
@@ -241,6 +255,7 @@ export default defineConfig({
     ],
   },
   test: {
+    sequence: linuxUnitSequence,
     // See packages/core/vitest.config.ts: raise the per-test ceiling above
     // vitest's 5s default so I/O-bound tests (e.g. the workspace registration
     // store's tempdir round-trip) don't blow it purely under CI contention.
@@ -290,10 +305,10 @@ export default defineConfig({
     // See scripts/vitest-global-setup.js and issue #9149.
     // Resolved against this config file (not vitest's root/cwd) so the guard
     // also loads when vitest is launched from elsewhere with --config.
-    globalSetup: path.resolve(
-      __dirname,
-      '../../scripts/vitest-global-setup.js',
-    ),
+    globalSetup: [
+      path.resolve(__dirname, '../../scripts/vitest-global-setup.js'),
+      path.resolve(__dirname, '../../scripts/vitest-qwen-home-pin.ts'),
+    ],
     // RPC-timeout exemption; see scripts/tests/unit-vitest-configs.test.ts.
     dangerouslyIgnoreUnhandledErrors: process.platform !== 'linux',
     coverage: {

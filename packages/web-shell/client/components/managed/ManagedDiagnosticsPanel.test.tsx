@@ -41,7 +41,7 @@ describe('ManagedDiagnosticsPanel', () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
-  async function render(language: 'en' | 'zh-CN' | 'zh-TW' = 'en') {
+  async function render(language: 'en' | 'zh-CN' | 'zh-TW' | 'ru' = 'en') {
     await act(async () =>
       root.render(
         <I18nProvider language={language}>
@@ -509,5 +509,12 @@ describe('ManagedDiagnosticsPanel', () => {
     expect(document.body.textContent).toContain(
       'Browser automation MCP server',
     );
+  });
+
+  it('uses hyphenated Russian timeout plural in the Statistics tab', async () => {
+    await render('ru');
+    await selectTab('Статистика');
+    expect(document.body.textContent).toContain('Тайм-ауты');
+    expect(document.body.textContent).not.toContain('Таймауты');
   });
 });

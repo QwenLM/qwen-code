@@ -1,0 +1,5 @@
+@media (hover: none) and (pointer: coarse) {
+  .searchDialogKeyboardHints {
+    display: none;
+  }
+}

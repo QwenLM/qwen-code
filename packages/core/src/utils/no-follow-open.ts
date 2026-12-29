@@ -47,6 +47,7 @@
 import fs from 'node:fs';
 import type { BigIntStats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
+import path from 'node:path';
 
 import { hasVerifiableInode } from './file-identity.js';
 
@@ -108,16 +109,26 @@ function assertSameIdentity(
       UNVERIFIABLE_IDENTITY_CODE,
     );
   }
-  if (
-    BigInt(before.dev) !== BigInt(after.dev) ||
-    BigInt(before.ino) !== BigInt(after.ino)
-  ) {
+  if (!isSameFileIdentity(before, after)) {
     throw noFollowRejection(
       filePath,
       'the file identity changed between the pre-open check and the open ' +
         '(possible symlink race)',
     );
   }
+}
+
+/** Identity retained across pathname operations; inode zero never verifies. */
+export function isSameFileIdentity(
+  before: { dev: number | bigint; ino: number | bigint },
+  after: { dev: number | bigint; ino: number | bigint },
+): boolean {
+  return (
+    hasVerifiableInode(before.ino) &&
+    hasVerifiableInode(after.ino) &&
+    BigInt(before.dev) === BigInt(after.dev) &&
+    BigInt(before.ino) === BigInt(after.ino)
+  );
 }
 
 /**
@@ -144,6 +155,23 @@ function unlinkVerifiedCreatedEntry(
     if (!hasVerifiableInode(atPath.ino)) return;
     if (atPath.dev !== created.dev || atPath.ino !== created.ino) return;
     fs.unlinkSync(filePath);
+  } catch {
+    // Best-effort cleanup; the refusal the caller is about to rethrow is the
+    // primary error.
+  }
+}
+
+async function unlinkVerifiedCreatedEntryAsync(
+  filePath: string,
+  created: BigIntStats,
+): Promise<void> {
+  try {
+    if (!hasVerifiableInode(created.ino)) return;
+    const atPath = await fs.promises.lstat(filePath, { bigint: true });
+    if (!atPath.isFile() || atPath.nlink !== 1n) return;
+    if (!hasVerifiableInode(atPath.ino)) return;
+    if (atPath.dev !== created.dev || atPath.ino !== created.ino) return;
+    await fs.promises.unlink(filePath);
   } catch {
     // Best-effort cleanup; the refusal the caller is about to rethrow is the
     // primary error.
@@ -299,6 +327,74 @@ export function openSyncNoFollowWrite(
   return fd;
 }
 
+/** Async counterpart to {@link OpenSyncNoFollowWriteOptions}. */
+export type OpenNoFollowWriteOptions = OpenSyncNoFollowWriteOptions;
+
+/**
+ * Async write/append counterpart to {@link openNoFollow}. Returns a
+ * {@link FileHandle}; the caller owns closing it.
+ */
+export async function openNoFollowWrite(
+  filePath: string,
+  {
+    access,
+    createExclusive = false,
+    mode = 0o600,
+    nonBlocking = false,
+  }: OpenNoFollowWriteOptions,
+): Promise<FileHandle> {
+  const accessFlags =
+    (fs.constants?.O_WRONLY ?? 0) |
+    (access === 'append' ? (fs.constants?.O_APPEND ?? 0) : 0) |
+    (createExclusive
+      ? (fs.constants?.O_CREAT ?? 0) | (fs.constants?.O_EXCL ?? 0)
+      : 0) |
+    (nonBlocking ? (fs.constants?.O_NONBLOCK ?? 0) : 0);
+  const noFollowFlag = getNoFollowFlag();
+  if (typeof noFollowFlag === 'number') {
+    return createExclusive
+      ? fs.promises.open(filePath, accessFlags | noFollowFlag, mode)
+      : fs.promises.open(filePath, accessFlags | noFollowFlag);
+  }
+
+  if (createExclusive) {
+    const handle = await fs.promises.open(filePath, accessFlags, mode);
+    let created: BigIntStats | undefined;
+    try {
+      created = await handle.stat({ bigint: true });
+      const atPath = await fs.promises.lstat(filePath, { bigint: true });
+      if (atPath.isSymbolicLink()) {
+        throw noFollowRejection(filePath, 'the path is a symlink');
+      }
+      assertSameIdentity(filePath, atPath, created);
+    } catch (error) {
+      await handle.close().catch(() => {
+        // The rejection below is the primary error; closing is best-effort.
+      });
+      if (created !== undefined) {
+        await unlinkVerifiedCreatedEntryAsync(filePath, created);
+      }
+      throw error;
+    }
+    return handle;
+  }
+
+  const before = await fs.promises.lstat(filePath, { bigint: true });
+  if (before.isSymbolicLink()) {
+    throw noFollowRejection(filePath, 'the path is a symlink');
+  }
+  const handle = await fs.promises.open(filePath, accessFlags);
+  try {
+    assertSameIdentity(filePath, before, await handle.stat({ bigint: true }));
+  } catch (error) {
+    await handle.close().catch(() => {
+      // The rejection below is the primary error; closing is best-effort.
+    });
+    throw error;
+  }
+  return handle;
+}
+
 /**
  * Open `filePath` for reading without following a symlink in the final path
  * component.
@@ -341,6 +437,46 @@ export async function openNoFollow(
     throw error;
   }
   return handle;
+}
+
+/**
+ * Bounded parent consistency check, not protection against ABA restoration
+ * or a parent replaced after this helper returns. Replacements observed here
+ * are retryable, unlike a leaf no-follow refusal or an unverifiable inode.
+ */
+export async function openNoFollowWithParentIdentity(
+  filePath: string,
+  { nonBlocking = false }: { nonBlocking?: boolean } = {},
+): Promise<FileHandle> {
+  const parent = path.dirname(filePath);
+  const before = await fs.promises.lstat(parent, { bigint: true });
+  if (!before.isDirectory()) {
+    throw noFollowRejection(parent, 'the parent is not a directory');
+  }
+  if (!hasVerifiableInode(before.ino)) {
+    throw noFollowRejection(
+      parent,
+      'the parent inode is unverifiable',
+      UNVERIFIABLE_IDENTITY_CODE,
+    );
+  }
+  const handle = await openNoFollow(filePath, { nonBlocking });
+  try {
+    const after = await fs.promises.lstat(parent, { bigint: true });
+    if (!after.isDirectory() || !isSameFileIdentity(before, after)) {
+      throw noFollowRejection(
+        parent,
+        'the parent changed while opening the entry',
+        'EAGAIN',
+      );
+    }
+    return handle;
+  } catch (error) {
+    await handle.close().catch(() => {
+      // The identity refusal is the primary error.
+    });
+    throw error;
+  }
 }
 
 /**

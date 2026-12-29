@@ -14,7 +14,7 @@ import type { HistoryItem } from '../types.js';
 // The shared debug logger pulls in the full core module graph during test
 // startup, which is overkill for a focused renderHook spec. Stub it so the
 // hook can call `createDebugLogger(...)` without instantiating Storage etc.
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
   createDebugLogger: () => ({
     debug: vi.fn(),
     warn: vi.fn(),

@@ -15,6 +15,7 @@ import { QuittingDisplay } from '../components/QuittingDisplay.js';
 import { theme } from '../semantic-colors.js';
 import { Command } from '../key/keyBindings.js';
 import { formatCommand } from '../key/keybindingUtils.js';
+import { TRANSCRIPT_SHOW_ALL_SHORTCUT } from '../constants.js';
 import { useI18nService } from '../i18n/index.js';
 import {
   DialogContextBridge,
@@ -70,6 +71,14 @@ export const DefaultAppLayout: React.FC = () => {
             {i18n.get('status.transcript.showing', {
               shortcut: transcriptToggleKey,
             })}
+            {!isAlternateBuffer &&
+              !uiState.viewedAgentTaskId &&
+              ` · ${i18n.get(
+                uiState.showAllInTranscript
+                  ? 'status.transcript.collapse'
+                  : 'status.transcript.showAll',
+                { shortcut: TRANSCRIPT_SHOW_ALL_SHORTCUT },
+              )}`}
           </Text>
         </Box>
       ) : (

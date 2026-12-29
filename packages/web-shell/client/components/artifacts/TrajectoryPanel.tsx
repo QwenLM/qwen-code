@@ -18,14 +18,17 @@ import {
   ChevronRightIcon,
   ChevronDownIcon,
   CornerDownRightIcon,
+  FileTextIcon,
+  PencilIcon,
+  TerminalIcon,
+  UsersIcon,
+  WrenchIcon,
 } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import type {
-  DaemonTranscriptBlock,
-  DaemonTurnUsage,
-} from '@qwen-code/sdk/daemon';
+import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { isFocusUnclaimed } from '../../utils/dom';
+import { formatPromptCancelledText } from '../../utils/promptCancellation';
 import { formatDuration } from '../messages/StatsMessage';
 import {
   useTrajectoryWindow,
@@ -47,9 +50,24 @@ import {
   rowKeysInRange,
   type TimelineRange,
 } from '../../trajectory/timelineRange';
-import { summarizeTrajectory } from '../../trajectory/summarizeTrajectory';
+import {
+  applyTrajectorySummarySupplement,
+  summarizeTrajectory,
+  type TrajectorySummarySupplement,
+} from '../../trajectory/summarizeTrajectory';
+import { userShellStatusLabel } from '../../trajectory/userShellStatus';
 import { formatTimelinePoint, TrajectoryOverview } from './TrajectoryOverview';
 import { TrajectoryDetail } from './TrajectoryDetail';
+import { formatTurnPhaseNote } from './turn-phase-detail';
+import {
+  formatToolOverheadNote,
+  type TraceUrlBuilder,
+} from './tool-phase-detail';
+import { TrajectoryTrends } from './TrajectoryTrends';
+import {
+  trajectoryTarget,
+  type TrajectoryNavigation,
+} from '../../trajectory/trajectory-links';
 import {
   ResizableHandle,
   ResizablePanel,
@@ -92,7 +110,8 @@ function filtering(filter: TrajectoryFilter) {
   return (
     filter.query.trim() !== '' ||
     filter.type !== 'all' ||
-    filter.status !== 'all'
+    filter.status !== 'all' ||
+    filter.slow !== undefined
   );
 }
 function filterSignature(
@@ -104,6 +123,7 @@ function filterSignature(
     filter.query.trim().toLowerCase(),
     filter.type,
     filter.status,
+    filter.slow,
     range?.start,
     range?.end,
     mode,
@@ -116,6 +136,11 @@ const ROW_HEIGHT = 34;
 /** From this panel width details sit beside the list instead of over it. */
 const SIDE_DETAIL_MIN_WIDTH = 960;
 
+/** Matches the `@container trajectory (max-width: 479px)` compact header tier. */
+const NARROW_PANEL_MAX_WIDTH = 479;
+
+export type { TrajectorySummarySupplement };
+
 export interface TrajectoryPanelProps {
   /**
    * Fetches transcript pages for this tab's session. Absent while a restored
@@ -123,10 +148,37 @@ export interface TrajectoryPanelProps {
    */
   loadPage?: TrajectoryPageLoader;
   historyGapRevision?: number;
+  navigation?: TrajectoryNavigation;
+  /**
+   * Increment to re-read the latest window once the current read settles.
+   * The Managed view bumps it when a turn settles so measured tool overlays
+   * land without a manual refresh; readers paged into an older window stay on
+   * that page until they explicitly return to latest. The daemon entry passes
+   * nothing and keeps its existing behavior.
+   */
+  refreshRevision?: number;
+  /** False when the backend never records per-request rows or model stats. */
+  requestRecordsAvailable?: boolean;
+  /**
+   * Verified session-level model metrics used when the loaded window covers
+   * the whole session (e.g., Managed `session-stats/query` totals when
+   * per-request samples omit input tokens or were truncated to the recent 20).
+   */
+  summarySupplement?: TrajectorySummarySupplement;
+  /** Optional host callback mapping a validated W3C traceId to an http(s) URL. */
+  buildTraceUrl?: TraceUrlBuilder;
 }
 
-function usageSummary(usage: DaemonTurnUsage): string {
-  return `${compactTokens(usage.inputTokens)} → ${compactTokens(usage.outputTokens)}`;
+/**
+ * A zero-filled unreported side is kept distinct from a measured zero.
+ */
+function tokensForRow(row: TrajectoryRequestRow): string {
+  if (!row.usage) return '';
+  const noInput = row.missingUsage === 'input' || row.missingUsage === 'both';
+  const noOutput = row.missingUsage === 'output' || row.missingUsage === 'both';
+  const input = noInput ? '—' : compactTokens(row.usage.inputTokens);
+  const output = noOutput ? '—' : compactTokens(row.usage.outputTokens);
+  return `${input} → ${output}`;
 }
 
 /**
@@ -163,7 +215,7 @@ function firstLine(text: string): string {
   return end === -1 ? trimmed : trimmed.slice(0, end);
 }
 
-/** Right-hand metrics for one row; an empty list renders as an em dash. */
+/** Timing comes first so it stays readable ahead of usage and rollups. */
 function metricsOf(
   row: TrajectoryRow,
   t: (key: string, vars?: Record<string, string | number>) => string,
@@ -175,7 +227,7 @@ function metricsOf(
         t('trajectory.ttft', { duration: formatDuration(row.timing.ttftMs) }),
       );
     }
-    if (row.usage) parts.push(usageSummary(row.usage));
+    if (row.usage && row.missingUsage !== 'both') parts.push(tokensForRow(row));
     return parts;
   }
   if (row.kind === 'tool') {
@@ -194,6 +246,9 @@ function metricsOf(
       );
     }
     return parts;
+  }
+  if (row.kind === 'phase') {
+    return [formatDuration(row.timing.durationMs)];
   }
   return [];
 }
@@ -258,6 +313,15 @@ function labelOf(
         ...(toolStatusTone(row) ? { badgeTone: toolStatusTone(row)! } : {}),
         text: `${row.block.title || (row.block.toolName ?? '')}${toolStatusTone(row) === styles.toneError ? ` · ${t('trajectory.toolFailed')}` : ''}`,
       };
+    case 'phase':
+      return {
+        badge: t('trajectory.badge.env'),
+        ...(row.status === 'failed' ? { badgeTone: styles.toneError } : {}),
+        text:
+          row.status === 'failed'
+            ? `${t('trajectory.phase.environment')} · ${t('trajectory.phase.failed')}`
+            : t('trajectory.phase.environment'),
+      };
     default:
       return otherLabel(row.block, t);
   }
@@ -280,11 +344,14 @@ function otherLabel(
         badge: t('trajectory.badge.shell'),
         text: firstLine(block.text),
       };
-    case 'user_shell':
+    case 'user_shell': {
+      const status = userShellStatusLabel(block.status, block.exitCode, t);
       return {
         badge: t('trajectory.badge.shell'),
-        text: firstLine(block.command || block.text),
+        ...(block.status === 'failed' ? { badgeTone: styles.toneError } : {}),
+        text: `${firstLine(block.command || block.text)}${status ? ` · ${status}` : ''}`,
       };
+    }
     case 'permission':
       return {
         badge: t('trajectory.badge.permission'),
@@ -303,7 +370,7 @@ function otherLabel(
       return {
         badge: t('trajectory.badge.cancelled'),
         badgeTone: styles.toneMuted,
-        text: block.reason ?? t('trajectory.cancelled'),
+        text: formatPromptCancelledText(block.reason, block.elapsedMs, t),
         faint: true,
       };
     default:
@@ -322,6 +389,7 @@ function hasAnyTiming(trajectory: Trajectory): boolean {
   return trajectory.rows.some(
     (row) =>
       row.kind === 'request' ||
+      row.kind === 'phase' ||
       (row.kind === 'tool' && row.timing !== undefined),
   );
 }
@@ -329,16 +397,27 @@ function hasAnyTiming(trajectory: Trajectory): boolean {
 export function TrajectoryPanel({
   loadPage,
   historyGapRevision = 0,
+  navigation: chat,
+  refreshRevision,
+  requestRecordsAvailable,
+  summarySupplement,
+  buildTraceUrl,
 }: TrajectoryPanelProps) {
+  const navigation = chat?.loader === loadPage ? chat : undefined;
   const { t, language, isRtl } = useI18n();
   const panelRef = useRef<HTMLDivElement>(null);
   // The same tier the container queries pick, for the code that has to choose
   // between covering the list and sitting beside it.
   const [wide, setWide] = useState(false);
+  const [narrow, setNarrow] = useState(false);
   useLayoutEffect(() => {
     const element = panelRef.current;
     if (!element) return;
-    const update = () => setWide(element.clientWidth >= SIDE_DETAIL_MIN_WIDTH);
+    const update = () => {
+      const width = element.clientWidth;
+      setWide(width >= SIDE_DETAIL_MIN_WIDTH);
+      setNarrow(width > 0 && width <= NARROW_PANEL_MAX_WIDTH);
+    };
     update();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(update);
@@ -425,6 +504,40 @@ export function TrajectoryPanel({
     pendingGapRefresh.current = { revision: historyGapRevision, trajectory };
     refreshWindow();
   }, [historyGapRevision, trajectory, refreshWindow]);
+  const lastRefreshRevision = useRef({
+    loader: loadPage,
+    revision: refreshRevision,
+  });
+  // Captured before the refresh effect updates `lastRefreshRevision` so a
+  // chat->trajectory jump arriving in the same commit as a reactivation or
+  // settlement bump waits for the pending refresh instead of failing on stale
+  // rows.
+  const refreshPending =
+    refreshRevision !== undefined &&
+    lastRefreshRevision.current.loader === loadPage &&
+    lastRefreshRevision.current.revision !== refreshRevision &&
+    windowMode === 'latest';
+  useEffect(() => {
+    if (lastRefreshRevision.current.loader !== loadPage) {
+      lastRefreshRevision.current = {
+        loader: loadPage,
+        revision: refreshRevision,
+      };
+      return;
+    }
+    if (refreshRevision === undefined) return;
+    // A read that started before the settlement need not carry it, so the
+    // revision stays unseen while loading and the refresh lands once idle.
+    if (status === 'loading') return;
+    const previous = lastRefreshRevision.current.revision;
+    lastRefreshRevision.current = {
+      loader: loadPage,
+      revision: refreshRevision,
+    };
+    if (refreshRevision !== previous && windowMode === 'latest') {
+      refreshWindow();
+    }
+  }, [loadPage, refreshRevision, status, windowMode, refreshWindow]);
   const returnToLatest = useCallback(() => {
     if (!canRefresh) return;
     setFollowState({
@@ -486,7 +599,8 @@ export function TrajectoryPanel({
         current.loader === loadPage &&
         current.value.query === value.query &&
         current.value.type === value.type &&
-        current.value.status === value.status
+        current.value.status === value.status &&
+        current.value.slow === value.slow
           ? current
           : { loader: loadPage, value, scope: current.scope },
       );
@@ -510,8 +624,7 @@ export function TrajectoryPanel({
 
   const [selectedKey, setSelectedKey] = useState<string | undefined>(undefined);
   const [inspectorSelection, setInspectorSelection] = useState<
-    | { of: Trajectory | undefined; loader: TrajectoryPageLoader; key: string }
-    | undefined
+    { loader: TrajectoryPageLoader; key: string } | undefined
   >();
   const executions = useMemo(
     () =>
@@ -539,14 +652,6 @@ export function TrajectoryPanel({
     setInspectorSelection(undefined);
     setExecutionSelection(undefined);
   }, [loadPage]);
-  useEffect(() => {
-    if (
-      inspectorSelection?.of &&
-      trajectory &&
-      inspectorSelection.of !== trajectory
-    )
-      setInspectorSelection({ ...inspectorSelection, of: undefined });
-  }, [inspectorSelection, trajectory]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const settledOnceRef = useRef(false);
   /** Last offset this panel knows the reader at; see the resize effect. */
@@ -577,6 +682,8 @@ export function TrajectoryPanel({
   );
 
   const viewportControl = useTimelineViewport(timeline);
+  const from = viewportControl.viewport?.start ?? 0;
+  const to = viewportControl.viewport?.end ?? timeline?.total ?? 0;
   const spansByKey = useMemo(
     () => new Map(timeline?.spans.map((span) => [span.row.key, span])),
     [timeline],
@@ -893,7 +1000,7 @@ export function TrajectoryPanel({
       setExecutionSelection(undefined);
       setSelectedKey(key);
       if (inspectorOpen && trajectory && loadPage) {
-        setInspectorSelection({ of: trajectory, loader: loadPage, key });
+        setInspectorSelection({ loader: loadPage, key });
       }
       scrollRowIntoView(clamped);
     },
@@ -912,17 +1019,26 @@ export function TrajectoryPanel({
    * click has to hand focus back to it: the rows themselves are not focusable,
    * and leaving focus on the document would strand the arrow keys.
    */
+  const detailOpen = inspectorOpen || !!selectedExecution;
+  const detailPresentation = wide ? 'side' : 'drill-in';
+  const recordsInert = detailOpen && detailPresentation === 'drill-in';
   const selectRow = useCallback(
     (key: string, focus = true) => {
       pauseFollowing();
       setExecutionSelection(undefined);
       setSelectedKey(key);
       if (inspectorOpen && trajectory && loadPage) {
-        setInspectorSelection({ of: trajectory, loader: loadPage, key });
+        setInspectorSelection({ loader: loadPage, key });
       }
-      if (focus) scrollRef.current?.focus({ preventScroll: true });
+      // In drill-in the grid stays mounted but inert beneath the inspector,
+      // and focus() on an inert subtree is ignored; hand focus to the panel
+      // instead so it never strands on body.
+      if (focus)
+        (recordsInert ? panelRef.current : scrollRef.current)?.focus({
+          preventScroll: true,
+        });
     },
-    [inspectorOpen, trajectory, loadPage, pauseFollowing],
+    [inspectorOpen, trajectory, loadPage, pauseFollowing, recordsInert],
   );
 
   const openInspector = useCallback(
@@ -932,7 +1048,6 @@ export function TrajectoryPanel({
       pauseFollowing();
       setExecutionSelection(undefined);
       setInspectorSelection({
-        of: trajectory,
         loader: loadPage,
         key,
       });
@@ -955,9 +1070,6 @@ export function TrajectoryPanel({
   // so focus can only go back once they are live again.
   const recordsRef = useRef<HTMLDivElement>(null);
   const pendingRecordsFocusRef = useRef<(() => void) | undefined>(undefined);
-  const detailOpen = inspectorOpen || !!selectedExecution;
-  const detailPresentation = wide ? 'side' : 'drill-in';
-  const recordsInert = detailOpen && detailPresentation === 'drill-in';
   useLayoutEffect(() => {
     // An attribute rather than the prop: React 18 does not know `inert`.
     recordsRef.current?.toggleAttribute('inert', recordsInert);
@@ -1062,19 +1174,30 @@ export function TrajectoryPanel({
   );
 
   const summary = useMemo(
-    () => (trajectory ? summarizeTrajectory(trajectory) : undefined),
-    [trajectory],
+    () =>
+      trajectory
+        ? applyTrajectorySummarySupplement(
+            summarizeTrajectory(trajectory),
+            summarySupplement,
+            windowMode === 'latest' && !truncated,
+          )
+        : undefined,
+    [trajectory, windowMode, truncated, summarySupplement],
   );
-  const inspectorCurrent =
-    inspectorSelection !== undefined &&
-    inspectorSelection.of === trajectory &&
-    inspectorSelection.loader === loadPage;
-  const inspectorIndex = inspectorCurrent
+  // A refreshed window that still contains the selected key keeps the
+  // inspector open and renders the refreshed record in place; only a window
+  // that dropped the key marks the selection stale.
+  const inspectorLoaderMatches =
+    inspectorSelection !== undefined && inspectorSelection.loader === loadPage;
+  const inspectorIndex = inspectorLoaderMatches
     ? trajectory?.rowIndexByKey.get(inspectorSelection.key)
     : undefined;
-  const inspectorTurn = inspectorCurrent
+  const inspectorTurn = inspectorLoaderMatches
     ? turnsByKey.get(inspectorSelection.key)
     : undefined;
+  const inspectorCurrent =
+    inspectorLoaderMatches &&
+    (inspectorIndex !== undefined || inspectorTurn !== undefined);
   const inspectorRow = inspectorTurn
     ? inspectorTurn.userRowKey === undefined
       ? undefined
@@ -1338,6 +1461,38 @@ export function TrajectoryPanel({
     ],
   );
 
+  const [missingTarget, setMissingTarget] = useState(false);
+  useEffect(() => setMissingTarget(false), [trajectory]);
+  useEffect(() => {
+    if (selectedKey) setMissingTarget(false);
+  }, [selectedKey]);
+  const consumed = useRef<TrajectoryNavigation['target']>(undefined);
+  useEffect(() => {
+    // Rows are the precondition, not a clean status: a failed first read has
+    // nothing to search, and spending the jump there would leave the retry
+    // with no target. A failed refresh over retained rows can still locate.
+    if (
+      !navigation?.target ||
+      navigation.target === consumed.current ||
+      !trajectory?.rows.length
+    )
+      return;
+    const key = trajectoryTarget(trajectory.rows, navigation.target);
+    if (!key && (status === 'loading' || refreshPending)) return;
+    consumed.current = navigation.target;
+    navigation.consume();
+    setInspectorOpen(false);
+    setMissingTarget(!key);
+    if (key) selectSpan(key);
+    else {
+      setSelectedKey(undefined);
+      // Only the docked inspector replaces the table, so only there would a
+      // kept execution selection leave the list inert with no way back. Beside
+      // the table it is the reader's own selection and stays.
+      if (!wide) setExecutionSelection(undefined);
+    }
+  }, [navigation, trajectory, status, refreshPending, selectSpan, wide]);
+
   useLayoutEffect(() => {
     const key = pendingRevealRef.current;
     if (key === undefined) return;
@@ -1355,7 +1510,9 @@ export function TrajectoryPanel({
     (span: TimelineSpan) => {
       const parts = [labelOf(span.row, t).text];
       const startedAt =
-        span.row.kind === 'request' || span.row.kind === 'tool'
+        span.row.kind === 'request' ||
+        span.row.kind === 'tool' ||
+        span.row.kind === 'phase'
           ? span.row.timing?.startedAt
           : undefined;
       if (startedAt !== undefined) {
@@ -1536,6 +1693,7 @@ export function TrajectoryPanel({
   const inspectorHidden = inspectorRow && !inspectorTurn;
   const detail = selectedExecution ? (
     <TrajectoryDetail
+      requestRecordsAvailable={requestRecordsAvailable}
       key={selectedExecution.key}
       presentation={detailPresentation}
       execution={selectedExecution}
@@ -1559,8 +1717,11 @@ export function TrajectoryPanel({
     inspectorSelection !== undefined &&
     inspectorSelection.loader === loadPage ? (
     <TrajectoryDetail
+      requestRecordsAvailable={requestRecordsAvailable}
       presentation={detailPresentation}
       row={inspectorRow}
+      rows={trajectory?.rows}
+      onLocateChat={navigation?.locate}
       turn={inspectorTurn}
       lifecycle={
         inspectorCurrent && inspectorRow && !inspectorTurn
@@ -1614,13 +1775,24 @@ export function TrajectoryPanel({
       onClose={closeInspector}
       onStep={(direction) => moveSelection(selectedIndex + direction)}
       onFocusedUnmount={focusGrid}
+      buildTraceUrl={buildTraceUrl}
     />
   ) : undefined;
 
   return (
-    <div ref={panelRef} className={styles.panel} data-testid="trajectory-panel">
+    <div
+      ref={panelRef}
+      tabIndex={-1}
+      className={styles.panel}
+      data-testid="trajectory-panel"
+    >
+      {missingTarget && navigation && !selectedKey && (
+        <div role="status">{t('trajectory.link.missing')}</div>
+      )}
       <TrajectorySummaryBar
         summary={summary}
+        onLocate={selectSpan}
+        requestStatsAvailable={requestRecordsAvailable}
         pill={pill}
         onPill={() => {
           if (pill === 'paused' || pill === 'history') returnToLatest();
@@ -1654,32 +1826,40 @@ export function TrajectoryPanel({
           flex sibling of the scrolled rows, so a box that appeared or grew
           would move every row under the reader. The no-timing notice lives
           inside it for the same reason. */}
-      <TrajectoryOverview
-        model={timeline}
-        viewportControl={{
-          ...viewportControl,
-          applyViewport: (next) => {
-            pauseFollowing();
-            viewportControl.applyViewport(next);
-          },
-        }}
-        {...(timingAbsent || allStartsMissing
-          ? {
-              notice: t(
-                allStartsMissing ? 'trajectory.noStart' : 'trajectory.noTiming',
-              ),
-            }
-          : {})}
-        selectedKey={selectedKey}
+      <TrajectoryTrends
+        rows={trajectory?.rows}
         onSelect={selectSpan}
-        describe={describeSpan}
-        {...(range !== undefined ? { range } : {})}
-        onRangeChange={setRange}
-        onModeChange={(next) => {
-          pauseFollowing();
-          setMode(next);
-        }}
-      />
+        selectedKey={selectedKey}
+      >
+        <TrajectoryOverview
+          model={timeline}
+          viewportControl={{
+            ...viewportControl,
+            applyViewport: (next) => {
+              pauseFollowing();
+              viewportControl.applyViewport(next);
+            },
+          }}
+          {...(timingAbsent || allStartsMissing
+            ? {
+                notice: t(
+                  allStartsMissing
+                    ? 'trajectory.noStart'
+                    : 'trajectory.noTiming',
+                ),
+              }
+            : {})}
+          selectedKey={selectedKey}
+          onSelect={selectSpan}
+          describe={describeSpan}
+          {...(range !== undefined ? { range } : {})}
+          onRangeChange={setRange}
+          onModeChange={(next) => {
+            pauseFollowing();
+            setMode(next);
+          }}
+        />
+      </TrajectoryTrends>
 
       <ResizablePanelGroup
         className={styles.split}
@@ -1748,6 +1928,29 @@ export function TrajectoryPanel({
                   ? t('trajectory.window.changed')
                   : ''}
               </span>
+              {visualRows.length > 0 && to > from && (
+                <div className={styles.axisWrap}>
+                  <div className={styles.axis}>
+                    <span>{t('trajectory.title')}</span>
+                    <span
+                      className={styles.ruler}
+                      data-testid="trajectory-ruler"
+                    >
+                      {[from, (from + to) / 2, to].map((ms) => (
+                        <bdi key={ms}>
+                          {formatTimelinePoint(
+                            timeline,
+                            ms,
+                            to - from,
+                            language,
+                          )}
+                        </bdi>
+                      ))}
+                    </span>
+                    <span>{t('trajectory.trend.time')}</span>
+                  </div>
+                </div>
+              )}
               {visualRows.length === 0 ? (
                 <>
                   {trajectory && boundaryRow}
@@ -1851,9 +2054,12 @@ export function TrajectoryPanel({
                         >
                           {entry.kind === 'turn' ? (
                             <TurnHeaderRow
+                              requestRecordsAvailable={requestRecordsAvailable}
+                              compactSummary={narrow}
                               turn={entry.turn}
                               prompt={
-                                entry.turn.userRowKey
+                                entry.turn.userRowKey &&
+                                !visibleKeys.has(entry.turn.userRowKey)
                                   ? trajectory?.rows[
                                       trajectory.rowIndexByKey.get(
                                         entry.turn.userRowKey,
@@ -1969,6 +2175,8 @@ function TurnHeaderRow({
   onToggle,
   selected,
   onSelect,
+  requestRecordsAvailable,
+  compactSummary = false,
 }: {
   turn: TrajectoryTurn;
   prompt?: TrajectoryRow;
@@ -1977,8 +2185,35 @@ function TurnHeaderRow({
   onToggle: () => void;
   selected: boolean;
   onSelect: () => void;
+  requestRecordsAvailable?: boolean;
+  compactSummary?: boolean;
 }) {
   const { t } = useI18n();
+  const summaryKey =
+    requestRecordsAvailable === false
+      ? 'trajectory.turnSummaryNoRequests'
+      : 'trajectory.turnSummary';
+  const compactSummaryKey =
+    requestRecordsAvailable === false
+      ? 'trajectory.turnSummaryNoRequestsCompact'
+      : 'trajectory.turnSummaryCompact';
+  const summaryVars: Record<string, string | number> =
+    requestRecordsAvailable === false
+      ? { tools: turn.toolCount, duration: '—' }
+      : {
+          requests: turn.requestCount,
+          tools: turn.toolCount,
+          duration:
+            turn.requestCount > 0 ? formatDuration(turn.requestMs) : '—',
+        };
+  const fullSummary = t(summaryKey, summaryVars);
+  const phaseNote = formatTurnPhaseNote(turn.phaseTimings, t);
+  const fullSummaryTitle = phaseNote
+    ? `${fullSummary} · ${phaseNote}`
+    : fullSummary;
+  const summaryText = compactSummary
+    ? t(compactSummaryKey, summaryVars)
+    : fullSummary;
   // A click selects the turn and opens its details, as on every other row,
   // and is deliberately not a <button>: the grid keeps a single tab stop, and
   // a focusable header would let DOM focus and the selection drift apart.
@@ -2014,16 +2249,36 @@ function TurnHeaderRow({
           {t('trajectory.collapsed', { count: hiddenCount })}
         </span>
       )}
-      <span className={styles.turnSummary}>
-        {t('trajectory.turnSummary', {
-          requests: turn.requestCount,
-          tools: turn.toolCount,
-          duration:
-            turn.requestCount > 0 ? formatDuration(turn.requestMs) : '—',
-        })}
+      <span className={styles.turnSummary} title={fullSummaryTitle}>
+        {summaryText}
       </span>
+      {phaseNote && (
+        <span
+          className={styles.turnPhaseNote}
+          data-testid="trajectory-turn-phase-note"
+          title={phaseNote}
+        >
+          {' · '}
+          {phaseNote}
+        </span>
+      )}
     </div>
   );
+}
+
+export function toolIcon(row: TrajectoryToolRow) {
+  if (row.subagentSummary || row.block.subagentType) return UsersIcon;
+  switch (row.block.toolName) {
+    case 'read_file':
+      return FileTextIcon;
+    case 'edit':
+    case 'write_file':
+      return PencilIcon;
+    case 'run_shell_command':
+      return TerminalIcon;
+    default:
+      return WrenchIcon;
+  }
 }
 
 function RecordRow({
@@ -2054,6 +2309,30 @@ function RecordRow({
   const { t } = useI18n();
   const label = labelOf(row, t);
   const metrics = metricsOf(row, t);
+  const overheadNote =
+    row.kind === 'tool'
+      ? formatToolOverheadNote(row.phaseBreakdown, t)
+      : undefined;
+  const metricsTitle = [
+    ...metrics,
+    ...(overheadNote ? [overheadNote] : []),
+  ].join(' · ');
+  // Keep in step with metricsOf: the usage metric is omitted when neither
+  // side was reported, so only subtract it when it is actually rendered.
+  const hasUsageMetric =
+    row.kind === 'request' && !!row.usage && row.missingUsage !== 'both';
+  const timingCount =
+    hasUsageMetric || (row.kind === 'tool' && row.subagentSummary)
+      ? metrics.length - 1
+      : metrics.length;
+  const Icon = row.kind === 'tool' ? toolIcon(row) : undefined;
+  const toolTitle = row.kind === 'tool' ? row.block.title : undefined;
+  const repeatsTool =
+    row.kind === 'tool' &&
+    !!row.block.toolName &&
+    (!toolTitle ||
+      toolTitle.split(':', 1)[0]!.trim().replaceAll('_', '').toLowerCase() ===
+        row.block.toolName.replaceAll('_', '').toLowerCase());
   return (
     <div
       className={`${styles.record} ${selected ? styles.selected : ''}`}
@@ -2062,6 +2341,7 @@ function RecordRow({
       data-selected={selected ? 'true' : undefined}
       onClick={onSelect}
       data-testid={`trajectory-row-${row.kind}`}
+      data-kind={row.kind}
       data-depth={row.depth}
       data-grouped={grouped || undefined}
       data-context={context || undefined}
@@ -2074,7 +2354,9 @@ function RecordRow({
           onToggle={fold.onToggle}
         />
       ) : (
-        <span className={styles.foldSpacer} />
+        <span className={styles.foldSpacer} aria-hidden="true">
+          {Icon && <Icon size={13} strokeWidth={1.6} />}
+        </span>
       )}
       {row.depth > 0 && (
         <CornerDownRightIcon
@@ -2084,10 +2366,15 @@ function RecordRow({
           aria-hidden="true"
         />
       )}
-      <span className={`${styles.badge} ${label.badgeTone ?? ''}`}>
-        {label.badge}
-      </span>
-      <span className={`${styles.text} ${label.faint ? styles.faint : ''}`}>
+      {!repeatsTool && (
+        <span className={`${styles.badge} ${label.badgeTone ?? ''}`}>
+          {label.badge}
+        </span>
+      )}
+      <span
+        className={`${styles.text} ${label.faint ? styles.faint : ''} ${repeatsTool ? (label.badgeTone ?? '') : ''}`}
+        title={repeatsTool ? label.badge : undefined}
+      >
         {label.text}
       </span>
       {unresolvedParent && (
@@ -2118,9 +2405,20 @@ function RecordRow({
       <span
         className={styles.rowMetrics}
         data-testid="trajectory-row-metrics"
-        title={metrics.length > 0 ? metrics.join(' · ') : undefined}
+        title={metricsTitle || undefined}
       >
-        {metrics.length > 0 ? metrics.join(' · ') : '—'}
+        {timingCount > 0 && <strong>{metrics[0]}</strong>}
+        {timingCount > 1 && ` · ${metrics.slice(1, timingCount).join(' · ')}`}
+        {overheadNote && (
+          <em
+            className={styles.toolOverheadNote}
+            data-testid="trajectory-tool-overhead-note"
+          >
+            {timingCount > 0 ? ' · ' : ''}
+            {overheadNote}
+          </em>
+        )}
+        {metrics.length > timingCount && <span>{metrics[timingCount]}</span>}
       </span>
     </div>
   );

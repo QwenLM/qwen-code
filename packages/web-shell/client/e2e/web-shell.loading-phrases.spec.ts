@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -7,7 +7,7 @@ import {
 import { completeReplay } from './visuals/harness';
 
 for (const theme of ['light', 'dark'] as const) {
-  test(`streaming status omits rotating loading phrases (${theme}) @smoke`, async ({
+  test(`streaming status omits rotating loading phrases (${theme})`, async ({
     page,
   }, testInfo) => {
     const phrase = 'Host loading phrase';
@@ -59,7 +59,7 @@ for (const theme of ['light', 'dark'] as const) {
     const status = meta.locator('..');
     const expectCleanPresentation = async () => {
       await expect(meta).toHaveText(
-        /^\d+s · [↑↓] [\d.]+k? tokens · esc to cancel$/,
+        /^\d+s · [↑↓] [\d.]+k? tok · esc to cancel$/,
       );
       await expect
         .poll(() =>
@@ -80,7 +80,8 @@ for (const theme of ['light', 'dark'] as const) {
     };
     await expectCleanPresentation();
     await expect(status.locator('span').first()).not.toBeEmpty();
-    await expect(status).toContainText('tokens');
+    await expect(meta).toContainText('tok');
+    await expect(meta).not.toContainText('tokens');
     await expect(page.getByText(phrase, { exact: true })).toHaveCount(0);
     await page.screenshot({
       path: testInfo.outputPath(`streaming-status-removed-${theme}.png`),
@@ -100,7 +101,7 @@ for (const theme of ['light', 'dark'] as const) {
   });
 }
 
-test('activating the status-line hint cancels the in-flight turn @smoke', async ({
+test('activating the status-line hint cancels the in-flight turn', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();

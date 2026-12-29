@@ -19,6 +19,7 @@ import { DiscoveredMCPTool } from './mcp-tool.js';
 import { MockTool } from '../test-utils/mock-tool.js';
 import {
   ToolSearchTool,
+  hasDeferredToolBridge,
   isDeferredToolBridgeAvailable,
   scoreTool,
   tokenize,
@@ -43,6 +44,7 @@ import { finalizeToolResponses } from './tool-response-finalizer.js';
 import { goalToolResultProvenance } from '../goals/goal-tool-result-provenance.js';
 import { buildGoalVerifierEvidenceWindow } from '../goals/goal-evidence.js';
 import { buildDeferredToolsReminder } from '../core/environmentContext.js';
+import { ImageGenTool } from './image-gen.js';
 
 const baseConfigParams: ConfigParameters = {
   cwd: '/tmp',
@@ -136,38 +138,39 @@ const expectReviewed = (registry: ToolRegistry, tool: AnyDeclarativeTool) =>
     deferredDeclarationFingerprint(tool),
   );
 
+async function withSession(
+  params: Partial<ConfigParameters>,
+  test: (
+    registry: ToolRegistry,
+    cwd: string,
+    chat: LlmChat,
+    config: Config,
+  ) => Promise<void> | void,
+) {
+  const cwd = await mkdtemp(join(tmpdir(), 'deferred-tools-'));
+  const config = new Config({
+    ...baseConfigParams,
+    cwd,
+    targetDir: cwd,
+    ...params,
+  });
+  try {
+    await config.initialize({
+      skipLlmInitialization: true,
+      skipHooks: true,
+      skipMcpDiscovery: true,
+    });
+    const chat = await config.getLlmClient().startChat();
+    await test(config.getToolRegistry(), cwd, chat, config);
+  } finally {
+    await config.shutdown();
+    await rm(cwd, { recursive: true, force: true });
+  }
+}
+
 describe('notebook_edit deferral', () => {
   const notebookEdit = ToolNames.NOTEBOOK_EDIT;
   const bridge = [ToolNames.TOOL_SEARCH, ToolNames.TOOL_CALL];
-
-  async function withSession(
-    params: Partial<ConfigParameters>,
-    test: (
-      registry: ToolRegistry,
-      cwd: string,
-      chat: LlmChat,
-    ) => Promise<void> | void,
-  ) {
-    const cwd = await mkdtemp(join(tmpdir(), 'deferred-notebook-'));
-    const config = new Config({
-      ...baseConfigParams,
-      cwd,
-      targetDir: cwd,
-      ...params,
-    });
-    try {
-      await config.initialize({
-        skipLlmInitialization: true,
-        skipHooks: true,
-        skipMcpDiscovery: true,
-      });
-      const chat = await config.getLlmClient().startChat();
-      await test(config.getToolRegistry(), cwd, chat);
-    } finally {
-      await config.shutdown();
-      await rm(cwd, { recursive: true, force: true });
-    }
-  }
 
   it('announces the tool by name and keeps its schema behind the bridge', async () => {
     await withSession({}, async (registry, cwd, chat) => {
@@ -303,6 +306,45 @@ describe('notebook_edit deferral', () => {
         /^- "notebook_edit"$/m.test(buildDeferredToolsReminder(registry) ?? ''),
       ).toBe(!declared);
     });
+  });
+});
+
+describe('image_gen deferral', () => {
+  const bridge = [ToolNames.TOOL_SEARCH, ToolNames.TOOL_CALL];
+
+  it('announces image_gen through the deferred reminder behind the bridge', async () => {
+    await withSession({}, async (registry, _cwd, _chat, config) => {
+      vi.spyOn(config, 'isImageGenerationEnabled').mockReturnValue(true);
+      registry.registerTool(new ImageGenTool(config));
+
+      const names = registry.getFunctionDeclarations().map(({ name }) => name);
+      expect(names).toEqual(expect.arrayContaining(bridge));
+      expect(names).not.toContain(ToolNames.IMAGE_GEN);
+      expect(
+        registry.getDeferredToolSummary().map(({ name }) => name),
+      ).toContain(ToolNames.IMAGE_GEN);
+      expect(buildDeferredToolsReminder(registry)).toContain('- "image_gen"');
+    });
+  });
+
+  it('eagerly reveals image_gen when the bridge is unavailable', async () => {
+    await withSession(
+      { permissions: { deny: bridge } },
+      async (registry, _cwd, _chat, config) => {
+        vi.spyOn(config, 'isImageGenerationEnabled').mockReturnValue(true);
+        registry.registerTool(new ImageGenTool(config));
+        const names = () =>
+          registry.getFunctionDeclarations().map(({ name }) => name);
+        expect(names()).not.toContain(ToolNames.IMAGE_GEN);
+
+        await config.getLlmClient().setTools();
+
+        expect(names()).toContain(ToolNames.IMAGE_GEN);
+        expect(buildDeferredToolsReminder(registry) ?? '').not.toContain(
+          '- "image_gen"',
+        );
+      },
+    );
   });
 });
 
@@ -446,6 +488,21 @@ describe('isDeferredToolBridgeAvailable', () => {
     expect(registry.getTool(ToolNames.TOOL_SEARCH)).toBeUndefined();
     expect(registry.getTool(ToolNames.TOOL_CALL)).toBeUndefined();
     expect(isDeferredToolBridgeAvailable(registry)).toBe(true);
+  });
+
+  it('requires both bridge names regardless of order or iterable shape', () => {
+    expect(
+      hasDeferredToolBridge([ToolNames.TOOL_CALL, ToolNames.TOOL_SEARCH]),
+    ).toBe(true);
+    expect(
+      hasDeferredToolBridge(
+        new Set([ToolNames.TOOL_SEARCH, ToolNames.TOOL_CALL]),
+      ),
+    ).toBe(true);
+    expect(hasDeferredToolBridge([ToolNames.TOOL_SEARCH])).toBe(false);
+    expect(hasDeferredToolBridge([ToolNames.TOOL_CALL, 'read_file'])).toBe(
+      false,
+    );
   });
 });
 

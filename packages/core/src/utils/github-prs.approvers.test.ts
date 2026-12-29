@@ -183,4 +183,184 @@ describe('parseGhPrCommentActivity latestOpinionatedReviews approvers', () => {
       `x${'\u{1F600}'.repeat(49)}`,
     ]);
   });
+
+  it('extracts active CHANGES_REQUESTED reviewers ordered newest-first, deduped, and sanitized', () => {
+    const raw = JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            latestOpinionatedReviews: {
+              nodes: [
+                {
+                  state: 'CHANGES_REQUESTED',
+                  submittedAt: '2026-12-20T00:10:00Z',
+                  author: { login: 'alice' },
+                },
+                {
+                  state: 'APPROVED',
+                  submittedAt: '2026-12-20T00:20:00Z',
+                  author: { login: 'approver' },
+                },
+                {
+                  state: 'CHANGES_REQUESTED',
+                  submittedAt: '2026-12-20T00:28:05Z',
+                  author: { login: 'qwen-code-review-bot' },
+                },
+                {
+                  state: 'CHANGES_REQUESTED',
+                  submittedAt: '2026-12-20T00:30:00Z',
+                  author: { login: 'Alice' },
+                },
+                {
+                  state: 'CHANGES_REQUESTED',
+                  submittedAt: '2026-12-20T00:35:00Z',
+                  author: { login: 'bad\nuser' },
+                },
+                {
+                  state: 'CHANGES_REQUESTED',
+                  submittedAt: '2026-12-20T00:40:00Z',
+                  author: null,
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const parsed = parseGhPrCommentActivity(raw);
+    expect(parsed.approvedBy).toEqual(['approver']);
+    expect(parsed.changesRequestedBy).toEqual([
+      'Alice',
+      'qwen-code-review-bot',
+    ]);
+  });
+
+  it('distinguishes empty changesRequestedBy ([]) from omitted latestOpinionatedReviews (undefined)', () => {
+    const emptyRaw = JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: { latestOpinionatedReviews: { nodes: [] } },
+        },
+      },
+    });
+    expect(parseGhPrCommentActivity(emptyRaw).changesRequestedBy).toEqual([]);
+
+    const omittedRaw = JSON.stringify({
+      data: { repository: { pullRequest: {} } },
+    });
+    expect(
+      parseGhPrCommentActivity(omittedRaw).changesRequestedBy,
+    ).toBeUndefined();
+  });
+
+  it('aggregates unresolved review thread authors by count desc then login, skipping resolved and pending threads', () => {
+    const raw = JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasPreviousPage: false },
+              nodes: [
+                {
+                  isResolved: false,
+                  comments: {
+                    nodes: [
+                      {
+                        author: { login: 'qwen-code-review-bot' },
+                        pullRequestReview: { state: 'CHANGES_REQUESTED' },
+                      },
+                    ],
+                  },
+                },
+                {
+                  isResolved: false,
+                  comments: {
+                    nodes: [
+                      {
+                        author: { login: 'qwen-code-review-bot' },
+                        pullRequestReview: { state: 'COMMENTED' },
+                      },
+                    ],
+                  },
+                },
+                {
+                  isResolved: false,
+                  comments: {
+                    nodes: [
+                      {
+                        author: { login: 'bob' },
+                        pullRequestReview: { state: 'COMMENTED' },
+                      },
+                    ],
+                  },
+                },
+                {
+                  isResolved: false,
+                  comments: {
+                    nodes: [
+                      {
+                        author: { login: 'alice' },
+                        pullRequestReview: { state: 'COMMENTED' },
+                      },
+                    ],
+                  },
+                },
+                {
+                  isResolved: false,
+                  comments: {
+                    nodes: [
+                      {
+                        author: { login: 'Alice' },
+                        pullRequestReview: { state: 'COMMENTED' },
+                      },
+                    ],
+                  },
+                },
+                {
+                  isResolved: false,
+                  comments: {
+                    nodes: [
+                      {
+                        author: null,
+                        pullRequestReview: { state: 'COMMENTED' },
+                      },
+                    ],
+                  },
+                },
+                {
+                  isResolved: true,
+                  comments: {
+                    nodes: [
+                      {
+                        author: { login: 'resolved-author' },
+                        pullRequestReview: { state: 'COMMENTED' },
+                      },
+                    ],
+                  },
+                },
+                {
+                  isResolved: false,
+                  comments: {
+                    nodes: [
+                      {
+                        author: { login: 'draft-reviewer' },
+                        pullRequestReview: { state: 'PENDING' },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const parsed = parseGhPrCommentActivity(raw);
+    expect(parsed.unresolvedReviewThreads).toBe(6);
+    expect(parsed.unresolvedReviewThreadAuthors).toEqual([
+      { author: 'Alice', count: 2 },
+      { author: 'qwen-code-review-bot', count: 2 },
+      { author: 'bob', count: 1 },
+    ]);
+  });
 });

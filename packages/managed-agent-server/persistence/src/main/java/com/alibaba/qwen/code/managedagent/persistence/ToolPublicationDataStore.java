@@ -22,6 +22,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
@@ -67,6 +68,7 @@ public final class ToolPublicationDataStore {
     private static final int MAX_TERMINAL = 2 * 1024 * 1024;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
+    private final TransactionTemplate admissions;
     private final ToolPublicationStore grants;
     private final JdbcManagedSessionStore sessions;
     private final ToolPublicationObjectStore objects;
@@ -83,6 +85,9 @@ public final class ToolPublicationDataStore {
             Duration operationTimeout, Duration claimTimeout, VerificationBudget verificationBudget) {
         this.jdbc = Objects.requireNonNull(jdbc);
         this.transactions = new TransactionTemplate(Objects.requireNonNull(manager));
+        this.admissions = new TransactionTemplate(manager);
+        // Admission discovery precedes its locks; the slot check must see commits observed by them.
+        this.admissions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.grants = Objects.requireNonNull(grants);
         this.sessions = Objects.requireNonNull(sessions);
         this.objects = Objects.requireNonNull(objects);
@@ -115,20 +120,37 @@ public final class ToolPublicationDataStore {
                 && history.toString().getBytes(StandardCharsets.UTF_8).length <= 64 * 1024;
     }
 
+    /**
+     * Worker per-operation observation timeout, coupled with
+     * {@link #MAX_VERIFICATION_TIMEOUT} (25 minutes) and the CLI publisher's
+     * {@code PUBLICATION_OBSERVATION_TIMEOUT_MS} (30 minutes).
+     */
+    public static final Duration OBSERVATION_TIMEOUT = Duration.ofMinutes(30);
+    /**
+     * Upper bound for verification timeout, leaving observation headroom inside
+     * {@link #OBSERVATION_TIMEOUT}.
+     */
+    public static final Duration MAX_VERIFICATION_TIMEOUT = Duration.ofMinutes(25);
+
     public record VerificationBudget(long bytesPerSecond, Duration maximumTimeout) {
         public VerificationBudget {
             require(bytesPerSecond > 0 && maximumTimeout != null && !maximumTimeout.isNegative()
-                    && !maximumTimeout.isZero() && maximumTimeout.compareTo(Duration.ofMinutes(25)) <= 0,
+                    && !maximumTimeout.isZero()
+                    && maximumTimeout.compareTo(MAX_VERIFICATION_TIMEOUT) <= 0,
                     "Invalid publication verification budget");
         }
 
         public Duration timeout(Duration base, long bytes) {
-            require(bytes >= 0, "Invalid publication verification size");
-            long seconds = bytes / bytesPerSecond + (bytes % bytesPerSecond == 0 ? 0 : 1);
-            Duration window = base.plusSeconds(seconds);
+            Duration window = requiredWindow(base, bytes);
             require(window.compareTo(maximumTimeout) <= 0,
                     "Publication verification exceeds its configured budget");
             return window;
+        }
+
+        Duration requiredWindow(Duration base, long bytes) {
+            require(bytes >= 0, "Invalid publication verification size");
+            long seconds = bytes / bytesPerSecond + (bytes % bytesPerSecond == 0 ? 0 : 1);
+            return base.plusSeconds(seconds);
         }
     }
 
@@ -357,7 +379,7 @@ public final class ToolPublicationDataStore {
                             operationId, task.queueMillis(),
                             TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
                 } catch (RuntimeException | Error error) {
-                    span.setError(error.getClass().getSimpleName(), null);
+                    span.recordSafeError(error);
                     if (error instanceof Error fatal) {
                         throw fatal;
                     }
@@ -583,7 +605,7 @@ public final class ToolPublicationDataStore {
         if (finishing == null || finishing == 0) {
             return null;
         }
-        var terminal = jdbc.query("SELECT resource_id, byte_length, capture_object_key AS object_key FROM ma_resource"
+        var terminal = jdbc.query("SELECT tenant_id, session_id, resource_id, byte_length, capture_object_key AS object_key FROM ma_resource"
                 + " WHERE scope_ref = ? AND publication_id = ? AND slot_key = 'terminal' AND operation_id = ?", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
                 scope, publicationId, operationId);
         long rollback = terminal.isEmpty() ? 0 : ((Number) terminal.get(0).get("byte_length")).longValue();
@@ -591,8 +613,9 @@ public final class ToolPublicationDataStore {
         if (!terminal.isEmpty()) {
             // A non-VERIFIED row blocks collection forever. Drop it with the
             // charge so a later successful finish can be reclaimed.
-            jdbc.update("DELETE FROM ma_resource_ref WHERE owner_kind = 'CAPTURE' AND owner_ref = ?"
-                            + " AND resource_id = ?",
+            jdbc.update("DELETE FROM ma_resource_ref WHERE tenant_id = ? AND session_id = ?"
+                            + " AND owner_kind = 'CAPTURE' AND owner_ref = ? AND resource_id = ?",
+                    terminal.getFirst().get("tenant_id"), terminal.getFirst().get("session_id"),
                     ManagedIdentityRefs.ref(ManagedIdentityRefs.OWNER_REF_BYTES, "capture", scope, publicationId),
                     terminal.getFirst().get("resource_id"));
             jdbc.update("DELETE FROM ma_resource WHERE scope_ref = ?"
@@ -1011,7 +1034,7 @@ public final class ToolPublicationDataStore {
                 "Admission decision or original result conflicts");
         String digest = ToolPublicationContract.sha256(bytes);
         String scope = scope(key);
-        AdmissionCandidate candidate = transactions.execute(status -> {
+        AdmissionCandidate candidate = admissions.execute(status -> {
             grants.lockAdmissionLane(key, publicationId, original, writerId, writerGeneration, writerToken);
             var publication = jdbc.query("SELECT producer_phase, binding_json, binding_digest,"
                     + " CASE WHEN is_quarantined THEN 1 ELSE 0 END AS is_quarantined,"
@@ -1068,7 +1091,7 @@ public final class ToolPublicationDataStore {
             }
         }
         if (!candidate.verified()) {
-            transactions.executeWithoutResult(status -> {
+            admissions.executeWithoutResult(status -> {
                 grants.lockAdmissionLane(key, publicationId, original, writerId, writerGeneration, writerToken);
                 var publication = jdbc.query("SELECT producer_phase, terminal_resource_id, binding_json, binding_digest,"
                         + " CASE WHEN is_quarantined THEN 1 ELSE 0 END AS is_quarantined"
@@ -1081,8 +1104,12 @@ public final class ToolPublicationDataStore {
                         && original.path("terminal").path("resourceId").asText()
                         .equals(publication.get("terminal_resource_id")), "Admission publication changed");
                 Stored row = stored(scope, publicationId, "admission", true).get(0);
-                require("CANDIDATE".equals(row.state()) && digest.equals(row.digest())
-                        && row.length() == bytes.length, "Admission candidate changed");
+                require(digest.equals(row.digest()) && row.length() == bytes.length, "Admission candidate changed");
+                if ("VERIFIED".equals(row.state())) {
+                    // A concurrent attempt of this admission verified the same candidate.
+                    return;
+                }
+                require("CANDIDATE".equals(row.state()), "Admission candidate changed");
                 if (candidate.objectKey() == null) {
                     jdbc.update("UPDATE ma_resource SET inline_bytes = ?"
                             + " WHERE scope_ref = ? AND publication_id = ? AND slot_key = 'admission'",
@@ -1717,6 +1744,9 @@ public final class ToolPublicationDataStore {
 
     private JsonNode receipt(JsonNode binding, String slot, String resourceId, String kind, int length, String digest) {
         ObjectNode result = JSON.createObjectNode();
+        // Route on the slot prefix (#18058): only segment slots produce capture
+        // receipts. Deciding on a non-null kind would emit the resource shape
+        // for segments, whose verify completion expects a captureId.
         if (!slot.startsWith("segment:")) {
             return result.put("resourceId", resourceId).put("kind", kind)
                     .put("schemaVersion", 1).put("byteLength", length).put("digest", digest);
@@ -2360,21 +2390,8 @@ public final class ToolPublicationDataStore {
     }
 
     private Duration verificationWindow(String scope, String publicationId, String slot) {
-        if (!"terminal".equals(slot) && !slot.startsWith("seal:") && !slot.startsWith("prefix:")) {
-            return operationTimeout;
-        }
-        Long bytes;
-        if ("terminal".equals(slot)) {
-            bytes = jdbc.queryForObject("SELECT COALESCE(SUM(byte_length), 0) FROM ma_resource"
-                    + " WHERE scope_ref = ? AND publication_id = ? AND slot_key <> 'admission'",
-                    Long.class, scope, publicationId);
-        } else {
-            String stream = slot.substring(slot.indexOf(':') + 1);
-            bytes = jdbc.queryForObject("SELECT COALESCE(SUM(byte_length), 0) FROM ma_resource"
-                    + " WHERE scope_ref = ? AND publication_id = ? AND capture_state = 'VERIFIED'"
-                    + " AND slot_key LIKE ?", Long.class, scope, publicationId, "segment:" + stream + ":%");
-        }
-        return verificationBudget.timeout(operationTimeout, bytes);
+        return ToolPublicationVerificationWindows.required(jdbc, verificationBudget, operationTimeout,
+                scope, publicationId, slot);
     }
 
     private static void requireContract(boolean valid, int status, String code, String message) {

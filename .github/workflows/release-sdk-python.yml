@@ -38,18 +38,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release-sdk-python:
+  build:
     runs-on: 'ubuntu-latest'
-    environment:
-      name: 'production-release'
-      url: '${{ github.server_url }}/${{ github.repository }}/releases'
+    timeout-minutes: 60
     if: |-
       ${{ github.repository == 'QwenLM/qwen-code' }}
     permissions:
-      contents: 'write'
-      id-token: 'write'
-      issues: 'write'
-      pull-requests: 'write'
+      contents: 'read'
+    outputs:
+      release_sha: '${{ steps.checkout_sha.outputs.sha }}'
+      is_nightly: '${{ steps.vars.outputs.is_nightly }}'
+      is_preview: '${{ steps.vars.outputs.is_preview }}'
+      is_dry_run: '${{ steps.vars.outputs.is_dry_run }}'
+      release_tag: '${{ steps.version.outputs.RELEASE_TAG }}'
+      release_version: '${{ steps.version.outputs.RELEASE_VERSION }}'
+      package_version: '${{ steps.version.outputs.PACKAGE_VERSION }}'
+      publish_channel: '${{ steps.version.outputs.PUBLISH_CHANNEL }}'
+      previous_release_tag: '${{ steps.version.outputs.PREVIOUS_RELEASE_TAG }}'
+      resume_existing_release: '${{ steps.version.outputs.RESUME_EXISTING_RELEASE }}'
+      artifact_sha256: '${{ steps.artifact_digest.outputs.sha256 }}'
 
     steps:
       - name: 'Validate release inputs'
@@ -264,18 +271,152 @@ jobs:
         run: |
           python packages/sdk-python/scripts/smoke_real.py --qwen "${GITHUB_WORKSPACE}/dist/cli.js" --cwd "${GITHUB_WORKSPACE}" --json-only
 
+      - name: 'Build Python package'
+        working-directory: 'packages/sdk-python'
+        run: |
+          rm -rf dist
+          python -m build
+
+      - name: 'Stage and digest Python SDK artifacts'
+        id: 'artifact_digest'
+        run: |-
+          set -euo pipefail
+          stage_dir="${RUNNER_TEMP}/sdk-python-release"
+          rm -rf "${stage_dir}"
+          mkdir -p "${stage_dir}/dist"
+          cp packages/sdk-python/dist/* "${stage_dir}/dist/"
+          cd "${stage_dir}"
+          whl_count="$(find dist -maxdepth 1 -type f -name '*.whl' | wc -l | tr -d ' ')"
+          sdist_count="$(find dist -maxdepth 1 -type f -name '*.tar.gz' | wc -l | tr -d ' ')"
+          [[ "${whl_count}" -ge 1 && "${sdist_count}" -ge 1 ]] || { echo '::error::Expected both wheel and sdist artifacts in packages/sdk-python/dist'; exit 1; }
+          LC_ALL=C sha256sum dist/* | LC_ALL=C sort -k2 > SHA256SUMS
+          echo "sha256=$(sha256sum SHA256SUMS | awk '{print $1}')" >> "${GITHUB_OUTPUT}"
+
+      - name: 'Upload Python SDK release artifacts'
+        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
+        with:
+          name: 'sdk-python-release'
+          path: '${{ runner.temp }}/sdk-python-release'
+          if-no-files-found: 'error'
+          retention-days: 1
+
+      - name: 'Show publish artifacts for dry-run'
+        if: |-
+          ${{ steps.vars.outputs.is_dry_run == 'true' }}
+        run: |
+          ls -la "${RUNNER_TEMP}/sdk-python-release/dist"
+          cat "${RUNNER_TEMP}/sdk-python-release/SHA256SUMS"
+
+  publish:
+    needs: ['build']
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 30
+    environment:
+      name: 'production-release'
+      url: '${{ github.server_url }}/${{ github.repository }}/releases'
+    if: |-
+      ${{
+        github.repository == 'QwenLM/qwen-code' &&
+        needs.build.outputs.is_dry_run == 'false'
+      }}
+    permissions:
+      contents: 'write'
+      id-token: 'write'
+      pull-requests: 'write'
+    outputs:
+      branch_name: '${{ steps.release_branch.outputs.BRANCH_NAME }}'
+      has_persisted_source: '${{ steps.persist_source.outputs.HAS_PERSISTED_SOURCE }}'
+      release_target_sha: '${{ steps.persist_source.outputs.RELEASE_TARGET_SHA }}'
+      pr_url: '${{ steps.pr.outputs.PR_URL }}'
+
+    steps:
+      - name: 'Validate candidate SHA and artifact metadata'
+        env:
+          WORKFLOW_REF: '${{ github.ref }}'
+          RELEASE_SHA: '${{ needs.build.outputs.release_sha }}'
+          ARTIFACT_SHA256: '${{ needs.build.outputs.artifact_sha256 }}'
+          RELEASE_TAG: '${{ needs.build.outputs.release_tag }}'
+          PACKAGE_VERSION: '${{ needs.build.outputs.package_version }}'
+        run: |-
+          set -euo pipefail
+          [[ "${WORKFLOW_REF}" == "refs/heads/main" ]] || { echo "::error::Publisher must run from refs/heads/main, got ${WORKFLOW_REF}"; exit 1; }
+          [[ "${RELEASE_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid release_sha: ${RELEASE_SHA}"; exit 1; }
+          [[ "${ARTIFACT_SHA256}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Invalid artifact_sha256: ${ARTIFACT_SHA256}"; exit 1; }
+          [[ "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::Invalid release_tag: ${RELEASE_TAG}"; exit 1; }
+          [[ "${PACKAGE_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(rc[0-9]+|\.dev[0-9]+)?$ ]] || { echo "::error::Invalid package_version: ${PACKAGE_VERSION}"; exit 1; }
+
+      - name: 'Checkout verified candidate commit'
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          ref: '${{ needs.build.outputs.release_sha }}'
+          fetch-depth: 0
+
+      - name: 'Verify checked-out commit matches candidate SHA'
+        env:
+          RELEASE_SHA: '${{ needs.build.outputs.release_sha }}'
+        run: |-
+          set -euo pipefail
+          actual_sha="$(git rev-parse HEAD)"
+          [[ "${actual_sha}" == "${RELEASE_SHA}" ]] || { echo "::error::Checked out ${actual_sha}, expected ${RELEASE_SHA}"; exit 1; }
+
+      - name: 'Download Python SDK release artifacts'
+        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          name: 'sdk-python-release'
+          path: '${{ runner.temp }}/sdk-python-release'
+
+      - name: 'Verify artifact SHA-256 digests'
+        id: 'verify_artifact'
+        env:
+          ARTIFACT_SHA256: '${{ needs.build.outputs.artifact_sha256 }}'
+          PACKAGE_VERSION: '${{ needs.build.outputs.package_version }}'
+        run: |-
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/sdk-python-release"
+          printf '%s  SHA256SUMS\n' "${ARTIFACT_SHA256}" | sha256sum -c -
+          manifest_files="$(awk '{print $2}' SHA256SUMS | LC_ALL=C sort)"
+          actual_files="$(find dist -maxdepth 1 -type f | LC_ALL=C sort)"
+          [[ -n "${manifest_files}" && "${manifest_files}" == "${actual_files}" ]] || { echo "::error::Artifact file set does not match SHA256SUMS"; exit 1; }
+          escaped_version="${PACKAGE_VERSION//./\\.}"
+          while IFS= read -r relpath; do
+            [[ "${relpath}" =~ ^dist/qwen_code_sdk-${escaped_version}(-[^/]+\.whl|\.tar\.gz)$ ]] || { echo "::error::Unexpected artifact filename: ${relpath}"; exit 1; }
+          done <<< "${manifest_files}"
+          sha256sum -c SHA256SUMS
+
+      - name: 'Set Python package version (verified metadata)'
+        env:
+          PACKAGE_VERSION: '${{ needs.build.outputs.package_version }}'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          import re
+
+          pyproject = Path('packages/sdk-python/pyproject.toml')
+          content = pyproject.read_text()
+          updated, count = re.subn(
+              r'^version = "[^"]+"$',
+              f'version = "{os.environ["PACKAGE_VERSION"]}"',
+              content,
+              flags=re.MULTILINE,
+          )
+          if count != 1:
+              raise SystemExit(
+                  f'pyproject.toml version rewrite matched {count} lines, expected 1'
+              )
+          pyproject.write_text(updated)
+          PY
+
       - name: 'Configure Git User'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
       - name: 'Create and switch to a release branch'
-        if: |-
-          ${{ steps.vars.outputs.is_dry_run == 'false' }}
         id: 'release_branch'
         env:
-          RELEASE_TAG: '${{ steps.version.outputs.RELEASE_TAG }}'
-          RESUME_EXISTING_RELEASE: '${{ steps.version.outputs.RESUME_EXISTING_RELEASE }}'
+          RELEASE_TAG: '${{ needs.build.outputs.release_tag }}'
+          RESUME_EXISTING_RELEASE: '${{ needs.build.outputs.resume_existing_release }}'
         run: |
           set -euo pipefail
           BRANCH_NAME="release/sdk-python/${RELEASE_TAG}"
@@ -306,14 +447,12 @@ jobs:
           echo "BRANCH_NAME=${BRANCH_NAME}" >> "${GITHUB_OUTPUT}"
 
       - name: 'Commit and push package version'
-        if: |-
-          ${{ steps.vars.outputs.is_dry_run == 'false' }}
         id: 'persist_source'
         env:
           BRANCH_NAME: '${{ steps.release_branch.outputs.BRANCH_NAME }}'
-          CHECKED_OUT_SHA: '${{ steps.checkout_sha.outputs.sha }}'
+          CHECKED_OUT_SHA: '${{ needs.build.outputs.release_sha }}'
           REMOTE_BRANCH_EXISTS: '${{ steps.release_branch.outputs.REMOTE_BRANCH_EXISTS }}'
-          RELEASE_TAG: '${{ steps.version.outputs.RELEASE_TAG }}'
+          RELEASE_TAG: '${{ needs.build.outputs.release_tag }}'
         run: |
           set -euo pipefail
           git add packages/sdk-python/pyproject.toml
@@ -337,38 +476,22 @@ jobs:
             fi
           fi
 
-      - name: 'Build Python package'
-        working-directory: 'packages/sdk-python'
-        run: |
-          rm -rf dist
-          python -m build
-
       - name: 'Publish qwen-code-sdk to PyPI'
-        if: |-
-          ${{ steps.vars.outputs.is_dry_run == 'false' }}
         uses: 'pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b' # ratchet:pypa/gh-action-pypi-publish@release/v1
         with:
-          packages-dir: 'packages/sdk-python/dist'
+          packages-dir: '${{ runner.temp }}/sdk-python-release/dist'
           # skip-existing handles resumed releases where some artifacts were already uploaded
-          skip-existing: '${{ steps.version.outputs.RESUME_EXISTING_RELEASE }}'
-
-      - name: 'Show publish artifacts for dry-run'
-        if: |-
-          ${{ steps.vars.outputs.is_dry_run == 'true' }}
-        run: |
-          ls -la packages/sdk-python/dist
+          skip-existing: '${{ needs.build.outputs.resume_existing_release }}'
 
       - name: 'Create GitHub release and tag'
-        if: |-
-          ${{ steps.vars.outputs.is_dry_run == 'false' }}
         env:
           GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
-          RELEASE_TAG: '${{ steps.version.outputs.RELEASE_TAG }}'
-          PACKAGE_VERSION: '${{ steps.version.outputs.PACKAGE_VERSION }}'
-          PREVIOUS_RELEASE_TAG: '${{ steps.version.outputs.PREVIOUS_RELEASE_TAG }}'
+          RELEASE_TAG: '${{ needs.build.outputs.release_tag }}'
+          PACKAGE_VERSION: '${{ needs.build.outputs.package_version }}'
+          PREVIOUS_RELEASE_TAG: '${{ needs.build.outputs.previous_release_tag }}'
           RELEASE_TARGET_SHA: '${{ steps.persist_source.outputs.RELEASE_TARGET_SHA }}'
-          IS_NIGHTLY: '${{ steps.vars.outputs.is_nightly }}'
-          IS_PREVIEW: '${{ steps.vars.outputs.is_preview }}'
+          IS_NIGHTLY: '${{ needs.build.outputs.is_nightly }}'
+          IS_PREVIEW: '${{ needs.build.outputs.is_preview }}'
         run: |
           set -euo pipefail
           TAG_NAME="sdk-python-${RELEASE_TAG}"
@@ -431,7 +554,7 @@ jobs:
 
       - name: 'Delete prerelease release branch'
         if: |-
-          ${{ steps.vars.outputs.is_dry_run == 'false' && (steps.vars.outputs.is_nightly == 'true' || steps.vars.outputs.is_preview == 'true') }}
+          ${{ needs.build.outputs.is_nightly == 'true' || needs.build.outputs.is_preview == 'true' }}
         env:
           BRANCH_NAME: '${{ steps.release_branch.outputs.BRANCH_NAME }}'
         run: |
@@ -446,12 +569,12 @@ jobs:
 
       - name: 'Create PR to merge release branch into main'
         if: |-
-          ${{ steps.vars.outputs.is_dry_run == 'false' && steps.vars.outputs.is_nightly == 'false' && steps.vars.outputs.is_preview == 'false' && steps.persist_source.outputs.HAS_PERSISTED_SOURCE == 'true' }}
+          ${{ needs.build.outputs.is_nightly == 'false' && needs.build.outputs.is_preview == 'false' && steps.persist_source.outputs.HAS_PERSISTED_SOURCE == 'true' }}
         id: 'pr'
         env:
           GITHUB_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           RELEASE_BRANCH: '${{ steps.release_branch.outputs.BRANCH_NAME }}'
-          RELEASE_TAG: '${{ steps.version.outputs.RELEASE_TAG }}'
+          RELEASE_TAG: '${{ needs.build.outputs.release_tag }}'
         run: |
           set -euo pipefail
 
@@ -473,7 +596,7 @@ jobs:
 
       - name: 'Enable auto-merge for release PR'
         if: |-
-          ${{ steps.vars.outputs.is_dry_run == 'false' && steps.vars.outputs.is_nightly == 'false' && steps.vars.outputs.is_preview == 'false' && steps.persist_source.outputs.HAS_PERSISTED_SOURCE == 'true' }}
+          ${{ needs.build.outputs.is_nightly == 'false' && needs.build.outputs.is_preview == 'false' && steps.persist_source.outputs.HAS_PERSISTED_SOURCE == 'true' }}
         env:
           GITHUB_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           PR_URL: '${{ steps.pr.outputs.PR_URL }}'
@@ -484,19 +607,30 @@ jobs:
           # follows the repo's "Automatically delete head branches" setting).
           gh pr merge "${PR_URL}" --squash --auto
 
+  report-failure:
+    needs: ['build', 'publish']
+    if: |-
+      ${{
+        always() &&
+        github.repository == 'QwenLM/qwen-code' &&
+        inputs.dry_run != true &&
+        (needs.build.result == 'failure' || needs.publish.result == 'failure')
+      }}
+    runs-on: 'ubuntu-latest'
+    permissions:
+      issues: 'write'
+    steps:
       - name: 'Create issue on failure'
-        if: |-
-          ${{ failure() && github.event.inputs.dry_run != 'true' }}
         env:
           GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
-          RELEASE_TAG: "${{ steps.version.outputs.RELEASE_TAG || 'N/A' }}"
-          PACKAGE_VERSION: "${{ steps.version.outputs.PACKAGE_VERSION || 'N/A' }}"
-          PUBLISH_CHANNEL: "${{ steps.version.outputs.PUBLISH_CHANNEL || 'N/A' }}"
-          RESUME_EXISTING_RELEASE: "${{ steps.version.outputs.RESUME_EXISTING_RELEASE || 'N/A' }}"
-          BRANCH_NAME: "${{ steps.release_branch.outputs.BRANCH_NAME || 'N/A' }}"
-          HAS_PERSISTED_SOURCE: "${{ steps.persist_source.outputs.HAS_PERSISTED_SOURCE || 'N/A' }}"
-          RELEASE_TARGET_SHA: "${{ steps.persist_source.outputs.RELEASE_TARGET_SHA || 'N/A' }}"
-          PR_URL: "${{ steps.pr.outputs.PR_URL || 'N/A' }}"
+          RELEASE_TAG: "${{ needs.build.outputs.release_tag || 'N/A' }}"
+          PACKAGE_VERSION: "${{ needs.build.outputs.package_version || 'N/A' }}"
+          PUBLISH_CHANNEL: "${{ needs.build.outputs.publish_channel || 'N/A' }}"
+          RESUME_EXISTING_RELEASE: "${{ needs.build.outputs.resume_existing_release || 'N/A' }}"
+          BRANCH_NAME: "${{ needs.publish.outputs.branch_name || 'N/A' }}"
+          HAS_PERSISTED_SOURCE: "${{ needs.publish.outputs.has_persisted_source || 'N/A' }}"
+          RELEASE_TARGET_SHA: "${{ needs.publish.outputs.release_target_sha || 'N/A' }}"
+          PR_URL: "${{ needs.publish.outputs.pr_url || 'N/A' }}"
           DETAILS_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
         run: |
           set -euo pipefail

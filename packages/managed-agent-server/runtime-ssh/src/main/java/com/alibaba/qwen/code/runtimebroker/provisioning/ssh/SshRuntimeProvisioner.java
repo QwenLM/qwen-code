@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.runtimebroker.provisioning.ssh;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.RuntimeAttestation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
@@ -47,6 +48,7 @@ import java.util.function.Supplier;
 /** Places one Session-isolated generation on a trusted SSH host. */
 public final class SshRuntimeProvisioner implements RuntimeProvisioner {
     public static final String KIND = "ssh-process";
+    static final int ENSURE_READY_WAIT_MS = 5_000;
     private static final Set<String> HANDLE_FIELDS = Set.of("nodeId", "resourceId", "storageId", "mountRoot", "registration");
     private static final Set<String> PROOF_FIELDS = Set.of("version", "resourceId", "bindingId", "bindingGeneration",
             "provisionRequestId", "runtimeInstanceId", "runtimeIncarnation", "leaseId", "epoch", "retirementId", "retiredAt");
@@ -86,6 +88,7 @@ public final class SshRuntimeProvisioner implements RuntimeProvisioner {
         ManagedTracer resolved = value == null ? ManagedTracer.NOOP : value;
         this.tracer = resolved;
         this.transport.withTracer(resolved);
+        this.connections.configureTracer(resolved);
     }
 
     @Override
@@ -133,6 +136,12 @@ public final class SshRuntimeProvisioner implements RuntimeProvisioner {
 
     @Override
     public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+        return provisionAttested(request, seed).thenApply(ProvisionedRuntime::lease);
+    }
+
+    @Override
+    public CompletionStage<ProvisionedRuntime> provisionAttested(
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
         return submit(() -> {
             RuntimeResourceHandle handle = handle(request, seed);
             SshRuntimeNode node = node(text(handle, "nodeId"));
@@ -156,7 +165,7 @@ public final class SshRuntimeProvisioner implements RuntimeProvisioner {
                     connections.bootstrap(node, operation(node, handle, "observe")));
             return switch ((String) result.get("state")) {
                 case "READY" -> {
-                    RuntimeLease lease = ready(request, seed, handle, node, result, lastLease);
+                    RuntimeLease lease = ready(request, seed, handle, node, result, lastLease).lease();
                     yield RuntimeObservation.ready(handle, lease.getEndpoint(), lease.getRuntimeInstanceId(),
                             lease.getLeaseId(), lease.getEpoch());
                 }
@@ -293,7 +302,7 @@ public final class SshRuntimeProvisioner implements RuntimeProvisioner {
                                 managedExtensionCacheDirectory, managedExtensionCgroupRoot) : null);
     }
 
-    private RuntimeLease ready(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
+    private ProvisionedRuntime ready(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
             RuntimeResourceHandle handle, SshRuntimeNode node, Map<String, Object> result, RuntimeLease lastLease) {
         if (!(result.get("ready") instanceof Map<?, ?> raw)) {
             throw conflict();
@@ -305,9 +314,10 @@ public final class SshRuntimeProvisioner implements RuntimeProvisioner {
             throw conflict();
         }
         connections.register(lease, node);
-        transport.attest(lease, request, seed).toCompletableFuture().join();
+        RuntimeAttestation attestation = transport.attest(lease, request, seed)
+                .toCompletableFuture().join();
         owned.put(leaseKey(lease), new Owned(request, seed));
-        return lease;
+        return new ProvisionedRuntime(lease, attestation);
     }
 
     private Map<String, Object> awaitStartup(SshRuntimeNode node, RuntimeResourceHandle handle, Map<String, Object> result) {
@@ -378,6 +388,9 @@ public final class SshRuntimeProvisioner implements RuntimeProvisioner {
         command.put("expectedQwenVersion", registration.get("qwenVersion"));
         command.put("workerEntry", node.qwenEntry());
         command.put("launch", launch);
+        if (launch) {
+            command.put("readyWaitMs", ENSURE_READY_WAIT_MS);
+        }
         return Map.copyOf(command);
     }
 

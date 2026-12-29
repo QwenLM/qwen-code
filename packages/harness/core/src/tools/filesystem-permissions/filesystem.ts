@@ -6,7 +6,7 @@
  */
 
 import ignore from 'ignore';
-import { lstatSync, statSync } from 'node:fs';
+import { lstatSync, statSync, promises as fsPromises } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, posix } from 'node:path';
 import {
@@ -37,12 +37,17 @@ import {
 } from '../tool-checkers/rule-precedence.js';
 import { expandTilde } from './pathValidation.js';
 import {
+  DELETE_TOOL_NAME,
   EDIT_TOOL_NAME,
   NOTEBOOK_EDIT_TOOL_NAME,
   READ_FILE_TOOL_NAME,
   WRITE_FILE_TOOL_NAME,
 } from '../tool-names.js';
-import { expandPath, resolveToRealPath } from '../../utils/paths.js';
+import {
+  expandPath,
+  resolveToRealPath,
+  resolveToRealPathAsync,
+} from '../../utils/paths.js';
 import { getPlatform } from '../../utils/platform.js';
 import { toPosixPath } from './pathRules.js';
 import {
@@ -52,7 +57,10 @@ import {
   isSessionPlanFile,
 } from './internalPaths.js';
 import { isAutoMemoryPath } from './filesystem-helpers.js';
-import { qwenInternalPathDeps } from './internal-path-deps.js';
+import {
+  qwenInternalPathDeps,
+  type InternalPathContext,
+} from './internal-path-deps.js';
 
 // ============================================================================
 // Constants
@@ -375,6 +383,79 @@ export function getPathsForPermissionCheck(
   return paths;
 }
 
+const _cwdExistsAsyncCache = new Map<string, Promise<boolean>>();
+
+function cwdExistsOnDiskAsync(cwd?: string): Promise<boolean> {
+  if (!cwd) {
+    return Promise.resolve(true);
+  }
+
+  const key = resolvePermissionPath(cwd);
+  const cached = _cwdExistsAsyncCache.get(key);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const probe = fsPromises.lstat(key).then(
+    () => true,
+    () => false,
+  );
+  _cwdExistsAsyncCache.set(key, probe);
+  return probe;
+}
+
+/**
+ * Async counterpart of getPathsForPermissionCheck.
+ *
+ * Permission checks run on the daemon event loop. On Windows a mapped network
+ * drive (for example F:) is classified as local, so the realpath below is a
+ * synchronous SMB round trip in the sync variant and can stall every session
+ * sharing the daemon. This variant keeps the same security decisions while
+ * moving the filesystem access to fs.promises.
+ */
+export async function getPathsForPermissionCheckAsync(
+  inputPath: string,
+  cwd?: string,
+): Promise<string[]> {
+  const expandedPath = resolvePermissionPath(inputPath, cwd);
+  const paths = [expandedPath];
+
+  if (isFsTouchUnsafePath(expandedPath)) {
+    return paths;
+  }
+
+  if (!(await cwdExistsOnDiskAsync(cwd))) {
+    return paths;
+  }
+
+  try {
+    const realPath = toPosixPath(await resolveToRealPathAsync(expandedPath));
+    if (
+      normalizeCaseForComparison(realPath) !==
+      normalizeCaseForComparison(expandedPath)
+    ) {
+      paths.push(realPath);
+    }
+  } catch {
+    // Nothing to resolve. Permission checks still evaluate the expanded path.
+  }
+
+  return paths;
+}
+
+async function resolveSdkMemoryRootPathsAsync(
+  roots?: readonly SdkMemoryRoot[],
+): Promise<ReadonlyMap<string, readonly string[]> | undefined> {
+  if (!roots?.length) return undefined;
+  const entries = await Promise.all(
+    roots.map(
+      async (root) =>
+        [root.path, await getPathsForPermissionCheckAsync(root.path)] as const,
+    ),
+  );
+  return new Map(entries);
+}
+
 /**
  * Checks if a path is a symlink (does not follow the link).
  * Returns false for non-existent paths or on any error.
@@ -672,8 +753,24 @@ export function pathInAllowedWorkingPath(
     if (pathInWorkingPath(inputPath, workDir)) {
       return true;
     }
+    const target = context.workspaceAliases?.get(workDir);
+    if (target && relativeToTarget(target, inputPath) !== undefined) {
+      return true;
+    }
   }
   return false;
+}
+
+// Use the same exact containment for an alias grant and its restrictions.
+// A differently cased sibling can be a separate directory on disk.
+function relativeToTarget(target: string, path: string): string | undefined {
+  const rel =
+    process.platform === 'darwin'
+      ? relativePath(normalizeMacOSPath(target), normalizeMacOSPath(path))
+      : relativePath(target, path);
+  if (rel === '..' || rel.startsWith('../') || posix.isAbsolute(rel))
+    return undefined;
+  return rel;
 }
 
 /**
@@ -880,22 +977,21 @@ export function normalizePatternsToPath(
   return result;
 }
 
-/**
- * Extracts permission rules from context and organizes them by root path.
- *
- * @param context The permission context
- * @param toolType 'edit' for write tools, 'read' for read tools
- * @param behavior Which rule behavior to extract
- * @param cwd The current working directory
- * @returns Map from root path (or null) to Map of pattern → PermissionRule
- */
+const PATH_PERMISSION_TOOLS = {
+  edit: EDIT_TOOL_NAME,
+  read: READ_FILE_TOOL_NAME,
+  delete: DELETE_TOOL_NAME,
+};
+type PathPermissionTool = keyof typeof PATH_PERMISSION_TOOLS;
+
+/** Extracts content rules for a filesystem tool and organizes them by root. */
 export function getPatternsByRoot(
   context: PathPermissionContext,
-  toolType: 'edit' | 'read',
+  toolType: PathPermissionTool,
   behavior: PermissionBehavior,
   cwd: string,
 ): Map<string | null, Map<string, PermissionRule>> {
-  const toolName = toolType === 'edit' ? EDIT_TOOL_NAME : READ_FILE_TOOL_NAME;
+  const toolName = PATH_PERMISSION_TOOLS[toolType];
 
   const result = new Map<string | null, Map<string, PermissionRule>>();
 
@@ -953,13 +1049,37 @@ export function getPatternsByRoot(
 export function matchingRuleForInput(
   inputPath: string,
   context: PathPermissionContext,
-  toolType: 'edit' | 'read',
+  toolType: PathPermissionTool,
   behavior: PermissionBehavior,
   cwd: string,
 ): PermissionRule | null {
   const expandedPath = resolvePermissionPath(inputPath, cwd);
   const patternsByRoot = getPatternsByRoot(context, toolType, behavior, cwd);
-  return matchingPathPattern(expandedPath, patternsByRoot);
+  if (behavior === 'allow' || !patternsByRoot.size) {
+    return matchingPathPattern(expandedPath, patternsByRoot);
+  }
+  for (const candidate of workspaceRulePaths([expandedPath], context)) {
+    const match = matchingPathPattern(candidate, patternsByRoot);
+    if (match) return match;
+  }
+  return null;
+}
+
+// Map real paths back to the spelling used by workspace-relative rules.
+function workspaceRulePaths(
+  paths: readonly string[],
+  context: PathPermissionContext,
+): readonly string[] {
+  if (!context.workspaceAliases) return paths;
+  const candidates = new Set(paths);
+  for (const [dir, target] of context.workspaceAliases) {
+    for (const path of paths) {
+      const rel = relativeToTarget(target, path);
+      if (rel === undefined) continue;
+      candidates.add(posix.join(toPosixPath(expandTilde(dir)), rel));
+    }
+  }
+  return [...candidates];
 }
 
 function matchingPathPattern<T>(
@@ -1038,12 +1158,14 @@ function matchingPathPattern<T>(
 
 /** Managed single-slash patterns use the session cwd, without inventing a local source. */
 function checkManagedPathRules(
-  paths: readonly string[],
+  inputPaths: readonly string[],
   context: PathPermissionContext,
-  toolType: 'read' | 'edit',
+  toolType: PathPermissionTool,
   cwd: string,
 ): ToolPermissionResult | undefined {
-  const toolName = toolType === 'read' ? READ_FILE_TOOL_NAME : EDIT_TOOL_NAME;
+  const toolName = PATH_PERMISSION_TOOLS[toolType];
+  if (!context.globalRules) return undefined;
+  const paths = workspaceRulePaths(inputPaths, context);
   return checkManagedContentRules(toolName, context.globalRules, (content) => {
     const { root, relativePattern } = patternWithBaseRoot(content, cwd);
     // The ignore matcher strips trailing /**. Preserve an entire managed root
@@ -1118,6 +1240,7 @@ export function checkSdkMemoryRootBoundary(
   pathsToCheck: readonly string[],
   sdkMemoryRoots: readonly SdkMemoryRoot[] | undefined,
   operation: 'read' | 'edit',
+  resolvedRootPaths?: ReadonlyMap<string, readonly string[]>,
 ): ToolPermissionResult | null {
   if (!sdkMemoryRoots || sdkMemoryRoots.length === 0) return null;
 
@@ -1126,8 +1249,10 @@ export function checkSdkMemoryRootBoundary(
   const isWithinRoot = (rootPath: string, candidate: string) =>
     !escapesRoot(relativePath(rootPath, candidate));
   const inputPath = pathsToCheck[0];
+  const rootPathsFor = (rootPath: string) =>
+    resolvedRootPaths?.get(rootPath) ?? getPathsForPermissionCheck(rootPath);
   const root = sdkMemoryRoots.find(({ path: rootPath }) => {
-    const rootPaths = getPathsForPermissionCheck(rootPath);
+    const rootPaths = rootPathsFor(rootPath);
     return rootPaths.some((candidateRoot) =>
       isWithinRoot(candidateRoot, inputPath),
     );
@@ -1164,7 +1289,7 @@ export function checkSdkMemoryRootBoundary(
   // blocks legitimate memory access. Requiring every candidate path to stay
   // under one of the equivalent root paths still rejects symlinks that escape
   // the registered root.
-  const rootPaths = getPathsForPermissionCheck(root.path);
+  const rootPaths = rootPathsFor(root.path);
   const escaped = pathsToCheck.some(
     (candidate) =>
       !rootPaths.some((candidateRoot) =>
@@ -1199,6 +1324,18 @@ export function checkSdkMemoryRootBoundary(
  * @param cwd The current working directory
  * @returns Permission decision
  */
+interface PermissionPathCheckOptions {
+  /**
+   * Skip synchronous suggestion generation. Async callers attach their own
+   * suggestions after awaiting fs.promises-based path inspection.
+   */
+  deferSuggestions?: boolean;
+  /** Precomputed real paths for SDK memory roots, used by async callers. */
+  resolvedSdkMemoryRootPaths?: ReadonlyMap<string, readonly string[]>;
+  /** Precomputed internal path context, used by async callers. */
+  internalPaths?: InternalPathContext;
+}
+
 export function checkReadPermissionForPath(
   inputPath: string,
   context: PathPermissionContext,
@@ -1222,14 +1359,72 @@ export function checkReadPermissionForPath(
   );
 }
 
+const READ_SUGGESTION_DECISION_POINTS = new Set([
+  'fs_read.rule.ask',
+  'fs_read.symlink_escape.ask',
+  'fs_read.outside_workspace.ask',
+]);
+
+export async function checkReadPermissionForPathAsync(
+  inputPath: string,
+  context: PathPermissionContext,
+  cwd: string,
+  sdkMemoryRoots?: readonly SdkMemoryRoot[],
+  precomputedPaths?: readonly string[],
+): Promise<ToolPermissionResult> {
+  const pathsToCheck =
+    precomputedPaths ?? (await getPathsForPermissionCheckAsync(inputPath, cwd));
+  const managed = checkManagedPathRules(pathsToCheck, context, 'read', cwd);
+  if (managed?.kind === 'deny') return managed;
+
+  const resolvedSdkMemoryRootPaths =
+    await resolveSdkMemoryRootPathsAsync(sdkMemoryRoots);
+  const internalPaths =
+    context.internalPaths ??
+    (qwenInternalPathDeps.resolveAsync
+      ? await qwenInternalPathDeps.resolveAsync({ cwd })
+      : qwenInternalPathDeps.resolve({ cwd }));
+  let decision = checkReadPermissionForPaths(
+    inputPath,
+    context,
+    cwd,
+    pathsToCheck,
+    sdkMemoryRoots,
+    {
+      deferSuggestions: true,
+      resolvedSdkMemoryRootPaths,
+      internalPaths,
+    },
+  );
+  if (
+    decision.kind === 'ask' &&
+    decision.reason.decisionPoint !== undefined &&
+    READ_SUGGESTION_DECISION_POINTS.has(decision.reason.decisionPoint)
+  ) {
+    decision = {
+      ...decision,
+      suggestions: await generateReadSuggestionsAsync(
+        inputPath,
+        cwd,
+        pathsToCheck,
+      ),
+    };
+  }
+  return applyManagedRuleResult(decision, managed, PermissionModes.Default);
+}
+
 function checkReadPermissionForPaths(
   inputPath: string,
   context: PathPermissionContext,
   cwd: string,
   pathsToCheck: readonly string[],
   sdkMemoryRoots?: readonly SdkMemoryRoot[],
+  options?: PermissionPathCheckOptions,
 ): ToolPermissionResult {
-  const internalPaths = context.internalPaths ?? qwenInternalPathDeps.resolve({ cwd });
+  const internalPaths =
+    options?.internalPaths ??
+    context.internalPaths ??
+    qwenInternalPathDeps.resolve({ cwd });
   // 1. Network-shaped paths and device namespaces (check all resolved paths).
   // Windows-only enforcement: ask for confirmation rather than refuse, so the
   // user can allow a legitimate network location per prompt. Touching such a
@@ -1278,6 +1473,7 @@ function checkReadPermissionForPaths(
     pathsToCheck,
     sdkMemoryRoots,
     'read',
+    options?.resolvedSdkMemoryRootPaths,
   );
   if (sdkMemoryBoundary) return sdkMemoryBoundary;
 
@@ -1328,7 +1524,9 @@ function checkReadPermissionForPaths(
           attribution: { type: 'rule', rule: askRule },
           decisionPoint: 'fs_read.rule.ask',
         },
-        suggestions: generateReadSuggestions(inputPath, cwd),
+        ...(options?.deferSuggestions
+          ? {}
+          : { suggestions: generateReadSuggestions(inputPath, cwd) }),
       };
     }
   }
@@ -1341,6 +1539,9 @@ function checkReadPermissionForPaths(
     inputPath,
     { ...context, internalPaths },
     cwd,
+    undefined,
+    pathsToCheck,
+    { ...options, deferSuggestions: true },
   );
   if (editResult.kind === 'allow') {
     return {
@@ -1377,7 +1578,9 @@ function checkReadPermissionForPaths(
         },
         decisionPoint: 'fs_read.symlink_escape.ask',
       },
-      suggestions: generateReadSuggestions(inputPath, cwd),
+      ...(options?.deferSuggestions
+        ? {}
+        : { suggestions: generateReadSuggestions(inputPath, cwd) }),
     };
   }
 
@@ -1416,7 +1619,9 @@ function checkReadPermissionForPaths(
       },
       decisionPoint: 'fs_read.outside_workspace.ask',
     },
-    suggestions: generateReadSuggestions(inputPath, cwd),
+    ...(options?.deferSuggestions
+      ? {}
+      : { suggestions: generateReadSuggestions(inputPath, cwd) }),
   };
 }
 
@@ -1443,10 +1648,13 @@ export function checkWritePermissionForPath(
   context: PathPermissionContext,
   cwd: string,
   sdkMemoryRoots?: readonly SdkMemoryRoot[],
+  precomputedPaths?: readonly string[],
+  options?: PermissionPathCheckOptions,
 ): ToolPermissionResult {
   // Resolve symlinks: check both original and real paths
-  const pathsToCheck = getPathsForPermissionCheck(inputPath, cwd);
-  const managed = checkManagedPathRules(pathsToCheck, context, 'edit', cwd);
+  const pathsToCheck =
+    precomputedPaths ?? getPathsForPermissionCheck(inputPath, cwd);
+  const managed = checkManagedWritePathRules(pathsToCheck, context, cwd);
   if (managed?.kind === 'deny') return managed;
   return applyManagedRuleResult(
     checkWritePermissionForPaths(
@@ -1455,10 +1663,74 @@ export function checkWritePermissionForPath(
       cwd,
       pathsToCheck,
       sdkMemoryRoots,
+      options,
     ),
     managed,
     PermissionModes.Default,
   );
+}
+
+const WRITE_SUGGESTION_DECISION_POINTS = new Set([
+  'fs_write.rule.ask',
+  'fs_write.symlink_escape.ask',
+  'fs_write.outside_workspace.ask',
+  'fs_write.default.ask',
+]);
+
+export async function checkWritePermissionForPathAsync(
+  inputPath: string,
+  context: PathPermissionContext,
+  cwd: string,
+  sdkMemoryRoots?: readonly SdkMemoryRoot[],
+  precomputedPaths?: readonly string[],
+): Promise<ToolPermissionResult> {
+  const pathsToCheck =
+    precomputedPaths ?? (await getPathsForPermissionCheckAsync(inputPath, cwd));
+  const managed = checkManagedWritePathRules(pathsToCheck, context, cwd);
+  if (managed?.kind === 'deny') return managed;
+
+  const resolvedSdkMemoryRootPaths =
+    await resolveSdkMemoryRootPathsAsync(sdkMemoryRoots);
+  const internalPaths =
+    context.internalPaths ??
+    (qwenInternalPathDeps.resolveAsync
+      ? await qwenInternalPathDeps.resolveAsync({ cwd })
+      : qwenInternalPathDeps.resolve({ cwd }));
+  let decision = checkWritePermissionForPaths(
+    inputPath,
+    context,
+    cwd,
+    pathsToCheck,
+    sdkMemoryRoots,
+    {
+      deferSuggestions: true,
+      resolvedSdkMemoryRootPaths,
+      internalPaths,
+    },
+  );
+  if (
+    decision.kind === 'ask' &&
+    decision.reason.decisionPoint !== undefined &&
+    WRITE_SUGGESTION_DECISION_POINTS.has(decision.reason.decisionPoint)
+  ) {
+    decision = {
+      ...decision,
+      suggestions: await generateWriteSuggestionsAsync(inputPath, context, cwd),
+    };
+  }
+  return applyManagedRuleResult(decision, managed, PermissionModes.Default);
+}
+
+function checkManagedWritePathRules(
+  paths: readonly string[],
+  context: PathPermissionContext,
+  cwd: string,
+): ToolPermissionResult | undefined {
+  const editRule = checkManagedPathRules(paths, context, 'edit', cwd);
+  if (editRule?.kind === 'deny' || context.toolName !== DELETE_TOOL_NAME) {
+    return editRule;
+  }
+  return checkManagedPathRules(paths, context, 'delete', cwd) ?? editRule;
 }
 
 function checkWritePermissionForPaths(
@@ -1467,8 +1739,20 @@ function checkWritePermissionForPaths(
   cwd: string,
   pathsToCheck: readonly string[],
   sdkMemoryRoots?: readonly SdkMemoryRoot[],
+  options?: PermissionPathCheckOptions,
 ): ToolPermissionResult {
-  const internalPaths = context.internalPaths ?? qwenInternalPathDeps.resolve({ cwd });
+  const internalPaths =
+    options?.internalPaths ??
+    context.internalPaths ??
+    qwenInternalPathDeps.resolve({ cwd });
+  const isDelete = context.toolName === DELETE_TOOL_NAME;
+  const matchingWriteRule = (p: string, behavior: PermissionBehavior) =>
+    (isDelete
+      ? matchingRuleForInput(p, context, 'delete', behavior, cwd)
+      : null) ??
+    (isDelete && behavior === 'allow'
+      ? null
+      : matchingRuleForInput(p, context, 'edit', behavior, cwd));
   // 0. Network-shaped paths and device namespaces require confirmation.
   // Windows-only enforcement: ask rather than refuse so the user can allow a
   // legitimate network location per prompt. Runs before rule matching and
@@ -1505,7 +1789,7 @@ function checkWritePermissionForPaths(
 
   // 1. Check deny rules (match against all resolved paths)
   for (const p of pathsToCheck) {
-    const denyRule = matchingRuleForInput(p, context, 'edit', 'deny', cwd);
+    const denyRule = matchingWriteRule(p, 'deny');
     if (denyRule) {
       return {
         kind: 'deny',
@@ -1526,6 +1810,7 @@ function checkWritePermissionForPaths(
     pathsToCheck,
     sdkMemoryRoots,
     'edit',
+    options?.resolvedSdkMemoryRootPaths,
   );
   if (sdkMemoryBoundary) return sdkMemoryBoundary;
 
@@ -1536,6 +1821,7 @@ function checkWritePermissionForPaths(
   // sub-domains require ctx;
   // absent ctx they no-op.
   if (
+    !isDelete &&
     pathsToCheck.every((p) => checkEditableInternalPath(p, cwd, internalPaths))
   ) {
     return {
@@ -1571,7 +1857,7 @@ function checkWritePermissionForPaths(
 
   // 4. Check ask rules (match against all resolved paths)
   for (const p of pathsToCheck) {
-    const askRule = matchingRuleForInput(p, context, 'edit', 'ask', cwd);
+    const askRule = matchingWriteRule(p, 'ask');
     if (askRule) {
       return {
         kind: 'ask',
@@ -1580,15 +1866,38 @@ function checkWritePermissionForPaths(
           attribution: { type: 'rule', rule: askRule },
           decisionPoint: 'fs_write.rule.ask',
         },
-        suggestions: generateWriteSuggestions(inputPath, context, cwd),
+        ...(options?.deferSuggestions
+          ? {}
+          : { suggestions: generateWriteSuggestions(inputPath, context, cwd) }),
       };
     }
   }
 
-  // 5. Check allow rules (before the boundary check: an explicit edit-allow
-  // rule grants the write even for paths outside the workspace).
-  for (const p of pathsToCheck) {
-    const allowRule = matchingRuleForInput(p, context, 'edit', 'allow', cwd);
+  // Only project a grant onto another spelling inside the workspace.
+  // A link leaving an aliased root still needs a grant on its destination.
+  const allPathsInWorkDir = pathsToCheck.every((p) =>
+    pathInAllowedWorkingPath(p, context, cwd),
+  );
+  const escapesWorkspace =
+    !allPathsInWorkDir &&
+    pathsToCheck.length > 1 &&
+    pathInAllowedWorkingPath(pathsToCheck[0], context, cwd);
+  let allowPaths = pathsToCheck;
+  if (allPathsInWorkDir) {
+    allowPaths = workspaceRulePaths(pathsToCheck, context);
+  } else if (escapesWorkspace && context.workspaceAliases) {
+    for (const [dir, target] of context.workspaceAliases) {
+      if (
+        relativeToTarget(expandTilde(dir), pathsToCheck[0]) !== undefined ||
+        relativeToTarget(target, pathsToCheck[0]) !== undefined
+      ) {
+        allowPaths = pathsToCheck.slice(1);
+        break;
+      }
+    }
+  }
+  for (const p of allowPaths) {
+    const allowRule = matchingWriteRule(p, 'allow');
     if (allowRule) {
       return {
         kind: 'allow',
@@ -1602,16 +1911,8 @@ function checkWritePermissionForPaths(
   // workspace-scope question. Placed LAST so deny/ask/allow rules take
   // precedence. The check does NOT decide by mode —
   // it reports the blocked path and the mode decides.
-  const allPathsInWorkDir = pathsToCheck.every((p) =>
-    pathInAllowedWorkingPath(p, context, cwd),
-  );
   if (!allPathsInWorkDir) {
-    // Symlink traversal: original in working dir, resolved outside → ask.
-    if (
-      pathsToCheck.length > 1 &&
-      pathInAllowedWorkingPath(pathsToCheck[0], context, cwd) &&
-      !pathInAllowedWorkingPath(pathsToCheck[1], context, cwd)
-    ) {
+    if (escapesWorkspace) {
       return {
         kind: 'ask',
         reason: {
@@ -1621,8 +1922,11 @@ function checkWritePermissionForPaths(
             reason: 'Symlink resolves outside working directory',
           },
           decisionPoint: 'fs_write.symlink_escape.ask',
+          blockedPath: pathsToCheck[1],
         },
-        suggestions: generateWriteSuggestions(inputPath, context, cwd),
+        ...(options?.deferSuggestions
+          ? {}
+          : { suggestions: generateWriteSuggestions(inputPath, context, cwd) }),
       };
     }
 
@@ -1638,7 +1942,9 @@ function checkWritePermissionForPaths(
         decisionPoint: 'fs_write.outside_workspace.ask',
         blockedPath: inputPath,
       },
-      suggestions: generateWriteSuggestions(inputPath, context, cwd),
+      ...(options?.deferSuggestions
+        ? {}
+        : { suggestions: generateWriteSuggestions(inputPath, context, cwd) }),
     };
   }
 
@@ -1649,17 +1955,25 @@ function checkWritePermissionForPaths(
   //    Safety, workspace-boundary and explicit ask-rule findings above keep
   //    their own attribution and stay unfillable.
   const writeToolVouched =
+    isDelete ||
     context.toolName === WRITE_FILE_TOOL_NAME ||
     context.toolName === EDIT_TOOL_NAME ||
     context.toolName === NOTEBOOK_EDIT_TOOL_NAME;
   return {
     kind: 'ask',
     reason: {
-      message: `Allow writing to ${inputPath}?`,
-      attribution: { type: 'other', reason: 'No rule covers this write' },
+      message: `Allow ${isDelete ? 'deleting' : 'writing to'} ${inputPath}?`,
+      attribution: {
+        type: 'other',
+        reason: isDelete
+          ? 'No rule covers this deletion'
+          : 'No rule covers this write',
+      },
       decisionPoint: 'fs_write.default.ask',
     },
-    suggestions: generateWriteSuggestions(inputPath, context, cwd),
+    ...(options?.deferSuggestions
+      ? {}
+      : { suggestions: generateWriteSuggestions(inputPath, context, cwd) }),
     extra: writeToolVouched ? { fillableByAllow: true } : {},
   };
 }
@@ -1707,6 +2021,41 @@ function generateReadSuggestions(
   return suggestions;
 }
 
+async function generateReadSuggestionsAsync(
+  filePath: string,
+  cwd: string,
+  precomputedPaths?: readonly string[],
+): Promise<PermissionUpdate[]> {
+  const suggestions: PermissionUpdate[] = [];
+
+  const pathsToCheck =
+    precomputedPaths ?? (await getPathsForPermissionCheckAsync(filePath, cwd));
+  const expandedPath = toPosixPath(pathsToCheck[pathsToCheck.length - 1]);
+  let suggestionPath = posix.dirname(expandedPath);
+  try {
+    const stat = await fsPromises.lstat(expandedPath);
+    if (stat.isDirectory()) {
+      suggestionPath = expandedPath;
+    } else if (stat.isSymbolicLink()) {
+      const realPath = toPosixPath(await resolveToRealPathAsync(expandedPath));
+      suggestionPath = (await fsPromises.lstat(realPath)).isDirectory()
+        ? realPath
+        : posix.dirname(realPath);
+    }
+  } catch {
+    if (expandedPath.endsWith('/')) {
+      suggestionPath = expandedPath.replace(/\/+$/, '');
+    }
+  }
+
+  const suggestion = createReadRuleSuggestion(suggestionPath);
+  if (suggestion) {
+    suggestions.push(suggestion);
+  }
+
+  return suggestions;
+}
+
 /**
  * Generates permission suggestions for a write permission dialog.
  */
@@ -1734,6 +2083,43 @@ function generateWriteSuggestions(
       const directories = [dirPath];
       try {
         const realPath = resolveToRealPath(dirPath);
+        if (realPath !== dirPath) directories.push(realPath);
+      } catch {
+        // 无法解析符号链接时，仍保留用户输入对应的原生目录。
+      }
+      suggestions.push({
+        type: 'addDirectories',
+        destination: 'session',
+        directories,
+      });
+    }
+  }
+
+  return suggestions;
+}
+
+async function generateWriteSuggestionsAsync(
+  filePath: string,
+  context: PathPermissionContext,
+  cwd: string,
+): Promise<PermissionUpdate[]> {
+  const suggestions: PermissionUpdate[] = [];
+
+  const expandedPath = expandPath(filePath, cwd);
+  const inWorkingDir = pathInAllowedWorkingPath(expandedPath, context, cwd);
+
+  if (!inWorkingDir) {
+    let dirPath = dirname(expandedPath);
+    try {
+      if ((await fsPromises.stat(expandedPath)).isDirectory())
+        dirPath = expandedPath;
+    } catch {
+      // 文件尚未创建或无法读取时，建议授权其父目录。
+    }
+    if (dirPath !== '/') {
+      const directories = [dirPath];
+      try {
+        const realPath = await resolveToRealPathAsync(dirPath);
         if (realPath !== dirPath) directories.push(realPath);
       } catch {
         // 无法解析符号链接时，仍保留用户输入对应的原生目录。

@@ -66,6 +66,7 @@ export async function detachDaemonClient(opts: {
   sessionId: string;
   clientId?: string;
   keepalive?: boolean;
+  fetch?: typeof globalThis.fetch;
 }): Promise<void> {
   if (!opts.clientId) return;
   const headers: Record<string, string> = {
@@ -73,7 +74,13 @@ export async function detachDaemonClient(opts: {
   };
   if (opts.token) headers['Authorization'] = `Bearer ${opts.token}`;
   const path = `/session/${encodeURIComponent(opts.sessionId)}/detach`;
-  const res = await createDaemonRestRequest(opts.baseUrl, opts.token)(path, {
+  const res = await createDaemonRestRequest(
+    opts.baseUrl,
+    opts.token,
+    undefined,
+    false,
+    opts.fetch,
+  )(path, {
     method: 'POST',
     headers,
     keepalive: opts.keepalive,

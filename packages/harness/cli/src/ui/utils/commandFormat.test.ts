@@ -67,6 +67,14 @@ describe('formatRawCommandInput', () => {
       '<command-message>goal</command-message>\n<command-name>/goal</command-name>\n<command-args>set demo</command-args>',
     );
   });
+
+  it('keeps spaces in a qualified skill directory', () => {
+    const text = formatRawCommandInput('/apps/web admin:deploy staging');
+    expect(text).toContain(
+      '<command-name>/apps/web admin:deploy</command-name>',
+    );
+    expect(text).toContain('<command-args>staging</command-args>');
+  });
 });
 
 describe('formatCommandOutput', () => {

@@ -18,6 +18,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 import {
   GLOBAL_BUILD_SCRIPTS,
   GLOBAL_ROOT_FILES,
@@ -120,6 +121,48 @@ describe('ci-build-cache', () => {
     expect(changedBy('packages/cli/src/index.ts')).toEqual(['cli']);
   });
 
+  it('tracks test inputs compiled into the shared tree', () => {
+    const graph = [
+      { name: 'audio', dir: 'packages/audio-capture', deps: [] },
+      { name: 'github', dir: 'packages/channels/github', deps: [] },
+    ];
+    const changed = (path) =>
+      changedWorkspaces(
+        hashWorkspaces(graph, [{ path, blob: 'changed' }]),
+        hashWorkspaces(graph, []),
+      );
+    expect(changed('packages/audio-capture/src/platform.test.ts')).toEqual([
+      'audio',
+    ]);
+    expect(
+      changed(
+        'packages/channels/github/src/__tests__/github-adapter-fixture.ts',
+      ),
+    ).toEqual(['github']);
+    expect(changed('packages/channels/github/src/index.test.ts')).toEqual([]);
+  });
+
+  it('invalidates the exported transcript CSS when Tailwind scans a changed test', () => {
+    const graph = [
+      { name: 'web-shell', dir: 'packages/web-shell', deps: [] },
+      {
+        name: 'web-templates',
+        dir: 'packages/web-templates',
+        deps: ['web-shell'],
+      },
+    ];
+    const test = {
+      path: 'packages/web-shell/client/components/panels/EnvironmentPanel.css.test.ts',
+      blob: 'changed',
+    };
+    expect(
+      changedWorkspaces(
+        hashWorkspaces(graph, [test]),
+        hashWorkspaces(graph, []),
+      ),
+    ).toEqual(['web-shell', 'web-templates']);
+  });
+
   it('gives a nested workspace its own files', () => {
     expect(changedBy('packages/channels/base/nested/src/index.ts')).toEqual([
       'nested',
@@ -191,6 +234,11 @@ describe('ci-build-cache', () => {
     expect(isTestFile('src/a.spec.mjs')).toBe(true);
     expect(isTestFile('src/__tests__/helper.ts')).toBe(true);
     expect(isTestFile('src/testing.ts')).toBe(false);
+    expect(isTestFile('packages/channels/aone/src/index.test.ts')).toBe(true);
+    expect(isTestFile('packages/channels/aone/src/index.spec.ts')).toBe(false);
+    expect(isTestFile('packages/channels/aone/src/__tests__/helper.ts')).toBe(
+      false,
+    );
     expect(isGlobalInput('pnpm-lock.yaml')).toBe(true);
     expect(isGlobalInput('tsconfig.json')).toBe(true);
     expect(isGlobalInput('tsconfig.base.json')).toBe(true);
@@ -304,7 +352,7 @@ const scriptPath = join(import.meta.dirname, '..', 'ci-build-cache.mjs');
 const patchedChokidarHandler =
   'if (closer && !initialAdd && !target && !tracked) {}\n';
 
-function makeFixture() {
+function makeFixture(workspaceNames = ['a', 'a-live']) {
   const fixtureDir = mkdtempSync(join(tmpdir(), 'ci-build-cache-fixture-'));
   const repo = join(fixtureDir, 'repo');
   const shims = join(repo, '.shims');
@@ -312,7 +360,6 @@ function makeFixture() {
   const calls = join(fixtureDir, '.calls');
   const workspacesJson = join(repo, '.workspaces.json');
 
-  const workspaceNames = ['a', 'a-live'];
   for (const name of workspaceNames) {
     const workspace = join(repo, 'packages', name);
     mkdirSync(join(workspace, 'src'), { recursive: true });
@@ -344,7 +391,13 @@ function makeFixture() {
 
   const shim = (name, body) => {
     const path = join(shims, name);
-    writeFileSync(path, `#!/bin/sh\n${body}\n`);
+    writeFileSync(
+      path,
+      `#!/bin/sh
+if [ "$QWEN_CI_TEST_TREE" = 1 ]; then printf 'test-tree ' >> "$CALLS"; fi
+${body}
+`,
+    );
     chmodSync(path, 0o755);
   };
   // A postinstall stands in for patch-package reapplying the vendored patches.
@@ -372,6 +425,7 @@ function makeFixture() {
 
   const env = {
     ...process.env,
+    QWEN_CI_TEST_TREE: '',
     CI_BUILD_CACHE_ROOT: repo,
     PATH: `${shims}:${process.env.PATH}`,
     CALLS: calls,
@@ -396,6 +450,324 @@ function makeFixture() {
 }
 
 describe('ci-build-cache CLI', () => {
+  it('keys and restores a standalone tree independently of its sibling', () => {
+    const fixture = makeFixture();
+    const { run, repo, env } = fixture;
+    try {
+      env.QWEN_CI_WORKSPACE = 'packages/a';
+      const cache = join(repo, '.cache');
+      const stage = (file) => {
+        writeFileSync(join(repo, file), '// changed');
+        execFileSync('git', ['add', file], { cwd: repo });
+      };
+      const key = run('key').stdout;
+      const family = run('family').stdout;
+      expect(family).toMatch(/^leaf-packages-a-/);
+      const cold = run('build', cache).calls;
+      expect(cold).toContain(
+        'test-tree corepack pnpm -r --filter {./packages/a}... --fail-if-no-match run build',
+      );
+      // A scoped closure can reach the CLI, whose tsc reads the generated
+      // git-commit module, so the cold build has to generate it first.
+      expect(cold).toContain('npm run generate');
+      expect(cold.indexOf('npm run generate')).toBeLessThan(
+        cold.indexOf('corepack pnpm -r --filter {./packages/a}...'),
+      );
+      expect(cold).not.toContain('npm run bundle');
+      run('pack', cache);
+      const outputs = execFileSync('tar', ['-tzf', join(cache, 'tree.tgz')], {
+        encoding: 'utf8',
+      });
+      expect(outputs).toContain('packages/a/dist/out.js');
+      expect(outputs).not.toContain('packages/a-live');
+      stage('packages/a-live/src/index.ts');
+      expect(run('key').stdout).toBe(key);
+      rmSync(join(repo, 'packages/a/dist'), { recursive: true });
+      expect(run('build', cache).calls).not.toContain('run build');
+      expect(readFileSync(join(repo, 'packages/a/dist/out.js'), 'utf8')).toBe(
+        'a built\n',
+      );
+      stage('packages/a/src/index.test.ts');
+      const testKey = run('key').stdout;
+      expect(testKey).not.toBe(key);
+      expect(run('build', cache).calls).toContain('run build');
+      stage('packages/a/src/index.ts');
+      expect(run('key').stdout).not.toBe(testKey);
+      expect(run('build', cache).calls).toContain('run build');
+      expect(run('family').stdout).toBe(family);
+      stage('tsconfig.json');
+      expect(run('family').stdout).not.toBe(family);
+      env.QWEN_CI_TREE_RESTORED = 'false';
+      writeFileSync(join(cache, 'hashes.json'), '{');
+      expect(run('build', cache).calls).toContain('run build');
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it('rebuilds the companion on a full cache restore after mixed test and source edits', () => {
+    const fixture = makeFixture(['vscode-ide-companion', 'other', 'unchanged']);
+    const { repo, run } = fixture;
+    const cache = join(repo, '.cache');
+    try {
+      const test = 'packages/vscode-ide-companion/src/index.test.ts';
+      writeFileSync(join(repo, test), '// original');
+      execFileSync('git', ['add', test], { cwd: repo });
+      run('pack', cache);
+
+      const source = 'packages/other/src/index.ts';
+      writeFileSync(join(repo, test), '// changed test');
+      writeFileSync(join(repo, source), '// changed source');
+      execFileSync('git', ['add', test, source], { cwd: repo });
+      const { calls } = run('build', cache);
+      expect(calls).toContain('--filter {./packages/vscode-ide-companion}');
+      expect(calls).toContain('--filter {./packages/other}');
+      expect(calls).not.toContain('--filter {./packages/unchanged}');
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it('keeps exact workspace hits independent from the fallback tree', () => {
+    const fixture = makeFixture(['core', 'cli', 'web-shell', 'other']);
+    const { repo, env, run } = fixture;
+    const cache = join(repo, '.cache');
+    try {
+      const keysFile = join(dirname(repo), 'parts');
+      env.QWEN_CI_KEYS_OUTPUT = keysFile;
+      writeFileSync(
+        join(repo, 'packages/cli/package.json'),
+        JSON.stringify({ name: 'cli', dependencies: { core: 'workspace:*' } }),
+      );
+      execFileSync('git', ['add', 'packages/cli/package.json'], { cwd: repo });
+      const keys = () => {
+        writeFileSync(keysFile, '');
+        run('key');
+        return JSON.parse(readFileSync(keysFile, 'utf8').split('=')[1]);
+      };
+      const first = keys();
+      writeFileSync(
+        join(repo, 'packages/core/src/index.ts'),
+        '// new implementation',
+      );
+      execFileSync('git', ['add', 'packages/core/src/index.ts'], { cwd: repo });
+      const next = keys();
+      expect(next.core).not.toBe(first.core);
+      expect(next.cli).not.toBe(first.cli);
+      expect(next['web-shell']).toBe(first['web-shell']);
+      writeFileSync(
+        join(repo, 'packages/core/src/index.test.ts'),
+        '// changed test',
+      );
+      execFileSync('git', ['add', 'packages/core/src/index.test.ts'], {
+        cwd: repo,
+      });
+      const testsOnly = keys();
+      expect(testsOnly.core).not.toBe(next.core);
+      expect(testsOnly.cli).toBe(next.cli);
+      expect(testsOnly['web-shell']).toBe(next['web-shell']);
+      writeFileSync(
+        join(repo, 'packages/cli/src/index.test.ts'),
+        '// changed cli test',
+      );
+      execFileSync('git', ['add', 'packages/cli/src/index.test.ts'], {
+        cwd: repo,
+      });
+      const cliTestOnly = keys();
+      expect(cliTestOnly.cli).not.toBe(testsOnly.cli);
+      expect(cliTestOnly.core).toBe(testsOnly.core);
+      expect(cliTestOnly['web-shell']).toBe(testsOnly['web-shell']);
+      const webTest = 'packages/web-shell/client/App.custom-sidebar.test.tsx';
+      mkdirSync(dirname(join(repo, webTest)), { recursive: true });
+      writeFileSync(join(repo, webTest), '// -scale-x-100');
+      execFileSync('git', ['add', webTest], { cwd: repo });
+      const webTestOnly = keys();
+      expect(webTestOnly['web-shell']).not.toBe(cliTestOnly['web-shell']);
+      expect(webTestOnly.cli).toBe(cliTestOnly.cli);
+      expect(webTestOnly.core).toBe(cliTestOnly.core);
+      writeFileSync(
+        join(repo, 'packages/web-shell/src/index.ts'),
+        '// changed web-shell source',
+      );
+      execFileSync('git', ['add', 'packages/web-shell/src/index.ts'], {
+        cwd: repo,
+      });
+      const webSource = keys();
+      expect(webSource['web-shell']).not.toBe(webTestOnly['web-shell']);
+      expect(webSource.core).toBe(cliTestOnly.core);
+      expect(webSource.cli).toBe(cliTestOnly.cli);
+      for (const dir of ['dist', 'packages/vscode-ide-companion/dist']) {
+        mkdirSync(join(repo, dir), { recursive: true });
+        writeFileSync(join(repo, dir, 'bundle.js'), 'bundle');
+      }
+      // A tracked manifest keeps Git from folding the entire parent into
+      // a single ignored directory entry when listing build outputs.
+      const companion = 'packages/vscode-ide-companion/package.json';
+      writeFileSync(join(repo, companion), '{}');
+      execFileSync('git', ['add', companion], { cwd: repo });
+      env.QWEN_CI_DIST_HITS = 'none';
+      run('pack', cache);
+      const archive = execFileSync('tar', ['-tzf', join(cache, 'tree.tgz')], {
+        encoding: 'utf8',
+      });
+      expect(archive).toContain('packages/other/dist/out.js');
+      expect(archive).not.toMatch(
+        /packages\/(core|cli|web-shell|vscode-ide-companion)\/|^dist\//m,
+      );
+      // Fallback hashes must omit the split outputs excluded from tree.tgz so
+      // a later restore never treats missing dist directories as up to date.
+      expect(
+        Object.keys(
+          JSON.parse(readFileSync(join(cache, 'hashes.json'), 'utf8')),
+        ),
+      ).toEqual(['other']);
+      const shard = run('paths').stdout.split('\0');
+      expect(shard).toEqual(
+        expect.arrayContaining([
+          'dist/',
+          'packages/cli/dist/',
+          'packages/core/dist/',
+          'packages/web-shell/dist/',
+        ]),
+      );
+      expect(shard).not.toContain('packages/vscode-ide-companion/dist/');
+      // An exact hit with no extracted output cannot suppress a rebuild.
+      rmSync(join(repo, 'packages/cli/dist'), { recursive: true });
+      env.QWEN_CI_DIST_HITS = 'core cli web-shell';
+      env.GITHUB_JOB = 'test_build';
+      env.GITHUB_EVENT_NAME = 'pull_request';
+      const { calls: warm, stdout } = run('build', cache);
+      expect(stdout).toContain(
+        '::notice title=CI workspace cache::core=1 cli=0 web-shell=1',
+      );
+      expect(warm).toContain('pnpm -r --filter {./packages/cli} run build');
+      expect(warm).not.toContain('generate-settings-schema');
+      expect(warm).toContain('npm run bundle');
+      const ci = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
+      const build = ci.jobs.test_build.steps.find(
+        (step) => step.name === 'Build',
+      );
+      expect(build.env.QWEN_CI_TREE_RESTORED).toBe(
+        "${{ steps.build_cache.outcome == 'success' && steps.build_cache.outputs.cache-matched-key != '' }}",
+      );
+      env.QWEN_CI_TREE_RESTORED = 'false';
+      writeFileSync(join(cache, 'tree.tgz'), 'truncated');
+      const partial = run('build', cache).calls;
+      expect(partial).toEqual(run('build', join(repo, '.missing')).calls);
+      expect(partial).toContain(
+        'pnpm -r --filter {./packages/cli} --filter {./packages/other} run build',
+      );
+      expect(partial).not.toContain('npm run build');
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'uses only exact dist hits and keeps main pushes clean',
+    () => {
+      const action = parse(
+        readFileSync(
+          '.github/actions/cache-workspace-outputs/action.yml',
+          'utf8',
+        ),
+      );
+      const steps = action.runs.steps;
+      expect(steps.slice(0, -1).map(({ with: args }) => args.path)).toEqual([
+        'packages/core/dist',
+        'packages/cli/dist',
+        'packages/web-shell/dist',
+      ]);
+      for (const { with: args } of steps.slice(0, -1)) {
+        expect(args['lookup-only']).toContain("github.event_name == 'push'");
+        expect(args['restore-keys']).toBeUndefined();
+      }
+      const dir = mkdtempSync(join(tmpdir(), 'workspace-cache-'));
+      try {
+        for (const event of ['pull_request', 'push']) {
+          const output = join(dir, event);
+          execFileSync('bash', ['-eu', '-c', steps.at(-1).run], {
+            env: {
+              ...process.env,
+              GITHUB_EVENT_NAME: event,
+              GITHUB_ENV: output,
+              HITS: 'core cli',
+            },
+          });
+          expect(readFileSync(output, 'utf8').trim()).toBe(
+            'QWEN_CI_DIST_HITS=' + (event === 'push' ? 'none' : 'core cli'),
+          );
+        }
+      } finally {
+        rmSync(dir, { force: true, recursive: true });
+      }
+    },
+  );
+
+  it('ships current runtime outputs without CLI/core/serve test copies or compiler state', () => {
+    const fixture = makeFixture(['cli', 'core', 'serve', 'other']);
+    const { repo } = fixture;
+    try {
+      const ci = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
+      const archive = ci.jobs.test_build.steps.find(
+        (step) => step.name === 'Archive the built tree',
+      );
+      const files = [
+        'index.js',
+        'index.js.map',
+        'index.d.ts',
+        'index.d.ts.map',
+      ];
+      const outputDirs = [
+        'packages/cli/dist/src/nested',
+        'packages/core/dist/src/nested',
+        'packages/serve/dist',
+        'packages/serve/dist/nested',
+      ];
+      for (const outputDir of outputDirs) {
+        const dir = join(repo, outputDir);
+        mkdirSync(dir, { recursive: true });
+        for (const file of files) {
+          writeFileSync(join(dir, file), 'runtime');
+          writeFileSync(
+            join(dir, file.replace('index.', 'index.test.')),
+            'test',
+          );
+        }
+        writeFileSync(join(dir, 'tsconfig.tsbuildinfo'), 'state');
+      }
+      const otherTest = 'packages/other/dist/src/index.test.js';
+      mkdirSync(dirname(join(repo, otherTest)));
+      writeFileSync(join(repo, otherTest), 'other');
+      fixture.run('pack', join(repo, '.qwen-build-cache'));
+      writeFileSync(join(repo, 'packages/cli/dist/out.js'), 'rebuilt');
+      mkdirSync(join(repo, 'scripts'));
+      copyFileSync(scriptPath, join(repo, 'scripts/ci-build-cache.mjs'));
+      const runnerTemp = dirname(repo);
+      execFileSync('bash', ['-eo', 'pipefail', '-c', archive.run], {
+        cwd: repo,
+        env: { ...process.env, RUNNER_TEMP: runnerTemp },
+      });
+      const artifact = join(runnerTemp, 'unit-test-tree.tar.xz');
+      const listed = execFileSync('tar', ['-tJf', artifact], {
+        encoding: 'utf8',
+      }).split('\n');
+      expect(listed.some((p) => p.endsWith('.tsbuildinfo'))).toBe(false);
+      expect(listed.filter((p) => p.includes('.test.'))).toEqual([otherTest]);
+      for (const outputDir of outputDirs) {
+        for (const file of files)
+          expect(listed).toContain(`${outputDir}/${file}`);
+      }
+      expect(
+        execFileSync('tar', ['-xOJf', artifact, 'packages/cli/dist/out.js'], {
+          encoding: 'utf8',
+        }),
+      ).toBe('rebuilt');
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
   it('packs the built tree without node_modules', () => {
     const fixture = makeFixture();
     try {
@@ -454,8 +826,9 @@ describe('ci-build-cache CLI', () => {
     const fixture = makeFixture();
     try {
       const { calls } = fixture.run('build', join(fixture.repo, '.missing'));
-      expect(calls).toContain('npm run build');
+      expect(calls).toContain('test-tree npm run build');
       expect(calls).toContain('npm run bundle');
+      expect(calls).not.toContain('test-tree npm run bundle');
     } finally {
       fixture.cleanup();
     }
@@ -475,7 +848,7 @@ describe('ci-build-cache CLI', () => {
 
       const { calls } = fixture.run('build', cache);
       expect(calls).toMatch(
-        /corepack pnpm -r --filter \{\.\/packages\/a\} run build/,
+        /test-tree corepack pnpm -r --filter \{\.\/packages\/a\} run build/,
       );
       expect(calls).not.toContain('npm run build');
       // `stale` purges the changed workspace before rebuilding it and leaves

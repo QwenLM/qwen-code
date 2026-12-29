@@ -37,8 +37,7 @@ vi.mock('chokidar', () => ({
   watch: chokidarMock.watch,
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
   createDebugLogger: vi.fn(() => debugLoggerMock),
 }));
 

@@ -12,26 +12,35 @@
 
 mod artifacts;
 mod catalog;
+mod dir_fingerprint;
 mod export;
 mod json;
 mod ledger;
 mod platform;
+mod posted_comments;
 mod pr_commands;
 mod prompt_time;
 mod prune;
 mod search;
 mod search_text;
 mod sha256;
+mod thread_pool;
+mod transcript_select;
+mod turn_projection;
 mod usage;
 mod verify_prefix;
+mod walk_contained;
+mod worker;
 
 use std::env;
 
 use crate::artifacts::{cmd_scan_artifacts, ArtifactScanError, DEFAULT_MAX_RETAINED_BYTES};
 use crate::catalog::{cmd_scan_catalog, cmd_scan_project_ids, DEFAULT_MAX_FILES};
+use crate::dir_fingerprint::{cmd_dir_fingerprint, DEFAULT_DIR_FINGERPRINT_MAX_FILES};
 use crate::export::{cmd_project_export, ProjectExportOptions, EXPORT_MAX_LINE_BYTES_DEFAULT};
 use crate::ledger::cmd_aggregate_token_ledger;
 use crate::platform::default_threads;
+use crate::posted_comments::{cmd_scan_posted_comments, PostedCommentsError};
 use crate::pr_commands::cmd_scan_pr_commands;
 use crate::prompt_time::{cmd_scan_prompt_time, PromptTimeScanError, DEFAULT_MAX_INDEX_BYTES};
 use crate::prune::{
@@ -41,8 +50,11 @@ use crate::prune::{
 use crate::search::cmd_search_sessions;
 use crate::search_text::{cmd_build_search_text, cmd_search_sessions_text, TextCacheOptions};
 use crate::sha256::{hex_decode, is_valid_prefix_chunk_size, DEFAULT_PREFIX_CHUNK_SIZE};
+use crate::turn_projection::{cmd_collapse_turn_projection, CollapseTurnProjectionOptions};
 use crate::usage::cmd_summarize_usage;
 use crate::verify_prefix::cmd_verify_prefix;
+use crate::walk_contained::{cmd_walk_contained, parse_walk_contained_args};
+use crate::worker::cmd_worker;
 
 const SOURCE_SHA256: &str = match option_env!("QWEN_SESSION_SCAN_SOURCE_SHA256") {
     Some(v) => v,
@@ -60,13 +72,122 @@ fn main() {
         return;
     }
     if args.len() < 2 {
-        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|--source-sha256> [path] [options]");
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|dir-fingerprint|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|scan-posted-comments|project-export|select-restore|select-transcript-page|walk-contained|worker|--source-sha256> [path] [options]");
         std::process::exit(2);
     }
 
     let subcmd = args[1].as_str();
+    if subcmd == "worker" {
+        let mut explicit_threads: Option<usize> = None;
+        let mut i = 2usize;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--threads" => {
+                    i += 1;
+                    match args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                        Some(v) => explicit_threads = Some(v.clamp(1, 32)),
+                        None => {
+                            eprintln!("invalid --threads");
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                _ => {
+                    eprintln!("unknown option: {}", args[i]);
+                    std::process::exit(2);
+                }
+            }
+            i += 1;
+        }
+        if let Err(e) = cmd_worker(explicit_threads, SOURCE_SHA256) {
+            eprintln!("qwen-session-scan: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+    if subcmd == "walk-contained" {
+        let parsed = match parse_walk_contained_args(&args[2..]) {
+            Ok(p) => p,
+            Err(msg) => {
+                eprintln!("qwen-session-scan: {}", msg);
+                std::process::exit(2);
+            }
+        };
+        let threads = parsed.threads.unwrap_or_else(default_threads);
+        if let Err(e) = cmd_walk_contained(&parsed, threads) {
+            if e.kind() != std::io::ErrorKind::BrokenPipe {
+                eprintln!("qwen-session-scan: {}", e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if subcmd == "scan-posted-comments" {
+        let Some(path) = args.get(2) else {
+            eprintln!("usage: qwen-session-scan scan-posted-comments <transcript-path> --offset <bytes> --max-line-bytes <bytes>");
+            std::process::exit(2);
+        };
+        let mut offset: Option<u64> = None;
+        let mut max_line_bytes: Option<usize> = None;
+        let mut i = 3usize;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--offset" => {
+                    i += 1;
+                    match args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                        Some(v) => offset = Some(v),
+                        None => {
+                            eprintln!("invalid --offset");
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                "--max-line-bytes" => {
+                    i += 1;
+                    match args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                        Some(v) => max_line_bytes = Some(v),
+                        None => {
+                            eprintln!("invalid --max-line-bytes");
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                other => {
+                    eprintln!("unknown option: {}", other);
+                    std::process::exit(2);
+                }
+            }
+            i += 1;
+        }
+        let (Some(offset), Some(max_line_bytes)) = (offset, max_line_bytes) else {
+            eprintln!("scan-posted-comments requires --offset and --max-line-bytes");
+            std::process::exit(2);
+        };
+        match cmd_scan_posted_comments(path, offset, max_line_bytes) {
+            Ok(()) => return,
+            Err(PostedCommentsError::Io(e)) => {
+                eprintln!("qwen-session-scan: {}", e);
+                std::process::exit(1);
+            }
+        }
+    }
+    if subcmd == "select-restore" {
+        if let Err((code, msg)) = transcript_select::run_select_restore(&args[2..]) {
+            eprintln!("qwen-session-scan: {}", msg);
+            std::process::exit(code);
+        }
+        return;
+    }
+    if subcmd == "select-transcript-page" {
+        if let Err((code, msg)) = transcript_select::run_select_transcript_page(&args[2..]) {
+            eprintln!("qwen-session-scan: {}", msg);
+            std::process::exit(code);
+        }
+        return;
+    }
     let mut threads = default_threads();
     let mut max_files = DEFAULT_MAX_FILES;
+    let mut has_max_files = false;
     let mut cursor_mtime: Option<f64> = None;
     let mut has_cursor_name = false;
     let mut start_offset: u64 = 0;
@@ -78,8 +199,13 @@ fn main() {
     let mut has_max_index_bytes = false;
     let mut query_stdin = false;
     let mut files_stdin = false;
+    let mut readline_unicode_separators = false;
     let mut since_date = String::new();
     let mut emit_hash = false;
+    let mut chunk_only = false;
+    let mut compact_turn_projection = false;
+    let mut collapse_turn_projection = false;
+    let mut initial_state_stdin = false;
     let mut chunk_size: u64 = DEFAULT_PREFIX_CHUNK_SIZE;
     let mut has_chunk_size = false;
     let mut initial_linear_midstate: Option<String> = None;
@@ -133,6 +259,9 @@ fn main() {
                 "--manifest-stdin" if subcmd == "summarize-usage" => {
                     manifest_stdin = true;
                 }
+                "--readline-unicode-separators" if subcmd == "summarize-usage" => {
+                    readline_unicode_separators = true;
+                }
                 "--threads" => {
                     i += 1;
                     if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
@@ -154,6 +283,7 @@ fn main() {
                 since_ms,
                 omit_execution_ids,
                 manifest_stdin,
+                readline_unicode_separators,
             )
         } else {
             cmd_scan_pr_commands(threads, files_stdin)
@@ -166,7 +296,7 @@ fn main() {
     }
 
     if args.len() < 3 {
-        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|--source-sha256> [path] [options]");
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|scan-posted-comments|project-export|worker|--source-sha256> [path] [options]");
         std::process::exit(2);
     }
 
@@ -184,6 +314,7 @@ fn main() {
                 i += 1;
                 if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
                     max_files = v;
+                    has_max_files = true;
                 }
             }
             "--max-raw-files" => {
@@ -267,6 +398,18 @@ fn main() {
             }
             "--emit-hash" => {
                 emit_hash = true;
+            }
+            "--chunk-only" => {
+                chunk_only = true;
+            }
+            "--compact-turn-projection" => {
+                compact_turn_projection = true;
+            }
+            "--collapse-turn-projection" => {
+                collapse_turn_projection = true;
+            }
+            "--initial-state-stdin" => {
+                initial_state_stdin = true;
             }
             "--chunk-size" => {
                 i += 1;
@@ -403,6 +546,32 @@ fn main() {
         );
         std::process::exit(2);
     }
+    if compact_turn_projection && subcmd != "prune-transcript" {
+        eprintln!("--compact-turn-projection is only valid for prune-transcript");
+        std::process::exit(2);
+    }
+    if collapse_turn_projection
+        && (subcmd != "prune-transcript"
+            || !compact_turn_projection
+            || expected_session_id.is_none())
+    {
+        eprintln!(
+            "--collapse-turn-projection requires prune-transcript --compact-turn-projection --expected-session-id"
+        );
+        std::process::exit(2);
+    }
+    if initial_state_stdin && !collapse_turn_projection {
+        eprintln!("--initial-state-stdin requires --collapse-turn-projection");
+        std::process::exit(2);
+    }
+    if chunk_only
+        && (subcmd != "prune-transcript" || !emit_hash || initial_linear_midstate.is_some())
+    {
+        eprintln!(
+            "--chunk-only requires prune-transcript --emit-hash without --initial-linear-midstate"
+        );
+        std::process::exit(2);
+    }
     if subcmd != "verify-prefix"
         && (prefix_size.is_some()
             || expected_chunk_root.is_some()
@@ -434,6 +603,7 @@ fn main() {
 
     if subcmd != "project-export"
         && subcmd != "build-search-text"
+        && !(subcmd == "prune-transcript" && collapse_turn_projection)
         && (expected_session_id.is_some()
             || expected_size.is_some()
             || expected_dev.is_some()
@@ -443,6 +613,16 @@ fn main() {
         eprintln!(
             "--expected-session-id/--expected-size/--expected-dev/--expected-ino/--max-bytes are only valid for project-export or build-search-text"
         );
+        std::process::exit(2);
+    }
+    if subcmd == "prune-transcript"
+        && collapse_turn_projection
+        && (expected_size.is_some()
+            || expected_dev.is_some()
+            || expected_ino.is_some()
+            || max_bytes.is_some())
+    {
+        eprintln!("--expected-size/--expected-dev/--expected-ino/--max-bytes are not valid for prune-transcript");
         std::process::exit(2);
     }
     if subcmd == "build-search-text"
@@ -542,19 +722,41 @@ fn main() {
     }
 
     if subcmd == "prune-transcript" {
-        match cmd_prune_transcript(
-            target,
-            PruneTranscriptOptions {
-                start_offset,
-                end_offset,
-                max_line_bytes,
-                threads,
-                emit_hash,
-                chunk_size,
-                initial_linear_midstate: initial_linear_midstate.as_deref(),
-                initial_tail_midstate: initial_tail_midstate.as_deref(),
-            },
-        ) {
+        let res = if collapse_turn_projection {
+            cmd_collapse_turn_projection(
+                target,
+                CollapseTurnProjectionOptions {
+                    start_offset,
+                    end_offset,
+                    max_line_bytes,
+                    threads,
+                    emit_hash,
+                    chunk_only,
+                    chunk_size,
+                    initial_linear_midstate: initial_linear_midstate.as_deref(),
+                    initial_tail_midstate: initial_tail_midstate.as_deref(),
+                    expected_session_id: expected_session_id.as_deref().unwrap_or(""),
+                    initial_state_stdin,
+                },
+            )
+        } else {
+            cmd_prune_transcript(
+                target,
+                PruneTranscriptOptions {
+                    start_offset,
+                    end_offset,
+                    max_line_bytes,
+                    threads,
+                    emit_hash,
+                    chunk_only,
+                    compact_turn: compact_turn_projection,
+                    chunk_size,
+                    initial_linear_midstate: initial_linear_midstate.as_deref(),
+                    initial_tail_midstate: initial_tail_midstate.as_deref(),
+                },
+            )
+        };
+        match res {
             Ok(()) => return,
             Err(PruneError::LineTooLarge(measured)) => {
                 eprintln!(
@@ -603,6 +805,15 @@ fn main() {
             cmd_scan_catalog(target, threads, max_files, cursor_mtime, has_cursor_name)
         }
         "scan-project-ids" => cmd_scan_project_ids(target, threads, max_files),
+        "dir-fingerprint" => cmd_dir_fingerprint(
+            target,
+            threads,
+            if has_max_files {
+                max_files
+            } else {
+                DEFAULT_DIR_FINGERPRINT_MAX_FILES
+            },
+        ),
         "search-sessions" => cmd_search_sessions(target, threads, max_files, query_stdin),
         "aggregate-token-ledger" => cmd_aggregate_token_ledger(target, &since_date, threads),
         "verify-prefix" => {

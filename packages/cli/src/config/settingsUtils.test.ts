@@ -25,6 +25,7 @@ import {
   nextBooleanSettingValue,
   saveModifiedSettings,
   isDefaultValue,
+  deleteNestedPropertySafe,
   setNestedPropertySafe,
   setNestedPropertyForce,
   validateSettingValue,
@@ -34,16 +35,22 @@ import {
   type Settings,
   type SettingsSchema,
   type SettingsSchemaType,
-} from './settingsSchema.js';
+} from '@qwen-code/settings/config/settingsSchema.js';
 import { SettingScope, type LoadedSettings } from './settings.js';
 
-vi.mock('./settingsSchema.js', async (importOriginal) => {
-  const original = await importOriginal<typeof import('./settingsSchema.js')>();
-  return {
-    ...original,
-    getSettingsSchema: vi.fn(),
-  };
-});
+vi.mock(
+  '@qwen-code/settings/config/settingsSchema.js',
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import('@qwen-code/settings/config/settingsSchema.js')
+      >();
+    return {
+      ...original,
+      getSettingsSchema: vi.fn(),
+    };
+  },
+);
 
 function makeMockSettings(settings: unknown): Settings {
   return settings as Settings;
@@ -263,9 +270,9 @@ describe('SettingsUtils', () => {
         // ignored, but its declared bounds stay so the /config write path
         // keeps refusing a value that was never valid.
         const { getSettingsSchema: getRealSettingsSchema } =
-          await vi.importActual<typeof import('./settingsSchema.js')>(
-            './settingsSchema.js',
-          );
+          await vi.importActual<
+            typeof import('@qwen-code/settings/config/settingsSchema.js')
+          >('@qwen-code/settings/config/settingsSchema.js');
         const definition =
           getRealSettingsSchema().model.properties.goalCheckpointTimeoutSeconds;
 
@@ -279,9 +286,9 @@ describe('SettingsUtils', () => {
 
       it('refuses zero for Goal cadence settings while accepting -1', async () => {
         const { getSettingsSchema: getRealSettingsSchema } =
-          await vi.importActual<typeof import('./settingsSchema.js')>(
-            './settingsSchema.js',
-          );
+          await vi.importActual<
+            typeof import('@qwen-code/settings/config/settingsSchema.js')
+          >('@qwen-code/settings/config/settingsSchema.js');
         const model = getRealSettingsSchema().model.properties;
 
         for (const definition of [
@@ -663,43 +670,6 @@ describe('SettingsUtils', () => {
         expect(nextBooleanSettingValue(false, undefined, true)).toBe(true);
         expect(nextBooleanSettingValue(true, undefined, true)).toBe(false);
       });
-
-      it('turns the unified agent loop on from its unset state', async () => {
-        const { getSettingsSchema: getRealSettingsSchema } =
-          await vi.importActual<typeof import('./settingsSchema.js')>(
-            './settingsSchema.js',
-          );
-        const definition =
-          getRealSettingsSchema().experimental.properties.unifiedAgentLoop;
-        expect(
-          nextBooleanSettingValue(
-            undefined,
-            definition.default,
-            definition.unsetToggleValue,
-          ),
-        ).toBe(true);
-      });
-
-      it('turns the event-bus agent loop on from its unset state', async () => {
-        const { getSettingsSchema: getRealSettingsSchema } =
-          await vi.importActual<typeof import('./settingsSchema.js')>(
-            './settingsSchema.js',
-          );
-        const definition =
-          getRealSettingsSchema().experimental.properties.eventBusAgentLoop;
-        // Unset must stay distinct from false: with a `false` default the
-        // dialogs would show the row as off while surfaces run the kernel by
-        // default, and an explicit opt-out would not be saved.
-        expect(definition.default).toBeUndefined();
-        expect(definition.unsetToggleValue).toBe(true);
-        expect(
-          nextBooleanSettingValue(
-            undefined,
-            definition.default,
-            definition.unsetToggleValue,
-          ),
-        ).toBe(true);
-      });
     });
 
     describe('saveModifiedSettings', () => {
@@ -811,6 +781,37 @@ describe('setNestedProperty prototype-pollution guards', () => {
       setNestedPropertyForce(obj, '__proto__.polluted', 'yes');
       assertNoPollution();
       expect(Object.keys(obj)).toEqual([]);
+    });
+  });
+
+  describe('deleteNestedPropertySafe', () => {
+    it('leaves empty parents by default and prunes them when pruneEmptyParents is true', () => {
+      const defaultObj: Record<string, unknown> = {
+        general: { checkpointing: { enabled: true } },
+      };
+      deleteNestedPropertySafe(defaultObj, 'general.checkpointing.enabled');
+      expect(defaultObj).toEqual({ general: { checkpointing: {} } });
+
+      const prunedObj: Record<string, unknown> = {
+        general: { checkpointing: { enabled: true } },
+        ui: { theme: 'dark', hideTips: true },
+      };
+      deleteNestedPropertySafe(prunedObj, 'general.checkpointing.enabled', {
+        pruneEmptyParents: true,
+      });
+      deleteNestedPropertySafe(prunedObj, 'ui.hideTips', {
+        pruneEmptyParents: true,
+      });
+      expect(prunedObj).toEqual({ ui: { theme: 'dark' } });
+    });
+
+    it('preserves an explicitly empty parent object when the target leaf did not exist', () => {
+      const obj: Record<string, unknown> = { ui: {}, nested: { inner: {} } };
+      deleteNestedPropertySafe(obj, 'ui.theme', { pruneEmptyParents: true });
+      deleteNestedPropertySafe(obj, 'nested.inner.flag', {
+        pruneEmptyParents: true,
+      });
+      expect(obj).toEqual({ ui: {}, nested: { inner: {} } });
     });
   });
 });

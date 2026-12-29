@@ -642,9 +642,15 @@ describe('prAttention', () => {
         isMergeBlocked: false,
         unresolvedReviewThreadsCount: 0,
         unresolvedReviewThreadsTruncated: false,
+        unresolvedReviewThreadAuthorsCount: 0,
+        unresolvedReviewThreadAuthors: [],
         approvedByCount: 0,
         approvedBy: [],
+        changesRequestedByCount: 0,
+        changesRequestedBy: [],
         hasNewComment: false,
+        verificationMatchesHead: false,
+        hasFailingVerification: false,
         hasRemoteUpdate: false,
         commentsStale: false,
       });
@@ -1475,6 +1481,15 @@ describe('prAttention', () => {
     expect(threaded.unresolvedReviewThreadsCount).toBe(5);
     expect(threaded.unresolvedReviewThreadsTruncated).toBe(true);
     expect(threaded.isMergeReady).toBe(false);
+    const truncatedZero = derivePrAttention(
+      's-mr',
+      pr({
+        activity: { ...baseClean, unresolvedReviewThreadsTruncated: true },
+      }),
+    );
+    expect(truncatedZero.unresolvedReviewThreadsCount).toBe(0);
+    expect(truncatedZero.unresolvedReviewThreadsTruncated).toBe(true);
+    expect(truncatedZero.isMergeReady).toBe(false);
   });
 
   it('derives approvedBy logins and count while clearing them on terminal or legacy PRs', () => {

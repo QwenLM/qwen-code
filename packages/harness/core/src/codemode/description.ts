@@ -35,6 +35,7 @@ The tools available to a script are fixed when it starts, including deferred bui
 If the user names an MCP server, pass its exact name as the namespace option and use that server for both lookup and execution. If a non-English query returns no matches, try English terms. If no tool supports the requested action, report that.
 
 Execution:
+- In JavaScript strings, double regex backslashes: use {pattern: "foo\\\\("} or {pattern: "foo[(]"} to match a literal opening parenthesis.
 - Run independent reads together with Promise.allSettled(...) and inspect each result. Writes run serially. Await all tool calls before returning.
 - A script can make up to ${SCRIPT_LIMITS.calls} tool calls and has a ${SCRIPT_LIMITS.cellTimeoutMs / 60_000}-minute execution budget. Split larger batches across scripts.
 - A fulfilled promise can carry a tool-level failure. Check exitCode for Bash and isError for MCP. For complete output, check the tool's truncation or pagination fields.

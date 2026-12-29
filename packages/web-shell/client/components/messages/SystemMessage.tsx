@@ -1,9 +1,10 @@
 import { formatSubscriptionQuotaDisplay } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import { useSubagentDetails } from '../../subagentDetailsContext';
 import { parseBackgroundTurn } from '../../utils/background-turn';
-import { memo, useCallback } from 'react';
+import { memo, useCallback, useState } from 'react';
 import {
   CheckIcon,
+  ChevronRightIcon,
   CircleCheckIcon,
   CircleMinusIcon,
   CircleXIcon,
@@ -21,8 +22,15 @@ import {
   formatCompressionTokens,
   parseContextCompressionMeta,
 } from '../../utils/contextCompression';
+import {
+  formatCompactCompressionTokens,
+  formatModelDividerName,
+  formatReasoningEffortDividerValue,
+  parseModelChangeDividerData,
+  parseReasoningEffortChangeDividerData,
+} from '../../utils/timeline-dividers';
 import { useCopiedFlash } from '../../hooks/useCopiedFlash';
-import { formatTurnDuration } from '../../utils/turnDuration';
+import { formatPromptCancelledText } from '../../utils/promptCancellation';
 import {
   ContextUsageMessage,
   parseContextUsageMessage,
@@ -37,9 +45,14 @@ import { StatusMessage, parseStatusMessage } from './StatusMessage';
 import { useDaemonStatusCards } from './daemon-status-cards-context';
 import { GoalStatusMessage, parseGoalStatusMessage } from './GoalStatusMessage';
 import { Markdown } from './Markdown';
+import { RecapCard } from './RecapCard';
+import { ManualRecap } from './manual-recap';
 import { UserMessage } from './UserMessage';
+import type { ReplyQuote } from '../../utils/reply-quote';
 import { Button } from '../ui/button';
 import styles from './SystemMessage.module.css';
+
+declare const __QWEN_HTML_EXPORT__: true | undefined;
 
 interface SystemMessageProps {
   content: string;
@@ -60,6 +73,7 @@ interface SystemMessageProps {
     workspaceCwd: string,
   ) => void;
   onLocateBackgroundSource?: (messageId: string, callId?: string) => boolean;
+  onLocateReplyQuote?: (quote: ReplyQuote) => void;
   /** Click an image to preview it in the right panel. */
   onImagePreview?: (src: string, alt?: string) => void;
   onAttachmentPreview?: (file: {
@@ -117,32 +131,46 @@ function formatVisionBridgeNotice(
   });
 }
 
-/**
- * Localized replacement for the `/compress` sentences: the daemon formats its
- * own English lines (kept for text-only ACP hosts), so every row of the
- * compression flow is rendered here in this UI's language, with grouping that
- * follows the UI language rather than the browser locale.
- *
- * The warning is the one exception — it is server-authored prose, so it is
- * shown verbatim, on its own line (two trailing spaces = Markdown hard break,
- * matching how the daemon itself joins it).
- */
-function formatContextCompression(
+interface TimelineDividerView {
+  kind: 'compaction' | 'model' | 'thinking-effort';
+  label: string;
+  title?: string;
+  warning?: string;
+  pending?: boolean;
+}
+
+function buildContextCompressionDivider(
   data: unknown,
   t: ReturnType<typeof useI18n>['t'],
   language: string,
-): string | undefined {
+): TimelineDividerView | undefined {
   const meta = parseContextCompressionMeta(data);
-  if (!meta) return undefined;
-  if (meta.phase === 'notice') {
-    return t('contextCompression.instructionsTruncated', {
-      max: formatCompressionTokens(meta.instructionsLimit, false, language),
-    });
+  if (!meta || meta.phase === 'notice') return undefined;
+  if (meta.phase === 'progress') {
+    return {
+      kind: 'compaction',
+      label: t('contextUsage.compressing'),
+      pending: true,
+    };
   }
-  if (meta.phase === 'progress') return t('contextUsage.compressing');
-  if (meta.phase === 'noop') return t('contextCompression.noop');
+  if (meta.phase === 'noop') {
+    return {
+      kind: 'compaction',
+      label: t('contextCompression.noop'),
+    };
+  }
   const { result } = meta;
-  const line = t('contextCompression.result', {
+  const compactLabel = t('contextCompression.result', {
+    from: formatCompactCompressionTokens(
+      result.originalTokenCount,
+      result.originalTokenCountIsEstimated,
+    ),
+    to: formatCompactCompressionTokens(
+      result.newTokenCount,
+      result.newTokenCountIsEstimated,
+    ),
+  });
+  const exactTitle = t('contextCompression.result', {
     from: formatCompressionTokens(
       result.originalTokenCount,
       result.originalTokenCountIsEstimated,
@@ -154,7 +182,79 @@ function formatContextCompression(
       language,
     ),
   });
-  return result.warning ? `${line}  \n${result.warning}` : line;
+  return {
+    kind: 'compaction',
+    label: compactLabel,
+    ...(exactTitle !== compactLabel ? { title: exactTitle } : {}),
+    ...(result.warning ? { warning: result.warning } : {}),
+  };
+}
+
+function buildModelChangeDivider(
+  data: unknown,
+  t: ReturnType<typeof useI18n>['t'],
+): TimelineDividerView | undefined {
+  const change = parseModelChangeDividerData(data);
+  if (!change) return undefined;
+  const to = formatModelDividerName(change.modelId, change.modelLabel);
+  if (!to) return undefined;
+  const from = formatModelDividerName(
+    change.previousModelId,
+    change.previousModelLabel,
+  );
+  const hasFrom = Boolean(from && from !== to);
+  const label = change.pending
+    ? hasFrom
+      ? t('timelineDivider.modelPendingTransition', { from: from!, to })
+      : t('timelineDivider.modelPending', { to })
+    : hasFrom
+      ? t('timelineDivider.modelTransition', { from: from!, to })
+      : t('timelineDivider.model', { to });
+  return {
+    kind: 'model',
+    label,
+    ...(change.pending ? { pending: true } : {}),
+  };
+}
+
+function buildReasoningEffortChangeDivider(
+  data: unknown,
+  t: ReturnType<typeof useI18n>['t'],
+): TimelineDividerView | undefined {
+  const change = parseReasoningEffortChangeDividerData(data);
+  if (!change) return undefined;
+  const to = formatReasoningEffortDividerValue(change.next, t);
+  const from = change.previous
+    ? formatReasoningEffortDividerValue(change.previous, t)
+    : undefined;
+  const hasFrom = Boolean(from && from !== to);
+  const label = change.pending
+    ? hasFrom
+      ? t('timelineDivider.thinkingEffortPendingTransition', {
+          from: from!,
+          to,
+        })
+      : t('timelineDivider.thinkingEffortPending', { to })
+    : hasFrom
+      ? t('timelineDivider.thinkingEffortTransition', { from: from!, to })
+      : t('timelineDivider.thinkingEffort', { to });
+  return {
+    kind: 'thinking-effort',
+    label,
+    ...(change.pending ? { pending: true } : {}),
+  };
+}
+
+function formatContextCompressionNotice(
+  data: unknown,
+  t: ReturnType<typeof useI18n>['t'],
+  language: string,
+): string | undefined {
+  const meta = parseContextCompressionMeta(data);
+  if (meta?.phase !== 'notice') return undefined;
+  return t('contextCompression.instructionsTruncated', {
+    max: formatCompressionTokens(meta.instructionsLimit, false, language),
+  });
 }
 
 export const SystemMessage = memo(function SystemMessage({
@@ -167,6 +267,7 @@ export const SystemMessage = memo(function SystemMessage({
   onShowContextDetail,
   onOpenMemoryFile,
   onLocateBackgroundSource,
+  onLocateReplyQuote,
   onImagePreview,
   onAttachmentPreview,
   showRetryHint = false,
@@ -193,6 +294,7 @@ export const SystemMessage = memo(function SystemMessage({
   const backgroundDetails = subagentDetails?.onOpenBackground;
   const openSession = subagentDetails?.onOpenSession;
   const [copied, flashCopied] = useCopiedFlash();
+  const [taskExpanded, setTaskExpanded] = useState(false);
   const handleCopy = useCallback(() => {
     void writeClipboardText(content)
       .then(() => {
@@ -388,28 +490,39 @@ export const SystemMessage = memo(function SystemMessage({
         files={files}
         onImagePreview={onImagePreview}
         onAttachmentPreview={onAttachmentPreview}
+        onLocateReplyQuote={onLocateReplyQuote}
       />
     );
   }
-  // The user ESC-cancelled a live stream. Render it right-aligned and subtle —
-  // a user-initiated stop reads as belonging to the user side of the transcript.
+  // Render the stopped marker based on the explicit cancel reason: attribute to
+  // the user only for `'user'`, show timeout copy for interaction timeouts, and
+  // fall back to a neutral "Request stopped" label when the origin is absent.
   if (source === 'prompt_cancelled') {
     const elapsedMs =
       data && typeof data === 'object' && 'elapsedMs' in data
         ? data.elapsedMs
         : undefined;
+    const reason =
+      data && typeof data === 'object' && 'reason' in data
+        ? data.reason
+        : undefined;
     return (
       <div className={styles.cancelled} role="status">
-        <span>
-          {typeof elapsedMs === 'number' &&
-          Number.isFinite(elapsedMs) &&
-          elapsedMs >= 0
-            ? t('turn.stoppedAfter', {
-                duration: formatTurnDuration(elapsedMs, t),
-              })
-            : t('turn.stopped')}
-        </span>
+        <span>{formatPromptCancelledText(reason, elapsedMs, t)}</span>
       </div>
+    );
+  }
+  // Manual recaps are inserted into the live message list, outside saved transcript blocks.
+  if (
+    typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+    variant === 'info' &&
+    source === 'recap'
+  ) {
+    return (
+      <RecapCard
+        recap={content}
+        data={data instanceof ManualRecap ? data : undefined}
+      />
     );
   }
   const contextUsage =
@@ -481,7 +594,6 @@ export const SystemMessage = memo(function SystemMessage({
 
   const preserveWhitespace =
     variant === 'info' && source === 'model_switch_summary';
-  const isRecap = variant === 'info' && source === 'recap';
   const isTaskNotification =
     variant === 'info' &&
     (source === 'background_notification' ||
@@ -522,13 +634,61 @@ export const SystemMessage = memo(function SystemMessage({
           ? CircleMinusIcon
           : InfoIcon;
 
+  const timelineDivider =
+    variant === 'info'
+      ? source === 'context_compression'
+        ? buildContextCompressionDivider(data, t, language)
+        : source === 'model_change'
+          ? buildModelChangeDivider(data, t)
+          : source === 'reasoning_effort_change'
+            ? buildReasoningEffortChangeDivider(data, t)
+            : undefined
+      : undefined;
+  if (timelineDivider) {
+    return (
+      <div
+        className={styles.timelineDividerGroup}
+        role="status"
+        data-timeline-divider={timelineDivider.kind}
+        {...(timelineDivider.pending ? { 'data-pending': 'true' } : {})}
+      >
+        <div
+          className={`${styles.timelineDivider} ${
+            timelineDivider.pending ? styles.timelineDividerPending : ''
+          }`}
+        >
+          <span
+            className={styles.timelineDividerLabel}
+            title={timelineDivider.title}
+          >
+            {timelineDivider.label}
+          </span>
+        </div>
+        {timelineDivider.warning && (
+          <div className={styles.timelineDividerWarning}>
+            {timelineDivider.warning}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (
+    variant === 'info' &&
+    source === 'model_change' &&
+    !timelineDivider &&
+    parseModelChangeDividerData(data)?.modelId.startsWith('qwen-route:')
+  ) {
+    return null;
+  }
+
   const visionBridgeContent =
     source === 'vision_bridge_notice'
       ? formatVisionBridgeNotice(data, t)
       : undefined;
   const contextCompressionContent =
     source === 'context_compression'
-      ? formatContextCompression(data, t, language)
+      ? formatContextCompressionNotice(data, t, language)
       : undefined;
   const displayContent =
     contextCompressionContent ?? visionBridgeContent ?? content;
@@ -574,6 +734,69 @@ export const SystemMessage = memo(function SystemMessage({
   );
 
   if (isTaskNotification) {
+    const awaitingProcessing =
+      notificationData?.['awaitingProcessing'] === true;
+    const compactTaskTitle =
+      source === 'background_task_completed'
+        ? taskKind === 'shell'
+          ? taskCommandLabel?.trim() || undefined
+          : taskKind === 'agent' || taskKind === 'monitor'
+            ? taskDescription?.trim() || undefined
+            : undefined
+        : undefined;
+
+    if (compactTaskTitle) {
+      const fullTaskText = taskI18nText ?? (content.trim() || compactTaskTitle);
+      return (
+        <button
+          type="button"
+          className={`${styles.notificationBubble} ${styles.backgroundResult} ${styles.backgroundTaskCompact} ${taskExpanded ? styles.backgroundTaskExpanded : ''}`}
+          aria-expanded={taskExpanded}
+          data-background-task-completed
+          onClick={() => setTaskExpanded((prev) => !prev)}
+        >
+          <span className={styles.backgroundTaskRow}>
+            <span
+              className={styles.notificationIcon}
+              data-tone={taskNotificationTone}
+              role="img"
+              aria-label={taskNotificationLabel}
+              title={taskNotificationLabel}
+            >
+              <TaskNotificationIcon aria-hidden="true" />
+            </span>
+            <span
+              className={
+                taskExpanded
+                  ? styles.backgroundTaskTextExpanded
+                  : styles.backgroundTaskText
+              }
+              title={taskExpanded ? undefined : fullTaskText}
+            >
+              {taskExpanded ? fullTaskText : compactTaskTitle}
+            </span>
+            {!taskExpanded && awaitingProcessing && (
+              <span
+                className={styles.backgroundTaskStatus}
+                title={t('background.pending')}
+              >
+                {t('background.pendingCompact')}
+              </span>
+            )}
+            <ChevronRightIcon
+              className={`${styles.backgroundTaskChevron} ${taskExpanded ? styles.backgroundTaskChevronExpanded : ''}`}
+              aria-hidden="true"
+            />
+          </span>
+          {taskExpanded && awaitingProcessing && (
+            <span className={styles.backgroundTaskMeta}>
+              {t('background.pending')}
+            </span>
+          )}
+        </button>
+      );
+    }
+
     return (
       <div
         className={`${styles.notificationBubble} ${styles.backgroundResult}`}
@@ -593,7 +816,7 @@ export const SystemMessage = memo(function SystemMessage({
         >
           {taskI18nText ?? <Markdown content={content} />}
         </div>
-        {notificationData?.['awaitingProcessing'] === true && (
+        {awaitingProcessing && (
           <span className="ms-auto shrink-0 text-muted-foreground">
             {t('background.pending')}
           </span>
@@ -606,7 +829,7 @@ export const SystemMessage = memo(function SystemMessage({
     <div
       className={`${styles.message} ${styles[variant]} ${
         preserveWhitespace ? styles.modelSwitch : ''
-      } ${isRecap ? styles.recap : ''}`}
+      }`}
     >
       <div className={styles.content}>
         {renderedContent}

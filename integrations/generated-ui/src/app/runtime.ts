@@ -15,6 +15,7 @@ import {
   MAX_COPY_BYTES,
   MAX_DOWNLOAD_BYTES,
   MAX_FILENAME_LENGTH,
+  MAX_SEND_BYTES,
   MAX_STATE_BYTES,
 } from './runtime-contract.js';
 import type {
@@ -48,6 +49,7 @@ const BRIDGE = `(() => {
   const mapSet = WeakMap.prototype.set;
   const apply = Reflect.apply;
   const charCodeAt = String.prototype.charCodeAt;
+  const trim = String.prototype.trim;
   const indexOf = Array.prototype.indexOf;
   const join = Array.prototype.join;
   const hasOwn = Object.prototype.hasOwnProperty;
@@ -182,7 +184,7 @@ const BRIDGE = `(() => {
     if (failed) fail();
     if (!clicking)
       throw new ErrorType(name + ' can only be called while handling a click.');
-    if (effect) throw new ErrorType('A click can copy or download only once.');
+    if (effect) throw new ErrorType('A click can copy, download or send only once.');
   }
   function effectText(name, text, limit, label) {
     if (typeof text !== 'string' || text.length === 0)
@@ -194,6 +196,12 @@ const BRIDGE = `(() => {
     claimEffect('ui.copy');
     effectText('ui.copy', text, ${MAX_COPY_BYTES}, '16 KiB');
     effect = '{"kind":"copy","text":' + stringify(text) + '}';
+  };
+  ui.send = function(text) {
+    claimEffect('ui.send');
+    effectText('ui.send', typeof text === 'string' && apply(trim, text, []) ? text : '',
+      ${MAX_SEND_BYTES}, '16 KiB');
+    effect = '{"kind":"send","text":' + stringify(text) + '}';
   };
   ui.download = function(filename, mimeType, text) {
     claimEffect('ui.download');

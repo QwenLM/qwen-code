@@ -19,7 +19,7 @@ const mocks = vi.hoisted(() => ({
   workspaceOnly: false,
   loadCliConfigArgs: [] as unknown[],
 }));
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: () => ({
     getSystemHooks: () => undefined,
     getUserHooks: () => undefined,
@@ -28,10 +28,10 @@ vi.mock('../config/settings.js', () => ({
   }),
   isAllowedBaseUrlsWorkspaceOnly: () => mocks.workspaceOnly,
 }));
-vi.mock('../config/config.js', () => ({
+vi.mock('@qwen-code/serve/support/config/config.js', () => ({
   loadCliConfig: mocks.loadCliConfig,
 }));
-vi.mock('../utils/modelConfigUtils.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/modelConfigUtils.js', () => ({
   getAuthTypeFromEnv: () => mocks.envAuthType,
 }));
 vi.mock('../config/auth.js', () => ({

@@ -34,6 +34,16 @@ export function isAgentCollaborationEnabledForWorkspace(
   );
 }
 
+export function isLocalCodexEnabledForWorkspace(
+  capabilities: DaemonCapabilities | undefined,
+  cwd: string | undefined,
+): boolean {
+  const workspaces = capabilities?.workspaces;
+  if (!workspaces?.length) return false;
+  if (!cwd) return workspaces.some((entry) => entry.localCodex === true);
+  return workspaces.find((entry) => entry.cwd === cwd)?.localCodex === true;
+}
+
 /**
  * Last path segment of an absolute workspace cwd, for a compact per-workspace
  * label (e.g. `/home/me/projects/api` → `api`). Falls back to the full path when
@@ -59,6 +69,26 @@ export function workspaceLabel(
       ? sshWorkspaceLabel(workspace.ssh)
       : workspaceBasename(workspace.cwd))
   );
+}
+
+export function daemonWorkspacePresentation(
+  workspace: Pick<DaemonWorkspaceCapability, 'cwd' | 'displayName' | 'ssh'>,
+  localMode?: string,
+  localBadge?: string,
+) {
+  if (workspace.ssh) {
+    const target = sshWorkspaceLabel(workspace.ssh);
+    const name = workspace.displayName?.trim();
+    return {
+      label: name ? `${name} · SSH ${workspace.ssh.host}` : `SSH ${target}`,
+      tooltip: target,
+    };
+  }
+  const label = workspaceLabel(workspace);
+  return {
+    label: localMode ? `${label} · ${localMode}` : label,
+    executionBadge: localBadge,
+  };
 }
 
 export function workspaceLabelForCwd(

@@ -42,7 +42,7 @@ function closeServer(server: ReturnType<typeof createServer>): Promise<void> {
 }
 
 describe('GitHub filter logging against a real HTTP endpoint', () => {
-  it('keeps one summary per poll without losing delivery, debug, or audit rows', async () => {
+  it('keeps per-poll summaries bounded and stays quiet for an allowed-only poll', async () => {
     const previousHome = process.env.QWEN_HOME;
     const home = mkdtempSync(join(tmpdir(), 'qwen-github-filter-rig-'));
     const cwd = join(home, 'work');
@@ -55,6 +55,7 @@ describe('GitHub filter logging against a real HTTP endpoint', () => {
     });
 
     let baseUrl = '';
+    const quietRound = 10;
     let round = 0;
     let notificationsRequests = 0;
     let commentRequests = 0;
@@ -101,8 +102,22 @@ describe('GitHub filter logging against a real HTTP endpoint', () => {
         }
         if (method === 'GET' && path === '/notifications') {
           notificationsRequests += 1;
+          // Distinct per-filter totals: a swapped repoFilter/reasonFilter label in
+          // the summary, the *.skip debug kind, or the collapsed-detail row fails.
+          const isRepoOnlyRound = round === quietRound + 1;
+          const isReasonOnlyRound = round === quietRound + 2;
+          let excludedCount = round === quietRound ? 0 : 100;
+          let reasonExcludedCount = round === quietRound ? 0 : 99;
+          if (isRepoOnlyRound) {
+            excludedCount = 3;
+            reasonExcludedCount = 0;
+          }
+          if (isReasonOnlyRound) {
+            excludedCount = 0;
+            reasonExcludedCount = 4;
+          }
           respond([
-            ...Array.from({ length: 100 }, (_, index) =>
+            ...Array.from({ length: excludedCount }, (_, index) =>
               notification(
                 `repo-${index}`,
                 `noise/repo-${index}`,
@@ -110,7 +125,7 @@ describe('GitHub filter logging against a real HTTP endpoint', () => {
                 'mention',
               ),
             ),
-            ...Array.from({ length: 100 }, (_, index) =>
+            ...Array.from({ length: reasonExcludedCount }, (_, index) =>
               notification(
                 `reason-${index}`,
                 'owner/repo',
@@ -191,10 +206,23 @@ describe('GitHub filter logging against a real HTTP endpoint', () => {
     const channel = new RigGithubChannel('filter-log-rig', config, bridge);
     cleanups.push(async () => channel.disconnect());
     const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const filterLineCount = () =>
+      stderr.mock.calls
+        .map((call) => String(call[0]))
+        .filter(
+          (line) =>
+            line.includes('skipping notification (') ||
+            line.includes('notification(s) by filters'),
+        ).length;
     await channel.connect();
     channel.disconnect();
     channel.cursor = { lastProcessedAt: '2026-07-01T00:00:00.000Z' };
-    for (round = 0; round < 10; round++) await channel.pollForRig();
+    for (round = 0; round < quietRound; round++) await channel.pollForRig();
+    const beforeQuiet = filterLineCount();
+    await channel.pollForRig();
+    expect(filterLineCount()).toBe(beforeQuiet);
+    for (round = quietRound + 1; round <= quietRound + 2; round++)
+      await channel.pollForRig();
 
     const lines = stderr.mock.calls.map((call) => String(call[0]));
     const filterLines = lines.filter(
@@ -202,20 +230,22 @@ describe('GitHub filter logging against a real HTTP endpoint', () => {
         line.includes('skipping notification (') ||
         line.includes('notification(s) by filters'),
     );
-    expect(filterLines).toHaveLength(10);
-    expect(filterLines).toEqual(
-      Array(10).fill(
-        '[Channel:filter-log-rig] skipped 200 notification(s) by filters (repoFilter=100, reasonFilter=100)\n',
+    expect(filterLines).toHaveLength(quietRound + 2);
+    expect(filterLines).toEqual([
+      ...Array(quietRound).fill(
+        '[Channel:filter-log-rig] skipped 199 notification(s) by filters (repoFilter=100, reasonFilter=99)\n',
       ),
-    );
+      '[Channel:filter-log-rig] skipped 3 notification(s) by filters (repoFilter=3, reasonFilter=0)\n',
+      '[Channel:filter-log-rig] skipped 4 notification(s) by filters (repoFilter=0, reasonFilter=4)\n',
+    ]);
     expect(
       ['repoFilter', 'reasonFilter'].map(
         (kind) =>
           lines.filter((line) => line.includes(`"${kind}.skip"`)).length,
       ),
-    ).toEqual([1000, 1000]);
+    ).toEqual([quietRound * 100 + 3, quietRound * 99 + 4]);
     expect(channel.delivered.map((envelope) => envelope.chatId)).toEqual(
-      Array(10).fill('owner/repo'),
+      Array(quietRound + 3).fill('owner/repo'),
     );
     const events = readFileSync(
       channelEventFilePath('filter-log-rig', cwd),
@@ -228,21 +258,27 @@ describe('GitHub filter logging against a real HTTP endpoint', () => {
       const filteredEvents = events.filter(
         (event) => event['reason'] === reason,
       );
-      expect(filteredEvents).toHaveLength(210);
+      expect(filteredEvents).toHaveLength(
+        quietRound * 21 + (reason === 'repo_filter' ? 3 : 4),
+      );
       expect(
         filteredEvents
           .filter((event) => event['detail'] !== undefined)
           .map((event) => event['detail']),
-      ).toEqual(Array.from({ length: 10 }, () => ({ filtered: 80 })));
+      ).toEqual(
+        Array.from({ length: quietRound }, () => ({
+          filtered: reason === 'reason_filter' ? 79 : 80,
+        })),
+      );
     }
     expect({
       notificationsRequests,
       commentRequests,
       markReadRequests,
     }).toEqual({
-      notificationsRequests: 10,
-      commentRequests: 10,
-      markReadRequests: 10,
+      notificationsRequests: quietRound + 3,
+      commentRequests: quietRound + 3,
+      markReadRequests: quietRound + 3,
     });
     expect(unexpectedRequests).toEqual([]);
   });

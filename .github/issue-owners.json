@@ -1,5 +1,5 @@
 {
-  "$comment": "Label-driven issue assignment map; areas are keyed on the existing issue label taxonomy. Assignment is a pure function of an issue's labels — no model output is involved. Owners need push access but do NOT need a CODEOWNERS entry; every candidate is re-checked against the collaborator API at write time, so adding a login here cannot grant access to someone who lacks it. Areas match in file order, first match wins. An area's optional paths list routes PR assignment (assign-pr-owner.mjs) by changed-file prefix, longest prefix wins; the core area's packages/core/ entry is the fallback for paths no module claims. Issue assignment ignores paths; module areas sit after core so label-based issue matching still resolves core first. See docs/design/2026-08-07-issue-auto-assignment.md.",
+  "$comment": "Issue labels match in file order. PRs use the longest path prefix (trailing * marks a filename prefix), then ordered backups if no primary is eligible. Areas without labels are PR-only. See docs/design/2026-12-15-pr-routing.md.",
   "requireLabels": ["need-discussion"],
   "skipLabels": [
     "welcome-pr",
@@ -25,24 +25,10 @@
         "chiga0",
         "qqqys",
         "ytahdn",
-        "BenGuanRan",
         "DragonnZhang",
         "callmeYe",
-        "zjunothing",
-        "ZijianZhang989"
+        "zjunothing"
       ]
-    },
-    {
-      "name": "core-skills",
-      "labels": ["scope/core"],
-      "paths": ["packages/core/src/skills/"],
-      "owners": ["wenshao"]
-    },
-    {
-      "name": "core-memory",
-      "labels": ["scope/core"],
-      "paths": ["packages/core/src/memory/"],
-      "owners": ["wenshao"]
     },
     {
       "name": "core-goals",
@@ -51,45 +37,209 @@
       "owners": ["qqqys"]
     },
     {
-      "name": "core-telemetry",
-      "labels": ["scope/core"],
-      "paths": ["packages/core/src/telemetry/"],
-      "owners": ["zjunothing"]
-    },
-    {
-      "name": "core-extension",
-      "labels": ["scope/core"],
-      "paths": ["packages/core/src/extension/"],
-      "owners": ["callmeYe"]
-    },
-    {
       "name": "core-agents",
       "labels": ["scope/core"],
       "paths": ["packages/core/src/agents/"],
       "owners": ["qqqys"]
     },
     {
-      "name": "core-config",
-      "labels": ["scope/core"],
-      "paths": ["packages/core/src/config/"],
-      "owners": ["qqqys"]
-    },
-    {
-      "name": "core-runtime",
-      "labels": ["scope/core"],
-      "paths": [
-        "packages/core/src/core/",
-        "packages/core/src/services/",
-        "packages/core/src/tools/",
-        "packages/core/src/utils/"
-      ],
-      "owners": ["yiliang114"]
-    },
-    {
       "name": "harness",
       "labels": ["scope/core"],
       "paths": ["packages/harness/", "packages/qwen/"],
       "owners": ["sorrycc", "luoxuanzao"]
+    },
+    {
+      "name": "ci",
+      "paths": [".github/", "scripts/", "integration-tests/"],
+      "owners": ["yiliang114"],
+      "backups": ["wenshao"]
+    },
+    {
+      "name": "acp-bridge",
+      "paths": ["packages/acp-bridge/", "packages/acp-protocol/"],
+      "owners": ["qqqys"],
+      "backups": ["wenshao", "yiliang114"]
+    },
+    {
+      "name": "browser-use",
+      "paths": ["packages/browser-use/"],
+      "owners": ["LaZzyMan"],
+      "backups": ["yiliang114"]
+    },
+    {
+      "name": "channels",
+      "paths": ["packages/channels/"],
+      "owners": ["qqqys"],
+      "backups": ["wenshao", "yiliang114"]
+    },
+    {
+      "name": "cli-acp-integration",
+      "paths": [
+        "packages/cli/src/acp-integration/",
+        "packages/serve/src/support/acp-integration/"
+      ],
+      "owners": ["qqqys"],
+      "backups": ["yiliang114"]
+    },
+    {
+      "name": "cli-serve",
+      "paths": ["packages/serve/src/", "packages/serve/src/support/serve/"],
+      "owners": ["wenshao"],
+      "backups": ["qqqys", "yiliang114"]
+    },
+    {
+      "name": "cli-ui",
+      "paths": ["packages/cli/src/ui/", "packages/serve/src/support/ui/"],
+      "owners": ["qqqys"],
+      "backups": ["yiliang114", "chiga0"]
+    },
+    {
+      "name": "cli-opentui",
+      "paths": ["packages/cli/src/ui/opentui/"],
+      "owners": ["qqqys"],
+      "backups": ["chiga0", "yiliang114"]
+    },
+    {
+      "name": "core-auth",
+      "paths": ["packages/core/src/auth/", "packages/cli/src/auth/"],
+      "owners": ["liuxuely0626"],
+      "backups": ["qqqys", "yiliang114"]
+    },
+    {
+      "name": "core-config",
+      "paths": [
+        "packages/core/src/config/",
+        "packages/cli/src/config/",
+        "packages/serve/src/support/config/",
+        "packages/settings/src/config/"
+      ],
+      "owners": ["qqqys"],
+      "backups": ["yiliang114"]
+    },
+    {
+      "name": "core-core",
+      "paths": ["packages/core/src/core/"],
+      "owners": ["wenshao"],
+      "backups": ["yiliang114", "qqqys"]
+    },
+    {
+      "name": "core-extensions",
+      "paths": ["packages/core/src/extension/"],
+      "owners": ["yiliang114"],
+      "backups": ["qqqys"]
+    },
+    {
+      "name": "core-hooks",
+      "paths": ["packages/core/src/hooks/"],
+      "owners": ["qqqys"],
+      "backups": ["wenshao", "yiliang114"]
+    },
+    {
+      "name": "core-managed-runtime",
+      "paths": ["packages/core/src/managed-runtime/"],
+      "owners": ["doudouOUC"],
+      "backups": ["wenshao", "yiliang114"]
+    },
+    {
+      "name": "core-mcp",
+      "paths": ["packages/core/src/mcp/", "packages/core/src/tools/mcp*"],
+      "owners": ["qqqys"],
+      "backups": ["yiliang114"]
+    },
+    {
+      "name": "core-memory",
+      "paths": ["packages/core/src/memory/"],
+      "owners": ["yiliang114"],
+      "backups": ["callmeYe"]
+    },
+    {
+      "name": "core-mods",
+      "paths": ["packages/core/src/mods/"],
+      "owners": ["qqqys"],
+      "backups": ["yiliang114"]
+    },
+    {
+      "name": "core-providers",
+      "paths": ["packages/core/src/providers/", "packages/core/src/models/"],
+      "owners": ["qqqys"],
+      "backups": ["yiliang114"]
+    },
+    {
+      "name": "core-services",
+      "paths": ["packages/core/src/services/"],
+      "owners": ["qqqys"],
+      "backups": ["yiliang114"]
+    },
+    {
+      "name": "core-skills",
+      "paths": ["packages/core/src/skills/"],
+      "owners": ["yiliang114"],
+      "backups": ["wenshao"]
+    },
+    {
+      "name": "core-telemetry",
+      "paths": ["packages/core/src/telemetry/"],
+      "owners": ["doudouOUC"],
+      "backups": ["yiliang114"]
+    },
+    {
+      "name": "core-tools",
+      "paths": ["packages/core/src/tools/"],
+      "owners": ["qqqys"],
+      "backups": ["yiliang114"]
+    },
+    {
+      "name": "core-utils",
+      "paths": ["packages/core/src/utils/"],
+      "owners": ["qqqys"],
+      "backups": ["yiliang114"]
+    },
+    {
+      "name": "cua-driver",
+      "paths": ["packages/cua-driver/"],
+      "owners": ["LaZzyMan"],
+      "backups": ["yiliang114"]
+    },
+    {
+      "name": "desktop",
+      "paths": ["packages/desktop/"],
+      "owners": ["yiliang114"],
+      "backups": ["callmeYe"]
+    },
+    {
+      "name": "docs",
+      "paths": ["docs/"],
+      "owners": ["yiliang114"],
+      "backups": ["wenshao", "qqqys"]
+    },
+    {
+      "name": "managed-agent-server",
+      "paths": ["packages/managed-agent-server/"],
+      "owners": ["doudouOUC"],
+      "backups": ["wenshao", "yiliang114"]
+    },
+    {
+      "name": "sdk",
+      "paths": [
+        "packages/sdk-typescript/",
+        "packages/sdk-java/",
+        "packages/sdk-python/"
+      ],
+      "owners": ["qqqys"],
+      "backups": ["doudouOUC", "yiliang114"]
+    },
+    {
+      "name": "vscode-ide-companion",
+      "paths": ["packages/vscode-ide-companion/"],
+      "owners": ["yiliang114"],
+      "backups": ["qqqys"]
+    },
+    {
+      "name": "web-shell",
+      "paths": ["packages/web-shell/"],
+      "owners": ["yiliang114", "callmeYe"],
+      "backups": ["qqqys"],
+      "assignAll": true
     }
   ]
 }

@@ -46,6 +46,53 @@ const EN = {
   sessionActive: 'Close the session before removing its worktree.',
   backgroundBusy: 'Wait for background tasks to finish before cleanup.',
 } as const;
+const JA = {
+  mode: 'セッションファイル',
+  current: '現在のディレクトリ',
+  isolated: '独立した worktree',
+  base: 'ベースブランチまたはコミット',
+  head: '現在の HEAD',
+  committed:
+    'コミット済みのバージョンから開始します。未コミットの変更は現在のディレクトリに残ります。',
+  checking: 'worktree のサポートを確認中…',
+  files:
+    'ワークツリーの準備ができてからワークスペースファイルを選択してください。既存のファイル参照は再度選択する必要があります。',
+  manage: 'セッションのワークツリー',
+  retained:
+    'セッションを閉じる、アーカイブする、または削除してもワークツリーは残ります。クリーンアップするとディレクトリは削除されますが、ブランチは残ります。',
+  empty: 'このワークスペースにはセッションのワークツリーがありません。',
+  inspect: 'クリーンアップを検査',
+  cleanup: 'ワークツリーのディレクトリを削除',
+  confirm: 'このディレクトリを削除しますか?',
+  confirmDescription:
+    'セッションが閉じられ、ワークツリーがクリーンである必要があります。ディレクトリは削除されますが、その Git ブランチは保持されます。',
+  blocked: 'クリーンアップは利用できません',
+  session: 'セッション',
+  branch: 'ブランチ',
+  baseCommit: 'ベースコミット',
+  preparing: 'ワークツリーを準備中',
+  ready: 'ワークツリーの準備完了',
+  failed: 'ワークツリーの準備に失敗しました',
+  blockedState: 'ワークツリーに注意が必要です',
+  removing: 'ワークツリーのディレクトリを削除中',
+  removed: 'ディレクトリを削除しました。ブランチは保持されます',
+  reasonUnavailable: 'このワークツリー操作は現在利用できません。',
+  workspaceBusy: 'ワークスペースがアイドル状態になるのを待っています。',
+  unsupported:
+    'このデプロイまたは実行環境はセッションワークツリーに対応していません。',
+  notGit: '選択したディレクトリは Git リポジトリ内にありません。',
+  layoutUnsupported:
+    'リポジトリとその Git メタデータは、同じ許可済みストレージ内にある必要があります。元のチェックアウトを選択してください。',
+  invalidRef: '選択したベースブランチまたはコミットが無効です。',
+  dirty:
+    'ワークツリーに未コミットの変更、未追跡ファイル、または無視されたファイルがあります。クリーンアップの前に保存または削除してください。',
+  identityConflict:
+    '元のワークツリーディレクトリが見つからないか、変更されています。',
+  stopUnverified: '前回の Git 操作の停止が確認されていません。',
+  sessionActive: 'ワークツリーを削除する前にセッションを閉じてください。',
+  backgroundBusy:
+    'クリーンアップの前にバックグラウンドタスクの完了を待ってください。',
+};
 
 const ZH: Record<keyof typeof EN, string> = {
   mode: '会话文件',
@@ -250,7 +297,9 @@ export function useManagedWorktreeText() {
           ? RU
           : language === 'ar'
             ? AR
-            : EN)[key];
+            : language === 'ja'
+              ? JA
+              : EN)[key];
 }
 
 export function useManagedWorktreeReason() {

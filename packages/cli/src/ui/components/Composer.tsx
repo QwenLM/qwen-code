@@ -120,7 +120,9 @@ export const Composer = ({ footerRef }: ComposerProps) => {
         <QueuedMessageDisplay messageQueue={uiState.messageQueue} />
       )}
 
-      {uiState.isFeedbackDialogOpen && <FeedbackDialog />}
+      {uiState.isFeedbackDialogOpen && (
+        <FeedbackDialog onSelect={uiActions.submitFeedback} />
+      )}
 
       {uiState.isInputActive && !uiState.isStatusLineDialogOpen && (
         <ModBand

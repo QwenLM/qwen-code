@@ -19,12 +19,14 @@ import type { PeerQueuedDelivery } from '../../peerMessaging/peer-messaging.js';
 
 export interface QueuedGoalTurn extends GoalContinuationTurn {
   kind: 'goal';
+  waitForShellId?: string;
   permit: GoalTurnPermit;
   turnKey: string;
 }
 
 export interface QueuedUserSubmission {
   kind: 'user';
+  goalSteer?: QueuedMessage;
   modelText: string;
   submittedPrompt?: string;
   /** Editable user text; merged pastes can rename its placeholder IDs while
@@ -91,10 +93,12 @@ export interface UseMessageQueueReturn {
     input: Parameters<GoalTurnHost['startGoalTurn']>[0],
   ) => void;
   peekNextUserBatchKey: (goalTurnActive?: boolean) => string | undefined;
+  hasPendingGoalSteer: () => boolean;
   hasQueuedUserMessages: () => boolean;
+  getWaitingShellId: () => string | undefined;
   getPendingSubmissionCount: () => number;
   getQueuedPeerCount: () => number;
-  claimGoalTurn: () => QueuedGoalTurn | undefined;
+  claimGoalTurn: (origin?: 'user') => QueuedGoalTurn | undefined;
   claimDirectUserAdmission: () => DirectUserAdmission;
   removeGoalTurns: () => string[];
   popNextSubmission: (
@@ -130,7 +134,10 @@ export interface UseMessageQueueReturn {
   ) => QueuedMessage[];
 }
 
+type GoalTarget = Pick<GoalTurnPermit, 'goalId' | 'revision'>;
+
 export interface QueuedMessage {
+  goalTarget?: GoalTarget;
   key: string;
   text: string;
   submittedPrompt?: string;
@@ -160,17 +167,30 @@ export interface QueuedMessage {
 
 export const GOAL_COMMAND_RE = /^\/goal(?:\s|$)/;
 
+function isGoalSteer(
+  message: QueuedMessage,
+  target: GoalTarget | undefined,
+): boolean {
+  return (
+    target !== undefined &&
+    message.goalTarget?.goalId === target.goalId &&
+    message.goalTarget.revision === target.revision &&
+    !message.deferUntilIdle &&
+    !message.peer &&
+    !message.shellMode &&
+    !isSlashCommand(message.text)
+  );
+}
+
 function aggregateUserMessages(
   messages: readonly QueuedMessage[],
 ): QueuedUserSubmission {
   const text = messages.map((message) => message.text).join('\n\n');
-  // Every member contributes a projection — its own when it has one, its
-  // model text otherwise — so a single projection-less member cannot drop
-  // a peer message's one-liner and surface the raw envelope as the
-  // user's prompt instead.
-  const submittedPrompt = messages
-    .map((message) => message.submittedPrompt ?? message.text)
-    .join('\n\n');
+  const submittedPrompt = messages.every(
+    (message) => message.submittedPrompt !== undefined,
+  )
+    ? messages.map((message) => message.submittedPrompt!).join('\n\n')
+    : undefined;
   let pasteExpansions = new Map<string, string>();
   const displayTexts = messages.map((message) => {
     const display =
@@ -184,6 +204,14 @@ function aggregateUserMessages(
     pasteExpansions = restored.pasteExpansions;
     return restored.text;
   });
+  const hasDisplayText =
+    messages.some(({ displayText }) => displayText !== undefined) ||
+    (submittedPrompt === undefined &&
+      messages.some(
+        (message) =>
+          message.submittedPrompt !== undefined &&
+          message.submittedPrompt !== message.text,
+      ));
   const humanTexts = messages.flatMap(({ humanInput }) =>
     humanInput === undefined ? [] : [humanInput.text],
   );
@@ -191,13 +219,11 @@ function aggregateUserMessages(
     kind: 'user',
     modelText: text,
     turnKey: messages[0].key,
-    submittedPrompt,
+    ...(submittedPrompt === undefined ? {} : { submittedPrompt }),
     ...(messages.length === 1 && messages[0].promptHook
       ? { promptHook: messages[0].promptHook }
       : {}),
-    ...(messages.some(({ displayText }) => displayText !== undefined)
-      ? { displayText: displayTexts.join('\n\n') }
-      : {}),
+    ...(hasDisplayText ? { displayText: displayTexts.join('\n\n') } : {}),
     ...(pasteExpansions.size > 0 ? { pasteExpansions } : {}),
     ...(humanTexts.length > 0
       ? {
@@ -218,11 +244,17 @@ function aggregateUserMessages(
   };
 }
 
-export function useMessageQueue(): UseMessageQueueReturn {
+export function useMessageQueue(
+  getActiveGoalTarget?: () => GoalTarget | undefined,
+  shouldHoldShellWait?: (id: string) => boolean,
+): UseMessageQueueReturn {
   const [queuedMessages, setQueuedMessages] = useState<QueuedMessage[]>([]);
   const [queuedGoalTurns, setQueuedGoalTurns] = useState<QueuedGoalTurn[]>([]);
   const queueRef = useRef<QueuedMessage[]>([]);
   const goalQueueRef = useRef<QueuedGoalTurn[]>([]);
+  // A user can claim the reserved turn and then interrupt it before the
+  // worker has a chance to request the wait again.
+  const userShellWait = useRef<string | undefined>(undefined);
   const nextMessageKey = useCallback(() => `message-queue:${randomUUID()}`, []);
 
   const addMessage = useCallback(
@@ -240,11 +272,14 @@ export function useMessageQueue(): UseMessageQueueReturn {
     ) => {
       const text = message.trim();
       if (!text) return;
+      // A queued /goal set or edit can take effect before this Enter is delivered.
+      const goalTarget = getActiveGoalTarget?.();
       queueRef.current = [
         ...queueRef.current,
         {
           key: nextMessageKey(),
           text,
+          ...(goalTarget ? { goalTarget } : {}),
           deferUntilIdle,
           submittedPrompt,
           ...metadata,
@@ -253,7 +288,7 @@ export function useMessageQueue(): UseMessageQueueReturn {
       ];
       setQueuedMessages(queueRef.current);
     },
-    [nextMessageKey],
+    [getActiveGoalTarget, nextMessageKey],
   );
 
   const addPeerMessage = useCallback(
@@ -287,6 +322,7 @@ export function useMessageQueue(): UseMessageQueueReturn {
       ) {
         return;
       }
+      userShellWait.current = undefined;
       const { permit, ...continuation } = input;
       const entry: QueuedGoalTurn = {
         kind: 'goal',
@@ -307,10 +343,19 @@ export function useMessageQueue(): UseMessageQueueReturn {
         : queueRef.current.find(({ text }) => !isSlashCommand(text))?.key,
     [],
   );
-  const hasQueuedUserMessages = useCallback(
-    () => queueRef.current.length > 0,
-    [],
-  );
+  const hasPendingGoalSteer = useCallback(() => {
+    const target = getActiveGoalTarget?.();
+    return queueRef.current.some((message) => isGoalSteer(message, target));
+  }, [getActiveGoalTarget]);
+  const hasQueuedUserMessages = useCallback(() => {
+    const next = goalQueueRef.current[0];
+    if (!next?.waitForShellId) return queueRef.current.length > 0;
+    // Ctrl+Q and other deferred input cannot take the reserved turn.
+    return queueRef.current.some(
+      (message) =>
+        GOAL_COMMAND_RE.test(message.text) || isGoalSteer(message, next.permit),
+    );
+  }, []);
   const getPendingSubmissionCount = useCallback(
     () => queueRef.current.length + goalQueueRef.current.length,
     [],
@@ -321,17 +366,22 @@ export function useMessageQueue(): UseMessageQueueReturn {
     [],
   );
 
-  const claimGoalTurn = useCallback((): QueuedGoalTurn | undefined => {
-    const [goal, ...remainingGoals] = goalQueueRef.current;
-    if (goal) {
-      goalQueueRef.current = remainingGoals;
-      setQueuedGoalTurns(remainingGoals);
-    }
-    return goal;
-  }, []);
+  const claimGoalTurn = useCallback(
+    (origin?: 'user'): QueuedGoalTurn | undefined => {
+      const [goal, ...remainingGoals] = goalQueueRef.current;
+      if (goal) {
+        userShellWait.current =
+          origin === 'user' ? goal.waitForShellId : undefined;
+        goalQueueRef.current = remainingGoals;
+        setQueuedGoalTurns(remainingGoals);
+      }
+      return goal;
+    },
+    [],
+  );
 
   const claimDirectUserAdmission = useCallback((): DirectUserAdmission => {
-    const goal = claimGoalTurn();
+    const goal = claimGoalTurn('user');
     return {
       turnKey: nextMessageKey(),
       ...(goal ? { goal } : {}),
@@ -339,12 +389,19 @@ export function useMessageQueue(): UseMessageQueueReturn {
   }, [claimGoalTurn, nextMessageKey]);
 
   const removeGoalTurns = useCallback((): string[] => {
+    userShellWait.current = undefined;
     const keys = goalQueueRef.current.map(({ turnKey }) => turnKey);
     if (keys.length === 0) return [];
     goalQueueRef.current = [];
     setQueuedGoalTurns([]);
     return keys;
   }, []);
+
+  const claimAutomaticTurn = useCallback(() => {
+    const waiting = goalQueueRef.current[0]?.waitForShellId;
+    if (waiting && (shouldHoldShellWait?.(waiting) ?? true)) return null;
+    return claimGoalTurn() ?? null;
+  }, [claimGoalTurn, shouldHoldShellWait]);
 
   const popNextSubmission = useCallback(
     (
@@ -366,7 +423,19 @@ export function useMessageQueue(): UseMessageQueueReturn {
           return aggregateUserMessages([goalCommand]);
         }
         if (goalControlMode === 'priority') {
-          return claimGoalTurn() ?? null;
+          const next = goalQueueRef.current[0];
+          if (!next || next.windDown) return claimGoalTurn() ?? null;
+          // Enter can arrive after the last tool boundary. Leave the permit
+          // queued until the user submission has passed preprocessing.
+          const steer = queueRef.current.find((message) =>
+            isGoalSteer(message, next.permit),
+          );
+          if (!steer) return claimAutomaticTurn();
+          queueRef.current = queueRef.current.filter(
+            (entry) => entry !== steer,
+          );
+          setQueuedMessages(queueRef.current);
+          return { ...aggregateUserMessages([steer]), goalSteer: steer };
         }
         if (goalControlMode === 'only') return null;
       }
@@ -418,9 +487,9 @@ export function useMessageQueue(): UseMessageQueueReturn {
         return aggregateUserMessages([userHead]);
       }
 
-      return claimGoalTurn() ?? null;
+      return claimAutomaticTurn();
     },
-    [claimGoalTurn],
+    [claimAutomaticTurn, claimGoalTurn],
   );
 
   const clearQueue = useCallback(() => {
@@ -522,11 +591,21 @@ export function useMessageQueue(): UseMessageQueueReturn {
     (includeDeferred = false, goalTurnActive = false): QueuedMessage[] => {
       const current = queueRef.current;
       if (current.length === 0) return [];
-      const shouldDrain = (message: QueuedMessage) =>
-        (goalTurnActive
+      const target = goalTurnActive ? getActiveGoalTarget?.() : undefined;
+      const hasGoalControl =
+        goalTurnActive &&
+        current.some(
+          (message) =>
+            GOAL_COMMAND_RE.test(message.text) &&
+            (includeDeferred || !message.deferUntilIdle),
+        );
+      const shouldDrain = (message: QueuedMessage) => {
+        if (!includeDeferred && message.deferUntilIdle) return false;
+        if (!goalTurnActive) return !isSlashCommand(message.text);
+        return hasGoalControl
           ? GOAL_COMMAND_RE.test(message.text)
-          : !isSlashCommand(message.text)) &&
-        (includeDeferred || !message.deferUntilIdle);
+          : isGoalSteer(message, target);
+      };
       const drained = current.filter(shouldDrain);
       if (drained.length === 0) return [];
       const rest = current.filter((message) => !shouldDrain(message));
@@ -534,7 +613,7 @@ export function useMessageQueue(): UseMessageQueueReturn {
       setQueuedMessages(rest);
       return drained;
     },
-    [],
+    [getActiveGoalTarget],
   );
 
   return {
@@ -546,7 +625,10 @@ export function useMessageQueue(): UseMessageQueueReturn {
     addPeerMessage,
     enqueueGoalTurn,
     peekNextUserBatchKey,
+    hasPendingGoalSteer,
     hasQueuedUserMessages,
+    getWaitingShellId: () =>
+      goalQueueRef.current[0]?.waitForShellId ?? userShellWait.current,
     getPendingSubmissionCount,
     getQueuedPeerCount,
     claimGoalTurn,

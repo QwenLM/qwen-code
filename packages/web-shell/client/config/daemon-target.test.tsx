@@ -75,6 +75,49 @@ describe('DaemonTargetProvider (#13727)', () => {
     ]);
   });
 
+  it('drops a previous host inbox event number when focusing another host', () => {
+    const ref = mountController();
+    window.history.replaceState(
+      null,
+      '',
+      '/event-inbox?inboxEvent=E123&daemon=' +
+        encodeURIComponent('https://focus.example') +
+        '&fanout=https%3A%2F%2Falpha.example',
+    );
+    act(() => {
+      ref.current?.focusHost({ origin: 'https://alpha.example' });
+    });
+    const url = new URL(window.location.href);
+    expect(url.pathname).toBe('/event-inbox');
+    expect(url.searchParams.get('daemon')).toBe('https://alpha.example');
+    expect(url.searchParams.has('inboxEvent')).toBe(false);
+    expect(ref.current?.activeOrigin).toBe('https://alpha.example');
+  });
+
+  it('restores the focused host when browser history returns to another host', () => {
+    const ref = mountController();
+    act(() => {
+      ref.current?.focusHost({ origin: 'https://alpha.example' });
+    });
+    expect(ref.current?.activeOrigin).toBe('https://alpha.example');
+    window.history.replaceState(
+      null,
+      '',
+      '/event-inbox?inboxEvent=E123&daemon=' +
+        encodeURIComponent('https://focus.example') +
+        '&fanout=https%3A%2F%2Falpha.example',
+    );
+    act(() => {
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    expect(ref.current?.activeOrigin).toBe('https://focus.example');
+    window.history.replaceState(null, '', '/event-inbox?inboxEvent=E123');
+    act(() => {
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    expect(ref.current?.activeOrigin).toBe(window.location.origin);
+  });
+
   it('clears the session route when a focused switch has no session of its own', () => {
     const ref = mountController();
     window.history.replaceState(
@@ -175,6 +218,21 @@ describe('DaemonTargetProvider (#13727)', () => {
       expect(click.defaultPrevented).toBe(false);
       anchor.remove();
     }
+  });
+
+  it('retains suggestion protection when handing off a draft', () => {
+    const ref = mountController();
+    const origin = 'https://alpha.example';
+    const handoff = {
+      kind: 'create' as const,
+      origin,
+      draftText: 'Analyze the release architecture',
+      suppressSessionSuggestion: true,
+    };
+    act(() => ref.current?.focusHostWithHandoff({ origin }, handoff));
+    act(() => {
+      expect(ref.current?.takePendingHandoff()).toEqual(handoff);
+    });
   });
 
   it('hands an intent across a focus switch exactly once', () => {

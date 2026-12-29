@@ -26,6 +26,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Config, type ConfigParameters } from '../config/config.js';
 import { Storage } from '../config/storage.js';
 import { ApprovalMode } from '../config/approval-mode.js';
+import { CompressionStatus } from '../core/compression-status.js';
 import {
   resetDebugLoggingState,
   setDebugLogSession,
@@ -3362,6 +3363,31 @@ describe('restore checkpoint branch on confirmed real transcript bytes', () => {
       await recorder.close().catch(() => undefined);
     }
   }
+
+  it('drops full summaries after a restore anchor in the same turn', async () => {
+    await restoreFixture(async ({ fixture, recorder, input }) => {
+      const summary = {
+        info: {
+          originalTokenCount: 100,
+          newTokenCount: 20,
+          compressionStatus: CompressionStatus.COMPRESSED,
+          summaryPrefixLength: 1,
+        },
+        compressedHistory: [{ role: 'user', parts: [{ text: 'summary' }] }],
+      };
+      recorder.rewindRecording(1, { truncatedCount: 1 }, []);
+      recorder.recordChatCompression(summary);
+      expect(recorder.getContextSummaryCount()).toBe(1);
+
+      expect(await recorder.restoreToolBranch(input)).toBe(true);
+      expect(recorder.getContextSummaryCount()).toBe(0);
+      recorder.recordUserMessage('NEXT_AFTER_RESTORE');
+      recorder.recordChatCompression(summary);
+      await recorder.flush();
+      const records = await readRecords(fixture.transcriptPath);
+      expect(records.at(-1)?.systemPayload).toHaveProperty('summaryTurns', [2]);
+    });
+  });
 
   it('keeps retained ancestry when a new prompt is rewound after restoring a tool branch', async () => {
     await restoreFixture(async ({ fixture, recorder, input }) => {
