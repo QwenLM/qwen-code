@@ -61,7 +61,7 @@ public class ManagedOpsStatusController {
     @GetMapping(value = "/status", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<StatusResponse> status(
             @RequestHeader(value = "Authorization", required = false) String authorization) {
-        authenticate(token(authorization));
+        authenticate(settings, authorization);
 
         SessionCounts sessions = null;
         TurnCounts turns = null;
@@ -113,7 +113,8 @@ public class ManagedOpsStatusController {
                 .body(body);
     }
 
-    private void authenticate(String token) {
+    static void authenticate(ManagedAgentSettings settings, String authorization) {
+        String token = token(authorization);
         String expected = settings.getHarness() != null ? settings.getHarness().getToken() : null;
         boolean valid = token != null && expected != null && !expected.isBlank()
                 && MessageDigest.isEqual(

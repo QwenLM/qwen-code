@@ -4,13 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
 
 const {
   appendFileSync,
   chmodSync,
-  copyFileSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -65,37 +65,6 @@ const runnerAssets = [
   'ephemeral-runner/fleet.mjs',
   'ephemeral-runner/manager.mjs',
 ];
-
-// The Serve tests in the parallel CI lane launch the real dist/cli.js.
-// The packager locates dist relative to its own script, so give it a private
-// package root and keep the shared bundle available throughout this suite.
-let fixturePackageScript;
-beforeAll(() => {
-  const root = mkdtempSync(
-    path.join(realpathSync(tmpdir()), 'qwen-standalone-root-'),
-  );
-  mkdirSync(path.join(root, 'scripts'));
-  for (const file of [
-    'README.md',
-    'LICENSE',
-    'package.json',
-    'scripts/create-standalone-package.js',
-    'scripts/managed-local-package.js',
-    'scripts/release-packages.mjs',
-    'scripts/workspaces.js',
-  ]) {
-    copyFileSync(file, path.join(root, file));
-  }
-  for (const dir of ['node_modules', 'packages', 'dist-native']) {
-    if (existsSync(dir))
-      symlinkSync(path.resolve(dir), path.join(root, dir), 'junction');
-  }
-  fixturePackageScript = path.join(
-    root,
-    'scripts/create-standalone-package.js',
-  );
-  return () => rmSync(root, { recursive: true, force: true });
-});
 
 describe('installation scripts', () => {
   it('keeps the Linux/macOS installer lightweight', () => {
@@ -2261,7 +2230,7 @@ describe('standalone release packaging', () => {
         execFileSync(
           'node',
           [
-            fixturePackageScript,
+            fixturePackager,
             '--target',
             target,
             '--node-archive',
@@ -2289,7 +2258,7 @@ describe('standalone release packaging', () => {
         execFileSync(
           'node',
           [
-            fixturePackageScript,
+            fixturePackager,
             '--target',
             'win-x64',
             '--node-archive',
@@ -2319,7 +2288,7 @@ describe('standalone release packaging', () => {
     const createdDist = ensureMinimalDist();
     const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
     try {
-      rmSync(path.join(createdDist, 'generated-ui', asset));
+      rmSync(path.join(packageFixture, 'dist/generated-ui', asset));
       const archive = path.join(tmpDir, 'runtime.tar.gz');
       writeFileSync(
         archive,
@@ -2329,7 +2298,7 @@ describe('standalone release packaging', () => {
         execFileSync(
           process.execPath,
           [
-            fixturePackageScript,
+            fixturePackager,
             '--target',
             'linux-x64',
             '--node-archive',
@@ -2355,7 +2324,7 @@ describe('standalone release packaging', () => {
       execFileSync(
         'node',
         [
-          fixturePackageScript,
+          fixturePackager,
           '--target',
           'win-x64',
           '--node-archive',
@@ -2433,7 +2402,7 @@ describe('standalone release packaging', () => {
       execFileSync(
         'node',
         [
-          fixturePackageScript,
+          fixturePackager,
           '--target',
           'win-x64',
           '--node-archive',
@@ -2471,18 +2440,18 @@ describe('standalone release packaging', () => {
 
     try {
       writeFileSync(
-        path.join(createdDist, 'export-transcript-document.js'),
+        path.join(packageFixture, 'dist/export-transcript-document.js'),
         'stale\n',
       );
       writeFileSync(
-        path.join(createdDist, 'export-transcript-document.css'),
+        path.join(packageFixture, 'dist/export-transcript-document.css'),
         'stale\n',
       );
       const outDir = path.join(tmpDir, 'out');
       execFileSync(
         'node',
         [
-          fixturePackageScript,
+          fixturePackager,
           '--target',
           'win-x64',
           '--node-archive',
@@ -2541,7 +2510,7 @@ describe('standalone release packaging', () => {
         execFileSync(
           'node',
           [
-            fixturePackageScript,
+            fixturePackager,
             '--target',
             target,
             '--node-archive',
@@ -2577,12 +2546,12 @@ describe('standalone release packaging', () => {
         ? createFakeWindowsNodeArchive(tmpDir)
         : createFakeNodeArchive(tmpDir);
     const prebuildDir = path.join(
+      packageFixture,
       'packages',
       'audio-capture',
       'prebuilds',
       prebuildDirName,
     );
-    const createdPrebuildDir = !existsSync(prebuildDir);
 
     try {
       mkdirSync(prebuildDir, { recursive: true });
@@ -2591,7 +2560,7 @@ describe('standalone release packaging', () => {
         execFileSync(
           'node',
           [
-            fixturePackageScript,
+            fixturePackager,
             '--target',
             target,
             '--node-archive',
@@ -2611,9 +2580,6 @@ describe('standalone release packaging', () => {
         ),
       ).toThrow(new RegExp(`audio-capture prebuild.*${prebuildDirName}`));
     } finally {
-      if (createdPrebuildDir) {
-        rmSync(prebuildDir, { recursive: true, force: true });
-      }
       rmSync(tmpDir, { recursive: true, force: true });
       restoreMinimalDist(createdDist);
     }
@@ -2627,7 +2593,7 @@ describe('standalone release packaging', () => {
 
       try {
         const profile = 'sandbox-macos-permissive-open.sb';
-        writeFileSync(path.join(createdDist, profile), 'profile');
+        writeFileSync(path.join(packageFixture, 'dist', profile), 'profile');
         const archive = packageFakeStandalone(tmpDir);
         const extractDir = path.join(tmpDir, 'extract');
         mkdirSync(extractDir, { recursive: true });
@@ -2635,14 +2601,21 @@ describe('standalone release packaging', () => {
           stdio: 'ignore',
         });
 
-        const lib = path.join(extractDir, 'qwen-code', 'lib');
-        expect(readScript(path.join(lib, profile))).toBe('profile');
-        expect(existsSync(path.join(lib, 'cli-entry.js'))).toBe(true);
-        expect(readScript(path.join(lib, 'mod-worker.js'))).toBe(
-          'export {};\n',
-        );
+        expect(
+          readScript(path.join(extractDir, 'qwen-code', 'lib', profile)),
+        ).toBe('profile');
+        expect(
+          existsSync(path.join(extractDir, 'qwen-code', 'lib', 'cli-entry.js')),
+        ).toBe(true);
+        expect(
+          readScript(
+            path.join(extractDir, 'qwen-code', 'lib', 'mod-worker.js'),
+          ),
+        ).toBe('export {};\n');
         for (const file of runnerAssets) {
-          expect(readScript(path.join(lib, file))).toBe(`// ${file}\n`);
+          expect(
+            readScript(path.join(extractDir, 'qwen-code', 'lib', file)),
+          ).toBe(`// ${file}\n`);
         }
         const shim = readScript(
           path.join(extractDir, 'qwen-code', 'bin', 'qwen'),
@@ -2661,6 +2634,7 @@ describe('standalone release packaging', () => {
     const createdDist = ensureMinimalDist();
     const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
     const prebuildDir = path.join(
+      packageFixture,
       'packages',
       'audio-capture',
       'prebuilds',
@@ -2670,14 +2644,10 @@ describe('standalone release packaging', () => {
       prebuildDir,
       '@qwen-code+audio-capture.node',
     );
-    const createdPrebuildDir = !existsSync(prebuildDir);
-    const createdPrebuild = !existsSync(prebuildFile);
 
     try {
       mkdirSync(prebuildDir, { recursive: true });
-      if (createdPrebuild) {
-        writeFileSync(prebuildFile, 'fake native addon\n');
-      }
+      writeFileSync(prebuildFile, 'fake native addon\n');
 
       const archive = packageFakeStandalone(tmpDir);
       const extractDir = path.join(tmpDir, 'extract');
@@ -2704,12 +2674,6 @@ describe('standalone release packaging', () => {
         false,
       );
     } finally {
-      if (createdPrebuild) {
-        rmSync(prebuildFile, { force: true });
-      }
-      if (createdPrebuildDir) {
-        rmSync(prebuildDir, { recursive: true, force: true });
-      }
       restoreMinimalDist(createdDist);
       rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -2988,7 +2952,7 @@ describe('standalone release packaging', () => {
     const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
     try {
       const profile = 'sandbox-macos-permissive-open.sb';
-      writeFileSync(path.join(createdDist, profile), 'profile');
+      writeFileSync(path.join(packageFixture, 'dist', profile), 'profile');
       const nativeModulesDir = createFakeNodePtyModules(tmpDir, {
         prebuildDirName: 'win32-x64',
         clipboard: '@teddyzhu/clipboard-win32-x64-msvc',
@@ -3041,7 +3005,7 @@ describe('standalone release packaging', () => {
         execFileSync(
           'node',
           [
-            fixturePackageScript,
+            fixturePackager,
             '--target',
             'linux-x64',
             '--node-archive',
@@ -3290,7 +3254,7 @@ describe('standalone release packaging', () => {
         execFileSync(
           'node',
           [
-            fixturePackageScript,
+            fixturePackager,
             '--target',
             'linux-x64',
             '--node-archive',
@@ -3320,7 +3284,7 @@ describe('standalone release packaging', () => {
         execFileSync(
           'node',
           [
-            fixturePackageScript,
+            fixturePackager,
             '--target',
             'linux-x64',
             '--node-archive',
@@ -3346,13 +3310,16 @@ describe('standalone release packaging', () => {
     const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
 
     try {
-      writeFileSync(path.join(createdDist, 'debug-cache.tmp'), 'debug\n');
+      writeFileSync(
+        path.join(packageFixture, 'dist/debug-cache.tmp'),
+        'debug\n',
+      );
 
       expect(() =>
         execFileSync(
           'node',
           [
-            fixturePackageScript,
+            fixturePackager,
             '--target',
             'win-x64',
             '--node-archive',
@@ -5744,11 +5711,42 @@ describe('Windows PowerShell uninstaller end-to-end', () => {
   });
 });
 
+// Serve tests launch the real dist/cli.js in parallel. The packager resolves
+// its inputs relative to its own script, so give it a private project root.
+const packageFixture = path.join(
+  realpathSync(tmpdir()),
+  `qwen-package-${crypto.randomUUID()}`,
+);
+const fixturePackager = path.join(
+  packageFixture,
+  'scripts/create-standalone-package.js',
+);
+
 function ensureMinimalDist({
   includeCliEntry = true,
   includeNpmPackageArtifacts = false,
 } = {}) {
-  const distPath = path.resolve(path.dirname(fixturePackageScript), '../dist');
+  for (const file of [
+    'package.json',
+    'README.md',
+    'LICENSE',
+    'scripts/create-standalone-package.js',
+    'scripts/managed-local-package.js',
+    'scripts/release-packages.mjs',
+    'scripts/workspaces.js',
+    'packages/serve/src/managed-runtime-manifest.json',
+    'packages/audio-capture/package.json',
+  ]) {
+    cpSync(file, path.join(packageFixture, file));
+  }
+  for (const dir of [
+    'node_modules',
+    'packages/core',
+    'packages/audio-capture/dist',
+  ]) {
+    symlinkSync(path.resolve(dir), path.join(packageFixture, dir), 'junction');
+  }
+  const distPath = path.join(packageFixture, 'dist');
 
   mkdirSync(path.join(distPath, 'chunks'), { recursive: true });
   mkdirSync(path.join(distPath, 'mem0'), { recursive: true });
@@ -5808,11 +5806,11 @@ function ensureMinimalDist({
     path.join(distPath, 'package.json'),
     JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.0.0' }),
   );
-  return distPath;
+  return packageFixture;
 }
 
-function restoreMinimalDist(distPath) {
-  rmSync(distPath, { recursive: true, force: true });
+function restoreMinimalDist(root) {
+  rmSync(root, { recursive: true, force: true });
 }
 
 function createFakeNodeArchive(tmpDir, options = {}) {
@@ -6130,7 +6128,7 @@ function packageFakeStandalone(
   const outDir = path.join(tmpDir, 'out');
   mkdirSync(outDir, { recursive: true });
   const args = [
-    fixturePackageScript,
+    fixturePackager,
     '--target',
     target,
     '--node-archive',

@@ -331,6 +331,9 @@ class SshWorkspaceServiceTest {
     private void assertOnlyProbed() {
         var captor = org.mockito.ArgumentCaptor.forClass(Map.class);
         org.mockito.Mockito.verify(connections, org.mockito.Mockito.atLeastOnce()).bootstrap(any(), captor.capture());
-        assertThat(captor.getAllValues()).allSatisfy(request -> assertThat(request.get("operation")).isEqualTo("probe"));
+        assertThat(captor.getAllValues()).allSatisfy(request -> {
+            assertThat(request.get("operation")).isEqualTo("probe");
+            assertThat(request.containsKey("readOnlyCwd")).isFalse();
+        });
     }
 }

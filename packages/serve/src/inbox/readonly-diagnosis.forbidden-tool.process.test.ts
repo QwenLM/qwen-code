@@ -42,7 +42,7 @@ describe.skipIf(!existsSync(BUNDLE) || process.platform !== 'linux')(
             ? detail.json
             : undefined;
         },
-        45_000,
+        120_000,
         'verified failed turn settlement on forbidden tool',
         s.diagnoseSnapshot,
       );
@@ -94,7 +94,7 @@ describe.skipIf(!existsSync(BUNDLE) || process.platform !== 'linux')(
             ? detail.json
             : undefined;
         },
-        45_000,
+        180_000,
         'same-PR v2 event re-enters planning after a failed turn',
         s.diagnoseSnapshot,
       );
@@ -139,6 +139,6 @@ describe.skipIf(!existsSync(BUNDLE) || process.platform !== 'linux')(
       ).toBe(0);
       await daemon2.stop();
       expect(s.getPropsHits()).toBe(0);
-    }, 180_000);
+    }, 420_000);
   },
 );

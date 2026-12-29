@@ -695,6 +695,26 @@ describe('ManagedLocalOpsCard', () => {
     expect(new Headers(init?.headers).get('Authorization')).toBe(
       'Bearer test-token',
     );
+    fetchSpy.mockResolvedValueOnce(Response.json({ items: [] }));
+    const resources = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Runtime resources',
+    );
+    await act(async () => resources!.click());
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    const [resourcesUrl, resourcesInit] = fetchSpy.mock.calls[1];
+    expect(String(resourcesUrl)).toMatch(/\/managed\/local\/resources$/);
+    expect(new Headers(resourcesInit?.headers).get('Authorization')).toBe(
+      'Bearer test-token',
+    );
+    expect(container.textContent).toContain('No runtime resources yet');
+    const panel = container.querySelector('[data-managed-local-ops]');
+    expect(panel?.getAttribute('data-view')).toBe('resources');
+    expect(resources!.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('[data-resources-open] input')).toBeNull();
+    await act(async () => resources!.click());
+    expect(panel?.hasAttribute('data-view')).toBe(false);
+    expect(resources!.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-resources-open]')).toBeNull();
     expect(container.textContent).toContain('Pair this machine');
     expect(container.textContent).toContain('987654');
     expect(container.textContent).toContain(
