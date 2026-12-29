@@ -2382,11 +2382,7 @@ export class LlmChat {
    */
   private lastOutputTokenCount = 0;
 
-  /**
-   * Parts produced by the most recently accepted model response before any
-   * transport-continuation prefix was folded back into the history turn.
-   * MAX_TOKENS recovery measures this response's own output against this.
-   */
+  /** Pre-merge parts of the last accepted response, for MAX_TOKENS recovery. */
   private lastCompletedResponseOutputParts: Part[] | undefined;
 
   /**
@@ -3171,9 +3167,8 @@ export class LlmChat {
         ? originalTokenCountOverride.isEstimated
         : options?.precomputedEffectiveTokens !== undefined ||
           this.promptCountIsEstimateDerived();
-    const activeConfig = this.config.getContentGeneratorConfig?.();
-    const activeAuthType = activeConfig?.authType;
-    const activeBaseUrl = activeConfig?.baseUrl;
+    const { authType: activeAuthType, baseUrl: activeBaseUrl } =
+      this.config.getContentGeneratorConfig?.() ?? {};
     const originalTokenCount =
       originalTokenCountOverride !== undefined
         ? originalTokenCountOverride.count
@@ -3391,9 +3386,8 @@ export class LlmChat {
     // Use the same estimator on both sides so the NOOP gate compares
     // apples to apples. The API-authoritative lastPromptTokenCount is
     // then adjusted by the estimated delta — never replaced wholesale.
-    const activeConfig = this.config.getContentGeneratorConfig?.();
-    const activeAuthType = activeConfig?.authType;
-    const activeBaseUrl = activeConfig?.baseUrl;
+    const { authType: activeAuthType, baseUrl: activeBaseUrl } =
+      this.config.getContentGeneratorConfig?.() ?? {};
     const beforeEstimate = estimateContentTokens(
       this.history,
       undefined,
@@ -5002,9 +4996,7 @@ export class LlmChat {
               if (chunkParts?.some((part) => part.functionCall)) {
                 streamYieldedFunctionCall = true;
               }
-              if (hasReportedPromptUsage(chunk)) {
-                lastResponseReportedUsage = true;
-              }
+              lastResponseReportedUsage ||= hasReportedPromptUsage(chunk);
               const fr = chunk.candidates?.[0]?.finishReason;
               if (fr) lastFinishReason = fr;
               yield { type: StreamEventType.CHUNK, value: chunk };
@@ -6059,9 +6051,7 @@ export class LlmChat {
                 yield event;
                 continue;
               }
-              if (hasReportedPromptUsage(event.value)) {
-                lastResponseReportedUsage = true;
-              }
+              lastResponseReportedUsage ||= hasReportedPromptUsage(event.value);
               const fr = event.value.candidates?.[0]?.finishReason;
               if (fr) recoveryFinishReason = fr;
               yield event;
@@ -6187,9 +6177,9 @@ export class LlmChat {
                   yield event;
                   continue;
                 }
-                if (hasReportedPromptUsage(event.value)) {
-                  lastResponseReportedUsage = true;
-                }
+                lastResponseReportedUsage ||= hasReportedPromptUsage(
+                  event.value,
+                );
                 const fr = event.value.candidates?.[0]?.finishReason;
                 if (fr) recoveryFinishReason = fr;
                 yield event;
