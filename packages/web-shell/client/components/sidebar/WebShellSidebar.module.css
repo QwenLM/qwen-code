@@ -4915,6 +4915,8 @@ button.livePendingSession:hover {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  margin-inline: -12px;
+  padding-inline: 4px;
 }
 
 .railLayout .homeColumn:has(> .selectionActions) {

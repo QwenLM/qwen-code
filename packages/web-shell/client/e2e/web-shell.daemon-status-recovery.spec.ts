@@ -282,12 +282,18 @@ test('all three Japanese readings fit the narrow expanded dock', async ({
   await page.goto('/?language=ja');
   const dock = page.locator('[data-web-shell-unified-footer]');
   const pills = dock.locator('[data-daemon-resource-pill]');
-  await expect(dock).toHaveCSS('width', '276px');
+  await expect(dock).toHaveCSS('width', '219px');
   await expect(pills).toHaveText(['負荷0.2x', 'メモリ50%', 'ディスク250G']);
   await page.evaluate(() => document.fonts.ready);
   expect(
     await pills.evaluateAll((buttons) =>
-      buttons.every((button) => button.scrollWidth <= button.clientWidth),
+      buttons.every(
+        (button) =>
+          button.scrollWidth <= button.clientWidth &&
+          Array.from(
+            button.querySelectorAll('span:not([aria-hidden="true"])'),
+          ).every((span) => span.scrollWidth <= span.clientWidth),
+      ),
     ),
   ).toBe(true);
 });
