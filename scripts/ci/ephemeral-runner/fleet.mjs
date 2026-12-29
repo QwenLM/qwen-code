@@ -346,9 +346,12 @@ export async function runFleet(
       // A scan can finish during the POST. Only interrupt the sleep so
       // reports stay serialized and the current grant is always processed.
       const waitSignal = AbortSignal.any([signal, wake.signal]);
-      const delay = Math.min(
-        interval - (performance.now() - started),
-        reportBy - Date.now(),
+      const delay = Math.max(
+        1,
+        Math.min(
+          interval - (performance.now() - started),
+          reportBy - Date.now(),
+        ),
       );
       await wait(delay, undefined, { signal: waitSignal }).catch((error) => {
         if (!waitSignal.aborted) throw error;

@@ -88,6 +88,12 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     };
     const container = await renderCard(request);
     expect(container.textContent).toContain('Runner disabled');
+    const describedBy =
+      button('Enable runner')!.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)?.textContent).toContain(
+      'Alpha Workstation',
+    );
     expect(container.textContent).toContain('Reported: running');
     expect(container.textContent).toContain('team/code · linux-ci · x64');
     expect(container.textContent).toContain(
@@ -256,6 +262,13 @@ describe('RemoteComputeNodesCard runner hosts', () => {
       });
     };
     const container = await renderCard(request, true);
+    const drains = screen.getAllByRole('button', { name: 'Drain runner' });
+    const labels = drains.map(
+      (node) =>
+        document.getElementById(node.getAttribute('aria-describedby') ?? '')
+          ?.textContent ?? '',
+    );
+    expect(new Set(labels).size).toBe(2);
     await act(async () =>
       screen.getAllByRole('button', { name: 'Drain runner' })[0]!.click(),
     );
@@ -884,6 +897,19 @@ describe('RemoteComputeNodesCard runner hosts', () => {
     const { nodes } = await client.listNodes();
     expect(nodes[0].fleet).toEqual({ enabled: true });
     expect(nodes[1].fleet?.report?.resources.busyRunners).toBeUndefined();
+  });
+
+  it('localizes an unsupported runner action from an older gateway', async () => {
+    const request: WorkerGatewayRequester = async (path) => {
+      if (path.endsWith('/runner')) return jsonResponse({}, 404);
+      return jsonResponse({ nodes: [fleetHost('a', 30_000, false)] });
+    };
+    const container = await renderCard(request, true);
+    await act(async () => button('Enable runner')!.click());
+    expect(container.textContent).toContain(
+      'Enable is not enabled on this worker gateway yet.',
+    );
+    expect(container.textContent).not.toContain('Endpoint not found');
   });
 
   it('hides the whole busy-runner list when any entry is invalid', () => {

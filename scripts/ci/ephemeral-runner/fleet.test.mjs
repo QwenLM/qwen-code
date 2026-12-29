@@ -521,6 +521,40 @@ test('a slow probe within its bound does not trip the report lease', async (t) =
   assert.equal(JSON.parse(f.requests[1].body).runner.state, 'running');
 });
 
+test('a report longer than the interval still waits a positive delay', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(Date, 'now', () => now);
+  let waited;
+  const f = fixture(undefined, undefined, config, {
+    probe: async () => {
+      now += 7000;
+      t.mock.timers.tick(7000);
+      return [
+        { bavail: 100, bsize: 4096, blocks: 10 },
+        'MemAvailable: 1024 kB\n',
+      ];
+    },
+  });
+  await f.run(
+    [
+      () => {
+        now += 4000;
+        t.mock.timers.tick(4000);
+        return Response.json({ enabled: true });
+      },
+      false,
+    ],
+    async (ms) => {
+      waited = ms;
+      f.shutdown.abort();
+    },
+  );
+  assert.equal(f.requests.length, 1);
+  assert.equal(waited, 1);
+});
+
 test('a stalled report cannot extend the running manager lease', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture();

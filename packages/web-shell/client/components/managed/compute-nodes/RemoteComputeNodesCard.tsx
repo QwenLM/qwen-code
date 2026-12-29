@@ -5,7 +5,14 @@
  */
 
 import * as React from 'react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
@@ -307,6 +314,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
   ref,
 ) {
   const copy = useComputeNodesMessages();
+  const hostLabelPrefix = useId();
   const [supported, setSupported] = useState<boolean | null>(
     alwaysVisible ? true : null,
   );
@@ -660,7 +668,10 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       );
       await loadData();
     } catch (failure) {
-      actionError = formatWorkerGatewayError(failure, copy);
+      actionError =
+        isWorkerGatewayClientError(failure) && failure.isUnsupported
+          ? copy.nodeActionUnsupported(fleet.enabled ? copy.drain : copy.enable)
+          : formatWorkerGatewayError(failure, copy);
     } finally {
       setRunnerActions((prev) => {
         const next = new Map(prev);
@@ -727,8 +738,12 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     const { pending, error: runnerError } =
       runnerActions.get(node.nodeId) ?? {};
     const { resources, runner } = fleet.report ?? {};
+    const hostLabelId = `${hostLabelPrefix}-${encodeURIComponent(node.nodeId)}`;
     return (
       <div className="space-y-1 border-t border-border pt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+        <span id={hostLabelId} className="sr-only">
+          {node.displayName} · {node.nodeId}
+        </span>
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium text-foreground">
             {copy.runnerDesired(fleet.enabled)}
@@ -738,6 +753,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
             type="button"
             size="sm"
             variant="outline"
+            aria-describedby={hostLabelId}
             disabled={
               !!pending ||
               busyAction?.nodeId === node.nodeId ||

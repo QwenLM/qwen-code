@@ -191,7 +191,7 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
     now = sampleAt + 29_999;
     expect((await a.read()).fleet?.remainingMs).toBe(1);
     now = sampleAt - 1_000;
-    expect((await a.read()).fleet?.remainingMs).toBe(30_000);
+    expect((await a.read()).fleet?.remainingMs).toBe(1);
     now = sampleAt + 30_000;
     expect(await a.read()).not.toHaveProperty('fleet');
     now = sampleAt;
@@ -238,13 +238,15 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       expect((await fetch(a.url(), { headers })).status).toBe(404);
     }
     now = sampleAt + 2500;
-    expect(await a.read()).toMatchObject({
+    const refreshed = await a.read();
+    expect(refreshed).toMatchObject({
       fleet: {
-        revision: node.fleet?.revision,
         remainingMs: 27500,
         report: { resources, runner: sample.runner },
       },
     });
+    expect(refreshed.fleet?.revision).toBeTruthy();
+    expect(refreshed.fleet?.revision).not.toBe(node.fleet?.revision);
     expect(node).toMatchObject({
       online: false,
       fleet: { enabled: false, report: body },
@@ -274,7 +276,7 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
         },
       },
     });
-    const enable = { enabled: true, revision: node.fleet?.revision };
+    const enable = { enabled: true, revision: refreshed.fleet?.revision };
     vi.advanceTimersByTime(10_000);
     expect((await a.read()).fleet?.revision).toBe(enable.revision);
     const update = (data: unknown, headers = owner) =>
@@ -426,6 +428,26 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       (stale.json['error'] as Record<string, unknown> | undefined)?.['code'],
     ).toBe('worker_token_revoked');
     expect((await nextReport(freshBody)).json).toEqual({ enabled: true });
+    const e = await enroll();
+    const expiryBody = {
+      ...body,
+      runner: { ...body.runner, poolId: 'host-e' },
+    };
+    expect((await e.report(expiryBody)).json).toEqual({ enabled: false });
+    const expiryRevision = (await e.read()).fleet?.revision;
+    now += 30_001;
+    expect(await e.read()).not.toHaveProperty('fleet');
+    now -= 15_000;
+    expect(await e.read()).not.toHaveProperty('fleet');
+    expect(
+      (
+        await postJson(
+          e.url() + '/runner',
+          { enabled: true, revision: expiryRevision },
+          owner,
+        )
+      ).status,
+    ).toBe(409);
   } finally {
     await gateway.close();
     vi.useRealTimers();

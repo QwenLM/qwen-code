@@ -367,6 +367,61 @@ test('out-of-order current-window responses cannot raise the remaining budget', 
   );
 });
 
+test('an exhausted response without a reset header honors the known window', async (t) => {
+  const f = await managerFixture(t);
+  const advance = clock(t);
+  const quota = { left: 50, resetAt: Date.now() + 100_000 };
+  let ghCalls = 0;
+  const manager = createManager(f.config, {
+    quota,
+    command(program, args, options) {
+      if (program === 'gh') {
+        ghCalls += 1;
+        if (ghCalls === 1)
+          throw Object.assign(new Error('exhausted'), {
+            status: 403,
+            remaining: 0,
+            limitMessage: true,
+          });
+      }
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1));
+  assert.equal(quota.left, 0);
+  assert.equal(quota.until, quota.resetAt);
+  assert.equal(quota.resetAt, Date.now() + 100_000);
+  advance(60_000);
+  await assert.rejects(manager.cycle(2), /budget paused/);
+  assert.equal(ghCalls, 1);
+});
+
+test('an exhausted response without any window uses a fallback deadline', async (t) => {
+  const f = await managerFixture(t);
+  clock(t);
+  const quota = {};
+  let called = false;
+  const manager = createManager(f.config, {
+    quota,
+    command(program, args, options) {
+      if (program === 'gh' && !called) {
+        called = true;
+        throw Object.assign(new Error('limited'), {
+          status: 429,
+          remaining: 0,
+        });
+      }
+      return f.command(program, args, options);
+    },
+  });
+  await assert.rejects(manager.cycle(1));
+  assert.equal(quota.left, 0);
+  assert.equal(quota.resetAt, Date.now() + 30_000);
+  assert.ok(
+    quota.until >= Date.now() + 15_000 && quota.until <= Date.now() + 30_000,
+  );
+});
+
 test('an optional call pauses at the cleanup reserve', async (t) => {
   const f = await managerFixture(t);
   clock(t);

@@ -468,10 +468,11 @@ export function createManager(config, dependencies = {}) {
     const exhausted = remaining === 0;
     const previousWindow = reset !== undefined && reset * 1000 <= now;
     const resetAt = reset * 1000 > now ? reset * 1000 : 0;
+    const knownResetAt = quota.resetAt > now ? quota.resetAt : 0;
     if (!previousWindow) {
       if (limited || exhausted) {
         const deadline = Math.max(
-          exhausted ? resetAt : 0,
+          exhausted ? resetAt || knownResetAt : 0,
           retry ? now + retry * 1000 : 0,
         );
         quota.failures = (quota.failures ?? 0) + 1;
@@ -490,7 +491,7 @@ export function createManager(config, dependencies = {}) {
     if (
       !previousWindow &&
       remaining !== undefined &&
-      (resetAt || (remaining > 0 && remaining <= reserve))
+      (resetAt || remaining <= reserve)
     ) {
       // Concurrent responses can arrive out of order. Never refund spent calls.
       quota.left = Math.min(quota.left ?? Infinity, remaining);
@@ -721,6 +722,7 @@ export function createManager(config, dependencies = {}) {
         !/^[0-9a-f-]{36}$/.test(name.slice(prefix.length)) ||
         (state.runnerName !== undefined &&
           !validRunnerName(state.runnerName)) ||
+        (state.rejected !== undefined && typeof state.rejected !== 'boolean') ||
         typeof state.uncertain !== 'boolean' ||
         (!state.uncertain &&
           (!Number.isSafeInteger(state.runnerId) || state.runnerId < 1)) ||
@@ -1035,7 +1037,7 @@ export function createManager(config, dependencies = {}) {
         throw new Error(
           'Ambiguous runner identity; manual reconciliation required',
         );
-      if (state.uncertain && !runners.length)
+      if (state.uncertain && !state.rejected && !runners.length)
         throw new Error(
           'JIT response was lost; runner not found, manual reconciliation required',
         );
@@ -1282,7 +1284,12 @@ export function createManager(config, dependencies = {}) {
         error.status < 500 &&
         error.status !== 408
       ) {
-        await cleanup(slot, { ...state, uncertain: false });
+        // Persist the deterministic rejection before cleanup: a failed list
+        // or budget pause must not strand the preflight intent as a lost JIT
+        // response on the next cycle.
+        state.rejected = true;
+        await save(slot, state);
+        await cleanup(slot, state);
       } else {
         await cleanup(slot, state);
       }

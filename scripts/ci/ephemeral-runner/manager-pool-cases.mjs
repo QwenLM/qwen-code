@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { managerFixture as fixture } from './manager-test-fixture.mjs';
@@ -53,6 +53,41 @@ test('rejects a runner list that omits rows from total_count', async (t) => {
     createManager(f.config, { command }).cycle(1),
     /Incomplete GitHub runner list/,
   );
+});
+
+test('a deterministic JIT rejection stays recoverable after failed cleanup', async (t) => {
+  const f = await fixture(t);
+  let rejectJit = true;
+  let failList = true;
+  const command = (program, args, options) => {
+    const path = args.find((arg) => arg.startsWith('/'));
+    if (program === 'gh' && rejectJit && path?.includes('generate-jitconfig')) {
+      rejectJit = false;
+      return Promise.reject(
+        Object.assign(new Error('gh failed (exit 1, HTTP 422)'), {
+          status: 422,
+        }),
+      );
+    }
+    if (
+      program === 'gh' &&
+      failList &&
+      args.some((arg) => arg.includes('/actions/runners?'))
+    )
+      return Promise.reject(new Error('list failed'));
+    return f.command(program, args, options);
+  };
+  const manager = createManager(f.config, { command });
+  await assert.rejects(manager.cycle(1), /list failed/);
+  const state = JSON.parse(
+    await readFile(join(f.config.stateDir, 'slot-1.json'), 'utf8'),
+  );
+  assert.equal(state.rejected, true);
+  failList = false;
+  await manager.cycle(1);
+  await assert.rejects(readFile(join(f.config.stateDir, 'slot-1.json')), {
+    code: 'ENOENT',
+  });
 });
 
 test('starts two slots concurrently with distinct registrations', async (t) => {
