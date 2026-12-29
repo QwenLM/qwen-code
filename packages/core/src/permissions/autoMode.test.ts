@@ -777,6 +777,8 @@ describe('evaluateAutoMode', () => {
         onFile(ToolNames.GLOB, `${runtimeRoot}/w/sibling`),
         onFile(ToolNames.GREP, `${runtimeRoot}/w/sibling`),
         onFile(ToolNames.LS, `${runtimeRoot}/w/sibling`),
+        onFile(ToolNames.READ_FILE, `${runtimeRoot}/projects/c25/query.sql`),
+        onFile(ToolNames.GREP, `${runtimeRoot}/projects/c25`),
         onFile(ToolNames.GLOB, `${runtimeRoot}/tmp`),
         onFile(ToolNames.GLOB, `${runtimeRoot}/tmp/other-project`),
         onFile(ToolNames.LS, `${runtimeRoot}/tmp/other-project`),
@@ -795,7 +797,13 @@ describe('evaluateAutoMode', () => {
       }
       for (const ctx of [
         onFile(ToolNames.LS, runtimeRoot),
-        onFile(ToolNames.GLOB, `${runtimeRoot}/projects/other-project`),
+        onFile(ToolNames.GREP, `${runtimeRoot}/projects`),
+        onFile(ToolNames.GLOB, `${runtimeRoot}/projects/-other-project`),
+        onFile(
+          ToolNames.READ_FILE,
+          `${runtimeRoot}/projects/other-project/session.jsonl`,
+        ),
+        onFile(ToolNames.GREP, `${runtimeRoot}/projects/other-project/chats`),
         onFile(ToolNames.READ_FILE, `${runtimeRoot}/oauth_creds.json`),
         onFile(ToolNames.READ_FILE, `${runtimeRoot}/settings.json`),
         onFile(ToolNames.LS, qwenDir),
@@ -806,6 +814,7 @@ describe('evaluateAutoMode', () => {
           ToolNames.READ_FILE,
           path.join(qwenDir, 'projects', 'other', 'session.jsonl'),
         ),
+        onFile(ToolNames.GREP, path.join(qwenDir, 'projects', 'c25')),
       ]) {
         expect(await evaluate(ctx, { config: runtimeConfig })).toEqual({
           via: 'fallback',

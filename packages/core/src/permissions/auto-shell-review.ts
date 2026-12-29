@@ -6,6 +6,7 @@
  * Risk checks that can route otherwise allowed Shell calls to AUTO review.
  */
 
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type Parser from 'web-tree-sitter';
@@ -1663,10 +1664,76 @@ const PROTECTED_QWEN_ROOT_FILES: ReadonlySet<string> = new Set([
   '.mcp.json',
 ]);
 
+function hasQwenProjectDirMarker(projectDir: string): boolean {
+  if (
+    fs.existsSync(path.join(projectDir, 'chats')) ||
+    fs.existsSync(path.join(projectDir, 'subagents')) ||
+    fs.existsSync(path.join(projectDir, 'session-organization.json'))
+  ) {
+    return true;
+  }
+  let dir: fs.Dir | undefined;
+  try {
+    dir = fs.opendirSync(projectDir);
+    for (let i = 0; i < 256; i += 1) {
+      const entry = dir.readSync();
+      if (!entry) break;
+      if (entry.name.toLowerCase().endsWith('.jsonl')) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  } finally {
+    dir?.closeSync();
+  }
+  return false;
+}
+
+/**
+ * When `QWEN_RUNTIME_DIR` points at a shared volume (e.g. `/mnt/workspace`),
+ * ordinary user folders under `<runtime>/projects/<name>` sit next to Qwen's
+ * sanitized project dirs (`-mnt-...` / `c--...`). Protect Qwen project dirs
+ * and transcript artifacts without blocking unrelated user project folders.
+ */
+function isProtectedExternalRuntimeProjectEntry(
+  target: string,
+  root: string,
+  rest: string,
+): boolean {
+  const slash = rest.indexOf('/');
+  const entry = slash === -1 ? rest : rest.slice(0, slash);
+  const subpath = slash === -1 ? '' : rest.slice(slash + 1);
+  if (
+    entry.startsWith('-') ||
+    /^[a-z]--/.test(entry) ||
+    /^root(?:-[0-9a-f]{8,})?$/.test(entry) ||
+    entry.endsWith('.jsonl')
+  ) {
+    return true;
+  }
+  if (
+    subpath === 'chats' ||
+    subpath.startsWith('chats/') ||
+    subpath === 'subagents' ||
+    subpath.startsWith('subagents/') ||
+    (subpath !== '' && !subpath.includes('/') && subpath.endsWith('.jsonl'))
+  ) {
+    return true;
+  }
+  const segments = target.split('/');
+  const projectsIdx = root.split('/').length;
+  const rawProjects = segments[projectsIdx];
+  const rawEntry = segments[projectsIdx + 1];
+  if (!rawProjects || !rawEntry) return true;
+  return hasQwenProjectDirMarker(path.join(root, rawProjects, rawEntry));
+}
+
 function isProtectedQwenRootTarget(
   target: string,
   root: string,
   recursive: boolean,
+  isGlobalQwenRoot: boolean,
 ): boolean {
   const lowerTarget = target.toLowerCase();
   const lowerRoot = root.toLowerCase();
@@ -1681,9 +1748,20 @@ function isProtectedQwenRootTarget(
     return false;
   }
   const rel = lowerTarget.slice(prefix.length);
+  if (rel === 'projects') {
+    return true;
+  }
+  if (rel.startsWith('projects/')) {
+    return (
+      isGlobalQwenRoot ||
+      isProtectedExternalRuntimeProjectEntry(
+        target,
+        root,
+        rel.slice('projects/'.length),
+      )
+    );
+  }
   return (
-    rel === 'projects' ||
-    rel.startsWith('projects/') ||
     rel === 'hooks' ||
     rel.startsWith('hooks/') ||
     /^settings(?:\.[^/]*)?\.json$/.test(rel) ||
@@ -1699,9 +1777,13 @@ export function isProtectedExternalRead(
 ): boolean {
   const recursive = toolName === ToolNames.GREP || toolName === ToolNames.GLOB;
   const homes = getCanonicalHomes();
+  const globalQwenRoots = getCanonicalPathAliases(Storage.getGlobalQwenDir());
+  const globalQwenRootSet = new Set(
+    globalQwenRoots.map((root) => root.toLowerCase()),
+  );
   const qwenRoots = [
     ...new Set([
-      ...getCanonicalPathAliases(Storage.getGlobalQwenDir()),
+      ...globalQwenRoots,
       ...getCanonicalPathAliases(Storage.getRuntimeBaseDir()),
     ]),
   ];
@@ -1717,7 +1799,12 @@ export function isProtectedExternalRead(
         (recursive && (lower === '/etc' || lower === '/run')) ||
         homes.some((home) => isSameOrAncestor(target, home)) ||
         qwenRoots.some((root) =>
-          isProtectedQwenRootTarget(target, root, recursive),
+          isProtectedQwenRootTarget(
+            target,
+            root,
+            recursive,
+            globalQwenRootSet.has(root.toLowerCase()),
+          ),
         )
       ) {
         return true;

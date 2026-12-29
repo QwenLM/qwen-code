@@ -230,27 +230,42 @@ describe('blockReadsOutsideWorkingDirectories & AUTO containment', () => {
     },
   );
 
-  it('protects transcripts under an external QWEN_RUNTIME_DIR and ~/.envrc', () => {
+  it('protects transcripts under an external QWEN_RUNTIME_DIR while allowing ordinary project folders', () => {
     const extRuntime = path.join(layout.base, 'external-runtime');
+    const transcriptDir = path.join(extRuntime, 'projects', 'other-project');
+    const userProjectDir = path.join(extRuntime, 'projects', 'c25');
+    fs.mkdirSync(transcriptDir, { recursive: true });
+    fs.mkdirSync(userProjectDir, { recursive: true });
+    fs.writeFileSync(path.join(transcriptDir, 'session.jsonl'), '{}');
+    fs.writeFileSync(path.join(userProjectDir, 'query.sql'), 'SELECT 1;');
     vi.spyOn(Storage, 'getRuntimeBaseDir').mockReturnValue(extRuntime);
     expect(
       isProtectedExternalRead(
-        path.join(extRuntime, 'projects', 'other-project', 'session.jsonl'),
+        path.join(transcriptDir, 'session.jsonl'),
         ToolNames.READ_FILE,
       ),
     ).toBe(true);
+    expect(isProtectedExternalRead(transcriptDir, ToolNames.GREP)).toBe(true);
     expect(
       isProtectedExternalRead(
-        path.join(extRuntime, 'projects', 'other-project'),
+        path.join(extRuntime, 'projects', '-other-workspace', 'chats'),
         ToolNames.GREP,
       ),
     ).toBe(true);
     expect(
-      getSearchDefaultPermission(
-        makeConfig(),
-        path.join(extRuntime, 'projects', 'other-project'),
+      isProtectedExternalRead(
+        path.join(extRuntime, 'projects'),
+        ToolNames.GREP,
       ),
-    ).toBe('ask');
+    ).toBe(true);
+    expect(
+      isProtectedExternalRead(
+        path.join(userProjectDir, 'query.sql'),
+        ToolNames.READ_FILE,
+      ),
+    ).toBe(false);
+    expect(isProtectedExternalRead(userProjectDir, ToolNames.GREP)).toBe(false);
+    expect(getSearchDefaultPermission(makeConfig(), transcriptDir)).toBe('ask');
     expect(getSearchDefaultPermission(makeConfig(), layout.globalTempDir)).toBe(
       'allow',
     );
