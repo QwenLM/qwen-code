@@ -1260,7 +1260,11 @@ export const ComposerTaskChips = forwardRef<
                   <button
                     type="button"
                     className={styles.fleetPanelButton}
-                    aria-label={`${t('subSessionFleet.ack')} · ${entry.displayLabel}`}
+                    aria-label={
+                      entry.location
+                        ? `${t('subSessionFleet.ack')} · ${entry.displayLabel} · ${entry.location}`
+                        : `${t('subSessionFleet.ack')} · ${entry.displayLabel}`
+                    }
                     onKeyDown={handleListKeyDown}
                     onClick={() => acknowledge([entry.task])}
                   >

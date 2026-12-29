@@ -518,6 +518,8 @@
 
 .fleetRow > .listRowMain {
   flex: 1 1 240px;
+  flex-wrap: wrap;
+  row-gap: 2px;
 }
 
 .fleetRow .rowLabel {
@@ -541,8 +543,7 @@
 }
 
 .fleetLocation {
-  flex-shrink: 100;
-  min-width: 0;
+  flex-shrink: 0;
   max-width: 110px;
   overflow: hidden;
   padding: 1px 6px;

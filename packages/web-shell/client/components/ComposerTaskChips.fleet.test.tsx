@@ -151,6 +151,27 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     ).toHaveLength(0);
   });
 
+  it('includes the source in the acknowledge accessible name', () => {
+    const remote = makeSubSession({
+      id: 'r',
+      status: 'failed',
+      daemonLink: 'preview',
+    });
+    renderChips({
+      tasks: [remote],
+      fleet: { subSessions: [remote], onAcknowledge: vi.fn() },
+    });
+    act(() =>
+      container.querySelector<HTMLButtonElement>('button[data-fleet]')!.click(),
+    );
+    const ack = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent === 'Acknowledge')!;
+    expect(ack.getAttribute('aria-label')).toBe(
+      'Acknowledge · Worker r · preview',
+    );
+  });
+
   it('labels an issue-only fleet with progress counts and warning tone', () => {
     const interrupted = makeSubSession({ id: 'i', status: 'interrupted' });
     renderChips({
