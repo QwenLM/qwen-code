@@ -29,6 +29,7 @@ import {
   ShellExecutionService,
 } from './shellExecutionService.js';
 import type { AnsiOutput } from '../utils/terminalSerializer.js';
+import { managedShellEnvironmentContext } from '../managed-runtime/managed-shell-environment.js';
 
 const { Terminal } = pkg;
 
@@ -2082,6 +2083,20 @@ describe('ShellExecutionService', () => {
       expectNormalizedWindowsPathEnv(mockPtySpawn.mock.calls[0][2].env);
     });
 
+    it('applies the Managed environment of the call below runtime-owned values', async () => {
+      vi.stubEnv('MANAGED_CLEARED', 'worker');
+      await managedShellEnvironmentContext.run(
+        { MANAGED_SET: 'session', MANAGED_CLEARED: null, TERM: 'dumb' },
+        () => runPty('env'),
+      );
+
+      const env = mockPtySpawn.mock.calls[0][2].env;
+      expect(env['MANAGED_SET']).toBe('session');
+      expect(env).not.toHaveProperty('MANAGED_CLEARED');
+      expect(env['TERM']).toBe('xterm-256color');
+      expect(process.env['MANAGED_CLEARED']).toBe('worker');
+    });
+
     it('does not inject Unix pager defaults into Windows pty env when unset', async () => {
       mockPlatform.mockReturnValue('win32');
       useShell(CMD_SHELL);
@@ -2286,6 +2301,17 @@ describe('ShellExecutionService child_process fallback', () => {
       config,
     );
   const groupKill = (signal?: string) => [-mockChildProcess.pid!, signal];
+
+  it('applies the Managed environment of the call', async () => {
+    vi.stubEnv('MANAGED_CLEARED', 'worker');
+    await managedShellEnvironmentContext.run(
+      { MANAGED_SET: 'session', MANAGED_CLEARED: null },
+      () => runChunks('env', []),
+    );
+    const env = mockCpSpawn.mock.calls[0][2].env;
+    expect(env['MANAGED_SET']).toBe('session');
+    expect(env).not.toHaveProperty('MANAGED_CLEARED');
+  });
   const dataChunksOf = (events: Array<{ type: string; chunk?: unknown }>) =>
     events.filter((e) => e.type === 'data').map((e) => e.chunk);
 

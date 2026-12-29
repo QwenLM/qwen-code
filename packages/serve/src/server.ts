@@ -18,6 +18,7 @@ import type { Duplex } from 'node:stream';
 import { TLSSocket } from 'node:tls';
 import { A2A_AGENT_CARD_PATH } from '@qwen-code/qwen-code-core/agents/workspace-agents/a2a-path.js';
 import {
+  createDeferredSkillsWatcherArmer,
   createLazyVoiceWsConnectionHandler,
   createLazyWorkspaceSkillsStatusProvider,
   mountHostedHarnessRoutes,
@@ -85,6 +86,7 @@ import {
   LocalControlService,
 } from './local-control/index.js';
 import { registerWorkspaceLocalControlRoutes } from './routes/workspace-local-control.js';
+import { registerDaemonAuditRoute } from './routes/daemon-audit.js';
 import {
   mountAuthGateAndHealth,
   mountPreAuthHealthRoute,
@@ -171,7 +173,10 @@ import {
 } from './routes/daemon-model-health.js';
 import type { DaemonInbox } from './inbox/collector.js';
 import type { InboxAgentAdapters } from './inbox/daemon-agent.js';
-import { mountDaemonInboxAgent } from './server/daemon-inbox-agent.js';
+import {
+  createInboxExecutorModelPoolBindings,
+  mountDaemonInboxAgent,
+} from './server/daemon-inbox-agent.js';
 import {
   createInboxRuntimeExecutorDeps,
   resolveInboxAuditFilePath,
@@ -327,6 +332,7 @@ import {
   type RateLimiterInstance,
 } from './rate-limit.js';
 import { resolveAcpHttpEnabled } from './acp-http-enabled.js';
+import type { WsAudit } from './server/ws-audit.js';
 import { VirtualSubagentSessions } from './virtual-subagent-sessions.js';
 import {
   createTotalSessionAdmissionController,
@@ -360,6 +366,10 @@ import {
   type DaemonInFlightTracker,
 } from './server/in-flight-tracker.js';
 import { installAccessLogMiddleware } from './server/access-log.js';
+import {
+  installAccessAuditMiddleware,
+  type AccessAuditSink,
+} from './server/access-audit.js';
 import { setupDeviceFlowRegistry } from './server/device-flow-registry.js';
 import {
   installFinalErrorHandler,
@@ -774,6 +784,7 @@ export interface ServeAppDeps
    * stderr-only behavior.
    */
   daemonLog?: DaemonLogger;
+  accessAudit?: AccessAuditSink;
   startup?: DaemonStartupSnapshot;
   /** Advertise only when the injected channel controller enforces this limit. */
   maxChannelControlWorkspaces?: number;
@@ -1271,12 +1282,18 @@ export function createServeApp(
   const trustedSkillsConfigStatus = createLazyWorkspaceSkillsStatusProvider({
     workspaceTrusted: true,
     autoDiscover: true,
+    deferWatchers: opts.standbyOnly === true,
   });
   const untrustedSkillsConfigStatus = createLazyWorkspaceSkillsStatusProvider({
     workspaceTrusted: false,
     includeUntrustedSkills: true,
     autoDiscover: true,
+    deferWatchers: opts.standbyOnly === true,
   });
+  const deferredSkillsWatchers = createDeferredSkillsWatcherArmer(
+    [trustedSkillsConfigStatus, untrustedSkillsConfigStatus],
+    opts.standbyOnly === true,
+  );
   const getSkillsConfigStatus = (workspaceCwd: string, trusted: boolean) => {
     const obsolete = trusted
       ? untrustedSkillsConfigStatus
@@ -2690,6 +2707,7 @@ export function createServeApp(
   // lines (and 404s) with the caller's trace.
   installAccessLogMiddleware(app, daemonLog);
   app.use(daemonInboundTraceIdCaptureMiddleware);
+  installAccessAuditMiddleware(app, deps.accessAudit);
 
   // The loopback Host allowlist stays ahead of the pre-auth health routes so
   // the DNS-rebinding defense covers them. On non-loopback binds only the
@@ -3011,6 +3029,10 @@ export function createServeApp(
     healthRoutes,
   });
 
+  if (deps.accessAudit && opts.profile !== 'hosted-harness') {
+    registerDaemonAuditRoute(app, deps.accessAudit, trustedLoopbackMode);
+  }
+
   if (deps.managedLocalWeb) {
     app.use(
       [
@@ -3302,8 +3324,10 @@ export function createServeApp(
       deps.managedChildProcesses?.policy.snapshot().mode === 'admit' ||
       deps.managedChildProcesses?.policy.snapshot().mode === 'enforce',
   });
+  const modelRouteHealthTracker =
+    deps.modelRouteHealthTracker ?? new ModelRouteHealthTracker();
   registerDaemonModelHealthRoutes(app, {
-    tracker: deps.modelRouteHealthTracker ?? new ModelRouteHealthTracker(),
+    tracker: modelRouteHealthTracker,
     mutate,
     trustedLoopbackMode,
     resolveConfiguredProviderHealthTargets:
@@ -3344,6 +3368,11 @@ export function createServeApp(
         };
       },
     };
+    const inboxModelPoolBindings = createInboxExecutorModelPoolBindings({
+      modelRouteHealthTracker,
+      getRoutesConfig: shared.config,
+      loadDaemonSettings,
+    });
     const inboxAgentHandle = registerInboxAgentRoutes(app, {
       ...shared,
       events: inbox.current,
@@ -3356,6 +3385,7 @@ export function createServeApp(
         daemonLog,
         promptDeadlineMs: opts.promptDeadlineMs,
         auditFilePath,
+        ...inboxModelPoolBindings.executorDeps,
         ...(deps.repairModelRouter
           ? { repairModelRouter: deps.repairModelRouter }
           : {}),
@@ -3390,6 +3420,7 @@ export function createServeApp(
         auditFilePath,
         executor: inboxAgentHandle.executor,
         adapters: deps.inboxAgentAdapters,
+        ...inboxModelPoolBindings.mountDeps,
         isClosing: () => runtimeStopsClosing,
         requestedSessionIdAdmission,
         userSettings: readRestrictedModelSettings,
@@ -3442,7 +3473,12 @@ export function createServeApp(
   const standby = createServerStandbyWiring({
     enabled: opts.standbyOnly === true,
     deps,
+    opts,
     workspaceRegistry,
+    archiveCoordinator,
+    requestedSessionIdAdmission,
+    sendBridgeError,
+    onFirstTurnSettled: deferredSkillsWatchers.armOnce,
     isClosing: () => runtimeStopsClosing,
     daemonLog,
   });
@@ -4473,6 +4509,8 @@ export function createServeApp(
         }
       ).prWatchDrainNow?.(workspaceCwd, sessionId);
     },
+    onFirstTurnSettled: deferredSkillsWatchers.armOnce,
+    ...standby.sessionRouteOptions,
     mutate,
     sendBridgeError,
     getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
@@ -5167,6 +5205,7 @@ export function createServeApp(
   // and BEFORE the final error handler so malformed `/acp` bodies still
   // route through the JSON error contract below.
   acpHandleRef.current = mountAcpHttp(app, primaryBridge, {
+    accessAudit: deps.accessAudit,
     enabled: acpHttpEnabledAtBoot,
     boundWorkspace: primaryBoundWorkspace,
     daemonEnv: daemonEnvAtBoot,
@@ -5240,6 +5279,7 @@ export function createServeApp(
               socket: Duplex,
               head: Buffer,
               tracked: Set<Duplex>,
+              audit?: WsAudit,
             ) => {
               const rawPath = (req.url ?? '').split('?')[0] ?? '';
               if (isManagedTerminalUpgradePath(rawPath)) {
@@ -5249,6 +5289,7 @@ export function createServeApp(
                   socket,
                   head,
                   tracked,
+                  audit,
                 );
               } else if (isManagedAcpUpgradeRequest(req, false)) {
                 forwardManagedAcpUpgrade(
@@ -5257,8 +5298,11 @@ export function createServeApp(
                   socket,
                   head,
                   tracked,
+                  audit,
                 );
               } else {
+                if (audit) audit.auth = 'rejected';
+                audit?.reject();
                 socket.destroy();
               }
             },
@@ -5481,6 +5525,7 @@ export function createServeApp(
 
   let appDrainComplete = false;
   const disposeSkillsConfigStatus = async () => {
+    deferredSkillsWatchers.cancel();
     await Promise.all([
       trustedSkillsConfigStatus.dispose?.(),
       untrustedSkillsConfigStatus.dispose?.(),

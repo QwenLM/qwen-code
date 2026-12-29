@@ -357,6 +357,9 @@ describe('WebShellSidebar session row actions stylesheet', () => {
 
   it('covers coarse-pointer touch devices and mobile drawers with enlarged touch targets without tripping on fine-pointer hover:none', () => {
     expect(touchMedia).toMatch(/@media\s+\(pointer:\s*coarse\)/);
+    expect(touchMedia).toMatch(
+      /\.unifiedFooterRow\s+\[data-web-shell-settings-shortcut\]\s*\{[^}]*min-width:\s*var\(--sidebar-touch-target\);[^}]*min-height:\s*var\(--sidebar-touch-target\);/,
+    );
     expect(mediaText(/hover:\s*none\)\s*,/)).toBe('');
     const touchRow = declsOf(`${WIDE} ${ROW}`);
     expect(touchRow.get('min-height')).toBe('40px');
@@ -462,6 +465,16 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     const rootMore = declsOf('.showAllSessions');
     expect(rootMore.get('--more-indent')).toBe('30px');
     expect(rootMore.get('margin-inline-start')).toBe('var(--more-indent)');
+    expect(
+      declsOf('.showAllSessions[data-web-shell-child-preview]').get(
+        '--more-indent',
+      ),
+    ).toBe('30px');
+    expect(
+      declsOf(
+        ':where(.sessionTreeRow:not(.compactTreeRow)) + .showAllSessions[data-web-shell-child-preview]',
+      ).get('--more-indent'),
+    ).toBe('44px');
     expect(sidebarCss).toMatch(
       /\.sessionStatusSlot\s*\{[^}]*inset-inline-start:\s*8px;[^}]*width:\s*16px;/,
     );
@@ -512,6 +525,34 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     expect(touchMedia).toMatch(
       /\.sidebar\.mobileOpen\[data-narrow\]\s+\.sessionRow:not\(\.archivedRow\)\.sessionTreeRow\[data-session-tree-depth='1'\]\s*\{[^}]*padding-inline-start:\s*42px;/,
     );
+  });
+
+  it('reserves stronger desktop tree titles for current and waiting sessions', () => {
+    const running = declsOf(
+      '.compactTreeRow.sessionTreeRow.runningSession:not(.currentSession)',
+    );
+    expect(running.get('color')).toBe('var(--sidebar-foreground)');
+    expect(running.has('font-weight')).toBe(false);
+    expect(
+      declsOf('.compactTreeRow.currentSession .sessionText').get('font-weight'),
+    ).toBe('500');
+    expect(
+      declsOf('.compactTreeRow:has(.sessionAttention) .sessionText').get(
+        'font-weight',
+      ),
+    ).toBe('600');
+  });
+
+  it('only adds a directional cue to desktop child previews', () => {
+    const preview =
+      '.sidebar:not([data-action-sheet]) .showAllSessions[data-web-shell-child-preview]';
+    expect(declsOf(preview).get('min-height')).toBe('24px');
+    const chevron = declsOf(`${preview}::after`);
+    expect(chevron.get('direction')).toBe('ltr');
+    expect(chevron.get('transform')).toBe('rotate(45deg)');
+    expect(
+      declsOf(`${preview}[aria-expanded='true']::after`).get('transform'),
+    ).toBe('rotate(225deg)');
   });
 
   it('keeps the busy marker margin compact on both narrow bands, not just ultra-narrow', () => {

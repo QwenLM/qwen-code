@@ -487,11 +487,10 @@ public class ManagedAgentService implements UserMessagePolicy {
             String tenantId, String actorId, String agentId) {
         requireModelActor(actorId);
         var options = store.workspaceSessionOptions(tenantId, agentId);
-        List<WebShellModelOption> catalog = "qwen-code".equals(agentId)
-                ? store.modelOptions(tenantId, actorId, harness.supportsHostModelCatalog()) : List.of();
+        List<WebShellModelOption> catalog = store.modelOptions(
+                tenantId, actorId, harness.supportsHostModelCatalog());
         if (externalFilesConfiguration && !externalExecutionConfiguration) {
-            boolean modelSelection = "qwen-code".equals(agentId)
-                    && (workspaces.externalFilesAvailable() || workspaces.externalShellAvailable())
+            boolean modelSelection = (workspaces.externalFilesAvailable() || workspaces.externalShellAvailable())
                     && !catalog.isEmpty() && harness.supportsModelSelection();
             return new WebShellSessionOptions(options.approvalMode(), options.availableApprovalModes(),
                     false, false, harness.supportsSessionSkills(), modelSelection,
@@ -508,7 +507,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     modelSelection, modelSelection && harness.supportsReasoningEffort(),
                     modelSelection ? catalog : List.of());
         }
-        boolean modelSelection = "qwen-code".equals(agentId) && store.workspaceFilesEnabled()
+        boolean modelSelection = store.workspaceFilesEnabled()
                 && !catalog.isEmpty() && harness.supportsModelSelection();
         return new WebShellSessionOptions(options.approvalMode(), options.availableApprovalModes(),
                 harness.supportsPlanMode() && harness.supportsAgentDefinitionApprovalSelection()
@@ -850,7 +849,8 @@ public class ManagedAgentService implements UserMessagePolicy {
             String memoryStoreId, String requestedToolProfile, String sessionId, String reasoningEffort) {
         return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
                 metadata, blocks, selection, approvalMode, planMode, skills, modelId, extensionPins,
-                worktree, modelConfig, memoryStoreId, requestedToolProfile, sessionId, reasoningEffort, null);
+                worktree, modelConfig, memoryStoreId, requestedToolProfile, sessionId, reasoningEffort,
+                null, null);
     }
 
     public CommandAdmission createWorkspaceSession(String tenantId, String actorId, String idempotencyKey,
@@ -860,8 +860,9 @@ public class ManagedAgentService implements UserMessagePolicy {
             List<ManagedExtensionPackages.Pin> extensionPins,
             SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
             String memoryStoreId, String requestedToolProfile, String sessionId, String reasoningEffort,
-            Boolean askUserQuestionEnabled) {
+            Boolean askUserQuestionEnabled, JsonNode environment) {
         validateIdempotencyKey(idempotencyKey);
+        Map<String, String> shellEnvironment = SessionShellEnvironmentService.optional(environment, false);
         if (sessionId != null && !SESSION_ID.matcher(sessionId).matches()) {
             throw new ManagedAgentException(400, "invalid_session_id",
                     "The Session ID must be a lowercase RFC 4122 UUID of version 1-5.");
@@ -932,6 +933,9 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (askUserQuestionEnabled != null) {
             semantic.put("askUserQuestionEnabled", askUserQuestionEnabled);
         }
+        if (shellEnvironment != null) {
+            semantic.put("shellEnvironment", shellEnvironment);
+        }
         String requestDigest = digests.digest(semantic);
         String payloadDigest = input.isEmpty() ? null
                 : harnessRules.payloadDigest(input);
@@ -954,18 +958,19 @@ public class ManagedAgentService implements UserMessagePolicy {
                         && workspaces.externalShellAvailable())) {
             throw new ManagedAgentException(409, "workspace_unavailable", "External Workspace creation is unavailable.");
         }
-        if (modelId != null && (!"qwen-code".equals(agentId) || !harness.supportsModelSelection())) {
+        if (modelId != null && !harness.supportsModelSelection()) {
             throw new ManagedAgentException(409, "unsupported_feature",
-                    "Initial model selection is unavailable for this Agent.");
+                    "Initial model selection is unavailable.");
         }
-        if (reasoningEffort != null && (!"qwen-code".equals(agentId) || !harness.supportsReasoningEffort())) {
+        if (reasoningEffort != null && !harness.supportsReasoningEffort()) {
             throw new ManagedAgentException(409, "unsupported_feature",
-                    "Initial reasoning effort selection is unavailable for this Agent.");
+                    "Initial reasoning effort selection is unavailable.");
         }
         if (!additions.isEmpty() && !harness.supportsSessionSkills()) {
             throw new ManagedAgentException(409, "unsupported_feature",
                     "The Hosted Harness does not support Session Skills.");
         }
+        requireShellEnvironmentSupport(shellEnvironment);
         // Defaults are a bonus for extension-capable creations only: when the
         // resolved profile, lifecycle negotiation or import readiness cannot
         // admit pins, skip discovery and keep the legacy creation behavior
@@ -1093,6 +1098,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     .requestedToolProfile(requestedToolProfile)
                     .sessionId(sessionId)
                     .askUserQuestionEnabled(!Boolean.FALSE.equals(askUserQuestionEnabled))
+                    .shellEnvironment(shellEnvironment)
                     .build();
             admission = store.insertWorkspaceSessionCommand(creationCommand);
         } catch (DuplicateKeyException error) {
@@ -1104,7 +1110,29 @@ public class ManagedAgentService implements UserMessagePolicy {
                                     "The Session ID is already in use."));
         }
         dispatch(tenantId, admission, true);
+        prewarmReadyWorkspaceExtensions(tenantId, admission, extensionPins, worktreePlan);
         return response(admission);
+    }
+
+    private void prewarmReadyWorkspaceExtensions(String tenantId, Admission admission,
+            List<ManagedExtensionPackages.Pin> extensionPins, SessionWorktreeStore.Plan worktreePlan) {
+        if (admission.replayed() || admission.turnId() != null || worktreePlan != null
+                || extensionPins == null || extensionPins.isEmpty()
+                || runtimeWarmer == null || !runtimeWarmer.isEnabled()
+                || !harness.isWorkspaceFilesAvailable()) {
+            return;
+        }
+        List<ManagedExtensionPackages.Pin> pins = List.copyOf(extensionPins);
+        Runnable prewarm = () -> runtimeWarmer.prewarmReadyWorkspaceExtensions(tenantId, admission.sessionId(), pins);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() { prewarm.run(); }
+                    });
+        } else {
+            prewarm.run();
+        }
     }
 
     /**
@@ -1132,22 +1160,23 @@ public class ManagedAgentService implements UserMessagePolicy {
     public CommandAdmission createChildSession(String tenantId,
             String parentSessionId, String childRunId, String description,
             String prompt, boolean isolated) {
-        List<InputBlock> blocks = List.of(new InputBlock("input_text",
-                description.isBlank() ? prompt
-                        : "[" + description + "]\n\n" + prompt));
-        List<Map<String, Object>> input = inputPolicy.input(blocks, false);
-        String title = description.isBlank() ? "child agent"
-                : StringUtils.truncate(description, 256);
-        return insertChildSession(tenantId, parentSessionId, childRunId,
-                title, input, isolated);
+        return createChildSession(tenantId, parentSessionId, childRunId, description, prompt, isolated, null, null);
     }
 
     public CommandAdmission createPublicChildSession(String tenantId, String parentSessionId,
             String childRunId, String description, String prompt, JsonNode snapshot) {
+        return createChildSession(tenantId, parentSessionId, childRunId, description, prompt, false, snapshot, null);
+    }
+
+    /** {@code environment} is the frozen Shell environment of the parent Turn that launched the child, or null. */
+    public CommandAdmission createChildSession(String tenantId, String parentSessionId,
+            String childRunId, String description, String prompt, boolean isolated, JsonNode snapshot,
+            JsonNode environment) {
         List<Map<String, Object>> input = inputPolicy.input(List.of(new InputBlock("input_text",
                 description.isBlank() ? prompt : "[" + description + "]\n\n" + prompt)), false);
         return insertChildSession(tenantId, parentSessionId, childRunId,
-                description.isBlank() ? "child agent" : StringUtils.truncate(description, 256), input, false, snapshot);
+                description.isBlank() ? "child agent" : StringUtils.truncate(description, 256), input, isolated, snapshot,
+                SessionShellEnvironmentService.optional(environment, true));
     }
 
     /**
@@ -1162,7 +1191,7 @@ public class ManagedAgentService implements UserMessagePolicy {
     public CommandAdmission createWorkflowChildSession(String tenantId,
             String parentSessionId, String childRunId, String definitionId,
             long definitionRevision, String definitionDigest, String script,
-            Object args) {
+            Object args, JsonNode environment) {
         Map<String, Object> block = new LinkedHashMap<>();
         block.put("type", "workflow_launch");
         Map<String, Object> definition = new LinkedHashMap<>();
@@ -1177,20 +1206,14 @@ public class ManagedAgentService implements UserMessagePolicy {
         List<Map<String, Object>> input = List.of(block);
         String title = StringUtils.truncate(Objects.requireNonNull(definitionId), 256);
         return insertChildSession(tenantId, parentSessionId, childRunId,
-                title, input, false);
+                title, input, false, null, SessionShellEnvironmentService.optional(environment, true));
     }
 
     /** The shared child creation: parent admitted, lineage stamped, first
      * turn minted from {@code input}, replay by the derived creation key. */
-    private CommandAdmission insertChildSession(String tenantId,
-            String parentSessionId, String childRunId, String title,
-            List<Map<String, Object>> input, boolean isolated) {
-        return insertChildSession(tenantId, parentSessionId, childRunId, title, input, isolated, null);
-    }
-
     private CommandAdmission insertChildSession(String tenantId, String parentSessionId,
             String childRunId, String title, List<Map<String, Object>> input, boolean isolated,
-            JsonNode snapshot) {
+            JsonNode snapshot, Map<String, String> shellEnvironment) {
         List<Map<String, Object>> normalizedInput = normalizeInput(input);
         SessionRecord parent = store.requireSession(tenantId, parentSessionId);
         if (parent.workspace() == null || !"ACTIVE".equals(parent.status())) {
@@ -1211,7 +1234,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                 parentLineage == null ? parentSessionId
                         : parentLineage.rootSessionId(),
                 childRunId, parentLineage == null ? 1
-                        : parentLineage.depth() + 1);
+                        : parentLineage.depth() + 1, shellEnvironment);
         String childCwd = null;
         if (isolated) {
             childCwd = store.findChildWorkspaceCwd(tenantId,
@@ -1231,6 +1254,9 @@ public class ManagedAgentService implements UserMessagePolicy {
         semantic.put("input", normalizedInput);
         if (childCwd != null) {
             semantic.put("workspace", childCwd);
+        }
+        if (shellEnvironment != null) {
+            semantic.put("shellEnvironment", shellEnvironment);
         }
         String requestDigest = digests.digest(semantic);
         StoreModels.Admission admission;
@@ -1272,13 +1298,20 @@ public class ManagedAgentService implements UserMessagePolicy {
     public CommandAdmission submitTurn(String tenantId, String actorId,
             String idempotencyKey, String sessionId,
             List<InputBlock> blocks) {
+        return submitTurn(tenantId, actorId, idempotencyKey, sessionId, blocks, null);
+    }
+
+    /** {@code environment} overrides the Session's Shell environment for this Turn only. */
+    public CommandAdmission submitTurn(String tenantId, String actorId,
+            String idempotencyKey, String sessionId,
+            List<InputBlock> blocks, JsonNode environment) {
         try (var span = tracer.spanBuilder("managed_agent.turn.admit")
                 .attribute("managed_agent.tenant_id", tenantId)
                 .attribute("session.id", sessionId)
                 .start()) {
             try {
                 CommandAdmission admitted = submitTurnInner(
-                        tenantId, actorId, idempotencyKey, sessionId, blocks);
+                        tenantId, actorId, idempotencyKey, sessionId, blocks, environment);
                 span.setAttribute("managed_agent.turn_id", admitted.turnId());
                 span.setAttribute("managed_agent.replayed", admitted.replayed());
                 return admitted;
@@ -1291,11 +1324,13 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     private CommandAdmission submitTurnInner(String tenantId, String actorId,
             String idempotencyKey, String sessionId,
-            List<InputBlock> blocks) {
+            List<InputBlock> blocks, JsonNode environment) {
         validateIdempotencyKey(idempotencyKey);
         List<Map<String, Object>> input = inputPolicy.input(blocks, true);
-        String requestDigest = digests.digest(Map.of(
-                "sessionId", sessionId, "input", input));
+        Map<String, String> shellEnvironment = SessionShellEnvironmentService.optional(environment, true);
+        String requestDigest = digests.digest(shellEnvironment == null
+                ? Map.of("sessionId", sessionId, "input", input)
+                : Map.of("sessionId", sessionId, "input", input, "shellEnvironment", shellEnvironment));
         SessionRecord session = store.requireSession(tenantId, sessionId);
         // The role gate stays above the replay: an idempotency key answers
         // its recorded outcome only to an actor authorized for the Session.
@@ -1332,12 +1367,13 @@ public class ManagedAgentService implements UserMessagePolicy {
         requireReadyWorktree(session);
         enforceTenantThrottle(tenantId);
         requireHarness();
+        requireShellEnvironmentSupport(shellEnvironment);
         String payloadDigest = harnessRules.payloadDigest(input);
         Admission admission;
         try {
             admission = store.insertTurnCommand(tenantId, SUBMIT,
                     idempotencyKey, requestDigest, sessionId, input,
-                    payloadDigest, actorId);
+                    payloadDigest, actorId, shellEnvironment);
         } catch (DuplicateKeyException error) {
             admission = replayVisibleCommand(tenantId, actorId, SUBMIT, idempotencyKey, requestDigest);
         }
@@ -1348,6 +1384,13 @@ public class ManagedAgentService implements UserMessagePolicy {
         CommandAdmission body = response(tenantId, admission);
         dispatch(tenantId, admission, session.workspace() != null, !admission.replayed());
         return body;
+    }
+
+    private void requireShellEnvironmentSupport(Map<String, String> shellEnvironment) {
+        if (shellEnvironment != null && !harness.supportsShellEnvironment()) {
+            throw new ManagedAgentException(409, "unsupported_feature",
+                    "The Hosted Harness does not support Shell environment variables.");
+        }
     }
 
     private void enforceTenantThrottle(String tenantId) {
@@ -2957,6 +3000,14 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     public boolean supportsUserMessageQueue() {
         return inputPolicy.supportsUserMessageQueue();
+    }
+
+    public boolean supportsUserMessageSendNow() {
+        return inputPolicy.supportsUserMessageSendNow();
+    }
+
+    public boolean requestUserMessageSendNow(String tenantId, String sessionId) {
+        return inputPolicy.requestUserMessageSendNow(tenantId, sessionId);
     }
 
     public SessionRecord authorizeUserMessageActor(String tenantId, String actorId, String sessionId) {

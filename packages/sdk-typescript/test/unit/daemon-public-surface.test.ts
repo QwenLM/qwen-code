@@ -11,6 +11,8 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionPrRole,
   DaemonSessionPrUnresolvedReviewThreadAuthor,
+  PrAttention,
+  PrAttentionReason,
 } from '../../src/daemon/index.js';
 import * as Public from '../../src/index.js';
 import * as DaemonPublic from '../../src/daemon/index.js';
@@ -166,6 +168,12 @@ import type {
   DaemonLogHealth,
   DaemonLogIssue,
   DaemonLogMode,
+  DaemonLogEntry,
+  DaemonLogEntryLevel,
+  DaemonLogLevelFilter,
+  DaemonLogsQuery,
+  DaemonLogsResponse,
+  DaemonLogsUnavailableReason,
   DaemonStatusReport,
   DaemonStatusHealthReport,
   DaemonStatusReportDetail,
@@ -262,6 +270,14 @@ import type {
   DaemonUnrecognizedDiagnostic as DaemonEntryUnrecognizedDiagnostic,
   DaemonUnrecognizedDiagnosticReason as DaemonEntryUnrecognizedDiagnosticReason,
 } from '../../src/daemon/index.js';
+
+it('exports PR attention reason and snapshot types from the daemon entry', () => {
+  expectTypeOf<DaemonPublic.PrAttention>().toEqualTypeOf<PrAttention>();
+  expectTypeOf<DaemonPublic.PrAttentionReason>().toEqualTypeOf<PrAttentionReason>();
+  expectTypeOf<
+    NonNullable<DaemonSessionPrActivity['inboxAttention']>
+  >().toEqualTypeOf<PrAttention>();
+});
 
 it('exports hook page contracts from the root and daemon entry points', () => {
   expectTypeOf<DaemonPublic.DaemonHookEntry['health']>().toEqualTypeOf<
@@ -710,6 +726,15 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expectTypeOf<DaemonLogMode>().not.toBeNever();
     expectTypeOf<DaemonLogHealth>().not.toBeNever();
     expectTypeOf<DaemonLogIssue>().not.toBeNever();
+    expectTypeOf<DaemonLogEntry>().toEqualTypeOf<DaemonPublic.DaemonLogEntry>();
+    expectTypeOf<DaemonLogEntryLevel>().toEqualTypeOf<DaemonPublic.DaemonLogEntryLevel>();
+    expectTypeOf<DaemonLogLevelFilter>().toEqualTypeOf<DaemonPublic.DaemonLogLevelFilter>();
+    expectTypeOf<DaemonLogsQuery>().toEqualTypeOf<DaemonPublic.DaemonLogsQuery>();
+    expectTypeOf<DaemonLogsResponse>().toEqualTypeOf<DaemonPublic.DaemonLogsResponse>();
+    expectTypeOf<DaemonLogsUnavailableReason>().toEqualTypeOf<DaemonPublic.DaemonLogsUnavailableReason>();
+    expectTypeOf<
+      Extract<DaemonLogsResponse, { available: false }>['reason']
+    >().toEqualTypeOf<DaemonLogsUnavailableReason>();
     expectTypeOf<
       DaemonStatusReport['limits']['compactedReplayMaxBytes']
     >().toEqualTypeOf<number>();

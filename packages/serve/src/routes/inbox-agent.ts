@@ -99,8 +99,10 @@ function hashEvidence(
   events: readonly InboxEvent[],
   routes: readonly InboxModelRoute[],
 ): string {
+  // Persistence can publish a number after analysis has already started.
+  const evidence = events.map(({ eventNumber: _eventNumber, ...rest }) => rest);
   return createHash('sha256')
-    .update(JSON.stringify([events, routes]))
+    .update(JSON.stringify([evidence, routes]))
     .digest('hex');
 }
 
@@ -279,7 +281,7 @@ export function registerInboxAgentRoutes(
         };
         const prMetaByEventKey = new Map<
           string,
-          { number?: number; url?: string }
+          { number?: number; url?: string; signal?: string }
         >();
         const inspect = createInboxRuntimeInspector(
           deps.registry,
@@ -287,12 +289,7 @@ export function registerInboxAgentRoutes(
           {
             ...deps.inspectorOptions,
             onPrEvidence: (pr) => {
-              if (pr.number !== undefined || pr.url !== undefined) {
-                prMetaByEventKey.set(`${pr.eventId}\0${pr.version}`, {
-                  ...(pr.number !== undefined ? { number: pr.number } : {}),
-                  ...(pr.url !== undefined ? { url: pr.url } : {}),
-                });
-              }
+              prMetaByEventKey.set(`${pr.eventId}\0${pr.version}`, pr);
               deps.inspectorOptions?.onPrEvidence?.(pr);
             },
           },
@@ -347,6 +344,11 @@ export function registerInboxAgentRoutes(
               `${action.eventId}\0${action.eventVersion}`,
             );
             const prNumber = prMeta?.number;
+            const prSignals = [action, ...(action.mergedEvents ?? [])].flatMap(
+              ({ eventId, eventVersion }) =>
+                prMetaByEventKey.get(`${eventId}\0${eventVersion}`)?.signal ??
+                [],
+            );
             const isPrScopedPlaybook =
               action.playbookId === 'resolve_pr_conflict' ||
               action.playbookId === 'investigate_pr_ci' ||
@@ -370,6 +372,7 @@ export function registerInboxAgentRoutes(
               ...(action.mergedEvents?.length
                 ? { mergedEvents: action.mergedEvents }
                 : {}),
+              prSignals,
               playbookId: action.playbookId,
               promptText: renderPlaybookPrompt(
                 action.playbookId,
