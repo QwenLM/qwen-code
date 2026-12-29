@@ -183,6 +183,68 @@ describe('OverviewStackGroup', () => {
     ]);
   });
 
+  it('labels exact prerequisites from the edge alone without exposing hidden or foreign owners', () => {
+    const join = member('join', [], []);
+    const foreign = { ...member('foreign', [], []), workspaceCwd: '/other' };
+    const edge = (
+      upstreamSessionId: string,
+      number: number,
+      url = `https://example.invalid/org/repo/pull/${number}`,
+    ) => ({
+      upstreamSessionId,
+      upstreamPrRef: { number, url },
+      state: 'unknown' as const,
+      reason: 'missing-state',
+    });
+    render({
+      ...props,
+      members: [member('left', [], []), foreign, join],
+      onOpenSession: vi.fn(),
+      onOpenPr: vi.fn(),
+      dependencies: (card) =>
+        card === join
+          ? {
+              state: 'unknown',
+              edges: [
+                edge('', 11),
+                edge('join', 12),
+                edge('hidden', 13),
+                edge('foreign', 14),
+                edge('left', 21),
+                edge('left', 22),
+                edge('left', 23, 'https://example.invalid/org/repo/pull/24'),
+                edge('', 25, 'javascript:void(0)'),
+                edge(
+                  '',
+                  26,
+                  'https://example.invalid/org/repo/pull/26?secret=1',
+                ),
+                edge('', 27, 'http://example.invalid/org/repo/pull/27'),
+              ],
+            }
+          : undefined,
+    });
+    const row = host.querySelector('li:last-child')!;
+    expect(
+      Array.from(row.querySelectorAll('p bdi'), (el) => el.textContent),
+    ).toEqual([
+      '#11',
+      '#12',
+      '#13',
+      '#14',
+      'left #21',
+      'left #22',
+      'left',
+      '—',
+      '—',
+      '—',
+    ]);
+    expect(row.querySelector('p button, p a')).toBeNull();
+    expect(row.innerHTML).not.toMatch(
+      /hidden|foreign|other|example.invalid|secret/,
+    );
+  });
+
   it('omits an empty group', () => {
     render({ ...props, members: [] });
     expect(host.childElementCount).toBe(0);

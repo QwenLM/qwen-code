@@ -43,6 +43,7 @@ export function OverviewStackGroup({
             state: DependencyState;
             edges: readonly {
               upstreamSessionId: string;
+              upstreamPrRef?: Pick<DaemonSessionPrInfo, 'number' | 'url'>;
               state: DependencyState;
               reason: string;
             }[];
@@ -54,9 +55,29 @@ export function OverviewStackGroup({
 )) {
   if (!members.length) return null;
   const index = indexSessionCardsBySessionId(members);
-  function memberName(id: string) {
-    const matches = index.get(id);
-    return matches?.length === 1 ? matches[0]?.label || id.slice(0, 8) : '—';
+  function memberName(
+    id: string,
+    downstream?: SessionCard,
+    ref?: Pick<DaemonSessionPrInfo, 'number' | 'url'>,
+  ) {
+    const matches = id ? index.get(id) : undefined;
+    const member = matches?.length === 1 ? matches[0] : undefined;
+    const name = member ? member.label || id.slice(0, 8) : '—';
+    if (!ref || !downstream) return name;
+    const visible =
+      member &&
+      id !== downstream.sessionId &&
+      downstream.workspaceCwd &&
+      member.workspaceCwd === downstream.workspaceCwd;
+    const parsed = typeof ref.url === 'string' && parseGitHubPrUrl(ref.url);
+    if (
+      !parsed ||
+      parsed.number !== ref.number ||
+      parsed.url.toLowerCase() !== ref.url.toLowerCase().replace(/\/+$/, '')
+    ) {
+      return visible ? name : '—';
+    }
+    return visible ? `${name} #${ref.number}` : `#${ref.number}`;
   }
   function relations(label: string, ids: readonly string[] | undefined) {
     if (!ids?.length) return null;
@@ -132,8 +153,14 @@ export function OverviewStackGroup({
                   </p>
                   {summary.edges.map((edge, i) => (
                     <p key={`${edge.upstreamSessionId}:${i}`}>
-                      <bdi>{memberName(edge.upstreamSessionId)}</bdi> ·{' '}
-                      {stateLabels[edge.state]}: {reasonLabel(edge.reason)}
+                      <bdi>
+                        {memberName(
+                          edge.upstreamSessionId,
+                          card,
+                          edge.upstreamPrRef,
+                        )}
+                      </bdi>{' '}
+                      · {stateLabels[edge.state]}: {reasonLabel(edge.reason)}
                     </p>
                   ))}
                 </>
