@@ -1143,6 +1143,11 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsUserMessageSendNow() {
+        return feature(HarnessFeature.USER_MESSAGE_SEND_NOW);
+    }
+
+    @Override
     public boolean supportsSideQueries() {
         try {
             return sessionStore.isEnabled() && HarnessFeature.SIDE_QUERY.in(client().capabilities().getFeatures());
@@ -1574,6 +1579,36 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         requireTargetedCancellation(promptId);
         HarnessSessionRef ref = cancellationAttachment(tenantId, sessionId, promptId);
         client().cancelTurn(ref, promptId);
+    }
+
+    @Override
+    public boolean sendUserMessagesNow(String tenantId, String sessionId) {
+        HarnessSessionRef ref = attachments.get(attachmentKey(tenantId, sessionId));
+        if (ref != null) {
+            if (ref.isRecoveryCleanupOnly()) {
+                return false;
+            }
+            try {
+                return client().sendUserMessagesNow(ref);
+            } catch (DaemonHttpException error) {
+                if (evictVanished(tenantId, sessionId, ref, error)) {
+                    return false;
+                }
+                throw error;
+            }
+        }
+        if (placementCall(tenantId, sessionId) == null) {
+            return false;
+        }
+        try {
+            return client().sendUserMessagesNow(sessionId);
+        } catch (DaemonHttpException error) {
+            if (error.getStatusCode() == 404
+                    && "hosted_session_not_found".equals(error.getErrorCode())) {
+                return false;
+            }
+            throw error;
+        }
     }
 
     @Override
