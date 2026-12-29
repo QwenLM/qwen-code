@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedDelegationRecords;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection.Body;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection.TaskProjection;
@@ -898,7 +899,7 @@ public class JdbcManagedExtensionRecordStore
             return ChildTaskDetails.NONE;
         }
         JsonNode record = readBody(readResource(tenantId, sessionId, task.resourceId()));
-        if (!ManagedExtensionRecords.isChildSessionRun(record)) {
+        if (ManagedDelegationRecords.KIND.equals(task.kind())) {
             return ChildTaskDetails.ofDelegation(record);
         }
         JsonNode named = record.get("childSessionId");
