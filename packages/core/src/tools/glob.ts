@@ -178,6 +178,14 @@ class GlobToolInvocation extends BaseToolInvocation<
     signal: AbortSignal,
     entryLimit: number,
   ): Promise<{ entries: GlobPath[]; hitLimit: boolean }> {
+    const isWorkspaceSearch = this.config
+      .getWorkspaceContext()
+      .isPathWithinWorkspace(searchDir);
+    const containSearchDir =
+      this.config.blockReadsOutsideWorkingDirectories ||
+      (!isWorkspaceSearch &&
+        !this.requiresAutoReviewOnAllow() &&
+        getSearchDefaultPermission(this.config, searchDir) === 'allow');
     const options: GlobDirectorySearch = {
       searchDir,
       pattern,
@@ -185,11 +193,10 @@ class GlobToolInvocation extends BaseToolInvocation<
       projectRoot: this.config.getTargetDir(),
       fileFilteringOptions: this.getFileFilteringOptions(),
       // A pattern can leave its search directory even without a path argument.
+      // Also contain L3-allowed managed roots outside the workspace so planted
+      // symlinks cannot enumerate files outside the managed root.
       containmentRoot:
-        this.containmentRoot ??
-        (this.config.blockReadsOutsideWorkingDirectories
-          ? searchDir
-          : undefined),
+        this.containmentRoot ?? (containSearchDir ? searchDir : undefined),
     };
     const timeoutMs = this.executionTimeoutMs;
     if (timeoutMs === undefined) {

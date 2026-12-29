@@ -27,7 +27,8 @@ import { ApprovalMode } from '../config/approval-mode.js';
 import { ToolNames } from '../tools/tool-names.js';
 import {
   getFileReadDefaultPermission,
-  isNetworkReadPath,
+  getSearchDefaultPermission,
+  isNetworkReadOutsideWorkspace,
 } from '../tools/file-read-permission.js';
 import {
   canUsePlanFullAccess,
@@ -40,6 +41,7 @@ import {
 import { PermissionManager } from '../permissions/permission-manager.js';
 import {
   parseRule,
+  resolveToolName,
   SHELL_TOOL_NAMES,
   toolMatchesRuleToolName,
 } from '../permissions/rule-parser.js';
@@ -193,6 +195,11 @@ export async function evaluatePermissionFlow(
   const defaultPermission = await invocation.getDefaultPermission(signal);
 
   const readTool = toolMatchesRuleToolName(ToolNames.READ_FILE, toolName);
+  const canonicalTool = resolveToolName(toolName);
+  const searchTool =
+    canonicalTool === ToolNames.GREP ||
+    canonicalTool === ToolNames.GLOB ||
+    canonicalTool === ToolNames.LS;
   // Skill checks its own contents before granting a text-only load.
   // Using YOLO at confirmation time would also skip an explicit ask rule.
   const allowPlanRead =
@@ -230,8 +237,10 @@ export async function evaluatePermissionFlow(
   // would allow the lexical path. No rule or approval mode can lift this block.
   if (
     config.blockReadsOutsideWorkingDirectories &&
-    readPaths.some(
-      (readPath) => getFileReadDefaultPermission(config, readPath) !== 'allow',
+    readPaths.some((readPath) =>
+      searchTool
+        ? getSearchDefaultPermission(config, readPath) !== 'allow'
+        : getFileReadDefaultPermission(config, readPath) !== 'allow',
     )
   ) {
     return {
@@ -266,12 +275,8 @@ export async function evaluatePermissionFlow(
   const requiresUserInteraction =
     invocation.requiresUserInteraction?.() === true ||
     (config.getApprovalMode?.() !== ApprovalMode.YOLO &&
-      readPaths.some(
-        (readPath) =>
-          isNetworkReadPath(readPath) &&
-          // A checkout on a share or an automount is the user's own workspace:
-          // only a network read outside it forces a confirmation.
-          !config.getWorkspaceContext?.().isPathWithinWorkspace(readPath),
+      readPaths.some((readPath) =>
+        isNetworkReadOutsideWorkspace(config, readPath),
       ));
   const effectivePermission =
     requiresUserInteraction && finalPermission !== 'deny'

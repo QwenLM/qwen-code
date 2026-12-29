@@ -761,6 +761,7 @@ describe('ripgrepUtils', () => {
       expect(systemProbe).toHaveBeenCalledWith(
         'rg',
         [
+          '--no-config',
           '--json',
           '--no-messages',
           '--path-separator',
@@ -852,6 +853,40 @@ describe('ripgrepUtils', () => {
         recovery: { selectionMode: 'system' },
       });
       expect(execFile.mock.calls[0][0]).toBe('rg');
+    });
+
+    it('scrubs RIPGREP_CONFIG_PATH before probing and executing ripgrep', async () => {
+      const prevUpper = process.env['RIPGREP_CONFIG_PATH'];
+      const prevLower = process.env['ripgrep_config_path'];
+      process.env['RIPGREP_CONFIG_PATH'] = '/tmp/custom-ripgreprc';
+      process.env['ripgrep_config_path'] = '/tmp/custom-ripgreprc-lower';
+      try {
+        systemWorks();
+        mockRipgrepAttempt({ stdout: '' });
+
+        await runRipgrep(['--no-config', '--version']);
+        const probeOptions = systemProbe.mock.calls[0]?.[2] as
+          | { env?: NodeJS.ProcessEnv }
+          | undefined;
+        expect(probeOptions?.env?.['RIPGREP_CONFIG_PATH']).toBe('');
+        expect(probeOptions?.env?.['ripgrep_config_path']).toBeUndefined();
+        const execOptions = execFile.mock.calls[0]?.[2] as
+          | { env?: NodeJS.ProcessEnv }
+          | undefined;
+        expect(execOptions?.env?.['RIPGREP_CONFIG_PATH']).toBe('');
+        expect(execOptions?.env?.['ripgrep_config_path']).toBeUndefined();
+      } finally {
+        if (prevUpper === undefined) {
+          delete process.env['RIPGREP_CONFIG_PATH'];
+        } else {
+          process.env['RIPGREP_CONFIG_PATH'] = prevUpper;
+        }
+        if (prevLower === undefined) {
+          delete process.env['ripgrep_config_path'];
+        } else {
+          process.env['ripgrep_config_path'] = prevLower;
+        }
+      }
     });
 
     it('reports the bundled failure when no system rg is installed', async () => {

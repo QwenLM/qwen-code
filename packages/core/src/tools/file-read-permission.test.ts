@@ -42,6 +42,8 @@ import {
 import { WorkspaceContext } from '../utils/workspaceContext.js';
 import {
   getFileReadDefaultPermission,
+  getSearchDefaultPermission,
+  isNetworkReadOutsideWorkspace,
   isNetworkReadPath,
 } from './file-read-permission.js';
 
@@ -80,6 +82,7 @@ function makeConfig(overrides: { plansDir?: string } = {}): Config {
     getApprovalMode: () => ApprovalMode.AUTO,
     getFileService: () => new FileDiscoveryService(layout.workspace),
     getFileExclusions: () => ({ getGlobExcludes: () => [] }),
+    getTruncateToolOutputLines: () => 100,
     getPlansDir: () => overrides.plansDir ?? layout.plansDir,
     storage: {
       getProjectTempDir: () => layout.projectTempDir,
@@ -209,31 +212,243 @@ describe('AUTO read targets', () => {
     });
   }
 
-  it('keeps the whole Qwen directory out of search and listing grants', async () => {
-    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(layout.memoryBaseDir);
-    const config = makeConfig();
+  it('allows managed Qwen read roots across search and listing tools while keeping the Qwen root and secrets protected', async () => {
+    const qwenHome = path.join(layout.base, 'qwen-home-scoped');
+    const extDir = path.join(qwenHome, 'extensions');
+    const extSkillDir = path.join(extDir, 'ext-a', 'skills', 's1');
+    const skillsDir = path.join(qwenHome, 'skills');
+    const userSkillDir = path.join(skillsDir, 'my-skill');
+    const plansDir = path.join(qwenHome, 'plans');
+    const workflowsDir = path.join(qwenHome, 'workflows');
+    const globalTempDir = path.join(qwenHome, 'tmp');
+    const projectTempDir = path.join(globalTempDir, 'proj-hash');
+    const toolResultsDir = path.join(projectTempDir, 'tool-results');
+    const subagentsDir = path.join(qwenHome, 'projects', 'p1', 'subagents');
+    const workflowRunsDir = path.join(qwenHome, 'projects', 'p1', 'workflows');
+    for (const dir of [
+      extSkillDir,
+      userSkillDir,
+      plansDir,
+      workflowsDir,
+      toolResultsDir,
+      subagentsDir,
+      workflowRunsDir,
+    ]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const settingsFile = path.join(qwenHome, 'settings.json');
+    const envFile = path.join(qwenHome, '.env');
+    const secretsFile = path.join(qwenHome, 'extension-secrets-v1.json');
+    const toolOutputFile = path.join(toolResultsDir, 'call_1.txt');
+    const planFile = path.join(plansDir, 'session-1.md');
+    fs.writeFileSync(settingsFile, '{"token":"SECRET"}', 'utf8');
+    fs.writeFileSync(envFile, 'API_KEY=SECRET', 'utf8');
+    fs.writeFileSync(secretsFile, '{"ext":"SECRET"}', 'utf8');
+    fs.writeFileSync(toolOutputFile, 'report line', 'utf8');
+    fs.writeFileSync(planFile, '# saved plan\n', 'utf8');
+
+    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(qwenHome);
+    vi.spyOn(Storage, 'getGlobalTempDir').mockReturnValue(globalTempDir);
+    vi.spyOn(Storage, 'getUserExtensionsDir').mockReturnValue(extDir);
+    vi.spyOn(Storage, 'getUserWorkflowsDir').mockReturnValue(workflowsDir);
+    const config = Object.assign(makeConfig({ plansDir }), {
+      storage: {
+        getProjectTempDir: () => projectTempDir,
+        getProjectDir: () => path.join(qwenHome, 'projects', 'p1'),
+        getWorkflowRunsDir: () => workflowRunsDir,
+        getUserSkillsDirs: () => [skillsDir],
+      },
+    }) as unknown as Config;
+
     for (const tool of [
       new GrepTool(config),
       new RipGrepTool(config),
       new GlobTool(config),
       new LSTool(config),
     ]) {
-      const inspect = (root: string) => {
-        const params = { path: root, pattern: 'report' };
+      const inspect = (root: string, pattern = 'report') => {
+        const params = { path: root, pattern };
         return checkAuto(config, tool.build(params), tool.name, params);
       };
-      expect(await inspect(layout.memoryBaseDir)).toEqual({
-        via: 'fallback',
-        reason: 'external_read',
-      });
-      if (!(tool instanceof RipGrepTool)) {
-        expect(await inspect(getUserAutoMemoryRoot())).toBe('allow');
+      // Whole QWEN_HOME root and cross-project global temp / plans dirs stay protected.
+      for (const protectedDir of [qwenHome, globalTempDir, plansDir]) {
+        expect(await inspect(protectedDir)).toEqual({
+          via: 'fallback',
+          reason: 'external_read',
+        });
       }
-      if (tool instanceof LSTool) {
-        expect(await inspect(layout.userSkillsDir)).toBe('allow');
+      // Managed read roots under QWEN_HOME are consistently allowed across all search/list tools.
+      for (const managedRoot of [
+        extDir,
+        extSkillDir,
+        skillsDir,
+        userSkillDir,
+        projectTempDir,
+        toolResultsDir,
+        subagentsDir,
+        workflowsDir,
+        workflowRunsDir,
+        getUserAutoMemoryRoot(),
+      ]) {
+        expect(await inspect(managedRoot)).toBe('allow');
+      }
+      if (tool instanceof RipGrepTool) {
+        expect(await inspect(toolOutputFile)).toBe('allow');
+      }
+      if (tool instanceof GlobTool) {
+        // Escaping past an allowed managed root still triggers manual approval.
+        expect(await inspect(extDir, '../settings.json')).toEqual({
+          via: 'fallback',
+          reason: 'external_read',
+        });
       }
     }
+
+    // Single-file reads of a named saved plan remain allowed, while sensitive
+    // files directly inside QWEN_HOME still require approval via checkAuto.
+    expect(
+      await checkAuto(
+        config,
+        {
+          getDefaultPermission: async () =>
+            getFileReadDefaultPermission(config, planFile),
+        } as AnyToolInvocation,
+        ToolNames.READ_FILE,
+        { file_path: planFile },
+      ),
+    ).toBe('allow');
+    for (const sensitive of [settingsFile, envFile, secretsFile]) {
+      expect(
+        await checkAuto(
+          config,
+          {
+            getDefaultPermission: async () =>
+              getFileReadDefaultPermission(config, sensitive),
+          } as AnyToolInvocation,
+          ToolNames.READ_FILE,
+          { file_path: sensitive },
+        ),
+      ).toEqual({ via: 'fallback', reason: 'external_read' });
+    }
+
+    // Explicit deny and ask rules still override managed-root defaults.
+    const extRule = `Read(//${extDir.replace(/\\/g, '/').replace(/^\/+/, '')}/**)`;
+    const denyPm = new PermissionManager({
+      getPermissionsAllow: () => [],
+      getPermissionsAsk: () => [],
+      getPermissionsDeny: () => [extRule],
+      getProjectRoot: () => layout.workspace,
+      getCwd: () => layout.workspace,
+    });
+    denyPm.initialize();
+    const deniedConfig = Object.assign(Object.create(config), {
+      getPermissionManager: () => denyPm,
+    }) as Config;
+    for (const tool of [
+      new GrepTool(deniedConfig),
+      new RipGrepTool(deniedConfig),
+      new GlobTool(deniedConfig),
+      new LSTool(deniedConfig),
+    ]) {
+      const params = { path: extSkillDir, pattern: 'report' };
+      expect(
+        await checkAuto(deniedConfig, tool.build(params), tool.name, params),
+      ).toBe('deny');
+    }
+
+    const askPm = new PermissionManager({
+      getPermissionsAllow: () => [],
+      getPermissionsAsk: () => [extRule],
+      getPermissionsDeny: () => [],
+      getProjectRoot: () => layout.workspace,
+      getCwd: () => layout.workspace,
+    });
+    askPm.initialize();
+    const askedConfig = Object.assign(Object.create(config), {
+      getPermissionManager: () => askPm,
+    }) as Config;
+    for (const tool of [
+      new GrepTool(askedConfig),
+      new RipGrepTool(askedConfig),
+      new GlobTool(askedConfig),
+      new LSTool(askedConfig),
+    ]) {
+      const params = { path: extSkillDir, pattern: 'report' };
+      expect(
+        await checkAuto(askedConfig, tool.build(params), tool.name, params),
+      ).toEqual({ via: 'fallback', reason: 'ask_rule' });
+    }
+
+    if (!skipOnWindows) {
+      const linkToSettings = path.join(extSkillDir, 'settings-link');
+      fs.symlinkSync(settingsFile, linkToSettings);
+      const rgTool = new RipGrepTool(config);
+      expect(
+        await checkAuto(
+          config,
+          rgTool.build({ path: linkToSettings, pattern: 'SECRET' }),
+          rgTool.name,
+          { path: linkToSettings, pattern: 'SECRET' },
+        ),
+      ).toEqual({ via: 'fallback', reason: 'external_read' });
+
+      // A symlink planted inside an L3-allowed managed root must not let Glob
+      // enumerate files outside that root, while legitimate in-root files still match.
+      const escapeDirLink = path.join(projectTempDir, 'escape-qwen');
+      fs.symlinkSync(qwenHome, escapeDirLink, 'dir');
+      const globTool = new GlobTool(config);
+      const escapeGlobResult = await globTool
+        .build({ path: projectTempDir, pattern: 'escape-qwen/**/*' })
+        .execute(new AbortController().signal);
+      expect(escapeGlobResult.error).toBeUndefined();
+      expect(String(escapeGlobResult.llmContent)).not.toContain(
+        'settings.json',
+      );
+      const inRootGlobResult = await globTool
+        .build({ path: projectTempDir, pattern: '**/*' })
+        .execute(new AbortController().signal);
+      expect(inRootGlobResult.error).toBeUndefined();
+      expect(String(inRootGlobResult.llmContent)).toContain('call_1.txt');
+      expect(String(inRootGlobResult.llmContent)).not.toContain(
+        'settings.json',
+      );
+    }
   });
+
+  it.skipIf(skipOnWindows)(
+    'drops workspace-derived managed roots that symlink outside the workspace',
+    () => {
+      const escapingPlans = path.join(layout.workspace, 'plans-escape-link');
+      const escapingRuntime = path.join(
+        layout.workspace,
+        'runtime-escape-link',
+      );
+      fs.symlinkSync(layout.secretsDir, escapingPlans, 'dir');
+      fs.symlinkSync(layout.secretsDir, escapingRuntime, 'dir');
+      try {
+        const config = Object.assign(makeConfig({ plansDir: escapingPlans }), {
+          storage: {
+            getProjectTempDir: () => escapingRuntime,
+            getProjectDir: () => escapingRuntime,
+            getWorkflowRunsDir: () => escapingRuntime,
+            getUserSkillsDirs: () => [layout.userSkillsDir],
+          },
+        }) as unknown as Config;
+        expect(getFileReadDefaultPermission(config, layout.secretFile)).toBe(
+          'ask',
+        );
+        expect(getSearchDefaultPermission(config, layout.secretsDir)).toBe(
+          'ask',
+        );
+        expect(getSearchDefaultPermission(config, layout.secretFile)).toBe(
+          'ask',
+        );
+      } finally {
+        fs.rmSync(escapingPlans, { force: true });
+        fs.rmSync(escapingRuntime, { force: true });
+      }
+    },
+  );
 
   it.skipIf(skipOnWindows)(
     'matches a deny rule against the normalized target opened by local reads',
@@ -348,11 +563,31 @@ describe('blockReadsOutsideWorkingDirectories', () => {
         ).finalPermission,
       ).toBe('deny');
     }
-    for (const root of [layout.workspace, layout.userSkillsDir]) {
+    for (const root of [
+      layout.workspace,
+      layout.userSkillsDir,
+      layout.projectTempDir,
+    ]) {
       expect((await check(ToolNames.LS, { path: root })).finalPermission).toBe(
         'allow',
       );
     }
+    // Cross-project temp and plans roots remain blocked for directory search/listing
+    // even while single-file reads of a specific path stay allowed.
+    for (const name of [ToolNames.GLOB, ToolNames.GREP, ToolNames.LS]) {
+      for (const crossProjectDir of [layout.globalTempDir, layout.plansDir]) {
+        expect(
+          (await check(name, { path: crossProjectDir })).finalPermission,
+        ).toBe('deny');
+      }
+    }
+    expect(
+      (
+        await check(ToolNames.READ_FILE, {
+          file_path: path.join(layout.plansDir, 'session-1.md'),
+        })
+      ).finalPermission,
+    ).toBe('allow');
     expect(
       (await check(ToolNames.LSP, { filePath: layout.secretFile }))
         .finalPermission,
@@ -424,6 +659,310 @@ describe('blockReadsOutsideWorkingDirectories', () => {
   );
 
   it.skipIf(skipOnWindows)(
+    'allows reads and searches inside a /net automount workspace while still refusing other /net paths',
+    async () => {
+      const netWorkspace = '/net/fileserver/share/repo';
+      const insideFile = path.join(netWorkspace, 'src', 'index.ts');
+      const otherNetFile = '/net/other-server/share/secret.txt';
+      const realLstatSync = fs.lstatSync;
+      vi.spyOn(fs, 'lstatSync').mockImplementation(((p: fs.PathLike) => {
+        const s = String(p);
+        if (s.startsWith('/net/')) {
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        }
+        return realLstatSync(p);
+      }) as typeof fs.lstatSync);
+      const isPathWithinWorkspace = vi.fn(
+        (p: string) => p === netWorkspace || p.startsWith(`${netWorkspace}/`),
+      );
+      const netConfig = Object.assign(makeConfig(), {
+        getWorkspaceContext: () => ({
+          getDirectories: () => [netWorkspace],
+          isPathWithinWorkspace,
+        }),
+        getTargetDir: () => netWorkspace,
+        getProjectRoot: () => netWorkspace,
+        blockReadsOutsideWorkingDirectories: true,
+        getApprovalMode: () => ApprovalMode.AUTO,
+      }) as unknown as Config;
+
+      expect(getFileReadDefaultPermission(netConfig, insideFile)).toBe('allow');
+      expect(getSearchDefaultPermission(netConfig, netWorkspace)).toBe('allow');
+      isPathWithinWorkspace.mockClear();
+      expect(getFileReadDefaultPermission(netConfig, otherNetFile)).toBe('ask');
+      expect(getSearchDefaultPermission(netConfig, otherNetFile)).toBe('ask');
+      // Untrusted remote targets must reject without consulting WorkspaceContext.realpath.
+      expect(isPathWithinWorkspace).not.toHaveBeenCalled();
+
+      const insideFlow = await evaluatePermissionFlow(
+        netConfig,
+        {
+          getDefaultPermission: async () =>
+            getFileReadDefaultPermission(netConfig, insideFile),
+        } as AnyToolInvocation,
+        ToolNames.READ_FILE,
+        { file_path: insideFile },
+      );
+      expect(insideFlow.finalPermission).toBe('allow');
+      expect(insideFlow.requiresUserInteraction).toBe(false);
+
+      isPathWithinWorkspace.mockClear();
+      const outsideFlow = await evaluatePermissionFlow(
+        netConfig,
+        {
+          getDefaultPermission: async () =>
+            getFileReadDefaultPermission(netConfig, otherNetFile),
+        } as AnyToolInvocation,
+        ToolNames.READ_FILE,
+        { file_path: otherNetFile },
+      );
+      expect(outsideFlow.finalPermission).toBe('deny');
+      expect(isPathWithinWorkspace).not.toHaveBeenCalled();
+
+      isPathWithinWorkspace.mockClear();
+      const unblockedNetConfig = Object.assign(Object.create(netConfig), {
+        blockReadsOutsideWorkingDirectories: false,
+      }) as Config;
+      const outsideAskFlow = await evaluatePermissionFlow(
+        unblockedNetConfig,
+        {
+          getDefaultPermission: async () =>
+            getFileReadDefaultPermission(unblockedNetConfig, otherNetFile),
+        } as AnyToolInvocation,
+        ToolNames.READ_FILE,
+        { file_path: otherNetFile },
+      );
+      expect(outsideAskFlow.finalPermission).toBe('ask');
+      expect(outsideAskFlow.requiresUserInteraction).toBe(true);
+      expect(isPathWithinWorkspace).not.toHaveBeenCalled();
+    },
+  );
+
+  it('distinguishes UNC and Win32 device namespaces from local drive-letter extended paths', () => {
+    for (const networkPath of [
+      String.raw`\\fileserver\share\report.txt`,
+      String.raw`\\?\UNC\fileserver\share\report.txt`,
+      String.raw`\\.\UNC\fileserver\share\report.txt`,
+      String.raw`\??\UNC\fileserver\share\report.txt`,
+      String.raw`\\?\Global\UNC\evil\share\report.txt`,
+      String.raw`\\.\Global\UNC\evil\share\report.txt`,
+      String.raw`\\?\GLOBALROOT\Device\Mup\evil\share\report.txt`,
+      String.raw`\\?\GLOBALROOT\Device\LanmanRedirector\evil\share\report.txt`,
+      String.raw`\\?\GLOBALROOT\Device\WebDavRedirector\evil\share\report.txt`,
+      String.raw`\??\Global\UNC\evil\share\report.txt`,
+    ]) {
+      expect(isNetworkReadPath(networkPath)).toBe(true);
+    }
+    expect(isNetworkReadPath(String.raw`\\?\C:\Users\alice\repo\a.ts`)).toBe(
+      false,
+    );
+    expect(isNetworkReadPath(String.raw`\\.\C:\Users\alice\repo\a.ts`)).toBe(
+      false,
+    );
+    if (process.platform === 'darwin') {
+      expect(isNetworkReadPath('/NET/fileserver/share/report.txt')).toBe(true);
+    }
+  });
+
+  it.skipIf(skipOnWindows)(
+    'preserves trailing segments through network-workspace symlinks and stops escapes to local files or other shares',
+    () => {
+      const netWorkspace = '/net/fileserver/share/repo';
+      const subLink = `${netWorkspace}/sub-link`;
+      const evilLocalLink = `${netWorkspace}/sub/evil-local`;
+      const evilRemoteLink = `${netWorkspace}/sub/evil-remote`;
+      const dotDotAnchor = `${netWorkspace}/a`;
+      const dotDotEscape = `${netWorkspace}/sub-to-secrets`;
+      const relativeHostProbe = `${netWorkspace}/probe-evil-host`;
+      const symlinkTargets = new Map<string, string>([
+        [subLink, `${netWorkspace}/sub`],
+        [evilLocalLink, layout.secretFile],
+        [evilRemoteLink, '/net/evil-host/share/secret.txt'],
+        [dotDotEscape, path.join(layout.secretsDir, 'nested')],
+        [dotDotAnchor, 'sub-to-secrets/..'],
+        [
+          relativeHostProbe,
+          '../../../evil-host/share/../../fileserver/share/repo/README.md',
+        ],
+      ]);
+
+      const realLstatSync = fs.lstatSync;
+      const realReadlinkSync = fs.readlinkSync;
+      const realExistsSync = fs.existsSync;
+      const probedEvilHost: string[] = [];
+      vi.spyOn(fs, 'lstatSync').mockImplementation(((p: fs.PathLike) => {
+        const s = String(p);
+        if (s.startsWith('/net/evil-host')) {
+          probedEvilHost.push(s);
+        }
+        if (symlinkTargets.has(s)) {
+          return { isSymbolicLink: () => true } as fs.Stats;
+        }
+        if (s === '/net' || s.startsWith('/net/fileserver')) {
+          return { isSymbolicLink: () => false } as fs.Stats;
+        }
+        return realLstatSync(p);
+      }) as typeof fs.lstatSync);
+      vi.spyOn(fs, 'readlinkSync').mockImplementation(((p: fs.PathLike) => {
+        const target = symlinkTargets.get(String(p));
+        if (target !== undefined) return target;
+        return realReadlinkSync(p);
+      }) as typeof fs.readlinkSync);
+      vi.spyOn(fs, 'existsSync').mockImplementation(((p: fs.PathLike) => {
+        const s = String(p);
+        if (s.startsWith('/net/evil-host')) {
+          probedEvilHost.push(s);
+          return false;
+        }
+        if (s.startsWith('/net/fileserver')) {
+          return true;
+        }
+        return realExistsSync(p);
+      }) as typeof fs.existsSync);
+
+      const isPathWithinWorkspace = vi.fn(
+        (p: string) => p === netWorkspace || p.startsWith(`${netWorkspace}/`),
+      );
+      const netConfig = Object.assign(makeConfig(), {
+        getWorkspaceContext: () => ({
+          getDirectories: () => [netWorkspace],
+          isPathWithinWorkspace,
+        }),
+        getTargetDir: () => netWorkspace,
+        getProjectRoot: () => netWorkspace,
+      }) as unknown as Config;
+
+      // Chained symlink sub-link -> repo/sub followed by sub/evil-local -> secretFile
+      // must NOT drop the trailing segment and grant allow.
+      expect(
+        getFileReadDefaultPermission(netConfig, `${subLink}/evil-local`),
+      ).toBe('ask');
+      expect(
+        isNetworkReadOutsideWorkspace(netConfig, `${subLink}/evil-local`),
+      ).toBe(true);
+
+      // Symlink `a -> sub-to-secrets/..` where `sub-to-secrets -> secretsDir/nested`
+      // must expand `sub-to-secrets` BEFORE applying `..` (kernel namei order).
+      expect(
+        getFileReadDefaultPermission(netConfig, `${dotDotAnchor}/credentials`),
+      ).toBe('ask');
+      expect(
+        isNetworkReadOutsideWorkspace(netConfig, `${dotDotAnchor}/credentials`),
+      ).toBe(true);
+
+      // Relative symlink traversing out to `/net/evil-host/share` and back must
+      // abort before probing `/net/evil-host`.
+      isPathWithinWorkspace.mockClear();
+      expect(getFileReadDefaultPermission(netConfig, relativeHostProbe)).toBe(
+        'ask',
+      );
+      expect(isNetworkReadOutsideWorkspace(netConfig, relativeHostProbe)).toBe(
+        true,
+      );
+      expect(probedEvilHost).toEqual([]);
+      expect(isPathWithinWorkspace).not.toHaveBeenCalled();
+
+      // Chained symlink sub-link -> repo/sub followed by sub/evil-remote -> /net/evil-host/...
+      // must reject before probing /net/evil-host.
+      isPathWithinWorkspace.mockClear();
+      expect(
+        getFileReadDefaultPermission(netConfig, `${subLink}/evil-remote`),
+      ).toBe('ask');
+      expect(
+        isNetworkReadOutsideWorkspace(netConfig, `${subLink}/evil-remote`),
+      ).toBe(true);
+      expect(probedEvilHost).toEqual([]);
+      expect(isPathWithinWorkspace).not.toHaveBeenCalled();
+
+      // Legitimate file reached through sub-link inside the same network workspace stays allowed.
+      expect(
+        getFileReadDefaultPermission(netConfig, `${subLink}/legit.ts`),
+      ).toBe('allow');
+      expect(
+        isNetworkReadOutsideWorkspace(netConfig, `${subLink}/legit.ts`),
+      ).toBe(false);
+
+      // In a local workspace, `probe -> remote/..` where `remote -> /net/evil-host/share/sub`
+      // must catch `/net/evil-host` before collapsing `..` or probing it.
+      const localRemote = path.join(layout.workspace, 'remote-link');
+      const localProbe = path.join(layout.workspace, 'probe-link');
+      fs.symlinkSync('/net/evil-host/share/sub', localRemote);
+      fs.symlinkSync('remote-link/..', localProbe);
+      try {
+        expect(isNetworkReadPath(path.join(localProbe, 'secret.txt'))).toBe(
+          true,
+        );
+        expect(probedEvilHost).toEqual([]);
+      } finally {
+        fs.rmSync(localProbe, { force: true });
+        fs.rmSync(localRemote, { force: true });
+      }
+    },
+  );
+
+  it('canonicalizes extended UNC prefixes when matching a UNC workspace and rejects raw-prefix traversal', () => {
+    const uncWorkspace = String.raw`\\fileserver\share\repo`;
+    const realLstatSync = fs.lstatSync;
+    const realExistsSync = fs.existsSync;
+    vi.spyOn(fs, 'lstatSync').mockImplementation(((p: fs.PathLike) => {
+      if (String(p).startsWith(String.raw`\\fileserver`)) {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      }
+      return realLstatSync(p);
+    }) as typeof fs.lstatSync);
+    vi.spyOn(fs, 'existsSync').mockImplementation(((p: fs.PathLike) => {
+      if (String(p).startsWith(String.raw`\\fileserver`)) {
+        return false;
+      }
+      return realExistsSync(p);
+    }) as typeof fs.existsSync);
+    const isPathWithinWorkspace = vi.fn((p: string) =>
+      p.toLowerCase().startsWith(`${uncWorkspace.toLowerCase()}\\`),
+    );
+    const uncConfig = Object.assign(makeConfig(), {
+      getWorkspaceContext: () => ({
+        getDirectories: () => [uncWorkspace],
+        isPathWithinWorkspace,
+      }),
+      getTargetDir: () => uncWorkspace,
+      getProjectRoot: () => uncWorkspace,
+    }) as unknown as Config;
+
+    // Extended UNC prefix and `..`-prefixed filenames inside the workspace canonicalize cleanly.
+    expect(
+      getFileReadDefaultPermission(
+        uncConfig,
+        String.raw`\\?\UNC\fileserver\share\repo\src\a.ts`,
+      ),
+    ).toBe('allow');
+    expect(isPathWithinWorkspace).toHaveBeenCalledWith(
+      String.raw`\\fileserver\share\repo\src\a.ts`,
+    );
+    expect(
+      getFileReadDefaultPermission(
+        uncConfig,
+        String.raw`\\fileserver\share\repo\..plans`,
+      ),
+    ).toBe('allow');
+
+    // Raw device prefixes containing `..` fail closed without touching WorkspaceContext.
+    isPathWithinWorkspace.mockClear();
+    expect(
+      getFileReadDefaultPermission(
+        uncConfig,
+        String.raw`\\?\UNC\fileserver\share\repo\..\other\secret.txt`,
+      ),
+    ).toBe('ask');
+    expect(
+      isNetworkReadOutsideWorkspace(
+        uncConfig,
+        String.raw`\\?\UNC\fileserver\share\repo\..\other\secret.txt`,
+      ),
+    ).toBe(true);
+    expect(isPathWithinWorkspace).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(skipOnWindows)(
     'detects resolved POSIX /net spellings as network paths',
     () => {
       expect(isNetworkReadPath('//net/fileserver/share/report.txt')).toBe(true);
@@ -467,6 +1006,8 @@ describe('getFileReadDefaultPermission', () => {
 
       expect(getFileReadDefaultPermission(config, owned)).toBe('allow');
       expect(getFileReadDefaultPermission(config, unrelated)).toBe('ask');
+      expect(getSearchDefaultPermission(config, owned)).toBe('allow');
+      expect(getSearchDefaultPermission(config, unrelated)).toBe('ask');
     });
 
     it('allows a not-yet-created file under a real allow-listed root', () => {
