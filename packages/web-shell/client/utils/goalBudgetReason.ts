@@ -35,6 +35,7 @@ const LOCALE_BY_LANGUAGE: Record<WebShellLanguage, string> = {
   'zh-TW': 'zh-TW',
   ru: 'ru-RU',
   ar: 'ar-SA',
+  ja: 'ja-JP',
 };
 
 function ruForm(n: number): 'one' | 'few' | 'many' {

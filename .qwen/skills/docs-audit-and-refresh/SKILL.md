@@ -1,10 +1,6 @@
 ---
 name: docs-audit-and-refresh
-description: Audit the repository's docs/ content against the current codebase,
-  find missing, incorrect, or stale documentation, and refresh the affected
-  pages. Use when the user asks to review docs coverage, find outdated docs,
-  compare docs with the current repo, or fix documentation drift across
-  features, settings, tools, or integrations.
+description: Audit docs against the codebase and fix missing, stale or inaccurate documentation.
 ---
 
 # Docs Audit And Refresh

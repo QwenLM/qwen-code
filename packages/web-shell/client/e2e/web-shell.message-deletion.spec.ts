@@ -34,7 +34,7 @@ for (const code of [
   'unsupported_operation',
   'session_message_deletion_unsupported',
 ]) {
-  test(`listing failure explains ${code} accurately @smoke`, async ({
+  test(`listing failure explains ${code} accurately`, async ({
     page,
   }, info) => {
     await setup(page, String(info.project.use.baseURL));
@@ -69,7 +69,7 @@ for (const code of [
   'unsupported_operation',
   'session_message_deletion_unsupported',
 ]) {
-  test(`unsupported deletion explains ${code} without a reload loop @smoke`, async ({
+  test(`unsupported deletion explains ${code} without a reload loop`, async ({
     page,
   }, info) => {
     await setup(page, String(info.project.use.baseURL));
@@ -98,7 +98,7 @@ for (const code of [
   });
 }
 
-test('unmatched saved history keeps its specific listing explanation @smoke', async ({
+test('unmatched saved history keeps its specific listing explanation', async ({
   page,
 }, info) => {
   await setup(page, String(info.project.use.baseURL));
@@ -148,7 +148,7 @@ test('deletion toolbar follows the responsive transcript width @smoke', async ({
   await expectSelectionLayout(page);
 });
 
-test('confirmation disables if a peer starts streaming after it opens @smoke', async ({
+test('confirmation disables if a peer starts streaming after it opens', async ({
   page,
 }, info) => {
   const { daemon, deletions } = await setup(
@@ -180,7 +180,7 @@ test('confirmation disables if a peer starts streaming after it opens @smoke', a
   expect(deletions).toEqual([]);
 });
 
-test('peer deletion clears an active selection and its confirmation @smoke', async ({
+test('peer deletion clears an active selection and its confirmation', async ({
   page,
 }, info) => {
   const { daemon, scenario, groups } = await setup(
@@ -469,7 +469,7 @@ test('linked group selection, earlier non-contiguous deletion and reload @smoke'
   });
 });
 
-test('only group can be deleted at mobile width, leaving the session open @smoke', async ({
+test('only group can be deleted at mobile width, leaving the session open', async ({
   page,
 }, info) => {
   await page.setViewportSize({ width: 390, height: 850 });
@@ -504,7 +504,7 @@ test('only group can be deleted at mobile width, leaving the session open @smoke
   await expect(page.locator('[data-web-shell-composer-editor]')).toBeVisible();
 });
 
-test('all groups remain selectable, cancel preserves history, conflict allows fresh selection @smoke', async ({
+test('all groups remain selectable, cancel preserves history, conflict allows fresh selection', async ({
   page,
 }, info) => {
   const { deletions, setFail, setSnapshot } = await setup(
@@ -568,7 +568,7 @@ test('all groups remain selectable, cancel preserves history, conflict allows fr
   ]);
 });
 
-test('middle entry allows both directions and keeps the deletion menu visible but disabled @smoke', async ({
+test('middle entry allows both directions and keeps the deletion menu visible but disabled', async ({
   page,
 }, info) => {
   const { deletions } = await setup(page, String(info.project.use.baseURL));
@@ -626,7 +626,7 @@ test('middle entry allows both directions and keeps the deletion menu visible bu
   ]);
 });
 
-test('committed 503 reconciles the originator and explains reopening @smoke', async ({
+test('committed 503 reconciles the originator and explains reopening', async ({
   page,
 }, info) => {
   const { setCommittedFailure } = await setup(
@@ -653,7 +653,7 @@ test('committed 503 reconciles the originator and explains reopening @smoke', as
   ).toContainText('Reopen this session');
 });
 
-test('server busy preserves selection for an explicit retry @smoke', async ({
+test('server busy preserves selection for an explicit retry', async ({
   page,
 }, info) => {
   const { setBusy, deletions } = await setup(
@@ -690,7 +690,7 @@ test('server busy preserves selection for an explicit retry @smoke', async ({
   await expect(page.getByText('Question 3', { exact: true })).toHaveCount(0);
 });
 
-test('frontend command echo and result delete together without a history mutation @smoke', async ({
+test('frontend command echo and result delete together without a history mutation', async ({
   page,
 }, info) => {
   const { deletions } = await setup(page, String(info.project.use.baseURL));
@@ -723,7 +723,7 @@ test('frontend command echo and result delete together without a history mutatio
   expect(deletions).toEqual([]);
 });
 
-test('peer invalidation clears an empty transcript and preserves local command records @smoke', async ({
+test('peer invalidation clears an empty transcript and preserves local command records', async ({
   page,
 }, info) => {
   const { daemon, scenario } = await setup(
@@ -752,7 +752,7 @@ test('peer invalidation clears an empty transcript and preserves local command r
   await expect(page.getByText('/tools', { exact: true })).toBeVisible();
 });
 
-test('an executing frontend command disables deletion until its result arrives @smoke', async ({
+test('an executing frontend command disables deletion until its result arrives', async ({
   page,
 }, info) => {
   await setup(page, String(info.project.use.baseURL));
@@ -787,7 +787,7 @@ test('an executing frontend command disables deletion until its result arrives @
   ).toHaveCount(5);
 });
 
-test('newly admitted optimistic user prompt can be deleted without refreshing @smoke', async ({
+test('newly admitted optimistic user prompt can be deleted without refreshing', async ({
   page,
 }, info) => {
   const { daemon, scenario } = await setup(
@@ -837,7 +837,7 @@ test('newly admitted optimistic user prompt can be deleted without refreshing @s
 });
 
 for (const count of [1, 105]) {
-  test(`reply checkbox stays on Processed through expansion (${count === 1 ? 'ordinary' : 'virtual'} list) @smoke`, async ({
+  test(`reply checkbox stays on Processed through expansion (${count === 1 ? 'ordinary' : 'virtual'} list)`, async ({
     page,
   }, info) => {
     await page.setViewportSize({ width: 1200, height: 900 });
@@ -902,7 +902,7 @@ for (const count of [1, 105]) {
   });
 }
 
-test('message actions use a hoverable menu that also supports click and keyboard @smoke', async ({
+test('message actions use a hoverable menu that also supports click and keyboard', async ({
   page,
 }, info) => {
   await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
@@ -1019,7 +1019,7 @@ test('message actions use a hoverable menu that also supports click and keyboard
   ).toBeFocused();
 });
 
-test('touch users can tap the message action menu and delete entry @smoke', async ({
+test('touch users can tap the message action menu and delete entry', async ({
   browser,
 }, info) => {
   const context = await browser.newContext({
@@ -1050,7 +1050,7 @@ test('touch users can tap the message action menu and delete entry @smoke', asyn
   }
 });
 
-test('a Chinese snapshot conflict clears selection with a localized explanation @smoke', async ({
+test('a Chinese snapshot conflict clears selection with a localized explanation', async ({
   page,
 }, info) => {
   const { setFail, deletions } = await setup(
@@ -1075,7 +1075,7 @@ test('a Chinese snapshot conflict clears selection with a localized explanation 
   expect(deletions).toHaveLength(1);
 });
 
-test('unselected local commands retain position and identity across deletion reload @smoke', async ({
+test('unselected local commands retain position and identity across deletion reload', async ({
   page,
 }, info) => {
   const { daemon, scenario, groups } = await setup(
@@ -1145,7 +1145,7 @@ test('unselected local commands retain position and identity across deletion rel
   ).toBe(key);
 });
 
-test('unselected local echo and result survive failed reload and later peer recovery @smoke', async ({
+test('unselected local echo and result survive failed reload and later peer recovery', async ({
   page,
 }, info) => {
   const { daemon, scenario } = await setup(
@@ -1225,7 +1225,7 @@ test('unselected local echo and result survive failed reload and later peer reco
   ).toContain(result);
 });
 
-test('peer deletion preserves surviving rows if history reload is unavailable @smoke', async ({
+test('peer deletion preserves surviving rows if history reload is unavailable', async ({
   page,
 }, info) => {
   const { daemon, scenario } = await setup(

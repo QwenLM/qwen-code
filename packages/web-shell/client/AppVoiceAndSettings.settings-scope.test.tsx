@@ -11,6 +11,7 @@ import {
   rootWorkspaceVoice,
   qualifiedWorkspaceVoice,
   settingsSetValue,
+  settingsReload,
   qualifiedSetWorkspaceSetting,
   renderApp,
   flush,
@@ -219,6 +220,31 @@ describe('Settings model pickers honour the persist scope', () => {
     expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
   });
 
+  it('preserves the voice model channelKey in the picker catalog', async () => {
+    twoWorkspaces();
+    const channelKey = 'a'.repeat(64);
+    rootWorkspaceVoice.mockResolvedValue({
+      ...voiceWorkspaceStatus('/work/primary'),
+      availableVoiceModels: [
+        { id: 'voice-channel', name: 'Voice Channel', channelKey },
+      ],
+    });
+    qualifiedWorkspaceVoice.mockResolvedValue(
+      voiceWorkspaceStatus('/work/secondary'),
+    );
+    const { container } = renderApp();
+    await openSettingsOnSecondary(container);
+    await click(container, 'open-voice-model-user');
+    const el = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    const models = JSON.parse(
+      el?.getAttribute('data-models') ?? '[]',
+    ) as Array<{ id: string; channelKey?: string }>;
+    expect(models).toEqual([
+      expect.objectContaining({ id: 'voice-channel', channelKey }),
+    ]);
+  });
   it('pins a stored vision model the scoped catalog no longer offers instead of highlighting row 0', async () => {
     twoWorkspaces();
     testState.settingsByWorkspace['/work/secondary'] = [
@@ -847,26 +873,27 @@ describe('Settings model pickers honour the persist scope', () => {
     expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
   });
 
-  it('does not reload the unmounted secondary bridge after a User-tab fast pick', async () => {
+  it('saves a User-tab fast pick via REST, keeps Settings mounted, and reloads both scopes', async () => {
     twoWorkspaces();
     const { container } = renderApp();
     await openSettingsOnSecondary(container);
 
     secondarySettingsReload.mockClear();
+    settingsReload.mockClear();
     mockSessionActions.sendPrompt.mockClear();
     await click(container, 'open-fast-model-user');
     await click(container, 'model-select');
 
-    // The global write goes through the live turn and closes the panel, which
-    // unmounts the bridge owning the secondary reload. Calling that captured
-    // reload would only setState on an unmounted resource and spend a GET;
-    // reopening Settings remounts the bridge and refetches.
-    expect(mockSessionActions.sendPrompt.mock.calls[0]?.[0]).toBe(
-      '/model --fast fast-model-x --global',
+    expect(settingsSetValue).toHaveBeenCalledWith(
+      'user',
+      'fastModel',
+      'fast-model-x',
     );
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
     expect(
       container.querySelector('[data-testid="settings-message"]'),
-    ).toBeNull();
-    expect(secondarySettingsReload).not.toHaveBeenCalled();
+    ).not.toBeNull();
+    expect(secondarySettingsReload).toHaveBeenCalledOnce();
+    expect(settingsReload).toHaveBeenCalledOnce();
   });
 });

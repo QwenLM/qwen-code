@@ -323,7 +323,12 @@ describe('managed approval handoff from gate to execution', () => {
       signal: s.signal,
       preExecutionGate: createToolPreExecutionGate(s.options),
       execute: (invocation, signal) =>
-        createToolExecuteCallback(s.options)(invocation, s.request, s.tool, signal),
+        createToolExecuteCallback(s.options)(
+          invocation,
+          s.request,
+          s.tool,
+          signal,
+        ),
     });
     expect(result.stage).toBe('pre-gate');
     expect(result.preExecutionStatus).toBe('denied');
@@ -335,11 +340,9 @@ describe('managed approval handoff from gate to execution', () => {
     const handler = vi.fn<AskHandler<ToolPermissionReason>>(async () => ({
       kind: 'approved',
     }));
-    const s = setup(
-      { deny: [], ask: ['Agent(Explore)'] },
-      handler,
-      () => ({ canPrompt: false }),
-    );
+    const s = setup({ deny: [], ask: ['Agent(Explore)'] }, handler, () => ({
+      canPrompt: false,
+    }));
     const result = await runToolUseLifecycle({
       invocation: s.invocation,
       request: s.request,
@@ -347,7 +350,12 @@ describe('managed approval handoff from gate to execution', () => {
       signal: s.signal,
       preExecutionGate: createToolPreExecutionGate(s.options),
       execute: (invocation, signal) =>
-        createToolExecuteCallback(s.options)(invocation, s.request, s.tool, signal),
+        createToolExecuteCallback(s.options)(
+          invocation,
+          s.request,
+          s.tool,
+          signal,
+        ),
     });
     const completed = convertToolResultToCompletedToolCall(
       {
@@ -383,6 +391,96 @@ describe('managed approval handoff from gate to execution', () => {
     expect((await s.execute()).error).toBeUndefined();
     expect(s.options.toolExecutor.execute).toHaveBeenCalledOnce();
   });
+});
+
+describe('classifier cancellation through gate and lifecycle', () => {
+  it.each(['toolCheck', 'recheck', 'prompt_race'] as const)(
+    'keeps %s classifier abort cancelled without PermissionDenied or user rejection',
+    async (source) => {
+      vi.mocked(evaluatePreToolUseHook).mockResolvedValue({
+        status: 'continue',
+      });
+      const first = {
+        kind: 'deny' as const,
+        extra: {
+          autoClassifier: { outcome: 'aborted' as const },
+          denialReason: {
+            message: 'stale classifier block',
+            denialKind: 'automode-blocked' as const,
+            attribution: {
+              type: 'classifier' as const,
+              classifier: 'auto-mode',
+              reason: 'stale',
+            },
+          },
+        },
+      };
+      const decision = {
+        kind: 'deny' as const,
+        decidedBy:
+          source === 'toolCheck' ? ('toolCheck' as const) : ('ask' as const),
+        toolName: 'Bash',
+        input: { command: 'chmod +x script.sh' },
+        toolCheck:
+          source === 'toolCheck'
+            ? first
+            : { kind: 'ask' as const, reason: first.extra.denialReason },
+        history: source === 'toolCheck' ? [] : [first],
+        stages: [],
+        ...(source === 'recheck' ? { settlement: 'aborted' as const } : {}),
+        ...(source === 'prompt_race'
+          ? {
+              settlement: 'rejected' as const,
+              denialMessage: 'User rejected tool use.',
+            }
+          : {}),
+      };
+      const check = vi.fn().mockResolvedValue(decision);
+      const hook = vi.fn().mockResolvedValue({});
+      const options = makeGateOptions({
+        context: {
+          permission: { check },
+        } as unknown as ToolGateOptions['context'],
+        config: {
+          getPermissionMode: () => 'auto',
+          getSessionId: () => 'session-1',
+          getHookSystem: () => ({ firePermissionDeniedEvent: hook }),
+          permissionTelemetry: new PermissionTelemetry(),
+        } as unknown as ToolGateOptions['config'],
+      });
+      if (source === 'prompt_race')
+        options.config.permissionTelemetry.askMetrics.record('call-1', {
+          winnerParty: 'prompt',
+        });
+      const request = makeRequest({ name: 'Bash', args: decision.input });
+      const execute = vi.fn();
+      const result = await runToolUseLifecycle({
+        invocation: { params: request.args } as AnyToolInvocation,
+        request,
+        tool: makeTool('Bash'),
+        signal: new AbortController().signal,
+        preExecutionGate: createToolPreExecutionGate(options),
+        execute,
+      });
+      expect(result).toMatchObject({
+        cancelled: true,
+        stage: 'pre-gate',
+        preExecutionStatus: 'cancelled',
+        toolDenialKind: 'cancelled',
+      });
+      expect(result.userFeedback).toBeUndefined();
+      expect(result.error?.message).not.toContain('User rejected');
+      expect(hook).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+      expect(decision.settlement).toBe(
+        source === 'recheck'
+          ? 'aborted'
+          : source === 'prompt_race'
+            ? 'rejected'
+            : undefined,
+      );
+    },
+  );
 });
 
 describe('permission-check context 日志', () => {

@@ -68,4 +68,38 @@ describe('terminalUtils', () => {
 
     expect(getColorDepth()).toBe(24);
   });
+
+  it('caps Apple_Terminal at 8-bit color even with TERM=xterm-256color', () => {
+    vi.stubEnv('TERM_PROGRAM', 'Apple_Terminal');
+    vi.stubEnv('TERM', 'xterm-256color');
+    vi.stubEnv('COLORTERM', '');
+    vi.stubEnv('STY', '');
+    vi.stubEnv('TMUX', '');
+    process.stdout.getColorDepth = vi.fn(() => 8);
+
+    expect(getColorDepth()).toBe(8);
+    expect(isLowColorDepth()).toBe(true);
+  });
+
+  it('caps Apple_Terminal at 8-bit color even when COLORTERM=truecolor leaks in', () => {
+    vi.stubEnv('TERM_PROGRAM', 'Apple_Terminal');
+    vi.stubEnv('TERM', 'xterm-256color');
+    vi.stubEnv('COLORTERM', 'truecolor');
+    vi.stubEnv('STY', '');
+    vi.stubEnv('TMUX', '');
+    process.stdout.getColorDepth = vi.fn(() => 24);
+
+    expect(getColorDepth()).toBe(8);
+    expect(isLowColorDepth()).toBe(true);
+  });
+
+  it('preserves lower stdout color depths on Apple_Terminal', () => {
+    vi.stubEnv('TERM_PROGRAM', 'Apple_Terminal');
+    vi.stubEnv('TERM', 'xterm');
+    vi.stubEnv('COLORTERM', '');
+    process.stdout.getColorDepth = vi.fn(() => 4);
+
+    expect(getColorDepth()).toBe(4);
+    expect(isLowColorDepth()).toBe(true);
+  });
 });

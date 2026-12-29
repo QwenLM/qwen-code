@@ -236,6 +236,47 @@ export function validateFlags(
 // Internal: Flag-parsing-based validation
 // ============================================================================
 
+/** Recognize a standalone sed script word with a literal $ or ANSI-C newlines. */
+function readSedLiteralScript(command: string, tokens: string[]) {
+  const match =
+    /^(sed(?:[ \t]+--?[a-zA-Z][a-zA-Z-]*)*[ \t]+)(\$)?'([^']+)'(?=[ \t]|$)/.exec(
+      command,
+    );
+  if (!match) return undefined;
+  const [matchedText, prefix, ansiC, script] = match;
+  const index = prefix.trimEnd().split(/[ \t]+/).length;
+
+  if (!ansiC) {
+    // The dollar in a single-quoted range is sed's last-line address.
+    if (tokens[index] === script && /^\d+[ \t]*,[ \t]*\$[ \t]*[pd][ \t]*$/.test(script)) {
+      return { index, command };
+    }
+    return undefined;
+  }
+
+  // Check that shell-quote decoded only newline escapes in this script word.
+  // Preserve the original text of every other word for permission checks.
+  if (
+    script.startsWith('-') ||
+    !script.includes('\\n') ||
+    /\$|\\(?!n)/.test(script)
+  ) {
+    return undefined;
+  }
+  const decoded = script.replaceAll('\\n', '\n');
+  if (
+    tokens[index] !== decoded ||
+    !decoded.includes('{') ||
+    !decoded.trimEnd().endsWith('}')
+  ) {
+    return undefined;
+  }
+  return {
+    index,
+    command: `${prefix}'${decoded}'${command.slice(matchedText.length)}`,
+  };
+}
+
 /**
  * Validates a single command using the ALLOWLIST_INDEX (flag-based parsing).
  * `matched: false` delegates only commands outside this validator's domain to
@@ -293,11 +334,16 @@ function validateCommandViaFlagParsing(command: string): {
 
   if (tokens.length === 0) return { matched: true, readOnly: false };
 
+  const sedScript =
+    tokens[0] === 'sed' && command.includes('$')
+      ? readSedLiteralScript(command, tokens)
+      : undefined;
+
   // SECURITY: Reject any argument containing a variable marker. shell-quote's
   // env callback preserves both quoted and unquoted variables as `$NAME`, so
   // this also catches expansions hidden inside quotes before builtin handling.
   for (let k = 1; k < tokens.length; k++) {
-    if (tokens[k]?.includes('$')) {
+    if (k !== sedScript?.index && tokens[k]?.includes('$')) {
       return { matched: true, readOnly: false };
     }
   }
@@ -359,7 +405,7 @@ function validateCommandViaFlagParsing(command: string): {
   if (
     commandConfig.additionalIsDangerousCallback &&
     commandConfig.additionalIsDangerousCallback(
-      command,
+      sedScript?.command ?? command,
       tokens.slice(commandTokens),
     )
   ) {

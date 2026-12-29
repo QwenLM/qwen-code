@@ -13,12 +13,14 @@ import { Badge } from '../../ui/badge';
 import { Button } from '../../ui/button';
 import { Input } from '../../ui/input';
 import { TabsList, TabsTrigger } from '../../ui/tabs';
+import { UnsavedIndicatorDot } from '../ModelPreferencesSection';
 import type { Scope } from './settings-formatting';
 
 export interface SettingsFilterToolbarProps {
   showScopeTabs: boolean;
   scope: Scope;
   workspaceControl?: ReactNode;
+  modelDirtyCounts?: { user: number; workspace: number };
   restartPending: boolean;
   pendingRestartLabels: string[];
   selectedLanguage: string;
@@ -35,6 +37,7 @@ export function SettingsFilterToolbar({
   showScopeTabs,
   scope,
   workspaceControl,
+  modelDirtyCounts,
   restartPending,
   pendingRestartLabels,
   selectedLanguage,
@@ -81,12 +84,18 @@ export function SettingsFilterToolbar({
                   className="max-md:px-2.5 max-md:text-xs"
                 >
                   {t('settings.scope.workspace')}
+                  {(modelDirtyCounts?.workspace ?? 0) > 0 && (
+                    <UnsavedIndicatorDot indicator="scope-workspace" />
+                  )}
                 </TabsTrigger>
                 <TabsTrigger
                   value="user"
                   className="max-md:px-2.5 max-md:text-xs"
                 >
                   {t('settings.scope.user')}
+                  {(modelDirtyCounts?.user ?? 0) > 0 && (
+                    <UnsavedIndicatorDot indicator="scope-user" />
+                  )}
                 </TabsTrigger>
               </TabsList>
               <span className="text-xs text-muted-foreground max-md:order-last max-md:basis-full">

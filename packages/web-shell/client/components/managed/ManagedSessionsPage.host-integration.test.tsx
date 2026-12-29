@@ -449,6 +449,52 @@ describe('ManagedSessionsPage host integration', () => {
     },
   );
 
+  it.each([false, true])(
+    'shows list attention for the last session when navigation becomes inactive (grouped=%s)',
+    async (grouped) => {
+      if (grouped) {
+        provider = {
+          ...provider,
+          workspaceBinding: {
+            agentId: 'agent',
+            list: vi.fn().mockResolvedValue({ supported: true, data: [] }),
+            get: vi.fn(),
+            createEmpty: vi.fn(),
+          },
+        };
+      }
+      const detail = summary('s1', {
+        phase: 'agent_running',
+        workspace: { workspaceId: 'ws-a', cwdRelative: '.' },
+      });
+      const pending = {
+        ...detail,
+        pendingApproval: true,
+        pendingQuestion: true,
+      };
+      mocks.client.listSessions.mockResolvedValue({
+        sessions: [pending, { ...pending, sessionId: 's2', title: 'Task s2' }],
+      });
+      mocks.client.getSession.mockResolvedValue({
+        ...detail,
+        title: 'Updated title',
+      });
+      const nav = document.createElement('aside');
+      const row = (id: string) =>
+        nav.querySelector(`[data-managed-session-id="${id}"]`)!;
+      const reasons = 'Waiting for approval · User input needed';
+      for (const navigationActive of [true, false, true]) {
+        await render('s1', 'en', provider, nav, true, { navigationActive });
+        expect(row('s1').hasAttribute('aria-current')).toBe(navigationActive);
+        expect(row('s1').textContent).toBe(
+          navigationActive ? 'Updated title' : `Updated title${reasons}`,
+        );
+        expect(row('s2').textContent).toContain(reasons);
+      }
+      expect(mocks.client.listSessions).toHaveBeenCalledOnce();
+    },
+  );
+
   it('hides the empty marker while a shell command is busy without messages', async () => {
     let finish!: () => void;
     const runUserShell = vi.fn(
@@ -611,5 +657,56 @@ describe('ManagedSessionsPage host integration', () => {
     expect(
       container.querySelector('textarea')?.getAttribute('aria-label'),
     ).toBe('Message the managed agent');
+  });
+
+  it('keeps Escape from arming cancellation while conversation search is open and mirrors dialogOpen', async () => {
+    mocks.client.getSession.mockImplementation(async () =>
+      summary('s1', {
+        phase: 'agent_running',
+        capabilities: { canSend: false, canCancel: true },
+      }),
+    );
+    await render('s1', 'en', provider, null);
+    expect(mocks.editorProps?.dialogOpen).toBe(false);
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[data-managed-conversation-search-trigger]',
+    );
+    expect(trigger).not.toBeNull();
+    await act(async () => {
+      trigger!.click();
+      await flush();
+    });
+    expect(document.querySelector('[data-conversation-search]')).not.toBeNull();
+    expect(mocks.editorProps?.dialogOpen).toBe(true);
+
+    const searchInput = document.querySelector<HTMLInputElement>(
+      '[data-conversation-search] input[type="search"]',
+    )!;
+    await act(async () => {
+      searchInput.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await flush();
+    });
+    expect(document.querySelector('[data-conversation-search]')).toBeNull();
+    expect(mocks.editorProps?.dialogOpen).toBe(false);
+    expect(mocks.client.cancel).not.toHaveBeenCalled();
+    // A subsequent single Escape only arms the confirmation window; it does
+    // not cancel, proving the search-close Escape did not arm it either.
+    await act(async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await flush();
+    });
+    expect(mocks.client.cancel).not.toHaveBeenCalled();
   });
 });

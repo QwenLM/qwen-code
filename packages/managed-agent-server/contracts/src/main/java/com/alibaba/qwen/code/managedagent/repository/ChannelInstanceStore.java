@@ -83,7 +83,7 @@ public interface ChannelInstanceStore {
 
     public boolean reserveReconciliation(ChannelClaim claim);
 
-    public List<ChannelClaim> findExpiredClaims(long before, int limit);
+    public List<ChannelClaim> findExpiredClaims(long leaseMillis, int limit);
 
     public String sessionStatus(String tenantId, String sessionId);
 

@@ -90,7 +90,7 @@ class ReplayFloorRetractionTest {
                         Long.class,
                         tenant,
                         session);
-        store.retractContinuationOutput(tenant, session, turn.turnId(), owner, "boot", "epoch");
+        store.retractContinuationOutput(tenant, session, turn.turnId(), owner, "boot", "epoch", 0);
         assertThat(store.requireSession(tenant, session).lastSequence()).isEqualTo(covered + 1);
         var rebuilt = store.findReplayWindow(tenant, session);
         assertThat(rebuilt.floorSequence()).isEqualTo(raised.floorSequence());
@@ -202,7 +202,7 @@ class ReplayFloorRetractionTest {
                         .findFirst()
                         .orElseThrow()
                         .firstSequence();
-        store.retractContinuationOutput(tenant, session, turn, "owner", "boot", "old");
+        store.retractContinuationOutput(tenant, session, turn, "owner", "boot", "old", 0);
         store.materializeNextBatch(tenant, session, 100);
         var empty =
                 mvc.perform(

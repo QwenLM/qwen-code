@@ -41,6 +41,7 @@ describe('PR-link card catalog parity', () => {
         'prLinks.state.paused',
         'prLinks.state.closed',
         'prLinks.state.merged',
+        'prLinks.state.disabled',
         'channels.editor.field.github.trustedCiBotLogin',
         'channels.editor.field.github.trustedCiBotLogin.description',
       ] as const;

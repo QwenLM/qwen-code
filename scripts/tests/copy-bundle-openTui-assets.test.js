@@ -8,7 +8,7 @@
  * Verifies copy_bundle_assets.js relocates the OpenTUI renderer runtime
  * assets (parser worker, tree-sitter grammars, web-tree-sitter wasm and the
  * native render library) into dist/opentui-assets under exactly the keys the
- * runtime gate (packages/cli/src/ui/opentui/opentui-assets.ts) checks before
+ * runtime gate (packages/cli/src/utils/opentui-assets.ts) checks before
  * pointing OTUI_ASSET_ROOT at them.
  */
 

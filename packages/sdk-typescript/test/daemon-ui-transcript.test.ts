@@ -13,6 +13,54 @@ import type { DaemonUiEvent } from '../src/daemon/ui/types.js';
 import { matchTurnEvent } from '../src/daemon/DaemonClient.js';
 import { normalizeDaemonEvent } from '../src/daemon/ui/normalizer.js';
 
+describe('MCP cancellation', () => {
+  it.each([
+    [true, true, 'cancelled'],
+    [true, false, 'failed'],
+    [false, true, 'cancelled'],
+    [false, false, 'failed'],
+  ] as const)(
+    'prompt first %s, cancelled result %s yields %s',
+    (promptFirst, wasCancelled, expected) => {
+      const frame = (status: string) =>
+        normalizeDaemonEvent({
+          v: 1,
+          type: 'session_update',
+          data: {
+            update: {
+              sessionUpdate:
+                status === 'failed' ? 'tool_call_update' : 'tool_call',
+              toolCallId: 'call',
+              status,
+              _meta: {
+                toolName: 'mcp__browser__click',
+                ...(status === 'failed' && wasCancelled
+                  ? { wasCancelled }
+                  : {}),
+              },
+              rawOutput: { status: 'cancelled' },
+            },
+          },
+        });
+      const stop = normalizeDaemonEvent({
+        v: 1,
+        type: 'prompt_cancelled',
+        data: {},
+      });
+      expect(stop[0]?.type).toBe('prompt.cancelled');
+      const result = frame('failed');
+      const state = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState(),
+        [
+          ...frame('in_progress'),
+          ...(promptFirst ? [...stop, ...result] : [...result, ...stop]),
+        ],
+      );
+      expect(state.blocks[0]).toMatchObject({ kind: 'tool', status: expected });
+    },
+  );
+});
+
 describe('daemon transcript rewind', () => {
   it('projects a Stop hook notice outside the assistant answer and its branch anchor', () => {
     const promptId = 'prompt';
@@ -1445,7 +1493,7 @@ describe('tool name carried only by the lifecycle metadata', () => {
     expect(completed.blocks[0]).toMatchObject({
       kind: 'tool',
       toolName: 'read_file',
-      title: 'read_file',
+      title: 'Tool',
       status: 'completed',
     });
   });
@@ -1485,8 +1533,12 @@ describe('tool name carried only by the lifecycle metadata', () => {
     const parked = Object.keys(state.pendingToolNameByCallId);
     expect(parked).toHaveLength(256);
     // Oldest first: `call-0` is evicted, the newest entry survives.
-    expect(state.pendingToolNameByCallId['call-0']).toBeUndefined();
-    expect(state.pendingToolNameByCallId['call-256']).toBe('read_file');
+    expect(
+      state.pendingToolNameByCallId[JSON.stringify([null, 'call-0'])],
+    ).toBeUndefined();
+    expect(
+      state.pendingToolNameByCallId[JSON.stringify([null, 'call-256'])],
+    ).toBe('read_file');
     // Parking a name must never create a card on its own.
     expect(state.blocks).toHaveLength(0);
   });

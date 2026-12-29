@@ -4,7 +4,8 @@ import java.util.List;
 import java.util.Map;
 
 public record HarnessRuntimeRecovery(String phase, String checkpointId, String activationId,
-        List<Execution> executions, boolean unknownOutcome, boolean continuationReady, boolean cancellationReady) {
+        List<Execution> executions, boolean unknownOutcome, boolean continuationReady, boolean cancellationReady,
+        Long savedReplySequence) {
     public HarnessRuntimeRecovery { executions = List.copyOf(executions); }
     public String getPhase() { return phase; }
     public String getCheckpointId() { return checkpointId; }

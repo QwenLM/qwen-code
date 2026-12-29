@@ -103,8 +103,11 @@ for (const theme of ['light', 'dark']) {
     const add = composer.getByTestId('composer-add-menu-trigger');
     const send = composer.locator('[data-web-shell-composer-submit]');
     await expect(editor).toBeVisible();
+    await expect(send).toBeHidden();
+    await expect(composer.locator('button:visible')).toHaveCount(1);
+    await editor.locator('.cm-content').fill('Ready to send');
     await expect(send).toBeVisible();
-    await expect(send).toBeDisabled();
+    await expect(send).toBeEnabled();
     await expect(composer.locator('button:visible')).toHaveCount(2);
     await expect(page.getByText('Loading...', { exact: true })).toHaveCount(0);
 
@@ -358,7 +361,7 @@ test.describe('simple touch input', () => {
     viewport: { width: 390, height: 844 },
   });
 
-  test('taps to type, cancels a hold and releases to fill a draft @smoke', async ({
+  test('taps to type, cancels a hold and releases to fill a draft', async ({
     page,
     browserName,
   }, testInfo) => {
@@ -462,7 +465,7 @@ test.describe('dictation completion', () => {
         isMobile: touch,
       });
 
-      test('restores the same editor, focus, and multiline transcript height @smoke', async ({
+      test('restores the same editor, focus, and multiline transcript height', async ({
         page,
         browserName,
       }, testInfo) => {

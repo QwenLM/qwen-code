@@ -1,3 +1,4 @@
+import { openPrDetailsByHover } from './utils/prDetailsHover';
 import { expect, test, type Locator } from '@playwright/test';
 import type {
   DaemonSessionPrInfo,
@@ -133,7 +134,7 @@ test('renders a single-row compact PR action button on touch with zero extra hea
   await expect(summary).toHaveAttribute('data-pr-attention-tone', 'danger');
   await expect(summary).toHaveAttribute('aria-label', /#200/);
   await expect(summary).toHaveAttribute('aria-label', /Merge conflict/);
-  await expect(summary).toHaveAttribute('aria-label', /CI failing \(2\)/);
+  await expect(summary).toHaveAttribute('aria-label', /Checks failing \(2\)/);
   await expect(summary).toHaveAttribute(
     'aria-label',
     /3 unresolved review threads/,
@@ -218,7 +219,7 @@ test('renders a single-row compact PR action button on touch with zero extra hea
   await expect(sheet).not.toContainText('#100');
   await terminalToggle.tap();
   await expect(sheet).toContainText('#100');
-  await expect(sheet).toContainText('CI failing (2)');
+  await expect(sheet).toContainText('Checks failing (2)');
   await expect(sheet).toContainText(
     'CI / unit with a long readable check name',
   );
@@ -306,7 +307,7 @@ test('renders a single-row compact PR action button on touch with zero extra hea
   await expect(more).toBeFocused();
 });
 
-test('keeps single-row compact PR action and readable title at 320px and hands off cleanly to desktop sidebar/collapsed rules @smoke', async ({
+test('keeps single-row compact PR action and readable title at 320px and hands off cleanly to desktop sidebar/collapsed rules', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 740 });
@@ -417,8 +418,10 @@ test('keeps single-row compact PR action and readable title at 320px and hands o
   await expect(summary).toBeVisible();
   await expect(summary).toContainText('#201');
   await expect(summary).toContainText('Checks pending');
-  await summary.click();
-  await expect(details).toBeVisible();
+  // Focus the pill first (keyboard user), then hover-open: Escape must leave
+  // focus on the pill rather than stranding it.
+  await summary.focus();
+  await openPrDetailsByHover(page, summary);
   await expect(details).toContainText('Checks pending');
   await expect(sheet).toHaveCount(0);
   await page.keyboard.press('Escape');
@@ -426,7 +429,7 @@ test('keeps single-row compact PR action and readable title at 320px and hands o
   await expect(summary).toBeFocused();
 });
 
-test('keeps the exact same single-row compact header height whether or not a PR is bound @smoke', async ({
+test('keeps the exact same single-row compact header height whether or not a PR is bound', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 740 });

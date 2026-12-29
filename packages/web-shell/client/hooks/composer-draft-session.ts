@@ -1,5 +1,6 @@
 import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import type { WebShellComposerTag } from '../customization';
+import type { ReplyQuote } from '../utils/reply-quote';
 import type {
   InlineTagPlacement,
   PendingComposerDraftReferences,
@@ -12,10 +13,12 @@ import {
 } from './composer-draft-attachments';
 
 export interface ComposerDraftContent {
+  suppressSessionSuggestion?: boolean;
   text: string;
   inlineTags: InlineTagPlacement[];
   tags: WebShellComposerTag[];
   inputAnnotations: DaemonInputAnnotation[];
+  replyQuotes?: ReplyQuote[];
   pendingCustomReferences?: PendingComposerDraftReferences;
 }
 

@@ -5,8 +5,10 @@
  */
 
 import {
+  FolderIcon,
   GaugeIcon,
   LayersIcon,
+  ListIcon,
   PackageIcon,
   TerminalSquareIcon,
 } from 'lucide-react';
@@ -33,16 +35,26 @@ import {
 import shellStyles from '../artifacts/ArtifactPanel.module.css';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
 import { ManagedContextUsagePanel } from './ManagedContextUsagePanel';
+import { ManagedFilesTab } from './ManagedFilesTab';
 import { ManagedTerminalPanel } from './ManagedTerminalPanel';
+import {
+  TableComposerProvider,
+  type TableComposer,
+} from '../table-selection/TableSelectionAction';
+import { ManagedToolResultCatalog } from './ManagedToolResultCatalog';
 import { ManagedToolResultsTab } from './ManagedToolResultsTab';
 import { ManagedUsageTab } from './ManagedUsageTab';
+import { shelfMessages } from '../messages/result-shelf-messages';
+import type { Message } from '../../adapters/types';
 import { useManagedDiagnosticsText } from './managed-diagnostics-messages';
 import {
   readPersistedManagedPanelSession,
   useManagedRightPanelLayout,
   writePersistedManagedPanelSession,
+  type ManagedPanelFiles,
   type ManagedRightPanelLayout,
 } from './use-managed-right-panel-layout';
+import type { TraceUrlBuilder } from '../artifacts/tool-phase-detail';
 import { managedTrajectoryContribution } from '../../trajectory/managed-trajectory-contribution';
 import type { ManagedTrajectoryNavigation } from '../../trajectory/use-managed-trajectory-navigation';
 import type {
@@ -67,9 +79,16 @@ const MAX_OPEN_TABS = 20;
 
 export interface ManagedRightPanelHost {
   reader?: ManagedToolResultReader;
+  tableComposer?: TableComposer;
   provider: ManagedAgentProvider;
   /** Session capability flags for contribution gating; absent while loading. */
   capabilities?: ManagedAgentSessionSummary['capabilities'];
+  /** Loaded session messages for metadata-only projections. */
+  messages?: readonly Message[];
+  /** Opens an item-scoped tool-result viewer for a catalog entry. */
+  openToolResult?: (itemId: string) => void;
+  /** Host transcript readiness so the catalog suppresses premature empty copy. */
+  transcriptState?: 'loading' | 'ready' | 'error';
   /** Whether the session is running, for contribution polling cadence. */
   running: boolean;
   sessionId: string;
@@ -81,6 +100,8 @@ export interface ManagedRightPanelHost {
   trajectoryNavigation?: ManagedTrajectoryNavigation;
   /** True while this keep-alive tab is the visible active tab. */
   active?: boolean;
+  /** Optional host callback mapping a validated W3C traceId to an http(s) URL. */
+  buildTraceUrl?: TraceUrlBuilder;
 }
 
 export interface ManagedRightPanelTab {
@@ -100,8 +121,12 @@ export interface ManagedRightPanelContribution {
 
 export interface ManagedRightPanelProps {
   reader?: ManagedToolResultReader;
+  tableComposer?: TableComposer;
+  files?: ManagedPanelFiles;
   provider: ManagedAgentProvider;
   capabilities?: ManagedAgentSessionSummary['capabilities'];
+  messages?: readonly Message[];
+  transcriptState?: 'loading' | 'ready' | 'error';
   running: boolean;
   sessionId: string;
   clientId: string;
@@ -114,6 +139,8 @@ export interface ManagedRightPanelProps {
   openRequestId?: number;
   /** Contribution kind to open on mount; defaults to tool_results. */
   initialKind?: string;
+  /** Select a result inside the panel without replacing its external focus target. */
+  onOpenResult?: (itemId: string) => void;
   onClose: () => void;
   restoreFocus?: () => void;
   /** Render as a drawer even on large screens (the wide task panel owns the dock). */
@@ -130,6 +157,8 @@ export interface ManagedRightPanelProps {
   ensureTerminalId?: () => string;
   /** Invoked when the user explicitly closes the Terminal tab and releases the PTY. */
   onTerminalReleased?: () => void;
+  /** Optional host callback mapping a validated W3C traceId to an http(s) URL. */
+  buildTraceUrl?: TraceUrlBuilder;
 }
 
 function fallbackTerminalId(): string {
@@ -144,8 +173,12 @@ function fallbackTerminalId(): string {
 
 export function ManagedRightPanel({
   reader,
+  tableComposer,
+  files,
   provider,
   capabilities,
+  messages,
+  transcriptState,
   running,
   sessionId,
   clientId,
@@ -156,6 +189,7 @@ export function ManagedRightPanel({
   initialItemId,
   openRequestId,
   initialKind,
+  onOpenResult,
   onClose,
   restoreFocus,
   floating = false,
@@ -165,6 +199,7 @@ export function ManagedRightPanel({
   terminalId,
   ensureTerminalId,
   onTerminalReleased,
+  buildTraceUrl,
 }: ManagedRightPanelProps) {
   const { t, language } = useI18n();
   const isRtl = languageDirection(language) === 'rtl';
@@ -192,7 +227,14 @@ export function ManagedRightPanel({
   const [activeTabId, setActiveTabId] = useState<string | null>(
     () => persistedInitial?.activeTabId ?? null,
   );
-  // Every open tab body stays mounted (keep-alive), so bound how many a single
+  // An explicit open supersedes the restored selection. Do not activate the
+  // old viewer for one render while the open effect selects the requested tab.
+  const hasExplicitTarget = Boolean(initialKind || initialItemId);
+  const [initialTargetPending, setInitialTargetPending] = useState(
+    hasExplicitTarget && Boolean(persistedInitial?.tabs.length),
+  );
+  const [activeTabFocusRequest, setActiveTabFocusRequest] = useState(0);
+  // Opened tab bodies stay mounted (keep-alive), so bound how many a single
   // session can accumulate: past the cap, evict the least-recently-used
   // inactive tab. Daemon bounds cross-session tab state at LRU 20; this is the
   // in-session analogue for mounted artifact lists and paged bytes. The map's
@@ -268,8 +310,11 @@ export function ManagedRightPanel({
   ]);
   const host: ManagedRightPanelHost = {
     reader,
+    tableComposer,
     provider,
     capabilities,
+    messages,
+    transcriptState,
     running,
     sessionId,
     clientId,
@@ -277,6 +322,7 @@ export function ManagedRightPanel({
     compression,
     contextRevision,
     trajectoryNavigation,
+    buildTraceUrl,
   };
   const hasOpenTerminalTab = tabs.some((tab) => tab.kind === 'terminal');
 
@@ -300,13 +346,47 @@ export function ManagedRightPanel({
                 panelHost: ManagedRightPanelHost,
               ) =>
                 panelHost.reader ? (
-                  <ManagedToolResultsTab
-                    reader={panelHost.reader}
-                    sessionId={panelHost.sessionId}
-                    clientId={panelHost.clientId}
-                    itemId={tab.itemId}
-                  />
+                  <TableComposerProvider
+                    value={panelHost.tableComposer}
+                    blocked={!panelHost.active}
+                  >
+                    <ManagedToolResultsTab
+                      active={panelHost.active}
+                      reader={panelHost.reader}
+                      sessionId={panelHost.sessionId}
+                      clientId={panelHost.clientId}
+                      itemId={tab.itemId}
+                    />
+                  </TableComposerProvider>
                 ) : null,
+            },
+          ]
+        : []),
+      ...(reader !== undefined && messages !== undefined
+        ? [
+            {
+              kind: 'tool_result_catalog',
+              title: shelfMessages[language].title,
+              hint: t('managed.result.description'),
+              icon: (
+                <ListIcon
+                  className={shellStyles.tabIconSvg}
+                  strokeWidth={1.6}
+                />
+              ),
+              tabId: () => 'tool_result_catalog',
+              render: (
+                _tab: ManagedRightPanelTab,
+                panelHost: ManagedRightPanelHost,
+              ) => (
+                <ManagedToolResultCatalog
+                  active={panelHost.active ?? true}
+                  transcriptState={panelHost.transcriptState}
+                  messages={panelHost.messages ?? []}
+                  sessionId={panelHost.sessionId}
+                  onOpenResult={(itemId) => panelHost.openToolResult?.(itemId)}
+                />
+              ),
             },
           ]
         : []),
@@ -335,6 +415,11 @@ export function ManagedRightPanel({
                     clientId={panelHost.clientId}
                     currentModel={panelHost.currentModel}
                     active={panelHost.active}
+                    running={panelHost.running}
+                    revision={panelHost.contextRevision}
+                    componentTimingsEnabled={
+                      panelHost.capabilities?.componentTimings === true
+                    }
                   />
                 ) : null,
             },
@@ -368,6 +453,37 @@ export function ManagedRightPanel({
                     active={panelHost.active}
                   />
                 ) : null,
+            },
+          ]
+        : []),
+      ...(files &&
+      files.api === provider.workspaceFiles &&
+      files.sessionId === sessionId &&
+      capabilities?.workspaceTurns === true
+        ? [
+            {
+              kind: 'files',
+              title: t('files.title'),
+              hint: t('files.description'),
+              icon: (
+                <FolderIcon
+                  className={shellStyles.tabIconSvg}
+                  strokeWidth={1.6}
+                />
+              ),
+              tabId: () => 'files',
+              render: (
+                _tab: ManagedRightPanelTab,
+                panelHost: ManagedRightPanelHost,
+              ) => (
+                <ManagedFilesTab
+                  key={`${files.key}:${panelHost.clientId}`}
+                  api={files.api}
+                  sessionId={panelHost.sessionId}
+                  clientId={panelHost.clientId}
+                  draftKey={`${files.key}:${panelHost.clientId}`}
+                />
+              ),
             },
           ]
         : []),
@@ -417,8 +533,12 @@ export function ManagedRightPanel({
     ],
     [
       t,
+      language,
       diagnosticsText,
       reader,
+      messages,
+      files,
+      sessionId,
       capabilities,
       provider,
       hasOpenTerminalTab,
@@ -428,7 +548,7 @@ export function ManagedRightPanel({
   );
 
   const openTab = useCallback(
-    (kind: string, itemId?: string) => {
+    (kind: string, itemId?: string, focusTab = false) => {
       const contribution = contributions.find((entry) => entry.kind === kind);
       if (!contribution) return;
       if (contribution.kind === 'terminal') {
@@ -453,8 +573,14 @@ export function ManagedRightPanel({
       setTabs(next);
       touchTab(id);
       setActiveTabId(id);
+      if (focusTab) setActiveTabFocusRequest((value) => value + 1);
     },
     [contributions, resolveTerminalId, touchTab],
+  );
+
+  const openToolResult = useCallback(
+    (itemId: string) => openTab('tool_results', itemId, true),
+    [openTab],
   );
 
   const selectTab = useCallback(
@@ -490,11 +616,17 @@ export function ManagedRightPanel({
       kind: initialKind,
       requestId: openRequestId,
     };
-    if (!initialKind && !initialItemId && hasRestoredVisible) {
-      return;
-    }
-    openTab(initialKind ?? 'tool_results', initialItemId);
-  }, [contributions, openTab, initialItemId, initialKind, openRequestId]);
+    if (!hasExplicitTarget && hasRestoredVisible) return;
+    openTab(initialKind ?? 'tool_results', initialItemId, hasExplicitTarget);
+    setInitialTargetPending(false);
+  }, [
+    contributions,
+    hasExplicitTarget,
+    openTab,
+    initialItemId,
+    initialKind,
+    openRequestId,
+  ]);
 
   const closeTab = useCallback(
     (tabId: string) => {
@@ -563,7 +695,7 @@ export function ManagedRightPanel({
       key: contribution.kind,
       icon: contribution.icon,
       label: contribution.title,
-      onSelect: () => openTab(contribution.kind),
+      onSelect: () => openTab(contribution.kind, undefined, true),
     }),
   );
   const emptyActions: RightPanelEmptyAction[] = contributions.map(
@@ -572,7 +704,7 @@ export function ManagedRightPanel({
       icon: contribution.icon,
       title: contribution.title,
       hint: contribution.hint,
-      onSelect: () => openTab(contribution.kind),
+      onSelect: () => openTab(contribution.kind, undefined, true),
     }),
   );
   const activeTab =
@@ -628,6 +760,7 @@ export function ManagedRightPanel({
       onToggleFullscreen={panelLayout.toggleFullscreen}
       tabpanelAccessibility
       onClose={closePanel}
+      focusActiveTabRequest={activeTabFocusRequest}
       resizeHandle={resizeHandle}
     >
       {tabs.map((tab) => {
@@ -640,7 +773,8 @@ export function ManagedRightPanel({
           <div key={tab.id} className="h-full" hidden={!isActive}>
             {contribution.render(tab, {
               ...host,
-              active: interactive && isActive,
+              openToolResult: onOpenResult ?? openToolResult,
+              active: interactive && isActive && !initialTargetPending,
             })}
           </div>
         );

@@ -38,14 +38,16 @@ issue #14447 是 #12380 的 Stage F 轮次 FG12：为 Hosted MCP 的两个域 `m
 
 ## 预算
 
+`hosted-harness-mysql` profile 现在只在 MySQL 上运行。下文中的 MariaDB 10.11 耗时为历史测量结果。
+
 不新增类，因此六处 fork 账目不变：类 `@Timeout` 600 s、共享 healthy 与 CI fork（当前值见 `hosted-process-ci.test.js`）及其字面钉点、本地 `hosted-mcp-gates` profile（`**/HostedMcp*IT.java`）、workflow 注释、artifact 根 `target/fg12-cases/`。
 
-JDK 21 实测（加入应答 hold 之后）：六格整类在 MySQL 8.0.46 上 32–37 s（两次）、在 MariaDB 10.11 上 40.5 s，release 格 6.0–7.0 s。FG12c 的 49 s 余量本就按 2×（约 98 s）预算，整类仍在该余量内；共享 healthy 和 CI fork 均不动。当前 `main`（含 #14618）两种 schema 均可校验。artifact 根已覆盖 `fg12d`，无需改上传路径或元测试。
+JDK 21 实测（加入应答 hold 之后）：六格整类在 MySQL 8.0.46 上 32–37 s（两次）、在 MariaDB 10.11 上 40.5 s，release 格 6.0–7.0 s。FG12c 的 49 s 余量本就按 2×（约 98 s）预算，整类仍在该余量内；共享 healthy 和 CI fork 均不动。#14618 合入后，MySQL 和 MariaDB 均通过了 schema 校验。现在 hosted profile 只校验 MySQL。artifact 根已覆盖 `fg12d`，无需改上传路径或元测试。
 
 ## 验收
 
 - `mvn -q -DskipTests test-compile checkstyle:check` 干净。
-- `HostedMcpRestartFaultGatesIT` 在 JDK 21 + MySQL 8.0.46 与 MariaDB 10.11 上 6/6 绿；新格在杀进程前先自证注入（数据库 `releasing` 与在飞的 `mcp-release`）。
+- `HostedMcpRestartFaultGatesIT` 的六个用例在 JDK 21 和 MySQL 8.0.46 上全部通过。新用例在杀进程前先自证注入（数据库 `releasing` 与在飞的 `mcp-release`）。
 - `fg12d` 证据显示一次 `mcp-release`、至少一次同 id 且 settled 的 `mcp-status`、一次 `mcp.start` 与一次 `mcp.exit`、最终 `released`，且没有第二次 configure/invoke。
 - settled 的 `mcp-status` 应答被扣住期间，记录仍为 `releasing`、`settle_resources` 尚未应答；两者只在应答交付后才推进。
 - 本切片不跑 TS 变异见证（按 FG12d 任务书）。剩余风险：绿依赖 release 在 60×1 s 重试窗口内 settle；更慢的 Runtime 会让门禁变红，而不是带着未结算记录变绿。
@@ -169,3 +171,41 @@ v2 关闭被准入之后，store 会 fence 普通写者续租，而 Harness 要�
 变异见证：在 `drainClaimedBinding` 的 absence 臂跳过 `renewal.persistDrainReceipt(proof, authority)`。recovery 随即在 stop-proof 步骤失败（`Original drain claim expired`），用例在 binding 断言之前报错；还原后的文件逐字节一致（sha256 校验），用例复绿。
 
 预算：用例在 JDK 21、MySQL 8.4.6、Linux x86_64 上单独测得 33.09 s 与 27.16 s（变异还原后的运行 18.21 s）；十二用例整类 152.9 s。按最坏 33.1 s 的 2× 计 67 s 加入共享健康总和（11591 → 11658 s），`hosted-harness-mysql` fork 移至 11658 s，Verify 步骤移至 205 分钟（fork 加 wrap 共 12258 s，余 42 s），job 上限移至 328（295 + 33）。
+
+## 后续格：空闲或 `drained` 前重启 Spring/Broker，以及 `drained` 后击杀 Harness
+
+#15750 的 FG12c 与 FG12c/d 行承接了 #14990 一次播种 `startSpring()` 改动后已解锁的其余重启与击杀组合：在 MCP Session 空闲时重启 Spring 及其内嵌 Broker、在 lifecycle-v2 释放提交 `drained` 之前重启它们，以及在提交 `drained` 之后、owner release 成功之前 SIGKILL Harness。
+
+| 用例                         | 注入                                                                                                                                                                                                                            | 期望                                                                                                                                                                                                                                                                                                                              |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `spring-restart-idle`        | `baseline` 之后，在活跃 MCP Session 空闲时重启 Spring 及其内嵌 Broker；随后执行一次原始 `resource_read`（`ext://proof`）并完成 lifecycle-v2 close                                                                               | 重启 Spring 不改变任何 Runtime 行、storage holder 或 stdio 进程（`mcp.start = 1`、`mcp.exit = 0`）。随后的 `resource_read` 在原 binding 与原 generation 上完成，仅有一次 `mcp-invoke`、零次 `mcp-configure`、不启动第二个 server；close 将原 binding 退休为 `RELEASED` 并清空 storage holder。                                    |
+| `spring-restart-releasing`   | 将 lifecycle-v2 close 驱动到 `prepare_resources`；在转发前拒绝第一次 `mcp-release`，使 `releaseState` 持久化为 `releasing` 且 `mcp.exit = 0`；重启 Spring/Broker；重试 `settle_resources`                                       | 重启后记录仍为 `releasing` 且 holder 仍在位。重试 `settle_resources` 先查 `${configurationId}:release` 的 `mcp-status`，再以同一操作 id 重发 `mcp-release`（先 `503` 后 `200`），stdio server 物理退出一次，storage holder 清空，原 binding/generation 退休为 `RELEASED` 且 `releaseState = released`。                           |
+| `harness-kill-after-drained` | 将 lifecycle-v2 close 驱动到 `prepare_resources`；以 503 拒绝第一次 owner release（`POST …:release`），使 `releaseState` 提交为 `drained` 且 holder 仍在位；SIGKILL Harness；在同一 close claim 下重载；重试 `settle_resources` | 击杀 Harness 后记录保持 `drained`、Runtime Session 保持 `READY`。重载之后代理在击杀后仅看到一条请求——返回 `200` 的 `POST …:release`——没有 acquire、没有 `mcp-configure`、没有 `mcp-invoke`、没有 `mcp-status`，也没有第二次 `mcp-release`。holder 清空，原 binding/generation 转为 `RELEASED`，`releaseState` 提交为 `released`。 |
+
+决策：
+
+1. **直接扩展 `HostedMcpRestartFaultGatesIT`，不新建测试类。** 三格共用现有的 Broker 代理、durable worker、一次播种的 `restartSpring()` 与 `killHarness()`/`reload()` 夹具；两条 Spring 重启格的证据落在 `target/fg12-cases/fg12c/`，`drained` 后击杀 Harness 格落在 `target/fg12-cases/fg12d/`。
+2. **用转发前拒绝 `mcp-release` 钉住 `drained` 之前的边界。** 在转发前拒绝 `mcp-release` 能确定性地把 `releaseState = releasing` 落盘，同时保持 stdio server 仍在运行（`mcp.exit = 0`），与 R1-1（`drained` 之后重启 Spring）边界清晰分离。
+3. **对 `drained` 后击杀 Harness 的网络线序做精确断言。** 从 `drained` 重载必须跳过 `drainConfigurations`、只发 owner release。断言击杀后的代理记录仅含唯一一条 `POST …:release`，可立即捕获任何多余的 acquire、status 查询或重复 `mcp-release`。
+
+变异见证：移除 `HostedMcpSession.drainConfigurations`（`packages/serve/src/hosted-mcp-session.ts`）中的 `if (configuration.releaseState === 'drained') continue;` 守卫并重新打包 `dist/cli.js`。`harnessKillAfterDrainedResumesOwnerReleaseOnceOnMySql` 变红失败（`the replacement Harness finishes the owner release` 在 30 次重试内无法结算）；逐字节还原 `hosted-mcp-session.ts`（sha256 校验一致）并重建 bundle 后，三个用例全部复绿。
+
+预算：三个用例在 JDK 21、MySQL 8.0.46、Linux x86_64 上冷表首轮实测 54.01 s（`34.348 s`、`10.742 s`、`8.193 s`），变异还原后暖库复测 32.29 s（`15.626 s`、`8.800 s`、`7.528 s`）。按最坏 54.01 s 的 2× 计 109 s，`hostedForkHealthySeconds` 由 `12274` 移至 `12383`，`hosted-harness-mysql` fork 由 `13174` 移至 `13283`，Verify 步骤由 `230` 移至 `232` 分钟（较 `fork + 600 s` 余 `37 s`），job 上限由 `353` 移至 `355`（`322 + 33`）。
+
+## 后续格：server 持有继承的 stdout 超过 5 s drain
+
+#15750 的 FG12d 表格还余留一格此前仅有 TypeScript 单测钉住的 drain 边界：stdio MCP server 的独立子进程持有继承的 stdout 管道超过 Runtime 的 5 s drain 超时窗口。
+
+| 用例                     | 注入                                                                                                                                                                                                    | 期望                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `inherited-stdout-drain` | `baseline` 之后执行一次原始 `resource_read`（`ext://hold-stdout`），派生一个继承 stdout 且不写入数据的独立孙进程；将 lifecycle-v2 close 驱动至 `settle_resources`，持住期间重试一次，再释放孙进程并重试 | stdio server 自身退出（`mcp.exit = 1`），但孙进程仍持住 stdout 超过 5 s drain 窗口。两次 `settle_resources` 均返回 HTTP 503（`workspace_lifecycle_resources_unsettled`），网络线序为 `${configurationId}:release` 记录 `outcome_unknown`（`managed_mcp_drain_unknown`），`releaseState` 保持 `releasing`，binding 保持 `READY`，storage holder 保持 `1`，零次 owner release。孙进程退出并关闭管道后，再次重试 `settle_resources` 仅通过 `mcp-status` 解析原 `${configurationId}:release`（不再派发新的 `mcp-release`），执行唯一一次 owner `POST …:release`（`200`），将原 binding/generation 退休为 `RELEASED`，清空 storage holder，并提交 `releaseState = released`。 |
+
+决策：
+
+1. **直接扩展 `HostedMcpRestartFaultGatesIT` 与 `hosted-mcp-fault-process.mjs`。** 不新建测试类或 profile，证据落在 `target/fg12-cases/fg12d/`。`ext://hold-stdout` 以 `stdio: ['ignore', 'inherit', 'ignore']` 派生同一夹具脚本的独立 `stdout-holder` 子进程，使其位于 stdio launcher 进程组之外、不破坏 JSON-RPC 帧格式，并在测试写入释放标记文件时（或达到 120 s 安全上限 / `@AfterEach` 清理时）干净退出。
+2. **同时验证首次 5 s 超时与窗口内重试。** 在孙进程仍持住 stdout 时重试 `settle_resources`，证明 Runtime 始终在原 `${configurationId}:release` id 下保持 `outcome_unknown`，既不伪造新的 release，也不提前提交 `drained`。
+3. **验证迟到的物理关闭仅经 status 查询完成结算。** 孙进程退出后，`connection.closeDone` 在内存中结算原 `${configurationId}:release` 操作，因此最后一次 `settle_resources` 通过 `mcp-status` 直接完成，不再增加任何 `mcp-release` 派发。
+
+变异见证：移除 `ManagedMcpRuntime.drainConnection`（`packages/serve/src/managed-mcp-runtime.ts`）中的 `await connection.closeDone;` 守卫并重新打包 `dist/cli.js`。`serverHoldingInheritedStdoutPastDrainSettlesAfterPhysicalCloseOnMySql` 变红失败（`[timed-out drain must keep releaseState releasing] expected: "releasing" but was: "drained"`）；逐字节还原 `managed-mcp-runtime.ts`（sha256 校验一致）并重建 bundle 后，用例复绿。
+
+预算：用例在 JDK 21、MySQL 8.0.46、Linux x86_64 上冷表首轮实测 29.21 s，变异还原后暖库复测 24.97 s。按最坏 29.21 s 的 2× 计 59 s，`hostedForkHealthySeconds` 由 `12472` 移至 `12531`，`hosted-harness-mysql` fork 由 `13372` 移至 `13431`，Verify 步骤由 `233` 移至 `234` 分钟（较 `fork + 600 s` 余 `9 s`），job 上限由 `356` 移至 `357`（`324 + 33`）。

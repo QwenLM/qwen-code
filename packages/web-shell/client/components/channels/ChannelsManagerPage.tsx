@@ -7,9 +7,12 @@
 import {
   useCallback,
   useEffect,
+  useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type FocusEvent,
   type Ref,
 } from 'react';
 import {
@@ -18,7 +21,6 @@ import {
   ArrowLeftIcon,
   EllipsisVerticalIcon,
   PencilIcon,
-  PlusIcon,
   RadioTowerIcon,
   RefreshCwIcon,
   RotateCwIcon,
@@ -32,12 +34,15 @@ import type {
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import {
+  useChannelEvents,
   useChannels,
   useConnection,
   useStatusReport,
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
+import { useDaemonAvailability } from '../../daemon/availability-context.js';
 import { useI18n } from '../../i18n';
+import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
 import { extractErrorDetail } from '../../utils/errorDetail';
 import { Alert, AlertDescription, AlertTitle } from '../ui/alert';
 import {
@@ -63,12 +68,12 @@ import {
   CardAction,
   CardContent,
   CardDescription,
-  CardFooter,
   CardHeader,
   CardTitle,
 } from '../ui/card';
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
@@ -90,9 +95,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../ui/select';
-import { Switch } from '../ui/switch';
 import { workspaceLabel } from '../../utils/workspace';
 import { ChannelEditorDialog } from './ChannelEditorDialog';
+import {
+  ChannelPlatformPicker,
+  ChannelMethodDetails,
+} from './ChannelPlatformPicker';
 import type { WeixinLoginApi } from './WeixinLoginPanel';
 import {
   cancelWeixinLoginFlow,
@@ -135,6 +143,51 @@ const STATUS_KEYS: Record<DaemonChannelRuntimeState['state'], string> = {
   error: 'channels.status.error',
 };
 
+const ACTIVITY_TYPES = ['inbound', 'outbound', 'poll'] as const;
+type ActivityType = (typeof ACTIVITY_TYPES)[number];
+
+const ACTIVITY_OUTCOMES: Record<ActivityType, readonly string[]> = {
+  inbound: ['accepted'],
+  outbound: ['posted'],
+  poll: ['ok', 'failed'],
+};
+
+function isActivityType(type: string): type is ActivityType {
+  return (ACTIVITY_TYPES as readonly string[]).includes(type);
+}
+
+const ISO_EVENT_TIME =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function activityTime(at: string): number | undefined {
+  const match = ISO_EVENT_TIME.exec(at);
+  if (!match) return undefined;
+  const time = Date.parse(at);
+  if (!Number.isFinite(time)) return undefined;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth =
+    month === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31;
+  if (
+    !Number.isFinite(year) ||
+    month < 1 ||
+    month > 12 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59 ||
+    day < 1 ||
+    day > daysInMonth
+  ) {
+    return undefined;
+  }
+  return time;
+}
+
 const STATUS_DESCRIPTION_KEYS: Record<
   DaemonChannelRuntimeState['state'],
   string
@@ -154,6 +207,16 @@ function badgeVariant(
   return 'outline';
 }
 
+function hasPlatformFocus(section: HTMLElement | null): boolean {
+  const active = getShadowAwareActiveElement(section);
+  return (
+    active !== null &&
+    active !== document.body &&
+    section?.contains(active) === true &&
+    !(active instanceof HTMLButtonElement && active.disabled)
+  );
+}
+
 export function ChannelsManagerPage({
   channelSetupTypes,
   onClose,
@@ -165,7 +228,16 @@ export function ChannelsManagerPage({
   onWorkspaceCwdChange,
   onInspectLogs,
 }: ChannelsManagerPageProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const startupHintId = useId();
+  const cardsRef = useRef<HTMLDivElement>(null);
+  const filterGroupRef = useRef<HTMLDivElement>(null);
+  const focusWasInCardsRef = useRef(false);
+  const lastFocusedCardRef = useRef<HTMLElement | null>(null);
+  const previousFilterRef = useRef<
+    DaemonChannelRuntimeState['state'] | undefined
+  >(undefined);
+  const [filter, setFilter] = useState<DaemonChannelRuntimeState['state']>();
   const connection = useConnection();
   const workspace = useWorkspace();
   // WeChat login is process-global, so it uses the root client rather than the
@@ -186,6 +258,7 @@ export function ChannelsManagerPage({
   }, [workspace.baseUrl, workspace.token, workspace.client]);
   const supportsManagement =
     workspace.capabilities?.features.includes('channel_management') === true;
+  const daemonAvailable = useDaemonAvailability() === 'available';
   const bearerConfigured = Boolean(workspace.token);
   const { report: statusReport, loading: statusLoading } = useStatusReport({
     autoLoad: supportsManagement && !bearerConfigured,
@@ -238,6 +311,31 @@ export function ChannelsManagerPage({
     instance?: DaemonChannelInstanceSnapshot;
   }>();
   const [methodPlatformType, setMethodPlatformType] = useState<string>();
+  const [platformSearch, setPlatformSearch] = useState({
+    workspaceCwd: selectedManagementWorkspace?.cwd,
+    query: '',
+  });
+  const platformQuery =
+    platformSearch.workspaceCwd === selectedManagementWorkspace?.cwd
+      ? platformSearch.query
+      : '';
+  useLayoutEffect(() => {
+    setPlatformSearch((current) =>
+      current.workspaceCwd === selectedManagementWorkspace?.cwd
+        ? current
+        : { workspaceCwd: selectedManagementWorkspace?.cwd, query: '' },
+    );
+  }, [selectedManagementWorkspace?.cwd]);
+  const methodTrigger = useRef<HTMLButtonElement | null>(null);
+  const platformSection = useRef<HTMLElement>(null);
+  const platformHeading = useRef<HTMLHeadingElement>(null);
+  const configuredHeading = useRef<HTMLHeadingElement>(null);
+  const editorReturnTrigger = useRef<HTMLButtonElement | null>(null);
+  const editorReturnSource = useRef<'platform' | 'configured'>('platform');
+  const pendingEditorFocus = useRef(false);
+  const deferredPlatformFocus = useRef(false);
+  const sawCatalogLoading = useRef(false);
+  const methodChosenRef = useRef(false);
   const getPlatformName = (platform: { type: string; displayName: string }) => {
     const key = `channels.platform.name.${platform.type}`;
     const name = t(key);
@@ -307,21 +405,12 @@ export function ChannelsManagerPage({
   const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
+    setFilter(undefined);
     setMethodPlatformType(undefined);
     setDeleteTarget(undefined);
     setDeleteError(undefined);
     setDeleting(false);
   }, [activeWorkspaceCwd]);
-
-  useEffect(() => {
-    if (navigationRequest === undefined) return;
-    if (initialWorkspaceCwd !== undefined) {
-      setManagementWorkspaceCwd(initialWorkspaceCwd);
-    }
-    setEditor(undefined);
-    setDeleteTarget(undefined);
-    setDeleteError(undefined);
-  }, [initialWorkspaceCwd, navigationRequest]);
 
   useEffect(() => {
     if (
@@ -336,9 +425,35 @@ export function ChannelsManagerPage({
       editor &&
       !registeredWorkspaces.some((entry) => entry.cwd === editor.workspaceCwd)
     ) {
+      editorReturnTrigger.current = null;
+      deferredPlatformFocus.current =
+        editorReturnSource.current === 'platform' &&
+        registeredWorkspaces.some((entry) => entry.cwd !== editor.workspaceCwd);
+      sawCatalogLoading.current = false;
+      pendingEditorFocus.current = true;
+      editorRef.current = undefined;
       setEditor(undefined);
     }
   }, [editor, managementWorkspaceCwd, registeredWorkspaces]);
+
+  useEffect(() => {
+    if (navigationRequest === undefined) return;
+    if (initialWorkspaceCwd !== undefined) {
+      setManagementWorkspaceCwd(initialWorkspaceCwd);
+    }
+    editorReturnTrigger.current = null;
+    editorReturnSource.current = 'platform';
+    pendingEditorFocus.current = false;
+    deferredPlatformFocus.current = false;
+    sawCatalogLoading.current = false;
+    methodChosenRef.current = false;
+    methodTrigger.current = null;
+    setMethodPlatformType(undefined);
+    editorRef.current = undefined;
+    setEditor(undefined);
+    setDeleteTarget(undefined);
+    setDeleteError(undefined);
+  }, [initialWorkspaceCwd, navigationRequest]);
 
   const manageableTypes = useMemo(
     () => catalog.filter(isChannelPlatformAvailable),
@@ -372,9 +487,69 @@ export function ChannelsManagerPage({
     }
     return [...groups.values()];
   }, [manageableTypes, channelSetupTypes]);
-  const methodChoices = platformGroups.find(
-    (platform) => platform.type === methodPlatformType,
-  );
+  useLayoutEffect(() => {
+    if (editor || !pendingEditorFocus.current) return;
+    const trigger = editorReturnTrigger.current;
+    if (trigger?.isConnected && !trigger.disabled) {
+      pendingEditorFocus.current = false;
+      editorReturnTrigger.current = null;
+      deferredPlatformFocus.current = false;
+      sawCatalogLoading.current = false;
+      trigger.focus();
+      return;
+    }
+    const focusAnchor = platformSection.current ?? configuredHeading.current;
+    const active = getShadowAwareActiveElement(focusAnchor);
+    const focusRoot = focusAnchor?.getRootNode();
+    const userMovedFocus =
+      active !== null
+        ? active !== document.body && !platformSection.current?.contains(active)
+        : focusRoot
+          ? !isFocusUnclaimed(focusRoot)
+          : false;
+    const source = editorReturnSource.current;
+    if (source === 'platform' && deferredPlatformFocus.current) {
+      if (supportsManagement && daemonAvailable) {
+        if (loading) {
+          sawCatalogLoading.current = true;
+          return;
+        }
+        if (!sawCatalogLoading.current) return;
+        if (platformHeading.current) {
+          pendingEditorFocus.current = false;
+          deferredPlatformFocus.current = false;
+          sawCatalogLoading.current = false;
+          if (!userMovedFocus) platformHeading.current.focus();
+          return;
+        }
+      }
+    }
+    pendingEditorFocus.current = false;
+    editorReturnTrigger.current = null;
+    deferredPlatformFocus.current = false;
+    sawCatalogLoading.current = false;
+    const fallback =
+      source === 'configured' || !supportsManagement || !daemonAvailable
+        ? (configuredHeading.current ?? platformHeading.current)
+        : (platformHeading.current ?? configuredHeading.current);
+    if (!userMovedFocus) fallback?.focus();
+  });
+  const platformHadFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!platformHadFocus.current) return;
+    if (hasPlatformFocus(platformSection.current)) return;
+    if (platformSection.current) {
+      platformHeading.current?.focus();
+      platformHadFocus.current = Boolean(platformHeading.current);
+    } else {
+      configuredHeading.current?.focus();
+      platformHadFocus.current = false;
+    }
+  });
+  const methodChoices =
+    canManage && snapshot
+      ? platformGroups.find((platform) => platform.type === methodPlatformType)
+      : undefined;
   const methodPlatformVariables = methodChoices && {
     platform: getPlatformName(methodChoices),
   };
@@ -388,6 +563,67 @@ export function ChannelsManagerPage({
         .sort((left, right) => left.name.localeCompare(right.name)),
     [channels],
   );
+  const counts = new Map<DaemonChannelRuntimeState['state'], number>();
+  for (const { runtime } of instances) {
+    counts.set(runtime.state, (counts.get(runtime.state) ?? 0) + 1);
+  }
+  const activeFilter = filter && counts.has(filter) ? filter : undefined;
+  if (filter && !activeFilter) setFilter(undefined);
+
+  useEffect(() => {
+    const filterChanged = previousFilterRef.current !== activeFilter;
+    previousFilterRef.current = activeFilter;
+    if (!focusWasInCardsRef.current) return;
+    if (document.activeElement && document.activeElement !== document.body) {
+      if (!cardsRef.current?.contains(document.activeElement)) {
+        focusWasInCardsRef.current = false;
+        lastFocusedCardRef.current = null;
+      }
+      return;
+    }
+    const lastFocused = lastFocusedCardRef.current;
+    const cardLeft = Boolean(lastFocused && !lastFocused.isConnected);
+    const filterDropped = filterChanged && activeFilter === undefined;
+    if (cardLeft || filterDropped) {
+      filterGroupRef.current
+        ?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')
+        ?.focus();
+    }
+    focusWasInCardsRef.current = false;
+    lastFocusedCardRef.current = null;
+  }, [activeFilter, instances]);
+
+  const showActivity =
+    supportsManagement &&
+    activeWorkspace?.trusted === true &&
+    instances.length > 0;
+  const { data: journal } = useChannelEvents({
+    enabled: showActivity,
+    workspaceCwd: activeWorkspaceCwd,
+    types: ACTIVITY_TYPES,
+    limit: 200,
+  });
+  const activity = useMemo(() => {
+    const byChannel = new Map<string, Map<ActivityType, number>>();
+    for (const { channel, type, at, outcome } of journal?.events ?? []) {
+      if (!isActivityType(type) || !ACTIVITY_OUTCOMES[type].includes(outcome))
+        continue;
+      const time = activityTime(at);
+      if (time === undefined) continue;
+      const latest = byChannel.get(channel) ?? new Map<ActivityType, number>();
+      latest.set(type, Math.max(time, latest.get(type) ?? time));
+      byChannel.set(channel, latest);
+    }
+    return byChannel;
+  }, [journal]);
+  const formatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(language, {
+        dateStyle: 'short',
+        timeStyle: 'short',
+      }),
+    [language],
+  );
   const channelTypeLabel = useCallback(
     (channel: DaemonChannelInstanceSnapshot) => {
       const type = String(channel.config.type);
@@ -398,6 +634,27 @@ export function ChannelsManagerPage({
     },
     [catalog, t],
   );
+
+  const clearWorkspaceActionErrors = useCallback(
+    (workspaceCwd: string | undefined) => {
+      const prefix = `${workspaceCwd ?? ''}\0`;
+      setActionErrors((current) =>
+        Object.keys(current).some((key) => key.startsWith(prefix))
+          ? Object.fromEntries(
+              Object.entries(current).filter(
+                ([key]) => !key.startsWith(prefix),
+              ),
+            )
+          : current,
+      );
+    },
+    [],
+  );
+
+  const reloadWithErrorClear = useCallback(async () => {
+    const result = await reload();
+    if (result) clearWorkspaceActionErrors(activeWorkspaceCwd);
+  }, [activeWorkspaceCwd, clearWorkspaceActionErrors, reload]);
 
   const descriptorFor = useCallback(
     (channel: DaemonChannelInstanceSnapshot) =>
@@ -424,7 +681,8 @@ export function ChannelsManagerPage({
       !deleteTarget ||
       deleteTarget.workspaceCwd !== activeWorkspaceCwd ||
       !snapshot ||
-      deleting
+      deleting ||
+      loading
     ) {
       return;
     }
@@ -447,7 +705,7 @@ export function ChannelsManagerPage({
     } finally {
       setDeleting(false);
     }
-  }, [activeWorkspaceCwd, deleteTarget, deleting, remove, snapshot]);
+  }, [activeWorkspaceCwd, deleteTarget, deleting, loading, remove, snapshot]);
 
   const runAction = useCallback(
     async (
@@ -455,7 +713,7 @@ export function ChannelsManagerPage({
       action: ChannelAction,
       operation: () => Promise<unknown>,
     ) => {
-      if (!canManage || busy || !activeWorkspaceCwd) return;
+      if (!canManage || busy || loading || !activeWorkspaceCwd) return;
       const workspaceCwd = activeWorkspaceCwd;
       const errorKey = actionErrorKey(workspaceCwd, channel.name);
       setBusyByWorkspace((current) => ({
@@ -489,11 +747,11 @@ export function ChannelsManagerPage({
         });
       }
     },
-    [activeWorkspaceCwd, busy, canManage],
+    [loading, activeWorkspaceCwd, busy, canManage],
   );
 
   const renderPrimaryAction = (channel: DaemonChannelInstanceSnapshot) => {
-    const disabled = !canManage || busy !== null;
+    const disabled = !canManage || busy !== null || loading;
     if (channel.runtime.state === 'stopped') {
       return (
         <Button
@@ -628,7 +886,7 @@ export function ChannelsManagerPage({
               busy !== null ||
               deleting
             }
-            onClick={() => void reload()}
+            onClick={() => void reloadWithErrorClear()}
           >
             {loading ? <Spinner /> : <RefreshCwIcon />}
             {t('channels.action.refresh')}
@@ -675,7 +933,7 @@ export function ChannelsManagerPage({
               className="mt-2 w-fit"
               size="sm"
               variant="outline"
-              onClick={() => void reload()}
+              onClick={() => void reloadWithErrorClear()}
             >
               {t('channels.action.retry')}
             </Button>
@@ -687,7 +945,12 @@ export function ChannelsManagerPage({
           aria-labelledby="configured-channels"
         >
           <div className={styles.sectionHeader}>
-            <h2 id="configured-channels" className={styles.sectionTitle}>
+            <h2
+              ref={configuredHeading}
+              tabIndex={-1}
+              id="configured-channels"
+              className={styles.sectionTitle}
+            >
               {t('channels.configured')}
             </h2>
             <p className={styles.sectionDescription}>
@@ -708,8 +971,74 @@ export function ChannelsManagerPage({
             </Empty>
           ) : null}
           {instances.length > 0 ? (
-            <div className={styles.channelGrid}>
-              {instances.map((channel) => {
+            <div
+              className={styles.channelGrid}
+              ref={cardsRef}
+              onFocus={(event: FocusEvent<HTMLDivElement>) => {
+                focusWasInCardsRef.current = true;
+                const target = event.target as HTMLElement;
+                lastFocusedCardRef.current =
+                  target instanceof HTMLElement &&
+                  target.closest('[data-slot="card"]')
+                    ? target
+                    : null;
+              }}
+              onBlur={(event: FocusEvent<HTMLDivElement>) => {
+                const related = event.relatedTarget as Node | null;
+                const target = event.target as HTMLElement;
+                if (
+                  !related &&
+                  target instanceof HTMLButtonElement &&
+                  target.disabled
+                ) {
+                  return;
+                }
+                if (!event.currentTarget.contains(related)) {
+                  focusWasInCardsRef.current = false;
+                  lastFocusedCardRef.current = null;
+                }
+              }}
+            >
+              <div
+                ref={filterGroupRef}
+                role="group"
+                aria-label={t('channels.health.filter')}
+                className="flex flex-wrap gap-1 tabular-nums"
+              >
+                <Button
+                  size="sm"
+                  variant={!activeFilter ? 'secondary' : 'ghost'}
+                  aria-pressed={!activeFilter}
+                  onClick={() => setFilter(undefined)}
+                >
+                  {t('channels.health.all')} {instances.length}
+                </Button>
+                {(
+                  [
+                    'connected',
+                    'starting',
+                    'partial',
+                    'error',
+                    'stopped',
+                  ] as const
+                ).map((state) =>
+                  counts.has(state) ? (
+                    <Button
+                      key={state}
+                      size="sm"
+                      variant={activeFilter === state ? 'secondary' : 'ghost'}
+                      aria-pressed={activeFilter === state}
+                      onClick={() => setFilter(state)}
+                    >
+                      {t(STATUS_KEYS[state])} {counts.get(state)}
+                    </Button>
+                  ) : null,
+                )}
+              </div>
+              {instances.map((channel, index) => {
+                if (activeFilter && channel.runtime.state !== activeFilter)
+                  return null;
+                const recent = activity.get(channel.name);
                 const descriptor = descriptorFor(channel);
                 const runtimeError =
                   actionErrors[
@@ -767,6 +1096,31 @@ export function ChannelsManagerPage({
                               )}
                             </span>
                           </CardDescription>
+                          {showActivity && journal ? (
+                            <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground tabular-nums">
+                              {recent
+                                ? ACTIVITY_TYPES.map((type) => {
+                                    const time = recent.get(type);
+                                    return time === undefined ? null : (
+                                      <span key={type}>
+                                        {t(`channels.health.${type}`)}{' '}
+                                        <time
+                                          dateTime={new Date(
+                                            time,
+                                          ).toISOString()}
+                                        >
+                                          {formatter.format(time)}
+                                        </time>
+                                      </span>
+                                    );
+                                  })
+                                : t(
+                                    journal.truncated
+                                      ? 'channels.health.noneTruncated'
+                                      : 'channels.health.none',
+                                  )}
+                            </div>
+                          ) : null}
                         </div>
                       </div>
                       <CardAction className={styles.cardActionGroup}>
@@ -791,17 +1145,24 @@ export function ChannelsManagerPage({
                           <Button
                             size="sm"
                             variant="ghost"
-                            disabled={!canManage || busy !== null || !snapshot}
+                            disabled={
+                              !canManage ||
+                              busy !== null ||
+                              !snapshot ||
+                              loading
+                            }
                             aria-label={t('channels.action.editNamed', {
                               name: channel.name,
                             })}
-                            onClick={() =>
+                            onClick={(event) => {
+                              editorReturnTrigger.current = event.currentTarget;
+                              editorReturnSource.current = 'configured';
                               setEditor({
                                 workspaceCwd: activeWorkspaceCwd!,
                                 descriptor,
                                 instance: channel,
-                              })
-                            }
+                              });
+                            }}
                           >
                             <PencilIcon />
                             {t('channels.action.edit')}
@@ -812,9 +1173,7 @@ export function ChannelsManagerPage({
                             <Button
                               size="icon-sm"
                               variant="ghost"
-                              disabled={
-                                !canManage || busy !== null || !snapshot
-                              }
+                              disabled={!snapshot}
                               aria-label={t('channels.action.moreNamed', {
                                 name: channel.name,
                               })}
@@ -828,10 +1187,20 @@ export function ChannelsManagerPage({
                               )}
                             </Button>
                           </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="min-w-40">
+                          <DropdownMenuContent
+                            align="end"
+                            className="max-w-72 min-w-56"
+                          >
                             <DropdownMenuGroup>
                               {canRestart ? (
                                 <DropdownMenuItem
+                                  disabled={
+                                    !canManage || busy !== null || loading
+                                  }
+                                  aria-label={t(
+                                    'channels.action.restartNamed',
+                                    { name: channel.name },
+                                  )}
                                   onSelect={() =>
                                     void runAction(channel, 'restart', () =>
                                       restart(channel.name),
@@ -842,8 +1211,44 @@ export function ChannelsManagerPage({
                                   {t('channels.action.restart')}
                                 </DropdownMenuItem>
                               ) : null}
-                              {canRestart ? <DropdownMenuSeparator /> : null}
+                              <DropdownMenuCheckboxItem
+                                checked={channel.startsWithServe}
+                                disabled={
+                                  !canManage ||
+                                  busy !== null ||
+                                  !snapshot ||
+                                  loading
+                                }
+                                aria-label={t(
+                                  'channels.action.startWithServeNamed',
+                                  { name: channel.name },
+                                )}
+                                aria-describedby={`channel-startup-hint-${startupHintId}-${index}`}
+                                onCheckedChange={(enabled) =>
+                                  void runAction(channel, 'startup', () =>
+                                    setStartup(channel.name, {
+                                      expectedRevision:
+                                        snapshot?.revision ?? '',
+                                      enabled,
+                                    }),
+                                  )
+                                }
+                              >
+                                <span className="flex min-w-0 flex-col">
+                                  <span>{t('channels.startsWithServe')}</span>
+                                  <span
+                                    id={`channel-startup-hint-${startupHintId}-${index}`}
+                                    className="text-xs leading-snug font-normal whitespace-normal text-muted-foreground"
+                                  >
+                                    {t('channels.startsWithServe.description')}
+                                  </span>
+                                </span>
+                              </DropdownMenuCheckboxItem>
+                              <DropdownMenuSeparator />
                               <DropdownMenuItem
+                                disabled={
+                                  !canManage || busy !== null || loading
+                                }
                                 variant="destructive"
                                 aria-label={t('channels.action.deleteNamed', {
                                   name: channel.name,
@@ -876,34 +1281,6 @@ export function ChannelsManagerPage({
                         </Alert>
                       </CardContent>
                     ) : null}
-                    <CardFooter className={styles.channelFooter}>
-                      <label className={styles.startupControl}>
-                        <span className={styles.startupCopy}>
-                          <span className={styles.startupLabel}>
-                            {t('channels.startsWithServe')}
-                          </span>
-                          <span className={styles.startupDescription}>
-                            {t('channels.startsWithServe.description')}
-                          </span>
-                        </span>
-                        <Switch
-                          size="sm"
-                          checked={channel.startsWithServe}
-                          disabled={!canManage || busy !== null || !snapshot}
-                          aria-label={t('channels.action.startWithServeNamed', {
-                            name: channel.name,
-                          })}
-                          onCheckedChange={(enabled) =>
-                            void runAction(channel, 'startup', () =>
-                              setStartup(channel.name, {
-                                expectedRevision: snapshot?.revision ?? '',
-                                enabled,
-                              }),
-                            )
-                          }
-                        />
-                      </label>
-                    </CardFooter>
                   </Card>
                 );
               })}
@@ -913,58 +1290,65 @@ export function ChannelsManagerPage({
 
         {platformGroups.length > 0 ? (
           <section
+            ref={platformSection}
             className={`${styles.section} ${styles.platformSection}`}
             aria-labelledby="channel-platforms"
+            onFocusCapture={() => {
+              platformHadFocus.current = true;
+            }}
+            onBlurCapture={(event) => {
+              if (event.relatedTarget) {
+                platformHadFocus.current = false;
+                return;
+              }
+              // A removed or disabled control can blur before the layout effect.
+              queueMicrotask(() => {
+                platformHadFocus.current = hasPlatformFocus(
+                  platformSection.current,
+                );
+              });
+            }}
           >
             <div className={styles.sectionHeader}>
-              <h2 id="channel-platforms" className={styles.sectionTitle}>
+              <h2
+                ref={platformHeading}
+                tabIndex={-1}
+                id="channel-platforms"
+                className={styles.sectionTitle}
+              >
                 {t('channels.availablePlatforms')}
               </h2>
               <p className={styles.sectionDescription}>
                 {t('channels.availablePlatforms.description')}
               </p>
             </div>
-            <div className={styles.platformGrid}>
-              {platformGroups.map((platform) => (
-                <button
-                  key={platform.type}
-                  type="button"
-                  className={styles.platformCard}
-                  data-testid={`channel-platform-${platform.type}`}
-                  disabled={!canManage || !snapshot}
-                  aria-label={t('channels.platform.configureNamed', {
-                    platform: getPlatformName(platform),
-                  })}
-                  onClick={() => {
-                    if (platform.methods.length > 1) {
-                      setMethodPlatformType(platform.type);
-                    } else {
-                      setEditor({
-                        workspaceCwd: activeWorkspaceCwd!,
-                        descriptor: platform.methods[0],
-                      });
-                    }
-                  }}
-                >
-                  <span className={styles.platformMark} aria-hidden="true">
-                    {PLATFORM_MARKS[platform.type] ??
-                      platform.displayName[0]?.toUpperCase() ??
-                      '?'}
-                  </span>
-                  <span className={styles.platformCopy}>
-                    <span className={styles.platformName}>
-                      {getPlatformName(platform)}
-                    </span>
-                    <span className={styles.platformHint}>
-                      {t('channels.platform.add')}
-                    </span>
-                  </span>
-                  <span className={styles.platformAction} aria-hidden="true">
-                    <PlusIcon />
-                  </span>
-                </button>
-              ))}
-            </div>
+            <ChannelPlatformPicker
+              key={selectedManagementWorkspace?.cwd}
+              platforms={platformGroups}
+              disabled={!canManage || !snapshot || loading || busy !== null}
+              getPlatformName={getPlatformName}
+              query={platformQuery}
+              onQueryChange={(query) =>
+                setPlatformSearch({
+                  workspaceCwd: selectedManagementWorkspace?.cwd,
+                  query,
+                })
+              }
+              onSelect={(platform, trigger) => {
+                methodTrigger.current = trigger;
+                if (platform.methods.length > 1) {
+                  methodChosenRef.current = false;
+                  setMethodPlatformType(platform.type);
+                } else {
+                  editorReturnTrigger.current = trigger;
+                  editorReturnSource.current = 'platform';
+                  setEditor({
+                    workspaceCwd: activeWorkspaceCwd!,
+                    descriptor: platform.methods[0],
+                  });
+                }
+              }}
+            />
           </section>
         ) : null}
       </div>
@@ -975,8 +1359,23 @@ export function ChannelsManagerPage({
           if (!open) setMethodPlatformType(undefined);
         }}
       >
-        <DialogContent>
-          <DialogHeader>
+        <DialogContent
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            if (methodChosenRef.current) {
+              methodChosenRef.current = false;
+              return;
+            }
+            if (editorRef.current) return;
+            const trigger = methodTrigger.current;
+            if (trigger?.isConnected && !trigger.disabled) {
+              trigger.focus();
+            } else {
+              (platformHeading.current ?? configuredHeading.current)?.focus();
+            }
+          }}
+        >
+          <DialogHeader className="pe-6">
             <DialogTitle>
               {t('channels.method.title', methodPlatformVariables)}
             </DialogTitle>
@@ -989,30 +1388,17 @@ export function ChannelsManagerPage({
               <Button
                 key={descriptor.type}
                 variant="outline"
+                disabled={!canManage || !snapshot || loading || busy !== null}
                 className="h-auto flex-col items-start gap-1 whitespace-normal py-3 text-start"
                 onClick={() => {
+                  methodChosenRef.current = true;
+                  editorReturnTrigger.current = methodTrigger.current;
+                  editorReturnSource.current = 'platform';
                   setEditor({ workspaceCwd: activeWorkspaceCwd!, descriptor });
                   setMethodPlatformType(undefined);
                 }}
               >
-                <span>
-                  {t(
-                    descriptor.outboundOnly
-                      ? 'channels.method.webhook'
-                      : descriptor.type === 'wecom'
-                        ? 'channels.method.intelligentBot'
-                        : 'channels.method.applicationBot',
-                  )}
-                </span>
-                <span className="text-xs font-normal text-muted-foreground">
-                  {t(
-                    descriptor.outboundOnly
-                      ? 'channels.method.webhook.description'
-                      : descriptor.type === 'wecom'
-                        ? 'channels.method.intelligentBot.description'
-                        : 'channels.method.applicationBot.description',
-                  )}
-                </span>
+                <ChannelMethodDetails descriptor={descriptor} />
               </Button>
             ))}
           </div>
@@ -1031,16 +1417,21 @@ export function ChannelsManagerPage({
           workspaces={registeredWorkspaces}
           workspaceCwd={editor.workspaceCwd}
           workspaceLoading={loading}
+          workspaceBusy={busy !== null}
           onWorkspaceChange={(workspaceCwd) =>
             setEditor((current) =>
               current ? { ...current, workspaceCwd } : current,
             )
           }
           onOpenChange={(open) => {
-            if (!open) setEditor(undefined);
+            if (!open && editorRef.current === editor) {
+              pendingEditorFocus.current = Boolean(editorReturnTrigger.current);
+              editorRef.current = undefined;
+              setEditor(undefined);
+            }
           }}
           onSave={saveChannel}
-          onReload={reload}
+          onReload={reloadWithErrorClear}
           qrLoginActions={qrLogin}
           listPairingRequests={pairing.list}
           approvePairingRequest={pairing.approve}
@@ -1098,12 +1489,12 @@ export function ChannelsManagerPage({
             </Alert>
           ) : null}
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>
+            <AlertDialogCancel disabled={deleting || loading}>
               {t('channels.editor.cancel')}
             </AlertDialogCancel>
             <Button
               variant="destructive"
-              disabled={deleting}
+              disabled={deleting || loading}
               onClick={() => void deleteChannel()}
             >
               {deleting ? <Spinner /> : null}

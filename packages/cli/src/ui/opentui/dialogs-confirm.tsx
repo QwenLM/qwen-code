@@ -97,12 +97,14 @@ import {
 } from '../components/messages/AskUserQuestionDialog.js';
 import type { PendingMcpServer } from '../hooks/useMcpApproval.js';
 import { t } from '../../i18n/index.js';
+import { localizeAutoModeMessage } from '../../i18n/auto-mode.js';
 
 /** Structural mirror of live-session's `WaitingCallInfo` (no import cycle). */
 export interface PendingToolConfirmation {
   callId: string;
   name: string;
   confirmationDetails: ToolCallConfirmationDetails;
+  requestedBy?: string;
 }
 
 /** Max body rows before the tail window truncates (keeps dialogs bounded). */
@@ -621,12 +623,21 @@ export function OpenTuiToolConfirmation(props: OpenTuiToolConfirmationProps) {
     }
   });
 
+  const requestedBy = call.requestedBy && (
+    <box marginBottom={1}>
+      <text fg={C.dim}>
+        {t('Requested by {{agent}}', { agent: call.requestedBy })}
+      </text>
+    </box>
+  );
+
   if (details.type === 'ask_user_question') {
     // ink's ToolConfirmationMessage early-returns this dialog, so neither its
     // border nor the payload title is rendered — the question's own header is
     // the title row.
     return (
       <InlineConfirmation>
+        {requestedBy}
         <AskUserQuestionFlow
           details={details}
           onAnswered={(answers) => {
@@ -644,12 +655,20 @@ export function OpenTuiToolConfirmation(props: OpenTuiToolConfirmationProps) {
   const prompt = buildConfirmationPrompt(details, config.isTrustedFolder());
   return (
     <InlineConfirmation>
+      {requestedBy}
       <box
         flexDirection="column"
         marginLeft={1}
         paddingLeft={1}
         marginBottom={1}
       >
+        {details.autoModeFallback && (
+          <text fg={C.yellow}>
+            {sanitizeTerminalText(
+              `⚠ ${localizeAutoModeMessage(details.autoModeFallback)}`,
+            )}
+          </text>
+        )}
         <ConfirmationBody details={details} />
       </box>
       <box marginBottom={1}>
@@ -1256,7 +1275,7 @@ function AskUserQuestionFlow(props: {
                     cell has nowhere to go, exactly as in ink's fixed-width
                     TextInput. */}
                 {customField.caretInside ? (
-                  <text bg={C.accent}>
+                  <text fg={C.hover} bg={C.accent}>
                     {sanitizeTerminalText(customField.at) || ' '}
                   </text>
                 ) : null}
@@ -1264,7 +1283,9 @@ function AskUserQuestionFlow(props: {
               </>
             ) : (
               <>
-                <text bg={C.accent}>{placeholder.slice(0, 1)}</text>
+                <text fg={C.hover} bg={C.accent}>
+                  {placeholder.slice(0, 1)}
+                </text>
                 <text fg={C.dim}>{placeholder.slice(1)}</text>
               </>
             )}

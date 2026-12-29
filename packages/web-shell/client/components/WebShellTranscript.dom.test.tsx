@@ -2,12 +2,17 @@
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  createDaemonTranscriptState,
+  reduceDaemonTranscriptEvents,
+} from '@qwen-code/sdk/daemon';
 import type {
   DaemonSessionArtifact,
   DaemonTranscriptBlock,
 } from '@qwen-code/sdk/daemon';
 import type { ArtifactActionsRenderInfo } from '../customization';
 import { WebShellTranscript } from './WebShellTranscript';
+import { formatTimestamp } from './MessageTimestamp';
 
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
 
@@ -452,6 +457,48 @@ describe('WebShellTranscript DOM integration', () => {
     expect(container.textContent).not.toContain('Where should this deploy?');
     expect(container.textContent).not.toContain('Production');
     expect(container.querySelector('button[type="submit"]')).toBeNull();
+  });
+
+  it('timestamps each answer at completion even when commands share its tool group', () => {
+    const command = {
+      type: 'tool.update',
+      toolName: 'run_shell_command',
+      status: 'completed',
+    } as const;
+    const question = {
+      type: 'tool.update',
+      toolName: 'ask_user_question',
+      status: 'in_progress',
+    } as const;
+    const answer = {
+      ...question,
+      status: 'completed',
+      rawOutput: {
+        type: 'ask_user_question_answers',
+        text: 'Continue',
+        answers: [{ question: 'Run this step?', answer: 'Continue' }],
+      },
+    };
+    const { blocks } = reduceDaemonTranscriptEvents(
+      createDaemonTranscriptState(),
+      [
+        { ...command, toolCallId: 'cmd-1', serverTimestamp: 1000 },
+        { ...question, toolCallId: 'ask-1', serverTimestamp: 2000 },
+        { ...answer, toolCallId: 'ask-1', serverTimestamp: 3000 },
+        { ...command, toolCallId: 'cmd-2', serverTimestamp: 4000 },
+        { ...question, toolCallId: 'ask-2', startedAt: 5000 },
+        { ...answer, toolCallId: 'ask-2', durationMs: 2000 },
+      ],
+      { now: 9000 },
+    );
+    const { container } = render(<WebShellTranscript blocks={blocks} />);
+    const times = container.querySelectorAll(
+      '[data-message-chat-actions] > span[aria-hidden="true"]',
+    );
+    expect(Array.from(times, (el) => el.textContent)).toEqual([
+      formatTimestamp(3000),
+      formatTimestamp(7000),
+    ]);
   });
 
   it('renders the historical result when AskUserQuestion has a tool block', () => {

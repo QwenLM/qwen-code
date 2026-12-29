@@ -18,6 +18,7 @@ const LEGACY_USER_ONLY_SETTING_KEYS = new Set([
   'tools.lspEnabled',
   'goals.modelProposed',
   'serve.maxSessions',
+  'serve.sessionPrWatch.actions',
 ]);
 
 // Mirrors WORKSPACE_TIGHTEN_ONLY_SETTINGS. The two agents keys are showInDialog:

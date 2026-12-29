@@ -9,6 +9,9 @@ import java.util.Optional;
 
 /** Persistence boundary for physical Runtime generations. */
 public interface RuntimeBindingRepository {
+    /** Reserve a control dispatch until its transport completes; returns the exact release action. */
+    public Runnable beginControlDispatch(RuntimeBindingRecord binding);
+
     /** Inserts only while the parent generation is READY and not draining.
      * Must share the generation lock used by compareAndSet. */
     public RuntimeSessionRecord admitSession(RuntimeSessionRepository sessions,
@@ -148,6 +151,15 @@ public interface RuntimeBindingRepository {
     public List<RuntimeBindingRecord> findByStorage(String tenantId, String storageId, String afterBindingId, int limit);
 
     /**
+     * Non-terminal bindings (excluding {@code FAILED} and {@code RELEASED}
+     * history) for one tenant and storage, ordered by binding ID after the
+     * exclusive cursor. Callers that only need live slots use this instead of
+     * paging through the unbounded terminal history of {@link #findByStorage}.
+     */
+    public List<RuntimeBindingRecord> findActiveByStorage(String tenantId, String storageId,
+            String afterBindingId, int limit);
+
+    /**
      * Finds the active binding matching {@code leaseId} within the given tenant
      * and storage without scanning and decrypting unrelated historical rows.
      */
@@ -222,8 +234,23 @@ public interface RuntimeBindingRepository {
         return Map.copyOf(active);
     }
 
+    /** Advisory only. Implementations without an atomic drain fence must refuse. */
+    public default boolean isIdleBinding(RuntimeBindingRecord expected) {
+        return false;
+    }
+
+    /** Rechecks idleness under both the Turn and Runtime admission locks before sealing READY. */
+    public default RuntimeBindingRecord beginIdleDrain(RuntimeBindingRecord expected,
+            RuntimeBindingRecord draining) {
+        return null;
+    }
+
     public RuntimeBindingRecord compareAndSet(RuntimeBindingRecord expected,
             RuntimeBindingRecord replacement);
+
+    /** Commits the first lease with the usual CAS and the current storage admission fence. */
+    public RuntimeBindingRecord completeFirstLeaseRetry(RuntimeBindingRecord expected,
+            RuntimeBindingRecord ready);
 
     public RuntimeBindingRecord claimOperation(String bindingId, String owner,
             Duration leaseDuration);

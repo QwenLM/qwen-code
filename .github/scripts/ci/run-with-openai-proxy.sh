@@ -70,14 +70,18 @@ unset UPSTREAM_OPENAI_BASE_URL
 
 proxy_token="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 
-PROXY_TOKEN="${proxy_token}" \
+existing_no_proxy="${NO_PROXY:-${no_proxy:-}}"
+proxy_no_proxy="${existing_no_proxy:+${existing_no_proxy},}127.0.0.1,localhost,::1,${bind_host}"
+
+NODE_USE_ENV_PROXY=1 \
+  PROXY_TOKEN="${proxy_token}" \
   UPSTREAM_API_KEY_FILE="${proxy_key}" \
   UPSTREAM_BASE_URL="${upstream_base_url}" \
   OPENAI_PROXY_BIND_HOST="${bind_host}" \
   OPENAI_PROXY_PORT=0 \
   OPENAI_PROXY_PORT_FILE="${proxy_port_file}" \
-  NO_PROXY="127.0.0.1,localhost,::1,${bind_host}" \
-  no_proxy="127.0.0.1,localhost,::1,${bind_host}" \
+  NO_PROXY="${proxy_no_proxy}" \
+  no_proxy="${proxy_no_proxy}" \
   node "${proxy_script}" &
 proxy_pid="$!"
 
@@ -106,7 +110,7 @@ fi
 
 rm -f -- "${proxy_key}"
 
-base_no_proxy="${NO_PROXY:-127.0.0.1,localhost,::1}"
+base_no_proxy="${NO_PROXY:-${no_proxy:-127.0.0.1,localhost,::1}}"
 case ",${base_no_proxy}," in
   *",${client_host},"*) ;;
   *) base_no_proxy="${base_no_proxy},${client_host}" ;;

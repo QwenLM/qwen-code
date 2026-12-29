@@ -24,6 +24,9 @@ test('hooks management dialog on mobile @smoke', async ({ page }, testInfo) => {
   await expect(
     dialog.getByRole('switch', { name: 'Disable all hooks' }),
   ).toBeInViewport();
+  await expect(
+    dialog.getByRole('switch', { name: 'Show legacy timeout warnings' }),
+  ).toBeInViewport();
   await page.screenshot({
     path: testInfo.outputPath('hooks-management-mobile.png'),
   });

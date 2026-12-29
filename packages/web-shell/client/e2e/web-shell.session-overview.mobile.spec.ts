@@ -180,7 +180,7 @@ test('renders dense compact mobile overview at 390px without horizontal overflow
   );
 });
 
-test('applies sorting from the bottom filter sheet and shows the active filter badge @smoke', async ({
+test('applies sorting from the bottom filter sheet and shows the active filter badge', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -240,7 +240,7 @@ test('applies sorting from the bottom filter sheet and shows the active filter b
   await expect(titles.first()).toContainText('Mobile session 1 with');
 });
 
-test('opens the row action sheet and details drawer from the compact list @smoke', async ({
+test('opens the row action sheet and details drawer from the compact list', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -279,7 +279,7 @@ test('opens the row action sheet and details drawer from the compact list @smoke
   await expect(detailsSheet.locator('button').first()).toBeVisible();
 });
 
-test('opens overlay from the mobile list, navigates the queue, and restores filters on back @smoke', async ({
+test('opens overlay from the mobile list, navigates the queue, and restores filters on back', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -347,7 +347,7 @@ test('opens overlay from the mobile list, navigates the queue, and restores filt
   ).toHaveCount(3);
 });
 
-test('unifies actionable sessions into a single-row triage strip with reason counts @smoke', async ({
+test('unifies actionable sessions into a single-row triage strip with reason counts', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -411,7 +411,7 @@ test('unifies actionable sessions into a single-row triage strip with reason cou
   expect(await rows.count()).toBeGreaterThan(4);
 });
 
-test('uses explicit selection mode with compact batch bar and collapsed-group warning @smoke', async ({
+test('uses explicit selection mode with compact batch bar and collapsed-group warning', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -550,7 +550,7 @@ test('uses explicit selection mode with compact batch bar and collapsed-group wa
   await expect(panel.locator('[role="checkbox"]')).toHaveCount(0);
 });
 
-test('adapts parent/child grouping with 44px disclosure and single-line aggregate signals @smoke', async ({
+test('adapts parent/child grouping with 44px disclosure and single-line aggregate signals', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -625,7 +625,7 @@ test('adapts parent/child grouping with 44px disclosure and single-line aggregat
   await expect(childRow).toBeVisible();
 });
 
-test('refreshes overview after BFCache restore and throttles duplicate resume events @smoke', async ({
+test('refreshes overview after BFCache restore and throttles duplicate resume events', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -659,7 +659,7 @@ test('refreshes overview after BFCache restore and throttles duplicate resume ev
   expect(sessionListRequests).toBe(afterRestore);
 });
 
-test('uses progressive load-more with filter-sheet page size and keeps loaded range after overlay return @smoke', async ({
+test('uses progressive load-more with filter-sheet page size and keeps loaded range after overlay return', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });

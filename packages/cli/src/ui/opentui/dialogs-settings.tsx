@@ -832,7 +832,7 @@ export function OpenTuiSettingsDialog(props: OpenTuiSettingsDialogProps) {
           return (
             <box key={tab} marginRight={2}>
               <text
-                fg={isActive ? '#000000' : C.dim}
+                fg={isActive ? C.hover : C.dim}
                 bg={isActive ? C.accent : undefined}
                 attributes={isActive ? 1 : undefined}
               >

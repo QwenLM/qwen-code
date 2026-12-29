@@ -14,6 +14,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.SessionRecoveryRepository;
+import com.alibaba.qwen.code.managedagent.repository.SessionRecoveryRepository.HarnessInput;
 import com.alibaba.qwen.code.managedagent.repository.SessionRecoveryRepository.HeadRecovery;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
@@ -36,6 +37,12 @@ public class SessionRecoveryService {
     private final HarnessConnector harness;
     private final SessionRecoveryRepository recovery;
     private final ManagedSessionStore journals;
+    private ExternalOwnerRecoveryService externalOwnerRecovery;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setExternalOwnerRecovery(ExternalOwnerRecoveryService externalOwnerRecovery) {
+        this.externalOwnerRecovery = externalOwnerRecovery;
+    }
 
     public SessionRecoveryService(ManagedAgentService sessions, SessionQueryStore store,
             HarnessCoordinator coordinator, HarnessConnector harness, SessionRecoveryRepository recovery, ManagedSessionStore journals) {
@@ -49,12 +56,26 @@ public class SessionRecoveryService {
 
     public SessionRecovery query(String tenantId, String actorId, String sessionId) {
         SessionRecord session = sessions.requireReadableSession(tenantId, actorId, sessionId);
-        return inspect(session, actorId, true);
+        return attachExternalOwnerRecovery(inspect(session, actorId, true), session, actorId);
     }
 
     SessionRecovery projection(SessionRecord session, String actorId) {
-        SessionRecovery recovery = inspect(session, actorId, true);
+        SessionRecovery recovery = attachExternalOwnerRecovery(inspect(session, actorId, true), session, actorId);
         return "turn_active".equals(recovery.reasonCode()) ? null : recovery;
+    }
+
+    private SessionRecovery attachExternalOwnerRecovery(SessionRecovery base,
+            SessionRecord session, String actorId) {
+        if (base == null || externalOwnerRecovery == null
+                || !externalOwnerRecovery.isConfirmReattachAvailable(session, actorId)) {
+            return base;
+        }
+        SessionRecoveryActions actions = base.actions();
+        return new SessionRecovery(base.state(), base.reasonCode(), base.turnId(),
+                base.nextTurnAllowed(),
+                new SessionRecoveryActions(actions.recheck(), actions.cancel(),
+                        actions.continueInNewSession(), Boolean.TRUE),
+                base.nextRecheckAt());
     }
 
     public SessionRecovery recheck(String tenantId, String actorId,
@@ -76,13 +97,8 @@ public class SessionRecoveryService {
         }
         boolean rechecked;
         if (TERMINAL.contains(turn.status())) {
-            if (cancelledBeforeAdmission(turn)) {
-                RecoveryStatus evidence = evidence(session, turn);
-                rechecked = hasCleanupTarget(evidence)
-                        && recheckCleanup(tenantId, sessionId, evidence.promptId());
-            } else {
-                rechecked = recheckCleanup(tenantId, sessionId, turn.promptId());
-            }
+            String target = cleanupPrompt(session, turn);
+            rechecked = target != null && recheckCleanup(tenantId, sessionId, target);
         } else {
             rechecked = coordinator.recheckRecovery(tenantId, sessionId, turnId);
             if (!rechecked) {
@@ -90,7 +106,7 @@ public class SessionRecoveryService {
                 if ("ready".equals(recovery.state())) {
                     return recovery;
                 }
-                RecoveryStatus evidence = recovery.actions().recheck() ? evidence(session, turn) : null;
+                RecoveryStatus evidence = recovery.actions().recheck() ? evidence(session, turn.promptId(), false) : null;
                 rechecked = evidence != null && evidence.inputSettled()
                         && "cleanup_pending".equals(evidence.state())
                         && recheckCleanup(tenantId, sessionId, turn.promptId());
@@ -139,7 +155,7 @@ public class SessionRecoveryService {
             throw new ManagedAgentException(409,
                     "recovery_target_changed", "The Session's recovery Turn has changed.");
         }
-        return recovery;
+        return attachExternalOwnerRecovery(recovery, current, actorId);
     }
 
     private SessionRecovery inspect(SessionRecord session, String actorId, boolean publicView) {
@@ -160,8 +176,10 @@ public class SessionRecoveryService {
                     turn, false, false, cancel);
         }
         boolean localCancellation = cancelledBeforeAdmission(turn);
-        boolean initial = turn == null || localCancellation
-                && recovery.nonInitialTurns(session.tenantId(), session.sessionId()) == 0;
+        boolean unsubmitted = neverSubmitted(turn);
+        boolean initial = turn == null || unsubmitted
+                && recovery.nonInitialTurns(session.tenantId(), session.sessionId()) == 0
+                && (localCancellation || worktreeReady(session));
         if (initial && (heads.isEmpty() || journals.hasPristineInitialJournal(session.tenantId(),
                 session.sessionId(), session.workspace() == null ? null : session.workspace().getWorkspaceId()))) {
             return view("ready", "ready", turn, true, false, false);
@@ -222,11 +240,15 @@ public class SessionRecoveryService {
                 return view("ready", "ready", turn, true, false, false);
             }
         }
-        RecoveryStatus evidence = evidence(session, turn);
+        // A null target lets the Harness name its last accepted input, even
+        // when it is this Turn's own prompt: a withdrawn submission mark
+        // does not prove non-admission (R10-4).
+        String target = turn == null || unsubmitted ? null : turn.promptId();
+        RecoveryStatus evidence = evidence(session, target, publicView);
         boolean unattached = evidence == null && publicView
                 && harness.cachedRecoveryAttachment(session.tenantId(), session.sessionId()) == null;
         if (unattached) {
-            evidence = unattachedEvidence(session, turn);
+            evidence = unattachedEvidence(session, target);
         }
         // #17538: without live evidence, only the exact native terminal and a
         // live head with no outstanding work can prove readiness. An unreadable
@@ -234,8 +256,9 @@ public class SessionRecoveryService {
         if (evidence == null && turn != null && head != null
                 && "ACTIVE".equals(head.journalState())
                 && harness.cachedRecoveryAttachment(session.tenantId(), session.sessionId()) == null
-                && recovery.hasNativeTerminal(session.tenantId(), session.sessionId(), turn.turnId())
-                && !recovery.hasUnsettledWork(session.tenantId(), session.sessionId())) {
+                && nativelySettled(session, turn, unsubmitted)
+                && !recovery.hasUnsettledWork(session.tenantId(), session.sessionId())
+                && (!unsubmitted || worktreeReady(session))) {
             return view("ready", "ready", turn, true, false, false);
         }
         if (evidence == null || "recovery_evidence_unavailable".equals(evidence.reasonCode())) {
@@ -246,7 +269,9 @@ public class SessionRecoveryService {
         }
         if ("ready".equals(evidence.state()) && evidence.nextTurnAllowed() && evidence.inputSettled()
                 && evidence.continuationReady()) {
-            return view("ready", "ready", turn, true, false, false);
+            return unsubmitted && !worktreeReady(session)
+                    ? view("operator_required", "recovery_evidence_unavailable", turn, false, false, false)
+                    : view("ready", "ready", turn, true, false, false);
         }
         // An active Turn returned from the durable branch above, so the
         // evidence-driven arms below only see settled Turns, where a Harness
@@ -268,18 +293,19 @@ public class SessionRecoveryService {
                 turn, false, recheck, cancel);
     }
 
-    private RecoveryStatus evidence(SessionRecord session, TurnRecord turn) {
-        String target = recoveryPrompt(turn);
+    // A recheck acts on the answer, so unlike a view it waits for a slow Harness.
+    private RecoveryStatus evidence(SessionRecord session, String target, boolean publicView) {
         try {
-            RecoveryStatus status = harness.inspectRecovery(session.tenantId(), session.sessionId(), target);
+            RecoveryStatus status = publicView
+                    ? harness.inspectRecovery(session.tenantId(), session.sessionId(), target)
+                    : harness.confirmRecovery(session.tenantId(), session.sessionId(), target);
             return status == null || target == null || target.equals(status.promptId()) ? status : null;
         } catch (RuntimeException unavailable) {
             return null;
         }
     }
 
-    private RecoveryStatus unattachedEvidence(SessionRecord session, TurnRecord turn) {
-        String target = recoveryPrompt(turn);
+    private RecoveryStatus unattachedEvidence(SessionRecord session, String target) {
         try {
             RecoveryStatus status = harness.inspectUnattachedRecovery(session, target);
             if (status == null || target == null || target.equals(status.promptId())) {
@@ -291,11 +317,28 @@ public class SessionRecoveryService {
         return new RecoveryStatus("awaiting_evidence", "recovery_evidence_unavailable", target, false, false, false);
     }
 
-    private static String recoveryPrompt(TurnRecord turn) {
-        // A null target lets the Harness name its last accepted input, even
-        // when it is this Turn's own prompt: a withdrawn submission mark
-        // does not prove non-admission (R10-4).
-        return turn == null || cancelledBeforeAdmission(turn) ? null : turn.promptId();
+    private boolean nativelySettled(SessionRecord session, TurnRecord turn, boolean unsubmitted) {
+        String turnId = turn.turnId();
+        if (unsubmitted) {
+            HarnessInput last = recovery.lastHarnessInput(session.tenantId(), session.sessionId());
+            if (last == null) {
+                return false;
+            }
+            turnId = last.turnId();
+        }
+        return recovery.hasNativeTerminal(session.tenantId(), session.sessionId(), turnId);
+    }
+
+    private String cleanupPrompt(SessionRecord session, TurnRecord turn) {
+        if (!neverSubmitted(turn)) {
+            return turn.promptId();
+        }
+        RecoveryStatus evidence = evidence(session, null, false);
+        if (hasCleanupTarget(evidence)) {
+            return evidence.promptId();
+        }
+        HarnessInput last = recovery.lastHarnessInput(session.tenantId(), session.sessionId());
+        return last == null ? null : last.promptId();
     }
 
     private static boolean hasCleanupTarget(RecoveryStatus evidence) {
@@ -304,8 +347,18 @@ public class SessionRecoveryService {
                 && StringUtils.isNotBlank(evidence.promptId());
     }
 
+    // A worktree that is not ready refuses every later Turn, whatever the input before this one left.
+    private boolean worktreeReady(SessionRecord session) {
+        return ManagedUserMessagePolicy.ready(store.findSessionWorktree(session.tenantId(), session.sessionId()));
+    }
+
     private static boolean cancelledBeforeAdmission(TurnRecord turn) {
-        return turn != null && "CANCELLED".equals(turn.status())
+        return neverSubmitted(turn) && "CANCELLED".equals(turn.status());
+    }
+
+    // No Harness received this Turn, so the Session stands where the input before it left it.
+    private static boolean neverSubmitted(TurnRecord turn) {
+        return turn != null && ("CANCELLED".equals(turn.status()) || "FAILED".equals(turn.status()))
                 && !turn.submissionAttempted() && turn.harnessEventEpoch() == null;
     }
 
@@ -338,6 +391,7 @@ public class SessionRecoveryService {
     private static boolean recheckIntent(TurnRecord turn) {
         return turn != null && ACTIVE.contains(turn.status())
                 && ("CANCELLING".equals(turn.status())
+                        || TurnExecutionStore.HARNESS_RECOVERY_BLOCKED.equals(turn.errorCode())
                         || TurnExecutionStore.RUNTIME_RECOVERY_BLOCKED.equals(turn.errorCode()));
     }
 

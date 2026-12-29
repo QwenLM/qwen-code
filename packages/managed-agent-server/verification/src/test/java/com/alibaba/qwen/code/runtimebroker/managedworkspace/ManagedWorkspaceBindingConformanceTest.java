@@ -227,8 +227,7 @@ class ManagedWorkspaceBindingConformanceTest {
     private static Path contractDirectory() {
         Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
         for (int depth = 0; depth < 6 && current != null; depth++) {
-            Path candidate = current.resolve(Path.of("packages", "cli", "src",
-                    "serve", "contracts"));
+            Path candidate = current.resolve(Path.of("packages", "serve", "src", "contracts"));
             if (Files.isDirectory(candidate)) {
                 return candidate;
             }

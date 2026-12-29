@@ -151,62 +151,69 @@ describe('recorded message deletion', () => {
     },
   );
 
-  it('upgrades a default legacy recorder to a writer lease, deletes, appends and releases ownership', async () => {
-    const root = await fs.mkdtemp(
-      path.join(os.tmpdir(), 'qwen-delete-default-'),
-    );
-    cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
-    const transcriptPath = path.join(root, 'chats', 'session.jsonl');
-    const config = {
-      storage: { getProjectDir: () => root, getRuntimeBaseDir: () => root },
-      isSessionWriterLeaseEnabled: () => false,
-      getSessionId: () => 'session',
-      getResumedSessionData: () => undefined,
-      getProjectRoot: () => root,
-      getCliVersion: () => 'test',
-      getModel: () => 'model',
-      getAuthType: () => undefined,
-      getApprovalMode: () => ApprovalMode.DEFAULT,
-    } as unknown as Config;
-    const recorder = new ChatRecordingService(config);
-    cleanups.push(() => recorder.close().catch(() => undefined));
-    expect(recorder.supportsMessageGroupDeletion()).toBe(true);
-    recorder.recordUserMessage(
-      'default delete',
-      undefined,
-      undefined,
-      'api-first',
-      'daemon-first',
-    );
-    const before = await recorder.getMessageGroups();
-    expect(recorder.hasWriteOwnership()).toBe(false);
-    await recorder.deleteMessageGroups({
-      snapshot: before.snapshot,
-      groupIds: [before.groups[0]!.id],
-    });
-    expect(await fs.readFile(transcriptPath, 'utf8')).not.toContain(
-      'default delete',
-    );
-    expect(recorder.hasWriteOwnership()).toBe(true);
-    recorder.recordUserMessage(
-      'default next',
-      undefined,
-      undefined,
-      'api-next',
-      'daemon-next',
-    );
-    await recorder.flush();
-    expect((await recorder.getMessageGroups()).groups).toHaveLength(1);
-    expect(await fs.readFile(transcriptPath, 'utf8')).toContain('default next');
-    await recorder.close();
-    const successor = await SessionWriterLease.acquire({
-      runtimeBaseDir: root,
-      sessionId: 'session',
-      transcriptPath,
-    });
-    cleanups.push(() => successor.release());
-    await expect(successor.assertOwnedAndUnchanged()).resolves.toBeUndefined();
-  });
+  it.each([false, true])(
+    'releases the default deletion lease on close (handoff=%s)',
+    async (handoff) => {
+      const root = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-delete-default-'),
+      );
+      cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+      const transcriptPath = path.join(root, 'chats', 'session.jsonl');
+      const config = {
+        storage: { getProjectDir: () => root, getRuntimeBaseDir: () => root },
+        isSessionWriterLeaseEnabled: () => false,
+        getSessionId: () => 'session',
+        getResumedSessionData: () => undefined,
+        getProjectRoot: () => root,
+        getCliVersion: () => 'test',
+        getModel: () => 'model',
+        getAuthType: () => undefined,
+        getApprovalMode: () => ApprovalMode.DEFAULT,
+      } as unknown as Config;
+      const recorder = new ChatRecordingService(config);
+      cleanups.push(() => recorder.close().catch(() => undefined));
+      expect(recorder.supportsMessageGroupDeletion()).toBe(true);
+      recorder.recordUserMessage(
+        'default delete',
+        undefined,
+        undefined,
+        'api-first',
+        'daemon-first',
+      );
+      const before = await recorder.getMessageGroups();
+      expect(recorder.hasWriteOwnership()).toBe(false);
+      await recorder.deleteMessageGroups({
+        snapshot: before.snapshot,
+        groupIds: [before.groups[0]!.id],
+      });
+      expect(await fs.readFile(transcriptPath, 'utf8')).not.toContain(
+        'default delete',
+      );
+      expect(recorder.hasWriteOwnership()).toBe(true);
+      recorder.recordUserMessage(
+        'default next',
+        undefined,
+        undefined,
+        'api-next',
+        'daemon-next',
+      );
+      await recorder.flush();
+      expect((await recorder.getMessageGroups()).groups).toHaveLength(1);
+      expect(await fs.readFile(transcriptPath, 'utf8')).toContain(
+        'default next',
+      );
+      await recorder.close(handoff ? { handoff: true } : undefined);
+      const successor = await SessionWriterLease.acquire({
+        runtimeBaseDir: root,
+        sessionId: 'session',
+        transcriptPath,
+      });
+      cleanups.push(() => successor.release());
+      await expect(
+        successor.assertOwnedAndUnchanged(),
+      ).resolves.toBeUndefined();
+    },
+  );
 
   it('physically removes the only turn and permits appends and a successor writer', async () => {
     const { transcriptPath, options, lease, recorder } = await fixture();

@@ -2,7 +2,7 @@
 
 [English](2026-11-23-built-in-display-translation.md) | [简体中文](2026-11-23-built-in-display-translation.zh-CN.md)
 
-Status: implemented. This adds a setting that shows the model's replies and opened thoughts translated into Simplified Chinese or English, tracked in #13749. Translation uses the reply and thinking rows described in [Mod reply rows in the Web Shell](2026-11-18-mod-rows-in-web-shell.md) and [Mod thinking rows in the Web Shell](2026-11-20-mod-thinking-rows-in-web-shell.md).
+Status: implemented. This adds a setting that shows the model's replies and opened thoughts translated into Simplified Chinese, English, Russian, Japanese or Korean, tracked in #13749. Translation uses the reply and thinking rows described in [Mod reply rows in the Web Shell](2026-11-18-mod-rows-in-web-shell.md) and [Mod thinking rows in the Web Shell](2026-11-20-mod-thinking-rows-in-web-shell.md). Russian support is described in [Display translation: Russian target](2026-12-21-display-language-russian.md). Japanese support is described in [Display translation: Japanese target](2026-12-21-display-language-japanese.md). Korean support is described in [Display translation: Korean target](2026-12-21-display-language-korean.md).
 
 ## Problem and current behavior
 
@@ -21,14 +21,14 @@ Without those steps the only translation is the Web Shell's translate button. It
 
 Goals:
 
-- One setting that shows replies and opened thoughts in Simplified Chinese or English, in the Ink and OpenTUI terminals and the Web Shell.
+- One setting that shows replies and opened thoughts in Simplified Chinese, English, Russian, Japanese or Korean, in the Ink and OpenTUI terminals and the Web Shell.
 - The setting works without `experimental.mods`, without installing anything and in untrusted workspaces.
 - Only the display changes. The stored conversation, what the model reads, `/copy` and the Web Shell's copy buttons keep the original.
 - Blocks already in the target language, and blocks that are only code, are left as they are and cost nothing.
 
 Non-goals:
 
-- Other target languages.
+- Target languages other than Simplified Chinese, English, Russian, Japanese and Korean.
 - Removing or changing the Web Shell's translate button. It is to be phased out separately. Until then it stays hidden on thoughts the translation rewrote, as it already is for any Mod rewrite.
 - Translating tool output, user prompts, the collapsed thinking rows, subagent views, the session preview, exported transcripts or headless output. None of them is a reply or thinking row.
 - The VS Code companion, which does not draw Mod rows.
@@ -37,7 +37,7 @@ Non-goals:
 
 ### The setting
 
-`general.displayLanguage` is an enum with the values `off`, `zh-CN` and `en`, and defaults to `off`. Its label is "Language: Display Translation", next to "Language: UI" (`general.language`) and "Language: Model" (`general.outputLanguage`). The user or system controls the extra model calls. Workspace settings cannot set this key.
+`general.displayLanguage` is an enum with the values `off`, `zh-CN`, `en`, `ru`, `ja` and `ko`, and defaults to `off`. Its label is "Language: Display Translation", next to "Language: UI" (`general.language`) and "Language: Model" (`general.outputLanguage`). The user or system controls the extra model calls. Workspace settings cannot set this key.
 
 The target is read when a session starts and stays fixed for that session, so the setting requires a restart. A row's cached answer is keyed on the row's component and props, not on the target, so a target that changed mid-session would answer rows from the cache in the old language. The Web Shell applies a change to the sessions it starts after the change, like `experimental.mods`. It does not follow the Web Shell's own interface language either: two tabs in different interface languages share one session and its cache.
 
@@ -47,7 +47,7 @@ The CLI translates rows after installed Mods render them. It shares the row requ
 
 Translation runs where the host draws `AssistantMessage` or `Thinking` rows. The owning session verifies Web Shell rows against its completed reply or thinking output, including reply text before a visible tool preparation and prose split around Insight cards. It checks the active transcript again at dispatch and before returning the answer. The cache answers a reload, a second tab or a re-opened thought.
 
-The user guide's translation example now points to this setting for these two languages, and stays as an example of building such a Mod.
+The user guide's translation example now points to this setting for these five languages, and stays as an example of building such a Mod.
 
 ### Gates
 
@@ -71,6 +71,9 @@ The language check reads the Markdown prose and skips fenced, indented and inlin
 
 - Target `zh-CN`: Simplified Chinese blocks are left as they are. Traditional Chinese prose can be translated.
 - Target `en`: the language check leaves Latin prose as it is when Latin words outnumber Han characters.
+- Target `ru`: a block whose prose is mostly Cyrillic is left as it is. English, Chinese and other non-Cyrillic prose can be translated.
+- Target `ja`: a block whose prose contains Hiragana or Katakana is left as it is. Kanji-only prose stays eligible, because it cannot be told apart from Chinese. English, Chinese, Russian and other prose without kana can be translated.
+- Target `ko`: a block whose prose is mostly Hangul is left as it is. English, Chinese, Japanese and other non-Hangul prose can be translated.
 
 This compares characters with words because a Chinese sentence often carries English identifiers. Comparing letters, as the guide's example does, would count `useState` as eight English signs against one Chinese word. For a Chinese target that only means a few extra calls; for an English target it would leave such a Chinese sentence untranslated.
 
@@ -88,7 +91,7 @@ The call sends the text of each translated block to the fast model's endpoint. W
 
 Unit tests:
 
-- Settings: only `zh-CN` and `en` turn the translation on. A workspace value leaves the user setting in effect.
+- Settings: only `zh-CN`, `en`, `ru`, `ja` and `ko` turn the translation on. A workspace value leaves the user setting in effect.
 - Mod session:
   - With only the user setting on, translation works in an untrusted workspace. Installed Mods still require their own opt-in and workspace trust.
   - Bare mode and `disableAllHooks` keep it off.
@@ -101,9 +104,9 @@ Unit tests:
 
 The `qwen-serve-mod-rows` integration test uses a fake model to translate session reply and thinking rows with the setting alone. A row absent from the session makes no translation call.
 
-In a real Web Shell, and in the Ink and OpenTUI terminals, check both targets with and without a fast model set:
+In a real Web Shell, and in the Ink and OpenTUI terminals, check each target with and without a fast model set:
 
-- English output is shown in Chinese, and Chinese output in English.
+- English output is shown in Chinese, Chinese output in English, English or Chinese output in Russian, English or Chinese output in Japanese, and English or Chinese output in Korean.
 - Blocks already in the target language and code-only blocks are unchanged.
 - Copy buttons copy the original.
 - A thought's translate button is hidden once the thought is translated.

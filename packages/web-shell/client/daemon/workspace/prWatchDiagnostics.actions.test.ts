@@ -68,13 +68,10 @@ describe('getPrWatchDiagnostics action', () => {
         {
           key: 'github.com/o/r#42',
           observedAt: '2026-12-18T00:00:00.000Z',
-          state: 'open',
-          checks: 'pending',
           eval: {
             awaitingBaseline: 'checks',
             checksPending: true,
             checksAwaitedSince: '2026-12-18T00:00:00.000Z',
-            conflicting: false,
           },
           ended: false,
           pendingCount: 2,

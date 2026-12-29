@@ -98,10 +98,12 @@ public class ManagedSchemaConfiguration {
                         .load()
                         .baseline();
             } else if (populated) {
-                validatePreMigrationCatalog(source, expectedTables, knownVersions, latestVersion);
+                boolean compatibleNewer =
+                        validatePreMigrationCatalog(source, expectedTables, knownVersions, latestVersion);
                 MigrationInfoService info = flyway.info();
                 if (info != null) {
-                    String maxApplied = requireSupportedAppliedVersions(info.applied(), knownVersions, latestVersion);
+                    String maxApplied = requireSupportedAppliedVersions(
+                            info.applied(), knownVersions, latestVersion, compatibleNewer);
                     MigrationInfo[] pending = info.pending();
                     if (pending != null && pending.length > 0) {
                         ValidateResult validation =
@@ -216,13 +218,13 @@ public class ManagedSchemaConfiguration {
         }
     }
 
-    private static void validatePreMigrationCatalog(
+    private static boolean validatePreMigrationCatalog(
             DataSource source,
             Set<String> allowedTables,
             Set<String> knownVersions,
             String latestVersion) {
         try (Connection connection = source.getConnection()) {
-            ManagedSchema.validatePreMigrationCatalog(
+            return ManagedSchema.validatePreMigrationCatalog(
                     connection, allowedTables, knownVersions, latestVersion);
         } catch (SQLException error) {
             throw new IllegalStateException("Managed schema validation failed", error);
@@ -230,7 +232,7 @@ public class ManagedSchemaConfiguration {
     }
 
     private static String requireSupportedAppliedVersions(
-            MigrationInfo[] applied, Set<String> knownVersions, String latestVersion) {
+            MigrationInfo[] applied, Set<String> knownVersions, String latestVersion, boolean compatibleNewer) {
         if (applied == null) {
             return null;
         }
@@ -240,6 +242,9 @@ public class ManagedSchemaConfiguration {
                 continue;
             }
             String version = ManagedSchema.normalizeVersion(item.getVersion().getVersion());
+            if (compatibleNewer && item.getState() == MigrationState.FUTURE_SUCCESS) {
+                continue;
+            }
             if (item.getState() == MigrationState.FUTURE_SUCCESS
                     || item.getState() == MigrationState.MISSING_SUCCESS
                     || !knownVersions.contains(version)) {
