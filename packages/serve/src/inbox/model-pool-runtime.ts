@@ -179,46 +179,14 @@ export type InboxModelPoolSelectionResult =
     };
 
 export function selectAuthorizedInboxModelPool(input: {
-  settings: Pick<InboxAgentSettings, 'modelPools' | 'executionModelServiceId'>;
+  settings: Pick<InboxAgentSettings, 'modelPools'>;
   taskCategory: InboxAgentModelPool['purpose'];
   workspaceId?: string;
   prSignals?: readonly string[];
   confirmedPreferences?: InboxKnowledgePreferenceList;
-  requestedPoolId?: string;
 }): InboxModelPoolSelectionResult {
   const pools = input.settings.modelPools;
-  if (!pools || pools.length === 0) {
-    if (input.requestedPoolId) {
-      return {
-        mode: 'pause',
-        poolId: input.requestedPoolId,
-        reason: 'config-invalid',
-        detail: `Requested model pool "${input.requestedPoolId}" is not configured`,
-      };
-    }
-    return { mode: 'legacy' };
-  }
-
-  if (input.requestedPoolId !== undefined) {
-    const requested = pools.find((pool) => pool.id === input.requestedPoolId);
-    if (!requested) {
-      return {
-        mode: 'pause',
-        poolId: input.requestedPoolId,
-        reason: 'config-invalid',
-        detail: `Requested model pool "${input.requestedPoolId}" is not configured`,
-      };
-    }
-    if (requested.purpose !== input.taskCategory) {
-      return {
-        mode: 'pause',
-        poolId: requested.id,
-        reason: 'task-category-mismatch',
-        detail: `Model pool "${requested.id}" purpose "${requested.purpose}" does not match "${input.taskCategory}"`,
-      };
-    }
-    return { mode: 'pool', pool: requested };
-  }
+  if (!pools?.length) return { mode: 'legacy' };
 
   const matchingPurpose = pools.filter(
     (pool) => pool.purpose === input.taskCategory,
@@ -603,13 +571,6 @@ export function formatModelPoolPauseDetail(
 export async function executeWithInboxModelPool<T>(input: {
   pool: InboxAgentModelPool;
   taskCategory: InboxAgentModelPool['purpose'];
-  /**
-   * Caller-controlled same-pool fallback policy (mirrors
-   * `resolveInboxModelPoolCandidate`'s `allowFallback`). Defaults to `true`
-   * for authorized maintenance pools; when `false`, pauses immediately on
-   * first failure without trying subsequent members.
-   */
-  allowFallback?: boolean;
   getRoutes: () => readonly InboxModelRoute[];
   getAuthorizedModelServiceIds?: () => readonly string[];
   getHealthSnapshot?: () => DaemonModelHealthResponse | undefined;
@@ -618,7 +579,7 @@ export async function executeWithInboxModelPool<T>(input: {
   ) => Promise<InboxModelPoolAttemptOutcome<T>>;
 }): Promise<ExecuteWithInboxModelPoolResult<T>> {
   const { pool, taskCategory } = input;
-  const allowFallback = input.allowFallback ?? true;
+  const allowFallback = pool.allowFallback ?? true;
   const lockedPools: readonly InboxAgentModelPool[] = [pool];
   const failures = new Map<string, InboxModelPoolFailureReason>();
   const incompatibleEfforts = new Map<string, Set<ReasoningEffort>>();

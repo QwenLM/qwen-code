@@ -35,6 +35,7 @@ import type {
 } from '../workspace-registry.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
+import type { RestrictedInheritedModel } from './restricted-thread.js';
 
 const uuid = z.uuidv4().lowercase();
 const ceilingSchema = z.enum(['deny-all-tools', 'read-only-workspace']);
@@ -202,6 +203,7 @@ export function createInboxRestrictedTurns(
       assertCurrent: () => void,
       turnOptions?: {
         modelOverride?: TurnModelOverride;
+        modelRoute?: RestrictedInheritedModel;
         allowSideEffectFreeRetry?: boolean;
       },
     ) {
@@ -257,6 +259,14 @@ export function createInboxRestrictedTurns(
           runtimeBaseDir,
           text,
           ceiling: resolvedCeiling,
+          ...(turnOptions?.modelRoute && turnOptions.modelOverride
+            ? {
+                modelRoute: {
+                  ...turnOptions.modelRoute,
+                  modelServiceId: turnOptions.modelOverride.modelServiceId,
+                },
+              }
+            : {}),
           ...(turnOptions?.modelOverride !== undefined
             ? { modelOverride: turnOptions.modelOverride }
             : {}),
@@ -271,6 +281,7 @@ export function createInboxRestrictedTurns(
       );
       if (
         terminal === 'error' &&
+        turnId === undefined &&
         result.sideEffectFree === true &&
         result.failureCode !== undefined &&
         turnOptions?.allowSideEffectFreeRetry === true
@@ -278,7 +289,7 @@ export function createInboxRestrictedTurns(
         sink.appendSync(sessionId, {
           v: 1,
           promptId,
-          turnId,
+          code: 'inbox_not_delivered',
           terminal,
           at: Date.now(),
         });

@@ -288,6 +288,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       readAgentSettings: readEffectiveSettings,
       readUserSettings: deps.userSettings ?? (() => ({})),
       readEnv: () => deps.config().env,
+      listModelRoutes: models,
       isClosing: closing,
       turns,
       ...deps.restrictedRuntimeOptions,

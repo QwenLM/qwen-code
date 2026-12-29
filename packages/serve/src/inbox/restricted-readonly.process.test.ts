@@ -19,6 +19,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, it } from 'vitest';
+import { appendPromptLedgerRecord } from '@qwen-code/acp-bridge/promptLedger';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { createAcpSessionBridge } from '../acp-session-bridge.js';
 import { SessionArchiveCoordinator } from '../server/session-archive.js';
@@ -291,6 +292,18 @@ it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
       const { sessionId } = created;
       const createKey = f.store.journal(c.id).intents[0]!.key;
       expect(requests).toHaveLength(0);
+
+      // A failed pool member leaves a ledger entry, but no transcript turn.
+      const ledger = new SessionService(cwd, {
+        runtimeBaseDir: root,
+      }).getPromptLedgerPath(sessionId);
+      const failed = { v: 1 as const, promptId: randomUUID(), at: Date.now() };
+      appendPromptLedgerRecord(ledger, { ...failed, state: 'in_flight' });
+      appendPromptLedgerRecord(ledger, {
+        ...failed,
+        terminal: 'error',
+        code: 'inbox_not_delivered',
+      });
 
       // 2. Run read-only-workspace investigation turn using all 4 read-only tools.
       queue.push(

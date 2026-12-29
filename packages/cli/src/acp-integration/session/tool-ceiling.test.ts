@@ -266,6 +266,7 @@ describe('native ACP per-prompt tool ceiling', () => {
       expect.any(AbortSignal),
       expect.any(String),
       expect.any(String),
+      false,
     );
     expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
     expect(mockChat.addHistory).toHaveBeenCalledTimes(2);
@@ -856,6 +857,7 @@ describe('native ACP per-prompt tool ceiling', () => {
       expect.any(AbortSignal),
       expect.any(String),
       expect.any(String),
+      false,
     );
 
     // Explicit deny-all-tools ceiling also keeps tools empty.
@@ -880,6 +882,7 @@ describe('native ACP per-prompt tool ceiling', () => {
       expect.any(AbortSignal),
       expect.any(String),
       expect.any(String),
+      false,
     );
 
     // Explicit read-only-workspace ceiling executes in-process read_file and commits plain text.

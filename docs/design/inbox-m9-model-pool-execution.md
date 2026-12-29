@@ -47,7 +47,7 @@ However, real Event Inbox maintenance execution still routes through a single
 
 ## Non-Goals
 
-- Changing `modelPools` settings schema or Web Shell pool editor UI.
+- Changing the Web Shell pool editor UI.
 - Adding cross-pool fallback or automatic escalation from `flash` to `high`.
 - Retrying turns that have already produced model output or tool calls
   (strict duplicate-dispatch prevention).
@@ -153,7 +153,8 @@ Add `packages/serve/src/inbox/model-pool-runtime.ts`:
 - **Same-pool execution loop (`executeWithInboxModelPool`)**:
   - Re-reads current authorized model IDs and health snapshot on every attempt
     so revoked members are skipped immediately.
-  - Retries only when `sideEffectFree === true`, `pool.allowFallback === true`,
+  - Each pool has an optional `allowFallback` boolean that defaults to true. Manual dispatch rechecks the locked pool and model authorization immediately before admission. Changes to the pool pause the operation.
+  - Retries only when `sideEffectFree === true`, `pool.allowFallback !== false`,
     and `reason` is not `'config-invalid'`.
   - Stops immediately without retry whenever output/tool execution has begun
     (`sideEffectFree === false`) to prevent duplicate dispatch.
@@ -164,6 +165,7 @@ Add `packages/serve/src/inbox/model-pool-runtime.ts`:
   - Wire `modelRouteHealthTracker`, `readInboxAgentSettings`,
     `readConfirmedPreferences`, and `listModelRoutes` into
     `createInboxRuntimeExecutorDeps`.
+  - Match preferences against the actual PR signals observed for the planned event versions, including merged events. All attempts use the same operation key. Its receipt retains the successful member's routing for replays.
   - During `dispatchPlaybookWithModelPool`, subscribe to the session's live
     bridge event stream for the admitted `promptId`:
     - First non-empty `agent_message_chunk`, `agent_thought_chunk`, `tool_call`,
@@ -172,13 +174,13 @@ Add `packages/serve/src/inbox/model-pool-runtime.ts`:
       empty-text metadata carriers such as `_meta.executionLifecycle` are
       ignored so pre-LLM lifecycle markers never mask a 429/quota failure).
     - Rejection before any output/tool call (`delivered === false`) drains up
-      to `endEventId` to prove zero side effects, releases the attempt
+      to `endEventId` to prove zero side effects, releases the shared
       idempotency key (`releaseIdempotencyKey`) so post-exhaustion retries do
       not hit phantom deduplication, and feeds the same-pool fallback loop
       (allowing the internal `hasTurnError` produced by the failed attempt on
       `attemptIndex > 0` while still blocking pre-existing errors on
       `attemptIndex === 0`).
-    - If `initialDeliveryWaitMs` elapses while still in flight with neither
+    - If 15 seconds elapse while still in flight with neither
       output nor error, treat as in-flight/delivered (never duplicate-dispatch).
   - Record redacted `modelRouting` (`outcome`, `poolId`, `modelServiceId`,
     `reasoningEffort`, `fallbackReason`, `pauseReason`, `skipped`) on
@@ -196,7 +198,9 @@ Add `packages/serve/src/inbox/model-pool-runtime.ts`:
   - Pass `modelOverride` through restricted turn execution; on a confirmed
     `sideEffectFree` retriable turn error, fail over inside the same pool
     before settling the case, and hold when exhausted or on `config-invalid`.
-  - Record redacted `modelRouting` on case intents in `case-store.ts`.
+  - A private worker receives the exact authorized OpenAI-compatible provider route over private IPC for one turn. The daemon verifies its registry key, credentials and explicit context window using the restricted settings. Opening a thread does not run inference. The worker applies the selected effort in a turn-local generator, attempts each request once and stops fallback on the first response, before any tool or transcript write.
+  - Only proven pre-response errors get a ledger marker `inbox_not_delivered` without a turn ID. Cold restore excludes precisely those entries from transcript matching.
+  - Record redacted `modelRouting` on case intents and expose the same optional shape on SDK audit entries, case lists, details and decisions.
 
 ## Constraints & Security
 
@@ -224,6 +228,7 @@ Add `packages/serve/src/inbox/model-pool-runtime.ts`:
 3. Local real-environment verification using an isolated temporary
    `HOME`/`QWEN_HOME` and local loopback mock OpenAI provider returning HTTP
    429 / `insufficient_quota` for member 1 and 200 for member 2:
+   - Replay a successful fallback, revoke a member between attempts, and verify duplicate-free daemon restart and explicit worker restore after fallback.
    - Verify automatic same-pool fallback from member 1 to member 2 with
      selected `reasoningEffort` transmitted and recorded in audit entries.
    - Verify the reused session's manual model and effort (and transcript

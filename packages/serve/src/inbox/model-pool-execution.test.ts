@@ -358,7 +358,7 @@ describe('executor + runtime-adapter model pool execution', () => {
     settings?: InboxAgentSettings;
     routes?: () => readonly InboxModelRoute[];
     healthTracker?: ModelRouteHealthTracker;
-    allowModelPoolFallback?: boolean;
+    preferences?: InboxKnowledgePreferenceList;
     onSendPrompt: (
       override: TurnModelOverride | undefined,
       emit: (event: BridgeEvent) => void,
@@ -480,8 +480,7 @@ describe('executor + runtime-adapter model pool execution', () => {
       readInboxAgentSettings: () => opts.settings,
       listModelRoutes:
         opts.routes ?? (() => [flashARoute, flashBRoute, highRoute]),
-      allowModelPoolFallback: opts.allowModelPoolFallback,
-      initialDeliveryWaitMs: 500,
+      readConfirmedPreferences: () => opts.preferences ?? [],
     });
 
     const executor = createInboxActionExecutor(deps);
@@ -602,6 +601,14 @@ describe('executor + runtime-adapter model pool execution', () => {
       unarchiveSession: async () => ({ ok: true }),
     });
     expect(reloaded.listAudit()[0]?.modelRouting).toEqual(result?.modelRouting);
+    executor.registerCandidates([action]);
+    const [retry] = await executor.execute({
+      actionIds: [action.actionId],
+      confirmed: true,
+    });
+    expect(retry?.status).toBe('succeeded');
+    expect(retry?.modelRouting).toEqual(result?.modelRouting);
+    expect(overrides).toHaveLength(2);
   });
 
   it('skips unhealthy route proactively via ModelRouteHealthTracker without sending a wasted prompt', async () => {
@@ -729,10 +736,12 @@ describe('executor + runtime-adapter model pool execution', () => {
       pauseReason: 'no-available-candidate',
     });
 
-    // 3. allowModelPoolFallback=false stops after first member failure.
+    // A pool can forbid fallback.
     const noFallback = setupRuntimeHarness({
-      settings,
-      allowModelPoolFallback: false,
+      settings: {
+        ...settings,
+        modelPools: [{ ...flashMaintenancePool, allowFallback: false }],
+      },
       onSendPrompt: async (_override, emit) => {
         emit({ v: 1, type: 'turn_error', data: { message: '429' } });
         throw Object.assign(new Error('Too Many Requests'), { status: 429 });
@@ -750,6 +759,59 @@ describe('executor + runtime-adapter model pool execution', () => {
       pauseReason: 'no-available-candidate',
     });
   });
+
+  it('pauses on pool edits even if both provider routes still exist', async () => {
+    const settings = {
+      ...structuredClone(DEFAULT_INBOX_AGENT_SETTINGS),
+      mode: 'assist' as const,
+      modelPools: [structuredClone(flashMaintenancePool)],
+    };
+    const { executor, action, overrides } = setupRuntimeHarness({
+      settings,
+      onSendPrompt: async (_, emit) => {
+        settings.modelPools[0]!.members[2]!.enabled = false;
+        emit({ v: 1, type: 'turn_error', data: { message: '429' } });
+        throw Object.assign(new Error('Too Many Requests'), { status: 429 });
+      },
+    });
+    const [result] = await executor.execute({
+      actionIds: [action.actionId],
+      confirmed: true,
+    });
+    expect(result?.modelRouting?.pauseReason).toBe('config-invalid');
+    expect(overrides).toHaveLength(1);
+  });
+
+  it.each([
+    ['changesRequested', flashARoute.id],
+    ['unresolvedThreads', highRoute.id],
+  ])(
+    'uses only observed %s evidence for a review action',
+    async (signal, expected) => {
+      const { executor, action, overrides } = setupRuntimeHarness({
+        settings: {
+          ...structuredClone(DEFAULT_INBOX_AGENT_SETTINGS),
+          mode: 'assist',
+          modelPools: [flashMaintenancePool, highMaintenancePool],
+        },
+        preferences: [
+          {
+            workspaceId: 'ws-1',
+            eventKind: 'pr_attention',
+            routine: 'maintenance',
+            prSignal: 'unresolvedThreads',
+            preference: 'high_capability',
+          },
+        ],
+        onSendPrompt: async () => {},
+      });
+      executor.registerCandidates([
+        { ...action, playbookId: 'address_pr_review', prSignals: [signal] },
+      ]);
+      await executor.execute({ actionIds: [action.actionId], confirmed: true });
+      expect(overrides[0]?.modelServiceId).toBe(expected);
+    },
+  );
 
   it('refuses a member revoked mid-execution and preserves legacy path when modelPools is omitted', async () => {
     const settings: InboxAgentSettings = {

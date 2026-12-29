@@ -7,13 +7,16 @@
 import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import type {
   BridgeSessionSummary,
   SessionPrInfo,
-  TurnModelOverride,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
-import type { InboxAgentSettings } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
+import type {
+  InboxAgentModelPool,
+  InboxAgentSettings,
+} from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   fetchRemoteWebUrl,
@@ -80,6 +83,7 @@ import {
   selectAuthorizedInboxModelPool,
   type InboxKnowledgePreferenceList,
   type InboxModelPoolAttemptOutcome,
+  type InboxModelPoolCandidateAttempt,
   type InboxModelRoutingAudit,
 } from './model-pool-runtime.js';
 import type { PlanInboxOptions } from './plan.js';
@@ -142,8 +146,6 @@ export interface InboxRuntimeExecutorFactoryDeps {
     workspaceId: string,
   ) => InboxKnowledgePreferenceList;
   listModelRoutes?: () => readonly InboxModelRoute[];
-  allowModelPoolFallback?: boolean;
-  initialDeliveryWaitMs?: number;
 }
 
 export function resolveInboxAuditFilePath(
@@ -1121,7 +1123,7 @@ export function createInboxRuntimeExecutorDeps(
     }
   };
 
-  const DEFAULT_INITIAL_DELIVERY_WAIT_MS = 15_000;
+  const INITIAL_DELIVERY_WAIT_MS = 15_000;
   const DELIVERY_DRAIN_WAIT_MS = 100;
   const DELIVERY_UPDATES = new Set([
     'agent_message_chunk',
@@ -1129,27 +1131,6 @@ export function createInboxRuntimeExecutorDeps(
     'tool_call',
     'tool_call_update',
   ]);
-
-  function prSignalsForPlaybook(playbookId: string | undefined): string[] {
-    switch (playbookId) {
-      case 'investigate_pr_ci':
-        return ['failingCi'];
-      case 'resolve_pr_conflict':
-        return ['conflict'];
-      case 'address_pr_review':
-        return ['changesRequested', 'unresolvedThreads'];
-      case 'maintain_pr':
-      case 'diagnose_pr_readonly':
-        return [
-          'failingCi',
-          'conflict',
-          'changesRequested',
-          'unresolvedThreads',
-        ];
-      default:
-        return [];
-    }
-  }
 
   function isDeliveryBridgeEvent(
     event: BridgeEvent,
@@ -1203,11 +1184,11 @@ export function createInboxRuntimeExecutorDeps(
     runtime: WorkspaceRuntime,
     sessionId: string,
     promptText: string,
-    attemptIdempotencyKey: string,
-    turnModelOverride: TurnModelOverride,
-    allowFallbackTurnError: boolean,
+    idempotencyKey: string,
+    pool: InboxAgentModelPool,
+    candidate: InboxModelPoolCandidateAttempt,
     signal?: AbortSignal,
-  ): Promise<InboxModelPoolAttemptOutcome<void>> {
+  ): Promise<InboxModelPoolAttemptOutcome<InboxModelRoutingAudit | undefined>> {
     if (signal?.aborted) {
       return {
         ok: false,
@@ -1250,10 +1231,25 @@ export function createInboxRuntimeExecutorDeps(
             !isSessionSummaryIdle(
               liveRow,
               allowUnknownActiveWork,
-              allowFallbackTurnError,
+              candidate.attemptIndex > 0,
             )
           ) {
             return { ok: false as const, reason: 'Session is no longer idle' };
+          }
+          const currentPool = deps
+            .readInboxAgentSettings?.()
+            ?.modelPools?.find((p) => p.id === pool.id);
+          if (
+            !isDeepStrictEqual(currentPool, pool) ||
+            !deps
+              .listModelRoutes?.()
+              .some((route) => route.id === candidate.modelServiceId)
+          ) {
+            return {
+              ok: false as const,
+              reason: 'Model pool authorization changed',
+              revoked: true,
+            };
           }
           startEventId =
             typeof runtime.bridge.getSessionLastEventId === 'function'
@@ -1280,9 +1276,15 @@ export function createInboxRuntimeExecutorDeps(
                     submittedPrompt: promptText,
                     requestedChannelPrompt: false,
                   },
-                  idempotencyKey: attemptIdempotencyKey,
+                  idempotencyKey,
+                  modelRouting: candidate.routing,
                   signal,
-                  turnModelOverride,
+                  turnModelOverride: {
+                    modelServiceId: candidate.modelServiceId,
+                    ...(candidate.reasoningEffort !== undefined
+                      ? { reasoningEffort: candidate.reasoningEffort }
+                      : {}),
+                  },
                   onTurnError: (error) => {
                     turnError = error;
                     sawTurnErrorCallback = true;
@@ -1296,7 +1298,10 @@ export function createInboxRuntimeExecutorDeps(
       if (!admitted.ok) {
         return {
           ok: false,
-          sideEffectFree: false,
+          sideEffectFree: !!admitted.revoked,
+          ...(admitted.revoked
+            ? { failureReason: 'config-invalid' as const }
+            : {}),
           detail: admitted.reason,
         };
       }
@@ -1311,12 +1316,10 @@ export function createInboxRuntimeExecutorDeps(
     }
 
     if (admission.deduplicated) {
-      return { ok: true, value: undefined };
+      return { ok: true, value: admission.modelRouting };
     }
 
     const promptId = admission.promptId;
-    const waitMs =
-      deps.initialDeliveryWaitMs ?? DEFAULT_INITIAL_DELIVERY_WAIT_MS;
     const canSubscribe = typeof runtime.bridge.subscribeEvents === 'function';
     const watchAbort = new AbortController();
     let delivered = false;
@@ -1364,7 +1367,10 @@ export function createInboxRuntimeExecutorDeps(
 
     let waitTimer: ReturnType<typeof setTimeout> | undefined;
     const timeoutPromise = new Promise<'timeout'>((resolve) => {
-      waitTimer = setTimeout(() => resolve('timeout'), Math.max(0, waitMs));
+      waitTimer = setTimeout(
+        () => resolve('timeout'),
+        INITIAL_DELIVERY_WAIT_MS,
+      );
       waitTimer.unref?.();
     });
 
@@ -1388,20 +1394,17 @@ export function createInboxRuntimeExecutorDeps(
         return { ok: true, value: undefined };
       }
 
-      const endEventId =
-        typeof runtime.bridge.getSessionLastEventId === 'function'
-          ? (() => {
-              try {
-                return runtime.bridge.getSessionLastEventId(sessionId);
-              } catch {
-                return startEventId;
-              }
-            })()
-          : startEventId;
+      let endEventId: number | undefined;
+      try {
+        endEventId = runtime.bridge.getSessionLastEventId?.(sessionId);
+      } catch {
+        // An unreadable cursor cannot prove that the turn produced no output.
+      }
       targetEndEventId = endEventId;
 
       if (
         canSubscribe &&
+        endEventId !== undefined &&
         endEventId > lastSeenEventId &&
         !sawTurnErrorEvent &&
         !delivered
@@ -1428,9 +1431,10 @@ export function createInboxRuntimeExecutorDeps(
       const verifiedNoOutput =
         isPreLlmOverrideError(turnError) ||
         (canSubscribe &&
-          (endEventId <= startEventId ||
-            sawTurnErrorEvent ||
-            lastSeenEventId >= endEventId));
+          (sawTurnErrorEvent ||
+            (endEventId !== undefined &&
+              endEventId >= startEventId &&
+              lastSeenEventId >= endEventId)));
       if (verifiedNoOutput) {
         admission.releaseIdempotencyKey?.();
       }
@@ -1455,8 +1459,7 @@ export function createInboxRuntimeExecutorDeps(
             runtime: WorkspaceRuntime;
             workspaceId: string;
             sessionId: string;
-            eventId: string;
-            playbookId?: string;
+            prSignals: readonly string[];
             promptText: string;
             idempotencyKey: string;
             signal?: AbortSignal;
@@ -1480,7 +1483,7 @@ export function createInboxRuntimeExecutorDeps(
               settings,
               taskCategory: 'maintenance',
               workspaceId: input.workspaceId,
-              prSignals: prSignalsForPlaybook(input.playbookId),
+              prSignals: input.prSignals,
               confirmedPreferences,
             });
             if (selection.mode === 'legacy') {
@@ -1497,37 +1500,29 @@ export function createInboxRuntimeExecutorDeps(
                 },
               };
             }
+            const pool = structuredClone(selection.pool);
             const getRoutes = () => deps.listModelRoutes?.() ?? [];
             const execution = await executeWithInboxModelPool({
-              pool: selection.pool,
+              pool,
               taskCategory: 'maintenance',
-              allowFallback: deps.allowModelPoolFallback ?? true,
               getRoutes,
               getHealthSnapshot: () => deps.modelRouteHealthTracker?.snapshot(),
-              attempt: (candidate) => {
-                const attemptKey =
-                  `${input.idempotencyKey}:pool:${candidate.attemptIndex}`.slice(
-                    0,
-                    200,
-                  );
-                return dispatchPromptWithModelOverride(
+              attempt: (candidate) =>
+                dispatchPromptWithModelOverride(
                   input.runtime,
                   input.sessionId,
                   input.promptText,
-                  attemptKey,
-                  {
-                    modelServiceId: candidate.modelServiceId,
-                    ...(candidate.reasoningEffort !== undefined
-                      ? { reasoningEffort: candidate.reasoningEffort }
-                      : {}),
-                  },
-                  candidate.attemptIndex > 0,
+                  input.idempotencyKey,
+                  pool,
+                  candidate,
                   input.signal,
-                );
-              },
+                ),
             });
             if (execution.ok) {
-              return { ok: true, modelRouting: execution.routing };
+              return {
+                ok: true,
+                modelRouting: execution.value ?? execution.routing,
+              };
             }
             return {
               ok: false,

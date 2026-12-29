@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, sep } from 'node:path';
+import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { resolveModelSelectionAuthType } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
 import type { ProviderModelConfig } from '@qwen-code/qwen-code-core';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
@@ -36,9 +37,11 @@ import {
   type RestrictedThreadConnection,
 } from './restricted-thread.js';
 import { RestrictedNotDeliveredError } from './restricted-delivery.js';
-import type {
-  createInboxRestrictedTurns,
-  RestrictedTurnCeiling,
+import type { InboxModelRoute } from './conversation-model.js';
+import {
+  type createInboxRestrictedTurns,
+  type RestrictedTurnCeiling,
+  RestrictedTurnSideEffectFreeFailureError,
 } from './restricted-turn.js';
 
 const DEFAULT_MAX_CONCURRENT_THREADS = 4;
@@ -274,6 +277,43 @@ export function resolveInboxRestrictedModel(
   };
 }
 
+function resolveTurnModel(
+  settings: Settings,
+  env: Readonly<NodeJS.ProcessEnv>,
+  route: InboxModelRoute | undefined,
+): RestrictedInheritedModel {
+  // The public selector is opaque. Match the daemon's exact registry entry
+  // against the isolated worker's provider settings, including its endpoint.
+  if (route?.protocol === 'openai') {
+    const provider = collectProviderModelsForProtocol(
+      settings.modelProviders,
+      settings.providerProtocol,
+      AuthType.USE_OPENAI,
+    ).find(
+      (p) =>
+        p.id === route.model &&
+        getModelPreferenceKey(AuthType.USE_OPENAI, p.id, p.baseUrl) ===
+          route.registryRouteKey,
+    );
+    if (provider?.baseUrl) {
+      const target = resolveInboxRestrictedModel(
+        {
+          ...settings,
+          model: { name: provider.id, baseUrl: provider.baseUrl },
+        },
+        env,
+      );
+      if (
+        target &&
+        target.model === route.model &&
+        target.apiKey === route.apiKey.trim()
+      )
+        return target;
+    }
+  }
+  throw new RestrictedTurnSideEffectFreeFailureError('config_invalid');
+}
+
 export function createRestrictedModelSettingsReader(
   workspaceCwd: string,
   environment: Readonly<NodeJS.ProcessEnv>,
@@ -341,6 +381,7 @@ export interface InboxRestrictedRuntimeDeps {
   requestedSessionIdAdmission?: RequestedSessionIdAdmission;
   readAgentSettings: () => InboxAgentSettings;
   readUserSettings: () => Settings;
+  listModelRoutes?: () => readonly InboxModelRoute[];
   readEnv: () => Readonly<Record<string, string | undefined>>;
   isClosing: () => boolean;
   turns?: ReturnType<typeof createInboxRestrictedTurns>;
@@ -749,6 +790,14 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
     delete entry.retainedUntil;
     clearIdleTimer(entry);
     try {
+      const selector = turnOptions?.modelOverride?.modelServiceId;
+      const modelRoute = selector
+        ? resolveTurnModel(
+            readUserSettings(),
+            readEnv(),
+            deps.listModelRoutes?.().find((route) => route.id === selector),
+          )
+        : undefined;
       return await entry.handle.run((client) =>
         turns.run(
           { ...input, ceiling: expectedCeiling },
@@ -769,7 +818,7 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
             );
             assertCurrent();
           },
-          turnOptions,
+          modelRoute ? { ...turnOptions, modelRoute } : turnOptions,
         ),
       );
     } finally {

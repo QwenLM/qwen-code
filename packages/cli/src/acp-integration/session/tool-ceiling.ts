@@ -241,7 +241,10 @@ export async function runToolFreePrompt(
   capture: { restricted?: RestrictedTurnCapture; turnId?: string },
 ): Promise<PromptResponse> {
   const { restricted } = capture;
-  if (restricted) restricted.turnId = capture.turnId;
+  // A pool attempt owns a recorded turn only after the first response,
+  // before any tool execution, history write or visible output.
+  if (restricted && !restricted.modelOverride)
+    restricted.turnId = capture.turnId;
   if (restricted?.ceiling === 'read-only-workspace') {
     return await runReadOnlyWorkspacePrompt(
       config,
@@ -262,7 +265,9 @@ export async function runToolFreePrompt(
     signal,
     model,
     promptId,
+    !!restricted?.modelOverride,
   );
+  if (restricted?.modelOverride) restricted.turnId = promptId;
   if (signal.aborted) return { stopReason: 'cancelled' };
   if (
     response.providerCompletion?.toolCallOutput ||

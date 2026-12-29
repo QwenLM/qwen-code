@@ -6,7 +6,6 @@
 
 import { randomUUID } from 'node:crypto';
 import { lstat, open, realpath } from 'node:fs/promises';
-import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import {
   isWorktreePathInManagedRoots,
   readRuntimeWorktreeRoot,
@@ -47,7 +46,6 @@ export interface InboxLifecycleRequest {
     archiveDelayMinutes: number;
   };
   executionModelServiceId?: string;
-  executionReasoningEffort?: ReasoningEffort;
   binding?: { sessionId: string; createdByAgent: boolean };
 }
 

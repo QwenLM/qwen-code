@@ -39,6 +39,7 @@ export interface InboxActionCandidate {
   /** Additional sibling events consolidated into this action; all must remain current on execute. */
   mergedEvents?: ReadonlyArray<{ eventId: string; eventVersion: string }>;
   playbookId?: string;
+  prSignals?: readonly string[];
   promptText?: string;
   /** Optional PR watch key (from `prWatchKey`) for PR-scoped watch collision checks. */
   watchKey?: string;
@@ -145,8 +146,7 @@ export interface InboxExecutorDeps<TRuntime = unknown> {
     runtime: TRuntime;
     workspaceId: string;
     sessionId: string;
-    eventId: string;
-    playbookId?: string;
+    prSignals: readonly string[];
     promptText: string;
     idempotencyKey: string;
     signal?: AbortSignal;
@@ -428,6 +428,9 @@ function validateCandidate(candidate: InboxActionCandidate): StoredCandidate {
     eventId: candidate.eventId,
     eventVersion: candidate.eventVersion,
     ...(mergedEvents && mergedEvents.length > 0 ? { mergedEvents } : {}),
+    ...(candidate.prSignals?.length
+      ? { prSignals: [...candidate.prSignals] }
+      : {}),
     ...(candidate.playbookId !== undefined
       ? { playbookId: candidate.playbookId }
       : {}),
@@ -1428,8 +1431,7 @@ export function createInboxActionExecutor<TRuntime = unknown>(
             runtime,
             workspaceId: candidate.workspaceId,
             sessionId: candidate.sessionId,
-            eventId: candidate.eventId,
-            playbookId: candidate.playbookId,
+            prSignals: candidate.prSignals ?? [],
             promptText: candidate.promptText,
             idempotencyKey: computeIdempotencyKey(candidate),
             signal,

@@ -21,6 +21,7 @@ import {
   parseChannelWorkflowOrigin,
   type ChannelWorkflowOrigin,
 } from '@qwen-code/channel-base/channel-agent-bridge';
+import type { InboxModelRoutingAudit } from '../inbox/model-pool-runtime.js';
 import type { parseChannelDelivery } from '../support/runtime/channel-delivery.js';
 import {
   InvalidClientIdError,
@@ -62,6 +63,7 @@ export const PROMPT_IDEMPOTENCY_KEY_MAX_LENGTH = 200;
 const PROMPT_IDEMPOTENCY_KEYS_PER_SESSION = 128;
 const PROMPT_IDEMPOTENCY_MAX_SESSIONS = 1024;
 interface PromptReceipt {
+  modelRouting?: InboxModelRoutingAudit;
   promptId: string;
   extensionPromptHash?: string;
   extensionGeneration?: number;
@@ -309,6 +311,7 @@ export interface SessionPromptAdmissionInput {
   onPromptId?: (promptId: string) => void;
   turnSkillLease?: string;
   turnModelOverride?: TurnModelOverride;
+  modelRouting?: InboxModelRoutingAudit;
   extensionPromptHash?: string;
   extensionGeneration?: number;
   onPromptAdmitted?: (promptId: string) => void;
@@ -321,6 +324,7 @@ export type SessionPromptAdmission = {
 } & (
   | {
       deduplicated: true;
+      modelRouting?: InboxModelRoutingAudit;
       promptId: string;
       lastEventId: ReturnType<AcpSessionBridge['getSessionLastEventId']>;
       eventEpoch: ReturnType<AcpSessionBridge['getSessionEventEpoch']>;
@@ -382,6 +386,7 @@ export function admitSessionPrompt(
       return {
         deduplicated: true,
         promptId: receipt.promptId,
+        ...(receipt.modelRouting ? { modelRouting: receipt.modelRouting } : {}),
         extensionGeneration: receipt.extensionGeneration,
         ...(receipt.replayCursor ?? {
           lastEventId: ownerBridge.getSessionLastEventId(sessionId),
@@ -513,6 +518,7 @@ export function admitSessionPrompt(
       promptId,
       extensionGeneration: input.extensionGeneration,
       extensionPromptHash: input.extensionPromptHash,
+      modelRouting: input.modelRouting,
       ...(input.extensionGeneration !== undefined
         ? { replayCursor: { lastEventId, eventEpoch } }
         : {}),

@@ -164,7 +164,6 @@ export interface InboxExecutionDeps
   ) => readonly InboxExperienceEntry[];
   listModelRoutes?: () => readonly InboxModelRoute[];
   getModelRouteHealthSnapshot?: () => DaemonModelHealthResponse | undefined;
-  allowModelPoolFallback?: boolean;
   onObservation?: (event: InboxObservationInput) => void;
   onCaseOutcome?: (event: InboxCaseOutcomeCapture) => void;
 }
@@ -888,7 +887,6 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
               const execution = await executeWithInboxModelPool({
                 pool: poolSelection.pool,
                 taskCategory: 'maintenance',
-                allowFallback: deps.allowModelPoolFallback ?? true,
                 getRoutes,
                 getAuthorizedModelServiceIds,
                 getHealthSnapshot,
@@ -994,7 +992,6 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
               const execution = await executeWithInboxModelPool({
                 pool: poolSelection.pool,
                 taskCategory: 'maintenance',
-                allowFallback: deps.allowModelPoolFallback ?? true,
                 getRoutes,
                 getAuthorizedModelServiceIds,
                 getHealthSnapshot,
@@ -1003,12 +1000,6 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
                     modelServiceId: candidate.modelServiceId,
                     ...(candidate.reasoningEffort !== undefined
                       ? { reasoningEffort: candidate.reasoningEffort }
-                      : {}),
-                  };
-                  const routedRequest: InboxLifecycleRequest = {
-                    ...request,
-                    ...(candidate.reasoningEffort !== undefined
-                      ? { executionReasoningEffort: candidate.reasoningEffort }
                       : {}),
                   };
                   try {
@@ -1062,7 +1053,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
                           });
                         },
                       },
-                      routedRequest,
+                      request,
                       action === 'create_session'
                         ? { action }
                         : { action, targetSessionId: target! },

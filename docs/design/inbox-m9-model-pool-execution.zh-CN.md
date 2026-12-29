@@ -24,7 +24,7 @@ M1–M5 已完成 `modelPools` 设置契约、确定性同池回退解析器（`
 
 ## 非目标
 
-- 修改 `modelPools` settings schema 或 Web Shell 模型池编辑器界面。
+- 修改 Web Shell 模型池编辑器界面。
 - 新增跨池回退或从 `flash` 自动升级至 `high`。
 - 重试已产生模型输出或工具调用的 turn（严格防止重复派发）。
 - 修改学习、优化器或观测存储相关模块。
@@ -71,23 +71,27 @@ M1–M5 已完成 `modelPools` 设置契约、确定性同池回退解析器（`
   - 常规 `429`/限流归类为 `'rate-limit'`；`500`/`502`/`503`/`504`/`529` 及网络不可达归类为 `'service-unavailable'`。
 - **同池回退循环（`executeWithInboxModelPool`）**：
   - 每轮尝试均重新读取当前授权模型列表与健康快照，确保运行中被撤权的成员立刻被跳过。
-  - 仅在 `sideEffectFree === true`、`pool.allowFallback === true` 且失败原因不为 `'config-invalid'` 时切同池下一成员。
+  - 每个池可通过可选布尔字段 `allowFallback` 控制回退，默认开启。手动派发在入队前复查已锁定的池和模型授权，若池发生变更则暂停。
+  - 仅在 `sideEffectFree === true`、`pool.allowFallback !== false` 且失败原因不为 `'config-invalid'` 时切同池下一成员。
   - 一旦已产生任何输出或工具调用（`sideEffectFree === false`），立刻停止绝不重发，严格杜绝重复派发。
 
 ### 3. 执行接线与脱敏审计记录
 
 - **Executor 与 Runtime Adapter（`executor.ts`、`runtime-adapter.ts`）**：
   - 将 `modelRouteHealthTracker`、`readInboxAgentSettings`、`readConfirmedPreferences` 与 `listModelRoutes` 接入 `createInboxRuntimeExecutorDeps`。
+  - 仅按规划时实际观测到的 PR 信号匹配偏好，包含合并事件对应的版本。所有尝试共用操作幂等键，回执保留成功成员的路由供重放使用。
   - 在 `dispatchPlaybookWithModelPool` 中订阅会话实时事件流并按 `promptId` 精确关联：
     - 收到首个非空 `agent_message_chunk`、`agent_thought_chunk`、`tool_call`、`tool_call_update` 或 `turn_complete` 立即标记 `delivered = true` 并返回成功，不阻塞等待长 turn 完成（忽略 `_meta.executionLifecycle` 等空文本元数据载体，防止发请求前误判已送达）。
-    - 在 `delivered === false` 前收到明确错误时，排空事件流至 `endEventId` 以证明零副作用，随后调用 `releaseIdempotencyKey` 释放本次尝试幂等键（避免耗尽暂停后重试命中幽灵去重），再交由同池回退循环处理（同池回退 `attemptIndex > 0` 时放行本次内部失败产生的 `hasTurnError`，`attemptIndex === 0` 仍严格拦阻会话既有错误）。
-    - 若超过 `initialDeliveryWaitMs` 仍无首包也无错误，视为已送达/不确定状态，绝不重复派发。
+    - 在 `delivered === false` 前收到明确错误时，排空事件流至 `endEventId` 以证明零副作用，随后调用 `releaseIdempotencyKey` 释放共享幂等键（避免耗尽暂停后重试命中幽灵去重），再交由同池回退循环处理（同池回退 `attemptIndex > 0` 时放行本次内部失败产生的 `hasTurnError`，`attemptIndex === 0` 仍严格拦阻会话既有错误）。
+    - 若超过 15 秒仍无首包也无错误，视为已送达/不确定状态，绝不重复派发。
   - 在 `InboxAuditEntry` 与 `InboxExecutionResult` 中写入脱敏 `modelRouting`（`outcome`、`poolId`、`modelServiceId`、`reasoningEffort`、`fallbackReason`、`pauseReason`、`skipped`）。
 - **自主 Case Execution（`case-execution.ts`、`case-store.ts`、`session-lifecycle.ts`、`restricted-runtime.ts`、`restricted-thread.ts`、`restricted-turn.ts`、`daemon-agent.ts`）**：
   - 当 `settings.modelPools` 存在匹配的维护池时，在预留/准入维护动作（`dispatch_playbook`、`resume_session`、`create_session`）前解析目标池与候选。
   - 若选池或选成员暂停（偏好冲突、`config-invalid`、`allowFallback: false` 或池耗尽），经 `store.hold` 将 case 置为 `awaiting_user`，写入脱敏 `model_pool_paused:*` 原因与结构化 `modelRouting` 记录。
   - 受限 turn 透传 `modelOverride`；若返回明确 `sideEffectFree` 的可回退错误，在同池内切换下一可用成员；遇 `config-invalid` 或耗尽则暂停等待，绝不跨池升级。
-  - 在 `case-store.ts` 的 intent 记录中保存脱敏 `modelRouting`。
+  - 守护进程根据受限设置核对注册表键、凭据与显式上下文窗口，仅通过私有 IPC 将当前轮次获授权的 OpenAI 兼容路由交给 worker。创建线程时不做推理。worker 在单轮生成器中应用选定档位，每次请求只尝试一次，收到首个响应便禁止回退，随后才允许调用工具或写入历史。
+  - 只有确认发生在首个响应前的错误才会写入不含 turn ID 的 `inbox_not_delivered` 账本标记。冷恢复在核对会话记录时仅跳过这些条目。
+  - 在 case 意图记录中保存脱敏 `modelRouting`，SDK 的审计记录、列表、详情和决策响应均支持相同的可选结构。
 
 ## 约束与安全边界
 
@@ -106,6 +110,7 @@ M1–M5 已完成 `modelPools` 设置契约、确定性同池回退解析器（`
    - `packages/serve/src/inbox/case-execution.model-pool.test.ts`
 2. 运行全仓 `npm run build && npm run typecheck`，以及变更文件的 Prettier、Oxlint、ESLint、`node scripts/ts-file-size-ratchet.mjs` 与 `node .github/scripts/check-test-file-size.mjs`。
 3. 本地隔离真实环境验证（临时 `HOME`/`QWEN_HOME` + 本地回环模拟 OpenAI HTTP provider 对成员 1 返回 HTTP 429 / `insufficient_quota`、对成员 2 返回 200）：
+   - 验证成功回退后的重复派发、两次尝试之间撤销成员权限，以及回退成功后守护进程重启不重发、显式恢复 worker 能读取历史。
    - 验证成员 1 限额失败后自动在同池切换至成员 2，实际透传选中 `reasoningEffort`，并在审计日志中完整记录脱敏路由与跳过原因。
    - 验证复用会话的原手动模型与 Effort（含 transcript `session_model` 记录）在维护派发结束后保持零篡改。
    - 验证同池全员 429/quota 耗尽时明确暂停，绝不跨池升级至已配置的 `high` 池。

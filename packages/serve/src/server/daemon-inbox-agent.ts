@@ -47,16 +47,11 @@ export function createInboxExecutorModelPoolBindings(args: {
       modelRouteHealthTracker: args.modelRouteHealthTracker,
       listModelRoutes: () => inboxRoutes(args.getRoutesConfig()),
       readInboxAgentSettings: () => {
-        try {
-          const { user } = args.loadDaemonSettings();
-          const parsed = inboxAgentSettingsSchema.safeParse(
-            user?.originalSettings?.serve?.inboxAgent ??
-              DEFAULT_INBOX_AGENT_SETTINGS,
-          );
-          return parsed.success ? parsed.data : undefined;
-        } catch {
-          return undefined;
-        }
+        const { user } = args.loadDaemonSettings();
+        return inboxAgentSettingsSchema.parse(
+          user?.originalSettings?.serve?.inboxAgent ??
+            DEFAULT_INBOX_AGENT_SETTINGS,
+        );
       },
       readConfirmedPreferences: (workspaceId: string) =>
         readConfirmedPreferences?.(workspaceId) ?? [],

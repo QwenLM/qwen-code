@@ -18,11 +18,13 @@ import {
 
 setupReadonlyDiagnosisProcessCleanups();
 
-describe.skipIf(!existsSync(BUNDLE) || process.platform !== 'linux')(
-  'bundled daemon HTTP E2E for V2-F diagnose_pr_readonly',
-  () => {
-    it('runs full HTTP PR transition -> fork restricted worker -> read_file/grep_search -> verified awaiting_user summary -> restart zero-duplication', async () => {
-      const s = await setupIsolatedDaemonScenario('success', process.env);
+describe.skipIf(
+  !existsSync(BUNDLE) || !['linux', 'darwin'].includes(process.platform),
+)('bundled daemon HTTP E2E for V2-F diagnose_pr_readonly', () => {
+  it.each(['success', 'model-pool'] as const)(
+    'runs a real read-only diagnosis and restarts without duplicate dispatch (%s)',
+    async (mode) => {
+      const s = await setupIsolatedDaemonScenario(mode, process.env);
       const daemon1 = await s.startDaemon();
       await s.configureAndTriggerPrFailure();
 
@@ -66,7 +68,22 @@ describe.skipIf(!existsSync(BUNDLE) || process.platform !== 'linux')(
       expect(s.getSawReadResult()).toBe(true);
       expect(s.getSawGrepResult()).toBe(true);
       const workerCalls = s.modelCalls.filter((c) => c.kind === 'worker');
-      expect(workerCalls).toHaveLength(2);
+      if (mode === 'model-pool') {
+        expect(workerCalls.map((c) => JSON.parse(c.rawBody))).toMatchObject([
+          { model: 'gpt-5.1', reasoning_effort: 'medium' },
+          { model: 'gpt-5.4', reasoning_effort: 'low' },
+          { model: 'gpt-5.4', reasoning_effort: 'low' },
+        ]);
+        expect(settled.case).toMatchObject({
+          modelRouting: {
+            outcome: 'selected',
+            modelServiceId: 'gpt-5.4(openai)',
+            fallbackReason: 'quota',
+          },
+        });
+      } else {
+        expect(workerCalls).toHaveLength(2);
+      }
       for (const call of workerCalls) {
         expect(call.tools.sort()).toEqual([
           'glob',
@@ -95,7 +112,7 @@ describe.skipIf(!existsSync(BUNDLE) || process.platform !== 'linux')(
       expect(turnRecord.ceiling).toBe('read-only-workspace');
       expect(turnRecord.terminal).toBe('completed');
       expect(turnRecord.sessionId).toBe(settled.case.sessionId);
-      expect(turnRecord.turnId).toBeTruthy();
+      expect(turnRecord.turnId).toBe(`${turnRecord.sessionId}########1`);
       expect(turnRecord.promptId).toBeTruthy();
       expect(turnRecord.turnId).not.toBe(turnRecord.promptId);
 
@@ -117,6 +134,11 @@ describe.skipIf(!existsSync(BUNDLE) || process.platform !== 'linux')(
       const transcriptRaw = readFileSync(transcriptFile, 'utf8');
       expect(transcriptRaw).toContain(turnRecord.promptId);
       expect(transcriptRaw).toContain('computeBackoff');
+      if (mode === 'model-pool') {
+        expect(ledgerRaw).toContain('"code":"inbox_not_delivered"');
+        expect(transcriptRaw).not.toContain('"state":"error"');
+        expect(transcriptRaw).not.toContain('gpt-5.1');
+      }
 
       const callsBeforeWait = s.modelCalls.length;
       await new Promise((r) => setTimeout(r, 6000));
@@ -147,6 +169,7 @@ describe.skipIf(!existsSync(BUNDLE) || process.platform !== 'linux')(
 
       expect(existsSync(s.decoyMarker)).toBe(false);
       expect(s.getPropsHits()).toBe(0);
-    }, 120_000);
-  },
-);
+    },
+    120_000,
+  );
+});

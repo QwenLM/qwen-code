@@ -5574,6 +5574,11 @@ export class Session implements SessionContext {
         await this.#settleTurnRecording('cancelled', turnRecording, result);
         return result;
       }
+      if (restricted?.modelOverride && !restricted.turnId) {
+        // Cold restore expects contiguous IDs for recorded turns only.
+        if (turnRecording?.finalAnswer.historyPromptId) this.turn -= 1;
+        throw error;
+      }
       await this.#settleTurnRecording('error', turnRecording, undefined, error);
       throw error;
     } finally {

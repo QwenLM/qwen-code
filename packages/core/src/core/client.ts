@@ -6850,6 +6850,7 @@ export class LlmClient {
     abortSignal: AbortSignal,
     model: string,
     promptIdOverride?: string,
+    singleAttempt = false,
   ): Promise<
     GenerateContentResponse & { providerCompletion?: ProviderCompletion }
   > {
@@ -6908,6 +6909,7 @@ export class LlmClient {
         );
       };
       const result = await retryWithBackoff(apiCall, {
+        singleAttempt,
         authType: retryAuthType,
         extraRetryErrorCodes: retryErrorCodes,
         persistentMode: isUnattendedMode(),
@@ -6938,7 +6940,7 @@ export class LlmClient {
       });
       return result;
     } catch (error: unknown) {
-      if (abortSignal.aborted) {
+      if (abortSignal.aborted || singleAttempt) {
         throw error;
       }
       await reportError(
