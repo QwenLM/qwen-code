@@ -97,9 +97,7 @@ export function prRepoKey(url: string): string | undefined {
   }
   const path = parsed.pathname.replace(/\/+$/, '');
   const match =
-    /^\/([\w.-]+)\/([\w.-]+)\/pull\/\d+(?:(?:\/(?:files|commits))|\.(?:diff|patch))?$/.exec(
-      path,
-    );
+    /^\/([\w.-]+)\/([\w.-]+)\/pull\/\d+(?:\/(?:files|commits))?$/.exec(path);
   if (!match) return undefined;
   return `${parsed.host.toLowerCase()}/${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}`;
 }
@@ -236,14 +234,12 @@ function topologicalOrder(
 export function collectStackCandidates(
   sessions: readonly DaemonSessionSummary[],
 ): {
-  byId: Map<string, DaemonSessionSummary | undefined>;
+  byId: Map<string, DaemonSessionSummary>;
   edges: StackEdge[];
 } {
-  // Count all PR owners, but the ID-keyed graph cannot represent a reused ID.
-  const byId = new Map<string, DaemonSessionSummary | undefined>();
+  const byId = new Map<string, DaemonSessionSummary>();
   for (const session of sessions) {
-    const id = session.sessionId;
-    byId.set(id, byId.has(id) ? undefined : session);
+    byId.set(session.sessionId, session);
   }
 
   // head ref (repo-qualified) and branch name → the sessions owning them.
@@ -300,7 +296,7 @@ export function collectStackCandidates(
 
   const candidates = new Map<string, StackEdge>();
   const offer = (edge: StackEdge): void => {
-    if (!byId.get(edge.upstream) || !byId.get(edge.downstream)) return;
+    if (!byId.has(edge.upstream) || !byId.has(edge.downstream)) return;
     const key = `${edge.downstream}\u0000${edge.upstream}`;
     const known = candidates.get(key);
     if (
@@ -373,6 +369,12 @@ export function deriveSessionStacks(
   sessions: readonly DaemonSessionSummary[],
 ): Map<string, SessionStackInfo> {
   const { byId, edges } = collectStackCandidates(sessions);
+  const seenIds = new Set<string>();
+  const ambiguousIds = new Set<string>();
+  for (const session of sessions) {
+    if (seenIds.has(session.sessionId)) ambiguousIds.add(session.sessionId);
+    else seenIds.add(session.sessionId);
+  }
   const upstreamOf = new Map<string, string[]>();
   const downstreamOf = new Map<string, string[]>();
   // Equal-strength edges break ties by session id, not by catalog position:
@@ -380,16 +382,21 @@ export function deriveSessionStacks(
   // the same direction on every page order, and a session with several
   // upstreams must list them in the same order, or the pill's jump target
   // changes as pages load.
-  const orderedEdges = edges.sort(
-    (a, b) =>
-      RELATION_PRIORITY[a.source] - RELATION_PRIORITY[b.source] ||
-      (a.downstream < b.downstream
-        ? -1
-        : a.downstream > b.downstream
-          ? 1
-          : 0) ||
-      (a.upstream < b.upstream ? -1 : a.upstream > b.upstream ? 1 : 0),
-  );
+  const orderedEdges = edges
+    .filter(
+      (edge) =>
+        !ambiguousIds.has(edge.upstream) && !ambiguousIds.has(edge.downstream),
+    )
+    .sort(
+      (a, b) =>
+        RELATION_PRIORITY[a.source] - RELATION_PRIORITY[b.source] ||
+        (a.downstream < b.downstream
+          ? -1
+          : a.downstream > b.downstream
+            ? 1
+            : 0) ||
+        (a.upstream < b.upstream ? -1 : a.upstream > b.upstream ? 1 : 0),
+    );
   for (const edge of orderedEdges) {
     // Adding downstream → upstream closes a cycle exactly when the upstream
     // already reaches the downstream. `reachesUpstream` also answers true for

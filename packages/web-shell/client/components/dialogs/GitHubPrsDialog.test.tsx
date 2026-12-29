@@ -31,6 +31,8 @@ const {
   workspaceGitHubPullRequestFiles,
   updateSessionMetadata,
   listWorkspaceSessions,
+  listWorkspaceSessionsPage,
+  sessionPageMock,
   listPrLinks,
   workspaceClient,
   workspaceActions,
@@ -40,6 +42,8 @@ const {
   const workspaceGitHubPullRequestFiles = vi.fn();
   const updateSessionMetadata = vi.fn();
   const listWorkspaceSessions = vi.fn();
+  const listWorkspaceSessionsPage = vi.fn();
+  const sessionPageMock = { enabled: false };
   const listPrLinks = vi.fn();
   const workspaceClient = {
     workspaceByCwd: () => ({
@@ -47,6 +51,7 @@ const {
       workspaceGitHubPullRequestFiles,
       updateSessionMetadata,
       listWorkspaceSessions,
+      ...(sessionPageMock.enabled ? { listWorkspaceSessionsPage } : {}),
     }),
   };
   const workspaceActions = { listPrLinks };
@@ -58,6 +63,8 @@ const {
     workspaceGitHubPullRequestFiles,
     updateSessionMetadata,
     listWorkspaceSessions,
+    listWorkspaceSessionsPage,
+    sessionPageMock,
     listPrLinks,
     workspaceClient,
     workspaceActions,
@@ -130,6 +137,7 @@ afterEach(() => {
   container.remove();
   delete (window as TauriWindow).__TAURI__;
   mockCapabilities.features = ['workspace_github_prs_refresh'];
+  sessionPageMock.enabled = false;
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
@@ -567,6 +575,61 @@ describe('GitHubPrsContent', () => {
       limit: 30,
       signal: expect.any(AbortSignal),
     });
+  });
+
+  it('keeps first-page session activity for an incomplete session page without enabling stack compare', async () => {
+    sessionPageMock.enabled = true;
+    listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [
+        {
+          sessionId: 'sess-linked-1',
+          workspaceCwd: '/repo',
+          displayName: 'Linked task',
+          prs: [
+            {
+              number: 42,
+              url: 'https://github.com/o/r/pull/42',
+              state: 'open',
+              activity: {
+                observedAt: '2026-12-29T00:00:00.000Z',
+                mergeable: 'conflicting',
+              },
+            },
+          ],
+        },
+      ],
+      nextCursor: 'next-page',
+    });
+    listPrLinks.mockResolvedValue({ links: [] });
+    workspaceGitHubPullRequests.mockResolvedValue(listPayload([pr()]));
+    workspaceGitHubPullRequestFiles.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      number: 42,
+      headSha: 'a'.repeat(40),
+      files: [],
+      truncated: false,
+    });
+
+    mount();
+    await flush();
+    expect(
+      container.querySelector('[data-testid="github-pr-conflict-badge-42"]'),
+    ).toBeTruthy();
+
+    act(() => {
+      (
+        container.querySelector('[data-testid="pr-row-42"]') as HTMLElement
+      ).click();
+    });
+    await flush();
+    const diffLinks = container.querySelectorAll(
+      '[data-testid="pr-detail-diffs"] a',
+    );
+    expect(diffLinks).toHaveLength(1);
+    expect(diffLinks[0]?.getAttribute('href')).toBe(
+      'https://github.com/o/r/pull/42/files',
+    );
   });
 
   it('shows linked session badges, navigates on click, and supports binding/copying via row actions', async () => {

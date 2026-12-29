@@ -36,9 +36,20 @@ function fullSha(value?: string) {
 }
 
 function staleSha(value?: string) {
-  return value && /^[a-f0-9]{7,64}$/i.test(value) && !/^0+$/.test(value)
-    ? value.toLowerCase()
+  const trimmed = value?.trim();
+  return trimmed && /^[a-f0-9]{7,64}$/i.test(trimmed) && !/^0+$/.test(trimmed)
+    ? trimmed.toLowerCase()
     : undefined;
+}
+
+function branchName(value?: string) {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed.replace(/^origin\//, '') : undefined;
+}
+
+function nonEmpty(value?: string) {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
 }
 
 function staleAgainstCreationBase(
@@ -47,9 +58,9 @@ function staleAgainstCreationBase(
 ) {
   const head = staleSha(up.activity?.headSha);
   const base = staleSha(
-    target.worktree?.baseCommit ??
-      target.branch?.baseCommit ??
-      target.baseCommit,
+    nonEmpty(target.worktree?.baseCommit) ??
+      nonEmpty(target.branch?.baseCommit) ??
+      nonEmpty(target.baseCommit),
   );
   return Boolean(
     head &&
@@ -81,7 +92,7 @@ function bindingIdentity(pr: { number: number; url: string }) {
   }
   const pathname = parsed.pathname.replace(/\/+$/, '');
   const match =
-    /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)(?:(?:\.(?:diff|patch))|\/(?:files|commits))?$/i.exec(
+    /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)(?:\/(?:files|commits))?$/i.exec(
       pathname,
     );
   if (!match) return;
@@ -137,6 +148,16 @@ function resolveLayer(
   const { session: target, bound: down } = targetBinding;
   const slug = targetBinding.slug;
   if (!slug) return null;
+  const prHead = branchName(pr.headRefName);
+  const prBase = branchName(pr.baseRefName);
+  const downHead = branchName(down.headRefName);
+  const downBase = branchName(down.baseRefName);
+  const targetBranch = branchName(
+    target.worktree?.branch ?? target.branch?.name,
+  );
+  const targetBaseBranch = branchName(
+    target.worktree?.baseBranch ?? target.branch?.baseBranch,
+  );
   const exact =
     down.dependsOnPrs !== undefined || down.dependsOnPrsUpdatedAt !== undefined;
   let up: typeof down | undefined;
@@ -186,11 +207,12 @@ function resolveLayer(
       )
         return null;
       const edgeUpstream = edge.upstreamPr;
+      const edgeHead = branchName(edgeUpstream.headRefName);
       const openSiblings = bindings.filter(
         ({ session, bound, slug: bindingSlug }) =>
           session.sessionId === edge.upstream.sessionId &&
           bindingSlug === slug &&
-          bound.headRefName === edgeUpstream.headRefName &&
+          branchName(bound.headRefName) === edgeHead &&
           bound.state !== 'merged' &&
           bound.state !== 'closed',
       );
@@ -202,61 +224,58 @@ function resolveLayer(
         [...targetPrs].reverse().find((bound) => bound.state === 'open') ??
         [...targetPrs].reverse()[0];
       if (targetPr !== down) return null;
-      const targetBranch = target.worktree?.branch ?? target.branch?.name;
-      const targetBaseBranch = (
-        target.worktree?.baseBranch ?? target.branch?.baseBranch
-      )?.replace(/^origin\//, '');
       const candidates = bindings.filter(
-        ({ session, bound, slug: bindingSlug }) =>
-          session.sessionId === upstreams[0] &&
-          bindingSlug === slug &&
-          bound.state !== 'merged' &&
-          bound.state !== 'closed' &&
-          Boolean(bound.headRefName) &&
-          (bound.headRefName === pr.baseRefName ||
-            (bound.baseRefName === pr.baseRefName &&
-              targetBranch === pr.headRefName &&
-              targetBaseBranch === bound.headRefName)),
+        ({ session, bound, slug: bindingSlug }) => {
+          const candidateHead = branchName(bound.headRefName);
+          return (
+            session.sessionId === upstreams[0] &&
+            bindingSlug === slug &&
+            bound.state !== 'merged' &&
+            bound.state !== 'closed' &&
+            Boolean(candidateHead) &&
+            (candidateHead === prBase ||
+              (branchName(bound.baseRefName) === prBase &&
+                targetBranch === prHead &&
+                targetBaseBranch === candidateHead))
+          );
+        },
       );
       if (candidates.length !== 1) return null;
       up = candidates[0]!.bound;
       stale = staleAgainstCreationBase(up, target);
     }
+    const upHead = branchName(up?.headRefName);
+    const upBase = branchName(up?.baseRefName);
     if (
-      !up?.headRefName ||
-      !pr.headRefName ||
-      !pr.baseRefName ||
-      down.headRefName !== pr.headRefName ||
-      down.baseRefName !== pr.baseRefName ||
-      (up.headRefName !== pr.baseRefName &&
-        (up.baseRefName !== pr.baseRefName ||
-          (target.worktree?.branch ?? target.branch?.name) !== pr.headRefName ||
-          (target.worktree?.baseBranch ?? target.branch?.baseBranch)?.replace(
-            /^origin\//,
-            '',
-          ) !== up.headRefName)) ||
-      up.baseRefName === down.headRefName
+      !upHead ||
+      !prHead ||
+      !prBase ||
+      downHead !== prHead ||
+      downBase !== prBase ||
+      (upHead !== prBase &&
+        (upBase !== prBase ||
+          targetBranch !== prHead ||
+          targetBaseBranch !== upHead)) ||
+      upBase === downHead
     )
       return null;
-    const upstreamHead = up.headRefName;
     const matches = bindings.filter(
       ({ bound }) =>
-        bound.headRefName === upstreamHead &&
+        branchName(bound.headRefName) === upHead &&
         bindingIdentity(bound)?.repoSlug === slug &&
         bound.state !== 'merged' &&
         bound.state !== 'closed',
     );
     if (matches.length !== 1 || matches[0]!.bound !== up) return null;
   }
+  const upHead = branchName(up.headRefName);
   if (
     up.state !== 'open' ||
     down.state !== 'open' ||
     up.number === down.number ||
     bindingIdentity(up)?.repoSlug !== slug ||
-    (down.headRefName &&
-      pr.headRefName &&
-      down.headRefName !== pr.headRefName) ||
-    (down.baseRefName && pr.baseRefName && down.baseRefName !== pr.baseRefName)
+    (downHead && prHead && downHead !== prHead) ||
+    (downBase && prBase && downBase !== prBase)
   )
     return null;
   const listed = listedPrs.filter((p) => bindingIdentity(p)?.repoSlug === slug);
@@ -265,10 +284,10 @@ function resolveLayer(
     downstream &&
     (downstream.state === 'closed' ||
       downstream.state === 'merged' ||
-      (down.headRefName && downstream.headRefName !== down.headRefName) ||
-      (down.baseRefName &&
+      (downHead && branchName(downstream.headRefName) !== downHead) ||
+      (downBase &&
         downstream.baseRefName &&
-        downstream.baseRefName !== down.baseRefName))
+        branchName(downstream.baseRefName) !== downBase))
   )
     return null;
   const upstream = listed.find((p) => p.number === up.number);
@@ -276,10 +295,10 @@ function resolveLayer(
     upstream &&
     (upstream.state === 'merged' ||
       upstream.state === 'closed' ||
-      (up.headRefName && upstream.headRefName !== up.headRefName) ||
+      (upHead && branchName(upstream.headRefName) !== upHead) ||
       (!exact &&
-        up.headRefName !== pr.baseRefName &&
-        upstream.baseRefName !== pr.baseRefName))
+        upHead !== prBase &&
+        branchName(upstream.baseRefName) !== prBase))
   )
     return null;
   if (
@@ -287,7 +306,7 @@ function resolveLayer(
     listed.some(
       (p) =>
         p.number !== up.number &&
-        p.headRefName === up.headRefName &&
+        branchName(p.headRefName) === upHead &&
         (p.state === 'open' || p.state === 'draft'),
     )
   )

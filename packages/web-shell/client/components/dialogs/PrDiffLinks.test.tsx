@@ -244,9 +244,8 @@ describe('PR layer diff', () => {
   it('matches legacy stored binding URL spellings by canonical PR identity', () => {
     for (const upstreamUrl of [
       'http://git.example.org:8443/o/r/pull/1',
-      `${repo}/pull/1.diff`,
-      `${repo}/pull/1.patch`,
       `${repo}/pull/1/files`,
+      `${repo}/pull/1/commits`,
       `${repo}/pull/1/`,
     ]) {
       const legacyUp: DaemonSessionSummary = {
@@ -262,9 +261,33 @@ describe('PR layer diff', () => {
     }
     const legacyTarget: DaemonSessionSummary = {
       ...down,
-      prs: [{ ...down.prs![0]!, url: `${repo}/pull/2.diff` }],
+      prs: [{ ...down.prs![0]!, url: `${repo}/pull/2/files` }],
     };
     expect(detail([up, legacyTarget])?.querySelectorAll('a')).toHaveLength(3);
+  });
+
+  it('normalizes branch whitespace and skips empty creation base fields', () => {
+    const spacedUp: DaemonSessionSummary = {
+      ...up,
+      prs: [{ ...lower, headRefName: ' lower ' }],
+    };
+    expect(detail([spacedUp, down])?.querySelectorAll('a')).toHaveLength(3);
+    const target = {
+      ...down,
+      worktree: {
+        slug: 'b',
+        path: '/tmp/b',
+        branch: 'upper',
+        baseBranch: 'lower',
+        baseCommit: '',
+      },
+      branch: {
+        name: ' upper ',
+        baseBranch: ' lower ',
+        baseCommit: 'c'.repeat(40),
+      },
+    } as DaemonSessionSummary;
+    expect(detail([up, target])?.textContent).toContain('may be stale');
   });
 
   it('ignores terminal same-head siblings and judges staleness from the selected open upstream', () => {
