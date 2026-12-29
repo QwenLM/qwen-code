@@ -9,8 +9,12 @@ import { homedir as osHomedir } from 'node:os';
 import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
+import { parseMcpRestartSelector } from '@qwen-code/acp-protocol/child/mcp-endpoint.js';
 import {
   clearProjectMcpJsonCache,
+  expandMcpEnvVars,
+  getMcpProcessEnvironment,
+  getPluginEnvironment,
   getProjectMcpJsonPath,
   getProjectMcpWriteOptions,
   homedir,
@@ -18,6 +22,7 @@ import {
   MCPServerStatus,
   Storage,
   type Config,
+  type MCPServerConfig,
   type SessionMcpManager,
 } from '@qwen-code/core';
 import {
@@ -33,6 +38,7 @@ import {
   getSystemDefaultsPath,
   getSystemSettingsPath,
 } from '@qwen-code/settings/config/storage-paths-lite.js';
+import { mcpEndpointId } from '@qwen-code/settings/config/mcp-endpoint.js';
 import { isLegacyFolderTrusted } from '../../legacy-folder-trust.js';
 import type {
   DaemonMcpListLike,
@@ -66,6 +72,7 @@ export interface WorkspaceMcpDiscoveryTracker {
 export interface WorkspaceMcpControlHost {
   getActiveSessionIds(): readonly string[];
   getSessionConfig(sessionId: string): Config | undefined;
+  isTrustedParent?: () => boolean;
   defaultCwd?: () => string;
   reconnectMcp(sessionId: string, serverName: string): Promise<unknown>;
   toggleMcp(
@@ -915,60 +922,80 @@ export function handleWorkspaceMcpReload(
   });
 }
 
+function sessionMcpEndpointId(config?: MCPServerConfig): string | undefined {
+  const url = config?.httpUrl ?? config?.url;
+  if (!config || !url) return undefined;
+  const env = {
+    ...getMcpProcessEnvironment(config),
+    ...getPluginEnvironment(config.plugin),
+  };
+  return mcpEndpointId({ url: expandMcpEnvVars(url, env) });
+}
+
 export async function handleWorkspaceMcpRestart(
   params: Record<string, unknown>,
   host: WorkspaceMcpControlHost,
 ): Promise<Record<string, unknown>> {
   const serverName = requireServerName(params);
-  let entryIndex: number | undefined;
-  const rawEntryIndex = params['entryIndex'];
-  if (
-    rawEntryIndex !== undefined &&
-    rawEntryIndex !== '*' &&
-    rawEntryIndex !== 'configured'
-  ) {
-    if (
-      typeof rawEntryIndex !== 'number' ||
-      !Number.isInteger(rawEntryIndex) ||
-      rawEntryIndex < 0
-    ) {
-      throw RequestError.invalidParams(
-        undefined,
-        'entryIndex must be a non-negative integer, "*", or "configured"',
-      );
-    }
-    entryIndex = rawEntryIndex;
-  }
-  if (entryIndex !== undefined && entryIndex !== 0) {
+  const trustedParent = host.isTrustedParent?.() === true;
+  const selector = parseMcpRestartSelector(params, trustedParent);
+  if (selector === null) {
     throw RequestError.invalidParams(
       undefined,
-      `entryIndex=${entryIndex} requested but pool not active for ${JSON.stringify(serverName)} — single-entry path only supports entryIndex=0 or undefined`,
+      'entryIndex must be a non-negative integer, "*", or "configured"',
+    );
+  }
+  if (typeof selector === 'number' && selector !== 0) {
+    throw RequestError.invalidParams(
+      undefined,
+      `entryIndex=${selector} requested but pool not active for ${JSON.stringify(serverName)} — single-entry path only supports entryIndex=0 or undefined`,
     );
   }
 
   const workspaceCwd = resolveTargetWorkspaceCwd(params, host);
+  const targeted =
+    typeof selector === 'object' ? selector.endpointId : undefined;
   const configured =
-    rawEntryIndex === 'configured'
+    selector === undefined || selector === 'configured'
       ? resolveWorkspaceMcpConfig({ cwd: workspaceCwd }, host)
       : undefined;
   const filterByCwd =
-    typeof params['cwd'] === 'string' && params['cwd'].trim().length > 0;
+    Boolean(configured || targeted) ||
+    (typeof params['cwd'] === 'string' && params['cwd'].trim().length > 0);
   const sessions = getWorkspaceLiveSessions(workspaceCwd, host, filterByCwd);
   const excluded = readMergedExcludedMcpServers(
     workspaceCwd,
     excludedReadOptionsFor(workspaceCwd, host, sessions),
   );
 
-  const sessionsWithServer = sessions.filter(
-    (session) =>
-      (!configured || session.config === configured.config) &&
-      Object.hasOwn(session.mcpManager?.getMcpServers() ?? {}, serverName),
-  );
-  if (configured?.config?.getSessionMcpManager?.()) {
-    const selected =
-      sessionsWithServer[0]?.mcpManager?.getMcpServers()[serverName];
-    if (!selected?.httpUrl && !selected?.url)
-      throw serverNotFoundError(serverName);
+  const configuredManager = configured?.config?.getSessionMcpManager?.();
+  const configuredServer = configuredManager?.getMcpServers()[serverName];
+  const endpointId = targeted ?? sessionMcpEndpointId(configuredServer);
+  if (
+    !endpointId &&
+    (configuredServer?.httpUrl ||
+      configuredServer?.url ||
+      (selector === 'configured' && configuredManager))
+  ) {
+    throw serverNotFoundError(serverName);
+  }
+  const reportEndpoint = (id?: string | null) =>
+    id !== undefined &&
+    trustedParent &&
+    (targeted || params['includePrivateEndpoint'] === true)
+      ? { restartEndpointId: id }
+      : {};
+  const sessionsWithServer = sessions.filter((session) => {
+    const servers = session.mcpManager?.getMcpServers() ?? {};
+    if (!Object.hasOwn(servers, serverName)) return false;
+    const server = servers[serverName];
+    if (endpointId) return sessionMcpEndpointId(server) === endpointId;
+    return (
+      !configured || (configuredServer && !server?.httpUrl && !server?.url)
+    );
+  });
+  if (targeted && sessionsWithServer.length === 0) {
+    return { serverName, entries: [], ...reportEndpoint(targeted) };
   }
 
   if (sessionsWithServer.length > 0) {
@@ -1002,6 +1029,7 @@ export async function handleWorkspaceMcpRestart(
         restarted: false,
         skipped: true,
         reason: firstSkipReason ?? 'disabled',
+        ...reportEndpoint(endpointId),
       };
     }
 
@@ -1043,6 +1071,7 @@ export async function handleWorkspaceMcpRestart(
       serverName,
       restarted: true,
       durationMs: Date.now() - start,
+      ...reportEndpoint(endpointId),
     };
   }
 
@@ -1064,20 +1093,26 @@ export async function handleWorkspaceMcpRestart(
     configured ? 'configured' : undefined,
   );
   const daemonEntry = daemonServers.find((s) => s.configKey === serverName);
-  if (
-    !daemonEntry ||
-    (configured &&
-      daemonEntry.transport !== 'http' &&
-      daemonEntry.transport !== 'sse')
-  ) {
+  const daemonRemote =
+    daemonEntry?.transport === 'http' || daemonEntry?.transport === 'sse';
+  if (!daemonEntry || (selector === 'configured' && !daemonRemote)) {
     throw serverNotFoundError(serverName);
   }
+  const daemonUrl = daemonEntry.config['httpUrl'] ?? daemonEntry.config['url'];
+  const daemonEndpointId =
+    typeof daemonUrl === 'string' && !daemonUrl.includes('${')
+      ? mcpEndpointId(daemonEntry.config)
+      : undefined;
+  const daemonEndpoint = reportEndpoint(
+    configured && daemonRemote ? (daemonEndpointId ?? null) : undefined,
+  );
   if (!daemonEntry.enabled || excluded?.includes(serverName)) {
     return {
       serverName,
       restarted: false,
       skipped: true,
       reason: 'disabled',
+      ...daemonEndpoint,
     };
   }
   if (daemonEntry.status === MCPServerStatus.AUTH_REQUIRED) {
@@ -1086,6 +1121,7 @@ export async function handleWorkspaceMcpRestart(
       restarted: false,
       skipped: true,
       reason: 'authentication_required',
+      ...daemonEndpoint,
     };
   }
   if (daemonEntry.status === MCPServerStatus.CONNECTING) {
@@ -1094,6 +1130,7 @@ export async function handleWorkspaceMcpRestart(
       restarted: false,
       skipped: true,
       reason: 'in_flight',
+      ...daemonEndpoint,
     };
   }
   if (!host.reconnectDaemonMcpServer) {
@@ -1134,6 +1171,7 @@ export async function handleWorkspaceMcpRestart(
     serverName,
     restarted: true,
     durationMs: Date.now() - start,
+    ...daemonEndpoint,
   };
 }
 

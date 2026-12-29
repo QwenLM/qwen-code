@@ -68,7 +68,7 @@ export interface McpRequests {
    */
   [SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart]: {
     params: WorkspaceMcpRestartParams;
-    result: RestartMcpServerResult;
+    result: WorkspaceMcpRestartChildResult;
   };
   [SERVE_CONTROL_EXT_METHODS.workspaceMcpManage]: {
     params: WorkspaceMcpManageParams;
@@ -382,15 +382,20 @@ export type WorkspaceMcpReloadParams = {
   forceReconnectWhich?: string[];
 };
 
+export type WorkspaceMcpRestartEntryIndex = number | 'configured' | '*';
+
 export type WorkspaceMcpRestartParams = {
   serverName: string;
   /**
    * Only this connection, as `entrySummary` numbers them, or the endpoint in
-   * the settings of `cwd`.
+   * the settings of `cwd`. `*` explicitly selects all same-name connections.
    */
-  entryIndex?: number | 'configured';
-  /** Comes with `configured`. */
+  entryIndex?: WorkspaceMcpRestartEntryIndex | 'endpoint';
   cwd?: string;
+  /** Private parent request for the endpoint selected by the managing child. */
+  includePrivateEndpoint?: true;
+  /** Used by the parent to target the same endpoint in another child. */
+  endpointId?: string;
 };
 
 /** Discriminated union for MCP server restart outcomes. */
@@ -416,6 +421,11 @@ export type RestartMcpServerResult =
         reason?: string;
       }>;
     };
+
+export type WorkspaceMcpRestartChildResult = RestartMcpServerResult & {
+  /** Null means scoped restart succeeded locally with no shareable endpoint ID. */
+  restartEndpointId?: string | null;
+};
 
 /** `approve` is only for a server that the project brings. */
 export type McpManageAction =

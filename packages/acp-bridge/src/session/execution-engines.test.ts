@@ -4513,6 +4513,22 @@ describe('paired per-engine operations', () => {
 });
 
 describe('workspace change propagation', () => {
+  it('keeps a name-only workspace MCP restart on the workspace-control engine', async () => {
+    const p = paired();
+    await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    p.choose('legacy');
+    await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+    const method = SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart;
+    await p.bridge.invokeWorkspaceCommand(method, { serverName: 'docs' });
+    expect(
+      p.legacy.agent.extMethodCalls.filter((call) => call.method === method),
+    ).toHaveLength(1);
+    expect(
+      p.managed.agent.extMethodCalls.some((call) => call.method === method),
+    ).toBe(false);
+  });
+
   it('returns zero skill refresh counts without starting a cold runtime', async () => {
     const p = paired();
 

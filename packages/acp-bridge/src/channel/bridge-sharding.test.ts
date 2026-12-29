@@ -447,50 +447,93 @@ describe('ACP child session sharding (single-factory)', () => {
     expect(langRes.sessions).toBe(2);
   });
 
-  it('restarts a configured endpoint only in the child that supplies workspace status', async () => {
-    const method = SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart;
-    const statusMethod = SERVE_STATUS_EXT_METHODS.workspaceMcp;
-    const channels = ['first', 'second'].map((name) =>
-      makeShardChannel(name, {
-        extMethodImpl: (called) =>
-          called === statusMethod
-            ? { servers: [{ name }] }
-            : { serverName: 'docs', restarted: true },
-      }),
-    );
-    const { bridge } = makeShardedBridge(channels, { maxSessionsPerChild: 1 });
-    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+  it.each([
+    { entryIndex: 'configured', olderSibling: false },
+    { entryIndex: undefined, olderSibling: false },
+    { entryIndex: 'configured', olderSibling: true },
+  ] as const)(
+    'restarts the endpoint selected by the status owner ($entryIndex, older sibling $olderSibling)',
+    async ({ entryIndex, olderSibling }) => {
+      const method = SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart;
+      const statusMethod = SERVE_STATUS_EXT_METHODS.workspaceMcp;
+      const endpointId = 'a'.repeat(64);
+      const result = { serverName: 'docs', restarted: true };
+      const channels = ['first', 'second', 'third'].map((name) =>
+        makeShardChannel(name, {
+          extMethodImpl: (called, params) => {
+            if (called === statusMethod) return { servers: [{ name }] };
+            if (
+              called === method &&
+              params['entryIndex'] === 'endpoint' &&
+              olderSibling
+            ) {
+              throw RequestError.invalidParams(
+                undefined,
+                'Unknown restart selector',
+              );
+            }
+            return {
+              ...result,
+              ...(params['includePrivateEndpoint'] === true ||
+              params['entryIndex'] === 'endpoint'
+                ? { restartEndpointId: endpointId }
+                : {}),
+            };
+          },
+        }),
+      );
+      const { bridge } = makeShardedBridge(channels, {
+        maxSessionsPerChild: 1,
+      });
+      for (let index = 0; index < channels.length; index++) {
+        await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      }
 
-    const status = await bridge.queryWorkspaceStatus(statusMethod, () =>
-      createIdleWorkspaceMcpStatus(WS_A),
-    );
-    const owner = status.servers[0]?.name === 'first' ? 0 : 1;
-    await bridge.invokeWorkspaceCommand(method, {
-      serverName: 'docs',
-      entryIndex: 'configured',
-    });
-    expect(channels[owner]?.agent.extMethodCalls).toContainEqual({
-      method,
-      params: { serverName: 'docs', entryIndex: 'configured', cwd: WS_A },
-    });
-    expect(
-      channels.map(
-        (channel) =>
-          channel.agent.extMethodCalls.filter((call) => call.method === method)
-            .length,
-      ),
-    ).toEqual(owner === 0 ? [1, 0] : [0, 1]);
-    await bridge.invokeWorkspaceCommand(method, { serverName: 'docs' });
-    expect(
-      channels.map(
-        (channel) =>
-          channel.agent.extMethodCalls.filter((call) => call.method === method)
-            .length,
-      ),
-    ).toEqual(owner === 0 ? [2, 1] : [1, 2]);
-    await bridge.shutdown();
-  });
+      const status = await bridge.queryWorkspaceStatus(statusMethod, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
+      );
+      const owner = ['first', 'second', 'third'].indexOf(
+        status.servers[0]!.name,
+      );
+      const selection = entryIndex === undefined ? {} : { entryIndex };
+      const restart = bridge.invokeWorkspaceCommand(method, {
+        serverName: 'docs',
+        ...selection,
+      });
+      if (olderSibling) {
+        await expect(restart).rejects.toMatchObject({
+          kind: 'mcpRestart',
+          result,
+          unacknowledgedChannelIds: expect.any(Array),
+        });
+      } else {
+        await expect(restart).resolves.toEqual(result);
+      }
+      channels.forEach((channel, index) => {
+        expect(
+          channel.agent.extMethodCalls.filter((call) => call.method === method),
+        ).toEqual([
+          {
+            method,
+            params:
+              index === owner
+                ? {
+                    serverName: 'docs',
+                    ...selection,
+                    cwd: WS_A,
+                    includePrivateEndpoint: true,
+                  }
+                : {
+                    serverName: 'docs',
+                    entryIndex: 'endpoint',
+                    endpointId,
+                    cwd: WS_A,
+                  },
+          },
+        ]);
+      });
+    },
+  );
 
   it('automatically reaps an empty overflow shard after channelIdleTimeoutMs while keeping shard 1 alive', async () => {
     vi.useFakeTimers();

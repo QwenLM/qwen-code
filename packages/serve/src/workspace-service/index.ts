@@ -35,7 +35,10 @@ import {
   type ServeWorkspaceSkillsStatus,
 } from '@qwen-code/acp-bridge/status';
 import type { WorkspaceReloadResult } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
-import type { WorkspaceMcpRestartParams } from '@qwen-code/acp-protocol/child/families/mcp.js';
+import type {
+  WorkspaceMcpRestartEntryIndex,
+  WorkspaceMcpRestartParams,
+} from '@qwen-code/acp-protocol/child/families/mcp.js';
 import { PERMISSIONS_SET_RULES_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 
 import {
@@ -1733,7 +1736,7 @@ export function createDaemonWorkspaceService(
     async restartMcpServer(
       ctx: WorkspaceRequestContext,
       serverName: string,
-      opts?: { entryIndex?: number | 'configured' },
+      opts?: { entryIndex?: WorkspaceMcpRestartEntryIndex },
     ) {
       assertActiveGeneration();
       const params: WorkspaceMcpRestartParams = { serverName };

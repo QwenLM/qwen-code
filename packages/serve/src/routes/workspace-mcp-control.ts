@@ -186,9 +186,11 @@ export function registerWorkspaceMcpControlRoutes(
       const clientId = parseAndValidateClientId(req, res);
       if (clientId === null) return;
 
-      let entryIndex: number | undefined;
       const rawEntryIndex = req.query['entryIndex'];
-      if (rawEntryIndex !== undefined && rawEntryIndex !== '*') {
+      let entryIndex: number | '*' | undefined;
+      if (rawEntryIndex === '*') {
+        entryIndex = rawEntryIndex;
+      } else if (rawEntryIndex !== undefined) {
         const candidate =
           typeof rawEntryIndex === 'string' ? rawEntryIndex : undefined;
         const parsed =
@@ -454,8 +456,10 @@ export function registerWorkspaceQualifiedMcpControlRoutes(
       );
       if (clientId === null) return;
       const rawEntryIndex = req.query['entryIndex'];
-      let entryIndex: number | undefined;
-      if (rawEntryIndex !== undefined && rawEntryIndex !== '*') {
+      let entryIndex: number | '*' | undefined;
+      if (rawEntryIndex === '*') {
+        entryIndex = rawEntryIndex;
+      } else if (rawEntryIndex !== undefined) {
         const candidate =
           typeof rawEntryIndex === 'string' ? rawEntryIndex : undefined;
         const parsed =

@@ -15,6 +15,7 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { mcpEndpointId } from '@qwen-code/settings/config/mcp-endpoint.js';
 import { SERVE_STATUS_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import {
   Config,
@@ -678,11 +679,11 @@ describe('workspace MCP control handlers', () => {
     ).toBe(false);
   });
 
-  it('reconnects the configured endpoint in the same session selected for workspace status', async () => {
+  it('reconnects the endpoint selected for workspace status across matching sessions', async () => {
     const { workspaceCwd, userSettingsPath, workspaceSettingsPath } =
       await makeTempWorkspace();
     const sessions = new Map(
-      ['docs-a', 'docs-b'].map((sessionId) => [
+      ['docs-a', 'docs-b', 'docs-a-other-session'].map((sessionId) => [
         sessionId,
         fakeSessionConfig({
           cwd: workspaceCwd,
@@ -692,7 +693,11 @@ describe('workspace MCP control handlers', () => {
               undefined,
               undefined,
               undefined,
-              `https://${sessionId}.example/sse`,
+              sessionId === 'docs-b'
+                ? 'https://docs-b.example/sse'
+                : sessionId === 'docs-a'
+                  ? '${QWEN_TEST_R8_MCP_URL:-https://docs-a.example/sse}'
+                  : 'https://docs-a.example/sse/',
             ),
           },
         }),
@@ -702,6 +707,7 @@ describe('workspace MCP control handlers', () => {
     const host: WorkspaceMcpControlHost = {
       getActiveSessionIds: () => [...sessions.keys()],
       getSessionConfig: (sessionId) => sessions.get(sessionId),
+      isTrustedParent: () => true,
       reconnectMcp,
       toggleMcp: vi.fn(async () => ({ ok: true })),
       reloadMcp: vi.fn(async () => ({ ok: true })),
@@ -710,23 +716,44 @@ describe('workspace MCP control handlers', () => {
       getUserSettingsPath: () => userSettingsPath,
       getWorkspaceSettingsPath: () => workspaceSettingsPath,
     };
+    const params = { serverName: 'docs', cwd: workspaceCwd };
+    for (const entryIndex of [undefined, 'configured']) {
+      await expect(
+        handleWorkspaceMcpRestart(
+          { ...params, entryIndex, includePrivateEndpoint: true },
+          host,
+        ),
+      ).resolves.toMatchObject({
+        restarted: true,
+        restartEndpointId: mcpEndpointId({ url: 'https://docs-a.example/sse' }),
+      });
+      expect(reconnectMcp.mock.calls).toEqual([
+        ['docs-a', 'docs'],
+        ['docs-a-other-session', 'docs'],
+      ]);
+      reconnectMcp.mockClear();
+    }
+
+    const endpointId = mcpEndpointId({ url: 'https://docs-b.example/sse' });
     await expect(
       handleWorkspaceMcpRestart(
-        { serverName: 'docs', cwd: workspaceCwd, entryIndex: 'configured' },
+        { ...params, entryIndex: 'endpoint', endpointId },
         host,
       ),
-    ).resolves.toMatchObject({ restarted: true });
-    expect(reconnectMcp.mock.calls).toEqual([['docs-a', 'docs']]);
+    ).resolves.toMatchObject({
+      restarted: true,
+      restartEndpointId: endpointId,
+    });
+    expect(reconnectMcp.mock.calls).toEqual([['docs-b', 'docs']]);
     reconnectMcp.mockClear();
+
     await expect(
-      handleWorkspaceMcpRestart(
-        { serverName: 'docs', cwd: workspaceCwd, entryIndex: '*' },
-        host,
-      ),
+      handleWorkspaceMcpRestart({ ...params, entryIndex: '*' }, host),
     ).resolves.toMatchObject({ restarted: true });
     expect(reconnectMcp.mock.calls).toEqual([
       ['docs-a', 'docs'],
       ['docs-b', 'docs'],
+      ['docs-a-other-session', 'docs'],
     ]);
   });
 

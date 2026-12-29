@@ -15256,9 +15256,10 @@ export function createSessionControlPlane(
         method === SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan;
       const restartConfiguredEndpoint =
         method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart &&
-        params?.['entryIndex'] === 'configured';
+        (params?.['entryIndex'] === undefined ||
+          params['entryIndex'] === 'configured');
       const commandParams = restartConfiguredEndpoint
-        ? { ...params, cwd: boundWorkspace }
+        ? { ...params, cwd: boundWorkspace, includePrivateEndpoint: true }
         : (params ?? {});
       const invoke = async (info: ChannelInfo) => {
         const run = async (): Promise<T> => {
@@ -15298,9 +15299,6 @@ export function createSessionControlPlane(
           ? statusCache.withChannelContextMutation(info, run)
           : run();
       };
-      if (restartConfiguredEndpoint) {
-        return await withLiveWorkspaceControl(invoke);
-      }
       // Only a command that reaches siblings may drop their snapshots.
       const fanOutToSiblings = (
         primary: ChannelInfo,
@@ -15308,21 +15306,24 @@ export function createSessionControlPlane(
       ) => {
         const run = () =>
           fanOutWorkspaceCommandToShards(
-            shardBroadcastContext(),
+            shardingEnabled ? shardBroadcastContext() : undefined,
             primary,
             primaryResult,
             method,
             params,
             invokeOpts?.timeoutMs ?? initTimeoutMs,
           );
-        return isShardFanoutMethod(method)
+        return shardingEnabled && isShardFanoutMethod(method)
           ? statusCache.withAllContextMutation(run)
           : run();
       };
       if (startsWorkspaceChannel) {
-        return await withEnsuredWorkspaceControl(async (primary) => {
+        const withControl = restartConfiguredEndpoint
+          ? withLiveWorkspaceControl
+          : withEnsuredWorkspaceControl;
+        return await withControl(async (primary) => {
           const primaryResult = await invoke(primary);
-          if (shardingEnabled) {
+          if (shardingEnabled || restartConfiguredEndpoint) {
             return (await fanOutToSiblings(primary, primaryResult)) as T;
           }
           return primaryResult;

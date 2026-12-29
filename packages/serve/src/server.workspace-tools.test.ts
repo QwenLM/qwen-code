@@ -195,7 +195,9 @@ describe('createServeApp', () => {
         request(app).post('/workspace/mcp/docs/restart?entryIndex=*'),
       ).send({});
       expect(res.status).toBe(200);
-      expect(bridge.restartMcpServerCalls[0]?.opts).toBeUndefined();
+      expect(bridge.restartMcpServerCalls[0]?.opts).toEqual({
+        entryIndex: '*',
+      });
     });
 
     it('200 on soft skip with structured reason', async () => {

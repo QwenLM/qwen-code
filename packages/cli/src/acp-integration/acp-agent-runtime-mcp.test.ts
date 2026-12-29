@@ -41,6 +41,7 @@ import {
   SERVE_STATUS_EXT_METHODS,
   SERVE_CONTROL_EXT_METHODS,
 } from '@qwen-code/acp-bridge/status';
+import { mcpEndpointId } from '@qwen-code/settings/config/mcp-endpoint.js';
 import { resolveOutputLanguageOrPreserveAuto } from '@qwen-code/serve/support/i18n/languageUtils.js';
 
 // ---------------------------------------------------------------------------
@@ -1180,7 +1181,6 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     const { MCPOAuthTokenStorage: EndpointOAuthTokenStorage } = await import(
       '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js'
     );
-    const { mcpEndpointId } = await import('./mcp-authentication.js');
     const first = 'https://first.example/mcp';
     const second = 'https://second.example/mcp';
     let endpoint = first;
@@ -1515,6 +1515,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       getMcpClientBudget: () => undefined,
       getMcpBudgetMode: () => 'off',
       isServerDiscovering: () => false,
+      restorePooledConnection: vi.fn(async () => {}),
     });
     Object.assign(mockConfig, {
       getMcpServers: getServers,
@@ -1525,7 +1526,9 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
         discoverToolsForServer,
       }),
     });
-    const { agent, agentPromise } = await getAgent();
+    const { agent, agentPromise } = await getAgent({
+      privateParentCapability: 'parent',
+    });
     const entry = { entryIndex: 1, refs: 1, status: MCPServerStatus.CONNECTED };
     const restart = vi
       .fn()
@@ -1552,6 +1555,10 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     const workspaceStatus = () =>
       agent.extMethod(SERVE_STATUS_EXT_METHODS.workspaceMcp, {});
     try {
+      await agent.initialize({
+        clientCapabilities: {},
+        _meta: { 'qwen-code/private-parent-capability': 'parent' },
+      });
       await expect(workspaceStatus()).resolves.toMatchObject({
         servers: [{ mcpStatus: 'disconnected', entrySummary: [entry] }],
       });
@@ -1569,6 +1576,50 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       expect(discoverToolsForServer).toHaveBeenCalledOnce();
       expect(beginManualReconnect).toHaveBeenCalledWith('docs');
       expect(finishReconnect).toHaveBeenCalledOnce();
+
+      const restartServer = (params = {}) =>
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
+          serverName: 'docs',
+          ...params,
+        });
+      const endpointId = mcpEndpointId(server);
+      restart.mockResolvedValueOnce([]);
+      await expect(
+        restartServer({ includePrivateEndpoint: true }),
+      ).resolves.toMatchObject({
+        restarted: true,
+        restartEndpointId: endpointId,
+      });
+      expect(restart).toHaveBeenLastCalledWith('docs', {
+        endpoint: server.httpUrl,
+      });
+
+      await expect(
+        restartServer({ entryIndex: 'endpoint', endpointId }),
+      ).resolves.toMatchObject({
+        entries: [{ restarted: true }],
+        restartEndpointId: endpointId,
+      });
+      expect(restart).toHaveBeenLastCalledWith('docs', {
+        endpoint: server.httpUrl,
+      });
+
+      const otherEndpoint = mcpEndpointId({
+        httpUrl: 'https://other.example/mcp',
+      });
+      restart.mockClear();
+      await expect(
+        restartServer({ entryIndex: 'endpoint', endpointId: otherEndpoint }),
+      ).resolves.toMatchObject({
+        entries: [],
+        restartEndpointId: otherEndpoint,
+      });
+      expect(restart).not.toHaveBeenCalled();
+      await expect(restartServer({ entryIndex: '*' })).resolves.toMatchObject({
+        entries: [{ restarted: true }],
+      });
+      expect(restart).toHaveBeenLastCalledWith('docs', {});
+
       status = MCPServerStatus.DISCONNECTED;
       Object.assign(server, { oauth: { enabled: true } });
       await expect(workspaceStatus()).resolves.toMatchObject({

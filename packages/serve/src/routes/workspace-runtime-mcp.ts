@@ -10,6 +10,7 @@ import {
   createIdleWorkspaceMcpStatus,
   createIdleWorkspaceMcpToolsStatus,
 } from '@qwen-code/acp-bridge/status';
+import type { WorkspaceMcpRestartEntryIndex } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import { fallbackOnAcpMethodNotFound } from '../server/acp-method-not-found.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import {
@@ -115,10 +116,9 @@ function parseReloadOptions(body: Record<string, unknown>, res: Response) {
 function parseEntryIndex(
   req: Request,
   res: Response,
-): number | 'configured' | undefined | null {
+): WorkspaceMcpRestartEntryIndex | undefined | null {
   const raw = req.query['entryIndex'];
-  if (raw === undefined || raw === '*') return undefined;
-  if (raw === 'configured') return raw;
+  if (raw === undefined || raw === '*' || raw === 'configured') return raw;
   const value = typeof raw === 'string' ? Number.parseInt(raw, 10) : NaN;
   if (!Number.isInteger(value) || value < 0 || String(value) !== raw) {
     res.status(400).json({

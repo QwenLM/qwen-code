@@ -9,13 +9,18 @@ import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mcpEndpointId } from '@qwen-code/settings/config/mcp-endpoint.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { withMcpOAuthRefreshLock } from '@qwen-code/qwen-code-core/mcp/oauth-file-lock.js';
 import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js';
-import { MCPOAuthProvider } from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
+import {
+  MCPOAuthProvider,
+  OAUTH_AUTH_URL_EVENT,
+} from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core/config/config.js';
 import {
   checkMcpOAuthChange,
   McpAuthentication,
-  mcpEndpointId,
 } from './mcp-authentication.js';
 
 const serverName = 'fixture';
@@ -28,6 +33,15 @@ const credential = {
   token: { accessToken: 'fixture-token', tokenType: 'Bearer' },
   updatedAt: 0,
 };
+const server = { httpUrl: endpoint } as MCPServerConfig;
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 
 describe.each([
   { backend: 'plaintext', encrypted: false, file: 'mcp-oauth-tokens.json' },
@@ -49,6 +63,8 @@ describe.each([
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     await rm(configDir, { recursive: true, force: true });
   });
@@ -100,16 +116,87 @@ describe.each([
       checkMcpOAuthChange(serverName, endpointId, 'disconnect')(),
     ).rejects.toThrow(/^Token file corrupted$/);
   });
+
+  it('disconnects when Clear waits for and removes the grant a login just saved', async () => {
+    const saving = deferred<void>();
+    const finishSaving = deferred<void>();
+    const synchronize = vi.fn(async () => {});
+    const disconnect = vi.fn(async () => {});
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { status: 404 })),
+    );
+    vi.spyOn(MCPOAuthProvider.prototype, 'authenticate').mockImplementation(
+      async (_name, _config, _url, events) => {
+        events?.emit(OAUTH_AUTH_URL_EVENT, 'https://issuer.example.test/login');
+        await withMcpOAuthRefreshLock(
+          Storage.getMcpOAuthTokensPath(),
+          async () => {
+            await store.setCredentials(credential);
+            saving.resolve();
+            await finishSaving.promise;
+          },
+        );
+        return credential.token;
+      },
+    );
+    const logins = new McpAuthentication();
+    const attempt = logins.start(serverName, server, synchronize);
+    await attempt.started;
+    await saving.promise;
+
+    const clearing = logins.clear(serverName, server, disconnect);
+    finishSaving.resolve();
+
+    await expect(clearing).resolves.toEqual({ changed: true, endpointId });
+    expect(disconnect).toHaveBeenCalledOnce();
+    await expect(store.getSavedCredentials(serverName)).resolves.toBeNull();
+    expect(logins.getOutcomes([attempt.id])).toEqual([]);
+  });
+
+  it('keeps a matching grant saved by another process during revocation', async () => {
+    const revoking = deferred<void>();
+    const finishRevocation = deferred<Response>();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => {
+        revoking.resolve();
+        return finishRevocation.promise;
+      }),
+    );
+    await store.setCredentials(credential);
+    const disconnect = vi.fn(async () => {});
+    const logins = new McpAuthentication();
+    const clearing = logins.clear(serverName, server, disconnect);
+    await revoking.promise;
+    const replacement = {
+      ...credential,
+      token: { ...credential.token, accessToken: 'replacement-fixture' },
+    };
+    await store.setCredentials(replacement);
+    finishRevocation.resolve(new Response(null, { status: 404 }));
+
+    await expect(clearing).resolves.toEqual({ changed: true });
+    expect(disconnect).not.toHaveBeenCalled();
+    await expect(store.getSavedCredentials(serverName)).resolves.toMatchObject({
+      serverName,
+      mcpServerUrl: endpoint,
+      token: replacement.token,
+    });
+  });
 });
 
 describe('a login that does not provide a URL in time', () => {
-  const server = { httpUrl: endpoint } as MCPServerConfig;
   type Login = Awaited<ReturnType<MCPOAuthProvider['authenticate']>>;
   let finish: Array<(login: Login) => void>;
   let signals: Array<AbortSignal | undefined>;
 
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.spyOn(
+      MCPOAuthTokenStorage.prototype,
+      'getSavedCredentials',
+    ).mockResolvedValue(null);
     finish = [];
     signals = [];
     vi.spyOn(MCPOAuthProvider.prototype, 'authenticate').mockImplementation(

@@ -26,7 +26,10 @@ import type {
   ServeWorkspacePreflightStatus,
   DaemonStatusProvider,
 } from '@qwen-code/acp-bridge';
-import type { RestartMcpServerResult } from '@qwen-code/acp-protocol/child/families/mcp.js';
+import type {
+  RestartMcpServerResult,
+  WorkspaceMcpRestartEntryIndex,
+} from '@qwen-code/acp-protocol/child/families/mcp.js';
 import type { SkillToggleBlock } from '../support/config/skill-settings.js';
 import type { WorkspaceTrustStatus } from '@qwen-code/settings/config/trustedFolders.js';
 import type {
@@ -296,7 +299,7 @@ export interface DaemonWorkspaceService {
   restartMcpServer(
     ctx: WorkspaceRequestContext,
     serverName: string,
-    opts?: { entryIndex?: number | 'configured' },
+    opts?: { entryIndex?: WorkspaceMcpRestartEntryIndex },
   ): Promise<RestartMcpServerResult>;
 
   /** Reload all settings (env + model + permissions + tools + memory). */

@@ -385,7 +385,6 @@ import { assembleMcpServers } from '../config/mcpServers.js';
 import {
   checkMcpOAuthChange,
   McpAuthentication,
-  mcpEndpointId,
   requiresMcpLogin,
   workspaceMcpClearResponse,
 } from './mcp-authentication.js';
@@ -683,7 +682,12 @@ import type {
   WorkspacePreflightResult,
 } from '@qwen-code/acp-protocol/child/families/context-status.js';
 import type { BtwGenerationEvent } from '@qwen-code/acp-protocol/child/families/generation.js';
-import type { RuntimeMcpServerAddResult } from '@qwen-code/acp-protocol/child/families/mcp.js';
+import type {
+  RestartMcpServerResult,
+  RuntimeMcpServerAddResult,
+} from '@qwen-code/acp-protocol/child/families/mcp.js';
+import { parseMcpRestartSelector } from '@qwen-code/acp-protocol/child/mcp-endpoint.js';
+import { mcpEndpointId } from '@qwen-code/settings/config/mcp-endpoint.js';
 import type { WorkspaceProvidersResult } from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import type {
   SessionTaskCancelResult,
@@ -12675,53 +12679,66 @@ class QwenAgent implements Agent {
         }
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart: {
-        // Single-server MCP restart with budget pre-check. Soft skips
-        // return structured 200 responses; hard errors propagate as
-        // JSON-RPC errors. Pool-mode routing when available.
         const serverName = serverNameOf(params);
-        const config = this.getWorkspaceMcpConfig(serverName);
-        const rawEntryIndex = params['entryIndex'];
-        const entryIndex =
-          typeof rawEntryIndex === 'number' ? rawEntryIndex : undefined;
-        if (
-          rawEntryIndex !== undefined &&
-          rawEntryIndex !== '*' &&
-          rawEntryIndex !== 'configured' &&
-          (entryIndex === undefined ||
-            !Number.isInteger(entryIndex) ||
-            entryIndex < 0)
-        ) {
+        const trustedParent = this.privateParentState === 'trusted';
+        const selector = parseMcpRestartSelector(params, trustedParent);
+        if (selector === null) {
           throw RequestError.invalidParams(
             undefined,
             'entryIndex must be a non-negative integer, "*", or "configured"',
           );
         }
+        const entryIndex = typeof selector === 'number' ? selector : undefined;
+        const targeted =
+          typeof selector === 'object' ? selector.endpointId : undefined;
+        const config = targeted
+          ? this.getLiveMcpConfigs(serverName, targeted).find(
+              (candidate) => !candidate.isMcpServerDisabled(serverName),
+            )
+          : this.getWorkspaceMcpConfig(serverName);
+        if (!config) {
+          return childResult(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
+            serverName,
+            entries: [],
+            restartEndpointId: targeted,
+          });
+        }
         const servers = config.getMcpServers() ?? {};
         if (!Object.prototype.hasOwnProperty.call(servers, serverName)) {
-          // Structured payload so the bridge can map to a typed
-          // `McpServerNotFoundError` and HTTP 404.
           throw new RequestError(
             -32004,
             `MCP server not configured: ${JSON.stringify(serverName)}`,
             { errorKind: 'mcp_server_not_found', serverName },
           );
         }
+        const manager = config.getToolRegistry()?.getMcpClientManager();
+        const server =
+          manager?.getEffectiveMcpServers?.()[serverName] ??
+          servers[serverName]!;
+        const selected =
+          selector === undefined || selector === 'configured' || targeted
+            ? server
+            : undefined;
+        const endpoint = selected?.httpUrl ?? selected?.url;
+        const endpointId = mcpEndpointId(selected);
+        const respond = (result: RestartMcpServerResult) =>
+          childResult(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
+            ...result,
+            ...(endpointId &&
+            trustedParent &&
+            (targeted || params['includePrivateEndpoint'] === true)
+              ? { restartEndpointId: endpointId }
+              : {}),
+          });
         if (config.isMcpServerDisabled(serverName)) {
-          return childResult(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
+          return respond({
             serverName,
             restarted: false,
             skipped: true,
             reason: 'disabled',
           });
         }
-        const manager = config.getToolRegistry()?.getMcpClientManager();
-        const server =
-          manager?.getEffectiveMcpServers?.()[serverName] ??
-          servers[serverName]!;
-        const selected = rawEntryIndex === 'configured' ? server : undefined;
-        const endpoint = selected?.httpUrl ?? selected?.url;
-        const endpointId = selected && mcpEndpointId(selected);
-        if (rawEntryIndex === 'configured' && !endpointId) {
+        if ((selector === 'configured' || endpoint) && !endpointId) {
           throw RequestError.invalidParams(
             undefined,
             'The configured MCP endpoint is unavailable',
@@ -12739,7 +12756,7 @@ class QwenAgent implements Agent {
           this.mcpPool?.aggregateStatusByName?.(serverName, server) !==
             MCPServerStatus.CONNECTED
         ) {
-          return childResult(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
+          return respond({
             serverName,
             restarted: false,
             skipped: true,
@@ -12753,7 +12770,7 @@ class QwenAgent implements Agent {
           );
         }
         if (manager.isServerDiscovering(serverName)) {
-          return childResult(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
+          return respond({
             serverName,
             restarted: false,
             skipped: true,
@@ -12771,7 +12788,7 @@ class QwenAgent implements Agent {
           !accounting.reservedSlots.includes(serverName) &&
           accounting.reservedSlots.length >= budget
         ) {
-          return childResult(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
+          return respond({
             serverName,
             restarted: false,
             skipped: true,
@@ -12857,10 +12874,7 @@ class QwenAgent implements Agent {
           }
           // When `entryIndex` doesn't match any current pool entry,
           // return an empty `entries` array (soft signal).
-          return childResult(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
-            serverName,
-            entries: restartResults,
-          });
+          return respond({ serverName, entries: restartResults });
         }
         // Route through `ToolRegistry.discoverToolsForServer` (not the
         // manager directly) so existing tools are purged before
@@ -12906,7 +12920,7 @@ class QwenAgent implements Agent {
             },
           );
         }
-        return childResult(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, {
+        return respond({
           serverName,
           restarted: true,
           durationMs: Date.now() - start,

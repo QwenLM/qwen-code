@@ -4,22 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import {
   MCP_OAUTH_CLEAR_PARTIAL_MESSAGE,
   type WorkspaceMcpOAuthOutcome,
 } from '@qwen-code/acp-protocol/child/families/mcp.js';
+import { mcpEndpointId } from '@qwen-code/settings/config/mcp-endpoint.js';
 import {
   MCPOAuthProvider,
   OAUTH_AUTH_URL_EVENT,
   OAUTH_DISPLAY_MESSAGE_EVENT,
 } from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
 import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js';
-import {
-  credentialsBindToConfiguredUrl,
-  normalizeMcpEndpointUrl,
-} from '@qwen-code/qwen-code-core/mcp/oauth-utils.js';
+import { credentialsBindToConfiguredUrl } from '@qwen-code/qwen-code-core/mcp/oauth-utils.js';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core/config/config.js';
 import {
   isMcpOAuthRequired,
@@ -115,15 +113,6 @@ interface AuthenticationAttempt {
   phase: AuthenticationPhase;
 }
 
-export function mcpEndpointId(
-  server: Pick<MCPServerConfig, 'httpUrl' | 'url'>,
-): string | undefined {
-  const endpoint = normalizeMcpEndpointUrl(server.httpUrl ?? server.url);
-  return endpoint
-    ? createHash('sha256').update(endpoint).digest('hex')
-    : undefined;
-}
-
 export function checkMcpOAuthChange(
   serverName: string,
   endpointId: string,
@@ -157,10 +146,6 @@ export async function requiresMcpLogin(
     // required; let reconnect surface the underlying connection error.
     return false;
   }
-}
-
-function hasGrant(state: AuthenticationPhase['state'] | undefined): boolean {
-  return state === 'synchronizing' || state === 'succeeded';
 }
 
 function isPending(state: AuthenticationPhase['state']): boolean {
@@ -268,9 +253,10 @@ export class McpAuthentication {
     server: MCPServerConfig,
     disconnect: () => Promise<void>,
   ): Promise<{ changed: boolean; endpointId?: string }> {
+    const endpointId = mcpEndpointId(server);
+    if (!endpointId) return { changed: false };
     const key = oauthRecoveryKey(serverName, server);
     const previous = this.attempts.get(key);
-    const previousHadGrant = hasGrant(previous?.phase.state);
     const changed = await new MCPOAuthProvider(
       new MCPOAuthTokenStorage(),
     ).revokeAndClearCredentialsForEndpoint(
@@ -280,26 +266,32 @@ export class McpAuthentication {
     );
     if (!changed) return { changed };
 
-    // The issuer can finish revoking the old grant after a new login has saved.
     const current = this.attempts.get(key);
-    if (
-      hasGrant(current?.phase.state) &&
-      (current !== previous || !previousHadGrant)
-    ) {
+    const phase = current?.phase;
+    // The attempt records progress, while the store determines if a grant survived.
+    if (!(await checkMcpOAuthChange(serverName, endpointId, 'disconnect')())) {
       return { changed };
     }
-    if (current && current === previous) {
-      if (current.phase.state === 'synchronizing') {
+    if (
+      current &&
+      phase &&
+      current === this.attempts.get(key) &&
+      phase === current.phase
+    ) {
+      if (phase.state === 'synchronizing') {
         current.phase = {
           state: 'failed',
           error: 'MCP OAuth authentication was cleared',
         };
-      } else if (!isPending(current.phase.state)) {
+      } else if (
+        phase.state === 'succeeded' ||
+        (phase.state === 'failed' && current === previous)
+      ) {
         current.controller.abort();
         this.attempts.delete(key);
       }
     }
     await disconnect();
-    return { changed, endpointId: mcpEndpointId(server) };
+    return { changed, endpointId };
   }
 }

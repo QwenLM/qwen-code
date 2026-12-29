@@ -16,6 +16,7 @@ import {
   type WorkspaceMcpManageResult,
 } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import { PERMISSIONS_SET_RULES_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
+import { isMcpEndpointId } from '@qwen-code/acp-protocol/child/mcp-endpoint.js';
 import type { HarnessChannel } from './channel-lifecycle.js';
 import { WorkspaceChangePartiallyAppliedError } from '../bridgeErrors.js';
 import { raceLongLived } from '../utils/race-long-lived.js';
@@ -201,6 +202,56 @@ function mergeWorkspaceCommandResult(
   return merged;
 }
 
+async function restartMcpEndpointOnSiblings<T extends ShardBroadcastTarget>(
+  ctx: ShardBroadcastContext<T>,
+  siblings: readonly T[],
+  serverName: string,
+  endpointId: string,
+  timeoutMs: number,
+  result: Record<string, unknown>,
+): Promise<void> {
+  const settled = await Promise.allSettled(
+    siblings.map((sibling) =>
+      ctx.withWorkspaceControl(
+        sibling.harness,
+        () =>
+          ctx.invokeChannel(
+            sibling,
+            SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart,
+            {
+              serverName,
+              entryIndex: 'endpoint',
+              endpointId,
+              cwd: ctx.boundWorkspace,
+            },
+            timeoutMs,
+          ),
+        true,
+        false,
+      ),
+    ),
+  );
+  const failed = siblings.filter((_, index) => {
+    const outcome = settled[index];
+    if (outcome?.status !== 'fulfilled') return true;
+    const value = outcome.value;
+    if (value['restartEndpointId'] !== endpointId) return true;
+    return Array.isArray(value['entries'])
+      ? value['entries'].some(
+          (entry) => !isObjectRecord(entry) || entry['restarted'] !== true,
+        )
+      : value['restarted'] !== true && value['reason'] !== 'disabled';
+  });
+  if (failed.length > 0) {
+    throw new WorkspaceChangePartiallyAppliedError(
+      0,
+      'mcpRestart',
+      failed.map(({ id }) => id),
+      result,
+    );
+  }
+}
+
 /**
  * Fans out a workspace-level control command to sibling shards in
  * single-factory sharding mode. For `qwen/permissions/setRules`, siblings
@@ -211,7 +262,7 @@ function mergeWorkspaceCommandResult(
 export async function fanOutWorkspaceCommandToShards<
   T extends ShardBroadcastTarget,
 >(
-  ctx: ShardBroadcastContext<T>,
+  ctx: ShardBroadcastContext<T> | undefined,
   primary: T,
   primaryResult: unknown,
   method: string,
@@ -222,8 +273,44 @@ export async function fanOutWorkspaceCommandToShards<
   const isPermissions = method === PERMISSIONS_SET_RULES_METHOD;
   if (!isDirect && !isPermissions) return primaryResult;
 
-  const siblings = liveSiblingShards(ctx, primary);
-  if (siblings.length === 0) return primaryResult;
+  const siblings = ctx ? liveSiblingShards(ctx, primary) : [];
+  if (
+    method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart &&
+    isObjectRecord(primaryResult)
+  ) {
+    const { restartEndpointId, ...result } = primaryResult;
+    if (
+      isMcpEndpointId(restartEndpointId) &&
+      typeof params?.['serverName'] === 'string'
+    ) {
+      if (ctx && result['skipped'] !== true) {
+        await restartMcpEndpointOnSiblings(
+          ctx,
+          siblings,
+          params['serverName'],
+          restartEndpointId,
+          timeoutMs,
+          result,
+        );
+      }
+      return result;
+    }
+    if (
+      restartEndpointId !== undefined ||
+      params?.['entryIndex'] === 'configured'
+    ) {
+      if (siblings.length > 0 && result['skipped'] !== true) {
+        throw new WorkspaceChangePartiallyAppliedError(
+          0,
+          'mcpRestart',
+          siblings.map(({ id }) => id),
+          result,
+        );
+      }
+      return result;
+    }
+  }
+  if (!ctx || siblings.length === 0) return primaryResult;
 
   const isDirectories =
     method === SERVE_CONTROL_EXT_METHODS.workspaceDirectories;

@@ -1772,45 +1772,34 @@ describe('workspace-qualified core REST', () => {
   it('routes workspace-qualified MCP control through the selected runtime', async () => {
     const h = await makeHarness({ token: 'secret' });
     try {
-      const restart = await request(h.app)
-        .post(
-          `/workspaces/${encodeURIComponent(h.secondaryId)}/mcp/docs/restart`,
-        )
-        .set('Authorization', 'Bearer secret')
-        .set('Host', host())
-        .send({});
-      expect(restart.status).toBe(200);
-      expect(restart.body).toMatchObject({
-        serverName: 'docs',
-        restarted: true,
-      });
-
-      const runtimeRestart = await request(h.app)
-        .post(
-          `/workspaces/${encodeURIComponent(h.secondaryId)}/runtime/mcp/docs/restart`,
-        )
-        .set('Authorization', 'Bearer secret')
-        .set('Host', host())
-        .send({});
-      expect(runtimeRestart.status).toBe(200);
-      expect(runtimeRestart.body).toMatchObject({
-        serverName: 'docs',
-        restarted: true,
-      });
-
-      const configuredRestart = await request(h.app)
-        .post(
-          `/workspaces/${encodeURIComponent(h.secondaryId)}/runtime/mcp/docs/restart?entryIndex=configured`,
-        )
-        .set('Authorization', 'Bearer secret')
-        .set('Host', host())
-        .send({});
-      expect(configuredRestart.status).toBe(200);
-      expect(
-        h.secondaryWorkspaceService.restartMcpServer,
-      ).toHaveBeenLastCalledWith(expect.anything(), 'docs', {
-        entryIndex: 'configured',
-      });
+      for (const [route, entryIndex] of [
+        ['mcp', undefined],
+        ['mcp', '*'],
+        ['runtime/mcp', undefined],
+        ['runtime/mcp', '*'],
+        ['runtime/mcp', 'configured'],
+      ] as const) {
+        const restart = await request(h.app)
+          .post(
+            `/workspaces/${encodeURIComponent(h.secondaryId)}/${route}/docs/restart`,
+          )
+          .query(entryIndex === undefined ? {} : { entryIndex })
+          .set('Authorization', 'Bearer secret')
+          .set('Host', host())
+          .send({});
+        expect(restart.status).toBe(200);
+        expect(restart.body).toMatchObject({
+          serverName: 'docs',
+          restarted: true,
+        });
+        expect(
+          h.secondaryWorkspaceService.restartMcpServer,
+        ).toHaveBeenLastCalledWith(
+          expect.anything(),
+          'docs',
+          entryIndex === undefined ? undefined : { entryIndex },
+        );
+      }
 
       const dottedRestart = await request(h.app)
         .post(
