@@ -134,7 +134,8 @@ public interface ManagedExtensionRecordStore {
         }
 
         public static ChildTaskDetails ofDelegation(JsonNode record) {
-            return new ChildTaskDetails(null, null, null,
+            return new ChildTaskDetails(null,
+                    record.get("stopRequested").booleanValue(), null,
                     record.get("targetWorkspaceId").textValue(),
                     record.get("targetSessionId").textValue(),
                     record.get("targetTurnId").textValue());

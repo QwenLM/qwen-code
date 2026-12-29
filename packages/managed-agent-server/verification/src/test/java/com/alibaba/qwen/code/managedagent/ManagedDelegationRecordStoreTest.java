@@ -98,6 +98,11 @@ class ManagedDelegationRecordStoreTest {
         assertThat(webShell.targetSessionId()).isEqualTo(TARGET);
         assertThat(webShell.targetTurnId()).isEqualTo("turn-2");
 
+        assertThat(running.stopRequested()).isFalse();
+        body.put("stopRequested", true);
+        commit("child_run", body);
+        assertThat(task().stopRequested()).isTrue();
+
         step(body, "settled", "settled").put("stopReason", "completed");
         body.set("resultRef", hookRef(result));
         body.set("terminalReceiptRef", hookRef(receipt));
