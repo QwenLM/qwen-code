@@ -48,6 +48,7 @@ vi.mock('./ChannelEditorDialog', () => ({
 let root: Root;
 let host: HTMLDivElement;
 const write = vi.fn();
+const selectWorkspace = vi.fn();
 const now = Date.parse('2026-10-01T00:00:00Z');
 const inbound = {
   channel: 'demo',
@@ -69,6 +70,7 @@ beforeEach(() => {
   root = createRoot(host);
   events.mockReturnValue({ data: { events: [] } });
   write.mockReset().mockResolvedValue({});
+  selectWorkspace.mockClear();
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -98,10 +100,16 @@ function render(
       },
     },
   });
+  renderPage(cwd);
+}
+function renderPage(cwd: string | null = '/a') {
   act(() =>
     root.render(
       <I18nProvider language="en">
-        <ChannelsManagerPage workspaceCwd={cwd ?? undefined} />
+        <ChannelsManagerPage
+          workspaceCwd={cwd ?? undefined}
+          onWorkspaceCwdChange={selectWorkspace}
+        />
       </I18nProvider>,
     ),
   );
@@ -113,8 +121,8 @@ function open() {
       .click(),
   );
 }
-function save() {
-  return editor.onSave('demo', {
+function save(name = 'demo') {
+  return editor.onSave(name, {
     config: { type: editor.descriptor.type },
     expectedRevision: '1',
   });
@@ -153,6 +161,7 @@ it('focuses the check after saving to a different workspace replaces the platfor
     await save();
     editor.onOpenChange(false);
   });
+  expect(selectWorkspace).toHaveBeenCalledWith('/b');
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   const close = host.querySelector<HTMLButtonElement>(
     '[role="status"] button',
@@ -162,6 +171,97 @@ it('focuses the check after saving to a different workspace replaces the platfor
   expect(document.activeElement).toBe(
     host.querySelector('#configured-channels'),
   );
+});
+
+it('leaves the hub workspace alone when Back unmounts Configuration during a save', async () => {
+  render();
+  open();
+  act(() => editor.onWorkspaceChange('/b'));
+  const pending = Promise.withResolvers<void>();
+  write.mockReturnValueOnce(pending.promise);
+  const request = save();
+  act(() => root.render(null));
+  await act(async () => {
+    pending.resolve();
+    await request;
+  });
+  expect(selectWorkspace).not.toHaveBeenCalled();
+});
+
+it('withholds ambiguous journal evidence until a new save with a unique name', async () => {
+  const name = 'team bot';
+  const instance = {
+    name,
+    config: { type: 'github' },
+    runtime: { state: 'connected' },
+  };
+  const alias = {
+    ...instance,
+    name: 'team\u200Bbot',
+    config: { type: 'custom' },
+  };
+  const show = (collision: boolean) => {
+    channels.mockReturnValue({
+      catalog: [{ type: 'github', manageable: true, displayName: 'GitHub' }],
+      snapshot: { revision: '1' },
+      pairing: {},
+      createOrUpdate: write,
+      channels: {
+        [name]: instance,
+        ...(collision && { [alias.name]: alias }),
+      },
+    });
+    renderPage();
+  };
+  const edit = async () => {
+    act(() =>
+      host
+        .querySelector<HTMLButtonElement>('[aria-label="Edit team bot"]')!
+        .click(),
+    );
+    await act(async () => {
+      await save(name);
+      editor.onOpenChange(false);
+    });
+  };
+  show(true);
+  await edit();
+  events.mockReturnValue({ data: { events: [] } });
+  show(true);
+  vi.mocked(Date.now).mockReturnValue(now + 10);
+  const records = [inbound, outbound].map((event) => ({
+    ...event,
+    channel: name,
+  }));
+  events.mockReturnValue({ data: { events: records } });
+  show(true);
+  expect(check()).toContain('Saved · team bot · Connected');
+  expect(check()).not.toMatch(/accepted|Successful/);
+  expect(host.querySelectorAll('time')).toHaveLength(0);
+  show(false);
+  expect(check()).toContain('unavailable');
+
+  await edit();
+  events.mockReturnValue({ data: { events: records } });
+  show(false);
+  expect(check()).toContain('Send a new message');
+  vi.mocked(Date.now).mockReturnValue(now + 20);
+  events.mockReturnValue({
+    data: {
+      events: records.map((event) => ({
+        ...event,
+        at: new Date(now + 15).toISOString(),
+      })),
+    },
+  });
+  show(false);
+  expect(check()).toContain('accepted');
+  expect(check()).toContain('Successful send');
+  expect(host.querySelectorAll('time')).toHaveLength(2);
+  show(true);
+  expect(check()).toContain('unavailable');
+  expect(check()).not.toMatch(/accepted|Successful/);
+  expect(host.querySelectorAll('time')).toHaveLength(0);
 });
 
 it('separates runtime, accepted messages and independently posted sends; resets on save and dismissal', async () => {

@@ -26,6 +26,7 @@ import {
   RotateCwIcon,
   Trash2Icon,
 } from 'lucide-react';
+import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import type {
   DaemonChannelInstanceSnapshot,
   DaemonChannelRuntimeState,
@@ -343,8 +344,11 @@ export function ChannelsManagerPage({
     return name === key ? platform.displayName : name;
   };
   const editorRef = useRef(editor);
-  useEffect(() => {
+  useLayoutEffect(() => {
     editorRef.current = editor;
+    return () => {
+      editorRef.current = undefined;
+    };
   }, [editor]);
   const activeWorkspaceCwd =
     editor?.workspaceCwd ?? selectedManagementWorkspace?.cwd;
@@ -608,6 +612,18 @@ export function ChannelsManagerPage({
     types: ACTIVITY_TYPES,
     limit: 200,
   });
+  const ambiguousNames = useMemo(() => {
+    const names = new Set<string>();
+    // Match the journal writer, including channels the picker cannot manage.
+    for (const name of Object.keys(channels)) {
+      const label = sanitizeLogText(name, 255);
+      if (label !== name) {
+        names.add(name);
+        names.add(label);
+      }
+    }
+    return names;
+  }, [channels]);
   const activity = useMemo(() => {
     const byChannel = new Map<string, Map<ActivityType, number>>();
     for (const { channel, type, at, outcome } of journal?.events ?? []) {
@@ -977,6 +993,7 @@ export function ChannelsManagerPage({
           <ChannelSaveCheck
             key={saved.at}
             saved={saved}
+            ambiguous={ambiguousNames.has(saved.name)}
             fallbackFocus={configuredHeading}
             state={error ? undefined : savedInstance?.runtime.state}
             journal={journal}
@@ -1148,7 +1165,9 @@ export function ChannelsManagerPage({
                               )}
                             </span>
                           </CardDescription>
-                          {showActivity && journal ? (
+                          {showActivity &&
+                          journal &&
+                          !ambiguousNames.has(channel.name) ? (
                             <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground tabular-nums">
                               {recent
                                 ? ACTIVITY_TYPES.map((type) => {

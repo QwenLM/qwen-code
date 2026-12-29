@@ -27,15 +27,17 @@ export interface SavedChannel {
 
 export function ChannelSaveCheck({
   saved,
+  ambiguous,
   fallbackFocus,
   state,
   journal,
   activityTime,
   journalLoading,
-  unavailable,
+  unavailable: readUnavailable,
   onDismiss,
 }: {
   saved: SavedChannel;
+  ambiguous: boolean;
   fallbackFocus: RefObject<HTMLHeadingElement | null>;
   state?: DaemonChannelRuntimeState['state'];
   journal?: DaemonChannelEventsSnapshot;
@@ -74,12 +76,22 @@ export function ChannelSaveCheck({
   const [progress, setProgress] = useState({
     last: journal,
     pending: journalLoading,
+    ambiguous: false,
     ready: false,
     excluded: new Set<string>(),
     received: false,
     sent: false,
   });
-  if (!journalLoading && (progress.pending || progress.last !== journal)) {
+  // A colliding channel can leave records in the journal after its removal.
+  // Keep this check unavailable until the next save establishes a new baseline.
+  const unavailable = readUnavailable || progress.ambiguous;
+  if (ambiguous && !progress.ambiguous) {
+    setProgress({ ...progress, ambiguous: true });
+  } else if (
+    !progress.ambiguous &&
+    !journalLoading &&
+    (progress.pending || progress.last !== journal)
+  ) {
     const next = { ...progress, last: journal, pending: false };
     if (journal && !progress.pending) {
       const now = Date.now();
