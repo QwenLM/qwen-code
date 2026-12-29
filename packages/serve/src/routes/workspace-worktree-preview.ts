@@ -22,12 +22,13 @@ import {
   InvalidWorktreeRootError,
 } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import {
+  artifactPathKey,
   DEFAULT_STORAGE_INVENTORY_MAX_DEPTH,
   DEFAULT_STORAGE_INVENTORY_MAX_DURATION_MS,
   DEFAULT_STORAGE_INVENTORY_MAX_ENTRIES,
   InventoryBudget,
+  isReclaimableWorktreeDirName,
   measureWorktreePreview,
-  RECLAIMABLE_WORKTREE_DIRS,
 } from '../daemon-storage-inventory.js';
 import {
   readRuntimeWorktreeRoot,
@@ -59,11 +60,23 @@ export function matchesWorktreePath(
   );
 }
 
+export function worktreePathKey(
+  value: string,
+  platform = process.platform,
+): string {
+  const pathModule = platform === 'win32' ? path.win32 : path;
+  const resolved = pathModule.resolve(value);
+  if (platform === 'darwin') return resolved.normalize('NFC').toLowerCase();
+  if (platform === 'win32') return resolved.toLowerCase();
+  return resolved;
+}
+
 async function readHistory(
   runtime: WorkspaceRuntime,
   targets: readonly string[],
   budget: InventoryBudget,
 ) {
+  const targetKeys = new Set(targets.map((target) => worktreePathKey(target)));
   const counts = { active: 0, archived: 0, removed: 0 };
   for (const [index, dir] of workspaceChatsDirs(runtime).entries()) {
     try {
@@ -78,7 +91,7 @@ async function readHistory(
         if (record.state !== 'valid') return null;
         const session = record.session;
         if (!path.isAbsolute(session.worktreePath)) return null;
-        if (!targets.includes(path.resolve(session.worktreePath))) continue;
+        if (!targetKeys.has(worktreePathKey(session.worktreePath))) continue;
         if (session.worktreeRemoved) counts.removed++;
         else if (index === 0) counts.active++;
         else counts.archived++;
@@ -237,6 +250,8 @@ async function preview(
         env,
         lightweight: true,
         countHiddenUntracked: true,
+        gitDir,
+        workTree: target,
       }).catch(() => null)
     : null;
   const dirty = status
@@ -252,24 +267,50 @@ async function preview(
   const measured = await measureWorktreePreview(target, stat, budget);
   if (!measured) reasons.add('unknown');
   if (measured && !reasons.size) {
+    let hiddenIndex = false;
     const tracked = await streamGitRecords(
       target,
-      ['--no-optional-locks', ...NO_EXEC_CONFIG, 'ls-files', '--stage', '-z'],
+      [
+        `--git-dir=${gitDir}`,
+        `--work-tree=${target}`,
+        '--no-optional-locks',
+        ...NO_EXEC_CONFIG,
+        'ls-files',
+        '--stage',
+        '-v',
+        '-z',
+      ],
       (record) => {
         if (!budget.consume()) return true;
-        const entry = record.toString();
-        const file = entry.slice(entry.indexOf('\t') + 1).toLowerCase();
+        const text = record.toString();
+        const tag = text[0] ?? '';
+        if (text[1] !== ' ') {
+          hiddenIndex = true;
+          return true;
+        }
+        if (tag === 'S' || (tag >= 'a' && tag <= 'z')) {
+          hiddenIndex = true;
+          return true;
+        }
+        const entry = text.slice(2);
+        const tab = entry.indexOf('\t');
+        if (tab < 0) {
+          hiddenIndex = true;
+          return true;
+        }
+        const file = artifactPathKey(entry.slice(tab + 1));
         const gitlink = entry.startsWith('160000 ');
         if (gitlink && measured.artifactParents.has(file)) return true;
         const parts = file.split('/');
         if (!gitlink) parts.pop();
-        return parts.some((part) => RECLAIMABLE_WORKTREE_DIRS.has(part));
+        return parts.some((part) => isReclaimableWorktreeDirName(part));
       },
       env,
       { signal, timeoutMs: DEFAULT_STORAGE_INVENTORY_MAX_DURATION_MS },
     ).catch(() => null);
+    if (hiddenIndex) reasons.add('unknown');
     if (tracked === null || !budget.canContinue()) reasons.add('unknown');
-    else if (tracked) reasons.add('tracked-artifacts');
+    else if (tracked && !hiddenIndex) reasons.add('tracked-artifacts');
   }
   return {
     ...present,

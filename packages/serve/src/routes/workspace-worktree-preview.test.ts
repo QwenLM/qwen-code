@@ -12,8 +12,16 @@ import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseGitWorktreeList } from '@qwen-code/qwen-code-core/utils/git-worktrees.js';
-import { InventoryBudget } from '../daemon-storage-inventory.js';
-import { matchesWorktreePath } from './workspace-worktree-preview.js';
+import {
+  artifactPathKey,
+  InventoryBudget,
+  isReclaimableWorktreeDirName,
+  previewFileBytes,
+} from '../daemon-storage-inventory.js';
+import {
+  matchesWorktreePath,
+  worktreePathKey,
+} from './workspace-worktree-preview.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
   createWorkspaceRegistry,
@@ -181,6 +189,33 @@ describe('workspace storage preview', () => {
     );
   });
 
+  it('normalizes platform path identity without conflating distinct paths', () => {
+    expect(worktreePathKey('C:/Repo/File', 'win32')).toBe(
+      worktreePathKey('c:\\repo\\file', 'win32'),
+    );
+    expect(worktreePathKey('C:/Repo/Cafe\u0301', 'win32')).not.toBe(
+      worktreePathKey('c:\\repo\\café', 'win32'),
+    );
+    expect(worktreePathKey('/repo/é', 'darwin')).toBe(
+      worktreePathKey('/repo/e\u0301', 'darwin'),
+    );
+    expect(worktreePathKey('/repo/é', 'linux')).not.toBe(
+      worktreePathKey('/repo/e\u0301', 'linux'),
+    );
+    expect(artifactPathKey('Cafe\u0301', 'win32')).toBe('cafe\u0301');
+    expect(artifactPathKey('Cafe\u0301', 'darwin')).toBe('café');
+    expect(artifactPathKey('Cafe\u0301', 'linux')).toBe('Cafe\u0301');
+  });
+
+  it('treats artifact directory names and unavailable allocation conservatively', () => {
+    expect(isReclaimableWorktreeDirName('Dist', 'win32')).toBe(true);
+    expect(isReclaimableWorktreeDirName('Dist', 'darwin')).toBe(true);
+    expect(isReclaimableWorktreeDirName('Dist', 'linux')).toBe(false);
+    expect(previewFileBytes({ size: 4096, blocks: 0 })).toBe(4096);
+    expect(previewFileBytes({ size: 4096, blocks: 8 })).toBe(4096);
+    expect(previewFileBytes({ size: 8192, blocks: 8 })).toBe(4096);
+  });
+
   it('canonicalizes a contained default prefix and counts lexical history', async () => {
     const parent = path.dirname(target);
     const moved = path.join(root, 'inside');
@@ -258,6 +293,24 @@ describe('workspace storage preview', () => {
       .get(url + '?name=check')
       .expect(200);
     expect(response.body.reviewBytes).toBe(4104);
+  });
+
+  it('does not treat root files named HEAD, objects and refs as a bare repository', async () => {
+    fs.mkdirSync(path.join(target, 'objects'));
+    fs.mkdirSync(path.join(target, 'refs'));
+    fs.writeFileSync(path.join(target, 'HEAD'), 'ref: refs/heads/main\n');
+    fs.writeFileSync(path.join(target, 'objects/data'), 'object');
+    fs.writeFileSync(path.join(target, 'refs/data'), 'ref');
+    gitInTarget('add', 'HEAD', 'objects/data', 'refs/data');
+    commitTarget();
+    const response = await mount()
+      .get(url + '?name=check')
+      .expect(200);
+    expect(response.body).toMatchObject({
+      dirty: false,
+      reasons: [],
+      reviewBytes: 4096,
+    });
   });
 
   it('does not follow a default root redirected to the parent workspace', async () => {
@@ -394,6 +447,39 @@ describe('workspace storage preview', () => {
     );
   });
 
+  it('withholds the estimate when assume-unchanged hides work from status', async () => {
+    fs.appendFileSync(path.join(target, '.gitignore'), 'changed\n');
+    gitInTarget('update-index', '--assume-unchanged', '.gitignore');
+    const response = await mount()
+      .get(url + '?name=check')
+      .expect(200);
+    expect(response.body).toMatchObject({
+      dirty: false,
+      reasons: ['unknown'],
+      reviewBytes: null,
+    });
+  });
+
+  it('ignores a redirected core.worktree when checking status', async () => {
+    const elsewhere = path.join(root, 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    fs.copyFileSync(
+      path.join(target, '.gitignore'),
+      path.join(elsewhere, '.gitignore'),
+    );
+    gitInTarget('config', 'extensions.worktreeConfig', 'true');
+    gitInTarget('config', '--worktree', 'core.worktree', elsewhere);
+    fs.appendFileSync(path.join(target, '.gitignore'), 'changed\n');
+    const response = await mount()
+      .get(url + '?name=check')
+      .expect(200);
+    expect(response.body).toMatchObject({
+      dirty: true,
+      reasons: ['dirty'],
+      reviewBytes: null,
+    });
+  });
+
   it('treats mixed-case Git metadata as a blocker without folding checkout identity', async () => {
     fs.mkdirSync(path.join(target, 'dist/.GIT'));
     const response = await mount()
@@ -461,13 +547,10 @@ describe('workspace storage preview', () => {
   it.each([
     [0, 'dist'],
     [4096, 'dist'],
-    [4096, 'Dist'],
   ] as const)(
     'does not count committed build outputs (%i bytes under %s) as disposable',
     async (size, dir) => {
       fs.truncateSync(path.join(target, 'dist/data'), size);
-      if (dir === 'Dist')
-        fs.renameSync(path.join(target, 'dist'), path.join(target, dir));
       gitInTarget('add', '-f', `${dir}/data`);
       commitTarget();
       const response = await mount()

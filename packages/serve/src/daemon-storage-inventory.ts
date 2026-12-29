@@ -34,6 +34,27 @@ export const RECLAIMABLE_WORKTREE_DIRS: ReadonlySet<string> = new Set([
   'dist',
 ]);
 
+export function artifactPathKey(
+  value: string,
+  platform = process.platform,
+): string {
+  if (platform === 'darwin') return value.normalize('NFC').toLowerCase();
+  if (platform === 'win32') return value.toLowerCase();
+  return value;
+}
+
+export function isReclaimableWorktreeDirName(
+  name: string,
+  platform = process.platform,
+): boolean {
+  return RECLAIMABLE_WORKTREE_DIRS.has(artifactPathKey(name, platform));
+}
+
+export function previewFileBytes(stat: Pick<Stats, 'size' | 'blocks'>): number {
+  if (stat.size === 0) return 0;
+  return stat.blocks > 0 ? Math.min(stat.size, stat.blocks * 512) : stat.size;
+}
+
 export interface StorageInventoryWorkspace {
   readonly workspaceCwd: string;
   readonly sessionRuntimeBaseDir?: string;
@@ -214,8 +235,8 @@ async function measureSubtree(
             marker === 'refs' && (stat.isDirectory() || stat.isSymbolicLink());
           if (
             stat.dev !== rootStat.dev ||
-            (current.depth > 0 && marker === '.git') ||
-            (hasHead && hasObjects && hasRefs)
+            (current.depth > 0 &&
+              (marker === '.git' || (hasHead && hasObjects && hasRefs)))
           ) {
             budget.truncated = true;
             break outer;
@@ -230,13 +251,14 @@ async function measureSubtree(
           }
           const reclaimable =
             current.reclaimable ||
-            reclaimableDirNames?.has(entry.name) === true;
+            (reclaimableDirNames === RECLAIMABLE_WORKTREE_DIRS
+              ? isReclaimableWorktreeDirName(entry.name)
+              : reclaimableDirNames?.has(entry.name) === true);
           if (preview && reclaimable && !current.reclaimable) {
             // Git records only the gitlink, never the files below it.
-            const parts = path
-              .relative(rootPath, entryPath)
-              .toLowerCase()
-              .split(path.sep);
+            const parts = artifactPathKey(
+              path.relative(rootPath, entryPath),
+            ).split(path.sep);
             while (parts.length > 1) {
               parts.pop();
               preview.artifactParents.add(parts.join('/'));
@@ -245,9 +267,7 @@ async function measureSubtree(
           stack.push({ dir: entryPath, depth: nextDepth, reclaimable });
         } else if (stat.isFile()) {
           if (preview && stat.nlink !== 1) continue;
-          const bytes = preview
-            ? Math.min(stat.size, stat.blocks * 512)
-            : stat.size;
+          const bytes = preview ? previewFileBytes(stat) : stat.size;
           measure.files++;
           measure.bytes += bytes;
           if (current.reclaimable) measure.reclaimableBytes += bytes;
