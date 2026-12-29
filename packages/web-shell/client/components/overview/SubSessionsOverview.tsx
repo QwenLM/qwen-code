@@ -204,6 +204,8 @@ function taskToneClass(task: SubSessionTaskState): string {
       return styles.badgeSuccess;
     case 'failed':
       return styles.badgeError;
+    case 'interrupted':
+      return styles.badgeWarning;
     case 'cancelled':
       return styles.badgeMuted;
     case 'unknown':
@@ -411,6 +413,8 @@ export function SubSessionsOverview({
           return t('tasks.completed');
         case 'failed':
           return t('tasks.failed');
+        case 'interrupted':
+          return t('restartRecovery.interrupted');
         case 'cancelled':
           return t('tasks.cancelled');
         case 'unknown':

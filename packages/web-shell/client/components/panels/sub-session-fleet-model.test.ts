@@ -13,6 +13,7 @@ import {
   buildSubSessionFleetEntries,
   classifySubSessionBucket,
   filterSubSessionFleet,
+  fleetStatusNotes,
   summarizeSubSessionFleet,
 } from './sub-session-fleet-model';
 
@@ -48,6 +49,84 @@ describe('sub-session-fleet-model', () => {
     expect(
       classifySubSessionBucket({ status: 'failed', waitingForInput: true }),
     ).toBe('failed');
+  });
+
+  it('keeps a lone new issue visible and gives input priority over tracking loss', () => {
+    const interrupted = buildSubSessionFleetEntries([
+      makeTask('i', { status: 'interrupted' }),
+    ]);
+    expect(summarizeSubSessionFleet(interrupted)).toMatchObject({
+      failed: 0,
+      interrupted: 1,
+      shouldShowFleetChip: true,
+    });
+    expect(
+      classifySubSessionBucket({
+        status: 'running',
+        waitingForInput: true,
+        lostContact: true,
+      }),
+    ).toBe('waiting');
+    expect(
+      classifySubSessionBucket({
+        status: 'running',
+        waitingForInput: false,
+        lostContact: true,
+      }),
+    ).toBe('running');
+    expect(
+      classifySubSessionBucket({
+        status: 'failed',
+        lostContact: true,
+      }),
+    ).toBe('unknown');
+    const reconnectingOnly = summarizeSubSessionFleet(
+      buildSubSessionFleetEntries([
+        makeTask('reconnecting', {
+          status: 'running',
+          trackingStatus: 'lost-contact',
+        }),
+      ]),
+    );
+    expect(reconnectingOnly).toMatchObject({
+      running: 1,
+      reconnecting: 1,
+      shouldShowFleetChip: true,
+    });
+    expect(fleetStatusNotes(reconnectingOnly, (key) => key)).toBe(
+      'subSessionFleet.reconnecting 1',
+    );
+    expect(
+      summarizeSubSessionFleet(
+        buildSubSessionFleetEntries([
+          makeTask('waiting-reconnecting', {
+            status: 'running',
+            waitingForInput: true,
+            trackingStatus: 'lost-contact',
+          }),
+        ]),
+      ),
+    ).toMatchObject({ waiting: 1, reconnecting: 1, shouldShowFleetChip: true });
+    expect(
+      summarizeSubSessionFleet(
+        buildSubSessionFleetEntries([
+          makeTask('waiting', {
+            status: 'running',
+            waitingForInput: true,
+          }),
+        ]),
+      ),
+    ).toMatchObject({ waiting: 1, shouldShowFleetChip: false });
+    const mixed = summarizeSubSessionFleet(
+      buildSubSessionFleetEntries([
+        makeTask('i', { status: 'interrupted' }),
+        makeTask('u', { status: 'failed', lostContact: true }),
+      ]),
+    );
+    expect(mixed).toMatchObject({ interrupted: 1, unknown: 1, failed: 0 });
+    expect(fleetStatusNotes(mixed, (key) => key)).toBe(
+      'restartRecovery.interrupted 1 · subSessionFleet.unknown 1',
+    );
   });
 
   it('orders waiting -> failed -> running -> completed -> cancelled while preserving intra-bucket order', () => {
@@ -122,9 +201,12 @@ describe('sub-session-fleet-model', () => {
       running: 2,
       waiting: 1,
       failed: 1,
+      interrupted: 0,
+      unknown: 0,
       cancelled: 1,
       inProgress: 3,
       attention: 2,
+      reconnecting: 0,
       shouldShowFleetChip: true,
     });
 
@@ -134,6 +216,26 @@ describe('sub-session-fleet-model', () => {
     expect(
       filterSubSessionFleet(entries, 'failed').map((e) => e.task.id),
     ).toEqual(['fail-1']);
+    expect(
+      filterSubSessionFleet(entries, 'issues').map((e) => e.task.id),
+    ).toEqual(['fail-1']);
+  });
+
+  it('includes failed, interrupted and unknown attempts under the Issues filter', () => {
+    const entries = buildSubSessionFleetEntries([
+      makeTask('done', { status: 'completed', endTime: 1200 }),
+      makeTask('failed', { status: 'failed', endTime: 1200 }),
+      makeTask('interrupted', { status: 'interrupted', endTime: 1200 }),
+      makeTask('unknown', {
+        status: 'failed',
+        endTime: 1200,
+        lostContact: true,
+      }),
+      makeTask('waiting', { status: 'running', waitingForInput: true }),
+    ]);
+    expect(
+      new Set(filterSubSessionFleet(entries, 'issues').map((e) => e.task.id)),
+    ).toEqual(new Set(['failed', 'interrupted', 'unknown']));
   });
 
   it('disables inline cancel for remote daemonLink launches and omits banner when all settled or < 2', () => {
