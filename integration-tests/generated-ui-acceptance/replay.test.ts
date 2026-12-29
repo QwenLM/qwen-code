@@ -17,7 +17,8 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
-import { errors } from 'playwright';
+import { build } from 'esbuild';
+import { chromium, errors } from 'playwright';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   runActivityForm,
@@ -237,6 +238,20 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
       .toBeGreaterThan(0);
     await env.page.keyboard.press('Home');
     await expect.poll(visible).toEqual(['paths']);
+    const tabBar = view.locator('#tab-bar');
+    await tabBar.evaluate((bar) => {
+      bar.style.overflowX = 'hidden';
+    });
+    await env.page.keyboard.press('End');
+    await expect.poll(visible).toEqual(['timeouts']);
+    await expect
+      .poll(() => tabBar.evaluate((bar) => bar.scrollLeft))
+      .toBeGreaterThan(0);
+    await tabBar.evaluate((bar) => {
+      bar.style.removeProperty('overflow-x');
+    });
+    await env.page.keyboard.press('Home');
+    await expect.poll(visible).toEqual(['paths']);
     await resizeCard(560);
     await expect.poll(visible).toEqual(['details']);
     await env.page.keyboard.press('End');
@@ -357,6 +372,186 @@ describe.runIf(enabled)('Generated UI acceptance replay (#14019)', () => {
     });
     await expect.poll(visible).toEqual(['timeouts', 'retries']);
   }, 600_000);
+
+  it('expands panels when responsive styles make the tab bars unusable', async () => {
+    const groups = [
+      'skipped',
+      'transparent',
+      'clipped',
+      'outside-scroll-range',
+    ];
+    const script = singleCard({
+      title: 'Diagram details',
+      summary: 'Compare the paths and timeouts for each diagram.',
+      html: groups
+        .map(
+          (group) => `<div class="gu-tabs">
+            <div id="${group}"><button>Paths</button><button>Timeouts</button></div>
+            <section id="${group}-paths">Paths</section>
+            <section id="${group}-timeouts">Timeouts</section>
+          </div>`,
+        )
+        .join(''),
+      css: `#transparent { transition: opacity 180ms }
+        #clipped { max-height: 60px; overflow: hidden; transition: max-height 180ms }
+        #outside-scroll-range { width: 100px; overflow-x: auto; flex-wrap: nowrap }
+        #outside-scroll-range > button { flex: none; width: 100px }
+        @media (max-width: 420px) {
+          #skipped { content-visibility: hidden }
+          #transparent { opacity: 0; pointer-events: none }
+          #clipped { max-height: 0 }
+          #outside-scroll-range > button { transform: translateX(-250px) }
+        }`,
+      javascript: '',
+    });
+    env = await startAcceptanceEnv({ mode: { kind: 'replay', script } });
+    await env.startSession('Compare request paths and timeouts.');
+    const { app, view } = await env.waitForCard(0);
+    await env.waitForIdle();
+    const resize = (width: number) =>
+      app.locator('#view').evaluate((frame, width) => {
+        (frame as HTMLIFrameElement).style.width = `${width}px`;
+      }, width);
+    const visible = () =>
+      view
+        .locator('section:visible')
+        .evaluateAll((panels) => panels.map((panel) => panel.id));
+
+    await resize(760);
+    await expect.poll(visible).toEqual(groups.map((group) => `${group}-paths`));
+    await resize(380);
+    await expect
+      .poll(visible)
+      .toEqual(
+        groups.flatMap((group) => [`${group}-paths`, `${group}-timeouts`]),
+      );
+    await expect.poll(() => view.getByRole('tab').count()).toBe(0);
+  }, 600_000);
+
+  it('releases touch focus when the tab bar is skipped at a narrow width', async () => {
+    const { outputFiles } = await build({
+      stdin: {
+        resolveDir: path.resolve(import.meta.dirname, '../..'),
+        contents: `import { ViewSurface } from './integrations/generated-ui/src/app/surface.ts';
+          const surface = new ViewSurface(document.querySelector('iframe'), () => {}, () => {});
+          void surface.mount(
+            '<div class="gu-tabs"><div id="bar"><button>Paths</button><button>Timeouts</button></div>' +
+            '<section id="paths">Paths</section><section id="timeouts">Timeouts</section></div>',
+            '@media (max-width: 420px) { #bar { content-visibility: hidden } }',
+          );`,
+      },
+      bundle: true,
+      platform: 'browser',
+      write: false,
+    });
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ hasTouch: true });
+      await page.setContent(
+        '<iframe style="width:760px;height:100px;border:0;display:block"></iframe>',
+      );
+      await page.addScriptTag({ content: outputFiles[0].text });
+      const view = page.frameLocator('iframe');
+      const timeouts = view.getByRole('tab', { name: 'Timeouts' });
+      await timeouts.tap();
+      await expect
+        .poll(() => timeouts.evaluate((tab) => tab.matches(':focus')))
+        .toBe(true);
+      await view.locator('section#timeouts:visible').waitFor();
+      await page.locator('iframe').evaluate((frame) => {
+        (frame as HTMLIFrameElement).style.width = '380px';
+      });
+      await expect
+        .poll(() =>
+          view
+            .locator('section:visible')
+            .evaluateAll((panels) => panels.map((panel) => panel.id)),
+        )
+        .toEqual(['paths', 'timeouts']);
+      expect(await view.getByRole('tab').count()).toBe(0);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
+  it.each(['resize', 'redraw'])(
+    'keeps the Web Shell composer focused after a diagram %s',
+    async (change) => {
+      const buttons = (details: string) =>
+        `<button id="paths-tab">Paths</button><button id="details-tab">${details}</button><button id="timeouts-tab">Timeouts</button>`;
+      const script = singleCard({
+        title: 'Request paths and timeouts',
+        summary: 'Compare paths, details, and timeouts.',
+        html: `<div class="gu-tabs">
+          <div id="focus-tabs">${buttons('Details')}</div>
+          <section id="paths">Paths</section><section id="details">Details</section>
+          <section id="timeouts">Timeouts</section>
+        </div><button id="redraw">Redraw</button>`,
+        css: `@media (max-width: 420px) { #focus-tabs[role=tablist] { display: none } }
+          @media (420px < width <= 600px) { #paths-tab[role=tab]:not(:focus) { visibility: hidden } }
+          @media (420px < width <= 500px) { #timeouts-tab[role=tab] { display: none } }`,
+        javascript: `ui.on('redraw', 'click', function () {
+          ui.html('focus-tabs', ${JSON.stringify(buttons('Updated details'))});
+        });`,
+      });
+      env = await startAcceptanceEnv({ mode: { kind: 'replay', script } });
+      await env.startSession('Compare request paths and timeouts.');
+      const { app, view } = await env.waitForCard(0);
+      await env.waitForIdle();
+      const resize = async (width: number) => {
+        await app.locator('#view').evaluate((frame, width) => {
+          (frame as HTMLIFrameElement).style.width = `${width}px`;
+        }, width);
+        await expect
+          .poll(() => view.evaluate(() => window.innerWidth))
+          .toBe(width);
+      };
+      const composer = env.page.locator(
+        '[data-web-shell-composer-editor] .cm-content',
+      );
+      await resize(760);
+      await view.getByRole('tab', { name: 'Timeouts' }).click();
+      await resize(380);
+      await view.getByRole('button', { name: 'Paths' }).focus();
+      await resize(560);
+      await expect
+        .poll(() =>
+          view
+            .locator('#paths-tab')
+            .evaluate((button) => button.matches('[role=tab]:focus')),
+        )
+        .toBe(true);
+
+      await composer.click();
+      await env.page.keyboard.type('keep');
+      if (change === 'resize') {
+        await resize(480);
+        await view.locator('section#details:visible').waitFor();
+      } else {
+        await view
+          .getByRole('button', { name: 'Redraw' })
+          .evaluate((button) => {
+            (button as HTMLButtonElement).click();
+          });
+        await view.getByRole('tab', { name: 'Updated details' }).waitFor();
+      }
+      expect(
+        await composer.evaluate((editor) => editor.matches(':focus')),
+      ).toBe(true);
+      await env.page.keyboard.type(' typing');
+      expect(await composer.textContent()).toBe('keep typing');
+
+      const selectedTab = view.locator('button[role=tab][aria-selected=true]');
+      // A click can arrive without moving focus into the view first.
+      await selectedTab.evaluate((button) =>
+        (button as HTMLButtonElement).click(),
+      );
+      await expect
+        .poll(() => selectedTab.evaluate((button) => button.matches(':focus')))
+        .toBe(true);
+    },
+    600_000,
+  );
 
   it('keeps topics readable after fitting, redrawing and a runtime error', async () => {
     const results = `<div class="gu-tabs">

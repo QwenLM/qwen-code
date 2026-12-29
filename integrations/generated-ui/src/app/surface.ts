@@ -10,6 +10,7 @@ import {
   clearIcons,
   drawIcons,
   findTabButton,
+  focusedViewElement,
   isAvailableTab,
   selectTab,
   settleTabs,
@@ -201,32 +202,35 @@ export class ViewSurface {
       if (width !== this.fittedWidth) {
         this.fit({ focusedTab });
       } else if (width) {
+        const tab = focusedTab ?? findTabButton(focusedViewElement(doc));
         settleTabs(doc.body, (changed) => this.layout(doc.body, changed), {
-          focus: focusedTab ?? findTabButton(doc.activeElement),
+          focus: tab && { kind: 'restore', ...tab },
         });
       }
     };
     const checkTabVisibility = () => settle();
+    let focusRecovery: ReturnType<typeof setTimeout> | undefined;
+    const clearFocusRecovery = () => clearTimeout(focusRecovery);
     const recoverTabFocus = (event: FocusEvent) => {
+      clearFocusRecovery();
       if (event.relatedTarget) return;
       const tab = findTabButton(event.target);
       if (!tab) return;
-      // Hiding a focused tab can blur it before the resize handler reads it.
-      queueMicrotask(() => {
+      // The browser can still report focus here during a handoff to the host.
+      focusRecovery = setTimeout(() => {
+        focusRecovery = undefined;
         if (
-          !this.stopped &&
-          this.content === doc &&
-          doc.hasFocus() &&
-          doc.activeElement === doc.body &&
+          focusedViewElement(doc) === doc.body &&
           tab.button.isConnected &&
           !isAvailableTab(tab.button, true)
         ) {
           settle(tab);
         }
-      });
+      }, 0);
     };
     doc.defaultView?.addEventListener('resize', resize);
     doc.body.addEventListener('toggle', refit, true);
+    doc.body.addEventListener('focusin', clearFocusRecovery);
     doc.body.addEventListener('focusout', recoverTabFocus);
     for (const type of motionEvents) {
       doc.addEventListener(type, checkTabVisibility);
@@ -267,12 +271,14 @@ export class ViewSurface {
       doc.body.addEventListener(type, listener);
     }
     this.cleanup = () => {
+      clearFocusRecovery();
       for (const type of ['input', 'change', 'click']) {
         doc.body.removeEventListener(type, listener);
       }
       doc.defaultView?.removeEventListener('resize', resize);
       doc.body.removeEventListener('toggle', refit, true);
       doc.body.removeEventListener('keydown', navigate);
+      doc.body.removeEventListener('focusin', clearFocusRecovery);
       doc.body.removeEventListener('focusout', recoverTabFocus);
       for (const type of motionEvents) {
         doc.removeEventListener(type, checkTabVisibility);
@@ -417,7 +423,7 @@ export class ViewSurface {
       if (superseded) return { kind: 'superseded', inputs: current };
     }
     const redrawIcons = patches.some((patch) => patch.kind !== 'value');
-    const focusedTab = findTabButton(body.ownerDocument.activeElement);
+    const focusedTab = findTabButton(focusedViewElement(body.ownerDocument));
     this.applyTo(body, patches);
     this.fit({ redrawIcons, focusedTab });
     return { kind: 'applied', inputs: this.inputs() };

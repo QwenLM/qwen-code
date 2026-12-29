@@ -140,14 +140,91 @@ interface RememberedGroup {
   selected?: HTMLElement;
 }
 
+function scrollsFromEnd(style: CSSStyleDeclaration, axis: 'x' | 'y') {
+  const inline = axis === (style.writingMode === 'horizontal-tb' ? 'x' : 'y');
+  const reversedFlow = inline
+    ? (style.direction === 'rtl') !== (style.writingMode === 'sideways-lr')
+    : style.writingMode.endsWith('-rl');
+  if (!style.display.includes('flex')) return reversedFlow;
+
+  const main = style.flexDirection.startsWith('row') === inline;
+  const reversedFlex = main
+    ? style.flexDirection.endsWith('-reverse')
+    : style.flexWrap === 'wrap-reverse';
+  return reversedFlow !== reversedFlex;
+}
+
+function clipTabAxis(
+  [start, end]: [number, number],
+  element: HTMLElement,
+  style: CSSStyleDeclaration,
+  box: DOMRect,
+  axis: 'x' | 'y',
+): [number, number] {
+  const vertical = axis === 'y';
+  const overflow = vertical ? style.overflowY : style.overflowX;
+  if (overflow === 'visible') return [start, end];
+  const viewportStart = vertical
+    ? box.top + element.clientTop
+    : box.left + element.clientLeft;
+  const viewportSize = vertical ? element.clientHeight : element.clientWidth;
+  const viewportEnd = viewportStart + viewportSize;
+  if (overflow === 'clip') {
+    return [Math.max(start, viewportStart), Math.min(end, viewportEnd)];
+  }
+
+  // Focus can scroll an overflow:hidden bar too, within its native scroll range.
+  const scrollOffset = vertical ? element.scrollTop : element.scrollLeft;
+  const scrollSize = vertical ? element.scrollHeight : element.scrollWidth;
+  const extent = Math.max(0, scrollSize - viewportSize);
+  const fromEnd = scrollsFromEnd(style, axis);
+  const minScroll = fromEnd ? -extent : 0;
+  const maxScroll = fromEnd ? 0 : extent;
+  return [
+    Math.max(start + scrollOffset - maxScroll, viewportStart),
+    Math.min(end + scrollOffset - minScroll, viewportEnd),
+  ];
+}
+
 export function isAvailableTab(button: HTMLButtonElement, laidOut: boolean) {
-  return (
-    !button.matches(':disabled') &&
-    (!laidOut ||
-      (button.getClientRects().length > 0 &&
-        button.ownerDocument.defaultView?.getComputedStyle(button)
-          .visibility === 'visible'))
-  );
+  if (button.matches(':disabled') || button.closest('[inert]')) return false;
+  if (!laidOut) return true;
+
+  const view = button.ownerDocument.defaultView;
+  if (!view) return false;
+  const buttonStyle = view.getComputedStyle(button);
+  if (
+    buttonStyle.visibility !== 'visible' ||
+    buttonStyle.pointerEvents === 'none' ||
+    buttonStyle.getPropertyValue('interactivity') === 'inert'
+  ) {
+    return false;
+  }
+
+  let { left, top, right, bottom } = button.getBoundingClientRect();
+  if (left >= right || top >= bottom) return false;
+  for (
+    let element: HTMLElement | null = button;
+    element;
+    element = element.parentElement
+  ) {
+    const style =
+      element === button ? buttonStyle : view.getComputedStyle(element);
+    if (style.display === 'contents') continue;
+    if (style.contentVisibility === 'hidden' || style.opacity === '0')
+      return false;
+    if (
+      element === button ||
+      (style.overflowX === 'visible' && style.overflowY === 'visible')
+    ) {
+      continue;
+    }
+    const clip = element.getBoundingClientRect();
+    [left, right] = clipTabAxis([left, right], element, style, clip, 'x');
+    [top, bottom] = clipTabAxis([top, bottom], element, style, clip, 'y');
+    if (left >= right || top >= bottom) return false;
+  }
+  return true;
 }
 
 const originals = new WeakMap<Element, Map<string, string | null>>();
@@ -189,7 +266,16 @@ function restoreAttribute(element: Element, name: string) {
   else element.setAttribute(name, value);
 }
 
-function restoreTabs(list: Element) {
+function restoreTabs(list: Element, laidOut: boolean) {
+  const focused = focusedViewElement(list.ownerDocument);
+  const tab = findTabButton(focused);
+  if (
+    tab?.button.parentElement === list &&
+    !isAvailableTab(tab.button, laidOut)
+  ) {
+    // Release focus before changing a tab bar that the browser no longer renders.
+    (focused as HTMLElement | SVGElement).blur();
+  }
   const group = list.parentElement!;
   const panels = group.querySelectorAll(':scope > section');
   for (const element of [list, ...tabButtons(list), ...panels]) {
@@ -200,12 +286,25 @@ function restoreTabs(list: Element) {
   }
 }
 
-interface TabFocus {
-  group: Element;
-  button?: HTMLButtonElement;
+export function focusedViewElement(doc: Document): Element | null {
+  const frame = doc.defaultView?.frameElement;
+  const host = frame?.ownerDocument ?? doc;
+  // Removing a focused tab can leave the frame focused with only its body active.
+  if (!host.hasFocus() || (frame && host.activeElement !== frame)) return null;
+  return doc.activeElement;
 }
 
-function focusAvailableTab({ group, button }: TabFocus, laidOut: boolean) {
+type TabFocus =
+  | { kind: 'selection'; group: Element }
+  | ({ kind: 'restore' } & TabSelection);
+
+function focusAvailableTab(focus: TabFocus, laidOut: boolean) {
+  const { group } = focus;
+  const doc = group.ownerDocument;
+  const active = focusedViewElement(doc);
+  const button = focus.kind === 'restore' ? focus.button : undefined;
+  if (button && active !== button && active !== doc.body) return false;
+
   const list = group.firstElementChild;
   const selected = list?.querySelector<HTMLButtonElement>(
     ':scope > button[role=tab][aria-selected=true]',
@@ -216,10 +315,7 @@ function focusAvailableTab({ group, button }: TabFocus, laidOut: boolean) {
     button && button.parentElement === list && isAvailableTab(button, laidOut)
       ? button
       : selected;
-  if (
-    target === target.ownerDocument.activeElement ||
-    !isAvailableTab(target, laidOut)
-  ) {
+  if (target === active || !isAvailableTab(target, laidOut)) {
     return false;
   }
   target.focus();
@@ -248,7 +344,7 @@ export function settleTabs(
           (!stopped && isAvailableTab(button, true))
         )
           continue;
-        restoreTabs(button.parentElement!);
+        restoreTabs(button.parentElement!, laidOut);
         expanded = true;
       }
     }
@@ -390,8 +486,9 @@ export class DiagramTabs {
     const groups = Array.from(interactiveTabGroups(body), tabGroup).filter(
       (group): group is TabGroup => group !== undefined,
     );
-    const focused = body.ownerDocument.activeElement;
-    const focus = selection ?? focusedTab ?? findTabButton(focused);
+    const focused = focusedViewElement(body.ownerDocument);
+    const focus =
+      selection ?? (focused === body ? focusedTab : findTabButton(focused));
     const focusKey = focus && groupKey(focus.group);
     const previousKeys = matchPreviousGroups(groups, this.groups);
     const next = new Map<TabGroupKey, RememberedGroup>();
@@ -426,13 +523,12 @@ export class DiagramTabs {
       if (button) {
         open.set(button, group);
         if (focus && (focusKey === key || focusKey === previousKey)) {
-          nextFocus = {
-            group: element,
-            button: selection ? undefined : focus.button,
-          };
+          nextFocus = selection
+            ? { kind: 'selection', group: element }
+            : { kind: 'restore', group: element, button: focus.button };
         }
       } else {
-        restoreTabs(list);
+        restoreTabs(list, laidOut);
       }
       visibilityChanged ||= panels.some(
         (panel, i) => panel.hidden !== hidden[i],
