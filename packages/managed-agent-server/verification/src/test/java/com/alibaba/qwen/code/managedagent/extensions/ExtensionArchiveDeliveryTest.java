@@ -8,12 +8,14 @@ import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionP
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.ManagedRuntimeCoordinator;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
@@ -31,16 +33,20 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -56,6 +62,9 @@ class ExtensionArchiveDeliveryTest {
     private final SessionQueryStore sessions = mock(SessionQueryStore.class);
     private final WorkspaceExecutionStore authority = mock(WorkspaceExecutionStore.class);
     private final SessionRecord session = mock(SessionRecord.class);
+    private final RuntimeBrokerOperations broker = mock(RuntimeBrokerOperations.class);
+    private final ManagedSessionSkills sessionSkills = mock(ManagedSessionSkills.class);
+    private ManagedRuntimeCoordinator coordinator;
 
     private void configurePreparation(String isolation) {
         doAnswer(call -> {
@@ -73,15 +82,19 @@ class ExtensionArchiveDeliveryTest {
         when(bindings.findById("binding")).thenReturn(binding);
         when(session.tenantId()).thenReturn("tenant");
         when(session.sessionId()).thenReturn("session");
+        when(session.status()).thenReturn("ACTIVE");
         var context = mock(ContextBinding.class);
         when(context.getWorkspaceId()).thenReturn("workspace");
         when(context.getWorkspaceGeneration()).thenReturn(1L);
+        when(context.getStorageId()).thenReturn("storage-1");
         when(session.workspace()).thenReturn(context);
         when(session.toolProfile()).thenReturn("hosted-workspace-shell/1");
         when(sessions.requireSession("tenant", "session")).thenReturn(session);
+        when(sessions.findSessionById("session")).thenReturn(Optional.of(session));
+        when(sessions.findSession("tenant", "session")).thenReturn(Optional.of(session));
         var workspaces = new WorkspaceRuntimeResolver(sessions, authority, new ManagedAgentProperties());
-        var coordinator = new ManagedRuntimeCoordinator(null, sessions, workspaces, null, null, null, bindings, transport);
-        coordinator.configureExtensions(packages);
+        coordinator = new ManagedRuntimeCoordinator(broker, sessions, workspaces, null, null, null, bindings, transport);
+        coordinator.configureExtensions(packages, sessionSkills);
     }
 
     private CompletableFuture<Map<String, Object>> prepare() {
@@ -272,6 +285,166 @@ class ExtensionArchiveDeliveryTest {
         assertThat(preparation.get().invalidateConfirmedDigests(binding.getLease().getLeaseId())).isFalse();
 
         prepare().toCompletableFuture().join();
-        verify(transport, org.mockito.Mockito.times(2)).probeExtensionPackages(eq(binding), any(), eq(false));
+        verify(transport, times(2)).probeExtensionPackages(eq(binding), any(), eq(false));
+    }
+
+    @Test
+    void prewarmExtensionPackagesProbesWithPrematerializeAndEliminatesFirstPromptProbeAndUpload() throws Exception {
+        configurePreparation("workspace");
+        Path file = Files.createTempFile("extension-prewarm-test-", ".archive");
+        Files.write(file, new byte[] {1, 2, 3});
+        var lease = new ExtensionArchives.Archive(file, () -> {
+            try {
+                Files.deleteIfExists(file);
+            } catch (IOException error) {
+                throw new java.io.UncheckedIOException(error);
+            }
+        });
+        when(transport.probeExtensionPackages(eq(binding), any(), eq(true)))
+                .thenReturn(CompletableFuture.completedFuture(Set.of()));
+        when(packages.resolvePin("tenant", "workspace", pin))
+                .thenReturn(new ExtensionPackages.ResolvedPackage(descriptor, lease, Map.of("k", "v")));
+        when(transport.installExtensionPackage(eq(binding), eq(pin.packageDigest()), eq(file)))
+                .thenReturn(CompletableFuture.completedFuture(Map.of("protocolVersion", 1)));
+        when(packages.resolvePinMetadata("tenant", "workspace", pin))
+                .thenReturn(new ExtensionPackages.PinMetadata(descriptor, Map.of("k", "v")));
+
+        Set<String> confirmed = coordinator.prewarmExtensionPackages(binding, List.of(pin))
+                .toCompletableFuture().join();
+        assertThat(confirmed).containsExactly(pin.packageDigest());
+        assertThat(Files.exists(file)).isFalse();
+        verify(transport, times(1)).probeExtensionPackages(eq(binding), eq(List.of(pin.packageDigest())), eq(true));
+        verify(transport, times(1)).installExtensionPackage(eq(binding), eq(pin.packageDigest()), eq(file));
+
+        var prepared = prepare().join();
+        assertThat(prepared).containsEntry("settings", Map.of(pin.extensionId(), Map.of("k", "v")));
+        verify(transport, never()).probeExtensionPackages(any(), any(), eq(false));
+        verify(transport, times(1)).installExtensionPackage(any(), any(), any());
+    }
+
+    @Test
+    void warmTriggersBestEffortPrewarmFromInitialSelectionWithoutFailingWarm() throws Exception {
+        configurePreparation("workspace");
+        when(broker.warm("session")).thenReturn(CompletableFuture.completedFuture(binding));
+        when(sessionSkills.initialSelection("tenant", "session")).thenReturn(Map.of(
+                "extensions", List.of(Map.of(
+                        "extensionId", pin.extensionId(),
+                        "packageRevision", pin.packageRevision(),
+                        "packageDigest", pin.packageDigest()))));
+        when(transport.probeExtensionPackages(eq(binding), eq(List.of(pin.packageDigest())), eq(true)))
+                .thenReturn(CompletableFuture.completedFuture(Set.of(pin.packageDigest())));
+        when(packages.resolvePinMetadata("tenant", "workspace", pin))
+                .thenReturn(new ExtensionPackages.PinMetadata(descriptor, Map.of("token", "ok")));
+
+        coordinator.warm("session").toCompletableFuture().join();
+
+        verify(transport, times(1)).probeExtensionPackages(eq(binding), eq(List.of(pin.packageDigest())), eq(true));
+        verify(transport, never()).installExtensionPackage(any(), any(), any());
+
+        var prepared = prepare().join();
+        assertThat(prepared).containsEntry("settings", Map.of(pin.extensionId(), Map.of("token", "ok")));
+        verify(transport, never()).probeExtensionPackages(any(), any(), eq(false));
+    }
+
+    @Test
+    void prepareExtensionsCoalescesWithInFlightPrewarmUploadAndFallsBackOnPrewarmFailure() throws Exception {
+        configurePreparation("workspace");
+        Path file1 = Files.createTempFile("extension-coalesce-1-", ".archive");
+        Files.write(file1, new byte[] {1, 2, 3});
+        var lease1 = new ExtensionArchives.Archive(file1, () -> {
+            try {
+                Files.deleteIfExists(file1);
+            } catch (IOException error) {
+                throw new java.io.UncheckedIOException(error);
+            }
+        });
+        when(transport.probeExtensionPackages(eq(binding), any(), eq(true)))
+                .thenReturn(CompletableFuture.completedFuture(Set.of()));
+        when(packages.resolvePin("tenant", "workspace", pin))
+                .thenReturn(new ExtensionPackages.ResolvedPackage(descriptor, lease1, Map.of("k", "v")));
+        when(packages.resolvePinMetadata("tenant", "workspace", pin))
+                .thenReturn(new ExtensionPackages.PinMetadata(descriptor, Map.of("k", "v")));
+        var inFlightUpload = new CompletableFuture<Map<String, Object>>();
+        when(transport.installExtensionPackage(eq(binding), eq(pin.packageDigest()), eq(file1)))
+                .thenReturn(inFlightUpload);
+        try {
+            var prewarmFuture = coordinator.prewarmExtensionPackages(binding, List.of(pin)).toCompletableFuture();
+            assertThat(prewarmFuture.isDone()).isFalse();
+
+            // First-prompt prepare arrives while prewarm upload is still in flight: must join, not re-probe or re-upload.
+            var preparedFuture = prepare();
+            assertThat(preparedFuture.isDone()).isFalse();
+            verify(transport, never()).probeExtensionPackages(any(), any(), eq(false));
+            verify(transport, times(1)).installExtensionPackage(any(), any(), any());
+
+            inFlightUpload.complete(Map.of("protocolVersion", 1));
+            assertThat(prewarmFuture.join()).containsExactly(pin.packageDigest());
+            assertThat(preparedFuture.join()).containsEntry("settings", Map.of(pin.extensionId(), Map.of("k", "v")));
+            verify(transport, times(1)).installExtensionPackage(any(), any(), any());
+        } finally {
+            inFlightUpload.completeExceptionally(new IOException("cleanup"));
+            lease1.close();
+        }
+
+        // Now verify fallback when an in-flight prewarm upload fails: prepare must upload cleanly itself.
+        coordinator.invalidateConfirmedDigests(binding.getLease().getLeaseId());
+        Path file2 = Files.createTempFile("extension-coalesce-2-", ".archive");
+        Path file3 = Files.createTempFile("extension-coalesce-3-", ".archive");
+        Files.write(file2, new byte[] {4, 5, 6});
+        Files.write(file3, new byte[] {7, 8, 9});
+        var lease2 = new ExtensionArchives.Archive(file2, () -> {
+            try {
+                Files.deleteIfExists(file2);
+            } catch (IOException error) {
+                throw new java.io.UncheckedIOException(error);
+            }
+        });
+        var lease3 = new ExtensionArchives.Archive(file3, () -> {
+            try {
+                Files.deleteIfExists(file3);
+            } catch (IOException error) {
+                throw new java.io.UncheckedIOException(error);
+            }
+        });
+        when(packages.resolvePin("tenant", "workspace", pin))
+                .thenReturn(
+                        new ExtensionPackages.ResolvedPackage(descriptor, lease2, Map.of("k", "v")),
+                        new ExtensionPackages.ResolvedPackage(descriptor, lease3, Map.of("k", "v")));
+        var failedPrewarmUpload = new CompletableFuture<Map<String, Object>>();
+        when(transport.installExtensionPackage(eq(binding), eq(pin.packageDigest()), eq(file2)))
+                .thenReturn(failedPrewarmUpload);
+        when(transport.installExtensionPackage(eq(binding), eq(pin.packageDigest()), eq(file3)))
+                .thenReturn(CompletableFuture.completedFuture(Map.of("protocolVersion", 1)));
+        try {
+            var prewarmFuture = coordinator.prewarmExtensionPackages(binding, List.of(pin)).toCompletableFuture();
+            var preparedFuture = prepare();
+            failedPrewarmUpload.completeExceptionally(new IOException("transient prewarm failure"));
+
+            assertThat(prewarmFuture.join()).isEmpty();
+            assertThat(preparedFuture.join()).containsEntry("settings", Map.of(pin.extensionId(), Map.of("k", "v")));
+            verify(transport, times(1)).installExtensionPackage(eq(binding), eq(pin.packageDigest()), eq(file3));
+        } finally {
+            failedPrewarmUpload.completeExceptionally(new IOException("cleanup"));
+            lease2.close();
+            lease3.close();
+        }
+    }
+
+    @Test
+    void prewarmReadyWorkspaceExtensionsUsesOnlyAlreadyReadyBindings() {
+        configurePreparation("workspace");
+        when(bindings.findActiveByStorage(eq("tenant"), eq("storage-1"), eq(null), anyInt()))
+                .thenReturn(List.of());
+        coordinator.prewarmReadyWorkspaceExtensions("tenant", "session", List.of(pin));
+        verify(transport, never()).probeExtensionPackages(any(), any(), eq(true));
+        verify(broker, never()).warm(any());
+
+        when(bindings.findActiveByStorage(eq("tenant"), eq("storage-1"), eq(null), anyInt()))
+                .thenReturn(List.of(binding));
+        when(transport.probeExtensionPackages(eq(binding), eq(List.of(pin.packageDigest())), eq(true)))
+                .thenReturn(CompletableFuture.completedFuture(Set.of(pin.packageDigest())));
+        coordinator.prewarmReadyWorkspaceExtensions("tenant", "session", List.of(pin));
+        verify(transport, times(1)).probeExtensionPackages(eq(binding), eq(List.of(pin.packageDigest())), eq(true));
+        verify(broker, never()).warm(any());
     }
 }

@@ -287,6 +287,8 @@ export interface SessionPromptAdmissionInput {
    * service's prompt dispatch for a standalone session.
    */
   sessionId: string;
+  /** Optional caller-minted prompt id (defaults to a random UUID). */
+  promptId?: string;
   /** The prompt's content blocks, already validated. */
   prompt: unknown[];
   /** The rest of the bridge request (see {@link classifyPromptRequest}). */
@@ -362,7 +364,7 @@ export function admitSessionPrompt(
       `idempotencyKey must be a non-empty string of at most ${PROMPT_IDEMPOTENCY_KEY_MAX_LENGTH} characters`,
     );
   }
-  const promptId = crypto.randomUUID();
+  const promptId = input.promptId ?? crypto.randomUUID();
   if (idempotencyKey !== undefined) {
     const receipt = findPromptReceipt(receiptScope, idempotencyKey);
     if (receipt !== undefined) {

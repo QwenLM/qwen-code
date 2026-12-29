@@ -243,6 +243,31 @@ class ManagedGitHubPrPreviewTest {
     }
 
     @Test
+    void expiredOldHandleSummaryDoesNotRevokeNewerChangedHandle() {
+        open();
+        reply.clear();
+        reply.putAll(proof);
+        reply.putAll(Map.of("kind", "preview", "rows", List.of(row), "hasMore", false));
+        clock.set(TimeUnit.SECONDS.toNanos(61));
+        request.keySet().retainAll(List.of("clientId", "workspaceId", "version", "cwdRelative"));
+        String[] newerId = new String[1];
+        assertThatThrownBy(() -> overlap(false, false, () -> {
+            reply.put("repositoryId", "replacement");
+            newerId[0] = (String) service.read("tenant", "actor",
+                    Map.of("clientId", "tab", "workspaceId", "ws", "version", 1, "cwdRelative", "."), false)
+                    .get("previewId");
+        })).hasCauseInstanceOf(ManagedAgentException.class);
+        assertThat(newerId[0]).isNotNull();
+        reply.clear();
+        reply.putAll(proof);
+        reply.put("repositoryId", "replacement");
+        reply.putAll(Map.of("kind", "previewChecks", "headSha", SHA, "number", 3,
+                "ci", Map.of("state", "confirmed", "value", "pending")));
+        request.putAll(Map.of("previewId", newerId[0], "headSha", SHA, "number", 3));
+        assertThat(read(true)).containsEntry("kind", "previewChecks");
+    }
+
+    @Test
     void revocationFencesInFlightSummaryButAllowsNewReads() {
         assertThatThrownBy(() -> overlap(false, false, () -> service.revoke("tenant", "actor", "ws")))
                 .hasCauseInstanceOf(ManagedAgentException.class);
