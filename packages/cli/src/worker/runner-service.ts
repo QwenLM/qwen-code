@@ -202,8 +202,13 @@ function runnerArguments(command: string, managed: boolean) {
   if (!managed) {
     // Only a direct invocation has runner arguments we can interpret.
     // Arbitrary wrappers can select a pairing without naming it here.
-    if (!args.length || /^\/(?:usr\/)?bin\/true$/.test(args[0]))
+    if (
+      !args.length ||
+      (args.length === 1 && /^\/(?:usr\/)?bin\/true$/.test(args[0]))
+    )
       return undefined;
+    // A oneshot unit can contain multiple commands in a single directive.
+    if (args.includes(';')) refuseAmbiguousConfig();
     let index = 0;
     if (path.basename(args[0]) === 'env') {
       index++;

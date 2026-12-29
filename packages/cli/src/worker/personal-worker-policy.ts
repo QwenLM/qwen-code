@@ -629,15 +629,22 @@ export async function loadPersonalWorkerConfig(
   };
 }
 
+type CheckWorkerRoots = (
+  configPath: string,
+  roots: readonly string[],
+) => Promise<void>;
+
 export async function savePersonalWorkerConfig(
   config: PersonalWorkerConfig,
   configPath = defaultPersonalWorkerConfigPath(),
   signal?: AbortSignal,
+  beforeSave?: CheckWorkerRoots,
 ): Promise<void> {
   const target = resolvePhysicalConfigPath(configPath);
   await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-  await withPersonalWorkerLock(target, 'config', (lockSignal) => {
+  await withPersonalWorkerLock(target, 'config', async (lockSignal) => {
     signal?.throwIfAborted();
+    await beforeSave?.(target, config.allowedRoots);
     return writeWorkerConfig(
       config,
       target,
@@ -717,7 +724,7 @@ export async function addPersonalWorkerRoots(
   options?: {
     configPath?: string;
     allowUnsafeRoot?: boolean;
-    beforeAdd?: (configPath: string, roots: readonly string[]) => Promise<void>;
+    beforeAdd?: CheckWorkerRoots;
   },
 ): Promise<AddPersonalWorkerRootsResult> {
   const rawConfigPath = resolveRawConfigPath(options?.configPath);

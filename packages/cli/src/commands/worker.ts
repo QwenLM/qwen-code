@@ -117,6 +117,7 @@ export async function connectPersonalWorker(
       'At least one allowed workspace root directory is required.',
     );
   }
+  await checkRunnerPairing(configPath, allowedRoots);
   const clientVersion = await getCliVersion();
   const displayName = options.displayName?.trim() || os.hostname();
   assertPairingNotCancelled(options.signal);
@@ -258,7 +259,13 @@ export async function connectPersonalWorker(
     allowShell: options.allowShell,
     ...(options.allowInsecureHttp ? { allowInsecureHttp: true } : {}),
   };
-  await savePersonalWorkerConfig(config, configPath, options.signal);
+  // The runner may have been installed while the user approved pairing.
+  await savePersonalWorkerConfig(
+    config,
+    configPath,
+    options.signal,
+    checkRunnerPairing,
+  );
   onLog(
     `Paired personal worker "${config.displayName}" (${config.nodeId}). Config saved to ${configPath}.`,
   );

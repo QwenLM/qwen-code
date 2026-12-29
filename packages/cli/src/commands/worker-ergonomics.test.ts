@@ -145,6 +145,53 @@ async function seedConfig(dir: string, roots: string[]): Promise<string> {
 
 describe('worker roots subcommands', () => {
   it.runIf(process.platform === 'linux')(
+    'checks runner roots before enrollment and again before saving a pairing',
+    async () => {
+      const base = await makeTempDir('worker-reconnect-');
+      const configPath = await seedConfig(base, []);
+      const original = await fs.readFile(configPath, 'utf8');
+      const root = path.join(base, 'repo');
+      await fs.mkdir(root);
+      const manager = path.join(base, 'manager.json');
+      await fs.writeFile(
+        manager,
+        JSON.stringify({ stateDir: path.join(root, 'state'), logDir: base }),
+      );
+      serviceMocks.getPersonalWorkerServiceTarget.mockReturnValue({
+        ...serviceMocks.getPersonalWorkerServiceTarget(),
+        servicePath: path.join(base, 'qwen-personal-worker.service'),
+      });
+      const unit = path.join(base, 'qwen-worker-runner.service');
+      const install = () =>
+        fs.writeFile(
+          unit,
+          `[Service]\nExecStart=/bin/qwen worker runner start --config "${configPath}" --manager-config "${manager}"\n`,
+        );
+      const fetchImpl = vi.fn(async () => {
+        await install();
+        return Response.json({ nodeId: 'new', deviceToken: 'fixture-device' });
+      });
+      const connect = () =>
+        connectPersonalWorker({
+          configPath,
+          serverUrl: 'https://gateway.example.com',
+          roots: [root],
+          allowShell: false,
+          enrollmentToken: 'test-pairing',
+          fetchImpl,
+        });
+      await install();
+      await expect(connect()).rejects.toThrow(/outside worker roots/);
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(await fs.readFile(configPath, 'utf8')).toBe(original);
+      await fs.unlink(unit);
+      await expect(connect()).rejects.toThrow(/outside worker roots/);
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      expect(await fs.readFile(configPath, 'utf8')).toBe(original);
+    },
+  );
+
+  it.runIf(process.platform === 'linux')(
     'protects installed runner paths before widening worker roots',
     async () => {
       const base = await makeTempDir('qwen-worker-roots-runner-');

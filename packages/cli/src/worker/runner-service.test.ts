@@ -462,6 +462,7 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
     ['Environment=HOME=/tmp', '--config ${HOME}/second.json'],
     ['EnvironmentFile=/tmp/runner.env', ''],
     ['', '--config %t/second.json'],
+    ['', '--config /tmp/%u/second.json'],
   ])(
     'preserves pairings for runtime-dependent settings %s %s',
     async (setting, option) => {
@@ -473,6 +474,24 @@ describe.runIf(process.platform === 'linux')('runner service', () => {
       );
       await expect(
         assertRunnerDisconnected('/tmp/second.json'),
+      ).rejects.toThrow(/cannot determine/i);
+    },
+  );
+
+  it.each([
+    '/bin/true ; /bin/qwen worker runner start --config /tmp/worker.json --manager-config /tmp/manager.json',
+    '/bin/qwen worker runner start --config /tmp/other.json ; /opt/local/run-worker',
+  ])(
+    'refuses a compound service command even without a user bus: %s',
+    async (command) => {
+      await manageRunnerService('enable', args);
+      failures.push('show');
+      await fs.writeFile(
+        file,
+        `[Service]\nType=oneshot\nExecStart=${command}\n`,
+      );
+      await expect(
+        assertRunnerDisconnected('/tmp/worker.json'),
       ).rejects.toThrow(/cannot determine/i);
     },
   );
