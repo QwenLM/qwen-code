@@ -15,5 +15,7 @@ it('keeps surrogate pairs intact at both edges and preserves the highlight', () 
 
   const clipped = createConversationSearchSnippet('x' + text + 'y', 'hit')!;
   expect(clipped.snippet).toBe('…' + text + '…');
-  expect(clipped.snippet.slice(clipped.matchStart, clipped.matchEnd)).toBe('hit');
+  expect(clipped.snippet.slice(clipped.matchStart, clipped.matchEnd)).toBe(
+    'hit',
+  );
 });
