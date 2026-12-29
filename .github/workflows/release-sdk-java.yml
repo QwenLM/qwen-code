@@ -27,6 +27,7 @@ jobs:
       contents: 'read'
     outputs:
       release_sha: '${{ steps.preflight.outputs.release_sha }}'
+      historical_broker_sha: '${{ steps.preflight.outputs.historical_broker_sha }}'
       tag_state: '${{ steps.preflight.outputs.tag_state }}'
       artifact_state: '${{ steps.preflight.outputs.artifact_state }}'
     steps:
@@ -82,6 +83,11 @@ jobs:
             fi
             git checkout --detach "${tag_commit}"
             tag_state='resume'
+            # Only tagged ancestors of this fixed pre-gate main snapshot qualify.
+            if [[ "${RELEASE_TAG}" == 'sdk-java-v0.1.0-alpha' && "${tag_commit}" != "${CURRENT_SHA}" ]] &&
+              git merge-base --is-ancestor "${tag_commit}" df604f8edcbbf71ad1bfbf0f954ff793282433ea; then
+              echo "historical_broker_sha=${tag_commit}" >> "${GITHUB_OUTPUT}"
+            fi
           fi
 
           actual_version=$(mvn --batch-mode --no-transfer-progress -f "${SDK_DIRECTORY}/pom.xml" help:evaluate -Dexpression=project.version -q -DforceStdout)
@@ -131,6 +137,7 @@ jobs:
     uses: './.github/workflows/sdk-java.yml'
     with:
       ref: '${{ needs.prepare.outputs.release_sha }}'
+      historical_broker_sha: '${{ needs.prepare.outputs.historical_broker_sha }}'
 
   release:
     needs:
