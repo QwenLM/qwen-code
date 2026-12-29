@@ -2,7 +2,7 @@
 
 [English](2026-12-26-qwen-serve-ttft-prewarm.md) | [简体中文](2026-12-26-qwen-serve-ttft-prewarm.zh-CN.md)
 
-**Status**: Proposed (PR-1 through PR-4 in progress; Tracking Issue [#22491](https://github.com/QwenLM/qwen-code/issues/22491))  
+**Status**: Proposed (PR-1 through PR-5 in progress; Tracking Issue [#22491](https://github.com/QwenLM/qwen-code/issues/22491))  
 **Date**: 2026-12-26
 
 ## Problem Statement
@@ -61,7 +61,7 @@ In containerized `qwen serve` deployments (2 vCPU / 4 GiB memory, loading multip
 4. **`GET /capabilities` Feature Advertisement**:
    - In standard `qwen serve` mode, `features` remains `ServeFeature[]` (100% backward compatible).
    - In `--standby-only` mode (both bootstrap and runtime `/capabilities` handlers, reflected in ETag `cacheKey`), `features` is emitted as a JSON object mapping every enabled serve feature to `true`, plus explicit boolean flags `standbyBind`, `bootstrapAndPromptV1`, and `compiledExtensionIndexV1`. Top-level never includes non-null `error`, `errorCode`, `code`, or non-true `success`, and retains `workspaces[]` and `qwenCodeVersion`.
-   - First-party clients (`@qwen-code/sdk`, Web Shell availability/provider, and daemon channel worker) normalize boolean-map `features` into `string[]` (keeping all `true` entries and excluding `false` entries) so existing feature checks operate seamlessly against `--standby-only` daemons.
+   - First-party clients (`@qwen-code/sdk`, `sdk-java`, `chrome-extension`, Web Shell availability/provider, and daemon channel worker) normalize boolean-map `features` into `string[]` (keeping all `true` entries and excluding `false` entries) so existing feature checks operate seamlessly against `--standby-only` daemons.
 
 ### PR-2: L1 Precompiled Extension Catalog & `POST /qwen/control/compiled-index/reload`
 
@@ -84,15 +84,21 @@ In containerized `qwen serve` deployments (2 vCPU / 4 GiB memory, loading multip
 - Extend `GET /session/:id/turns/:promptId` (ownership: **live-session-owner** + bounded fused-attempt receipt store) to check fused-attempt receipts before `withOwnerReadSession` (never returning `404` while in-flight; preserving trust/draining guards and existing `promptId` turn-status behavior).
 - Set `features.bootstrapAndPromptV1 = true` in `--standby-only`.
 
-### PR-5: Deferred MCP Discovery, Async Hooks/JSONL & 2 vCPU First-Turn CPU Yield Gate
+### PR-5: Async Hooks/JSONL, Bounded Turn-1 Git Status & 2 vCPU First-Turn CPU Yield Gate
 
-- Replace `MCP_POLL_INTERVAL_MS = 250` in `WorkspaceRuntimeCoordinator` with event-driven / fast-backoff readiness.
-- Support `deferMcpDiscovery: true` using L1 static MCP tool schemas with lazy connect on first `tools/call`.
-- Offload `async: true` / non-context-injecting `SessionStart` hooks in `LlmClient.startChat()`, move initial transcript file creation/append off the sync pre-`t4` path with a mandatory flush barrier before first assistant chunk / tool call / turn settle / tail read, bound Turn-1 `startupGitStatus` wait, and hold background tasks behind a First-Turn CPU Yield Gate during `[t3, t4]`.
+- Replace `MCP_POLL_INTERVAL_MS = 250` in `WorkspaceRuntimeCoordinator` with immediate lifecycle/reconcile/mutation wakeups (`notifyWorkspaceMcpChanged` / `wakeMcpWaiters()` across drain/stop/dispose/reconcile/mutation with missed-wakeup epoch tracking) paired with fast exponential backoff `[10, 20, 40, 80, 150, 250] ms` for background discovery completion (without relying on a separate discovery-completion push subscription), and guaranteed `finally` timer/waiter cleanup.
+- Plumb `modelSpec` (`{ provider?, model?, mode? }`) from `POST /qwen/control/standby/bind` into the standby child bind frame so standby preconnect resolves provider `baseUrl` from operator-controlled `settings.json` (`System > User > SystemDefaults` only — ignoring untrusted workspace `.qwen/settings.json`) over PR-1's shared `undici` dispatcher pool for zero-handshake HTTPS Turn 1.
+- Decouple Turn-1 fast-path optimizations from MCP deferral into independent, safe defaults:
+  - Offload `SessionStart` (`Startup` source) hooks behind an armed `FirstTurnYieldGate` in `LlmClient.startChat()` whenever hooks are enabled, non-managed, no session-scoped `SessionStart` hooks exist, and all matching enabled trusted hooks are `async: true` command hooks; keep exact synchronous `await` whenever any matching hook can inject context.
+  - Add optional `options?: { maxWaitMs?: number }` to `StartupGitStatusCoordinator.ensureApplied()` and pass `0 ms` on Turn 1 (applying immediately via `applyIfSettled` if ready, or returning without timers while keeping `pending` intact so Turn 2+ applies once ready).
+  - Defer initial `chats/` directory and `wx` JSONL file creation + prompt-title projection into `ChatRecordingService`'s async `operationTail` on fresh local sessions (zero sync disk/lock syscalls before `t4`), enforcing a mandatory `flush()` barrier before first assistant chunk persistence/emit, tool execution (`nonInteractiveToolExecutor` / `acp-tool-batch`), turn settle (`Session` / `LlmClient` `finally`), and transcript path reads.
+  - Replace pre-fetch `structuredClone(dispatchedConfig)` in `LlmChat` with shallow `{ ...dispatchedConfig }` while keeping deep-cloning inside `getDispatchedGenerationConfig()`.
+  - Introduce `FirstTurnYieldGate` (`idle -> armed -> released`, `.unref()`'d `2,000 ms` safety ceiling, `.unref()`'d `15 ms` post-dispatch drain timer so the Turn-1 HTTP/TLS request flushes onto the socket before spawning background work), armed during standby fast-start `Config.initialize` (`deferBackgroundScans`) and on Turn-1 `sendMessageStream`, released at `t4` via `observeRequestDispatch` and unconditionally in `finally`/shutdown, holding async `SessionStart` hooks, `refreshModelCatalog`, `scheduleStaleAgentWorktreeSweep`, `sendAvailableCommandsUpdate`, `startNonInteractiveOpenAILogHousekeeping`, and pausing periodic child probe ticks (`ActiveWorkReporter`, `startChildHeapProbe`, `IdleSessionHibernationManager`) during `[t3, t4]`.
+- Eliminate Turn-1 CPU and RPC overhead discovered via 2-vCPU Docker profiling: reuse shared strict Ajv meta-schema compilers in `SchemaValidator.compileStrict` (4-entry cache keyed by `(draft2020, allowMatchingProperties)` with guarded `removeSchema` cleanup and isolated fallback for `$id`/`id` schemas); while parked idle in standby, preload workspace-independent modules (`loadCliConfig`, `settings-cache`, `detectSystemLanguage`, `memoryImportProcessor` / `marked` lexer JIT, `xml-tool-call-fallback`, and `SchemaValidator`); seed `settings-cache` during `standby/bind` in `llm.tsx` (`loadSettingsCached`) so the first `session/new` hits the cache; fix `Config` extension cache hydration to key on workspace root `storage.getProjectRoot()` instead of subdirectory `targetDir`; skip throwaway bootstrap `refreshHierarchicalMemory` and `toolRegistry.warmAll()` via `lightweightBootstrap: true` under `standbyOnlyLightweightBootstrap`; and skip redundant `applyModelServiceId` / `applyApprovalMode` RPCs in `doSpawn` when `suppressStartup` is true and `session/new` already matches.
 
 ## Risks & Follow-Up Compatibility Notes
 
-- **Consumer compatibility for `--standby-only` object `features`**: `@qwen-code/sdk`, Web Shell, and the daemon channel worker normalize boolean-map `features` into `string[]` automatically; any external legacy caller on the same pod that strictly asserts `Array.isArray(features)` should also accept boolean feature maps before enabling `--standby-only`.
+- **Consumer compatibility for `--standby-only` object `features`**: `@qwen-code/sdk`, `sdk-java`, `chrome-extension`, Web Shell, and the daemon channel worker normalize boolean-map `features` into `string[]` automatically; any external legacy caller on the same pod that strictly asserts `Array.isArray(features)` should also accept boolean feature maps before enabling `--standby-only`.
 - **Core gate & reviewability**: Each PR is scoped as `feat(...)` with focused core diffs (`< 500` production lines in `packages/core/src/**` per PR) and collocated sibling test files under 1,000 lines.
 
 ## Validation Plan & Acceptance Criteria
