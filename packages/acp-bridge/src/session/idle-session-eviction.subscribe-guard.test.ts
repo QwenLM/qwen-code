@@ -71,8 +71,6 @@ describe('subscribe guard across a conditional close', () => {
   });
 
   it('serves subscribes during a conditional close, delivers session_closed on commit, and refuses after deregistration', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
     const probeStarted = deferred<void>();
     const probeFinish = deferred<void>();
     const teardownStarted = deferred<void>();
@@ -98,25 +96,15 @@ describe('subscribe guard across a conditional close', () => {
         return {};
       },
     });
-    let channelSeq = 0;
     const bridge = makeBridge({
-      channelFactory: async () => {
-        channelSeq++;
-        if (channelSeq === 1) return handle.channel;
-        return makeChannel({
-          initializeImpl: () => activeWorkInitializeResponse(),
-        }).channel;
-      },
-      maxSessions: 1,
-      sessionScope: 'thread',
+      channelFactory: async () => handle.channel,
       sessionReapIntervalMs: 0,
     });
     try {
       const old = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      await vi.advanceTimersByTimeAsync(
-        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
-      );
-      const spawning = bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const spawning = bridge.closeSession(old.sessionId, undefined, {
+        closeIfUnheld: true,
+      });
       await probeStarted.promise;
       // Neither the conditional-close probe nor the child-refusable teardown
       // round trip may hand a reconnecting client a terminal 404.
