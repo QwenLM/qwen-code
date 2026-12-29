@@ -163,6 +163,36 @@ it('merges partial binding snapshots, preserves uncovered links, and withholds c
     act(() => root.unmount());
   }
 });
+it('keeps raw observations separate from merged fields over partial refreshes', async () => {
+  const link = {
+    url: 'https://github.com/o/r/pull/1',
+    kind: 'binding',
+    sessionId: 'up',
+  };
+  const old = { observedAt: '2026-12-21T10:00:00Z', mergeable: 'conflicting' };
+  const fresh = { observedAt: '2026-12-21T10:11:00Z', checks: 'passing' };
+  load
+    .mockReset()
+    .mockResolvedValueOnce({ links: [{ ...link, activity: old }] })
+    .mockResolvedValueOnce({
+      links: [{ ...link, activity: fresh }],
+      bindingsPartial: true,
+    })
+    .mockResolvedValueOnce({ links: [], bindingsPartial: true });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<Probe version={0} />));
+    for (const version of [1, 2]) {
+      await act(async () => root.render(<Probe version={version} />));
+      const binding = captured!.groups[0]!.links[0]!;
+      expect(binding.activity).toEqual({ ...old, ...fresh });
+      expect(binding.observedActivity).toEqual(fresh);
+    }
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
 it('refetches after a superseded refresh settles and never confirms the stale result as latest', async () => {
   load.mockReset();
   const at = '2026-12-21T10:00:00Z';

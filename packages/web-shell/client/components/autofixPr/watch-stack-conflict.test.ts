@@ -10,6 +10,7 @@ import { canonicalKey, normalizePrUrlKey } from '../../utils/autofixPrWatches';
 import {
   STACK_WATCH_ACTIVITY_MAX_AGE_MS,
   deriveWatchStackConflictAdvice,
+  indexStackActivity,
   type StackWatchPrInfo,
   type StackWatchSession,
 } from './watch-stack-conflict';
@@ -87,6 +88,58 @@ function targetAdvice(
     nowMs,
   });
 }
+
+describe('indexStackActivity', () => {
+  it.each([
+    [undefined, 'inspect-current', true],
+    ['unknown', 'inspect-current', true],
+    ['mergeable', 'inspect-current', false],
+    ['conflicting', 'check-upstream', false],
+  ] as const)(
+    'uses the latest observation in the same workspace (%s)',
+    (mergeable, advice, upstreamUnknown) => {
+      const upstream = pr(1, {
+        activity: activity('conflicting', {
+          observedAt: observed(11 * 60_000),
+        }),
+      });
+      const target = session(
+        'down',
+        [pr(2, { activity: activity('conflicting') })],
+        {
+          dependsOnSessionIds: ['up'],
+        },
+      );
+      const sessions = [target, session('up', [upstream])];
+      const link = {
+        kind: 'binding' as const,
+        sessionId: 'up',
+        url: upstream.url,
+      };
+      const observations = indexStackActivity(sessions, [
+        {
+          key: activityKey(upstream.url),
+          rows: [],
+          links: [
+            {
+              ...link,
+              cwd: WORKSPACE,
+              activity: activity(mergeable, { observedAt: observed(1000) }),
+            },
+            { ...link, cwd: '/other', activity: activity('conflicting') },
+          ],
+        },
+      ]);
+      expect(
+        targetAdvice(target, sessions, observations.get(WORKSPACE)!),
+      ).toMatchObject({
+        advice,
+        upstreamUnknown,
+        currentConflict: 'conflicting',
+      });
+    },
+  );
+});
 
 describe('deriveWatchStackConflictAdvice', () => {
   it('separates known upstream and current conflicts without waiting', () => {

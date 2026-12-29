@@ -28,17 +28,18 @@ import styles from './AutofixPrWatchesDialog.module.css';
 
 type Load = NonNullable<ReturnType<typeof useWorkspaceActions>['listPrLinks']>;
 type RawSnapshot = Awaited<ReturnType<Load>>;
-type Snapshot = RawSnapshot & { cwd: string };
 type RawLink = RawSnapshot['links'][number];
+type Link = RawLink & { observedActivity?: RawLink['activity'] };
+type Snapshot = Omit<RawSnapshot, 'links'> & { cwd: string; links: Link[] };
 interface PendingRequest {
   refresh: ReadonlyMap<string, unknown>;
   promise: Promise<RawSnapshot>;
 }
-interface Group {
+export interface PrGroup {
   key: string;
   url: string;
   rows: Row[];
-  links: Array<RawLink & { cwd: string }>;
+  links: Array<Link & { cwd: string }>;
   channels: Set<string>;
 }
 
@@ -54,10 +55,10 @@ function rawLinkKey(link: RawLink): string {
 }
 
 function mergePartialLinks(
-  previous: readonly RawLink[],
+  previous: readonly Link[],
   incoming: readonly RawLink[],
-): RawLink[] {
-  const merged = new Map<string, RawLink>();
+): Link[] {
+  const merged = new Map<string, Link>();
   for (const link of incoming) {
     merged.set(rawLinkKey(link), link);
   }
@@ -69,9 +70,17 @@ function mergePartialLinks(
       continue;
     }
     const activity = mergePrActivitySnapshots([fresh.activity, link.activity]);
+    // Stack advice needs an intact observation even across partial refreshes.
+    const previousActivity = link.observedActivity ?? link.activity;
+    const observedActivity =
+      parseObservedAt(fresh.activity?.observedAt) >=
+      parseObservedAt(previousActivity?.observedAt)
+        ? fresh.activity
+        : previousActivity;
     merged.set(key, {
       ...link,
       ...fresh,
+      observedActivity,
       ...(activity ? { activity } : {}),
     });
   }
@@ -234,8 +243,8 @@ export function usePrGroups(
     [scope, result, sameScopeResult],
   );
   const grouped = useMemo(() => {
-    const byKey = new Map<string, Group>();
-    const group = (rawKey: string, url: string): Group => {
+    const byKey = new Map<string, PrGroup>();
+    const group = (rawKey: string, url: string): PrGroup => {
       const key = canonicalKey(rawKey);
       let entry = byKey.get(key);
       if (!entry) {
@@ -319,7 +328,7 @@ export function PrLinkGroup({
   onOpenSession,
   onOpenPrConsole,
 }: {
-  group: Group;
+  group: PrGroup;
   onOpenSession: (id: string, cwd: string) => void;
   onOpenPrConsole?: OpenPrConsoleHandler;
 }) {

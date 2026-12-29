@@ -10,6 +10,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import { canonicalPrUrl } from '../../utils/pr-command';
 import { canonicalKey, normalizePrUrlKey } from '../../utils/autofixPrWatches';
+import type { PrGroup } from '../dialogs/PrLinkGroup';
 import { deriveStackWatchAdvice } from './stack-watch-advice';
 
 /** Two default five-minute PR refresh intervals. */
@@ -42,7 +43,6 @@ export interface StackWatchConflictAdvice {
 }
 
 interface CanonicalPr {
-  readonly mapKey: string;
   readonly lookupKey: string;
   readonly url: string;
   readonly number: number;
@@ -77,7 +77,6 @@ function canonicalPr(url: string, number?: number): CanonicalPr | undefined {
       ? 'github.com'
       : parsed.host.toLowerCase();
   return {
-    mapKey: normalizedKey,
     lookupKey: normalizedKey,
     url: canonical.url,
     number: parsedNumber,
@@ -111,13 +110,7 @@ function exactRefIdentity(
 }
 
 function exactEntryKey(pr: StackWatchPrInfo): string | undefined {
-  if (
-    (pr.source !== 'create' && pr.source !== 'worktree') ||
-    pr.role === 'review' ||
-    pr.role === 'verify'
-  ) {
-    return undefined;
-  }
+  if (!isDeliveryPr(pr)) return undefined;
   return canonicalPr(pr.url, pr.number)?.lookupKey;
 }
 
@@ -129,22 +122,64 @@ function isDeliveryPr(pr: StackWatchPrInfo): boolean {
   );
 }
 
+type StackActivity = Pick<DaemonSessionPrActivity, 'observedAt' | 'mergeable'>;
+
+export function indexStackActivity(
+  sessions: readonly StackWatchSession[],
+  groups: readonly Pick<PrGroup, 'key' | 'rows' | 'links'>[],
+) {
+  const byWorkspace = new Map<string, Map<string, StackActivity>>();
+  // A field-wise merge can pair an expired mergeable value with fresh checks.
+  function record(
+    cwd: string | undefined,
+    key: string | undefined,
+    activity?: StackActivity,
+  ) {
+    if (!cwd || !key || !activity) return;
+    const time = Date.parse(activity.observedAt);
+    if (!Number.isFinite(time)) return;
+    const byPr = byWorkspace.get(cwd) ?? new Map<string, StackActivity>();
+    const previous = byPr.get(key);
+    if (!previous || time >= Date.parse(previous.observedAt)) {
+      byPr.set(key, activity);
+      byWorkspace.set(cwd, byPr);
+    }
+  }
+  for (const session of sessions) {
+    for (const pr of session.prs ?? []) {
+      if (pr.activity)
+        record(session.workspaceCwd, exactEntryKey(pr), pr.activity);
+    }
+  }
+  for (const { key, rows, links } of groups) {
+    for (const row of rows) record(row.workspaceCwd, key, row.activity);
+    for (const link of links) {
+      if (
+        link.kind === 'binding' &&
+        link.role !== 'review' &&
+        link.role !== 'verify'
+      ) {
+        record(link.cwd, key, link.observedActivity ?? link.activity);
+      }
+    }
+  }
+  return byWorkspace;
+}
+
 function conflictState(
   pr: {
     readonly url: string;
     readonly number: number;
     readonly state?: string;
   },
-  activityByCanonicalKey: ReadonlyMap<string, DaemonSessionPrActivity>,
+  activityByCanonicalKey: ReadonlyMap<string, StackActivity>,
   nowMs: number,
 ): StackWatchCurrentConflict {
   if (pr.state === 'merged' || pr.state === 'closed') return 'clear';
   if (pr.state !== undefined && pr.state !== 'open') return 'unknown';
   const id = canonicalPr(pr.url, pr.number);
   if (!id) return 'unknown';
-  const activity =
-    activityByCanonicalKey.get(id.mapKey) ??
-    activityByCanonicalKey.get(id.lookupKey);
+  const activity = activityByCanonicalKey.get(id.lookupKey);
   if (!activity) return 'unknown';
   const observedMs = Date.parse(activity.observedAt);
   if (!Number.isFinite(observedMs)) return 'unknown';
@@ -170,7 +205,7 @@ export function deriveWatchStackConflictAdvice(input: {
     readonly workspaceCwd?: string;
   };
   readonly sessions: readonly StackWatchSession[];
-  readonly activityByCanonicalKey: ReadonlyMap<string, DaemonSessionPrActivity>;
+  readonly activityByCanonicalKey: ReadonlyMap<string, StackActivity>;
   readonly nowMs?: number;
 }): StackWatchConflictAdvice | undefined {
   const { target } = input;

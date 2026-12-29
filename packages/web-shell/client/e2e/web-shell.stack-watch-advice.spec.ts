@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type { DaemonSessionPrActivity } from '@qwen-code/sdk/daemon';
+import type { StackWatchPrInfo } from '../components/autofixPr/watch-stack-conflict';
 import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
@@ -28,18 +29,11 @@ const FEATURES = [
 
 const CWD = '/workspace/acme-widgets';
 
-function setPrs(
-  session: DaemonSessionSummary,
-  prs: Array<Record<string, unknown>>,
-): void {
-  session.prs = prs as unknown as DaemonSessionSummary['prs'];
-}
-
 function pr(
   number: number,
-  activity: Record<string, unknown>,
-  over: Record<string, unknown> = {},
-): Record<string, unknown> {
+  activity: DaemonSessionPrActivity,
+  over: Partial<StackWatchPrInfo> = {},
+): StackWatchPrInfo {
   return {
     number,
     url: `https://github.com/acme/widgets/pull/${number}`,
@@ -50,7 +44,10 @@ function pr(
   };
 }
 
-function activity(mergeable: string, observedAt: string) {
+function activity(
+  mergeable: DaemonSessionPrActivity['mergeable'],
+  observedAt: string,
+): DaemonSessionPrActivity {
   return { observedAt, mergeable, checks: 'passing' };
 }
 
@@ -137,7 +134,7 @@ async function setup(
   const stale = new Date(Date.now() - 11 * 60_000).toISOString();
   const primary = scenario.sessions[0]!;
   primary.displayName = 'Stack target';
-  setPrs(primary, [
+  primary.prs = [
     pr(42, activity('conflicting', now), {
       dependsOnPrs: [
         { number: 41, url: 'https://github.com/acme/widgets/pull/41' },
@@ -145,7 +142,7 @@ async function setup(
     }),
     pr(41, activity('conflicting', now)),
     pr(61, activity('conflicting', now), { role: 'verify' }),
-  ]);
+  ];
   scenario.sessions.push(
     {
       sessionId: 'stack-upstream',
@@ -154,8 +151,8 @@ async function setup(
       clientCount: 0,
       hasActivePrompt: false,
       prs: [
-        pr(51, activity('conflicting', stale)),
-      ] as unknown as DaemonSessionSummary['prs'],
+        pr(51, { ...activity('conflicting', stale), headSha: 'b'.repeat(40) }),
+      ],
     },
     {
       sessionId: 'stack-downstream',
@@ -164,9 +161,7 @@ async function setup(
       clientCount: 0,
       hasActivePrompt: false,
       dependsOnSessionIds: ['stack-upstream'],
-      prs: [
-        pr(52, activity('conflicting', now)),
-      ] as unknown as DaemonSessionSummary['prs'],
+      prs: [pr(52, activity('conflicting', now))],
     },
   );
   const daemon = await installMockDaemon(page, scenario, {
@@ -174,7 +169,23 @@ async function setup(
   });
   const origin = new URL(String(testInfo.project.use.baseURL)).origin;
   await page.route(`${origin}/workspaces/*/pr-links`, (route) =>
-    route.fulfill({ json: { links: [], partial: false } }),
+    route.fulfill({
+      json: {
+        partial: false,
+        links: [
+          {
+            url: 'https://github.com/acme/widgets/pull/51',
+            sessionId: 'stack-upstream',
+            kind: 'binding',
+            activity: {
+              observedAt: now,
+              headSha: 'b'.repeat(40),
+              checks: 'passing',
+            },
+          },
+        ],
+      },
+    }),
   );
   await page.route(`${origin}/autofix-pr/fleet`, (route) =>
     route.fulfill({ status: 404, body: 'Cannot GET fleet' }),
@@ -226,6 +237,64 @@ async function openPrWatches(
     .click();
   await expect(page.getByTestId('pr-watches-page')).toBeVisible();
 }
+
+test('keeps advice on the owning clone when filtering watches', async ({
+  page,
+}, testInfo) => {
+  const { scenario, daemon } = await setup(page, testInfo);
+  const cwd = '/workspace/other-clone';
+  const sessionId = 'other-session';
+  const now = new Date().toISOString();
+  scenario.capabilities.workspaces!.push({
+    id: 'ws-other',
+    cwd,
+    displayName: 'other-clone',
+    primary: false,
+    trusted: true,
+  });
+  scenario.sessions.push({
+    sessionId,
+    workspaceCwd: cwd,
+    displayName: 'Independent clone',
+    clientCount: 0,
+    hasActivePrompt: false,
+    prs: [pr(42, activity('conflicting', now))],
+  });
+  await page.route('**/workspaces/ws-other/autofix-pr/watches', (route) =>
+    route.fulfill({
+      json: {
+        v: 1,
+        available: true,
+        root: cwd,
+        now,
+        watches: [
+          {
+            ...watch(sessionId, now),
+            needsHuman: [
+              { at: now, text: 'Manual check', sha: 'a'.repeat(40) },
+            ],
+          },
+        ],
+      },
+    }),
+  );
+  await page.route('**/workspaces/ws-other/scheduled-tasks', (route) =>
+    route.fulfill({ json: { v: 1, tasks: [task(sessionId)] } }),
+  );
+  await openPrWatches(page, scenario, daemon, 1280);
+  const rows = page.locator('[data-pr-key="github.com/acme/widgets#42"]');
+  await expect(rows).toHaveCount(2);
+  await page.getByRole('button', { name: 'Needs attention 1' }).click();
+  await expect(rows).toHaveCount(1);
+  await rows.getByTestId('watch-compact-toggle').click();
+  await expect(rows).toContainText('Independent clone');
+  await expect(rows.getByTestId('stack-watch-advice')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Watching 1' }).click();
+  await rows.getByTestId('watch-compact-toggle').click();
+  await expect(rows.getByTestId('stack-watch-advice')).toContainText(
+    'Upstream conflict: github.com/acme/widgets#41',
+  );
+});
 
 for (const width of [390, 1280]) {
   test.describe(`stack watch advice at ${width}px`, () => {
@@ -279,6 +348,9 @@ for (const width of [390, 1280]) {
       expect(box?.width ?? 0).toBeGreaterThan(0);
       expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(width + 1);
 
+      await expect(
+        pageRoot.locator('[data-pr-key="github.com/acme/widgets#51"]'),
+      ).toHaveAttribute('data-kind', 'link-only');
       const downstream = pageRoot.locator(
         '[data-pr-key="github.com/acme/widgets#52"]',
       );

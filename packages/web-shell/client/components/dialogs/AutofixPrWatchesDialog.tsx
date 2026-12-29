@@ -65,6 +65,7 @@ import {
 import { WatchStackConflictNotice } from '../autofixPr/WatchStackConflictNotice';
 import {
   deriveWatchStackConflictAdvice,
+  indexStackActivity,
   type StackWatchConflictAdvice,
   type StackWatchSession,
 } from '../autofixPr/watch-stack-conflict';
@@ -118,7 +119,12 @@ import {
   peekSessionCatalogWorkspaceSessions,
 } from '../../session-catalog/session-catalog-store';
 import { StartAutofixPrDialog } from './StartAutofixPrDialog';
-import { canonicalKey, PrLinkGroup, usePrGroups } from './PrLinkGroup';
+import {
+  canonicalKey,
+  PrLinkGroup,
+  usePrGroups,
+  type PrGroup,
+} from './PrLinkGroup';
 import styles from './AutofixPrWatchesDialog.module.css';
 
 interface AutofixPrWatchesDialogProps {
@@ -151,7 +157,6 @@ interface AutofixPrWatchesDialogProps {
   onError: (error: unknown, fallback: string) => void;
 }
 
-type PrGroup = ReturnType<typeof usePrGroups>['groups'][number];
 function latestActivity(links: PrGroup['links']) {
   return mergePrActivitySnapshots(links.map((link) => link.activity));
 }
@@ -974,27 +979,51 @@ export function AutofixPrWatchesDialog({
     watchStateReadyFor,
   ]);
 
-  const stackAdviceByCanonicalKey = useMemo(() => {
+  const cloneCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const group of prGroups) {
+      const key = normalizePrUrlKey(group.url);
+      if (key) counts.set(canonicalKey(key), group.rows.length);
+    }
+    return counts;
+  }, [prGroups]);
+  const stackAdviceByRow = useMemo(() => {
+    const activity = indexStackActivity(stackAdviceSessions, prGroups);
     const byKey = new Map<string, StackWatchConflictAdvice>();
-    for (const item of classifiedFleet) {
-      const key = canonicalKey(item.prKey);
-      if (byKey.has(key)) continue;
+    function add(
+      key: string,
+      prUrl: string,
+      sessionId?: string,
+      workspaceCwd?: string,
+    ) {
+      const observations = workspaceCwd && activity.get(workspaceCwd);
+      if (!observations || !sessionId) return;
       const advice = deriveWatchStackConflictAdvice({
-        target: {
-          prUrl: item.prUrl,
-          sessionId: item.sessionId,
-          workspaceCwd: item.workspaceCwd,
-        },
+        target: { prUrl, sessionId, workspaceCwd },
         sessions: stackAdviceSessions,
-        activityByCanonicalKey: resolvedActivityByCanonicalKey,
+        activityByCanonicalKey: observations,
         nowMs: stackAdviceNow,
       });
       if (advice) byKey.set(key, advice);
     }
+    for (const row of rows) {
+      const phase = watchPhase(row.watch);
+      if (row.owner && phase !== 'merged' && phase !== 'closed') {
+        add(row.key, row.watch.url, row.owner, row.workspaceCwd);
+      }
+    }
+    for (const item of classifiedFleet) {
+      const key = canonicalKey(item.prKey);
+      if (!cloneCounts.get(key)) {
+        add(key, item.prUrl, item.sessionId, item.workspaceCwd);
+      }
+    }
     return byKey;
   }, [
     classifiedFleet,
-    resolvedActivityByCanonicalKey,
+    cloneCounts,
+    prGroups,
+    rows,
     stackAdviceNow,
     stackAdviceSessions,
   ]);
@@ -1006,14 +1035,6 @@ export function AutofixPrWatchesDialog({
     () => summarizeWatchFleetBuckets(classifiedFleet),
     [classifiedFleet],
   );
-  const cloneCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const group of prGroups) {
-      const key = normalizePrUrlKey(group.url);
-      if (key) counts.set(canonicalKey(key), group.rows.length);
-    }
-    return counts;
-  }, [prGroups]);
   const hasReadableWatchState = useCallback(
     ({ workspaceCwd: cwd, watchListCwd, prNumber }: ClassifiedFleetPr) => {
       const stateCwd = watchListCwd ?? cwd;
@@ -1495,9 +1516,7 @@ export function AutofixPrWatchesDialog({
     const badges = first && classified && (
       <WatchFleetPrBadges item={classified} />
     );
-    const stackAdvice = first
-      ? stackAdviceByCanonicalKey.get(canonicalKey(key))
-      : undefined;
+    const stackAdvice = stackAdviceByRow.get(rowKey);
     const stackAdviceNode = stackAdvice ? (
       <WatchStackConflictNotice advice={stackAdvice} />
     ) : undefined;
