@@ -105,6 +105,52 @@ describe('LSTool', () => {
       const invocation = lsTool.build({ path: '/tmp' });
       expect(await invocation.getDefaultPermission()).toBe('ask');
     });
+
+    it.skipIf(process.platform === 'win32')(
+      'allows listing a validated symlinked user skill at its canonical target',
+      async () => {
+        const outside = await fs.mkdtemp(
+          path.join(os.tmpdir(), 'ls-skill-outside-'),
+        );
+        try {
+          const realSkill = path.join(outside, 'dotfiles', 'demo-skill');
+          await fs.mkdir(path.join(realSkill, 'references'), {
+            recursive: true,
+          });
+          await fs.writeFile(
+            path.join(realSkill, 'SKILL.md'),
+            '---\nname: demo-skill\ndescription: demo\n---\nbody\n',
+          );
+          const skillsDir = path.join(outside, 'skills');
+          await fs.mkdir(skillsDir, { recursive: true });
+          const link = path.join(skillsDir, 'demo-skill');
+          await fs.symlink(realSkill, link, 'dir');
+          const tool = toolWith({
+            storage: { getUserSkillsDirs: () => [skillsDir] },
+            isSkillEnabled: () => true,
+            getSkillManager: () => ({
+              getCachedSkills: (level?: string) =>
+                level === 'user'
+                  ? [
+                      {
+                        level: 'user',
+                        name: 'demo-skill',
+                        skillRoot: link,
+                        filePath: path.join(link, 'SKILL.md'),
+                      },
+                    ]
+                  : [],
+            }),
+          });
+          const invocation = tool.build({
+            path: path.join(realSkill, 'references'),
+          });
+          expect(await invocation.getDefaultPermission()).toBe('allow');
+        } finally {
+          await fs.rm(outside, { recursive: true, force: true });
+        }
+      },
+    );
   });
 
   describe('execute', () => {

@@ -14,6 +14,7 @@ import {
   unescapePath,
   isSubpaths,
   isSubpath,
+  realpathNearestExisting,
 } from '../utils/paths.js';
 import type { Config } from '../config/config.js';
 import type { PermissionDecision } from '../permissions/types.js';
@@ -25,6 +26,7 @@ import { Storage } from '../config/storage.js';
 import { getMemoryBaseDir } from '../memory/paths.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
 import { getCurrentToolCallSource } from '../code-mode/tool-call-runtime.js';
+import { getValidatedUserSkillRoots } from './file-read-permission.js';
 
 const debugLogger = createDebugLogger('LS');
 
@@ -142,6 +144,18 @@ class LSToolInvocation extends BaseToolInvocation<LSToolParams, ToolResult> {
       isSubpaths(userSkillsDirs, dirPath) ||
       isSubpath(userExtensionsDir, dirPath) ||
       isSubpath(getMemoryBaseDir(), dirPath)
+    ) {
+      return 'allow';
+    }
+    // Mirror read_file: a discovery-validated symlinked user skill may be
+    // listed at its canonical target, not only through the link. The
+    // candidate is canonicalized so a nested symlink escaping the skill
+    // stays gated. Consulted last, as validation re-parses manifests.
+    if (
+      isSubpaths(
+        getValidatedUserSkillRoots(this.config),
+        realpathNearestExisting(dirPath),
+      )
     ) {
       return 'allow';
     }

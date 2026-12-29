@@ -10,6 +10,8 @@ import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
 import { isAnyAutoMemPath } from '../memory/paths.js';
 import type { PermissionDecision } from '../permissions/types.js';
+import { parseSkillContent } from '../skills/skill-load.js';
+import { SKILL_FILE_NAME } from '../skills/skill-paths.js';
 import type { SkillConfig } from '../skills/types.js';
 import { isSubpaths, realpathNearestExisting } from '../utils/paths.js';
 
@@ -28,19 +30,41 @@ import { isSubpaths, realpathNearestExisting } from '../utils/paths.js';
  */
 export function getValidatedUserSkillRoots(config: Config): string[] {
   let skills: SkillConfig[];
+  let projectSkillNames: Set<string>;
   try {
-    skills = config.getSkillManager?.()?.getCachedSkills?.('user') ?? [];
+    const skillManager = config.getSkillManager?.();
+    skills = skillManager?.getCachedSkills?.('user') ?? [];
+    // A same-named project skill shadows the user skill, so the user copy
+    // cannot be invoked and must not contribute a trusted root either.
+    projectSkillNames = new Set(
+      (skillManager?.getCachedSkills?.('project') ?? []).map(
+        (skill) => skill.name,
+      ),
+    );
   } catch {
     return [];
   }
   const roots = new Set<string>();
   for (const skill of skills) {
     if (skill.level !== 'user') continue;
+    if (projectSkillNames.has(skill.name)) continue;
+    if (config.isSkillEnabled && !config.isSkillEnabled(skill)) continue;
     const skillRoot = skill.skillRoot ?? path.dirname(skill.filePath);
     if (!skillRoot || !path.isAbsolute(skillRoot)) continue;
     const canonical = realpathNearestExisting(path.resolve(skillRoot));
     try {
-      if (!fs.statSync(path.join(canonical, 'SKILL.md')).isFile()) continue;
+      // Re-validate the manifest itself, not just its presence: a link
+      // retargeted after discovery to a directory that merely contains a
+      // file named SKILL.md (or a symlinked manifest) must not inherit the
+      // cached skill's trust. The parsed name must still be this skill.
+      const manifest = path.join(canonical, SKILL_FILE_NAME);
+      const manifestStat = fs.lstatSync(manifest);
+      if (!manifestStat.isFile() || manifestStat.isSymbolicLink()) continue;
+      const parsed = parseSkillContent(
+        fs.readFileSync(manifest, 'utf8'),
+        manifest,
+      );
+      if (parsed.name !== skill.name) continue;
     } catch {
       continue;
     }
@@ -76,7 +100,6 @@ export function getFileReadDefaultPermission(
     path.join(config.storage.getProjectDir(), 'subagents'),
     Storage.getGlobalTempDir(),
     ...config.storage.getUserSkillsDirs(),
-    ...getValidatedUserSkillRoots(config),
     Storage.getUserExtensionsDir(),
     // Approved plans are persisted here (default ~/.qwen/plans, outside
     // the workspace) and after approval nothing re-injects the plan text,
@@ -93,8 +116,11 @@ export function getFileReadDefaultPermission(
     config.storage.getWorkflowRunsDir(),
   ].map(realpathNearestExisting);
 
+  if (workspaceContext.isPathWithinWorkspace(filePath)) {
+    return 'allow';
+  }
+
   if (
-    workspaceContext.isPathWithinWorkspace(filePath) ||
     isSubpaths(allowedRoots, filePath) ||
     // isAnyAutoMemPath narrows to the managed auto-memory roots
     // (per-project + user-level under ~/.qwen/memories/) — never the
@@ -113,6 +139,14 @@ export function getFileReadDefaultPermission(
       config.getProjectMemoryOwner?.(),
     )
   ) {
+    return 'allow';
+  }
+
+  // Consulted last: validating skill roots costs a realpath plus a manifest
+  // re-parse per cached user skill, so in-workspace and cheap-root reads
+  // must not pay for it. The roots are already canonical, so they are
+  // compared directly instead of joining the canonicalized list above.
+  if (isSubpaths(getValidatedUserSkillRoots(config), filePath)) {
     return 'allow';
   }
   return 'ask';

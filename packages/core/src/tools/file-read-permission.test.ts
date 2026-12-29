@@ -23,6 +23,7 @@ import {
   clearAutoMemoryRootCache,
   getAutoMemoryRoot,
 } from '../memory/paths.js';
+import { SkillManager } from '../skills/skill-manager.js';
 import { WorkspaceContext } from '../utils/workspaceContext.js';
 import { getFileReadDefaultPermission } from './file-read-permission.js';
 
@@ -53,22 +54,55 @@ interface Layout {
 let layout: Layout;
 let originalMemoryBaseDir: string | undefined;
 
+interface CachedSkillEntry {
+  level: string;
+  name: string;
+  skillRoot?: string;
+  filePath: string;
+}
+
 function makeConfig(
-  overrides: { plansDir?: string; validatedSkillRoots?: string[] } = {},
+  overrides: {
+    plansDir?: string;
+    validatedSkillRoots?: string[];
+    cachedSkills?: CachedSkillEntry[];
+    disabledSkillNames?: string[];
+    skillManager?: 'throw' | 'null';
+    onGetCachedSkills?: () => void;
+  } = {},
 ): Config {
   const workspaceContext = new WorkspaceContext(layout.workspace);
+  const cachedSkills: CachedSkillEntry[] =
+    overrides.cachedSkills ??
+    (overrides.validatedSkillRoots ?? []).map((skillRoot) => ({
+      level: 'user',
+      name: path.basename(skillRoot),
+      skillRoot,
+      filePath: path.join(skillRoot, 'SKILL.md'),
+    }));
   return {
     getWorkspaceContext: () => workspaceContext,
     getTargetDir: () => layout.workspace,
     getPlansDir: () => overrides.plansDir ?? layout.plansDir,
-    getSkillManager: () => ({
-      getCachedSkills: () =>
-        (overrides.validatedSkillRoots ?? []).map((skillRoot) => ({
-          level: 'user',
-          skillRoot,
-          filePath: path.join(skillRoot, 'SKILL.md'),
-        })),
-    }),
+    isSkillEnabled: (skill: { name: string }) =>
+      !(overrides.disabledSkillNames ?? []).includes(skill.name),
+    getSkillManager: () => {
+      if (overrides.skillManager === 'throw') {
+        throw new Error('skill manager unavailable');
+      }
+      if (overrides.skillManager === 'null') return null;
+      return {
+        // Honor the level argument the way SkillManager does, so a
+        // regression to getCachedSkills() (all levels, project first)
+        // is visible to these tests.
+        getCachedSkills: (level?: string) => {
+          overrides.onGetCachedSkills?.();
+          return cachedSkills.filter(
+            (skill) => level === undefined || skill.level === level,
+          );
+        },
+      };
+    },
     storage: {
       getProjectTempDir: () => layout.projectTempDir,
       getProjectDir: () => layout.projectDir,
@@ -350,6 +384,157 @@ describe('getFileReadDefaultPermission', () => {
       expect(
         getFileReadDefaultPermission(config, path.join(link, 'credentials')),
       ).toBe('ask');
+    });
+
+    it('asks when the manifest has no valid frontmatter', () => {
+      const notASkill = path.join(layout.base, 'dotfiles', 'not-a-skill');
+      fs.mkdirSync(notASkill, { recursive: true });
+      fs.writeFileSync(
+        path.join(notASkill, 'SKILL.md'),
+        'plain template, no frontmatter\n',
+        'utf8',
+      );
+      fs.writeFileSync(path.join(notASkill, '.env'), 'x', 'utf8');
+      const config = makeConfig({ validatedSkillRoots: [notASkill] });
+      expect(
+        getFileReadDefaultPermission(config, path.join(notASkill, '.env')),
+      ).toBe('ask');
+    });
+
+    it('asks when the manifest is a symlink', () => {
+      const { realSkill, link } = makeSymlinkedSkill('linked-manifest');
+      const manifest = path.join(realSkill, 'SKILL.md');
+      const elsewhere = path.join(layout.base, 'elsewhere-SKILL.md');
+      fs.renameSync(manifest, elsewhere);
+      fs.symlinkSync(elsewhere, manifest);
+      const config = makeConfig({ validatedSkillRoots: [link] });
+      expect(
+        getFileReadDefaultPermission(
+          config,
+          path.join(link, 'references', 'guide.md'),
+        ),
+      ).toBe('ask');
+    });
+
+    it('asks when SKILL.md is a directory', () => {
+      const weird = path.join(layout.base, 'dotfiles', 'dir-manifest');
+      fs.mkdirSync(path.join(weird, 'SKILL.md'), { recursive: true });
+      fs.writeFileSync(path.join(weird, 'guide.md'), 'x', 'utf8');
+      const config = makeConfig({ validatedSkillRoots: [weird] });
+      expect(
+        getFileReadDefaultPermission(config, path.join(weird, 'guide.md')),
+      ).toBe('ask');
+    });
+
+    it('asks for a disabled validated skill', () => {
+      const { guide, link } = makeSymlinkedSkill('disabled-skill');
+      const config = makeConfig({
+        validatedSkillRoots: [link],
+        disabledSkillNames: ['disabled-skill'],
+      });
+      expect(getFileReadDefaultPermission(config, guide)).toBe('ask');
+    });
+
+    it('asks when a project skill shadows the user skill', () => {
+      const { guide, link } = makeSymlinkedSkill('shadowed-skill');
+      const config = makeConfig({
+        cachedSkills: [
+          {
+            level: 'project',
+            name: 'shadowed-skill',
+            skillRoot: path.join(layout.workspace, '.qwen', 'skills', 'x'),
+            filePath: path.join(
+              layout.workspace,
+              '.qwen',
+              'skills',
+              'x',
+              'SKILL.md',
+            ),
+          },
+          {
+            level: 'user',
+            name: 'shadowed-skill',
+            skillRoot: link,
+            filePath: path.join(link, 'SKILL.md'),
+          },
+        ],
+      });
+      expect(getFileReadDefaultPermission(config, guide)).toBe('ask');
+    });
+
+    it('allows when skillRoot is omitted and only filePath is cached', () => {
+      const { guide, link } = makeSymlinkedSkill('rootless-skill');
+      const config = makeConfig({
+        cachedSkills: [
+          {
+            level: 'user',
+            name: 'rootless-skill',
+            filePath: path.join(link, 'SKILL.md'),
+          },
+        ],
+      });
+      expect(getFileReadDefaultPermission(config, guide)).toBe('allow');
+    });
+
+    it('asks when the skill manager throws or is absent', () => {
+      const { guide } = makeSymlinkedSkill('managerless-skill');
+      for (const skillManager of ['throw', 'null'] as const) {
+        const config = makeConfig({ skillManager });
+        expect(getFileReadDefaultPermission(config, guide)).toBe('ask');
+      }
+    });
+
+    it('does not consult the skill cache for in-workspace reads', () => {
+      const { link } = makeSymlinkedSkill('lazy-skill');
+      let calls = 0;
+      const config = makeConfig({
+        validatedSkillRoots: [link],
+        onGetCachedSkills: () => {
+          calls += 1;
+        },
+      });
+      const file = path.join(layout.workspace, 'lazy-check.ts');
+      fs.writeFileSync(file, 'x', 'utf8');
+      expect(getFileReadDefaultPermission(config, file)).toBe('allow');
+      expect(calls).toBe(0);
+    });
+
+    it('allows through a real SkillManager discovery cache', async () => {
+      const { guide, link } = makeSymlinkedSkill('real-manager-skill');
+      vi.stubEnv('HOME', path.join(layout.base, 'home'));
+      vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(
+        path.join(layout.base, 'home', '.qwen'),
+      );
+      const config = makeConfig({
+        cachedSkills: [],
+      }) as unknown as Record<string, unknown>;
+      Object.assign(config, {
+        getBareMode: () => false,
+        isSafeMode: () => false,
+        getDisabledSkillLevels: () =>
+          new Set(['project', 'extension', 'bundled']),
+        getProjectRoot: () => layout.workspace,
+        getActiveExtensions: () => [],
+        getCustomSkillDirs: () => [layout.userSkillsDir],
+        isSkillEnabled: () => true,
+      });
+      const manager = new SkillManager(config as unknown as Config);
+      config['getSkillManager'] = () => manager;
+      await manager.refreshCache();
+      expect(
+        manager
+          .getCachedSkills('user')
+          ?.some((skill) => skill.name === 'real-manager-skill'),
+      ).toBe(true);
+      expect(
+        getFileReadDefaultPermission(
+          config as unknown as Config,
+          path.join(link, 'references', 'guide.md'),
+        ),
+      ).toBe('allow');
+      expect(
+        getFileReadDefaultPermission(config as unknown as Config, guide),
+      ).toBe('allow');
     });
 
     it('asks when a nested symlink escapes the validated skill', () => {
