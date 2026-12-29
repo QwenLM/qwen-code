@@ -50,10 +50,11 @@ Worker 复用既有扩展进程归属、MCP、hook runtime 和 Session 范围的
 明确扩展上下文和 `$QWEN_EXTENSION_ROOT`。禁用 Python 字节码写入，避免 import
 修改已固定的扩展包。子 Agent 的降级在生效组件契约中明确表达。
 
-此档案暂不向模型提供后台 Shell 命令和 Monitor；模型仍然请求时，会得到一条工具错误。
-Broker 在外部 Workspace 上只接受前台 Shell 命令。以前 Harness 先受理后台命令，Broker
-随后才拒绝，Turn 因此一直受阻（#22942）。Harness 通过能力摘要识别该档案：在
-`developer-process-group` 模式下，没有任何机制监管在调用结束后继续运行的进程。
+此档案暂不支持后台 Shell 命令和 Monitor。Runtime 确定之后，请求它们的调用会得到一条
+工具错误，同一批里的其他调用照常执行。Broker 在外部 Workspace 上只接受前台 Shell 命令。
+以前 Harness 先受理后台命令，Broker 随后才拒绝，Turn 因此一直受阻（#22942）。Harness
+通过能力摘要识别该档案：在 `developer-process-group` 模式下，没有任何机制监管在调用结束后
+继续运行的进程。工具声明不随档案变化，因为已保存的审批在恢复时会与声明核对。
 
 ## 约束与验收
 
