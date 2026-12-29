@@ -48,6 +48,7 @@ const EXEMPT_PREFIXES = [
   'external/',
   'packages/sdk-java/',
   'packages/managed-agent-server/',
+  'packages/cua-driver/',
 ];
 
 const EXEMPT_SEGMENTS = ['/__snapshots__/', '/fixtures/', '/testdata/'];

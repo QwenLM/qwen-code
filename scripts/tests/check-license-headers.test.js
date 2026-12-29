@@ -82,6 +82,15 @@ describe('needsLicenseHeader', () => {
     expect(
       needsLicenseHeader('packages/managed-agent-server/tools/check.ts'),
     ).toBe(false);
+    expect(
+      needsLicenseHeader('packages/cua-driver/rust/crates/core/src/lib.rs'),
+    ).toBe(false);
+    expect(
+      needsLicenseHeader('packages/cua-driver/typescript/src/index.ts'),
+    ).toBe(false);
+    expect(needsLicenseHeader('packages/cua-driver/python/cua/client.py')).toBe(
+      false,
+    );
     expect(needsLicenseHeader('third_party/lib/index.ts')).toBe(false);
     expect(needsLicenseHeader('docs/guide.md')).toBe(false);
     expect(needsLicenseHeader('package.json')).toBe(false);
