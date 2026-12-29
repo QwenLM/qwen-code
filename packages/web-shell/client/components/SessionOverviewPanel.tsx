@@ -3404,6 +3404,9 @@ function SessionOverviewPanelInner({
             key={JSON.stringify([liveStateBatchEnabled, taskWorkspaces])}
             client={workspace.client}
             workspaces={liveStateBatchEnabled ? taskWorkspaces : undefined}
+            maxBatchWorkspaces={
+              workspace.capabilities?.limits?.maxSessionLiveStateBatchWorkspaces
+            }
             search={searchQuery}
             excluded={excludedWorkspaceCwds}
             refreshVersion={overviewRefreshVersion}

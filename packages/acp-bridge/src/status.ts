@@ -404,6 +404,7 @@ export interface ServeSessionAgentTaskStatus {
   outputFile?: string;
   subagentType?: string;
   isBackgrounded: boolean;
+  isIdle?: boolean;
   error?: string;
   resumeBlockedReason?: string;
   stats?: { totalTokens: number; toolUses: number; durationMs: number };
@@ -429,6 +430,7 @@ export interface ServeSessionAgentTaskStatus {
 
 export interface ServeSessionShellTaskStatus {
   kind: 'shell';
+  isBackgrounded?: boolean;
   id: string;
   label: string;
   description: string;

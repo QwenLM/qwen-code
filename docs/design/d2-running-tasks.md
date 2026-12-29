@@ -10,8 +10,10 @@ Monitor cards inspect tasks one session at a time. Add a tab to `SessionOverview
 
 `RunningTasksOverview` takes a refreshable snapshot. Batch live state identifies active candidates without restoring sessions. Bound concurrent reads of live owner status and task snapshots; reject ambiguous sessions, wrong workspace or session, and obsolete responses. Keep successful rows on partial failure. Filter locally by workspace and kind. Show running background agents, shells and monitors with reported duration. A scheduled controller or per-run session with an active prompt is labeled as an active scheduled session, not proof of a particular fire. Its duration is unknown. Neither schedules nor past fires imply execution.
 
-Open the exact workspace and session through overview navigation. Only offer confirmed stop under the monitor card ownership rules; recheck owner and task instance before using composer cancellation. Scheduled sessions are navigation only. The owner API does not offer atomic compare-and-cancel.
+Respect the daemon's workspace batch limit. One session can mix foreground and background tasks. Require a background shell or a non-idle background agent in the task snapshot. If an older daemon omits the relevant activity flag, hide that task and mark the workspace incomplete. Show live background workflows while starting, running or pausing. A live entry supersedes its startup reservation.
+
+Open the exact workspace and session through overview navigation. Offer confirmed stop under the monitor card ownership rules. Recheck owner, activity and task instance before using composer cancellation. Scheduled sessions and startup reservations without an instance timestamp are navigation only. The owner API does not offer atomic compare-and-cancel.
 
 ## Acceptance and open questions
 
-Test filters, secondary navigation, stale and partial reads, confirmation and managed isolation. Check narrow and desktop layouts, build, typecheck and bundle. Exact scheduled turn attribution requires future runtime evidence.
+Test filters, mixed activity, workflow transitions, stale and partial reads, confirmation and managed isolation. Verify the destination workspace, session title and URL after the secondary session loads. Check narrow and desktop layouts, build, typecheck and bundle. Exact scheduled turn attribution requires future runtime evidence.

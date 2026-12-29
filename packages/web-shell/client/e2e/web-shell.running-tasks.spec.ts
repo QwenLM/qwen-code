@@ -15,19 +15,13 @@ test('running tasks opens the secondary owner from session overview', async ({
 }, testInfo) => {
   const scenario = createSubSessionsOverviewScenario();
   scenario.capabilities.features.push('workspace_session_live_state_batch');
+  const sessionId = 'parent-beta';
+  const owner = scenario.sessions.find((item) => item.sessionId === sessionId)!;
+  owner.clientCount = 1;
+  owner.hasRunningBackgroundTasks = true;
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(testInfo.project.use.baseURL),
   });
-  const sessionId = 'parent-beta';
-  const session = {
-    sessionId,
-    workspaceCwd: SANITIZED_SECONDARY_WORKSPACE,
-    hasRunningBackgroundTasks: true,
-    hasActivePrompt: false,
-    clientCount: 1,
-    isWaitingForPermission: false,
-    isWaitingForUserQuestion: false,
-  };
   await page.route('**/sessions/live-state', async (route) => {
     if (route.request().method() !== 'POST') return route.fallback();
     const request = route.request().postDataJSON() as { workspaces: string[] };
@@ -43,14 +37,27 @@ test('running tasks opens the secondary owner from session overview', async ({
             cwd: w.cwd,
             v: 1,
             catalogVersion: { generation: 'd2', revision: 1 },
-            sessions: w.primary ? [] : [session],
+            sessions: w.primary ? [] : [owner],
           };
         }),
       },
     });
   });
   await page.route('**/session/parent-beta/status', (route) =>
-    route.fulfill({ json: session }),
+    route.fulfill({ json: owner }),
+  );
+  await page.route('**/session/parent-beta/load', (route) =>
+    route.fulfill({
+      json: {
+        ...owner,
+        attached: true,
+        clientId: scenario.clientId,
+        state: { ...scenario.state, displayName: owner.displayName },
+        compactedReplay: [],
+        liveJournal: [],
+        lastEventId: 0,
+      },
+    }),
   );
   await page.route(
     '**/session/parent-beta/tasks?includeWorkflows=true',
@@ -63,6 +70,7 @@ test('running tasks opens the secondary owner from session overview', async ({
           tasks: ['shell', 'monitor'].map((kind) => ({
             id: `${kind}-task`,
             kind,
+            ...(kind === 'shell' ? { isBackgrounded: true } : {}),
             label: 'Check output',
             status: 'running',
             startTime: 1000,
@@ -91,6 +99,8 @@ test('running tasks opens the secondary owner from session overview', async ({
   await expect(rows).toHaveCount(1);
   await expect(rows).toContainText(SANITIZED_SECONDARY_WORKSPACE);
   await expect(rows).toContainText('9s');
+  const stop = rows.getByRole('button', { name: 'Stop', exact: true });
+  await expect(stop).toBeVisible();
   for (const [width, colorScheme] of [
     [1280, 'light'],
     [390, 'dark'],
@@ -101,9 +111,27 @@ test('running tasks opens the secondary owner from session overview', async ({
     await expect
       .poll(() => rows.evaluate((el) => el.getBoundingClientRect().right))
       .toBeLessThanOrEqual(width);
-    await page.screenshot({ path: testInfo.outputPath(`tasks-${width}.png`) });
+    await page.screenshot({
+      path: testInfo.outputPath(`tasks-${width}.png`),
+      animations: 'disabled',
+    });
   }
+  await stop.click();
+  await expect(
+    rows.getByRole('button', { name: 'Confirm stop' }),
+  ).toBeVisible();
+  await rows.getByRole('button', { name: 'Cancel' }).click();
+  await expect(stop).toBeVisible();
+  const load = page.waitForRequest('**/session/parent-beta/load');
   await rows.getByRole('button', { name: 'Open session' }).click();
+  expect((await load).postDataJSON()).toMatchObject({
+    cwd: SANITIZED_SECONDARY_WORKSPACE,
+  });
+  const header = page.getByRole('banner');
+  await expect(header).toContainText('Parent · Beta hardening');
+  await expect(
+    header.getByRole('button', { name: /Workspace: sanitized-workspace-beta/ }),
+  ).toBeVisible();
   await expect(page).toHaveURL(/\/session\/parent-beta/);
   await expect(page).toHaveURL(/sanitized-ws-beta/);
 });

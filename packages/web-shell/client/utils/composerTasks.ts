@@ -53,6 +53,7 @@ export function isComposerTask(
   task: DaemonSessionTaskWithWorkflowStatus,
 ): task is Exclude<DaemonSessionTaskWithWorkflowStatus, { kind: 'agent' }> {
   if (task.kind === 'agent') return false;
+  if (task.kind === 'shell') return task.isBackgrounded !== false;
   return !(task.kind === 'workflow' && task.isHistorical === true);
 }
 
@@ -93,6 +94,7 @@ function chipKindFor(
     // a stale count. It stays in the environment panel's subagents section.
     return includeAgents &&
       task.isBackgrounded === true &&
+      !task.isIdle &&
       task.status === 'running'
       ? 'agent'
       : undefined;

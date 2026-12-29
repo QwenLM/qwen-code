@@ -21,6 +21,7 @@ import {
 interface Props {
   client: TaskClient;
   workspaces?: readonly DaemonWorkspaceCapability[];
+  maxBatchWorkspaces?: number;
   excluded: ReadonlySet<string>;
   search: string;
   refreshVersion: number;
@@ -31,6 +32,7 @@ interface Props {
 export function RunningTasksOverview({
   client,
   workspaces,
+  maxBatchWorkspaces,
   excluded,
   search,
   refreshVersion,
@@ -62,13 +64,16 @@ export function RunningTasksOverview({
     setResult(undefined);
     setConfirm(undefined);
     setBusy(false);
-    void loadRunningTasks(client, workspaces ?? [], request.signal).then(
-      (value) => {
-        if (!request.signal.aborted) setResult(value);
-      },
-    );
+    void loadRunningTasks(
+      client,
+      workspaces ?? [],
+      request.signal,
+      maxBatchWorkspaces,
+    ).then((value) => {
+      if (!request.signal.aborted) setResult(value);
+    });
     return () => request.abort();
-  }, [client, workspaces, refreshVersion, revision]);
+  }, [client, workspaces, maxBatchWorkspaces, refreshVersion, revision]);
   async function act(row: RunningRow, stop: boolean) {
     const request = current.current;
     if (!request || busy) return;
@@ -83,8 +88,9 @@ export function RunningTasksOverview({
         onOpen(row);
         return;
       }
-      if (task.kind === 'scheduled') return;
-      const fresh = (await readTasks(client, sessionId)).filter(
+      if (!('startTime' in task)) return;
+      const { tasks } = await readTasks(client, sessionId);
+      const fresh = tasks.filter(
         (item) => item.id === task.id && item.kind === task.kind,
       );
       if (request.signal.aborted) return;
@@ -93,7 +99,7 @@ export function RunningTasksOverview({
         fresh.length !== 1 ||
         fresh[0]?.startTime !== task.startTime
       ) {
-        setError(t('tasks.alreadyStopped'));
+        setError(t('runningTasks.changed'));
         return;
       }
       await cancelComposerTask(
@@ -103,9 +109,13 @@ export function RunningTasksOverview({
         },
         task,
       );
-    } catch {
-      if (!request.signal.aborted)
-        setError(t(stop ? 'tasks.cancelFailed' : 'runningTasks.partial'));
+    } catch (error) {
+      if (request.signal.aborted) return;
+      const code = error instanceof Error && 'code' in error && error.code;
+      if (!stop) setError(t('runningTasks.partial'));
+      else if (code === 'not_running' || code === 'not_found')
+        setError(t('tasks.alreadyStopped'));
+      else setError(t('tasks.cancelFailed'));
     } finally {
       if (!request.signal.aborted) {
         setBusy(false);
@@ -114,7 +124,7 @@ export function RunningTasksOverview({
     }
   }
   const kinds = {
-    agent: 'Agent',
+    agent: t('common.agent'),
     shell: t('tasks.kind.shell'),
     monitor: t('tasks.kind.monitor'),
     workflow: t('tasks.kind.workflow'),
@@ -184,7 +194,7 @@ export function RunningTasksOverview({
           >
             <div className="min-w-0 flex-1 basis-64">
               <div className="font-medium">
-                {kinds[task.kind]} · {t('tasks.running')} ·{' '}
+                {kinds[task.kind]} · {t(`tasks.${task.status}`)} ·{' '}
                 <span className="tabular-nums">{duration}</span>
               </div>
               <div>
@@ -203,7 +213,7 @@ export function RunningTasksOverview({
             >
               {t('sources.openSession')}
             </Button>
-            {task.kind !== 'scheduled' &&
+            {'startTime' in task &&
               Number.isFinite(task.startTime) &&
               canStop(row) && (
                 <>

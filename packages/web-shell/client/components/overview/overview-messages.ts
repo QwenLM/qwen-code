@@ -61,6 +61,8 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'runningTasks.scope':
     'Snapshot of trusted local workspaces. Scheduled sessions show prompt activity, not a confirmed fire. — means duration unavailable.',
   'runningTasks.partial': 'Task data unavailable or incomplete',
+  'runningTasks.changed':
+    'Task or permissions changed. No stop request was sent.',
   'supervisor.workspace': 'Choose a trusted workspace',
   'supervisor.unavailable':
     'No trusted sessions available. Check filters or refresh.',
@@ -506,6 +508,8 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
   'runningTasks.scope':
     '信頼済みローカルワークスペースのスナップショット。定期セッションはプロンプトの実行を示し、特定の起動を保証しません。— は時間不明です。',
   'runningTasks.partial': 'タスク情報が取得できないか不完全です',
+  'runningTasks.changed':
+    'タスクまたは権限が変更されたため、停止要求は送信されませんでした。',
   'supervisor.workspace': '信頼済みワークスペースを選択',
   'supervisor.unavailable':
     '利用可能な信頼済みセッションがありません。フィルターを確認するか、更新してください。',
@@ -961,6 +965,7 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'runningTasks.scope':
     '受信任的本地工作区快照。定时会话仅表示有提示正在执行，不能确认是哪次触发。— 表示时长未知。',
   'runningTasks.partial': '任务数据不可用或不完整',
+  'runningTasks.changed': '任务或权限已变化，未发送停止请求。',
   'supervisor.workspace': '选择可信工作区',
   'supervisor.unavailable': '没有可用的可信会话，请检查筛选条件或刷新。',
   'supervisor.model': '选择模型',
@@ -1376,6 +1381,7 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'runningTasks.scope':
     '受信任的本機工作區快照。排程工作階段僅表示有提示正在執行，無法確認是哪次觸發。— 表示時長未知。',
   'runningTasks.partial': '任務資料無法取得或不完整',
+  'runningTasks.changed': '任務或權限已變更，未傳送停止請求。',
   'supervisor.workspace': '選擇信任的工作區',
   'supervisor.unavailable':
     '沒有可用的信任工作階段，請檢查篩選條件或重新整理。',
@@ -1797,6 +1803,8 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'runningTasks.scope':
     'Снимок доверенных локальных рабочих областей. Активность сеанса не подтверждает запуск по расписанию. — означает неизвестную длительность.',
   'runningTasks.partial': 'Данные задач недоступны или неполны',
+  'runningTasks.changed':
+    'Задача или права доступа изменились. Запрос на остановку не отправлен.',
   'supervisor.workspace': 'Выберите доверенную рабочую область',
   'supervisor.unavailable':
     'Нет доступных доверенных сессий. Проверьте фильтры или обновите список.',
@@ -2249,6 +2257,7 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'runningTasks.scope':
     'لقطة لمساحات العمل المحلية الموثوقة. نشاط الجلسة لا يؤكد تنفيذًا مجدولًا بعينه. — تعني أن المدة غير معروفة.',
   'runningTasks.partial': 'بيانات المهام غير متوفرة أو غير مكتملة',
+  'runningTasks.changed': 'تغيرت المهمة أو الأذونات. لم يُرسل طلب الإيقاف.',
   'supervisor.workspace': 'اختر مساحة عمل موثوقة',
   'supervisor.unavailable':
     'لا توجد جلسات موثوقة متاحة. تحقق من عوامل التصفية أو حدّث القائمة.',

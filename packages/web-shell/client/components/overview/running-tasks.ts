@@ -9,6 +9,7 @@ import type {
   DaemonSessionTaskWithWorkflowStatus,
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
+import { resolveBatchChunkLimit } from '../../session-catalog/workspace-session-live-state';
 import { isBackgroundChipTask } from '../composer/composerTaskHelpers';
 import { scheduledRunTaskId } from '../sidebar/scheduled-task-session-groups';
 import { isLiveVoiceCard, type SessionIdentity } from './overview-model';
@@ -23,7 +24,10 @@ export type TaskClient = Pick<
 
 export type RunningRow = SessionIdentity & {
   name: string;
-  task: DaemonSessionTaskWithWorkflowStatus | { kind: 'scheduled'; id: string };
+  task:
+    | DaemonSessionTaskWithWorkflowStatus
+    | { kind: 'workflow'; id: string; status: 'starting' }
+    | { kind: 'scheduled'; id: string; status: 'running' };
 };
 
 export async function readOwner(client: TaskClient, owner: SessionIdentity) {
@@ -41,21 +45,39 @@ export async function readOwner(client: TaskClient, owner: SessionIdentity) {
 export async function readTasks(client: TaskClient, sessionId: string) {
   const snapshot = await client.sessionWorkflowTasks(sessionId);
   if (snapshot.sessionId !== sessionId) throw new Error('Task owner changed');
-  return snapshot.tasks.filter(
-    (task) =>
-      task.id &&
-      task.status === 'running' &&
+  let incomplete = false;
+  const tasks = snapshot.tasks.filter((task) => {
+    if (!task.id || (task.status !== 'running' && task.status !== 'pausing'))
+      return false;
+    // A session-wide flag cannot distinguish mixed foreground/background work.
+    if (
+      (task.kind === 'shell' && typeof task.isBackgrounded !== 'boolean') ||
+      (task.kind === 'agent' &&
+        task.isBackgrounded &&
+        typeof task.isIdle !== 'boolean')
+    ) {
+      incomplete = true;
+      return false;
+    }
+    return (
       isBackgroundChipTask(task) &&
       (task.kind !== 'workflow' ||
         (!task.isHistorical &&
-          (!task.parentSessionId || task.parentSessionId === sessionId))),
-  );
+          (!task.parentSessionId || task.parentSessionId === sessionId)))
+    );
+  });
+  const starting = new Set(snapshot.startingWorkflowRunIds);
+  for (const task of tasks) {
+    if (task.kind === 'workflow') starting.delete(task.id);
+  }
+  return { tasks, starting, incomplete };
 }
 
 export async function loadRunningTasks(
   client: TaskClient,
   workspaces: readonly DaemonWorkspaceCapability[],
   signal: AbortSignal,
+  maxBatchWorkspaces?: number,
 ) {
   const rows: RunningRow[] = [];
   const missing = new Set<string>();
@@ -65,12 +87,14 @@ export async function loadRunningTasks(
   const local = workspaces.filter(
     (w) => w.kind !== 'live' && w.trusted && !w.ssh && w.id && w.cwd,
   );
-  for (let i = 0; i < local.length && !signal.aborted; i += 20) {
-    const batch = local.slice(i, i + 20);
+  const limit = resolveBatchChunkLimit(maxBatchWorkspaces);
+  for (let i = 0; i < local.length && !signal.aborted; i += limit) {
+    const batch = local.slice(i, i + limit);
     try {
-      const result = await client.getSessionsLiveState({
-        workspaces: batch.map((w) => w.id),
-      });
+      const result = await client.getSessionsLiveState(
+        { workspaces: batch.map((w) => w.id) },
+        { signal },
+      );
       for (const { id, cwd } of batch) {
         const matches = result.workspaces.filter((w) => w.workspace === id);
         const member = matches[0];
@@ -131,12 +155,26 @@ export async function loadRunningTasks(
           rows.push({
             ...owner,
             name,
-            task: { kind: 'scheduled', id: scheduled },
+            task: { kind: 'scheduled', id: scheduled, status: 'running' },
           });
-        const tasks = await readTasks(client, sessionId);
-        if (!tasks.length && session.hasRunningBackgroundTasks)
+        const { tasks, starting, incomplete } = await readTasks(
+          client,
+          sessionId,
+        );
+        if (signal.aborted) return;
+        if (
+          incomplete ||
+          (!tasks.length && !starting.size && session.hasRunningBackgroundTasks)
+        )
           missing.add(workspaceCwd);
         for (const task of tasks) rows.push({ ...owner, name, task });
+        for (const id of starting) {
+          rows.push({
+            ...owner,
+            name,
+            task: { kind: 'workflow', id, status: 'starting' },
+          });
+        }
       } catch {
         missing.add(workspaceCwd);
       }

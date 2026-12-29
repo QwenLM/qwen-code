@@ -188,6 +188,10 @@ describe('composerTaskHelpers', () => {
     expect(canStopComposerTask(makeAgent({ status: 'failed' }))).toBe(false);
 
     expect(isBackgroundChipTask(makeShell())).toBe(true);
+    expect(isBackgroundChipTask(makeShell({ isBackgrounded: false }))).toBe(
+      false,
+    );
+    expect(isBackgroundChipTask(makeAgent({ isIdle: true }))).toBe(false);
     expect(isBackgroundChipTask(makeAgent({ isBackgrounded: true }))).toBe(
       true,
     );
