@@ -3,948 +3,524 @@
 [English](2026-12-29-managed-cross-workspace-delegation.md) | [简体中文](2026-12-29-managed-cross-workspace-delegation.zh-CN.md)
 
 Status: Proposed design (Date: 2026-12-29). Issue: [#22906](https://github.com/QwenLM/qwen-code/issues/22906).
-Baseline: `main` at `ed0192e84986`. Nothing in this document is implemented yet.
+Baseline: `main` at `5cfafb5fa2e5`. Nothing in this document is implemented yet.
+
+This document specifies Slice 1, delegation into a new Session, in full. It
+describes Slice 2, follow-ups to an existing Session, only as a direction.
+Throughout, **A** is the Workspace and Session that delegate, and **B** is the
+destination.
 
 ## Problem and Current State
 
-In a Managed Agent deployment, each registered Workspace owns its own directory,
-instructions (`ma_workspace.instructions_text` / `QWEN.md`), Skills, extension
-packages, tools, Runtime binding, and access policy. Today, a Managed Session in
-Workspace A cannot delegate work to an authorized, independently registered
-Workspace B or follow up an existing Session in B:
+In a Managed Agent deployment each registered Workspace has its own directory,
+instructions, Skills, extension packages, tools, Runtime and access policy. A
+Session in A cannot hand work to B today, for four reasons:
 
-1. **Hosted tool surface accepts no target Workspace or Session.** The Hosted
-   `agent` tool in `packages/serve/src/hosted-workspace-tool-turn.ts` accepts
-   only same-Workspace child arguments (`description`, `prompt`,
-   `run_in_background`, `isolation`, `subagent_type`, plus team fields). The
-   daemon's `create_sub_session` tool (`packages/core/src/tools/create-sub-session.ts`)
-   is registered only under `qwen serve` ACP mode.
-2. **Child creation copies the parent's Workspace binding.**
-   `ChildSessionAdmissions.insertChildSession`
-   (`packages/managed-agent-server/persistence/src/main/java/com/alibaba/qwen/code/managedagent/persistence/ChildSessionAdmissions.java`)
-   inserts the child row via `SELECT ... FROM ma_session WHERE session_id = parent`,
-   copying A's `workspace_id`, `workspace_generation`, `workspace_storage_id`,
-   `cwd_relative`, `tool_profile`, `approval_mode`, `skillsRef`, and
-   `model_config`. It bypasses standard Workspace creation
-   (`ManagedAgentService.createSession` / `AgentSessionAdmissions.insertWorkspaceSessionCommand`),
-   which resolves B's binding, `defaultSkillPins`, `platformPins`, and
-   `ManagedInstructionStore` instructions.
-3. **Runtime attachment forbids cross-Workspace `parent_session_id`.**
-   `WorkspaceAttachmentAuthorizer.inheritedExecutionActor` walks
-   `parent_session_id` to the root and rejects any Session whose
-   `(workspace_id, workspace_generation, workspace_storage_id)` differs from its
-   parent (`409 workspace_unavailable`). `requireWorktreeAncestorsReady` walks
-   the same parent chain.
-4. **Public child Sessions are one-shot and immutable.**
-   `ChildResultRelay.deliver` calls `closeFinishedChild` (`admitChildClose`)
-   immediately after result acceptance, moving the child to `CLOSED`.
-   `AgentSessionPolicies.requirePublicChildImmutable` rejects any new Turn on a
-   `public_child_agents_version == 1` child with `409 unsupported_feature` (as
-   pinned by `HostedPublicWorkspaceIT`).
-5. **1:1 lineage and single-Turn relay assumptions.** `ma_session` stores a
-   single `parent_session_id`/`parent_child_run_id` edge, and
-   `ChildDispatchEvidence` / `ChildResultRelay` assume one child Session owns
-   one bootstrap Turn (`soleTurn`). This cannot model multiple follow-ups to the
-   same Session B (N:1) or follow-ups to an independently created Session B
-   without corrupting its ownership and lineage.
-6. **Closed record shape and missing Turn correlation on Tasks.**
-   `managed-child_run` (`kind: "child_agent"`) has a closed 17-key schema with
-   no `targetWorkspaceId` or `targetTurnId`, and requires `childSessionId` to be
-   `null` at start. `PublicTask` and `WebShellTask` expose `child_session_id`
-   (scoped by OpenAPI contract to same-Workspace `child_agent`/`workflow` tasks)
-   and do not expose `target_workspace_id`, `target_session_id`, or
-   `target_turn_id`.
-7. **Cancellation and parent close cascade destroy the target Session.** Both
-   `ChildResultRelay.stopChild` and
-   `SessionLifecycleCoordinator.cascadeChildScopes` cancel the child's latest
-   Turn and admit `CLOSE_SESSION` on the child. Doing so on a delegated or
-   independently created Session in B would disrupt unrelated work.
-8. **User message queue mid-Turn injection and live-approval override hazards.**
-   - `JdbcManagedUserMessageStore.claimLocked` claims all `queued` rows in
-     `ma_user_message` into the currently running Turn for mid-Turn injection;
-     placing a cross-Workspace follow-up into `ma_user_message` would merge it
-     into an unrelated running Turn in B with B's un-narrowed approval mode.
-   - `hostedTurnApproval` and `createHostedLiveApprovalReader`
-     (`packages/serve/src/hosted-approval-selection.ts`) reject a `revision == 0`
-     Turn whose `mode !== initial.mode`, and live-polling `/approval:query` could
-     widen a downgraded delegated Turn back up to Session B's live `yolo` mode.
+1. **No tool names a destination.** The Hosted `agent` tool
+   (`packages/serve/src/hosted-workspace-tool-turn.ts`) takes no Workspace or
+   Session. The daemon's `create_sub_session` tool exists only under
+   `qwen serve`.
+2. **A child Session copies its parent's Workspace.**
+   `ChildSessionAdmissions.insertChildSession` inserts the child with
+   `SELECT ... FROM ma_session` on the parent row, so the child gets A's
+   binding, tool profile and approval mode. It never runs the standard creation
+   path that resolves B's configuration.
+3. **`parent_session_id` cannot cross Workspaces.**
+   `WorkspaceAttachmentAuthorizer.inheritedExecutionActor` refuses a Session
+   whose Workspace differs from its parent's.
+4. **The child lifecycle destroys the target.** `ChildResultRelay` closes a
+   child once its result is accepted, and both a Task cancel and a parent close
+   cancel the child's latest Turn and close the child. B has to outlive the
+   delegation.
 
-The [child-agent design](2026-10-04-managed-child-agents.md) explicitly left
-cross-Workspace children to a follow-up slice. The daemon-side semantics to
-match are documented in [cross-workspace sub-sessions](2026-11-16-cross-workspace-sub-sessions.md)
-(#17454, #17484, #17818).
+The [child-agent design](2026-10-04-managed-child-agents.md) left cross-Workspace
+children to a later slice. The daemon behavior to match is described in
+[cross-workspace sub-sessions](2026-11-16-cross-workspace-sub-sessions.md).
 
 ## Goals and Scope
 
-### Goals
+### Goals of Slice 1
 
-- Allow a qualified Managed Session in Workspace A to delegate a task to an
-  authorized, independently registered Workspace B by stable `workspaceId`,
-  running under B's authorized Runtime, directory, instructions, Skills, tools,
-  and policy while keeping A's binding unchanged.
-- Preserve existing same-Workspace Hosted `agent` behavior with zero regression
-  when no destination is supplied.
-- Support both completion modes:
-  - `first-turn` (default): wait for the specific Turn started in B by this
-    prompt and return its result to the original tool call in A.
-  - `sent`: return a durable task reference upon acceptance, let A continue, and
-    deliver the terminal outcome of that Turn asynchronously to A via durable
-    acceptance + notification input + wake.
-- Support follow-ups by `sessionId` to both delegation-created Sessions and
-  compatible, independently created Sessions in B with context intact,
-  preserving target ownership and lineage and never silently creating a
-  replacement Session.
-- Expose durable correlation IDs (`taskId`, `targetWorkspaceId`,
-  `targetSessionId`, `targetTurnId`) across tool results, notifications, and
-  Public/Web Shell Task surfaces.
-- Enforce tenant isolation, destination access (`OPERATOR+`), target
-  availability, Workspace/Session consistency, and approval compatibility on
-  both preflight and every physical dispatch, failing closed without falling
-  back to A or disclosing inaccessible resources.
-- Keep pending Actions strictly bound to their owning Session.
-- Guarantee cancellation isolation (leaving unrelated work in B intact) and
-  idempotency across ambiguous acknowledgements, retries, and reconnects (no
-  duplicate Turn and no duplicate result delivery).
+- A Session in A delegates a prompt to B by Workspace ID. The work runs in a new
+  Session in B with B's Runtime, directory, instructions, Skills and tools. A's
+  binding does not change.
+- `first-turn` (the default) waits and returns the result of the Turn it
+  started. `sent` returns at once, and the result reaches A later as a
+  notification that wakes it.
+- The tool result and the Task view show the Task ID, the target Workspace ID,
+  the target Session ID and the target Turn ID.
+- Access and approval compatibility are checked on every dispatch. A refusal
+  never falls back to A and never reveals a Workspace the caller cannot see.
+- Cancelling a delegation stops only the Turn it started. Retries, crashes and
+  reconnects never start a second Turn or deliver a result twice.
+- The `agent` tool keeps its current behavior.
 
 ### Non-Goals
 
-- Native `@agent` collaboration binding (#17419) or cross-daemon / linked-daemon
-  routing (#20137, #21471). This design operates within one Managed Agent
-  deployment.
-- Web Shell `/send` composer command and read-only side-panel approval tab (a
-  separate UI follow-up can build directly on the contracts introduced here).
-- Cross-tenant delegation or overriding target Workspace access grants.
-- Worktree or snapshot isolation across Workspaces (`isolation: "worktree"` /
-  `"snapshot"` remain scoped to same-Workspace child agents).
-- Aggregating Workspace B's pending Actions into Workspace A's
-  `actions/query?includeChildren=true` response.
+- Model-driven follow-ups to an existing Session (Slice 2). A person with access
+  to B can open the new Session and continue it from Slice 1 on.
+- Delegating from a Session that was itself created by a delegation.
+- Personal (`owner_only`) Sessions as the source.
+- Worktree or snapshot isolation across Workspaces, `@agent` binding (#17419),
+  and linked daemons (#20137, #21471).
+- Showing B's pending Actions in A's Action list.
+
+### Coverage of the Issue
+
+| Acceptance criterion of #22906                             | Slice                                                       |
+| ---------------------------------------------------------- | ----------------------------------------------------------- |
+| 1. Run under B's configuration, A unchanged                | 1                                                           |
+| 2. Both completion modes, and correlation IDs              | 1                                                           |
+| 3. Follow up by Session ID with context                    | 2                                                           |
+| 4. Access and approval checks, no fallback, Actions stay   | 1 for creation, 2 for follow-ups                            |
+| 5. Cancel leaves B's other work intact, no duplicate Turns | 1 for creation, 2 for follow-ups; fault gates in 3 for both |
+
+The issue can be closed only after Slice 2.
 
 ## Key Design Decisions
 
-1. **Decouple a Delegation Run from the target Session's lifecycle (N:1).**
-   A delegation is a durable task in Session A bound 1:1 to a single
-   `targetTurnId` in Session B, and N:1 to `targetSessionId`. Creating a new
-   Session B uses the standard Workspace Session creation pipeline
-   (`AgentSessionAdmissions.insertWorkspaceSessionCommand`) under Session A's
-   acting principal (`COALESCE(owner_actor_key, creator_actor_key)`), producing
-   a normal `ACTIVE` Session in B that is **never auto-closed** on completion
-   and does **not** set `parent_session_id` or `public_child_agents_version = 1`.
-   Existing same-Workspace `child_agent` and `workflow` semantics stay untouched.
-2. **Add a dedicated Hosted tool `create_sub_session` rather than overloading `agent`.**
-   `create_sub_session` aligns parameters and defaults (`completion: "first-turn"`
-   default) with `qwen serve`, keeps existing Hosted `agent` code and behavior
-   100% unchanged, and is independently gated behind Harness capability
-   `cross-workspace-delegation/1`. When `workspace` and `sessionId` are both
-   omitted on `create_sub_session`, it creates an independent, follow-up-capable
-   Session in A's own Workspace (matching `qwen serve`) without altering `agent`.
-3. **Add `kind: "session_delegation"` to `managed-child_run` instead of modifying `child_agent`.**
-   Following the H4c precedent (`kind: "workflow"`), `managed-child_run` v1
-   dispatches a third closed body shape for `kind: "session_delegation"` with
-   projected `TaskKind = "session_delegation"`. Because
-   `ChildResultRelayQueries` scans only `task_kind IN ('child_agent', 'workflow')`,
-   the existing `ChildResultRelay` and `SessionLifecycleCoordinator` close
-   cascade never touch delegations. Meanwhile, `session_delegation` reuses the
-   existing `managed-child_acceptance` three-fact pipeline (`terminal → accepted → consumed`),
-   `TaskCancelCoordinator`, and `commitAwaitAgent` foreground recovery.
-4. **Use a dedicated `ma_session_delegation` ledger/queue table — do not reuse `ma_user_message`.**
-   `ma_user_message` is designed for mid-Turn user injection (`claimLocked`
-   pulls queued rows into the currently running Turn) and is user-editable in
-   Web Shell. A dedicated `ma_session_delegation` table serves simultaneously as
-   the Relay outbox ledger and the per-target-Session FIFO wait queue when B is
-   busy, completely isolating delegated prompts from mid-Turn injection and user
-   queue controls.
-5. **Expose `targetTurnId` only after the real `ma_turn` row is committed.**
-   Never pre-allocate a speculative `turnId` while queued. When B is newly
-   created or idle, `targetTurnId` is committed immediately and exposed at
-   attach. When B is busy, the delegation enters `queued` (Task state `pending`),
-   exposing `taskId`, `targetWorkspaceId`, and `targetSessionId` right away;
-   once B becomes idle, re-authorization succeeds, and `ma_turn` is inserted,
-   the Relay commits `attach_turn` to expose the real `targetTurnId` and advance
-   the Task to `running`. This prevents 404 races and ghost Turn IDs.
-6. **Unified surgical cancellation — never close Session B or touch unrelated Turns.**
-   Whether triggered by explicit Task cancel (`cancelTask`), cancellation of the
-   parent Turn during a `first-turn` wait, or parent Session close cascade,
-   stopping a delegation performs the same idempotent `stopDelegation` action:
-   - if `creating` / `queued` (no `targetTurnId` yet): transition the delegation
-     row out of the queue so no Turn starts in B;
-   - if `targetTurnId` is `ACCEPTED` or `RUNNING`: issue a keyed cancel for that
-     exact `targetTurnId` only;
-   - if `targetTurnId` is already terminal: no-op on B;
-   - **never** admit `CLOSE_SESSION` on B and never touch any other Turn or
-     queued input in B.
-     For `sent` delegations, cancelling the originating parent Turn does not cancel
-     an already-accepted delegation (only explicit `cancelTask` or parent Session
-     close stops it; late results arriving at a closing/closed parent are marked
-     `orphaned` without reviving A).
-7. **Keep pending Actions strictly on the owning Session B — do not cross-Workspace aggregate into A's `includeChildren`.**
-   B's pending Actions stay queryable and answerable solely via B's own
-   `actions/query(sessionId=B)` and `actions/respond(sessionId=B)` routes under
-   B's authorization rules. When B's `targetTurnId` parks on a pending Action
-   (`HARNESS_ACTION_PARKED`), the Relay projects A's delegation Task state as
-   `waiting` with `targetWorkspaceId`, `targetSessionId`, and `targetTurnId` so
-   the host can navigate authorized callers to B without risking cross-Workspace
-   authorization leaks or mixing unrelated B Actions into A.
-8. **Per-Turn locked approval downgrade on follow-ups (no mutation of Session B's policy).**
-   Unlike `qwen serve`, where tightening a cross-Workspace follow-up mutates B's
-   live session approval mode, Managed Agent freezes the compatible effective
-   mode on the delegated `ma_turn` row (`approval_mode`, `is_plan_enabled`,
-   `is_delegated_approval_locked = 1`) and carries `delegationApprovalPinned: true`
-   in the Turn's `managed-admission` payload. The Hosted Harness honors that pin
-   even when `approval_revision == 0` and suppresses upward live-approval mode
-   overrides for that Turn, leaving Session B's own `selected_approval_mode`
-   untouched for subsequent user Turns.
-9. **Turn-level `delegation_depth` prevents A ↔ B recursion without polluting independent Session lineage.**
-   Instead of mutating `ma_session.child_depth` on an independently created
-   Session B, every delegated Turn records `ma_turn.delegation_depth = callerTurnDepth + 1`
-   (default cap `1`, matching `qwen serve`). This blocks A → B → A ping-pong
-   loops across independent top-level Sessions while leaving B's ownership and
-   lineage completely intact.
-10. **Unmarked SQL migration `V17__managed_cross_workspace_delegation.sql`.**
-    Per the [compatible migrations rules](2026-12-21-managed-schema-compatible-migrations.md),
-    `ma_turn.delegation_depth` and `ma_turn.is_delegated_approval_locked` are
-    security fence columns that an older server build would ignore if it served
-    a delegated Turn. Therefore `V17` stays unmarked (same rationale as `V14`),
-    requiring server-first upgrade and documenting rollback bounds in release
-    notes.
-
-## Detailed Design by Layer
-
-### 4.1 Record Contract (`managed-child_run` and `managed-child_acceptance`)
-
-#### `managed-child_run`, `kind: "session_delegation"` (Schema Version 1)
-
-Added alongside `kind: "shell"`, `kind: "child_agent"`, and `kind: "workflow"` in
-both `packages/core/src/managed-runtime/managed-child-run-record.ts` and
-`packages/managed-agent-server` (`ManagedDelegationRecords`, dispatched from
-`ManagedExtensionRecords.requireChildRun`). `isChildSessionRun(record)` remains
-`false` for `"session_delegation"`; a new predicate
-`isSessionDelegationRun(record)` classifies it explicitly so every existing
-`child_agent`/`workflow` switch stays isolated.
-
-Closed key set (18 keys; nullable keys hold `null`):
-
-| Key                  | Type / Rule                                                                                                    | Mutability                 |
-| -------------------- | -------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| `kind`               | `"session_delegation"`                                                                                         | Fixed                      |
-| `delegationId`       | stable id (chain record ID, derived from `promptId:callId`)                                                    | Fixed                      |
-| `ownerScopeId`       | stable id (parent Session A ID)                                                                                | Fixed                      |
-| `delegationDepth`    | integer `1..8` (`callerTurnDepth + 1`)                                                                         | Fixed                      |
-| `completion`         | `"tool"` (`first-turn`) or `"sent"`                                                                            | Fixed                      |
-| `targetWorkspaceId`  | stable workspace id (`1..128` chars, no control chars)                                                         | Fixed                      |
-| `targetMode`         | `"create"` or `"follow_up"`                                                                                    | Fixed                      |
-| `requestedSessionId` | `null` when `targetMode == "create"`; target UUID when `targetMode == "follow_up"`                             | Fixed                      |
-| `inputRef`           | durable ref (parent-held delegation launch envelope JSON)                                                      | Fixed                      |
-| `targetSessionId`    | `null` or UUID; set once when admitted/attached (must equal `requestedSessionId` for `"follow_up"`)            | Set-once                   |
-| `targetTurnId`       | `null` or public turn id (`turn_...`); set once when real `ma_turn` is committed in B                          | Set-once                   |
-| `resultVersion`      | integer, `1` in v1                                                                                             | Fixed (`1`)                |
-| `resultRef`          | `null` or parent-held durable ref of terminal Turn result                                                      | Set at `settled` only      |
-| `terminalReceiptRef` | `null` or parent-held durable ref of terminal receipt JSON                                                     | Set at `settled` only      |
-| `stopReason`         | `null` or closed stop reason (below)                                                                           | Set at terminal only       |
-| `stopRequested`      | boolean (`false` at start; set once, never cleared)                                                            | Monotonic (`false → true`) |
-| `waitingForTarget`   | boolean (`true` only while `run.state == "waiting"` due to target Action park)                                 | Mutable while non-terminal |
-| `run`                | H0b `ExtensionRun` block (`delivery.target == "session"`, `executionCallId` set, `effectId`/`deliveryId` null) | Forward transitions only   |
-
-Validation and transition invariants:
-
-- **Start rule (`isChildRunStart`)**: `run` is a valid extension run start
-  (`admitted`, `execution: "intent"`, `delivery.state == "planned"`),
-  `stopRequested == false`, `waitingForTarget == false`, `targetTurnId == null`,
-  `resultRef == null`, `terminalReceiptRef == null`; `targetSessionId` is `null`
-  for `"create"` and either `null` or equal to `requestedSessionId` for
-  `"follow_up"`.
-- **Execution progression**:
-  - `intent` → `dispatch_started` (Relay claimed/queued or started dispatch;
-    `dispatchId` set once; may already carry `targetSessionId` while a busy
-    follow-up waits in queue with `targetTurnId == null` and Task state
-    `pending`; `runtime` is optional because B's Runtime is owned by B and may
-    not be attached until B's Turn runs) → `running_attached` (requires both
-    `targetSessionId != null` and `targetTurnId != null`, advancing the Task to
-    `running`) → `settled`.
-  - Pre-Turn failure or cancellation before any `ma_turn` starts lands on
-    `execution = "not_started_proven"` with `targetTurnId == null`.
-- **Stop reasons** (`DELEGATION_STOP_REASONS`):
-  - `settled`: `"completed"` (requires `resultRef` and `terminalReceiptRef` both
-    non-null, `execution == "settled"`).
-  - `failed`: `"target_refused"` (pre-dispatch auth/availability/approval
-    refusal, `execution == "not_started_proven"`), `"target_failed"` (target
-    Turn ended `FAILED` or `CANCELLED` without stop request,
-    `execution == "settled"`), `"quota_exceeded"` (requires H0b quota reason,
-    e.g. `depth_limit`, `count_limit`, `byte_limit`).
-  - `cancelled`: `"stop_requested"` (requires `stopRequested == true`,
-    `execution ∈ {"not_started_proven", "settled"}`).
-- **Terminal freeze**: once `run.state ∈ {"settled", "failed", "cancelled"}`,
-  every field outside `run` freezes (including `waitingForTarget = false`) and
-  only `run.delivery` may advance (`planned → accepting → accepted → consumed`,
-  or `cancelled` on failure/cancel without result).
-- **Resource closure**: `inputRef`, `resultRef`, and `terminalReceiptRef` must
-  belong to parent Session A's resource store (cross-Session references are
-  always parent-held copies).
-
-#### Delegation Launch Envelope (`inputRef` payload)
-
-Stored as an immutable JSON resource in Session A's resource store (bounded by
-the inline 64 KiB Session Store limit):
-
-```json
-{
-  "schemaVersion": 1,
-  "kind": "session_delegation",
-  "sourcePromptId": "<parent-prompt-uuid>",
-  "targetWorkspaceId": "workspace-B",
-  "targetMode": "create | follow_up",
-  "requestedSessionId": "<uuid | null>",
-  "name": "<optional-title-for-create | null>",
-  "prompt": "<trimmed delegated prompt>",
-  "callerApproval": {
-    "mode": "default | auto-edit | auto | yolo",
-    "revision": 3,
-    "planMode": false,
-    "approvalGrant": "manual | auto | yolo | same_workspace",
-    "workspaceGeneration": 12
-  }
-}
-```
-
-#### `managed-child_acceptance` Compatibility
-
-`managed-child_acceptance` needs **no schema change**. Its cross-record
-validator in `packages/core/src/managed-runtime/managed-session-authority.ts`
-and `packages/managed-agent-server` (`JdbcManagedExtensionRecordStore`, delegated
-to a helper to stay under the ratchet ceiling) widens the referenced `child_run`
-check from `isChildSessionRun(child)` to
-`isChildSessionRun(child) || isSessionDelegationRun(child)` and maps the chain
-identity (`childRunId` / `delegationId`) uniformly.
-
-#### Task Projection (`ManagedExtensionProjection`)
-
-- `childRunTaskKind`: `"session_delegation" → "session_delegation"`.
-- `TASK_KINDS` and `CANCELLABLE_TASK_KINDS` add `"session_delegation"`.
-- State mapping follows the shared run-block projection:
-  - `admitted` (creating/queued) → `pending`
-  - `running` (target `ma_turn` active) → `running`
-  - `waiting` (`waitingForTarget == true`, target Turn parked on Action) → `waiting`
-  - `settled` → `completed`
-  - `failed` → `failed`
-  - `cancelled` → `cancelled`
-  - `recovery_blocked` → `recovery_blocked`
-
-### 4.2 SQL Schema (`V17__managed_cross_workspace_delegation.sql`) and Lock Order
-
-No shipped migration (`V1`–`V16`) is edited. `V17__managed_cross_workspace_delegation.sql`
-(unmarked, server-first) adds:
-
-1. **New table `ma_session_delegation`** (Relay ledger + per-target-Session FIFO
-   wait queue + idempotency anchor):
-
-```sql
-CREATE TABLE ma_session_delegation (
-    tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
-    parent_session_id VARCHAR(64) NOT NULL COMMENT 'Originating Managed Session identity in Workspace A.',
-    delegation_id VARCHAR(256) NOT NULL COMMENT 'Stable delegation chain identity in parent Session A.',
-    creation_key VARCHAR(128) NOT NULL COMMENT 'Deterministic idempotency key derived from parent_session_id and delegation_id.',
-    target_workspace_id VARCHAR(128) NOT NULL COMMENT 'Requested destination Workspace identity (inherits table utf8mb4_bin collation per V5).',
-    target_mode VARCHAR(16) NOT NULL COMMENT 'create for a new Session in B or follow_up for an existing Session.',
-    requested_session_id VARCHAR(64) COMMENT 'Caller-specified target Session identity for follow_up.',
-    target_session_id VARCHAR(64) COMMENT 'Resolved or newly created Session identity in Workspace B.',
-    target_turn_id VARCHAR(64) COMMENT 'Authoritative Turn identity created in Session B for this delegation.',
-    target_prompt_id VARCHAR(64) COMMENT 'Prompt identity of the delegated Turn in Session B.',
-    actor_id VARCHAR(36) NOT NULL COMMENT 'Effective acting principal resolved from parent Session A.',
-    delegation_depth INT UNSIGNED NOT NULL COMMENT 'Delegation hop depth (>= 1) enforced against recursion.',
-    expected_approval_mode VARCHAR(32) COMMENT 'Compatible approval mode frozen for the delegated Turn.',
-    is_expected_plan_enabled TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Whether Plan mode is frozen on the delegated Turn.',
-    state VARCHAR(32) NOT NULL COMMENT 'Relay state: creating, queued, binding, watching, delivering, done, orphaned, unknown.',
-    is_target_waiting TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Whether the target Turn is currently parked on a pending Action.',
-    request_digest CHAR(64) NOT NULL COMMENT 'Canonical digest of the delegation request for idempotency conflict checks.',
-    claim_owner VARCHAR(128) COMMENT 'Relay worker currently holding the lease on this delegation.',
-    claim_generation BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Monotonic lease claim generation.',
-    claim_until BIGINT UNSIGNED COMMENT 'Lease expiry in Unix epoch milliseconds.',
-    attempt_count INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Bounded failure retry counter.',
-    available_at BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Earliest next scan time in Unix epoch milliseconds.',
-    failure_code VARCHAR(128) COMMENT 'Machine-readable refusal or terminal failure code.',
-    last_error VARCHAR(2048) COMMENT 'Sanitized diagnostic failure message.',
-    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Creation time in Unix epoch milliseconds.',
-    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last modification time in Unix epoch milliseconds.',
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
-    CONSTRAINT pk_ma_session_delegation_id PRIMARY KEY (id),
-    CONSTRAINT uk_ma_session_delegation_business_key UNIQUE (tenant_id, parent_session_id, delegation_id),
-    CONSTRAINT uk_ma_session_delegation_creation_key UNIQUE (tenant_id, creation_key),
-    CONSTRAINT ck_ma_session_delegation_mode CHECK (
-        (CASE target_mode WHEN 'create' THEN 6 WHEN 'follow_up' THEN 9 ELSE -1 END = CHAR_LENGTH(target_mode))
-        AND ((target_mode = 'create' AND requested_session_id IS NULL)
-             OR (target_mode = 'follow_up' AND requested_session_id IS NOT NULL))
-    ),
-    CONSTRAINT ck_ma_session_delegation_state CHECK (
-        CASE state
-            WHEN 'creating' THEN 8
-            WHEN 'queued' THEN 6
-            WHEN 'binding' THEN 7
-            WHEN 'watching' THEN 8
-            WHEN 'delivering' THEN 10
-            WHEN 'done' THEN 4
-            WHEN 'orphaned' THEN 8
-            WHEN 'unknown' THEN 7
-            ELSE -1
-        END = CHAR_LENGTH(state)
-    ),
-    CONSTRAINT ck_ma_session_delegation_depth CHECK (delegation_depth >= 1 AND delegation_depth <= 8),
-    CONSTRAINT ck_ma_session_delegation_booleans CHECK (
-        (is_expected_plan_enabled >= 0 AND is_expected_plan_enabled <= 1)
-        AND (is_target_waiting >= 0 AND is_target_waiting <= 1)
-    ),
-    CONSTRAINT ck_ma_session_delegation_approval CHECK (
-        expected_approval_mode IS NULL
-        OR (CASE expected_approval_mode
-                WHEN 'default' THEN 7 WHEN 'auto' THEN 4 WHEN 'auto-edit' THEN 9 WHEN 'yolo' THEN 4
-                ELSE -1 END = CHAR_LENGTH(expected_approval_mode))
-    )
-) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin
-  COMMENT='Durable cross-Workspace task delegation ledger and per-target-Session FIFO wait queue.';
-
-CREATE INDEX idx_ma_session_delegation_scan
-    ON ma_session_delegation (state, available_at, claim_until, gmt_create, id);
-
-CREATE INDEX idx_ma_session_delegation_target_queue
-    ON ma_session_delegation (tenant_id, target_session_id, state, gmt_create, id);
-```
-
-2. **Additive columns on `ma_turn`**:
-   - `delegation_depth INT UNSIGNED NOT NULL DEFAULT 0` (with `CHECK (delegation_depth >= 0 AND delegation_depth <= 8)`): records the delegation depth of this Turn so a Turn started by delegation enforces recursion limits without modifying `ma_session.child_depth`.
-   - `is_delegated_approval_locked TINYINT UNSIGNED NOT NULL DEFAULT 0` (with `CHECK (is_delegated_approval_locked >= 0 AND is_delegated_approval_locked <= 1)`): marks a Turn whose frozen `approval_mode` was narrowed by delegation and must not be widened by live Session approval polling or rejected on `approval_revision == 0`.
-   - `source_session_id VARCHAR(64)` and `source_delegation_id VARCHAR(256)`: nullable provenance columns linking a delegated Turn back to its originating delegation for audit and display (never used for authorization).
-
-3. **Additive provenance columns on `ma_session`**:
-   - `origin_session_id VARCHAR(64)` and `origin_workspace_id VARCHAR(128)`: nullable audit/UI provenance (inheriting `ma_session`'s `utf8mb4_bin` collation per V5) recorded only when a delegation creates a brand-new Session B. These columns are **never** read by `WorkspaceAttachmentAuthorizer.inheritedExecutionActor`, `requireWorktreeAncestorsReady`, `requirePublicChildImmutable`, or `SessionLifecycleCoordinator.cascadeChildScopes`.
-
-#### Lock Ordering Audit (Zero Cross-Session Deadlocks)
-
-Every transaction in the delegation pipeline operates on **at most one Session's
-rows**, strictly preserving the repository's [lock inventory](2026-11-12-managed-agent-lock-inventory.md)
-(`guards → Session root → head / turn / record`):
-
-| Step                                                     | Locks Taken                                                                                                           | Cross-Session Lock?                                                                                      |
-| -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| **Tx1 (Harness A commits intent)**                       | Session A journal head + `ma_session_record` (A)                                                                      | No (A only)                                                                                              |
-| **Tx2 (Relay claims ledger row)**                        | `ma_session_delegation` row (A, delegationId)                                                                         | No (ledger only)                                                                                         |
-| **Tx3a (Create Session B)**                              | Workspace B row → `ma_request_receipt` / `ma_session` (B) → `ma_turn` (B)                                             | No (B only; A was read unlocked before Tx3a)                                                             |
-| **Tx3b (Follow-up Turn in B)**                           | `ma_session` (B) `FOR UPDATE` → check active Turn / queue → insert `ma_turn` (B) + update `ma_session_delegation` row | No (B + ledger row; `ma_session` (B) always locked before `ma_session_delegation` when both are touched) |
-| **Tx4 (Relay attaches / commits result / accepts on A)** | Session A journal via `runChildOperation` (locks A only)                                                              | No (A only; B's terminal Turn text was read unlocked before Tx4)                                         |
-| **Tx5 (Surgical cancel of `targetTurnId` in B)**         | `ma_session` (B) `FOR UPDATE` → `ma_turn` (B, `targetTurnId`)                                                         | No (B only)                                                                                              |
-
-Because no SQL transaction ever locks Session A and Session B simultaneously,
-concurrent A → B and B → A delegations cannot form an AB-BA InnoDB deadlock.
-
-### 4.3 Authorization, Tenant Isolation, Approval Compatibility, and Non-Disclosure
-
-All destination checks live in a single new policy component
-`WorkspaceDelegationPolicy` (keeps `ManagedAgentService` and
-`AgentSessionPolicies` below their ratchet ceilings) and run on **both**
-preflight and every physical dispatch (creation and follow-up dequeue).
-
-#### Acting Principal and Tenant Binding
-
-- `tenantId = parentSession.tenantId()` (never accepted from tool arguments).
-- `actorId = COALESCE(parentSession.ownerActorKey(), parentSession.creatorActorKey())`
-  (blank/missing actor fails closed).
-- Cross-Workspace delegation is admitted only when:
-  - the deployment switch `qwen.managed-agent.harness.cross-workspace-delegation-enabled`
-    (default `false` until qualification completes, then `true`) is enabled;
-  - parent Session A is `ACTIVE`, Workspace-bound, non-deleted, not in Plan mode
-    (`is_plan_enabled == false`), and on a profile supporting delegation
-    (non-`CONFINED_SHELL`, non-`EXTERNAL_FILES`, non-`READ`);
-  - the current Turn's `delegation_depth < maxDelegationDepth` (default `1`,
-    configurable `1..8`).
-
-#### Destination Checks and Single-Throw Non-Disclosure
-
-All unauthorized, cross-tenant, non-existent, or mismatched target checks route
-through a single refusal helper `targetUnavailable()` (`404`/`409` internal
-code `delegation_target_unavailable`, sanitized model-facing message `"The
-requested Workspace or Session target is unavailable or not authorized."`) so
-an unprivileged caller cannot probe whether a foreign Workspace or Session
-exists:
-
-1. **Workspace B validation**:
-   - When `workspace` is omitted on `create_sub_session`, it resolves explicitly
-     to `parentSession.workspace().getWorkspaceId()` (same-Workspace
-     delegation). When `workspace` is supplied, perform an exact lookup in
-     `ma_workspace` by `(tenantId, targetWorkspaceId)` with
-     `workspace_kind = 'ROOT'` — never fall back to the default Workspace or A.
-   - `state == 'ACTIVE'`, `WorkspaceMigrationAdmission.requireOpenForAdmission`,
-     and `actorId` holds `WorkspaceAccess.OPERATOR` or `OWNER` on B.
-   - Storage-kind execution readiness: `LOCAL` requires local alias &
-     configured storage; `SSH_LOCAL` requires `requireSshNodeAccess` and an
-     SSH-compatible profile; `EXTERNAL` requires `ExternalPrivateWorkspaceGuard`
-     and `externalExecutionAllowed`; `CSI` resident files-only Workspaces run
-     only if their profile is executable (never escalated to Shell).
-   - For `targetMode == "create"`, validate that the resolved Workspace B
-     generation matches the `workspaceGeneration` captured at confirmation (if
-     B was re-registered since confirmation, fail closed as `workspace_generation_changed`
-     so the model/user retries with fresh approval).
-2. **Follow-up Session B validation** (`targetMode == "follow_up"`):
-   - Self-send check: reject if `requestedSessionId.equalsIgnoreCase(parentSessionId)`
-     with explicit `self_delegation_forbidden`.
-   - Lookup `ma_session` strictly within `tenantId` by `requestedSessionId`.
-   - Check `ManagedWorkspaceRegistry.requireSessionVisibility(target, actorId)`
-     (enforces `owner_only` ownership).
-   - **Workspace/Session match check**: `target.workspace() != null && targetWorkspaceId.equals(target.workspace().getWorkspaceId())`.
-     Any mismatch fails via `targetUnavailable()` (no fallback, no disclosure).
-   - **State & immutability check (no silent recreate)**:
-     - If `target.status()` is `DELETED` or unreadable → `targetUnavailable()`.
-     - If `target.status()` is `CLOSED`, `CLOSING`, `ARCHIVED`, or has an open
-       lifecycle/configuration operation → refuse with `target_session_not_active`
-       (never silently create a replacement Session).
-     - If `target.publicChildAgentsVersion() == 1 && target.parentSessionId() != null`
-       → refuse with `target_session_incompatible` (preserves legacy one-shot
-       public child immutability).
-     - Verify `target.workspace().getWorkspaceGeneration()` matches B's current
-       generation and worktree (if any) is `READY`.
-
-#### Approval Compatibility Matrix
-
-Evaluated at preflight and re-evaluated on every physical dispatch against the
-live effective modes of A and B:
-
-- Caller mode `callerMode = COALESCE(A.selected_approval_mode, A.approval_mode)`.
-  If `A.is_plan_enabled == true`, cross-Workspace delegation is **refused**
-  (`plan_mode_delegation_forbidden`).
-- Target mode:
-  - `targetMode == "create"`: `targetBaseMode = resolvedAgentPinForB.approvalMode()`
-    (B's registered default policy), `targetPlan = false`.
-  - `targetMode == "follow_up"`: `targetBaseMode = COALESCE(B.selected_approval_mode, B.approval_mode)`,
-    `targetPlan = B.isPlanEnabled()`.
-- Compatibility function `delegatedApprovalMode(callerMode, targetBaseMode)`
-  (exact parity with `packages/serve/src/create-sub-session.ts`):
-
-| Caller A \ Target B | `default` | `auto-edit` | `auto`      | `yolo`        |
-| ------------------- | --------- | ----------- | ----------- | ------------- |
-| **`default`**       | `default` | `default`\* | **REFUSED** | `default`\*   |
-| **`auto-edit`**     | `default` | `auto-edit` | **REFUSED** | `auto-edit`\* |
-| **`auto`**          | `default` | **REFUSED** | `auto`      | `auto`\*      |
-| **`yolo`**          | `default` | `auto-edit` | `auto`      | `yolo`        |
-
-- `REFUSED` fails closed with `approval_mode_incompatible`.
-- Cells marked `*` narrow the delegated execution below B's baseline without
-  ever elevating privileges:
-  - On **create**: Session B is admitted with `approval_mode = effectiveMode`.
-  - On **follow-up**: Session B's `ma_session` approval columns are **not
-    modified**; instead, the delegated `ma_turn` row freezes
-    `approval_mode = effectiveMode`, `is_plan_enabled = targetPlan`, and
-    `is_delegated_approval_locked = 1`.
-- **Permission rules & drift recheck**:
-  - A's `permission_rules_json` `deny` rules targeting `create_sub_session` or
-    `targetWorkspaceId` are evaluated at both preflight and dispatch.
-  - If A's `approvalGrant` was `"yolo"` or `"auto"`, dispatch re-verifies that
-    A is still in `"yolo"` (or `"auto"`/`"yolo"` for an `"auto"` grant) and not
-    in Plan mode; if A switched to a stricter mode (e.g. `default`) before
-    dispatch, fail closed with `approval_mode_changed` so the caller re-approves.
-
-### 4.4 Control Plane Execution, Target Queueing, and Relay State Machine
-
-All new control-plane code lives in dedicated, ratchet-safe classes:
-
-- `WorkspaceDelegationPolicy` (authorization, non-disclosure, approval matrix)
-- `SessionDelegationService` (preflight endpoint logic, idempotent create-in-B,
-  idempotent submit-or-enqueue follow-up in B, surgical Turn cancel)
-- `JdbcSessionDelegationStore` (ledger & FIFO queue SQL)
-- `SessionDelegationRelay` (scheduled scanner + single-sided state machine)
-
-#### Relay State Machine (`SessionDelegationRelay`)
-
-Runs on its own bounded executor (mirroring `ChildResultRelay`), scanning
-`ma_session_record` (`domain = 'child_run' AND task_kind = 'session_delegation'`)
-joined with `ma_session_delegation`:
-
-1. **`creating` (for `targetMode == "create"`)**:
-   - Re-checks `ma_session_record` terminal truth fence (`FOR UPDATE` on A's
-     record row is NOT held across B; instead, if `stopRequested` or A is not
-     `ACTIVE`, settle `cancelled`/`orphaned` without creating B).
-   - Runs `WorkspaceDelegationPolicy` against A and Workspace B.
-   - Calls `SessionDelegationService.createDelegatedSession(...)`, which reuses
-     `ManagedAgentService`'s standard Workspace Session creation flow
-     (resolving B's `ResolvedBinding`, B's `defaultSkillPins` and `platformPins`,
-     B's `AgentPin`, and B's `ManagedInstructionStore` instructions on open) with:
-     - `actorId = actorOf(A)`
-     - `idempotencyKey = creationKey` (`SESSION_CREATE_ACTOR` receipt ensures
-       exact-once creation across lost ACKs and worker restarts)
-     - `requestedApprovalMode = effectiveMode`
-     - initial Turn input = delegated prompt, stamped with
-       `delegation_depth = parentDepth + 1`, `source_session_id = A`,
-       `source_delegation_id = delegationId`
-     - `origin_session_id = A`, `origin_workspace_id = A.workspaceId`
-     - `parent_session_id = NULL`, `public_child_agents_version = 0` (so B is an
-       independent, follow-up-capable `ACTIVE` Session in Workspace B).
-   - Records `(target_session_id, target_turn_id, target_prompt_id)` on
-     `ma_session_delegation`, advances to `binding`, and dispatches B's Turn.
-   - On deterministic policy refusal (`delegation_target_unavailable`,
-     `approval_mode_incompatible`, `workspace_generation_changed`, etc.), sends
-     `fail(stopReason="target_refused", started=false)` to A and classifies `done`.
-
-2. **`queued` (for `targetMode == "follow_up"`)**:
-   - Initial admission verifies `WorkspaceDelegationPolicy` and inserts the
-     `ma_session_delegation` row in state `queued` (with `target_session_id = requestedSessionId`).
-   - Immediately sends `dispatch_started` (with `targetSessionId` populated and
-     `targetTurnId = null`, keeping `run.state = "admitted"` / Task `pending`)
-     to A so Host/Model immediately observe `taskId`, `targetWorkspaceId`, and
-     `targetSessionId` while waiting in queue.
-   - Dequeue check (on every scan / Turn-settlement wake for `targetSessionId`):
-     - Confirm this row is the head of `idx_ma_session_delegation_target_queue`
-       for `(tenantId, targetSessionId, state = 'queued')`.
-     - Lock `ma_session` (B) `FOR UPDATE SKIP LOCKED` in Tx3b:
-       - If B has an active Turn (`ACCEPTED`, `RUNNING`, `CANCELLING`) or
-         pending `ma_user_message` rows (`queued`/`claimed`), defer on heartbeat
-         (`HEARTBEAT_MS = 2s..5s`, costing **zero** failure attempts).
-       - If B has an open lifecycle/config operation or is `RECOVERY_BLOCKED`,
-         fail closed or defer per policy.
-       - **Re-run `WorkspaceDelegationPolicy` inside the locked B transaction**
-         (verifying actor `OPERATOR` grant on B, B `ACTIVE`, Session B `ACTIVE`
-         and matching B, and live approval compatibility).
-       - If refused: update `ma_session_delegation` to terminal failure and send
-         `fail(stopReason="target_refused", started=false)` to A — never leaving
-         subsequent queue entries or user inputs blocked.
-       - If admitted: insert `ma_turn` (B) via idempotent `creationKey` with
-         frozen `approval_mode = effectiveMode`,
-         `is_plan_enabled = targetPlan`,
-         `is_delegated_approval_locked = (effectiveMode != targetBaseMode ? 1 : 0)`,
-         `delegation_depth = parentDepth + 1`,
-         `source_session_id = A`, `source_delegation_id = delegationId`.
-       - Store `(target_turn_id, target_prompt_id)` on `ma_session_delegation`,
-         advance to `binding`, and dispatch B's Turn.
-   - **Cooperation with `UserMessageDispatcher`**: `AgentSessionCommands.insertTurnCommand`
-     continues to allow user turns when B is idle; because both user submits
-     and delegation dequeue lock `ma_session (B)` first, at most one Turn can
-     ever enter `ACCEPTED` at a time.
-
-3. **`binding`**:
-   - Commits `attach_turn(targetSessionId, targetTurnId)` to A via
-     `runChildOperation` (replay-safe by `delegationId`), exposing the real
-     `targetTurnId` on A's Task view and emitting a Task `state_changed` event.
-   - Advances to `watching`.
-
-4. **`watching`**:
-   - Polls **only** `ma_turn` for `(tenantId, targetSessionId, targetTurnId)`
-     (never `latestTurn`).
-   - **Pending Action awareness**:
-     - If `targetTurn.errorCode == HARNESS_ACTION_PARKED` (waiting on a pending
-       Action in B) and `is_target_waiting == 0`: commits
-       `waiting_state(waiting=true)` to A (Task transitions `running → waiting`)
-       and keeps polling at `HEARTBEAT_MS` **without** consuming retry attempts.
-     - Once unparked (`RUNNING`), clears `waiting_state(waiting=false)` (Task
-       returns to `running`).
-   - **Terminal Turn outcomes**:
-     - `COMPLETED`: reads assistant output for `targetTurnId` only; checks
-       `MAX_INLINE_RESOURCE_BYTES` (if exceeded, commits
-       `fail(stopReason="quota_exceeded", reason="byte_limit", started=true)`).
-       Builds terminal receipt JSON
-       `{ targetWorkspaceId, targetSessionId, targetTurnId, status, completedAt }`.
-       Sends `commit_result` + `accept` to A (for `sent`, bundles the
-       `<task-notification>` input + wake in the same journal transaction; for
-       `first-turn`, commits acceptance only without wake). Advances to
-       `delivering`.
-     - `FAILED` or `CANCELLED`: if `stopRequested` on A and cancel took effect on
-       `targetTurnId`, settles `cancelled(stopReason="stop_requested", started=true)`;
-       otherwise settles `failed(stopReason="target_failed", started=true)`.
-       Classifies `done`. **Never closes Session B.**
-
-5. **`delivering`**:
-   - Sends `mark_accepted` to A (advancing `child_run` delivery line to
-     `accepted`), then classifies `ma_session_delegation` as `done`. **Never
-     calls `closeFinishedChild`.**
-   - If parent A left `ACTIVE` (`CLOSING`/`CLOSED`/`DELETED`) before acceptance,
-     classifies `orphaned` without reviving A and without closing B.
-
-### 4.5 Cancellation, Parent Close, and Idempotency
-
-#### Surgical Stop (`stopDelegation`)
-
-Invoked by `SessionDelegationRelay` whenever A's `child_run` record carries
-`stopRequested == true` (from `TaskCancelCoordinator`, `cancelSourcePrompt`, or
-`SessionLifecycleCoordinator`):
-
-1. **No `targetTurnId` yet (`creating` or `queued`)**:
-   - Atomically lock and move the `ma_session_delegation` row out of `creating`/
-     `queued` (if a Turn was concurrently created by a racing dequeue, reload
-     and fall through to step 2).
-   - Commit `close_scope(started=false)` on A and classify `done`. Session B is
-     completely untouched.
-2. **`targetTurnId` exists (`binding` or `watching`)**:
-   - Read `ma_turn` for `(tenantId, targetSessionId, targetTurnId)`.
-   - If `ACCEPTED` or `RUNNING`: call `SessionDelegationService.cancelDelegatedTurn(tenantId, parentSessionId, delegationId, targetSessionId, targetTurnId)`
-     using deterministic idempotency key
-     `delegation-stop:<sha256(parentSessionId, delegationId, targetTurnId)>`,
-     reusing `AgentSessionCommands.insertCancelCommand` and `HarnessCoordinator.cancel`.
-     Re-poll on heartbeat until `targetTurnId` reaches a terminal state.
-   - If `CANCELLING`: wait on heartbeat without re-driving.
-   - If `COMPLETED`: natural outcome won the race — deliver the completed result
-     normally (or mark `orphaned` if A is closing), leaving B untouched.
-   - If `CANCELLED` (or `FAILED` after `turn.cancel.requested` took effect):
-     commit `close_scope(started=true)` on A and classify `done`.
-   - **Invariant**: neither `admitChildClose` nor any mutation to other Turns or
-     queued messages in B is ever called.
-
-#### Parent Session Close (`SessionLifecycleCoordinator`)
-
-`cascadeChildScopes` splits live child scopes by `task_kind`:
-
-- `child_agent` / `workflow`: unchanged existing cascade (cancels child Turn and
-  admits `CLOSE_SESSION` on child).
-- `session_delegation`: records `stopRequested` on A's journal, runs
-  `stopDelegation` for any still-pending/active `targetTurnId` (so A's close
-  stops the delegated Turn promptly without waiting for the 30-minute deadline),
-  and **never** admits `CLOSE_SESSION` on target Session B.
-
-#### Ambiguous Acknowledgements, Retries, and Reconnects
-
-- **Model tool retry / Harness A restart**: `delegationId = childRunIdFor(promptId, callId)`
-  deduplicates journal commits via `uk_managed_session_command`. Foreground
-  `first-turn` waits persist `commitAwaitAgent` before polling; on Harness A
-  restart/reconnect, `resumeAgentWaitRuns` re-attaches to the same
-  `delegationId` and reads the committed `child_acceptance` without re-issuing
-  the delegation.
-- **Ambiguous ACK on B creation or Turn submit**: `creation_key`
-  (`uk_ma_session_delegation_creation_key` + `SESSION_CREATE_ACTOR` /
-  `SESSION_COMMAND` receipts) guarantees that retrying after a lost HTTP/DB
-  response replays the original `(targetSessionId, targetTurnId)` and never
-  creates a second Session or duplicate Turn.
-- **Ambiguous ACK on result delivery to A**: `child_acceptance` is keyed by
-  `delegationId` with `contentDigest` binding; replaying `accept` returns the
-  already-committed revision without creating a second notification input or
-  second wake Turn.
-
-### 4.6 Hosted Harness Protocol, Tool Surface, and Approval Flow
-
-#### Capability Negotiation
-
-- Add feature token `'cross-workspace-delegation/1'` to
-  `packages/serve/src/hosted-harness-contract.ts` and
-  `HarnessFeature.CROSS_WORKSPACE_DELEGATION` in Java (`HarnessFeature.java`,
-  `QwenHostedHarnessConnector`, `HarnessPoolConnector`, `HostedHarnessClient`).
-- Requires `approval-selection/1`, `public-child-agents/1`, and lifecycle v2.
-- Control plane passes `crossWorkspaceDelegationEnabled: boolean` (and current
-  Turn `delegationDepth` and `delegationApprovalPinned`) on Turn/Session
-  admission; older Harnesses lacking the token never receive delegated Turns
-  with `delegationApprovalPinned: true` and never advertise `create_sub_session`.
-
-#### Internal Preflight Route (`ManagedSessionStoreController`)
-
-Add writer-authenticated endpoint:
-`POST /internal/managed-session-store/v1/sessions/{sessionId}/delegation:preflight`
-
-- Request: `{ workspaceId, writerId, writerGeneration, targetWorkspaceId, targetSessionId?, completion }`
-- Authorizes the session writer via `authorizeOrdinaryReadOnly`, loads A's
-  `actorId` and live approval state, runs `WorkspaceDelegationPolicy.preflight(...)`,
-  and returns either:
-  - `{ authorized: true, targetWorkspaceId, workspaceGeneration, sameWorkspace, targetMode, targetSessionId?, effectiveApprovalMode, requiresUserApproval, callerApprovalMode, callerApprovalRevision }`
-  - or a uniform fail-closed error (`404`/`409` with non-disclosing code
-    `delegation_target_unavailable`, `approval_mode_incompatible`,
-    `plan_mode_delegation_forbidden`, `self_delegation_forbidden`,
-    `target_session_not_active`, or `depth_limit`).
-
-#### Hosted Tool Execution (`packages/serve/src/hosted-workspace-tool-turn.ts`)
-
-1. **Tool declaration (`create_sub_session`)**:
-   - Advertised only when `crossWorkspaceDelegationEnabled && delegationDepth < maxDelegationDepth && !planning`.
-   - Parameters: `prompt` (required, bounded), `workspace?` (stable Workspace
-     ID), `sessionId?` (UUID), `completion?: "first-turn" | "sent"` (default
-     `"first-turn"`), `name?` (forbidden with `sessionId`).
-2. **Pre-execution & A-side One-Time D6 Pending Action**:
-   - Call `delegation:preflight` before committing any intent.
-   - If preflight refuses, commit a model-correctable error `tool_result` without
-     creating any `child_run` record.
-   - If `!sameWorkspace && requiresUserApproval` (A in `default` or `auto-edit`,
-     or explicit `ask` rule matching `create_sub_session` / `targetWorkspaceId`):
-     - Park via Session A's standard D6 Pending Action mechanism (`kind: "permission"`,
-       showing `targetWorkspaceId`, optional `targetSessionId`, and prompt
-       preview; `options` contain **only one-time `allow` and `deny`**, never a
-       permanent always-allow rule; pinned to `approvalRevision` and
-       `workspaceGeneration`).
-     - If denied or expired, commit denied `tool_result` and never open a
-       `child_run` record.
-3. **Commit intent & execution**:
-   - Publish delegation launch envelope to A's resource store and commit
-     `child_run(kind: "session_delegation", completion: "tool" | "sent")` via
-     `HostedChildAgentSession`.
-   - **Mount independence**: when `!sameWorkspace`, B executes on B's own
-     Runtime mount, so cross-Workspace `first-turn` does **not** trip the
-     same-Workspace `HOSTED_CHILD_MOUNT_REFUSALS` guard (still avoiding sharing
-     a batch with long blocking tools per `commitAwaitAgent` discipline).
-   - **`sent` mode**: return structured `tool_result` immediately with `taskId`,
-     `targetWorkspaceId`, and (when known on follow-up) `targetSessionId`; when
-     the Relay later commits `child_acceptance` + notification input + wake, A
-     receives `<task-notification>` containing `<task-id>`, `<workspace-id>`,
-     `<session-id>`, `<turn-id>`, `<status>`, and `<result>`.
-   - **`first-turn` mode**: commit `commitAwaitAgent`, poll until
-     `child_acceptance` or terminal failure/cancel commits, return the Turn
-     result along with `taskId`, `targetWorkspaceId`, `targetSessionId`, and
-     `targetTurnId`, then mark `consumed` when A's consuming Turn settles.
-4. **Target Harness B approval pin enforcement (`hosted-approval-selection.ts`)**:
-   - Extend `HostedApprovalSelection` with optional `delegationApprovalPinned?: true`.
-   - In `hostedTurnApproval`, allow `selection.revision === 0 && selection.mode !== initial.mode`
-     **only** when `selection.delegationApprovalPinned === true` and
-     `modeRank(selection.mode) <= modeRank(initial.mode)` (strictly narrowing).
-   - In `createHostedLiveApprovalReader`, when `delegationApprovalPinned === true`,
-     never widen the Turn's active mode above `admission.mode` even if Session B's
-     live `selected_approval_mode` is higher (e.g. `yolo`).
-
-### 4.7 Public, Web Shell, and ACP API Surface
-
-All API changes keep OpenAPI (`managed-agent-public-api.openapi.json`),
-`ApiModels.java`, `SurfaceRegistry`, `capability-parity` fixtures, and generated
-Web Shell types synchronized:
-
-1. **`TaskKind` enum**: add `"session_delegation"`.
-2. **`PublicTask` / `WebShellTask`** additive optional fields (allowed **only**
-   when `kind == "session_delegation"`, enforced by OpenAPI `allOf`/`if`/`then`,
-   while `child_session_id` stays restricted to `child_agent`/`workflow`):
-   - `target_workspace_id` / `targetWorkspaceId` (`string`)
-   - `target_session_id` / `targetSessionId` (`string`, `format: uuid`)
-   - `target_turn_id` / `targetTurnId` (`string`, present once real `ma_turn` exists)
-   - **Per-caller read visibility on Task reads**: in `ManagedTaskService`,
-     populate `target_workspace_id`, `target_session_id`, and `target_turn_id`
-     only when the reading actor holds read access to the target Workspace (and
-     passes `requireSessionVisibility` for `target_session_id`). Callers who can
-     read A but not B still see the task's `id`, `kind`, and `state` without
-     disclosing unauthorized target identifiers.
-3. **`SessionCapabilities`**: add optional boolean `cross_workspace_delegation`
-   (Public) / `crossWorkspaceDelegation` (Web Shell), default `false`, true when
-   the Session and deployment/Harness support cross-Workspace delegation.
-4. **ACP / REST / Web Shell parity**:
-   - Sessions created by delegation are standard `PUBLIC` Workspace Sessions, so
-     existing Session read, Turn detail, Timeline, Transcript, Event replay, and
-     Action routes across REST, Web Shell, and ACP work out of the box once the
-     host has `(targetSessionId, targetTurnId)`.
-   - `ManagedActionService.listPublic` / `listWebShell` with `includeChildren=true`
-     intentionally continues to scope only to same-Workspace `parent_session_id`
-     children; pending Actions in Workspace B remain strictly on Session B.
+1. **B is an ordinary Session.** The standard Workspace creation path creates it,
+   without `parent_session_id`. It is never closed by the delegation, it appears
+   in B's Session list, and anyone with access to B can continue it. Because it
+   is not a child, none of the child rules in the previous section apply to it.
+2. **One delegation is one Turn.** A's record names exactly one target Turn. The
+   relay watches, cancels and reads only that Turn.
+3. **Dispatch is synchronous and idempotent.** The Harness calls one internal
+   endpoint that checks access and creates B in one step. A learns the target IDs
+   or the refusal right away, in both completion modes. There is no preflight
+   call and no queue.
+4. **One ledger row decides each delegation.** The row commits in the same
+   transaction as B's Session and Turn. A refusal or an early cancel writes the
+   same row, under the same unique key, without a target. Whichever commits
+   first wins, so A can never report a delegation as cancelled while it runs in B.
+5. **No database migration.** The ledger row is a `ma_operation` row of the
+   existing kind `CHILD_SESSION_START`, and `ma_session_record.task_kind` has no
+   closed check. Everything else is a new value in existing columns.
+6. **Both people behind the call need access to B.** These are the owner of A's
+   Session and whoever submitted the current Turn (§4.5).
+7. **B's Session carries the narrowed approval mode.** It is set at creation, so
+   every later Turn, wake and child agent of B follows it without a special case.
+8. **A separate relay.** `ChildResultRelay` is built around closing the child,
+   worktree merges, Session messages and lineage lookups, and none of these apply
+   here. The new relay needs four steps and shares the store helpers that read a
+   Turn's result text and commit operations into A.
+
+## Detailed Design
+
+### 4.1 Tool and Approval in A
+
+The new Hosted tool is `create_sub_session`, named after its daemon counterpart:
+
+| Parameter    | Rule                                                                                                   |
+| ------------ | ------------------------------------------------------------------------------------------------------ |
+| `workspace`  | Required. The destination Workspace ID. Naming A's own Workspace is refused with a pointer to `agent`. |
+| `prompt`     | Required. The first prompt of the new Session.                                                         |
+| `completion` | `first-turn` (default) or `sent`.                                                                      |
+| `name`       | Optional title of the new Session.                                                                     |
+
+The control plane decides whether a Session gets the tool and sends the answer
+with the Session create and load requests. All of these must hold, and dispatch
+checks them again:
+
+- the setting `qwen.managed-agent.harness.cross-workspace-delegation-enabled` is
+  on (default `false`), and the Harness advertises `cross-workspace-delegation/1`;
+- the Session is `ACTIVE`, bound to a Workspace, on a public Shell profile, and
+  not `owner_only`;
+- the Session has no parent Session and was not created by a delegation.
+
+The call goes through A's ordinary permission flow. It asks once per call in
+`default` and `auto-edit`, uses the classifier in `auto`, and runs without asking
+in `yolo`. Deny and ask rules apply, and Plan mode refuses it. The approval prompt
+shows the destination and the prompt text. It also says that the result will be
+readable by everyone who can read A's Session, and that access to the destination
+is checked only after approval.
+
+Delegations count toward the existing child launch limits of a Session: 4 active,
+64 over its lifetime, a 32 KiB launch envelope and a 64 KiB result.
+
+### 4.2 Record Contract
+
+`managed-child_run` schema version 1 gets a fourth body, `kind:
+"session_delegation"`, next to `shell`, `child_agent` and `workflow`. Its keys are
+closed, and nullable keys hold `null`:
+
+| Key                  | Rule                                                               | Changes                  |
+| -------------------- | ------------------------------------------------------------------ | ------------------------ |
+| `kind`               | `"session_delegation"`                                             | Never                    |
+| `childRunId`         | Record ID, derived from the prompt and call IDs; at most 128 chars | Never                    |
+| `ownerScopeId`       | A's Session ID                                                     | Never                    |
+| `completion`         | `"tool"` (`first-turn`) or `"sent"`                                | Never                    |
+| `targetWorkspaceId`  | B's Workspace ID                                                   | Never                    |
+| `inputRef`           | The launch envelope, held by A                                     | Never                    |
+| `targetSessionId`    | `null` until B exists                                              | Set once                 |
+| `targetTurnId`       | `null` until B exists; needs `targetSessionId`                     | Set once                 |
+| `resultVersion`      | `1`                                                                | Never                    |
+| `resultRef`          | A's copy of the result                                             | Set when the run settles |
+| `terminalReceiptRef` | A's copy of the terminal receipt                                   | Set when the run settles |
+| `stopReason`         | A closed reason, see below                                         | Set at the terminal step |
+| `stopRequested`      | `false` at the start                                               | `false` to `true` only   |
+| `run`                | The shared run block; `delivery.target` is `"session"`             | Forward steps only       |
+
+`run.runtime` and `run.definition` stay `null`, because A holds neither for this
+work. The launch envelope is `{ schemaVersion, sourcePromptId, targetWorkspaceId,
+name, prompt }`. The names `childRunId` and `ownerScopeId` are the ones the
+acceptance record already checks.
+
+| Event                      | `run.state` | `run.execution`      | `stopReason`                    |
+| -------------------------- | ----------- | -------------------- | ------------------------------- |
+| A commits the intent       | `admitted`  | `intent`             |                                 |
+| Dispatch starts            | `admitted`  | `dispatch_started`   |                                 |
+| B exists                   | `running`   | `running_attached`   |                                 |
+| Result copied              | `settled`   | `settled`            | `completed`                     |
+| Refused                    | `failed`    | `not_started_proven` | `target_refused`                |
+| Target Turn did not finish | `failed`    | `settled`            | `target_failed`                 |
+| Result over the limit      | `failed`    | `settled`            | `quota_exceeded` (`byte_limit`) |
+| Cancelled before B existed | `cancelled` | `not_started_proven` | `stop_requested`                |
+| Cancelled while B ran      | `cancelled` | `settled`            | `stop_requested`                |
+
+`managed-child_acceptance` keeps its schema. Its check of the referenced run
+accepts the new kind in both languages.
+
+`isChildSessionRun` answers `false` for the new kind, so no child rule applies by
+default. The new kind has to be added explicitly in these places:
+
+| Where                                                                                               | Why                                      |
+| --------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| `parseChildRun` and the Java `ManagedExtensionRecords`, plus the shared fixtures                    | Validate the body                        |
+| `MANAGED_SESSION_ENABLED_CHILD_RUN_KINDS`                                                           | Allow A's writer to commit it            |
+| `CHILD_NOTIFICATION_SOURCES` and `JdbcWakeRecoveryStore.SOURCES`                                    | Deliver the notification and wake A      |
+| `MANAGED_TASK_KINDS`, and `TASK_KINDS` and `CANCELLABLE_TASK_KINDS` in `ManagedExtensionProjection` | Project the Task and let it be cancelled |
+| `TaskKind` in the OpenAPI document, and the two Web Shell kind lists                                | Show the Task                            |
+
+### 4.3 Dispatch
+
+The endpoint is
+`POST /internal/managed-session-store/v1/sessions/{sessionId}/delegations:dispatch`.
+It is authenticated by the writer token, like `automations:create`, so a Harness
+that lost A's Session cannot call it. The body carries the writer identity and
+`childRunId`. The service reads the destination, the prompt and the source prompt
+from A's committed record, not from the request.
+
+1. After A's approval, the Harness commits the intent and then
+   `dispatch_started`.
+2. It calls the endpoint.
+3. The service looks up the ledger row. If one exists, it answers from the row and
+   does nothing else.
+4. It checks the conditions of §4.1, that no stop was requested, who is acting
+   (§4.5) and the approval mode (§4.6).
+5. It calls the standard Workspace creation with the acting person as creator, the
+   built-in `qwen-code` Agent (a Workspace has no Agent of its own), the destination
+   Workspace at its root, `name`, `prompt`, the effective approval mode, and an
+   idempotency key derived from A's Session ID and `childRunId`. B's default Skill pins, platform packages, model
+   and instructions are resolved as for any new Session.
+6. The creation transaction also checks the second person's access and inserts the
+   ledger row. Both happen after the transaction's first Workspace lock, which
+   keeps the InnoDB read-view rule that `insertWorkspaceSessionCommand` documents.
+7. The endpoint returns the target Session ID and Turn ID. The Harness commits
+   them to A's record. `sent` returns to the model with the Task ID and the target
+   IDs, and `first-turn` starts to wait.
+
+Nothing else moves from A to B. In particular A's Agent definition, model,
+permission rules, Session Skills and
+[Shell environment variables](https://github.com/QwenLM/qwen-code/pull/22813) stay
+in A.
+
+**Refusals.** Missing access, an incompatible approval mode, a tenant throttle
+(`429`) and any other permanent refusal of the creation path end the delegation
+with `target_refused`, and the model sees it in the tool result. Nothing is
+queued. The model can call the tool again, which is a new delegation.
+
+**Unknown outcomes.** On a timeout or a transient error the Harness repeats the
+same call. If that does not settle it, the record stays at `dispatch_started` and
+the relay finishes the job (§4.7). `sent` then returns the Task ID and says that
+the target IDs will appear on the Task.
+
+### 4.4 The Ledger Row
+
+| Column                       | Value                                                                                   |
+| ---------------------------- | --------------------------------------------------------------------------------------- |
+| `operation_ref` (unique)     | Derived from the tenant, A's Session ID and `childRunId`                                |
+| `operation_kind`             | `CHILD_SESSION_START`                                                                   |
+| `session_id`, `operation_id` | A's Session ID, `childRunId`                                                            |
+| `target_kind`, `target_id`   | `DELEGATED_SESSION` and B's Session ID; without a target, `DELEGATION` and `childRunId` |
+| `actor_id`                   | The acting person                                                                       |
+| `state`                      | `watching`, `delivering`, then `done`, `orphaned` or `unknown`                          |
+| `completed_at`               | Set together with a terminal state                                                      |
+| `result_json`                | The target Turn ID                                                                      |
+| `failure_code`               | The refusal, or the early cancel                                                        |
+
+Two rules hold for every writer:
+
+- **B and its row commit together.** The row is the last insert of the creation
+  transaction. If the key is taken, the whole transaction rolls back and B never
+  existed.
+- **No one records "never started" in A before a row without a target exists.**
+  A refusal, an early cancel and a give-up each insert that row first, directly in
+  state `done`. If the key is taken, the caller follows the row that is there: a
+  target means B exists and is watched or cancelled, and no target means the
+  delegation has already ended.
+
+This replaces the row lock on A's record that child creation uses for the same
+purpose. No transaction locks rows of two Sessions, and the row without a target
+is written by a transaction that touches nothing else, so A to B and B to A
+cannot deadlock on each other.
+
+The creation service reads every duplicate key as a replay of its own receipt
+today. It has to report a taken ledger key as its own outcome. After that
+outcome, or an idempotency conflict from a concurrent call, the service reads the
+ledger again and answers from it.
+
+The terminal states and `completed_at` follow what the existing readers of this
+kind expect: Session resource collection, external Workspace retirement and
+Session worktree removal all hold off while A has an open row. New Turns of A are
+not blocked, because `hasOpenExecutionOperation` checks other kinds only.
+`ChildResultRelay` joins only `child_agent` and `workflow` records and never sees
+the new rows.
+
+A Session was created by a delegation when a row with its ID as `target_id` and
+`target_kind = 'DELEGATED_SESSION'` exists. `idx_ma_operation_target` serves this
+lookup.
+
+### 4.5 Who Is Acting
+
+A Workspace operator can submit Turns to a shared Session that someone else owns.
+Checking only the owner would let an operator of A reach B through the owner's
+access. Checking only the submitter would put B's results into the Session of an
+owner who has no access to B. So both need `OPERATOR` or `OWNER` on B.
+
+| Current Turn of A                       | People checked in addition to the Session owner           |
+| --------------------------------------- | --------------------------------------------------------- |
+| First Turn of the Session               | The Session creator                                       |
+| Later Turn                              | The actor on the Turn's command receipt                   |
+| Either, with messages injected mid-Turn | Also the author of each injected message                  |
+| Woken by the result of a delegation     | The acting person of that delegation, from its ledger row |
+| Woken by anything else                  | None can be named, so the call is refused                 |
+
+The service derives these people from A's committed records. An unknown person is a
+refusal. The **acting person** is the submitter of the Turn, and becomes the
+creator of B's Session, exactly as if they had created it by hand.
+
+One refusal, `delegation_target_unavailable`, covers a destination that does not
+exist, belongs to another tenant, is not active, or is closed to either person.
+Its text does not say which. Other refusals, such as an incompatible approval mode,
+are reported only after both people passed the access check.
+
+`owner_only` Sessions are excluded because their context must stay with the same
+owner's private Sessions (`ManagedSessionMessageRoutes.requirePrivateRoute`), and
+B is an ordinary Session.
+
+### 4.6 Approval Mode in B
+
+The caller mode is A's effective mode at dispatch. The target mode is the one a new
+Session in B would start with. The result uses the matrix of the daemon's
+`delegatedApprovalMode`:
+
+| A \ B           | `default` | `auto-edit` | `auto`  | `yolo`      |
+| --------------- | --------- | ----------- | ------- | ----------- |
+| **`default`**   | `default` | `default`   | refused | `default`   |
+| **`auto-edit`** | `default` | `auto-edit` | refused | `auto-edit` |
+| **`auto`**      | `default` | refused     | `auto`  | `auto`      |
+| **`yolo`**      | `default` | `auto-edit` | `auto`  | `yolo`      |
+
+Plan mode differs from the daemon: the daemon's function can return Plan, while
+here a delegation from Plan mode is refused, and a new Session never starts in it.
+
+The result is passed as the requested approval mode of the creation, which already
+checks it against the modes B's profile offers and stores it as the new Session's
+initial mode. A person with access to B can change the mode later, as for any
+Session there.
+
+### 4.7 Relay and Result Delivery
+
+`SessionDelegationRelay` scans A's `session_delegation` records together with their
+ledger rows. It claims existing rows with the claim columns the child relay uses:
+
+| A's record                                               | Ledger row     | Action                                                                  |
+| -------------------------------------------------------- | -------------- | ----------------------------------------------------------------------- |
+| Not dispatched, over 60 s old                            | None           | Run the dispatch of §4.3 again.                                         |
+| Not dispatched, over 10 min old, or a stop was requested | None           | Insert a row without a target.                                          |
+| Not terminal                                             | Without target | Settle A's record as refused or cancelled.                              |
+| `dispatch_started`                                       | `watching`     | Commit the target IDs to A.                                             |
+| `running`                                                | `watching`     | Read the target Turn. If a stop was requested, cancel that Turn (§4.8). |
+| Result committed                                         | `delivering`   | Commit the acceptance, then mark the row `done`.                        |
+
+No claim is needed before a row exists, because the unique key makes a repeated
+dispatch harmless. The two durations are proposed constants.
+
+When the target Turn completes, the relay copies its newest assistant message and a
+receipt into A. For `sent`, one journal transaction commits the acceptance and the
+notification input that wakes A. For `first-turn`, the waiting tool call reads the
+accepted result, and nothing wakes A. The acceptance record exists once per
+delegation, so a repeated delivery changes nothing. A result that finds A closing
+or closed is marked `orphaned`.
+
+A completed Turn without text is delivered as a fixed sentence that says so. A
+failed Turn, a Turn cancelled by someone in B, and a deleted Session all end the
+delegation as `target_failed`. A Turn in `RECOVERY_BLOCKED` has not ended, so the
+relay keeps watching it.
+
+The `first-turn` wait uses the same child-wait counter as the `agent` tool, so a
+waiting Turn takes no Turn slot
+([turn slots](2026-12-06-managed-harness-turn-slots.md), §4.5). That argument
+assumed chains of one level. Here A can wait for B while B waits for its own child
+agent, which is still finite, because a delegated Session cannot delegate. The wait
+survives a Harness restart in the same way as the wait for a foreground child, and
+A's Turn deadline bounds it.
+
+### 4.8 Cancel and Close
+
+| Trigger                                          | Effect                                                                                    |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| Task cancel on A                                 | Records the stop request in A. The relay cancels the target Turn.                         |
+| A's Turn is cancelled during a `first-turn` wait | Same as a Task cancel.                                                                    |
+| A's Turn is cancelled after `sent` returned      | None. The delegation continues. This differs from background child agents, which stop.    |
+| A's Session closes                               | Same as a Task cancel for each open delegation. A closes once their records are terminal. |
+
+If B does not exist yet, the stop inserts the row without a target, and no Turn
+ever starts. If B exists, only the recorded target Turn is cancelled, with the
+ordinary Turn cancel. If that Turn has already ended, nothing in B changes and its
+real outcome stands. No path closes B's Session or touches another of its Turns or
+queued messages.
+
+The close cascade today looks only for `child_agent` and `workflow` records, so it
+needs its own branch for delegations.
+
+### 4.9 Task View
+
+- `PublicTask` gets `target_workspace_id`, `target_session_id` and
+  `target_turn_id`, and `WebShellTask` gets the same fields in camel case. They
+  are present only for this kind. `child_session_id` stays absent, because its
+  contract promises a Session that every reader of the task can also read. Opening
+  the target requires access to B.
+- The `waiting` state is computed when the Task is read: if the target Turn has an
+  open Action, a running Task is shown as `waiting`. A's journal is not written, so
+  no `state_changed` event is sent for it. Reading the open Action itself, rather
+  than the Turn's parked mark, also covers deployments that do not park.
+- The Action stays on B's Session. Only people with access to B see and answer it.
+- The Web Shell shows the new kind and links to the target Session.
+
+## Alternatives Considered
+
+| Alternative                                        | Why not                                                                                                                 |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Extend the `agent` tool and `child_agent`          | Every child rule (copy the binding, close after the result, one Turn) would need an exception.                          |
+| A new ledger table with a queue per target Session | A new Session is never busy, so Slice 1 has nothing to queue. An unmarked migration would also block a server rollback. |
+| Let the relay create B in the background           | `sent` could not return the target IDs, and refusals would arrive as a later notification.                              |
+| A preflight call before the approval               | It adds a second place for the same checks, whose answer can be out of date at dispatch.                                |
+| Delegation depth as a column on `ma_turn`          | Wake Turns have no `ma_turn` row. Whether a delegation created the Session is enough and is already recorded.           |
+| Lock the approval mode of a single Turn            | Needed only when a delegation runs in a Session that has its own mode, which Slice 1 never does.                        |
+| Write B's waiting state into A's journal           | It would load A's Session on a Harness only to change a label.                                                          |
 
 ## Constraints and Risks
 
-- **Class-size ratchet (`ClassSizeRatchetTest`)**: `JdbcManagedExtensionRecordStore`
-  (2124/2125 lines), `JdbcChildResultRelayStore` (808/826), `AgentSessionAdmissions`
-  (570/576), `AgentSessionPolicies` (763/763), and `ManagedAgentStore` (887/889)
-  are at or near their ceilings. All new persistence and orchestration logic
-  must be placed in new classes (`ManagedDelegationRecords`,
-  `WorkspaceDelegationPolicy`, `SessionDelegationService`,
-  `SessionDelegationRelay`, `JdbcSessionDelegationStore`), and any tiny hook
-  added to a pinned class must extract an equal or larger helper so no ceiling
-  ever rises.
-- **Unmarked V17 migration**: once applied, older server binaries refuse the V17
-  catalog at startup; rollback requires restoring a pre-upgrade backup. Server
-  must deploy before Harnesses advertise `cross-workspace-delegation/1`.
-- **Target queue starvation vs. user priority**: if a busy Session B has both
-  queued delegations (`ma_session_delegation`) and queued user messages
-  (`ma_user_message`), user messages retain priority (or oldest-timestamp
-  fairness across both queues), and a refused delegation immediately transitions
-  to terminal refusal without stalling B's queue.
-- **Long `first-turn` waits when B is parked on a Pending Action**: a `first-turn`
-  delegation waiting on a human approval in B could hit A's Harness Turn
-  deadline (`qwen.managed-agent.harness.turn-deadline`). A's Task immediately
-  projects `waiting`, and if A's Turn times out or is cancelled, `stopDelegation`
-  cleanly cancels only `targetTurnId`; for long-running or interactive B work,
-  the tool description explicitly recommends `completion: "sent"`.
-- **Workspace B `EXTERNAL` / `SSH_LOCAL` / `LOCAL` heterogeneity**: delegating
-  between Workspaces with different storage kinds works because Session B uses
-  its own independent Runtime Broker binding; deployments where one storage kind
-  is disabled fail closed cleanly during B's admission check.
+- **An approval can be followed by a refusal.** Access is checked after A's
+  approval, so a person may approve a call that is then refused.
+- **The tool call takes as long as creating a Session in B**, including package
+  resolution.
+- **Results cross an access boundary.** Everyone who can read A's Session can read
+  the result, and everyone who can read B's can read the prompt. The approval
+  prompt says so for the result.
+- **Sessions accumulate in B.** Nothing closes them. The launch limits of §4.1
+  bound how many one Session can create.
+- **Upgrade order.** All Java servers and Harnesses must run the new version before
+  the setting is turned on. Turning it off stops new delegations, and open ones
+  still finish. An older Harness cannot parse the new record kind, so it cannot
+  open a Session that holds one. Rolling the Harness back therefore strands those
+  Sessions until it is upgraded again.
+- **One more scan.** The relay adds one indexed query per scan interval and server
+  replica, like the child relay's.
+- **Automation is limited.** A Turn started by a wake, such as a loop or a monitor,
+  cannot delegate (§4.5). Only a wake caused by a delegation's own result can.
+- **Class size limits.** Several persistence classes are at their
+  `ClassSizeRatchetTest` ceiling, so the new logic goes into new classes.
 
 ## Implementation Slice Plan
 
-Deliver server-first across 4 focused, independently verifiable slices:
+| Slice                     | Content                                                                                                 | Exit gate                                                                              |
+| ------------------------- | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| 0                         | This document                                                                                           | A maintainer confirms the acting rule (§4.5), the ledger row (§4.4) and the tool shape |
+| 1a. Contracts             | The record kind, the registries of §4.2 except the enabled list, and the Task fields, in both languages | Shared fixtures pass in TypeScript and Java; nothing creates the new kind yet          |
+| 1b. Control plane         | The dispatch endpoint, the ledger row, the relay, cancel and the close branch                           | Items 2 to 4 of the validation plan pass on H2 and MySQL                               |
+| 1c. Harness and Web Shell | The enabled kind, the tool, approval, the wait, the notification and the Task link                      | A real-process run from A to B in both modes; the setting stays off by default         |
+| 2. Follow-ups             | See the next section                                                                                    | A short design update reviewed before the code                                         |
+| 3. Hardening              | Fault injection at every step between two commits, and a full end-to-end run                            | The setting can be on by default                                                       |
 
-| Slice                                                 | Scope                                                                                                                                                                                                                                                                                                                                                                       | Exit Gate                                                                                                                                                                                                                                                        |
-| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Slice 0 (this doc)**                                | Bilingual design doc (`docs/design/2026-12-29-managed-cross-workspace-delegation.{md,zh-CN.md}`).                                                                                                                                                                                                                                                                           | Maintainer review confirms authorization boundaries, tool shape, and V17 schema.                                                                                                                                                                                 |
-| **Slice 1 — Contracts, Record & Schema (disabled)**   | `kind: "session_delegation"` in TS (`packages/core`) and Java (`ManagedDelegationRecords`) with dual-language shared fixtures; `child_acceptance` widening; `V17__managed_cross_workspace_delegation.sql`; `PublicTask`/`WebShellTask` OpenAPI + generated Web Shell types; `WorkspaceDelegationPolicy`. Feature flag default `false`.                                      | TS + Java fixture parity green; `ManagedAgentApiContractTest`, `SurfaceRegistryGateTest`, `ModuleArchitectureTest`, `ClassSizeRatchetTest`, Checkstyle, SpotBugs, and schema V17 tests pass. Zero behavior change for existing paths.                            |
-| **Slice 2 — Control Plane & Relay**                   | `delegation:preflight` internal endpoint; `SessionDelegationService` (create-in-B reusing standard Workspace creation + follow-up direct/FIFO queue + surgical cancel); `JdbcSessionDelegationStore`; `SessionDelegationRelay` (including `waiting` projection); `SessionLifecycleCoordinator` delegation cascade; `ma_turn` locked approval & `delegation_depth` plumbing. | H2 unit suites + **MySQL 8.4 IT** (concurrency, zero AB-BA deadlock under simultaneous A→B and B→A, grant revocation before dequeue, non-disclosure, surgical cancel leaving unrelated B Turns intact, per-Turn approval downgrade without mutating B's policy). |
-| **Slice 3 — Hosted Harness & Full E2E / Fault Gates** | `cross-workspace-delegation/1` capability negotiation; Hosted `create_sub_session` tool, preflight, A-side one-time D6 approval, B-side `delegationApprovalPinned` enforcement, `first-turn` & `sent` end-to-end delivery; enable default flag for qualified deployments.                                                                                                   | `HostedPublicWorkspaceIT` covering all 5 Acceptance Criteria + `HostedSessionRelayFaultGatesIT` fault injection (ambiguous ACK retry, Java/Harness crash & reconnect during execution) + existing same-Workspace `agent` suites unchanged and green.             |
+## Direction for Follow-Ups (Slice 2)
+
+Slice 2 adds `sessionId` to the tool. These points are the current direction, not a
+specification:
+
+- The follow-up is an ordinary Turn in the existing Session, admitted through
+  `insertTurnCommand`, with the ledger row in the same transaction.
+- `turn_active`, `user_message_queue_pending` and `session_context_busy` mean
+  "retry later". The delegation waits in A, and the relay repeats the dispatch. The
+  prompt is never put into B's user message queue, which would inject it into
+  someone else's running Turn.
+- The record needs no new key: a follow-up opens with `targetSessionId` already set.
+- The access check of §4.5 stays, and B's Session must also be visible to both
+  people. A Session that is closed, missing or in another Workspace is refused and
+  never replaced.
+- **Refuse or narrow.** An existing Session has its own approval mode. Narrowing a
+  single Turn needs a mode that live approval updates cannot widen, on the Turn and
+  in the Harness. The recommendation is to refuse a follow-up whose effective mode
+  differs from the Session's own mode, and to add narrowing only if that proves too
+  strict.
+- Recursion has to be decided for a Turn, not only for a Session: a follow-up may
+  target a Session that is itself allowed to delegate.
+- If a queue or a new column turns out to be necessary, the migration belongs to
+  this slice.
 
 ## Validation Plan
 
-1. **Dual-language contract parity**:
-   - Shared JSON fixtures under `packages/core/src/managed-runtime/contracts/`
-     replayed identically by TypeScript (`vitest`) and Java (`ManagedChildRunRecordContractTest`,
-     `ManagedChildAcceptanceRecordContractTest`, `ManagedExtensionProjectionContractTest`),
-     covering every malformed body, illegal transition, fixed-field violation,
-     and `child_acceptance` cross-record check.
-2. **Authorization, approval, and non-disclosure matrix (Java unit + MySQL 8.4 IT)**:
-   - Unauthorized actor (`NONE` / `READER`), cross-tenant Workspace/Session,
-     non-existent Workspace/Session, mismatched `(workspaceId, sessionId)`,
-     `owner_only` violation: all produce the identical non-disclosing refusal
-     with zero fallback to A.
-   - Closed/archived/deleted/legacy-public-child follow-up targets: refused
-     without creating a replacement Session.
-   - Full `4 × 4` approval matrix + Plan mode refusal + live grant/mode drift
-     between preflight and dequeue; verify Session B's `selected_approval_mode`
-     remains unchanged after a downgraded follow-up Turn.
-   - Concurrent A → B and B → A dispatches on MySQL 8.4: zero deadlocks and
-     `delegation_depth` recursion cutoff.
-3. **Real-process end-to-end (`HostedPublicWorkspaceIT`)**:
-   - **AC1**: Register Workspace A and Workspace B with distinct instructions
-     (`QWEN.md`), Skills, and files. Delegate from A to B by `workspaceId`;
-     verify B runs under B's directory, instructions, Skills, tools, and policy
-     while A's binding is untouched. Verify `agent` without destination keeps
-     exact legacy behavior (including auto-close and 409 on new Turn).
-   - **AC2**: Run both `first-turn` (returns only the delegated Turn's output)
-     and `sent` (returns durable task ref immediately, A continues, then receives
-     async outcome notification). Verify `taskId`, `targetWorkspaceId`,
-     `targetSessionId`, and `targetTurnId` are exposed and open B's transcript.
-   - **AC3**: Follow up by `sessionId` on (a) a delegation-created Session in B
-     (preserving multi-turn context) and (b) an independently created Session in
-     B (preserving its `owner_actor_key`, `creator_actor_key`, `parent_session_id`,
-     and title). Verify a missing or closed `sessionId` is refused without
-     creating a replacement Session.
-   - **AC4**: Verify B-side tool approval / `ask_user_question` creates a
-     pending Action bound to Session B (not A), A's Task shows `waiting`,
-     answering on B unblocks completion, and unauthorized/mismatched/incompatible
-     dispatches fail closed.
-   - **AC5**: Cancel a queued delegation while B runs an unrelated Turn, and
-     cancel an active delegated Turn while B has subsequent unrelated work;
-     verify unrelated work in B completes intact and B stays `ACTIVE`.
-4. **Fault-injection gates (`-Pfault-gates`, external boundary faults only)**:
-   - Drop ACK / restart Java after `createDelegatedSession` commit and after
-     follow-up `ma_turn` insert → retry replays original IDs, zero duplicate
-     Turns.
-   - Kill/restart Harness A and Harness B mid-execution (`first-turn` and
-     `sent`) → reconnect resumes waiting/watching and delivers the result
-     exactly once.
-   - Drop ACK after `child_acceptance` commit → relay replays idempotently,
-     zero duplicate notifications or wakes.
+1. **Contracts.** Shared fixtures cover the valid body, every wrong key and every
+   forbidden step, and are replayed by both languages.
+2. **Ledger ordering (MySQL).** Dispatch against early cancel and dispatch against
+   dispatch, with each side committing first: exactly one row, B exists only if the
+   row names it, and A's record agrees. Simultaneous A to B and B to A dispatches
+   finish without a deadlock. A query plan check covers the lookup by target.
+3. **Access.** Each row of the table in §4.5, with each person missing access in
+   turn. Every hidden destination produces the same refusal. The approval matrix is
+   tested cell by cell, together with Plan mode and an `owner_only` source.
+4. **Existing readers.** Resource collection, external Workspace retirement and
+   worktree removal hold off while a row is open and proceed after a terminal one.
+5. **End to end with real processes.** A and B have different instructions, Skills
+   and files. Both modes return the right result and IDs. An Action in B shows
+   `waiting` on A's Task and is answered in B. Cancelling during the run leaves
+   another Turn in B's Workspace untouched and B's Session `ACTIVE`. With a limit
+   of one Turn slot, a `first-turn` delegation on one Harness completes.
+6. **Faults.** In Slice 1, lose the endpoint's answer, and restart Java and each
+   Harness during the run. In Slice 3, stop at every step between two commits.
+7. **Unchanged paths.** The existing `agent`, workflow and close suites pass without
+   changes to their assertions.
 
 ## Acceptance Criteria
 
-This design satisfies all five criteria of [#22906](https://github.com/QwenLM/qwen-code/issues/22906):
+Slice 1 is complete when all of these hold with the setting on:
 
-1. Workspace A and Workspace B registered with distinguishable instructions,
-   Skills, and files: delegating from A to B by stable `workspaceId` executes
-   under B's authorized Runtime, directory, tools, and policy while A's binding
-   stays unchanged; calling existing `agent` with no destination preserves
-   existing behavior verbatim.
-2. Both `first-turn` and `sent` completion modes work end-to-end: `first-turn`
-   returns the result of the Turn started by this prompt; `sent` returns a
-   durable task reference on acceptance, lets A continue, and delivers the
-   terminal outcome asynchronously; `taskId`, `targetWorkspaceId`,
-   `targetSessionId`, and `targetTurnId` are exposed so the host correlates
-   progress and opens B's transcript.
-3. Follow-up by `sessionId` preserves B's prior context for both
-   delegation-created Sessions and compatible independently created Sessions in
-   B, preserves ownership and lineage, and never silently creates a replacement
-   Session.
-4. Destination access and approval compatibility are verified on every dispatch;
-   unauthorized, cross-tenant, unavailable, or mismatched Workspace/Session
-   targets fail closed without falling back to A or disclosing inaccessible
-   resources; pending Actions remain bound to their owning Session.
-5. Cancelling a delegation leaves unrelated work in B intact (and never closes
-   Session B); retrying after an ambiguous acknowledgement and reconnecting
-   during execution never starts a duplicate Turn or delivers a result twice.
+- A delegation from A runs in B under B's directory, instructions, Skills and tools,
+  and A's binding is unchanged.
+- `first-turn` returns the result of the Turn it started. `sent` returns at once
+  with the Task ID and the target IDs, and its result later wakes A exactly once.
+- If the owner of A's Session or the submitter of the Turn lacks access to B, the call
+  gets the same refusal as for a Workspace that does not exist, and nothing is
+  created.
+- B's Session never starts with a wider approval mode than A's.
+- After any single crash, lost answer or retry there is one target Turn and one
+  delivered result.
+- Cancelling at any moment leaves either no Session in B or one whose target Turn is
+  cancelled or already ended. B's Session stays open.
+- With the setting off, no Session is offered the tool and existing behavior is
+  unchanged.
 
-## Open Questions and Follow-Ups
+## Open Questions
 
-No blocking open questions remain for Slices 1–3. Settled follow-ups outside
-this design's scope:
-
-- **Web Shell `/send` and side-panel read-only approval tab**: a dedicated UI
-  follow-up can expose human-initiated cross-Workspace sends and click-through
-  approval drawers on top of `PublicTask`/`WebShellTask`'s `targetSessionId` and
-  `waiting` state.
-- **Cross-daemon / linked-daemon delegation**: remains separate (#20137, #21471).
-- **Native `@agent` Workspace binding**: remains separate (#17419) and can layer
-  on top of this session delegation primitive later.
+1. **Access revoked during the run.** If one of the two people loses access to B
+   while the Turn runs, should the result still reach A? The recommendation is no:
+   the relay checks both again before it copies the result, and otherwise ends the
+   delegation as `target_failed`.
+2. **Delegation from wakes.** Should loops and monitors be able to delegate as the
+   person who set them up? Slice 1 refuses. Allowing it needs that person recorded
+   on the wake.
+3. **Finding Workspace IDs.** The model gets the ID from the person or from A's
+   instructions. The daemon lists usable Workspaces in a refusal. Doing the same
+   here would show the names of B to everyone who can read A.
