@@ -34,12 +34,16 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       );
       expect(status).toBe(200);
       const url = () => `${base()}/nodes/${json['nodeId']}`;
+      const auth = { Authorization: `Bearer ${json['deviceToken']}` };
       return {
         url,
+        auth,
         report: (body: unknown) =>
-          postJson(gateway.publicUrl + '/v1/worker/v1/runner-report', body, {
-            Authorization: `Bearer ${json['deviceToken']}`,
-          }),
+          postJson(
+            gateway.publicUrl + '/v1/worker/v1/runner-report',
+            body,
+            auth,
+          ),
         read: async () =>
           (await fetch(url(), { headers })).json() as Promise<{
             fleet?: { revision: string };
@@ -67,15 +71,20 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
       (await postJson(gateway.publicUrl + '/v1/worker/v1/runner-report', body))
         .status,
     ).toBe(401);
-    const malformed = await fetch(
-      gateway.publicUrl + '/v1/worker/v1/runner-report',
-      {
+    const malformedReport = (headers = {}) =>
+      fetch(gateway.publicUrl + '/v1/worker/v1/runner-report', {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
         body: '{',
-      },
-    );
-    expect(malformed.status).toBe(401);
-    await malformed.body?.cancel();
+      });
+    const anonymous = await malformedReport();
+    expect(anonymous.status).toBe(401);
+    await anonymous.body?.cancel();
+    const malformed = await malformedReport(a.auth);
+    expect(malformed.status).toBe(400);
+    expect(await malformed.json()).toMatchObject({
+      error: { code: 'invalid_json' },
+    });
     expect(
       (await a.report({ ...body, resources: { ...body.resources, slots: 65 } }))
         .status,
@@ -263,7 +272,11 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
             owner,
           ),
         );
-    expect((await takeover()).status).toBe(409);
+    const unavailable = {
+      status: 409,
+      json: { error: { code: 'runner_pool_unavailable' } },
+    };
+    expect(await takeover()).toMatchObject(unavailable);
     expect((await a.report(body)).json).toEqual({ enabled: false });
     expect(
       (
@@ -289,7 +302,7 @@ it('binds runner grants to a fresh, owned configuration without claiming workspa
         )
       ).status,
     ).toBe(409);
-    expect((await takeover()).status).toBe(409);
+    expect(await takeover()).toMatchObject(unavailable);
     expect((await a.report(body)).status).toBe(401);
     const replacement = await enroll();
     await replacement.report({

@@ -70,50 +70,54 @@ function fixture(cleanup = async () => {}) {
   return { shutdown, requests, events, managers, run };
 }
 
-test('concurrent slots keep distinct resources when both register before Docker creates', async (t) => {
-  const f = await managerFixture(t);
-  f.setFailRemove(true);
-  const registered = Promise.withResolvers();
-  const running = Promise.withResolvers();
-  let networks = 0;
-  let starts = 0;
-  const manager = createManager(
-    { ...f.config, slots: 2 },
-    {
-      ...f,
-      async command(program, args, options) {
-        if (args[0] === 'network' && args[1] === 'create') {
-          if (++networks === 2) registered.resolve();
-          await registered.promise;
-        }
-        if (args[0] === 'start') {
-          if (++starts === 2) {
-            manager.stop();
-            running.resolve();
+test(
+  'concurrent slots keep distinct resources when both register before Docker creates',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await managerFixture(t);
+    f.setFailRemove(true);
+    const registered = Promise.withResolvers();
+    const running = Promise.withResolvers();
+    let networks = 0;
+    let starts = 0;
+    const manager = createManager(
+      { ...f.config, slots: 2 },
+      {
+        ...f,
+        async command(program, args, options) {
+          if (args[0] === 'network' && args[1] === 'create') {
+            if (++networks === 2) registered.resolve();
+            await registered.promise;
           }
-          await running.promise;
-        }
-        return f.command(program, args, options);
+          if (args[0] === 'start') {
+            if (++starts === 2) {
+              manager.stop();
+              running.resolve();
+            }
+            await running.promise;
+          }
+          return f.command(program, args, options);
+        },
       },
-    },
-  );
-  await manager.start();
-  const ids = [];
-  for (const slot of [1, 2]) {
-    const id = (
-      await f.command('docker', ['ps', '--filter', `label=qwen.slot=${slot}`])
-    ).trim();
-    assert.ok(id);
-    ids.push(id);
-  }
-  assert.notEqual(ids[0], ids[1]);
-  assert.equal(f.networkIds().length, 2);
-  assert.equal(f.runnerList().length, 2);
-  f.setFailRemove(false);
-  await createManager(f.config, f).start({ cleanupOnly: true });
-  assert.deepEqual(f.runnerList(), []);
-  assert.deepEqual(f.networkIds(), []);
-});
+    );
+    await manager.start();
+    const ids = [];
+    for (const slot of [1, 2]) {
+      const id = (
+        await f.command('docker', ['ps', '--filter', `label=qwen.slot=${slot}`])
+      ).trim();
+      assert.ok(id);
+      ids.push(id);
+    }
+    assert.notEqual(ids[0], ids[1]);
+    assert.equal(f.networkIds().length, 2);
+    assert.equal(f.runnerList().length, 2);
+    f.setFailRemove(false);
+    await createManager(f.config, f).start({ cleanupOnly: true });
+    assert.deepEqual(f.runnerList(), []);
+    assert.deepEqual(f.networkIds(), []);
+  },
+);
 
 async function leaveFleetSlot(t) {
   const f = await managerFixture(t);
@@ -486,7 +490,8 @@ test('reports only local capacity and selectors; no overlapping restart during d
 
 for (const [reason, reply] of [
   ['rejection', () => Response.json({ enabled: true }, { status: 403 })],
-  ['malformed response', 'true'],
+  ['non-boolean grant', 'true'],
+  ['malformed JSON', () => new Response('{')],
   [
     'transport failure',
     () => {

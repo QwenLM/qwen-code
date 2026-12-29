@@ -72,6 +72,15 @@ type Start = (
   signal: AbortSignal,
 ) => Promise<void>;
 
+export function runnerRuntimeDir(moduleUrl: string) {
+  const dir = resolveBundleDir(moduleUrl);
+  if (path.basename(dir) !== 'commands')
+    return path.join(dir, 'ephemeral-runner');
+  return moduleUrl.endsWith('.ts')
+    ? path.resolve(dir, '../../../../scripts/ci/ephemeral-runner')
+    : path.resolve(dir, '../../ephemeral-runner');
+}
+
 async function prepare(options: Options) {
   if (process.platform !== 'linux' || isCompiledBun()) {
     throw new Error('Runner management requires the Linux Node.js CLI.');
@@ -113,13 +122,7 @@ async function prepare(options: Options) {
     args.push(`--${key}`, String(value));
   }
 
-  const dir = resolveBundleDir(import.meta.url);
-  const runtime =
-    path.basename(dir) === 'commands'
-      ? import.meta.url.endsWith('.ts')
-        ? path.resolve(dir, '../../../../scripts/ci/ephemeral-runner')
-        : path.resolve(dir, '../../ephemeral-runner')
-      : path.join(dir, 'ephemeral-runner');
+  const runtime = runnerRuntimeDir(import.meta.url);
   const {
     createManager,
   }: { createManager: (config: Record<string, unknown>) => unknown } =

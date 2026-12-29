@@ -7,10 +7,12 @@
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
 import { mockCompromisedLock } from '../test-utils/mock-compromised-lock.js';
 import { workerCommand } from './worker.js';
+import { runnerRuntimeDir } from './worker-runner.js';
 
 const service = vi.hoisted(() => vi.fn().mockResolvedValue('ok'));
 const runFleet = vi.hoisted(() => vi.fn());
@@ -30,6 +32,16 @@ function parse(...args: string[]) {
     })
     .parseAsync();
 }
+
+it.each(['src/commands/worker-runner.js', 'cli.js', 'chunks/shared.js'])(
+  'loads the installed runner from dist for %s',
+  (entry) => {
+    const dist = join(tmpdir(), 'installed cli', 'dist');
+    expect(runnerRuntimeDir(pathToFileURL(join(dist, entry)).href)).toBe(
+      join(dist, 'ephemeral-runner'),
+    );
+  },
+);
 
 describe.runIf(process.platform === 'linux')('worker runner', () => {
   const originalArgv = process.argv;
