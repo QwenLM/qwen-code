@@ -358,6 +358,8 @@ export function InboxScheduler({
   const controller = useRef<AbortController | null>(null);
   const settingsPanel = useRef<HTMLDivElement>(null);
   const [dirty, setDirty] = useState(false);
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
   const [editorKey, setEditorKey] = useState(0);
   useEffect(() => onSettingsDirty?.(dirty), [dirty, onSettingsDirty]);
   const canLeaveSettings = () =>
@@ -921,9 +923,11 @@ export function InboxScheduler({
     async (signal?: AbortSignal) => {
       const snapshot = await client.getInboxAgentSettings(signal);
       if (!signal?.aborted) {
-        preferenceTrackingEnabledRef.current =
-          isPreferenceTrackingEnabled(snapshot);
-        setView(snapshot);
+        if (!dirtyRef.current) {
+          preferenceTrackingEnabledRef.current =
+            isPreferenceTrackingEnabled(snapshot);
+          setView(snapshot);
+        }
         decisionsRef.current?.refresh();
       }
       return snapshot;
@@ -933,6 +937,7 @@ export function InboxScheduler({
 
   const handleLearningSettingsUpdated = useCallback(
     (updated: DaemonInboxAgentSettingsView) => {
+      if (dirtyRef.current) return;
       preferenceTrackingEnabledRef.current =
         isPreferenceTrackingEnabled(updated);
       setView(updated);
@@ -1358,7 +1363,8 @@ export function InboxScheduler({
                   onDirtyChange={setDirty}
                   onRefreshModels={() =>
                     void run(async (signal) => {
-                      void onRefreshModels?.();
+                      await onRefreshModels?.();
+                      if (signal.aborted) return;
                       await load(signal, filter, item);
                     })
                   }

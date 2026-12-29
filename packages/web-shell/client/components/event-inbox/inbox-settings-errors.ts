@@ -13,9 +13,43 @@ import type {
   DaemonInboxAgentSettingsView,
 } from '@qwen-code/sdk/daemon';
 
+const eventKindIds = new Set([
+  'permission_requested',
+  'question_asked',
+  'turn_errored',
+  'sub_session_failed',
+  'turn_completed',
+  'sub_session_completed',
+  'pr_attention',
+  'pr_ready_to_merge',
+  'pr_merged_cleanup',
+  'daemon_issue',
+]);
+const prSignalIds = new Set([
+  'conflict',
+  'failingCi',
+  'changesRequested',
+  'unresolvedThreads',
+  'behind',
+  'mergeReady',
+  'merged',
+]);
+const playbookIds = new Set([
+  'maintain_pr',
+  'diagnose_pr_readonly',
+  'resolve_pr_conflict',
+  'investigate_pr_ci',
+  'address_pr_review',
+  'post_merge_worktree_cleanup',
+  'retry_transient_error',
+  'summarize_sub_session',
+]);
+
 function relativePath(path: string) {
   return (
-    !/^(?:[a-z]:|[/\\])/i.test(path) && !path.split(/[/\\]/).includes('..')
+    !/\p{Cc}/u.test(path) &&
+    !/^(?:[a-z]:|[/\\])/i.test(path) &&
+    !path.split(/[/\\]/).includes('..')
   );
 }
 
@@ -124,20 +158,30 @@ export function inboxSettingsErrors(
   draft.policies.forEach((p, i) => {
     const key = `policy:${i}`;
     if (!p.id.trim()) errors.set(`${key}:id`, 'requiredField');
+    else if (/\p{Cc}/u.test(p.id)) errors.set(`${key}:id`, 'invalidField');
     else if (policyIds.has(p.id)) errors.set(`${key}:id`, 'duplicateField');
     policyIds.add(p.id);
     if (!p.name.trim()) errors.set(`${key}:name`, 'requiredField');
+    else if (/\p{Cc}/u.test(p.name)) errors.set(`${key}:name`, 'invalidField');
     if (!p.workspaceIds.length)
       errors.set(`${key}:workspaceIds`, 'requiredField');
     else if (!p.workspaceIds.every(available))
       errors.set(`${key}:workspaceIds`, 'unavailable');
-    const kinds = p.eventKinds.map((id) => id.trim()).filter(Boolean);
+    const ids = (values: string[]) =>
+      values.map((id) => id.trim()).filter(Boolean);
+    const kinds = ids(p.eventKinds);
     if (!kinds.length) errors.set(`${key}:eventKinds`, 'requiredField');
-    if (
-      p.prSignals?.some((id) => id.trim()) &&
-      !kinds.includes('pr_attention')
-    ) {
+    else if (!kinds.every((id) => eventKindIds.has(id))) {
+      errors.set(`${key}:eventKinds`, 'invalidField');
+    }
+    const signals = ids(p.prSignals ?? []);
+    if (signals.some((id) => !prSignalIds.has(id))) {
       errors.set(`${key}:prSignals`, 'invalidField');
+    } else if (signals.length && !kinds.includes('pr_attention')) {
+      errors.set(`${key}:prSignals`, 'invalidField');
+    }
+    if (!ids(p.allowedPlaybooks).every((id) => playbookIds.has(id))) {
+      errors.set(`${key}:allowedPlaybooks`, 'invalidField');
     }
   });
   return errors;

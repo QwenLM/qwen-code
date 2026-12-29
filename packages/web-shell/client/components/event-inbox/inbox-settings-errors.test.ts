@@ -54,7 +54,7 @@ const policy: Settings['policies'][number] = {
   mode: 'off',
   workspaceIds: ['a'],
   eventKinds: [' pr_attention '],
-  prSignals: ['review'],
+  prSignals: ['changesRequested'],
   instructions: '',
   allowedActions: [],
   allowedPlaybooks: [],
@@ -200,12 +200,41 @@ describe('inboxSettingsErrors', () => {
         policies: [
           policy,
           { ...policy, workspaceIds: ['b'] },
-          { ...policy, id: ' p', eventKinds: ['other'], prSignals: [' '] },
+          {
+            ...policy,
+            id: ' p',
+            eventKinds: [' pr_ready_to_merge '],
+            prSignals: [' '],
+          },
         ],
       }),
     ).toEqual([
       ['policy:1:id', 'duplicateField'],
       ['policy:1:workspaceIds', 'unavailable'],
+    ]);
+  });
+
+  it('rejects unknown policy vocabularies and control characters like the daemon schema', () => {
+    expect(
+      errors({
+        knowledge: [{ workspaceId: 'a', path: 'notes/\u0007x' }],
+        policies: [
+          {
+            ...policy,
+            eventKinds: ['pr_attention', 'turn_error'],
+            prSignals: ['review'],
+            allowedPlaybooks: ['maintain_pr', 'nope'],
+          },
+          { ...policy, id: 'p\u0007', name: 'n\u0007' },
+        ],
+      }),
+    ).toEqual([
+      ['knowledge:0:path', 'invalidField'],
+      ['policy:0:eventKinds', 'invalidField'],
+      ['policy:0:prSignals', 'invalidField'],
+      ['policy:0:allowedPlaybooks', 'invalidField'],
+      ['policy:1:id', 'invalidField'],
+      ['policy:1:name', 'invalidField'],
     ]);
   });
 

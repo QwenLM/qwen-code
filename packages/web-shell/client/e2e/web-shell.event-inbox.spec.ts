@@ -1,3 +1,4 @@
+import type { Locator } from '@playwright/test';
 import { expect, test } from './utils/test';
 import {
   assistantTextEvent,
@@ -510,6 +511,15 @@ for (const width of [390, 1360]) {
     await page.goto('/event-inbox');
     const button = (name: string) =>
       page.getByRole('button', { name, exact: true });
+    const expectFocused = (target: Locator) =>
+      expect
+        .poll(() =>
+          target.evaluate((element) => ({
+            active: document.activeElement === element,
+            hasFocus: document.hasFocus(),
+          })),
+        )
+        .toEqual({ active: true, hasFocus: true });
     const agent = page.getByRole('region', { name: 'Inbox Agent' });
     await agent.getByRole('button', { name: /PR maintenance/ }).click();
     await expect(agent).toContainText('Second case');
@@ -713,7 +723,7 @@ for (const width of [390, 1360]) {
     await button('Add pool').click();
     await expect(button('Save settings')).toBeDisabled();
     const poolId = agent.getByLabel('Pool ID');
-    await expect(poolId).toBeFocused();
+    await expectFocused(poolId);
     await expect(poolId).toHaveValue('pool-1');
     await poolId.fill('tools');
     await agent.locator('summary').filter({ hasText: 'tools' }).press('Enter');
@@ -748,11 +758,11 @@ for (const width of [390, 1360]) {
       .getByRole('button', { name: 'Move down' });
     await moved.focus();
     await page.keyboard.press('Enter');
-    await expect(
+    await expectFocused(
       agent
         .getByRole('group', { name: 'Member 2' })
         .getByRole('button', { name: 'Move down' }),
-    ).toBeFocused();
+    );
     expect(
       await agent.evaluate((el) => el.scrollWidth - el.clientWidth),
     ).toBeLessThanOrEqual(1);

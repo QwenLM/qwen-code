@@ -305,6 +305,7 @@ export function InboxAgent({
   onSelectedCaseChange,
   onViewContextChange,
   onStatusChange,
+  onSettingsDirtyChange,
   manualTrigger = 0,
   manualHandoff,
   analysisSequence,
@@ -328,6 +329,7 @@ export function InboxAgent({
   onSelectedCaseChange?: (item: DaemonInboxCase | undefined) => void;
   onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
   onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
+  onSettingsDirtyChange?: (dirty: boolean) => void;
   manualTrigger?: number;
   manualHandoff?: InboxAskManualHandoff & { seq: number };
   analysisSequence?: number;
@@ -350,6 +352,13 @@ export function InboxAgent({
   const canLeaveSettings = () =>
     !settingsDirty ||
     window.confirm(t('eventInbox.schedulerSettings.confirmDiscard'));
+  useEffect(() => {
+    onSettingsDirtyChange?.(settingsDirty);
+  }, [onSettingsDirtyChange, settingsDirty]);
+  useEffect(
+    () => () => onSettingsDirtyChange?.(false),
+    [onSettingsDirtyChange],
+  );
   useEffect(() => {
     if (manualTrigger > 0) setSchedulerOpen(false);
   }, [manualTrigger]);

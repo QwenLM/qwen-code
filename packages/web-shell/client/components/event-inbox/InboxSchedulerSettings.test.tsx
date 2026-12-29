@@ -656,7 +656,7 @@ describe('InboxSchedulerSettings', () => {
     change('Policy ID', 'p');
     change('Policy name', 'PR');
     change('Event kinds', 'pr_attention');
-    change('PR signals', 'failingCi\nreview');
+    change('PR signals', 'failingCi\nchangesRequested');
     change('Allowed playbooks', 'maintain_pr');
     click('Preview matches');
     expect(onSave).not.toHaveBeenCalled();
@@ -678,7 +678,7 @@ describe('InboxSchedulerSettings', () => {
           instructions: '',
           workspaceIds: ['alpha'],
           eventKinds: ['pr_attention'],
-          prSignals: ['failingCi', 'review'],
+          prSignals: ['failingCi', 'changesRequested'],
           allowedActions: ['dispatch_playbook'],
           allowedPlaybooks: ['maintain_pr'],
         },

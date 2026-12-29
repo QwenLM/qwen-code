@@ -223,6 +223,7 @@ export function EventInboxPanel({
   const [agentOpen, setAgentOpen] = useState<Bucket | 'settings' | false>();
   const [autoOpened, setAutoOpened] = useState(false);
   const [askOpen, setAskOpen] = useState(false);
+  const [settingsDirty, setSettingsDirty] = useState(false);
   const [manualTrigger, setManualTrigger] = useState(0);
   const [manualHandoff, setManualHandoff] = useState<
     InboxAskManualHandoff & { seq: number }
@@ -1534,6 +1535,7 @@ export function EventInboxPanel({
             onSelectedCaseChange={setSelectedCase}
             onViewContextChange={handleViewContextChange}
             onStatusChange={setSchedulerStatus}
+            onSettingsDirtyChange={setSettingsDirty}
             manualTrigger={manualTrigger}
             manualHandoff={manualHandoff}
             analysisSequence={analysisSequence}
@@ -1615,6 +1617,12 @@ export function EventInboxPanel({
           advanceAnalysisSequence={advanceAnalysisSequence}
           analysisRequestGate={analysisRequestGate}
           onOpenManual={(handoff) => {
+            if (
+              settingsDirty &&
+              !window.confirm(t('eventInbox.schedulerSettings.confirmDiscard'))
+            ) {
+              return;
+            }
             setAskOpen(false);
             setAgentOpen('decisions');
             manualHandoffSeqRef.current += 1;

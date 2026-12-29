@@ -70,15 +70,33 @@ export function InboxModelPools({
     return id;
   }
   useEffect(() => {
-    if (!focus.current) return;
+    const wanted = focus.current;
+    if (!wanted) return;
     const target = root.current?.querySelector<HTMLElement>(
-      `[data-focus="${focus.current}"]`,
+      `[data-focus="${wanted}"]`,
     );
-    focus.current = null;
-    const card = target?.closest('details');
-    if (card && target?.tagName !== 'SUMMARY') card.open = true;
-    target?.focus();
-  }, [pools]);
+    if (!target) {
+      focus.current = null;
+      return;
+    }
+    const card = target.closest('details');
+    if (card && card.tagName === 'DETAILS' && !card.open) card.open = true;
+    if (target.matches(':disabled')) return;
+    target.focus();
+    if (document.activeElement === target) {
+      focus.current = null;
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      if (target.isConnected && !target.matches(':disabled')) {
+        target.focus();
+      }
+      if (document.activeElement === target || !target.matches(':disabled')) {
+        focus.current = null;
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [busy, pools]);
 
   function append(source?: Pool) {
     const ids = new Set(pools.map((pool) => pool.id));
@@ -288,6 +306,7 @@ export function InboxModelPools({
                           update(next);
                         },
                         (v) => v || label('defaultEffort'),
+                        `${path}:effort`,
                       )}
                     </div>
                     <div className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-2">

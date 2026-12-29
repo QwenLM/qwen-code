@@ -16,6 +16,8 @@ After a confirmed refresh, reset the draft and any suggested policy only when th
 
 Keep the summary compact on narrow screens, show the pool status once in its heading and distinguish model names from IDs. Associate the selected value and validation message with the picker for screen readers.
 
+Confirm before the Ask AI handoff replaces a dirty settings draft. Validate policy event kinds, PR signals, playbook IDs and control characters with the daemon schema bounds so unknown values surface on their fields.
+
 ## Acceptance
 
-Verify in component tests and Chromium that edits do not change the saved summary, disabled creation preserves the model, invalid controls can be reached, discard restores saved data, and saving uses the existing payload. Check narrow layouts and unavailable models. No unresolved protocol decisions.
+Verify in component tests and Chromium that edits do not change the saved summary, disabled creation preserves the model, invalid controls can be reached, discard restores saved data, and saving uses the existing payload. Check narrow layouts and unavailable models. Confirm that unknown policy values are rejected in place and that the Ask handoff guard preserves or discards the draft as chosen. No unresolved protocol decisions.
