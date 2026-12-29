@@ -12,6 +12,8 @@ export const CHANNELS_HUB_MESSAGES_EN: Record<string, MessageEntry> = {
   'channels.tabs.sections': 'Channel sections',
   'channels.tabs.settings': 'Configuration',
   'channels.tabs.logs': 'Activity logs',
+  'channels.pairingManager.action': 'Pairing',
+  'channels.pairingManager.title': (v) => `Manage pairing for ${v?.['name']}`,
   'channels.action.viewLogs': 'Logs',
   'channels.action.viewLogsNamed': (v) =>
     `View activity logs for ${v?.['name'] ?? 'Channel'}`,
@@ -20,6 +22,8 @@ export const CHANNELS_HUB_MESSAGES_JA: Record<string, MessageEntry> = {
   'channels.tabs.sections': 'チャンネルセクション',
   'channels.tabs.settings': '設定',
   'channels.tabs.logs': 'アクティビティログ',
+  'channels.pairingManager.action': 'ペアリング',
+  'channels.pairingManager.title': (v) => `${v?.['name']} のペアリング管理`,
   'channels.action.viewLogs': 'ログ',
   'channels.action.viewLogsNamed': (v) =>
     `アクティビティログを表示 ${v?.['name'] ?? 'チャンネル'}`,
@@ -29,6 +33,8 @@ export const CHANNELS_HUB_MESSAGES_ZH: Record<string, MessageEntry> = {
   'channels.tabs.sections': '频道分区',
   'channels.tabs.settings': '配置',
   'channels.tabs.logs': '运行日志',
+  'channels.pairingManager.action': '配对',
+  'channels.pairingManager.title': (v) => `管理「${v?.['name']}」的配对`,
   'channels.action.viewLogs': '日志',
   'channels.action.viewLogsNamed': (v) =>
     `查看${v?.['name'] ?? '频道'}的运行日志`,
@@ -38,6 +44,8 @@ export const CHANNELS_HUB_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'channels.tabs.sections': '頻道分區',
   'channels.tabs.settings': '設定',
   'channels.tabs.logs': '執行日誌',
+  'channels.pairingManager.action': '配對',
+  'channels.pairingManager.title': (v) => `管理「${v?.['name']}」的配對`,
   'channels.action.viewLogs': '日誌',
   'channels.action.viewLogsNamed': (v) =>
     `檢視${v?.['name'] ?? '頻道'}的執行日誌`,
@@ -47,6 +55,9 @@ export const CHANNELS_HUB_MESSAGES_RU: Record<string, MessageEntry> = {
   'channels.tabs.sections': 'Разделы каналов',
   'channels.tabs.settings': 'Настройка',
   'channels.tabs.logs': 'Журнал работы',
+  'channels.pairingManager.action': 'Сопряжение',
+  'channels.pairingManager.title': (v) =>
+    `Управление сопряжением: ${v?.['name']}`,
   'channels.action.viewLogs': 'Журнал',
   'channels.action.viewLogsNamed': (v) =>
     `Открыть журнал работы ${v?.['name'] ?? 'канала'}`,
@@ -56,6 +67,8 @@ export const CHANNELS_HUB_MESSAGES_AR: Record<string, MessageEntry> = {
   'channels.tabs.sections': 'أقسام القنوات',
   'channels.tabs.settings': 'الإعدادات',
   'channels.tabs.logs': 'سجل النشاط',
+  'channels.pairingManager.action': 'الاقتران',
+  'channels.pairingManager.title': (v) => `إدارة الاقتران لـ ${v?.['name']}`,
   'channels.action.viewLogs': 'السجل',
   'channels.action.viewLogsNamed': (v) =>
     `عرض سجل نشاط ${v?.['name'] ?? 'القناة'}`,
