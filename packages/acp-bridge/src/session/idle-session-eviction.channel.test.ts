@@ -783,7 +783,7 @@ describe('maxSessions LRU eviction for channel sessions', () => {
     });
     const bridge = makeBridge({
       channelFactory: async () => handle.channel,
-      maxSessions: 1,
+      maxSessions: 2,
       sessionScope: 'thread',
       sessionReapIntervalMs: 0,
     });
@@ -796,6 +796,19 @@ describe('maxSessions LRU eviction for channel sessions', () => {
           bridge
             .getDaemonStatusSnapshot()
             .sessions.find((s) => s.sessionId === chA.sessionId)
+            ?.subscriberCount,
+        ).toBe(1),
+      );
+      await vi.advanceTimersByTimeAsync(5_000);
+      const protectedSess = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+      });
+      const protectedSub = openSseCollector(bridge, protectedSess);
+      await vi.waitFor(() =>
+        expect(
+          bridge
+            .getDaemonStatusSnapshot()
+            .sessions.find((s) => s.sessionId === protectedSess.sessionId)
             ?.subscriberCount,
         ).toBe(1),
       );
@@ -818,9 +831,14 @@ describe('maxSessions LRU eviction for channel sessions', () => {
       const admitted = await admission;
 
       expect(admitted.sessionId).not.toBe(chA.sessionId);
-      expect(
-        bridge.getDaemonStatusSnapshot().sessions.map((s) => s.sessionId),
-      ).toEqual([admitted.sessionId]);
+      const liveIds = bridge
+        .getDaemonStatusSnapshot()
+        .sessions.map((s) => s.sessionId);
+      expect(liveIds).toEqual(
+        expect.arrayContaining([protectedSess.sessionId, admitted.sessionId]),
+      );
+      expect(liveIds).not.toContain(chA.sessionId);
+      await protectedSub.close();
     } finally {
       probeRelease.resolve(undefined);
       await bridge.shutdown();
