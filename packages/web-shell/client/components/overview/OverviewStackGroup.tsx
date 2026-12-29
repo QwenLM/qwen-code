@@ -8,7 +8,6 @@ import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import { Button } from '../ui/button';
 import {
   getSessionIdentity,
-  getStackMemberLabel,
   indexSessionCardsBySessionId,
   type SessionCard,
 } from './overview-model';
@@ -80,7 +79,7 @@ export function OverviewStackGroup({
       <ul className="divide-y divide-border">
         {members.map((card) => {
           const summary = dependencies(card);
-          const name = card.label || getStackMemberLabel(card, card.sessionId);
+          const name = card.label || card.sessionId.slice(0, 8);
           return (
             <li key={getSessionIdentity(card)} className="space-y-1 p-3">
               <div className="flex flex-wrap items-center gap-2">
@@ -98,7 +97,12 @@ export function OverviewStackGroup({
                   <bdi className="font-medium">{name}</bdi>
                 )}
                 {card.prs
-                  ?.filter((pr) => pr.source !== 'review')
+                  ?.filter(
+                    (pr) =>
+                      pr.source !== 'review' &&
+                      pr.role !== 'review' &&
+                      pr.role !== 'verify',
+                  )
                   .map((pr) =>
                     onOpenPr ? (
                       <Button

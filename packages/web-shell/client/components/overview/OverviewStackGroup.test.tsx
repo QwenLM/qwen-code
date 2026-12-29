@@ -128,6 +128,17 @@ describe('OverviewStackGroup', () => {
     expect(onOpenPr.mock.calls[0]?.[1]).toBe(left.prs[2]);
   });
 
+  it('does not use role-only reviews or verifications as deliveries or session names', () => {
+    const card = member('base', [], []);
+    card.label = '';
+    card.prs = [
+      { number: 7, url: 'https://example.invalid/a/b/pull/7', role: 'review' },
+      { number: 8, url: 'https://example.invalid/a/b/pull/8', role: 'verify' },
+    ];
+    render({ ...props, members: [card], onOpenPr: vi.fn() });
+    expect(host.querySelector('li')?.textContent).toBe('base');
+  });
+
   it('keeps mixed edge reasons in order even for repeated upstream IDs', () => {
     const join = member('join', ['left', 'right'], []);
     const left = member('left', [], ['join']);
