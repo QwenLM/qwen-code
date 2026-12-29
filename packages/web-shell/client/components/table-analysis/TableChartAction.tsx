@@ -21,7 +21,10 @@ import {
 import { useI18n } from '../../i18n';
 import { useInteractionBlocker } from '../../interactionBlockContext';
 import { hidden, parent } from '../../utils/dom-visibility';
-import type { TableSelection } from '../table-selection/selection';
+import {
+  isDataResultSelection,
+  type TableSelection,
+} from '../table-selection/selection';
 import type { TableComposer } from '../table-selection/TableSelectionAction';
 import { Button } from '../ui/button';
 import {
@@ -370,7 +373,7 @@ export function TableChartAction({
               index -
               (selection.startRow ?? 0);
             return (
-              selection.source !== 'data-result/v1' &&
+              !isDataResultSelection(selection.source) &&
               !selection.filtered &&
               offset >= 0 &&
               offset < selection.rowCount

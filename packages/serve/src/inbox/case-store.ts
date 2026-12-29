@@ -96,6 +96,17 @@ const entry = z.strictObject({
   eventSummary: z.string().max(2048).optional(),
   case: item,
   seen: z.array(ref).min(1),
+  proposals: z
+    .array(
+      z.strictObject({
+        id,
+        action: decision.shape.action,
+        targetSessionId: id.optional(),
+        eventRefs: z.array(ref).min(1),
+      }),
+    )
+    .optional(),
+  legacyRefs: z.array(ref).min(1).optional(),
   history: z.array(
     z.strictObject({
       at: revision,
@@ -374,8 +385,12 @@ export function createInboxCaseStore(deps: Dependencies) {
       for (const original of rows.values()) {
         const row = structuredClone(original);
         let touched = false;
+        const seenHasFrom = row.seen.some(
+          (r) => r.id === id && r.version === from,
+        );
+        const singleSeen = seenHasFrom && row.seen.length === 1;
         if (
-          row.seen.some((r) => r.id === id && r.version === from) &&
+          seenHasFrom &&
           !row.seen.some((r) => r.id === id && r.version === to)
         ) {
           row.seen.push({ id, version: to });
@@ -391,6 +406,33 @@ export function createInboxCaseStore(deps: Dependencies) {
           if (!row.seen.some((r) => r.id === id && r.version === to)) {
             row.seen.push({ id, version: to });
           }
+          touched = true;
+        }
+        for (const proposal of row.proposals ?? []) {
+          if (
+            proposal.eventRefs.some((r) => r.id === id && r.version === from) &&
+            !proposal.eventRefs.some((r) => r.id === id && r.version === to)
+          ) {
+            proposal.eventRefs.push({ id, version: to });
+            if (!row.seen.some((r) => r.id === id && r.version === to)) {
+              row.seen.push({ id, version: to });
+            }
+            touched = true;
+          }
+        }
+        if (singleSeen) {
+          // `seen` is append-only, so a single-ref legacy reset can only run
+          // before an alias chain exists; later recoveries extend it.
+          row.legacyRefs = [
+            { id, version: from },
+            { id, version: to },
+          ];
+          touched = true;
+        } else if (
+          row.legacyRefs?.some((r) => r.id === id && r.version === from) &&
+          !row.legacyRefs.some((r) => r.id === id && r.version === to)
+        ) {
+          row.legacyRefs.push({ id, version: to });
           touched = true;
         }
         if (!touched) continue;
@@ -618,6 +660,70 @@ export function createInboxCaseStore(deps: Dependencies) {
           : {}),
       };
     },
+    trace(workspaceId: string, event: z.infer<typeof ref>) {
+      if (!deps.visible(workspaceId)) return [];
+      const matches = (r: z.infer<typeof ref>) =>
+        r.id === event.id && r.version === event.version;
+      return [...rows.values()].flatMap((row) => {
+        const c = row.case;
+        if (c.workspaceId !== workspaceId || !row.seen.some(matches)) return [];
+        const snapshots = row.proposals ?? [];
+        const plans = new Map(
+          snapshots
+            .filter((p) => p.eventRefs.some(matches))
+            .map((p) => [p.id, p]),
+        );
+        const ids = new Set(plans.keys());
+        // Legacy aliases fail closed unless they cover every seen ref; see
+        // docs/design/inbox-number-s3.md for the recovery invariant.
+        const legacyUnambiguous =
+          row.seen.length === 1 ||
+          (row.legacyRefs !== undefined &&
+            row.seen.length === row.legacyRefs.length &&
+            row.seen.every((r) =>
+              row.legacyRefs!.some(
+                (l) => l.id === r.id && l.version === r.version,
+              ),
+            ));
+        if (legacyUnambiguous) {
+          const snapshotted = new Set(snapshots.map((p) => p.id));
+          if (c.decision && !snapshotted.has(c.decision.id))
+            ids.add(c.decision.id);
+          for (const h of row.history)
+            if (h.decisionId && !snapshotted.has(h.decisionId))
+              ids.add(h.decisionId);
+        }
+        const decisions = [...ids].map((id) => {
+          const plan =
+            plans.get(id) ?? (c.decision?.id === id ? c.decision : undefined);
+          return {
+            id,
+            action: plan?.action,
+            targetSessionId: plan?.targetSessionId,
+          };
+        });
+        const history = row.history.filter(
+          (h) => h.decisionId && ids.has(h.decisionId),
+        );
+        const executions = row.intents
+          .filter((i) => ids.has(i.decisionId))
+          .map((i) => ({
+            decisionId: i.decisionId,
+            action: i.action,
+            sessionId: i.receipt?.sessionId ?? i.failure?.sessionId ?? i.target,
+            acknowledged: !!i.receipt,
+            failure: i.failure?.terminal,
+          }));
+        return [
+          {
+            caseId: c.id,
+            decisions,
+            history: structuredClone(history),
+            executions,
+          },
+        ];
+      });
+    },
     get(caseId: string) {
       const { case: c, history } = lookup(caseId);
       return structuredClone({ case: c, history });
@@ -703,6 +809,12 @@ export function createInboxCaseStore(deps: Dependencies) {
       if (d.action === 'dispatch_playbook') check(d.playbookId, 400);
       row.evidence = snapshot;
       row.case.decision = d;
+      (row.proposals ??= []).push({
+        id: d.id,
+        action: d.action,
+        targetSessionId: d.targetSessionId,
+        eventRefs: row.case.eventRefs,
+      });
       row.case.policyIds = policyIds;
       row.review = false;
       row.proposedMode = mode;
@@ -1084,11 +1196,12 @@ export function createInboxCaseStore(deps: Dependencies) {
         'awaiting_user',
         'ready',
       ]);
+      const d = row.case.decision;
       check(!unresolved(row));
       record(row, 'retry', 'pending');
       clearPlan(row);
       row.review = false;
-      return save(row, 'pending', 'retry');
+      return save(row, 'pending', 'retry', d?.id);
     },
     openEventIds() {
       const ids = new Set<string>();

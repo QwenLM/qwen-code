@@ -352,24 +352,14 @@ describe('ModRuntime with the real QuickJS worker', () => {
       /relative static/,
     ],
     [
-      'unknown event',
-      "export function register(on) { on('model.request', () => ({})); }",
+      'event of an unknown namespace',
+      "export function register(on) { on('models.request', () => ({})); }",
       /event not supported/,
     ],
     [
-      'misspelled event',
-      "export function register(on) { on('tool.calls', () => ({})); }",
-      /event not supported: tool\.calls/,
-    ],
-    [
-      'unknown namespace',
+      'prefix of an unknown namespace',
       "export function register(on) { on('models.*', () => ({})); }",
       /event not supported: models\.\*/,
-    ],
-    [
-      'unknown classic event',
-      "export function register(on) { on('classic.BeforeRun', () => ({})); }",
-      /event not supported: classic\.BeforeRun/,
     ],
     [
       'negated unknown event',

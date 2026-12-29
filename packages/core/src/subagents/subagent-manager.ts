@@ -46,11 +46,11 @@ import type {
   AgentHooks,
 } from '../agents/runtime/agent-events.js';
 import type { Config, MCPServerConfig } from '../config/config.js';
+import { APPROVAL_MODES } from '../config/approval-mode.js';
 import {
-  APPROVAL_MODES,
   createAgentRulesGetter,
   deriveConfig,
-} from '../config/config.js';
+} from '../config/config-derive.js';
 import { exposeAgentMcpServers } from '../config/config-agent-mcp.js';
 import type { HookDefinition, HookEventName } from '../hooks/types.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
