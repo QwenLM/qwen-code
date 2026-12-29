@@ -30,7 +30,7 @@ const {
   workspaceGitHubPullRequests,
   workspaceGitHubPullRequestFiles,
   updateSessionMetadata,
-  listWorkspaceSessions,
+  listWorkspaceSessionsPage,
   listPrLinks,
   workspaceClient,
   workspaceActions,
@@ -39,14 +39,14 @@ const {
   const workspaceGitHubPullRequests = vi.fn();
   const workspaceGitHubPullRequestFiles = vi.fn();
   const updateSessionMetadata = vi.fn();
-  const listWorkspaceSessions = vi.fn();
+  const listWorkspaceSessionsPage = vi.fn();
   const listPrLinks = vi.fn();
   const workspaceClient = {
     workspaceByCwd: () => ({
       workspaceGitHubPullRequests,
       workspaceGitHubPullRequestFiles,
       updateSessionMetadata,
-      listWorkspaceSessions,
+      listWorkspaceSessionsPage,
     }),
   };
   const workspaceActions = { listPrLinks };
@@ -57,7 +57,7 @@ const {
     workspaceGitHubPullRequests,
     workspaceGitHubPullRequestFiles,
     updateSessionMetadata,
-    listWorkspaceSessions,
+    listWorkspaceSessionsPage,
     listPrLinks,
     workspaceClient,
     workspaceActions,
@@ -585,13 +585,16 @@ describe('GitHubPrsContent', () => {
         },
       ],
     });
-    listWorkspaceSessions.mockResolvedValue([
-      {
-        sessionId: 'sess-linked-1',
-        workspaceCwd: '/repo',
-        displayName: 'Auth PR fix',
-      },
-    ]);
+    listWorkspaceSessionsPage.mockResolvedValue({
+      nextCursor: 'more',
+      sessions: [
+        {
+          sessionId: 'sess-linked-1',
+          workspaceCwd: '/repo',
+          displayName: 'Auth PR fix',
+        },
+      ],
+    });
     updateSessionMetadata.mockResolvedValue({});
     workspaceGitHubPullRequests.mockResolvedValue(
       listPayload([
@@ -1345,7 +1348,7 @@ describe('GitHubPrsContent', () => {
     ).toBe('');
   });
 
-  it('opens the in-app detail view when clicking a PR row and returns without re-fetching the list', async () => {
+  it('preserves PR navigation and row activity when a refresh returns a partial session page', async () => {
     const upper = pr({ baseRefName: 'main' });
     const lower = pr({
       number: 41,
@@ -1353,20 +1356,29 @@ describe('GitHubPrsContent', () => {
       headRefName: 'lower',
       baseRefName: 'main',
     });
-    listWorkspaceSessions.mockResolvedValueOnce([
+    const sessions = [
       {
         sessionId: 'multi',
+        displayName: 'Stack work',
         workspaceCwd: '/repo',
         prs: [
           { ...lower, source: 'worktree' },
           {
             ...upper,
             source: 'create',
+            activity: {
+              observedAt: '2026-12-29T00:00:00Z',
+              mergeable: 'conflicting',
+            },
             dependsOnPrs: [{ number: lower.number, url: lower.url }],
           },
         ],
       },
-    ]);
+    ];
+    listPrLinks.mockResolvedValue({ links: [] });
+    listWorkspaceSessionsPage
+      .mockResolvedValueOnce({ sessions })
+      .mockResolvedValueOnce({ sessions, nextCursor: 'more' });
     workspaceGitHubPullRequests.mockResolvedValue(listPayload([upper]));
     workspaceGitHubPullRequestFiles.mockResolvedValue({
       v: 1,
@@ -1380,15 +1392,19 @@ describe('GitHubPrsContent', () => {
       headSha: '1234567890',
     });
     const onSubtitleChange = vi.fn();
-    mount('en', onSubtitleChange);
+    const onOpenSession = vi.fn();
+    mount('en', onSubtitleChange, { onOpenSession });
     await flush();
 
-    await act(async () => {
-      document
-        .querySelector<HTMLButtonElement>('[data-testid="pr-row-42"]')!
-        .click();
-    });
-    await flush();
+    const click = async (testId: string) => {
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!
+          .click();
+      });
+      await flush();
+    };
+    await click('pr-row-42');
 
     expect(
       document.querySelector('[data-testid="pr-detail-view"]'),
@@ -1404,18 +1420,13 @@ describe('GitHubPrsContent', () => {
     ).toBe(
       'https://github.com/o/r/compare/refs/pull/41/head...refs/pull/42/head',
     );
-    expect(listWorkspaceSessions).toHaveBeenCalledTimes(1);
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(1);
     expect(onSubtitleChange).toHaveBeenLastCalledWith('#42');
     expect(document.activeElement).toBe(
       document.querySelector('[data-testid="pr-detail-back"]'),
     );
 
-    await act(async () => {
-      document
-        .querySelector<HTMLButtonElement>('[data-testid="pr-detail-back"]')!
-        .click();
-    });
-    await flush();
+    await click('pr-detail-back');
 
     expect(document.querySelector('[data-testid="pr-detail-view"]')).toBeNull();
     expect(document.querySelector('[data-testid="pr-row-42"]')).toBeTruthy();
@@ -1423,6 +1434,25 @@ describe('GitHubPrsContent', () => {
       document.querySelector('[data-testid="pr-row-42"]'),
     );
     expect(workspaceGitHubPullRequests).toHaveBeenCalledTimes(1);
+
+    await click('github-prs-refresh');
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
+    expect(
+      container.querySelector('[data-testid="github-pr-linked-session-42"]')
+        ?.textContent,
+    ).toContain('Stack work');
+    await click('github-pr-linked-session-42');
+    expect(onOpenSession).toHaveBeenCalledWith('multi');
+    expect(
+      container.querySelector('[data-testid="github-pr-conflict-badge-42"]'),
+    ).toBeTruthy();
+    await click('pr-row-42');
+    const links = container.querySelectorAll(
+      '[data-testid="pr-detail-diffs"] a',
+    );
+    expect(Array.from(links, (a) => a.getAttribute('href'))).toEqual([
+      `${upper.url}/files`,
+    ]);
   });
 
   it('renders a + New PR shortcut in both populated and empty PR lists when onCreatePr is provided', async () => {

@@ -155,6 +155,12 @@ function resolveLayer(
         exactBase !== exactCreatedBase,
     );
   } else {
+    // A reused branch can have older bindings on either side of the edge.
+    const isActive = (p: typeof down) =>
+      p.state !== 'merged' && p.state !== 'closed';
+    for (const session of deliveries) {
+      session.prs = session.prs?.filter(isActive);
+    }
     const upstreams = deriveSessionStacks(deliveries).get(
       target.sessionId,
     )?.upstreamSessionIds;
@@ -168,16 +174,7 @@ function resolveLayer(
         !edge.upstreamPr
       )
         return null;
-      const edgeUpstream = edge.upstreamPr;
-      const openSiblings = bindings.filter(
-        ({ session, bound, slug: bindingSlug }) =>
-          session.sessionId === edge.upstream.sessionId &&
-          bindingSlug === slug &&
-          bound.headRefName === edgeUpstream.headRefName &&
-          bound.state !== 'merged' &&
-          bound.state !== 'closed',
-      );
-      up = openSiblings.length === 1 ? openSiblings[0]!.bound : edgeUpstream;
+      up = edge.upstreamPr;
       stale = edge.state === 'upstream-updated-stale';
     } else {
       const targetPrs = target.prs ?? [];
@@ -193,8 +190,7 @@ function resolveLayer(
         ({ session, bound, slug: bindingSlug }) =>
           session.sessionId === upstreams[0] &&
           bindingSlug === slug &&
-          bound.state !== 'merged' &&
-          bound.state !== 'closed' &&
+          isActive(bound) &&
           Boolean(bound.headRefName) &&
           (bound.headRefName === pr.baseRefName ||
             (bound.baseRefName === pr.baseRefName &&
@@ -232,8 +228,7 @@ function resolveLayer(
       ({ bound }) =>
         bound.headRefName === upstreamHead &&
         bindingIdentity(bound)?.repoSlug === slug &&
-        bound.state !== 'merged' &&
-        bound.state !== 'closed',
+        isActive(bound),
     );
     if (matches.length !== 1 || matches[0]!.bound !== up) return null;
   }

@@ -267,38 +267,51 @@ describe('PR layer diff', () => {
     expect(detail([up, legacyTarget])?.querySelectorAll('a')).toHaveLength(3);
   });
 
-  it('ignores terminal same-head siblings when resolving a unique open upstream', () => {
+  it('uses the open sibling for both the comparison and the stale warning', () => {
     const oldParent = {
       ...lower,
       number: 10,
       url: `${repo}/pull/10`,
       state: 'merged' as const,
+      activity: { ...lower.activity, headSha: 'c'.repeat(40) },
     };
-    const openParent = { ...oldParent, state: 'open' as const };
-    const target = {
-      ...down,
-      prs: [
-        {
-          ...down.prs![0]!,
-          number: 12,
-          url: `${repo}/pull/12`,
-        },
-      ],
-    };
-    const selected = {
-      ...pr,
-      number: 12,
-      url: `${repo}/pull/12`,
-      baseRefName: 'lower',
-      headRefName: 'upper',
-    };
-    for (const upstreams of [
-      [oldParent, openParent],
-      [openParent, oldParent],
+    for (const prs of [
+      [oldParent, lower],
+      [lower, oldParent],
     ]) {
-      const view = detail([{ ...up, prs: upstreams }, target], selected);
-      expect(view?.textContent).toContain('#10 → #12');
-      expect(view?.querySelectorAll('a')).toHaveLength(3);
+      const parent = { ...up, prs };
+      const view = detail([
+        parent,
+        { ...down, baseCommit: oldParent.activity.headSha },
+      ]);
+      expect(view?.textContent).toContain('#1 → #2');
+      expect(view?.querySelector(`a[href$="${base}...${head}"]`)).toBeTruthy();
+      expect(
+        view?.querySelector('a[href$="refs/pull/1/head...refs/pull/2/head"]'),
+      ).toBeTruthy();
+      expect(view?.textContent).toContain('may be stale');
+      const current = detail([parent, { ...down, baseCommit: base }]);
+      expect(current?.textContent).toContain('#1 → #2');
+      expect(current?.textContent).not.toContain('may be stale');
+    }
+  });
+
+  it('ignores a terminal downstream sibling targeting a different base', () => {
+    const selected = down.prs![0]!;
+    const old = {
+      ...selected,
+      number: 3,
+      url: `${repo}/pull/3`,
+      state: 'closed' as const,
+      baseRefName: 'main',
+    };
+    for (const prs of [
+      [selected, old],
+      [old, selected],
+    ]) {
+      const view = detail([up, { ...down, prs }]);
+      expect(view?.textContent).toContain('#1 → #2');
+      expect(view?.querySelector(`a[href$="${base}...${head}"]`)).toBeTruthy();
     }
   });
 

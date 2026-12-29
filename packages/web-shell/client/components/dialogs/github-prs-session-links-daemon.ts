@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  DaemonSessionListPage,
   DaemonSessionPrActivity,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
@@ -63,48 +64,41 @@ export function useWorkspacePrSessionLinks(
       typeof listPrLinks === 'function'
         ? Promise.resolve(listPrLinks(workspaceCwd)).catch(() => null)
         : Promise.resolve(null);
-    const sessionsPromise: Promise<readonly DaemonSessionSummary[] | null> =
+    const sessionsPromise: Promise<DaemonSessionListPage | null> =
       typeof ws.listWorkspaceSessionsPage === 'function'
-        ? Promise.resolve(ws.listWorkspaceSessionsPage({ pageSize: 100 }))
-            .then((page) =>
-              page &&
-              Array.isArray(page.sessions) &&
-              !page.nextCursor &&
-              page.truncated !== true &&
-              page.liveMergeFailed !== true
-                ? page.sessions
-                : null,
-            )
-            .catch(() => null)
+        ? Promise.resolve(
+            ws.listWorkspaceSessionsPage({ pageSize: 100 }),
+          ).catch(() => null)
         : typeof ws.listWorkspaceSessions === 'function'
           ? Promise.resolve(ws.listWorkspaceSessions({ pageSize: 100 }))
-              .then((sessions) => (Array.isArray(sessions) ? sessions : null))
+              .then((sessions) => ({ sessions }))
               .catch(() => null)
           : Promise.resolve(null);
 
     void Promise.all([prLinksPromise, sessionsPromise]).then(
-      ([prLinksRes, sessions]) => {
+      ([prLinksRes, page]) => {
         if (cancelled) return;
+        const sessions = Array.isArray(page?.sessions) ? page.sessions : [];
         const titles = new Map<string, string>();
-        if (Array.isArray(sessions)) {
-          for (const session of sessions) {
-            if (session.displayName?.trim()) {
-              titles.set(session.sessionId, session.displayName.trim());
-            }
+        for (const session of sessions) {
+          if (session.displayName?.trim()) {
+            titles.set(session.sessionId, session.displayName.trim());
           }
         }
+        // Only stack comparisons require a complete catalog to establish ownership.
         setSnapshot({
           client,
           workspaceCwd,
-          ...(Array.isArray(sessions) ? { sessions } : {}),
+          sessions:
+            page && !page.nextCursor && !page.truncated && !page.liveMergeFailed
+              ? sessions
+              : undefined,
         });
         sessionTitlesRef.current = titles;
         const fromLinks = prLinksRes
           ? indexPrSessionLinks(prLinksRes.links, titles)
           : new Map<string, LinkedPrSession[]>();
-        const fromSessions = Array.isArray(sessions)
-          ? indexPrLinksFromSessions(sessions)
-          : new Map<string, LinkedPrSession[]>();
+        const fromSessions = indexPrLinksFromSessions(sessions);
         const mergedLinks = mergePrSessionLinkMaps(fromLinks, fromSessions);
         for (const entry of optimisticBoundSessionsRef.current.entries) {
           appendUniqueSession(mergedLinks, entry.key, {
@@ -120,9 +114,7 @@ export function useWorkspacePrSessionLinks(
         const activitiesFromLinks = prLinksRes
           ? indexPrActivitiesFromLinks(prLinksRes.links)
           : new Map<string, DaemonSessionPrActivity>();
-        const activitiesFromSessions = Array.isArray(sessions)
-          ? indexPrActivitiesFromSessions(sessions)
-          : new Map<string, DaemonSessionPrActivity>();
+        const activitiesFromSessions = indexPrActivitiesFromSessions(sessions);
         setActivityByPrUrl(
           mergePrActivityMaps(activitiesFromLinks, activitiesFromSessions),
         );
