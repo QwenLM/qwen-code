@@ -4,7 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
+import type { Message } from '../adapters/types.js';
+import { parseContextCompressionMeta } from './contextCompression.js';
 import { getModelDisplayName } from './modelDisplay.js';
+
+export interface ModelCatalogLabelEntry {
+  id: string;
+  baseModelId?: string;
+  label?: string;
+}
 
 export interface ModelChangeDividerData {
   previousModelId?: string;
@@ -115,4 +124,81 @@ export function formatCompactCompressionTokens(
     return `${prefix}${Number((count / 1_000).toFixed(1))}k`;
   }
   return `${prefix}${count}`;
+}
+
+function resolveModelLabelFromCatalog(
+  models: readonly ModelCatalogLabelEntry[],
+  modelId: string | undefined,
+): string | undefined {
+  if (!modelId) return undefined;
+  const exact = models.find((candidate) => candidate.id === modelId);
+  if (exact?.label) return exact.label;
+  const byBase = models.filter(
+    (candidate) => candidate.baseModelId === modelId && candidate.label,
+  );
+  if (byBase.length === 1) return byBase[0]!.label;
+  if (byBase.length > 1) {
+    const firstLabel = byBase[0]!.label;
+    if (byBase.every((candidate) => candidate.label === firstLabel)) {
+      return firstLabel;
+    }
+  }
+  return undefined;
+}
+
+export function enrichModelChangeLabels(
+  messages: Message[],
+  models: readonly ModelCatalogLabelEntry[] | undefined,
+): Message[] {
+  if (!models || models.length === 0 || messages.length === 0) return messages;
+  let updated: Message[] | undefined;
+  for (let i = 0; i < messages.length; i += 1) {
+    const message = messages[i]!;
+    if (message.role !== 'system' || message.source !== 'model_change') {
+      continue;
+    }
+    const parsed = parseModelChangeDividerData(message.data);
+    if (!parsed) continue;
+    const resolvedLabel =
+      parsed.modelLabel ?? resolveModelLabelFromCatalog(models, parsed.modelId);
+    const resolvedPreviousLabel =
+      parsed.previousModelLabel ??
+      resolveModelLabelFromCatalog(models, parsed.previousModelId);
+    if (
+      resolvedLabel === parsed.modelLabel &&
+      resolvedPreviousLabel === parsed.previousModelLabel
+    ) {
+      continue;
+    }
+    updated ??= messages.slice();
+    updated[i] = {
+      ...message,
+      data: {
+        ...parsed,
+        ...(resolvedLabel ? { modelLabel: resolvedLabel } : {}),
+        ...(resolvedPreviousLabel
+          ? { previousModelLabel: resolvedPreviousLabel }
+          : {}),
+      },
+    };
+  }
+  return updated ?? messages;
+}
+
+export function isTimelineDividerAssistantBlock(
+  block: DaemonTranscriptBlock | undefined,
+): boolean {
+  if (block?.kind !== 'assistant') return false;
+  const source = block.meta?.['source'];
+  if (
+    source === 'model_change' ||
+    source === 'reasoning_effort_change' ||
+    source === 'chat_compression'
+  ) {
+    return true;
+  }
+  const compression = parseContextCompressionMeta(
+    block.meta?.['contextCompression'],
+  );
+  return compression !== undefined && compression.phase !== 'notice';
 }
