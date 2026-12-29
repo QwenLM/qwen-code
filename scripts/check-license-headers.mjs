@@ -59,8 +59,10 @@ const QWEN_COPYRIGHT_RE =
 const SPDX_APACHE_RE = /SPDX-License-Identifier:\s*Apache-2\.0\b/;
 const GOOGLE_COPYRIGHT_RE =
   /Copyright\s+(?:\(c\)\s*)?20\d\d(?:-20\d\d)?\s+Google\s+LLC\b/i;
+// Qwen, Google and port-attributed headers returned above, so any remaining
+// dated notice (©, (c), 19xx, `-present`, comma ranges) is another holder's.
 const OTHER_COPYRIGHT_RE =
-  /Copyright\s+(?:\(c\)\s*)?20\d\d(?:-20\d\d)?\s+[A-Z]/i;
+  /(?:copyright|\(c\)|©)\s*(?:\(c\)|©)?\s*(?:19|20)\d\d/i;
 const THIRD_PARTY_PORT_RE =
   /(?:Portions\s+Copyright|Adapted\s+from|Derived\s+from|Ported\s+from|Origin\s+licen[cs]e|SPDX-FileCopyrightText)/i;
 
@@ -299,7 +301,8 @@ function resolveStagedAddedFiles(cwd) {
 }
 
 function resolveWorkingTreeNewFiles(cwd) {
-  const out = runGit(cwd, ['status', '--porcelain', '-z']);
+  // `-uall`: otherwise a new untracked directory collapses to `?? dir/`.
+  const out = runGit(cwd, ['status', '--porcelain', '-uall', '-z']);
   const files = [];
   const entries = out.split('\0');
   for (let i = 0; i < entries.length; i += 1) {

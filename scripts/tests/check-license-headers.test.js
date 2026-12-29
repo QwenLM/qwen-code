@@ -166,6 +166,27 @@ describe('checkContent', () => {
     expect(basedOn.code).toBe('missing-header');
     expect(basedOn.fixable).toBe(true);
   });
+
+  it('treats every dated third-party notice spelling as another holder', () => {
+    for (const notice of [
+      'Copyright 2026 Alibaba Group Holding Limited',
+      'Copyright 2019-present Acme Corp',
+      'Copyright © 2026 Acme Corp',
+      'Copyright (c) 2026 Acme Corp',
+      'Copyright 1999 Acme Corp',
+      '© 2026 Acme Corp',
+      'Copyright 2020, 2026 Acme Corp',
+    ]) {
+      const check = checkContent(
+        `/**\n * @license\n * ${notice}\n * SPDX-License-Identifier: Apache-2.0\n */\nexport const a = 1;\n`,
+      );
+      expect([notice, check.code, check.fixable]).toEqual([
+        notice,
+        'other-holder-copyright',
+        false,
+      ]);
+    }
+  });
 });
 
 describe('fixContent', () => {
@@ -216,17 +237,23 @@ describe('fixContent', () => {
   });
 
   it('refuses to prepend a Qwen header above another holder copyright', () => {
-    const original =
-      '/**\n * @license\n * Copyright 2026 Alibaba Group Holding Limited\n * SPDX-License-Identifier: Apache-2.0\n */\nexport const x = 1;\n';
-    const fixed = fixContent(
-      original,
-      'packages/qwen-live/src/memory/x.ts',
-      2026,
-    );
-    expect(fixed.changed).toBe(false);
-    expect(fixed.content).toBe(original);
-    expect(fixed.check.ok).toBe(false);
-    expect(fixed.check.code).toBe('other-holder-copyright');
+    for (const notice of [
+      'Copyright 2026 Alibaba Group Holding Limited',
+      'Copyright © 2019-present Acme Corp',
+    ]) {
+      const original = `/**\n * @license\n * ${notice}\n * SPDX-License-Identifier: Apache-2.0\n */\nexport const x = 1;\n`;
+      const fixed = fixContent(
+        original,
+        'packages/qwen-live/src/memory/x.ts',
+        2026,
+      );
+      expect([notice, fixed.changed, fixed.content]).toEqual([
+        notice,
+        false,
+        original,
+      ]);
+      expect(fixed.check.code).toBe('other-holder-copyright');
+    }
   });
 });
 
@@ -305,5 +332,30 @@ describe('diff-only git repository behavior', () => {
     expect(noBaseCi.stdout).toContain(
       'Skipping added-file license header check',
     );
+  });
+
+  it('reports untracked files inside a brand-new directory in local default mode', () => {
+    const { root, put, commit } = createTempRepo();
+    put('packages/core/src/tracked/base.ts', 'export const base = 1;\n');
+    commit('base');
+    put('packages/core/src/newdir/new-file.ts', 'export const added = 1;\n');
+
+    const result = checkLicenseHeaders({ cwd: root, year: 2026 });
+    expect(result.violations.map((v) => v.file)).toEqual([
+      'packages/core/src/newdir/new-file.ts',
+    ]);
+  });
+
+  it('counts a renamed legacy headerless file as newly added', () => {
+    const { root, git, put, commit } = createTempRepo();
+    put('packages/core/src/legacy.ts', 'export const legacy = 1;\n');
+    const baseSha = commit('base');
+    git('mv', 'packages/core/src/legacy.ts', 'packages/core/src/moved.ts');
+    commit('rename');
+
+    const result = checkLicenseHeaders({ cwd: root, baseSha, ci: true });
+    expect(result.violations.map((v) => v.file)).toEqual([
+      'packages/core/src/moved.ts',
+    ]);
   });
 });
