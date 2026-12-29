@@ -1380,6 +1380,14 @@ export interface WebShellSidebarOptions {
   primaryNav?: WebShellSidebarPrimaryNavOptions;
   /** Whether to hide the "Workspaces" header row (with search and add workspace). Defaults to false (shown). */
   hideProjectHeader?: boolean;
+  /** Override or hide the standalone session group label. */
+  standaloneGroupLabel?: string | false;
+  /** Show the standalone session count next to its section label. */
+  standaloneShowCount?: boolean;
+  /** Hide the sort and bulk-select controls next to the primary New session button. */
+  hideSessionActionControls?: boolean;
+  /** Show a collapse/expand button in the sidebar top row. */
+  showTopCollapseToggle?: boolean;
   /** Customize which action buttons appear on session rows. */
   sessionActions?: WebShellSidebarSessionActionsOptions;
   /** Hide the footer completely or select the built-in entries it exposes. */
@@ -1774,6 +1782,8 @@ export interface WebShellProps extends ThemePresetOptions {
   renderWelcomeFooter?: WelcomeFooterRenderer;
   /** Host-driven task suggestions for the workspace bound to the welcome editor. */
   welcomeSuggestions?: WebShellWelcomeSuggestionsOptions;
+  /** Empty-state vertical layout: `'centered'` (default) or `'bottom-composer'`. */
+  welcomeLayout?: 'centered' | 'bottom-composer';
   /**
    * Show renderWelcomeFooter between the welcome header and composer on
    * mobile empty state. Requires renderWelcomeFooter to be provided for the
@@ -2022,19 +2032,14 @@ const RIGHT_PANEL_STATE_STORAGE_KEY = 'qwen-code-web-shell-right-panel-state';
 const DETAILS_CHILDREN_STORAGE_KEY = 'qwen-code-web-shell-details-children';
 const DETAILS_TAB_ID_PREFIX = 'side-task:details:';
 
-function resolveSidebarOptions(sidebar: WebShellProps['sidebar']): {
+function resolveSidebarOptions(
+  sidebar: WebShellProps['sidebar'],
+): WebShellSidebarOptions & {
   enabled: boolean;
   defaultCollapsed: boolean;
   showCompactToggle: boolean;
   showSessionSourceSwitch: boolean;
   showLive: boolean;
-  branding?: false | WebShellSidebarBranding;
-  primaryNav?: WebShellSidebarPrimaryNavOptions;
-  hideProjectHeader?: boolean;
-  sessionActions?: WebShellSidebarSessionActionsOptions;
-  footer?: false | WebShellSidebarFooterOptions;
-  lockedWorkspace?: WebShellSidebarLockedWorkspace;
-  workspaceOverview?: false | WebShellSidebarWorkspaceOverviewOptions;
 } {
   const options = typeof sidebar === 'object' ? sidebar : {};
   return {
@@ -2049,6 +2054,10 @@ function resolveSidebarOptions(sidebar: WebShellProps['sidebar']): {
       items: options.primaryNav?.items ?? ['newTask'],
     },
     hideProjectHeader: options.hideProjectHeader,
+    standaloneGroupLabel: options.standaloneGroupLabel,
+    standaloneShowCount: options.standaloneShowCount,
+    hideSessionActionControls: options.hideSessionActionControls,
+    showTopCollapseToggle: options.showTopCollapseToggle,
     sessionActions: options.sessionActions,
     footer:
       options.footer === false
@@ -3759,6 +3768,7 @@ export function App({
   renderWelcomeHeader,
   renderWelcomeFooter,
   welcomeSuggestions,
+  welcomeLayout = 'centered',
   mobileWelcomeFooterMiddle = false,
   parseUserMessageContent,
   renderUserMessageContent,
@@ -29160,6 +29170,9 @@ export function App({
           data-web-shell-ui-font={edits?.font}
           data-web-shell-root
           data-web-shell-shadcn
+          data-web-shell-welcome-layout={
+            welcomeLayout === 'bottom-composer' ? 'bottom-composer' : undefined
+          }
           data-web-shell-care-mode={careMode ? 'true' : undefined}
           data-compact-sidebar={compactShell ? '' : undefined}
           lang={selectedLanguage}
@@ -30169,6 +30182,12 @@ export function App({
                   }
                   showLive={sidebarOptions.showLive}
                   hideProjectHeader={sidebarOptions.hideProjectHeader}
+                  standaloneGroupLabel={sidebarOptions.standaloneGroupLabel}
+                  standaloneShowCount={sidebarOptions.standaloneShowCount}
+                  hideSessionActionControls={
+                    sidebarOptions.hideSessionActionControls
+                  }
+                  showTopCollapseToggle={sidebarOptions.showTopCollapseToggle}
                   sessionActions={sidebarOptions.sessionActions}
                   footer={sidebarOptions.footer}
                   onSelectCustomItem={handleSelectCustomSidebarItem}
