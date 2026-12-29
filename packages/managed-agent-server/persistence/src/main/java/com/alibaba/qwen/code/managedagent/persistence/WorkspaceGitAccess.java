@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract.ContractViolationException;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceRecoveryProtocol;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceRecoveryProtocol.RecoveryFailure;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.Locator;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.Scope;
@@ -92,7 +94,7 @@ public final class WorkspaceGitAccess {
                 }
                 Path storage = held == null ? guard.verifiedRoot(binding) : guard.verifiedRootForRead(binding);
                 String physical = LocalStorageOwners.physicalKey(guard.identity(storage));
-                requireCreated(binding, storage, physical);
+                requireCreated(scope, storage, physical);
                 if (!exclusiveWriters.test(binding, physical)) {
                     throw WorkspaceGitProtocol.unsupported();
                 }
@@ -103,23 +105,26 @@ public final class WorkspaceGitAccess {
                     }
                     if (scope.sessionFileScope() != null && jdbc.queryForList("SELECT 1 FROM ma_session_worktree"
                             + " WHERE tenant_id = ? AND session_id = ? AND storage_id = ? AND physical_id = ?"
-                            + " AND state = 'READY' AND revision = ? FOR UPDATE", Integer.class,
+                            + " AND state = 'READY' AND identity_json IS NOT NULL AND revision = ? FOR UPDATE", Integer.class,
                             binding.getTenantId(), locator.sessionId(), binding.getStorageId(), physical,
                             scope.sessionFileScope().get("worktreeRevision")).size() != 1) {
                         throw WorkspaceGitProtocol.invalidScope();
                     }
                     return current;
                 } catch (IOException | UncheckedIOException | IllegalArgumentException error) {
-                    throw WorkspaceGitProtocol.invalidScope();
+                    throw invalidScope(error);
                 }
             });
-        } catch (RuntimeBrokerException error) {
-            if (error.isRetryable()) {
-                throw error;
+        } catch (RuntimeBrokerException | RecoveryFailure | ContractViolationException error) {
+            if (error instanceof RuntimeBrokerException broker && broker.isRetryable()) {
+                throw broker;
             }
-            throw new ManagedAgentException(409, "workspace_git_scope_invalid",
-                    "Git checkout is no longer valid.", error);
+            throw invalidScope(error);
         }
+    }
+
+    private static ManagedAgentException invalidScope(Throwable cause) {
+        return new ManagedAgentException(409, "workspace_git_scope_invalid", "Git checkout is no longer valid.", cause);
     }
 
     public void recheck(String tenant, String actor, Locator locator, String operation, String target) {
@@ -143,7 +148,8 @@ public final class WorkspaceGitAccess {
         }
     }
 
-    private void requireCreated(ContextBinding binding, Path root, String physical) {
+    private void requireCreated(Scope scope, Path root, String physical) {
+        ContextBinding binding = scope.binding();
         String tenant = binding.getTenantId();
         String storage = binding.getStorageId();
         String key = storage.substring("created-".length());
@@ -165,12 +171,18 @@ public final class WorkspaceGitAccess {
         }
         var registration = WorkspaceRecoveryProtocol.parse(json);
         if (registration.size() != 2 || WorkspaceRecoveryProtocol.positive(registration, "schemaVersion") != 1
-                || !details.registrationId().equals(WorkspaceRecoveryProtocol.uuid(registration, "operationId"))
-                || jdbc.queryForList("SELECT 1 FROM ma_storage_owner WHERE physical_id = ? AND tenant_id = ? AND storage_id = ?"
-                        + " AND mount_completed_operation_id = ? AND (SELECT COUNT(*) FROM ma_storage WHERE physical_id = ?) = 1"
-                        + " AND (SELECT COUNT(*) FROM ma_workspace WHERE tenant_id = ? AND storage_id = ?"
-                        + " AND (workspace_kind <> 'CHILD_GIT' OR child_state IS NULL OR child_state <> 'discarded')) = 1",
-                        Integer.class, physical, tenant, storage, details.registrationId(), physical, tenant, storage).size() != 1) {
+                || !details.registrationId().equals(WorkspaceRecoveryProtocol.uuid(registration, "operationId"))) {
+            throw WorkspaceGitProtocol.invalidScope();
+        }
+        // Restoring the original mount advances its revision and replaces the last completed operation.
+        var completed = jdbc.queryForList("SELECT mount_completed_operation_id FROM ma_storage_owner"
+                + " WHERE physical_id = ? AND tenant_id = ? AND storage_id = ? AND mount_revision = ?"
+                + " AND (SELECT COUNT(*) FROM ma_storage WHERE physical_id = ?) = 1"
+                + " AND (SELECT COUNT(*) FROM ma_workspace WHERE tenant_id = ? AND storage_id = ?"
+                + " AND (workspace_kind <> 'CHILD_GIT' OR child_state IS NULL OR child_state <> 'discarded')) = 1",
+                String.class, physical, tenant, storage, scope.mountRevision(), physical, tenant, storage);
+        if (completed.size() != 1 || !WorkspaceStorageGuard.validId(completed.getFirst())
+                || scope.mountRevision() == 1 && !details.registrationId().equals(completed.getFirst())) {
             throw WorkspaceGitProtocol.invalidScope();
         }
     }
@@ -185,13 +197,11 @@ public final class WorkspaceGitAccess {
         String revision = "";
         if (scope.sessionFileScope() != null) {
             var row = JdbcSessionWorktreeStore.find(jdbc, binding.getTenantId(), locator.sessionId());
-            if (row == null || !"READY".equals(row.state()) || !actor.equals(row.actor()) || row.plan().isSsh()
+            if (row == null || !"READY".equals(row.state()) || row.identityJson() == null
+                    || !actor.equals(row.actor()) || row.plan().isSsh()
                     || !row.workspaceId().equals(binding.getWorkspaceId()) || !row.worktreeId().equals(scope.sessionFileScope().get("worktreeId"))
                     || !Long.valueOf(row.revision()).equals(scope.sessionFileScope().get("worktreeRevision"))
-                    || "switchBranch".equals(operation)
-                    || jdbc.queryForList("SELECT 1 FROM ma_session_worktree WHERE tenant_id = ? AND session_id = ?"
-                            + " AND storage_id = ? AND physical_id = ? AND revision = ? AND state = 'READY'", Integer.class,
-                            binding.getTenantId(), locator.sessionId(), binding.getStorageId(), physical, row.revision()).size() != 1) {
+                    || "switchBranch".equals(operation)) {
                 throw WorkspaceGitProtocol.invalidScope();
             }
             var plan = row.plan();

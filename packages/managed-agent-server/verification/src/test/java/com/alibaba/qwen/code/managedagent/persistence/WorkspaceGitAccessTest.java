@@ -140,6 +140,45 @@ class WorkspaceGitAccessTest extends WorkspaceFileStoreFixture {
     }
 
     @Test
+    void restoringOriginalMountInvalidatesOnlyEarlierTargets() {
+        var before = resolve(main, "preview");
+        String storageId = before.binding().getStorageId();
+        String operation = UUID.randomUUID().toString();
+        guard.fence("tenant", storageId, 1, operation);
+        scopeInvalid(main, "preview");
+        guard.restoreOriginal("tenant", storageId, 1, operation);
+
+        var restored = resolve(main, "preview");
+        assertThat(restored.target()).isNotEqualTo(before.target());
+        stale(main, "stage", before.target());
+        access.recheck("tenant", "actor", main, "stage", restored.target());
+        access.recheck("tenant", "actor", main, "createBranch", resolve(main, "refs").target());
+
+        jdbc.update("UPDATE ma_storage_owner SET mount_completed_operation_id = 'bad'");
+        scopeInvalid(main, "preview");
+    }
+
+    @Test
+    void originalMountMustCompleteTheCreationOperation() {
+        jdbc.update("UPDATE ma_storage_owner SET mount_completed_operation_id = ?", UUID.randomUUID().toString());
+        scopeInvalid(main, "preview");
+    }
+
+    @Test
+    void malformedRegistrationIsAnInvalidScope() {
+        for (String json : List.of("{\"schemaVersion\":1,\"operationId\":\"bad\"}", "{",
+                "{\"schemaVersion\":0,\"operationId\":\"" + UUID.randomUUID() + "\"}")) {
+            assertThat(jdbc.update("UPDATE ma_storage SET registration_json = ?", json)).isOne();
+            assertThatThrownBy(() -> resolve(main, "preview"))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(409);
+                        assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid");
+                        assertThat(error.getCause()).isNotNull();
+                    });
+        }
+    }
+
+    @Test
     void requiresCompletedReceiptAndLocalStorage() {
         jdbc.update("UPDATE ma_request_receipt SET state = 'PENDING'");
         denied(main, "preview");
@@ -272,6 +311,28 @@ class WorkspaceGitAccessTest extends WorkspaceFileStoreFixture {
         assertThatThrownBy(held::run).isInstanceOf(ManagedAgentException.class);
         fence.release(checkout.binding(), checkout.physicalId(), checkout.commonId(), checkout.worktreeId(), operation, 1, execution, () -> {});
         stale(session, "createBranch", checkout.target());
+    }
+
+    @Test
+    void readyWorktreeRequiresPersistedIdentityDuringAndAfterFence() throws Exception {
+        readySessionWorktree();
+        Locator session = new Locator("session", null, null);
+        var checkout = resolve(session, "refs");
+        var fence = new WorkspaceGitFence(jdbc, manager, guard, new LocalWorktreeFiles());
+        String operation = "a".repeat(32);
+        String execution = fence.acquire(checkout.binding(), checkout.physicalId(), checkout.commonId(),
+                checkout.worktreeId(), operation, 1, ignored -> {});
+        try {
+            assertThat(jdbc.update("UPDATE ma_session_worktree SET identity_json = NULL WHERE state = 'READY'")).isOne();
+            assertThatThrownBy(() -> access.recheckHeld("tenant", "actor", session, "createBranch",
+                    checkout.target(), operation, 1, execution))
+                    .isInstanceOfSatisfying(ManagedAgentException.class,
+                            error -> assertThat(error.getCode()).isEqualTo("workspace_git_scope_invalid"));
+        } finally {
+            fence.release(checkout.binding(), checkout.physicalId(), checkout.commonId(),
+                    checkout.worktreeId(), operation, 1, execution, () -> {});
+        }
+        scopeInvalid(session, "refs");
     }
 
     @Test
