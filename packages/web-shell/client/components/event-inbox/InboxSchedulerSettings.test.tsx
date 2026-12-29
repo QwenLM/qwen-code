@@ -172,12 +172,12 @@ describe('InboxSchedulerSettings', () => {
       ],
     });
     const options = picker('Decision model');
-    const selected = `${south.label} · ${south.id}`;
+    const selected = `${south.label} ${south.id}`;
     expect(options.getAllByRole('option').map((o) => o.textContent)).toEqual([
       'Not selected',
       selected,
-      `${north.label} · ${north.id}`,
-      'Regular · model1',
+      `${north.label} ${north.id}`,
+      'Regular model1',
     ]);
     fireEvent.click(options.getByRole('option', { name: selected }));
     update({ models: [south, north] });

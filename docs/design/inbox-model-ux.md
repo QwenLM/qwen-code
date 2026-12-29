@@ -12,6 +12,10 @@ The scheduler editor mixes model choices with permissions and policies. A disabl
 
 Keep one revision-bound draft. Surface validation by field, open the containing disclosure on error navigation, and allow discarding edits. Preserve preview and revision checks; do not silently retry rejected writes. Localize the editor in all six locales.
 
+After a confirmed refresh, reset the draft and any suggested policy only when the reload succeeds, even at the same revision. On a settings write conflict, offer to reload or keep the draft at its original revision. Never automatically merge or resubmit. A failed reload preserves edits.
+
+Keep the summary compact on narrow screens, show the pool status once in its heading and distinguish model names from IDs. Associate the selected value and validation message with the picker for screen readers.
+
 ## Acceptance
 
 Verify in component tests and Chromium that edits do not change the saved summary, disabled creation preserves the model, invalid controls can be reached, discard restores saved data, and saving uses the existing payload. Check narrow layouts and unavailable models. No unresolved protocol decisions.

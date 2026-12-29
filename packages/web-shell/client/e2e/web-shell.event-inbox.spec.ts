@@ -571,7 +571,7 @@ for (const width of [390, 1360]) {
       name: 'Project access and instructions',
     });
     const decision = button('Decision model');
-    const selected = `${south.label} · ${south.id}`;
+    const selected = `${south.label} ${south.id}`;
     await expect(decision).toHaveText(selected);
     await expect(
       agent.locator('dl').filter({ hasText: 'Saved mode' }),
@@ -585,7 +585,7 @@ for (const width of [390, 1360]) {
       name: 'Search by name, ID or provider',
     });
     const options = page.getByRole('listbox').getByRole('option');
-    const northOption = `${north.label} · ${north.id}`;
+    const northOption = `${north.label} ${north.id}`;
     await expect(options).toHaveText([
       'Not selected',
       selected,
@@ -665,10 +665,27 @@ for (const width of [390, 1360]) {
     ]);
     await agent.getByRole('button', { name: 'Settings', exact: true }).click();
     await projects.click();
-    await agent
-      .getByRole('textbox', { name: 'Instructions', exact: true })
-      .fill('stale draft');
-    await button('Save settings').click();
+    const instructions = agent.getByRole('textbox', {
+      name: 'Instructions',
+      exact: true,
+    });
+    await instructions.fill('refresh draft');
+    const refresh = button('Refresh');
+    page.once('dialog', (dialog) => dialog.dismiss());
+    await refresh.click();
+    await expect(instructions).toHaveValue('refresh draft');
+    page.once('dialog', (dialog) => dialog.accept());
+    await refresh.click();
+    await expect(button('Save settings')).toBeDisabled();
+    await projects.click();
+    await expect(instructions).toHaveValue(settings.instructions);
+    expect(patches).toHaveLength(1);
+    await instructions.fill('stale draft');
+    const conflictDialog = page.waitForEvent('dialog').then(async (dialog) => {
+      await dialog.accept();
+      expect(dialog.message()).toContain('Cancel to keep your draft');
+    });
+    await Promise.all([conflictDialog, button('Save settings').click()]);
     await expect(agent).toContainText('Changed elsewhere');
     await projects.click();
     await expect(
