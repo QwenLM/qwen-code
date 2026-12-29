@@ -43,9 +43,12 @@ export const Tips: React.FC = () => {
   const selectedTip = useMemo(() => pickStartupTip(), []);
 
   return (
-    <Box marginLeft={2} marginRight={2}>
-      <Text color={theme.text.secondary}>
-        {t('Tips:')} {t(selectedTip)}
+    <Box marginLeft={2} marginRight={2} marginTop={1}>
+      <Text>
+        <Text color={theme.text.accent} bold>
+          ✦ {t('Tips:')}{' '}
+        </Text>
+        <Text color={theme.text.secondary}>{t(selectedTip)}</Text>
       </Text>
     </Box>
   );

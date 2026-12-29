@@ -144,20 +144,24 @@ export const Header: React.FC<HeaderProps> = ({
     ? Math.min(availableTerminalWidth - logoWidth - logoGap, maxInfoPanelWidth)
     : availableTerminalWidth;
 
-  // Calculate max path lengths (subtract padding/borders from available space)
+  const dirPrefixWidth = 2; // "▸ "
+  // Calculate max path lengths (subtract padding/borders/prefix from available space)
   const maxPathLength = Math.max(
     0,
-    availableInfoPanelWidth - infoPanelChromeWidth,
+    availableInfoPanelWidth - infoPanelChromeWidth - dirPrefixWidth,
   );
 
   const infoPanelContentWidth = Math.max(
     0,
     availableInfoPanelWidth - infoPanelChromeWidth,
   );
-  const authModelText =
-    authDisplayType === 'Qwen Subscription'
-      ? `${subscriptionPlan ? `Qwen ${subscriptionPlan.charAt(0).toUpperCase() + subscriptionPlan.slice(1)} | ` : ''}[Qwen Subscription] ${model}`
-      : `${formattedAuthType} | ${model}`;
+  const isSubscription = authDisplayType === 'Qwen Subscription';
+  const subscriptionPlanPrefix = subscriptionPlan
+    ? `Qwen ${subscriptionPlan.charAt(0).toUpperCase() + subscriptionPlan.slice(1)} | `
+    : '';
+  const authModelText = isSubscription
+    ? `${subscriptionPlanPrefix}[Qwen Subscription] ${model}`
+    : `${formattedAuthType} | ${model}`;
   const modelHintText = ' (/model to change)';
   const showModelHint =
     infoPanelContentWidth > 0 &&
@@ -207,8 +211,8 @@ export const Header: React.FC<HeaderProps> = ({
       {/* Right side: Info panel (flexible width, max 60 in two-column layout) */}
       <Box
         flexDirection="column"
-        borderStyle="single"
-        borderColor={theme.border.default}
+        borderStyle="round"
+        borderColor={theme.border.focused}
         paddingX={infoPanelPaddingX}
         flexGrow={showLogo ? 0 : 1}
         width={showLogo ? availableInfoPanelWidth : undefined}
@@ -220,22 +224,50 @@ export const Header: React.FC<HeaderProps> = ({
             {customBannerTitle ? customBannerTitle : '>_ Qwen Code'}
           </Text>
           <Text color={theme.text.secondary}> ({versionLabel})</Text>
+          <Text color={theme.status.success}> ●</Text>
         </Text>
-        {/* Subscription headers omit the default spacer, while custom subtitles remain. */}
+        {/* Subscription headers omit the default divider, while custom subtitles remain. */}
         {customBannerSubtitle ? (
-          <Text color={theme.text.secondary}>{customBannerSubtitle}</Text>
-        ) : authDisplayType === 'Qwen Subscription' ? null : (
-          <Text> </Text>
+          <Text color={theme.text.secondary} italic>
+            {customBannerSubtitle}
+          </Text>
+        ) : isSubscription ? null : (
+          <Text color={theme.border.default}>
+            {'─'.repeat(Math.max(0, infoPanelContentWidth))}
+          </Text>
         )}
         {/* Auth and Model line */}
-        <Text>
-          <Text color={theme.text.secondary}>{authModelText}</Text>
+        <Text wrap="truncate-end">
+          {isSubscription ? (
+            <>
+              {subscriptionPlanPrefix && (
+                <Text color={theme.text.link}>{subscriptionPlanPrefix}</Text>
+              )}
+              <Text color={theme.text.accent}>[Qwen Subscription] </Text>
+              <Text bold color={theme.text.primary}>
+                {model}
+              </Text>
+            </>
+          ) : (
+            <>
+              <Text color={theme.text.link}>{formattedAuthType}</Text>
+              <Text color={theme.border.default}> | </Text>
+              <Text bold color={theme.text.primary}>
+                {model}
+              </Text>
+            </>
+          )}
           {showModelHint && (
-            <Text color={theme.text.secondary}>{modelHintText}</Text>
+            <Text color={theme.text.secondary} dimColor>
+              {modelHintText}
+            </Text>
           )}
         </Text>
         {/* Directory line */}
-        <Text color={theme.text.secondary}>{displayPath}</Text>
+        <Text wrap="truncate-end">
+          <Text color={theme.text.accent}>▸ </Text>
+          <Text color={theme.text.secondary}>{displayPath}</Text>
+        </Text>
       </Box>
     </Box>
   );

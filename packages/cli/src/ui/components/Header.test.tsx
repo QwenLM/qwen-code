@@ -138,8 +138,8 @@ describe('<Header />', () => {
 
   it('renders with border around info panel', () => {
     const { lastFrame } = render(<Header {...defaultProps} />);
-    expect(lastFrame()).toContain('┌');
-    expect(lastFrame()).toContain('┐');
+    expect(lastFrame()).toContain('╭');
+    expect(lastFrame()).toContain('╮');
   });
 
   it('renders plain text when NO_COLOR disables gradient colors', () => {

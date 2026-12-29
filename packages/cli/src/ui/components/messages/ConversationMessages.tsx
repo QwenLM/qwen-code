@@ -149,7 +149,7 @@ const PrefixedTextMessage: React.FC<PrefixedTextMessageProps> = ({
       alignSelf={alignSelf}
     >
       <Box width={prefixWidth} flexShrink={0}>
-        <Text color={prefixColor} aria-label={ariaLabel}>
+        <Text bold color={prefixColor} aria-label={ariaLabel}>
           {prefix}
         </Text>
       </Box>
@@ -191,7 +191,7 @@ const PrefixedMarkdownMessage: React.FC<PrefixedMarkdownMessageProps> = ({
   return (
     <Box flexDirection="row">
       <Box width={prefixWidth} flexShrink={0}>
-        <Text color={prefixColor} aria-label={ariaLabel}>
+        <Text bold color={prefixColor} aria-label={ariaLabel}>
           {prefix}
         </Text>
       </Box>
@@ -281,10 +281,11 @@ export const UserMessage: React.FC<UserMessageProps> = ({ text }) => {
   const screenReader = useIsScreenReaderEnabled();
   const surface = screenReader ? undefined : theme.background.surface;
   return (
-    <Box marginTop={1} backgroundColor={surface}>
+    <Box marginTop={1} backgroundColor={surface} paddingRight={1}>
+      {!screenReader && <Text color={theme.text.accent}>▎ </Text>}
       <PrefixedTextMessage
         text={text}
-        prefix=">"
+        prefix="❯"
         prefixColor={theme.text.accent}
         textColor={
           surface

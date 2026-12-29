@@ -571,7 +571,9 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
       case 'rule':
         addContentBlock(
           <Box key={key}>
-            <Text dimColor>---</Text>
+            <Text color={theme.border.default}>
+              {'─'.repeat(Math.max(3, Math.min(contentWidth, 64)))}
+            </Text>
           </Box>,
         );
         break;
@@ -585,23 +587,32 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
           />,
         );
         break;
-      case 'heading':
+      case 'heading': {
+        const headingColor =
+          block.level === 1
+            ? theme.text.accent
+            : block.level === 2
+              ? theme.text.link
+              : block.level === 3
+                ? textColor
+                : theme.text.secondary;
         addContentBlock(
           <Box key={key}>
             <Text
               bold={block.level <= 3}
-              italic={block.level === 4}
-              color={textColor}
+              italic={block.level >= 4}
+              color={headingColor}
             >
               <RenderInline
                 text={block.text}
-                textColor={textColor}
+                textColor={headingColor}
                 enableInlineMath={renderVisualBlocks}
               />
             </Text>
           </Box>,
         );
         break;
+      }
       case 'list':
         addContentBlock(
           <RenderListItem
@@ -933,11 +944,13 @@ interface RenderBlockquoteProps {
 
 const RenderBlockquoteInternal: React.FC<RenderBlockquoteProps> = ({
   quoteText,
-  textColor = theme.text.primary,
+  textColor = theme.text.secondary,
   enableInlineMath = true,
 }) => (
   <Box paddingLeft={BLOCKQUOTE_PREFIX_PADDING} flexDirection="row">
-    <Text color={theme.text.secondary}>│ </Text>
+    <Text bold color={theme.text.accent}>
+      │{' '}
+    </Text>
     <Box flexGrow={LIST_ITEM_TEXT_FLEX_GROW}>
       <Text wrap="wrap" color={textColor} italic>
         <RenderInline
@@ -979,13 +992,20 @@ const RenderListItemInternal: React.FC<RenderListItemProps> = ({
         : `${marker} `;
   const prefixWidth = stringWidth(prefix);
 
+  const prefixColor =
+    checked !== undefined
+      ? checked
+        ? theme.status.success
+        : theme.text.secondary
+      : theme.text.accent;
+
   return (
     <Box
       paddingLeft={indentation + LIST_ITEM_PREFIX_PADDING}
       flexDirection="row"
     >
       <Box width={prefixWidth}>
-        <Text color={textColor}>{prefix}</Text>
+        <Text color={prefixColor}>{prefix}</Text>
       </Box>
       <Box flexGrow={LIST_ITEM_TEXT_FLEX_GROW}>
         <Text wrap="wrap" color={textColor}>

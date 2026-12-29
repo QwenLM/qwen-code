@@ -140,12 +140,15 @@ function buildBanner(
   } catch {
     authLabel = '';
   }
-  const authModelText =
-    cg?.authType === 'qwen-subscription'
-      ? `${subscriptionPlan ? `Qwen ${subscriptionPlan.charAt(0).toUpperCase() + subscriptionPlan.slice(1)} | ` : ''}[Qwen Subscription] ${model}`
-      : authLabel
-        ? `${authLabel} | ${model}`
-        : model;
+  const isSubscription = cg?.authType === 'qwen-subscription';
+  const subscriptionPlanPrefix = subscriptionPlan
+    ? `Qwen ${subscriptionPlan.charAt(0).toUpperCase() + subscriptionPlan.slice(1)} | `
+    : '';
+  const authModelText = isSubscription
+    ? `${subscriptionPlanPrefix}[Qwen Subscription] ${model}`
+    : authLabel
+      ? `${authLabel} | ${model}`
+      : model;
   const hint = ' (/model to change)';
 
   const custom = resolveCustomBanner(settings);
@@ -175,7 +178,11 @@ function buildBanner(
   const infoPanelWidth = showLogo
     ? Math.min(available - logoWidth - logoGap, maxInfoPanelWidth)
     : available;
-  const maxPathLength = Math.max(0, infoPanelWidth - infoPanelChromeWidth);
+  const dirPrefixWidth = 2; // "▸ "
+  const maxPathLength = Math.max(
+    0,
+    infoPanelWidth - infoPanelChromeWidth - dirPrefixWidth,
+  );
   const infoPanelContentWidth = Math.max(
     0,
     infoPanelWidth - infoPanelChromeWidth,
@@ -197,8 +204,8 @@ function buildBanner(
   const infoPanel = (
     <box
       flexDirection="column"
-      borderStyle="single"
-      borderColor={C.borderDefault}
+      borderStyle="rounded"
+      borderColor={C.borderFocused}
       paddingX={1}
       width={infoPanelWidth}
       flexGrow={showLogo ? 0 : 1}
@@ -208,18 +215,46 @@ function buildBanner(
           {custom.title ?? '>_ Qwen Code'}
         </text>
         <text fg={C.dim}>{` (${versionLabel})`}</text>
+        <text fg={C.green}>{' ●'}</text>
       </box>
-      {/* Subscription headers omit the default spacer, while custom subtitles remain. */}
+      {/* Subscription headers omit the default divider, while custom subtitles remain. */}
       {custom.subtitle ? (
         <text fg={C.dim}>{custom.subtitle}</text>
-      ) : cg?.authType === 'qwen-subscription' ? null : (
-        <text> </text>
+      ) : isSubscription ? null : (
+        <text fg={C.borderDefault}>
+          {'─'.repeat(Math.max(0, infoPanelContentWidth))}
+        </text>
       )}
       <box flexDirection="row">
-        <text fg={C.dim}>{authModelText}</text>
+        {isSubscription ? (
+          <>
+            {subscriptionPlanPrefix ? (
+              <text fg={C.purple}>{subscriptionPlanPrefix}</text>
+            ) : null}
+            <text fg={C.accent}>{'[Qwen Subscription] '}</text>
+            <text fg={C.text} attributes={1}>
+              {model}
+            </text>
+          </>
+        ) : authLabel ? (
+          <>
+            <text fg={C.purple}>{authLabel}</text>
+            <text fg={C.borderDefault}>{' | '}</text>
+            <text fg={C.text} attributes={1}>
+              {model}
+            </text>
+          </>
+        ) : (
+          <text fg={C.text} attributes={1}>
+            {model}
+          </text>
+        )}
         {showModelHint && <text fg={C.dim}>{hint}</text>}
       </box>
-      <text fg={C.dim}>{displayPath}</text>
+      <box flexDirection="row">
+        <text fg={C.accent}>{'▸ '}</text>
+        <text fg={C.dim}>{displayPath}</text>
+      </box>
     </box>
   );
 

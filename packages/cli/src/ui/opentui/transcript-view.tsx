@@ -973,11 +973,14 @@ function TranscriptItem({
 function UserRow({ text }: { text: string }) {
   const meta = userMessageMeta();
   return (
-    <box flexDirection="row" backgroundColor={C.surface}>
+    <box flexDirection="row" backgroundColor={C.surface} paddingRight={1}>
+      <text fg={C.accent}>{'▎ '}</text>
       {/* A trailing space in the glyph's own text node is squeezed out as soon
           as the sibling needs the full width, so the gap is structural. */}
       <box width={STATUS_INDICATOR_WIDTH}>
-        <text fg={meta.color}>{meta.glyph}</text>
+        <text fg={meta.color} attributes={1}>
+          {'❯'}
+        </text>
       </box>
       <text fg={C.text} {...selectionProps()}>
         {sanitizeTerminalText(text)}

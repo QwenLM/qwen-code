@@ -232,27 +232,27 @@ describe('OpenTuiBanner', () => {
     },
   );
 
-  it('keeps the default spacer and no subscription usage tip for other providers', () => {
+  it('keeps the default divider and no subscription usage tip for other providers', () => {
     const ui = render(
       <OpenTuiBanner config={fakeConfig()} settings={fakeSettings()} />,
     );
     const rows = [
       ...ui.container.querySelector('[data-bordercolor]')!.children,
     ];
-    expect(rows[1].textContent).toBe(' ');
+    expect(rows[1].textContent).toMatch(/^─+$/);
     expect(ui.container.textContent).not.toContain(
       'Tip: Run /usage to see your plan usage.',
     );
     ui.unmount();
   });
 
-  it('outlines the info panel with the palette’s default border colour', () => {
+  it('outlines the info panel with the palette’s focused border colour', () => {
     const { container } = render(
       <OpenTuiBanner config={fakeConfig()} settings={fakeSettings()} />,
     );
     const panel = container.querySelector('[data-bordercolor]');
     expect(panel).not.toBeNull();
-    expect(panel?.getAttribute('data-bordercolor')).toBe(C.borderDefault);
+    expect(panel?.getAttribute('data-bordercolor')).toBe(C.borderFocused);
   });
 
   it('renders the version reported by the config with a v prefix', () => {

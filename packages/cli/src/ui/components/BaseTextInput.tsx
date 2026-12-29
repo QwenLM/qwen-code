@@ -355,22 +355,37 @@ export const BaseTextInput = ({
 
   const resolvedBorderColor = borderColor ?? theme.border.focused;
   const resolvedPrefix = prefix ?? (
-    <Text color={theme.text.accent}>{'> '}</Text>
+    <Text bold color={theme.text.accent}>
+      {'❯ '}
+    </Text>
   );
 
   const terminalWidth = process.stdout.columns || 80;
   const horizontalMargin = getPromptHorizontalMargin(terminalWidth);
   const columns = Math.max(4, terminalWidth - horizontalMargin * 2);
+  const capWidth = columns >= 16 ? 2 : 0; // leading + trailing rounded corner caps
   const labelBudget =
-    columns - BORDER_LABEL_DECORATION_WIDTH - BORDER_MIN_LEADING_DASHES;
-  const renderBorder = (label?: string, labelColor?: string) => {
-    const renderedLabel = label ? truncateToWidth(label, labelBudget) : '';
+    columns -
+    capWidth -
+    BORDER_LABEL_DECORATION_WIDTH -
+    BORDER_MIN_LEADING_DASHES;
+  const renderBorder = (
+    edge: 'top' | 'bottom',
+    label?: string,
+    labelColor?: string,
+  ) => {
+    const leftCap = capWidth === 2 ? (edge === 'top' ? '╭' : '╰') : '';
+    const rightCap = capWidth === 2 ? (edge === 'top' ? '╮' : '╯') : '';
+    const renderedLabel =
+      label && labelBudget > 0 ? truncateToWidth(label, labelBudget) : '';
     const labelWidth = renderedLabel
       ? stringWidth(renderedLabel) + BORDER_LABEL_DECORATION_WIDTH
       : 0;
+    const innerCols = Math.max(0, columns - capWidth - labelWidth);
     return (
       <Text color={resolvedBorderColor} wrap="truncate-end">
-        {'─'.repeat(columns - labelWidth)}
+        {leftCap}
+        {'─'.repeat(innerCols)}
         {renderedLabel && (
           <>
             {' '}
@@ -380,6 +395,7 @@ export const BaseTextInput = ({
             {' ──'}
           </>
         )}
+        {rightCap}
       </Text>
     );
   };
@@ -393,11 +409,11 @@ export const BaseTextInput = ({
           visibleLineCount={linesToRender.length}
         />
       )}
-      {renderBorder(topRightLabel)}
+      {renderBorder('top', topRightLabel)}
       <Box
         borderStyle="single"
         borderTop={false}
-        borderBottom={!bottomRightLabel}
+        borderBottom={false}
         borderLeft={false}
         borderRight={false}
         borderColor={resolvedBorderColor}
@@ -410,10 +426,14 @@ export const BaseTextInput = ({
             showCursor ? (
               <Text>
                 {renderSoftwareCursor(placeholder.slice(0, 1))}
-                <Text color={theme.text.secondary}>{placeholder.slice(1)}</Text>
+                <Text color={theme.text.secondary} italic>
+                  {placeholder.slice(1)}
+                </Text>
               </Text>
             ) : (
-              <Text color={theme.text.secondary}>{placeholder}</Text>
+              <Text color={theme.text.secondary} italic>
+                {placeholder}
+              </Text>
             )
           ) : (
             linesToRender.map((lineText, idx) => {
@@ -438,11 +458,13 @@ export const BaseTextInput = ({
           )}
         </Box>
       </Box>
-      {bottomRightLabel &&
-        renderBorder(
-          bottomRightLabel,
-          bottomRightLabelColor ?? theme.text.secondary,
-        )}
+      {renderBorder(
+        'bottom',
+        bottomRightLabel,
+        bottomRightLabel
+          ? (bottomRightLabelColor ?? theme.text.secondary)
+          : undefined,
+      )}
     </Box>
   );
 };

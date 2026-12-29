@@ -42,48 +42,47 @@ export interface Palette {
   selectionFg?: string;
 }
 
-// Hex values mirror the original qwen-code default themes (themes/theme.ts):
-// dark = Catppuccin-like, light = original light palette.
+// Obsidian Aurora (dark) & Alabaster Indigo (light) — aligned with Qwen Dark / Qwen Light.
 const DARK: Palette = {
-  text: '#CDD6F4',
-  dim: '#6C7086',
-  accent: '#CBA6F7',
-  green: '#A6E3A1',
-  red: '#F38BA8',
-  yellow: '#F9E2AF',
-  warningDim: '#8B7530',
-  errorDim: '#8B3A4A',
-  purple: '#89B4FA',
-  symbol: '#89DCEB',
-  borderFocused: '#89B4FA',
-  borderDefault: '#6C7086',
-  hover: '#313244',
-  // No bg on dark: the default invert selection (bg=text fg, fg=black) is
-  // readable on dark terminals, and leaving bg unset keeps transparency.
-  selectionBg: '#264F78',
+  text: '#EDF2F7',
+  dim: '#8E99B5',
+  accent: '#C099FF',
+  green: '#4ADE80',
+  red: '#FB7185',
+  yellow: '#FBBF24',
+  warningDim: '#8B6D29',
+  errorDim: '#8F394C',
+  purple: '#58C4F6',
+  symbol: '#5EEAD4',
+  borderFocused: '#8B7CF6',
+  borderDefault: '#303850',
+  hover: '#1F2538',
+  surface: '#1A1F2E',
+  // No bg on dark: keeps terminal background transparency.
+  selectionBg: '#312E81',
   selectionFg: '#FFFFFF',
 };
 
 const LIGHT: Palette = {
-  text: '#1F2328',
-  dim: '#97a0b0',
-  accent: '#8B5CF6',
-  green: '#3CA84B',
-  red: '#DD4C4C',
-  yellow: '#D5A40A',
-  warningDim: '#8B7000',
-  errorDim: '#993333',
-  purple: '#3B82F6',
-  symbol: '#06B6D4',
-  borderFocused: '#3B82F6',
-  borderDefault: '#97a0b0',
-  hover: '#E6E9EF',
-  // Light: paint the markdown block with the original light theme's
-  // Background so opentui's invert-selection (fg→bg swap) stays readable —
-  // with an undefined cell bg the fallback selection fg is black-on-black.
-  bg: '#FAFAFA',
-  selectionBg: '#ADD6FF',
-  selectionFg: '#1F2328',
+  text: '#1E2433',
+  dim: '#64708A',
+  accent: '#7C3AED',
+  green: '#16A34A',
+  red: '#E11D48',
+  yellow: '#D97706',
+  warningDim: '#92400E',
+  errorDim: '#9F1239',
+  purple: '#2563EB',
+  symbol: '#0891B2',
+  borderFocused: '#6366F1',
+  borderDefault: '#CED5E5',
+  hover: '#E6EAF5',
+  surface: '#EEF1FA',
+  // Light: paint the markdown block with the light theme's Background so
+  // opentui's invert-selection (fg→bg swap) stays readable.
+  bg: '#FAFBFD',
+  selectionBg: '#C7D2FE',
+  selectionFg: '#1E2433',
 };
 
 /** Mutable palette object — components read `C.x` at render time;
@@ -116,20 +115,20 @@ function buildSyntax(
           code: { fg: '#0a3069' },
         }
       : {
-          default: { fg: '#e6edf3' },
-          keyword: { fg: '#bb9af7', bold: true },
-          string: { fg: '#9ece6a' },
-          comment: { fg: '#565f89', italic: true },
-          function: { fg: '#7aa2f7' },
-          type: { fg: '#e0af68' },
-          number: { fg: '#ff9e64' },
-          operator: { fg: '#89ddff' },
-          variable: { fg: '#e6edf3' },
-          heading: { fg: '#7aa2f7', bold: true },
+          default: { fg: '#EDF2F7' },
+          keyword: { fg: '#C099FF', bold: true },
+          string: { fg: '#4ADE80' },
+          comment: { fg: '#64708F', italic: true },
+          function: { fg: '#58C4F6' },
+          type: { fg: '#FBBF24' },
+          number: { fg: '#FB923C' },
+          operator: { fg: '#5EEAD4' },
+          variable: { fg: '#EDF2F7' },
+          heading: { fg: '#C099FF', bold: true },
           emphasis: { italic: true },
           strong: { bold: true },
-          link: { fg: '#7aa2f7' },
-          code: { fg: '#9ece6a' },
+          link: { fg: '#58C4F6' },
+          code: { fg: '#5EEAD4' },
         };
   return {
     ...styles,
@@ -153,10 +152,10 @@ export function markdownMarkupTokens(
   string,
   { fg?: string; bold?: boolean; italic?: boolean; underline?: boolean }
 > {
-  const heading = mode === 'light' ? '#0550ae' : '#7aa2f7';
-  const inlineCode = mode === 'light' ? '#0a3069' : '#9ece6a';
-  const link = mode === 'light' ? '#0969da' : '#7aa2f7';
-  const text = textFg || (mode === 'light' ? '#1f2328' : '#e6edf3');
+  const heading = mode === 'light' ? '#4F46E5' : '#C099FF';
+  const inlineCode = mode === 'light' ? '#0F766E' : '#5EEAD4';
+  const link = mode === 'light' ? '#2563EB' : '#58C4F6';
+  const text = textFg || (mode === 'light' ? '#1E2433' : '#EDF2F7');
   const headingStyle = { fg: heading, bold: true };
   return {
     'markup.heading': headingStyle,

@@ -2192,17 +2192,27 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
           ? t('Voice: refining')
           : undefined;
   const columns = Math.max(width, 1);
+  const capWidth = columns >= 2 ? 2 : 0;
   const renderedLabel = truncateToWidth(
     sanitizeTerminalLine(voiceStatusLabel ?? topRightLabel ?? ''),
-    columns - 5,
+    Math.max(0, columns - capWidth - 5),
   );
   const labelWidth = renderedLabel
     ? getCachedStringWidth(renderedLabel) + 4
     : 0;
-  const dashLine = '─'.repeat(columns - labelWidth);
-  const topBorderLine = renderedLabel
-    ? `${dashLine} ${renderedLabel} ──`
-    : dashLine;
+  const dashLine = '─'.repeat(Math.max(0, columns - capWidth - labelWidth));
+  const topBorderLine =
+    capWidth === 2
+      ? renderedLabel
+        ? `╭${dashLine} ${renderedLabel} ──╮`
+        : `╭${dashLine}╮`
+      : renderedLabel
+        ? `${dashLine} ${renderedLabel} ──`
+        : dashLine;
+  const bottomBorderLine =
+    capWidth === 2
+      ? `╰${'─'.repeat(Math.max(0, columns - 2))}╯`
+      : '─'.repeat(columns);
   const { visible, startIndex, hasMoreAbove, hasMoreBelow } = suggestionWindow(
     suggestions,
     activeIndex,
@@ -2287,9 +2297,6 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
       </text>
       <box
         flexDirection="row"
-        border={['bottom']}
-        borderStyle="single"
-        borderColor={borderColor}
         onMouse={(event) => {
           const editor = editorRef.current;
           if (!focus || !editor || event.target !== editor) return;
@@ -2304,7 +2311,9 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
           );
         }}
       >
-        <text fg={chrome.color ?? C.accent}>{chrome.prefix} </text>
+        <text fg={chrome.color ?? C.accent} attributes={1}>
+          {chrome.prefix === '>' ? '❯' : chrome.prefix}{' '}
+        </text>
         <textarea
           id="screen-reader-prompt"
           ref={(el) => {
@@ -2348,6 +2357,7 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
           ]}
         />
       </box>
+      {!props.screenReader && <text fg={borderColor}>{bottomBorderLine}</text>}
       {showDropdown && (
         <box flexDirection="column" marginLeft={2} marginRight={2}>
           {loadingSuggestions && <text fg={C.dim}>Loading suggestions...</text>}
