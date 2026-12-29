@@ -231,6 +231,7 @@ describe('InboxScheduler preference suggestions', () => {
 
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
     resetPreferenceStorage();
   });
 
@@ -474,7 +475,93 @@ describe('InboxScheduler preference suggestions', () => {
     );
   });
 
+  it.each([false, true])(
+    'discards only after a successful same-revision refresh (prefill: %s)',
+    async (prefill) => {
+      seedApprovals();
+      const client = makeClient();
+      renderScheduler({ client, cases: [] });
+      const review = await screen.findByRole('button', {
+        name: 'Review draft',
+      });
+      fireEvent.click(
+        prefill ? review : screen.getByRole('button', { name: 'Settings' }),
+      );
+      const instructions = () =>
+        screen.getAllByLabelText<HTMLTextAreaElement>('Instructions')[0]!;
+      fireEvent.change(instructions(), { target: { value: 'draft' } });
+      const refresh = screen.getByRole('button', { name: 'Refresh' });
+      const confirm = vi
+        .spyOn(window, 'confirm')
+        .mockReturnValueOnce(false)
+        .mockReturnValue(true);
+      fireEvent.click(refresh);
+      expect(client.getInboxAgentSettings).toHaveBeenCalledOnce();
+      expect(instructions().value).toBe('draft');
+      client.getInboxAgentSettings.mockRejectedValueOnce(
+        prefill ? { status: 409 } : new Error('offline'),
+      );
+      fireEvent.click(refresh);
+      await screen.findByText(/Request failed/);
+      expect(instructions().value).toBe('draft');
+      if (prefill) expect(screen.getByLabelText('Policy ID')).toBeTruthy();
+      fireEvent.click(refresh);
+      await waitFor(() => expect(instructions().value).toBe(''));
+      expect(confirm).toHaveBeenCalledTimes(3);
+      expect(screen.queryByLabelText('Policy ID')).toBeNull();
+      expect(
+        screen.getByRole<HTMLButtonElement>('button', { name: 'Save settings' })
+          .disabled,
+      ).toBe(true);
+      expect(client.updateInboxAgentSettings).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps the draft and original revision on cancelled or failed conflict reload', async () => {
+    seedApprovals();
+    const client = makeClient();
+    client.updateInboxAgentSettings.mockRejectedValue({ status: 409 });
+    renderScheduler({ client, cases: [] });
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Review draft' }),
+    );
+    fireEvent.change(screen.getByLabelText('Concurrent tasks'), {
+      target: { value: '7' },
+    });
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockReturnValueOnce(false)
+      .mockReturnValue(true);
+    const save = () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    save();
+    await waitFor(() =>
+      expect(confirm).toHaveBeenCalledWith(
+        expect.stringMatching(/discard.*reload.*cancel.*keep/i),
+      ),
+    );
+    expect(client.getInboxAgentSettings).toHaveBeenCalledOnce();
+    expect(client.updateInboxAgentSettings).toHaveBeenCalledOnce();
+    client.getInboxAgentSettings.mockResolvedValue(makeView(2));
+    client.getInboxAgentStatus.mockRejectedValueOnce(new Error('offline'));
+    save();
+    await screen.findByText(/Request failed/);
+    expect(
+      screen.getByLabelText<HTMLInputElement>('Concurrent tasks').value,
+    ).toBe('7');
+    expect(screen.getByLabelText('Policy ID')).toBeTruthy();
+    save();
+    await screen.findByText(/Changed elsewhere/);
+    expect(client.updateInboxAgentSettings).toHaveBeenCalledTimes(3);
+    expect(client.updateInboxAgentSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ revision: 1 }),
+      expect.any(AbortSignal),
+    );
+    expect(screen.queryByLabelText('Policy ID')).toBeNull();
+  });
+
   it('reloads the latest settings without re-appending the draft after a 409 conflict', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
     seedApprovals();
     const client = makeClient();
     const draftPolicy = buildDraftPolicyFromSuggestion(

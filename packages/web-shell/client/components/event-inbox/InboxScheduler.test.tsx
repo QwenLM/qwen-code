@@ -825,8 +825,12 @@ describe('InboxScheduler', () => {
     fireEvent.change(screen.getByLabelText('Instructions'), {
       target: { value: 'Review changes' },
     });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
     fireEvent.click(button('Save settings'));
     expect(await screen.findByText(/Changed elsewhere/)).toBeTruthy();
+    expect(confirm).toHaveBeenCalledOnce();
+    confirm.mockRestore();
+    expect(getInboxAgentSettings).toHaveBeenCalledTimes(2);
     expect(screen.queryByText(/Request failed/)).toBeNull();
     expect(getInboxCase).toHaveBeenCalledTimes(1);
     fireEvent.click(button('Refresh'));
