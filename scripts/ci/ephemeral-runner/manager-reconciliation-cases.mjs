@@ -73,6 +73,34 @@ test('deferred records survive a backward clock step and reject excess retry win
     }),
   );
   await assert.rejects(restart(), /Invalid slot state/);
+  const future = 9_000_000_000_000_000;
+  await writeFile(
+    path,
+    JSON.stringify({
+      ...record,
+      deferred: {
+        since: future,
+        attempts: 1,
+        updatedAt: future,
+        retryAt: future + 60000,
+      },
+    }),
+  );
+  await assert.rejects(restart(), /Invalid slot state/);
+});
+
+test('stale legacy deferred records remain recoverable after deferred rewrite', async (t) => {
+  const { path, record, read, restart } = await setup(t);
+  await writeFile(
+    path,
+    JSON.stringify({
+      ...record,
+      deferred: { since: 1, attempts: 1, retryAt: 10001 },
+    }),
+  );
+  await assert.rejects(restart(), { issue: 'timeout', retryAt: 1060000 });
+  assert.equal((await read()).deferred.updatedAt, 1000000);
+  await assert.rejects(restart(), { issue: 'timeout', retryAt: 1060000 });
 });
 
 test('new slot records are scoped before the JIT request', async (t) => {

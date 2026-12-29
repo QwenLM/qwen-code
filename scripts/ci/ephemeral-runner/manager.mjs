@@ -1029,6 +1029,8 @@ export function createManager(config, dependencies = {}) {
         (value.startsWith(`${runnerName(slot)}-`) &&
           /^[0-9a-f]{8}$/.test(value.slice(runnerName(slot).length + 1)));
       const busy = state?.deferred;
+      const now = Date.now();
+      const clockSkew = 7 * 24 * 60 * 60 * 1000;
       const validDeferred =
         busy === undefined ||
         (typeof busy === 'object' &&
@@ -1037,6 +1039,7 @@ export function createManager(config, dependencies = {}) {
           !state.uncertain &&
           Number.isSafeInteger(busy.since) &&
           busy.since >= 0 &&
+          busy.since <= now + clockSkew &&
           Number.isSafeInteger(busy.attempts) &&
           busy.attempts >= 1 &&
           busy.attempts <= 4 &&
@@ -1048,7 +1051,7 @@ export function createManager(config, dependencies = {}) {
               busy.updatedAt >= busy.since &&
               busy.updatedAt < busy.retryAt &&
               busy.retryAt - busy.updatedAt <= 60000 &&
-              busy.updatedAt - busy.since <= 7 * 24 * 60 * 60 * 1000));
+              busy.updatedAt <= now + clockSkew));
       const scoped =
         state?.repo !== undefined ||
         state?.poolId !== undefined ||
