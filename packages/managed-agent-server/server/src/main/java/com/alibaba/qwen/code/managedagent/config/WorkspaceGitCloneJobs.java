@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.config;
 
+import com.alibaba.qwen.code.managedagent.config.ManagedWorkspaceGitConfiguration.JobCommands;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitCloneSupervisor;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceCreationStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitClone;
@@ -14,11 +15,17 @@ import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
-final class WorkspaceGitCloneJobs implements SmartLifecycle {
-    record Grant(String tenant, String actor, String version, LocalGitCloneSupervisor supervisor) {
+final class WorkspaceGitCloneJobs implements SmartLifecycle, JobCommands {
+    record Grant(String tenant, String actor, String version, LocalGitCloneSupervisor supervisor,
+            BooleanSupplier authorized) {
         boolean allows(String callerTenant, String caller) {
-            return tenant.equals(callerTenant) && actor.equals(caller) && supervisor.available();
+            try {
+                return tenant.equals(callerTenant) && actor.equals(caller) && authorized.getAsBoolean() && supervisor.available();
+            } catch (RuntimeException unavailable) {
+                return false;
+            }
         }
     }
 
@@ -37,7 +44,8 @@ final class WorkspaceGitCloneJobs implements SmartLifecycle {
         this.journal = journal;
     }
 
-    Map<String, Object> handle(String tenant, String actor, Map<String, Object> request) {
+    @Override
+    public Map<String, Object> handle(String tenant, String actor, Map<String, Object> request) {
         var data = new HashMap<>(service.handle(tenant, actor, request, channel.ledger(journal)));
         data.put("v", 1);
         return Map.of("operation", request.get("operation"), "data", data);

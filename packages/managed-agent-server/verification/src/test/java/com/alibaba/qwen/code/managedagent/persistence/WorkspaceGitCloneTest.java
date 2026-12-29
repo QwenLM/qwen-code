@@ -97,6 +97,23 @@ class WorkspaceGitCloneTest {
     }
 
     @Test
+    void revocationCancelsRunningCloneAndCannotPublish() {
+        String id = start();
+        service.execute("t", "a", id, ledger, (root, url, progress, cancelled) -> {
+            bind(id);
+            String head = checkout(root, url);
+            assertThat(cancelled.getAsBoolean()).isFalse();
+            allowed = false;
+            assertThat(cancelled.getAsBoolean()).isTrue();
+            stop(id, false);
+            return head;
+        });
+        assertThat(allowed).isFalse();
+        assertThat(jdbc.queryForList("SELECT * FROM ma_workspace")).isEmpty();
+        assertThat(journal.get("t", "a", id).state()).isEqualTo("blocked");
+    }
+
+    @Test
     void publishesOnceAndProtectsReservation() {
         String id = start();
         var key = jdbc.queryForObject("SELECT idempotency_key FROM ma_request_receipt", String.class);
@@ -316,6 +333,37 @@ class WorkspaceGitCloneTest {
         assertThat(jdbc.queryForList("SELECT * FROM ma_workspace")).isEmpty();
         assertThat(jdbc.queryForList("SELECT * FROM ma_storage")).isEmpty();
         assertThat(destination().resolve(".git")).isDirectory();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void runningCancellationNeedsStopAndFreshAuthorityForRetry(boolean stopped) {
+        String id = start();
+        service.execute("t", "a", id, ledger, (root, url, progress, cancelled) -> {
+            bind(id);
+            service.handle("t", "a", Map.of("operation", "cloneCancel", "jobId", id, "requestId", "cancel"), ledger);
+            assertThat(cancelled.getAsBoolean()).isTrue();
+            assertThat(status(id)).containsEntry("state", "cancelling");
+            if (stopped) {
+                stop(id, false);
+            }
+            throw new IllegalStateException();
+        });
+        assertThat(status(id)).containsEntry("state", stopped ? "cancelled" : "blocked");
+        var retry = Map.<String, Object>of("operation", "cloneRetry", "requestId", "retry", "jobId", id);
+        allowed = false;
+        assertThatThrownBy(() -> service.handle("t", "a", retry, ledger))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("clone_denied"));
+        allowed = true;
+        if (stopped) {
+            var next = service.handle("t", "a", retry, ledger);
+            assertThat(next).containsEntry("state", "queued");
+            assertThat(next.get("jobId")).isNotNull().isNotEqualTo(id);
+            assertThat(service.handle("t", "a", retry, ledger)).isEqualTo(next);
+        } else {
+            assertThatThrownBy(() -> service.handle("t", "a", retry, ledger)).isInstanceOf(ManagedAgentException.class);
+        }
+        assertThat(jdbc.queryForList("SELECT * FROM ma_workspace")).isEmpty();
     }
 
     @Test

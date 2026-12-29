@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.managedagent.config;
 
+import com.alibaba.qwen.code.managedagent.config.ManagedGitCloneConfiguration.CloneCapacity;
+import com.alibaba.qwen.code.managedagent.config.ManagedGitCloneConfiguration.CloneEgress;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitCloneSupervisor;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceCreationStore;
@@ -9,6 +11,8 @@ import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitJournal.Entry;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
@@ -23,9 +27,75 @@ import static org.mockito.Mockito.when;
 
 class WorkspaceGitCloneJobsTest {
     private final LocalGitCloneSupervisor supervisor = mock(LocalGitCloneSupervisor.class);
-    private final WorkspaceGitCloneJobs.Grant grant = new WorkspaceGitCloneJobs.Grant("t", "a", "v", supervisor);
+    private boolean authorized = true;
+    private final WorkspaceGitCloneJobs.Grant grant = new WorkspaceGitCloneJobs.Grant("t", "a", "v", supervisor, () -> authorized);
     private final WorkspaceCreationStore store = mock(WorkspaceCreationStore.class);
     private final WorkspaceGitJournal journal = mock(WorkspaceGitJournal.class);
+
+    @Test
+    void requiresIndependentLiveRouteAndQuota() throws IOException {
+        var settings = new ManagedAgentProperties();
+        var broker = settings.getRuntimeBroker();
+        broker.setWorkspaceCreationRoot("/data");
+        broker.setProviderOptions(Map.of("git-clone-tenant", "t", "git-clone-actor", "a", "git-clone-version", "v",
+                "git-clone-relay", "/relay", "git-clone-relay-id", "1:2", "git-clone-sha256", "a".repeat(64),
+                "git-clone-max-bytes", "1024"));
+        var route = mock(CloneEgress.class);
+        var quota = mock(CloneCapacity.class);
+        var factory = mock(LocalGitCloneSupervisor.Factory.class);
+        var config = new ManagedGitCloneConfiguration();
+        assertThat(config.workspaceGitCloneGrant(settings, null, quota)).isNull();
+        assertThat(config.workspaceGitCloneGrant(settings, route, null)).isNull();
+        when(route.githubOnly("t", "a", "v", Path.of("/relay"), "1:2")).thenReturn(true);
+        assertThat(ManagedGitCloneConfiguration.grant(settings, route, quota, factory)).isNull();
+        verifyNoMoreInteractions(factory);
+        when(quota.hardLimit(Path.of("/data"), 1024L)).thenReturn(true);
+        when(factory.createCloneSupervisor(settings)).thenReturn(supervisor);
+        when(supervisor.available()).thenReturn(true);
+        var live = ManagedGitCloneConfiguration.grant(settings, route, quota, factory);
+        assertThat(live.allows("t", "a")).isTrue();
+        when(quota.hardLimit(Path.of("/data"), 1024L)).thenReturn(false);
+        assertThat(live.allows("t", "a")).isFalse();
+        when(quota.hardLimit(Path.of("/data"), 1024L)).thenReturn(true);
+        assertThat(live.allows("t", "a")).isTrue();
+        when(route.githubOnly("t", "a", "v", Path.of("/relay"), "1:2")).thenReturn(false);
+        assertThat(live.allows("t", "a")).isFalse();
+    }
+
+    @Test
+    void registersOnlyWithCreationAndUsesCloneWitness() {
+        var config = new ManagedGitCloneConfiguration();
+        when(supervisor.available()).thenReturn(true);
+        assertThat(config.workspaceGitCloneChannel(grant, store)).isNull();
+        assertThat(config.workspaceGitCloneStopVerifier(null)).isNull();
+        when(store.enabled()).thenReturn(true);
+        var channel = config.workspaceGitCloneChannel(grant, store);
+        assertThat(channel).isNotNull();
+        assertThat(config.workspaceGitCloneJobs(grant, store, mock(WorkspaceStorageGuard.class), channel, journal)).isNotNull();
+        var witness = mock(WorkspaceGitCloneChannel.class);
+        var entry = new Entry("t", "a", "job", 1, "running", Map.of(), "cloneRetry");
+        var proof = Map.<String, Object>of("kind", "exited");
+        when(witness.verify(entry, proof)).thenReturn(true);
+        var verifier = ManagedWorkspaceGitConfiguration.stopVerifier(null, config.workspaceGitCloneStopVerifier(witness));
+        assertThat(verifier.verify(entry, proof)).isTrue();
+        assertThat(verifier.verify(new Entry("t", "a", "job", 1, "running", Map.of(), "stage"), proof)).isFalse();
+        verify(witness).verify(entry, proof);
+        verifyNoMoreInteractions(witness);
+    }
+
+    @Test
+    void liveSupervisorCannotReplaceRevokedOrUnavailableProof() {
+        when(supervisor.available()).thenReturn(true);
+        assertThat(grant.allows("t", "a")).isTrue();
+        assertThat(grant.allows("other", "a")).isFalse();
+        assertThat(grant.allows("t", "other")).isFalse();
+        authorized = false;
+        assertThat(grant.allows("t", "a")).isFalse();
+        var unavailable = new WorkspaceGitCloneJobs.Grant("t", "a", "v", supervisor, () -> {
+            throw new IllegalStateException();
+        });
+        assertThat(unavailable.allows("t", "a")).isFalse();
+    }
 
     @Test
     void requiresCreationAndLiveDeploymentEvenAfterRegistration() {

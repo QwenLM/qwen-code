@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.local;
 
+import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitCloneSupervisor;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitSupervisor;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
@@ -23,8 +24,26 @@ import java.util.List;
 import java.util.stream.Stream;
 import java.util.Set;
 
-public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory, LocalGitSupervisor.Factory {
+public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory, LocalGitSupervisor.Factory,
+        LocalGitCloneSupervisor.Factory {
     private static final String CGROUP_ROOT = "cgroup-root";
+
+    @Override
+    public LocalGitCloneSupervisor createCloneSupervisor(ManagedAgentSettings settings) throws IOException {
+        requireGitIsolation(settings);
+        var broker = settings.getRuntimeBroker();
+        var options = broker.getProviderOptions();
+        String socket = options.get("git-clone-relay");
+        String identity = options.get("git-clone-relay-id");
+        String digest = options.get("git-clone-sha256");
+        String limit = options.get("git-clone-max-bytes");
+        if (StringUtils.isAnyBlank(options.get(CGROUP_ROOT), socket, identity, digest, limit)
+                || !limit.matches("[1-9][0-9]{0,17}")) {
+            throw new IOException("Incomplete Clone deployment options.");
+        }
+        return new LinuxGitCloneSupervisor(Path.of(options.get(CGROUP_ROOT)), Path.of(broker.privateRootfs()),
+                Path.of(socket), identity, digest, Path.of(broker.getWorkspaceCreationRoot()), Long.parseLong(limit));
+    }
 
     @Override
     public LocalGitSupervisor createGitSupervisor(ManagedAgentSettings settings) throws IOException {
