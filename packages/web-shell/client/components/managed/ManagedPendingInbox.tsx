@@ -17,6 +17,7 @@ import {
   DialogTrigger,
 } from '../ui/dialog';
 import { Input } from '../ui/input';
+import type { AskUserQuestionDraft } from '../messages/AskUserQuestion';
 import type {
   ManagedAgentActionResponse,
   ManagedAgentPendingAction,
@@ -68,6 +69,9 @@ export function ManagedPendingInbox({
       }
     >
   >({});
+  const [drafts, setDrafts] = useState<Record<string, AskUserQuestionDraft>>(
+    {},
+  );
   const searchRef = useRef<HTMLInputElement>(null);
   const lastDetail = useRef<ManagedFleetPendingItem | undefined>(undefined);
   const detail =
@@ -80,6 +84,7 @@ export function ManagedPendingInbox({
       : undefined;
   useEffect(() => {
     setRetryAnswers({});
+    setDrafts({});
     lastDetail.current = undefined;
   }, [provider, clientId]);
   useEffect(
@@ -176,6 +181,17 @@ export function ManagedPendingInbox({
       };
     });
   }
+  function setDraft(locator: string, draft: AskUserQuestionDraft | undefined) {
+    setDrafts((current) => {
+      if (draft === undefined) {
+        if (!(locator in current)) return current;
+        const next = { ...current };
+        delete next[locator];
+        return next;
+      }
+      return { ...current, [locator]: draft };
+    });
+  }
   function jump(item: ManagedFleetPendingItem) {
     changeOpen(false);
     onOpenSession(item);
@@ -230,6 +246,10 @@ export function ManagedPendingInbox({
       <DialogContent
         className="grid-cols-1 sm:max-w-[min(42rem,calc(100%-2rem))]"
         onEscapeKeyDown={(event) => {
+          if (event.isComposing) {
+            event.preventDefault();
+            return;
+          }
           if (detail) {
             event.preventDefault();
             setSelected(undefined);
@@ -257,11 +277,15 @@ export function ManagedPendingInbox({
             onRetryAnswer={(response, action) =>
               setRetryAnswer(detail.inboxTarget ?? '', response, action)
             }
+            draft={detail.inboxTarget ? drafts[detail.inboxTarget] : undefined}
+            onDraftChange={(draft) => setDraft(detail.inboxTarget ?? '', draft)}
             onBack={() => setSelected(undefined)}
             onOpen={() => jump(detail)}
             onComplete={() => {
-              if (detail.inboxTarget)
+              if (detail.inboxTarget) {
                 setRetryAnswer(detail.inboxTarget, undefined);
+                setDraft(detail.inboxTarget, undefined);
+              }
               refresh();
             }}
           />

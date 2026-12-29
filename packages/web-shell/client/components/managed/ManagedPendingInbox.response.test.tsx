@@ -1,137 +1,22 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
-import { I18nProvider } from '../../i18n';
-import { ManagedPendingInbox } from './ManagedPendingInbox';
-import type {
-  ManagedAgentPendingAction,
-  ManagedAgentPendingPermissionAction,
-  ManagedAgentProvider,
-} from './managed-agent-provider';
+import {
+  action,
+  button,
+  cleanup,
+  click,
+  decided,
+  op,
+  press,
+  root,
+  setup,
+  text,
+} from './managed-pending-inbox-test-harness';
 import { sendManagedResponse } from './managed-response-guard';
 import { inboxTarget } from './managed-inbox-target';
 
-const text = JSON.stringify({
-  toolName: 'write_file',
-  input: { file_path: 'example', content: 'synthetic' },
-});
-const action: ManagedAgentPendingPermissionAction = {
-  sessionId: 'owner',
-  actionId: 'a',
-  functionCallId: 'call',
-  toolName: 'write_file',
-  inputRevision: 1,
-  policyRevision: 'hosted-tool-approval/1',
-  expiresAt: Date.now() + 600000,
-  options: [
-    { id: 'allow', label: 'Allow' },
-    { id: 'deny', label: 'Deny' },
-  ],
-  inboxResponseEligible: true,
-  inputPreview: { text, truncated: false, byteLength: text.length },
-};
-type Actions = NonNullable<ManagedAgentProvider['actions']>;
-const op = { sessionId: 'owner', operationId: 'op' };
-const decided = {
-  ...op,
-  status: 'completed' as const,
-  actionResolution: {
-    actionId: 'a',
-    outcome: 'decided' as const,
-    receiptId: 'r',
-    decisionReceiptId: 'd',
-  },
-};
-const host = document.createElement('div');
-let root: ReturnType<typeof createRoot>;
-function setup() {
-  document.body.append(host);
-  root = createRoot(host);
-  const respond = vi.fn<Actions['respond']>();
-  const confirmResponse = vi.fn<NonNullable<Actions['confirmResponse']>>();
-  const listPending = vi
-    .fn<Actions['listPending']>()
-    .mockImplementation(async () => [structuredClone(action)]);
-  const listSessions = vi.fn(async () => ({
-    sessions: [
-      {
-        sessionId: 'owner',
-        workspace: { workspaceId: 'A' },
-        capabilities: { actions: true },
-      },
-    ],
-  }));
-  const provider = {
-    storageKey: 'test',
-    listSessions,
-    actions: { listPending, respond, confirmResponse },
-  } as unknown as ManagedAgentProvider;
-  const jump = vi.fn();
-  async function render(clientId = 'client') {
-    await act(async () =>
-      root.render(
-        <I18nProvider language="en">
-          <ManagedPendingInbox
-            provider={provider}
-            clientId={clientId}
-            onOpenSession={jump}
-          />
-        </I18nProvider>,
-      ),
-    );
-  }
-  async function open() {
-    await render();
-    await click('[data-web-shell-pending-inbox]');
-    await click('[data-web-shell-managed-pending-open]');
-  }
-  return {
-    open,
-    render,
-    provider,
-    listSessions,
-    listPending,
-    respond,
-    confirmResponse,
-    jump,
-  };
-}
-function button(label: string) {
-  return [...document.querySelectorAll('button')].find((el) =>
-    el.textContent?.includes(label),
-  )!;
-}
-async function click(selector: string) {
-  await act(async () =>
-    document.querySelector<HTMLButtonElement>(selector)!.click(),
-  );
-}
-async function press(label = 'Yes, allow once') {
-  await act(async () => button(label).click());
-}
-afterEach(() => {
-  if (root) act(() => root.unmount());
-  host.remove();
-  vi.useRealTimers();
-});
-
-it('leaves unsupported and incomplete input on the jump path', () => {
-  for (const patch of [
-    { inboxResponseEligible: undefined },
-    { inboxResponseEligible: false },
-    { toolName: 'run_shell_command' },
-    { toolName: 'exit_plan_mode' },
-    { sessionId: 'child' },
-    { inputPreview: undefined },
-    { inputPreview: { ...action.inputPreview!, truncated: true } },
-    { inputPreview: { text: '{}', truncated: false, byteLength: 2 } },
-    { inputPreview: { ...action.inputPreview!, byteLength: text.length + 1 } },
-    { responseFailureCode: 'action_response_delivery_failed' },
-    { options: [{ id: 'allow', label: 'Allow' }] },
-  ])
-    expect(inboxTarget({ ...action, ...patch }, 'owner')).toBeUndefined();
-});
+afterEach(() => cleanup());
 
 it.each([
   { sessionId: 'other' },
@@ -325,6 +210,54 @@ it('keeps an admitted response queryable from Inbox and chat after a lookup 403'
   expect(onSettlement).toHaveBeenCalledExactlyOnceWith(decided);
 });
 
+it('keeps the form answerable when a non-retryable request is refused', async () => {
+  const { open, respond } = setup();
+  respond
+    .mockRejectedValueOnce({ status: 409 })
+    .mockImplementationOnce(async (_, __, options) => {
+      options.onAccepted?.(op);
+      options.onSettlement?.(decided);
+    });
+  await open();
+  await press();
+  expect(respond).toHaveBeenCalledTimes(1);
+  expect(document.body.textContent).not.toContain(
+    'The request you opened is unavailable.',
+  );
+  expect(document.body.textContent).toContain('Failed to submit answer');
+  expect(button('Yes, allow once')).toBeTruthy();
+  await press();
+  expect(respond).toHaveBeenCalledTimes(2);
+});
+
+it('warns when Check status cannot verify a completion receipt', async () => {
+  const { open, respond, confirmResponse, provider } = setup();
+  respond.mockImplementationOnce(async (_, __, options) => {
+    options.onAccepted?.(op);
+  });
+  await act(async () => {
+    await expect(
+      sendManagedResponse(provider, action, 'allow', {
+        clientId: 'client',
+        idempotencyKey: 'a:allow',
+        inboxTarget: inboxTarget(action, 'owner'),
+      }),
+    ).rejects.toThrow('not confirmed');
+  });
+  confirmResponse.mockImplementationOnce(async (_, __, options) => {
+    options.onSettlement?.({
+      ...decided,
+      actionResolution: { ...decided.actionResolution, decisionReceiptId: ' ' },
+    });
+  });
+  await open();
+  expect(document.body.textContent).not.toContain('could not be confirmed');
+  await press('Check status');
+  expect(button('Check status')).toBeTruthy();
+  expect(document.body.textContent).toContain('could not be confirmed');
+  expect(respond).toHaveBeenCalledTimes(1);
+});
+
 it('keeps 403 disabled after closing and reopening', async () => {
   const { open, respond, provider } = setup();
   respond.mockRejectedValue({ status: 403 });
@@ -342,92 +275,6 @@ it('keeps 403 disabled after closing and reopening', async () => {
   ).toBe(false);
   expect(respond).toHaveBeenCalledTimes(1);
 });
-
-it.each(['forbidden', 'unknown', 'accepted', 'remount'])(
-  'keeps structured answers visible after %s',
-  async (failure) => {
-    const { open, listPending, respond, confirmResponse, listSessions } =
-      setup();
-    const question = {
-      kind: 'question' as const,
-      sessionId: 'owner',
-      actionId: 'a',
-      functionCallId: 'ask',
-      inputRevision: 1,
-      policyRevision: 'hosted-user-question/1',
-      toolName: 'ask_user_question',
-      inboxResponseEligible: true,
-      expiresAt: action.expiresAt,
-      questions: [
-        {
-          id: 'q1',
-          prompt: 'Which color?',
-          multiple: false,
-          required: true,
-          allowText: true,
-          options: [
-            { id: 'q1o1', label: 'Red', description: 'Warm' },
-            { id: 'q1o2', label: 'Blue', description: 'Cool' },
-          ],
-        },
-      ],
-    };
-    listPending.mockResolvedValue([question]);
-    respond
-      .mockImplementationOnce(async (_, __, options) => {
-        if (failure === 'forbidden') throw { status: 403 };
-        if (failure === 'accepted') options.onAccepted?.(op);
-        throw Error('offline');
-      })
-      .mockImplementationOnce(async (_, __, options) => {
-        options.onAccepted?.(op);
-        options.onSettlement?.(decided);
-      });
-    confirmResponse.mockImplementation(async (_, __, options) =>
-      options.onSettlement?.(decided),
-    );
-    await open();
-    await press('Red');
-    expect(respond).not.toHaveBeenCalled();
-    await press('Submit');
-    expect(document.body.textContent).toContain('Which color?');
-    expect(listSessions).toHaveBeenCalledTimes(1);
-    expect(respond.mock.calls[0]?.[1]).toEqual({
-      kind: 'question',
-      answers: [{ questionId: 'q1', optionIds: ['q1o1'] }],
-    });
-    if (failure === 'forbidden') {
-      expect(document.body.textContent).toContain('Workspace operator');
-      expect(button('Submit').disabled).toBe(true);
-      return;
-    }
-    if (failure === 'remount') {
-      await act(async () => root.render(null));
-      await open();
-      expect(button('Try again')).toBeUndefined();
-      expect(button('Submit').disabled).toBe(true);
-      expect(document.body.textContent).toContain(
-        'Open the session to retry or check its status.',
-      );
-      expect(document.body.textContent).not.toContain('Retry the same answers');
-      await press('Submit');
-      expect(respond).toHaveBeenCalledTimes(1);
-      return;
-    }
-    if (failure === 'unknown') {
-      await press('Try again');
-      expect(respond).toHaveBeenCalledTimes(2);
-      expect(respond.mock.calls[1]?.[2].idempotencyKey).toBe(
-        respond.mock.calls[0]?.[2].idempotencyKey,
-      );
-    } else {
-      await press('Check status');
-      expect(respond).toHaveBeenCalledTimes(1);
-      expect(confirmResponse).toHaveBeenCalledTimes(1);
-    }
-    expect(listSessions).toHaveBeenCalledTimes(2);
-  },
-);
 
 it('only retries an identical unknown decision explicitly', async () => {
   const { open, respond, listSessions } = setup();
@@ -614,7 +461,7 @@ it('keeps the original question answer when leaving while its submission is in f
 it('returns focus to the row that opened the detail and falls back to search after completion', async () => {
   const { open, respond } = setup();
   await open();
-  expect(document.activeElement?.textContent?.toLowerCase()).toContain('back');
+  expect(document.activeElement).toBe(button('back'));
   await press('back');
   expect(document.activeElement).toBe(
     document.querySelector('[data-web-shell-managed-pending-open]'),
@@ -661,6 +508,23 @@ it('steps back on Escape in the detail and closes the Inbox from the list', asyn
     );
   });
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it('ignores Escape during IME composition in the detail', async () => {
+  const { open } = setup();
+  await open();
+  await act(async () => {
+    document.activeElement!.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        isComposing: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  expect(document.querySelector('[role="dialog"]')).toBeTruthy();
+  expect(button('Yes, allow once')).toBeTruthy();
 });
 
 it('navigates instead of opening an eligible row whose expiry has passed', async () => {
@@ -978,87 +842,4 @@ it('keeps Check status reachable when an admitted detail expires', async () => {
   expect(document.body.textContent).not.toContain(
     'The request you opened is unavailable.',
   );
-});
-
-it('rejects non-canonical or unsupported structured questions', () => {
-  const baseQuestion = {
-    sessionId: 'owner',
-    actionId: 'a',
-    functionCallId: 'call',
-    inputRevision: 1,
-    policyRevision: 'hosted-user-question/1',
-    expiresAt: Date.now() + 600000,
-    inboxResponseEligible: true,
-    kind: 'question',
-    toolName: 'ask_user_question',
-    questions: [
-      {
-        id: 'q1',
-        prompt: 'Pick one',
-        multiple: false,
-        required: true,
-        allowText: true,
-        options: [
-          { id: 'q1o1', label: 'Red', description: 'Warm' },
-          { id: 'q1o2', label: 'Blue', description: 'Cool' },
-        ],
-      },
-    ],
-  };
-  expect(
-    inboxTarget(baseQuestion as unknown as ManagedAgentPendingAction, 'owner'),
-  ).toBeDefined();
-  const withQuestion = (patch: Record<string, unknown>) =>
-    ({
-      ...baseQuestion,
-      questions: [{ ...baseQuestion.questions![0], ...patch }],
-    }) as ManagedAgentPendingAction;
-  const patches: ManagedAgentPendingAction[] = [
-    { ...baseQuestion, questions: [] },
-    {
-      ...baseQuestion,
-      questions: [1, 2, 3, 4, 5].map((index) => ({
-        ...baseQuestion.questions![0],
-        id: `q${index}`,
-      })),
-    },
-    withQuestion({ required: false }),
-    withQuestion({ multiple: 'no' }),
-    withQuestion({ allowText: false }),
-    withQuestion({ prompt: ' ' }),
-    withQuestion({ id: 'other' }),
-    withQuestion({ options: [baseQuestion.questions![0].options[0]] }),
-    withQuestion({
-      options: [1, 2, 3, 4, 5].map((index) => ({
-        ...baseQuestion.questions![0].options[0],
-        id: `q1o${index}`,
-      })),
-    }),
-    withQuestion({
-      options: [
-        { ...baseQuestion.questions![0].options[0], id: 'other' },
-        baseQuestion.questions![0].options[1],
-      ],
-    }),
-    withQuestion({
-      options: [
-        { ...baseQuestion.questions![0].options[0], label: ' ' },
-        baseQuestion.questions![0].options[1],
-      ],
-    }),
-    withQuestion({
-      options: [
-        { ...baseQuestion.questions![0].options[0], description: ' ' },
-        baseQuestion.questions![0].options[1],
-      ],
-    }),
-    withQuestion({
-      options: [
-        { ...baseQuestion.questions![0].options[0], recommended: false },
-        baseQuestion.questions![0].options[1],
-      ],
-    }),
-  ];
-  for (const invalid of patches)
-    expect(inboxTarget(invalid, 'owner')).toBeUndefined();
 });

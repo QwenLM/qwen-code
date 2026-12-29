@@ -6,7 +6,10 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { useI18n } from '../../i18n';
-import { AskUserQuestion } from '../messages/AskUserQuestion';
+import {
+  AskUserQuestion,
+  type AskUserQuestionDraft,
+} from '../messages/AskUserQuestion';
 import { ToolApproval } from '../messages/ToolApproval';
 import { Button } from '../ui/button';
 import {
@@ -42,6 +45,8 @@ export function ManagedInboxResponse({
   onComplete,
   retryAnswer,
   onRetryAnswer,
+  draft,
+  onDraftChange,
 }: {
   item: ManagedFleetPendingItem;
   provider: ManagedAgentProvider;
@@ -54,6 +59,8 @@ export function ManagedInboxResponse({
     response: ManagedAgentActionResponse | undefined,
     action?: ManagedAgentPendingAction,
   ) => void;
+  draft?: AskUserQuestionDraft;
+  onDraftChange?: (draft: AskUserQuestionDraft | undefined) => void;
 }) {
   const { t } = useI18n();
   const [action, setAction] = useState<ManagedAgentPendingAction>();
@@ -67,6 +74,7 @@ export function ManagedInboxResponse({
     [action],
   );
   const [answerError, setAnswerError] = useState(false);
+  const [checkError, setCheckError] = useState(false);
   const [expired, setExpired] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
   const [readFailed, setReadFailed] = useState(false);
@@ -76,6 +84,8 @@ export function ManagedInboxResponse({
   const originalAnswer = retryAnswer;
   const onRetryAnswerRef = useRef(onRetryAnswer);
   onRetryAnswerRef.current = onRetryAnswer;
+  const onDraftChangeRef = useRef(onDraftChange);
+  onDraftChangeRef.current = onDraftChange;
   const setOriginalAnswer = (
     response: ManagedAgentActionResponse | undefined,
     source?: ManagedAgentPendingAction,
@@ -94,6 +104,8 @@ export function ManagedInboxResponse({
   useLayoutEffect(() => {
     back.current?.focus();
     setReadFailed(false);
+    setAnswerError(false);
+    setCheckError(false);
     setAction(undefined);
     const current = new AbortController();
     controller.current = current;
@@ -103,6 +115,7 @@ export function ManagedInboxResponse({
     const expire = () => {
       setExpired(true);
       onRetryAnswerRef.current?.(undefined);
+      onDraftChangeRef.current?.(undefined);
     };
     const scheduleExpiry = () => {
       const remaining = item.expiresAt - Date.now();
@@ -150,6 +163,8 @@ export function ManagedInboxResponse({
       return false;
     sending.current = true;
     setPending(true);
+    setAnswerError(false);
+    setCheckError(false);
     try {
       let fresh: ManagedAgentPendingAction | undefined = action;
       if (response !== undefined) {
@@ -183,6 +198,7 @@ export function ManagedInboxResponse({
       });
       if (!signal.aborted && done) {
         setOriginalAnswer(undefined);
+        onDraftChangeRef.current?.(undefined);
         onComplete();
       }
       return done;
@@ -196,9 +212,15 @@ export function ManagedInboxResponse({
             action?.kind === 'question'
           )
             setOriginalAnswer(response, action);
+          onDraftChangeRef.current?.(undefined);
         } else {
           setOriginalAnswer(undefined);
-          if (next === 'ready') setUnavailable(true);
+          if (next === 'ready') {
+            setAnswerError(true);
+          } else {
+            onDraftChangeRef.current?.(undefined);
+            if (next === 'check') setCheckError(true);
+          }
         }
       }
       return false;
@@ -267,9 +289,20 @@ export function ManagedInboxResponse({
             <p role="status">{t('common.loading')}</p>
           )}
           {state === 'check' && (
-            <Button disabled={pending} onClick={() => void submit()}>
-              {t('session.checkStatus')}
-            </Button>
+            <>
+              <Button disabled={pending} onClick={() => void submit()}>
+                {t('session.checkStatus')}
+              </Button>
+              {checkError && (
+                <p role="alert">
+                  {t(
+                    question
+                      ? 'managed.question.failed'
+                      : 'managed.approval.failed',
+                  )}
+                </p>
+              )}
+            </>
           )}
           {(state === 'retry' || retry) && (
             <>
@@ -300,6 +333,8 @@ export function ManagedInboxResponse({
               request={request}
               keyboardActive={false}
               customInputLabel={t('managed.question.other')}
+              initialDraft={draft}
+              onDraftChange={onDraftChange}
               disabled={disabled}
               onError={() => setAnswerError(true)}
               onConfirm={async (id, option, _, answers) => {
@@ -334,7 +369,8 @@ export function ManagedInboxResponse({
               showBrowserNotifications={false}
               keyboardActive={false}
               onConfirm={async (id, option) => {
-                if (id === action.actionId) await submit(option);
+                if (id !== action.actionId || !(await submit(option)))
+                  throw new Error('Managed response not accepted');
               }}
             />
           )}
