@@ -763,6 +763,7 @@ export async function runHostedHarnessTextTurn(input: {
     commit(id: string, parts: Part[]): Promise<void>;
     commitAssistant(parts: Part[], model: string): Promise<void>;
   };
+  registerSendNow?: (trigger: (() => boolean) | undefined) => void;
   signal: AbortSignal;
   resumeFromToolResults?: readonly Part[];
   initialRound?: number;
@@ -1738,13 +1739,113 @@ async function runPreparedHostedHarnessTextTurn(
           })
         : 0,
     );
+    type ClaimedUserMessage = {
+      id: string;
+      parts: Part[];
+      text: string;
+      attachments?: Part[];
+    };
     let guidanceRequest = false;
+    let sendNowRequested = false;
+    const earlyClaimed: ClaimedUserMessage[] = [];
+    let earlyClaimInFlight: Promise<void> | undefined;
+    let activeRound:
+      | {
+          abort: AbortController;
+          hasToolCall: () => boolean;
+          canContinue: boolean;
+          open: boolean;
+        }
+      | undefined;
+    const mergeClaimed = (
+      first: readonly ClaimedUserMessage[],
+      second: readonly ClaimedUserMessage[],
+    ): ClaimedUserMessage[] => {
+      if (!first.length) return [...second];
+      if (!second.length) return [...first];
+      const seen = new Set(first.map((message) => message.id));
+      const merged = [...first];
+      for (const message of second) {
+        if (!seen.has(message.id)) {
+          seen.add(message.id);
+          merged.push(message);
+        }
+      }
+      return merged;
+    };
+    const pullSendNow = (): void => {
+      const roundState = activeRound;
+      if (
+        !input.userMessages ||
+        preparedRecovery ||
+        input.signal.aborted ||
+        !roundState?.open ||
+        !roundState.canContinue ||
+        roundState.hasToolCall() ||
+        earlyClaimInFlight ||
+        (!sendNowRequested && earlyClaimed.length === 0)
+      ) {
+        return;
+      }
+      if (earlyClaimed.length > 0 && !sendNowRequested) {
+        roundState.abort.abort('hosted:mid-turn-send-now');
+        return;
+      }
+      sendNowRequested = false;
+      const claimPromise = (async () => {
+        try {
+          const claimed = await input.userMessages!.claim();
+          if (claimed.length > 0) {
+            const seen = new Set(earlyClaimed.map((message) => message.id));
+            for (const message of claimed) {
+              if (!seen.has(message.id)) {
+                seen.add(message.id);
+                earlyClaimed.push(message);
+              }
+            }
+          }
+          if (
+            earlyClaimed.length > 0 &&
+            roundState.open &&
+            roundState.canContinue &&
+            !roundState.hasToolCall() &&
+            !input.signal.aborted
+          ) {
+            roundState.abort.abort('hosted:mid-turn-send-now');
+          }
+        } catch {
+          // A transient claim failure leaves the stream running; the next safe
+          // boundary still claims the durable queue.
+        }
+      })();
+      earlyClaimInFlight = claimPromise;
+      void claimPromise.finally(() => {
+        if (earlyClaimInFlight === claimPromise) {
+          earlyClaimInFlight = undefined;
+        }
+        if (sendNowRequested) pullSendNow();
+      });
+    };
+    input.registerSendNow?.(() => {
+      if (!input.userMessages || input.signal.aborted) return false;
+      sendNowRequested = true;
+      pullSendNow();
+      return true;
+    });
     const drainUserMessages = async (
       includeRequest: boolean,
+      preclaimed?: readonly ClaimedUserMessage[],
     ): Promise<boolean> => {
       if (!input.userMessages || preparedRecovery) return false;
       input.signal.throwIfAborted();
-      const messages = await input.userMessages.claim();
+      sendNowRequested = false;
+      const messages =
+        preclaimed !== undefined
+          ? [...preclaimed]
+          : mergeClaimed(
+              earlyClaimed.splice(0),
+              await input.userMessages.claim(),
+            );
       if (!messages.length) return false;
       const additions: Content[] = [];
       for (const message of messages) {
@@ -1862,10 +1963,23 @@ async function runPreparedHostedHarnessTextTurn(
         // Config changes alone do not update the chat's cached instruction.
         if (toolsChanged || contextChanged)
           await client.refreshSystemInstruction();
+        if (sendNowRequested || earlyClaimed.length > 0) {
+          await drainUserMessages(true);
+        }
       }
       let calls: ToolCallRequestInfo[] = [];
       let text = '';
       let finished = false;
+      let interruptedForSendNow = false;
+      let sawToolCall = false;
+      const canInterruptForSendNow =
+        Boolean(input.userMessages) && !preparedRecovery;
+      // Only the length survives a second read: every history accessor rebuilds
+      // its entries, so comparing entry identity always reports "changed".
+      const historyLengthBeforeRound = canInterruptForSendNow
+        ? client.getHistory().length
+        : 0;
+      const roundInterrupt = new AbortController();
       let finishReason: string | undefined;
       let modelFailure = true;
       let modelFallbackOccurred = false;
@@ -2004,6 +2118,18 @@ async function runPreparedHostedHarnessTextTurn(
         const recovery = preparedRecovery;
         const preparedCallIds = new Set<string>();
         let loopFailure: HostedLoopDetectedError | undefined;
+        const roundSignal = canInterruptForSendNow
+          ? AbortSignal.any([input.signal, roundInterrupt.signal])
+          : input.signal;
+        if (canInterruptForSendNow) {
+          activeRound = {
+            abort: roundInterrupt,
+            hasToolCall: () => sawToolCall,
+            canContinue: maxRounds <= 0 || round + 1 < maxRounds,
+            open: true,
+          };
+          pullSendNow();
+        }
         const source: ModelRoundSource | typeof client = recovery
           ? {
               sendRound: (_round, signal) => {
@@ -2025,7 +2151,7 @@ async function runPreparedHostedHarnessTextTurn(
         const result = await runModelRound(
           source,
           { parts: request, promptId: input.promptId, options: sendOptions },
-          input.signal,
+          roundSignal,
           {
             onModelEvent: async (event) => {
               if (recovery) {
@@ -2090,6 +2216,7 @@ async function runPreparedHostedHarnessTextTurn(
                 await textDeltas?.retract();
                 text = '';
               } else if (event.type === LlmEventType.ToolCallRequest) {
+                sawToolCall = true;
                 if (!input.toolTurn) {
                   modelFailure = false;
                   throw new Error(
@@ -2100,6 +2227,7 @@ async function runPreparedHostedHarnessTextTurn(
                 event.type === LlmEventType.ToolCallConfirmation ||
                 event.type === LlmEventType.ToolCallResponse
               ) {
+                sawToolCall = true;
                 modelFailure = false;
                 throw new Error(
                   'Hosted Harness no-tool turn refused a tool call.',
@@ -2111,6 +2239,10 @@ async function runPreparedHostedHarnessTextTurn(
                 // operator can quote to their provider.
                 throw new HostedModelApiError(event.value.error);
               } else if (event.type === LlmEventType.UserCancelled) {
+                if (roundInterrupt.signal.aborted && !input.signal.aborted) {
+                  interruptedForSendNow = true;
+                  return 'cancelled';
+                }
                 modelFailure = false;
                 throw new Error('Hosted Harness turn was cancelled.');
               } else if (event.type === LlmEventType.MaxSessionTurns) {
@@ -2131,13 +2263,21 @@ async function runPreparedHostedHarnessTextTurn(
             },
           },
         );
+        if (activeRound) {
+          activeRound.open = false;
+          activeRound = undefined;
+        }
         if (loopFailure) throw loopFailure;
+        if (roundInterrupt.signal.aborted && !input.signal.aborted) {
+          interruptedForSendNow = true;
+        }
         calls = result.calls;
         preparedRecovery = undefined;
         guidanceRequest = false;
-        if (!finished)
+        if (!finished && !interruptedForSendNow)
           throw new Error('Hosted Harness model turn did not finish.');
         if (
+          !interruptedForSendNow &&
           input.completeFinalOutput &&
           completeAttempt &&
           !pendingToolResults &&
@@ -2160,42 +2300,137 @@ async function runPreparedHostedHarnessTextTurn(
           );
         }
       } catch (cause) {
-        if (
-          cause instanceof HostedLoopDetectedError &&
-          pendingToolResults &&
-          input.toolTurn &&
-          !input.signal.aborted
-        ) {
-          await input.toolTurn.consumeResults();
-          pendingToolResults = false;
+        if (activeRound) {
+          activeRound.open = false;
+          activeRound = undefined;
         }
+        // Only a failure raised by the round interrupt steers the turn: an
+        // unrelated provider, loop or round-limit error that happens to land
+        // after the abort must still report StopFailure and propagate.
+        const causedBySendNowAbort =
+          roundInterrupt.signal.aborted &&
+          (cause === roundInterrupt.signal.reason ||
+            (cause instanceof Error && cause.name === 'AbortError'));
         if (
-          modelFailure &&
           !input.signal.aborted &&
           !(cause instanceof HostedHookRecoveryRequiredError) &&
-          !(cause instanceof LlmRequestPreparationError)
+          !(cause instanceof LlmRequestPreparationError) &&
+          causedBySendNowAbort
         ) {
-          await fire(
-            HookEventName.StopFailure,
-            `${modelOccurrence}:model-failure`,
-            {
-              error:
-                cause instanceof HostedLoopDetectedError
-                  ? cause.code
-                  : 'unknown',
-              error_details:
-                cause instanceof Error ? cause.message : String(cause),
-              last_assistant_message: text,
-            },
-          );
+          interruptedForSendNow = true;
+        } else {
+          if (
+            cause instanceof HostedLoopDetectedError &&
+            pendingToolResults &&
+            input.toolTurn &&
+            !input.signal.aborted
+          ) {
+            await input.toolTurn.consumeResults();
+            pendingToolResults = false;
+          }
+          if (
+            modelFailure &&
+            !input.signal.aborted &&
+            !(cause instanceof HostedHookRecoveryRequiredError) &&
+            !(cause instanceof LlmRequestPreparationError)
+          ) {
+            await fire(
+              HookEventName.StopFailure,
+              `${modelOccurrence}:model-failure`,
+              {
+                error:
+                  cause instanceof HostedLoopDetectedError
+                    ? cause.code
+                    : 'unknown',
+                error_details:
+                  cause instanceof Error ? cause.message : String(cause),
+                last_assistant_message: text,
+              },
+            );
+          }
+          throw cause;
         }
-        throw cause;
       } finally {
+        if (activeRound) {
+          activeRound.open = false;
+          activeRound = undefined;
+        }
         // takeMessageId reports a failed commit; do not hide the stream's own
         // error here.
         await textDeltas?.flush().catch(() => undefined);
         if (!finalOutputHandled) await completeAttempt?.(finished, usage);
       }
+      if (interruptedForSendNow) {
+        input.signal.throwIfAborted();
+        if (earlyClaimInFlight) await earlyClaimInFlight;
+        const historyAfterRound = client.getHistory();
+        const requestRecorded =
+          historyAfterRound.length !== historyLengthBeforeRound;
+        const tail = requestRecorded ? historyAfterRound.at(-1) : undefined;
+        const tailHadFunctionCall =
+          tail?.role === 'model' &&
+          Boolean(tail.parts?.some((part) => part.functionCall));
+        const safeTailParts =
+          tail?.role === 'model' && tail.parts?.length
+            ? structuredClone(tail.parts.filter((part) => !part.functionCall))
+            : [];
+        const partialParts: Part[] =
+          safeTailParts.length > 0
+            ? safeTailParts
+            : text.length > 0
+              ? [{ text }]
+              : [];
+        if (tailHadFunctionCall) {
+          const withoutTail = historyAfterRound.slice(0, -1);
+          client
+            .getChat()
+            .setHistory(
+              partialParts.length > 0
+                ? [...withoutTail, { role: 'model', parts: partialParts }]
+                : withoutTail,
+            );
+        }
+        if (partialParts.length > 0) {
+          if (tail?.role !== 'model') {
+            client
+              .getChat()
+              .setHistory([
+                ...historyAfterRound,
+                ...(requestRecorded ? [] : [{ role: 'user', parts: request }]),
+                { role: 'model', parts: partialParts },
+              ]);
+          }
+          const display = await fire(
+            HookEventName.MessageDisplay,
+            modelOccurrence,
+            {
+              message_id: modelOccurrence,
+              displayed_text: partialParts
+                .map((part) => part.text ?? '')
+                .join(''),
+              is_final: true,
+            },
+          );
+          const suppressPartial = display?.suppressOutput ?? false;
+          if (suppressPartial) await textDeltas?.retract();
+          await input.userMessages!.commitAssistant(
+            suppressPartial ? [] : partialParts,
+            config.getModel(),
+          );
+          markHostedTurn('assistantCommitted');
+        } else {
+          await textDeltas?.retract();
+        }
+        const drained = await drainUserMessages(
+          !requestRecorded && partialParts.length === 0,
+        );
+        if (drained) {
+          markHostedTurn('guidanceCommitted');
+          continue;
+        }
+        throw new Error('Hosted Harness model turn did not finish.');
+      }
+      if (earlyClaimInFlight) await earlyClaimInFlight;
       if (pendingToolResults && input.toolTurn) {
         await input.toolTurn.consumeResults();
         pendingToolResults = false;
@@ -2248,10 +2483,11 @@ async function runPreparedHostedHarnessTextTurn(
         throw new Error('Hosted model output is unavailable.');
       const parts = structuredClone(output.parts);
       if (calls.length === 0 && input.userMessages) {
-        const waiting =
+        const claimed =
           maxRounds > 0 && round + 1 >= maxRounds
             ? []
             : await timeHostedGuidanceClaim(() => input.userMessages!.claim());
+        const waiting = mergeClaimed(earlyClaimed.splice(0), claimed);
         if (waiting.length) {
           if (!finalOutputHandled)
             await input.userMessages.commitAssistant(
@@ -2260,13 +2496,7 @@ async function runPreparedHostedHarnessTextTurn(
             );
           markHostedTurn('assistantCommitted');
           // Keep the final assistant record ahead of newly admitted guidance.
-          const original = input.userMessages;
-          input.userMessages = { ...original, claim: async () => waiting };
-          try {
-            await drainUserMessages(false);
-          } finally {
-            input.userMessages = original;
-          }
+          await drainUserMessages(false, waiting);
           markHostedTurn('guidanceCommitted');
           continue;
         }
@@ -2326,6 +2556,7 @@ async function runPreparedHostedHarnessTextTurn(
       pendingToolResults = true;
     }
   } finally {
+    input.registerSendNow?.(undefined);
     input.hooks?.setMessagesProvider(undefined);
     // The loop classifier is only valid for this turn; clear it so a later
     // turn cannot arm against a finished turn's closure (and the funnel's

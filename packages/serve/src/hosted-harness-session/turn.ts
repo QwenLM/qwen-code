@@ -1304,6 +1304,11 @@ export async function executeHostedTurn(
                             );
                           },
                         },
+                        registerSendNow: (trigger) => {
+                          if (session.active?.promptId === promptId) {
+                            session.active.sendQueuedUserMessagesNow = trigger;
+                          }
+                        },
                       }
                     : {}),
                   signal: abort.signal,
