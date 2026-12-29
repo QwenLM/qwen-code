@@ -12,7 +12,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { ManagedWorkspaceGitDialog } from './ManagedWorkspaceGitDialog';
-import type { ManagedSessionWorktree } from './managed-agent-provider';
+import type {
+  ManagedAgentSessionSummary,
+  ManagedSessionWorktree,
+} from './managed-agent-provider';
+import { resolveManagedGitSession } from './managed-git-session';
 
 const head = 'a'.repeat(40);
 const worktree: ManagedSessionWorktree = {
@@ -199,6 +203,127 @@ describe('ManagedWorkspaceGitDialog session target remount boundaries', () => {
     expect(byText('Retry request')).toBeUndefined();
     expect(mutateWorkspaceGit).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ['retry', 'detail-first'],
+    ['retry', 'list-first'],
+    ['confirm', 'detail-first'],
+    ['confirm', 'list-first'],
+  ] as const)(
+    'pauses %s and discards stale A state on branch change (%s)',
+    async (mode, order) => {
+      const ops =
+        mode === 'retry' ? ['preview', 'stage'] : ['refs', 'createBranch'];
+      const { client, mutateWorkspaceGit, previewWorkspaceGit } = baseClient();
+      if (mode === 'retry') {
+        mutateWorkspaceGit.mockRejectedValueOnce(new Error('lost reply'));
+      }
+      const mkSummary = (branch: string) =>
+        ({
+          sessionId: 's1',
+          updatedAt: 1,
+          workspace: { workspaceId: 'ws', cwdRelative: '.', state: 'ready' },
+          worktree: { ...worktree, branch, gitOperations: ops },
+        }) as unknown as ManagedAgentSessionSummary;
+
+      const mountState = async (
+        detail: ManagedAgentSessionSummary,
+        listed: ManagedAgentSessionSummary,
+      ) => {
+        await act(async () => {
+          root.render(
+            <I18nProvider language="en">
+              <WebShellPortalRootContext.Provider value={portal}>
+                <Harness detail={detail} listed={listed} />
+              </WebShellPortalRootContext.Provider>
+            </I18nProvider>,
+          );
+        });
+      };
+
+      function Harness({
+        detail,
+        listed,
+      }: {
+        detail: ManagedAgentSessionSummary;
+        listed: ManagedAgentSessionSummary;
+      }) {
+        const resolved = resolveManagedGitSession(detail, listed);
+        return (
+          <ManagedWorkspaceGitDialog
+            client={client}
+            locator={{ sessionId: 's1' }}
+            worktree={resolved?.worktree}
+            gitOperations={resolved?.worktree?.gitOperations ?? ops}
+            onClose={() => {}}
+          />
+        );
+      }
+
+      await mountState(mkSummary('main'), mkSummary('main'));
+      if (mode === 'retry') {
+        await act(async () => tab()!.click());
+        await act(async () => byText('Stage').click());
+        expect(
+          buttons().some(
+            (b) => b.textContent === 'Retry request' && !b.closest('[hidden]'),
+          ),
+        ).toBe(true);
+      } else {
+        await act(async () => byText('Branches and remotes').click());
+        const field = () =>
+          portal.querySelector<HTMLInputElement>('[aria-label="New branch"]')!;
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(
+            HTMLInputElement.prototype,
+            'value',
+          )!.set!.call(field(), 'topic');
+          field().dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => byText('Create branch').click());
+        expect(byText('Confirm').disabled).toBe(false);
+      }
+
+      const mutateCallsBefore = mutateWorkspaceGit.mock.calls.length;
+      const previewCallsBefore = previewWorkspaceGit.mock.calls.length;
+      const a = mkSummary('main');
+      const b = mkSummary('other-branch');
+      const [firstDetail, firstListed] =
+        order === 'detail-first' ? [b, a] : [a, b];
+      await mountState(firstDetail, firstListed);
+
+      expect(
+        buttons().some(
+          (btn) =>
+            (btn.textContent === 'Retry request' ||
+              btn.textContent === 'Confirm' ||
+              btn.textContent === 'Create branch') &&
+            !btn.closest('[hidden]'),
+        ),
+      ).toBe(false);
+      expect(portal.querySelector('[role="alertdialog"]')).toBeNull();
+      expect(mutateWorkspaceGit.mock.calls.length).toBe(mutateCallsBefore);
+      expect(previewWorkspaceGit.mock.calls.length).toBe(previewCallsBefore);
+
+      await mountState(b, b);
+      if (mode === 'retry') {
+        await act(async () => tab()!.click());
+        await act(async () => byText('Stage').click());
+      } else {
+        await act(async () => byText('Branches and remotes').click());
+        expect(
+          portal.querySelector<HTMLInputElement>('[aria-label="New branch"]')!
+            .value,
+        ).toBe('');
+      }
+      expect(mutateWorkspaceGit.mock.calls.length).toBe(
+        mutateCallsBefore + (mode === 'retry' ? 1 : 0),
+      );
+      expect(previewWorkspaceGit.mock.calls.length).toBeGreaterThan(
+        previewCallsBefore,
+      );
+    },
+  );
 
   it('closes an old branch confirmation when the worktree is replaced', async () => {
     const { client, mutateWorkspaceGit } = baseClient();

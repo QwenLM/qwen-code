@@ -67,6 +67,7 @@ export function resolveManagedGitSession(
     !sameRelativeCwd(tree.cwdRelative, detail.cwdRelative) ||
     tree.baseCommit !== detail.baseCommit ||
     tree.revision !== detail.revision ||
+    tree.branch !== detail.branch ||
     tree.state !== 'ready' ||
     detail.state !== 'ready' ||
     target.workspace?.workspaceId !== tree.workspaceId ||

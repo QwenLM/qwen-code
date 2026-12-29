@@ -110,6 +110,7 @@ const fieldMismatches: Array<[string, Record<string, unknown>]> = [
   ['cwdRelative', { cwdRelative: 'sub' }],
   ['baseCommit', { baseCommit: 'b'.repeat(40) }],
   ['revision', { revision: 2 }],
+  ['branch', { branch: 'other-branch' }],
   ['gitInspect false', { gitInspect: false }],
   ['gitInspect omitted', { gitInspect: undefined }],
   ['state blocked', { state: 'blocked' }],
