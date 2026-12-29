@@ -20,6 +20,51 @@ function createValidators() {
   const flag = (v: unknown): v is boolean => typeof v === 'boolean';
   const ids = array(id);
   const reasoningEffort = choice('low', 'medium', 'high', 'xhigh', 'max');
+  const routingId = (v: unknown): v is string =>
+    text(v) && v.length > 0 && v.length <= 256;
+  const failure = choice(
+    'quota',
+    'rate-limit',
+    'service-unavailable',
+    'context-incompatible',
+    'config-invalid',
+  );
+  const skipped = array(
+    object({
+      modelServiceId: routingId,
+      reasoningEffort: optional(reasoningEffort),
+      reason: failure,
+    }),
+  );
+  const modelRouting = object({
+    outcome: choice('selected', 'paused'),
+    poolId: optional(routingId),
+    modelServiceId: optional(routingId),
+    reasoningEffort: optional(reasoningEffort),
+    fallbackReason: optional(failure),
+    pauseReason: optional(
+      choice(
+        'config-invalid',
+        'task-category-mismatch',
+        'no-available-candidate',
+        'settings-unreadable',
+        'preferences-unreadable',
+      ),
+    ),
+    pauseCause: optional(
+      choice(
+        'conflicting-preferences',
+        'missing-preferred-tier-pool',
+        'multiple-preferred-tier-pools',
+        'multiple-flash-pools',
+        'multiple-high-pools',
+        'multiple-purpose-pools',
+      ),
+    ),
+    skipped: optional(
+      (v: unknown): v is Value<typeof skipped> => skipped(v) && v.length <= 16,
+    ),
+  });
   const nonempty = (v: unknown): v is string[] => ids(v) && v.length > 0;
   const count = (v: unknown): v is number =>
     typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
@@ -83,6 +128,7 @@ function createValidators() {
     name: id,
     purpose: id,
     costTier: choice('flash', 'high'),
+    allowFallback: optional(flag),
     members: array(modelPoolMember),
   });
   const modelPool = (v: unknown): v is Value<typeof modelPoolShape> => {
@@ -231,6 +277,7 @@ function createValidators() {
     createdAt: count,
     updatedAt: count,
     decision: optional(decision),
+    modelRouting: optional(modelRouting),
   });
   const page = parse(object({ items: array(item), nextCursor: optional(id) }));
   const detail = object({
@@ -248,6 +295,7 @@ function createValidators() {
     isView,
     isStrictView: strictViewCheck,
     isPolicy: policy,
+    isModelRouting: modelRouting,
     status,
     page,
     preview,
@@ -276,6 +324,9 @@ export type DaemonInboxAgentPolicy =
 export type DaemonInboxAgentStatus = ReturnType<Validators['status']>;
 export type DaemonInboxCasePage = ReturnType<Validators['page']>;
 export type DaemonInboxCase = DaemonInboxCasePage['items'][number];
+export type DaemonInboxModelRouting = NonNullable<
+  DaemonInboxCase['modelRouting']
+>;
 export type DaemonInboxDecision = NonNullable<DaemonInboxCase['decision']>;
 export type DaemonInboxCaseDetail = ReturnType<
   ReturnType<Validators['caseDetail']>

@@ -5049,6 +5049,9 @@ export const MessageList = memo(
     // ─────────────────────────────────────────────────────────────────────
 
     const hasTailContent = tailContent !== undefined && tailContent !== null;
+    const hasTranscriptItems = messages.length > 0 || hasTailContent;
+    const hasTranscriptItemsRef = useRef(hasTranscriptItems);
+    hasTranscriptItemsRef.current = hasTranscriptItems;
     const hasHeader = !!welcomeHeader;
     const headerOffset = hasHeader ? 1 : 0;
     const tailContentIndex = headerOffset + visibleItems.length;
@@ -5322,7 +5325,8 @@ export const MessageList = memo(
         if (
           catchingUpRef.current ||
           followPausedByUserRef.current ||
-          frozenViewportRef.current
+          frozenViewportRef.current ||
+          !hasTranscriptItemsRef.current
         ) {
           return;
         }
@@ -6524,7 +6528,8 @@ export const MessageList = memo(
         if (
           catchingUpRef.current ||
           followPausedByUserRef.current ||
-          pendingFollowRecheck.current
+          pendingFollowRecheck.current ||
+          !hasTranscriptItemsRef.current
         ) {
           return;
         }
@@ -6569,8 +6574,16 @@ export const MessageList = memo(
         pendingScrollRef.current = null;
         settledStaleMessagesRef.current = undefined;
         pendingSettledMessagesRef.current = undefined;
+        if (!hasTranscriptItemsRef.current) {
+          const el = getScrollElement();
+          if (el && el.scrollTop !== 0) {
+            el.scrollTop = 0;
+            lastScrollTop.current = 0;
+          }
+        }
       }
     }, [
+      getScrollElement,
       messages.length,
       resetSessionScopedViewState,
       setShouldFollow,
@@ -6619,7 +6632,8 @@ export const MessageList = memo(
         prevCatchingUp.current &&
         !catchingUp &&
         !followPausedByUserRef.current &&
-        pendingScrollRef.current === null
+        pendingScrollRef.current === null &&
+        hasTranscriptItemsRef.current
       ) {
         setShouldFollow(true);
         scrollToBottom('auto');
@@ -6662,7 +6676,7 @@ export const MessageList = memo(
         prevBottomOverlayInset.current !== bottomOverlayInset;
       prevBottomOverlayInset.current = bottomOverlayInset;
       if (!insetChanged) return;
-      if (catchingUp) return;
+      if (catchingUp || !hasTranscriptItemsRef.current) return;
       if (followPausedByUserRef.current) return;
       setShouldFollow(true);
       // Follow before the resize-clamped scrollTop can be mistaken for a scroll up.
@@ -7127,7 +7141,7 @@ export const MessageList = memo(
     // Appended plain rows are observed before paint. A virtual list can
     // replace a row without resizing its sizer, so still scroll it explicitly.
     useLayoutEffect(() => {
-      if (catchingUp) return;
+      if (catchingUp || !hasTranscriptItemsRef.current) return;
       const isNewUserMessage = pendingNewUserSmoothScroll.current;
       const isInitialContent =
         initialBottomFollowPending.current && messages.length > 0;
