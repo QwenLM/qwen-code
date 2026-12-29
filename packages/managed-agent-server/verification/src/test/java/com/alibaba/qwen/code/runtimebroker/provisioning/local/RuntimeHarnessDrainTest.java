@@ -154,6 +154,25 @@ public class RuntimeHarnessDrainTest {
     }
 
     @Test
+    void idleReleaseAcceptsRegisteredPidWithoutProcessLocalOwnership() throws Exception {
+        activeWorkspaceSession();
+        var first = ready();
+        var id = first.getBindingId();
+        try (var service = service()) {
+            provisioner.registered = true;
+            provisioner.usable = false;
+            assertFalse(provisioner.isUsable(first.getLease()));
+            assertNotNull(provisioner.registeredLocalPid(first.getProvisionSeed().getProvisionRequestId(),
+                    first.getResourceHandle().toJson()));
+            assertTrue(service.isIdleBinding("tenant", id, first.getGeneration()));
+            assertTrue(service.releaseIdleBinding("tenant", id, first.getGeneration()).toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS));
+            assertEquals(1, provisioner.stops);
+            assertEquals(RuntimeBindingRecord.State.RELEASED, bindings.findById(id).getState());
+        }
+    }
+
+    @Test
     void idleDrainRechecksTurnsAndExecutionHoldsAfterClaim() {
         var jdbc = activeWorkspaceSession();
         var first = ready();

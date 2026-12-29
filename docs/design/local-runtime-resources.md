@@ -43,22 +43,22 @@ conventions.
 
 ### Release fence and reconstruction
 
-Release is offered only for `idle` entries. The front door accepts 1 to 1,024
-distinct binding identities and forwards them with the Harness token. Both
-gateways return JSON errors for malformed JSON (400) and bodies larger than
-128 KiB (413). The UI reports completed results and treats missing outcomes as
-unknown.
+Release is offered only for `idle` entries. The Serve front door accepts 1 to
+1,024 distinct binding identities, bounds release bodies to 128 KiB, and returns
+structured JSON errors for malformed JSON (400) or oversized bodies (413). The
+loopback Java route behind it relies on the authenticated proxy and does not
+impose a separate body-size limit. The UI reports completed results and treats
+missing outcomes as unknown.
 
 On the server, release requires a READY, non-draining Session-isolated
 `local-process` binding with a verified local PID and matching lease. Under the
 Session root and binding locks, the database rechecks that the workspace and
-Session are active, no other non-retired binding shares the runtime instance,
-any Session head is open with no pending wake, and there are no active Turns,
-unsettled tool executions or terminal holds, pending operations, queued/claimed
-messages, staged work or non-released Runtime Sessions. The binding is
-atomically marked draining and
-then stopped through the existing durable drain protocol. Session history and
-workspace files are retained; the next Turn provisions a fresh binding.
+Session are active, every existing Session head is OPEN with no pending wake,
+and there are no active Turns, unsettled tool executions or terminal holds,
+pending operations, queued/claimed messages, staged work or non-released Runtime
+Sessions. The binding is atomically marked draining and then stopped through
+the existing durable drain protocol. Session history and workspace files are
+retained; the next Turn provisions a fresh binding.
 
 For a shared physical Worker pool, release unregisters only the binding's
 context. The physical process is trimmed only after the pool records zero

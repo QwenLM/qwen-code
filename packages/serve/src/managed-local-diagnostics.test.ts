@@ -161,8 +161,15 @@ describe('managed-local diagnostics routes & helpers', () => {
       headers: { Authorization: `Bearer ${SECRETS.publicToken}` },
     });
     expect(response.headers.get('cache-control')).toBe('no-store');
+    const supportsRss = ['darwin', 'linux'].includes(process.platform);
     expect(await response.json()).toEqual({
-      items: [{ id: 'one', pid: process.pid, rssBytes: expect.any(Number) }],
+      items: [
+        {
+          id: 'one',
+          pid: process.pid,
+          ...(supportsRss ? { rssBytes: expect.any(Number) } : {}),
+        },
+      ],
     });
   });
 

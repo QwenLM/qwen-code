@@ -62,7 +62,7 @@ final class RuntimeHarnessLifecycle {
                 || !binding.getRequest().getScope().getTenantId().equals(tenantId)
                 || !"session".equals(binding.getRequest().getScope().getIsolationClass())
                 || !RuntimeProviderKinds.LOCAL_PROCESS.equals(binding.getRequest().getProvisionerKind())
-                || !provisioner.supportsDrainedStop(binding) || !provisioner.isUsable(binding.getLease())
+                || !provisioner.supportsDrainedStop(binding)
                 || !bindingRepository.isIdleBinding(binding)
                 || provisioner.registeredLocalPid(binding.getProvisionSeed().getProvisionRequestId(),
                         binding.getResourceHandle().toJson()) == null) {
