@@ -202,6 +202,12 @@ import {
   runWithTurnExtensionLease,
   UnsupportedTurnExtensionComponentError,
 } from '@qwen-code/qwen-code-core';
+import { ARGS_MAX_DEPTH } from '@qwen-code/qwen-code-core/agents/runtime/workflow-sandbox.js';
+import { scanWorkflowScriptShape } from '@qwen-code/qwen-code-core/agents/runtime/workflow-script-shape.js';
+import {
+  resolveWorkflowSizeCaps,
+  resolveWorkflowSizeGuidelineSetting,
+} from '@qwen-code/qwen-code-core/agents/runtime/workflow-size.js';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
   SESSION_PROMPT_RECONCILIATION_META_KEY,
@@ -10675,8 +10681,22 @@ class QwenAgent implements Agent {
     const { script } = resolved;
     let meta: ServeSessionSavedWorkflowDetail['meta'] = null;
     let metaError: string | undefined;
+    let inputs: unknown;
+    let preview: ServeSessionSavedWorkflowDetail['preview'];
     try {
-      meta = extractAndStripMeta(script).meta;
+      const definition = extractAndStripMeta(script);
+      meta = definition.meta;
+      inputs = definition.inputs;
+      const caps = resolveWorkflowSizeCaps(
+        config.getWorkflowSizeGuideline?.() ??
+          resolveWorkflowSizeGuidelineSetting(undefined),
+      );
+      preview = {
+        agentCallSites: scanWorkflowScriptShape(definition.stripped).agentCalls,
+        argsMaxDepth: ARGS_MAX_DEPTH,
+        warningAgents: caps.agentCap,
+        warningTokens: caps.tokenCap,
+      };
     } catch (error) {
       metaError = error instanceof Error ? error.message : String(error);
     }
@@ -10688,6 +10708,8 @@ class QwenAgent implements Agent {
       scriptPath: resolved.scriptPath,
       script,
       meta,
+      ...(inputs !== undefined ? { inputs } : {}),
+      ...(preview ? { preview } : {}),
       ...(metaError !== undefined ? { metaError } : {}),
     });
   }

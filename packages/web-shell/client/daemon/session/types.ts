@@ -1047,7 +1047,10 @@ export interface DaemonSessionActions {
     status?: DaemonSessionWorkflowTaskStatus['status'];
     taskId?: string;
   }>;
-  runSavedWorkflow(name: string): Promise<{
+  runSavedWorkflow(
+    name: string,
+    args?: unknown,
+  ): Promise<{
     started: boolean;
     status?: DaemonSessionWorkflowTaskStatus['status'];
     taskId?: string;

@@ -4658,7 +4658,7 @@ export function createDaemonSessionActions({
       }
     },
 
-    async runSavedWorkflow(name: string) {
+    async runSavedWorkflow(name: string, args?: unknown) {
       const session = requireSessionForAction(
         addNotice,
         sessionRef.current,
@@ -4666,12 +4666,23 @@ export function createDaemonSessionActions({
         'run_saved_workflow',
       );
       try {
+        const commands = getConnection().supportedCommands;
+        if (
+          args !== undefined &&
+          (commands?.sessionId !== session.sessionId ||
+            commands.workflowToolFeatures?.runSavedArgs !== true)
+        ) {
+          throw new Error(
+            'This session does not support saved workflow arguments',
+          );
+        }
         const { changed, ...result } = await withActionTimeout(
           session.client.sessionWorkflowTaskAction(
             session.sessionId,
             name,
             'run-saved',
             session.clientId,
+            ...(args === undefined ? [] : [{ args }]),
           ),
           'Run saved workflow timed out',
         );

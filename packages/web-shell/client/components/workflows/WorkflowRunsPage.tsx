@@ -14,7 +14,6 @@ import {
   CirclePlayIcon,
   FileCode2Icon,
   HistoryIcon,
-  PlayIcon,
   PlusIcon,
   RefreshCwIcon,
 } from 'lucide-react';
@@ -27,6 +26,7 @@ import { TasksStatusMessage } from '../messages/TasksStatusMessage';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
+import { WorkflowRunPreview } from './WorkflowRunPreview';
 import {
   classifyWorkflowStartError,
   WorkflowStartAlert,
@@ -264,7 +264,7 @@ export function WorkflowRunsPage({
   }, [onWorkflowRunStarted]);
 
   const runSavedWorkflow = useCallback(
-    async (workflow: SavedWorkflow) => {
+    async (workflow: SavedWorkflow, args?: unknown) => {
       const sessionId = activeSessionIdRef.current;
       const generation = ++startGenerationRef.current;
       const isCurrent = () =>
@@ -273,7 +273,10 @@ export function WorkflowRunsPage({
       setStartingName(workflow.name);
       setStartError(null);
       try {
-        const result = await actions.runSavedWorkflow(workflow.name);
+        const result = await actions.runSavedWorkflow(
+          workflow.name,
+          ...(args === undefined ? [] : [args]),
+        );
         if (!isCurrent()) return;
         if (!result.started) {
           setStartError('startFailed');
@@ -412,27 +415,14 @@ export function WorkflowRunsPage({
                                   ? t('workflowRuns.extension')
                                   : t('workflowRuns.user')}
                             </Badge>
-                            <Button
-                              type="button"
-                              size="sm"
-                              onClick={() => void runSavedWorkflow(workflow)}
-                              disabled={startingName !== null}
-                              aria-label={t('workflowRuns.runNamed', {
-                                name: workflow.name,
-                              })}
-                            >
-                              {startingName === workflow.name ? (
-                                <RefreshCwIcon
-                                  className={styles.startingIcon}
-                                  data-icon="inline-start"
-                                />
-                              ) : (
-                                <PlayIcon data-icon="inline-start" />
-                              )}
-                              {startingName === workflow.name
-                                ? t('workflowRuns.starting')
-                                : t('workflowRuns.run')}
-                            </Button>
+                            <WorkflowRunPreview
+                              key={connection.sessionId}
+                              workflow={workflow}
+                              startingName={startingName}
+                              onRun={(args) =>
+                                void runSavedWorkflow(workflow, args)
+                              }
+                            />
                           </div>
                           {expanded && (
                             <SavedWorkflowDetail
