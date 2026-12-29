@@ -683,6 +683,8 @@ export interface ChatRecord extends TelemetryDeletionIds {
   usageMetadata?: GenerateContentResponseUsageMetadata;
   /** Model used for this response */
   model?: string;
+  /** Session-bound model when a different model served this response */
+  sessionModelId?: string;
   /** Hosted assistant batch synthesized from explicit user Skill invocations. */
   clientInitiatedSkills?: true;
   /** Hosted model round that produced this tool-call batch. */
@@ -4232,9 +4234,11 @@ export class ChatRecordingService {
     goalContext?: GoalTurnPermit;
   }): void {
     try {
+      const sessionModelId = this.sessionModelIdFor(data.model);
       const record: ChatRecord = {
         ...this.createBaseRecord('assistant'),
         model: data.model,
+        ...(sessionModelId ? { sessionModelId } : {}),
         ...(data.goalContext
           ? { goalContext: copyGoalContext(data.goalContext) }
           : {}),
@@ -4269,6 +4273,7 @@ export class ChatRecordingService {
     }>,
     model: string,
   ): Promise<void> {
+    const sessionModelId = this.sessionModelIdFor(model);
     for (const entry of entries) {
       const record: ChatRecord = {
         ...this.createBaseRecord(entry.role),
@@ -4277,10 +4282,22 @@ export class ChatRecordingService {
           entry.role === 'user'
             ? createUserContent([{ text: entry.text }])
             : createModelContent([{ text: entry.text }]),
-        ...(entry.role === 'assistant' ? { model } : {}),
+        ...(entry.role === 'assistant'
+          ? {
+              model,
+              ...(sessionModelId ? { sessionModelId } : {}),
+            }
+          : {}),
       };
       await this.appendRecordStrict(record);
     }
+  }
+
+  private sessionModelIdFor(servingModel: string): string | undefined {
+    const sessionModelId = this.config?.getModel().trim();
+    return sessionModelId && sessionModelId !== servingModel.trim()
+      ? sessionModelId
+      : undefined;
   }
 
   /**

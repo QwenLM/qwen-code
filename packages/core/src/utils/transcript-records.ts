@@ -39,6 +39,7 @@ export interface TranscriptRecordInput {
     readonly parts?: readonly unknown[];
   };
   readonly model?: unknown;
+  readonly sessionModelId?: unknown;
   readonly usageMetadata?: unknown;
   readonly toolCallResult?: unknown;
   readonly systemPayload?: unknown;

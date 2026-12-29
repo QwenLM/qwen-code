@@ -1461,13 +1461,19 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
         break;
       case 'assistant': {
         this.hasConversationContent = true;
-        const assistantModel = (record as { model?: unknown }).model;
-        if (
-          !this.hasRecordedSessionModel &&
-          typeof assistantModel === 'string' &&
-          assistantModel.trim()
-        ) {
-          this.lastModelId = assistantModel.trim();
+        const assistantRecord = record as {
+          model?: unknown;
+          sessionModelId?: unknown;
+        };
+        // `model` is the serving model (may be a fallback); only
+        // `sessionModelId` reflects the live session binding.
+        const seedModel = (value: unknown): string =>
+          typeof value === 'string' ? value.trim() : '';
+        const seedModelId =
+          seedModel(assistantRecord.sessionModelId) ||
+          seedModel(assistantRecord.model);
+        if (!this.hasRecordedSessionModel && seedModelId) {
+          this.lastModelId = seedModelId;
         }
         yield* this.projectAssistantRecord(record, emit, meta);
         break;

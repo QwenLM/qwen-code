@@ -313,4 +313,55 @@ describe('TranscriptReplayMachine — timeline dividers', () => {
       ]),
     ).toEqual(['sm-medium']);
   });
+
+  it('seeds the replayed previous model from the session-bound model, not a fallback serving model', () => {
+    const machine = createTranscriptReplayMachine();
+    const emissions = [
+      ...machine.project({
+        ...BASE,
+        uuid: 'u1',
+        type: 'user',
+        timestamp: '2026-12-28T00:00:01Z',
+        message: { role: 'user', parts: [{ text: 'turn 1' }] },
+      }),
+      ...machine.project({
+        ...BASE,
+        uuid: 'a1',
+        type: 'assistant',
+        timestamp: '2026-12-28T00:00:02Z',
+        model: 'model-f',
+        sessionModelId: 'model-a',
+        message: { role: 'model', parts: [{ text: 'fallback reply' }] },
+      } as never),
+      ...machine.project({
+        ...BASE,
+        uuid: 'sm-effort',
+        type: 'system',
+        subtype: 'session_model',
+        timestamp: '2026-12-28T00:00:03Z',
+        systemPayload: {
+          modelId: 'model-a',
+          authType: 'openai',
+          reasoningEffort: 'high',
+        },
+      }),
+    ];
+    const dividers = emissions
+      .map((emission) => ({
+        id: emission.sourceRecordId,
+        meta: (emission.update as { _meta?: Record<string, unknown> })._meta,
+      }))
+      .filter(
+        (entry) =>
+          entry.meta?.['source'] === 'model_change' ||
+          entry.meta?.['source'] === 'reasoning_effort_change',
+      );
+
+    expect(dividers).toHaveLength(1);
+    expect(dividers[0]!.id).toBe('sm-effort');
+    expect(dividers[0]!.meta?.['source']).toBe('reasoning_effort_change');
+    expect(dividers[0]!.meta?.['reasoningEffortChange']).toEqual({
+      next: 'high',
+    });
+  });
 });
