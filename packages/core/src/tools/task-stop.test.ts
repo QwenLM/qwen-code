@@ -35,8 +35,9 @@ describe('TaskStopTool', () => {
   let tool: TaskStopTool;
   let abandonBackgroundAgent: ReturnType<typeof vi.fn>;
 
-  const makeTool = (memoryManager: object) =>
+  const makeTool = (memoryManager: object, interactive = false) =>
     new TaskStopTool({
+      isInteractive: () => interactive,
       getBackgroundTaskRegistry: () => registry,
       abandonBackgroundAgent,
       getBackgroundShellRegistry: () => shellRegistry,
@@ -175,6 +176,7 @@ describe('TaskStopTool', () => {
       expect(result.error).toBeUndefined();
       expect(result.llmContent).toContain('background shell "bg_a1b2c3d4"');
       expect(result.llmContent).toContain('npm run dev');
+      expect(result.llmContent).not.toMatch(/Background tasks|\/tasks|footer/);
       expect(result.llmContent).toContain(
         '/tmp/bg-out/shell-bg_a1b2c3d4.output',
       );
@@ -248,6 +250,7 @@ describe('TaskStopTool', () => {
       expect(result.error).toBeUndefined();
       expect(result.llmContent).toContain('Monitor "mon_123" cancelled');
       expect(result.llmContent).toContain('tail -f app.log');
+      expect(result.llmContent).not.toMatch(/Background tasks|\/tasks|footer/);
       expect(result.returnDisplay).toContain('watch app log');
       expect(monitorRegistry.get('mon_123')!.status).toBe('cancelled');
       expect(ac.signal.aborted).toBe(true);
@@ -293,6 +296,7 @@ describe('TaskStopTool', () => {
       expect(result.error).toBeUndefined();
       expect(result.llmContent).toContain('Cancellation requested');
       expect(result.llmContent).toContain('dream task "dream-running-1"');
+      expect(result.llmContent).not.toMatch(/Background tasks|\/tasks|footer/);
     });
 
     it('returns NOT_RUNNING when the dream is already terminal', async () => {
@@ -328,21 +332,12 @@ describe('TaskStopTool', () => {
         updatedAt: '2026-05-04T12:00:00.000Z',
       };
       const cancelTask = vi.fn(() => true);
-      const localTool = new TaskStopTool({
-        getBackgroundTaskRegistry: () => registry,
-        abandonBackgroundAgent,
-        getBackgroundShellRegistry: () => shellRegistry,
-        getMonitorRegistry: () => monitorRegistry,
-        getMemoryManager: () => ({
-          getTask: vi.fn(() => migrationRecord),
-          cancelTask,
-        }),
-      } as unknown as Config);
-
-      const result = await localTool.validateBuildAndExecute(
-        { task_id: migrationRecord.id },
-        new AbortController().signal,
+      const localTool = makeTool(
+        { getTask: () => migrationRecord, cancelTask },
+        true,
       );
+      const result = await stop(migrationRecord.id, localTool);
+      expect(result.llmContent).toContain('Background tasks dialog');
 
       expect(cancelTask).toHaveBeenCalledWith(migrationRecord.id);
       expect(result.error).toBeUndefined();

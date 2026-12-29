@@ -17,6 +17,7 @@ import { REMOTE_ACCESS_APPROVAL_MESSAGES_ZH_TW } from './components/remote-acces
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
 import { PR_DISCUSSION_MESSAGES_ZH_TW } from './components/pr/pr-discussion-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_ZH_TW } from './components/dialogs/daemon-cleanup-messages.js';
+import { DAEMON_LOGS_MESSAGES_ZH_TW } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_ZH_TW } from './typography/font-scale-messages.js';
 import { CHAT_NOISE_MODE_MESSAGES_ZH_TW } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH_TW } from './components/dialogs/workspace-hooks-messages.js';
@@ -383,6 +384,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.result.emptyStream': '空輸出（0 位元組）',
   'managed.result.close': '關閉輸出',
   'managed.result.refresh': '重新整理輸出',
+  'managed.result.catalog.itemId': '項目 ID',
+  'managed.result.catalog.turnId': '輪次 ID',
+  'managed.result.catalog.reasonCode': '原因代碼',
+  'managed.result.catalog.stdoutArtifact': '含 stdout 產物',
+  'managed.result.catalog.noStdoutArtifact': '無 stdout 產物',
   'managed.deliverables.groupDeliverables': (v) =>
     `交付產物 (${v?.count ?? 0})`,
   'managed.deliverables.groupReferences': (v) => `參考 (${v?.count ?? 0})`,
@@ -693,7 +699,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'gitWorktrees.unavailable': '此工作區不可用 Git',
   'gitWorktrees.empty': '沒有 worktree',
   'gitWorktrees.noMatches': '沒有匹配的 worktree',
-  'gitWorktrees.filter': '按路徑或分支過濾',
   'gitWorktrees.newSession': '新建 worktree 會話…',
   'gitWorktrees.main': '主工作樹',
   'gitWorktrees.current': '當前工作區',
@@ -3531,6 +3536,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'queue.insertTip': '插入當前回合',
   'queue.insertCommandDisabled': '命令不能插入當前回合',
   'queue.sendNow': '立即傳送',
+  'queue.sendingNow': '傳送中...',
+  'queue.sendNowPending': '已請求立即傳送，正在等待目前步驟可接收。',
   'queue.sendAll': '全部傳送',
   'queue.thisTurn': '本輪',
   'queue.midTurnCount': (v) => `本輪有 ${v?.count} 則訊息排隊中`,
@@ -4766,10 +4773,23 @@ export const ZH_TW: Record<string, MessageValue> = {
   'contextUsage.compressUnavailable':
     '會話連線正常、空閒且有上下文壓縮權限時可用。',
   'contextCompression.result': (v) =>
-    `上下文已壓縮 ${v?.from ?? ''} → ${v?.to ?? ''}`,
+    `上下文已壓縮 · ${v?.from ?? ''} → ${v?.to ?? ''} tokens`,
   'contextCompression.instructionsTruncated': (v) =>
     `壓縮指令已截斷為 ${v?.max ?? ''} 個字元。`,
   'contextCompression.noop': '無需壓縮。',
+  'timelineDivider.model': (v) => `模型 · ${v?.to ?? ''}`,
+  'timelineDivider.modelTransition': (v) =>
+    `模型 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.modelPending': (v) => `正在切換模型 · ${v?.to ?? ''}…`,
+  'timelineDivider.modelPendingTransition': (v) =>
+    `正在切換模型 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffort': (v) => `思考強度 · ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortTransition': (v) =>
+    `思考強度 · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortPending': (v) =>
+    `正在調整思考強度 · ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffortPendingTransition': (v) =>
+    `正在調整思考強度 · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
   'contextUsage.retry': '重試',
   'contextUsage.loadError': '上下文使用情況載入失敗。',
   'contextUsage.previousReading': '重新整理失敗，當前顯示先前讀數。',
@@ -7747,6 +7767,61 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.gitChanges.binary': '包含二進位變更，無法下載補丁。',
   'managed.gitChanges.error': '無法取得會話變更，請重新整理重試。',
   'managed.gitChanges.exportError': '無法下載補丁，請重新整理重試。',
+  'managed.gitIndex': '暫存與提交',
+  'managed.gitRefs': '分支與遠端',
+  'managed.gitIndex.commitAria': '暫存與提交面板',
+  'managed.gitIndex.changes': '變更',
+  'managed.gitIndex.updating': '正在更新變更…',
+  'managed.gitIndex.verifyFailed': '無法核對變更，請重新整理後查看目前狀態。',
+  'managed.gitRetry': '重試請求',
+  'managed.gitIndex.empty': '沒有變更。',
+  'managed.gitIndex.stage': '暫存',
+  'managed.gitIndex.unstage': '取消暫存',
+  'managed.gitIndex.allStaged': '全部暫存變更',
+  'managed.gitIndex.previewRequired': '需要完整的文字預覽才能提交。',
+  'managed.gitIndex.authorName': '作者與提交者姓名',
+  'managed.gitIndex.email': '本次提交電子郵件',
+  'managed.gitIndex.message': '提交說明',
+  'managed.gitIndex.confirm': '我確認全部暫存變更和這次使用的身分。',
+  'managed.gitIndex.commitButton': '提交暫存變更',
+  'managed.gitRefs.branches': '分支',
+  'managed.gitRefs.updating': '正在更新…',
+  'managed.gitRefs.verifyFailed': '無法核對倉庫狀態，請先重新整理再繼續。',
+  'managed.gitRefs.noAttachedHead': '沒有關聯的 HEAD，無法修改分支。',
+  'managed.gitRefs.ahead': '領先',
+  'managed.gitRefs.behind': '落後',
+  'managed.gitRefs.noUpstream': '無上游分支',
+  'managed.gitRefs.current': '目前分支',
+  'managed.gitRefs.inUse': '使用中',
+  'managed.gitRefs.switch': '切換',
+  'managed.gitRefs.switchTo': '切換到',
+  'managed.gitRefs.createBranch': '建立分支',
+  'managed.gitRefs.newBranchAria': '新分支',
+  'managed.gitRefs.branchNamePlaceholder': '分支名稱',
+  'managed.gitRefs.remotes': '遠端',
+  'managed.gitRefs.noRemotes': '沒有遠端',
+  'managed.gitRefs.removeRemote': '移除遠端',
+  'managed.gitRefs.urlHidden': '地址已隱藏',
+  'managed.gitRefs.remoteName': '遠端名稱',
+  'managed.gitRefs.remoteNamePlaceholder': '新增或現有遠端名稱',
+  'managed.gitRefs.githubUrl': 'GitHub 地址',
+  'managed.gitRefs.updateRemote': '更新遠端',
+  'managed.gitRefs.addRemote': '新增遠端',
+  'managed.gitCancel': '取消',
+  'managed.gitConfirm': '確認',
+  'managed.gitIndex.nameHelp':
+    '1–128 字元；首尾不含空格、點、引號、逗號、冒號、分號或反斜線，且不含尖括號、控制或雙向字元。',
+  'managed.gitIndex.emailHelp':
+    '有效的電子郵件格式，最長 254 字元，不含顯示名稱或空白。',
+  'managed.gitIndex.messageConfirmHelp':
+    '請輸入非空白提交說明（最長 8192 字元），並勾選確認框後再提交。',
+  'managed.gitRefs.nameUnsupported':
+    '此名稱超出受管 Git API 的格式規則，無法透過此面板變更。',
+  'managed.gitRevoked':
+    '伺服器拒絕了部分寫入控制項權限。未獲允許的控制項已隱藏，草稿與重試狀態仍保留。',
+  'managed.gitRecheck': '重新檢查權限',
+  'managed.gitRefs.urlHelp':
+    '使用類似 https://github.com/owner/repo 的 GitHub HTTPS 地址（不含憑證、查詢串或片段）。',
   'managed.historyFilter': '會話歷史篩選',
   'managed.history.unarchived': '會話',
   'managed.history.archived': '已歸檔',
@@ -8111,6 +8186,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...DAEMON_STATUS_MESSAGES_ZH_TW,
   ...PR_DISCUSSION_MESSAGES_ZH_TW,
   ...DAEMON_CLEANUP_MESSAGES_ZH_TW,
+  ...DAEMON_LOGS_MESSAGES_ZH_TW,
   'hooks.source.user': '使用者',
   'hooks.source.project': '專案',
   'hooks.source.system': '系統',

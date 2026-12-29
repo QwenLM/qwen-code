@@ -181,6 +181,7 @@ export function createLazyWorkspaceSkillsStatusProvider(
 ): RealWorkspaceSkillsStatusProvider {
   let providerPromise: Promise<RealWorkspaceSkillsStatusProvider> | undefined;
   let loadedProvider: RealWorkspaceSkillsStatusProvider | undefined;
+  let watchersArmed = false;
   let closed = false;
   let disposePromise: Promise<void> | undefined;
 
@@ -204,6 +205,9 @@ export function createLazyWorkspaceSkillsStatusProvider(
         .then(({ createWorkspaceSkillsStatusProvider }) => {
           const provider = createWorkspaceSkillsStatusProvider(options);
           loadedProvider = provider;
+          if (watchersArmed && !closed) {
+            provider.armWatchers?.();
+          }
           if (closed) {
             void disposeLoadedOnce().catch(() => {});
           }
@@ -231,6 +235,13 @@ export function createLazyWorkspaceSkillsStatusProvider(
     loadedProvider?.invalidate?.(workspaceCwd);
   };
 
+  getStatus.armWatchers = () => {
+    watchersArmed = true;
+    if (!closed) {
+      loadedProvider?.armWatchers?.();
+    }
+  };
+
   getStatus.dispose = async () => {
     closed = true;
     const pending = providerPromise;
@@ -241,6 +252,40 @@ export function createLazyWorkspaceSkillsStatusProvider(
   };
 
   return getStatus;
+}
+
+/**
+ * Schedules a one-shot post-Turn-1 `armWatchers()` pass across deferred skills
+ * status providers, cancelling cleanly if shutdown begins first.
+ */
+export function createDeferredSkillsWatcherArmer(
+  providers: ReadonlyArray<{ armWatchers?: () => void }>,
+  enabled = true,
+): { armOnce(): void; cancel(): void } {
+  let scheduled = !enabled;
+  let cancelled = false;
+  let timer: NodeJS.Immediate | undefined;
+  return {
+    armOnce() {
+      if (scheduled || cancelled) return;
+      scheduled = true;
+      timer = setImmediate(() => {
+        timer = undefined;
+        if (cancelled) return;
+        for (const provider of providers) {
+          provider.armWatchers?.();
+        }
+      });
+      timer.unref?.();
+    },
+    cancel() {
+      cancelled = true;
+      if (timer !== undefined) {
+        clearImmediate(timer);
+        timer = undefined;
+      }
+    },
+  };
 }
 
 /**
