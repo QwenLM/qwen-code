@@ -131,7 +131,12 @@ it('requires exact successful cases unless resuming the verified historical chec
   const run = (env = {}) =>
     spawnSync(
       'bash',
-      ['-eo', 'pipefail', '-c', `git() { echo ${sha}; }\n${check.run}`],
+      [
+        '-eo',
+        'pipefail',
+        '-c',
+        `git() { [[ "$*" == 'rev-parse HEAD' ]] && echo ${sha}; }\n${check.run}`,
+      ],
       {
         cwd,
         encoding: 'utf8',
@@ -237,6 +242,19 @@ it('requires exact successful cases unless resuming the verified historical chec
       );
       write(pass);
     }
+    const usage = spawnSync(process.execPath, [script, 'verify-broker'], {
+      cwd,
+      encoding: 'utf8',
+    });
+    expect(usage.status).toBe(2);
+    expect(usage.stderr).toContain('verify-broker <maven-module-dir>');
+
+    const unreadable = join(reports, 'TEST-unreadable.xml');
+    mkdirSync(unreadable);
+    const ioError = run();
+    expect(ioError.status).toBe(1);
+    expect(ioError.stderr).toContain('::error::');
+    rmSync(unreadable, { recursive: true, force: true });
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
