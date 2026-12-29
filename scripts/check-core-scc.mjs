@@ -29,8 +29,6 @@ import {
 export const MAX_ALLOWED_CORE_SCC_SIZE = 11;
 const MAX_CONFIG_SCC_SIZE = 37;
 
-const TEST_FILE_RE = /\.(test|spec)\.[cm]?[jt]sx?$/;
-
 function componentLimit(component, maxSize) {
   if (maxSize != null) return maxSize;
   return component.includes('packages/core/src/config/config.ts')
@@ -47,12 +45,12 @@ export function checkCoreSccs(
 
   const coreProdNodes = new Set();
   for (const f of graph.codeFiles) {
-    if (
-      (f.startsWith('packages/core/src/') || f === 'packages/core/index.ts') &&
-      !TEST_FILE_RE.test(f)
-    ) {
+    if (f.startsWith('packages/core/src/') || f === 'packages/core/index.ts') {
       coreProdNodes.add(f);
     }
+  }
+  if (coreProdNodes.size === 0) {
+    throw new Error(`No packages/core production files found under ${root}`);
   }
 
   const components = computeLargeSccs(coreProdNodes, graph.forwardEdges, 2)

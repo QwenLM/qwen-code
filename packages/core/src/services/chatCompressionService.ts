@@ -89,15 +89,6 @@ import { findRetainedCompactionTail } from './retained-compaction-tail.js';
 
 const debugLogger = createDebugLogger('COMPRESSION');
 
-/**
- * Hard cap on compression generation. The cold path asks providers to omit
- * returned thoughts. The cache-sharing path preserves Anthropic's
- * cache-sensitive thinking setting and makes the same returned-thought request
- * for Google GenAI. On Google this does not disable thinking or prevent its
- * tokens from sharing the output budget. Mirrors claude-code's
- * MAX_OUTPUT_TOKENS_FOR_SUMMARY (autoCompact.ts:30), which is based on p99.99
- * of real compaction outputs.
- */
 import {
   AUTOCOMPACT_BUFFER,
   COMPACT_MAX_OUTPUT_TOKENS,
