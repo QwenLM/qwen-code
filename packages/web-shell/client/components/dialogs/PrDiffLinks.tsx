@@ -168,7 +168,16 @@ function resolveLayer(
         !edge.upstreamPr
       )
         return null;
-      up = edge.upstreamPr;
+      const edgeUpstream = edge.upstreamPr;
+      const openSiblings = bindings.filter(
+        ({ session, bound, slug: bindingSlug }) =>
+          session.sessionId === edge.upstream.sessionId &&
+          bindingSlug === slug &&
+          bound.headRefName === edgeUpstream.headRefName &&
+          bound.state !== 'merged' &&
+          bound.state !== 'closed',
+      );
+      up = openSiblings.length === 1 ? openSiblings[0]!.bound : edgeUpstream;
       stale = edge.state === 'upstream-updated-stale';
     } else {
       const targetPrs = target.prs ?? [];

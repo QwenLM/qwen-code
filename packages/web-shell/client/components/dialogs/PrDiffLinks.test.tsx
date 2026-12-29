@@ -256,6 +256,9 @@ describe('PR layer diff', () => {
       const view = detail([legacyUp, down]);
       expect(view?.querySelectorAll('a')).toHaveLength(3);
       expect(view?.querySelector(`a[href$="${base}...${head}"]`)).toBeTruthy();
+      expect(
+        detail([legacyUp, { ...down, prs: [delivery] }])?.querySelectorAll('a'),
+      ).toHaveLength(3);
     }
     const legacyTarget: DaemonSessionSummary = {
       ...down,
@@ -289,12 +292,14 @@ describe('PR layer diff', () => {
       baseRefName: 'lower',
       headRefName: 'upper',
     };
-    const view = detail(
-      [{ ...up, prs: [oldParent, openParent] }, target],
-      selected,
-    );
-    expect(view?.textContent).toContain('#10 → #12');
-    expect(view?.querySelectorAll('a')).toHaveLength(3);
+    for (const upstreams of [
+      [oldParent, openParent],
+      [openParent, oldParent],
+    ]) {
+      const view = detail([{ ...up, prs: upstreams }, target], selected);
+      expect(view?.textContent).toContain('#10 → #12');
+      expect(view?.querySelectorAll('a')).toHaveLength(3);
+    }
   });
 
   it('rejects a cycle reachable from the selected PR upstream chain', () => {
