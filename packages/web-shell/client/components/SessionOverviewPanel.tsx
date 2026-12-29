@@ -225,7 +225,9 @@ import { useStandaloneOverviewSessions } from './overview/use-standalone-overvie
 import { OverviewSidePanelToggle } from './overview/OverviewSideSessionPane';
 import {
   SubSessionsOverview,
+  type SubSessionOpenOptions,
   type SubSessionOpenTarget,
+  type SubSessionsOverviewProps,
 } from './overview/SubSessionsOverview';
 import { SessionSupervisor } from './overview/SessionSupervisor';
 import styles from './SessionOverviewPanel.module.css';
@@ -275,7 +277,11 @@ interface SessionOverviewPanelProps {
     restoredSession?: DaemonSessionClient,
     options?: { historyMode?: 'replace' },
   ) => void;
-  onOpenSessionInPanel?: (target: SubSessionOpenTarget) => void;
+  parentScope?: SubSessionsOverviewProps['parentScope'];
+  onOpenSessionInPanel?: (
+    target: SubSessionOpenTarget,
+    options?: SubSessionOpenOptions,
+  ) => void;
   onOpenSplit?: (sessionIds: string[]) => void;
   onCurrentSessionRemoved?: (
     session: SessionIdentity,
@@ -293,6 +299,7 @@ interface SessionOverviewPanelProps {
 }
 
 function SessionOverviewPanelInner({
+  parentScope,
   onOpenSession,
   onOpenSessionInPanel,
   onOpenSplit,
@@ -496,18 +503,24 @@ function SessionOverviewPanelInner({
     },
     [portalRoot],
   );
-  const { sessions, loading, error, reload, stale } = useScopedSessions(
-    workspaceCwd,
-    {
-      autoLoad: true,
-      pollIntervalMs: scopedCoveredByLiveState ? undefined : LIST_POLL_MS,
-      pageSize: SESSION_LIST_PAGE_SIZE,
-      archiveState: 'active',
-      ...(organizationEnabled
-        ? { view: 'organized' as const, group: 'all' }
-        : {}),
-    },
-  );
+  const {
+    sessions,
+    loading,
+    error,
+    reload,
+    stale,
+    nextCursor,
+    truncated,
+    liveMergeFailed,
+  } = useScopedSessions(workspaceCwd, {
+    autoLoad: true,
+    pollIntervalMs: scopedCoveredByLiveState ? undefined : LIST_POLL_MS,
+    pageSize: SESSION_LIST_PAGE_SIZE,
+    archiveState: 'active',
+    ...(organizationEnabled
+      ? { view: 'organized' as const, group: 'all' }
+      : {}),
+  });
   const shouldPollOtherWorkspace = useCallback(
     (cwd: string) => !isWorkspaceCoveredByLiveState(cwd),
     [isWorkspaceCoveredByLiveState],
@@ -782,6 +795,7 @@ function SessionOverviewPanelInner({
   const features =
     connection.capabilities?.features ?? workspace.capabilities?.features;
   const modelEnabled =
+    !parentScope &&
     features?.includes('session_context') === true &&
     typeof workspace.client.sessionContext === 'function';
   const {
@@ -886,6 +900,13 @@ function SessionOverviewPanelInner({
     if (sorting.length === 0) list = sortCardsForTriage(list, triageFilter);
     return list;
   }, [stackScopedCards, statusFilter, prSub.value, triageFilter, sorting]);
+  const stackCardsById = useMemo(
+    () =>
+      groupByStack
+        ? new Map(filteredCards.map((card) => [card.sessionId, card]))
+        : cardsById,
+    [cardsById, filteredCards, groupByStack],
+  );
   const handleGroupByParentChange = useCallback((enabled: boolean) => {
     setGrouping((prev) => {
       const next: OverviewGrouping = enabled
@@ -2321,8 +2342,13 @@ function SessionOverviewPanelInner({
                     {card.stack && (
                       <OverviewStackBadge
                         stack={card.stack}
+                        groupMembers={
+                          groupKind === 'stack'
+                            ? row.original.groupMembers
+                            : undefined
+                        }
                         currentSessionId={card.sessionId}
-                        cardsById={cardsById}
+                        cardsById={stackCardsById}
                         onOpenCard={openSession}
                         t={t}
                       />
@@ -2816,7 +2842,7 @@ function SessionOverviewPanelInner({
     [
       batchBusy,
       busyIds,
-      cardsById,
+      stackCardsById,
       canArchiveCard,
       canCancelCard,
       canDeleteCard,
@@ -3136,6 +3162,83 @@ function SessionOverviewPanelInner({
     setPendingTabFocus(next);
   };
 
+  const parentCatalogLoading = loading || otherLoading;
+  const parentCatalogError =
+    error?.message ??
+    (otherErroredCwds.length > 0 ? otherErroredCwds.join(', ') : undefined);
+  const parentCatalogHasError = Boolean(error || otherErroredCwds.length > 0);
+  const scopedCatalogIncomplete =
+    loading ||
+    Boolean(error) ||
+    stale ||
+    Boolean(nextCursor) ||
+    truncated ||
+    liveMergeFailed;
+  const parentCatalogUnsettledWorkspaces = [
+    ...(scopedCatalogIncomplete && scopedWorkspaceCwd
+      ? [scopedWorkspaceCwd]
+      : []),
+    ...otherNotReadyCwds,
+    ...otherErroredCwds,
+  ];
+  const subSessionsOverview = (
+    <SubSessionsOverview
+      parentScope={parentScope}
+      cards={cards}
+      excludedWorkspaceCwds={excludedWorkspaceCwds}
+      workspaceOptions={workspaceOptions}
+      searchQuery={searchQuery}
+      workspaceCwd={workspaceCwd}
+      catalogLoading={parentScope ? parentCatalogLoading : loading}
+      catalogError={parentScope ? parentCatalogError : error?.message}
+      catalogUnsettledWorkspaces={
+        parentScope ? parentCatalogUnsettledWorkspaces : undefined
+      }
+      canCancelCard={canCancelCard}
+      isCurrentCard={isCurrentCard}
+      onOpenLocalSession={openSession}
+      onOpenInPanel={onOpenSessionInPanel}
+      onRestoreWorktree={restoreWorktreeEnabled ? restoreWorktree : undefined}
+      restoringIds={restoringIds}
+      onRefreshCatalog={() => reloadData()}
+      onRefreshWorkspace={(cwd) =>
+        sessionCatalogController.refreshWorkspace(cwd)
+      }
+      refreshVersion={overviewRefreshVersion}
+    />
+  );
+  if (parentScope) {
+    return (
+      <>
+        <Input
+          type="search"
+          aria-label={t('sessionsOverview.searchPlaceholder')}
+          placeholder={t('sessionsOverview.searchPlaceholder')}
+          value={searchQuery}
+          onChange={(event) => setSearchQuery(event.target.value)}
+        />
+        {(actionError || parentCatalogHasError) && (
+          <div className={styles.notice} role="alert">
+            <span>
+              {actionError ??
+                `${t('sessionsOverview.loadFailed')}: ${parentCatalogError ?? ''}`}
+            </span>
+            {parentCatalogHasError && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void reloadData()}
+              >
+                {t('common.retry')}
+              </Button>
+            )}
+          </div>
+        )}
+        <div className="min-h-0 overflow-auto">{subSessionsOverview}</div>
+      </>
+    );
+  }
   const overviewContent = (
     <div
       ref={panelRef}
@@ -3384,26 +3487,7 @@ function SessionOverviewPanelInner({
             onOpen={openSession}
           />
         )}
-        {overviewView === 'subSessions' && (
-          <SubSessionsOverview
-            cards={cards}
-            excludedWorkspaceCwds={excludedWorkspaceCwds}
-            workspaceOptions={workspaceOptions}
-            searchQuery={searchQuery}
-            workspaceCwd={workspaceCwd}
-            catalogLoading={loading}
-            catalogError={error?.message}
-            canCancelCard={canCancelCard}
-            isCurrentCard={isCurrentCard}
-            onOpenLocalSession={openSession}
-            onOpenInPanel={onOpenSessionInPanel}
-            onRefreshCatalog={() => reloadData()}
-            onRefreshWorkspace={(cwd) =>
-              sessionCatalogController.refreshWorkspace(cwd)
-            }
-            refreshVersion={overviewRefreshVersion}
-          />
-        )}
+        {overviewView === 'subSessions' && subSessionsOverview}
         {overviewView === 'sessions' &&
           managed.enabled &&
           managed.providerFilter !== 'local' && (
@@ -3487,7 +3571,7 @@ function SessionOverviewPanelInner({
                         }
                         emptyContent={emptyListContent}
                         activeIdentity={sideSession.activeIdentity}
-                        cardsById={cardsById}
+                        cardsById={stackCardsById}
                         registeredWorkspaces={registeredWorkspaces}
                         modelEnabled={modelEnabled}
                         modelRows={modelRows}

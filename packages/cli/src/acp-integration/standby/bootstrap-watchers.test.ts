@@ -8,22 +8,19 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ACTIVE_WORK_HOLD_CATEGORIES } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { FirstTurnYieldGate } from '@qwen-code/qwen-code-core/utils/first-turn-yield-gate.js';
 import { LoadedSettings, SettingScope } from '../../config/settings.js';
+import { ActiveWorkReporter } from '../active-work-reporter.js';
 import { applyHooksReloadToConfigs } from '../hooks-settings-reload.js';
-import { createAcpHooksSettingsWatcherLifecycle } from './bootstrap-watchers.js';
+import {
+  createAcpHooksSettingsWatcherLifecycle,
+  deferBehindFirstTurnGate,
+} from './bootstrap-watchers.js';
 
 const tmpDirs: string[] = [];
 const stops: Array<() => void> = [];
-
-afterEach(() => {
-  for (const stop of stops.splice(0)) {
-    stop();
-  }
-  for (const dir of tmpDirs.splice(0)) {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
 
 function makeLoadedSettings(
   userPath: string,
@@ -52,6 +49,15 @@ function makeLoadedSettings(
 }
 
 describe('createAcpHooksSettingsWatcherLifecycle deferred reconciliation', () => {
+  afterEach(() => {
+    for (const stop of stops.splice(0)) {
+      stop();
+    }
+    for (const dir of tmpDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('reconciles disableAllHooks edits made during the Turn-1 deferred window without a second edit', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-boot-watch-'));
     tmpDirs.push(dir);
@@ -131,5 +137,68 @@ describe('createAcpHooksSettingsWatcherLifecycle deferred reconciliation', () =>
     expect(settings.forScope(SettingScope.User).settings.disableAllHooks).toBe(
       true,
     );
+  });
+});
+
+describe('bootstrap-watchers PR-5 helpers & yield-gate probe pause', () => {
+  const gates: FirstTurnYieldGate[] = [];
+  afterEach(() => {
+    for (const g of gates.splice(0)) g.dispose();
+    vi.useRealTimers();
+  });
+
+  it('pauses ActiveWorkReporter interval heartbeats and defers background tasks while FirstTurnYieldGate is armed', async () => {
+    vi.useFakeTimers();
+    const send = vi.fn(async () => {});
+    const reporter = new ActiveWorkReporter(
+      send,
+      () => [],
+      50,
+      ACTIVE_WORK_HOLD_CATEGORIES,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(send).toHaveBeenCalledTimes(1); // initial publish
+
+    const gate = new FirstTurnYieldGate();
+    gates.push(gate);
+    gate.arm();
+
+    await vi.advanceTimersByTimeAsync(150);
+    expect(send).toHaveBeenCalledTimes(1); // skipped while armed!
+
+    gate.release();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(send).toHaveBeenCalledTimes(2); // resumes after release!
+    reporter.dispose();
+
+    const g2 = new FirstTurnYieldGate();
+    gates.push(g2);
+    const [fbIdle, taskIdle] = [vi.fn(), vi.fn()];
+    deferBehindFirstTurnGate(
+      {
+        getFirstTurnYieldGate: () => g2,
+        isShutdownRequested: () => false,
+      } as never,
+      fbIdle,
+      taskIdle,
+    );
+    expect([fbIdle.mock.calls.length, taskIdle.mock.calls.length]).toEqual([
+      1, 0,
+    ]);
+
+    g2.arm();
+    const [fb, task] = [vi.fn(), vi.fn()];
+    deferBehindFirstTurnGate(
+      {
+        getFirstTurnYieldGate: () => g2,
+        isShutdownRequested: () => false,
+      } as never,
+      fb,
+      task,
+    );
+    expect([fb.mock.calls.length, task.mock.calls.length]).toEqual([0, 0]);
+    g2.release();
+    await vi.advanceTimersByTimeAsync(20);
+    expect([fb.mock.calls.length, task.mock.calls.length]).toEqual([0, 1]);
   });
 });

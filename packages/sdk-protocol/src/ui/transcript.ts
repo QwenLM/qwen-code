@@ -616,6 +616,7 @@ function applyDaemonTranscriptEvent(
     case 'session.metadata.changed':
     case 'session.artifact.changed':
     case 'session.source.changed':
+    case 'session.swarm.updated':
     case 'session.sub_session_task.changed':
     case 'session.available_commands':
       // Intentional no-op against `blocks[]`.
@@ -2254,6 +2255,20 @@ function appendStatusBlock(
     ...((event?.type === 'status' || event?.type === 'debug') &&
     event.debugReason
       ? { debugReason: event.debugReason }
+      : {}),
+    ...(event?.type === 'model.changed'
+      ? {
+          data: {
+            modelId: event.modelId,
+            ...(event.previousModelId
+              ? { previousModelId: event.previousModelId }
+              : {}),
+            ...(event.modelLabel ? { modelLabel: event.modelLabel } : {}),
+            ...(event.previousModelLabel
+              ? { previousModelLabel: event.previousModelLabel }
+              : {}),
+          },
+        }
       : {}),
     ...(event?.type === 'session.branched'
       ? {

@@ -1,3 +1,4 @@
+import type { ChangeDesc } from '@codemirror/state';
 import type { WebShellComposerTag } from '../customization';
 import {
   type ComposerReferenceDraft,
@@ -25,9 +26,40 @@ export function getComposerDraftStorageKey(
   return undefined;
 }
 
+type DraftReferenceRange = Pick<InlineTagPlacement, 'start' | 'end'>;
+
+export interface PendingComposerDraftReferences {
+  draft: StoredComposerReferenceDraft;
+  changes?: ChangeDesc;
+}
+
 export type StoredComposerReferenceDraft = ComposerReferenceDraft & {
-  customInlineRanges?: Array<Pick<InlineTagPlacement, 'start' | 'end'>>;
+  customInlineRanges?: DraftReferenceRange[];
 };
+
+export function mapPendingDraftRange<T extends DraftReferenceRange>(
+  range: T,
+  pending: PendingComposerDraftReferences,
+  text: string,
+): T[] {
+  if (
+    !Number.isInteger(range?.start) ||
+    !Number.isInteger(range?.end) ||
+    range.start < 0 ||
+    range.end <= range.start ||
+    range.end > pending.draft.text.length
+  ) {
+    return [];
+  }
+  const changes = pending.changes;
+  if (!changes) return [range];
+  const start = changes.mapPos(range.start, 1);
+  const end = changes.mapPos(range.end, -1);
+  return end > start &&
+    text.slice(start, end) === pending.draft.text.slice(range.start, range.end)
+    ? [{ ...range, start, end }]
+    : [];
+}
 
 export function restorableDraftTags(
   draft: ComposerReferenceDraft,
@@ -110,7 +142,8 @@ export function saveComposerDraft(
       (references.inlineTags.length ||
         references.tags.length ||
         (text &&
-          (references.customInlineRanges ||
+          (references.previewValueIndices?.length ||
+            references.customInlineRanges ||
             references.suppressSessionSuggestion)))
     ) {
       localStorage.setItem(

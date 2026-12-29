@@ -183,7 +183,7 @@ final class LocalRuntimeStore {
         } catch (NoSuchFileException absent) {
             return true;
         } catch (IOException | IllegalArgumentException uncertain) {
-            return false;
+            return Files.notExists(stat);
         }
     }
 
@@ -356,6 +356,23 @@ final class LocalRuntimeStore {
                         == "macos".equals(registration.handle().getValue().get("pidNamespace"))
                 && identity.hostId().equals(registration.handle().getValue().get("hostId"))
                 && !identity.bootId().equals(registration.handle().getValue().get("bootId"));
+    }
+
+    Long registeredPid(String requestId, String handleJson) {
+        if (requestId == null || handleJson == null) {
+            return null;
+        }
+        try {
+            Registration registration = new Resource(digest(requestId.getBytes(StandardCharsets.UTF_8))).read();
+            if (registration != null
+                    && registration.state() == State.READY && sameBoot(registration)
+                    && registration.handle().toJson().equals(handleJson) && registration.process() != null) {
+                return registration.pid();
+            }
+        } catch (IOException | RuntimeException unavailable) {
+            // Diagnostics must not turn a missing or unverified registration into a live process.
+        }
+        return null;
     }
 
     boolean sameBoot(Registration registration) {
