@@ -275,8 +275,8 @@ it('stops the retry-answer expiry timer after the detail closes', async () => {
       set.mock.calls.filter(
         ([, delay]) => typeof delay === 'number' && delay > 1000,
       ).length;
-    const beforeRetry = longTimers();
     await press('Red');
+    const beforeRetry = longTimers();
     await press('Submit');
     expect(respond).toHaveBeenCalledTimes(1);
     expect(longTimers()).toBeGreaterThan(beforeRetry);
