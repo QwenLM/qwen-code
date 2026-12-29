@@ -242,7 +242,11 @@ export const addCommand: CommandModule = {
       .fail((message, error, parser) => {
         // Yargs also calls fail(null, error) before propagating a rejected handler.
         // Stop parent fail callbacks from printing usage for a handler error.
-        if (!message && error) throw error;
+        if (!message && error) {
+          if (error instanceof AlreadyReportedError) throw error;
+          writeStderrLine(error.message);
+          throw new AlreadyReportedError(error.message);
+        }
         const failure = message || 'Unknown argument error';
         writeStderrLine(failure);
         parser.showHelp(writeStdoutLine);

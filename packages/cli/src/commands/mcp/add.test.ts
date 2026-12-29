@@ -299,7 +299,7 @@ describe('mcp add command', () => {
     },
   );
 
-  it('propagates handler errors without reporting a usage failure', async () => {
+  it('reports handler errors once without printing usage', async () => {
     const failure = new Error('Cannot read user settings');
     mockedLoadSettings.mockImplementationOnce(() => {
       throw failure;
@@ -307,7 +307,10 @@ describe('mcp add command', () => {
     const argv = process.argv;
     process.argv = ['node', 'qwen', '--debug', 'mcp', 'add', 'srv', 'cmd'];
     try {
-      await expect(parseArguments()).rejects.toBe(failure);
+      await expect(parseArguments()).rejects.toMatchObject({
+        name: 'AlreadyReportedError',
+        message: failure.message,
+      });
     } finally {
       process.argv = argv;
     }
@@ -315,7 +318,8 @@ describe('mcp add command', () => {
     expect(mockWriteStdoutLine.mock.calls.flat().join('\n')).not.toContain(
       'Usage: qwen mcp add',
     );
-    expect(mockWriteStderrLine).not.toHaveBeenCalledWith(failure.message);
+    expect(mockWriteStderrLine).toHaveBeenCalledTimes(1);
+    expect(mockWriteStderrLine).toHaveBeenCalledWith(failure.message);
     expect(mockSetValue).not.toHaveBeenCalled();
   });
 
