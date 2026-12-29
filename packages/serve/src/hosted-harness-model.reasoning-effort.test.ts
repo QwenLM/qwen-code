@@ -17,6 +17,7 @@ import {
   HookEventName,
   HookType,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
+import type { PublicChildModelRoute } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
 import type { ManagedHookModelScope } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
 import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
@@ -395,6 +396,91 @@ describe('Hosted Harness reasoning effort provider wire mapping', () => {
     ).rejects.toThrow(HostedReasoningEffortUnsupportedError);
     expect(captured).toHaveLength(2);
   });
+
+  it.each([
+    ['inherits the parent model', undefined],
+    ['names the parent model', 'parent-model'],
+    ['names another model', 'agent-model'],
+  ])(
+    'runs a public child that %s after a parent Turn with an effort',
+    async (_case, agentModel) => {
+      vi.stubEnv('TEST_CATALOG_API_KEY', 'synthetic-catalog-key');
+      writeFileSync(
+        path.join(qwenHome, 'settings.json'),
+        JSON.stringify({
+          telemetry: { enabled: false },
+          security: { auth: { selectedType: 'openai' } },
+          model: { name: 'parent-model' },
+          modelProviders: {
+            openai: ['parent-model', 'agent-model'].map((id) => ({
+              id,
+              baseUrl: `${baseUrl}/v1`,
+              envKey: 'TEST_CATALOG_API_KEY',
+              ...(id === 'parent-model' && {
+                generationConfig: { extra_body: { reasoning_effort: 'low' } },
+              }),
+            })),
+          },
+        }),
+      );
+      const run = (
+        input: Pick<
+          Parameters<typeof runHostedHarnessTextTurn>[0],
+          'modelSelection' | 'publicChildModelRoute' | 'toolTurn'
+        >,
+      ) =>
+        runHostedHarnessTextTurn({
+          sessionId: randomUUID(),
+          cwd: workspaceDir,
+          history: [],
+          prompt: 'say ok',
+          promptId: randomUUID(),
+          signal: new AbortController().signal,
+          ...input,
+        });
+      let child:
+        | { modelId: string; route: PublicChildModelRoute }
+        | Promise<{ modelId: string; route: PublicChildModelRoute }>
+        | undefined;
+      await run({
+        modelSelection: {
+          modelId: 'parent-model',
+          revision: 1,
+          reasoningEffort: 'high',
+        },
+        toolTurn: {
+          declarations: async () => [{ name: 'agent' }],
+          consumeResults: async () => undefined,
+          execute: vi.fn(),
+          capturesChildModelRoute: () => true,
+          setChildModelRoute: (modelId, route) => {
+            if (!agentModel) child = { modelId, route };
+          },
+          setChildModelResolver: (resolve) => {
+            if (agentModel) child = resolve(agentModel);
+          },
+        },
+      });
+      const { modelId, route } = (await child)!;
+      expect(modelId).toBe(agentModel ?? 'parent-model');
+      expect(Boolean(route.origin)).toBe(agentModel !== undefined);
+
+      await run({
+        modelSelection: { modelId, revision: 1, reasoningEffort: 'high' },
+        publicChildModelRoute: route,
+      });
+      expect(
+        captured.map(({ body }) => [
+          body['model'],
+          body['reasoning'],
+          body['reasoning_effort'],
+        ]),
+      ).toEqual([
+        ['parent-model', { effort: 'high' }, undefined],
+        [modelId, { effort: 'high' }, undefined],
+      ]);
+    },
+  );
 
   it.each([
     [AuthType.USE_OPENAI, 'qwen3.5-plus', 'high' as const],
